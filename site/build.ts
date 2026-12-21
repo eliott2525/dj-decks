@@ -19,6 +19,7 @@ function link(href: string) {
   const chapter = path.match(/(\d\d)-[^/]+\/README\.md$/)
   if (chapter) return `chapter-${Number(chapter[1])}.html${end}`
   if (path.endsWith('ROADMAP.md') || path.endsWith('STATE.md')) return `index.html${end}`
+  if (path.endsWith('SPEC.md')) return `engine.html${end}`
   if (path.endsWith('DECISIONS.md')) return `decisions.html${end}`
   return `${repo}/blob/main/${path.replace(/^(\.\.\/)+/, '')}${end}`
 }
@@ -58,6 +59,7 @@ const page = (title: string, body: string, current: string) => `<!doctype html>
 <header><a class="home" href="index.html">DJ decks</a><nav>
 <a href="index.html"${current === 'home' ? ' aria-current="page"' : ''}>Roadmap</a>
 <a href="decisions.html"${current === 'decisions' ? ' aria-current="page"' : ''}>Decisions</a>
+<a href="engine.html"${current.includes('plan') ? ' aria-current="page"' : ''}>Engine</a>
 <a href="${repo}">GitHub</a></nav></header>
 <main class="${current}">${body}</main>
 </html>`
@@ -99,10 +101,11 @@ cpSync(join(root, 'site/style.css'), join(dist, 'style.css'))
 cpSync(join(root, 'site/icon.svg'), join(dist, 'icon.svg'))
 writeFileSync(join(dist, 'index.html'), page('DJ decks', home, 'home'))
 writeFileSync(join(dist, 'decisions.html'), page('Decisions, DJ decks', markdown(read('DECISIONS.md')), 'decisions'))
+writeFileSync(join(dist, 'engine.html'), page('Building the sound engine, DJ decks', markdown(read('engine/SPEC.md'), 'engine'), 'lesson plan'))
 for (const c of all) {
   if (!c.folder) continue
   const folder = `chapters/${c.folder}`
   const body = `<p class="where">Chapter ${c.number} of ${all.length}</p>${markdown(read(`${folder}/README.md`), folder)}`
   writeFileSync(join(dist, `chapter-${c.number}.html`), page(`${c.name}, DJ decks`, body, 'lesson'))
 }
-console.log(`Built the roadmap, the decisions and ${all.filter((c) => c.folder).length} chapter(s) in dist/`)
+console.log(`Built the roadmap, the decisions, the engine plan and ${all.filter((c) => c.folder).length} chapter(s) in dist/`)
