@@ -96,6 +96,9 @@ A test build stops with an error if rule 1 is broken.
 - **We didn't measure how sharp the kicks stay.** Shorter slices react faster and may damage the bass. Step 3 decides.
 - **That delay can be hidden.** The track is in memory, so key lock can read ahead. After a jump it must be filled again, and doing that in one block may be too slow on a Raspberry Pi. The end of a loop is known in advance, so its start can be prepared.
 - **Building the wrapper needs clang.** Without it, set `BINDGEN_EXTRA_CLANG_ARGS` to the compiler's own headers, or write our own small wrapper.
+- **How others test** ([note](notes/00-testing-and-design.md)). Mixxx compares its sound with stored recordings, which break each time a library changes. OpenDeck's tests run in real time and depend on the load of the computer. Neither tries several block sizes or random presses, and neither notices memory reserved in the code that makes sound. Our bench does all of it, with a clock it calculates itself.
+- **One thread makes the sound, as in Mixxx.** OpenDeck prepares sound on a second thread, which adds 30 to 93 ms before a press is heard. We only go there if a Raspberry Pi can't keep up in step 5.
+- **The whole track stays in memory, as in OpenDeck.** Mixxx keeps small pieces of it, to serve four decks at once.
 
 ## How we measure
 
