@@ -86,17 +86,14 @@ track.forEach((v, i) => { const k = i / HOP | 0; peaks[k] = Math.max(peaks[k], M
 
 // The engine. The browser runs process() for every 128 numbers the sound card needs, away from the screen's work.
 const engine = `
-const SMOOTH = 1764, SLICE = 882, SEARCH = 400
-registerProcessor('engine', class extends AudioWorkletProcessor {
-  constructor() {
-    super()
-    Object.assign(this, { track: null, pos: 0, playing: false, speed: 1, lock: false, loop: null, hand: null, letGo: 0, rate: 0, late: 0, last: 0, fix: 0, jumped: false, sliced: false, from: 0, to: 0, k: 0, blocks: 0 })
-    this.port.onmessage = ({ data }) => {
-      if (data.jump !== undefined) { this.pos = data.jump; this.jumped = true; delete data.jump }
-      if (data.hand === null && this.hand !== null) this.letGo = SMOOTH
-      Object.assign(this, data)
-      if (data.loop && this.pos >= data.loop[1]) { this.pos -= data.loop[1] - data.loop[0]; this.jumped = true }
-    }
+const SMOOTH = 1764, SLICE = 882, SEARCH = 400, BLEND = 441
+// One reader: a place in the track, and the slices it is joining when key lock is on.
+class Reader {
+  constructor(track, pos, rate, sliced) { Object.assign(this, { track, pos, rate, sliced, from: 0, to: Math.round(pos) - SLICE, k: SLICE }) }
+  next() {
+    const v = this.sliced ? this.slice() : this.read(this.pos)
+    this.pos += this.rate
+    return v
   }
   // Between two numbers, draw a smooth curve through the four nearest ones.
   read(p) {
@@ -104,41 +101,66 @@ registerProcessor('engine', class extends AudioWorkletProcessor {
     return b + .5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
   }
   // Key lock: find the place near pos that best continues what is playing now.
-  next(ideal, now) {
+  match(ideal, now) {
     const t = this.track, score = (at) => { let s = 0, e = 1e-6; for (let i = 0; i < SLICE; i += 8) { const v = t[at + i] || 0; s += v * (t[now + i] || 0); e += v * v } return s / Math.sqrt(e) }
-    let best = ideal, top = -Infinity
+    let best = ideal, top = score(ideal)
     for (let o = -SEARCH; o <= SEARCH; o += 4) { const s = score(ideal + o); if (s > top) { top = s; best = ideal + o } }
     for (let o = best - 3, end = best + 3; o <= end; o++) { const s = score(o); if (s > top) { top = s; best = o } }
     return best
   }
   slice() {
-    if (this.k === SLICE) { this.from = this.to + SLICE; this.to = this.next(Math.round(this.pos), this.from); this.k = 0 }
+    if (this.k === SLICE) { this.from = this.to + SLICE; this.to = this.match(Math.round(this.pos), this.from); this.k = 0 }
     const mix = .5 - .5 * Math.cos(Math.PI * this.k / SLICE), t = this.track
     const v = (t[this.from + this.k] || 0) * (1 - mix) + (t[this.to + this.k] || 0) * mix
     this.k++
     return v
   }
+}
+registerProcessor('engine', class extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    Object.assign(this, { track: null, now: null, old: null, blend: 0, playing: false, speed: 1, lock: false, loop: null, hand: null, letGo: 0, late: 0, last: 0, fix: 0, sounding: false, blocks: 0 })
+    this.port.onmessage = ({ data }) => {
+      const { track, jump, ...rest } = data
+      if (track) { this.track = track; this.now = new Reader(track, 0, 0, false) }
+      if (rest.hand === null && this.hand !== null) this.letGo = SMOOTH
+      Object.assign(this, rest)
+      if (jump !== undefined) this.go(jump)
+      // Loop out was pressed late: go back by exactly one loop, so the beat goes on.
+      if (rest.loop && this.now.pos >= rest.loop[1]) this.go(this.now.pos - rest.loop[1] + rest.loop[0])
+    }
+  }
+  // Never cut from one place to another. The old reader keeps reading for 10 ms while the new one fades in.
+  go(pos, sliced = this.now.sliced) {
+    if (this.sounding && this.blend < BLEND) { if (this.blend > 0) this.fix = NaN; this.old = this.now; this.blend = BLEND }
+    this.now = new Reader(this.track, pos, this.now.rate, sliced)
+  }
   process(_, [[out]]) {
     if (!this.track) return true
     for (let i = 0; i < out.length; i++) {
       if (this.late > 0) { this.late--; out[i] = 0; this.last = 0; continue }
-      const held = this.hand !== null, want = held ? (this.hand - this.pos) / SMOOTH : this.playing ? this.speed : 0
-      if (held || this.letGo > 0) { this.rate += (want - this.rate) * .002; if (!held) this.letGo-- } else this.rate = want
-      const sliced = this.lock && !held && this.letGo <= 0 && this.playing && this.speed !== 1
-      if (sliced !== this.sliced) { this.sliced = sliced; this.jumped = true; this.to = Math.round(this.pos) - SLICE; this.k = SLICE }
-      const moving = Math.abs(this.rate) > 1e-4
-      let v = !moving ? 0 : sliced ? this.slice() : this.read(this.pos)
-      // A jump would click. Start from the last value and slide to the new one in about 2 ms.
-      if (this.jumped || moving !== this.moving) { this.fix = this.last - v; this.jumped = false; this.moving = moving }
+      const held = this.hand !== null, gliding = held || this.letGo > 0
+      const sounding = this.playing || gliding
+      if (sounding !== this.sounding) { if (sounding) this.fix = NaN; else this.go(this.now.pos, false); this.sounding = sounding }
+      const sliced = this.lock && !gliding && this.playing && this.speed !== 1
+      if (sliced !== this.now.sliced) this.go(this.now.pos, sliced)
+      const want = held ? (this.hand - this.now.pos) / SMOOTH : this.playing ? this.speed : 0
+      if (gliding) { this.now.rate += (want - this.now.rate) * .002; if (!held) this.letGo-- } else this.now.rate = want
+      // Start the blend 10 ms before the end of the loop, so the first kick of the loop is whole.
+      if (this.loop && !held) {
+        const end = this.loop[1] - BLEND * this.now.rate
+        if (this.now.pos < this.loop[1] && this.now.pos >= end) this.go(this.now.pos - this.loop[1] + this.loop[0])
+      }
+      let v = sounding ? this.now.next() : 0
+      if (this.blend > 0) { const mix = .5 + .5 * Math.cos(Math.PI * this.blend / BLEND); v = v * mix + this.old.next() * (1 - mix); this.blend-- }
+      // Starting from silence, or a jump during a jump: slide from the last value instead.
+      if (this.fix !== this.fix) this.fix = this.last - v
       v += this.fix; this.fix *= .985
       out[i] = this.last = v
-      const before = this.pos
-      this.pos += this.rate
-      if (this.loop && !held && before < this.loop[1] && this.pos >= this.loop[1]) { this.pos -= this.loop[1] - this.loop[0]; if (!sliced) this.jumped = true }
-      if (this.pos < 0) this.pos = 0
-      if (this.pos > this.track.length - 1) { this.pos = this.track.length - 1; if (this.playing) { this.playing = false; this.port.postMessage({ ended: true }) } }
+      if (this.now.pos < 0 && held) this.now.pos = 0
+      if (this.now.pos > this.track.length - 1) { this.now.pos = this.track.length - 1; if (this.playing) { this.playing = false; this.port.postMessage({ ended: true }) } }
     }
-    if (++this.blocks % 4 === 0) this.port.postMessage({ pos: this.pos, rate: this.rate, at: currentTime, sliced: this.sliced })
+    if (++this.blocks % 4 === 0) this.port.postMessage({ pos: this.now.pos, rate: this.now.rate, at: currentTime, sliced: this.now.sliced })
     return true
   }
 })`
@@ -279,7 +301,7 @@ $('[data-in]').onclick = () => { deck.start = toBeat(position()); if (deck.loop)
 $('[data-out]').onclick = () => {
   if (deck.loop) { deck.loop = null; tried.loop = true; tell({ loop: null }) }
   else if (deck.start !== null) {
-    const end = toBeat(position()); deck.loop = [deck.start, end > deck.start + 400 ? end : Math.round(deck.start + BEAT)]; deck.start = null; tried.loop = true; tell({ loop: deck.loop })
+    const end = toBeat(position()); deck.loop = [deck.start, end > deck.start + 2000 ? end : Math.round(deck.start + BEAT)]; deck.start = null; tried.loop = true; tell({ loop: deck.loop })
   }
   show()
 }

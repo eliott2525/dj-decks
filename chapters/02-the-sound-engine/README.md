@@ -34,7 +34,17 @@ Key lock separates them:
 3. Between two slices it skips a little ahead, or goes back a little, to follow the tempo.
 4. It fades each slice into the next, at a place where the two curves look alike.
 
-This takes far more calculation than a step, and the joins can blur or move a kick. We measured the simple version in the drawing: some kicks land up to 12 ms off. It also makes no sense while you scratch, because your hand is supposed to change the pitch. Mixxx, an open source DJ program, [switches key lock off while you scratch](https://github.com/mixxxdj/mixxx/blob/1a41440/src/engine/enginebuffer.cpp#L960-L973), and so does the drawing.
+This takes far more calculation than a step, and the joins can blur or move a kick. We measured the simple version in the drawing: some kicks land up to about 16 ms off. It also makes no sense while you scratch, because your hand is supposed to change the pitch. Mixxx, an open source DJ program, [switches key lock off while you scratch](https://github.com/mixxxdj/mixxx/blob/1a41440/src/engine/enginebuffer.cpp#L960-L973), and so does the drawing.
+
+## Why a loop must not click
+
+At the end of a loop, the last number and the first number of the loop have nothing to do with each other. If the engine cuts from one to the other, the speaker is asked to jump, and you hear a click.
+
+So for 10 ms the engine reads both places and fades from one to the other. Mixxx [blends its loops too](https://github.com/mixxxdj/mixxx/blob/1a41440/src/engine/readaheadmanager.cpp#L211).
+
+Pressing Loop out late needs one more thing. With Quantize on, the end of the loop goes to the nearest beat, which may already be behind you. The engine then goes back by exactly one loop length. If you press 60 ms after the beat, you land 60 ms after the start, so the beat goes on.
+
+With Quantize off, the join is still smooth, but the loop is as long as you made it. If it isn't a whole number of beats, the rhythm stumbles at each repeat.
 
 ## What a glitch is
 
