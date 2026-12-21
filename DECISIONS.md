@@ -26,7 +26,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 
 | Question | Decided in chapter |
 |---|---|
-| Our own sound engine in Rust (the current favourite) or a modified Mixxx? | 2 |
+| Our own sound engine in Rust (the current favourite), a modified OpenDeck or a modified Mixxx? | 2 |
 | Prepare tracks with our own tool, or read what Rekordbox exports? | 3 |
 | Which screen, and what size? | 4 and 5 |
 | Which sound card? | 5 |

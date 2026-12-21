@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" role="img" aria-labelledby="t">
+<title id="t">The same list of numbers read in four ways. Play takes every number in order. A faster tempo takes bigger steps. A loop jumps back. Scratching can step backwards.</title>
+<style>
+text{font:700 20px B612,Helvetica,Arial,sans-serif;fill:#23292c}
+.s{font-weight:400;font-size:16px}
+.n{font-weight:400;font-size:13px;text-anchor:middle;fill:#4d575c}
+.d{fill:#2558d6}
+.r{fill:none;stroke:#23292c;stroke-width:2.5}
+.j{fill:none;stroke:#23292c;stroke-width:2;marker-end:url(#a)}
+</style>
+<marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l8 4-8 4z" fill="#23292c"/></marker>
+<rect width="960" height="520" fill="#d5d9da"/>
+<text x="40" y="76">Play</text><text class="s" x="40" y="100">The next number, every time</text>
+<circle class="d" cx="330" cy="80" r="5"/><text class="n" x="330" y="114">2693</text>
+<circle class="d" cx="378" cy="80" r="5"/><text class="n" x="378" y="114">6597</text>
+<circle class="d" cx="426" cy="80" r="5"/><text class="n" x="426" y="114">5467</text>
+<circle class="d" cx="474" cy="80" r="5"/><text class="n" x="474" y="114">8043</text>
+<circle class="d" cx="522" cy="80" r="5"/><text class="n" x="522" y="114">8725</text>
+<circle class="d" cx="570" cy="80" r="5"/><text class="n" x="570" y="114">134</text>
+<circle class="d" cx="618" cy="80" r="5"/><text class="n" x="618" y="114">−8054</text>
+<circle class="d" cx="666" cy="80" r="5"/><text class="n" x="666" y="114">−7335</text>
+<circle class="d" cx="714" cy="80" r="5"/><text class="n" x="714" y="114">−5862</text>
+<circle class="d" cx="762" cy="80" r="5"/><text class="n" x="762" y="114">−7606</text>
+<circle class="d" cx="810" cy="80" r="5"/><text class="n" x="810" y="114">−3151</text>
+<circle class="d" cx="858" cy="80" r="5"/><text class="n" x="858" y="114">7008</text>
+<circle class="r" cx="330" cy="80" r="11"/>
+<circle class="r" cx="378" cy="80" r="11"/>
+<circle class="r" cx="426" cy="80" r="11"/>
+<circle class="r" cx="474" cy="80" r="11"/>
+<circle class="r" cx="522" cy="80" r="11"/>
+<circle class="r" cx="570" cy="80" r="11"/>
+<circle class="r" cx="618" cy="80" r="11"/>
+<path class="j" d="M330 67Q354 46 378 66"/>
+<path class="j" d="M378 67Q402 46 426 66"/>
+<path class="j" d="M426 67Q450 46 474 66"/>
+<path class="j" d="M474 67Q498 46 522 66"/>
+<path class="j" d="M522 67Q546 46 570 66"/>
+<path class="j" d="M570 67Q594 46 618 66"/>
+<text x="40" y="192">Tempo up</text><text class="s" x="40" y="216">Bigger steps</text>
+<circle class="d" cx="330" cy="196" r="5"/><text class="n" x="330" y="230">2693</text>
+<circle class="d" cx="378" cy="196" r="5"/><text class="n" x="378" y="230">6597</text>
+<circle class="d" cx="426" cy="196" r="5"/><text class="n" x="426" y="230">5467</text>
+<circle class="d" cx="474" cy="196" r="5"/><text class="n" x="474" y="230">8043</text>
+<circle class="d" cx="522" cy="196" r="5"/><text class="n" x="522" y="230">8725</text>
+<circle class="d" cx="570" cy="196" r="5"/><text class="n" x="570" y="230">134</text>
+<circle class="d" cx="618" cy="196" r="5"/><text class="n" x="618" y="230">−8054</text>
+<circle class="d" cx="666" cy="196" r="5"/><text class="n" x="666" y="230">−7335</text>
+<circle class="d" cx="714" cy="196" r="5"/><text class="n" x="714" y="230">−5862</text>
+<circle class="d" cx="762" cy="196" r="5"/><text class="n" x="762" y="230">−7606</text>
+<circle class="d" cx="810" cy="196" r="5"/><text class="n" x="810" y="230">−3151</text>
+<circle class="d" cx="858" cy="196" r="5"/><text class="n" x="858" y="230">7008</text>
+<circle class="r" cx="330" cy="196" r="11"/>
+<circle class="r" cx="402" cy="196" r="11"/>
+<circle class="r" cx="474" cy="196" r="11"/>
+<circle class="r" cx="546" cy="196" r="11"/>
+<circle class="r" cx="618" cy="196" r="11"/>
+<circle class="r" cx="690" cy="196" r="11"/>
+<circle class="r" cx="762" cy="196" r="11"/>
+<path class="j" d="M330 183Q366 162 402 182"/>
+<path class="j" d="M402 183Q438 162 474 182"/>
+<path class="j" d="M474 183Q510 162 546 182"/>
+<path class="j" d="M546 183Q582 162 618 182"/>
+<path class="j" d="M618 183Q654 162 690 182"/>
+<path class="j" d="M690 183Q726 162 762 182"/>
+<text x="40" y="308">Loop</text><text class="s" x="40" y="332">At the end, jump back</text>
+<circle class="d" cx="330" cy="312" r="5"/><text class="n" x="330" y="346">2693</text>
+<circle class="d" cx="378" cy="312" r="5"/><text class="n" x="378" y="346">6597</text>
+<circle class="d" cx="426" cy="312" r="5"/><text class="n" x="426" y="346">5467</text>
+<circle class="d" cx="474" cy="312" r="5"/><text class="n" x="474" y="346">8043</text>
+<circle class="d" cx="522" cy="312" r="5"/><text class="n" x="522" y="346">8725</text>
+<circle class="d" cx="570" cy="312" r="5"/><text class="n" x="570" y="346">134</text>
+<circle class="d" cx="618" cy="312" r="5"/><text class="n" x="618" y="346">−8054</text>
+<circle class="d" cx="666" cy="312" r="5"/><text class="n" x="666" y="346">−7335</text>
+<circle class="d" cx="714" cy="312" r="5"/><text class="n" x="714" y="346">−5862</text>
+<circle class="d" cx="762" cy="312" r="5"/><text class="n" x="762" y="346">−7606</text>
+<circle class="d" cx="810" cy="312" r="5"/><text class="n" x="810" y="346">−3151</text>
+<circle class="d" cx="858" cy="312" r="5"/><text class="n" x="858" y="346">7008</text>
+<circle class="r" cx="474" cy="312" r="11"/>
+<circle class="r" cx="522" cy="312" r="11"/>
+<circle class="r" cx="570" cy="312" r="11"/>
+<circle class="r" cx="618" cy="312" r="11"/>
+<circle class="r" cx="666" cy="312" r="11"/>
+<circle class="r" cx="714" cy="312" r="11"/>
+<path class="j" d="M714 299C685.2 260 502.8 260 474 298"/>
+<text x="40" y="424">Scratch</text><text class="s" x="40" y="448">Steps backwards too</text>
+<circle class="d" cx="330" cy="428" r="5"/><text class="n" x="330" y="462">2693</text>
+<circle class="d" cx="378" cy="428" r="5"/><text class="n" x="378" y="462">6597</text>
+<circle class="d" cx="426" cy="428" r="5"/><text class="n" x="426" y="462">5467</text>
+<circle class="d" cx="474" cy="428" r="5"/><text class="n" x="474" y="462">8043</text>
+<circle class="d" cx="522" cy="428" r="5"/><text class="n" x="522" y="462">8725</text>
+<circle class="d" cx="570" cy="428" r="5"/><text class="n" x="570" y="462">134</text>
+<circle class="d" cx="618" cy="428" r="5"/><text class="n" x="618" y="462">−8054</text>
+<circle class="d" cx="666" cy="428" r="5"/><text class="n" x="666" y="462">−7335</text>
+<circle class="d" cx="714" cy="428" r="5"/><text class="n" x="714" y="462">−5862</text>
+<circle class="d" cx="762" cy="428" r="5"/><text class="n" x="762" y="462">−7606</text>
+<circle class="d" cx="810" cy="428" r="5"/><text class="n" x="810" y="462">−3151</text>
+<circle class="d" cx="858" cy="428" r="5"/><text class="n" x="858" y="462">7008</text>
+<circle class="r" cx="714" cy="428" r="11"/>
+<circle class="r" cx="666" cy="428" r="11"/>
+<circle class="r" cx="618" cy="428" r="11"/>
+<circle class="r" cx="570" cy="428" r="11"/>
+<circle class="r" cx="522" cy="428" r="11"/>
+<circle class="r" cx="474" cy="428" r="11"/>
+<path class="j" d="M714 415Q690 394 666 414"/>
+<path class="j" d="M666 415Q642 394 618 414"/>
+<path class="j" d="M618 415Q594 394 570 414"/>
+<path class="j" d="M570 415Q546 394 522 414"/>
+<path class="j" d="M522 415Q498 394 474 414"/>
+</svg>

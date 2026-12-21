@@ -1,17 +1,19 @@
 # Where we are
 
-**Now: chapter 1, What the deck does.** Updated 2026-12-21.
+**Now: chapter 2, The sound engine.** Updated 2026-12-21.
 
 ## Next step
 
-Chapter 1 is finished: we agreed on [the list for version 1](chapters/01-what-the-deck-does/README.md#the-list-for-version-1). Now write the lesson of chapter 2, The sound engine, and choose between our own engine and a modified Mixxx.
+Read [the lesson](chapters/02-the-sound-engine/README.md) and choose [whose engine we use](chapters/02-the-sound-engine/README.md#the-decision-whose-engine). Then we build it.
 
 ## Waiting for the owner
 
+- The engine: our own (advised), OpenDeck or Mixxx.
 - Preparing tracks at home, or not. This can wait for chapter 3.
 
 ## Last things done
 
+- Wrote the lesson of chapter 2, with an engine you can play.
 - Put key lock, scratching, filter and effects in version 1, and left sync and the crossfader for later.
 - Tried a beat finder on ten songs and chose it as the first candidate for chapter 3.
 - Chose loops with quantize for version 1, and left hot cues for later.
