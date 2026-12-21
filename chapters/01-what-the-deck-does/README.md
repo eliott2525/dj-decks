@@ -22,7 +22,7 @@ This is why we can build three separate boxes. If player B freezes, player A sti
 
 ## The list for version 1
 
-This is a draft. **Yes** means a transition is impossible or painful without it. **Your call** depends on how you play.
+This is a draft. **Yes** means a transition is impossible or painful without it. **Your call** depends on how you play. **Later** means after version 1.
 
 | On each player | What it does | Version 1 |
 |---|---|---|
@@ -32,12 +32,14 @@ This is a draft. **Yes** means a transition is impossible or painful without it.
 | Cue | Jump back to a chosen starting point | Yes |
 | Tempo slider | Change the speed | Yes |
 | Wheel, to nudge | Move the track slightly to line up the kicks | Yes |
-| Waveform and BPM | See the kicks coming, and the speed | Yes |
+| Waveform, BPM and beat lines | See the kicks coming, the speed, and where each bar starts | Yes |
+| Loop | Press once for the start, once for the end, and that part repeats | Yes |
+| Quantize | Move the start and end of a loop onto the nearest beat, so it repeats cleanly | Yes |
+| Fix the first beat | Correct the beat lines by hand when the analysis got them wrong | Yes |
 | Key lock | Change the speed without changing the pitch | Your call |
-| Loop | Repeat a few beats to give yourself time | Your call |
-| Hot cues | Jump to saved points in the track | Your call |
 | Sync | Let the player match the speeds for you | Your call |
 | Wheel, to scratch | Move the sound by hand, like a record | Your call |
+| Hot cues | Jump to saved points in the track | Later |
 
 | On the mixer | What it does | Version 1 |
 |---|---|---|
