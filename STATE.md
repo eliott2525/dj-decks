@@ -8,10 +8,11 @@ Chapter 1 is finished: we agreed on [the list for version 1](chapters/01-what-th
 
 ## Waiting for the owner
 
-- Preparing tracks at home, or not. This can wait for chapter 3.
+Nothing right now.
 
 ## Last things done
 
+- Decided to prepare tracks in our own Mac app.
 - Put key lock, scratching, filter and effects in version 1, and left sync and the crossfader for later.
 - Tried a beat finder on ten songs and chose it as the first candidate for chapter 3.
 - Chose loops with quantize for version 1, and left hot cues for later.
