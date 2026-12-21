@@ -1,0 +1,57 @@
+# What the deck does
+
+**The deck has one job: play one track to the room while you prepare the next one in your headphones, then swap them without a gap.** That swap is called a transition. Do one here, and you'll use almost everything we have to build.
+
+![Player A plays to the room. Player B is only in the headphones](transition.svg)
+
+## What you just did
+
+1. **You started B while the room heard only A.** B was playing, but its slider on the mixer was down.
+2. **You listened to B in your headphones.** The headphones button takes the sound before the slider, so you hear a track the room can't.
+3. **You matched the speeds.** Speed is counted in beats per minute (BPM). At 124 and 127 BPM, the kicks separate after a few seconds, whatever you do.
+4. **You lined up the kicks.** Two tracks at the same speed can still hit at different moments. Turning the wheel moves B slightly forward or back.
+5. **You swapped them.** B's slider went up, A's went down.
+
+## Who does what
+
+**A player** finds a track, plays it, and controls its speed and position. It can't tell who is listening.
+
+**The mixer** decides who hears what. It receives sound and can't tell which track it is.
+
+This is why we can build three separate boxes. If player B freezes, player A still plays and the mixer still sends it to the room. It is also why we can build and test one player long before the mixer exists.
+
+## The list for version 1
+
+This is a draft. **Yes** means a transition is impossible or painful without it. **Your call** depends on how you play.
+
+| On each player | What it does | Version 1 |
+|---|---|---|
+| Search and load | Find a track on the USB stick and get it ready | Yes |
+| Back to the waveform | Leave the search in one move | Yes |
+| Play | Start and pause | Yes |
+| Cue | Jump back to a chosen starting point | Yes |
+| Tempo slider | Change the speed | Yes |
+| Wheel, to nudge | Move the track slightly to line up the kicks | Yes |
+| Waveform and BPM | See the kicks coming, and the speed | Yes |
+| Key lock | Change the speed without changing the pitch | Your call |
+| Loop | Repeat a few beats to give yourself time | Your call |
+| Hot cues | Jump to saved points in the track | Your call |
+| Sync | Let the player match the speeds for you | Your call |
+| Wheel, to scratch | Move the sound by hand, like a record | Your call |
+
+| On the mixer | What it does | Version 1 |
+|---|---|---|
+| Two channels with a slider | Set how loud each player is in the room | Yes |
+| Bass, mid and treble knobs | Swap the bass of two tracks, so they don't fight | Yes |
+| Headphones button on each channel | Choose what you hear in private | Yes |
+| Headphones blend and volume | Hear the next track over what the room hears | Yes |
+| Main volume and level lights | Set the room volume and see if it's too loud | Yes |
+| Filter | Fade a track by removing its bass or treble | Your call |
+| Crossfader | Slide from one player to the other in one move | Your call |
+| Effects | Echo, reverb | Your call |
+
+Leaving something out of version 1 doesn't rule it out for later. It keeps the first player small enough to finish.
+
+## This chapter is finished when
+
+We agree on this list, with no "Your call" left. Then [chapter 2](../../ROADMAP.md) turns the player's half into a program that makes sound.

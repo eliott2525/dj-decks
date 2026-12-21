@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" role="img" aria-labelledby="t">
+<title id="t">Player A goes through the mixer to the speakers. Player B goes through the mixer to the headphones only.</title>
+<style>
+text{font:700 20px B612,Helvetica,Arial,sans-serif;fill:#23292c;text-anchor:middle}
+.s{font-weight:400;font-size:16px}
+.box{fill:#e6e9e9;stroke:#23292c;stroke-width:2}
+.a{stroke:#2558d6}.b{stroke:#d02f68}
+.a,.b{fill:none;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
+.o{fill:none;stroke:#23292c;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+</style>
+<rect width="960" height="400" fill="#d5d9da"/>
+<rect class="box" x="40" y="190" width="240" height="170" rx="14"/><circle class="o" cx="160" cy="290" r="52"/><text x="160" y="222">Player A</text>
+<rect class="box" x="360" y="190" width="240" height="170" rx="14"/><text x="480" y="222">Mixer</text>
+<rect class="box" x="680" y="190" width="240" height="170" rx="14"/><circle class="o" cx="800" cy="290" r="52"/><text x="800" y="222">Player B</text>
+<path class="a" d="M280 290h140v-160h-60"/>
+<path class="b" d="M680 290h-140v-160h60"/>
+<path class="o" d="M350 112h-18l-26-20v76l26-20h18z"/>
+<path class="o" d="M620 142v-14a26 26 0 0 1 52 0v14M620 138v20h11v-20zM672 138v20h-11v-20z"/>
+<text x="215" y="126">The room</text><text class="s" x="215" y="150">hears A</text>
+<text x="790" y="126">Your headphones</text><text class="s" x="790" y="150">hear B</text>
+<text class="s" x="420" y="330">slider up</text><text class="s" x="540" y="330">slider down</text>
+</svg>

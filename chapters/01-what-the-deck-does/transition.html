@@ -1,0 +1,220 @@
+<figure class="rig" aria-label="Two players and a mixer you can use">
+<style>
+.rig{--a:#2558d6;--b:#d02f68;margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.4vw,26px);user-select:none;-webkit-user-select:none}
+.rig .say{margin:0 0 16px;font-size:1.12rem;font-weight:700;line-height:1.4;min-height:2.8em;max-width:44em}
+.rig canvas{display:block;width:100%;height:132px;background:#23292c;border-radius:8px}
+.rig .boxes{display:grid;grid-template-columns:1fr 230px 1fr;gap:14px;margin-top:14px}
+.rig .box{background:#d5d9da;border:1px solid #a9b1b4;border-radius:14px;padding:14px}
+.rig .name{display:flex;justify-content:space-between;align-items:baseline;font-weight:700;margin-bottom:10px}
+.rig .bpm{font-weight:400;font-size:.9rem}
+.rig .deck{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;justify-items:center}
+.rig button{font:inherit;cursor:pointer;color:#23292c}
+.rig .play{width:54px;height:54px;border-radius:50%;border:3px solid #8b9498;background:#eef0f0;display:grid;place-items:center;padding:0;align-self:end}
+.rig .play svg{width:22px;height:22px;fill:#23292c}
+.rig .play[aria-pressed=true]{border-color:#12934c;box-shadow:0 0 0 4px #12934c33}
+.rig .wheel{width:min(100%,168px);aspect-ratio:1;border-radius:50%;border:1px solid #8b9498;background:#c3c9cb;position:relative;padding:0;display:block}
+.rig .wheel::before{content:"";position:absolute;inset:13%;border-radius:50%;background:#e6e9e9;border:1px solid #a9b1b4}
+.rig .wheel i{position:absolute;inset:0;display:block}
+.rig .wheel i::after{content:"";position:absolute;left:calc(50% - 9%);top:19%;width:18%;aspect-ratio:1;border-radius:50%;background:#c3c9cb;border:1px solid #a9b1b4;box-sizing:border-box}
+.rig div.wheel{opacity:.95}
+.rig button.wheel{touch-action:none;cursor:grab;border:3px solid var(--b)}
+.rig button.wheel:active{cursor:grabbing}
+.rig input[type=range]{writing-mode:vertical-lr;direction:rtl;width:30px;height:128px;margin:0;accent-color:#23292c;cursor:pointer}
+.rig .tempo input{direction:ltr;height:112px;accent-color:var(--b)}
+.rig .tempo{display:grid;justify-items:center;gap:2px;font-size:.86rem}
+.rig .channels{display:grid;grid-template-columns:1fr 1fr;gap:10px;justify-items:center}
+.rig .channel{display:grid;justify-items:center;gap:8px;font-size:.86rem}
+.rig .ear{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:7px 10px;display:grid;place-items:center;min-width:52px;min-height:40px}
+.rig .ear svg{width:22px;height:22px;fill:none;stroke:#23292c;stroke-width:2.4;stroke-linecap:round}
+.rig .ear[aria-pressed=true]{background:#f3ab17;border-color:#a87200}
+.rig .hears{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+.rig .out{font:inherit;text-align:left;background:#d5d9da;border:2px solid #a9b1b4;border-radius:14px;padding:12px 14px;display:grid;gap:2px}
+.rig .out[aria-checked=true]{border-color:#23292c;background:#eef0f0}
+.rig .out span{font-size:.86rem}
+.rig .out b{font-size:1.05rem}
+.rig .out em{font-style:normal;font-size:.86rem}
+.rig .ta{color:#1c48b4}.rig .tb{color:#b01f53}
+.rig :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
+@media (max-width:760px){
+ .rig .boxes{grid-template-columns:1fr}
+ .rig .mixer{order:3}
+ .rig .wheel{width:132px}
+ .rig .say{min-height:6em;font-size:1.02rem}
+ .rig canvas{height:112px}
+ .rig .hears{gap:8px}
+}
+</style>
+<p class="say" aria-live="polite">Press Play on player A.</p>
+<canvas aria-hidden="true"></canvas>
+<div class="boxes">
+  <div class="box"><div class="name"><span class="ta">Player A</span><span class="bpm">124.0 BPM</span></div>
+    <div class="deck">
+      <button class="play" data-play="a" aria-pressed="false" aria-label="Play A"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3l9 7-9 7zM13 3h2v14h-2zM17 3h2v14h-2z"/></svg></button>
+      <div class="wheel" data-wheel="a" aria-hidden="true"><i></i></div><span></span>
+    </div></div>
+  <div class="box mixer"><div class="name"><span>Mixer</span></div>
+    <div class="channels">
+      <div class="channel"><button class="ear" data-ear="a" aria-pressed="false" aria-label="Send A to the headphones"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v-4a8 8 0 0 1 16 0v4M4 14v5h3v-5zM20 14v5h-3v-5z"/></svg></button><input type="range" min="0" max="1" step="0.01" value="1" data-fader="a" aria-label="Volume of A in the room"><b class="ta">A</b></div>
+      <div class="channel"><button class="ear" data-ear="b" aria-pressed="false" aria-label="Send B to the headphones"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v-4a8 8 0 0 1 16 0v4M4 14v5h3v-5zM20 14v5h-3v-5z"/></svg></button><input type="range" min="0" max="1" step="0.01" value="0" data-fader="b" aria-label="Volume of B in the room"><b class="tb">B</b></div>
+    </div></div>
+  <div class="box"><div class="name"><span class="tb">Player B</span><span class="bpm" data-bpm>127.0 BPM</span></div>
+    <div class="deck">
+      <button class="play" data-play="b" aria-pressed="false" aria-label="Play B"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3l9 7-9 7zM13 3h2v14h-2zM17 3h2v14h-2z"/></svg></button>
+      <button class="wheel" data-wheel="b" aria-label="Wheel of B. Drag it, or use the left and right arrow keys, to move B back or forward"><i></i></button>
+      <label class="tempo"><span>slower</span><input type="range" min="120" max="130" step="0.5" value="127" data-tempo aria-label="Tempo of B in beats per minute"><span>faster</span></label>
+    </div></div>
+</div>
+<div class="hears" role="radiogroup" aria-label="What you listen to">
+  <button class="out" role="radio" aria-checked="true" data-out="room"><span>The room hears</span><b data-room>nothing</b><em data-you>You are listening here</em></button>
+  <button class="out" role="radio" aria-checked="false" data-out="phones"><span>The headphones hear</span><b data-phones>nothing</b><em data-you>Tap to listen here</em></button>
+</div>
+<script type="module">
+const rig = document.querySelector('.rig'), $ = (q) => rig.querySelector(q), $$ = (q) => rig.querySelectorAll(q)
+const deck = (bpm) => ({ bpm, playing: false, p0: 0, t0: 0, next: 0, angle: 0 })
+const decks = { a: deck(124), b: deck(127) }
+const fader = { a: 1, b: 0 }, ear = { a: false, b: false }
+let out = 'room', ctx, bus, noise
+const now = () => ctx?.currentTime ?? 0
+const pos = (d, t = now()) => d.playing ? d.p0 + (t - d.t0) * d.bpm / 60 : d.p0
+const rebase = (d) => { d.p0 = pos(d); d.t0 = now() }
+
+// Which sound falls on each sixteenth note of a bar. The height is also what the picture shows.
+const steps = {
+  a: (i) => i % 4 === 0 ? ['kick', 1] : i % 4 === 2 ? ['hat', .3] : [3, 7, 9, 15].includes(i) ? ['bass', .5] : null,
+  b: (i) => i % 8 === 4 ? ['clap', 1] : i % 4 === 0 ? ['kick', 1] : [3, 6, 11, 14].includes(i) ? ['stab', .55] : null,
+}
+
+function startAudio() {
+  if (ctx) return ctx.resume()
+  ctx = new AudioContext()
+  const limiter = new DynamicsCompressorNode(ctx, { threshold: -8, ratio: 12 })
+  limiter.connect(ctx.destination)
+  const gain = (value, to) => { const g = new GainNode(ctx, { gain: value }); g.connect(to); return g }
+  const room = gain(1, limiter), phones = gain(0, limiter)
+  bus = { room, phones }
+  for (const k of 'ab') bus[k] = { fader: gain(fader[k], room), ear: gain(0, phones) }
+  noise = new AudioBuffer({ length: ctx.sampleRate / 4, sampleRate: ctx.sampleRate })
+  noise.getChannelData(0).forEach((_, i, d) => { d[i] = Math.random() * 2 - 1 })
+}
+function route() {
+  if (!ctx) return
+  const set = (g, v) => g.gain.setTargetAtTime(v, now(), .012)
+  for (const k of 'ab') { set(bus[k].fader, fader[k]); set(bus[k].ear, ear[k] ? 1 : 0) }
+  set(bus.room, out === 'room' ? 1 : 0); set(bus.phones, out === 'phones' ? 1 : 0)
+}
+function hit(k, kind, t) {
+  const env = new GainNode(ctx, { gain: 0 })
+  env.connect(bus[k].fader); env.connect(bus[k].ear)
+  const shape = (peak, len) => { env.gain.setValueAtTime(peak, t); env.gain.exponentialRampToValueAtTime(.001, t + len); return t + len }
+  const osc = (type, hz, end, to = env) => { const o = new OscillatorNode(ctx, { type, frequency: hz }); o.connect(to); o.start(t); o.stop(end); return o }
+  const hiss = (type, hz, end) => { const s = new AudioBufferSourceNode(ctx, { buffer: noise }), f = new BiquadFilterNode(ctx, { type, frequency: hz }); s.connect(f).connect(env); s.start(t); s.stop(end) }
+  const low = (hz) => { const f = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: hz, Q: 4 }); f.connect(env); return f }
+  if (kind === 'kick' || kind === 'clap') {
+    const end = shape(.75, .26), o = osc('sine', k === 'a' ? 150 : 175, end)
+    o.frequency.exponentialRampToValueAtTime(k === 'a' ? 46 : 55, t + .09)
+    if (kind === 'clap') hiss('bandpass', 1600, t + .13)
+  } else if (kind === 'hat') hiss('highpass', 8000, shape(.22, .06))
+  else if (kind === 'bass') osc('sawtooth', 55, shape(.4, .16), low(420))
+  else { const end = shape(.13, .2), f = low(1500); for (const hz of [349.2, 415.3, 523.3]) osc('sawtooth', hz, end, f) }
+}
+function schedule() {
+  if (!ctx) return
+  const t = now()
+  for (const k of 'ab') {
+    const d = decks[k]; if (!d.playing) continue
+    const p = pos(d, t) * 4
+    if (d.next < p - .5 || d.next > p + 2) d.next = Math.ceil(p)
+    for (;;) {
+      const at = t + (d.next - p) * 15 / d.bpm
+      if (at > t + .1) break
+      const s = steps[k](((d.next % 16) + 16) % 16)
+      if (s && d.next >= 0) hit(k, s[0], Math.max(at, t))
+      d.next++
+    }
+  }
+}
+setInterval(schedule, 25)
+document.addEventListener('visibilitychange', () => { if (ctx) document.hidden ? ctx.suspend() : ctx.resume() })
+
+// How far B's kicks land from A's, in beats, from -0.5 to 0.5
+const offset = () => { const x = pos(decks.b) - pos(decks.a); return x - Math.round(x) }
+function advice() {
+  const { a, b } = decks, inRoom = (k) => decks[k].playing && fader[k] > .03
+  const sameSpeed = a.bpm === b.bpm, together = sameSpeed && Math.abs(offset()) < .03
+  if (!a.playing && !b.playing) return 'Press Play on player A.'
+  if (!b.playing) return inRoom('a') ? 'The room hears A. Now press Play on player B.' : 'A is playing, but its slider is down. Raise it.'
+  if (!a.playing) return inRoom('b') ? 'The room hears B, and player A is stopped. Ready for the next track.' : 'Press Play on player A.'
+  if (inRoom('a') && inRoom('b')) return together ? 'The room hears both tracks, in time. Lower A to finish.' : 'The room hears both, and they clash. Lower B, then match it in the headphones.'
+  if (inRoom('b')) return 'Done. The room hears B, and player A is free for the next track.'
+  if (!inRoom('a')) return 'Both sliders are down, so the room hears nothing.'
+  if (!ear.b) return 'B is playing, but its slider is down, so the room hears only A. Press the headphones button on B.'
+  if (out === 'room') return 'B now goes to the headphones. Tap “The headphones hear” to listen there.'
+  if (!ear.a) return 'You hear B and the room doesn’t. Press the headphones button on A too, to compare them.'
+  if (!sameSpeed) return `B is too ${b.bpm > a.bpm ? 'fast' : 'slow'}: ${b.bpm} against ${a.bpm}, so the kicks keep sliding apart. Move B’s tempo slider to 124.`
+  if (!together) return `Same speed now, but B’s kicks land too ${offset() > 0 ? 'early. Turn its wheel back' : 'late. Turn its wheel forward'} until the tall bars line up.`
+  return 'The kicks land together. Raise B’s slider on the mixer.'
+}
+
+const canvas = $('canvas'), g = canvas.getContext('2d')
+function draw() {
+  const w = canvas.clientWidth, h = canvas.clientHeight, r = devicePixelRatio || 1
+  if (canvas.width !== Math.round(w * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r) }
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h)
+  const pxPerSecond = Math.max(w / 4.2, 120), mid = w / 2
+  for (const [k, y, colour] of [['a', h * .27, '#7ea2ff'], ['b', h * .73, '#ff7fa9']]) {
+    const d = decks[k], p = pos(d) * 4, px = pxPerSecond * 15 / d.bpm, reach = Math.ceil(mid / px) + 1
+    g.fillStyle = colour
+    for (let i = Math.max(0, Math.ceil(p) - reach); i <= p + reach; i++) {
+      const s = steps[k](i % 16); if (!s) continue
+      const tall = h * .4 * s[1], x = mid + (i - p) * px
+      g.globalAlpha = s[1] === 1 ? 1 : .55; g.fillRect(x, y - tall / 2, s[1] === 1 ? 5 : 3, tall)
+    }
+    g.globalAlpha = 1; g.font = '700 13px B612, sans-serif'; g.fillText(k.toUpperCase(), 10, y + 5)
+  }
+  g.fillStyle = '#fff'; g.fillRect(mid, 0, 2, h)
+}
+const text = (el, s) => { if (el.textContent !== s) el.textContent = s }
+const hears = (on) => ['a', 'b'].filter((k) => decks[k].playing && on(k)).map((k) => k.toUpperCase()).join(' and ') || 'nothing'
+const still = matchMedia('(prefers-reduced-motion: reduce)')
+let last = 0, saidAt = 0
+function frame(ms) {
+  const dt = Math.min((ms - last) / 1000, .1); last = ms
+  draw()
+  for (const k of 'ab') {
+    if (decks[k].playing && !still.matches) decks[k].angle += dt * 200
+    $(`[data-wheel=${k}] i`).style.transform = `rotate(${decks[k].angle}deg)`
+  }
+  text($('[data-room]'), hears((k) => fader[k] > .03)); text($('[data-phones]'), hears((k) => ear[k]))
+  if (ms - saidAt > 200) { saidAt = ms; text($('.say'), advice()) }
+  requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+
+for (const b of $$('[data-play]')) b.onclick = async () => {
+  await startAudio(); const d = decks[b.dataset.play]
+  rebase(d); d.playing = !d.playing; d.next = Math.ceil(d.p0 * 4); d.t0 = now()
+  b.setAttribute('aria-pressed', d.playing); route()
+}
+for (const b of $$('[data-ear]')) b.onclick = () => { const k = b.dataset.ear; ear[k] = !ear[k]; b.setAttribute('aria-pressed', ear[k]); route() }
+for (const f of $$('[data-fader]')) f.oninput = () => { fader[f.dataset.fader] = +f.value; route() }
+for (const o of $$('[data-out]')) o.onclick = () => {
+  out = o.dataset.out; route()
+  for (const x of $$('[data-out]')) { const on = x === o; x.setAttribute('aria-checked', on); text(x.querySelector('[data-you]'), on ? 'You are listening here' : 'Tap to listen here') }
+}
+$('[data-tempo]').oninput = (e) => { const d = decks.b; rebase(d); d.bpm = +e.target.value; text($('[data-bpm]'), d.bpm.toFixed(1) + ' BPM') }
+
+const wheel = $('button[data-wheel=b]')
+const nudge = (beats) => { const d = decks.b; rebase(d); d.p0 = Math.max(0, d.p0 + beats); d.angle += beats * 360 }
+let grip = null
+const angleAt = (e) => { const r = wheel.getBoundingClientRect(); return Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2) }
+wheel.onpointerdown = (e) => { grip = angleAt(e); wheel.setPointerCapture(e.pointerId) }
+wheel.onpointermove = (e) => {
+  if (grip === null) return
+  const to = angleAt(e); let turn = to - grip; grip = to
+  if (turn > Math.PI) turn -= 2 * Math.PI; if (turn < -Math.PI) turn += 2 * Math.PI
+  nudge(turn / (2 * Math.PI))
+}
+wheel.onpointerup = wheel.onpointercancel = () => { grip = null }
+wheel.onkeydown = (e) => { const by = { ArrowLeft: -.02, ArrowRight: .02 }[e.key]; if (by) { e.preventDefault(); nudge(by) } }
+</script>
+</figure>
