@@ -1,7 +1,11 @@
 //! Plays a script on a deck and keeps everything that came out.
 
-use deck_core::{Deck, Frame, Loaded, Press, Stamped, Status};
+use crate::guard;
+use deck_core::{Deck, Frame, Loaded, Press, SILENCE, Stamped, Status};
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::time::Instant;
 
 /// Presses at known moments.
 #[derive(Debug, Clone, Default)]
@@ -65,7 +69,82 @@ pub struct Block {
 /// Memory reserved or freed by the deck stops the run with an error, as [`crate::guard::forbid`] does.
 /// Panics if the deck still refuses a press at the end of the script, because a press was lost.
 pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
-    todo!()
+    match blocks {
+        Blocks::Same(size) => assert!(*size > 0, "block size must be at least 1"),
+        Blocks::Cycle(sizes) => {
+            assert!(sizes.iter().any(|&size| size > 0), "block cycle must contain at least one non-zero size");
+        }
+    }
+
+    let total = usize::try_from(script.frames).expect("script frames exceed addressable memory");
+    let mut sound = vec![SILENCE; total];
+    let mut recorded_blocks = match blocks {
+        Blocks::Same(size) => Vec::with_capacity(total.div_ceil(*size)),
+        Blocks::Cycle(_) => Vec::new(),
+    };
+    let mut returned = Vec::new();
+    // Hold owned copies up front so handing a press over and putting it back on refusal never allocates.
+    let mut queue: Vec<Option<Stamped>> = script.presses.iter().cloned().map(Some).collect();
+    let mut next_press = 0usize;
+    let mut pos = 0usize;
+    let mut cycle_index = 0usize;
+
+    while pos < total {
+        let requested = match blocks {
+            Blocks::Same(size) => *size,
+            Blocks::Cycle(sizes) => {
+                let size = sizes[cycle_index];
+                cycle_index = (cycle_index + 1) % sizes.len();
+                size
+            }
+        };
+        let len = requested.min(total - pos);
+        let block_end = (pos + len) as u64;
+        let out = &mut sound[pos..pos + len];
+
+        let (status, nanos) = guard::forbid(|| {
+            let start = Instant::now();
+            while next_press < queue.len() {
+                let due = queue[next_press].as_ref().is_some_and(|s| s.at < block_end);
+                if !due {
+                    break;
+                }
+                if let Some(stamped) = queue[next_press].take() {
+                    match deck.press(stamped) {
+                        Ok(()) => next_press += 1,
+                        Err(back) => {
+                            queue[next_press] = Some(back);
+                            break;
+                        }
+                    }
+                }
+            }
+            deck.render(out);
+            let status = deck.status();
+            let nanos = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+            (status, nanos)
+        });
+
+        recorded_blocks.push(Block { frames: len, nanos, status });
+
+        loop {
+            let back = guard::forbid(|| deck.take_back());
+            match back {
+                Some(loaded) => returned.push(loaded),
+                None => break,
+            }
+        }
+
+        pos += len;
+    }
+
+    if let Some(Some(lost)) = queue.get(next_press)
+        && lost.at < script.frames
+    {
+        panic!("deck still refused press at frame {} when the script ended at {}", lost.at, script.frames);
+    }
+
+    Recording { sound, blocks: recorded_blocks, returned }
 }
 
 /// The slowest block of a script.
@@ -82,10 +161,304 @@ pub struct Slowest {
 /// A deck always does the same work in the same block, so what the rest of the computer did at that moment goes away and
 /// what the deck itself needs stays. Then takes the slowest block. `rate` is the output rate.
 pub fn slowest(make: &dyn Fn() -> Box<dyn Deck>, script: &Script, block: usize, rate: u32, times: usize) -> Slowest {
-    todo!()
+    assert!(block > 0, "block size must be at least 1");
+    assert!(rate > 0, "sample rate must be at least 1");
+    assert!(times > 0, "times must be at least 1");
+
+    let blocks = Blocks::Same(block);
+    let mut best: Vec<(usize, u64)> = Vec::new();
+    for _ in 0..times {
+        let mut deck = make();
+        let rec = run(deck.as_mut(), script, &blocks);
+        if best.is_empty() {
+            best = rec.blocks.iter().map(|b| (b.frames, b.nanos)).collect();
+        } else {
+            for (slot, b) in best.iter_mut().zip(&rec.blocks) {
+                slot.1 = slot.1.min(b.nanos);
+            }
+        }
+    }
+
+    let Some((index, &(frames, nanos))) = best.iter().enumerate().max_by_key(|(_, (_, ns))| *ns) else {
+        return Slowest { block: 0, nanos: 0, share: 0.0 };
+    };
+    let deadline_nanos = frames as f64 * 1_000_000_000.0 / f64::from(rate);
+    Slowest { block: index, nanos, share: nanos as f64 / deadline_nanos }
 }
 
 /// Saves a recording to listen to it: a WAV file with 32-bit floats, bit for bit what the deck made.
-pub fn save(sound: &[Frame], rate: u32, path: &Path) -> std::io::Result<()> {
-    todo!()
+pub fn save(sound: &[Frame], rate: u32, path: &Path) -> io::Result<()> {
+    if rate == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "sample rate must be at least 1"));
+    }
+    let byte_rate = rate
+        .checked_mul(8)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "sample rate overflows WAV byte rate"))?;
+    let data_bytes = sound
+        .len()
+        .checked_mul(8)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "recording exceeds 4 GB WAV limit"))?;
+    let riff_size = data_bytes
+        .checked_add(36)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "recording exceeds 4 GB WAV limit"))?;
+
+    let mut out = BufWriter::new(File::create(path)?);
+    out.write_all(b"RIFF")?;
+    out.write_all(&riff_size.to_le_bytes())?;
+    out.write_all(b"WAVE")?;
+    out.write_all(b"fmt ")?;
+    out.write_all(&16u32.to_le_bytes())?;
+    out.write_all(&3u16.to_le_bytes())?;
+    out.write_all(&2u16.to_le_bytes())?;
+    out.write_all(&rate.to_le_bytes())?;
+    out.write_all(&byte_rate.to_le_bytes())?;
+    out.write_all(&8u16.to_le_bytes())?;
+    out.write_all(&32u16.to_le_bytes())?;
+    out.write_all(b"data")?;
+    out.write_all(&data_bytes.to_le_bytes())?;
+    for [left, right] in sound {
+        out.write_all(&left.to_le_bytes())?;
+        out.write_all(&right.to_le_bytes())?;
+    }
+    out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deck_core::{Beats, State, Track};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    struct TestDeck {
+        frame: u64,
+        refuse_left: usize,
+        seen_at: Vec<u64>,
+        seen_block_start: Vec<u64>,
+        returned: [Option<Loaded>; 2],
+        alloc_on_render: bool,
+        slow_block: Option<usize>,
+        blocks_rendered: usize,
+    }
+
+    impl TestDeck {
+        fn new(capacity: usize) -> TestDeck {
+            TestDeck {
+                frame: 0,
+                refuse_left: 0,
+                seen_at: Vec::with_capacity(capacity),
+                seen_block_start: Vec::with_capacity(capacity),
+                returned: [None, None],
+                alloc_on_render: false,
+                slow_block: None,
+                blocks_rendered: 0,
+            }
+        }
+    }
+
+    impl Deck for TestDeck {
+        fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+            if self.refuse_left > 0 {
+                self.refuse_left -= 1;
+                return Err(press);
+            }
+            self.seen_at.push(press.at);
+            self.seen_block_start.push(self.frame);
+            if let Press::Load(loaded) = press.press {
+                for slot in &mut self.returned {
+                    if slot.is_none() {
+                        *slot = Some(loaded);
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn render(&mut self, out: &mut [Frame]) {
+            if self.alloc_on_render {
+                let v = vec![0u8; 64];
+                std::hint::black_box(&v);
+            }
+            if self.slow_block == Some(self.blocks_rendered) {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_millis(2) {
+                    std::hint::spin_loop();
+                }
+            }
+            for (i, slot) in out.iter_mut().enumerate() {
+                let n = (self.frame + i as u64) as f32;
+                *slot = [n, -n];
+            }
+            self.frame += out.len() as u64;
+            self.blocks_rendered += 1;
+        }
+
+        fn status(&self) -> Status {
+            Status { frame: self.frame, state: State::Playing, position: self.frame as f64, ..Status::default() }
+        }
+
+        fn take_back(&mut self) -> Option<Loaded> {
+            for slot in &mut self.returned {
+                if let Some(loaded) = slot.take() {
+                    return Some(loaded);
+                }
+            }
+            None
+        }
+
+        fn set_rate(&mut self, _: u32) {}
+    }
+
+    #[test]
+    fn run_cuts_last_block_and_handles_cycle_with_zero() {
+        let mut deck = TestDeck::new(4);
+        let script = Script::new(10);
+        let rec = run(&mut deck, &script, &Blocks::Cycle(vec![0, 4, 0, 3]));
+        assert_eq!(rec.sound.len(), 10);
+        assert_eq!(rec.blocks.iter().map(|b| b.frames).collect::<Vec<_>>(), vec![0, 4, 0, 3, 0, 3]);
+        assert_eq!(rec.blocks.last().unwrap().status.frame, 10);
+        assert_eq!(rec.sound[9], [9.0, -9.0]);
+    }
+
+    #[test]
+    fn run_retries_refused_press_in_order() {
+        let mut deck = TestDeck::new(4);
+        deck.refuse_left = 1;
+        let script = Script::new(30).press(5, Press::Play).press(6, Press::CueDown).press(22, Press::CueUp);
+        let rec = run(&mut deck, &script, &Blocks::Same(10));
+        assert_eq!(rec.blocks.len(), 3);
+        assert_eq!(deck.seen_at, vec![5, 6, 22]);
+        assert_eq!(deck.seen_block_start, vec![10, 10, 20]);
+    }
+
+    #[test]
+    fn run_panics_when_press_is_still_refused_at_end() {
+        let mut deck = TestDeck::new(4);
+        deck.refuse_left = 10;
+        let script = Script::new(20).press(5, Press::Play);
+        let res = catch_unwind(AssertUnwindSafe(|| run(&mut deck, &script, &Blocks::Same(10))));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn run_keeps_returned_tracks_and_forbids_deck_alloc() {
+        let mut deck = TestDeck::new(4);
+        let track = Track::from_frames(44_100, &[[0.5, -0.5]; 4]);
+        let beats = Arc::new(Beats::default());
+        let loaded1 = Loaded { track: track.clone(), beats: beats.clone() };
+        let loaded2 = Loaded { track, beats };
+        let script = Script::new(16).press(0, Press::Load(loaded1)).press(2, Press::Load(loaded2));
+        let rec = run(&mut deck, &script, &Blocks::Same(8));
+        assert_eq!(rec.returned.len(), 2);
+
+        let mut bad_deck = TestDeck::new(0);
+        bad_deck.alloc_on_render = true;
+        let res = catch_unwind(AssertUnwindSafe(|| run(&mut bad_deck, &Script::new(8), &Blocks::Same(8))));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn slowest_finds_slow_block() {
+        let script = Script::new(256 * 4);
+        let result = slowest(
+            &|| {
+                let mut d = TestDeck::new(0);
+                d.slow_block = Some(2);
+                Box::new(d)
+            },
+            &script,
+            256,
+            44_100,
+            2,
+        );
+        assert_eq!(result.block, 2);
+        assert!(result.nanos >= 1_500_000, "got {} ns", result.nanos);
+        let deadline_ns = 256.0 * 1e9 / 44_100.0;
+        assert!((result.share - result.nanos as f64 / deadline_ns).abs() < 1e-9);
+    }
+
+    #[test]
+    fn save_writes_exact_ieee_float_wav() {
+        let sound = vec![[0.25f32, -0.5], [1.0, -1.0], [f32::from_bits(0x3e2a_aaab), 0.0]];
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("deck-bench-test-{nonce}.wav"));
+        save(&sound, 48_000, &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(bytes.len(), 44 + sound.len() * 8);
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 36 + (sound.len() * 8) as u32);
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(&bytes[12..16], b"fmt ");
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 16);
+        assert_eq!(u16::from_le_bytes(bytes[20..22].try_into().unwrap()), 3);
+        assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 48_000);
+        assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 48_000 * 8);
+        assert_eq!(u16::from_le_bytes(bytes[32..34].try_into().unwrap()), 8);
+        assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()), 32);
+        assert_eq!(&bytes[36..40], b"data");
+        assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), (sound.len() * 8) as u32);
+
+        for (i, [l, r]) in sound.iter().enumerate() {
+            let off = 44 + i * 8;
+            let got_l = f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+            let got_r = f32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap());
+            assert_eq!(got_l.to_bits(), l.to_bits());
+            assert_eq!(got_r.to_bits(), r.to_bits());
+        }
+    }
+
+    #[test]
+    fn run_rejects_zero_block_sizes_and_handles_empty_script() {
+        let mut deck = TestDeck::new(0);
+        let empty = run(&mut deck, &Script::new(0), &Blocks::Same(64));
+        assert!(empty.sound.is_empty());
+        assert!(empty.blocks.is_empty());
+
+        let zero_same = catch_unwind(AssertUnwindSafe(|| run(&mut deck, &Script::new(8), &Blocks::Same(0))));
+        assert!(zero_same.is_err());
+
+        let zero_cycle = catch_unwind(AssertUnwindSafe(|| run(&mut deck, &Script::new(8), &Blocks::Cycle(vec![0, 0]))));
+        assert!(zero_cycle.is_err());
+    }
+
+    #[test]
+    fn run_ignores_presses_at_or_after_script_end() {
+        let mut deck = TestDeck::new(4);
+        let script = Script::new(16).press(4, Press::Play).press(16, Press::CueDown).press(30, Press::CueUp);
+        let rec = run(&mut deck, &script, &Blocks::Same(8));
+        assert_eq!(rec.sound.len(), 16);
+        assert_eq!(deck.seen_at, vec![4]);
+    }
+
+    #[test]
+    fn run_forbids_allocation_in_take_back() {
+        struct BadTakeBack;
+        impl Deck for BadTakeBack {
+            fn press(&mut self, _: Stamped) -> Result<(), Stamped> {
+                Ok(())
+            }
+            fn render(&mut self, out: &mut [Frame]) {
+                out.fill(SILENCE);
+            }
+            fn status(&self) -> Status {
+                Status::default()
+            }
+            fn take_back(&mut self) -> Option<Loaded> {
+                let v = vec![0u8; 32];
+                std::hint::black_box(&v);
+                None
+            }
+            fn set_rate(&mut self, _: u32) {}
+        }
+
+        let mut deck = BadTakeBack;
+        let res = catch_unwind(AssertUnwindSafe(|| run(&mut deck, &Script::new(8), &Blocks::Same(8))));
+        assert!(res.is_err());
+    }
 }
