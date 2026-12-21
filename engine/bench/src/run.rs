@@ -5,6 +5,7 @@ use deck_core::{Deck, Frame, Loaded, Press, SILENCE, Stamped, Status};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Presses at known moments.
@@ -66,7 +67,8 @@ pub struct Block {
 ///
 /// Each press is handed over just before the block that contains its `at`, the way a sound card's callback would do it.
 /// A press that the deck gives back is offered again before the next block, and the presses after it wait their turn.
-/// Memory reserved or freed by the deck stops the run with an error, as [`crate::guard::forbid`] does.
+/// Memory reserved or freed by the deck stops the run with an error, as [`crate::guard::forbid`] does. That includes a
+/// track the deck drops instead of giving it back: the deck gets its own copy of the beats, and the same track.
 /// Panics if the deck still refuses a press at the end of the script, because a press was lost.
 pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
     match blocks {
@@ -84,7 +86,7 @@ pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
     };
     let mut returned = Vec::new();
     // Hold owned copies up front so handing a press over and putting it back on refusal never allocates.
-    let mut queue: Vec<Option<Stamped>> = script.presses.iter().cloned().map(Some).collect();
+    let mut queue: Vec<Option<Stamped>> = script.presses.iter().map(|s| Some(sole_owner(s))).collect();
     let mut next_press = 0usize;
     let mut pos = 0usize;
     let mut cycle_index = 0usize;
@@ -145,6 +147,16 @@ pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
     }
 
     Recording { sound, blocks: recorded_blocks, returned }
+}
+
+/// The script keeps its tracks, so a deck that drops one instead of giving it back would free nothing and go unnoticed.
+/// With its own copy of the beats, the deck holds the last one, and dropping it is caught.
+fn sole_owner(stamped: &Stamped) -> Stamped {
+    let mut stamped = stamped.clone();
+    if let Press::Load(loaded) = &mut stamped.press {
+        loaded.beats = Arc::new((*loaded.beats).clone());
+    }
+    stamped
 }
 
 /// The slowest block of a script.

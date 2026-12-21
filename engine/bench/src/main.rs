@@ -68,7 +68,8 @@ impl Fixtures {
     fn build() -> Fixtures {
         let r = u64::from(RATE);
 
-        let low_frames = tracks::low_notes(RATE, (r * 3) as usize);
+        // Longer than the script, so a deck that plays too fast doesn't run past the end.
+        let low_frames = tracks::low_notes(RATE, (r * 4) as usize);
         let low_ref_db = measure::click(&low_frames, RATE).db;
         let low_track = Track::from_frames(RATE, &low_frames);
         // Non-harmonic jump distances avoid landing in phase with integer-Hz low notes on a hard cut.
