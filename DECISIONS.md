@@ -21,13 +21,15 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-21 | Key lock and scratching with the wheel are in version 1. Sync comes later | The owner wants both on the player. The sound engine has to handle them from chapter 2, and the wheel has to feel a hand on it in chapter 7 |
 | 2026-12-21 | The mixer has a filter and effects (echo, reverb) in version 1 | The owner wants both on the mixer |
 | 2026-12-21 | No crossfader in version 1 | The owner has no strong wish for one, and the two channel sliders already do a transition |
+| 2026-12-21 | Tracks are prepared in our own Mac app: BPM, beat lines, first beat and waveform. The results go on the USB stick with the music | Beat This! takes about 7 seconds for a 7-minute track on a MacBook Pro M4 (scaled from published figures), against 1 to 3 minutes estimated on a Raspberry Pi 5. Mistakes can be fixed at home, before playing |
+| 2026-12-21 | For a track that was never prepared, the player finds the tempo and the beat lines, and leaves the first beat to you | Loops only need the beat lines. Beat This! can't skip the first beat to save time: it finds beats and first beats in the same calculation |
 
 ## Still open
 
 | Question | Decided in chapter |
 |---|---|
 | Our own sound engine in Rust (the current favourite), a modified OpenDeck or a modified Mixxx? | 2 |
-| Prepare tracks with our own tool, or read what Rekordbox exports? | 3 |
+| Which light beat finder runs on the player? | 3 |
 | Which screen, and what size? | 4 and 5 |
 | Which sound card? | 5 |
 | Which chip reads the buttons? | 6 |

@@ -6,13 +6,13 @@ From nothing to a finished set of decks: two players and a mixer that play witho
 
 ## Stage 1: The software
 
-We build it on a Mac because mistakes are cheap to fix there. The Mac is only the workbench. In chapter 5 the same program moves into the player.
+We build it on a Mac because mistakes are cheap to fix there. In chapter 5 the program that plays music moves into the real player. One small app stays on the Mac: the one that prepares your tracks.
 
 | Chapter | You need to know | We do | Finished when |
 |---|---|---|---|
 | 1. What the deck does | What each box does during a transition | List the functions that really get used | We agree on a one-page list for version 1 |
 | 2. The sound engine | How a file becomes sound | Play, jump, cue, loops, tempo | You play for 30 minutes from the keyboard with no glitch |
-| 3. The music library | BPM, beat grid, waveform | Read a USB stick, analyse and search tracks | You find any of your tracks fast, and the grid lands on the kick |
+| 3. The music library | BPM, beat grid, waveform | Analyse tracks in a small Mac app, then read and search them from a USB stick | You find any of your tracks fast, and the grid lands on the kick |
 | 4. The screen | What you need to see while playing | Design the waveform and search screens | You search during a track and get back to the waveform in one move |
 
 **You end up with:** a complete software player.

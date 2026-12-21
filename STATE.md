@@ -9,11 +9,11 @@ Read [the lesson](chapters/02-the-sound-engine/README.md) and choose [whose engi
 ## Waiting for the owner
 
 - The engine: our own (advised), OpenDeck or Mixxx.
-- Preparing tracks at home, or not. This can wait for chapter 3.
 
 ## Last things done
 
 - Wrote the lesson of chapter 2, with an engine you can play.
+- Decided to prepare tracks in our own Mac app. The player finds only the beat lines when a track was not prepared.
 - Put key lock, scratching, filter and effects in version 1, and left sync and the crossfader for later.
 - Tried a beat finder on ten songs and chose it as the first candidate for chapter 3.
 - Chose loops with quantize for version 1, and left hot cues for later.
