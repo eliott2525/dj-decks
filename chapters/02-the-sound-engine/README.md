@@ -66,7 +66,7 @@ There are three ways to get one. All three can scratch, loop and lock the key.
 | The hard part | Clean key lock, natural scratching and no glitch | Replacing its CDJ screens and habits with ours | Cutting a four-deck program down to one player |
 | Licence | Ours stays MIT | If we share it, it must be GPL: whoever gets the program can also get its code and reuse it under the same terms | GPL too |
 
-**My advice: write our own.** The reading part is small, as you just saw. The two hard parts already exist as free libraries that work with our licence: [Symphonia](https://github.com/pdeljanov/Symphonia) decodes the files, and [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) does key lock. We can test it early, and every part will be one you understand.
+**We chose to write our own**, and to study how Mixxx solves each problem without copying its code. The reading part is small, as you just saw. The two hard parts already exist as free libraries that work with our licence: [Symphonia](https://github.com/pdeljanov/Symphonia) decodes the files, and [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) does key lock. We can test it early, and every part will be one you understand.
 
 The risk is the wheel: scratching that feels natural takes many tries. If our engine can't pass the test below, we start from OpenDeck, which already runs on the computer we chose.
 

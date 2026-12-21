@@ -4,14 +4,15 @@
 
 ## Next step
 
-Read [the lesson](chapters/02-the-sound-engine/README.md) and choose [whose engine we use](chapters/02-the-sound-engine/README.md#the-decision-whose-engine). Then we build it.
+Build our own sound engine, in Rust. First step: one of the owner's tracks plays on the Mac, with Play and Cue on the keyboard.
 
 ## Waiting for the owner
 
-- The engine: our own (advised), OpenDeck or Mixxx.
+- How we organise the work on the engine.
 
 ## Last things done
 
+- Chose to write our own engine, learning from Mixxx.
 - Wrote the lesson of chapter 2, with an engine you can play.
 - Decided to prepare tracks in our own Mac app. The player finds only the beat lines when a track was not prepared.
 - Put key lock, scratching, filter and effects in version 1, and left sync and the crossfader for later.
