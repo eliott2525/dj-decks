@@ -1,0 +1,36 @@
+name: Engine
+on:
+  push:
+    branches: [main]
+    paths: [engine/**, .github/workflows/engine.yml]
+  pull_request:
+    paths: [engine/**, .github/workflows/engine.yml]
+permissions:
+  contents: read
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, on: ubuntu-24.04 }
+          # The Raspberry Pi 5 has the same kind of processor. This proves the results, not the speed.
+          - { name: Linux ARM, on: ubuntu-24.04-arm }
+          - { name: Mac, on: macos-latest }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt && rustup default 1.100.1
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast
+      # These machines are shared, so the times they give mean nothing.
+      - run: cargo run --locked --release -p deck-bench -- --skip-time

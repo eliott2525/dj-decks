@@ -1,0 +1,55 @@
+use crate::{Frame, Loaded, Stamped};
+
+/// Turns presses into sound. The real engine is one, and the bench has pretend ones with faults.
+///
+/// All methods except [`Deck::set_rate`] run inside the sound card's deadline: no memory reserved or freed, no lock,
+/// no file, no system call, no panic.
+///
+/// The sound depends only on the presses and their stamps. It never depends on how the output is cut into blocks.
+pub trait Deck: Send {
+    /// Hands over a press. Presses take effect in the order they were handed over, never one before an earlier one.
+    /// When the deck has no room left, it gives the press back, and the caller tries again after the next block.
+    fn press(&mut self, press: Stamped) -> Result<(), Stamped>;
+
+    /// Makes the next `out.len()` output frames. `out` can have any length, including 0, and any content.
+    fn render(&mut self, out: &mut [Frame]);
+
+    /// Where the deck stands, just before the next output frame.
+    fn status(&self) -> Status;
+
+    /// A track the deck doesn't need any more, to be freed on another thread. Call it after each block.
+    fn take_back(&mut self) -> Option<Loaded>;
+
+    /// The sound card now runs at another rate. Never called during a block, so it may reserve memory.
+    /// The track, the position and the buttons stay as they were.
+    fn set_rate(&mut self, rate: u32);
+}
+
+/// What the deck is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum State {
+    /// No track.
+    #[default]
+    Empty,
+    /// Silent, waiting at a position.
+    Paused,
+    /// Playing.
+    Playing,
+    /// Playing only while Cue is held.
+    Previewing,
+}
+
+/// What the deck tells the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Status {
+    /// The next output frame to be made.
+    pub frame: u64,
+    pub state: State,
+    /// The track frame that belongs to `frame`. Between 0 and the length of the track.
+    pub position: f64,
+    /// The cue point, in track frames.
+    pub cue: u64,
+    pub quantize: bool,
+    /// Output frames that were silent because the track wasn't decoded that far. Counted since the deck was made.
+    pub missing: u64,
+}

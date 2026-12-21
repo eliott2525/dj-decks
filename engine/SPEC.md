@@ -115,6 +115,10 @@ The bench measures all of these on every change. The targets are a starting poin
 | Memory | Everything except the track itself | Below 20 MB |
 | Time to first sound | From opening a 7-minute MP3 to a track that can play | Below 0.24 s, OpenDeck's own figure on a desktop computer |
 
+**One command runs the bench:** `cargo run --release -p deck-bench`, in the `engine` folder. It is the same on the server, on the Mac and on a Raspberry Pi, so we can use it the day we have one.
+
+**Three kinds of machine check every change on GitHub:** Linux on a normal processor, Linux on an ARM one (the kind in the Raspberry Pi 5) and a Mac. They prove that the results are right everywhere. They say nothing about speed on a Raspberry Pi, which waits for a real one.
+
 Time and memory are measured on one quiet machine, never on GitHub's. The results of the last accepted version are kept in `engine/bench/baseline.json`. A change that makes a number worse says so, and says why it is worth it.
 
 ### Edge cases
@@ -167,27 +171,38 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 
 | Role | Model | Job |
 |---|---|---|
-| Coordinator | Claude Opus 5.6, extra high effort | Writes the interface, splits the work, merges, runs the checks, reports to the owner |
-| Builders | Opus 5.6, Astra 6.3 or Gemini Neon, high effort | Each owns its own files. `core` has one builder at a time |
+| Coordinator | Claude Opus 5.6, extra high effort | Writes the interface, splits the work, merges, runs the checks, fixes small findings, reports to the owner |
+| Reader | Gemini Neon | Reads how Mixxx and OpenDeck solve the problems of the step, and writes a note. Writes no code or tests in that step |
+| Builders | Mostly Gemini Neon, high effort | Each owns its own files. `core` has one builder at a time |
 | Test writers | A different model from the builder of that part | Write tests from this file and the interface, **without reading the engine's code** |
-| Breakers | At least two for each step, from different companies, neither of them the builder | Try to make it fail. A problem counts when a test or a script shows it |
+| Breakers | Two for each step, from different companies, neither of them the builder. Mainly Astra 6.3 and Opus 5.6 | Try to make it fail. A problem counts when a test or a script shows it |
 | Speed | Several models try the same part separately | The bench picks the winner. Only after the part is correct |
 
-**How many:** as many as there are independent jobs. Expect 5 to 10 at once, and never more than 15. Two agents never edit the same file.
+**How many:** for a whole step, reviewers included, at most 2 Opus 5.6, 2 Astra 6.3 and 5 Gemini Neon. The coordinator isn't counted. Use fewer when there isn't enough independent work, and ask the owner before going above. Two agents never edit the same file.
 
 **One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. The coordinator owns the full test run.
 
 ### The loop for each step
 
-1. The coordinator writes the interface and splits the step into jobs. The interface compiles before anyone else starts.
-2. Builders and test writers work at the same time, apart from each other.
-3. The coordinator puts the parts together and runs everything.
-4. Breakers attack. What they find becomes a test first, then a fix.
-5. New breakers, who haven't seen the first round, attack the fixed version. Repeat until a round finds nothing serious. After three rounds, stop and tell the owner what remains.
-6. One pull request for the step, with the numbers before and after.
-7. The owner tries it. Their ear decides over the numbers.
+1. The reader looks at how Mixxx and OpenDeck do it, as described below. The coordinator checks the note and adds what is useful to [What we already know](#what-we-already-know).
+2. The coordinator writes the interface and splits the step into jobs. The interface compiles before anyone else starts.
+3. Builders and test writers work at the same time, apart from each other.
+4. The coordinator puts the parts together and runs everything.
+5. Breakers attack. What they find becomes a test first, then a fix.
+6. The same breakers attack the fixed version. Repeat until a round finds nothing serious. After three rounds, stop and tell the owner what remains.
+7. One pull request for the step, with the numbers before and after, and a short list: what we took from each project, what we did differently, and why.
+8. The owner tries it. Their ear decides over the numbers.
 
 **Serious means:** a click, a wrong beat, a wrong position, a crash, a late block, a lost press, or a rule of this file broken. Style is not serious.
+
+### Learning from Mixxx and OpenDeck
+
+Before we decide our own design, in every step, one agent reads how both projects do it: [Mixxx](https://github.com/mixxxdj/mixxx/tree/1a41440) and [OpenDeck](https://github.com/audiodestrukt/freedj-3000/tree/38a68a0). It writes a short note in `engine/notes/`.
+
+- **The whole before the details.** How the parts are split, what runs inside the sound card's deadline, how the track is read, how a press reaches the engine. Then how each problem of the step is solved, and which edge cases the code and the tests cover.
+- **Neither is right by default.** For each idea, the note says: take it, adapt it or leave it, and why. It looks for what they do badly, their known bugs and workarounds, and what is only there because of their age or because they do more than we need.
+- **The bench decides** when their way and ours both look reasonable. Our targets stay the ones of this file.
+- **No code crosses over.** Both projects are GPL and ours is MIT. The note describes ideas and behaviour in plain words, with links to the source: no code, no translated code, no copied tests. The reader writes no engine code or tests in that step. Builders and test writers work from the note, without opening either project's source.
 
 ### What an agent's brief contains
 
