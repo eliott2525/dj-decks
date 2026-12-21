@@ -175,8 +175,12 @@ impl EdgeExtender {
     fn extend_left_with_residual(&self, samples: &[f64]) -> (Vec<f64>, f64) {
         let p = 2 * self.harmonics + 1;
         if self.harmonics == 0 || self.fit_len == 0 {
-            let fill = samples.first().copied().unwrap_or(0.0);
-            return (vec![fill; self.pad_len], 0.0);
+            // Too short to fit a note: go on in a straight line, so that nothing bends at the edge.
+            let (Some(&first), Some(&last)) = (samples.first(), samples.get(self.fit_len.max(1) - 1)) else {
+                return (vec![0.0; self.pad_len], 0.0);
+            };
+            let slope = (last - first) / (self.fit_len.max(2) - 1) as f64;
+            return ((0..self.pad_len).map(|i| first - slope * (self.pad_len - i) as f64).collect(), 0.0);
         }
         let mut aty = vec![0.0_f64; p];
         for (i, &val) in samples[..self.fit_len].iter().enumerate() {

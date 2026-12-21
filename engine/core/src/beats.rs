@@ -1,3 +1,5 @@
+use crate::MAX_FRAMES;
+
 /// Where the beats are, in track frames, from first to last. A steady tempo is a list with equal gaps.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Beats(Box<[f64]>);
@@ -12,13 +14,22 @@ impl Beats {
     }
 
     /// Equal gaps over the whole track. `first` is the time of any beat, in seconds: the list also goes back from it
-    /// to the start of the track. Empty when `bpm` isn't between 1 and 1000 or `first` isn't finite.
+    /// to the start of the track. Empty when `bpm` isn't between 1 and 1000, when `first` isn't finite, or when the beats
+    /// would be less than 100 frames apart. Stops at [`MAX_FRAMES`].
     pub fn steady(bpm: f64, first: f64, rate: u32, frames: u64) -> Beats {
         if !(1.0..=1000.0).contains(&bpm) || !first.is_finite() {
             return Beats::default();
         }
         let gap = 60.0 / bpm * f64::from(rate);
-        let start = (first * f64::from(rate)).rem_euclid(gap);
+        if gap < 100.0 {
+            return Beats::default();
+        }
+        let mut start = (first * f64::from(rate)).rem_euclid(gap);
+        // Rounding can turn a beat at 0 into one just before 0, which would come out as a whole gap.
+        if gap - start < 1e-3 {
+            start = 0.0;
+        }
+        let frames = frames.min(MAX_FRAMES);
         // Each place is calculated from the start, so rounding errors don't add up.
         let count = ((frames as f64 - start) / gap).floor() + 1.0;
         Beats::new((0..count.max(0.0) as u64).map(|i| start + i as f64 * gap))

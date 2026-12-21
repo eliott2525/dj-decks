@@ -235,7 +235,8 @@ fn what_is_already_in_the_output_does_not_matter() {
 fn after_the_end_of_the_track_there_is_silence() {
     for fault in [Fault::None, Fault::Click, Fault::Late(1.0), Fault::Pitch(1.3), Fault::Slow(0.1)] {
         let sound = play(44_100, &places(0, 1000), &[], fault, 3000);
-        assert!(sound[1010..].iter().all(|f| *f == SILENCE), "{fault:?}");
+        // Reading between two frames needs a filter, which goes on for a few frames after the end.
+        assert!(sound[1050..].iter().all(|f| *f == SILENCE), "{fault:?}");
     }
 }
 
@@ -248,7 +249,7 @@ fn a_jump_to_the_start_of_the_track_is_exact() {
 }
 
 #[test]
-fn it_ignores_every_press_and_gives_no_track_back() {
+fn it_ignores_every_press_and_gives_the_track_back() {
     let track = places(0, 20_000);
     let other = Loaded { track: Track::from_frames(44_100, &[SILENCE; 10]), beats: Arc::new(Beats::default()) };
     let script = Script::new(10_000)
@@ -259,7 +260,7 @@ fn it_ignores_every_press_and_gives_no_track_back() {
         .press(4000, Press::Quantize(true));
     let recording = run(&mut deck(44_100, &track, &[], Fault::None), &script, &Blocks::Same(256));
     assert!(recording.sound == track[..10_000]);
-    assert!(recording.returned.is_empty());
+    assert_eq!(recording.returned.len(), 1);
     let mut deck = deck(44_100, &track, &[], Fault::None);
     assert!(deck.press(Stamped { press: Press::Play, at: 0, heard: 0 }).is_ok());
     assert!(deck.take_back().is_none());

@@ -1,6 +1,6 @@
 //! Small decks that are right, or wrong in one known way. They test the bench, not the engine.
 
-use deck_core::{Deck, Frame, Loaded, SILENCE, Stamped, State, Status, Track};
+use deck_core::{Deck, Frame, Loaded, Press, SILENCE, Stamped, State, Status, Track};
 use std::f64::consts::PI;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,7 +31,8 @@ struct Segment {
     after_first_jump: bool,
 }
 
-/// Plays one track from output frame 0, and jumps where it is told to. It ignores every press.
+/// Plays one track from output frame 0, and jumps where it is told to. It ignores every press, and gives every track
+/// back at once.
 ///
 /// It is written to be obviously right and not to be fast or complete: the real engine must not be built on it.
 #[derive(Debug)]
@@ -50,6 +51,7 @@ pub struct Pretend {
     frame: u64,
     seg_index: usize,
     missing: u64,
+    unwanted: Option<Loaded>,
 }
 
 impl Pretend {
@@ -110,6 +112,7 @@ impl Pretend {
             frame: 0,
             seg_index: 0,
             missing: 0,
+            unwanted: None,
         }
     }
 
@@ -207,7 +210,16 @@ fn build_blend_curve(len: usize) -> Vec<f64> {
 }
 
 impl Deck for Pretend {
-    fn press(&mut self, _: Stamped) -> Result<(), Stamped> {
+    fn press(&mut self, stamped: Stamped) -> Result<(), Stamped> {
+        if !matches!(stamped.press, Press::Load(_)) {
+            return Ok(());
+        }
+        if self.unwanted.is_some() {
+            return Err(stamped);
+        }
+        if let Press::Load(loaded) = stamped.press {
+            self.unwanted = Some(loaded);
+        }
         Ok(())
     }
 
@@ -274,7 +286,7 @@ impl Deck for Pretend {
     }
 
     fn take_back(&mut self) -> Option<Loaded> {
-        None
+        self.unwanted.take()
     }
 
     fn set_rate(&mut self, _: u32) {}

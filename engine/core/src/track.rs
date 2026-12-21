@@ -52,6 +52,7 @@ impl Track {
         let (writer, track) = Track::new(rate, None);
         let shared: Vec<Arc<[Frame]>> = piece.as_chunks::<CHUNK>().0.iter().map(|c| clean(c)).collect();
         let mut decoded = 0;
+        let times = if shared.is_empty() { 0 } else { times };
         for (slot, chunk) in track.chunks.iter().zip((0..times).flat_map(|_| &shared)) {
             let _ = slot.set(chunk.clone());
             decoded += CHUNK as u64;

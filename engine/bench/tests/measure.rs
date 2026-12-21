@@ -84,7 +84,8 @@ fn a_blend_belongs_to_no_run() {
 #[test]
 fn a_track_that_was_changed_is_no_run() {
     let track = places(5000, 1000);
-    let changes: [(&str, fn(Frame) -> Frame); 4] = [
+    type Change = fn(Frame) -> Frame;
+    let changes: [(&str, Change); 4] = [
         ("swapped", |[l, r]| [r, l]),
         ("quieter", |f| f.map(|n| n / 2.0)),
         ("only left", |[l, _]| [l, 0.0]),
