@@ -18,12 +18,14 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-21 | Loops with quantize are essential, with their own buttons on the player. Hot cues are left out of version 1 | Loops are the function the owner relies on most, and both ends must land on a beat. Hot cues are not used |
 | 2026-12-21 | Correct beat lines and a correct first beat matter more than any other result of the analysis | A wrong first beat is the worst fault to discover while mixing |
 | 2026-12-21 | [Beat This!](https://github.com/CPJKU/beat_this) is the first beat finder we try, followed by our own step that lines the beats up on the kick | It is open source and finds the first beat. On 9 songs with a steady tempo it found one steady grid each, but its raw beats were up to 21 ms off the kick. Chapter 3 tests it on full tracks, chapter 5 on the Raspberry Pi |
+| 2026-12-21 | Key lock and scratching with the wheel are in version 1. Sync comes later | The owner wants both on the player. The sound engine has to handle them from chapter 2, and the wheel has to feel a hand on it in chapter 7 |
+| 2026-12-21 | The mixer has a filter and effects (echo, reverb) in version 1 | The owner wants both on the mixer |
 
 ## Still open
 
 | Question | Decided in chapter |
 |---|---|
-| Which functions are in version 1? | 1 |
+| Does the mixer have a crossfader? It is the last function to choose for version 1 | 1 |
 | Our own sound engine in Rust (the current favourite) or a modified Mixxx? | 2 |
 | Prepare tracks with our own tool, or read what Rekordbox exports? | 3 |
 | Which screen, and what size? | 4 and 5 |

@@ -22,7 +22,7 @@ This is why we can build three separate boxes. If player B freezes, player A sti
 
 ## The list for version 1
 
-This is a draft. **Yes** means a transition is impossible or painful without it. **Your call** depends on how you play. **Later** means after version 1.
+This is a draft. **Yes** means it is in version 1, because a transition needs it or because we chose it. **Your call** depends on how you play. **Later** means after version 1.
 
 | On each player | What it does | Version 1 |
 |---|---|---|
@@ -36,9 +36,9 @@ This is a draft. **Yes** means a transition is impossible or painful without it.
 | Loop | Press once for the start, once for the end, and that part repeats | Yes |
 | Quantize | Move the start and end of a loop onto the nearest beat, so it repeats cleanly | Yes |
 | Fix the first beat | Correct the beat lines by hand when the analysis got them wrong | Yes |
-| Key lock | Change the speed without changing the pitch | Your call |
-| Sync | Let the player match the speeds for you | Your call |
-| Wheel, to scratch | Move the sound by hand, like a record | Your call |
+| Key lock | Change the speed without changing the pitch | Yes |
+| Wheel, to scratch | Move the sound by hand, like a record | Yes |
+| Sync | Let the player match the speeds for you | Later |
 | Hot cues | Jump to saved points in the track | Later |
 
 | On the mixer | What it does | Version 1 |
@@ -48,9 +48,9 @@ This is a draft. **Yes** means a transition is impossible or painful without it.
 | Headphones button on each channel | Choose what you hear in private | Yes |
 | Headphones blend and volume | Hear the next track over what the room hears | Yes |
 | Main volume and level lights | Set the room volume and see if it's too loud | Yes |
-| Filter | Fade a track by removing its bass or treble | Your call |
+| Filter | Fade a track by removing its bass or treble | Yes |
+| Effects | Echo, reverb | Yes |
 | Crossfader | Slide from one player to the other in one move | Your call |
-| Effects | Echo, reverb | Your call |
 
 Leaving something out of version 1 doesn't rule it out for later. It keeps the first player small enough to finish.
 
