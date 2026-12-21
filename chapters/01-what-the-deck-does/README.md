@@ -56,4 +56,4 @@ Leaving something out of version 1 doesn't rule it out for later. It keeps the f
 
 ## This chapter is finished
 
-The test was to agree on a one-page list for version 1, and this is the list. Next, [chapter 2](../../ROADMAP.md) turns the player's half into a program that makes sound.
+The test was to agree on a one-page list for version 1, and this is the list. Next, [chapter 2](../02-the-sound-engine/README.md) turns the player's half into a program that makes sound.

@@ -1,0 +1,336 @@
+<figure class="rig" aria-label="A sound engine you can use">
+<style>
+.rig{margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.4vw,26px);user-select:none;-webkit-user-select:none}
+.rig .say{margin:0 0 16px;font-size:1.12rem;font-weight:700;line-height:1.4;min-height:2.8em;max-width:46em}
+.rig canvas{display:block;width:100%;background:#23292c;border-radius:8px}
+.rig .track{height:132px}
+.rig .numbers{height:172px}
+.rig .label{margin:14px 0 6px;font-size:.86rem;line-height:1.45}
+.rig .label i{display:inline-block;width:11px;height:11px;border-radius:50%;border:3px solid #f3ab17;background:#23292c;vertical-align:-1px;margin:0 2px}
+.rig .facts{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:14px 0}
+.rig .facts div{display:grid;gap:2px}
+.rig .facts span{font-size:.86rem}
+.rig .facts b{font-size:1.05rem;font-variant-numeric:tabular-nums}
+.rig .panel{display:grid;grid-template-columns:auto 1fr auto auto;gap:20px 28px;align-items:center;background:#d5d9da;border:1px solid #a9b1b4;border-radius:14px;padding:16px 18px}
+.rig button{font:inherit;cursor:pointer;color:#23292c}
+.rig .round{display:flex;gap:16px}
+.rig .round button{width:66px;height:66px;border-radius:50%;border:3px solid #8b9498;background:#eef0f0;font-weight:700;font-size:.86rem;padding:0}
+.rig .play[aria-pressed=true]{border-color:#12934c;box-shadow:0 0 0 4px #12934c33}
+.rig .cue{border-color:#c98600!important}
+.rig .keys{display:grid;grid-template-columns:repeat(2,minmax(0,11em));gap:10px}
+.rig .keys button{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 12px;font-size:.9rem;min-height:42px}
+.rig .keys button:disabled{color:#5f696d;border-color:#a9b1b4;cursor:default}
+.rig .keys button[aria-pressed=true]{background:#f3ab17;border-color:#a87200}
+.rig .wheel{width:148px;aspect-ratio:1;border-radius:50%;border:3px solid #2558d6;background:#c3c9cb;position:relative;padding:0;display:block;touch-action:none;cursor:grab}
+.rig .wheel:active{cursor:grabbing}
+.rig .wheel::before{content:"";position:absolute;inset:13%;border-radius:50%;background:#e6e9e9;border:1px solid #a9b1b4}
+.rig .wheel i{position:absolute;inset:0;display:block}
+.rig .wheel i::after{content:"";position:absolute;left:calc(50% - 9%);top:19%;width:18%;aspect-ratio:1;border-radius:50%;background:#c3c9cb;border:1px solid #a9b1b4;box-sizing:border-box}
+.rig .tempo{display:grid;justify-items:center;gap:2px;font-size:.86rem}
+.rig .tempo input{writing-mode:vertical-lr;width:30px;height:112px;margin:0;accent-color:#2558d6;cursor:pointer}
+.rig :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
+@media (max-width:900px){.rig .panel{grid-template-columns:1fr auto}.rig .keys{grid-column:1/-1;grid-row:2;grid-template-columns:1fr 1fr}.rig .round{grid-row:1;grid-column:1/-1}.rig .wheel{justify-self:center}}
+@media (max-width:760px){.rig .say{min-height:5.6em;font-size:1.02rem}.rig .facts{gap:8px}.rig .facts b{font-size:.92rem}.rig .track{height:112px}}
+</style>
+<p class="say" aria-live="polite">Press Play.</p>
+<canvas class="track" aria-hidden="true"></canvas>
+<p class="label">The numbers around the white line, very close up. Each blue dot is one number of the track. The rings <i></i> are the next places the engine reads.</p>
+<canvas class="numbers" aria-hidden="true"></canvas>
+<div class="facts">
+  <div><span>Now reading number</span><b data-pos>0</b></div>
+  <div><span>Size of one step</span><b data-step>0</b></div>
+  <div><span>Notes sound</span><b data-pitch>silent</b></div>
+</div>
+<div class="panel">
+  <div class="round"><button class="cue" data-cue>Cue</button><button class="play" data-play aria-pressed="false">Play</button></div>
+  <div class="keys">
+    <button data-in aria-pressed="false">Loop in</button><button data-out aria-pressed="false">Loop out</button>
+    <button data-quantize aria-pressed="true">Quantize</button><button data-lock aria-pressed="false">Key lock</button>
+    <button data-late>Be late once</button>
+  </div>
+  <button class="wheel" aria-label="Wheel. Drag it, or use the left and right arrow keys, to move the sound by hand"><i></i></button>
+  <label class="tempo"><span>slower</span><input type="range" min="-16" max="16" step="0.5" value="0" aria-label="Tempo, in percent"><span>faster</span><b data-tempo>0.0%</b></label>
+</div>
+<script type="module">
+const rig = document.querySelector('.rig'), $ = (q) => rig.querySelector(q)
+const RATE = 44100, BPM = 124, BEAT = RATE * 60 / BPM, BARS = 32, TURN = RATE * 1.8
+const LENGTH = Math.round(BARS * 4 * BEAT)
+
+// The track. Real players decode a file into this list. Here we calculate every number.
+function makeTrack() {
+  const list = new Float32Array(LENGTH), tau = 2 * Math.PI
+  const sound = (seconds, f) => Float32Array.from({ length: Math.round(seconds * RATE) }, (_, i) => f(i / RATE))
+  const add = (what, sixteenth, level) => { const at = Math.round(sixteenth * BEAT / 4); for (let i = 0; i < what.length && at + i < LENGTH; i++) list[at + i] += what[i] * level }
+  const kick = sound(.3, (t) => Math.sin(tau * (48 * t + 5.2 * (1 - Math.exp(-t * 32)))) * Math.exp(-t * 11) * Math.min(1, (.3 - t) * 40))
+  const hat = sound(.06, (t) => (Math.random() * 2 - 1) * Math.exp(-t * 70))
+  const clap = sound(.16, (t) => (Math.random() * 2 - 1) * Math.exp(-t * 26))
+  const tone = (hz, seconds, fall, parts) => sound(seconds, (t) => { let v = 0; for (let n = 1; n <= parts; n++) v += Math.sin(tau * hz * n * t) / (n * n); return v * Math.exp(-t * fall) * Math.min(1, t * 300, (seconds - t) * 60) })
+  const chord = [220, 261.63, 329.63, 392].map((hz) => tone(hz, .42, 5, 5)), chord2 = [174.61, 220, 261.63, 329.63].map((hz) => tone(hz, .42, 5, 5))
+  const bass = tone(55, .2, 7, 4), lead = [659.26, 783.99, 587.33, 523.25].map((hz) => tone(hz, .5, 4, 3))
+  for (let bar = 0; bar < BARS; bar++) {
+    const s = bar * 16, quiet = bar >= 16 && bar < 20
+    for (let i = 0; i < 16; i++) {
+      if (i % 4 === 0 && !quiet) add(kick, s + i, .62)
+      if (i % 4 === 2) add(hat, s + i, .16)
+      if (i % 8 === 4 && bar >= 4) add(clap, s + i, .13)
+      if ([2, 3, 6, 10, 11, 14].includes(i) && bar >= 8 && !quiet) add(bass, s + i, .22)
+      if ([3, 6, 11, 14].includes(i)) for (const note of bar % 4 < 2 ? chord : chord2) add(note, s + i, .085)
+    }
+    ;[0, 5, 8, 13].forEach((i, n) => add(lead[(n + bar) % 4], s + i, .1))
+  }
+  return list
+}
+const track = makeTrack()
+const HOP = 128, peaks = new Float32Array(Math.ceil(LENGTH / HOP))
+track.forEach((v, i) => { const k = i / HOP | 0; peaks[k] = Math.max(peaks[k], Math.abs(v)) })
+
+// The engine. The browser runs process() for every 128 numbers the sound card needs, away from the screen's work.
+const engine = `
+const SMOOTH = 1764, SLICE = 882, SEARCH = 400, BLEND = 441
+// One reader: a place in the track, and the slices it is joining when key lock is on.
+class Reader {
+  constructor(track, pos, rate, sliced) { Object.assign(this, { track, pos, rate, sliced, from: 0, to: Math.round(pos) - SLICE, k: SLICE }) }
+  next() {
+    const v = this.sliced ? this.slice() : this.read(this.pos)
+    this.pos += this.rate
+    return v
+  }
+  // Between two numbers, draw a smooth curve through the four nearest ones.
+  read(p) {
+    const t = this.track, i = Math.floor(p), f = p - i, a = t[i - 1] || 0, b = t[i] || 0, c = t[i + 1] || 0, d = t[i + 2] || 0
+    return b + .5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
+  }
+  // Key lock: find the place near pos that best continues what is playing now.
+  match(ideal, now) {
+    const t = this.track, score = (at) => { let s = 0, e = 1e-6; for (let i = 0; i < SLICE; i += 8) { const v = t[at + i] || 0; s += v * (t[now + i] || 0); e += v * v } return s / Math.sqrt(e) }
+    let best = ideal, top = score(ideal)
+    for (let o = -SEARCH; o <= SEARCH; o += 4) { const s = score(ideal + o); if (s > top) { top = s; best = ideal + o } }
+    for (let o = best - 3, end = best + 3; o <= end; o++) { const s = score(o); if (s > top) { top = s; best = o } }
+    return best
+  }
+  slice() {
+    if (this.k === SLICE) { this.from = this.to + SLICE; this.to = this.match(Math.round(this.pos), this.from); this.k = 0 }
+    const mix = .5 - .5 * Math.cos(Math.PI * this.k / SLICE), t = this.track
+    const v = (t[this.from + this.k] || 0) * (1 - mix) + (t[this.to + this.k] || 0) * mix
+    this.k++
+    return v
+  }
+}
+registerProcessor('engine', class extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    Object.assign(this, { track: null, now: null, old: null, blend: 0, playing: false, speed: 1, lock: false, loop: null, hand: null, letGo: 0, late: 0, last: 0, fix: 0, sounding: false, blocks: 0 })
+    this.port.onmessage = ({ data }) => {
+      const { track, jump, ...rest } = data
+      if (track) { this.track = track; this.now = new Reader(track, 0, 0, false) }
+      if (rest.hand === null && this.hand !== null) this.letGo = SMOOTH
+      Object.assign(this, rest)
+      if (jump !== undefined) this.go(jump)
+      // Loop out was pressed late: go back by exactly one loop, so the beat goes on.
+      if (rest.loop && this.now.pos >= rest.loop[1]) this.go(this.now.pos - rest.loop[1] + rest.loop[0])
+    }
+  }
+  // Never cut from one place to another. The old reader keeps reading for 10 ms while the new one fades in.
+  go(pos, sliced = this.now.sliced) {
+    if (this.sounding && this.blend < BLEND) { if (this.blend > 0) this.fix = NaN; this.old = this.now; this.blend = BLEND }
+    this.now = new Reader(this.track, pos, this.now.rate, sliced)
+  }
+  process(_, [[out]]) {
+    if (!this.track) return true
+    for (let i = 0; i < out.length; i++) {
+      if (this.late > 0) { this.late--; out[i] = 0; this.last = 0; continue }
+      const held = this.hand !== null, gliding = held || this.letGo > 0
+      const sounding = this.playing || gliding
+      if (sounding !== this.sounding) { if (sounding) this.fix = NaN; else this.go(this.now.pos, false); this.sounding = sounding }
+      const sliced = this.lock && !gliding && this.playing && this.speed !== 1
+      if (sliced !== this.now.sliced) this.go(this.now.pos, sliced)
+      const want = held ? (this.hand - this.now.pos) / SMOOTH : this.playing ? this.speed : 0
+      if (gliding) { this.now.rate += (want - this.now.rate) * .002; if (!held) this.letGo-- } else this.now.rate = want
+      // Start the blend 10 ms before the end of the loop, so the first kick of the loop is whole.
+      if (this.loop && !held) {
+        const end = this.loop[1] - BLEND * this.now.rate
+        if (this.now.pos < this.loop[1] && this.now.pos >= end) this.go(this.now.pos - this.loop[1] + this.loop[0])
+      }
+      let v = sounding ? this.now.next() : 0
+      if (this.blend > 0) { const mix = .5 + .5 * Math.cos(Math.PI * this.blend / BLEND); v = v * mix + this.old.next() * (1 - mix); this.blend-- }
+      // Starting from silence, or a jump during a jump: slide from the last value instead.
+      if (this.fix !== this.fix) this.fix = this.last - v
+      v += this.fix; this.fix *= .985
+      out[i] = this.last = v
+      if (this.now.pos < 0 && held) this.now.pos = 0
+      if (this.now.pos > this.track.length - 1) { this.now.pos = this.track.length - 1; if (this.playing) { this.playing = false; this.port.postMessage({ ended: true }) } }
+    }
+    if (++this.blocks % 4 === 0) this.port.postMessage({ pos: this.now.pos, rate: this.now.rate, at: currentTime, sliced: this.now.sliced })
+    return true
+  }
+})`
+
+let ctx, node, ready
+const heard = { pos: 0, rate: 0, at: 0, sliced: false }
+const deck = { playing: false, speed: 1, lock: false, loop: null, start: null, cue: 0, quantize: true, hand: null }
+const tried = {}
+let failed = '', clicked = -Infinity
+function start() {
+  if (ctx?.state === 'suspended') ctx.resume()
+  return ready ??= (async () => {
+    ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' })
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([engine], { type: 'text/javascript' })))
+    node = new AudioWorkletNode(ctx, 'engine', { numberOfInputs: 0, outputChannelCount: [1] })
+    node.port.onmessage = ({ data }) => { if (data.ended) { deck.playing = false; show() } else Object.assign(heard, data) }
+    node.connect(ctx.destination)
+    node.port.postMessage({ track })
+  })().catch(() => { failed = 'This browser can’t run the sound engine. Open the page over https in a recent browser.' })
+}
+async function tell(message) { await start(); node?.port.postMessage(message) }
+document.addEventListener('visibilitychange', () => { if (ctx) document.hidden ? ctx.suspend() : ctx.resume() })
+
+function position() {
+  if (!ctx) return heard.pos
+  let p = heard.pos + heard.rate * Math.min(Math.max(ctx.currentTime - heard.at, 0), .1) * RATE
+  if (deck.loop && deck.hand === null && heard.pos < deck.loop[1] && p >= deck.loop[1]) p -= deck.loop[1] - deck.loop[0]
+  return Math.min(Math.max(p, 0), LENGTH - 1)
+}
+const toBeat = (p) => deck.quantize ? Math.round(Math.round(p / BEAT) * BEAT) : Math.round(p)
+const big = (n) => Math.round(n).toLocaleString('en-US')
+const signed = (n, d = 1) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toFixed(d)
+
+function advice() {
+  const { playing, speed, lock, loop, hand } = deck, pct = Math.abs((speed - 1) * 100).toFixed(1)
+  if (failed) return failed
+  if (performance.now() - clicked < 5000) return 'The engine was 30 ms late, so the sound card had nothing to play. That hole is a glitch.'
+  if (hand !== null) return heard.rate < -.05 ? 'Backwards. Each step is negative, so the engine reads the list from right to left.' : Math.abs(heard.rate) < .05 ? 'Your hand holds the sound still. Turn the wheel both ways.' : 'Your hand decides the size of each step.'
+  if (!playing && !tried.play) return 'Press Play.'
+  if (!playing) return heard.pos >= LENGTH - 2 ? 'The list is finished. Press Cue to jump back.' : `Stopped, so the engine stays on number ${big(heard.pos)}. Press Play, or turn the wheel.`
+  if (!tried.tempo) return 'The engine reads 44,100 numbers every second, one after the other. Move the Tempo slider.'
+  if (speed !== 1 && !lock && !tried.lock) return `${speed > 1 ? 'Bigger' : 'Smaller'} steps. The track is ${pct}% ${speed > 1 ? 'faster and its notes are higher' : 'slower and its notes are lower'}. Press Key lock.`
+  if (!tried.lock) return 'Normal speed again. Move the Tempo slider, then press Key lock.'
+  if (loop) return `At the end of the loop, the engine jumps back ${big(loop[1] - loop[0])} numbers. ${tried.wheel ? 'Press Exit loop to go on.' : 'Press Exit loop, then drag the wheel.'}`
+  if (deck.start !== null) return 'The start is marked. Press Loop out a few beats later.'
+  if (!tried.loop) return lock && speed !== 1 ? `Still ${pct}% ${speed > 1 ? 'faster' : 'slower'}, but the notes are back to normal. Now press Loop in.` : 'Now press Loop in.'
+  if (!tried.wheel) return 'Drag the wheel with your mouse or finger, forward and back.'
+  if (!tried.cue) return 'Press Cue. The engine jumps to the cue mark and stops there.'
+  if (!tried.late) return 'One thing left. Press “Be late once” to hear what must never happen.'
+  return 'You have used the whole engine. Every button only changed which number is read next.'
+}
+
+const text = (el, s) => { if (el.textContent !== s) el.textContent = s }
+function show() {
+  const press = (q, on) => $(q).setAttribute('aria-pressed', on)
+  press('[data-play]', deck.playing); press('[data-lock]', deck.lock); press('[data-quantize]', deck.quantize)
+  press('[data-in]', deck.start !== null || !!deck.loop); press('[data-out]', !!deck.loop)
+  text($('[data-play]'), deck.playing ? 'Pause' : 'Play'); text($('[data-out]'), deck.loop ? 'Exit loop' : 'Loop out')
+  $('[data-late]').disabled = !deck.playing
+  text($('[data-tempo]'), signed((deck.speed - 1) * 100) + '%')
+}
+
+function paint(canvas) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, r = devicePixelRatio || 1, g = canvas.getContext('2d')
+  if (canvas.width !== Math.round(w * r) || canvas.height !== Math.round(h * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r) }
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h)
+  return [g, w, h]
+}
+function drawTrack(p) {
+  const [g, w, h] = paint($('.track')), scale = Math.max(w / 9, 62) / BEAT, mid = w / 2, x = (n) => mid + (n - p) * scale
+  if (deck.loop || deck.start !== null) {
+    const [a, b] = deck.loop ?? [deck.start, Math.max(p, deck.start)]
+    g.fillStyle = '#f3ab1755'; g.fillRect(x(a), 0, (b - a) * scale, h)
+    g.fillStyle = '#f3ab17'; g.fillRect(x(a) - 1, 0, 2, h); if (deck.loop) g.fillRect(x(b) - 1, 0, 2, h)
+  }
+  g.fillStyle = '#7ea2ff'
+  for (let px = 0; px < w; px += 2) {
+    const a = Math.floor((p + (px - mid) / scale) / HOP), b = Math.max(a + 1, Math.floor((p + (px + 2 - mid) / scale) / HOP))
+    let top = 0; for (let k = Math.max(a, 0); k < b && k < peaks.length; k++) top = Math.max(top, peaks[k])
+    if (top) g.fillRect(px, h / 2 - top * h * .46, 2, Math.max(1, top * h * .92))
+  }
+  for (let n = Math.max(0, Math.ceil((p - mid / scale) / BEAT)); n <= BARS * 4 && x(n * BEAT) < w; n++) {
+    const first = n % 4 === 0; g.fillStyle = first ? '#ff5a4f' : '#ffffff55'; g.fillRect(x(n * BEAT) - (first ? 1 : .5), 0, first ? 2 : 1, h)
+  }
+  const c = x(deck.cue); g.fillStyle = '#f3ab17'; g.beginPath(); g.moveTo(c - 8, h); g.lineTo(c + 8, h); g.lineTo(c, h - 13); g.fill()
+  g.fillStyle = '#fff'; g.fillRect(mid - 1, 0, 3, h)
+}
+function drawNumbers(p, step) {
+  const [g, w, h] = paint($('.numbers')), gap = Math.max(w / 30, 21), mid = w / 2, half = Math.ceil(mid / gap) + 1
+  const base = Math.floor(p), value = (i) => track[i] ?? 0, x = (n) => mid + (n - p) * gap
+  let top = .004; for (let i = base - half; i <= base + half; i++) top = Math.max(top, Math.abs(value(i)))
+  const y = (v) => (h - 30) / 2 + 4 - v / top * (h - 66) / 2
+  g.strokeStyle = '#7ea2ff88'; g.lineWidth = 2; g.beginPath()
+  for (let i = base - half; i <= base + half; i++) g.lineTo(x(i), y(value(i)))
+  g.stroke()
+  g.fillStyle = '#fff'; g.fillRect(mid - 1, 0, 3, h - 26)
+  g.font = '12px B612, sans-serif'; g.textAlign = 'center'
+  for (let i = base - half; i <= base + half; i++) {
+    if (i < 0 || i >= LENGTH) continue
+    g.fillStyle = '#7ea2ff'; g.beginPath(); g.arc(x(i), y(value(i)), 4, 0, 7); g.fill()
+    if (i % 3 === 0) { g.fillStyle = '#d5d9da'; g.fillText(big(value(i) * 32767).replace('-', '−'), x(i), h - 9) }
+  }
+  g.strokeStyle = '#f3ab17'; g.lineWidth = 2.5
+  for (let k = 0; k < (step ? 9 : 1); k++) {
+    const at = p + k * step, i = Math.floor(at), f = at - i
+    if (at < 0 || at > LENGTH - 1) break
+    g.beginPath(); g.arc(x(at), y(value(i) * (1 - f) + value(i + 1) * f), 8, 0, 7); g.stroke()
+  }
+}
+
+const still = matchMedia('(prefers-reduced-motion: reduce)')
+let slowAt = 0, saidAt = 0
+function frame(ms) {
+  const p = position(), step = heard.sliced ? 1 : heard.rate, slow = Math.abs(step) < .004
+  drawTrack(p)
+  if (slow || ms - slowAt > (still.matches ? 1000 : 220)) {
+    slowAt = ms
+    const shown = Math.abs(step) < .0005 ? 0 : step
+    drawNumbers(heard.sliced ? Math.round(p) : p, shown)
+    text($('[data-pos]'), `${big(p)} of ${big(LENGTH)}`)
+    text($('[data-step]'), signed(shown, 3).replace('+', ''))
+    text($('[data-pitch]'), !shown ? 'silent' : deck.hand !== null ? 'as fast as your hand' : Math.abs(shown - 1) < .0005 ? 'normal' : `${Math.abs(12 * Math.log2(Math.abs(shown))).toFixed(1)} semitones ${Math.abs(shown) > 1 ? 'higher' : 'lower'}`)
+  }
+  $('.wheel i').style.transform = `rotate(${p / TURN * 360}deg)`
+  if (ms - saidAt > 200) { saidAt = ms; text($('.say'), advice()) }
+  requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+
+$('[data-play]').onclick = () => { deck.playing = !deck.playing; tried.play = true; tell({ playing: deck.playing }); show() }
+$('[data-cue]').onclick = () => {
+  if (deck.playing) { deck.playing = false; tried.cue = true; heard.pos = deck.cue; tell({ playing: false, jump: deck.cue }) }
+  else if (heard.pos >= LENGTH - 2) { heard.pos = deck.cue; tell({ jump: deck.cue }) }
+  else { deck.cue = toBeat(position()); heard.pos = deck.cue; tell({ jump: deck.cue }) }
+  show()
+}
+$('[data-in]').onclick = () => { deck.start = toBeat(position()); if (deck.loop) { deck.loop = null; tell({ loop: null }) } show() }
+$('[data-out]').onclick = () => {
+  if (deck.loop) { deck.loop = null; tried.loop = true; tell({ loop: null }) }
+  else if (deck.start !== null) {
+    const end = toBeat(position()); deck.loop = [deck.start, end > deck.start + 2000 ? end : Math.round(deck.start + BEAT)]; deck.start = null; tried.loop = true; tell({ loop: deck.loop })
+  }
+  show()
+}
+$('[data-quantize]').onclick = () => { deck.quantize = !deck.quantize; show() }
+$('[data-lock]').onclick = () => { deck.lock = !deck.lock; if (deck.lock && deck.speed !== 1) tried.lock = true; tell({ lock: deck.lock }); show() }
+$('[data-late]').onclick = () => { clicked = performance.now(); tried.late = true; tell({ late: Math.round(RATE * .03) }) }
+$('.tempo input').oninput = (e) => { deck.speed = 1 + e.target.value / 100; tried.tempo = true; if (deck.lock && deck.speed !== 1) tried.lock = true; tell({ speed: deck.speed }); show() }
+
+const wheel = $('.wheel')
+const turn = (by) => { deck.hand = Math.min(Math.max(deck.hand + by, 0), LENGTH - 1); tried.wheel = true; tell({ hand: deck.hand }) }
+const release = () => {
+  if (deck.hand === null) return
+  if (deck.loop && deck.hand >= deck.loop[1]) { deck.loop = null; tell({ loop: null }); show() }
+  deck.hand = null; tell({ hand: null })
+}
+const angleAt = (e) => { const r = wheel.getBoundingClientRect(); return Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2) }
+let grip = null, timer
+wheel.onpointerdown = (e) => { clearTimeout(timer); grip = angleAt(e); wheel.setPointerCapture(e.pointerId); deck.hand = position(); tell({ hand: deck.hand }) }
+wheel.onpointermove = (e) => {
+  if (grip === null) return
+  const to = angleAt(e); let by = to - grip; grip = to
+  if (by > Math.PI) by -= 2 * Math.PI; if (by < -Math.PI) by += 2 * Math.PI
+  turn(by / (2 * Math.PI) * TURN)
+}
+wheel.onpointerup = wheel.onpointercancel = () => { grip = null; release() }
+wheel.onkeydown = (e) => {
+  const by = { ArrowLeft: -2600, ArrowRight: 2600 }[e.key]; if (!by) return
+  e.preventDefault(); deck.hand ??= position(); turn(by); clearTimeout(timer); timer = setTimeout(release, 220)
+}
+show()
+</script>
+</figure>
