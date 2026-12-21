@@ -1,0 +1,93 @@
+/* Matte aluminium, with the two lamps every player has: amber for "waiting here", green for "running". */
+@font-face { font-family: B612; font-weight: 400; src: url(fonts/b612-400.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: B612; font-weight: 700; src: url(fonts/b612-700.woff2) format('woff2'); font-display: swap; }
+
+:root {
+  --metal: #d5d9da; --face: #e6e9e9; --light: #eef0f0; --edge: #a9b1b4; --quiet: #4d575c; --ink: #23292c;
+  --amber: #f3ab17; --green: #12934c; --blue: #2558d6;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--metal); color: var(--ink); font: 400 1rem/1.65 B612, Verdana, sans-serif; }
+a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; border-radius: 4px; }
+h1, h2 { line-height: 1.15; letter-spacing: -.02em; text-wrap: balance; }
+h1 { font-size: clamp(2.1rem, 5.4vw, 3.9rem); margin: 0 0 1rem; }
+h2 { font-size: 1.5rem; margin: 0 0 .6rem; }
+p { margin: 0 0 1rem; }
+
+header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; padding: 20px clamp(18px, 4vw, 56px); }
+header a { text-decoration: none; }
+header a:hover { text-decoration: underline; }
+header nav { display: flex; gap: 22px; }
+header [aria-current] { text-decoration: underline; text-decoration-thickness: 3px; text-decoration-color: var(--amber); }
+header .home { font-weight: 700; }
+
+main { padding: clamp(28px, 5vw, 64px) clamp(18px, 4vw, 56px) 96px; max-width: 1400px; margin: 0 auto; }
+.lead { font-size: 1.15rem; max-width: 38em; }
+
+.button { display: inline-block; background: var(--ink); color: #fff; font-weight: 700; text-decoration: none; padding: 11px 18px; border-radius: 99px; }
+.button:hover { background: #000; }
+
+.here { background: var(--amber); border-radius: 18px; padding: 22px 26px 26px; margin: 2rem 0 0; max-width: 46rem; }
+
+.decks { margin: 2.5rem 0 4.5rem; }
+.decks svg { display: block; width: 100%; height: auto; }
+.decks .part { transition: stroke-width .15s; }
+.decks .part.is-lit { stroke: var(--ink); stroke-width: 3; }
+.decks .tag { cursor: pointer; }
+.decks .tag:hover circle { fill: var(--blue); }
+figcaption { color: var(--quiet); max-width: 46em; }
+
+.stage { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2.2fr); gap: 20px 48px; margin-bottom: 4rem; }
+.stage .about p { color: var(--quiet); }
+.stage .about .result { color: var(--ink); }
+.chapter { background: var(--face); border: 1px solid var(--edge); margin-bottom: -1px; }
+.chapter:first-child { border-radius: 14px 14px 0 0; }
+.chapter:last-child { border-radius: 0 0 14px 14px; margin: 0; }
+.chapter:only-child { border-radius: 14px; }
+.chapter summary { display: flex; align-items: center; gap: 14px; padding: 13px 18px; cursor: pointer; list-style: none; }
+.chapter summary::-webkit-details-marker { display: none; }
+.chapter summary:hover .title { text-decoration: underline; text-underline-offset: 3px; }
+.chapter .title { font-weight: 700; flex: 1; }
+.chapter .status { color: var(--quiet); font-size: .86rem; }
+.lamp { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: .9rem; border: 2px solid var(--edge); background: var(--metal); }
+.now .lamp { background: var(--amber); border-color: #a87200; }
+.done .lamp { background: var(--green); border-color: var(--green); color: #fff; }
+.now .status, .done .status { color: var(--ink); }
+.chapter dl { margin: 0; padding: 2px 18px 18px 66px; display: grid; gap: 10px; }
+.chapter dl div { display: grid; grid-template-columns: 11em 1fr; gap: 12px; }
+.chapter dt { color: var(--quiet); }
+.chapter dd { margin: 0; }
+.chapter .button { margin: 0 18px 20px 66px; }
+
+.lesson > *, .decisions > * { max-width: 44rem; margin-left: auto; margin-right: auto; }
+.lesson h1, .decisions h1 { font-size: clamp(2rem, 4.6vw, 3.1rem); }
+.lesson h2, .decisions h2 { margin-top: 3rem; }
+.lesson .where { color: var(--quiet); margin-bottom: .4rem; }
+.lesson > .rig, .lesson > figure { max-width: 62rem; }
+.lesson li { margin-bottom: .6rem; }
+.lesson > .table, .decisions > .table { max-width: 54rem; }
+.table { overflow-x: auto; margin-top: 1.4rem; margin-bottom: 1.8rem; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--face); border: 1px solid var(--edge); border-radius: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 11px 16px; }
+td { border-top: 1px solid var(--edge); }
+td:first-child { font-weight: 700; }
+.decisions td:first-child { font-weight: 400; min-width: 7.2em; }
+.yes, .ask { white-space: nowrap; }
+.yes::before, .ask::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 8px; background: var(--green); }
+.ask::before { background: var(--amber); outline: 1px solid #a87200; }
+
+@media (max-width: 760px) {
+  .stage { grid-template-columns: 1fr; margin-bottom: 3rem; }
+  .decks { margin: 2rem 0 3rem; }
+  .decks .tag, .wide { display: none; }
+  .chapter dl { padding-left: 18px; }
+  .chapter dl div { grid-template-columns: 1fr; gap: 0; }
+  .chapter .button { margin-left: 18px; }
+  .chapter .status { display: none; }
+  .now .status { display: inline; }
+  th, td { padding: 10px 11px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .decks .part { transition: none; } }
