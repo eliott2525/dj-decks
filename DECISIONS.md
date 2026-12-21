@@ -23,6 +23,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-21 | No crossfader in version 1 | The owner has no strong wish for one, and the two channel sliders already do a transition |
 | 2026-12-21 | Tracks are prepared in our own Mac app: BPM, beat lines, first beat and waveform. The results go on the USB stick with the music | Beat This! takes about 7 seconds for a 7-minute track on a MacBook Pro M4 (scaled from published figures), against 1 to 3 minutes estimated on a Raspberry Pi 5. Mistakes can be fixed at home, before playing |
 | 2026-12-21 | For a track that was never prepared, the player finds the tempo and the beat lines, and leaves the first beat to you | Loops only need the beat lines. Beat This! can't skip the first beat to save time: it finds beats and first beats in the same calculation |
+| 2026-12-21 | A loop must sound smooth even when Loop out is pressed a little off the beat, as on a CDJ. The owner judges it by ear, on real tracks, with the real engine | The owner relies on loops. The drawing in chapter 2 no longer clicks in our measurements, but to the owner it still isn't really smooth |
 
 ## Still open
 
