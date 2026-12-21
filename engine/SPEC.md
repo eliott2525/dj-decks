@@ -97,8 +97,10 @@ A test build stops with an error if rule 1 is broken.
 - **That delay can be hidden.** The track is in memory, so key lock can read ahead. After a jump it must be filled again, and doing that in one block may be too slow on a Raspberry Pi. The end of a loop is known in advance, so its start can be prepared.
 - **Building the wrapper needs clang.** Without it, set `BINDGEN_EXTRA_CLANG_ARGS` to the compiler's own headers, or write our own small wrapper.
 - **How others test** ([note](notes/00-testing-and-design.md)). Mixxx compares its sound with stored recordings, which break each time a library changes. OpenDeck's tests run in real time and depend on the load of the computer. Neither tries several block sizes or random presses, and neither notices memory reserved in the code that makes sound. Our bench does all of it, with a clock it calculates itself.
-- **One thread makes the sound, as in Mixxx.** OpenDeck prepares sound on a second thread, which adds 30 to 93 ms before a press is heard. We only go there if a Raspberry Pi can't keep up in step 5.
-- **The whole track stays in memory, as in OpenDeck.** Mixxx keeps small pieces of it, to serve four decks at once.
+- **One thread makes the sound, as in Mixxx.** OpenDeck prepares sound on a second thread and keeps up to 300 ms of it ready. Play still starts at once, but a change of tempo can wait behind that sound, and emptying the store at the wrong moment once cost it the first kick. We only go there if a Raspberry Pi can't keep up in step 5.
+- **The whole track stays in memory, as in OpenDeck.** Mixxx keeps small pieces of it, to serve four decks at once. Our way has a limit: 3 hours take 3.8 GB at 44.1 kHz, more than the 4 GB Raspberry Pi can give. A Mac has room. Chapter 5 decides what the player does with such a file.
+- **A sound card can ask for much more than usual.** On a Raspberry Pi, OpenDeck was asked for 2,206 numbers at once instead of the usual block, and lost sound while the processor was only 20% busy. The bench must send blocks that are too big, late and changing.
+- **Never trust the position alone.** OpenDeck once showed the right beat while the sound came 75 to 79 ms late. The bench measures the sound itself, and compares it with the position the engine reports.
 
 ## How we measure
 
@@ -116,7 +118,7 @@ The bench measures all of these on every change. The targets are a starting poin
 | Wheel | The distance between the hand and the sound during a scratch | At most 10 ms |
 | Time per block | The slowest block of 256 numbers in a 10-minute script | Below 10% of the deadline on the server. On a Raspberry Pi, measured in chapter 5 |
 | Memory | Everything except the track itself | Below 20 MB |
-| Time to first sound | From opening a 7-minute MP3 to a track that can play | Below 0.24 s, OpenDeck's own figure on a desktop computer |
+| Time to first sound | From opening a 7-minute MP3 to a track that can play | Below 0.24 s. OpenDeck publishes that figure for a 5-minute MP3 on a desktop computer, measured a little differently |
 
 **One command runs the bench:** `cargo run --release -p deck-bench`, in the `engine` folder. It is the same on the server, on the Mac and on a Raspberry Pi, so we can use it the day we have one.
 

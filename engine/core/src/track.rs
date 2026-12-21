@@ -50,7 +50,7 @@ impl Track {
     /// `piece` is cut to a whole number of [`CHUNK`]s, and the track to [`MAX_FRAMES`]. For tests.
     pub fn repeating(rate: u32, piece: &[Frame], times: usize) -> Arc<Track> {
         let (writer, track) = Track::new(rate, None);
-        let shared: Vec<Arc<[Frame]>> = piece.chunks_exact(CHUNK).map(clean).collect();
+        let shared: Vec<Arc<[Frame]>> = piece.as_chunks::<CHUNK>().0.iter().map(|c| clean(c)).collect();
         let mut decoded = 0;
         for (slot, chunk) in track.chunks.iter().zip((0..times).flat_map(|_| &shared)) {
             let _ = slot.set(chunk.clone());
