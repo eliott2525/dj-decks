@@ -45,6 +45,7 @@ function markdown(text: string, folder = '') {
   return (marked.parse(text) as string)
     .replaceAll('<table>', '<div class="table"><table>').replaceAll('</table>', '</table></div>')
     .replaceAll('<td>Yes</td>', '<td class="yes">Yes</td>').replaceAll('<td>Your call</td>', '<td class="ask">Your call</td>')
+    .replaceAll('<td>Later</td>', '<td class="later">Later</td>')
 }
 
 const page = (title: string, body: string, current: string) => `<!doctype html>

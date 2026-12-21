@@ -75,9 +75,10 @@ th, td { text-align: left; vertical-align: top; padding: 11px 16px; }
 td { border-top: 1px solid var(--edge); }
 td:first-child { font-weight: 700; }
 .decisions td:first-child { font-weight: 400; min-width: 7.2em; }
-.yes, .ask { white-space: nowrap; }
-.yes::before, .ask::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 8px; background: var(--green); }
+.yes, .ask, .later { white-space: nowrap; }
+.yes::before, .ask::before, .later::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 8px; background: var(--green); }
 .ask::before { background: var(--amber); outline: 1px solid #a87200; }
+.later::before { background: none; border: 2px solid var(--edge); }
 
 @media (max-width: 760px) {
   .stage { grid-template-columns: 1fr; margin-bottom: 3rem; }

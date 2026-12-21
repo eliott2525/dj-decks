@@ -8,10 +8,12 @@ Agree on the list of functions for version 1. The draft is in [chapter 1](chapte
 
 ## Waiting for the owner
 
-- Which functions marked "Your call" in the draft list do you really use?
+- Four choices on the player: key lock, sync, scratching, and preparing tracks at home or not.
+- Three on the mixer: filter, crossfader, effects.
 
 ## Last things done
 
+- Chose loops with quantize for version 1, and left hot cues for later.
 - Started over with one roadmap of 14 chapters.
 - Wrote the first lesson, with a transition you can play.
 

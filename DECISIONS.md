@@ -15,6 +15,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-21 | The sound never waits for the screen, the search or the USB stick | A slow search must not cut the music |
 | 2026-12-21 | One working player first. The second player, the mixer box and the metal case come later | Mistakes are cheaper to fix on one ugly box |
 | 2026-12-21 | Open source, MIT licence | Anyone can reuse it, and it can still be combined with Mixxx code if we need that |
+| 2026-12-21 | Loops with quantize are essential, with their own buttons on the player. Hot cues are left out of version 1 | Loops are the function the owner relies on most, and both ends must land on a beat. Hot cues are not used |
+| 2026-12-21 | Correct beat lines and a correct first beat matter more than any other result of the analysis | A wrong first beat is the worst fault to discover while mixing |
 
 ## Still open
 
