@@ -1,0 +1,37 @@
+# Decisions
+
+One line per choice. If we change our mind, the old line moves to "Replaced" with the reason.
+
+## Decided
+
+| Date | We chose | Because |
+|---|---|---|
+| 2026-12-19 | Two standalone players and a separate mixer | You play on instruments, with the laptop put away |
+| 2026-12-20 | A digital mixer with its own computer | If one player freezes, the other keeps playing through the mixer |
+| 2026-12-20 | A USB-A and a USB-C port for music on each player, separate from power | Any stick works, and nobody unplugs the power by mistake |
+| 2026-12-21 | A Raspberry Pi 5 with 4 GB of memory in each player | It is powerful enough on paper and the best supported of the 15 boards we compared. We test one before buying a second |
+| 2026-12-21 | Music stays on the USB stick | It works like a CDJ. The playing track is held in memory |
+| 2026-12-21 | Fewer buttons than a CDJ-3000 | Most of them were never used. Searching and getting back to the waveform must be easier |
+| 2026-12-21 | The sound never waits for the screen, the search or the USB stick | A slow search must not cut the music |
+| 2026-12-21 | One working player first. The second player, the mixer box and the metal case come later | Mistakes are cheaper to fix on one ugly box |
+| 2026-12-21 | Open source, MIT licence | Anyone can reuse it, and it can still be combined with Mixxx code if we need that |
+
+## Still open
+
+| Question | Decided in chapter |
+|---|---|
+| Which functions are in version 1? | 1 |
+| Our own sound engine in Rust (the current favourite) or a modified Mixxx? | 2 |
+| Prepare tracks with our own tool, or read what Rekordbox exports? | 3 |
+| Which screen, and what size? | 4 and 5 |
+| Which sound card? | 5 |
+| Which chip reads the buttons? | 6 |
+| Buy, salvage or build the wheel? | 7 |
+| Where do Cue and Play go? | 8 |
+| Which computer runs the mixer, and which cables carry the sound? | 10 |
+| Can both players share one USB stick? | 11 |
+| How much do we want to spend in total? | 5, before the first purchase |
+
+## Replaced
+
+Nothing yet.
