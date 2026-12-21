@@ -12,7 +12,7 @@ Nothing right now.
 
 ## Last things done
 
-- Decided to prepare tracks in our own Mac app.
+- Decided to prepare tracks in our own Mac app. The player finds only the beat lines when a track was not prepared.
 - Put key lock, scratching, filter and effects in version 1, and left sync and the crossfader for later.
 - Tried a beat finder on ten songs and chose it as the first candidate for chapter 3.
 - Chose loops with quantize for version 1, and left hot cues for later.
