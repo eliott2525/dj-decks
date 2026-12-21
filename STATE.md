@@ -4,16 +4,15 @@
 
 ## Next step
 
-Choose whether the mixer has a crossfader. It is the last open line in [chapter 1](chapters/01-what-the-deck-does/README.md#the-list-for-version-1).
+Chapter 1 is finished: we agreed on [the list for version 1](chapters/01-what-the-deck-does/README.md#the-list-for-version-1). Now write the lesson of chapter 2, The sound engine, and choose between our own engine and a modified Mixxx.
 
 ## Waiting for the owner
 
-- Crossfader on the mixer, or not. This closes chapter 1.
 - Preparing tracks at home, or not. This can wait for chapter 3.
 
 ## Last things done
 
-- Put key lock, scratching, filter and effects in version 1, and left sync for later.
+- Put key lock, scratching, filter and effects in version 1, and left sync and the crossfader for later.
 - Tried a beat finder on ten songs and chose it as the first candidate for chapter 3.
 - Chose loops with quantize for version 1, and left hot cues for later.
 - Started over with one roadmap of 14 chapters.

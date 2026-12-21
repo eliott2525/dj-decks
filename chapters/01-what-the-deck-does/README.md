@@ -22,7 +22,7 @@ This is why we can build three separate boxes. If player B freezes, player A sti
 
 ## The list for version 1
 
-This is a draft. **Yes** means it is in version 1, because a transition needs it or because we chose it. **Your call** depends on how you play. **Later** means after version 1.
+We agreed on this list on 21 December 2026. **Yes** means it is in version 1, because a transition needs it or because we chose it. **Later** means after version 1.
 
 | On each player | What it does | Version 1 |
 |---|---|---|
@@ -50,10 +50,10 @@ This is a draft. **Yes** means it is in version 1, because a transition needs it
 | Main volume and level lights | Set the room volume and see if it's too loud | Yes |
 | Filter | Fade a track by removing its bass or treble | Yes |
 | Effects | Echo, reverb | Yes |
-| Crossfader | Slide from one player to the other in one move | Your call |
+| Crossfader | Slide from one player to the other in one move | Later |
 
 Leaving something out of version 1 doesn't rule it out for later. It keeps the first player small enough to finish.
 
-## This chapter is finished when
+## This chapter is finished
 
-We agree on this list, with no "Your call" left. Then [chapter 2](../../ROADMAP.md) turns the player's half into a program that makes sound.
+The test was to agree on a one-page list for version 1, and this is the list. Next, [chapter 2](../../ROADMAP.md) turns the player's half into a program that makes sound.
