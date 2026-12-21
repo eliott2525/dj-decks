@@ -175,19 +175,19 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 | Role | Model | Job |
 |---|---|---|
 | Coordinator | Claude Opus 5.6, extra high effort | Writes the interface, splits the work, merges, runs the checks, fixes small findings, reports to the owner |
-| Reader | Gemini Neon | Reads how Mixxx and OpenDeck solve the problems of the step, and writes a note. Writes no code or tests in that step |
+| Readers | Up to three, from different companies: Gemini Neon, Astra 6.3, Opus 5.6 | Read how Mixxx and OpenDeck solve the problems of the step, check each other, and write a note. Write no code or tests in that step |
 | Builders | Mostly Gemini Neon, high effort | Each owns its own files. `core` has one builder at a time |
 | Test writers | A different model from the builder of that part | Write tests from this file and the interface, **without reading the engine's code** |
 | Breakers | Two for each step, from different companies, neither of them the builder. Mainly Astra 6.3 and Opus 5.6 | Try to make it fail. A problem counts when a test or a script shows it |
 | Speed | Several models try the same part separately | The bench picks the winner. Only after the part is correct |
 
-**How many:** for a whole step, reviewers included, at most 2 Opus 5.6, 2 Astra 6.3 and 5 Gemini Neon. The coordinator isn't counted. Use fewer when there isn't enough independent work, and ask the owner before going above. Two agents never edit the same file.
+**How many:** for a whole step, reviewers included, at most 2 Opus 5.6, 2 Astra 6.3 and 5 Gemini Neon. The coordinator isn't counted, and up to 3 readers come on top. Use fewer when there isn't enough independent work, and ask the owner before going above. Two agents never edit the same file.
 
 **One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. The coordinator owns the full test run.
 
 ### The loop for each step
 
-1. The reader looks at how Mixxx and OpenDeck do it, as described below. The coordinator checks the note and adds what is useful to [What we already know](#what-we-already-know).
+1. The readers look at how Mixxx and OpenDeck do it, as described below. They start while the step before is still being built. The coordinator checks the note and adds what is useful to [What we already know](#what-we-already-know).
 2. The coordinator writes the interface and splits the step into jobs. The interface compiles before anyone else starts.
 3. Builders and test writers work at the same time, apart from each other.
 4. The coordinator puts the parts together and runs everything.
@@ -200,12 +200,12 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 
 ### Learning from Mixxx and OpenDeck
 
-Before we decide our own design, in every step, one agent reads how both projects do it: [Mixxx](https://github.com/mixxxdj/mixxx/tree/1a41440) and [OpenDeck](https://github.com/audiodestrukt/freedj-3000/tree/38a68a0). It writes a short note in `engine/notes/`.
+Before we decide our own design, in every step, up to three agents from different companies read the source of both projects at the same time: [Mixxx](https://github.com/mixxxdj/mixxx/tree/1a41440) and [OpenDeck](https://github.com/audiodestrukt/freedj-3000/tree/38a68a0). They check each other's claims, and the result is one short note in `engine/notes/`.
 
 - **The whole before the details.** How the parts are split, what runs inside the sound card's deadline, how the track is read, how a press reaches the engine. Then how each problem of the step is solved, and which edge cases the code and the tests cover.
-- **Neither is right by default.** For each idea, the note says: take it, adapt it or leave it, and why. It looks for what they do badly, their known bugs and workarounds, and what is only there because of their age or because they do more than we need.
+- **Neither is right by default.** For each idea, the note says: take it, adapt it or leave it, and why. The readers look for what they do badly, their known bugs and workarounds, and what is only there because of their age or because they do more than we need.
 - **The bench decides** when their way and ours both look reasonable. Our targets stay the ones of this file.
-- **No code crosses over.** Both projects are GPL and ours is MIT. The note describes ideas and behaviour in plain words, with links to the source: no code, no translated code, no copied tests. The reader writes no engine code or tests in that step. Builders and test writers work from the note, without opening either project's source.
+- **No code crosses over.** Both projects are GPL and ours is MIT. The note describes ideas and behaviour in plain words, with links to the source: no code, no translated code, no copied tests. The readers write no engine code or tests in that step. Builders and test writers work from the note, without opening either project's source.
 
 ### What an agent's brief contains
 
