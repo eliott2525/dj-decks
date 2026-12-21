@@ -18,6 +18,7 @@ Don't rely on an old chat. If it isn't in these files, it isn't decided.
 | `ROADMAP.md` | The 14 chapters and the test that ends each one | Change it only when the owner agrees |
 | `DECISIONS.md` | Every choice, with its date and reason | Add a line the same day |
 | `chapters/NN-name/` | The lesson, what we built, what we measured | Write it when we reach it, never in advance |
+| `engine/SPEC.md` | What the sound engine must do, how we test it and who builds what | Read it before touching `engine/`. Change it when a step teaches us something |
 | `site/` | The code that turns these files into the website | It holds no facts of its own |
 
 Never copy a fact into a second file. Link to it.

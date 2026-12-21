@@ -1,0 +1,206 @@
+# Building the sound engine
+
+**We build one program that plays one track, as well as a CDJ or better, from Play to scratching. It is built in six steps. Each step ends with something the owner can try and numbers that prove it works.**
+
+This is the plan for the "We do" part of [chapter 2](../chapters/02-the-sound-engine/README.md). The lesson explains the ideas. [DECISIONS.md](../DECISIONS.md) says what was chosen and why. Where the engine stands today is in [STATE.md](../STATE.md).
+
+## The steps
+
+| Step | We build | The owner checks | Finished when |
+|---|---|---|---|
+| 0 | The interface, the test bench and the test tracks | Nothing yet | The bench catches four faults we put in on purpose: a click, a late kick, a wrong pitch and a slow block |
+| 1 | Loading a track, Play, Pause and Cue | Their own track on their Mac | All tests of step 1 pass |
+| 2 | Loops with quantize | A blind test: the same loops from our engine and from others, without names | The owner finds ours at least as good as the best one |
+| 3 | Tempo and key lock | Whether kicks stay sharp from -8% to +8% | Tests pass, and the owner accepts the sound |
+| 4 | Scratching | A first feel, with a trackpad | Tests pass. The real feel is judged in chapter 7, with a wheel |
+| 5 | Making it faster and lighter | 30 minutes of playing | The test of [chapter 2](../ROADMAP.md) passes: no late block in 30 minutes |
+
+The steps go in order. A step starts only when the one before it is merged and the owner has checked it.
+
+## What it does
+
+**In:** one stereo track, Play, Pause, Cue, loops, quantize, tempo, key lock, scratching.
+
+**Out, for later:** sync, hot cues, reverse play, slip, finding the beats, reading a USB stick, the real screens, the mixer and its effects. The code must not block them, and must not contain them.
+
+### How each control behaves
+
+We follow the CDJ, because the owner already knows it.
+
+| Control | Behaviour |
+|---|---|
+| Play | Starts at the current position. Pressed again, it pauses |
+| Cue, while playing | Jumps back to the cue point and pauses there |
+| Cue, paused away from the cue point | Moves the cue point here. With quantize on, to the nearest beat |
+| Cue, held at the cue point | Plays while held. On release, goes back to the cue point and pauses. If Play is pressed while Cue is held, the track keeps playing after the release |
+| Loop in | Marks the start of the loop, and moves the cue point there. With quantize on, to the nearest beat |
+| Loop out | Marks the end and starts looping. With quantize on, the end goes to the nearest beat, and the loop is at least one beat long |
+| Loop out, pressed late | The engine goes back by whole loop lengths. Pressed 60 ms after the end, it lands 60 ms after the start |
+| Loop out, pressed early | The track plays on to the chosen end, then loops |
+| Loop out with no start marked | Does nothing |
+| Exit loop | The track plays on past the end of the loop, without a jump |
+| Tempo | From -16% to +16%. Changing it never moves the position |
+| Key lock | Keeps the pitch when the tempo changes. Off while a hand is on the wheel |
+| Hand on the wheel | The sound follows the hand, forwards and backwards. A still hand is silent |
+| Hand off the wheel | The track goes back to its tempo if it was playing, and stops if it was paused. If the hand left the loop, the loop ends |
+| Before the start, after the end | Silence before the start. At the end, the track pauses |
+
+**What the owner hears is the reference.** Sound leaves the speaker a little after the engine made it. A press must be placed at the sound that was heard at that moment, so every press carries its time, and the engine subtracts what was still waiting to be played.
+
+## How it is built
+
+Everything is in `engine/`, as one Rust workspace.
+
+| Part | Job | Rule |
+|---|---|---|
+| `core` | The engine: position, step, loops, blends | Knows nothing about files, screens or sound cards |
+| `stretch` | Key lock, behind a small interface | The library inside can be swapped |
+| `decode` | Turns a file into numbers | Runs on its own thread, and gives the first seconds before the whole file is ready |
+| `bench` | Presses buttons from a script, saves the sound, measures it | Runs without a sound card and faster than real time |
+| `app` | A plain test window for the Mac | Only for trying things. Not the design of chapter 4 |
+
+- **The track** is held as 32-bit floats, left and right. It records how much is decoded so far, because playing can start before the end is ready. Reading past that point gives silence and adds to a count of missing sound.
+- **The beats** are a list of positions. A steady tempo is a list with equal gaps. That way, live drums need no new code later.
+- **Presses** reach the engine through a queue that never waits. If the queue is full, the sender keeps the press and tries again. A release is never lost.
+- **The position** is exact. After 100 repeats, a loop has drifted by less than one number.
+- **Reading between two numbers** uses a filter good enough to add no audible noise, and avoids false high notes when the step is bigger than 1.
+- **At normal speed with nothing pressed,** the output is exactly the file, bit for bit.
+
+### Rules for the code that makes sound
+
+`core` and `stretch` run inside the sound card's deadline. In that code:
+
+1. No memory is reserved or freed. That includes the last reference to an old track: it is sent back and freed elsewhere.
+2. No lock, no file, no log, no system call.
+3. No panic. A bad value (not a number, too large, out of the track) is limited at the entrance.
+4. Every loop in the code has a fixed maximum length.
+5. The result doesn't depend on the block size. Blocks of 1, 64, 127, 256 and 512 give the same sound.
+
+A test build stops with an error if rule 1 is broken.
+
+## What we already know
+
+- **Cutting clicks.** In the lesson's drawing, hiding the jump in 2 ms left a click at -43 dB. Blending both places for 10 ms brought it to -89 dB, the same as no jump.
+- **That was not enough.** The owner still finds it "not really smooth". So no click is the minimum, and step 2 has to find the rest. Things to try: blends from 5 to 50 ms, different blend curves, keeping the first kick of the loop whole, and lining up the two kicks before blending.
+- **Mixxx** starts reading before the loop start so it can blend the end into it: [`readaheadmanager.cpp`](https://github.com/mixxxdj/mixxx/blob/1a41440/src/engine/readaheadmanager.cpp#L211).
+- **Loops with key lock are a known trap.** Pioneer fixed popping in loops with quantize and Master Tempo on the CDJ-2000NXS2, in firmware 1.80.
+- **Signalsmith Stretch looks good for key lock.** We tried its Rust wrapper, `signalsmith-stretch` 0.1.3, on a server (Intel i5-10505), with a kick every half second at +4%:
+
+| Setting | Works behind by | Kicks land | Slowest block of 256 (deadline 5.8 ms) |
+|---|---|---|---|
+| Default | 118 ms | 0.3 to 0.4 ms late | 0.79 ms |
+| Cheaper | 138 ms | 0.1 to 0.2 ms late | 0.16 ms |
+| 40 ms slices | 39 ms | 0.3 to 0.4 ms late | 0.26 ms |
+| 20 ms slices | 20 ms | 0.2 to 0.3 ms late | 0.23 ms |
+
+- **We didn't measure how sharp the kicks stay.** Shorter slices react faster and may damage the bass. Step 3 decides.
+- **That delay can be hidden.** The track is in memory, so key lock can read ahead. After a jump it must be filled again, and doing that in one block may be too slow on a Raspberry Pi. The end of a loop is known in advance, so its start can be prepared.
+- **Building the wrapper needs clang.** Without it, set `BINDGEN_EXTRA_CLANG_ARGS` to the compiler's own headers, or write our own small wrapper.
+
+## How we measure
+
+The bench measures all of these on every change. The targets are a starting point. Changing one needs a reason in [DECISIONS.md](../DECISIONS.md).
+
+| We measure | How | Target |
+|---|---|---|
+| Which number is read | A track where each number encodes its own place | Exact at normal speed. Loops drift by less than 1 number after 100 repeats |
+| Clicks | A track of low notes only. What appears above 3 kHz around a jump was made by the engine | Below -80 dB, and at most 6 dB above the same track with no jump |
+| Beat | A track of kicks. Where each one lands, against where it should | 0.1 ms without key lock, 1 ms with it |
+| Kick sharpness | How fast the kick rises with key lock, against the original | As good as the best engine we compare |
+| Pitch and speed | A pure 440 Hz note | Pitch within 1 cent (a hundredth of a semitone). Speed within 0.001% |
+| Noise added | Pure notes at every tempo from -16% to +16% | Below -90 dB |
+| Press to sound | From the time of the press to the change in the output | At most 1 block, and the same delay each time to within 1 ms |
+| Wheel | The distance between the hand and the sound during a scratch | At most 10 ms |
+| Time per block | The slowest block of 256 numbers in a 10-minute script | Below 10% of the deadline on the server. On a Raspberry Pi, measured in chapter 5 |
+| Memory | Everything except the track itself | Below 20 MB |
+| Time to first sound | From opening a 7-minute MP3 to a track that can play | Below 0.24 s, OpenDeck's own figure on a desktop computer |
+
+Time and memory are measured on one quiet machine, never on GitHub's. The results of the last accepted version are kept in `engine/bench/baseline.json`. A change that makes a number worse says so, and says why it is worth it.
+
+### Edge cases
+
+Each one becomes a test.
+
+| Group | Cases |
+|---|---|
+| Loop presses | Out 1, 20, 60, 120 and 200 ms late. Out exactly on the beat. Out early. Out before In. Out twice in 10 ms. In and Out in the same block. Out several loop lengths late |
+| Loop shapes | 1 beat, 1 bar, 64 bars. With quantize off: 20 ms and any odd length. Starting at number 0. Ending on the last number. Longer than the track |
+| During a loop | Tempo from -16% to +16% in one move. Key lock on and off. Pause and play. Cue. Scratching out of each end. Exit exactly at the jump |
+| Cue | 20 presses in one second. Release and Play in the same block. Cue on the first and last number. Hold across the end of the track |
+| Wheel | Back past the start. Past the end. Direction changes every 50 ms. A hand that stays still for a minute. A release that arrives late or twice |
+| Key lock | Switched during a kick, during a blend, at 0% tempo, 50 times in a second |
+| Tracks | Mono. 48 and 96 kHz files on a 44.1 kHz output, and the reverse. 1 second and 3 hours long. Silence. Full volume. Live drums. No beats at all |
+| Files | MP3, AAC, ALAC, FLAC, WAV, AIFF. Cut in the middle. Damaged. Wrong extension. Empty. MP3 with silence added at the start by its encoder |
+| Sound card | Blocks of 1, 64, 127, 512, and sizes that change. Sample rate that changes. Card unplugged |
+| Random | Thousands of random scripts, repeatable from a seed. After each one: no bad value, no click above the target, a position inside the track, and the same result at every block size |
+
+### Comparing with others
+
+- **Mixxx and OpenDeck:** same track, same presses, sound recorded, same measurements. Find out how to drive them without a person first, and give that at most half a day. They are used for testing only. No line of their code enters ours.
+- **CDJ-3000 emulator** ([cdj3k-emu](https://github.com/NTSR-Division/cdj3k-emu)): good for what a loop does, bad for delays and glitches, because its authors say it adds 30 to 80 ms and can pop. It needs Pioneer's firmware. **Read Pioneer's terms and ask the owner before using it.**
+- **Blind test:** clips at the same volume, in random order, named A, B, C. The answers are saved before the names are shown.
+
+## Test tracks
+
+- **In this repo:** tracks we calculate ourselves (places, notes, kicks, silence).
+- **The owner's music never enters this repo,** nor does any clip or measurement that names it. The bench finds it in the folder given by `DECK_TRACKS`.
+- **Beats for the owner's tracks** come from a small text file next to each track, with the BPM and the time of the first beat.
+
+## The test window
+
+A plain window with the waveform, the position, the loop, the count of late blocks and the count of missing sound. It must be a window and not a terminal, because Cue needs to know when a key is released.
+
+| Key | Does |
+|---|---|
+| Space | Play and pause |
+| C | Cue, held or tapped |
+| I, O | Loop in, Loop out. O exits a running loop |
+| Q, K | Quantize, key lock |
+| Up, Down | Tempo by 0.1%, with Shift by 1% |
+| Trackpad, dragging on the waveform | Hand on the wheel |
+
+GitHub builds the program for the Mac at each step. The owner gets one command to copy that downloads and starts it.
+
+## Who does what
+
+The work uses the `orchestrate` skill, with the changes below. They replace the skill's own models and limits.
+
+| Role | Model | Job |
+|---|---|---|
+| Coordinator | Claude Opus 5.6, extra high effort | Writes the interface, splits the work, merges, runs the checks, reports to the owner |
+| Builders | Opus 5.6, Astra 6.3 or Gemini Neon, high effort | Each owns its own files. `core` has one builder at a time |
+| Test writers | A different model from the builder of that part | Write tests from this file and the interface, **without reading the engine's code** |
+| Breakers | At least two for each step, from different companies, neither of them the builder | Try to make it fail. A problem counts when a test or a script shows it |
+| Speed | Several models try the same part separately | The bench picks the winner. Only after the part is correct |
+
+**How many:** as many as there are independent jobs. Expect 5 to 10 at once, and never more than 15. Two agents never edit the same file.
+
+**One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. The coordinator owns the full test run.
+
+### The loop for each step
+
+1. The coordinator writes the interface and splits the step into jobs. The interface compiles before anyone else starts.
+2. Builders and test writers work at the same time, apart from each other.
+3. The coordinator puts the parts together and runs everything.
+4. Breakers attack. What they find becomes a test first, then a fix.
+5. New breakers, who haven't seen the first round, attack the fixed version. Repeat until a round finds nothing serious. After three rounds, stop and tell the owner what remains.
+6. One pull request for the step, with the numbers before and after.
+7. The owner tries it. Their ear decides over the numbers.
+
+**Serious means:** a click, a wrong beat, a wrong position, a crash, a late block, a lost press, or a rule of this file broken. Style is not serious.
+
+### What an agent's brief contains
+
+The goal, the files it owns, the interface, the edge cases it covers, the commands to run and what to report. Reviewers get the code and this file, and not the builder's opinion of it.
+
+### A step is finished when
+
+- Every test passes on Linux and on the Mac.
+- No number got worse without a written reason.
+- The last round of breakers found nothing serious.
+- The owner tried it and said yes.
+- The chapter says what was built and measured, and `STATE.md` and `DECISIONS.md` are up to date.
+
+## If it doesn't work
+
+If the test of step 5 still fails after a real effort, or the owner still prefers another engine's loops after step 2, stop and ask. The fallback is in [DECISIONS.md](../DECISIONS.md#decided).

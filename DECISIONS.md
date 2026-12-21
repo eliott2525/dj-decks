@@ -25,6 +25,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-21 | For a track that was never prepared, the player finds the tempo and the beat lines, and leaves the first beat to you | Loops only need the beat lines. Beat This! can't skip the first beat to save time: it finds beats and first beats in the same calculation |
 | 2026-12-21 | A loop must sound smooth even when Loop out is pressed a little off the beat, as on a CDJ. The owner judges it by ear, on real tracks, with the real engine | The owner relies on loops. The drawing in chapter 2 no longer clicks in our measurements, but to the owner it still isn't really smooth |
 | 2026-12-21 | We write our own sound engine, in Rust. We study how Mixxx solves each problem, without copying its code | We can tune the loops until the owner likes them, understand every part and keep the MIT licence. If it can't pass the chapter 2 test, we start from [OpenDeck](https://github.com/audiodestrukt/freedj-3000), which already runs on a Raspberry Pi 5 |
+| 2026-12-21 | The engine is built in steps by a team of AI agents, in the `engine/` folder of this repo. One model coordinates, others build, write tests and try to break it. The plan is [engine/SPEC.md](engine/SPEC.md) | Tests written by another model don't repeat the builder's mistakes. Code, decisions and lessons stay in one place |
 
 ## Still open
 

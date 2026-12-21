@@ -4,14 +4,15 @@
 
 ## Next step
 
-Build our own sound engine, in Rust. First step: one of the owner's tracks plays on the Mac, with Play and Cue on the keyboard.
+Build our own sound engine by following [the engine plan](engine/SPEC.md). Start with step 0 (the test bench), then step 1 (Play and Cue).
 
 ## Waiting for the owner
 
-- How we organise the work on the engine.
+- Two or three tracks they know by heart, one with a loop they like. Needed for step 1.
 
 ## Last things done
 
+- Wrote the plan for building the engine.
 - Chose to write our own engine, learning from Mixxx.
 - Wrote the lesson of chapter 2, with an engine you can play.
 - Decided to prepare tracks in our own Mac app. The player finds only the beat lines when a track was not prepared.
