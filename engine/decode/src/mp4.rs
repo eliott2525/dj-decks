@@ -130,7 +130,7 @@ pub(crate) fn parse_itunsmpb_value(text: &str) -> Option<Mp4Trim> {
 }
 
 /// Reads edit lists from an ISO/MP4 file's `moov` box, seeking past `mdat`, then rewinds to 0.
-/// Returns `None` immediately for non-MP4 files.
+/// `None` for other files, and for an MP4 without a `moov` box: a download that stopped.
 pub(crate) fn sniff_mp4_edits(file: &mut File) -> Option<Mp4Edits> {
     let file_len = file.metadata().ok()?.len();
     if file_len < 12 {
@@ -202,7 +202,10 @@ fn scan_top_level(file: &mut File, file_len: u64, budget: &mut usize) -> Option<
     let mut edits: Option<Mp4Edits> = None;
     while pos < file_len && *budget > 0 {
         *budget -= 1;
-        let hdr = read_box_header(file, pos, file_len)?;
+        // Bytes that make no box, like an old tag at the end of the file, change nothing in what we found before.
+        let Some(hdr) = read_box_header(file, pos, file_len) else {
+            break;
+        };
         if hdr.kind == *b"moof" {
             saw_moof = true;
             if let Some(ref mut e) = edits {
@@ -232,7 +235,9 @@ fn parse_moov(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Opti
 
     while pos < end && *budget > 0 {
         *budget -= 1;
-        let hdr = read_box_header(file, pos, end)?;
+        let Some(hdr) = read_box_header(file, pos, end) else {
+            break;
+        };
         match &hdr.kind {
             b"mvhd" => {
                 if let Some(ts) = parse_mvhd_timescale(file, hdr.payload_start, hdr.end) {

@@ -13,12 +13,14 @@
 
 mod clock;
 mod delay;
+mod holes;
 mod shared;
 #[cfg(test)]
 mod tests;
 
 use crate::clock::ClockModel;
 use crate::delay::DelayTracker;
+use crate::holes::Holes;
 use crate::shared::{BlockEntry, HISTORY_RING_CAP, HistoryRing, LatestData, LatestSlot};
 use deck_core::{Deck, Frame, HEARD_MAX, Loaded, Press, Stamped, State, Status, frames_in};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
@@ -94,6 +96,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         last_stamped_at: None,
         waiting_until_frame: None,
         waiting_until_time: None,
+        holes: Holes::new(rate),
         late_blocks: 0,
         last_block_late: false,
         slowest: 0.0,
@@ -121,6 +124,7 @@ pub struct Player<D> {
     last_stamped_at: Option<u64>,
     waiting_until_frame: Option<u64>,
     waiting_until_time: Option<Nanos>,
+    holes: Holes,
     late_blocks: u64,
     last_block_late: bool,
     slowest: f64,
@@ -148,11 +152,10 @@ pub struct Report {
     pub status: Status,
     /// What was leaving the speaker at the moment asked for. Behind `status` by the delay of the sound card.
     pub heard: Heard,
-    /// Blocks that were late: making the block took at least as long as it lasts, it finished after the card's trusted
-    /// leave time, or the card jumped ahead by a confirmed forward step (counting how many blocks fit in the step).
-    /// Each hole counts once even when more than one check sees it. A forward step of more than 2 seconds is treated
-    /// as a sleep of the computer and adds nothing, because an audio underrun stalls for milliseconds while a suspend
-    /// pauses the whole clock for seconds.
+    /// Blocks that were late: it took longer to make the block than it lasts, it was ready after the moment it had to
+    /// leave, or the card left it out because nothing was ready. Each hole counts once, also when two of these are true.
+    /// A block that was left out counts a few blocks later, when the card's times show that it wasn't an error.
+    /// A jump of more than 2 seconds is a sleep of the computer and counts nothing.
     pub late_blocks: u64,
     /// The slowest block so far, against the time it lasts. 1.0 is late.
     pub slowest: f64,
@@ -207,7 +210,8 @@ impl<D: Deck> Player<D> {
         let status_before = self.deck.status();
         let cur = status_before.frame;
         let len = out.len() as u64;
-        let step = self.clock_model.update(start, leaves, cur, len, self.last_block_late);
+        let step = self.clock_model.update(start, leaves, cur, len);
+        let seen = self.holes.block(start, leaves, len, self.last_block_late);
 
         self.delay_tracker.update(
             start,
@@ -236,9 +240,9 @@ impl<D: Deck> Player<D> {
             self.slowest = share;
         }
         let took_too_long = u128::from(took_ns) * u128::from(self.rate) >= u128::from(len) * 1_000_000_000;
-        let ready_too_late = step.has_deadline && end > step.leaves_start;
+        let ready_too_late = seen.leaves.is_some_and(|leaves| end > leaves);
         let block_late = took_too_long || ready_too_late;
-        let added = u64::from(block_late).saturating_add(step.skipped_blocks);
+        let added = u64::from(block_late).saturating_add(seen.left_out);
         self.late_blocks = self.late_blocks.saturating_add(added);
         self.last_block_late = block_late;
 
@@ -258,11 +262,15 @@ impl<D: Deck> Player<D> {
     /// The sound card changed, or its rate. Never called during a block. Presses the deck still holds take effect
     /// at once. Presses that are still on their way carry a time and not a frame, so they get their frame with the new card.
     pub fn set_rate(&mut self, rate: u32) {
-        let rate = rate.max(1);
-        self.rate = rate;
-        self.deck.set_rate(rate);
+        self.rate = rate.max(1);
+        self.deck.set_rate(self.rate);
         self.drain_returns();
+        self.restart_clock();
+    }
 
+    /// The computer has slept, so the card's times from before and after don't belong together. The deck goes on from
+    /// where it was, and the sleep doesn't count as late. Never called during a block.
+    pub fn restart_clock(&mut self) {
         if let Some(held) = &mut self.held {
             held.stamped = None;
         }
@@ -271,8 +279,9 @@ impl<D: Deck> Player<D> {
         self.last_stamped_at = None;
         self.waiting_until_frame = None;
         self.waiting_until_time = None;
-        self.clock_model = ClockModel::new(rate);
-        self.delay_tracker = DelayTracker::new(rate);
+        self.clock_model = ClockModel::new(self.rate);
+        self.delay_tracker = DelayTracker::new(self.rate);
+        self.holes = Holes::new(self.rate);
         self.last_block_late = false;
         self.publish_latest(status);
     }

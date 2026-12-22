@@ -2,6 +2,9 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use symphonia::core::io::MediaSource;
 
+/// SoX writes this size when it sends a WAV to another program and can't know the length.
+const SOX_UNKNOWN: u32 = 0x7fff_f000;
+
 /// Maximum WAV chunks scanned before `data` when checking for crashed-recorder zero sizes.
 const MAX_CHUNKS: usize = 64;
 
@@ -86,7 +89,7 @@ fn find_zero_size_patches(file: &mut File) -> [Option<u64>; 2] {
     }
 
     let riff_len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
-    let riff_patch = (riff_len == 0).then_some(4u64);
+    let mut riff_patch = (riff_len == 0).then_some(4u64);
 
     let mut data_patch = None;
     let mut pos = 12u64;
@@ -104,8 +107,11 @@ fn find_zero_size_patches(file: &mut File) -> [Option<u64>; 2] {
         let chunk_len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
         if hdr[0..4] == *b"data" {
             // Only patch a zero `data` size when audio bytes actually follow the chunk header.
-            if chunk_len == 0 && pos + 8 < file_len {
+            let unknown = chunk_len == 0 || (chunk_len == SOX_UNKNOWN && pos + 8 + u64::from(chunk_len) > file_len);
+            if unknown && pos + 8 < file_len {
                 data_patch = Some(pos + 4);
+                // The size of the whole file is a guess too.
+                riff_patch = Some(4);
             }
             break;
         }

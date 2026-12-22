@@ -426,3 +426,71 @@ fn thirty_minutes_on_bluetooth_has_zero_late_blocks() {
     }
     assert_eq!(remote.report(1_000_000_000 + (frame as f64 * real_ns) as u64).late_blocks, 0);
 }
+
+/// Random evenings on a card that leaves blocks out, sometimes right after a block for which we woke up late, and on which
+/// headphones with another delay come and go. The count must be exactly the number of blocks that were left out.
+#[test]
+fn random_evenings_count_exactly_the_blocks_that_were_left_out() {
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = |n: u64| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng % n
+    };
+    let mut out = [SILENCE; 1024];
+    for evening in 0..300 {
+        let (mut remote, mut player, _) = spy_card();
+        let size = [64, 128, 256, 512, 1024][evening % 5];
+        let length = ns(size as u64);
+        let real_length = length as f64 * [0.9995, 1.0, 1.0005][evening % 3];
+        let (mut asked, mut delay, mut left_out) = (5e9, 10_000_000, 0);
+        let mut calm = 0;
+        for i in 0..3000 {
+            let mut wakes_late = below(length / 5);
+            calm += 1;
+            if calm > 8 && i < 2900 {
+                match below(40) {
+                    // The thread wakes up late. Its block is still ready in time, but the card can't ask for the next one.
+                    0 => (wakes_late, calm) = (length * (30 + below(65)) / 100, 0),
+                    1 => {
+                        let blocks = 1 + below(5);
+                        (asked, left_out, calm) = (asked + blocks as f64 * real_length, left_out + blocks, 0);
+                    }
+                    2 => (delay, calm) = (2_000_000 + below(200_000_000), 0),
+                    _ => {}
+                }
+                // Right after a late wake-up, a hole is likely.
+                if calm == 0 && wakes_late > length / 4 {
+                    let now = asked as u64;
+                    fill_timed(&mut player, &mut out[..size], now + wakes_late, Some(now + length + delay), 1000);
+                    asked += 2.0 * real_length;
+                    left_out += 1;
+                    wakes_late = 0;
+                }
+            }
+            let now = asked as u64;
+            let wrong = below(60_000);
+            fill_timed(&mut player, &mut out[..size], now + wakes_late, Some(now + length + delay + wrong), 1000);
+            asked += real_length;
+        }
+        assert_eq!(remote.report(asked as u64).late_blocks, left_out, "evening {evening}, blocks of {size}");
+    }
+}
+
+/// The Mac's clock stands still while it sleeps, so a sleep looks like a short gap. The program knows better and says so.
+#[test]
+fn a_sleep_that_looks_short_counts_nothing_after_restart_clock() {
+    let (mut remote, mut player, _) = spy_card();
+    let mut out = [SILENCE; BLOCK];
+    let mut now = 1_000_000_000;
+    for sleep in [0, 700_000_000, 1_900_000_000] {
+        now += sleep;
+        player.restart_clock();
+        for _ in 0..50 {
+            fill_timed(&mut player, &mut out, now, Some(now + 10_000_000), 100_000);
+            now += 5_000_000;
+        }
+    }
+    assert_eq!(remote.report(now).late_blocks, 0);
+}

@@ -39,7 +39,7 @@ pub(crate) fn unsupported_reason(params: &AudioCodecParameters) -> String {
     if let Some(count) = channels
         && count > 2
     {
-        return format!("AAC with {count} channels (only mono and stereo are supported)");
+        return format!("AAC with {count} channels");
     }
     "unsupported AAC profile".into()
 }

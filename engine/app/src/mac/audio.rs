@@ -4,8 +4,8 @@ use crate::mac::clock;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, Stream, StreamConfig, SupportedBufferSize};
 use deck_app::helpers::{
-    BlockProbe, ClockProbe, TARGET_BLOCK_FRAMES, choose_buffer_size, frames_to_nanos, median_f64, mix_to_output,
-    speaker_time,
+    BlockProbe, ClockProbe, SleepWatch, TARGET_BLOCK_FRAMES, choose_buffer_size, frames_to_nanos, median_f64,
+    mix_to_output, speaker_time,
 };
 use deck_app::protect;
 use deck_core::{Engine, Frame, SILENCE};
@@ -602,12 +602,20 @@ fn build_cpal_stream(
     let (return_tx, return_rx) = mpsc::sync_channel::<Player<Engine>>(1);
     let mut boxed = PlayerBox { player: Some(player), return_tx };
     let mut scratch: Vec<Frame> = vec![SILENCE; SCRATCH_FRAMES];
+    let mut sleep = SleepWatch::default();
 
     let data_cb = move |out: &mut [f32], info: &OutputCallbackInfo| {
         let Some(player) = boxed.player.as_mut() else {
             out.fill(0.0);
             return;
         };
+        // SAFETY: both only read a counter. They never wait and never reserve memory.
+        let (goes_on, stands_still) =
+            unsafe { (mach2::mach_time::mach_continuous_time(), mach2::mach_time::mach_absolute_time()) };
+        if sleep.slept(clock::ticks_to_nanos(goes_on, numer, denom), clock::ticks_to_nanos(stands_still, numer, denom))
+        {
+            player.restart_clock();
+        }
         let total_frames = out.len() / channels;
         observed_for_cb.store(total_frames as u32, Ordering::Relaxed);
 

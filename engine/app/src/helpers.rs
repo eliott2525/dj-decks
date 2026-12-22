@@ -117,9 +117,32 @@ pub fn steady_beats_for_track(bf: BeatsFile, track: &Track) -> Arc<Beats> {
     Arc::new(Beats::steady(bf.bpm, bf.first, track.rate(), frames))
 }
 
+/// Notices that the Mac has slept. One of its clocks stands still during sleep and the other goes on, so the distance
+/// between them only grows by sleeping.
+#[derive(Debug, Default)]
+pub struct SleepWatch {
+    /// The longest distance so far, in nanoseconds. `None` before the first look.
+    apart: Option<u64>,
+}
+
+impl SleepWatch {
+    /// Shorter than any sleep, longer than the time between reading the two clocks.
+    const SLEPT: u64 = 100_000_000;
+
+    /// True once after each sleep. Read `goes_on` before `stands_still`: a pause between the two makes the distance
+    /// shorter, and that is never taken for a sleep.
+    pub fn slept(&mut self, goes_on: Nanos, stands_still: Nanos) -> bool {
+        let apart = goes_on.saturating_sub(stands_still);
+        let before = *self.apart.get_or_insert(apart);
+        self.apart = Some(before.max(apart));
+        apart > before.saturating_add(Self::SLEPT)
+    }
+}
+
 /// Preserves cumulative diagnostic counts when the window has to rebind to a fresh `Remote`/`Player` pair.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct CounterOffsets {
+    pub slowest: f64,
     pub late_blocks: u64,
     pub late_presses: u64,
     pub missing_frames: u64,
@@ -128,6 +151,7 @@ pub struct CounterOffsets {
 impl CounterOffsets {
     /// Adds the last counts from a retiring engine before replacing it.
     pub fn carry_over(&mut self, report: &Report) {
+        self.slowest = self.slowest.max(report.slowest);
         self.late_blocks = self.late_blocks.saturating_add(report.late_blocks);
         self.late_presses = self.late_presses.saturating_add(report.late_presses);
         self.missing_frames = self.missing_frames.saturating_add(report.status.missing);
@@ -135,6 +159,7 @@ impl CounterOffsets {
 
     /// Returns a copy of `report` with prior counts added in.
     pub fn apply(&self, mut report: Report) -> Report {
+        report.slowest = report.slowest.max(self.slowest);
         report.late_blocks = report.late_blocks.saturating_add(self.late_blocks);
         report.late_presses = report.late_presses.saturating_add(self.late_presses);
         report.status.missing = report.status.missing.saturating_add(self.missing_frames);
@@ -263,7 +288,7 @@ pub fn describe_open_problem(path: &Path, problem: &Problem) -> String {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("the file");
     match problem {
         Problem::Unreadable(msg) => format!("Could not open {name}: {msg}"),
-        Problem::Unknown(Some(kind)) => format!("Cannot play {name}: {kind} files are not supported."),
+        Problem::Unknown(Some(kind)) => format!("Cannot play {name}: this kind of file is not supported ({kind})."),
         Problem::Unknown(None) => {
             format!("Cannot play {name}: not a supported audio file (MP3, AAC, ALAC, FLAC, WAV, AIFF).")
         }
@@ -739,16 +764,28 @@ mod tests {
     }
 
     #[test]
+    fn a_sleep_is_noticed_once_and_a_slow_reading_never() {
+        let mut watch = SleepWatch::default();
+        let s = 1_000_000_000;
+        assert!(!watch.slept(10 * s, 7 * s), "it slept before we started");
+        assert!(!watch.slept(11 * s, 8 * s + 900_000_000), "a pause between the two readings");
+        assert!(!watch.slept(12 * s, 9 * s));
+        assert!(watch.slept(43 * s, 10 * s));
+        assert!(!watch.slept(44 * s, 11 * s));
+    }
+
+    #[test]
     fn counter_offsets_preserve_counts_across_rebind() {
         let mut offsets = CounterOffsets::default();
-        let mut first = Report { late_blocks: 2, late_presses: 1, ..Default::default() };
+        let mut first = Report { late_blocks: 2, late_presses: 1, slowest: 0.4, ..Default::default() };
         first.status.missing = 128;
         offsets.carry_over(&first);
 
-        let mut after = Report { late_blocks: 3, late_presses: 0, ..Default::default() };
+        let mut after = Report { late_blocks: 3, late_presses: 0, slowest: 0.1, ..Default::default() };
         after.status.missing = 64;
         let combined = offsets.apply(after);
         assert_eq!(combined.late_blocks, 5);
+        assert_eq!(combined.slowest, 0.4);
         assert_eq!(combined.late_presses, 1);
         assert_eq!(combined.status.missing, 192);
     }

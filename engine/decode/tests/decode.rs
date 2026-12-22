@@ -285,7 +285,7 @@ fn truncated_files_set_cut_without_panicking() {
                 assert!(outcome.cut, "{name}: expected cut=true, got {outcome:?}");
                 assert!(track.len().unwrap_or(0) > 0, "{name}: expected partial audio");
             }
-            Err(Problem::Unknown(_)) if name == "aac_m4a.m4a" => {}
+            Err(Problem::Unreadable(why)) if name == "aac_m4a.m4a" && why.contains("isn't complete") => {}
             Err(other) => panic!("{name}: unexpected error {other:?}"),
         }
     }
@@ -777,4 +777,28 @@ fn collect_enclosing_boxes(buf: &[u8], start: usize, end: usize, target: usize, 
         }
         pos += size;
     }
+}
+
+#[test]
+fn a_download_that_stopped_is_called_incomplete() {
+    let whole = include_bytes!("made/clicks.m4a");
+    // The list of pieces is at the end of this file, so half of it holds sound that nobody can find.
+    let path = temp_file("stopped.m4a");
+    fs::write(&path, &whole[..whole.len() / 2]).expect("write");
+    let problem = open(&path).unwrap_err();
+    let _ = fs::remove_file(&path);
+    assert!(matches!(&problem, Problem::Unreadable(why) if why.contains("isn't complete")), "{problem:?}");
+}
+
+#[test]
+fn a_wav_that_sox_sent_through_a_pipe_is_whole() {
+    let sound: Vec<u8> = (0..4000_u32).flat_map(|i| (i as i16).to_le_bytes()).collect();
+    let mut wav = fs::read(write_wav("sox_base.wav", 1, 1, 44_100, 16, &sound)).expect("read");
+    wav[4..8].copy_from_slice(&0x7fff_f024_u32.to_le_bytes());
+    wav[40..44].copy_from_slice(&0x7fff_f000_u32.to_le_bytes());
+    let path = temp_file("sox_pipe.wav");
+    fs::write(&path, &wav).expect("write");
+    let (track, outcome) = open(&path).expect("open").wait();
+    let _ = fs::remove_file(&path);
+    assert_eq!((track.len(), outcome), (Some(4000), Outcome::default()));
 }

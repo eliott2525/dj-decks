@@ -169,6 +169,7 @@ fn decode_file(
 
     // Read ISO/MP4 edit lists before probing because Symphonia 0.6.1 does not apply or expose `elst`.
     let mp4_edits = mp4::sniff_mp4_edits(&mut file);
+    let cut_mp4 = head.get(4..8) == Some(b"ftyp") && mp4_edits.is_none();
 
     // Patch WAV files left with size 0 by a crashed recorder so Symphonia reads them to EOF.
     let source = wave::PatchedWav::wrap_if_zero_sized(file);
@@ -185,7 +186,8 @@ fn decode_file(
             return;
         }
         Err(_) => {
-            send_err(ready_tx, Problem::Unknown(identify_container(&head)));
+            let problem = if cut_mp4 { incomplete() } else { Problem::Unknown(identify_container(&head)) };
+            send_err(ready_tx, problem);
             return;
         }
     };
@@ -194,7 +196,7 @@ fn decode_file(
     let selected = match select_audio_track(format.as_ref()) {
         Ok(selected) => selected,
         Err(problem) => {
-            send_err(ready_tx, problem);
+            send_err(ready_tx, if cut_mp4 { incomplete() } else { problem });
             return;
         }
     };
@@ -879,6 +881,11 @@ fn sniff_header(file: &mut File) -> Result<[u8; 32], Problem> {
         return Err(Problem::Unknown(None));
     }
     Ok(head)
+}
+
+/// An M4A keeps the list of its pieces in one place, often at the end. Without it, nothing can be played.
+fn incomplete() -> Problem {
+    Problem::Unreadable("the file isn't complete, maybe a download that stopped".into())
 }
 
 fn identify_container(head: &[u8; 32]) -> Option<String> {
