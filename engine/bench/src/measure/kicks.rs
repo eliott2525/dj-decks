@@ -17,7 +17,12 @@ use std::f64::consts::PI;
 pub struct Kick {
     /// Where it starts, in frames of the sound. Exact to 0.01 ms for a kick that wasn't changed.
     pub at: f64,
-    /// Its level against the kick of [`crate::tracks::kicks`], in dB. 0 when it wasn't changed.
+    /// How far left and right start from each other, in frames, with `at` in the middle. At most 0.02 ms: sides further
+    /// apart are two kicks. 0 for a kick on one side only.
+    pub apart: f64,
+    /// Its level against the kick of [`crate::tracks::kicks`], in dB. 0 when it wasn't changed. When left and right
+    /// differ, it is the side furthest from 0. A kick on one side only counts against the whole kick, so it is about
+    /// 3 dB down.
     pub db: f64,
     /// The level of what is left around the kick (from 5 ms before it to 80 ms after) once all found
     /// kicks are taken away, against the kick itself, in dB. Below -60 dB for an unchanged kick.
@@ -499,7 +504,8 @@ fn refine_kicks_gauss_newton(signal: &[f64], tmpl: &ChannelTemplate, kicks: &mut
             }
 
             let s0 = (at - 2.0).ceil().max(0.0) as usize;
-            let s1 = (at + local_win).ceil().min(n as f64).max(0.0) as usize;
+            // A kick that starts before the recording is placed by its first 20 ms that can be heard.
+            let s1 = (at.max(0.0) + local_win).min(at + m_f).ceil().min(n as f64).max(0.0) as usize;
             let (new_at, new_amp) = if s0 < s1 {
                 let (a_res, g_res, err_res) = refine_one_kick(&res[s0..s1], s0, tmpl, at, amp);
                 // If an earlier kick overlapped in the template model, also test raw `signal`
@@ -968,11 +974,15 @@ fn rest_db(
 
 /// Every kick in the sound of a [`crate::tracks::kicks`] track, in order. It finds them without being told where they
 /// should be, so a kick that is missing, doubled or far too late can't hide. `speed` is how fast the track was played:
-/// 1.0 is normal, and a kick played faster is shorter and higher.
+/// 1.0 is normal, and a kick played faster is shorter and higher. Outside 0.1 to 10 it finds nothing.
 /// Left and right are measured apart: kicks that agree within 0.02 ms merge into one, and kicks that don't each appear
 /// in the list.
+///
+/// Level and rest are exact for whole kicks at least 80 ms apart. A kick cut short by the next one, as in a very short
+/// loop, still has the right count and place, but its level is approximate. Two kicks less than 15 ms apart can come
+/// out as more than two, and never as one.
 pub fn kicks(sound: &[Frame], rate: u32, speed: f64) -> Vec<Kick> {
-    if sound.is_empty() || rate == 0 || !speed.is_finite() || speed <= 0.0 {
+    if sound.is_empty() || rate == 0 || !(0.1..=10.0).contains(&speed) {
         return Vec::new();
     }
     if sound.iter().any(|&[l, r]| !l.is_finite() || !r.is_finite()) {
@@ -1021,10 +1031,11 @@ pub fn kicks(sound: &[Frame], rate: u32, speed: f64) -> Vec<Kick> {
         used_r[ri] = true;
         let (at_l, amp_l) = found_l[li];
         let (at_r, amp_r) = found_r[ri];
-        let at = (amp_l * at_l + amp_r * at_r) / (amp_l + amp_r);
-        let stereo_amp = ((tmpl_l.energy * amp_l * amp_l + tmpl_r.energy * amp_r * amp_r) / total_e).sqrt();
+        let at = at_l.midpoint(at_r);
+        let (db_l, db_r) = (20.0 * amp_l.log10(), 20.0 * amp_r.log10());
+        let db = if db_l.abs() > db_r.abs() { db_l } else { db_r };
         let rest = rest_db(&res_l, &res_r, &tmpl_l, &tmpl_r, at, Some((at_l, amp_l)), Some((at_r, amp_r)));
-        out.push(Kick { at, db: 20.0 * stereo_amp.log10(), rest });
+        out.push(Kick { at, apart: (at_l - at_r).abs(), db, rest });
     }
 
     // Unpaired left kicks: right side had no matching kick within 0.02 ms, so stereo level drops.
@@ -1034,7 +1045,7 @@ pub fn kicks(sound: &[Frame], rate: u32, speed: f64) -> Vec<Kick> {
         }
         let stereo_amp = (tmpl_l.energy * amp_l * amp_l / total_e).sqrt();
         let rest = rest_db(&res_l, &res_r, &tmpl_l, &tmpl_r, at_l, Some((at_l, amp_l)), None);
-        out.push(Kick { at: at_l, db: 20.0 * stereo_amp.log10(), rest });
+        out.push(Kick { at: at_l, apart: 0.0, db: 20.0 * stereo_amp.log10(), rest });
     }
 
     // Unpaired right kicks.
@@ -1044,7 +1055,7 @@ pub fn kicks(sound: &[Frame], rate: u32, speed: f64) -> Vec<Kick> {
         }
         let stereo_amp = (tmpl_r.energy * amp_r * amp_r / total_e).sqrt();
         let rest = rest_db(&res_l, &res_r, &tmpl_l, &tmpl_r, at_r, None, Some((at_r, amp_r)));
-        out.push(Kick { at: at_r, db: 20.0 * stereo_amp.log10(), rest });
+        out.push(Kick { at: at_r, apart: 0.0, db: 20.0 * stereo_amp.log10(), rest });
     }
 
     out.sort_by(|a, b| a.at.total_cmp(&b.at));

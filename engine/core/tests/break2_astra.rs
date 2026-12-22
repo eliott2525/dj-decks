@@ -1,11 +1,11 @@
 use deck_core::{CHUNK, SILENCE, Track};
 
-/// A Track clone shares the decoder's sound, even when the original
+/// Track::another shares the decoder's sound, even when the original
 /// Arc is gone. The decoder must keep working for that reader.
 #[test]
-fn a_cloned_track_keeps_an_unfinished_decode_alive() {
+fn another_handle_keeps_an_unfinished_decode_alive() {
     let (mut writer, track) = Track::new(96_000, None);
-    let handle = (*track).clone();
+    let handle = track.another();
     assert!(handle.same(&track));
     drop(track);
     assert!(writer.wanted());

@@ -308,7 +308,7 @@ fn the_tracks_that_come_back_are_kept_in_order() {
     let ready = [300, 300, 300, 2000];
     deck.old = ready
         .into_iter()
-        .zip(tracks.iter().map(|l| Loaded { track: Arc::new((*l.track).clone()), beats: Arc::new((*l.beats).clone()) }))
+        .zip(tracks.iter().map(|l| Loaded { track: l.track.another(), beats: Arc::new((*l.beats).clone()) }))
         .rev()
         .collect();
     let recording = run(&mut deck, &Script::new(2048), &Blocks::Same(256));

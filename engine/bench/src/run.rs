@@ -65,6 +65,8 @@ pub struct Recording {
 /// One block of a recording.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Block {
+    /// The output frame it starts on.
+    pub from: u64,
     pub frames: usize,
     /// How long the deck took, in nanoseconds: the presses, the sound, the status and taking back old tracks.
     pub nanos: u64,
@@ -209,7 +211,7 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
             back = next_back;
         }
 
-        recorded_blocks.push(Block { frames: len, nanos, status });
+        recorded_blocks.push(Block { from: out_frame, frames: len, nanos, status });
         pos += len;
     }
 
@@ -228,7 +230,7 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
 fn sole_owner(stamped: &Stamped) -> Stamped {
     let mut stamped = stamped.clone();
     if let Press::Load(loaded) = &mut stamped.press {
-        loaded.track = Arc::new((*loaded.track).clone());
+        loaded.track = loaded.track.another();
         loaded.beats = Arc::new((*loaded.beats).clone());
     }
     stamped
@@ -261,33 +263,39 @@ fn block_share(frames: usize, nanos: u64, rate: u32) -> f64 {
 /// Plays the same script `times` times, each time on a new deck from `make`, and keeps the fastest time of each block.
 /// A deck always does the same work in the same block, so what the rest of the computer did at that moment goes away and
 /// what the deck itself needs stays. Then takes the block with the largest share of its own deadline.
-/// `rate` is the output rate.
+/// `rate` is the output rate until the script changes it. A block's time counts at the rate it was played at.
 pub fn slowest(make: &dyn Fn() -> Box<dyn Deck>, script: &Script, block: usize, rate: u32, times: usize) -> Slowest {
     assert!(block > 0, "block size must be at least 1");
     assert!(rate > 0, "sample rate must be at least 1");
     assert!(times > 0, "times must be at least 1");
 
     let blocks = Blocks::Same(block);
-    let mut best: Vec<(usize, u64)> = Vec::new();
+    let mut rates = script.rates.clone();
+    rates.sort_by_key(|&(at, _)| at);
+    let share_of = |b: &Block| {
+        let now = rates.iter().take_while(|&&(at, _)| at <= b.from).last().map_or(rate, |&(_, new)| new);
+        block_share(b.frames, b.nanos, now)
+    };
+    let mut best: Vec<Block> = Vec::new();
     let mut first = 0.0_f64;
     for run_index in 0..times {
         let mut deck = make();
         let rec = run(deck.as_mut(), script, &blocks);
         if run_index == 0 {
-            first = rec.blocks.iter().map(|b| block_share(b.frames, b.nanos, rate)).fold(0.0_f64, f64::max);
-            best = rec.blocks.iter().map(|b| (b.frames, b.nanos)).collect();
+            first = rec.blocks.iter().map(share_of).fold(0.0_f64, f64::max);
+            best = rec.blocks;
         } else {
             for (slot, b) in best.iter_mut().zip(&rec.blocks) {
-                slot.1 = slot.1.min(b.nanos);
+                slot.nanos = slot.nanos.min(b.nanos);
             }
         }
     }
 
     let mut worst: Option<Slowest> = None;
-    for (index, &(frames, nanos)) in best.iter().enumerate() {
-        let share = block_share(frames, nanos, rate);
+    for (index, block) in best.iter().enumerate() {
+        let share = share_of(block);
         if worst.is_none_or(|w| share > w.share) {
-            worst = Some(Slowest { block: index, nanos, share, first });
+            worst = Some(Slowest { block: index, nanos: block.nanos, share, first });
         }
     }
     worst.unwrap_or(Slowest { block: 0, nanos: 0, share: 0.0, first })

@@ -1,6 +1,7 @@
 //! Small decks that are right, or wrong in one known way. They test the bench, not the engine.
 
-use deck_core::{Deck, Frame, Loaded, Press, SILENCE, Stamped, State, Status, Track};
+use deck_core::{Deck, Frame, Loaded, Press, ROOM, SILENCE, Stamped, State, Status, Track};
+use std::collections::VecDeque;
 use std::f64::consts::PI;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,7 +52,8 @@ pub struct Pretend {
     frame: u64,
     seg_index: usize,
     missing: u64,
-    unwanted: Option<Loaded>,
+    /// Tracks to give back. It never grows past [`ROOM`], so it never reserves memory while playing.
+    unwanted: VecDeque<Loaded>,
 }
 
 impl Pretend {
@@ -120,7 +122,7 @@ impl Pretend {
             frame: 0,
             seg_index: 0,
             missing: 0,
-            unwanted: None,
+            unwanted: VecDeque::with_capacity(ROOM),
         }
     }
 
@@ -222,11 +224,11 @@ impl Deck for Pretend {
         if !matches!(stamped.press, Press::Load(_)) {
             return Ok(());
         }
-        if self.unwanted.is_some() {
+        if self.unwanted.len() >= ROOM {
             return Err(stamped);
         }
         if let Press::Load(loaded) = stamped.press {
-            self.unwanted = Some(loaded);
+            self.unwanted.push_back(loaded);
         }
         Ok(())
     }
@@ -295,7 +297,7 @@ impl Deck for Pretend {
     }
 
     fn take_back(&mut self) -> Option<Loaded> {
-        self.unwanted.take()
+        self.unwanted.pop_front()
     }
 
     fn set_rate(&mut self, rate: u32) {

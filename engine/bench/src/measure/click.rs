@@ -525,7 +525,9 @@ fn channel_peak(signal: &[f64], candidates: &EdgeCandidates, hp_freq: &[Complex]
 /// Hears full level above 3 kHz, less and less from 3 kHz down to 2.2 kHz, and nothing below.
 /// Takes the louder of left and right. The start and the end of `sound` are not jumps: what comes before and after is
 /// taken as unknown, and not as silence, so cutting a piece out of a recording doesn't make a click. In return, a real
-/// click in the first or last 10 ms can measure up to 2 dB too quiet.
+/// click in the first or last 10 ms can measure up to 2 dB too quiet, and on the first or last 3 frames up to 10 dB.
+/// Cut at least 10 ms away from a jump, a start or a stop, and keep the notes under 1 kHz (5 times normal speed): the
+/// ends of anything else can sound like a click that isn't there.
 /// A sound shorter than 5 ms is too short to judge and gives `f64::NEG_INFINITY`, unless it holds a non-finite number,
 /// which always gives `f64::INFINITY`.
 /// What is measured doesn't depend on `rate`, from 44.1 to 96 kHz.

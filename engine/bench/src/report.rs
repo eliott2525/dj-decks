@@ -18,7 +18,10 @@ pub const BEAT_LIMIT_MS: f64 = 0.1;
 pub const LEVEL_LIMIT_DB: f64 = 0.1;
 /// What is left of a kick when the right kick is taken away from it.
 pub const SHAPE_LIMIT_DB: f64 = -60.0;
+/// For a deck that keeps the pitch while the speed changes.
 pub const PITCH_LIMIT_CENTS: f64 = 1.0;
+/// 0.001% of speed, in cents. Without that pitch keeping, a wrong speed is a wrong pitch, so the report uses this one.
+pub const SPEED_LIMIT_CENTS: f64 = 0.0173;
 pub const NOISE_LIMIT_DB: f64 = -90.0;
 pub const POSITION_LIMIT_FRAMES: f64 = 1.0;
 pub const SLOW_LIMIT_SHARE: f64 = 0.10;
@@ -43,12 +46,12 @@ pub struct Row {
 }
 
 impl Row {
-    /// Whether the deck failed every measure it was meant to fail, and passed all the others.
+    /// Whether the deck failed every measure it was meant to fail, and passed all the others. A measure that is missing
+    /// caught nothing.
     pub fn matches_expectation(&self) -> bool {
-        self.measurements.iter().filter(|m| !m.info).all(|m| {
-            let should_fail = self.expected_failures.contains(&m.name);
-            m.ok != should_fail
-        })
+        let failed = |name: &str| self.measurements.iter().any(|m| m.name == name && !m.info && !m.ok);
+        self.expected_failures.iter().all(|name| failed(name))
+            && self.measurements.iter().all(|m| m.info || m.ok || self.expected_failures.contains(&m.name))
     }
 }
 
@@ -192,13 +195,20 @@ fn count_wrong_frames(sound: &[Frame], track: &[Frame], jumps: &[(u64, u64)], ra
     wrong
 }
 
+/// How far the status was from what was heard, in frames. The bench counts the output frames itself: a deck that is
+/// wrong about its own clock can't use it to look right about its position.
 fn max_position_error(rec: &crate::run::Recording) -> Option<f64> {
     let runs = measure::runs(&rec.sound);
     let mut run_index = 0usize;
     let mut max_err: Option<f64> = None;
 
     for block in &rec.blocks {
-        let end = block.status.frame as usize;
+        if !block.status.position.is_finite() {
+            return Some(f64::INFINITY);
+        }
+        let end = block.from + block.frames as u64;
+        let clock_err = end.abs_diff(block.status.frame) as f64;
+        let end = end as usize;
         while run_index < runs.len() && runs[run_index].out + runs[run_index].frames <= end {
             run_index += 1;
         }
@@ -207,7 +217,7 @@ fn max_position_error(rec: &crate::run::Recording) -> Option<f64> {
             && end < r.out + r.frames
         {
             let heard = (r.place + (end - r.out) as u64) as f64;
-            let err = (block.status.position - heard).abs();
+            let err = (block.status.position - heard).abs().max(clock_err);
             max_err = Some(max_err.map_or(err, |m| m.max(err)));
         }
     }
@@ -240,7 +250,7 @@ where
         let max_frames = found_kicks
             .iter()
             .zip(&f.kick_expected)
-            .map(|(k, &expected)| (k.at - expected).abs())
+            .map(|(k, &expected)| (k.at - expected).abs() + k.apart / 2.0)
             .fold(0.0_f64, f64::max);
         let max_db = found_kicks.iter().map(|k| k.db.abs()).fold(0.0_f64, f64::max);
         let max_rest = found_kicks.iter().map(|k| k.rest).fold(f64::NEG_INFINITY, f64::max);
@@ -255,7 +265,7 @@ where
     let mut note_deck = make(f.note_track.clone(), RATE, &[]);
     let note_rec = run(note_deck.as_mut(), &f.note_script, &blocks);
     let pitch_cents = measure::pitch(&note_rec.sound, RATE).map(|hz| measure::cents(hz, 440.0).abs());
-    let pitch_ok = pitch_cents.is_some_and(|c| c <= PITCH_LIMIT_CENTS);
+    let pitch_ok = pitch_cents.is_some_and(|c| c < SPEED_LIMIT_CENTS);
     let noise_db = measure::noise(&note_rec.sound, RATE);
     let noise_ok = noise_db.is_some_and(|db| !db.is_nan() && db < NOISE_LIMIT_DB);
 
@@ -265,7 +275,7 @@ where
         Measurement { name: "Beat", value: beat_ms, unit: "ms", limit: "<=0.1 ms", ok: beat_ok, info: false },
         Measurement { name: "Level", value: level_db, unit: "dB", limit: "<=0.1 dB", ok: level_ok, info: false },
         Measurement { name: "Shape", value: shape_db, unit: "dB", limit: "<-60 dB", ok: shape_ok, info: false },
-        Measurement { name: "Pitch", value: pitch_cents, unit: "c", limit: "<=1 c", ok: pitch_ok, info: false },
+        Measurement { name: "Pitch", value: pitch_cents, unit: "c", limit: "<.017c", ok: pitch_ok, info: false },
         Measurement { name: "Noise", value: noise_db, unit: "dB", limit: "<-90 dB", ok: noise_ok, info: false },
         Measurement {
             name: "Pos",
@@ -414,7 +424,8 @@ pub fn run_self_check(skip_time: bool) -> Vec<Row> {
         .into_iter()
         .map(|case| {
             let measurements = measure_deck(skip_time, case.make);
-            Row { name: case.name, measurements, expected_failures: case.expected_failures }
+            let expected_failures = if skip_time && case.name == "slow" { &[] } else { case.expected_failures };
+            Row { name: case.name, measurements, expected_failures }
         })
         .collect()
 }

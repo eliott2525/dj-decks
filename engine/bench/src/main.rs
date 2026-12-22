@@ -28,7 +28,7 @@ fn format_value(m: &Measurement) -> String {
                 format!("{v:.1}")
             }
         }
-        ("Beat" | "Level" | "Pitch", Some(v)) => format!("{v:.2}"),
+        ("Pitch", Some(v)) => format!("{v:.3}"),
         ("Pos", Some(v)) => format!("{v:.1}"),
         ("Slow" | "First", Some(v)) => format!("{v:.1}%"),
         (_, Some(v)) => format!("{v:.2}"),
