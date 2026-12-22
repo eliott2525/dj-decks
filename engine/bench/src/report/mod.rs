@@ -1,6 +1,7 @@
 //! Measures any deck against the targets of `engine/SPEC.md`.
 
 pub mod baseline;
+pub mod jumps;
 pub mod loops;
 pub mod rates;
 pub mod real;
@@ -18,6 +19,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::{Arc, OnceLock};
 
 pub use baseline::{Baseline, Comparison, cpu_name};
+pub use jumps::NOT_BUILT;
 pub use rates::{FALSE_NOTES_LIMIT_DB, HIGH_NOTES_LIMIT_DB};
 pub use real::{
     MEMORY_LIMIT_MB, OPEN_READY_LIMIT_SECS, PRESS_SPREAD_LIMIT_MS, PRESS_TARGET_TOL_MS, RealMeasurement,

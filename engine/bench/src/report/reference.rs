@@ -1814,8 +1814,8 @@ fn reference_deck_passes_every_real_measure() {
     let rows = measure_real_deck(false, &|rate| Box::new(ReferenceDeck::new(rate, false)));
     for m in &rows {
         eprintln!("{:<18} {:<12} {:>15}  ok={}  {}", m.name, m.target, m.display, m.ok, m.note);
-        if m.key.starts_with("kl_") || m.key.starts_with("wheel_") {
-            // ReferenceDeck has no grain machine or wheel; those rows are verified separately on Engine.
+        if m.key.starts_with("kl_") || m.key.starts_with("wheel_") || m.display == super::NOT_BUILT {
+            // ReferenceDeck has no grain machine, wheel, jumps, slip or nudges; those rows are verified separately.
             continue;
         }
         if m.time_dependent {
