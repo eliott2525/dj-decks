@@ -2,7 +2,7 @@
 # Runs every test on GitHub's machines, for the last commit of this checkout:
 #   engine/github-test.sh
 #
-# It takes about 8 minutes and costs this machine nothing, so several agents can do it at the same time. It checks the
+# It takes about 7 minutes and costs this machine nothing, so several agents can do it at the same time. It checks the
 # format, clippy, all tests and the report on Linux and Linux ARM. Times from there mean nothing: the machines are shared.
 # The commit is public while it runs, on a branch check/... that is deleted afterwards.
 cd "$(dirname "$0")/.." || exit 1
