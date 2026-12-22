@@ -536,12 +536,7 @@ impl WheelDrag {
 
     /// Releases the active touch once, carrying its final total. Further calls return `None`.
     pub fn release(&mut self) -> Option<HandSample> {
-        self.active.take().map(|drag| HandSample {
-            touch: drag.touch,
-            gone: drag.last_gone,
-            on: false,
-            push: None,
-        })
+        self.active.take().map(|drag| HandSample { touch: drag.touch, gone: drag.last_gone, on: false, push: None })
     }
 
     /// The smallest step of the pointer in all drags so far, in points.
