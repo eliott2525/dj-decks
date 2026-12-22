@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Scripts of each family in a normal run.
-const SCRIPTS: [(Family, u64); 3] = [(Family::Whole, 300), (Family::Uneven, 60), (Family::Growing, 60)];
+const SCRIPTS: [(Family, u64); 3] = [(Family::Whole, 300), (Family::Uneven, 60), (Family::Growing, 120)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -143,6 +143,11 @@ fn random_plan(seed: u64, family: Family) -> Plan {
         // A release alone, whose touch was lost, has its own test in `hand_rules.rs`.
         let seen = hands.iter().any(|hand| hand.touch == touch);
         if seen && !dice.chance(12) {
+            // Some let go while they move, and some at the place of their last report.
+            if dice.chance(50) {
+                gone = moves((at - begins) as f64 / f64::from(rate));
+                gone = (gone * f64::from(1 << 20)).round() / f64::from(1 << 20);
+            }
             hands.push(Hand { touch, at, gone, on: false });
             if dice.chance(15) {
                 // An old release that comes late.

@@ -1,4 +1,4 @@
-use super::path::Path;
+use super::path::{Path, REST_MS};
 use deck_core::{
     Deck, Frame, GONE_MAX, HAND_ROOM, HEARD_MAX, Hand, Loaded, Press, RELEASE_MS, ROOM, SILENCE, START_MS, STOP_MS,
     Stamped, State, Status, TEMPO_MAX, TEMPO_MS, TOUCH_MS, Track, Wheel, frames_in, hand_volume, rise, soft,
@@ -35,6 +35,8 @@ pub enum Mistake {
     TooEarly,
     /// A touch goes back to what was heard, like a pause (rule 59).
     TouchGoesBack,
+    /// A hand that lets go while it moves stops as quickly as one that stands (rule 57).
+    StopsAtOnce,
     /// The deck is at the tempo again at once after a release (rule 59).
     ReleaseJumps,
     /// Any release ends the touch that is on (rule 60).
@@ -56,10 +58,11 @@ pub enum Mistake {
 }
 
 impl Mistake {
-    pub const ALL: [Mistake; 12] = [
+    pub const ALL: [Mistake; 13] = [
         Mistake::LastPlace,
         Mistake::TooEarly,
         Mistake::TouchGoesBack,
+        Mistake::StopsAtOnce,
         Mistake::ReleaseJumps,
         Mistake::AnyRelease,
         Mistake::TotalsAddUp,
@@ -82,6 +85,8 @@ pub enum Place {
     TouchDuringFall,
     TouchDuringTempoMove,
     TouchDuringRelease,
+    TouchBeforeTheHandRests,
+    LetGoWhileMoving,
     TouchWaitingForDecoder,
     TouchInHole,
     TouchPastEnd,
@@ -103,7 +108,7 @@ pub enum Place {
 }
 
 impl Place {
-    pub const ALL: [Place; 25] = [
+    pub const ALL: [Place; 27] = [
         Place::TouchPlaying,
         Place::TouchPaused,
         Place::TouchWhileCueHeld,
@@ -111,6 +116,8 @@ impl Place {
         Place::TouchDuringFall,
         Place::TouchDuringTempoMove,
         Place::TouchDuringRelease,
+        Place::TouchBeforeTheHandRests,
+        Place::LetGoWhileMoving,
         Place::TouchWaitingForDecoder,
         Place::TouchInHole,
         Place::TouchPastEnd,
@@ -408,6 +415,8 @@ impl HandDeck {
         self.wheel = self.next_wheel;
         self.path.gap = self.wheel.gap * f64::from(self.rate) / 1000.0;
         self.path.smooth = self.wheel.smooth * f64::from(self.rate) / 1000.0;
+        // A device that is averaged over a longer time doesn't stop sooner than it does without this.
+        self.path.rest = self.path.smooth.max(REST_MS * f64::from(self.rate) / 1000.0);
     }
 
     fn track(&self) -> Option<&Loaded> {
@@ -736,8 +745,8 @@ impl HandDeck {
                 self.fall();
                 self.stand(cue);
             }
-            // Rule 16.
-            State::Paused if (self.place(self.frame) - cue).abs() < 0.5 => {
+            // Rule 16. Also here, a place outside the track counts as the nearest frame inside.
+            State::Paused if (self.place(self.frame).max(0.0) - cue).abs() < 0.5 => {
                 self.fall();
                 self.stand(cue);
                 self.go(State::Previewing);
@@ -856,6 +865,7 @@ impl HandDeck {
             (self.touch, self.over) = (hand.touch, true);
             return;
         }
+        let seen = hand.touch == self.touch;
         if hand.touch > self.touch {
             self.touch_begins(hand.touch);
         }
@@ -866,6 +876,10 @@ impl HandDeck {
         // Rule 56: the ways of all touches add up.
         self.path.report(now, self.before + gone);
         if !hand.on {
+            // Rule 57: "whose last report came at most `gap` before". A touch that was never seen has no last report.
+            if seen && !self.has(Mistake::StopsAtOnce) && self.path.let_go() {
+                self.note(Place::LetGoWhileMoving);
+            }
             self.let_go();
         }
     }
@@ -895,6 +909,9 @@ impl HandDeck {
         }
         if !self.changes.is_empty() {
             self.note(Place::TouchDuringRelease);
+        }
+        if self.path.runs_down(now) {
+            self.note(Place::TouchBeforeTheHandRests);
         }
         if self.at_end() {
             self.note(Place::TouchPastEnd);

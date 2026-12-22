@@ -2,6 +2,16 @@
 
 use deck_core::soft;
 
+/// Rule 57: how long the speed of a hand that lets go while it moves takes to end.
+pub const REST_MS: f64 = 20.0;
+
+/// A hand that let go while it moved: when, and how fast it was, in seconds of music for each output frame.
+#[derive(Debug, Clone, Copy)]
+struct LetGo {
+    at: f64,
+    speed: f64,
+}
+
 /// Where the hand was at each moment, in seconds of music, all touches added up. Time is in output frames.
 #[derive(Debug, Clone)]
 pub struct Path {
@@ -10,6 +20,9 @@ pub struct Path {
     pub smooth: f64,
     /// The reports: when, and where the hand was. The first one stands for all the time before any touch.
     points: Vec<(f64, f64)>,
+    /// How long a hand that let go while it moved takes to rest, in output frames.
+    pub rest: f64,
+    let_go: Vec<LetGo>,
 }
 
 impl Path {
@@ -17,7 +30,7 @@ impl Path {
     pub fn new(gap: f64, smooth: f64, room: usize) -> Path {
         let mut points = Vec::with_capacity(room);
         points.push((f64::NEG_INFINITY, 0.0));
-        Path { gap, smooth, points }
+        Path { gap, smooth, points, rest: 0.0, let_go: Vec::with_capacity(room) }
     }
 
     /// The hand is at `total` at output frame `at`. Rule 55: of two reports at the same frame, the last one counts.
@@ -26,9 +39,57 @@ impl Path {
         self.points.push((at as f64, total));
     }
 
+    /// The hand let go at its last report. Rule 57: if it came at most `gap` after the one before it, on a line that isn't
+    /// flat, the speed of that line takes `rest` to end, and not `smooth`. Says whether that is so.
+    pub fn let_go(&mut self) -> bool {
+        let [.., (from, before), (at, total)] = self.points[..] else { return false };
+        let moves = at - from <= self.gap && total != before;
+        if moves {
+            self.let_go.push(LetGo { at, speed: (total - before) / (at - from) });
+        }
+        moves
+    }
+
+    /// Whether the end of a movement that was let go still sounds at output frame `n`.
+    pub fn runs_down(&self, n: u64) -> bool {
+        self.let_go.iter().any(|hand| (n as f64) < hand.at + self.gap + self.rest)
+    }
+
+    /// How much further the track goes until output frame `n`, because the speed ends over `rest` and not over `smooth`.
+    fn further(&self, n: u64) -> f64 {
+        let one = |hand: &LetGo| {
+            let since = (n as f64 - hand.at - self.gap).max(0.0);
+            if since >= self.rest {
+                return hand.speed * (self.rest - self.smooth) / 2.0;
+            }
+            // What is missing after `since` when a speed of 1 ends over `over`: the surface under `soft`.
+            let missing = |over: f64| {
+                let x = if over == 0.0 { 1.0 } else { (since / over).min(1.0) };
+                over * (2.5 * x.powi(4) - 3.0 * x.powi(5) + x.powi(6)) + since - x * over
+            };
+            hand.speed * (missing(self.smooth) - missing(self.rest))
+        };
+        self.let_go.iter().map(one).sum()
+    }
+
+    /// The speed that belongs to [`Path::further`].
+    fn faster(&self, n: u64) -> f64 {
+        let one = |hand: &LetGo| {
+            let since = n as f64 - hand.at - self.gap;
+            let left = |over: f64| match since {
+                _ if since < 0.0 => 1.0,
+                _ if since >= over => 0.0,
+                _ => 1.0 - soft(since / over),
+            };
+            hand.speed * (left(self.rest) - left(self.smooth))
+        };
+        self.let_go.iter().map(one).sum()
+    }
+
     /// As if no hand had ever been there.
     pub fn clear(&mut self) {
         let total = self.last();
+        self.let_go.clear();
         self.points.clear();
         self.points.push((f64::NEG_INFINITY, total));
     }
@@ -40,6 +101,7 @@ impl Path {
 
     /// The hand is at one place at all times, and this was its last report.
     pub fn stand(&mut self, (at, total): (f64, f64)) {
+        self.let_go.clear();
         self.points.clear();
         self.points.push((f64::NEG_INFINITY, total));
         self.points.push((at, total));
@@ -55,10 +117,11 @@ impl Path {
         self.points[self.points.len() - 1].1
     }
 
-    /// Whether the average no longer moves at output frame `n`: the last movement ended at least `gap` and `smooth` ago.
+    /// Whether the track no longer moves at output frame `n`: the last movement ended at least `gap` and `smooth` ago, or
+    /// `gap` and `rest` if it was let go.
     pub fn rests(&self, n: u64) -> bool {
         let last_move = self.points.windows(2).rev().find(|two| two[0].1 != two[1].1);
-        last_move.is_none_or(|two| n as f64 >= two[1].0 + self.gap + self.smooth)
+        last_move.is_none_or(|two| n as f64 >= two[1].0 + self.gap + self.smooth) && !self.runs_down(n)
     }
 
     /// The report before `time`, and the moment from which the hand moves to the next one.
@@ -95,8 +158,13 @@ impl Path {
             .filter(|(from, to)| from < to)
     }
 
-    /// Rule 57: the average of the path over `smooth`, which ended `gap` before output frame `n`. The middle counts most.
+    /// Rule 57: where the track is at output frame `n`, with what it goes further after a hand that let go.
     pub fn heard(&self, n: u64) -> f64 {
+        self.average(n) + self.further(n)
+    }
+
+    /// The average of the path over `smooth`, which ended `gap` before output frame `n`. The middle counts most.
+    fn average(&self, n: u64) -> f64 {
         let end = n as f64 - self.gap;
         if self.smooth == 0.0 {
             return self.at(end);
@@ -121,9 +189,13 @@ impl Path {
         first + sum / self.smooth
     }
 
-    /// How fast [`Path::heard`] moves at output frame `n`, in seconds of music for each output frame: the average of the
-    /// speeds of the straight pieces. The weights from one moment to another add up to the difference of `soft`.
+    /// How fast [`Path::heard`] moves at output frame `n`, in seconds of music for each output frame.
     pub fn speed(&self, n: u64) -> f64 {
+        self.average_speed(n) + self.faster(n)
+    }
+
+    /// The average of the speeds of the straight pieces. The weights from one moment to another add up to the difference of `soft`.
+    fn average_speed(&self, n: u64) -> f64 {
         let end = n as f64 - self.gap;
         if self.smooth == 0.0 {
             return self.at(end + 1.0) - self.at(end);
