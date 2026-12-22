@@ -159,22 +159,34 @@ fn filter_switch() {
     assert!(got < -90.0, "at {f} Hz: {got:.1} dB vs {wanted:.1} dB");
 }
 
-/// Rule 35. A stop before the jump blend starts keeps playing the old lap
-/// throughout its fall. Only the end of the lap is silent.
+/// Rules 5 and 51. A stop comes one frame before the blend of a jump that the
+/// grains already contain. The jump goes on under the fall, as without the stop.
 #[test]
 fn stop_before_jump() {
-    let mut d = deck(R);
     let mut sound = vec![SILENCE; 48_000];
     sound[..12_000].fill([1.0; 2]);
-    start(&mut d, Track::from_frames(R, &sound), 0.06, true);
-    press(&mut d, 6000, Press::LoopIn);
-    press(&mut d, 17_000, Press::LoopOut);
+    let track = Track::from_frames(R, &sound);
     let j = S + (24_000.0_f64 / 1.06).ceil() as usize;
     let at = j - 481;
-    press(&mut d, at, Press::Play);
-    let out = play(&mut d, j + 96, 256);
-    let peak = out[at..].iter().map(|x| x[0].abs()).fold(0.0, f32::max);
-    assert!(peak < 1e-4, "new lap in the stop: {peak}");
+    let render = |stop| {
+        let mut d = deck(R);
+        start(&mut d, track.clone(), 0.06, true);
+        press(&mut d, 6000, Press::LoopIn);
+        press(&mut d, 17_000, Press::LoopOut);
+        if stop {
+            press(&mut d, at, Press::Play);
+        }
+        play(&mut d, j + 96, 256)
+    };
+    let (stopped, played) = (render(true), render(false));
+    // Only the new lap has sound, so it is the jump that is heard here.
+    let peak = stopped[at..].iter().map(|x| x[0].abs()).fold(0.0, f32::max);
+    assert!(peak > 0.1, "no jump in the stop: {peak}");
+    for (i, fall) in deck_core::rise(480).iter().enumerate() {
+        let wanted = played[at + i][0] * (1.0 - fall);
+        assert!((stopped[at + i][0] - wanted).abs() < 1e-6, "frame {i} of the stop");
+    }
+    assert!(stopped[at + 480..].iter().all(|x| *x == SILENCE));
 }
 
 /// Rules 49 and 51. A 375 ms loop jumps while key lock is getting ready.

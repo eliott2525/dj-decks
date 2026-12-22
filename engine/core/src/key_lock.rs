@@ -1,222 +1,7 @@
-use crate::falls::{BlendWeight, Weights};
-use crate::loops::{BLEND_CHUNK, Fade, blend_frames, lap_at_place};
+use crate::loops::{BLEND_CHUNK, blend_frames, lap_at_place};
 use crate::place::{ExactPos, Line};
 use crate::sinc::{SincScratch, SincTable};
 use crate::{Frame, Loop, MakeStretch, SILENCE, Stretch, TEMPO_MAX, Track, blend_at};
-
-/// Active reading mode for key lock (rules 49, 50 and 51).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum VoiceMode {
-    /// Reads directly along `head.line` (pitch follows speed). Needs no grain machine.
-    Direct,
-    /// Reads at normal pitch (speed 1.0) along `line`. Needs no grain machine.
-    Natural { line: Line },
-    /// Reads from active grain machine `slot`.
-    Stretched { slot: usize },
-    /// 10 ms blend from Direct or Natural into a grain machine (rules 49 and 50).
-    ToStretched(Entry),
-    /// 10 ms blend from an outgoing key-lock voice to Direct (rule 50).
-    ToDirect { from: OutgoingVoice, fade: Fade },
-    /// Blend from a grain machine to a new natural sound, while the other machine gets ready (rule 51).
-    Reenter(Reentry),
-}
-
-/// Non-stretched voice participating in a transition.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum BaseVoice {
-    Direct,
-    Natural { line: Line },
-}
-
-/// A grain machine that takes over from another way of reading.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Entry {
-    pub from: BaseVoice,
-    pub slot: usize,
-    pub fade: Fade,
-}
-
-/// A natural sound that takes over from a grain machine, which goes on with what it knew.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Reentry {
-    pub slot: usize,
-    /// The blend in which the machine was still coming in, if this one began during it. The sound that the machine was
-    /// replacing falls on its own.
-    pub entry: Option<Fade>,
-    /// Where the natural sound reads.
-    pub line: Line,
-    /// The lap that the natural sound jumps to. `None` when there is no jump: then it plays the laps that the deck is on,
-    /// with their blends.
-    pub lap: Option<u64>,
-    /// With a way back in it, the machine stays (rule 29).
-    pub fade: Fade,
-    /// Output frame where only one of the two is left.
-    pub until: u64,
-}
-
-/// Voice fading out while blending into Direct reading (rule 50).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum OutgoingVoice {
-    Natural { line: Line },
-    Stretched { slot: usize },
-    ToStretched(Entry),
-    Reenter(Reentry),
-}
-
-/// Where one part of a voice comes from.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Source {
-    /// The track along `line`, on the laps that the deck is on, with their blends.
-    Deck { line: Line },
-    /// The track along `line`, on one lap.
-    Lap { line: Line, behind: u64 },
-    /// A grain machine. `leaves` is the output frame where its weights end it, if they do.
-    Machine { slot: usize, leaves: Option<u64> },
-}
-
-/// One of the sounds that are added to make a voice.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Part {
-    pub source: Source,
-    pub weights: Weights,
-}
-
-impl Entry {
-    fn parts(&self, deck_line: Line, weights: Weights, leaves: Option<u64>) -> [Part; 2] {
-        let line = match self.from {
-            BaseVoice::Direct => deck_line,
-            BaseVoice::Natural { line } => line,
-        };
-        [
-            Part { source: Source::Deck { line }, weights: weights.with(BlendWeight::Old(self.fade)) },
-            Part {
-                source: Source::Machine { slot: self.slot, leaves },
-                weights: weights.with(BlendWeight::New(self.fade)),
-            },
-        ]
-    }
-}
-
-impl Reentry {
-    /// Volumes `[machine, natural]` at output `frame`.
-    #[inline]
-    pub fn weights_at(&self, frame: u64) -> [f32; 2] {
-        let [old, new] = self.fade.weights_at(frame);
-        [self.entry.map_or(old, |entry| old * entry.weights_at(frame)[1]), new]
-    }
-
-    fn parts(&self, weights: Weights, leaves: Option<u64>) -> [Part; 2] {
-        let source = match self.lap {
-            Some(behind) => Source::Lap { line: self.line, behind },
-            None => Source::Deck { line: self.line },
-        };
-        let leaves = if self.fade.back.is_some() {
-            leaves
-        } else {
-            let end = self.fade.end_frame();
-            Some(leaves.map_or(end, |other| other.min(end)))
-        };
-        let mut machine = weights.with(BlendWeight::Old(self.fade));
-        if let Some(entry) = self.entry {
-            machine = machine.with(BlendWeight::New(entry));
-        }
-        [
-            Part { source, weights: weights.with(BlendWeight::New(self.fade)) },
-            Part { source: Source::Machine { slot: self.slot, leaves }, weights: machine },
-        ]
-    }
-}
-
-impl VoiceMode {
-    /// Grain machine slot currently producing heard sound in this mode, if any.
-    pub fn active_slot(&self) -> Option<usize> {
-        match *self {
-            VoiceMode::Direct | VoiceMode::Natural { .. } => None,
-            VoiceMode::Stretched { slot }
-            | VoiceMode::ToStretched(Entry { slot, .. })
-            | VoiceMode::Reenter(Reentry { slot, .. }) => Some(slot),
-            VoiceMode::ToDirect { from, .. } => match from {
-                OutgoingVoice::Natural { .. } => None,
-                OutgoingVoice::Stretched { slot }
-                | OutgoingVoice::ToStretched(Entry { slot, .. })
-                | OutgoingVoice::Reenter(Reentry { slot, .. }) => Some(slot),
-            },
-        }
-    }
-
-    /// The grain machine that is the voice, or is about to be. One that is on its way out doesn't count.
-    pub fn main_slot(&self) -> Option<usize> {
-        match *self {
-            VoiceMode::Stretched { slot } | VoiceMode::ToStretched(Entry { slot, .. }) => Some(slot),
-            _ => None,
-        }
-    }
-
-    /// Output frame where the current transition blend finishes, if any.
-    pub fn blend_end_frame(&self) -> Option<u64> {
-        match self {
-            VoiceMode::ToStretched(entry) => Some(entry.fade.end_frame()),
-            VoiceMode::ToDirect { fade, .. } => Some(fade.end_frame()),
-            VoiceMode::Reenter(reentry) => Some(reentry.until),
-            VoiceMode::Direct | VoiceMode::Natural { .. } | VoiceMode::Stretched { .. } => None,
-        }
-    }
-
-    /// The sounds that this voice adds up, each with its weights. `deck_line` is where direct reading reads.
-    pub fn parts(&self, deck_line: Line) -> [Option<Part>; 3] {
-        let all = Weights::default();
-        let deck = |line, weights| Part { source: Source::Deck { line }, weights };
-        let machine = |slot, weights, leaves| Part { source: Source::Machine { slot, leaves }, weights };
-        match self {
-            VoiceMode::Direct => [Some(deck(deck_line, all)), None, None],
-            VoiceMode::Natural { line } => [Some(deck(*line, all)), None, None],
-            VoiceMode::Stretched { slot } => [Some(machine(*slot, all, None)), None, None],
-            VoiceMode::ToStretched(entry) => {
-                let [a, b] = entry.parts(deck_line, all, None);
-                [Some(a), Some(b), None]
-            }
-            VoiceMode::Reenter(reentry) => {
-                let [a, b] = reentry.parts(all, None);
-                [Some(a), Some(b), None]
-            }
-            VoiceMode::ToDirect { from, fade } => {
-                let new = Some(deck(deck_line, all.with(BlendWeight::New(*fade))));
-                let old = all.with(BlendWeight::Old(*fade));
-                let leaves = Some(fade.end_frame());
-                match from {
-                    OutgoingVoice::Natural { line } => [new, Some(deck(*line, old)), None],
-                    OutgoingVoice::Stretched { slot } => [new, Some(machine(*slot, old, leaves)), None],
-                    OutgoingVoice::ToStretched(entry) => {
-                        let [a, b] = entry.parts(deck_line, old, leaves);
-                        [new, Some(a), Some(b)]
-                    }
-                    OutgoingVoice::Reenter(reentry) => {
-                        let [a, b] = reentry.parts(old, leaves);
-                        [new, Some(a), Some(b)]
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A stopped stretched sound still falling (rules 5, 29, 43 and 54).
-/// At most one stretched fall is kept live; if a second overlaps an 80 ms chained fall, the older finishes early
-/// into the fall ring so two grain machines are always enough.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct StretchedFall {
-    pub slot: usize,
-    /// Trajectory frozen when the fall began (rule 43).
-    pub line: Line,
-    pub weights: Weights,
-    pub rise_at: u64,
-    pub underrun_fall: Option<u64>,
-    /// Where the 10 ms of a stop began. `None` when the weights alone end the sound.
-    pub stop_at: Option<u64>,
-    pub end: u64,
-    /// True if this fall reads from `falls.leaving` rather than the current track.
-    pub leaving: bool,
-}
 
 /// Grain timing and loop context for one active or preparing grain machine session.
 #[derive(Debug, Clone, Copy, Default)]
@@ -330,12 +115,17 @@ impl StretchSlot {
         };
     }
 
-    /// Whether the material of this machine has the laps of `looping` in it, counted from `base_behind`.
-    pub fn has_loop(&self, looping: Option<Loop>, base_behind: u64) -> bool {
-        looping.is_some()
-            && self.session.looping == looping
-            && self.session.base_behind == base_behind
-            && self.session.cancelled.is_none()
+    /// This machine gets ready, and a jump changed that its grains already contain. So it begins again. The grains come as
+    /// close together as while it plays, if that is what it takes to be ready when it would have been.
+    pub fn restart(&mut self, now: u64, ready_frames: u64, looping: Option<Loop>, base_behind: u64, blend_ms: f64) {
+        let shortest = (self.lead as u64).saturating_mul(self.hop as u64).min(ready_frames);
+        let ready_at = self.session.ready_at.max(now.saturating_add(shortest));
+        self.start_session(now, ready_at.saturating_sub(now), looping, base_behind, blend_ms);
+    }
+
+    /// Whether the material of this machine has the laps of `looping` in it and no other jump, counted from `base_behind`.
+    pub fn plays(&self, looping: Option<Loop>, base_behind: u64) -> bool {
+        self.session.looping == looping && self.session.base_behind == base_behind && self.session.cancelled.is_none()
     }
 
     /// Whether a grain has already read material frame `mat` or a later one.
@@ -573,7 +363,7 @@ impl StretchSlot {
     }
 }
 
-/// Holds the deck's two grain machines and the scratch buffer for a stretched fall.
+/// Holds the deck's two grain machines.
 ///
 /// Why two grain machines are always enough and a third can never be needed:
 /// - Natural and direct reading need no grain machine.
@@ -587,23 +377,11 @@ impl StretchSlot {
 #[derive(Debug)]
 pub(crate) struct StretchPool {
     pub slots: [StretchSlot; 2],
-    /// Scratch buffer for rendering a stretched fall before multiplying by its stop curve.
-    pub fall_scratch: Box<[Frame]>,
 }
 
 impl StretchPool {
-    pub fn new(rate: u32, max_fall_frames: usize, make: MakeStretch) -> StretchPool {
-        let s0 = StretchSlot::new(make(rate));
-        let s1 = StretchSlot::new(make(rate));
-        StretchPool { slots: [s0, s1], fall_scratch: vec![SILENCE; max_fall_frames.max(1)].into_boxed_slice() }
-    }
-
-    /// Rebuilds both grain machines for a new sound card rate (never called during a block).
-    pub fn rebuild(&mut self, rate: u32, max_fall_frames: usize, make: MakeStretch) {
-        // Release the scratch buffer first so peak memory stays low during reallocation.
-        self.fall_scratch = Box::new([]);
-        self.slots = [StretchSlot::new(make(rate)), StretchSlot::new(make(rate))];
-        self.fall_scratch = vec![SILENCE; max_fall_frames.max(1)].into_boxed_slice();
+    pub fn new(rate: u32, make: MakeStretch) -> StretchPool {
+        StretchPool { slots: [StretchSlot::new(make(rate)), StretchSlot::new(make(rate))] }
     }
 
     /// Picks a free slot (`0` or `1`). Always succeeds because two machines are always enough.

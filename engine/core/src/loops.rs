@@ -20,7 +20,7 @@ pub(crate) struct Mark {
 }
 
 /// The volumes of a blend from an old sound to a new one, and of a way back that can multiply it (rules 29 and 31).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fade {
     pub start_frame: u64,
     pub len: usize,
@@ -84,15 +84,6 @@ impl ActiveBlend {
     /// The behind offset that stays active once this blend finishes.
     pub fn dest_behind(&self) -> u64 {
         if self.fade.back.is_some() { self.old_behind } else { self.new_behind }
-    }
-
-    /// Volumes `[g_old, g_new]` for `old_behind` and `new_behind` at output `frame` (rules 29, 31 and 37).
-    #[inline]
-    pub fn weights_at(&self, frame: u64) -> [f32; 2] {
-        if self.alone {
-            return if self.fade.back.is_some() { [1.0, 0.0] } else { [0.0, 1.0] };
-        }
-        self.fade.weights_at(frame)
     }
 }
 
