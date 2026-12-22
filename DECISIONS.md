@@ -67,6 +67,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | Our own key lock stays, and the two other candidates leave the repo | It won the harder exam too, on three sets of sounds that nobody had seen. 0 is perfect: ours 11.0, Bungee 17.2, Signalsmith 23.0. It is best on rolls and needs the least time. The others are better on kicks in a dense mix, so that gets one more round of repairs |
 | 2026-12-22 | For now, only Opus 5.6 agents work on the engine, also as attackers | The owner asked for it. Nobody attacks what they built themselves |
 | 2026-12-22 | While working, agents run [`engine/quick-test.sh`](engine/quick-test.sh), which leaves out the two slow groups that check our own test tools. Every test still runs before a merge and on GitHub | One full run took 24 minutes on the shared server, and the two files that hold these groups took almost half of it |
+| 2026-12-22 | The full test run is on GitHub's machines, with [`engine/github-test.sh`](engine/github-test.sh), also for work in progress | They are free for a public repo and many run at the same time. Ours took 24 minutes for one run, got too hot, and let everyone wait |
 
 ## Still open
 
