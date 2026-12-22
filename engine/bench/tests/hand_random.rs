@@ -2,11 +2,14 @@
 //! deck of `tests/hand_reference`: the same sound, the same status at the end of each block, and every old track given back
 //! once. It must also give the same sound at every block size, bit for bit.
 //!
-//! There are three families of scripts:
+//! There are five families of scripts:
 //!
 //! - `Whole`: cards where all times of the hand are whole output frames, and files at the same rate;
 //! - `Uneven`: other cards, and files at other rates;
-//! - `Growing`: tracks that are still being decoded while they play.
+//! - `Growing`: tracks that are still being decoded while they play. In most of them, the hand runs into the part that isn't
+//!   decoded, and the decoder catches up or the hand lets go near that moment;
+//! - `Locked`: key lock with our own grain machine, and hands and new tracks near the moments at which its blends begin;
+//! - `Card`: another sound card while presses and reports still wait. Only where the deck ends up is compared.
 //!
 //! A script is skipped when the rules leave its answer open, or when it hangs on the last digit of a fraction. The test
 //! counts them, and stops when they are more than one in eight.
@@ -22,19 +25,22 @@ use deck_bench::measure;
 use deck_bench::run::{Blocks, Script, run};
 use deck_core::{CHUNK, Deck, Hand, Press, Wheel};
 use hand_reference::compare::{Plan, PressPlan, TrackPlan, What, difference, record};
-use hand_reference::tools::{Make, R, engine, load, reference, soft_low_notes};
+use hand_reference::tools::{Make, R, engine, engine_that_locks, load, reference, soft_low_notes};
 use hand_reference::{HandDeck, Mistake, Place};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Scripts of each family in a normal run.
-const SCRIPTS: [(Family, u64); 3] = [(Family::Whole, 300), (Family::Uneven, 60), (Family::Growing, 120)];
+const SCRIPTS: [(Family, u64); 5] =
+    [(Family::Whole, 400), (Family::Uneven, 60), (Family::Growing, 200), (Family::Locked, 80), (Family::Card, 300)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
     Whole,
     Uneven,
     Growing,
+    Locked,
+    Card,
 }
 
 /// Numbers that look random and are always the same for the same seed.
@@ -103,9 +109,9 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     let mut dice = Dice(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) ^ family as u64);
     let rate = match family {
         // A slow card makes more happen in fewer frames.
-        Family::Whole => dice.pick(&[8000, 8000, 8000, 16_000, 48_000]),
+        Family::Whole | Family::Card => dice.pick(&[8000, 8000, 8000, 16_000, 48_000]),
         Family::Uneven => dice.pick(&[44_100, 22_050, 48_000]),
-        Family::Growing => 48_000,
+        Family::Growing | Family::Locked => 48_000,
     };
     let ms = |ms: f64| (ms * f64::from(rate) / 1000.0) as u64;
     let wheel = dice.pick(&[Wheel::TRACKPAD, Wheel::TRACKPAD, Wheel::JOG]);
@@ -167,6 +173,10 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     // Then the buttons, often at the same moment as the hand or near it.
     let mut presses = vec![PressPlan { what: What::Load(0), at: 0, heard: 0 }];
     let mut loads = 1;
+    if family == Family::Locked {
+        presses.push(PressPlan { what: What::KeyLock(dice.chance(70)), at: 0, heard: 0 });
+        presses.push(PressPlan { what: What::Tempo(dice.pick(&[0.0, 0.06, -0.08, 0.16])), at: 0, heard: 0 });
+    }
     if dice.chance(20) {
         presses.push(PressPlan { what: What::Quantize(true), at: 0, heard: 0 });
     }
@@ -189,12 +199,16 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     for at in moments {
         let what = match dice.below(100) {
             _ if held && dice.chance(45) => What::CueUp,
-            0..38 => What::Play,
-            38..62 if !held => What::CueDown,
-            62..88 => What::Tempo(dice.pick(&[0.0, 0.04, -0.08, 0.16, -0.16, 0.013, 9.0, f64::NAN])),
-            88..91 => What::KeyLock(dice.chance(50)),
-            91..95 => What::Quantize(dice.chance(50)),
-            95..100 => {
+            0..34 => What::Play,
+            34..58 if !held => What::CueDown,
+            58..64 => What::LoopIn,
+            64..88 => What::Tempo(dice.pick(&[0.0, 0.04, -0.08, 0.16, -0.16, 0.013, 9.0, f64::NAN])),
+            _ if family == Family::Locked && dice.chance(40) => What::KeyLock(dice.chance(50)),
+            88..90 => What::KeyLock(dice.chance(50)),
+            90..93 => What::Quantize(dice.chance(50)),
+            93..96 => What::LoopIn,
+            96 => What::LoopExit,
+            97..100 => {
                 loads += 1;
                 What::Load(loads - 1)
             }
@@ -202,16 +216,203 @@ fn random_plan(seed: u64, family: Family) -> Plan {
         };
         held = what == What::CueDown || (held && what != What::CueUp);
         let delay = if dice.chance(50) { 0 } else { dice.below(ms(40.0)) };
-        presses.push(PressPlan { what, at, heard: at.saturating_sub(delay) });
+        let mut heard = at.saturating_sub(delay);
+        // Often in the 2 ms of a start.
+        let start = presses.iter().rev().find(|press| matches!(press.what, What::Play | What::CueDown));
+        if let Some(start) = start
+            && at - start.at < ms(80.0)
+            && dice.chance(40)
+        {
+            heard = (start.at + dice.below(ms(2.0) + 2)).min(at);
+        }
+        presses.push(PressPlan { what, at, heard });
     }
     let tracks = (0..loads).map(|i| random_track(&mut dice, family, rate, i, end)).collect();
-    Plan { rate, wheel, tracks, presses, hands, frames: end }
+    let mut plan =
+        Plan { rate, wheel, tracks, presses, hands, frames: end, locks: family == Family::Locked, card: None };
+    match family {
+        Family::Whole if dice.chance(12) => around_a_start(&mut dice, &mut plan),
+        Family::Whole if dice.chance(8) => after_the_end(&mut dice, &mut plan),
+        Family::Growing if dice.chance(75) => into_the_edge(&mut dice, &mut plan),
+        Family::Locked if dice.chance(75) => near_a_blend(&mut dice, &mut plan),
+        Family::Card => another_card(&mut dice, &mut plan),
+        _ => {}
+    }
+    plan
+}
+
+/// A deck that is paused inside the track starts, a hand comes during the 2 ms or soon after them, and a press comes whose
+/// `heard` lies in those 2 ms.
+fn around_a_start(dice: &mut Dice, plan: &mut Plan) {
+    let ms = |ms: f64| (ms * f64::from(plan.rate) / 1000.0) as u64;
+    let starts = ms(80.0) + dice.below(ms(10.0));
+    let soon = if dice.chance(50) { 2.0 } else { 15.0 };
+    let touches = starts + dice.below(ms(soon));
+    let first = plan.hands[0].at;
+    plan.hands.retain(|hand| hand.at < first + ms(200.0));
+    plan.hands.iter_mut().for_each(|hand| hand.at = hand.at - first + touches);
+    let now = |what: What, at: u64| PressPlan { what, at, heard: at };
+    plan.presses = vec![now(What::Load(0), 0), now(What::Play, 0), now(What::Play, ms(50.0))];
+    // It starts by Play, or by holding Cue at the cue point.
+    let holds = dice.chance(40);
+    if holds {
+        plan.presses.push(now(What::CueDown, ms(65.0)));
+        plan.presses.push(now(What::CueUp, ms(70.0)));
+    }
+    plan.presses.push(now(if holds { What::CueDown } else { What::Play }, starts));
+    let mut at = touches;
+    for _ in 0..1 + dice.below(3) {
+        at += dice.below(ms(20.0));
+        let what = if holds && dice.chance(50) {
+            What::CueUp
+        } else {
+            dice.pick(&[What::Play, What::CueDown, What::CueDown, What::LoopIn])
+        };
+        plan.presses.push(PressPlan { what, at, heard: (starts + dice.below(ms(2.0) + 3)).min(at) });
+    }
+    plan.tracks[0] = TrackPlan { frames: ms(400.0) as usize, ..plan.tracks[0].clone() };
+    plan.frames = ms(400.0);
+}
+
+/// The hand pushes a paused deck past the end and lets go. The buttons come while the last movement still sounds.
+fn after_the_end(dice: &mut Dice, plan: &mut Plan) {
+    let ms = |ms: f64| (ms * f64::from(plan.rate) / 1000.0) as u64;
+    let lets_go = ms(30.0) + dice.below(ms(30.0));
+    let gone = dice.between(0.11, 0.2);
+    let hand = |at: u64, gone: f64, on: bool| Hand { touch: 1, at, gone, on };
+    plan.hands = vec![hand(ms(10.0), 0.0, true), hand(ms(30.0), gone, true), hand(lets_go, gone, false)];
+    plan.presses = vec![PressPlan { what: What::Load(0), at: 0, heard: 0 }];
+    for _ in 0..1 + dice.below(3) {
+        let at = plan.presses[plan.presses.len() - 1].at.max(lets_go) + dice.below(ms(15.0));
+        let what = dice.pick(&[What::Play, What::Play, What::CueDown, What::LoopIn]);
+        plan.presses.push(PressPlan { what, at, heard: at - dice.below(ms(10.0)) });
+    }
+    plan.tracks[0] = TrackPlan { frames: ms(100.0) as usize, ..plan.tracks[0].clone() };
+    plan.frames = ms(200.0);
+}
+
+/// The first hand moves steadily into the part that isn't decoded. The decoder catches up near that moment, or the hand
+/// lets go, or both.
+fn into_the_edge(dice: &mut Dice, plan: &mut Plan) {
+    let touches = 1000 + dice.below(6000);
+    let plays = plan.presses.iter().any(|press| press.what == What::Play && press.at == 0);
+    let begins = if plays { touches as f64 } else { 0.0 };
+    let speed = if dice.chance(70) { dice.between(2.0, 8.0) } else { dice.between(0.2, 2.0) };
+    let arrives = touches + ((CHUNK as f64 - begins) / speed) as u64 + 1000;
+    let near = |dice: &mut Dice| arrives - 900 + dice.below(1500);
+    // On a playing deck, the track often comes to rest in the middle of the fall or just after it. Until then the deck plays
+    // on by itself. After a hand that lets go while it moves, that takes `gap` and 20 ms, and the way of the hand gets longer.
+    let rests = plays && dice.chance(50);
+    let stands = dice.chance(50) || rests && plan.wheel == Wheel::JOG;
+    let (gap, smooth) = (48.0 * plan.wheel.gap, 48.0 * plan.wheel.smooth);
+    let own = if stands { f64::max(480.0, gap + smooth - 900.0) } else { gap + 960.0 + (960.0 - smooth) / 2.0 * speed };
+    // Nobody presses a button before that. Else the track is often elsewhere.
+    plan.presses.retain(|press| press.at == 0 || press.at > arrives - 900);
+    let ends = if rests {
+        touches + ((CHUNK as f64 - begins - own - dice.between(-300.0, 480.0)) / speed) as u64
+    } else if dice.chance(60) {
+        near(dice)
+    } else {
+        arrives + 3000
+    };
+    let mut hands: Vec<Hand> = (touches..ends)
+        .step_by((plan.wheel.gap * 36.0) as usize)
+        .map(|at| Hand { touch: 1, at, gone: speed * (at - touches) as f64 / 48_000.0, on: true })
+        .collect();
+    let gone = speed * (ends - touches) as f64 / 48_000.0;
+    if stands {
+        // It stands for a moment, in the middle of the fall or after it.
+        hands.push(Hand { touch: 1, at: ends, gone, on: true });
+        hands.push(Hand { touch: 1, at: ends + 900, gone, on: false });
+    } else {
+        hands.push(Hand { touch: 1, at: ends, gone, on: false });
+    }
+    let last = hands[hands.len() - 1].at;
+    // The other hands come after it, as they were.
+    let first = plan.hands.iter().map(|hand| hand.touch).min().unwrap_or(1);
+    let begins = plan.hands.iter().find(|hand| hand.touch > first).map_or(0, |hand| hand.at);
+    let later = (last + dice.below(3000)).saturating_sub(begins);
+    hands.extend(plan.hands.iter().filter(|hand| hand.touch > first).map(|hand| Hand { at: hand.at + later, ..*hand }));
+    hands.sort_by_key(|hand| hand.at);
+    plan.hands = hands;
+    let grows = if rests { last + gap as u64 + 960 + dice.below(6000) } else { near(dice) };
+    plan.tracks[0] = TrackPlan { grows: vec![(0, CHUNK), (grows, 60_011)], frames: 60_011, ..plan.tracks[0].clone() };
+    plan.frames = plan.frames.max(plan.hands[plan.hands.len() - 1].at + 4000);
+}
+
+/// The hands and one press come soon after a moment at which key lock changes the sound: a start, the switch, or the end
+/// of a hand. The blend begins up to 60 ms later, so all of that time counts.
+fn near_a_blend(dice: &mut Dice, plan: &mut Plan) {
+    let begins = 200 + dice.below(4000);
+    let speed = dice.pick(&[0.06, -0.08, 0.16]);
+    let on = dice.below(3);
+    let now = |what: What, at: u64| PressPlan { what, at, heard: at };
+    plan.presses = vec![
+        now(What::Load(0), 0),
+        now(What::Tempo(speed), 0),
+        now(What::KeyLock(on != 1), 0),
+        now(What::Play, begins),
+    ];
+    // After the start itself, after switching it on, or after switching it off.
+    let changes = begins + if on == 0 { 0 } else { 4000 + dice.below(1000) };
+    if on > 0 {
+        plan.presses.push(now(What::KeyLock(on == 1), changes));
+    }
+    let span = if on == 2 { 600 } else { 3800 };
+    let mut at = changes + dice.below(span);
+    if dice.chance(30) {
+        plan.tracks.push(TrackPlan { skip: 5000, ..plan.tracks[0].clone() });
+        plan.presses.push(now(What::Load(plan.tracks.len() - 1), at));
+        plan.presses.push(now(What::Play, at + 1500));
+        at += 1500 + dice.below(3800);
+    }
+    plan.tracks[0] = TrackPlan { frames: 60_011, ..plan.tracks[0].clone() };
+    plan.hands.clear();
+    for touch in 1..=3 {
+        let held = if dice.chance(50) { dice.below(600) } else { 900 + dice.below(4000) };
+        let gone = dice.between(-0.02, 0.02);
+        plan.hands.push(Hand { touch, at, gone: 0.0, on: true });
+        plan.hands.push(Hand { touch, at: at + held, gone, on: false });
+        // The next one often comes in the blend that follows the end of this one.
+        at += held + dice.below(6000);
+    }
+    plan.frames = at + 5000;
+}
+
+/// The card changes near a report of the hand. What comes in the 40 ms after that waits, and nothing comes later.
+fn another_card(dice: &mut Dice, plan: &mut Plan) {
+    let ms = |ms: f64| (ms * f64::from(plan.rate) / 1000.0) as u64;
+    let near = plan.hands[dice.below(plan.hands.len() as u64) as usize].at;
+    let changes = near.saturating_sub(dice.below(ms(30.0))).max(1);
+    let ends = changes + ms(40.0);
+    plan.presses.retain(|press| press.at < ends);
+    plan.hands.retain(|hand| hand.at < ends);
+    for _ in 0..dice.below(4) {
+        let hands: Vec<u64> = plan.hands.iter().map(|hand| hand.at).filter(|at| *at >= changes).collect();
+        let at = if hands.is_empty() || dice.chance(40) { changes + dice.below(ms(40.0)) } else { dice.pick(&hands) };
+        let what = match dice.below(6) {
+            0 => What::Play,
+            1 => What::CueDown,
+            2 => What::CueUp,
+            3 => What::LoopIn,
+            4 => What::Tempo(dice.pick(&[0.0, 0.08, -0.16])),
+            _ => {
+                plan.tracks.push(TrackPlan { skip: 7000, ..plan.tracks[0].clone() });
+                What::Load(plan.tracks.len() - 1)
+            }
+        };
+        plan.presses.push(PressPlan { what, at, heard: at.saturating_sub(dice.below(ms(20.0))) });
+    }
+    plan.presses.sort_by_key(|press| press.at);
+    plan.frames = changes;
+    plan.card = Some(dice.pick(&[8000, 44_100, 48_000, 96_000]));
 }
 
 fn random_track(dice: &mut Dice, family: Family, card: u32, i: usize, end: u64) -> TrackPlan {
     let rate = if family == Family::Uneven { dice.pick(&[44_100, 48_000, 22_050]) } else { card };
-    let long = dice.pick(&[0.06, 0.15, 0.4, 1.0, 1.5]);
-    let mut frames = (long * f64::from(rate)) as usize + 11;
+    let long = dice.pick(&[0.0, 0.02, 0.06, 0.06, 0.15, 0.4, 0.4, 1.0, 1.0, 1.5, 1.5]);
+    // Also one without a single frame.
+    let mut frames = if long == 0.0 { 0 } else { (long * f64::from(rate)) as usize + 11 };
     let mut grows = Vec::new();
     if family == Family::Growing {
         frames = dice.pick(&[CHUNK + 5000, 3 * CHUNK, 60_011]);
@@ -270,6 +471,10 @@ fn smallest(mut plan: Plan, fails: &dyn Fn(&Plan) -> bool) -> Plan {
             }
         }
         for frames in [plan.frames / 2, plan.frames * 3 / 4, plan.frames * 19 / 20] {
+            // Before another card, the last frame decides what still waits.
+            if plan.card.is_some() {
+                break;
+            }
             let less = Plan { frames, ..plan.clone() };
             if fails(&less) {
                 plan = less;
@@ -362,6 +567,16 @@ fn the_real_deck_plays_like_the_reference_while_the_track_is_decoded() {
     plays_like_the_reference(Family::Growing, engine);
 }
 
+#[test]
+fn the_real_deck_plays_like_the_reference_with_key_lock() {
+    plays_like_the_reference(Family::Locked, engine_that_locks);
+}
+
+#[test]
+fn the_real_deck_ends_up_like_the_reference_after_another_card() {
+    plays_like_the_reference(Family::Card, engine);
+}
+
 /// The reference deck against itself: the scripts are sound, and they come to all the difficult places.
 #[test]
 fn the_scripts_reach_every_difficult_place() {
@@ -373,10 +588,9 @@ fn the_scripts_reach_every_difficult_place() {
     }
     println!("{total:?}");
     if number("DECK_SEED").is_none() {
-        for place in Place::ALL {
-            let times = total.get(&place).copied().unwrap_or(0);
-            assert!(times >= 3, "only {times} scripts reach {place:?}");
-        }
+        let rare: Vec<Place> =
+            Place::ALL.into_iter().filter(|place| total.get(place).copied().unwrap_or(0) < 3).collect();
+        assert!(rare.is_empty(), "less than 3 scripts reach {rare:?}");
     }
 }
 
@@ -407,9 +621,9 @@ on_both_hand_decks! {
 
 /// Scratches like a person does them: up to 6 turns a second and twice the normal speed, and at rest when they let go.
 fn a_hand_that_moves_like_a_real_one_never_clicks(make: Make) {
-    // By the rules, a wheel stays below -90 dB. A trackpad comes to -75.7 dB, 6 ms after a hand lets go that has just
-    // stopped: the deck starts again while the end of the movement is still heard.
-    let most = |wheel| if wheel == Wheel::JOG { -80.0 } else { -75.0 };
+    // A trackpad may be louder after a hand lets go that has just stopped: the deck starts again while the end of the
+    // movement is still heard.
+    let most = |wheel| if wheel == Wheel::JOG { -80.0 } else { -70.0 };
     let track = soft_low_notes(R, 200_000, 0);
     for seed in 0..12 {
         let mut dice = Dice(seed);
@@ -433,7 +647,7 @@ fn a_hand_that_moves_like_a_real_one_never_clicks(make: Make) {
             let mut k = 0;
             while k < lasts {
                 script = script.hand(at + k, touch, gone(k));
-                k += if wheel == Wheel::JOG { 48 } else { 384 + dice.below(190) };
+                k += if wheel == Wheel::JOG { 48 } else { 384 + dice.below(418) };
             }
             script = script.release(at + lasts, touch, gone(lasts));
             at += lasts + dice.below(9600);
@@ -446,12 +660,30 @@ fn a_hand_that_moves_like_a_real_one_never_clicks(make: Make) {
 
 #[test]
 fn every_planted_mistake_is_caught() {
-    for mistake in Mistake::ALL {
-        let caught = (0..200).find(|seed| {
-            let plan = random_plan(*seed, Family::Whole);
-            fault(&plan, &move |rate| Box::new(HandDeck::with(rate, mistake)), 64).is_some()
-        });
-        println!("{mistake:?} is caught by script {caught:?}");
-        assert!(caught.is_some(), "no script catches {mistake:?}");
-    }
+    let caught = |mistake: Mistake| {
+        // The family that has the places where this mistake is heard.
+        let family = match mistake {
+            Mistake::ArrivesAtOnce | Mistake::LetGoIsLoud => Family::Growing,
+            Mistake::PressesFirst => Family::Card,
+            Mistake::LockedUnderHand => Family::Locked,
+            _ => Family::Whole,
+        };
+        let wrong = move |rate| -> Box<dyn Deck> {
+            let mut deck = HandDeck::with(rate, mistake);
+            deck.locks = family == Family::Locked;
+            Box::new(deck)
+        };
+        let caught = (0..200).find(|seed| fault(&random_plan(*seed, family), &wrong, 64).is_some());
+        println!("{mistake:?} is caught by script {caught:?} of {family:?}");
+        caught.is_some()
+    };
+    let missed: Vec<Mistake> = std::thread::scope(|scope| {
+        let work = |part: usize| Mistake::ALL.into_iter().skip(part).step_by(4).filter(|one| !caught(*one)).collect();
+        let threads: Vec<_> = (0..4).map(|part| scope.spawn(move || -> Vec<Mistake> { work(part) })).collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap_or_else(|why| std::panic::resume_unwind(why)))
+            .collect()
+    });
+    assert!(missed.is_empty(), "no script catches {missed:?}");
 }

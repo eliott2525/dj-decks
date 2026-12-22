@@ -46,6 +46,9 @@ on_both_hand_decks! {
     a_pause_right_after_the_decoder_came_back_falls_from_full_volume,
     cue_in_a_hole_of_the_decoder_stays_silent_when_the_track_comes,
     the_sound_rises_over_2_ms_when_the_track_arrives_under_the_hand,
+    a_new_track_while_the_old_one_still_arrives_goes_on_with_its_rise,
+    a_scratch_with_slow_reports_stays_near_the_hand,
+    a_fast_scratch_into_what_is_not_decoded_makes_no_click,
 }
 
 fn seconds(frames: f64) -> f64 {
@@ -54,9 +57,9 @@ fn seconds(frames: f64) -> f64 {
 
 fn lost_reports_change_nothing_as_long_as_the_others_are_near(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
-    // Every 4 ms, and then only every third one: 12 ms, just within `gap`.
-    let script = |every| steady(standing(10_000, load(R, &track), 9000), 1, 12_000, 5760, every, 0.0, 1.5);
-    let (all, some) = (play(make, &script(192)), play(make, &script(576)));
+    // Every 4 ms, and then only every fourth one: 16 ms, just within `gap`.
+    let script = |every| steady(standing(10_000, load(R, &track), 9000), 1, 12_000, 6144, every, 0.0, 1.5);
+    let (all, some) = (play(make, &script(192)), play(make, &script(768)));
     for n in 12_000..19_999 {
         let (a, b) = (before(&all, n).position, before(&some, n).position);
         assert!((a - b).abs() < 1e-6, "just before output frame {n}: {a} and {b}");
@@ -118,11 +121,11 @@ fn reports_of_an_older_touch_are_ignored(make: Make) {
         standing(10_000, load(R, &track), 6000)
             .hand(12_000, 7, 0.0)
             .hand(12_300, 7, 0.005)
-            .release(12_900, 7, 0.005)
-            .hand(13_000, 9, 0.0)
+            .release(13_130, 7, 0.005)
+            .hand(13_140, 9, 0.0)
     };
     let plain = play(make, &script().hand(13_500, 9, 0.01));
-    let mixed = script().hand(13_100, 7, 0.5).hand(13_200, 8, -0.5).release(13_300, 8, 1.0).hand(13_500, 9, 0.01);
+    let mixed = script().hand(13_150, 7, 0.5).hand(13_200, 8, -0.5).release(13_300, 8, 1.0).hand(13_500, 9, 0.01);
     let mixed = play(make, &mixed);
     assert!(plain.sound == mixed.sound, "a report of an older touch is heard");
     place_is(&mixed, 16_000, 10_720.0);
@@ -207,11 +210,13 @@ fn sweep(presses: &[PressPlan], touch: u64, at: u64) -> Plan {
     all.extend(presses);
     Plan {
         rate: SLOW,
-        wheel: Wheel::TRACKPAD,
+        wheel: EASY,
         tracks: vec![TrackPlan::whole(SLOW, 4000), TrackPlan { skip: 777, ..TrackPlan::whole(SLOW, 1000) }],
         presses: all,
         hands,
         frames: at + 700,
+        locks: false,
+        card: None,
     }
 }
 
@@ -275,9 +280,9 @@ fn before_the_first_frame_and_back(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
     // From 1000 to -11,000 and back to 2200.
     let mut script = steady(standing(1000, load(R, &track), 20_000), 1, 3000, 4800, 480, 0.0, -2.5);
-    script = steady(script, 1, 7800, 4800, 480, -0.25, 2.75).release(13_200, 1, 0.025);
+    script = steady(script, 1, 7800, 4800, 480, -0.25, 2.75).release(13_500, 1, 0.025);
     let played = play(make, &script);
-    // Frame 0 passes 400 frames after the start of the way, and again 4000 after the turn, both heard 960 later.
+    // Frame 0 passes 400 frames after the start of the way, and again 4000 after the turn, both heard 1056 later.
     for n in (4600..12_700).step_by(100) {
         stands(&played, n, State::Paused, 0.0);
     }
@@ -393,11 +398,11 @@ fn direction_changes_every_50_ms(make: Make) {
         place_is(&played, 42_000 + turn * 2400 + 1200 + DELAY, 42_400.0);
         speed_is(&played, 42_000 + turn * 2400 + 1200 + DELAY, if turn % 2 == 0 { 2.0 } else { -2.0 });
     }
-    // It lets go at -2 times the normal speed, and goes 96 frames further for each time.
-    stands(&played, 68_000, State::Paused, 40_000.0 - 192.0);
-    // No hand turns round like this, from one frame to the next. By the rules it gives -63 dB on this trackpad.
+    // It lets go at -2 times the normal speed, and goes 240 frames further for each time.
+    stands(&played, 68_000, State::Paused, 40_000.0 - 480.0);
+    // No hand turns round like this, from one frame to the next. By the rules it gives -48 dB on this trackpad.
     let click = measure::click(&played.sound[41_500..68_000], R);
-    assert!(click.db < -60.0, "{:.1} dB at output frame {}", click.db, 41_500 + click.frame);
+    assert!(click.db < -45.0, "{:.1} dB at output frame {}", click.db, 41_500 + click.frame);
 }
 
 fn two_turns_in_one_block(make: Make) {
@@ -425,7 +430,7 @@ fn a_hand_that_stays_still_for_a_minute(make: Make) {
         .press(0, Press::Play)
         .hand(5000, 1, 0.0)
         .hand(5000 + minute, 1, 0.1)
-        .release(5100 + minute, 1, 0.1);
+        .release(5200 + minute, 1, 0.1);
     let played = run(&mut *make(SLOW), &script, &Blocks::Same(100));
     // Touched at 4984, and held 40 frames further.
     let still = |n: u64| played.blocks[n as usize / 100 - 1].status;
@@ -435,7 +440,7 @@ fn a_hand_that_stays_still_for_a_minute(make: Make) {
     silent(&played.sound, 5080, 5000 + minute);
     // 0.1 seconds are 800 frames. The release loses 40.
     let end = still(7000 + minute).position;
-    assert!((end - (5824.0 + 1900.0 - 40.0)).abs() < 1e-4, "it ends at {end}");
+    assert!((end - (5824.0 + 1800.0 - 40.0)).abs() < 1e-4, "it ends at {end}");
 }
 
 fn a_hand_that_trembles_makes_no_click(make: Make) {
@@ -461,10 +466,10 @@ fn another_wheel_right_after_the_hand(make: Make) {
         deck.hand(1000 + k * 48, 1, seconds(48.0) * k as f64 * 5.0);
     }
     deck.release(2040, 1, seconds(4800.0));
-    // On this wheel it rests after 360 frames. The next one looks back 1344, and must not find that movement again.
+    // On this wheel it rests after 360 frames. The next one looks back 1296, and must not find that movement again.
     deck.render_to(1960 + 362);
     deck.place_is(4800.0);
-    deck.deck.set_wheel(Wheel::TRACKPAD);
+    deck.deck.set_wheel(EASY);
     deck.hand(1960 + 363, 2, 0.0);
     for n in [2400, 2800, 3300, 5000] {
         deck.render_to(n);
@@ -490,7 +495,8 @@ fn a_hand_on_an_empty_deck(make: Make) {
 
 fn reports_handed_over_early_or_just_in_time_sound_the_same(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
-    let script = steady(playing(load(R, &track), 20_000), 1, 5000, 9600, 480, 0.0, -0.4).release(15_000, 1, -0.08);
+    let script = playing(load(R, &track), 20_000).on_wheel(EASY);
+    let script = steady(script, 1, 5000, 9600, 480, 0.0, -0.4).release(15_000, 1, -0.08);
     let right = play(make, &script).sound;
     for blocks in [Blocks::Same(64), Blocks::Same(127), Blocks::Same(4096), Blocks::Cycle(vec![0, 1, 700, 33])] {
         assert!(run(&mut *make(R), &script, &blocks).sound == right, "{blocks:?}");
@@ -508,7 +514,7 @@ fn reports_handed_over_early_or_just_in_time_sound_the_same(make: Make) {
 
 fn the_track_rests_at_the_same_moment_whatever_the_numbers(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
-    // The hand moved for the last time at 23,018. That it lets go 582 frames later changes nothing.
+    // The hand moved for the last time at 23,018. That it lets go 882 frames later changes nothing.
     for (first, second, third) in [
         (0.25, 0.125, -0.0625),
         // The same with numbers whose sum can't be written down exactly.
@@ -519,7 +525,7 @@ fn the_track_rests_at_the_same_moment_whatever_the_numbers(make: Make) {
             .hand(3060, 1, first)
             .hand(4420, 2, second)
             .hand(23_018, 3, third)
-            .release(23_600, 3, third);
+            .release(23_900, 3, third);
         let played = play(make, &script);
         hand_is(&played, 23_018 + REST - 1, true);
         hand_is(&played, 23_018 + REST + 2, false);
@@ -530,7 +536,8 @@ fn a_tempo_move_after_the_release_does_not_keep_the_hand_on(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
     let hands = |script: Script| script.hand(5000, 1, 0.0).hand(6000, 1, 0.01).release(6600, 1, 0.01);
     // The release is over at 7080. The path rests at 7344, in the middle of the move.
-    let script = hands(playing(load(R, &track), 12_000)).press(7200, Press::Tempo(0.08));
+    let wheel = Wheel { gap: 12.0, smooth: 16.0 };
+    let script = hands(playing(load(R, &track), 12_000).on_wheel(wheel)).press(7200, Press::Tempo(0.08));
     let played = play(make, &script);
     hand_is(&played, 7343, true);
     hand_is(&played, 7346, false);
@@ -575,10 +582,9 @@ fn letting_go_in_full_movement_makes_no_click(make: Make) {
                 let script = hands.fold(begin.on_wheel(wheel), |script, k| script.hand(30_000 + k, 1, gone(k)));
                 let sound = play(make, &script.release(44_400, 1, gone(14_400))).sound;
                 let click = measure::click(&sound[43_800..], R);
-                println!("{every} {speed} times, plays {plays}: {:.1} dB at {}", click.db, 43_800 + click.frame);
                 assert!(
                     click.db < -80.0,
-                    "{speed} times, plays {plays}: {:.1} dB at {}",
+                    "every {every}, {speed} times, plays {plays}: {:.1} dB at {}",
                     click.db,
                     43_800 + click.frame
                 );
@@ -599,7 +605,7 @@ fn a_pause_right_after_a_short_touch_goes_to_the_place_that_was_heard(make: Make
 fn late(from: u64, presses: &[PressPlan], hands: Vec<Hand>) -> Plan {
     let track = TrackPlan { grows: vec![(from, 48_000)], ..TrackPlan::whole(R, 48_000) };
     let presses = [&[press(0, What::Load(0)), press(0, What::Play)], presses].concat();
-    Plan { rate: R, wheel: Wheel::TRACKPAD, tracks: vec![track], presses, hands, frames: 4000 }
+    Plan { rate: R, wheel: EASY, tracks: vec![track], presses, hands, frames: 4000, locks: false, card: None }
 }
 
 fn a_pause_right_after_the_decoder_came_back_falls_from_full_volume(make: Make) {
@@ -637,16 +643,100 @@ fn the_sound_rises_over_2_ms_when_the_track_arrives_under_the_hand(make: Make) {
     let sound = |grows| {
         let presses = vec![press(0, What::Load(0)), press(0, What::Play)];
         let (tracks, hands) = (vec![track(grows)], hands.clone());
-        let plan = Plan { rate: R, wheel: Wheel::TRACKPAD, tracks, presses, hands, frames: 20_500 };
+        let plan = Plan { rate: R, wheel: EASY, tracks, presses, hands, frames: 20_500, locks: false, card: None };
         record(&plan, &make, &Blocks::Same(1)).sound
     };
     let whole = sound(vec![]);
     let late = sound(vec![(0, CHUNK), (19_000, 60_000)]);
-    // The place is 1184 behind the output frame. The hole begins at frame 16,384.
-    silent(&late, 17_600, 19_000);
+    // The place is 1280 behind the output frame. The hole begins at frame 16,384.
+    silent(&late, 17_700, 19_000);
     for n in 19_000..20_400 {
         let wanted = whole[n as usize].map(|side| f64::from(side) * up(n - 19_000));
         close(late[n as usize], wanted, 2e-4, n);
+    }
+}
+
+fn a_new_track_while_the_old_one_still_arrives_goes_on_with_its_rise(make: Make) {
+    // As above, but another track is loaded in the middle of the rise. The hand has a steady speed, so rule 64 alone
+    // changes the volume.
+    let hands: Vec<Hand> =
+        (0..40).map(|k| Hand { touch: 1, at: 2000 + k * 480, gone: seconds(480.0) * k as f64, on: true }).collect();
+    let sound = |grows, loads: &[u64]| {
+        let mut presses = vec![press(0, What::Load(0)), press(0, What::Play)];
+        presses.extend(loads.iter().map(|at| press(*at, What::Load(1))));
+        let tracks = vec![TrackPlan { grows, ..TrackPlan::whole(R, 60_000) }, TrackPlan::whole(R, 1000)];
+        let plan = Plan {
+            rate: R,
+            wheel: EASY,
+            tracks,
+            presses,
+            hands: hands.clone(),
+            frames: 20_500,
+            locks: false,
+            card: None,
+        };
+        record(&plan, &make, &Blocks::Same(1)).sound
+    };
+    let whole = sound(vec![], &[]);
+    let late = sound(vec![(0, CHUNK), (19_000, 60_000)], &[19_048]);
+    for k in 0..480 {
+        let volume = goes_on(up(47), up(48), k) * down(k);
+        let n = 19_048 + k;
+        close(late[n as usize], whole[n as usize].map(|side| f64::from(side) * volume), 2e-4, n);
+    }
+    silent(&late, 19_528, 20_500);
+}
+
+fn a_scratch_with_slow_reports_stays_near_the_hand(make: Make) {
+    let track = soft_low_notes(R, 48_000, 0);
+    // 60 ms of music each way, 4 times a second, with a report every 16.7 ms.
+    let gone = |t: f64| 0.03 * (1.0 - (std::f64::consts::TAU * 4.0 * t / f64::from(R)).cos());
+    let mut script = standing(10_000, load(R, &track), 60_000).on_wheel(Wheel::TRACKPAD);
+    for k in 0..60 {
+        let at = (f64::from(k) * 801.6).round();
+        script = script.hand(12_000 + at as u64, 1, gone(at));
+    }
+    let played = play(make, &script);
+    let far = |n: u64| {
+        (before(&played, n).position - 10_000.0 - 48_000.0 * gone((n - 12_000) as f64 - delay(Wheel::TRACKPAD))).abs()
+    };
+    let furthest = (14_000..58_000).map(far).fold(0.0, f64::max);
+    println!("{:.2} ms of music from the hand at most", furthest / 48.0);
+    assert!(furthest < 48.0, "{:.2} ms of music from the hand", furthest / 48.0);
+}
+
+/// The hand gets faster in 12 ms, and runs into the part that isn't decoded. That may not click more than the same hand on a
+/// track that is there, because so quick a hand can make a sound of its own.
+fn a_fast_scratch_into_what_is_not_decoded_makes_no_click(make: Make) {
+    let frames = soft_low_notes(R, 60_000, 0);
+    for (wheel, every) in [(Wheel::TRACKPAD, 384), (Wheel::JOG, 48)] {
+        for speed in [2.0, 4.0, 7.5] {
+            // At normal speed for 4800 frames, then ever faster for 576.
+            let gone = |k: u64| {
+                let after = k.saturating_sub(4800) as f64;
+                let x = (after / 576.0).min(1.0);
+                let more = 576.0 * (2.5 * x.powi(4) - 3.0 * x.powi(5) + x.powi(6)) + (after - 576.0).max(0.0);
+                seconds(k as f64 + (speed - 1.0) * more)
+            };
+            // The hand is at the hole then, and it is heard up to 24 ms later. The end of the track comes long after that.
+            let hole = (0..16_000).find(|k| gone(*k) >= seconds((CHUNK - 1000) as f64)).unwrap_or(16_000);
+            let ends = 3000 + hole as usize + 2000;
+            let clicks = [CHUNK, 60_000].map(|decoded| {
+                let (mut writer, track) = Track::new(R, Some(60_000));
+                assert!(writer.push(&frames[..CHUNK]).is_ok());
+                if decoded > CHUNK {
+                    assert!(writer.push(&frames[CHUNK..]).is_ok());
+                }
+                let begin = standing(1000, load_track(track, deck_core::Beats::default()), 20_000).on_wheel(wheel);
+                let script = (0..16_000).step_by(every).fold(begin, |script, k| script.hand(3000 + k, 1, gone(k)));
+                let sound = play(make, &script).sound;
+                drop(writer);
+                measure::click(&sound[2500..ends], R).db
+            });
+            let [cut, whole] = clicks;
+            println!("{speed} times, a report every {every} frames: {cut:.1} dB, and {whole:.1} dB without a hole");
+            assert!(cut < f64::max(-80.0, whole + 1.0), "{speed} times: {cut:.1} dB, and {whole:.1} without a hole");
+        }
     }
 }
 
@@ -662,7 +752,8 @@ fn an_hour_of_touches_adds_up_exactly() {
     let (mut held, mut moved) = (0, 0.0);
     for i in 1..=3600 {
         // Each touch lasts another time, and goes another way: a tenth of a second at most, with no round numbers.
-        let (at, lasts) = (i * second, 400 + (i * 37) % 3000);
+        // The hand is still for a quarter of the touch before it lets go, so it doesn't glide.
+        let (at, lasts) = (i * second, 1200 + (i * 37) % 3000);
         let way = 0.1 * (i as f64 * 0.7).sin();
         for k in 0..=3 {
             script = script.hand(at + k * lasts / 4, i, way * k as f64 / 3.0);
@@ -733,6 +824,22 @@ fn loop_buttons_at_the_same_frame_as_a_touch_or_a_release() {
     assert_eq!(before(&exit, 13_999).looping, Some(Loop { start: 5000, length: 4000.0 }));
     let status = before(&exit, 14_001);
     assert_eq!((status.looping, status.mark), (None, None));
+}
+
+#[test]
+fn another_card_drops_a_sound_that_falls_under_the_hand() {
+    // Rule 26: the old card is already silent. The hand comes at 10,000, and the new track while the volume still changes.
+    for (rate, k) in [(44_100, 0), (R, 100), (96_000, 300)] {
+        let mut deck = ByHand::new(engine);
+        deck.press(0, load(R, &soft_low_notes(R, 48_000, 0)));
+        deck.press(0, Press::Play);
+        deck.hand(10_000, 1, 0.0);
+        deck.press(10_288, load(R, &soft_low_notes(R, 1000, 0)));
+        deck.render_to(10_289 + k);
+        deck.deck.set_rate(rate);
+        let sound = deck.render_to(12_000);
+        silent(&sound, 0, sound.len() as u64);
+    }
 }
 
 #[test]

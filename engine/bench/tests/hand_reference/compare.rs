@@ -1,7 +1,7 @@
 //! Plays a plan on the reference deck and on another one, and finds the first difference.
 
 use super::tools::soft_low_notes;
-use super::{HandDeck, Place};
+use super::{HandDeck, Near, Open, Place};
 use deck_bench::run::{Blocks, Recording, Script, run_with};
 use deck_core::{Beats, Deck, Frame, Hand, Loaded, Press, State, Status, Track, TrackWriter, Wheel};
 use std::sync::Arc;
@@ -19,6 +19,10 @@ pub struct Plan {
     pub presses: Vec<PressPlan>,
     pub hands: Vec<Hand>,
     pub frames: u64,
+    /// The deck has a grain machine for key lock.
+    pub locks: bool,
+    /// Another sound card at the end, with this rate. The presses and reports of that moment and later still wait then.
+    pub card: Option<u32>,
 }
 
 /// Low notes that start and stop softly.
@@ -56,6 +60,8 @@ pub enum What {
     Quantize(bool),
     Tempo(f64),
     KeyLock(bool),
+    LoopIn,
+    LoopExit,
 }
 
 /// Decodes a track while it plays.
@@ -117,6 +123,8 @@ fn script(plan: &Plan, sounds: &[Vec<Frame>]) -> (Script, Vec<Feed>, Vec<Arc<Tra
             What::Quantize(on) => Press::Quantize(on),
             What::Tempo(to) => Press::Tempo(to),
             What::KeyLock(on) => Press::KeyLock(on),
+            What::LoopIn => Press::LoopIn,
+            What::LoopExit => Press::LoopExit,
         };
         script = script.press_heard(press.at, press.heard, what);
     }
@@ -127,7 +135,7 @@ fn script(plan: &Plan, sounds: &[Vec<Frame>]) -> (Script, Vec<Feed>, Vec<Arc<Tra
 /// What the reference deck says about a plan.
 pub struct Wanted {
     /// Each output frame, and how close another right deck must be.
-    pub sound: Vec<(Frame, f32)>,
+    pub sound: Vec<(Frame, Near)>,
     /// Just before each output frame, and after the last one.
     pub statuses: Vec<Status>,
     pub deck: HandDeck,
@@ -147,6 +155,7 @@ pub fn wanted(plan: &Plan, block: usize) -> Wanted {
 fn wanted_with(plan: &Plan, sounds: &[Vec<Frame>], block: usize) -> Wanted {
     let (script, mut feeds, _) = script(plan, sounds);
     let mut deck = HandDeck::new(plan.rate);
+    deck.locks = plan.locks;
     deck.set_wheel(plan.wheel);
     let (mut presses, mut hands) = (script.presses.into_iter().peekable(), script.hands.into_iter().peekable());
     let mut sound = Vec::with_capacity(plan.frames as usize);
@@ -188,12 +197,13 @@ fn record_with(
 
 /// What is different between two statuses, if anything is.
 fn status_differs(got: &Status, wanted: &Status) -> Option<String> {
-    let exact = |s: &Status| (s.frame, s.state, s.track, s.cue, s.quantize, s.tempo, s.key_lock, s.hand);
+    let exact = |s: &Status| (s.state, s.track, s.cue, s.quantize, s.tempo, s.key_lock, s.hand, s.mark);
     // Written so that a number that isn't one is different.
     let near = |a: f64, b: f64, most: f64| (a - b).abs() <= most;
     // On a deck without a track, nothing moves and nothing is held.
     let empty = wanted.state == State::Empty && got.state == State::Empty;
-    let same = exact(got) == exact(wanted)
+    let same = got.frame == wanted.frame
+        && exact(got) == exact(wanted)
         && near(got.position, wanted.position, PLACE)
         && near(got.speed, wanted.speed, SPEED);
     // A paused place is a whole frame (rules 9 and 63).
@@ -204,21 +214,135 @@ fn status_differs(got: &Status, wanted: &Status) -> Option<String> {
 /// The first thing that `make` does in another way than the reference deck. `block` is how the card asks for sound.
 pub fn difference(plan: &Plan, make: &dyn Fn(u32) -> Box<dyn Deck>, block: usize) -> (Wanted, Option<String>) {
     let sounds = sounds(plan);
+    if let Some(rate) = plan.card {
+        return after_another_card(plan, &sounds, make, block, rate);
+    }
     let wanted = wanted_with(plan, &sounds, block);
     let (recording, tracks) = record_with(plan, &sounds, make, &Blocks::Same(block));
     let found = first_difference(plan, &wanted, &recording, &tracks);
     (wanted, found)
 }
 
+/// Rules 26 and 68. How the hand is heard right after the change is open, so only where the deck is 200 ms later counts.
+fn after_another_card(
+    plan: &Plan,
+    sounds: &[Vec<Frame>],
+    make: &dyn Fn(u32) -> Box<dyn Deck>,
+    block: usize,
+    rate: u32,
+) -> (Wanted, Option<String>) {
+    let play = |deck: &mut dyn Deck| {
+        let (script, mut feeds, _) = script(plan, sounds);
+        deck.set_wheel(plan.wheel);
+        let (mut presses, mut hands) = (script.presses.into_iter().peekable(), script.hands.into_iter().peekable());
+        let mut out = vec![[0.0; 2]; block];
+        let mut n = 0;
+        while n < plan.frames {
+            let end = plan.frames.min(n + block as u64);
+            feeds.iter_mut().for_each(|feed| feed.before(n));
+            while let Some(press) = presses.next_if(|press| press.at < end) {
+                assert!(deck.press(press).is_ok(), "a deck refused a press");
+            }
+            while let Some(hand) = hands.next_if(|hand| hand.at < end) {
+                assert!(deck.hand(hand).is_ok(), "a deck refused a report");
+            }
+            deck.render(&mut out[..(end - n) as usize]);
+            n = end;
+        }
+        presses.for_each(|press| assert!(deck.press(press).is_ok(), "a deck refused a press"));
+        hands.for_each(|hand| assert!(deck.hand(hand).is_ok(), "a deck refused a report"));
+        deck.set_rate(rate);
+        let mut sound = Vec::new();
+        for _ in 0..(rate as usize / 5).div_ceil(block) {
+            deck.render(&mut out);
+            sound.extend_from_slice(&out);
+        }
+        while deck.take_back().is_some() {}
+        (deck.status(), sound)
+    };
+    let mut right = HandDeck::new(plan.rate);
+    let (wanted, _) = play(&mut right);
+    if right.is_near_the_end() {
+        right.doubt("the end of the track right after another card");
+    }
+    let (got, sound) = play(&mut *make(plan.rate));
+    let exact = |s: &Status| (s.frame, s.state, s.track, s.cue, s.quantize, s.tempo, s.key_lock, s.hand, s.mark);
+    let far = (got.position - wanted.position).abs();
+    let same = exact(&got) == exact(&wanted) && far <= right.slack && (got.speed - wanted.speed).abs() <= SPEED;
+    let empty = wanted.state == State::Empty && got.state == State::Empty;
+    let sane = sound.iter().flatten().all(|side| side.is_finite() && side.abs() < 8.0);
+    let slack = right.slack;
+    let found = (!sane || !same && !empty).then(|| {
+        format!("200 ms after another card, the status is\n  {got:?}\nand should be, to {slack},\n  {wanted:?}")
+    });
+    (Wanted { sound: Vec::new(), statuses: Vec::new(), deck: right }, found)
+}
+
+/// Compares the sound of another deck with the reference, one output frame after the other.
+#[derive(Default)]
+struct Listener {
+    /// Which part of the full volume sounded at the last output frame, and since when that is on the deck.
+    part: Option<(f64, u64)>,
+}
+
+impl Listener {
+    fn hears(&mut self, got: Frame, right: Frame, near: &Near) -> Result<(), String> {
+        // Nobody hears what is below -400 dB.
+        let by = f64::from(near.by.max(1e-20));
+        let (got, right) = (got.map(f64::from), right.map(f64::from));
+        // Up to 8 falls can sound at once, and the notes stay below full volume.
+        if !got.iter().all(|side| side.is_finite() && side.abs() < 8.0) {
+            return Err("isn't a sound".into());
+        }
+        let before = self.part.take().filter(|part| part.1 == near.since);
+        let far = |wanted: [f64; 2]| (0..2).any(|side| (got[side] - wanted[side]).abs() > by);
+        let strong = near.full[0].hypot(near.full[1]);
+        match near.open {
+            Open::Nothing => {
+                if far(right) {
+                    return Err(format!("should be {right:?} to {by}"));
+                }
+                self.part = Some((near.part, near.since));
+            }
+            Open::Loud(loud) => {
+                if got.iter().any(|side| side.abs() > loud * 1.4 + by) {
+                    return Err(format!("is louder than {loud}"));
+                }
+            }
+            Open::Between(low, high) => {
+                if (0..2).any(|side| got[side] < low[side] - by || got[side] > high[side] + by) {
+                    return Err(format!("should be between {low:?} and {high:?}"));
+                }
+            }
+            Open::Part => {
+                let rest = [0, 1].map(|side| right[side] - near.part * near.full[side]);
+                let along = (0..2).map(|side| (got[side] - rest[side]) * near.full[side]).sum::<f64>();
+                let part = if strong > 0.0 { (along / (strong * strong)).clamp(0.0, 1.0) } else { 0.0 };
+                if far([0, 1].map(|side| rest[side] + part * near.full[side])) {
+                    return Err(format!("should be {rest:?} and a part of {:?}", near.full));
+                }
+                if strong > 0.1 {
+                    // How well the part is known hangs on how loud it is.
+                    let step = near.step + 3.0 * by / strong;
+                    if let Some((before, _)) = before
+                        && (part - before).abs() > step
+                    {
+                        return Err(format!("jumps from {before:.4} to {part:.4} of the full volume, {:?}", near.full));
+                    }
+                    self.part = Some((part, near.since));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn first_difference(plan: &Plan, wanted: &Wanted, got: &Recording, tracks: &[Arc<Track>]) -> Option<String> {
     let mut found: Option<(u64, String)> = None;
-    for (n, (one, (right, tolerance))) in got.sound.iter().zip(&wanted.sound).enumerate() {
-        // Up to 8 falls can sound at once, and the notes stay below full volume.
-        let sane = one.iter().all(|side| side.is_finite() && side.abs() < 8.0);
-        // Nobody hears what is below -400 dB.
-        let near = (0..2).all(|side| (one[side] - right[side]).abs() <= tolerance.max(1e-20));
-        if !sane || !near {
-            found = Some((n as u64, format!("output frame {n} is {one:?}, and should be {right:?} to {tolerance}")));
+    let mut listener = Listener::default();
+    for (n, (one, (right, near))) in got.sound.iter().zip(&wanted.sound).enumerate() {
+        if let Err(why) = listener.hears(*one, *right, near) {
+            found = Some((n as u64, format!("output frame {n} is {one:?}, and {why}")));
             break;
         }
     }
