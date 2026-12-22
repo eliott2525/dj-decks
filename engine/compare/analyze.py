@@ -455,43 +455,51 @@ def find_jump_frame(
 
     jump_rec = rec_lo + best_idx
 
-    # Estimate blend span using mixing fraction alpha(t) = (rec - old) / (new - old)
-    # where |new - old| is clearly above the noise floor. A hard cut transitions in 0-1 frames.
+    # Estimate blend span using energy-normalized distance to old vs new laps:
+    # a frame is inside a blend only when BOTH err_old and err_new exceed both the local noise floor
+    # AND 12% of the local difference |new - old|. A 0-sample hard cut scores 0 frames.
+    diff_on = []
+    for idx in range(len(err_old)):
+        t = rec_lo + idx
+        to = t - old_offset
+        tn = t - new_offset
+        vo = gain * orig_mono[to] if 0 <= to < n else 0.0
+        vn = gain * orig_mono[tn] if 0 <= tn < n else 0.0
+        diff_on.append(abs(vn - vo))
+
     margin = min(441, len(err_old) // 6)
     floor_old = math.sqrt(sum(e * e for e in err_old[:margin]) / max(1, margin))
     floor_new = math.sqrt(sum(e * e for e in err_new[-margin:]) / max(1, margin))
-    thresh = max(floor_old, floor_new) * 2.5 + 1e-4
+    floor = max(floor_old, floor_new) * 3.0 + 1e-4
 
-    # Walk outward from best_idx while BOTH err_old > thresh AND err_new > thresh
-    # in a tight 0.5 ms window (22 frames).
-    half_w = 11
-    blend_start = jump_rec
-    for i in range(best_idx, -1, -1):
-        a = max(0, i - half_w)
-        b = min(len(err_old), i + half_w)
+    def is_blended(center: int) -> bool:
+        a = max(0, center - 8)
+        b = min(len(err_old), center + 9)
         eo = math.sqrt(sum(x * x for x in err_old[a:b]) / max(1, b - a))
         en = math.sqrt(sum(x * x for x in err_new[a:b]) / max(1, b - a))
-        if eo <= thresh or en <= thresh:
-            blend_start = rec_lo + i
-            break
+        dn = math.sqrt(sum(x * x for x in diff_on[a:b]) / max(1, b - a))
+        need = max(floor, 0.12 * dn)
+        return eo > need and en > need
+
+    blend_start = jump_rec
+    i = best_idx
+    while i > 0 and is_blended(i):
+        i -= 1
+    blend_start = rec_lo + i
 
     blend_end = jump_rec
-    for i in range(best_idx, len(err_new)):
-        a = max(0, i - half_w)
-        b = min(len(err_new), i + half_w)
-        eo = math.sqrt(sum(x * x for x in err_old[a:b]) / max(1, b - a))
-        en = math.sqrt(sum(x * x for x in err_new[a:b]) / max(1, b - a))
-        if eo <= thresh or en <= thresh:
-            blend_end = rec_lo + i
-            break
+    i = best_idx
+    while i < len(err_old) - 1 and is_blended(i):
+        i += 1
+    blend_end = rec_lo + i
 
-    # If the jump is a 0-sample hard cut, both sides drop below thresh within half_w frames.
     blend_frames = max(0, blend_end - blend_start)
-    if blend_frames <= half_w * 2 + 2:
-        # Check exact 1-sample transition right at best_idx.
+    if blend_frames <= 20:
+        # Sub-0.5 ms check: count exact samples right around best_idx that sit strictly between old and new.
         mixed = 0
-        for i in range(max(0, best_idx - half_w), min(len(err_old), best_idx + half_w)):
-            if err_old[i] > thresh and err_new[i] > thresh:
+        for k in range(max(0, best_idx - 12), min(len(err_old), best_idx + 12)):
+            need = max(floor, 0.15 * diff_on[k])
+            if err_old[k] > need and err_new[k] > need:
                 mixed += 1
         blend_frames = mixed
 
