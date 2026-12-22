@@ -26,7 +26,7 @@ Each made-up track lasts 5 to 8 minutes. Tempo, attack, bass, hats, swing, intro
 | 200 made-up tracks with a steady tempo | 178 right. 2 at most 6.3 ms late, both with a kick that takes 10 ms to get loud. 20 wrong, and all 20 said "not sure" |
 | 100 made-up tracks of people who play without a click | 100 times "no steady tempo" |
 | Time for one of these tracks, on one core of a GitHub machine | 0.43 s at most |
-REALB
+
 The two exams can be run again:
 
 ```sh
