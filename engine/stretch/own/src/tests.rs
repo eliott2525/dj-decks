@@ -520,3 +520,76 @@ fn bass_can_change_on_a_hit_even_in_a_long_roll() {
         }
     }
 }
+
+fn limited_mix() -> Vec<Frame> {
+    let mut random = 17_u32;
+    (0..RATE * 5)
+        .map(|i| {
+            let time = i as f64 / RATE as f64;
+            let age = (i % BEAT) as f64 / RATE as f64;
+            let kick = (TAU * (54. * age - 2.8 * (-74. * age).exp())).sin() * (-14. * age).exp();
+            let bass = 0.43 * (TAU * 46.25 * time).sin() + 0.12 * (TAU * 92.5 * time).sin();
+            let hiss = 0.06 + 0.25 * (-75. * (age % (BEAT as f64 / (4. * RATE as f64)))).exp();
+            [-1., 1.].map(|side| {
+                random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = f64::from(random as i32) / 2147483648.;
+                let chord = [293.66, 369.99, 440., 554.37]
+                    .iter()
+                    .enumerate()
+                    .map(|(k, hz)| (TAU * time * hz + side * k as f64).sin())
+                    .sum::<f64>();
+                (1.8 * (kick + bass + 0.12 * chord + hiss * noise)).clamp(-1., 1.) as f32
+            })
+        })
+        .collect()
+}
+
+// Compare the kick with the eighteen milliseconds before it. The
+// midrange of the kick carries the hit even over a loud bass line.
+fn steps(sound: &[Frame], hits: &[usize], lo: f64, hi: f64) -> Vec<f64> {
+    let mut mono: Vec<_> = sound.iter().map(|s| f64::from(s[0] + s[1])).collect();
+    // Two pairs of Butterworth high and low passes.
+    for _ in 0..2 {
+        for (low_pass, hz) in [(false, lo), (true, hi)] {
+            let (s, c) = (TAU * hz / RATE as f64).sin_cos();
+            let a = s / 2_f64.sqrt();
+            let sign = if low_pass { 1. } else { -1. };
+            let b = (1. - sign * c) / 2.;
+            let (mut x1, mut x2, mut y1, mut y2) = (0., 0., 0., 0.);
+            for x in &mut mono {
+                let y = (b * (*x + 2. * sign * x1 + x2) + 2. * c * y1 - (1. - a) * y2) / (1. + a);
+                x2 = x1;
+                x1 = *x;
+                y2 = y1;
+                y1 = y;
+                *x = y;
+            }
+        }
+    }
+    let mean = |part: &[f64]| part.iter().map(|v| v * v).sum::<f64>() / part.len() as f64;
+    hits.iter()
+        .map(|&at| {
+            let before = mean(&mono[at - RATE / 50..at - RATE / 500]);
+            let hit = mean(&mono[at..at + RATE * 3 / 100]);
+            db(hit / before)
+        })
+        .collect()
+}
+
+#[test]
+fn the_kick_still_rises_over_a_limited_mix() {
+    let mix = limited_mix();
+    let tempo = 8.;
+    let played = play(&mix, tempo);
+    let speed = 1. + tempo / 100.;
+    let reach = make(RATE as u32).reach();
+    let natural: Vec<_> = (0..played.audio.len()).map(|i| mix[reach + (i as f64 * speed).round() as usize]).collect();
+    let beats = &played.beats[..played.beats.len() - 1];
+    for (lo, hi) in [(60., 120.), (120., 300.)] {
+        let original = steps(&natural, beats, lo, hi);
+        let now = steps(&played.audio, beats, lo, hi);
+        let mut change: Vec<_> = now.iter().zip(original).map(|(a, b)| a - b).collect();
+        change.sort_by(f64::total_cmp);
+        assert!(change[0] > -3. && change[change.len() / 2] > -1., "{lo} Hz: {change:?}");
+    }
+}
