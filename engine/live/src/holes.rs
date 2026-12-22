@@ -34,6 +34,8 @@ struct Jump {
     unit: f64,
     /// The block before the jump was already counted as late: it made this hole.
     after_late: bool,
+    /// When the first block after the jump woke up.
+    woke: Nanos,
 }
 
 /// What one block showed.
@@ -41,6 +43,8 @@ struct Jump {
 pub(crate) struct Seen {
     /// Blocks that the card left out some moments ago. Now we are sure.
     pub left_out: u64,
+    /// When the first block after those left-out blocks woke up.
+    pub hole_at: Option<Nanos>,
     /// The moment this block leaves, when we can believe it. A block that is ready later than this is late.
     pub leaves: Option<Nanos>,
 }
@@ -95,7 +99,7 @@ impl Holes {
             self.origin = leaves;
             self.next = Some(length);
             self.delays = [delay; DELAYS];
-            return Seen { left_out: 0, leaves: Some(leaves) };
+            return Seen { left_out: 0, hole_at: None, leaves: Some(leaves) };
         };
         let at = since(leaves, self.origin);
         let unit = length.min(last_length);
@@ -104,9 +108,9 @@ impl Holes {
             self.jump = None;
             self.next = Some(at + length);
             self.remember(delay);
-            return Seen { left_out: 0, leaves: Some(leaves) };
+            return Seen { left_out: 0, hole_at: None, leaves: Some(leaves) };
         }
-        let new = |by| Jump { by, next: at + length, blocks: 1, longest_delay: delay, unit, after_late };
+        let new = |by| Jump { by, next: at + length, blocks: 1, longest_delay: delay, unit, after_late, woke };
         let (jump, sure) = match self.jump {
             // The first block after a jump, or one more time that fits nothing.
             None => (new(at - next), None),
@@ -122,12 +126,14 @@ impl Holes {
             // From here on, the place before the new jump is the one to compare with.
             self.next = Some(at - jump.by + length);
             self.jump = Some(jump);
-            return Seen { left_out: self.count(old), leaves: None };
+            let left_out = self.count(old);
+            return Seen { left_out, hole_at: (left_out > 0).then_some(old.woke), leaves: None };
         }
         if jump.blocks >= SURE {
             self.next = Some(jump.next);
             self.jump = None;
-            return Seen { left_out: self.count(jump), leaves: Some(leaves) };
+            let left_out = self.count(jump);
+            return Seen { left_out, hole_at: (left_out > 0).then_some(jump.woke), leaves: Some(leaves) };
         }
         self.next = Some(next + length);
         self.jump = Some(jump);

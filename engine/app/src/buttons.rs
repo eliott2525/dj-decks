@@ -1,6 +1,7 @@
 //! Turns keys into presses.
 
 use deck_core::Press;
+use deck_live::Report;
 
 /// The keys that do something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +12,21 @@ pub enum Key {
     C,
     /// Quantize, on and off.
     Q,
+    /// Loop in.
+    I,
+    /// Loop out, or Exit when a loop is on.
+    O,
+}
+
+/// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from the newest `Report`.
+///
+/// Why pressing O twice within the wait of a press cannot turn a loop on and off again:
+/// while the first press is still waiting to take effect in the engine, `report.status.looping` has not changed yet.
+/// Both presses therefore see the same state and emit the same `Press`: two `LoopOut`s when no loop is on, or two
+/// `LoopExit`s when a loop is on. Rule 28 ignores the second `LoopOut` once the loop is on, and rule 29 ignores the
+/// second `LoopExit` once it is off.
+pub fn loop_out_or_exit(report: &Report) -> Press {
+    if report.status.looping.is_some() { Press::LoopExit } else { Press::LoopOut }
 }
 
 /// Which keys are down, and whether quantize is on.
@@ -19,6 +35,8 @@ pub struct Buttons {
     space_down: bool,
     c_down: bool,
     q_down: bool,
+    i_down: bool,
+    o_down: bool,
     quantize: bool,
 }
 
@@ -29,7 +47,13 @@ impl Buttons {
     }
 
     /// A key went down. `None` when it was down already: a computer repeats a key that is held.
+    /// For [`Key::O`], use [`Buttons::down_for`] so the decision between Loop out and Exit comes from [`Report`].
     pub fn down(&mut self, key: Key) -> Option<Press> {
+        self.down_for(key, &Report::default())
+    }
+
+    /// A key went down, with the newest [`Report`] so [`Key::O`] sends Loop out or Exit.
+    pub fn down_for(&mut self, key: Key, report: &Report) -> Option<Press> {
         match key {
             Key::Space => {
                 if self.space_down {
@@ -53,6 +77,20 @@ impl Buttons {
                 self.quantize = !self.quantize;
                 Some(Press::Quantize(self.quantize))
             }
+            Key::I => {
+                if self.i_down {
+                    return None;
+                }
+                self.i_down = true;
+                Some(Press::LoopIn)
+            }
+            Key::O => {
+                if self.o_down {
+                    return None;
+                }
+                self.o_down = true;
+                Some(loop_out_or_exit(report))
+            }
         }
     }
 
@@ -75,6 +113,14 @@ impl Buttons {
                 self.q_down = false;
                 None
             }
+            Key::I => {
+                self.i_down = false;
+                None
+            }
+            Key::O => {
+                self.o_down = false;
+                None
+            }
         }
     }
 
@@ -83,6 +129,8 @@ impl Buttons {
     pub fn focus_lost(&mut self) -> Option<Press> {
         self.space_down = false;
         self.q_down = false;
+        self.i_down = false;
+        self.o_down = false;
         if self.c_down {
             self.c_down = false;
             Some(Press::CueUp)

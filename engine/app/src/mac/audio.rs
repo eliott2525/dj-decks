@@ -4,12 +4,12 @@ use crate::mac::clock;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, Stream, StreamConfig, SupportedBufferSize};
 use deck_app::helpers::{
-    BlockProbe, ClockProbe, SleepWatch, TARGET_BLOCK_FRAMES, choose_buffer_size, frames_to_nanos, median_f64,
-    mix_to_output, speaker_time,
+    BlockProbe, ClockProbe, OverloadLog, SleepWatch, TARGET_BLOCK_FRAMES, Timeline, choose_buffer_size,
+    frames_to_nanos, median_f64, mix_to_output, smoke_track, speaker_time, steady_beats_for_track,
 };
 use deck_app::protect;
-use deck_core::{Engine, Frame, SILENCE};
-use deck_live::Player;
+use deck_core::{Deck, Engine, Frame, Loaded, Press, SILENCE, Stamped, State, Status};
+use deck_live::{LateEvent, Nanos, Player};
 use objc2_core_audio::{
     AudioDeviceID, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioStreamID, kAudioDevicePropertyLatency, kAudioDevicePropertySafetyOffset,
@@ -17,6 +17,7 @@ use objc2_core_audio::{
     kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput,
     kAudioObjectSystemObject, kAudioStreamPropertyLatency,
 };
+use std::cell::Cell;
 use std::mem;
 use std::ptr::{NonNull, null};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -104,30 +105,34 @@ pub struct AudioOutput {
     active: Option<ActiveStream>,
     info: CardInfo,
     last_poll: Instant,
-    mac_overloads: Arc<AtomicU64>,
+    overloads: Arc<OverloadLog>,
+    first_block_ns: Arc<AtomicU64>,
 }
 
 impl AudioOutput {
     /// Opens the Mac's default sound card, or starts a pretend card if none is available.
     /// Returns the audio manager and a plain-English status note if a fallback was needed.
     pub fn start(player: Player<Engine>) -> (Self, Option<String>) {
-        Self::start_with_overloads(player, Arc::new(AtomicU64::new(0)))
+        Self::start_with_overloads(player, Arc::new(OverloadLog::new()))
     }
 
-    /// Same as [`Self::start`], preserving an existing overload counter across an audio rebind.
-    pub fn start_with_overloads(player: Player<Engine>, mac_overloads: Arc<AtomicU64>) -> (Self, Option<String>) {
+    /// Same as [`Self::start`], preserving an existing overload log across an audio rebind.
+    pub fn start_with_overloads(player: Player<Engine>, overloads: Arc<OverloadLog>) -> (Self, Option<String>) {
         // Initialize timebase once before any audio callback runs.
         let _ = clock::timebase();
+        let first_block_ns = Arc::new(AtomicU64::new(0));
 
-        match open_real_stream(player, &mac_overloads) {
-            Ok((stream, info)) => (Self { active: Some(stream), info, last_poll: Instant::now(), mac_overloads }, None),
+        match open_real_stream(player, &overloads, &first_block_ns) {
+            Ok((stream, info)) => {
+                (Self { active: Some(stream), info, last_poll: Instant::now(), overloads, first_block_ns }, None)
+            }
             Err((Some(player), _, reason)) => {
-                let (stream, info) = start_pretend_stream(player);
+                let (stream, info) = start_pretend_stream(player, &first_block_ns);
                 let note = format!(
                     "No sound card ready ({reason}). Using pretend card ({} Hz, {} frames).",
                     info.rate, info.requested_block
                 );
-                (Self { active: Some(stream), info, last_poll: Instant::now(), mac_overloads }, Some(note))
+                (Self { active: Some(stream), info, last_poll: Instant::now(), overloads, first_block_ns }, Some(note))
             }
             Err((None, pending_return_rx, reason)) => {
                 let info = unavailable_card_info(PRETEND_RATE);
@@ -137,7 +142,8 @@ impl AudioOutput {
                         active: Some(ActiveStream::Unavailable { pending_return_rx, reason }),
                         info,
                         last_poll: Instant::now(),
-                        mac_overloads,
+                        overloads,
+                        first_block_ns,
                     },
                     Some(note),
                 )
@@ -151,12 +157,23 @@ impl AudioOutput {
 
     /// Total number of `ErrorKind::Xrun` overload reports received from CoreAudio.
     pub fn mac_overloads(&self) -> u64 {
-        self.mac_overloads.load(Ordering::Relaxed)
+        self.overloads.count()
     }
 
-    /// Shared overload counter so a rebind preserves the lifetime count.
-    pub fn overloads_counter(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.mac_overloads)
+    /// Recorded timestamps of `ErrorKind::Xrun` overload reports, for timeline diagnostics.
+    pub fn overload_timestamps(&self) -> Vec<Nanos> {
+        self.overloads.timestamps()
+    }
+
+    /// Timestamp of the very first audio callback, or `None` before the first callback ran.
+    pub fn first_block_ns(&self) -> Option<Nanos> {
+        let t = self.first_block_ns.load(Ordering::Acquire);
+        (t > 0).then_some(t)
+    }
+
+    /// Shared overload log so a rebind preserves the lifetime count and timestamps.
+    pub fn overloads_log(&self) -> Arc<OverloadLog> {
+        Arc::clone(&self.overloads)
     }
 
     /// True only while a real or pretend sound card is actively calling `Player::fill`.
@@ -230,7 +247,7 @@ impl AudioOutput {
     }
 
     fn reconnect_with_player(&mut self, player: Player<Engine>) -> DevicePoll {
-        match open_real_stream(player, &self.mac_overloads) {
+        match open_real_stream(player, &self.overloads, &self.first_block_ns) {
             Ok((stream, info)) => {
                 let msg = format!(
                     "Sound card switched to {} ({} Hz, {} frames). Track, position and cue kept.",
@@ -242,7 +259,7 @@ impl AudioOutput {
             }
             Err((Some(player), _, reason)) => {
                 let was_pretend = self.info.is_pretend;
-                let (stream, info) = start_pretend_stream(player);
+                let (stream, info) = start_pretend_stream(player, &self.first_block_ns);
                 self.active = Some(stream);
                 self.info = info;
                 if was_pretend {
@@ -509,7 +526,8 @@ type OpenRealError = (Option<Player<Engine>>, Option<mpsc::Receiver<Player<Engin
 #[allow(clippy::result_large_err, reason = "The player comes back with the error, to try again with it")]
 fn open_real_stream(
     mut player: Player<Engine>,
-    mac_overloads: &Arc<AtomicU64>,
+    overloads: &Arc<OverloadLog>,
+    first_block_ns: &Arc<AtomicU64>,
 ) -> Result<(ActiveStream, CardInfo), OpenRealError> {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
@@ -547,7 +565,7 @@ fn open_real_stream(
         buffer_size: requested_block.map_or(BufferSize::Default, BufferSize::Fixed),
     };
 
-    match build_cpal_stream(&device, config, player, hw_latency_ns, mac_overloads) {
+    match build_cpal_stream(&device, config, player, hw_latency_ns, overloads, first_block_ns) {
         Ok((stream, observed_block)) => {
             let info = CardInfo {
                 name,
@@ -563,7 +581,7 @@ fn open_real_stream(
             // Retry with the card's default block size if a fixed size was rejected.
             let fallback =
                 StreamConfig { channels: default_cfg.channels(), sample_rate: rate, buffer_size: BufferSize::Default };
-            match build_cpal_stream(&device, fallback, player, hw_latency_ns, mac_overloads) {
+            match build_cpal_stream(&device, fallback, player, hw_latency_ns, overloads, first_block_ns) {
                 Ok((stream, observed_block)) => {
                     let info = CardInfo {
                         name,
@@ -588,7 +606,8 @@ fn build_cpal_stream(
     config: StreamConfig,
     player: Player<Engine>,
     hw_latency_ns: u64,
-    mac_overloads: &Arc<AtomicU64>,
+    overloads: &Arc<OverloadLog>,
+    first_block_ns: &Arc<AtomicU64>,
 ) -> Result<(ActiveStream, Arc<AtomicU32>), OpenRealError> {
     let channels = usize::from(config.channels);
     let rate = config.sample_rate;
@@ -597,7 +616,8 @@ fn build_cpal_stream(
     let observed_for_cb = Arc::clone(&observed_block);
     let reconnect = Arc::new(AtomicBool::new(false));
     let reconnect_for_err = Arc::clone(&reconnect);
-    let overloads_for_err = Arc::clone(mac_overloads);
+    let overloads_for_err = Arc::clone(overloads);
+    let first_block_for_cb = Arc::clone(first_block_ns);
 
     let (return_tx, return_rx) = mpsc::sync_channel::<Player<Engine>>(1);
     let mut boxed = PlayerBox { player: Some(player), return_tx };
@@ -612,8 +632,11 @@ fn build_cpal_stream(
         // SAFETY: both only read a counter. They never wait and never reserve memory.
         let (goes_on, stands_still) =
             unsafe { (mach2::mach_time::mach_continuous_time(), mach2::mach_time::mach_absolute_time()) };
-        if sleep.slept(clock::ticks_to_nanos(goes_on, numer, denom), clock::ticks_to_nanos(stands_still, numer, denom))
-        {
+        let now_ns = clock::ticks_to_nanos(stands_still, numer, denom);
+        if first_block_for_cb.load(Ordering::Relaxed) == 0 {
+            let _ = first_block_for_cb.compare_exchange(0, now_ns, Ordering::Release, Ordering::Relaxed);
+        }
+        if sleep.slept(clock::ticks_to_nanos(goes_on, numer, denom), now_ns) {
             player.restart_clock();
         }
         let total_frames = out.len() / channels;
@@ -640,7 +663,9 @@ fn build_cpal_stream(
 
     let err_cb = move |err: cpal::Error| match err.kind() {
         ErrorKind::Xrun => {
-            overloads_for_err.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: `mach_absolute_time` is lock-free and never allocates.
+            let now = clock::ticks_to_nanos(unsafe { mach2::mach_time::mach_absolute_time() }, numer, denom);
+            overloads_for_err.record(now);
         }
         ErrorKind::DeviceChanged | ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
             reconnect_for_err.store(true, Ordering::Release);
@@ -671,7 +696,7 @@ fn build_cpal_stream(
     Ok((ActiveStream::Real { stream, return_rx, reconnect }, observed_block))
 }
 
-fn start_pretend_stream(mut player: Player<Engine>) -> (ActiveStream, CardInfo) {
+fn start_pretend_stream(mut player: Player<Engine>, first_block_ns: &Arc<AtomicU64>) -> (ActiveStream, CardInfo) {
     let rate = PRETEND_RATE;
     let block = TARGET_BLOCK_FRAMES;
     player.set_rate(rate);
@@ -680,6 +705,7 @@ fn start_pretend_stream(mut player: Player<Engine>) -> (ActiveStream, CardInfo) 
     let stop_bg = Arc::clone(&stop);
     let observed_block = Arc::new(AtomicU32::new(block));
     let observed_bg = Arc::clone(&observed_block);
+    let first_block_bg = Arc::clone(first_block_ns);
     let block_ns = frames_to_nanos(u64::from(block), rate);
 
     let join = thread::Builder::new()
@@ -693,6 +719,9 @@ fn start_pretend_stream(mut player: Player<Engine>) -> (ActiveStream, CardInfo) 
                     thread::sleep(Duration::from_nanos(next_ns - now));
                 }
                 let fill_now = clock::now_nanos();
+                if first_block_bg.load(Ordering::Relaxed) == 0 {
+                    let _ = first_block_bg.compare_exchange(0, fill_now, Ordering::Release, Ordering::Relaxed);
+                }
                 observed_bg.store(block, Ordering::Relaxed);
                 player.fill(&mut scratch, Some(fill_now.saturating_add(block_ns)), clock::now_nanos);
                 protect(&mut scratch);
@@ -800,4 +829,244 @@ fn first_output_stream_id(device_id: AudioDeviceID) -> Option<AudioStreamID> {
         )
     };
     if status == kAudioHardwareNoError { streams.first().copied() } else { None }
+}
+
+/// One callback sample recorded by `--probe-silence` with no engine running.
+#[derive(Clone, Copy, Default)]
+struct SilenceSample {
+    start: Nanos,
+    end: Nanos,
+    cb_ns: Nanos,
+    frames: u32,
+}
+
+struct SilenceState {
+    samples: Vec<SilenceSample>,
+    count: usize,
+}
+
+struct SilenceReturn {
+    state: Option<SilenceState>,
+    tx: mpsc::SyncSender<SilenceState>,
+}
+
+impl Drop for SilenceReturn {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            let _ = self.tx.send(state);
+        }
+    }
+}
+
+/// Dummy deck used only offline after `--probe-silence` stops, to apply the exact same hole counter.
+struct SilentDeck(u64);
+
+impl Deck for SilentDeck {
+    fn press(&mut self, _press: Stamped) -> Result<(), Stamped> {
+        Ok(())
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        self.0 = self.0.saturating_add(out.len() as u64);
+    }
+
+    fn status(&self) -> Status {
+        Status { frame: self.0, state: State::Playing, position: self.0 as f64, ..Status::default() }
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        None
+    }
+
+    fn set_rate(&mut self, _rate: u32) {}
+}
+
+/// Runs a bare CoreAudio callback that only writes silence (no engine, no window) for `secs` seconds,
+/// then counts late blocks offline with the same `deck-live` rules.
+pub fn run_silence_probe(secs: f64, skip_clock_probe: bool, origin: Nanos) -> Result<String, String> {
+    let _ = clock::timebase();
+    let mut timeline = Timeline::new(origin);
+
+    if !skip_clock_probe {
+        timeline.mark(clock::now_nanos(), "clock probe started");
+        let _ = probe_coreaudio_clock();
+        timeline.mark(clock::now_nanos(), "clock probe done");
+    }
+
+    let host = cpal::default_host();
+    let device = host.default_output_device().ok_or_else(|| "no default output device".to_string())?;
+    let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Mac output".into());
+    let default_cfg = device.default_output_config().map_err(|e| e.to_string())?;
+    let rate = default_cfg.sample_rate();
+    let channels = usize::from(default_cfg.channels());
+    if rate == 0 || channels == 0 {
+        return Err("device reported 0 Hz or 0 channels".into());
+    }
+    let requested = match *default_cfg.buffer_size() {
+        SupportedBufferSize::Range { min, max } => Some(choose_buffer_size(min, max)),
+        SupportedBufferSize::Unknown => None,
+    };
+    let (device_latency, stream_latency, _) =
+        default_output_device_id().map(query_hal_output_latency).unwrap_or((0, 0, 0));
+    let hw_latency_ns = frames_to_nanos(u64::from(device_latency) + u64::from(stream_latency), rate);
+
+    let config = StreamConfig {
+        channels: default_cfg.channels(),
+        sample_rate: rate,
+        buffer_size: requested.map_or(BufferSize::Default, BufferSize::Fixed),
+    };
+
+    let capacity = ((secs * f64::from(rate) / 32.0).ceil() as usize).clamp(4096, 65_536);
+    let (tx, rx) = mpsc::sync_channel::<SilenceState>(1);
+    let mut holder =
+        SilenceReturn { state: Some(SilenceState { samples: vec![SilenceSample::default(); capacity], count: 0 }), tx };
+    let overloads = Arc::new(OverloadLog::new());
+    let overloads_err = Arc::clone(&overloads);
+    let (numer, denom) = clock::timebase();
+
+    let data_cb = move |out: &mut [f32], info: &OutputCallbackInfo| {
+        // SAFETY: `mach_absolute_time` is lock-free and never allocates.
+        let start = clock::ticks_to_nanos(unsafe { mach2::mach_time::mach_absolute_time() }, numer, denom);
+        out.fill(0.0);
+        // SAFETY: `mach_absolute_time` is lock-free and never allocates.
+        let end = clock::ticks_to_nanos(unsafe { mach2::mach_time::mach_absolute_time() }, numer, denom);
+        if let Some(state) = holder.state.as_mut() {
+            let idx = state.count;
+            if let Some(slot) = state.samples.get_mut(idx) {
+                let cb_ns = info.timestamp().callback.as_nanos().min(u128::from(u64::MAX)) as u64;
+                *slot = SilenceSample { start, end, cb_ns, frames: (out.len() / channels) as u32 };
+                state.count = idx + 1;
+            }
+        }
+    };
+
+    let err_cb = move |err: cpal::Error| {
+        if err.kind() == ErrorKind::Xrun {
+            // SAFETY: `mach_absolute_time` is lock-free and never allocates.
+            let now = clock::ticks_to_nanos(unsafe { mach2::mach_time::mach_absolute_time() }, numer, denom);
+            overloads_err.record(now);
+        }
+    };
+
+    let stream = device.build_output_stream(config, data_cb, err_cb, None).map_err(|e| e.to_string())?;
+    timeline.mark(clock::now_nanos(), "sound started (silence only)");
+    stream.play().map_err(|e| e.to_string())?;
+
+    thread::sleep(Duration::from_secs_f64(secs));
+
+    let _ = stream.pause();
+    drop(stream);
+    timeline.mark(clock::now_nanos(), "sound stopped");
+
+    let state = rx.recv_timeout(Duration::from_millis(800)).map_err(|_| "silence stream did not stop".to_string())?;
+    let recorded = &state.samples[..state.count];
+    if let Some(first) = recorded.first() {
+        timeline.mark(first.start, "first audio block");
+    }
+
+    // Replay the recorded timestamps offline through `deck-live` to apply the exact same hole counter.
+    let (mut remote, mut player) = deck_live::connect(SilentDeck(0), rate);
+    let mut scratch = vec![SILENCE; SCRATCH_FRAMES];
+    let mut max_gap_ms = 0.0_f64;
+    let mut prev_start: Option<Nanos> = None;
+    for sample in recorded {
+        if let Some(prev) = prev_start {
+            let gap_ms = sample.start.saturating_sub(prev) as f64 / 1_000_000.0;
+            if gap_ms > max_gap_ms {
+                max_gap_ms = gap_ms;
+            }
+        }
+        prev_start = Some(sample.start);
+
+        let n = (sample.frames as usize).min(scratch.len());
+        let leaves = speaker_time(sample.cb_ns, hw_latency_ns);
+        let calls = Cell::new(0u8);
+        player.fill(&mut scratch[..n], leaves, || {
+            let c = calls.get();
+            calls.set(c + 1);
+            if c == 0 { sample.start } else { sample.end }
+        });
+    }
+    let report = remote.report(recorded.last().map_or(origin, |s| s.end));
+    let mut late_events: Vec<LateEvent> = Vec::new();
+    remote.take_late_events(&mut late_events);
+    timeline.extend_late(&late_events);
+
+    let block_size = recorded.first().map_or(requested.unwrap_or(0), |s| s.frames);
+    let summary = format!(
+        "probe=silence secs={secs:.1} skip_clock_probe={skip_clock_probe} callbacks={} late_blocks={} mac_overloads={} slowest={:.1}% max_gap={:.2} ms card={} ({} Hz, {} frames) Mac={}",
+        recorded.len(),
+        report.late_blocks,
+        overloads.count(),
+        report.slowest * 100.0,
+        max_gap_ms,
+        name,
+        rate,
+        block_size,
+        clock::mac_kind(),
+    );
+    Ok(format!("{summary}\n{}\n", timeline.format(&overloads.timestamps())))
+}
+
+/// Runs our real sound engine and `deck-live` without opening any window for `secs` seconds.
+pub fn run_audio_only_probe(secs: f64, skip_clock_probe: bool, origin: Nanos) -> Result<String, String> {
+    let _ = clock::timebase();
+    let mut timeline = Timeline::new(origin);
+
+    if !skip_clock_probe {
+        timeline.mark(clock::now_nanos(), "clock probe started");
+        let _ = probe_coreaudio_clock();
+        timeline.mark(clock::now_nanos(), "clock probe done");
+    }
+
+    let rate = initial_sample_rate();
+    let (mut remote, player) = deck_live::connect(Engine::new(rate), rate);
+    timeline.mark(clock::now_nanos(), "sound started (audio only)");
+    let (mut audio, note) = AudioOutput::start(player);
+    if let Some(note) = note {
+        timeline.mark(clock::now_nanos(), format!("audio note: {note}"));
+    }
+
+    let (track, bf) = smoke_track(audio.info().rate);
+    let beats = steady_beats_for_track(bf, &track);
+    remote.press(Press::Load(Loaded { track, beats }), clock::now_nanos());
+    timeline.mark(clock::now_nanos(), "track loaded");
+    thread::sleep(Duration::from_millis(50));
+    remote.press(Press::Play, clock::now_nanos());
+    timeline.mark(clock::now_nanos(), "play pressed");
+
+    let mut late_events = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs_f64(secs);
+    while Instant::now() < deadline {
+        let _ = remote.report(clock::now_nanos());
+        remote.take_late_events(&mut late_events);
+        thread::sleep(Duration::from_millis(16));
+    }
+
+    let report = remote.report(clock::now_nanos());
+    remote.take_late_events(&mut late_events);
+    let first_block = audio.first_block_ns();
+    let overloads = audio.mac_overloads();
+    let overload_times = audio.overload_timestamps();
+    let info = audio.info().clone();
+    audio.shutdown();
+    timeline.mark(clock::now_nanos(), "sound stopped");
+
+    if let Some(t) = first_block {
+        timeline.mark(t, "first audio block");
+    }
+    timeline.extend_late(&late_events);
+
+    let summary = format!(
+        "probe=audio-only secs={secs:.1} skip_clock_probe={skip_clock_probe} late_blocks={} mac_overloads={} slowest={:.1}% state={:?} card={} ({} Hz, {} frames) Mac={}",
+        report.late_blocks,
+        overloads,
+        report.slowest * 100.0,
+        report.heard.state,
+        info.name,
+        info.rate,
+        info.block_size(),
+        clock::mac_kind(),
+    );
+    Ok(format!("{summary}\n{}\n", timeline.format(&overload_times)))
 }

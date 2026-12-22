@@ -5,14 +5,14 @@ use crate::mac::clock;
 use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::Key;
 use deck_app::helpers::{
-    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, Rect2, StartupArgs, describe_decode_outcome,
-    describe_open_problem, format_clock_probe_lines, format_diagnostics, format_time, parse_beats_inputs, smoke_track,
-    steady_beats_for_track,
+    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, Rect2, StartupArgs, TARGET_BLOCK_FRAMES,
+    Timeline, describe_decode_outcome, describe_open_problem, format_clock_probe_lines, format_diagnostics,
+    format_loop_info, format_time, parse_beats_inputs, smoke_track, steady_beats_for_track,
 };
 use deck_app::shape::Shape;
-use deck_core::{Beats, Engine, Loaded, Press, State, Track};
+use deck_core::{Beats, Engine, Loaded, Loop, Press, State, Track};
 use deck_decode::{Decoding, Problem};
-use deck_live::{Nanos, Remote, Report};
+use deck_live::{LateEvent, Nanos, Player, Remote, Report};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -31,8 +31,8 @@ const DETAIL_WINDOW_SECS: f64 = 8.0;
 /// Target redraw interval (~60 Hz) with vsync disabled.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
-/// Hard watchdog limit for `--smoke` so CI never hangs past 15 seconds.
-const SMOKE_TIMEOUT: Duration = Duration::from_secs(12);
+/// Hard watchdog limit for `--smoke` so CI never hangs.
+const SMOKE_TIMEOUT: Duration = Duration::from_secs(18);
 
 /// Window background fill (dark theme regardless of macOS light/dark mode).
 const BG_PANEL: Color32 = Color32::from_rgb(20, 22, 26);
@@ -123,7 +123,9 @@ impl DeckController {
         allow_press: bool,
         when: Nanos,
     ) -> bool {
-        let (consumed, press) = self.input.handle_key(physical, mapped, is_down, is_repeat, allow_press);
+        let report = self.remote.report(when);
+        let (consumed, press) =
+            self.input.handle_key_with_report(physical, mapped, is_down, is_repeat, allow_press, &report);
         if let Some(press) = press {
             self.remote.press(press, when);
         }
@@ -132,7 +134,8 @@ impl DeckController {
 
     /// Handles a logical key event directly (used by `--smoke` through the same key pipeline).
     pub fn handle_key_event(&mut self, key: Key, is_down: bool, when: Nanos) {
-        if let Some(press) = self.input.handle_logical_key(key, is_down) {
+        let report = self.remote.report(when);
+        if let Some(press) = self.input.handle_logical_key_with_report(key, is_down, &report) {
             self.remote.press(press, when);
         }
     }
@@ -146,7 +149,8 @@ impl DeckController {
     /// Handles a left-mouse event at a given logical position (also used by `--smoke` without a real mouse).
     pub fn handle_left_mouse_at(&mut self, is_down: bool, pos: Option<(f32, f32)>, when: Nanos) {
         let target = pos.and_then(|(x, y)| self.button_rects.hit_test(x, y));
-        if let Some(press) = self.input.handle_left_mouse(is_down, target) {
+        let report = self.remote.report(when);
+        if let Some(press) = self.input.handle_left_mouse_with_report(is_down, target, &report) {
             self.remote.press(press, when);
         }
     }
@@ -164,6 +168,10 @@ impl DeckController {
 
     pub fn report(&mut self, now: Nanos) -> Report {
         self.remote.report(now)
+    }
+
+    pub fn take_late_events(&mut self, out: &mut Vec<LateEvent>) {
+        self.remote.take_late_events(out);
     }
 }
 
@@ -218,6 +226,35 @@ enum SmokeStage {
         since: Instant,
     },
     WaitShot2,
+    LoopWaitPlay(Instant),
+    LoopWaitMark {
+        expected_start: u64,
+        beat_frames: f64,
+        since: Instant,
+    },
+    LoopWaitOutTime {
+        start: u64,
+        beat_frames: f64,
+        since: Instant,
+    },
+    LoopWaitActive {
+        start: u64,
+        beat_frames: f64,
+        since: Instant,
+    },
+    LoopWaitShot(Loop),
+    LoopRunLaps {
+        on: Loop,
+        since: Instant,
+        entered: bool,
+        stayed_inside: bool,
+        wraps: u32,
+        last_pos: f64,
+    },
+    LoopWaitExit {
+        end: f64,
+        since: Instant,
+    },
     Done,
 }
 
@@ -225,7 +262,7 @@ struct SmokeRunner {
     folder: PathBuf,
     started_at: Instant,
     stage: SmokeStage,
-    shot_done: Option<mpsc::Receiver<Result<(), String>>>,
+    shot_done: Option<(String, mpsc::Receiver<Result<Nanos, String>>)>,
     checks: Vec<(String, bool, String)>,
     failed: Option<String>,
 }
@@ -247,10 +284,10 @@ impl SmokeRunner {
     }
 
     fn all_passed(&self) -> bool {
-        self.failed.is_none() && self.checks.len() >= 8 && self.checks.iter().all(|(_, ok, _)| *ok)
+        self.failed.is_none() && self.checks.len() >= 12 && self.checks.iter().all(|(_, ok, _)| *ok)
     }
 
-    fn format_report(&self, diag_line: &str, probe: &ClockProbe) -> String {
+    fn format_report(&self, diag_line: &str, probe: &ClockProbe, timeline_text: &str) -> String {
         let mut lines = Vec::new();
         lines.push(diag_line.to_string());
         for (name, ok, detail) in &self.checks {
@@ -262,6 +299,7 @@ impl SmokeRunner {
             }
         }
         lines.push(format_clock_probe_lines(probe));
+        lines.push(timeline_text.to_string());
         lines.join("\n") + "\n"
     }
 }
@@ -269,7 +307,12 @@ impl SmokeRunner {
 /// The eframe application for the Mac test window.
 pub struct TestWindowApp {
     controller: Rc<RefCell<DeckController>>,
-    audio: AudioOutput,
+    audio: Option<AudioOutput>,
+    pending_player: Option<Player<Engine>>,
+    initial_rate: u32,
+    frames_drawn: u64,
+    first_block_marked: bool,
+    timeline: Timeline,
     clock_probe: ClockProbe,
     mac_kind: String,
     track: Option<LoadedTrack>,
@@ -290,12 +333,16 @@ pub struct TestWindowApp {
 }
 
 impl TestWindowApp {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         controller: Rc<RefCell<DeckController>>,
-        audio: AudioOutput,
+        audio: Option<AudioOutput>,
+        pending_player: Option<Player<Engine>>,
+        initial_rate: u32,
         clock_probe: ClockProbe,
         initial_note: Option<String>,
+        timeline: Timeline,
         args: StartupArgs,
         smoke_exit_error: Rc<RefCell<Option<String>>>,
     ) -> Self {
@@ -304,6 +351,11 @@ impl TestWindowApp {
         let mut app = Self {
             controller,
             audio,
+            pending_player,
+            initial_rate,
+            frames_drawn: 0,
+            first_block_marked: false,
+            timeline,
             clock_probe,
             mac_kind: clock::mac_kind(),
             track: None,
@@ -337,8 +389,16 @@ impl TestWindowApp {
         app
     }
 
+    fn audio_rate(&self) -> u32 {
+        self.audio.as_ref().map_or(self.initial_rate, |a| a.info().rate).max(1)
+    }
+
+    fn audio_is_running(&self) -> bool {
+        self.audio.as_ref().is_some_and(AudioOutput::is_running)
+    }
+
     fn load_smoke_track(&mut self) {
-        let rate = self.audio.info().rate.max(1);
+        let rate = self.audio_rate();
         let (track, bf) = smoke_track(rate);
         let beats = steady_beats_for_track(bf, &track);
         self.bpm_text = format!("{}", bf.bpm);
@@ -402,7 +462,9 @@ impl TestWindowApp {
     ) {
         let loaded = Loaded { track: track.another(), beats: Arc::clone(&beats) };
         self.expected_track_id += 1;
-        self.controller.borrow_mut().send_press(Press::Load(loaded), clock::now_nanos());
+        let now = clock::now_nanos();
+        self.controller.borrow_mut().send_press(Press::Load(loaded), now);
+        self.timeline.mark(now, format!("track loaded: {name}"));
         self.track =
             Some(LoadedTrack { name, path, track, decoding, outcome_reported: false, beats, shape: Shape::new() });
     }
@@ -412,7 +474,7 @@ impl TestWindowApp {
     fn rebind_audio(&mut self, reason: String) {
         self.offsets.carry_over(&self.last_raw_report);
         self.last_raw_report = Report::default();
-        let overloads = self.audio.overloads_counter();
+        let overloads = self.audio.as_ref().map_or_else(|| Arc::new(OverloadLog::new()), AudioOutput::overloads_log);
         let quantize_was_on = self.controller.borrow().quantize();
 
         let rate = crate::mac::audio::initial_sample_rate();
@@ -421,7 +483,7 @@ impl TestWindowApp {
         self.expected_track_id = 0;
 
         let (new_audio, note) = AudioOutput::start_with_overloads(player, overloads);
-        self.audio = new_audio;
+        self.audio = Some(new_audio);
 
         let now = clock::now_nanos();
         if quantize_was_on {
@@ -492,16 +554,16 @@ impl TestWindowApp {
     }
 
     fn diag_info(&self, report: &Report) -> DiagInfo {
-        let card = self.audio.info();
-        let mut info = DiagInfo::from_report(
-            report,
-            card.name.clone(),
-            card.rate,
-            card.block_size(),
-            self.mac_kind.clone(),
-            APP_VERSION.to_string(),
-        );
-        info.mac_overloads = self.audio.mac_overloads();
+        let (card_name, card_rate, card_block, mac_overloads) = match &self.audio {
+            Some(audio) => {
+                let card = audio.info();
+                (card.name.clone(), card.rate, card.block_size(), audio.mac_overloads())
+            }
+            None => ("starting...".into(), self.initial_rate, TARGET_BLOCK_FRAMES, 0),
+        };
+        let mut info =
+            DiagInfo::from_report(report, card_name, card_rate, card_block, self.mac_kind.clone(), APP_VERSION.into());
+        info.mac_overloads = mac_overloads;
         info.old_key_events = clock::old_key_events();
         info.clock_probe = Some(self.clock_probe.clone());
         info
@@ -514,8 +576,9 @@ impl TestWindowApp {
             (ready, t.track.rate(), t.track.len(), Arc::clone(&t.beats))
         });
         let probe = self.clock_probe.clone();
-        let audio_running = self.audio.is_running();
+        let audio_running = self.audio_is_running();
         let rects = self.controller.borrow().button_rects();
+        let overloads = self.audio.as_ref().map_or_else(Vec::new, AudioOutput::overload_timestamps);
 
         let Some(smoke) = self.smoke.as_mut() else {
             return;
@@ -523,7 +586,8 @@ impl TestWindowApp {
 
         if smoke.started_at.elapsed() >= SMOKE_TIMEOUT {
             smoke.record("check timeout", false, format!("timed out in stage {:?}", smoke.stage));
-            let text = smoke.format_report(&diag_line, &probe);
+            let timeline_text = self.timeline.format(&overloads);
+            let text = smoke.format_report(&diag_line, &probe, &timeline_text);
             print!("{text}");
             let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
             *self.smoke_exit_error.borrow_mut() = Some("smoke test timed out before finishing".into());
@@ -532,15 +596,18 @@ impl TestWindowApp {
         }
 
         // Check in-flight screenshot completion.
-        if let Some(rx) = &smoke.shot_done {
+        if let Some((shot_name, rx)) = &smoke.shot_done {
             match rx.try_recv() {
-                Ok(Ok(())) => {
+                Ok(Ok(saved_at)) => {
+                    let label = format!("picture saved: {shot_name}");
                     smoke.shot_done = None;
+                    self.timeline.mark(saved_at, label);
                 }
                 Ok(Err(err)) => {
                     smoke.shot_done = None;
                     smoke.failed = Some(err.clone());
-                    let text = smoke.format_report(&diag_line, &probe);
+                    let timeline_text = self.timeline.format(&overloads);
+                    let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
                     let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
                     *self.smoke_exit_error.borrow_mut() = Some(err);
@@ -552,7 +619,8 @@ impl TestWindowApp {
                     smoke.shot_done = None;
                     let err = "screenshot callback did not run".to_string();
                     smoke.failed = Some(err.clone());
-                    let text = smoke.format_report(&diag_line, &probe);
+                    let timeline_text = self.timeline.format(&overloads);
+                    let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
                     let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
                     *self.smoke_exit_error.borrow_mut() = Some(err);
@@ -628,7 +696,8 @@ impl TestWindowApp {
                         format!("moved {moved_ms:.1} ms in {elapsed_ms:.1} ms, diff {diff_ms:.1} ms"),
                     );
                     let path = smoke.folder.join("playing.png");
-                    smoke.shot_done = Some(request_png_screenshot(ctx, path));
+                    self.timeline.mark(clock::now_nanos(), "picture requested: playing.png");
+                    smoke.shot_done = Some(("playing.png".into(), request_png_screenshot(ctx, path)));
                     smoke.stage = SmokeStage::WaitShot1;
                 }
             }
@@ -806,23 +875,159 @@ impl TestWindowApp {
                         ),
                     );
                     let path = smoke.folder.join("after-cue.png");
-                    smoke.shot_done = Some(request_png_screenshot(ctx, path));
+                    self.timeline.mark(clock::now_nanos(), "picture requested: after-cue.png");
+                    smoke.shot_done = Some(("after-cue.png".into(), request_png_screenshot(ctx, path)));
                     smoke.stage = SmokeStage::WaitShot2;
                 }
             }
             SmokeStage::WaitShot2 => {
-                let text = smoke.format_report(&diag_line, &probe);
-                print!("{text}");
-                if let Err(err) = std::fs::write(smoke.folder.join("numbers.txt"), text) {
-                    *self.smoke_exit_error.borrow_mut() = Some(format!("Could not write numbers.txt: {err}"));
-                } else if !smoke.all_passed() {
-                    let failed_names: Vec<&str> =
-                        smoke.checks.iter().filter(|(_, ok, _)| !*ok).map(|(n, _, _)| n.as_str()).collect();
-                    *self.smoke_exit_error.borrow_mut() =
-                        Some(format!("smoke checks failed: {}", failed_names.join(", ")));
+                // Start playing again with Quantize still ON so we can test a 1-beat quantized loop.
+                let mut ctrl = self.controller.borrow_mut();
+                let t = clock::now_nanos();
+                ctrl.handle_key_event(Key::Space, true, t);
+                ctrl.handle_key_event(Key::Space, false, t + 10_000);
+                smoke.stage = SmokeStage::LoopWaitPlay(Instant::now());
+            }
+            SmokeStage::LoopWaitPlay(since) => {
+                let near = beats.nearest(report.heard.position, track_len);
+                let clearly_near_beat = near.is_some_and(|b| (report.heard.position - b).abs() < 0.12 * rate_f);
+                if (report.heard.state == State::Playing && clearly_near_beat)
+                    || since.elapsed() >= Duration::from_secs(1)
+                {
+                    let expected_start = near.map(|b| b.round() as u64).unwrap_or(report.heard.position.round() as u64);
+                    let beat_frames = 0.5 * rate_f;
+                    let mut ctrl = self.controller.borrow_mut();
+                    let t = clock::now_nanos();
+                    ctrl.handle_key_event(Key::I, true, t);
+                    ctrl.handle_key_event(Key::I, false, t + 10_000);
+                    smoke.stage = SmokeStage::LoopWaitMark { expected_start, beat_frames, since: Instant::now() };
                 }
-                smoke.stage = SmokeStage::Done;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            SmokeStage::LoopWaitMark { expected_start, beat_frames, since } => {
+                let marked = report.status.mark == Some(expected_start);
+                if marked || since.elapsed() >= Duration::from_millis(600) {
+                    smoke.record(
+                        "check loop in",
+                        marked,
+                        format!("mark={:?}, expected Some({expected_start})", report.status.mark),
+                    );
+                    smoke.stage =
+                        SmokeStage::LoopWaitOutTime { start: expected_start, beat_frames, since: Instant::now() };
+                }
+            }
+            SmokeStage::LoopWaitOutTime { start, beat_frames, since } => {
+                // Wait just past one beat after `start`, then press O twice within 1 ms (within the press wait).
+                if report.heard.position >= start as f64 + beat_frames + 0.06 * rate_f
+                    || since.elapsed() >= Duration::from_millis(1500)
+                {
+                    let mut ctrl = self.controller.borrow_mut();
+                    let t = clock::now_nanos();
+                    ctrl.handle_key_event(Key::O, true, t);
+                    ctrl.handle_key_event(Key::O, false, t + 10_000);
+                    ctrl.handle_key_event(Key::O, true, t + 1_000_000);
+                    ctrl.handle_key_event(Key::O, false, t + 1_010_000);
+                    smoke.stage = SmokeStage::LoopWaitActive { start, beat_frames, since: Instant::now() };
+                }
+            }
+            SmokeStage::LoopWaitActive { start, beat_frames, since } => {
+                if let Some(on) = report.status.looping {
+                    let ok = on.start == start && (on.length - beat_frames).abs() <= 1.0;
+                    smoke.record(
+                        "check loop one beat",
+                        ok,
+                        format!("start={} (exp {start}), len={:.1} (exp {beat_frames:.1})", on.start, on.length),
+                    );
+                    let path = smoke.folder.join("looping.png");
+                    self.timeline.mark(clock::now_nanos(), "picture requested: looping.png");
+                    smoke.shot_done = Some(("looping.png".into(), request_png_screenshot(ctx, path)));
+                    smoke.stage = SmokeStage::LoopWaitShot(on);
+                } else if since.elapsed() >= Duration::from_millis(600) {
+                    smoke.record("check loop one beat", false, "loop did not turn on");
+                    smoke.record("check loop five laps", false, "no loop active");
+                    smoke.record("check loop exit", false, "no loop active");
+                    let timeline_text = self.timeline.format(&overloads);
+                    let text = smoke.format_report(&diag_line, &probe, &timeline_text);
+                    print!("{text}");
+                    let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
+                    *self.smoke_exit_error.borrow_mut() = Some("smoke checks failed: check loop one beat".into());
+                    smoke.stage = SmokeStage::Done;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            SmokeStage::LoopWaitShot(on) => {
+                // Start timing the 5 laps only after `looping.png` finished saving.
+                smoke.stage = SmokeStage::LoopRunLaps {
+                    on,
+                    since: Instant::now(),
+                    entered: false,
+                    stayed_inside: true,
+                    wraps: 0,
+                    last_pos: report.heard.position,
+                };
+            }
+            SmokeStage::LoopRunLaps { on, since, mut entered, mut stayed_inside, mut wraps, last_pos } => {
+                let lo = on.start as f64 - 1.0;
+                let hi = on.end() + 1.0;
+                let pos = report.heard.position;
+                if pos >= lo && pos <= hi {
+                    entered = true;
+                }
+                if entered {
+                    if pos < lo || pos > hi {
+                        stayed_inside = false;
+                    }
+                    if pos < last_pos - 0.1 * rate_f {
+                        wraps = wraps.saturating_add(1);
+                    }
+                }
+                // Run past 5 full 0.5 s laps (2.5 s) so we verify the loop stays in place and wraps cleanly.
+                if since.elapsed() >= Duration::from_millis(2750) {
+                    let still_on = report.status.looping == Some(on);
+                    let laps_ok = still_on && entered && stayed_inside && wraps >= 4;
+                    smoke.record(
+                        "check loop five laps",
+                        laps_ok,
+                        format!(
+                            "still_on={still_on}, entered={entered}, stayed_inside={stayed_inside}, wraps={wraps}, pos={pos:.0}"
+                        ),
+                    );
+                    let mut ctrl = self.controller.borrow_mut();
+                    let t = clock::now_nanos();
+                    ctrl.handle_key_event(Key::O, true, t);
+                    ctrl.handle_key_event(Key::O, false, t + 10_000);
+                    smoke.stage = SmokeStage::LoopWaitExit { end: on.end(), since: Instant::now() };
+                } else {
+                    smoke.stage = SmokeStage::LoopRunLaps { on, since, entered, stayed_inside, wraps, last_pos: pos };
+                }
+            }
+            SmokeStage::LoopWaitExit { end, since } => {
+                let past_end = report.status.looping.is_none()
+                    && report.status.mark.is_none()
+                    && report.heard.state == State::Playing
+                    && report.heard.position > end + 0.15 * rate_f;
+                if past_end || since.elapsed() >= Duration::from_millis(1200) {
+                    smoke.record(
+                        "check loop exit",
+                        past_end,
+                        format!(
+                            "looping={:?}, mark={:?}, state={:?}, pos={:.0} vs end={end:.0}",
+                            report.status.looping, report.status.mark, report.heard.state, report.heard.position
+                        ),
+                    );
+                    let timeline_text = self.timeline.format(&overloads);
+                    let text = smoke.format_report(&diag_line, &probe, &timeline_text);
+                    print!("{text}");
+                    if let Err(err) = std::fs::write(smoke.folder.join("numbers.txt"), text) {
+                        *self.smoke_exit_error.borrow_mut() = Some(format!("Could not write numbers.txt: {err}"));
+                    } else if !smoke.all_passed() {
+                        let failed_names: Vec<&str> =
+                            smoke.checks.iter().filter(|(_, ok, _)| !*ok).map(|(n, _, _)| n.as_str()).collect();
+                        *self.smoke_exit_error.borrow_mut() =
+                            Some(format!("smoke checks failed: {}", failed_names.join(", ")));
+                    }
+                    smoke.stage = SmokeStage::Done;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
             SmokeStage::Done => {}
         }
@@ -845,7 +1050,28 @@ impl eframe::App for TestWindowApp {
         // Pace repaints at ~60 Hz by timer so vsync never blocks key delivery.
         ctx.request_repaint_after(FRAME_INTERVAL);
 
-        match self.audio.poll_device() {
+        if self.frames_drawn == 1 {
+            // Frame 0 finished presenting to the GPU before this second UI pass began.
+            self.timeline.mark(clock::now_nanos(), "first picture drawn");
+            if let Some(player) = self.pending_player.take() {
+                self.timeline.mark(clock::now_nanos(), "sound started (after first picture)");
+                let (audio, note) = AudioOutput::start(player);
+                self.audio = Some(audio);
+                if let Some(note) = note {
+                    self.notice_message = Some(note);
+                }
+            }
+        }
+
+        if !self.first_block_marked
+            && let Some(t) = self.audio.as_ref().and_then(AudioOutput::first_block_ns)
+        {
+            self.first_block_marked = true;
+            self.timeline.mark(t, "first audio block");
+        }
+
+        let poll = self.audio.as_mut().map_or(DevicePoll::Unchanged, AudioOutput::poll_device);
+        match poll {
             DevicePoll::Unchanged => {}
             DevicePoll::Notice(msg) => self.notice_message = Some(msg),
             DevicePoll::NeedsRebind(reason) => self.rebind_audio(reason),
@@ -872,7 +1098,16 @@ impl eframe::App for TestWindowApp {
         }
 
         let now = clock::now_nanos();
-        let raw_report = self.controller.borrow_mut().report(now);
+        let (raw_report, late_events) = {
+            let mut ctrl = self.controller.borrow_mut();
+            let rep = ctrl.report(now);
+            let mut events = Vec::new();
+            ctrl.take_late_events(&mut events);
+            (rep, events)
+        };
+        if !late_events.is_empty() {
+            self.timeline.extend_late(&late_events);
+        }
         self.last_raw_report = raw_report;
         let mut report = self.offsets.apply(raw_report);
         // While a newly loaded track has not reached the audio thread yet, avoid flashing the old track's position.
@@ -882,9 +1117,11 @@ impl eframe::App for TestWindowApp {
         }
         if self.track.is_some() && report.status.track != self.expected_track_id {
             report.status.cue = 0;
+            report.status.mark = None;
+            report.status.looping = None;
         }
         // Never show Playing or Previewing while no audio card is calling Player::fill.
-        let audio_running = self.audio.is_running();
+        let audio_running = self.audio_is_running();
         if !audio_running {
             report.heard.state = if self.track.is_some() { State::Paused } else { State::Empty };
             report.status.state = report.heard.state;
@@ -957,8 +1194,24 @@ impl eframe::App for TestWindowApp {
                 }
             });
 
+            // Loop length line in beats and milliseconds (always present so layout does not jump).
+            let loop_line = match &self.track {
+                Some(loaded) => {
+                    format_loop_info(report.status.mark, report.status.looping, loaded.track.rate(), &loaded.beats)
+                }
+                None => "Loop: off".into(),
+            };
+            let loop_color = if report.status.looping.is_some() {
+                Color32::from_rgb(105, 230, 170)
+            } else if report.status.mark.is_some() {
+                Color32::from_rgb(165, 220, 195)
+            } else {
+                Color32::from_rgb(155, 162, 174)
+            };
+            ui.label(egui::RichText::new(loop_line).size(14.0).monospace().color(loop_color));
+
             // Error or status banner.
-            if let Some(reason) = self.audio.unavailable_reason() {
+            if let Some(reason) = self.audio.as_ref().and_then(AudioOutput::unavailable_reason) {
                 ui.label(
                     egui::RichText::new(format!("No sound ({reason}). Trying to reconnect..."))
                         .size(14.0)
@@ -984,19 +1237,42 @@ impl eframe::App for TestWindowApp {
             ui.horizontal(|ui| {
                 let play_text = if report.heard.state == State::Playing { "Pause (Space)" } else { "Play (Space)" };
                 let play_btn =
-                    egui::Button::new(egui::RichText::new(play_text).size(15.0)).min_size(Vec2::new(135.0, 36.0));
+                    egui::Button::new(egui::RichText::new(play_text).size(15.0)).min_size(Vec2::new(125.0, 36.0));
                 let play_resp = ui.add(play_btn);
                 rects.play = Some(rect_to_rect2(play_resp.rect));
 
                 let cue_btn = egui::Button::new(egui::RichText::new("Cue (C)").size(15.0))
-                    .min_size(Vec2::new(110.0, 36.0))
+                    .min_size(Vec2::new(95.0, 36.0))
                     .sense(Sense::click_and_drag());
                 let cue_resp = ui.add(cue_btn);
                 rects.cue = Some(rect_to_rect2(cue_resp.rect));
 
+                let in_label = if report.status.mark.is_some() && report.status.looping.is_none() {
+                    "Loop in* (I)"
+                } else {
+                    "Loop in (I)"
+                };
+                let mut in_btn =
+                    egui::Button::new(egui::RichText::new(in_label).size(15.0)).min_size(Vec2::new(108.0, 36.0));
+                if report.status.mark.is_some() && report.status.looping.is_none() {
+                    in_btn = in_btn.fill(Color32::from_rgb(32, 62, 50));
+                }
+                let in_resp = ui.add(in_btn);
+                rects.loop_in = Some(rect_to_rect2(in_resp.rect));
+
+                let loop_on = report.status.looping.is_some();
+                let out_label = if loop_on { "Exit loop (O)" } else { "Loop out (O)" };
+                let mut out_btn =
+                    egui::Button::new(egui::RichText::new(out_label).size(15.0)).min_size(Vec2::new(122.0, 36.0));
+                if loop_on {
+                    out_btn = out_btn.fill(Color32::from_rgb(34, 86, 64));
+                }
+                let out_resp = ui.add(out_btn);
+                rects.loop_out = Some(rect_to_rect2(out_resp.rect));
+
                 let q_label = if report.status.quantize { "Quantize: On (Q)" } else { "Quantize: Off (Q)" };
                 let q_btn =
-                    egui::Button::new(egui::RichText::new(q_label).size(15.0)).min_size(Vec2::new(155.0, 36.0));
+                    egui::Button::new(egui::RichText::new(q_label).size(15.0)).min_size(Vec2::new(148.0, 36.0));
                 let q_resp = ui.add(q_btn);
                 rects.quantize = Some(rect_to_rect2(q_resp.rect));
             });
@@ -1114,10 +1390,16 @@ impl eframe::App for TestWindowApp {
                 }
             });
         });
+        if self.frames_drawn == 0 {
+            self.timeline.mark(clock::now_nanos(), "first ui pass done");
+        }
+        self.frames_drawn = self.frames_drawn.saturating_add(1);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.audio.shutdown();
+        if let Some(audio) = self.audio.as_mut() {
+            audio.shutdown();
+        }
     }
 }
 
@@ -1214,6 +1496,21 @@ fn draw_detail_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report:
         );
     }
 
+    // Active loop shaded region (drawn behind the waveform bars so peaks stay clear).
+    let loop_edge = Color32::from_rgb(95, 225, 165);
+    let loop_fill = Color32::from_rgba_unmultiplied(70, 200, 145, 52);
+    if let Some(on) = report.status.looping {
+        let start = on.start as f64;
+        let end = on.end();
+        if end >= view_start && start <= view_end {
+            let x0 = rect.left() + (((start - view_start) / span).clamp(0.0, 1.0) as f32) * width;
+            let x1 = rect.left() + (((end - view_start) / span).clamp(0.0, 1.0) as f32) * width;
+            let shade =
+                Rect::from_min_max(Pos2::new(x0, rect.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), rect.bottom() - 1.0));
+            painter.rect_filled(shade, 0.0, loop_fill);
+        }
+    }
+
     // Waveform bars, one per horizontal point, never drawing past the track end.
     let cols = width.ceil() as usize;
     let wave_color = Color32::from_rgb(112, 168, 224);
@@ -1233,6 +1530,47 @@ fn draw_detail_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report:
         let y_top = mid_y - hi.clamp(-1.0, 1.0) * half_h;
         let y_bot = mid_y - lo.clamp(-1.0, 1.0) * half_h;
         painter.line_segment([Pos2::new(x, y_top), Pos2::new(x, y_bot.max(y_top + 1.0))], Stroke::new(1.0, wave_color));
+    }
+
+    // Loop boundary lines or marked Loop in line. Labels sit at the bottom so they never collide with CUE at the top.
+    if let Some(on) = report.status.looping {
+        let start = on.start as f64;
+        let end = on.end();
+        if start >= view_start && start <= view_end {
+            let x = rect.left() + ((start - view_start) / span) as f32 * width;
+            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(2.0, loop_edge));
+            painter.text(
+                Pos2::new(x + 4.0, rect.bottom() - 4.0),
+                Align2::LEFT_BOTTOM,
+                "IN",
+                FontId::proportional(11.0),
+                loop_edge,
+            );
+        }
+        if end >= view_start && end <= view_end {
+            let x = rect.left() + ((end - view_start) / span) as f32 * width;
+            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(2.0, loop_edge));
+            painter.text(
+                Pos2::new(x - 4.0, rect.bottom() - 4.0),
+                Align2::RIGHT_BOTTOM,
+                "OUT",
+                FontId::proportional(11.0),
+                loop_edge,
+            );
+        }
+    } else if let Some(mark) = report.status.mark {
+        let start = mark as f64;
+        if start >= view_start && start <= view_end {
+            let x = rect.left() + ((start - view_start) / span) as f32 * width;
+            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(2.0, loop_edge));
+            painter.text(
+                Pos2::new(x + 4.0, rect.bottom() - 4.0),
+                Align2::LEFT_BOTTOM,
+                "IN",
+                FontId::proportional(11.0),
+                loop_edge,
+            );
+        }
     }
 
     // Cue point line.
@@ -1308,6 +1646,30 @@ fn draw_overview_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, repor
     );
     painter.rect_filled(win_rect, 0.0, Color32::from_rgba_unmultiplied(220, 230, 245, 22));
 
+    // Active loop shaded region or marked Loop in line on the overview.
+    let loop_edge = Color32::from_rgb(95, 225, 165);
+    let loop_fill = Color32::from_rgba_unmultiplied(70, 200, 145, 76);
+    if let Some(on) = report.status.looping {
+        let x0 = rect.left() + ((on.start as f64 / total).clamp(0.0, 1.0) as f32) * width;
+        let x1 = rect.left() + ((on.end() / total).clamp(0.0, 1.0) as f32) * width;
+        let shade = Rect::from_min_max(
+            Pos2::new(x0, rect.top() + 1.0),
+            Pos2::new(x1.max(x0 + 2.0).min(rect.right()), rect.bottom() - 1.0),
+        );
+        painter.rect_filled(shade, 0.0, loop_fill);
+        painter.line_segment([Pos2::new(x0, rect.top()), Pos2::new(x0, rect.bottom())], Stroke::new(1.5, loop_edge));
+        painter.line_segment(
+            [
+                Pos2::new(x1.clamp(rect.left(), rect.right()), rect.top()),
+                Pos2::new(x1.clamp(rect.left(), rect.right()), rect.bottom()),
+            ],
+            Stroke::new(1.5, loop_edge),
+        );
+    } else if let Some(mark) = report.status.mark {
+        let x = rect.left() + ((mark as f64 / total).clamp(0.0, 1.0) as f32) * width;
+        painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(2.0, loop_edge));
+    }
+
     // Cue point marker.
     let cue_x = rect.left() + ((report.status.cue as f64 / total).clamp(0.0, 1.0) as f32) * width;
     painter.line_segment(
@@ -1338,7 +1700,7 @@ fn load_sidecar_beats(track_path: &Path, track: &Track) -> (Arc<Beats>, Option<B
     }
 }
 
-fn request_png_screenshot(ctx: &egui::Context, path: PathBuf) -> mpsc::Receiver<Result<(), String>> {
+fn request_png_screenshot(ctx: &egui::Context, path: PathBuf) -> mpsc::Receiver<Result<Nanos, String>> {
     let (tx, rx) = mpsc::sync_channel(1);
     let ctx_clone = ctx.clone();
     ctx.request_screenshot(move |image: Arc<egui::ColorImage>| {
@@ -1352,6 +1714,7 @@ fn request_png_screenshot(ctx: &egui::Context, path: PathBuf) -> mpsc::Receiver<
             image::ColorType::Rgba8,
             image::ImageFormat::Png,
         )
+        .map(|()| clock::now_nanos())
         .map_err(|err| format!("Could not save screenshot {}: {err}", path.display()));
         let _ = tx.send(res);
         ctx_clone.request_repaint();
