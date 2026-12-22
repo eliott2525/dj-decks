@@ -1,8 +1,8 @@
 //! The rules of "Exact rules: loops" in `engine/SPEC.md`, at least one test for each. The number in the name is the number
 //! of the rule. Every expected value is worked out by hand, from the rule.
 //!
-//! Each test runs on the slow deck of `tests/reference`, and on the real one once `real_deck_with_loops` in
-//! `tests/reference/tools.rs` lets it.
+//! Each test runs on two decks: `reference_deck::...` on the slow deck of `tests/reference`, and `real_deck::...` on
+//! `deck_core::Engine`.
 //!
 //! All use 44,100 Hz for the file and the card. A track started from its first frame at output frame 0 has its frame `p`
 //! at output frame `p + 88`. Most loops go from 10,000 to 30,000. `B` is the length of a blend. It comes from `LOOP_MS`,
@@ -47,7 +47,7 @@ use deck_bench::run::{Recording, Script};
 use deck_core::{CHUNK, LOOP_SHORT_MS, Press, State};
 use reference::tools::*;
 
-loops_on_both_decks! {
+on_both_decks! {
     rule_27_loop_in_marks_what_was_heard_and_moves_the_cue_point_there,
     rule_27_loop_in_on_a_paused_deck_marks_the_position,
     rule_27_loop_in_with_quantize_takes_the_beat_of_rule_18,

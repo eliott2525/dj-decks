@@ -31,33 +31,6 @@ macro_rules! on_both_decks {
     };
 }
 
-/// Every test that needs loops on the real deck goes through here. **When the engine has loops, delete the line with
-/// `#[ignore]`:** that turns all of them on. Until then, `cargo test -- --include-ignored` runs them too.
-#[macro_export]
-macro_rules! real_deck_with_loops {
-    ($($item:item)*) => {
-        $(
-            #[ignore = "the engine has no loops yet"]
-            $item
-        )*
-    };
-}
-
-/// Like [`on_both_decks`], for tests that need loops.
-#[macro_export]
-macro_rules! loops_on_both_decks {
-    ($($name:ident,)*) => {
-        mod reference_deck {
-            $(#[test] fn $name() { super::$name($crate::reference::tools::reference); })*
-        }
-        mod real_deck {
-            $crate::real_deck_with_loops! {
-                $(#[test] fn $name() { super::$name($crate::reference::tools::engine); })*
-            }
-        }
-    };
-}
-
 /// Most tests use this rate for the file and the card.
 pub const R: u32 = 44_100;
 /// 2 ms at that rate is 88.2 output frames, and 10 ms is 441.

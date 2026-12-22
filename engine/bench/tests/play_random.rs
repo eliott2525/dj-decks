@@ -124,12 +124,6 @@ enum What {
     LoopExit,
 }
 
-impl What {
-    fn is_loop(self) -> bool {
-        matches!(self, What::LoopIn | What::LoopOut | What::LoopExit)
-    }
-}
-
 /// What a script knows about its own loop, in output frames. It is only a guess: a pause, a cue or a beat changes it.
 /// That is good enough to press often where it is difficult.
 #[derive(Clone, Copy)]
@@ -517,11 +511,6 @@ impl Plan {
     fn mixes_rates(&self) -> bool {
         self.tracks.iter().any(|t| t.rate != self.rate) || self.rates.iter().any(|(_, rate)| *rate != self.rate)
     }
-
-    fn without_loops(mut self) -> Plan {
-        self.presses.retain(|press| !press.what.is_loop());
-        self
-    }
 }
 
 /// Plays a plan on the reference deck and on the deck from `make`, with each of `blocks`.
@@ -709,25 +698,10 @@ struct Found {
     seen: [u64; EVENTS.len()],
 }
 
-/// Which scripts a search plays.
-#[derive(Clone, Copy)]
-struct Scripts {
-    family: Family,
-    count: u64,
-    loops: bool,
-}
-
-impl Scripts {
-    fn plan(self, seed: u64) -> Plan {
-        let plan = random_plan(seed, self.family);
-        if self.loops { plan } else { plan.without_loops() }
-    }
-}
-
 /// Plays scripts on several threads.
-fn search(make: Make, scripts: Scripts) -> Found {
+fn search(make: Make, family: Family, count: u64) -> Found {
     let only = number_from("DECK_SEED");
-    let (from, until) = only.map_or((0, scripts.count), |seed| (seed, seed + 1));
+    let (from, until) = only.map_or((0, count), |seed| (seed, seed + 1));
     let next = AtomicU64::new(from);
     let failed = AtomicU64::new(u64::MAX);
     let skipped = AtomicU64::new(0);
@@ -742,7 +716,7 @@ fn search(make: Make, scripts: Scripts) -> Found {
                     if seed >= until || seed > failed.load(Ordering::Relaxed) {
                         return;
                     }
-                    match check(make, &scripts.plan(seed), &random_blocks(seed)) {
+                    match check(make, &random_plan(seed, family), &random_blocks(seed)) {
                         Ok(Verdict::Same(now)) => {
                             for (count, _) in seen.iter().zip(now).filter(|(_, now)| *now) {
                                 count.fetch_add(1, Ordering::Relaxed);
@@ -763,8 +737,8 @@ fn search(make: Make, scripts: Scripts) -> Found {
             let wrong = check(make, plan, &blocks).err()?;
             Some((wrong.contains("REFERENCE"), wrong.contains("never came back")))
         };
-        let first = kind(&scripts.plan(seed));
-        let plan = shorten(scripts.plan(seed), &|plan| first.is_some() && kind(plan) == first);
+        let first = kind(&random_plan(seed, family));
+        let plan = shorten(random_plan(seed, family), &|plan| first.is_some() && kind(plan) == first);
         let wrong = check(make, &plan, &blocks).err().unwrap_or_default();
         Failure { seed, plan, wrong }
     });
@@ -773,10 +747,10 @@ fn search(make: Make, scripts: Scripts) -> Found {
 
 /// Plays one family on a deck: a `share`th of the scripts of a normal run. Returns how many of them had each of
 /// [`EVENTS`].
-fn random_scripts(make: Make, family: Family, loops: bool, share: u64) -> [u64; EVENTS.len()] {
+fn random_scripts(make: Make, family: Family, share: u64) -> [u64; EVENTS.len()] {
     let usual = SCRIPTS.iter().find(|(of, _)| *of == family).map_or(0, |(_, count)| *count) / share;
     let count = number_from("DECK_SCRIPTS").unwrap_or(usual);
-    let Found { failure, played, skipped, seen } = search(make, Scripts { family, count, loops });
+    let Found { failure, played, skipped, seen } = search(make, family, count);
     if let Some(Failure { seed, plan, wrong }) = failure {
         panic!("script {seed} of {family:?} fails: {wrong}\nThe shortest script that still fails:\n{plan:#?}");
     }
@@ -785,43 +759,28 @@ fn random_scripts(make: Make, family: Family, loops: bool, share: u64) -> [u64; 
     seen
 }
 
-real_deck_with_loops! {
-    #[test]
-    fn real_deck_same_rates() {
-        random_scripts(engine, Family::Same, true, 1);
-    }
-
-    #[test]
-    fn real_deck_other_rates() {
-        random_scripts(engine, Family::Rates, true, 1);
-    }
-
-    #[test]
-    fn real_deck_growing_tracks() {
-        random_scripts(engine, Family::Growing, true, 1);
-    }
-
-    #[test]
-    fn real_deck_never_clicks() {
-        no_random_script_clicks(engine, true);
-    }
+#[test]
+fn real_deck_same_rates() {
+    random_scripts(engine, Family::Same, 1);
 }
 
 #[test]
-fn real_deck_without_loops() {
-    for (family, _) in SCRIPTS {
-        random_scripts(engine, family, false, 8);
-    }
-    no_random_script_clicks(engine, false);
+fn real_deck_other_rates() {
+    random_scripts(engine, Family::Rates, 1);
+}
+
+#[test]
+fn real_deck_growing_tracks() {
+    random_scripts(engine, Family::Growing, 1);
 }
 
 /// The loudest click in random scripts on low notes. Files that start or stop softly, so every click is the deck's.
-fn no_random_script_clicks(make: Make, loops: bool) {
+fn no_random_script_clicks(make: Make) {
     let count = number_from("DECK_SCRIPTS").unwrap_or(60);
     let mut played = 0;
     for seed in 0..count {
         let family = if seed % 2 == 0 { Family::Same } else { Family::Growing };
-        let mut plan = Scripts { family, count, loops }.plan(seed);
+        let mut plan = random_plan(seed, family);
         // A change of card cuts what the old one played, and a slow card has no sound above 3 kHz to speak of.
         plan.rates.clear();
         if plan.rate < 44_100 {
@@ -854,7 +813,12 @@ fn no_random_script_clicks(make: Make, loops: bool) {
 
 #[test]
 fn reference_deck_never_clicks() {
-    no_random_script_clicks(reference::tools::reference, true);
+    no_random_script_clicks(reference::tools::reference);
+}
+
+#[test]
+fn real_deck_never_clicks() {
+    no_random_script_clicks(engine);
 }
 
 // The tests of the test: the reference deck against itself, and decks with one mistake each.
@@ -863,7 +827,7 @@ fn reference_deck_never_clicks() {
 fn reference_deck_agrees_with_itself_and_reaches_every_difficult_place() {
     let mut total = [0; EVENTS.len()];
     for (family, _) in SCRIPTS {
-        let seen = random_scripts(reference::tools::reference, family, true, 4);
+        let seen = random_scripts(reference::tools::reference, family, 4);
         for (total, count) in total.iter_mut().zip(seen) {
             *total += count;
         }
@@ -965,7 +929,7 @@ fn random_scripts_find_each_planted_mistake_and_make_it_short() {
 
 /// The deck makes a mistake, a random script notices it, and what is left of that script has at most `most` presses.
 fn find_and_make_short(make: Make, mistake: &str, most: usize) {
-    let Found { failure, .. } = search(make, Scripts { family: Family::Same, count: 400, loops: true });
+    let Found { failure, .. } = search(make, Family::Same, 400);
     let Some(Failure { seed, plan, wrong }) = failure else { panic!("nobody noticed {mistake}") };
     println!("{mistake}: script {seed}, {} presses left. {wrong}", plan.presses.len());
     assert!(plan.presses.len() <= most, "{mistake} needs at most {most} presses, and this has more: {plan:#?}");

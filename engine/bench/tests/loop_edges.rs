@@ -11,7 +11,7 @@ use reference::FILTERED;
 use reference::tools::*;
 use std::f64::consts::TAU;
 
-loops_on_both_decks! {
+on_both_decks! {
     out_1_ms_late,
     out_20_ms_late,
     out_60_ms_late,
