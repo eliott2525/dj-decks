@@ -1,0 +1,436 @@
+//! The second exam for key lock: what the first one doesn't hear. Drums that come close together, rolls, notes that change
+//! under drums, a voice, what sits on one side, a loud master, and a tempo that moves. All of it is made from a seed.
+//!
+//! What each line means, and how the exam was checked: `engine/notes/03-key-lock-measures.md`.
+
+pub mod ear;
+pub mod faults;
+mod lines;
+pub mod song;
+mod songs;
+
+pub use lines::{Aim, LINES, Line, PARTS, Seen, Zone, line, score};
+
+use super::exam::Dice;
+use super::{Ride, distance, loudness};
+use deck_core::Frame;
+use ear::{Edges, FAR, Slow, Tone, attacks, fit, follow, high_power, highs, turned_back};
+use song::{Note, Song, Taste};
+
+/// The parts that are heard. The time and the memory of a machine are measured outside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Close,
+    Rolls,
+    Notes,
+    Voice,
+    VoiceInMix,
+    Sides,
+    Loud,
+    Moving,
+}
+
+impl Part {
+    pub const ALL: [Self; 8] =
+        [Self::Close, Self::Rolls, Self::Notes, Self::Voice, Self::VoiceInMix, Self::Sides, Self::Loud, Self::Moving];
+}
+
+/// One song at one tempo on one sound card.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Case {
+    pub part: Part,
+    pub seed: u64,
+    /// Another number gives another song.
+    pub which: u64,
+    /// Nothing when the tempo moves.
+    pub percent: Option<f64>,
+    pub rate: u32,
+}
+
+/// All cases of an exam. A small one is for each change of the code, and has a few of them.
+pub fn cases(seed: u64, small: bool) -> Vec<Case> {
+    let mut dice = Dice::new(seed, 1000);
+    // Most of them where DJs play, and each size once faster and once slower.
+    let near = [(1.0, 2.6), (3.0, 5.0), (5.6, 8.0)];
+    let far = [(9.0, 12.5), (13.0, 16.0)];
+    let mut percents = Vec::new();
+    for (low, high) in near.into_iter().chain(far) {
+        for way in [-1.0, 1.0] {
+            percents.push(way * (dice.from(low, high) * 10.0).round() / 10.0);
+        }
+    }
+    let mut all = Vec::new();
+    for part in Part::ALL {
+        let mut add = |percent: Option<f64>, rate: u32| {
+            all.push(Case { part, seed, which: all.len() as u64, percent, rate });
+        };
+        if part == Part::Moving {
+            let rates: &[u32] = if small { &[48_000] } else { &[44_100, 48_000, 44_100, 48_000] };
+            rates.iter().for_each(|&rate| add(None, rate));
+            continue;
+        }
+        for (i, &percent) in percents.iter().enumerate() {
+            if !small || [2, 5, 8].contains(&i) {
+                add(Some(percent), if (i / 2 + i).is_multiple_of(2) { 44_100 } else { 48_000 });
+            }
+        }
+        // A machine may work in another way on a fast card.
+        if !small && matches!(part, Part::Close | Part::Notes) {
+            add(Some(percents[3]), 96_000);
+            add(Some(percents[4]), 96_000);
+            add(Some(percents[2]), 192_000);
+        }
+    }
+    all
+}
+
+/// What a case sounds like, for how many seconds.
+const SECONDS: f64 = 8.0;
+
+/// A case with its sounds calculated. All players take it, one after the other.
+pub struct Prepared {
+    pub case: Case,
+    pub song: Song,
+    pub ride: Ride,
+    /// The track, for the machines.
+    pub track: Vec<Frame>,
+    pub frames: usize,
+    /// The right sound, with drums that keep their length and with drums that follow the tempo. The breath is another one.
+    wanted: [Vec<Frame>; 2],
+    edges: [Edges; 2],
+    /// The right sound without its drums.
+    quiet: Edges,
+    slow: Slow,
+    drums: [Slow; 2],
+    /// How loud each beat is in perfect sounds, the softest and the loudest of them. It depends on how the notes are
+    /// turned against each other.
+    beats: Vec<(f64, f64)>,
+}
+
+/// Something that was found: on which line, how much, and what it was.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Observation {
+    pub line: usize,
+    pub zone: Zone,
+    pub value: f64,
+    pub what: String,
+}
+
+impl Case {
+    pub fn zone(&self) -> Zone {
+        if self.percent.is_some_and(|percent| percent.abs() > 8.0) { Zone::Far } else { Zone::Near }
+    }
+
+    fn ride(&self, frames: usize) -> Ride {
+        let Some(percent) = self.percent else {
+            let mut dice = Dice::new(self.seed, 2000 + self.which);
+            let (middle, far) = (dice.from(-3.0, 3.0), dice.from(2.5, 5.0));
+            let (every, start) = (dice.from(9.0, 14.0), dice.from(0.0, 1.0));
+            return Ride::moving(0.0, self.rate, frames, |t| {
+                middle + far * (std::f64::consts::TAU * (t / every + start)).sin()
+            });
+        };
+        Ride::steady(0.0, percent)
+    }
+
+    pub fn prepare(self) -> Prepared {
+        let song = songs::song(self);
+        let frames = (SECONDS * f64::from(self.rate)) as usize;
+        let ride = self.ride(frames);
+        let track = song.track(self.rate, SECONDS * 1.17 + 1.0);
+        let draw = |song: &Song, long_tails: bool| {
+            song.draw(self.rate, &ride, frames, Taste { long_tails, turned: 0, noise: 1 + u64::from(long_tails) })
+        };
+        let wanted = [draw(&song, false), draw(&song, true)];
+        let drums = song.only_drums();
+        let mut prepared = Prepared {
+            edges: [0, 1].map(|i| Edges::new(&wanted[i], self.rate)),
+            quiet: Edges::new(&draw(&song.without_drums(), false), self.rate),
+            slow: Slow::new(&wanted[0], self.rate),
+            drums: [false, true].map(|long| Slow::new(&draw(&drums, long), self.rate)),
+            case: self,
+            song,
+            ride,
+            track,
+            frames,
+            wanted,
+            beats: Vec::new(),
+        };
+        if self.part == Part::Loud {
+            let mut all: Vec<Vec<f64>> = prepared.wanted.iter().map(|sound| prepared.loud_beats(sound)).collect();
+            for turned in 21..25 {
+                let taste = Taste { long_tails: turned % 2 == 0, turned, noise: turned };
+                let sound = prepared.song.draw(self.rate, &prepared.ride, frames, taste);
+                all.push(prepared.loud_beats(&sound));
+            }
+            prepared.beats = (0..all[0].len())
+                .map(|i| {
+                    let ends = (f64::INFINITY, f64::NEG_INFINITY);
+                    all.iter().fold(ends, |(low, high), one| (low.min(one[i]), high.max(one[i])))
+                })
+                .collect();
+        }
+        prepared
+    }
+}
+
+impl Prepared {
+    /// What a perfect key lock could give: other turns, another noise, and the tails of the drums as they like.
+    pub fn perfect(&self, song: &Song, long_tails: bool) -> Vec<Frame> {
+        let taste = Taste { long_tails, turned: 3 + u64::from(long_tails), noise: 3 };
+        song.draw(self.case.rate, &self.ride, self.frames, taste)
+    }
+
+    fn moment(&self, at: f64) -> Option<f64> {
+        let rate = f64::from(self.case.rate);
+        self.ride.when(at * rate, self.frames).map(|n| n / rate)
+    }
+
+    /// How many turns a note has made at each frame. Without key lock it turns as the track does.
+    fn turns(&self, note: &Note, record: bool) -> Option<(usize, Vec<f64>)> {
+        let rate = f64::from(self.case.rate);
+        let (first, mut turns) = note.turns(rate, &self.ride, self.frames)?;
+        if record {
+            for (i, turns) in turns.iter_mut().enumerate() {
+                *turns = note.hz * (self.ride.place((first + i) as i64) / rate - note.at);
+            }
+        }
+        Some((first, turns))
+    }
+
+    /// Measures what a player made. `record` says that it plays without key lock.
+    pub fn listen(&self, heard: &[Frame], record: bool) -> Vec<Observation> {
+        let mut found = Vec::new();
+        let mut note = |name: &str, value: f64, what: String| {
+            found.push(Observation { line: line(name), zone: self.case.zone(), value, what });
+        };
+        match self.case.part {
+            Part::Close => self.attacks(heard, "close", &mut note),
+            Part::Rolls => {
+                self.attacks(heard, "roll", &mut note);
+                self.under_roll(heard, &mut note);
+            }
+            Part::Notes => self.notes(heard, &mut note),
+            Part::Voice => self.voice(heard, false, &mut note),
+            Part::VoiceInMix => self.voice(heard, true, &mut note),
+            Part::Sides => self.sides(heard, record, &mut note),
+            Part::Loud => self.loud(heard, &mut note),
+            Part::Moving => {
+                self.attacks(heard, "moving", &mut note);
+                self.under_roll(heard, &mut note);
+            }
+        }
+        found
+    }
+
+    fn attacks(&self, heard: &[Frame], name: &str, note: &mut dyn FnMut(&str, f64, String)) {
+        let drums: Vec<_> = self.song.drums.iter().filter_map(|drum| Some((drum, self.moment(drum.at)?))).collect();
+        // Close to the end, the sound stops too early for a look.
+        let last = self.frames as f64 / f64::from(self.case.rate) - 0.05;
+        let at: Vec<f64> = drums.iter().map(|(_, moment)| *moment).take_while(|moment| *moment < last).collect();
+        for attack in attacks(&Edges::new(heard, self.case.rate), &self.edges, &self.quiet, &at) {
+            let i = attack.which;
+            let gap = if i == 0 { f64::INFINITY } else { (drums[i].0.at - drums[i - 1].0.at) * 1000.0 };
+            let what = || {
+                let before = if i == 0 { "nothing".to_owned() } else { format!("{:?}", drums[i - 1].0.kind) };
+                format!("{:?} at {:.3} s of the track, {gap:.1} ms after {before}", drums[i].0.kind, drums[i].0.at)
+            };
+            note(&format!("{name}: attacks lost"), f64::from(u8::from(attack.lost)), what());
+            if !attack.lost {
+                note(&format!("{name}: attacks off their time"), attack.late, what());
+            }
+            note(&format!("{name}: attacks louder or softer"), attack.louder, what());
+        }
+    }
+
+    /// The pitch and level of one note between two moments, given in seconds after its start.
+    fn tune(&self, heard: &Slow, which: usize, from: f64, to: f64) -> Option<ear::Found> {
+        let note = &self.song.notes[which];
+        let (start, end) = (self.moment(note.at)?, self.moment(note.at + note.length - note.release)?);
+        let (from, to) = (start + from, (start + to).min(end));
+        let rate = f64::from(self.case.rate);
+        let volume = |note: &Note, at: f64| note.volume(self.ride.place((at * rate) as i64) / rate - note.at);
+        let volumes: Vec<Box<dyn Fn(f64) -> f64>> = self
+            .song
+            .notes
+            .iter()
+            .map(|note| Box::new(move |at: f64| volume(note, at)) as Box<dyn Fn(f64) -> f64>)
+            .collect();
+        let tone = |i: usize| {
+            let note = &self.song.notes[i];
+            Tone { hz: note.hz, overtones: note.overtones.len(), volume: &*volumes[i] }
+        };
+        let place = |at: f64| self.ride.place((at * rate) as i64) / rate;
+        let others: Vec<Tone> = (0..volumes.len())
+            .filter(|&i| i != which)
+            .filter(|&i| {
+                let other = &self.song.notes[i];
+                other.at < place(to) && other.at + other.length > place(from)
+            })
+            .map(tone)
+            .collect();
+        Some(fit(heard, &self.slow, &self.drums, &tone(which), &others, from, to))
+    }
+
+    fn describe(&self, note: &Note) -> String {
+        let near = self.song.drums.iter().filter(|drum| (drum.at - note.at).abs() < 0.001);
+        let with: Vec<String> = near.map(|drum| format!("{:?}", drum.kind)).collect();
+        let with = if with.is_empty() { String::new() } else { format!(", starts with {}", with.join(" and ")) };
+        format!("{:.1} Hz at {:.3} s of the track{with}", note.hz, note.at)
+    }
+
+    fn notes(&self, heard: &[Frame], note: &mut dyn FnMut(&str, f64, String)) {
+        let heard = Slow::new(heard, self.case.rate);
+        for (which, this) in self.song.notes.iter().enumerate() {
+            let what = || self.describe(this);
+            let long = this.length / 1.2;
+            if self.moment(this.at + this.length).is_none() || this.at < 0.15 {
+                continue;
+            }
+            if long > 0.24
+                && let Some(found) = self.tune(&heard, which, 0.100, 0.420)
+            {
+                note("notes: out of tune after 100 ms", found.cents, what());
+                note("notes: louder or softer", found.louder, what());
+            }
+            if let Some(found) = self.tune(&heard, which, 0.008, 0.108) {
+                note("notes: out of tune in the first 100 ms", found.cents, what());
+            }
+            if this.hz > 100.0 || long < 0.24 {
+                continue;
+            }
+            // The first moment from which on it stays in tune.
+            let right = |i: i32| {
+                let from = f64::from(i) * 0.015;
+                self.tune(&heard, which, from, from + 0.060).is_some_and(|found| found.cents.abs() < 30.0)
+            };
+            let wrong = (0..=12).rev().find(|&i| !right(i));
+            note("notes: in tune after", wrong.map_or(0.0, |i| f64::from(i + 1) * 15.0), what());
+        }
+    }
+
+    /// Held notes under a roll or while the tempo moves, 0.3 s at a time.
+    fn under_roll(&self, heard: &[Frame], note: &mut dyn FnMut(&str, f64, String)) {
+        let heard = Slow::new(heard, self.case.rate);
+        let name = if self.case.part == Part::Moving { "moving" } else { "roll" };
+        for (which, this) in self.song.notes.iter().enumerate() {
+            let mut from = 0.12;
+            while from + 0.30 < this.length / 1.17 {
+                if self.moment(this.at + 1.17 * (from + 0.31)).is_none() {
+                    break;
+                }
+                if let Some(found) = self.tune(&heard, which, from, from + 0.30) {
+                    let what = || format!("{}, {from:.2} s after its start", self.describe(this));
+                    note(&format!("{name}: note out of tune"), found.cents, what());
+                    note(&format!("{name}: note louder or softer"), found.louder, what());
+                }
+                from += 0.30;
+            }
+        }
+    }
+
+    fn voice(&self, heard: &[Frame], in_mix: bool, note: &mut dyn FnMut(&str, f64, String)) {
+        let name = if in_mix { "voice in a mix" } else { "voice" };
+        for this in self.song.notes.iter().filter(|note| note.mouth) {
+            let Some((first, turns)) = self.turns(this, false) else { continue };
+            for sung in follow(heard, &self.wanted[0], self.case.rate, first, &turns) {
+                let what = || format!("{}, {:.2} s after its start", self.describe(this), sung.at);
+                note(&format!("{name}: out of tune"), sung.cents, what());
+                note(&format!("{name}: louder or softer"), sung.louder, what());
+            }
+        }
+        if !in_mix {
+            self.air(&Edges::new(heard, self.case.rate), note);
+        }
+    }
+
+    /// Each S, 10 ms at a time from just before it until just after it, and the breath, 0.1 s at a time.
+    fn air(&self, heard: &Edges, note: &mut dyn FnMut(&str, f64, String)) {
+        for air in &self.song.airs {
+            let (Some(from), Some(to)) = (self.moment(air.at), self.moment(air.at + air.length)) else { continue };
+            let what = |at: f64| format!("{:.3} s after the one at {:.3} s of the track", at - from, air.at);
+            let (name, bands, first, last, step) = if air.breath {
+                ("voice: breath louder or softer", ear::HIGHEST, from + 0.05, to - 0.05, 0.1)
+            } else {
+                ("voice: S louder or softer", ear::HIGH, (from - 0.03).max(0.0), to, 0.01)
+            };
+            let loud = high_power(&self.edges[0], bands, from, to);
+            let mut at = first;
+            while at + step <= last {
+                note(name, highs(heard, &self.edges, bands, loud, at, at + step), what(at));
+                at += step;
+            }
+        }
+    }
+
+    fn sides(&self, heard: &[Frame], record: bool, note: &mut dyn FnMut(&str, f64, String)) {
+        let rate = f64::from(self.case.rate);
+        let size = (0.160 * rate) as usize;
+        for this in &self.song.notes {
+            let one = this.sides.iter().position(|&side| side == 0.0);
+            if one.is_none() && this.wide == 0.0 {
+                continue;
+            }
+            let (Some((first, turns)), Some((_, right))) = (self.turns(this, record), self.turns(this, false)) else {
+                continue;
+            };
+            let edge = (0.020 * rate) as usize;
+            for from in (edge..turns.len().saturating_sub(size + edge)).step_by(size / 2) {
+                let part = first + from..first + from + size;
+                let what = || format!("{}, {:.2} s after its start", self.describe(this), from as f64 / rate);
+                for overtone in 1..=this.overtones.len() {
+                    let now = turned_back(&heard[part.clone()], &turns[from..], overtone as f64);
+                    let wanted = turned_back(&self.wanted[0][part.clone()], &right[from..], overtone as f64);
+                    if let Some(empty) = one {
+                        // Drums in the middle are on that side too, so what is right there doesn't count.
+                        let there = (now[empty].norm_sq() - 2.0 * wanted[empty].norm_sq()).max(0.0);
+                        let leak = 10.0 * (there / wanted[1 - empty].norm_sq() + 1e-6).log10();
+                        note("sides: heard on the other side", leak, what());
+                    } else {
+                        let apart = |sides: [_; 2]| ear::between(sides[1], sides[0]);
+                        let turned = apart(now) - apart(wanted);
+                        note("sides: turned against each other", 360.0 * (turned - turned.round()), what());
+                        let balance = |sides: [crate::measure::fft::Complex; 2]| {
+                            10.0 * ((sides[0].norm_sq() + 1e-15) / (sides[1].norm_sq() + 1e-15)).log10()
+                        };
+                        note("sides: one gets louder than the other", balance(now) - balance(wanted), what());
+                    }
+                }
+            }
+        }
+        let edges = Edges::new(heard, self.case.rate);
+        for drum in &self.song.drums {
+            let Some(empty) = drum.sides.iter().position(|&side| side == 0.0) else { continue };
+            let Some(at) = self.moment(drum.at) else { continue };
+            let there = |edges: &Edges, side: usize| edges.side(3, side, at - 0.005, at + 0.020);
+            let more = (there(&edges, empty) - 2.0 * there(&self.edges[0], empty)).max(0.0);
+            let leak = 10.0 * (more / there(&self.edges[0], 1 - empty) + 1e-6).log10();
+            note("sides: heard on the other side", leak, format!("{:?} at {:.3} s of the track", drum.kind, drum.at));
+        }
+    }
+
+    /// How loud each beat is for the ear, in dB.
+    fn loud_beats(&self, sound: &[Frame]) -> Vec<f64> {
+        let rate = f64::from(self.case.rate);
+        let beats: Vec<f64> = self.song.beats.iter().filter_map(|&beat| self.moment(beat)).collect();
+        let part = |pair: &[f64]| (pair[0] * rate) as usize..(pair[1] * rate) as usize;
+        beats.windows(2).map(|pair| loudness(&sound[part(pair)], self.case.rate)).collect()
+    }
+
+    fn loud(&self, heard: &[Frame], note: &mut dyn FnMut(&str, f64, String)) {
+        let highest = |sound: &[Frame]| sound.iter().flatten().fold(0.0_f32, |most, side| most.max(side.abs()));
+        let end = (self.ride.place(self.frames as i64) as usize).min(self.track.len());
+        let peak = 20.0 * f64::from(highest(heard) / highest(&self.track[..end])).log10();
+        note("loud mix: highest peak", peak, "the whole mix".into());
+        for (i, (now, (low, high))) in self.loud_beats(heard).into_iter().zip(&self.beats).enumerate() {
+            let what = format!("the beat at {:.3} s of the track", self.song.beats[i]);
+            note("loud mix: a beat gets louder or softer", now - now.clamp(*low, *high), what);
+        }
+        let apart = |wanted: &Vec<Frame>| distance(heard, wanted, self.case.rate);
+        let nearer = self.wanted.iter().map(apart).fold(f64::INFINITY, f64::min);
+        note("loud mix: distance to perfect", nearer, "the whole mix".into());
+    }
+
+    /// The range in which a pitch is looked for, so a table can say that a number is at its end.
+    pub const FAR: f64 = FAR;
+}
