@@ -28,6 +28,7 @@ mod fade;
 mod falls;
 mod hand;
 mod history;
+mod key_lock;
 mod loops;
 #[allow(dead_code)]
 mod path;
