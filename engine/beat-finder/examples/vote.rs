@@ -1,28 +1,47 @@
 #[path = "../tests/made_up/mod.rs"]
 mod made_up;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 fn main() {
-    let v = 8;
-    for seed in std::env::args().skip(1).map(|a| a.parse::<u64>().unwrap()) {
-        let mut recipe = made_up::Recipe::random(seed);
-        recipe.seconds = 90.0;
-        recipe.intro = recipe.intro.min(32);
-        recipe.pause = (0, 0);
-        let made = made_up::make(&recipe);
-        let mut all = beat_finder::variants(&made.track);
-        all.sort_by(|a, b| b.1[v].total_cmp(&a.1[v]));
-        println!(
-            " -> {seed} {:?} {:.3} gap {:.0} a{} c{} sq{} sw{} ob{:.2} rb{:.2} pads{:.2} tune{:.2} hats{:.2}",
-            recipe.style, recipe.bpm, 60000.0 / recipe.bpm, recipe.attack_ms, recipe.click, recipe.squeeze, recipe.swing, recipe.offbeat_bass,
-            recipe.rolling_bass, recipe.pads, recipe.tune, recipe.hats
-        );
-        for (f, s) in all.iter().take(4) {
-            let gap = 60.0 / f.bpm;
-            let off = |t: f64| {
-                let n = ((t - f.first) / gap).round();
-                (f.first + n * gap - t) * 1000.0
-            };
-            let s: Vec<String> = s.iter().map(|x| format!("{x:.1}")).collect();
-            println!(" ->     {:.3} {:.1} {:.1} full {:.2} {}", f.bpm, off(made.hit[0]), off(*made.hit.last().unwrap()), f.sure, s.join(" "));
+    let args: Vec<u64> = std::env::args().skip(1).map(|a| a.parse().unwrap()).collect();
+    let next = AtomicU64::new(args[0]);
+    let bad: Mutex<Vec<Vec<String>>> = Mutex::new(vec![Vec::new(); 13]);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, Ordering::Relaxed);
+                    if seed >= args[1] {
+                        break;
+                    }
+                    let mut recipe = made_up::Recipe::random(seed);
+                    recipe.seconds = 90.0;
+                    recipe.intro = recipe.intro.min(32);
+                    recipe.pause = (0, 0);
+                    let made = made_up::make(&recipe);
+                    let all = beat_finder::variants(&made.track);
+                    for v in 0..13 {
+                        let best = all.iter().max_by(|a, b| a.1[v].total_cmp(&b.1[v]));
+                        let Some((f, _)) = best else {
+                            println!("{seed} nothing");
+                            break;
+                        };
+                        let gap = 60.0 / f.bpm;
+                        let worst = made
+                            .hit
+                            .iter()
+                            .map(|t| ((t - f.first) / gap - ((t - f.first) / gap).round()).abs() * gap * 1000.0)
+                            .fold(0.0, f64::max);
+                        if worst > 12.0 {
+                            let what = if (f.bpm / recipe.bpm - 1.0).abs() > 0.002 { "tempo" } else { "place" };
+                            bad.lock().unwrap()[v].push(format!("{seed}{:?}{what}", recipe.style));
+                        }
+                    }
+                }
+            });
         }
+    });
+    for (v, list) in bad.lock().unwrap().iter().enumerate() {
+        println!(" -> {v}: {} {}", list.len(), list.join(" "));
     }
 }

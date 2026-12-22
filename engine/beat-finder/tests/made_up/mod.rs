@@ -85,6 +85,8 @@ pub struct Recipe {
     /// How much a loud master squeezes everything together. 0 is not at all.
     pub squeeze: f64,
     pub volume: f64,
+    /// Whether the kick pushes the bass and the pads down for a moment, as in most dance music.
+    pub duck: bool,
     /// How far each hit is from its place, in ms.
     pub human_ms: f64,
     /// How far the tempo wanders, as a part of it.
@@ -114,6 +116,7 @@ impl Recipe {
             noise: 0.001,
             squeeze: 0.0,
             volume: 0.8,
+            duck: false,
             human_ms: 0.0,
             wander: 0.0,
         }
@@ -158,8 +161,9 @@ impl Recipe {
             pads: r.between(0.0, 0.25),
             tune: r.between(0.0, 0.25),
             noise: r.pick(&[0.0, 0.003, 0.02]),
-            squeeze: r.pick(&[0.0, 1.0, 3.0]),
+            squeeze: r.pick(&[0.0, 0.0, 1.0, 1.0, 3.0]),
             volume: r.pick(&[0.9, 0.9, 0.5, 0.01]),
+            duck: r.chance(0.6),
             human_ms: 0.0,
             wander: 0.0,
         }
@@ -190,6 +194,9 @@ pub fn make(recipe: &Recipe) -> MadeUp {
     let r = &mut Random::new(recipe.seed ^ 0xabcd);
     let rate = f64::from(recipe.rate);
     let mut out = vec![0.0_f32; (recipe.seconds * rate) as usize];
+    // The bass and the pads apart, because the kicks push them down.
+    let mut soft = out.clone();
+    let mut kicked = Vec::new();
 
     let kick = kick(recipe, r);
     let snare = snare(rate, r);
@@ -221,12 +228,13 @@ pub fn make(recipe: &Recipe) -> MadeUp {
         // Every eighth bar ends with a small change, as DJs know it.
         let fill = i % 32 == 31;
         let miss = |r: &mut Random| recipe.human_ms / 1000.0 * r.human();
-        let mut add = |sound: &[f32], at: f64, volume: f64| {
+        let mix = |to: &mut [f32], sound: &[f32], at: f64, volume: f64| {
             let start = (at * rate).round().max(0.0) as usize;
-            for (to, from) in out.iter_mut().skip(start).zip(sound) {
+            for (to, from) in to.iter_mut().skip(start).zip(sound) {
                 *to += from * volume as f32;
             }
         };
+        let mut add = |sound: &[f32], at: f64, volume: f64| mix(&mut out, sound, at, volume);
         let sixteenth = |n: usize| beat + gap * [0.0, recipe.swing / 2.0, 0.5, 0.5 + recipe.swing / 2.0][n];
 
         if drums {
@@ -252,7 +260,9 @@ pub fn make(recipe: &Recipe) -> MadeUp {
                 ),
             };
             for part in kicks {
-                add(&kick, beat + part * gap + miss(r), 0.9);
+                let at = beat + part * gap + miss(r);
+                add(&kick, at, 0.9);
+                kicked.push(at);
             }
             if snared {
                 add(&snare, beat + miss(r), if recipe.style == Style::House { 0.3 } else { 0.7 });
@@ -270,11 +280,11 @@ pub fn make(recipe: &Recipe) -> MadeUp {
         }
         let note = &bass[(i / 8) % bass.len()];
         if recipe.offbeat_bass > 0.0 && (drums || i % 64 >= 16) {
-            add(note, sixteenth(2) + miss(r), recipe.offbeat_bass);
+            mix(&mut soft, note, sixteenth(2) + miss(r), recipe.offbeat_bass);
         }
         if recipe.rolling_bass > 0.0 && (drums || i % 64 >= 16) {
             for n in 1..4 {
-                add(note, sixteenth(n) + miss(r), recipe.rolling_bass);
+                mix(&mut soft, note, sixteenth(n) + miss(r), recipe.rolling_bass);
             }
         }
         // A tune with notes on any sixteenth, soft or sharp.
@@ -288,10 +298,24 @@ pub fn make(recipe: &Recipe) -> MadeUp {
         if recipe.pads > 0.0 && i % 16 == 0 {
             let root = key * 4.0 * r.pick(&[1.0, 1.2, 1.335, 1.5]);
             for part in [1.0, 1.5, 2.0] {
-                add(&pad(rate, root * part, 16.0 * gap), beat, recipe.pads / 3.0);
+                mix(&mut soft, &pad(rate, root * part, 16.0 * gap), beat, recipe.pads / 3.0);
             }
         }
     }
+
+    if recipe.duck {
+        for at in kicked {
+            let start = (at * rate).round().max(0.0) as usize;
+            for (i, x) in soft.iter_mut().skip(start).take((0.12 * rate) as usize).enumerate() {
+                let t = i as f64 / rate;
+                *x *= (0.15 + 0.85 * (t / 0.12).powi(2)) as f32;
+            }
+        }
+    }
+    for (to, from) in out.iter_mut().zip(&soft) {
+        *to += from;
+    }
+    drop(soft);
 
     let peak = 1.3_f32;
     let (mut writer, track) = Track::new(recipe.rate, Some(out.len() as u64));

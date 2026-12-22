@@ -63,7 +63,6 @@ pub fn variants(track: &Track) -> Vec<(Found, Vec<f64>)> {
     let starts = Starts::of(&sound);
     let high: Vec<f32> = sound.full.iter().zip(&sound.drums).map(|(f, d)| (f * f - d * d).max(0.0).sqrt()).collect();
     let highs = Starts::of_list(&high);
-    let lows = Starts::of_list(&sound.low);
     let fulls = Starts::of_list(&sound.full);
     let total = starts.total();
     let mut all = Vec::new();
@@ -72,35 +71,28 @@ pub fn variants(track: &Track) -> Vec<(Found, Vec<f64>)> {
         for first in starts.places(gap) {
             let Some(fit) = Fit::of(&starts, gap, first, total) else { continue };
             let sum = |s: &Starts, p: i32| {
-                fit.on
-                    .iter()
-                    .map(|(n, _)| f64::from(s.near(fit.line.at(*n), 6.0).map_or(0.0, |h| h.strength)).powi(p))
-                    .sum::<f64>()
+                let one = |n: usize| f64::from(s.near(fit.line.at(n), 6.0).map_or(0.0, |h| h.strength)).powi(p);
+                fit.on.iter().map(|(n, _)| one(*n)).sum::<f64>()
             };
             let full = fit.score / (fit.on.iter().map(|(_, h)| f64::from(h.strength)).sum::<f64>() / total);
-            let both = fit
-                .on
-                .iter()
-                .map(|(n, h)| {
-                    f64::from(highs.near(fit.line.at(*n), 6.0).map_or(0.0, |h| h.strength) * h.strength).sqrt()
-                })
-                .sum::<f64>();
-            let d1 = sum(&starts, 1);
-            let d2 = sum(&starts, 2);
+            let q = full.sqrt();
+            let (d1, d2) = (sum(&starts, 1) / total, sum(&starts, 2) / starts.total_of(2));
+            let (h1, h2) = (sum(&highs, 1) / highs.total_of(1), sum(&highs, 2) / highs.total_of(2));
+            let (f1, f2) = (sum(&fulls, 1) / fulls.total_of(1), sum(&fulls, 2) / fulls.total_of(2));
             let v = vec![
-                full * d1,
-                full * d2,
-                full.sqrt() * d1,
-                full.sqrt() * d2,
-                d1,
-                d2,
-                full.sqrt() * sum(&lows, 1),
-                full.sqrt() * sum(&fulls, 1),
-                full.sqrt() * sum(&fulls, 2),
-                full.sqrt() * both,
-                full.sqrt() * (d1 + sum(&highs, 1)),
-                full.sqrt() * (d1 + 2.0 * both),
-                fit.on.len() as f64 / fit.near.len() as f64,
+                q * f2,
+                q * d2,
+                q * (d2 + h2),
+                q * (d1 + h1),
+                q * (f2 + h2),
+                q * (d2 + 0.5 * h2),
+                q * (d2 + 2.0 * h2),
+                q * (d2 + h2 + f2),
+                q * (f1 + h1 + d1),
+                q * sum(&fulls, 4),
+                q * (d2 * h2).sqrt(),
+                q * (d2 * f2 * h2).cbrt(),
+                full * (d2 + h2),
             ];
             let found = Found { bpm: 60.0 / fit.line.gap * sound.rate, first: fit.line.first / sound.rate, sure: full };
             all.push((found, v));

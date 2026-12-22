@@ -89,12 +89,16 @@ impl Starts {
 
     /// The sum of all starts in the track, each one counted once.
     pub fn total(&self) -> f64 {
+        self.total_of(1)
+    }
+
+    pub fn total_of(&self, power: i32) -> f64 {
         let mut sum = 0.0;
         let mut i = 0;
         while i < self.rise.len() {
             let end = (i + 2 * RISE).min(self.rise.len());
             let peak = self.rise[i..end].iter().fold(0.0_f32, |a, b| a.max(*b));
-            sum += f64::from(peak);
+            sum += f64::from(peak).powi(power);
             i = end;
         }
         sum
