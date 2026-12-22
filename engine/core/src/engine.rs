@@ -159,6 +159,11 @@ impl Engine {
 
     /// A deck with a grain machine for key lock. Without one, the deck reads directly, also when key lock is on.
     pub fn with_key_lock(rate: u32, make: Option<MakeStretch>) -> Engine {
+        Self::with_key_lock_state(rate, make, false)
+    }
+
+    /// Set the button before the first status report, including when rebuilding a player after a card change.
+    pub fn with_key_lock_state(rate: u32, make: Option<MakeStretch>, key_lock: bool) -> Engine {
         let rate = rate.clamp(1, MAX_RATE);
         let start_frames = frames_in(START_MS, rate);
         let stop_frames = frames_in(STOP_MS, rate) as usize;
@@ -181,7 +186,7 @@ impl Engine {
             cue: 0,
             quantize: false,
             tempo: 0.0,
-            key_lock: false,
+            key_lock,
             mark: None,
             looping: None,
             loop_seq: 0,

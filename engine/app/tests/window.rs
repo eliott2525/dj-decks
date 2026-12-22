@@ -487,16 +487,35 @@ fn tempo_keys_repeat_keep_exact_tenths_clamp_and_reset_to_zero() {
     assert_eq!(tenths_to_tempo(0).to_bits(), 0.0_f64.to_bits());
 
     // Key lock toggles via K (no repeat) and via mouse button on down only, staying in sync.
-    assert!(!input.key_lock());
-    let (_, p) = input.handle_key_with_report(40, Some(Key::K), true, false, true, &rep);
-    assert!(matches!(p, Some(Press::KeyLock(true))));
     assert!(input.key_lock());
+    let (_, p) = input.handle_key_with_report(40, Some(Key::K), true, false, true, &rep);
+    assert!(matches!(p, Some(Press::KeyLock(false))));
+    assert!(!input.key_lock());
     assert!(input.handle_key_with_report(40, Some(Key::K), true, true, true, &rep).1.is_none());
     let _ = input.handle_key_with_report(40, Some(Key::K), false, false, true, &rep);
     let p = input.handle_left_mouse_with_report(true, Some(MouseTarget::KeyLock), &rep);
-    assert!(matches!(p, Some(Press::KeyLock(false))));
+    assert!(matches!(p, Some(Press::KeyLock(true))));
     assert!(input.handle_left_mouse_with_report(false, Some(MouseTarget::KeyLock), &rep).is_none());
-    assert!(!input.key_lock());
+    assert!(input.key_lock());
+}
+
+#[test]
+fn key_lock_starts_on_and_keeps_the_button_setting_across_loads() {
+    let mut deck = make_engine(48_000);
+    let mut buttons = Buttons::new();
+    assert!(deck.status().key_lock);
+    for (i, expected) in [true, false, true].into_iter().enumerate() {
+        let at = deck.status().frame;
+        if i > 0 {
+            deck.press(Stamped { press: buttons.toggle_key_lock(), at, heard: at }).unwrap();
+        }
+        let loaded = Loaded { track: Track::from_frames(48_000, &[SILENCE; 512]), beats: Arc::default() };
+        deck.press(Stamped { press: Press::Load(loaded), at, heard: at }).unwrap();
+        deck.render(&mut [SILENCE; 128]);
+        assert_eq!(deck.status().track, (i + 1) as u64);
+        assert_eq!(deck.status().key_lock, expected);
+        assert_eq!(buttons.key_lock(), expected);
+    }
 }
 
 #[test]

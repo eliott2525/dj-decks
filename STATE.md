@@ -8,6 +8,7 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 ## Waiting for the owner
 
+- Rate the key lock clips by ear. Which versions keep the notes in tune and sound clean enough to play out?
 - Try step 1 with two or three tracks they know by heart, one with a loop they like. The tracks stay on their Mac.
 - Play for 30 minutes. "late blocks" and "Mac overloads" in the window must both stay at 0.
 - On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?

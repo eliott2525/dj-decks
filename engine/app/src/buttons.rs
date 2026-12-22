@@ -89,13 +89,13 @@ pub struct Buttons {
     /// The place in [`LOOP_BLENDS`].
     blend: usize,
     quantize: bool,
-    key_lock: bool,
+    key_lock_off: bool,
     tempo_tenths: i32,
     locked_o: Option<LockedLoopDecision>,
 }
 
 impl Buttons {
-    /// Nothing is down. Quantize starts off, as in a new deck.
+    /// Nothing is down. Key lock starts on and quantize starts off.
     pub fn new() -> Buttons {
         Buttons::default()
     }
@@ -150,8 +150,7 @@ impl Buttons {
                     return None;
                 }
                 self.k_down = true;
-                self.key_lock = !self.key_lock;
-                Some(Press::KeyLock(self.key_lock))
+                Some(self.toggle_key_lock())
             }
             Key::R => {
                 if self.r_down {
@@ -280,13 +279,13 @@ impl Buttons {
 
     /// Whether key lock is on.
     pub fn key_lock(&self) -> bool {
-        self.key_lock
+        !self.key_lock_off
     }
 
     /// Flips key lock from an on-screen button so keyboard and mouse stay in sync.
     pub fn toggle_key_lock(&mut self) -> Press {
-        self.key_lock = !self.key_lock;
-        Press::KeyLock(self.key_lock)
+        self.key_lock_off = !self.key_lock_off;
+        Press::KeyLock(self.key_lock())
     }
 
     /// Current tempo in whole tenths of a percent (`-160..=160`).

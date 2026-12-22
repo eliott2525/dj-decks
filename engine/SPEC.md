@@ -41,7 +41,7 @@ We follow the CDJ, because the owner already knows it.
 | Loop out with no start marked, or during a loop | Does nothing |
 | Exit loop | The track plays on past the end of the loop, without a jump. It also forgets the start |
 | Tempo | From -16% to +16%. Changing it never moves the position |
-| Key lock | Keeps the pitch when the tempo changes. Off while a hand is on the wheel |
+| Key lock | [Starts on each time the player starts](../DECISIONS.md#decided). Keeps the pitch when the tempo changes. Loading a track or changing sound cards keeps the button setting. Scratching bypasses it while a hand is on the wheel |
 | Hand on the wheel | The sound follows the hand, forwards and backwards. A still hand is silent |
 | Hand off the wheel | The track goes back to its tempo if it was playing, and stops if it was paused. If the hand left the loop, the loop ends |
 | Before the start, after the end | Silence before the start. At the end, the track pauses |
