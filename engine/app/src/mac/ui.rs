@@ -6,8 +6,9 @@ use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::Key;
 use deck_app::helpers::{
     ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, Rect2, StartupArgs, TARGET_BLOCK_FRAMES,
-    Timeline, describe_decode_outcome, describe_open_problem, format_clock_probe_lines, format_diagnostics,
-    format_loop_info, format_time, parse_beats_inputs, smoke_track, steady_beats_for_track,
+    Timeline, describe_decode_outcome, describe_open_problem, effective_bpm_at, format_clock_probe_lines,
+    format_diagnostics, format_loop_info, format_tempo_info, format_tempo_percent, format_time, parse_beats_inputs,
+    smoke_track, steady_beats_for_track,
 };
 use deck_app::shape::Shape;
 use deck_core::{Beats, Engine, Loaded, Loop, Press, State, Track};
@@ -31,8 +32,11 @@ const DETAIL_WINDOW_SECS: f64 = 8.0;
 /// Target redraw interval (~60 Hz) with vsync disabled.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
+/// Switch to `true` once `deck-core` implements tempo and key lock (rules 40 to 54).
+const SMOKE_CHECK_TEMPO: bool = false;
+
 /// Hard watchdog limit for `--smoke` so CI never hangs.
-const SMOKE_TIMEOUT: Duration = Duration::from_secs(18);
+const SMOKE_TIMEOUT: Duration = if SMOKE_CHECK_TEMPO { Duration::from_secs(26) } else { Duration::from_secs(18) };
 
 /// Window background fill (dark theme regardless of macOS light/dark mode).
 const BG_PANEL: Color32 = Color32::from_rgb(20, 22, 26);
@@ -70,6 +74,18 @@ impl DeckController {
 
     pub fn quantize(&self) -> bool {
         self.input.quantize()
+    }
+
+    pub fn key_lock(&self) -> bool {
+        self.input.key_lock()
+    }
+
+    pub fn tempo(&self) -> f64 {
+        self.input.tempo()
+    }
+
+    pub fn tempo_tenths(&self) -> i32 {
+        self.input.tempo_tenths()
     }
 
     pub fn replace_remote(&mut self, remote: Remote) {
@@ -255,6 +271,12 @@ enum SmokeStage {
         end: f64,
         since: Instant,
     },
+    TempoWaitActive(Instant),
+    TempoRun5s {
+        t0: Nanos,
+        pos0: f64,
+        since: Instant,
+    },
     Done,
 }
 
@@ -284,7 +306,8 @@ impl SmokeRunner {
     }
 
     fn all_passed(&self) -> bool {
-        self.failed.is_none() && self.checks.len() >= 12 && self.checks.iter().all(|(_, ok, _)| *ok)
+        let required = if SMOKE_CHECK_TEMPO { 14 } else { 12 };
+        self.failed.is_none() && self.checks.len() >= required && self.checks.iter().all(|(_, ok, _)| *ok)
     }
 
     fn format_report(&self, diag_line: &str, probe: &ClockProbe, timeline_text: &str) -> String {
@@ -475,10 +498,13 @@ impl TestWindowApp {
         self.offsets.carry_over(&self.last_raw_report);
         self.last_raw_report = Report::default();
         let overloads = self.audio.as_ref().map_or_else(|| Arc::new(OverloadLog::new()), AudioOutput::overloads_log);
-        let quantize_was_on = self.controller.borrow().quantize();
+        let (quantize_was_on, key_lock_was_on, tempo_was, tempo_tenths) = {
+            let ctrl = self.controller.borrow();
+            (ctrl.quantize(), ctrl.key_lock(), ctrl.tempo(), ctrl.tempo_tenths())
+        };
 
         let rate = crate::mac::audio::initial_sample_rate();
-        let (remote, player) = deck_live::connect(Engine::new(rate), rate);
+        let (remote, player) = deck_live::connect(deck_app::make_engine(rate), rate);
         self.controller.borrow_mut().replace_remote(remote);
         self.expected_track_id = 0;
 
@@ -488,6 +514,12 @@ impl TestWindowApp {
         let now = clock::now_nanos();
         if quantize_was_on {
             self.controller.borrow_mut().send_press(Press::Quantize(true), now);
+        }
+        if key_lock_was_on {
+            self.controller.borrow_mut().send_press(Press::KeyLock(true), now);
+        }
+        if tempo_tenths != 0 {
+            self.controller.borrow_mut().send_press(Press::Tempo(tempo_was), now);
         }
         if let Some(loaded) = &self.track {
             let req = Loaded { track: loaded.track.another(), beats: Arc::clone(&loaded.beats) };
@@ -1014,6 +1046,72 @@ impl TestWindowApp {
                             report.status.looping, report.status.mark, report.heard.state, report.heard.position
                         ),
                     );
+                    if SMOKE_CHECK_TEMPO {
+                        // Turn key lock on and step tempo to +4.0% (+1% four times).
+                        let mut ctrl = self.controller.borrow_mut();
+                        let t = clock::now_nanos();
+                        ctrl.handle_key_event(Key::K, true, t);
+                        ctrl.handle_key_event(Key::K, false, t + 10_000);
+                        for step in 0..4u64 {
+                            let at = t + (step + 1) * 100_000;
+                            ctrl.handle_key_event(Key::TempoUpBig, true, at);
+                            ctrl.handle_key_event(Key::TempoUpBig, false, at + 10_000);
+                        }
+                        smoke.stage = SmokeStage::TempoWaitActive(Instant::now());
+                    } else {
+                        let timeline_text = self.timeline.format(&overloads);
+                        let text = smoke.format_report(&diag_line, &probe, &timeline_text);
+                        print!("{text}");
+                        if let Err(err) = std::fs::write(smoke.folder.join("numbers.txt"), text) {
+                            *self.smoke_exit_error.borrow_mut() = Some(format!("Could not write numbers.txt: {err}"));
+                        } else if !smoke.all_passed() {
+                            let failed_names: Vec<&str> =
+                                smoke.checks.iter().filter(|(_, ok, _)| !*ok).map(|(n, _, _)| n.as_str()).collect();
+                            *self.smoke_exit_error.borrow_mut() =
+                                Some(format!("smoke checks failed: {}", failed_names.join(", ")));
+                        }
+                        smoke.stage = SmokeStage::Done;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+            SmokeStage::TempoWaitActive(since) => {
+                let active = report.status.key_lock
+                    && (report.status.tempo - 0.04).abs() < 1e-6
+                    && (report.status.speed - 1.04).abs() < 1e-4;
+                if active || since.elapsed() >= Duration::from_millis(800) {
+                    smoke.record(
+                        "check tempo and key lock",
+                        active,
+                        format!(
+                            "tempo={:.4}, speed={:.4}, key_lock={}",
+                            report.status.tempo, report.status.speed, report.status.key_lock
+                        ),
+                    );
+                    smoke.stage =
+                        SmokeStage::TempoRun5s { t0: now, pos0: report.heard.position, since: Instant::now() };
+                }
+            }
+            SmokeStage::TempoRun5s { t0, pos0, since } => {
+                if now.saturating_sub(t0) >= 5_000_000_000 || since.elapsed() >= Duration::from_secs(6) {
+                    let elapsed_s = now.saturating_sub(t0) as f64 / 1_000_000_000.0;
+                    let expected_s = elapsed_s * 1.04;
+                    let moved_s = (report.heard.position - pos0) / rate_f;
+                    let diff_ms = ((moved_s - expected_s) * 1000.0).abs();
+                    let ok = report.heard.state == State::Playing
+                        && report.status.key_lock
+                        && (report.status.tempo - 0.04).abs() < 1e-6
+                        && diff_ms <= 50.0;
+                    smoke.record(
+                        "check tempo 5s position",
+                        ok,
+                        format!(
+                            "moved {:.1} ms vs expected {:.1} ms in {:.1} ms, diff {diff_ms:.1} ms",
+                            moved_s * 1000.0,
+                            expected_s * 1000.0,
+                            elapsed_s * 1000.0
+                        ),
+                    );
                     let timeline_text = self.timeline.format(&overloads);
                     let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
@@ -1142,6 +1240,14 @@ impl eframe::App for TestWindowApp {
                 ui.label(egui::RichText::new(title).size(22.0).strong().color(Color32::from_rgb(245, 247, 250)));
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let kl_text = if report.status.key_lock { "Key lock: On" } else { "Key lock: Off" };
+                    let kl_color = if report.status.key_lock {
+                        Color32::from_rgb(125, 200, 245)
+                    } else {
+                        Color32::from_rgb(180, 186, 198)
+                    };
+                    ui.label(egui::RichText::new(kl_text).size(15.0).color(kl_color));
+                    ui.separator();
                     let q_text = if report.status.quantize { "Quantize: On" } else { "Quantize: Off" };
                     let q_color = if report.status.quantize {
                         Color32::from_rgb(130, 220, 155)
@@ -1194,21 +1300,35 @@ impl eframe::App for TestWindowApp {
                 }
             });
 
-            // Loop length line in beats and milliseconds (always present so layout does not jump).
-            let loop_line = match &self.track {
-                Some(loaded) => {
-                    format_loop_info(report.status.mark, report.status.looping, loaded.track.rate(), &loaded.beats)
-                }
-                None => "Loop: off".into(),
-            };
-            let loop_color = if report.status.looping.is_some() {
-                Color32::from_rgb(105, 230, 170)
-            } else if report.status.mark.is_some() {
-                Color32::from_rgb(165, 220, 195)
-            } else {
-                Color32::from_rgb(155, 162, 174)
-            };
-            ui.label(egui::RichText::new(loop_line).size(14.0).monospace().color(loop_color));
+            // Loop length line + tempo / BPM / key lock readout (always present so layout does not jump).
+            ui.horizontal(|ui| {
+                let loop_line = match &self.track {
+                    Some(loaded) => {
+                        format_loop_info(report.status.mark, report.status.looping, loaded.track.rate(), &loaded.beats)
+                    }
+                    None => "Loop: off".into(),
+                };
+                let loop_color = if report.status.looping.is_some() {
+                    Color32::from_rgb(105, 230, 170)
+                } else if report.status.mark.is_some() {
+                    Color32::from_rgb(165, 220, 195)
+                } else {
+                    Color32::from_rgb(155, 162, 174)
+                };
+                ui.label(egui::RichText::new(loop_line).size(14.0).monospace().color(loop_color));
+
+                ui.separator();
+                let bpm_at_playhead = self.track.as_ref().and_then(|loaded| {
+                    effective_bpm_at(report.heard.position, loaded.track.rate(), report.status.tempo, &loaded.beats)
+                });
+                let tempo_line = format_tempo_info(report.status.tempo, report.status.key_lock, bpm_at_playhead);
+                let tempo_color = if report.status.tempo.abs() > 1e-6 || report.status.key_lock {
+                    Color32::from_rgb(160, 215, 250)
+                } else {
+                    Color32::from_rgb(195, 202, 212)
+                };
+                ui.label(egui::RichText::new(tempo_line).size(14.0).monospace().color(tempo_color));
+            });
 
             // Error or status banner.
             if let Some(reason) = self.audio.as_ref().and_then(AudioOutput::unavailable_reason) {
@@ -1275,6 +1395,38 @@ impl eframe::App for TestWindowApp {
                     egui::Button::new(egui::RichText::new(q_label).size(15.0)).min_size(Vec2::new(148.0, 36.0));
                 let q_resp = ui.add(q_btn);
                 rects.quantize = Some(rect_to_rect2(q_resp.rect));
+            });
+
+            // Tempo and key lock buttons (also act on mouse down via winit).
+            ui.horizontal(|ui| {
+                let dn_big =
+                    egui::Button::new(egui::RichText::new("-1% (Shift+Down)").size(14.0)).min_size(Vec2::new(120.0, 32.0));
+                rects.tempo_down_big = Some(rect_to_rect2(ui.add(dn_big).rect));
+
+                let dn_small =
+                    egui::Button::new(egui::RichText::new("-0.1% (Down)").size(14.0)).min_size(Vec2::new(105.0, 32.0));
+                rects.tempo_down = Some(rect_to_rect2(ui.add(dn_small).rect));
+
+                let reset_label = format!("{} -> 0% (R)", format_tempo_percent(report.status.tempo));
+                let reset_btn =
+                    egui::Button::new(egui::RichText::new(reset_label).size(14.0)).min_size(Vec2::new(115.0, 32.0));
+                rects.tempo_reset = Some(rect_to_rect2(ui.add(reset_btn).rect));
+
+                let up_small =
+                    egui::Button::new(egui::RichText::new("+0.1% (Up)").size(14.0)).min_size(Vec2::new(95.0, 32.0));
+                rects.tempo_up = Some(rect_to_rect2(ui.add(up_small).rect));
+
+                let up_big =
+                    egui::Button::new(egui::RichText::new("+1% (Shift+Up)").size(14.0)).min_size(Vec2::new(110.0, 32.0));
+                rects.tempo_up_big = Some(rect_to_rect2(ui.add(up_big).rect));
+
+                let kl_label = if report.status.key_lock { "Key lock: On (K)" } else { "Key lock: Off (K)" };
+                let mut kl_btn =
+                    egui::Button::new(egui::RichText::new(kl_label).size(14.0)).min_size(Vec2::new(135.0, 32.0));
+                if report.status.key_lock {
+                    kl_btn = kl_btn.fill(Color32::from_rgb(30, 62, 86));
+                }
+                rects.key_lock = Some(rect_to_rect2(ui.add(kl_btn).rect));
             });
             self.controller.borrow_mut().set_button_rects(rects);
 
