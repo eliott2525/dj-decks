@@ -30,7 +30,8 @@ pub struct Wheel {
     /// From 0.5 to 50: a value outside counts as the nearest one inside, and
     /// one that isn't a number as the one of [`Wheel::TRACKPAD`].
     pub gap: f64,
-    /// The sound follows the average of the path over this time (rule 57). From 0 to 50, like `gap`.
+    /// The sound follows the average of the path over this time, in which the middle counts most (rule 57). From 0 to 50,
+    /// like `gap`.
     pub smooth: f64,
 }
 
@@ -45,6 +46,16 @@ impl Default for Wheel {
     fn default() -> Wheel {
         Wheel::TRACKPAD
     }
+}
+
+/// A way from 0 to 1 without a corner, for `x` from 0 to 1. Below it is 0 and above it is 1.
+///
+/// Its slope is `30 x² (1 - x)²`. The slope and its own rate of change are 0 at both ends. The hand on the wheel needs it
+/// three times: for the average of its path, for touch and release, and for the volume (rules 57, 59 and 61).
+#[inline]
+pub fn soft(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * x * (10.0 + x * (6.0 * x - 15.0))
 }
 
 /// How long the deck's own speed takes to get to 0 when the hand comes, in milliseconds (rule 59).
@@ -70,10 +81,6 @@ pub const HAND_SILENT: f64 = 16.0;
 #[inline]
 pub fn hand_volume(speed: f64) -> f64 {
     let speed = speed.abs();
-    let soft = |t: f64| {
-        let t = t.clamp(0.0, 1.0);
-        t * t * t * (10.0 + t * (6.0 * t - 15.0))
-    };
     if speed <= HAND_FAST {
         soft(speed / HAND_SLOW)
     } else if speed < HAND_SILENT {

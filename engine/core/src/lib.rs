@@ -44,7 +44,7 @@ pub use deck::{Deck, Loop, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
 pub use fade::{LOOP_MS, LOOP_SHORT_MS, blend, blend_at, rise};
 pub use hand::{
-    GONE_MAX, HAND_FAST, HAND_ROOM, HAND_SILENT, HAND_SLOW, Hand, RELEASE_MS, TOUCH_MS, Wheel, hand_volume,
+    GONE_MAX, HAND_FAST, HAND_ROOM, HAND_SILENT, HAND_SLOW, Hand, RELEASE_MS, TOUCH_MS, Wheel, hand_volume, soft,
 };
 pub use press::{HEARD_MAX, Loaded, Press, Stamped, TEMPO_MAX, TEMPO_MS};
 pub use stretch::{KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, MakeStretch, Stretch};
