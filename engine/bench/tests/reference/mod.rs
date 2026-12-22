@@ -662,7 +662,7 @@ impl Deck for Reference {
             cue: self.cue,
             quantize: self.quantize,
             tempo: 0.0,
-            speed: 1.0,
+            speed: if self.going.is_some_and(|going| going.path.is_some()) { 1.0 } else { 0.0 },
             key_lock: false,
             hand: false,
             mark: self.mark.map(|mark| mark.start),

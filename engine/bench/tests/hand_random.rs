@@ -407,8 +407,9 @@ on_both_hand_decks! {
 
 /// Scratches like a person does them: up to 6 turns a second and twice the normal speed, and at rest when they let go.
 fn a_hand_that_moves_like_a_real_one_never_clicks(make: Make) {
-    // By the rules, a wheel stays below -90 dB. A trackpad comes to -78 dB at the turns of the quickest hands.
-    let most = |wheel| if wheel == Wheel::JOG { -80.0 } else { -76.0 };
+    // By the rules, a wheel stays below -90 dB. A trackpad comes to -75.7 dB, 6 ms after a hand lets go that has just
+    // stopped: the deck starts again while the end of the movement is still heard.
+    let most = |wheel| if wheel == Wheel::JOG { -80.0 } else { -75.0 };
     let track = soft_low_notes(R, 200_000, 0);
     for seed in 0..12 {
         let mut dice = Dice(seed);
