@@ -54,7 +54,8 @@ pub struct Status {
     pub state: State,
     /// How many tracks were put on the deck so far. 0 before the first.
     pub track: u64,
-    /// The track frame that belongs to `frame`. Between 0 and the length of the track.
+    /// The track frame that belongs to `frame`. Between 0 and the length of the track. While a start rises or waits for
+    /// the decoder, it is the starting point (rules 11 and 24 of `engine/SPEC.md`).
     pub position: f64,
     /// The cue point, in track frames.
     pub cue: u64,

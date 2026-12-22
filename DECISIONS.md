@@ -30,6 +30,11 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-21 | Before each step of the engine, up to three models from different companies read how Mixxx and OpenDeck do it, and we write down what we take, adapt or leave. No code crosses over | They already met these problems. But neither is right by default, and both are GPL while ours is MIT |
 | 2026-12-21 | Every change of the engine is also tested on an ARM Linux machine at GitHub | The Raspberry Pi 5 has the same kind of processor. Its real speed waits for a real one |
 | 2026-12-22 | A jump may add at most -80 dB above 3 kHz on our low notes. The second limit, 6 dB above the same track without a jump, now only counts for real music | On our low notes, no jump measures -129 dB, so the second limit asked for -123 dB and refused smooth blends that nobody can hear |
+| 2026-12-22 | What Play, Pause, Cue and loading do is written down as [26 exact rules](engine/SPEC.md), before any code | Builders and test writers never see each other's work, so they need the same words. Two reviewers found about 25 unclear points while they were still cheap to fix |
+| 2026-12-22 | A start rises during the 2 ms before the cue point, and a stop falls in 10 ms | The first kick keeps its attack, and a start in the middle of a note adds nothing above -90 dB. It costs 2 ms |
+| 2026-12-22 | Every press waits the same time: the card's delay, one block, and 3 ms. Pausing goes back to what you were hearing when you pressed | The hand gets used to a delay that is always the same. One that changes makes tight cueing impossible |
+| 2026-12-22 | A new track stops at its very beginning, not at its first sound | It is the simplest honest place to start. A CDJ can jump to the first sound (Auto Cue): we look at it again when the player reads prepared tracks |
+| 2026-12-22 | The engine in real time is a part of its own, `live`, between the window and the sound card | It can be tested with a pretend card and a pretend clock, without a Mac. The final player will use the same part |
 
 ## Still open
 

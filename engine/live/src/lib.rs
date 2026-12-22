@@ -84,7 +84,8 @@ impl<D: Deck> Player<D> {
 
 impl Remote {
     /// The owner pressed something at the moment `when`. Nothing is ever lost: when the queue is full, the press waits
-    /// here, in order, and goes with the next call of [`Remote::press`] or [`Remote::report`].
+    /// here, in order, and goes with the next call of [`Remote::press`] or [`Remote::report`]. Both also free the tracks that
+    /// came back, so a window that isn't drawn doesn't keep them.
     pub fn press(&mut self, press: Press, when: Nanos) {
         todo!()
     }

@@ -1,0 +1,31 @@
+# What the sound card's side must not use (rules 1 and 2 of the spec). The window's side doesn't need them either.
+disallowed-types = [
+    { path = "std::sync::Mutex", reason = "it can wait" },
+    { path = "std::sync::RwLock", reason = "it can wait" },
+    { path = "std::sync::Condvar", reason = "it can wait" },
+    { path = "std::sync::LazyLock", reason = "calculate tables in `connect`" },
+    { path = "std::cell::LazyCell", reason = "calculate tables in `connect`" },
+    { path = "std::fs::File", reason = "a file can wait" },
+]
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "it asks the system" },
+    { path = "std::thread::sleep", reason = "it waits" },
+    { path = "std::thread::park", reason = "it waits" },
+    { path = "std::sync::Barrier::wait", reason = "it waits" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "it waits" },
+    { path = "std::sync::Once::call_once", reason = "calculate tables in `connect`" },
+    { path = "std::sync::OnceLock::get_or_init", reason = "calculate tables in `connect`" },
+    { path = "std::cell::OnceCell::get_or_init", reason = "calculate tables in `connect`" },
+    { path = "std::fs::read", reason = "a file can wait" },
+    { path = "std::fs::write", reason = "a file can wait" },
+    { path = "std::time::Instant::now", reason = "use the clock that `fill` is given" },
+    { path = "std::time::SystemTime::now", reason = "use the clock that `fill` is given" },
+]
+disallowed-macros = [
+    { path = "std::print", reason = "it asks the system" },
+    { path = "std::println", reason = "it asks the system" },
+    { path = "std::eprint", reason = "it asks the system" },
+    { path = "std::eprintln", reason = "it asks the system" },
+    { path = "std::dbg", reason = "it asks the system" },
+    { path = "std::thread_local", reason = "calculate tables in `connect`" },
+]
