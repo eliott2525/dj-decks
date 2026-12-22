@@ -92,7 +92,8 @@ fn decoder_progress_mid_fade_under_hand_must_not_click() {
 
 /// SPEC.md rules 64 and 24: at the same sample rate (44.1 kHz file on 44.1 kHz card), scratching at 4x uses a
 /// multi-tap downsampling filter that reaches past the current frame. Approaching the decoded edge must fade out
-/// before the filter reads undecoded zeros, without clicking above -80 dB.
+/// before the filter reads undecoded zeros, without clicking above -80 dB. The hand moves at normal speed first, and then
+/// takes 12 ms to get to 7.5 times: the spec only asks for hands that take at least that long, because a real one has weight.
 #[test]
 fn fast_scratch_approaching_decoded_edge_same_rate_must_not_click() {
     let full = low_notes_vec(RATE, RATE as usize * 3);
@@ -112,12 +113,20 @@ fn fast_scratch_approaching_decoded_edge_same_rate_must_not_click() {
         sound.extend_from_slice(&buf);
     }
 
-    // Scratch forward smoothly at 7.5x past `first_decoded` while decoding is paused at `first_decoded`.
+    // Scratch forward smoothly past `first_decoded` while decoding is paused at `first_decoded`: 100 ms at 1x, 12 ms to
+    // get to 7.5x along the curve of `core::soft`, and then 7.5x.
+    let faster = 0.012 * f64::from(RATE);
+    let way = |k: u64| {
+        let after = k.saturating_sub(4410) as f64;
+        let x = (after / faster).min(1.0);
+        let more = faster * (2.5 * x.powi(4) - 3.0 * x.powi(5) + x.powi(6)) + (after - faster).max(0.0);
+        k as f64 + 6.5 * more
+    };
     let t0 = deck.status().frame;
     let step = 352u64;
     for k in 0..=40u64 {
         let at = t0 + k * step;
-        let gone = 7.5 * (k * step) as f64 / f64::from(RATE);
+        let gone = way(k * step) / f64::from(RATE);
         deck.hand(Hand { touch: 1, at, gone, on: true }).unwrap();
     }
     let start_check = sound.len();
@@ -125,6 +134,7 @@ fn fast_scratch_approaching_decoded_edge_same_rate_must_not_click() {
         deck.render(&mut buf);
         sound.extend_from_slice(&buf);
     }
+    assert!(deck.status().position > first_decoded as f64, "the hand never came to the decoded edge");
 
     let c = measure::click(&sound[start_check..], RATE);
     assert!(

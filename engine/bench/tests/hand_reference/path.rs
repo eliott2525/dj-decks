@@ -108,6 +108,18 @@ impl Path {
         self.let_go.iter().map(one).sum()
     }
 
+    /// Another sound card, with `ratio` times as many output frames in a second. The times are counted from `now`.
+    pub fn other_rate(&mut self, now: u64, ratio: f64) {
+        let moved = |at: f64| now as f64 + (at - now as f64) * ratio;
+        self.points.iter_mut().for_each(|point| point.0 = moved(point.0));
+        for hand in &mut self.let_go {
+            *hand = LetGo { at: moved(hand.at), speed: hand.speed / ratio };
+        }
+        self.gap *= ratio;
+        self.smooth *= ratio;
+        self.rest *= ratio;
+    }
+
     /// As if no hand had ever been there.
     pub fn clear(&mut self) {
         let total = self.last();
