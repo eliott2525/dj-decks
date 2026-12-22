@@ -351,6 +351,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-audio",
+ "stretch-own",
  "winit",
 ]
 
@@ -361,6 +362,9 @@ dependencies = [
  "deck-core",
  "deck-decode",
  "serde_json",
+ "stretch-bungee",
+ "stretch-own",
+ "stretch-signalsmith",
 ]
 
 [[package]]

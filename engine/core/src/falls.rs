@@ -38,8 +38,8 @@ impl BlendWeight {
     }
 }
 
-/// A sound that was stopped and still falls (rules 5, 35 and 43). It is calculated block by block: a whole fall at once
-/// would make the block of the press slow.
+/// A sound that was stopped and still falls (rules 5, 29, 35 and 43). It is calculated block by block: a whole fall at
+/// once would make the block of the press slow.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Fall {
     /// Trajectory frozen when the fall began; later tempo moves do not touch it (rule 43).
@@ -51,9 +51,12 @@ pub(crate) struct Fall {
     pub weight: Option<BlendWeight>,
     /// Starting volume multiplier (1.0 normally, or `hand_volume(speed)` when a track is replaced under a hand).
     pub gain: f32,
+    /// When `Some((start_frame, len))`, the voice falls with `blend_at(frame - start_frame, len)[0]` instead of the
+    /// 10 ms stop curve (rule 29 when a way back lands past the end of the track).
+    pub blend_fall: Option<(u64, usize)>,
     pub rise_at: u64,
     pub underrun_fall: Option<u64>,
-    pub stop_at: u64,
+    pub stop_at: Option<u64>,
     /// The first output frame without sound.
     pub end: u64,
     /// It belongs to the track that is leaving, and not to the one on the deck.
@@ -146,7 +149,6 @@ pub(crate) struct FallCtx<'a> {
     pub frame: u64,
     pub rate: u32,
     pub start_frames: u64,
-    pub stop_frames: usize,
     pub rise_start: &'a [f32],
     pub rise_stop: &'a [f32],
     pub track: Option<&'a Loaded>,
@@ -248,7 +250,7 @@ impl Falls {
                 continue;
             };
             let rest = usize::try_from(fall.end.saturating_sub(ctx.frame)).unwrap_or(usize::MAX);
-            let n = rest.min(out.len()).min(ctx.stop_frames);
+            let n = rest.min(out.len()).min(self.scratch.len());
             self.make_fall(fall, n, ctx);
             if let Some(made) = self.scratch.get(..n) {
                 for (sum, one) in out.iter_mut().zip(made) {
@@ -278,7 +280,7 @@ impl Falls {
 
     /// Calculates the whole rest of a fall now, into the ring.
     fn finish_early(&mut self, fall: Fall, ctx: &mut FallCtx<'_>) {
-        let rest = usize::try_from(fall.end.saturating_sub(ctx.frame)).unwrap_or(usize::MAX).min(ctx.stop_frames);
+        let rest = usize::try_from(fall.end.saturating_sub(ctx.frame)).unwrap_or(usize::MAX).min(self.scratch.len());
         self.make_fall(fall, rest, ctx);
         if let Some(made) = self.scratch.get(..rest) {
             self.ring.add_at_head(made);
@@ -365,7 +367,17 @@ impl Falls {
             curve.get(from.saturating_add(i)).copied().unwrap_or(1.0)
         };
         for (i, sample) in buf.iter_mut().enumerate() {
-            let mut gain = fall.gain * at(ctx.rise_start, fall.rise_at, i) * (1.0 - at(ctx.rise_stop, fall.stop_at, i));
+            let mut gain = fall.gain * at(ctx.rise_start, fall.rise_at, i);
+            if let Some(stop_at) = fall.stop_at {
+                gain *= 1.0 - at(ctx.rise_stop, stop_at, i);
+            }
+            if let Some((bf_start, bf_len)) = fall.blend_fall {
+                let f = ctx.frame.saturating_add(i as u64);
+                if f >= bf_start {
+                    let idx = usize::try_from(f - bf_start).unwrap_or(usize::MAX);
+                    gain *= blend_at(idx, bf_len)[0];
+                }
+            }
             if let Some(fall_start) = fall.underrun_fall {
                 gain *= 1.0 - at(ctx.rise_stop, fall_start, i);
             }

@@ -124,7 +124,6 @@ impl Line {
 
     /// A steady speed-1.0 line passing through `pos` at `frame` (used for key lock natural reading).
     pub fn steady_one(frame: u64, pos: f64) -> Line {
-        let whole = pos.fract() == 0.0 && pos >= 0.0 && pos <= MAX_FRAMES as f64;
         Line {
             start_at: frame,
             start_pos: pos,
@@ -132,7 +131,7 @@ impl Line {
             anchor_pos: ExactPos::from_f64(pos),
             speed: 1.0,
             ramp: None,
-            exact_zero: whole,
+            exact_zero: false,
         }
     }
 
@@ -333,6 +332,34 @@ impl Line {
         let target_frame = self.first_frame_at_or_after(behind, end, start_frames, file_rate, card_rate);
         usize::try_from(target_frame.saturating_sub(n0)).unwrap_or(limit).min(limit)
     }
+
+    /// Number of frames in `0..=limit` from `n0` until the voice at `behind` on this line reaches `len`.
+    /// During the 2 ms of a start the position doesn't move yet (rule 11).
+    #[allow(clippy::too_many_arguments)]
+    pub fn frames_until_end(
+        &self,
+        behind: u64,
+        n0: u64,
+        start_frames: u64,
+        file_rate: u32,
+        card_rate: u32,
+        len: u64,
+        limit: usize,
+    ) -> usize {
+        let rise_end = self.start_at.saturating_add(start_frames).min(self.anchor_frame);
+        let len_f = len as f64;
+        if n0 >= rise_end {
+            return self.frames_until(behind, n0, start_frames, file_rate, card_rate, len_f, limit);
+        }
+        if self.start_pos - behind as f64 >= len_f {
+            return 0;
+        }
+        let rest = usize::try_from(rise_end - n0).unwrap_or(usize::MAX);
+        if rest >= limit {
+            return limit;
+        }
+        rest + self.frames_until(behind, rise_end, start_frames, file_rate, card_rate, len_f, limit - rest)
+    }
 }
 
 /// Fixed 8-step local refinement for `first_frame_at_or_after` around a linear estimate.
@@ -364,6 +391,8 @@ pub(crate) struct Playhead {
     pub lap: u64,
     /// Active single-voice behind offset (`base_behind + O(lap)`).
     pub behind: u64,
+    /// Output frame from which the current position voice has been active, for rule 13 after track end.
+    pub voice_since: u64,
     /// Unique id of the current loop playback session (`0` when no loop is on).
     pub loop_id: u32,
     /// Currently running two-voice blend, if any.
@@ -380,6 +409,7 @@ impl Playhead {
             base_behind: 0,
             lap: 0,
             behind: 0,
+            voice_since: start_at,
             loop_id,
             blend: None,
             pending_exit: None,
@@ -394,6 +424,11 @@ impl Playhead {
     #[inline]
     pub fn start_pos(&self) -> f64 {
         self.line.start_pos
+    }
+
+    /// Straight-line `base_behind` for future laps of the current loop (accounts for a pending `rebase_on_end`).
+    pub fn future_base_behind(&self) -> u64 {
+        if self.blend.is_some_and(|b| b.rebase_on_end) { self.target_behind() } else { self.base_behind }
     }
 
     /// Starts counting laps from 0 on the currently targeted reading line (rules 30 and 37).
@@ -430,7 +465,11 @@ impl Playhead {
             && frame >= b.end_frame()
         {
             self.behind = b.new_behind;
-            if b.loop_id != 0 && b.loop_id == self.loop_id {
+            self.voice_since = b.end_frame();
+            if b.rebase_on_end {
+                self.base_behind = b.new_behind;
+                self.lap = 0;
+            } else if b.loop_id != 0 && b.loop_id == self.loop_id {
                 self.lap = b.new_lap;
             }
             self.blend = None;
@@ -529,12 +568,26 @@ impl Playhead {
         self.behind
     }
 
-    /// Smallest behind offset among voices currently being read (the voice closest to the end of the decoded part).
-    pub fn leading_behind(&self) -> u64 {
-        match self.blend {
-            Some(b) => b.old_behind.min(b.new_behind),
-            None => self.behind,
-        }
+    /// Behind offset of the voice that could run out of decoded audio first (rules 24, 37 and 53).
+    /// An outgoing blend voice that finishes before reaching `decoded - reach` will not underrun.
+    #[allow(clippy::too_many_arguments)]
+    pub fn underrun_behind(
+        &self,
+        now: u64,
+        start_frames: u64,
+        file_rate: u32,
+        card_rate: u32,
+        sinc: &SincTable,
+        extra_reach: f64,
+        decoded: u64,
+    ) -> u64 {
+        let Some(b) = self.blend else {
+            return self.behind;
+        };
+        let max_speed = self.line.max_speed_from(now);
+        let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, self.line.exact_zero) as f64 + extra_reach;
+        let old_at_end = self.line.pos_minus(b.old_behind, b.end_frame(), start_frames, file_rate, card_rate);
+        if old_at_end > decoded as f64 - reach { b.old_behind.min(b.new_behind) } else { b.new_behind }
     }
 
     /// First output frame `>= self.line.start_at` where the loop's straight place reaches `target_pos` (rules 30 and 46).
@@ -555,19 +608,7 @@ impl Playhead {
         len: u64,
         limit: usize,
     ) -> usize {
-        let rise_end = self.line.start_at.saturating_add(start_frames);
-        let len_f = len as f64;
-        if n0 >= rise_end {
-            return self.line.frames_until(behind, n0, start_frames, file_rate, card_rate, len_f, limit);
-        }
-        if self.line.start_pos - behind as f64 >= len_f {
-            return 0;
-        }
-        let rest = usize::try_from(rise_end - n0).unwrap_or(usize::MAX);
-        if rest >= limit {
-            return limit;
-        }
-        rest + self.line.frames_until(behind, rise_end, start_frames, file_rate, card_rate, len_f, limit - rest)
+        self.line.frames_until_end(behind, n0, start_frames, file_rate, card_rate, len, limit)
     }
 
     /// Number of frames in `0..=limit` from `n0` until the voice at `behind` has only one fall left in the decoded part.
