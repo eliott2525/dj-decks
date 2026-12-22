@@ -1,6 +1,8 @@
 //! What the `play_` tests share: scripts, tracks, and a way to run each test on both decks.
 
 use super::Reference;
+use super::compare::Right;
+use super::machines::{self, Machine};
 use deck_bench::run::{Blocks, Recording, Script, run, run_with};
 use deck_bench::tracks;
 use deck_core::{Beats, Deck, Engine, Frame, LOOP_MS, Loaded, Loop, Press, SILENCE, Stamped, State, Status, Track};
@@ -16,6 +18,38 @@ pub fn reference(rate: u32) -> Box<dyn Deck> {
 
 pub fn engine(rate: u32) -> Box<dyn Deck> {
     Box::new(Engine::new(rate))
+}
+
+/// The real deck with one of the grain machines of the tests.
+pub fn engine_with(rate: u32, machine: Machine) -> Box<dyn Deck> {
+    Box::new(Engine::with_key_lock(rate, Some(machine.make())))
+}
+
+/// Plays a script on the deck and on the reference deck, one frame at a time, and compares all of it up to where the
+/// reference deck has a doubt. Returns the sound, and how much of it was compared, from 0 to 1.
+#[track_caller]
+pub fn agrees(
+    make: impl Fn(u32) -> Box<dyn Deck>,
+    machine: Option<Machine>,
+    rate: u32,
+    script: &Script,
+) -> (Vec<Frame>, f64) {
+    let mut right = Reference::new(rate);
+    right.loose = machine.map_or(f64::INFINITY, Machine::loose);
+    let recording = run(&mut right, script, &Blocks::Same(1));
+    let right = Right::new(&right, recording);
+    machines::listen(0);
+    let got = run(&mut *make(rate), script, &Blocks::Same(1));
+    assert_eq!(machines::broken(), None, "{script:?}");
+    if let Err(wrong) = right.check(&got, false) {
+        let presses: Vec<_> = script.presses.iter().map(|s| (s.at, s.heard, short(&s.press))).collect();
+        panic!("{wrong}\nat rate {rate}: {presses:?}");
+    }
+    (got.sound, right.until as f64 / script.frames as f64)
+}
+
+fn short(press: &Press) -> String {
+    if let Press::Load(loaded) = press { format!("Load({:?})", loaded.track.len()) } else { format!("{press:?}") }
 }
 
 /// Runs each test on the reference deck and on the real one: `reference_deck::name` and `real_deck::name`.
