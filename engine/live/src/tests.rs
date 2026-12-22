@@ -222,3 +222,207 @@ fn future_press_is_clamped_to_now_and_never_blocks_following_press() {
     assert_eq!(status.state, State::Paused);
     assert_eq!(status.position, (2640 - CARD_LATENCY - 96) as f64);
 }
+
+fn fill_timed<D: Deck>(player: &mut Player<D>, out: &mut [Frame], start: Nanos, leaves: Option<Nanos>, took: Nanos) {
+    let calls = std::cell::Cell::new(0u32);
+    player.fill(out, leaves, || {
+        let n = calls.get();
+        calls.set(n + 1);
+        if n == 0 { start } else { start.saturating_add(took) }
+    });
+}
+
+#[test]
+fn one_hole_counts_once_when_slow_or_late_block_causes_a_skip() {
+    let block_ns = 5_000_000u64;
+    let mut out = [SILENCE; BLOCK];
+
+    // 1. Slow block (7 ms on a 5 ms block, also finishes after leaves) causes a 1-block skip -> still 1!
+    let (mut remote, mut player, _) = spy_card();
+    for i in 0..30u64 {
+        let skipped = u64::from(i > 10);
+        let asked = (i + skipped) * block_ns;
+        let took = if i == 10 { 7_000_000 } else { 200_000 };
+        fill_timed(&mut player, &mut out, asked, Some(asked + block_ns), took);
+    }
+    assert_eq!(remote.report(31 * block_ns).late_blocks, 1);
+
+    // 2. Thread wakes 4.8 ms late (ready 0.3 ms after leaves) and causes a 1-block skip -> still 1!
+    let (mut remote, mut player, _) = spy_card();
+    for i in 0..30u64 {
+        let skipped = u64::from(i > 10);
+        let asked = (i + skipped) * block_ns;
+        let wake_late = if i == 10 { 4_800_000 } else { 0 };
+        fill_timed(&mut player, &mut out, asked + wake_late, Some(asked + block_ns), 500_000);
+    }
+    assert_eq!(remote.report(31 * block_ns).late_blocks, 1);
+
+    // 3. Very slow block (17 ms) causes a 3-block (15 ms) skip -> total 3 (1 from slow block + 2 remaining skipped).
+    let (mut remote, mut player, _) = spy_card();
+    for i in 0..30u64 {
+        let skipped = if i > 10 { 3 } else { 0 };
+        let asked = (i + skipped) * block_ns;
+        let took = if i == 10 { 17_000_000 } else { 200_000 };
+        fill_timed(&mut player, &mut out, asked, Some(asked + block_ns), took);
+    }
+    assert_eq!(remote.report(33 * block_ns).late_blocks, 3);
+
+    // 4. Thread wakes 5.2 ms late (past its own trusted leave time) without a skip -> counted once!
+    let (mut remote, mut player, _) = spy_card();
+    for i in 0..20u64 {
+        let asked = i * block_ns;
+        let wake_late = if i == 10 { 5_200_000 } else { 0 };
+        fill_timed(&mut player, &mut out, asked + wake_late, Some(asked + block_ns), 200_000);
+    }
+    assert_eq!(remote.report(20 * block_ns).late_blocks, 1);
+}
+
+#[test]
+fn multi_block_skip_counts_blocks_and_sleep_over_two_seconds_counts_nothing() {
+    let block_ns = 5_000_000u64;
+    let mut out = [SILENCE; BLOCK];
+    let (mut remote, mut player, _) = spy_card();
+    let mut now = 1_000_000_000u64;
+
+    for _ in 0..10 {
+        fill_timed(&mut player, &mut out, now, Some(now + block_ns), 100_000);
+        now += block_ns;
+    }
+    // 3-block skip (15 ms) -> +3.
+    now += 3 * block_ns;
+    for _ in 0..10 {
+        fill_timed(&mut player, &mut out, now, Some(now + block_ns), 100_000);
+        now += block_ns;
+    }
+    assert_eq!(remote.report(now).late_blocks, 3);
+
+    // 2.1 s computer sleep (> 2 s) -> +0.
+    now += 2_100_000_000;
+    for _ in 0..10 {
+        fill_timed(&mut player, &mut out, now, Some(now + block_ns), 100_000);
+        now += block_ns;
+    }
+    assert_eq!(remote.report(now).late_blocks, 3);
+
+    // 60 s computer sleep -> +0.
+    now += 60_000_000_000;
+    for _ in 0..10 {
+        fill_timed(&mut player, &mut out, now, Some(now + block_ns), 100_000);
+        now += block_ns;
+    }
+    assert_eq!(remote.report(now).late_blocks, 3);
+
+    // 1.9 s stall (<= 2 s, 380 blocks of 5 ms) -> +380.
+    now += 1_900_000_000;
+    for _ in 0..10 {
+        fill_timed(&mut player, &mut out, now, Some(now + block_ns), 100_000);
+        now += block_ns;
+    }
+    assert_eq!(remote.report(now).late_blocks, 383);
+}
+
+#[test]
+fn thirty_minutes_with_occasional_wrong_timestamps_has_zero_late_blocks() {
+    let block_ns = 5_000_000u64;
+    let blocks = 30 * 60 * 200u64; // 30 minutes of 5 ms blocks
+    let mut out = [SILENCE; BLOCK];
+    let (mut remote, mut player, _) = spy_card();
+    let mut now = 10_000_000_000u64;
+
+    for i in 0..blocks {
+        let leaves = match i % 2000 {
+            500 => now - 10_000,             // before now
+            1000 => now + 600_000_000,       // > 0.5 s ahead
+            1500..=1502 => now + 80_000_000, // 3 agreeing outliers
+            _ => now + 10_000_000,
+        };
+        fill_timed(&mut player, &mut out, now, Some(leaves), 100_000);
+        now += block_ns;
+    }
+    assert_eq!(remote.report(now).late_blocks, 0);
+}
+
+#[test]
+fn thirty_minutes_with_drifting_clock_has_zero_late_blocks() {
+    for factor in [1.0002_f64, 0.9998_f64] {
+        let step_ns = 5_000_000.0 * factor;
+        let blocks = 30 * 60 * 200u64;
+        let mut out = [SILENCE; BLOCK];
+        let (mut remote, mut player, _) = spy_card();
+        let mut t = 1_000_000_000.0f64;
+
+        for _ in 0..blocks {
+            let now = t.round() as u64;
+            fill_timed(&mut player, &mut out, now, Some(now + 10_000_000), 100_000);
+            t += step_ns;
+        }
+        assert_eq!(remote.report(t.round() as u64).late_blocks, 0, "drift {factor}");
+    }
+}
+
+#[test]
+fn new_delay_after_headphone_change_has_zero_late_blocks() {
+    let block_ns = 5_000_000u64;
+    let blocks = 30 * 60 * 200u64;
+    let mut out = [SILENCE; BLOCK];
+    let (mut remote, mut player, _) = spy_card();
+    let mut now = 1_000_000_000u64;
+
+    for i in 0..blocks {
+        // Switch from 10 ms wired to 200 ms Bluetooth at minute 10 (without set_rate),
+        // then switch again via set_rate at minute 20 back to 10 ms wired.
+        if i == 20 * 60 * 200 {
+            player.set_rate(RATE);
+        }
+        let delay = if (10 * 60 * 200..20 * 60 * 200).contains(&i) { 200_000_000 } else { 10_000_000 };
+        fill_timed(&mut player, &mut out, now, Some(now + delay), 100_000);
+        now += block_ns;
+    }
+    assert_eq!(remote.report(now).late_blocks, 0);
+}
+
+#[test]
+fn first_block_without_time_and_changing_block_sizes_have_zero_late_blocks() {
+    let sizes = [1usize, 64, 127, 240, 512, 1024, 2206];
+    let mut buf = [SILENCE; 2206];
+    let (mut remote, mut player, _) = spy_card();
+    let total_frames = 30 * 60 * u64::from(RATE);
+    let mut frame = 0u64;
+    let mut idx = 0usize;
+
+    while frame < total_frames {
+        let size = sizes[idx % sizes.len()];
+        let now = 1_000_000_000 + ns(frame);
+        let leaves = if idx == 0 { None } else { Some(now + 20_000_000) };
+        // Keep work shorter than the block duration (even for 1-frame blocks = 20.8 us).
+        fill_timed(&mut player, &mut buf[..size], now, leaves, 5_000);
+        frame += size as u64;
+        idx += 1;
+    }
+    assert_eq!(remote.report(1_000_000_000 + ns(frame)).late_blocks, 0);
+}
+
+#[test]
+fn thirty_minutes_on_bluetooth_has_zero_late_blocks() {
+    let mut buf = [SILENCE; 512];
+    let (mut remote, mut player, _) = spy_card();
+    let real_ns = 1e9 / (f64::from(RATE) * 1.0003);
+    let delay_ns = 200_000_000u64;
+    let total_frames = 30 * 60 * u64::from(RATE);
+    let mut frame = 0u64;
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+
+    while frame < total_frames {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        let size = 256 + (rng % 257) as usize;
+        let jitter = (rng >> 16) % 40_001;
+        let true_leaves = 1_000_000_000 + (frame as f64 * real_ns) as u64;
+        let now = true_leaves - delay_ns;
+        let leaves = true_leaves + jitter - 20_000;
+        fill_timed(&mut player, &mut buf[..size], now, Some(leaves), 10_000);
+        frame += size as u64;
+    }
+    assert_eq!(remote.report(1_000_000_000 + (frame as f64 * real_ns) as u64).late_blocks, 0);
+}
