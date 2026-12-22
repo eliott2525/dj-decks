@@ -20,6 +20,15 @@ def run_cmd(cmd: list[str], check: bool = True, **kwargs) -> subprocess.Complete
 
 def setup_pulseaudio(rate: int) -> str:
     """Start PulseAudio with a virtual null sink at the requested rate and route ALSA default to it."""
+    pulse_cfg = Path.home() / ".config" / "pulse"
+    pulse_cfg.mkdir(parents=True, exist_ok=True)
+    (pulse_cfg / "daemon.conf").write_text(
+        f"default-sample-rate = {rate}\n"
+        f"alternate-sample-rate = {rate}\n"
+        "default-sample-format = s24le\n"
+        "default-sample-channels = 2\n"
+        "avoid-resampling = yes\n"
+    )
     asoundrc = Path.home() / ".asoundrc"
     asoundrc.write_text(
         "pcm.!default {\n    type pulse\n}\nctl.!default {\n    type pulse\n}\n"
