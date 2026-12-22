@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["core", "bench"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+deck-core = { path = "core" }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The bench measures speed and long scripts, so tests run optimised, with the checks still on.
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"

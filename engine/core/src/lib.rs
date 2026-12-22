@@ -1,0 +1,36 @@
+//! The engine, without files, screens or sound cards.
+//!
+//! What it must do is in `engine/SPEC.md`. This crate holds the interface that every other part uses:
+//!
+//! - [`Track`]: the list of numbers in memory, written by one thread and read by another;
+//! - [`Beats`]: where the beats are;
+//! - [`Press`] and [`Stamped`]: what the owner did, and when;
+//! - [`Deck`]: the thing that turns presses into sound, and [`Status`], what it tells the screen.
+//!
+//! Words used everywhere:
+//!
+//! - a **frame** is one number for the left speaker and one for the right;
+//! - a **track frame** counts frames of the file, from its start;
+//! - an **output frame** counts frames given to the sound card, since the deck was made.
+#![forbid(unsafe_code)]
+// Code that makes sound must never panic (rule 3 of the spec), so the usual ways to do it are errors here.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::todo)
+)]
+
+mod beats;
+mod deck;
+mod press;
+mod track;
+
+pub use beats::Beats;
+pub use deck::{Deck, ROOM, State, Status};
+pub use press::{HEARD_MAX, Loaded, Press, Stamped};
+pub use track::{CHUNK, LOUDEST, MAX_FRAMES, TooLong, Track, TrackWriter};
+
+/// One number for the left speaker, one for the right. Full volume is 1.0.
+pub type Frame = [f32; 2];
+
+/// No sound.
+pub const SILENCE: Frame = [0.0, 0.0];

@@ -1,0 +1,11 @@
+[package]
+name = "deck-core"
+description = "The sound engine: position, step and blends. Knows nothing about files, screens or sound cards"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

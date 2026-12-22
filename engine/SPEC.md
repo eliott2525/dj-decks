@@ -71,7 +71,7 @@ Everything is in `engine/`, as one Rust workspace.
 `core` and `stretch` run inside the sound card's deadline. In that code:
 
 1. No memory is reserved or freed. That includes the last reference to an old track: it is sent back and freed elsewhere.
-2. No lock, no file, no log, no system call.
+2. No lock, no file, no log, no system call. No table calculated at its first use: that block would be late once in each program.
 3. No panic. A bad value (not a number, too large, out of the track) is limited at the entrance.
 4. Every loop in the code has a fixed maximum length.
 5. The result doesn't depend on the block size. Blocks of 1, 64, 127, 256 and 512 give the same sound.
@@ -96,6 +96,11 @@ A test build stops with an error if rule 1 is broken.
 - **We didn't measure how sharp the kicks stay.** Shorter slices react faster and may damage the bass. Step 3 decides.
 - **That delay can be hidden.** The track is in memory, so key lock can read ahead. After a jump it must be filled again, and doing that in one block may be too slow on a Raspberry Pi. The end of a loop is known in advance, so its start can be prepared.
 - **Building the wrapper needs clang.** Without it, set `BINDGEN_EXTRA_CLANG_ARGS` to the compiler's own headers, or write our own small wrapper.
+- **How others test** ([note](notes/00-testing-and-design.md)). Mixxx compares its sound with stored recordings, which break each time a library changes. OpenDeck's tests run in real time and depend on the load of the computer. Neither tries several block sizes or random presses, and neither notices memory reserved in the code that makes sound. Our bench does all of it, with a clock it calculates itself.
+- **One thread makes the sound, as in Mixxx.** OpenDeck prepares sound on a second thread and keeps up to 300 ms of it ready. Play still starts at once, but a change of tempo can wait behind that sound, and emptying the store at the wrong moment once cost it the first kick. We only go there if a Raspberry Pi can't keep up in step 5.
+- **The whole track stays in memory, as in OpenDeck.** Mixxx keeps small pieces of it, to serve four decks at once. Our way has a limit: 3 hours take 3.8 GB at 44.1 kHz, more than the 4 GB Raspberry Pi can give. A Mac has room. Chapter 5 decides what the player does with such a file.
+- **A sound card can ask for much more than usual.** On a Raspberry Pi, OpenDeck was asked for 2,206 numbers at once instead of the usual block, and lost sound while the processor was only 20% busy. The bench must send blocks that are too big, late and changing.
+- **Never trust the position alone.** OpenDeck once showed the right beat while the sound came 75 to 79 ms late. The bench measures the sound itself, and compares it with the position the engine reports.
 
 ## How we measure
 
@@ -104,8 +109,9 @@ The bench measures all of these on every change. The targets are a starting poin
 | We measure | How | Target |
 |---|---|---|
 | Which number is read | A track where each number encodes its own place | Exact at normal speed. Loops drift by less than 1 number after 100 repeats |
-| Clicks | A track of low notes only. What appears above 3 kHz around a jump was made by the engine | Below -80 dB, and at most 6 dB above the same track with no jump |
-| Beat | A track of kicks. Where each one lands, against where it should | 0.1 ms without key lock, 1 ms with it |
+| Clicks | A track of low notes only. What appears above 3 kHz around a jump was made by the engine | Below -80 dB. On real music, which has high sounds of its own: at most 6 dB above the same music with no jump |
+| Beat | A track of kicks. Where each one lands on each side, against where it should, how loud it is, and what is left when the right kick is taken away | 0.1 ms without key lock, 1 ms with it. Without key lock also: within 0.1 dB, and nothing left above -60 dB |
+| Position | The place that the engine reports, against the place that is heard in the same frame | Less than 1 number |
 | Kick sharpness | How fast the kick rises with key lock, against the original | As good as the best engine we compare |
 | Pitch and speed | A pure 440 Hz note | Pitch within 1 cent (a hundredth of a semitone). Speed within 0.001% |
 | Noise added | Pure notes at every tempo from -16% to +16% | Below -90 dB |
@@ -113,7 +119,11 @@ The bench measures all of these on every change. The targets are a starting poin
 | Wheel | The distance between the hand and the sound during a scratch | At most 10 ms |
 | Time per block | The slowest block of 256 numbers in a 10-minute script | Below 10% of the deadline on the server. On a Raspberry Pi, measured in chapter 5 |
 | Memory | Everything except the track itself | Below 20 MB |
-| Time to first sound | From opening a 7-minute MP3 to a track that can play | Below 0.24 s, OpenDeck's own figure on a desktop computer |
+| Time to first sound | From opening a 7-minute MP3 to a track that can play | Below 0.24 s. OpenDeck publishes that figure for a 5-minute MP3 on a desktop computer, measured a little differently |
+
+**One command runs the bench:** `cargo run --release -p deck-bench`, in the `engine` folder. It is the same on the server, on the Mac and on a Raspberry Pi, so we can use it the day we have one.
+
+**Three kinds of machine check every change on GitHub:** Linux on a normal processor, Linux on an ARM one (the kind in the Raspberry Pi 5) and a Mac. They prove that the results are right everywhere. They say nothing about speed on a Raspberry Pi, which waits for a real one.
 
 Time and memory are measured on one quiet machine, never on GitHub's. The results of the last accepted version are kept in `engine/bench/baseline.json`. A change that makes a number worse says so, and says why it is worth it.
 
@@ -167,27 +177,38 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 
 | Role | Model | Job |
 |---|---|---|
-| Coordinator | Claude Opus 5.6, extra high effort | Writes the interface, splits the work, merges, runs the checks, reports to the owner |
-| Builders | Opus 5.6, Astra 6.3 or Gemini Neon, high effort | Each owns its own files. `core` has one builder at a time |
+| Coordinator | Claude Opus 5.6, extra high effort | Writes the interface, splits the work, merges, runs the checks, fixes small findings, reports to the owner |
+| Readers | Up to three, from different companies: Gemini Neon, Astra 6.3, Opus 5.6 | Read how Mixxx and OpenDeck solve the problems of the step, check each other, and write a note. Write no code or tests in that step |
+| Builders | Mostly Gemini Neon, high effort | Each owns its own files. `core` has one builder at a time |
 | Test writers | A different model from the builder of that part | Write tests from this file and the interface, **without reading the engine's code** |
-| Breakers | At least two for each step, from different companies, neither of them the builder | Try to make it fail. A problem counts when a test or a script shows it |
+| Breakers | Two for each step, from different companies, neither of them the builder. Mainly Astra 6.3 and Opus 5.6 | Try to make it fail. A problem counts when a test or a script shows it |
 | Speed | Several models try the same part separately | The bench picks the winner. Only after the part is correct |
 
-**How many:** as many as there are independent jobs. Expect 5 to 10 at once, and never more than 15. Two agents never edit the same file.
+**How many:** for a whole step, reviewers included, at most 2 Opus 5.6, 2 Astra 6.3 and 5 Gemini Neon. The coordinator isn't counted, and up to 3 readers come on top. Use fewer when there isn't enough independent work, and ask the owner before going above. Two agents never edit the same file.
 
 **One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. The coordinator owns the full test run.
 
 ### The loop for each step
 
-1. The coordinator writes the interface and splits the step into jobs. The interface compiles before anyone else starts.
-2. Builders and test writers work at the same time, apart from each other.
-3. The coordinator puts the parts together and runs everything.
-4. Breakers attack. What they find becomes a test first, then a fix.
-5. New breakers, who haven't seen the first round, attack the fixed version. Repeat until a round finds nothing serious. After three rounds, stop and tell the owner what remains.
-6. One pull request for the step, with the numbers before and after.
-7. The owner tries it. Their ear decides over the numbers.
+1. The readers look at how Mixxx and OpenDeck do it, as described below. They start while the step before is still being built. The coordinator checks the note and adds what is useful to [What we already know](#what-we-already-know).
+2. The coordinator writes the interface and splits the step into jobs. The interface compiles before anyone else starts.
+3. Builders and test writers work at the same time, apart from each other.
+4. The coordinator puts the parts together and runs everything.
+5. Breakers attack. What they find becomes a test first, then a fix.
+6. The same breakers attack the fixed version. Repeat until a round finds nothing serious. After three rounds, stop and tell the owner what remains.
+7. One pull request for the step, with the numbers before and after, and a short list: what we took from each project, what we did differently, and why.
+8. The owner tries it. Their ear decides over the numbers.
 
 **Serious means:** a click, a wrong beat, a wrong position, a crash, a late block, a lost press, or a rule of this file broken. Style is not serious.
+
+### Learning from Mixxx and OpenDeck
+
+Before we decide our own design, in every step, up to three agents from different companies read the source of both projects at the same time: [Mixxx](https://github.com/mixxxdj/mixxx/tree/1a41440) and [OpenDeck](https://github.com/audiodestrukt/freedj-3000/tree/38a68a0). They check each other's claims, and the result is one short note in `engine/notes/`.
+
+- **The whole before the details.** How the parts are split, what runs inside the sound card's deadline, how the track is read, how a press reaches the engine. Then how each problem of the step is solved, and which edge cases the code and the tests cover.
+- **Neither is right by default.** For each idea, the note says: take it, adapt it or leave it, and why. The readers look for what they do badly, their known bugs and workarounds, and what is only there because of their age or because they do more than we need.
+- **The bench decides** when their way and ours both look reasonable. Our targets stay the ones of this file.
+- **No code crosses over.** Both projects are GPL and ours is MIT. The note describes ideas and behaviour in plain words, with links to the source: no code, no translated code, no copied tests. The readers write no engine code or tests in that step. Builders and test writers work from the note, without opening either project's source.
 
 ### What an agent's brief contains
 

@@ -70,6 +70,38 @@ There are three ways to get one. All three can scratch, loop and lock the key.
 
 The risk is the wheel: scratching that feels natural takes many tries. If our engine can't pass the test below, we start from OpenDeck, which already runs on the computer we chose.
 
+## What we built
+
+We build the engine in six steps. [The plan](../../engine/SPEC.md) says what each one adds.
+
+### Step 0: a judge for the engine
+
+Before the engine, we built the thing that judges it: the **bench**. It plays a deck without a sound card, on tracks we calculate ourselves, so the right answer is always known.
+
+- **Clicks.** A click is a sudden step in the sound, and a step holds high sounds. So the bench plays only low notes, under 200 Hz, and listens above 3 kHz. Anything up there was made by the deck.
+- **Beat.** It plays kicks and finds where each one lands, how loud it is, and whether its shape changed.
+- **Position.** Each number of a special track says its own place. So the bench knows which number came out, and compares it with the position that the deck shows.
+- **Speed.** It times every block, and keeps the slowest.
+
+How do we know that the judge is right? We gave it decks that are wrong on purpose. Each one must fail its own test and pass the others:
+
+| Deck | What the bench finds |
+|---|---|
+| The right one | Nothing. -131 dB above 3 kHz, kicks at 0.00 ms |
+| Cuts instead of blending | A click at -8 dB. The limit is -80 |
+| Half a millisecond late after a jump | Kicks 0.50 ms late. The limit is 0.1 |
+| 3 hundredths of a semitone too high | Exactly that |
+| One slow moment | A block that takes 30% of its time. The limit is 10% |
+| Left and right swapped, one side silent, a quiet hum, a wrong position | Each one is seen |
+
+The last row was missing in the first version. Two AI models from different companies had the job of fooling the bench, and they did: it said "ok" to a deck with no sound on the right.
+
+In the second round they found a better one: a deck that goes silent for 10 ms at each jump, so softly that there is no click. Every measure looked just before or just after the hole. So now the bench also holds one long note through a jump. A right jump changes nothing in that note, and a hole can't hide.
+
+In the third round both found the same deck: it made the first jump right, and forgot all the others. The bench had only checked the first one. Now it repeats a loop of 60 ms a hundred times and checks every number outside the blends. The right deck has none wrong after 100 laps.
+
+What the bench still can't do: judge a loop shorter than 80 ms by its kicks. In step 2 we compare such a loop with one we calculate.
+
 ## This chapter is finished when
 
 You play for 30 minutes from the keyboard with no glitch. The engine counts every late block, and the count must be zero.
