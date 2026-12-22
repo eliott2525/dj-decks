@@ -39,15 +39,37 @@ impl Path {
         self.points.push((at as f64, total));
     }
 
-    /// The hand let go at its last report. Rule 57: if it came at most `gap` after the one before it, on a line that isn't
-    /// flat, the speed of that line takes `rest` to end, and not `smooth`. Says whether that is so.
-    pub fn let_go(&mut self) -> bool {
-        let [.., (from, before), (at, total)] = self.points[..] else { return false };
-        let moves = at - from <= self.gap && total != before;
-        if moves {
+    /// The hand lets go at `total` at output frame `at`. Rule 57: the last `gap` before that is one straight line, whatever
+    /// was reported in it, and the speed of that line takes `rest` to end. Says whether the hand moved.
+    pub fn let_go(&mut self, at: u64, total: f64) -> bool {
+        let at = at as f64;
+        let begins = at - self.gap;
+        let i = self.before(begins);
+        let (from, (was, leaves, _)) = (self.at(begins), self.piece(i));
+        self.points.truncate(i + 1);
+        if leaves > self.points[i].0 && leaves < begins {
+            // The way up to there stays as it was: still, and then moving.
+            self.points.push((leaves, was));
+        }
+        if begins > self.last_report().0 {
+            self.points.push((begins, from));
+        }
+        self.points.push((at, total));
+        // An earlier release in that time was only reported in between: the path no longer has its end.
+        self.let_go.retain(|hand| hand.at <= begins);
+        self.let_go.push(LetGo { at, speed: (total - from) / self.gap });
+        self.let_go.pop_if(|hand| hand.speed == 0.0).is_none()
+    }
+
+    /// A mistake: only the way from the last report to the release counts.
+    pub fn let_go_after_last_report(&mut self, at: u64, total: f64) {
+        self.report(at, total);
+        if let [.., (from, before), (at, total)] = self.points[..]
+            && at - from <= self.gap
+            && total != before
+        {
             self.let_go.push(LetGo { at, speed: (total - before) / (at - from) });
         }
-        moves
     }
 
     /// Whether the end of a movement that was let go still sounds at output frame `n`.

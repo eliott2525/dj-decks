@@ -56,8 +56,14 @@ pub(crate) struct HandMode {
     pub behind: u64,
     pub loop_id: u32,
     pub blend: Option<ActiveBlend>,
-    /// Preserves an already-running 2 ms start rise if touched mid-start (never starts a new rise under the hand).
-    pub rise_at: u64,
+    /// Preserves an already-running 2 ms start rise, or a rule 64 rise when the track arrives under the hand.
+    pub rise_at: Option<u64>,
+    /// Preserves the last actual start (`start_at`, `start_pos`) across hand mode for rule 10 `pause_position_at`.
+    pub orig_start_at: Option<u64>,
+    pub orig_start_pos: f64,
+    /// True while silent in an undecoded hole, so rule 64 rises over 2 ms when the track arrives.
+    pub in_hole: bool,
+    pub hole_decoded: u64,
     /// 10 ms fade from stretched/natural reading into direct hand reading on touch (rule 70).
     pub fade_out: Option<HandFadeOut>,
     /// Tracks `path.is_on()` at the previous frame to detect exact touch and release frames.
@@ -286,8 +292,22 @@ impl Engine {
         // Case 6: discard any preparing grain machine before anything else.
         self.cancel_preparing();
         self.own.clear();
+        let reach = SincTable::reach(file_rate, self.rate);
+        let fade_len = frames_in(STOP_MS, file_rate) as f64;
 
-        let (deck_line, base_behind, lap, behind, loop_id, blend, rise_at, fade_out) = match self.state {
+        let (
+            deck_line,
+            base_behind,
+            lap,
+            behind,
+            loop_id,
+            blend,
+            rise_at,
+            orig_start_at,
+            orig_start_pos,
+            in_hole,
+            fade_out,
+        ) = match self.state {
             State::Empty => return,
             State::Paused => {
                 self.release_voice_slot();
@@ -300,9 +320,9 @@ impl Engine {
                     ramp: None,
                     exact_zero: false,
                 };
-                // Past `start_frames` so no start rise applies to a paused deck.
-                let risen = now.saturating_sub(self.start_frames);
-                (line, 0, 0, 0, 0, None, risen, None)
+                let in_hole =
+                    snap.len.is_none() && hand_underrun_gain(self.position, snap.decoded, reach, fade_len).0 == 0.0;
+                (line, 0, 0, 0, 0, None, None, None, self.position, in_hole, None)
             }
             State::Playing | State::Previewing => match self.playback {
                 Playback::None => {
@@ -316,8 +336,9 @@ impl Engine {
                         ramp: None,
                         exact_zero: false,
                     };
-                    let risen = now.saturating_sub(self.start_frames);
-                    (line, 0, 0, 0, 0, None, risen, None)
+                    let in_hole =
+                        snap.len.is_none() && hand_underrun_gain(self.position, snap.decoded, reach, fade_len).0 == 0.0;
+                    (line, 0, 0, 0, 0, None, None, None, self.position, in_hole, None)
                 }
                 Playback::StartWaiting { start_pos } => {
                     // Case 2: waiting for decoder -> speed is 0 at `start_pos`.
@@ -331,8 +352,7 @@ impl Engine {
                         ramp: None,
                         exact_zero: false,
                     };
-                    let risen = now.saturating_sub(self.start_frames);
-                    (line, 0, 0, 0, 0, None, risen, None)
+                    (line, 0, 0, 0, 0, None, None, Some(now), start_pos, true, None)
                 }
                 Playback::UnderrunSilent { mut head } => {
                     head.finish_blend_if_done(now);
@@ -348,9 +368,21 @@ impl Engine {
                         ramp: None,
                         exact_zero: false,
                     };
-                    let risen = now.saturating_sub(self.start_frames);
                     let active_blend = head.blend.filter(|b| now < b.end_frame());
-                    (line, head.base_behind, head.lap, head.behind, head.loop_id, active_blend, risen, None)
+                    let orig_at = (head.start_heard_at > 0).then_some(head.line.start_at);
+                    (
+                        line,
+                        head.base_behind,
+                        head.lap,
+                        head.behind,
+                        head.loop_id,
+                        active_blend,
+                        None,
+                        orig_at,
+                        head.line.start_pos,
+                        true,
+                        None,
+                    )
                 }
                 Playback::Sounding { mut head, rise_at, underrun_fall: _, underrun_line } => {
                     head.finish_blend_if_done(now);
@@ -443,13 +475,13 @@ impl Engine {
                     };
 
                     // Case 1: keep `rise_at` only if we are still inside the 2 ms rise.
-                    let kept_rise = if now < rise_at.saturating_add(self.start_frames) {
-                        rise_at
-                    } else {
-                        now.saturating_sub(self.start_frames)
-                    };
+                    let kept_rise = (now < rise_at.saturating_add(self.start_frames)).then_some(rise_at);
                     // Cases 4 & 8: keep an already-running blend; drop any queued `pending_exit`.
                     let active_blend = head.blend.filter(|b| now < b.end_frame());
+                    let orig_at = (head.start_heard_at > 0).then_some(head.line.start_at);
+                    let cur_voice = cur_pos.to_f64() - head.behind as f64;
+                    let in_hole =
+                        snap.len.is_none() && hand_underrun_gain(cur_voice, snap.decoded, reach, fade_len).0 == 0.0;
                     (
                         deck_line,
                         head.base_behind,
@@ -458,6 +490,9 @@ impl Engine {
                         head.loop_id,
                         active_blend,
                         kept_rise,
+                        orig_at,
+                        head.line.start_pos,
+                        in_hole,
                         fade_out,
                     )
                 }
@@ -476,6 +511,10 @@ impl Engine {
             loop_id,
             blend,
             rise_at,
+            orig_start_at,
+            orig_start_pos,
+            in_hole,
+            hole_decoded: snap.decoded,
             fade_out,
             touch_on: is_on,
             crossed_end_frame: None,
@@ -608,22 +647,27 @@ impl Engine {
                 self.playback = Playback::None;
             }
             State::Paused => {
-                // Rule 63 & 37: paused deck goes to the nearest whole frame inside the track, wrapped into any active loop.
-                // Past the end it stands at the end.
+                // Rule 63 & 37: before 0 goes to 0, past the end stands at the end (rule 19),
+                // otherwise nearest whole frame inside, wrapped into any active loop.
                 let paused_raw = hm.position_at(now, moved, file_rate, self.rate, None);
-                let mut pos = round_pause_pos(paused_raw, snap.len);
+                let mut pos = if let Some(l) = snap.len
+                    && paused_raw >= l as f64
+                {
+                    l
+                } else {
+                    round_pause_pos(paused_raw, snap.len)
+                };
                 if let Some(lp) = self.looping {
                     pos = wrap_paused_pos(pos, lp);
-                } else if let Some(len) = snap.len.filter(|&len| paused_raw >= len as f64) {
-                    pos = len;
                 }
                 self.position = pos as f64;
                 self.playback = Playback::None;
             }
             State::Playing | State::Previewing => {
+                let start_heard_at = hm.orig_start_at.map_or(0, |s| s.saturating_add(self.start_frames));
                 let line = Line {
-                    start_at: hm.rise_at,
-                    start_pos: voice_pos,
+                    start_at: hm.orig_start_at.unwrap_or_else(|| now.saturating_sub(self.start_frames)),
+                    start_pos: if hm.orig_start_at.is_some() { hm.orig_start_pos } else { voice_pos },
                     anchor_frame: now,
                     anchor_pos: raw_exact,
                     speed: hm.deck_line.speed_at(now),
@@ -643,10 +687,12 @@ impl Engine {
                     lap: hm.lap,
                     behind: hm.behind,
                     voice_since: now,
+                    start_heard_at,
                     loop_id,
                     blend: hm.blend,
                     pending_exit: None,
                 };
+                let rise_at = hm.rise_at.unwrap_or_else(|| now.saturating_sub(self.start_frames));
 
                 // Rule 63, 29, 12 & 13: playing deck at or past the end finishes any active blend fall and pauses at `l`.
                 if let Some(l) = snap.len
@@ -658,9 +704,9 @@ impl Engine {
                     {
                         self.voice = VoiceMode::Direct;
                         if b.guard_start.is_none() {
-                            self.begin_blend_fall(head, b.old_behind, b.start_frame, b.len, hm.rise_at, None, None, l);
+                            self.begin_blend_fall(head, b.old_behind, b.start_frame, b.len, rise_at, None, None, l);
                         } else {
-                            self.begin_chained_blend_fall(head, b, hm.rise_at, None, None, l);
+                            self.begin_chained_blend_fall(head, b, rise_at, None, None, l);
                         }
                     }
                     let was_previewing = self.state == State::Previewing;
@@ -674,9 +720,26 @@ impl Engine {
                     return;
                 }
 
+                // Rule 24 & 64: if still in a hole of the decoder, hand off as silent so recovery waits and rises cleanly.
+                let reach = SincTable::reach(file_rate, self.rate);
+                let fade_len = frames_in(STOP_MS, file_rate) as f64;
+                let lead_pos = if let Some(b) = hm.blend {
+                    let pa = hm.place_minus(b.old_behind, now, moved, file_rate, self.rate);
+                    let pb = hm.place_minus(b.new_behind, now, moved, file_rate, self.rate);
+                    pa.max(pb)
+                } else {
+                    voice_pos
+                };
+                let still_in_hole = snap.len.is_none()
+                    && (hm.in_hole || hand_underrun_gain(lead_pos, snap.decoded, reach, fade_len).0 == 0.0);
+                if still_in_hole {
+                    self.playback = Playback::UnderrunSilent { head };
+                    self.voice = VoiceMode::Direct;
+                    return;
+                }
+
                 // Hand off seamlessly to `Playback::Sounding` with exact `ExactPos` continuity (rule 58).
-                self.playback =
-                    Playback::Sounding { head, rise_at: hm.rise_at, underrun_fall: None, underrun_line: None };
+                self.playback = Playback::Sounding { head, rise_at, underrun_fall: None, underrun_line: None };
 
                 // Rule 70: after release, read directly while a grain machine gets ready, then blend (rule 50).
                 self.voice = VoiceMode::Direct;
@@ -696,6 +759,8 @@ impl Engine {
         let Some(hm) = self.hand_mode.take() else {
             return;
         };
+        let moved = self.moved(self.path.peek());
+        self.own.clear();
         let Some(file_rate) = self.track.as_ref().map(|l| l.track.rate()) else {
             if let Some(fo) = hm.fade_out
                 && let Some(slot) = fo.from.active_slot()
@@ -706,17 +771,33 @@ impl Engine {
             return;
         };
         let now = self.frame;
-        let moved = self.moved(self.path.peek());
         let speed_now = hm.speed_at(now, moved);
-        let vol_now = hand_volume(speed_now) as f32;
         let raw_exact = hm.raw_place_exact(now, moved, file_rate, self.rate);
         let active_blend = hm.blend.filter(|b| now < b.end_frame());
         let behind = match active_blend {
             Some(b) => b.new_behind,
             None => hm.behind,
         };
+        // Rule 64: a sound that is silent in an undecoded hole has 0 volume and must not start a fall.
+        let decoded_gain = if snap.len.is_none() {
+            let reach = SincTable::reach(file_rate, self.rate);
+            let fade_len = frames_in(STOP_MS, file_rate) as f64;
+            let lead_pos = if let Some(b) = active_blend {
+                let pa = hm.place_minus(b.old_behind, now, moved, file_rate, self.rate);
+                let pb = hm.place_minus(b.new_behind, now, moved, file_rate, self.rate);
+                pa.max(pb)
+            } else {
+                hm.place_minus(hm.behind, now, moved, file_rate, self.rate)
+            };
+            hand_underrun_gain(lead_pos, snap.decoded, reach, fade_len).0
+        } else {
+            1.0
+        };
+        let vol_now = (hand_volume(speed_now) as f32) * decoded_gain;
+        let rise_at_u64 = hm.rise_at.unwrap_or_else(|| now.saturating_sub(self.start_frames));
+        let stop_at_rise = hm.rise_at == Some(now);
         let fall_line = Line {
-            start_at: hm.rise_at,
+            start_at: rise_at_u64,
             start_pos: raw_exact.to_f64(),
             anchor_frame: now,
             anchor_pos: raw_exact,
@@ -732,6 +813,16 @@ impl Engine {
             && let Some(pool) = &mut self.stretch_pool
         {
             pool.release(slot);
+        }
+
+        if stop_at_rise {
+            // The sound would only begin at this frame, so there is nothing that could fall.
+            if let Some(slot) = in_fade.and_then(|fo| fo.from.active_slot())
+                && let Some(pool) = &mut self.stretch_pool
+            {
+                pool.release(slot);
+            }
+            return;
         }
 
         // During the blend of a touch, both voices fall from the volume of the hand (rules 61 and 70).
@@ -757,7 +848,7 @@ impl Engine {
                         weight,
                         None,
                         Some(now),
-                        hm.rise_at,
+                        rise_at_u64,
                         None,
                         self.stop_frames,
                     );
@@ -833,6 +924,13 @@ impl Engine {
 
         let on = self.path.is_on();
         let heard_pos_raw = || -> f64 {
+            if matches!(self.state, State::Playing | State::Previewing)
+                && let Some(hm) = self.hand_mode
+                && let Some(s) = hm.orig_start_at
+                && heard < s.saturating_add(self.start_frames)
+            {
+                return hm.orig_start_pos;
+            }
             if heard == self.frame { self.hand_position().unwrap_or(0.0) } else { self.history.get(heard).pos }
         };
 
@@ -891,12 +989,16 @@ impl Engine {
                     return true;
                 }
                 if on {
+                    if matches!(self.state, State::Empty | State::Previewing) {
+                        return true;
+                    }
                     // Rule 66: sets cue point at the place that was heard (rules 17 and 18); track stays under hand.
+                    // Outside the track counts as the nearest frame inside, and then quantize looks for a beat.
                     let raw = heard_pos_raw();
                     let mut new_cue = round_pause_pos(raw, snap.len);
                     if self.quantize
                         && let Some(loaded) = &self.track
-                        && let Some(beat) = loaded.beats.nearest(raw, snap.len)
+                        && let Some(beat) = loaded.beats.nearest(new_cue as f64, snap.len)
                     {
                         new_cue = beat.round().clamp(0.0, (MAX_FRAMES - 1) as f64) as u64;
                         if let Some(l) = snap.len
@@ -908,7 +1010,7 @@ impl Engine {
                     self.cue = new_cue;
                     self.cue_held_at_end = false;
                 } else {
-                    // After release: normal Cue behavior (exit hand mode cleanly).
+                    // After release: normal Cue behavior, falling from the active hand sound (rules 5, 19 and 63).
                     let cur_pos = self.hand_position().unwrap_or(0.0);
                     match self.state {
                         State::Playing => {
@@ -925,9 +1027,19 @@ impl Engine {
                             self.check_loop_at_cue();
                         }
                         State::Paused => {
-                            self.drop_hand_mode_silent();
+                            if with_fall {
+                                self.begin_hand_fall(snap);
+                            } else {
+                                self.drop_hand_mode_silent();
+                            }
                             self.path.forget();
-                            self.position = round_pause_pos(cur_pos, snap.len) as f64;
+                            self.position = if let Some(l) = snap.len
+                                && cur_pos >= l as f64
+                            {
+                                l as f64
+                            } else {
+                                round_pause_pos(cur_pos, snap.len) as f64
+                            };
                             return false;
                         }
                         State::Empty | State::Previewing => {}
@@ -955,7 +1067,11 @@ impl Engine {
                     self.ended_while_playing = None;
                     self.check_loop_at_cue();
                 } else if self.cue_held_at_end {
-                    self.drop_hand_mode_silent();
+                    if with_fall {
+                        self.begin_hand_fall(snap);
+                    } else {
+                        self.drop_hand_mode_silent();
+                    }
                     self.path.forget();
                     self.position = self.cue as f64;
                     self.cue_held_at_end = false;
@@ -1065,6 +1181,7 @@ impl Engine {
     }
 
     fn drop_hand_mode_silent(&mut self) {
+        self.own.clear();
         if let Some(hm) = self.hand_mode.take()
             && let Some(fo) = hm.fade_out
             && let Some(slot) = fo.from.active_slot()
@@ -1130,7 +1247,8 @@ impl Engine {
             hm.lap = 0;
             hm.blend = None;
             hm.fade_out = None;
-            hm.rise_at = now.saturating_sub(self.start_frames);
+            hm.rise_at = None;
+            hm.orig_start_at = None;
             hm.touch_on = was_on;
             self.hand_mode = Some(hm);
             self.handle_hand_transitions(snap);
@@ -1150,6 +1268,9 @@ impl Engine {
                 ramp: None,
                 exact_zero: false,
             };
+            let reach = SincTable::reach(file_rate, new_rate);
+            let fade_len = frames_in(STOP_MS, file_rate) as f64;
+            let in_hole = snap.len.is_none() && hand_underrun_gain(pre_pos, snap.decoded, reach, fade_len).0 == 0.0;
             let is_on = self.path.is_on();
             self.playback = Playback::None;
             let mut hm = HandMode {
@@ -1161,7 +1282,11 @@ impl Engine {
                 behind: 0,
                 loop_id: 0,
                 blend: None,
-                rise_at: now.saturating_sub(self.start_frames),
+                rise_at: None,
+                orig_start_at: None,
+                orig_start_pos: pre_pos,
+                in_hole,
+                hole_decoded: snap.decoded,
                 fade_out: None,
                 touch_on: is_on,
                 crossed_end_frame: None,
@@ -1271,19 +1396,34 @@ impl Engine {
 
                 // Compute per-voice read points and rule 63 / 64 gains.
                 let mut frame_gain = vol;
+                let mut rise_at_f = cur.rise_at;
                 if let Some(b) = active_blend {
                     let pos_a = cur.place_minus(b.old_behind, f, moved, file_rate, self.rate);
                     let pos_b = cur.place_minus(b.new_behind, f, moved, file_rate, self.rate);
                     let in_a = in_track_bounds(pos_a, snap.len);
                     let in_b = in_track_bounds(pos_b, snap.len);
-                    if snap.len.is_none() {
-                        let lead = pos_a.max(pos_b);
-                        let (ug, miss) = hand_underrun_gain(lead, snap.decoded, reach, fade_len);
-                        if miss {
-                            self.missing = self.missing.saturating_add(1);
-                        }
-                        frame_gain *= ug;
+                    let lead = pos_a.max(pos_b);
+                    let (ug, miss) = if snap.len.is_none() {
+                        hand_underrun_gain(lead, snap.decoded, reach, fade_len)
+                    } else {
+                        (1.0, false)
+                    };
+                    if miss {
+                        self.missing = self.missing.saturating_add(1);
                     }
+                    if let Some(hm_mut) = &mut self.hand_mode {
+                        if snap.len.is_none() && ug == 0.0 {
+                            hm_mut.in_hole = true;
+                            hm_mut.hole_decoded = snap.decoded;
+                        } else if hm_mut.in_hole {
+                            if snap.len.is_some() || snap.decoded > hm_mut.hole_decoded {
+                                hm_mut.rise_at = Some(f);
+                                rise_at_f = Some(f);
+                            }
+                            hm_mut.in_hole = false;
+                        }
+                    }
+                    frame_gain *= ug;
                     if frame_gain > 0.0 && speed.abs() < HAND_SILENT {
                         if let Some(pa) = pts_a.get_mut(i) {
                             *pa = if in_a {
@@ -1303,13 +1443,27 @@ impl Engine {
                 } else {
                     let pos = cur.place_minus(cur.behind, f, moved, file_rate, self.rate);
                     let in_bounds = in_track_bounds(pos, snap.len);
-                    if snap.len.is_none() {
-                        let (ug, miss) = hand_underrun_gain(pos, snap.decoded, reach, fade_len);
-                        if miss {
-                            self.missing = self.missing.saturating_add(1);
-                        }
-                        frame_gain *= ug;
+                    let (ug, miss) = if snap.len.is_none() {
+                        hand_underrun_gain(pos, snap.decoded, reach, fade_len)
+                    } else {
+                        (1.0, false)
+                    };
+                    if miss {
+                        self.missing = self.missing.saturating_add(1);
                     }
+                    if let Some(hm_mut) = &mut self.hand_mode {
+                        if snap.len.is_none() && ug == 0.0 {
+                            hm_mut.in_hole = true;
+                            hm_mut.hole_decoded = snap.decoded;
+                        } else if hm_mut.in_hole {
+                            if snap.len.is_some() || snap.decoded > hm_mut.hole_decoded {
+                                hm_mut.rise_at = Some(f);
+                                rise_at_f = Some(f);
+                            }
+                            hm_mut.in_hole = false;
+                        }
+                    }
+                    frame_gain *= ug;
                     if frame_gain > 0.0
                         && in_bounds
                         && speed.abs() < HAND_SILENT
@@ -1319,10 +1473,12 @@ impl Engine {
                     }
                 }
 
-                // Keep any already-running 2 ms start rise if touched mid-start (never starts a new rise).
-                let risen = usize::try_from(f.saturating_sub(cur.rise_at)).unwrap_or(usize::MAX);
-                if let Some(&r_gain) = self.rise_start.get(risen) {
-                    frame_gain *= r_gain;
+                // Keep any running 2 ms start rise or rule 64 arrival rise.
+                if let Some(r_at) = rise_at_f {
+                    let risen = usize::try_from(f.saturating_sub(r_at)).unwrap_or(usize::MAX);
+                    if let Some(&r_gain) = self.rise_start.get(risen) {
+                        frame_gain *= r_gain;
+                    }
                 }
                 if let Some(g) = gains.get_mut(i)
                     && frame_gain >= LOWEST_GAIN
@@ -1376,7 +1532,8 @@ impl Engine {
                             base_behind: hm0.base_behind,
                             lap: hm0.lap,
                             behind: hm0.behind,
-                            voice_since: hm0.rise_at,
+                            voice_since: chunk_start,
+                            start_heard_at: 0,
                             loop_id: hm0.loop_id,
                             blend: active_blend,
                             pending_exit: None,
@@ -1772,7 +1929,11 @@ mod tests {
                 behind: 0,
                 loop_id: 0,
                 blend: None,
-                rise_at: 0,
+                rise_at: None,
+                orig_start_at: None,
+                orig_start_pos: 0.0,
+                in_hole: false,
+                hole_decoded: 0,
                 fade_out: None,
                 touch_on: false,
                 crossed_end_frame: None,
@@ -2247,7 +2408,7 @@ mod tests {
         assert_eq!(deck.status().looping, Some(Loop { start: 10_000, length: 22_766.0 }));
         assert_eq!(deck.status().position, 25_000.0);
 
-        // Now touch, push past 32,766, and release while paused: rule 69 turns loop off, rule 63 stops at the end.
+        // Now touch, push past 32,766, and release while paused: rule 69 turns loop off, rule 63 stands at end.
         let now = deck.status().frame;
         deck.hand(Hand { touch: 2, at: now, gone: 0.0, on: true }).unwrap();
         deck.hand(Hand { touch: 2, at: now + 200, gone: 10_000.0 / f64::from(rate), on: false }).unwrap();
@@ -2256,6 +2417,94 @@ mod tests {
         assert!(!deck.status().hand);
         assert_eq!(deck.status().looping, None);
         assert_eq!(deck.status().position, 32_766.0);
+        // Rule 19 & 63: Cue at the end returns to the cue point (10,000).
+        let now = deck.status().frame;
+        deck.press(stamp(now, now, Press::CueDown)).unwrap();
+        let mut b7 = vec![SILENCE; 64];
+        deck.render(&mut b7);
+        assert_eq!(deck.status().position, 10_000.0);
+        assert_eq!(deck.status().cue, 10_000);
+    }
+
+    #[test]
+    fn hand_button_repairs_rules_5_10_18_19_63_64_66() {
+        let rate = 48_000u32;
+        let data = low_notes_track(rate, 2.0);
+
+        // 1. Cue after release on a paused deck while the hand's movement still sounds falls smoothly (rule 5 & 66).
+        let mut d1 = Engine::new(rate);
+        d1.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, Beats::default())))).unwrap();
+        // Move forward at 1x speed, release, and press CueDown while the path is still moving.
+        for k in (0..=4800u64).step_by(480) {
+            d1.hand(Hand { touch: 1, at: 1000 + k, gone: k as f64 / f64::from(rate), on: true }).unwrap();
+        }
+        d1.hand(Hand { touch: 1, at: 5810, gone: 4800.0 / f64::from(rate), on: false }).unwrap();
+        d1.press(stamp(6000, 6000, Press::CueDown)).unwrap();
+        let mut rec1 = vec![SILENCE; 8000];
+        d1.render(&mut rec1);
+        let click_db = highpass_peak_db(&rec1[5000..7500], rate);
+        assert!(click_db < -80.0, "Cue after release clicked at {click_db:.1} dB");
+
+        // 2. Cue after release past the end returns to the cue point (rules 19, 63 & 66).
+        let mut d2 = Engine::new(rate);
+        d2.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data[..48_000], Beats::default())))).unwrap();
+        d2.hand(Hand { touch: 1, at: 100, gone: 0.0, on: true }).unwrap();
+        d2.hand(Hand { touch: 1, at: 1000, gone: 1.2, on: true }).unwrap();
+        d2.hand(Hand { touch: 1, at: 2000, gone: 1.2, on: false }).unwrap();
+        d2.press(stamp(2100, 2100, Press::CueDown)).unwrap();
+        let mut rec2 = vec![SILENCE; 2200];
+        d2.render(&mut rec2);
+        assert_eq!(d2.status().state, State::Paused);
+        assert_eq!(d2.status().position, 0.0);
+        assert_eq!(d2.status().cue, 0);
+
+        // 3. Pause right after a short tap goes to what was heard before the tap (rules 10 & 59).
+        let mut d3 = Engine::new(rate);
+        d3.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, Beats::default())))).unwrap();
+        d3.press(stamp(0, 0, Press::Play)).unwrap();
+        d3.hand(Hand { touch: 1, at: 10_000, gone: 0.0, on: true }).unwrap();
+        d3.hand(Hand { touch: 1, at: 10_480, gone: 0.0, on: false }).unwrap();
+        d3.press(stamp(11_200, 9_760, Press::Play)).unwrap();
+        let mut rec3 = vec![SILENCE; 11_300];
+        d3.render(&mut rec3);
+        assert_eq!(d3.status().state, State::Paused);
+        assert_eq!(d3.status().position, 9_664.0);
+
+        // 4. Quantize + Cue under hand before frame 0 with older heard finds the first beat (rules 18 & 66).
+        let mut d4 = Engine::new(rate);
+        let beats = Beats::new([100.0, 1100.0, 2100.0]);
+        d4.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats)))).unwrap();
+        d4.press(stamp(0, 0, Press::Quantize(true))).unwrap();
+        d4.press(stamp(0, 0, Press::Play)).unwrap();
+        d4.hand(Hand { touch: 1, at: 2000, gone: 0.0, on: true }).unwrap();
+        d4.hand(Hand { touch: 1, at: 2500, gone: -0.25, on: true }).unwrap();
+        d4.hand(Hand { touch: 1, at: 3000, gone: -0.25, on: false }).unwrap();
+        d4.hand(Hand { touch: 2, at: 5000, gone: 0.0, on: true }).unwrap();
+        d4.press(stamp(5500, 4500, Press::CueDown)).unwrap();
+        let mut rec4 = vec![SILENCE; 5600];
+        d4.render(&mut rec4);
+        assert_eq!(d4.status().cue, 100);
+
+        // 5. Rule 64: when track arrives under a moving hand, sound rises smoothly over 2 ms (no click).
+        let (mut writer, track) = Track::new(rate, Some(48_000));
+        let mut d5 = Engine::new(rate);
+        d5.press(stamp(0, 0, Press::Load(Loaded { track: track.another(), beats: Arc::new(Beats::default()) })))
+            .unwrap();
+        for k in (0..=4800u64).step_by(480) {
+            d5.hand(Hand { touch: 1, at: 100 + k, gone: k as f64 / f64::from(rate), on: true }).unwrap();
+        }
+        let mut part1 = vec![SILENCE; 2000];
+        d5.render(&mut part1);
+        assert!(part1.iter().all(|&f| f == SILENCE));
+        writer.push(&data[..48_000]).unwrap();
+        writer.finish();
+        let mut part2 = vec![SILENCE; 2000];
+        d5.render(&mut part2);
+        // First frame after arrival starts near zero (`rise_start[0]` ~= 2e-6), then reaches full amplitude cleanly.
+        assert!(part2[0][0].abs() < 1e-5 && part2[0][1].abs() < 1e-5);
+        assert!(part2[120..500].iter().any(|f| f[0].abs() > 0.2));
+        let rise_click = highpass_peak_db(&part2[..1000], rate);
+        assert!(rise_click < -80.0, "Rule 64 arrival under hand clicked at {rise_click:.1} dB");
     }
 
     #[test]

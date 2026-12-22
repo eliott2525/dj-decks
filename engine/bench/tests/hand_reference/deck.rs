@@ -37,6 +37,8 @@ pub enum Mistake {
     TouchGoesBack,
     /// A hand that lets go while it moves stops as quickly as one that stands (rule 57).
     StopsAtOnce,
+    /// A release that repeats the last place counts as a hand that stood (rule 57).
+    LastLineOnly,
     /// The deck is at the tempo again at once after a release (rule 59).
     ReleaseJumps,
     /// Any release ends the touch that is on (rule 60).
@@ -58,11 +60,12 @@ pub enum Mistake {
 }
 
 impl Mistake {
-    pub const ALL: [Mistake; 13] = [
+    pub const ALL: [Mistake; 14] = [
         Mistake::LastPlace,
         Mistake::TooEarly,
         Mistake::TouchGoesBack,
         Mistake::StopsAtOnce,
+        Mistake::LastLineOnly,
         Mistake::ReleaseJumps,
         Mistake::AnyRelease,
         Mistake::TotalsAddUp,
@@ -207,6 +210,15 @@ impl Change {
     }
 }
 
+/// The track arrived under the hand (rule 64). `from` is the part of the volume that it had already.
+#[derive(Debug, Clone, Copy)]
+struct Arrival {
+    at: u64,
+    from: f64,
+    /// The rules leave open how loud it was, because a filter needs some frames more.
+    open: bool,
+}
+
 /// A sound that falls and keeps its line (rules 5, 43 and 68).
 #[derive(Debug, Clone, Copy)]
 struct Fall {
@@ -271,6 +283,7 @@ pub struct HandDeck {
     /// Since when the volume rises, and falls because of a hole. `None` while no sound of its own is there.
     rise_at: Option<u64>,
     runs_out: Option<u64>,
+    arrived: Option<Arrival>,
     cue: u64,
     quantize: bool,
     key_lock: bool,
@@ -359,6 +372,7 @@ impl HandDeck {
             moved_at: None,
             rise_at: None,
             runs_out: None,
+            arrived: None,
             cue: 0,
             quantize: false,
             key_lock: false,
@@ -516,6 +530,7 @@ impl HandDeck {
         self.waits = false;
         self.rise_at = None;
         self.runs_out = None;
+        self.arrived = None;
     }
 
     /// The deck pauses at `place`.
@@ -530,7 +545,17 @@ impl HandDeck {
     fn look(&mut self) {
         let Some(loaded) = self.track() else { return };
         let (len, decoded) = (loaded.track.len(), loaded.track.decoded());
+        let (place, edge) = (self.place(self.frame), self.decoded as f64);
+        let (was, before) = (self.edge_volume(place), self.decoded_volume(place));
         (self.len, self.decoded) = (len, decoded);
+        self.arrived = self.arrived.filter(|_| self.following.is_some());
+        let after = self.edge_volume(place);
+        if self.following.is_some() && after > was {
+            // Rule 64: it rises over 2 ms, from the volume it had.
+            let falls_from = edge - STOP_MS * self.file() / 1000.0 - REACH;
+            let open = place > falls_from && place < edge;
+            self.arrived = Some(Arrival { at: self.frame, from: before / after, open });
+        }
         let Some(len) = len else { return };
         if self.cue >= len {
             self.cue = 0;
@@ -593,6 +618,9 @@ impl HandDeck {
         let now = self.frame;
         let place = self.place(now);
         let (line, loud) = if self.following.is_some() {
+            if self.arrived.is_some_and(|track| now < track.at + self.ms(START_MS)) {
+                self.doubt("a stop while the track arrives under the hand");
+            }
             // Rule 68: at the speed it had. There is no rise under the hand, but one that had begun goes on.
             let speed = self.speed(now);
             (Line::steady(now, speed), hand_volume(speed) * self.decoded_volume(place))
@@ -865,7 +893,8 @@ impl HandDeck {
             (self.touch, self.over) = (hand.touch, true);
             return;
         }
-        let seen = hand.touch == self.touch;
+        // Rule 55: a report at the frame of the release doesn't count next to it.
+        let seen = hand.touch == self.touch && self.touched_at < now;
         if hand.touch > self.touch {
             self.touch_begins(hand.touch);
         }
@@ -874,12 +903,16 @@ impl HandDeck {
             self.before = self.path.last();
         }
         // Rule 56: the ways of all touches add up.
-        self.path.report(now, self.before + gone);
+        let total = self.before + gone;
+        if hand.on || !seen || self.has(Mistake::StopsAtOnce) {
+            // Rule 57: a release without a report of its touch before it counts with its place only.
+            self.path.report(now, total);
+        } else if self.has(Mistake::LastLineOnly) {
+            self.path.let_go_after_last_report(now, total);
+        } else if self.path.let_go(now, total) {
+            self.note(Place::LetGoWhileMoving);
+        }
         if !hand.on {
-            // Rule 57: "whose last report came at most `gap` before". A touch that was never seen has no last report.
-            if seen && !self.has(Mistake::StopsAtOnce) && self.path.let_go() {
-                self.note(Place::LetGoWhileMoving);
-            }
             self.let_go();
         }
     }
@@ -987,11 +1020,13 @@ impl HandDeck {
                 self.rise_at = sounds.then(|| self.rise_at.unwrap_or(0));
                 self.runs_out = None;
             } else {
-                // Rule 63.
-                if place.fract() != 0.0 || self.inside(place) != place {
+                // Rule 63: past the end it stands at the end, and else on a whole frame.
+                let stands = self.len.map(|len| len as f64).filter(|len| place >= *len);
+                let stands = stands.unwrap_or_else(|| self.inside(place));
+                if stands != place {
                     self.moved_at = Some(now);
                 }
-                self.stand(self.inside(place));
+                self.stand(stands);
             }
         }
         if self.following.is_none() && self.next_wheel != self.wheel {
@@ -1079,11 +1114,15 @@ impl HandDeck {
 
     /// Rule 64: the volume falls over the last 10 ms of the track that is decoded.
     fn decoded_volume(&self, place: f64) -> f64 {
+        let rise = self.arrived.map_or(1.0, |track| track.from + (1.0 - track.from) * self.risen(track.at, self.frame));
+        self.edge_volume(place) * rise
+    }
+
+    fn edge_volume(&self, place: f64) -> f64 {
         if self.len.is_some() {
             return 1.0;
         }
         let left = (self.decoded as f64 - place) / (STOP_MS * self.file() / 1000.0);
-        // The rules don't name the curve. This one has no corner at any speed.
         soft(left)
     }
 
@@ -1136,9 +1175,11 @@ impl HandDeck {
     fn tolerance(&self) -> f32 {
         let place = self.place(self.frame);
         let edge = self.decoded as f64;
-        let open = self.len.is_none()
-            && (place + STOP_MS * self.file() / 1000.0 + REACH > edge && place < edge + REACH
-                || self.rise_at.is_some_and(|at| at > 0 && self.frame < at + REACH as u64));
+        let rises = self.arrived.is_some_and(|track| track.open && self.frame < track.at + self.ms(START_MS));
+        let open = rises
+            || self.len.is_none()
+                && (place + STOP_MS * self.file() / 1000.0 + REACH > edge && place < edge + REACH
+                    || self.rise_at.is_some_and(|at| at > 0 && self.frame < at + REACH as u64));
         if open {
             return f32::INFINITY;
         }
@@ -1262,7 +1303,9 @@ impl Deck for HandDeck {
         let old = self.tracks.len().saturating_sub(1);
         let falls = &self.falls;
         let done = |i: usize| !falls.iter().any(|fall| fall.track == i);
-        self.tracks.iter_mut().enumerate().take(old).find(|(i, slot)| slot.is_some() && done(*i))?.1.take()
+        // In order: a newer one that is silent already waits for an older one that still falls.
+        let oldest = self.tracks.iter_mut().enumerate().take(old).find(|(_, slot)| slot.is_some());
+        oldest.filter(|(i, _)| done(*i))?.1.take()
     }
 
     fn set_rate(&mut self, _: u32) {
