@@ -73,6 +73,7 @@ on_both_decks! {
     rule_13_play_just_after_the_end_pauses_where_the_owner_heard_it,
     rule_13_the_end_was_heard_when_the_position_reached_it_also_after_a_hole,
     rule_13_a_start_past_an_end_that_is_not_known_yet_was_never_heard,
+    rule_13_the_end_was_heard_when_the_position_reached_it_also_with_a_loop_on,
     rule_14_play_while_cue_is_held_changes_nothing_in_the_sound,
     rule_14_the_order_decides_even_on_the_same_frame,
     rule_15_cue_while_playing_goes_back_to_the_cue_point_and_stays_there,
@@ -531,6 +532,25 @@ fn rule_13_a_start_past_an_end_that_is_not_known_yet_was_never_heard(make: Make)
             let last = played.blocks.last().map(|block| (block.status.state, block.status.position));
             assert_eq!(last, Some((State::Paused, 16_385.0)), "blocks of {size}, heard {heard}");
         }
+    }
+}
+
+fn rule_13_the_end_was_heard_when_the_position_reached_it_also_with_a_loop_on(make: Make) {
+    // The loop goes from 0 to the beat at 17,600. The track has only 16,385 frames, but nobody knows that yet, so the position
+    // goes on past them. It reaches the end at 88 + 16,385 = 16,473. At 17,000 the length becomes known and Exit ends the
+    // loop, both at the same frame, so the deck pauses at the end.
+    let track = soft_low_notes(R, 16_385, 0);
+    for (heard, position) in [(16_472, 16_384.0), (16_473, 16_385.0), (16_900, 16_385.0)] {
+        let script = Script::new(17_100)
+            .press(0, Press::Quantize(true))
+            .press(0, Press::LoopIn)
+            .press(0, Press::Play)
+            .press(10_000, Press::LoopOut)
+            .press(17_000, Press::LoopExit)
+            .press_heard(17_000, heard, Press::Play);
+        let played = play_fed(make, &track, &[0.0, 17_600.0], &[(0, CHUNK), (17_000, 16_385)], true, script);
+        let status = before(&played, 17_001);
+        assert_eq!((status.state, status.position), (State::Paused, position), "heard {heard}");
     }
 }
 
