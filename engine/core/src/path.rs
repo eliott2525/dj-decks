@@ -494,6 +494,7 @@ impl Path {
     }
 
     /// Fills `out` with consecutive output frames starting from `self.frame`.
+    #[cfg(test)]
     pub fn next_block(&mut self, out: &mut [Step]) {
         for slot in out.iter_mut() {
             *slot = self.next();
@@ -506,6 +507,7 @@ impl Path {
     }
 
     /// The next output frame to be produced.
+    #[cfg(test)]
     pub fn frame(&self) -> u64 {
         self.frame
     }
@@ -521,13 +523,28 @@ impl Path {
     }
 
     /// Whether the hand is on or the averaged path is still moving to rest (`Status::hand`).
+    #[cfg(test)]
     pub fn hand(&self) -> bool {
         self.applied_on || self.frame < self.rest_frame
     }
 
     /// The first output frame from which the averaged path rests at the last reported place.
+    #[cfg(test)]
     pub fn rest_frame(&self) -> u64 {
         self.rest_frame
+    }
+
+    /// Cumulative hand movement once all currently known reports finish smoothing (seconds of music).
+    pub fn rest_place(&self) -> f64 {
+        self.rest_y
+    }
+
+    /// Advances `frame` when no hand is active and no reports are queued (O(1) fast path without a hand).
+    pub fn advance_idle(&mut self, frames: u64) {
+        self.frame = self.frame.saturating_add(frames);
+        if self.pending_wheel.is_some() {
+            self.maybe_activate_pending_wheel();
+        }
     }
 
     /// Whether the averaged path is already at rest at `self.frame`.
@@ -536,16 +553,13 @@ impl Path {
     }
 
     /// Currently active wheel parameters.
+    #[cfg(test)]
     pub fn wheel(&self) -> Wheel {
         self.wheel
     }
 
-    /// Current card sample rate.
-    pub fn rate(&self) -> u32 {
-        self.rate
-    }
-
     /// Number of reports currently waiting in the queue.
+    #[cfg(test)]
     pub fn queued(&self) -> usize {
         self.queue.len()
     }

@@ -49,6 +49,8 @@ pub(crate) struct Fall {
     pub blend: Option<ActiveBlend>,
     /// Extra blend curve when stopped mid-transition between key lock modes (keeps the stop click-free).
     pub weight: Option<BlendWeight>,
+    /// Starting volume multiplier (1.0 normally, or `hand_volume(speed)` when a track is replaced under a hand).
+    pub gain: f32,
     pub rise_at: u64,
     pub underrun_fall: Option<u64>,
     pub stop_at: u64,
@@ -363,7 +365,7 @@ impl Falls {
             curve.get(from.saturating_add(i)).copied().unwrap_or(1.0)
         };
         for (i, sample) in buf.iter_mut().enumerate() {
-            let mut gain = at(ctx.rise_start, fall.rise_at, i) * (1.0 - at(ctx.rise_stop, fall.stop_at, i));
+            let mut gain = fall.gain * at(ctx.rise_start, fall.rise_at, i) * (1.0 - at(ctx.rise_stop, fall.stop_at, i));
             if let Some(fall_start) = fall.underrun_fall {
                 gain *= 1.0 - at(ctx.rise_stop, fall_start, i);
             }

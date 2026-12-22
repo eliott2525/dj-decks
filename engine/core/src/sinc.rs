@@ -69,15 +69,20 @@ const HB_HALF: usize = 2 * HB_PAIRS - 1;
 const HB_MIN_STEP: f64 = 2.45;
 const HB_MIN_FEFF: f64 = 102_000.0;
 
-/// Size of the per-deck decimation scratch buffer (holds > 256 * 2.6 / 2 + 200 frames).
-const DEC_SCRATCH_LEN: usize = 3072;
+/// Fast 31-tap half-band pre-decimator (`M = 8` odd pairs, `half = 15`) for early stages of multi-stage decimation
+/// (`stages >= 2`), where the transition band is > 0.38 cycles/sample (> 91 dB rejection at half the SIMD cost).
+const HB_FAST_PAIRS: usize = 8;
+const HB_FAST_HALF: usize = 2 * HB_FAST_PAIRS - 1;
+
+/// Size of the per-deck decimation scratch buffer (holds > 256 * 2.45 + 200 frames plus multi-stage passes).
+const DEC_SCRATCH_LEN: usize = 4096;
 
 /// Output frames rendered per `Track::read` batch. 256 lets a whole audio block read and deinterleave once.
 const SUB_BLOCK: usize = 256;
 
 /// Size of the per-deck scratch buffers for source frames.
-/// Holds `2 * MAX_HALF_TAPS + 16` (4112) with room for multi-frame batches even on 192 kHz -> 8 kHz.
-const SCRATCH_LEN: usize = 6144;
+/// Holds 256 frames at 8x on 96 kHz -> 44.1 kHz (~6312 frames) in a single pass.
+const SCRATCH_LEN: usize = 8192;
 
 /// One output frame's read request for the variable-speed resampler.
 /// Supports any position, forward or backward motion, speed through 0, and speeds up to 8x+ (step 4).
@@ -409,6 +414,8 @@ pub struct SincTable {
     downsample: DownLadder,
     /// Full 32-element symmetric odd-tap weights `[w15, ..., w0, w0, ..., w15]` for 4-iteration SIMD `dot_stereo_8`.
     hb_full: [f32; 2 * HB_PAIRS],
+    /// Fast 16-element symmetric odd-tap weights for early stages of multi-stage decimation (2-iteration SIMD).
+    hb_fast: [f32; 2 * HB_FAST_PAIRS],
     sinc_tbl: Box<[(f32, f32)]>,
     kaiser_tbl: Box<[(f32, f32)]>,
 }
@@ -453,6 +460,7 @@ impl SincTable {
         let down_kaiser = build_kaiser_f64_beta(DOWN_KAISER_BETA);
         let downsample = DownLadder::build(card_rate, &down_kaiser);
         let hb_full = build_halfband_full(&kaiser_f64);
+        let hb_fast = build_halfband_fast(&kaiser_f64);
 
         SincTable {
             card_rate,
@@ -463,6 +471,7 @@ impl SincTable {
             upsample_low,
             downsample,
             hb_full,
+            hb_fast,
             sinc_tbl,
             kaiser_tbl,
         }
@@ -510,6 +519,32 @@ impl SincTable {
             && step >= HB_MIN_STEP
             && step * f64::from(card_rate) >= HB_MIN_FEFF
             && self.downsample.index_of(step * 0.5).is_some()
+    }
+
+    /// Number of cascaded 2x half-band stages (`0..=4`) so high-speed scratching (up to 8x on 192 kHz)
+    /// always lands in a precomputed SIMD `DownLadder` bank with > 98 dB alias rejection.
+    #[inline]
+    fn hb_stages(&self, card_rate: u32, step: f64) -> u32 {
+        if card_rate != self.card_rate
+            || card_rate < 44_100
+            || !step.is_finite()
+            || step < HB_MIN_STEP
+            || step * f64::from(card_rate) < HB_MIN_FEFF
+        {
+            return 0;
+        }
+        let mut stages = 0u32;
+        let mut s = step;
+        while stages < 4 && s >= HB_MIN_STEP {
+            let half = s * 0.5;
+            if self.downsample.index_of(half).is_some() || half >= HB_MIN_STEP {
+                stages += 1;
+                s = half;
+            } else {
+                break;
+            }
+        }
+        if stages > 0 && self.downsample.index_of(s).is_some() { stages } else { 0 }
     }
 
     #[inline]
@@ -676,6 +711,50 @@ impl SincTable {
             return;
         }
 
+        // Variable-speed high-step chunks (e.g. scratching at 2x to 8x): split into runs by cascaded half-band stage.
+        if pts.iter().any(|pt| self.hb_stages(card_rate, pt.step) > 0) {
+            let mut pos = 0usize;
+            let total = pts.len().min(dst.len());
+            // Bounded by `total` because each run consumes at least 1 point.
+            for _ in 0..total {
+                if pos >= total {
+                    break;
+                }
+                let Some(first) = pts.get(pos) else {
+                    break;
+                };
+                let stages = self.hb_stages(card_rate, first.step);
+                let mut end = pos + 1;
+                while end < total {
+                    if pts.get(end).is_some_and(|p| self.hb_stages(card_rate, p.step) == stages) {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if let (Some(run_pts), Some(run_dst)) = (pts.get(pos..end), dst.get_mut(pos..end)) {
+                    if stages == 0 {
+                        self.read_points_direct(track, run_pts, card_rate, run_dst, scratch);
+                    } else {
+                        self.read_points_halfband_multi(track, stages, run_pts, card_rate, run_dst, scratch);
+                    }
+                }
+                pos = end;
+            }
+            return;
+        }
+
+        self.read_points_direct(track, pts, card_rate, dst, scratch);
+    }
+
+    fn read_points_direct(
+        &self,
+        track: &Track,
+        pts: &[ReadPoint],
+        card_rate: u32,
+        dst: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) {
         let mut any_valid = false;
         let mut min_center = i64::MAX;
         let mut max_center = i64::MIN;
@@ -762,6 +841,258 @@ impl SincTable {
         for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
             *slot = self.eval_point_single(track, pt, card_rate, scratch);
         }
+    }
+
+    /// Multi-stage (1..=4) cascaded 2x half-band pre-decimation for variable-speed runs, keeping every
+    /// decimation pass inside existing `SincScratch` buffers with zero extra memory.
+    fn read_points_halfband_multi(
+        &self,
+        track: &Track,
+        stages: u32,
+        pts: &[ReadPoint],
+        card_rate: u32,
+        dst: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) {
+        let total = pts.len().min(dst.len());
+        let mut done = 0usize;
+        // Bounded by `total` because each iteration advances by at least 1 frame.
+        for _ in 0..total {
+            if done >= total {
+                break;
+            }
+            let rem = total - done;
+            let mut try_len = rem;
+            let mut rendered = false;
+            // At most 9 halvings bring any chunk `<= 256` down to 1.
+            for _ in 0..10 {
+                if let (Some(sub_pts), Some(sub_dst)) =
+                    (pts.get(done..done + try_len), dst.get_mut(done..done + try_len))
+                    && self.try_halfband_multi_chunk(track, stages, sub_pts, sub_dst, scratch)
+                {
+                    done += try_len;
+                    rendered = true;
+                    break;
+                }
+                if try_len <= 1 {
+                    break;
+                }
+                try_len /= 2;
+            }
+            if !rendered {
+                if let (Some(pt), Some(slot)) = (pts.get(done), dst.get_mut(done)) {
+                    *slot = self.eval_point_single(track, pt, card_rate, scratch);
+                }
+                done += 1;
+            }
+        }
+    }
+
+    fn try_halfband_multi_chunk(
+        &self,
+        track: &Track,
+        stages: u32,
+        pts: &[ReadPoint],
+        dst: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) -> bool {
+        let k = (stages as usize).clamp(1, 4);
+        let scale = 1i64 << k;
+        let inv_scale = 1.0 / (scale as f64);
+
+        let mut max_ht = 1usize;
+        let mut max_stride = 8usize;
+        let mut any_valid = false;
+        let mut min_dec_c = i64::MAX;
+        let mut max_dec_c = i64::MIN;
+        let mut prev_step_bits = u64::MAX;
+        let mut prev_idx = 0usize;
+
+        for pt in pts {
+            let bits = pt.step.to_bits();
+            let idx = if bits == prev_step_bits {
+                prev_idx
+            } else {
+                let Some(i) = self.downsample.index_of(pt.step * inv_scale) else {
+                    return false;
+                };
+                prev_step_bits = bits;
+                prev_idx = i;
+                i
+            };
+            let Some(bank) = self.downsample.banks.get(idx) else {
+                return false;
+            };
+            max_ht = max_ht.max(bank.half_taps);
+            max_stride = max_stride.max(bank.stride);
+            let max_bound = MAX_FRAMES as f64 + ((bank.half_taps << k) + (HB_HALF << k)) as f64 + 2.0;
+            if pt.pos.is_finite() && pt.pos >= 0.0 && pt.pos <= max_bound {
+                let c = (pt.pos * inv_scale).floor() as i64;
+                min_dec_c = min_dec_c.min(c);
+                max_dec_c = max_dec_c.max(c);
+                any_valid = true;
+            }
+        }
+        if !any_valid {
+            dst.fill(SILENCE);
+            return true;
+        }
+
+        // Compute `(first, span)` backwards from level `k` down to level `0`.
+        // Stage `k` (final decimation) uses 63-tap `hb_full`; earlier stages `1..k` use 31-tap `hb_fast`.
+        let mut first = [0i64; 5];
+        let mut span = [0usize; 5];
+        let dec_first = min_dec_c.saturating_sub(max_ht as i64 - 1);
+        let dec_end = max_dec_c.saturating_sub(max_ht as i64 - 1).saturating_add(max_stride as i64);
+        let Ok(dec_span) = usize::try_from(dec_end.saturating_sub(dec_first)) else {
+            return false;
+        };
+        if dec_span == 0 {
+            return false;
+        }
+        if let (Some(f_slot), Some(s_slot)) = (first.get_mut(k), span.get_mut(k)) {
+            *f_slot = dec_first;
+            *s_slot = dec_span;
+        }
+        for s in (1..=k).rev() {
+            let cur_span = span.get(s).copied().unwrap_or(0);
+            let cur_first = first.get(s).copied().unwrap_or(0);
+            let (hb_pairs, hb_half) = if s == k { (HB_PAIRS, HB_HALF) } else { (HB_FAST_PAIRS, HB_FAST_HALF) };
+            let pairs = cur_span.saturating_add(2 * hb_pairs);
+            let prev_span = pairs.saturating_mul(2);
+            if pairs > scratch.even_l.len() {
+                return false;
+            }
+            if s == 1 && prev_span > scratch.frames.len() {
+                return false;
+            }
+            if s > 1 {
+                let buf_cap = if s % 2 == 0 { scratch.dec_l.len() } else { scratch.left.len() };
+                if prev_span > buf_cap {
+                    return false;
+                }
+            }
+            if let (Some(f_slot), Some(s_slot)) = (first.get_mut(s - 1), span.get_mut(s - 1)) {
+                *f_slot = cur_first.saturating_mul(2).saturating_sub(hb_half as i64);
+                *s_slot = prev_span;
+            }
+        }
+        let dst_cap = if k % 2 == 1 { scratch.dec_l.len() } else { scratch.left.len() };
+        if span.get(k).copied().unwrap_or(0) > dst_cap {
+            return false;
+        }
+
+        // Stage 1: read from track -> even/odd -> `dec_l`/`dec_r`.
+        let first0 = first.first().copied().unwrap_or(0);
+        let span0 = span.first().copied().unwrap_or(0);
+        let span1 = span.get(1).copied().unwrap_or(0);
+        if let Some(buf) = scratch.frames.get_mut(..span0) {
+            let _ = track.read(first0, buf);
+        }
+        scratch.deinterleave_even_odd(span0 / 2);
+        let w1: &[f32] = if k == 1 { &self.hb_full } else { &self.hb_fast };
+        halfband_run_slice(
+            w1,
+            &scratch.even_l,
+            &scratch.even_r,
+            &scratch.odd_l,
+            &scratch.odd_r,
+            &mut scratch.dec_l,
+            &mut scratch.dec_r,
+            span1,
+        );
+
+        // Stages 2..=k: ping-pong between `(dec_l, dec_r)` and `(left, right)`.
+        for s in 2..=k {
+            let pairs = span.get(s - 1).copied().unwrap_or(0) / 2;
+            let out_len = span.get(s).copied().unwrap_or(0);
+            let w: &[f32] = if s == k { &self.hb_full } else { &self.hb_fast };
+            if s % 2 == 0 {
+                split_planar_even_odd(
+                    &scratch.dec_l,
+                    &scratch.dec_r,
+                    pairs,
+                    &mut scratch.even_l,
+                    &mut scratch.even_r,
+                    &mut scratch.odd_l,
+                    &mut scratch.odd_r,
+                );
+                halfband_run_slice(
+                    w,
+                    &scratch.even_l,
+                    &scratch.even_r,
+                    &scratch.odd_l,
+                    &scratch.odd_r,
+                    &mut scratch.left,
+                    &mut scratch.right,
+                    out_len,
+                );
+            } else {
+                split_planar_even_odd(
+                    &scratch.left,
+                    &scratch.right,
+                    pairs,
+                    &mut scratch.even_l,
+                    &mut scratch.even_r,
+                    &mut scratch.odd_l,
+                    &mut scratch.odd_r,
+                );
+                halfband_run_slice(
+                    w,
+                    &scratch.even_l,
+                    &scratch.even_r,
+                    &scratch.odd_l,
+                    &scratch.odd_r,
+                    &mut scratch.dec_l,
+                    &mut scratch.dec_r,
+                    out_len,
+                );
+            }
+        }
+
+        let (src_l, src_r): (&[f32], &[f32]) =
+            if k % 2 == 1 { (&scratch.dec_l, &scratch.dec_r) } else { (&scratch.left, &scratch.right) };
+        let mut prev_bits = u64::MAX;
+        let mut cached_idx = 0usize;
+        for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
+            let bits = pt.step.to_bits();
+            let idx = if bits == prev_bits {
+                cached_idx
+            } else {
+                let Some(i) = self.downsample.index_of(pt.step * inv_scale) else {
+                    *slot = SILENCE;
+                    continue;
+                };
+                prev_bits = bits;
+                cached_idx = i;
+                i
+            };
+            let Some(bank) = self.downsample.banks.get(idx) else {
+                *slot = SILENCE;
+                continue;
+            };
+            let max_bound = MAX_FRAMES as f64 + ((bank.half_taps << k) + (HB_HALF << k)) as f64 + 2.0;
+            if !pt.pos.is_finite() || pt.pos < 0.0 || pt.pos > max_bound {
+                *slot = SILENCE;
+                continue;
+            }
+            let pos_d = pt.pos * inv_scale;
+            let center = pos_d.floor();
+            let frac = pos_d - center;
+            let tap_first = (center as i64).saturating_sub(bank.half_taps as i64 - 1);
+            let scaled = frac * bank.phases as f64;
+            let p = (scaled.floor() as usize).min(bank.phases.saturating_sub(1));
+            let alpha = (scaled - p as f64) as f32;
+            *slot = if let Ok(off) = usize::try_from(tap_first.saturating_sub(dec_first))
+                && let (Some(l), Some(r), Some(wa), Some(wb)) =
+                    (src_l.get(off..off + bank.stride), src_r.get(off..off + bank.stride), bank.row(p), bank.row(p + 1))
+            {
+                dot_stereo_interp_8(l, r, wa, wb, alpha)
+            } else {
+                SILENCE
+            };
+        }
+        true
     }
 
     /// Pre-decimates the chunk's source span by 2x with the 63-tap symmetric half-band filter, then resamples
@@ -1284,6 +1615,73 @@ fn render_uniform_bank(bank: &InterpBank, src_first: i64, pts: &[ReadPoint], dst
     }
 }
 
+/// Splits planar stereo arrays `[0..2*pairs)` into even (`2*k`) and odd (`2*k+1`) arrays for cascaded half-band passes.
+fn split_planar_even_odd(
+    src_l: &[f32],
+    src_r: &[f32],
+    pairs: usize,
+    even_l: &mut [f32],
+    even_r: &mut [f32],
+    odd_l: &mut [f32],
+    odd_r: &mut [f32],
+) {
+    if let (Some(sl), Some(sr), Some(el), Some(er), Some(ol), Some(or)) = (
+        src_l.get(..pairs * 2),
+        src_r.get(..pairs * 2),
+        even_l.get_mut(..pairs),
+        even_r.get_mut(..pairs),
+        odd_l.get_mut(..pairs),
+        odd_r.get_mut(..pairs),
+    ) {
+        let (cl, _) = sl.as_chunks::<2>();
+        let (cr, _) = sr.as_chunks::<2>();
+        for (((((&[el0, ol0], &[er0, or0]), del), der), dol), dor) in
+            cl.iter().zip(cr.iter()).zip(el.iter_mut()).zip(er.iter_mut()).zip(ol.iter_mut()).zip(or.iter_mut())
+        {
+            *del = el0;
+            *der = er0;
+            *dol = ol0;
+            *dor = or0;
+        }
+    }
+}
+
+/// Applies a symmetric half-band filter (`w.len() == 2 * hb_pairs`, multiple of 8) across `out_len` output samples.
+#[allow(clippy::too_many_arguments)]
+fn halfband_run_slice(
+    w: &[f32],
+    even_l: &[f32],
+    even_r: &[f32],
+    odd_l: &[f32],
+    odd_r: &[f32],
+    dst_l: &mut [f32],
+    dst_r: &mut [f32],
+    out_len: usize,
+) {
+    let hb_taps = w.len();
+    let hb_pairs = hb_taps / 2;
+    let center_bias = hb_pairs.saturating_sub(1);
+    let pairs = out_len.saturating_add(hb_taps);
+    if let (Some(el), Some(er), Some(ol), Some(or), Some(dl_buf), Some(dr_buf)) = (
+        even_l.get(..pairs),
+        even_r.get(..pairs),
+        odd_l.get(center_bias..center_bias + out_len),
+        odd_r.get(center_bias..center_bias + out_len),
+        dst_l.get_mut(..out_len),
+        dst_r.get_mut(..out_len),
+    ) {
+        for ((((j, dl), dr), &cl), &cr) in
+            dl_buf.iter_mut().enumerate().zip(dr_buf.iter_mut()).zip(ol.iter()).zip(or.iter())
+        {
+            if let (Some(wl), Some(wr)) = (el.get(j..j + hb_taps), er.get(j..j + hb_taps)) {
+                let [fl, fr] = dot_stereo_8(wl, wr, w);
+                *dl = 0.5 * cl + fl;
+                *dr = 0.5 * cr + fr;
+            }
+        }
+    }
+}
+
 /// Stereo dot product of `left[..n]` and `right[..n]` with `weights[..n]`, where `n` is a multiple of 8.
 /// Two 4-wide lanes per channel let LLVM emit SIMD multiply-add on both x86_64 and ARM64 without unsafe code.
 #[inline]
@@ -1677,6 +2075,34 @@ fn build_halfband_full(kaiser_f64: &[f64]) -> [f32; 2 * HB_PAIRS] {
             *left = val;
         }
         if let Some(right) = out.get_mut(HB_PAIRS + m) {
+            *right = val;
+        }
+    }
+    out
+}
+
+fn build_halfband_fast(kaiser_f64: &[f64]) -> [f32; 2 * HB_FAST_PAIRS] {
+    let mut raw = [0.0_f64; HB_FAST_PAIRS];
+    let mut sum = 0.5_f64;
+    let max_d = (HB_FAST_HALF + 1) as f64;
+    for (m, slot) in raw.iter_mut().enumerate() {
+        let d = (2 * m + 1) as f64;
+        let x = 0.5 * d;
+        let pi_x = PI * x;
+        let sinc = 0.5 * (pi_x.sin() / pi_x);
+        let r = d / max_d;
+        let w = sinc * lookup_kaiser(kaiser_f64, r);
+        *slot = w;
+        sum += 2.0 * w;
+    }
+    let scale = 0.5 / (sum - 0.5);
+    let mut out = [0.0_f32; 2 * HB_FAST_PAIRS];
+    for (m, &v) in raw.iter().enumerate() {
+        let val = (v * scale) as f32;
+        if let Some(left) = out.get_mut(HB_FAST_PAIRS - 1 - m) {
+            *left = val;
+        }
+        if let Some(right) = out.get_mut(HB_FAST_PAIRS + m) {
             *right = val;
         }
     }
