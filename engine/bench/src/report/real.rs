@@ -9,6 +9,10 @@ use super::tempo::{
     measure_key_lock, measure_key_lock_slowest, measure_tempo_1k_moves, measure_tempo_clicks,
     measure_tempo_false_and_high_notes, measure_tempo_loop, measure_tempo_noise_and_speed,
 };
+use super::wheel::{
+    measure_wheel_100_touches, measure_wheel_clicks, measure_wheel_delay, measure_wheel_false_notes,
+    measure_wheel_place, measure_wheel_scratch, measure_wheel_slowest,
+};
 use super::{
     BEAT_LIMIT_MS, CLICK_LIMIT_DB, LEVEL_LIMIT_DB, NOISE_LIMIT_DB, PITCH_LIMIT_CENTS, POSITION_LIMIT_FRAMES, RATE,
     SHAPE_LIMIT_DB, SLOW_LIMIT_SHARE, soft_start,
@@ -171,6 +175,11 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
             Err(msg) => RealMeasurement::failed("kl_slow_pct", "KL slowest", "<10%", true, msg),
         };
         rows.push(kl_slow);
+        let wheel_slow = match catch(|| measure_wheel_slowest(make)) {
+            Ok(m) => m,
+            Err(msg) => RealMeasurement::failed("wheel_slow_pct", "Wheel slowest", "<10%", true, msg),
+        };
+        rows.push(wheel_slow);
         rows
     };
 
@@ -187,6 +196,8 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
         tempo_a,
         tempo_b,
         kl_rows,
+        wheel_a,
+        wheel_b,
     ) = thread::scope(|scope| {
         let t_epm = scope.spawn(|| {
             let exact = match catch(|| measure_exact(make)) {
@@ -324,6 +335,40 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
                 RealMeasurement::failed("kl_loop_beat_ms", "KL loop beat", "<=1.0 ms", false, msg),
             ],
         });
+        let t_wheel_a = scope.spawn(|| {
+            let mut rows = match catch(|| measure_wheel_delay(make)) {
+                Ok(r) => r,
+                Err(msg) => vec![
+                    RealMeasurement::failed("wheel_pad_ms", "Wheel pad delay", "<=20ms +/-1", false, msg.clone()),
+                    RealMeasurement::failed("wheel_jog_ms", "Wheel jog delay", "<=5ms +/-1", false, msg),
+                ],
+            };
+            rows.push(match catch(|| measure_wheel_scratch(make)) {
+                Ok(m) => m,
+                Err(msg) => RealMeasurement::failed("wheel_scratch_ms", "Wheel scratch", "<1.0 ms", false, msg),
+            });
+            rows.push(match catch(|| measure_wheel_place(make)) {
+                Ok(m) => m,
+                Err(msg) => RealMeasurement::failed("wheel_place_wrong", "Wheel place", "0 wrong", false, msg),
+            });
+            rows
+        });
+        let t_wheel_b = scope.spawn(|| {
+            vec![
+                match catch(|| measure_wheel_false_notes(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("wheel_false_db", "Wheel false", "<-60 dB", false, msg),
+                },
+                match catch(|| measure_wheel_clicks(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("wheel_click_db", "Wheel clicks", "<-80 dB", false, msg),
+                },
+                match catch(|| measure_wheel_100_touches(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("wheel_touches_ms", "Wheel 100 touch", "<=0.1 ms", false, msg),
+                },
+            ]
+        });
 
         let epm = t_epm.join().unwrap_or_else(|e| {
             let msg = panic_message(e);
@@ -418,12 +463,29 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
                 RealMeasurement::failed("kl_loop_beat_ms", "KL loop beat", "<=1.0 ms", false, msg),
             ]
         });
-        (epm, clicks, beat, pitch, rates, press, loop_a, loop_b, loop_c, tempo_a, tempo_b, kl)
+        let wheel_a = t_wheel_a.join().unwrap_or_else(|e| {
+            let msg = panic_message(e);
+            vec![
+                RealMeasurement::failed("wheel_pad_ms", "Wheel pad delay", "<=20ms +/-1", false, msg.clone()),
+                RealMeasurement::failed("wheel_jog_ms", "Wheel jog delay", "<=5ms +/-1", false, msg.clone()),
+                RealMeasurement::failed("wheel_scratch_ms", "Wheel scratch", "<1.0 ms", false, msg.clone()),
+                RealMeasurement::failed("wheel_place_wrong", "Wheel place", "0 wrong", false, msg),
+            ]
+        });
+        let wheel_b = t_wheel_b.join().unwrap_or_else(|e| {
+            let msg = panic_message(e);
+            vec![
+                RealMeasurement::failed("wheel_false_db", "Wheel false", "<-60 dB", false, msg.clone()),
+                RealMeasurement::failed("wheel_click_db", "Wheel clicks", "<-80 dB", false, msg.clone()),
+                RealMeasurement::failed("wheel_touches_ms", "Wheel 100 touch", "<=0.1 ms", false, msg),
+            ]
+        });
+        (epm, clicks, beat, pitch, rates, press, loop_a, loop_b, loop_c, tempo_a, tempo_b, kl, wheel_a, wheel_b)
     });
 
     let (exact_row, pos_row, mem_row) = exact_pos_mem;
     let (loop_laps_row, loop_pos_row, loop_bass_row, loop_smooth_row) = loop_a;
-    let mut out = Vec::with_capacity(42);
+    let mut out = Vec::with_capacity(51);
     out.push(exact_row);
     out.push(pos_row);
     out.push(clicks_row);
@@ -440,6 +502,8 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
     out.extend(tempo_a);
     out.extend(tempo_b);
     out.extend(kl_rows);
+    out.extend(wheel_a);
+    out.extend(wheel_b);
     out.extend(time_rows);
     out.push(mem_row);
     out
