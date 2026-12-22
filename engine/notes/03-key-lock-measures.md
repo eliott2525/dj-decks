@@ -1,0 +1,54 @@
+# How we measure key lock
+
+This note says what each line of `stretch_lab` means for the ear, and how far to trust it. Run it in `engine/`:
+
+`cargo run --release -p deck-bench --example stretch_lab` (add `--fast`, `--all`, `--hour`, `--only NAME` or `--clips FOLDER`)
+
+## The idea
+
+Every test sound is a formula, so we can write it **directly at the new tempo**: the notes keep their pitch, and beats, fades and vibrato follow the tempo. That is what a perfect key lock gives, and each candidate is compared with it. Three more columns show what the numbers mean: `simple` (plain windows that overlap), `no key lock` (a record) and `perfect` (written directly, but with notes turned and drums that keep their length, which nobody hears).
+
+## The lines
+
+| Line | What the ear hears | Source |
+|---|---|---|
+| click lands, body lands | The beat is off. The click is above 1 kHz, the body below 300 Hz. Both are the moment of half height, so a turned wave doesn't count as late | [SPEC](../SPEC.md#how-we-measure): 1 ms |
+| click rises slower, first 5 ms louder | A soft kick without punch. This is the known weakness of the phase vocoder, called transient smearing | [1], [2] |
+| heard 1 to 5, 5 to 20, 20 to 40 ms before it | A "whoosh" before the kick (pre-ringing). The ear hides only the last few ms before a loud sound, and at most about 20, so earlier sound counts more | [3] |
+| loudest click elsewhere, missing or heard twice | A flam. This is the known weakness of machines that cut and repeat pieces. "Twice" is a click above -12 dB, from about 6 ms away. Closer ones show as a softer first 5 ms | [1] |
+| out of tune, added to a pure note | A wrong pitch, or a buzz and false notes around the right one | |
+| held sounds: level moves by | Slow wobble, in each critical band by itself. The ear is most sensitive to about 4 movements a second | [4] |
+| held sounds: added between notes | Wrong notes and buzz: what lies further than 4 Hz from where a perfect sound has something | |
+| held sounds: roughness | Gurgle: a level that goes up and down 15 to 300 times a second, as a fault that comes back with every grain does. -20 dB is a tenth of the level each way. The ear hears it most at about 70 a second. Left out without key lock: there the notes themselves beat at another speed | [4] |
+| distance to perfect | How different the music sounds: the difference in level in each critical band and each 3 ms, on average. Loud parts count more, and what a louder neighbour hides counts little | [5], idea from [6] |
+| mono sum louder by | A wide sound gets hollow on one speaker, when the two sides are turned differently | [2] |
+| noise and full mix: louder by | Grains with unrelated phases don't add up fully, so noise gets quieter than notes. "Highs" is above 3 kHz, where hats and noise are | |
+| worst band louder by | Hats and breath get dull or thin | |
+| level at the join, clicks at the join | The loop is heard at each lap | SPEC, rule 31 |
+| first kick | What a DJ hears after Cue, with exactly the lead that the machine asks for | |
+| slowest grain | The share of a block of 256, with as many grains as fit in a block. The fastest of 9 runs counts for each grain, then the slowest grain | Our limit is 4%, out of the 10% that SPEC gives to everything |
+
+## Reading the table
+
+- The first part gives level and pre-ringing at each tempo, and each held sound by itself. A jump between 0% and 0.1% is a machine that treats normal speed in its own way.
+- The held sounds count three times as much as the pure notes, because a machine can have a special way for a pure note. They go from almost pure (a bass with a chord 40 dB below it) to a bass under a kick with side-chain.
+- `to 8%` is what DJs use, and counts three times as much as `16%`.
+- Two numbers that nobody can tell apart are equal. The limits are in `lines.rs`: `fine` is where the ear starts to hear it, `bad` is where anybody does. **Most of these limits are our own judgment.** They change the overall view, and never the numbers.
+- The overall view weighs the groups by importance: kicks 40%, notes and music 25%, left and right 12%, level 10%, normal speed 6%, time and memory 4%, reach and lead 3%. A missed target is listed by name, whatever the total says.
+
+## What to trust
+
+- **Most:** where kicks land, missing kicks, pitch, level, memory. The tests put a known fault in a perfect sound, and the measure gives back its size.
+- **Least: the distance to perfect.** One number stands for everything that music can do. It doesn't know that a small fault at the wrong moment can be worse than a larger steady one. Even a network trained on thousands of people's answers agrees with them only in part (correlation 0.87, [6]). Differences below 0.3 dB mean nothing.
+- **"What differs from the track" at 0%** is not a fault by itself: a machine may turn notes at normal speed without anybody hearing it. The distance beside it says what is heard.
+- **Not measured:** real voices, reverb, live drums, and a kick that is hidden under a loud bass. For those, use `--clips`: it also takes the tracks in `DECK_TRACKS`.
+- When the first two are close, the blind test decides.
+
+## Sources
+
+1. Driedger and Müller, [A Review of Time-Scale Modification of Music Signals](https://www.mdpi.com/2076-3417/6/2/57), 2016.
+2. Laroche and Dolson, [Phase-vocoder: about this phasiness business](https://www.ee.columbia.edu/~dpwe/papers/LaroD97-phasiness.pdf), 1997.
+3. [Temporal masking](https://ccrma.stanford.edu/~jos/bosse/Temporal_Masking.html), CCRMA, Stanford. Other sources say only 1 to 2 ms.
+4. Fastl and Zwicker, Psychoacoustics, chapters [10](https://link.springer.com/chapter/10.1007/978-3-540-68888-4_10) (4 a second) and [11](https://link.springer.com/chapter/10.1007/978-3-540-68888-4_11) (70 a second).
+5. Glasberg and Moore, Derivation of auditory filter shapes from notched-noise data, Hearing Research 47, 1990. The spread of masking is a simple version of our own.
+6. Roberts and Paliwal, [An Objective Measure of Quality for Time-Scale Modification of Audio](https://arxiv.org/abs/2006.06153), 2020.
