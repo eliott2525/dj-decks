@@ -533,12 +533,12 @@ fn rule_32_an_exit_before_a_late_jump_goes_back_to_the_lap_that_was_heard(make: 
     let (script, blend) = move_in_blend(-0.16);
     let line = |i: u64| old_lap(-0.16, i);
     let exit = play(make, &script.clone().press(blend + 455, Press::LoopExit)).sound;
-    for (k, [new, old]) in (0..).zip(deck_core::blend(441)) {
+    for (k, [new, old]) in (0..).zip(deck_core::blend(short() as usize)) {
         let i = 455 + k;
         let new = times(note_at(line(i) - 10_000.0), f64::from(new));
         close(exit[(blend + i) as usize], plus(new, times(note_at(line(i)), f64::from(old))), NEAR, blend + i);
     }
-    for i in 896..2700 {
+    for i in 455 + short()..2700 {
         sounds(&exit, blend + i, line(i));
     }
     // One frame later the lap that is heard is the new one.
@@ -649,7 +649,7 @@ fn rule_47_two_filters_fade_into_each_other(make: Make) {
         script = script.press(5000 + 600 * i, Press::Tempo(i as f64 / 1000.0 - 0.16));
     }
     let sound = play(make, &script).sound;
-    for (i, part) in sound[2000..199_000].chunks_exact(500).enumerate() {
+    for (i, part) in sound[2000..199_000].as_chunks::<500>().0.iter().enumerate() {
         let power = part.iter().map(|frame| f64::from(frame[0]).powi(2)).sum::<f64>() / 500.0;
         let db = 10.0 * (power / 0.125).log10();
         assert!(db.abs() < 0.1, "{db:.3} dB at {}", 2000 + 500 * i);

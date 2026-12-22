@@ -222,13 +222,11 @@ fn key_lock_switched_during_a_kick_never_makes_it_louder() {
     }
 }
 
-/// Rule 24: when the sound comes back can't depend on the blocks while nothing new is decoded. The loop goes from 6011 to
-/// 17,611, and only 16,384 frames are there. The slider moves just after the blend began, so the jump comes before the end
-/// of the blend.
-#[test]
-fn after_a_hole_in_a_loop_the_sound_comes_back_at_the_same_moment_with_all_blocks() {
+/// The output frame where the sound comes back after a hole, for each size of the blocks. The loop goes from 6011 to
+/// 17,611, and only 16,384 frames are there. The slider moves just after the blend began.
+fn back_after_a_hole(tempo: f64) -> [Option<usize>; 4] {
     let track = soft_low_notes(R, 32_768, 0);
-    let comes_back = |size: usize| {
+    [1, 64, 127, 512].map(|size| {
         let (mut feed, shared) = Feed::new(R, track.clone(), &[(0, CHUNK), (24_338, 32_768)], true);
         let beats = Beats::new([210.3, 6010.54, 11_810.777, 17_611.01]);
         let script = Script::new(20_000)
@@ -237,14 +235,25 @@ fn after_a_hole_in_a_loop_the_sound_comes_back_at_the_same_moment_with_all_block
             .press(0, Press::Play)
             .press(4060, Press::LoopIn)
             .press(15_995, Press::LoopOut)
-            .press(17_260, Press::Tempo(0.16));
+            .press(17_260, Press::Tempo(tempo));
         let sound = run_with(&mut *engine(R), &script, &Blocks::Same(size), &mut |n| feed.before(n)).sound;
         (17_000..20_000).find(|n| sound[*n] != [0.0; 2])
-    };
-    let wanted = comes_back(1);
-    for size in [64, 127, 512] {
-        assert_eq!(comes_back(size), wanted, "with blocks of {size}");
-    }
+    })
+}
+
+/// Rule 24: when the sound comes back can't depend on the blocks while nothing new is decoded. Here the jump comes before
+/// the end of the blend.
+#[test]
+fn after_a_hole_in_a_loop_the_sound_comes_back_at_the_same_moment_with_all_blocks() {
+    let back = back_after_a_hole(0.16);
+    assert!(back[0].is_some() && back.iter().all(|n| *n == back[0]), "with blocks of 1, 64, 127 and 512: {back:?}");
+}
+
+/// The same with a slower track, so the jump comes after the end of the blend.
+#[test]
+fn after_a_hole_in_a_loop_a_slower_track_comes_back_at_the_same_moment_with_all_blocks() {
+    let back = back_after_a_hole(-0.16);
+    assert!(back[0].is_some() && back.iter().all(|n| *n == back[0]), "with blocks of 1, 64, 127 and 512: {back:?}");
 }
 
 /// "Blocks of 1, 64, 127, 256 and 512 give the same sound" (`engine/SPEC.md`), to the last digit.

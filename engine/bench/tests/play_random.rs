@@ -755,8 +755,27 @@ fn random_blocks(seed: u64) -> Vec<Blocks> {
     blocks
 }
 
-/// Makes a failing script shorter as long as `fails` says that it still fails.
-fn shorten(mut plan: Plan, fails: &dyn Fn(&Plan) -> bool) -> Plan {
+/// The fewest frames that a plan can have. Tracks are only given back after their fall, so some frames must stay after the
+/// last press.
+fn least_frames(plan: &Plan) -> u64 {
+    let last = plan.presses.iter().map(|press| press.at).chain(plan.rates.iter().map(|r| r.0)).max().unwrap_or(0);
+    last + u64::from(plan.rate) / 50 + 1100
+}
+
+/// Makes a failing script shorter as long as `fails` says that it still fails. It stops at `enough` presses.
+fn shorten(mut plan: Plan, enough: usize, fails: &dyn Fn(&Plan) -> bool) -> Plan {
+    // The end goes first: with fewer frames to play, everything below takes less time.
+    let mut cut = plan.presses.len() / 2;
+    while cut > 0 {
+        keep_if(&mut plan, fails, |less| {
+            less.presses.truncate((less.presses.len() - cut).max(1));
+            let last = less.presses.last().map_or(0, |press| press.at);
+            less.rates.retain(|change| change.0 <= last);
+            less.blends.retain(|change| change.0 <= last);
+            less.frames = less.frames.min(least_frames(less));
+        });
+        cut /= 2;
+    }
     loop {
         let before = plan.clone();
         // Fewer presses: first half of them at once, then fewer, then one by one.
@@ -769,6 +788,9 @@ fn shorten(mut plan: Plan, fails: &dyn Fn(&Plan) -> bool) -> Plan {
                 if fails(&less) { plan = less } else { from += 1 }
             }
             size /= 2;
+        }
+        if plan.presses.len() <= enough {
+            return plan;
         }
         for i in (0..plan.rates.len()).rev() {
             keep_if(&mut plan, fails, |less| {
@@ -808,9 +830,7 @@ fn shorten(mut plan: Plan, fails: &dyn Fn(&Plan) -> bool) -> Plan {
                 cut /= 2;
             }
         }
-        // Tracks are only given back after their fall, so some frames must stay after the last press.
-        let last = plan.presses.iter().map(|press| press.at).chain(plan.rates.iter().map(|r| r.0)).max().unwrap_or(0);
-        let least = last + u64::from(plan.rate) / 50 + 1100;
+        let least = least_frames(&plan);
         let mut cut = plan.frames.saturating_sub(least);
         while cut > 0 {
             if plan.frames.saturating_sub(cut) >= least {
@@ -871,7 +891,7 @@ struct Found {
 }
 
 /// Plays scripts on several threads.
-fn search(make: Make, family: Family, count: u64) -> Found {
+fn search(make: Make, family: Family, count: u64, enough: usize) -> Found {
     let only = number_from("DECK_SEED");
     let (from, until) = only.map_or((0, count), |seed| (seed, seed + 1));
     let next = AtomicU64::new(from);
@@ -916,7 +936,7 @@ fn search(make: Make, family: Family, count: u64) -> Found {
             Some((wrong.contains("REFERENCE"), wrong.contains("never came back")))
         };
         let first = kind(&random_plan(seed, family));
-        let plan = shorten(random_plan(seed, family), &|plan| first.is_some() && kind(plan) == first);
+        let plan = shorten(random_plan(seed, family), enough, &|plan| first.is_some() && kind(plan) == first);
         let wrong = check(make, &plan, &blocks).err().unwrap_or_default();
         Failure { seed, plan, wrong }
     });
@@ -930,7 +950,7 @@ fn search(make: Make, family: Family, count: u64) -> Found {
 fn random_scripts(make: Make, family: Family) -> [u64; EVENTS.len()] {
     let usual = SCRIPTS.iter().find(|(of, _)| *of == family).map_or(0, |(_, count)| *count);
     let count = number_from("DECK_SCRIPTS").unwrap_or(usual);
-    let Found { failure, played, judged, known, seen } = search(make, family, count);
+    let Found { failure, played, judged, known, seen } = search(make, family, count, 0);
     if let Some(Failure { seed, plan, wrong }) = failure {
         panic!("script {seed} of {family:?} fails: {wrong}\nThe shortest script that still fails:\n{plan:#?}");
     }
@@ -1118,13 +1138,14 @@ fn random_scripts_find_each_planted_mistake_and_make_it_short() {
         (Mistake::Position, |rate, _| wrong(rate, Mistake::Position)),
     ];
     for (mistake, make) in decks {
-        find_and_make_short(make, &format!("{mistake:?}"), 4);
+        find_and_make_short(make, &format!("{mistake:?}"), 0, 4);
     }
 }
 
 /// The deck makes a mistake, a random script notices it, and what is left of that script has at most `most` presses.
-fn find_and_make_short(make: Make, mistake: &str, most: usize) {
-    let Found { failure, .. } = search(make, Family::Same, 400);
+/// Making it shorter stops at `enough` presses, because the last steps take the most time.
+fn find_and_make_short(make: Make, mistake: &str, enough: usize, most: usize) {
+    let Found { failure, .. } = search(make, Family::Same, 400, enough);
     let Some(Failure { seed, plan, wrong }) = failure else { panic!("nobody noticed {mistake}") };
     println!("{mistake}: script {seed}, {} presses left. {wrong}", plan.presses.len());
     assert!(plan.presses.len() <= most, "{mistake} needs at most {most} presses, and this has more: {plan:#?}");
@@ -1159,13 +1180,10 @@ fn random_scripts_find_each_mistake_with_loops_and_tempo_and_make_it_short() {
         (Planted::KeyLockMoves, |rate, _| deck(rate, Planted::KeyLockMoves)),
         (Planted::LoadForgetsTempo, |rate, _| deck(rate, Planted::LoadForgetsTempo)),
     ];
-    // A few at a time, because making scripts short takes long.
-    for some in decks.chunks(8) {
-        std::thread::scope(|scope| {
-            for (mistake, make) in some {
-                // Load, Play, Loop in, Loop out, and what shows the mistake. Some need quantize for a fraction.
-                scope.spawn(move || find_and_make_short(*make, &format!("{mistake:?}"), 10));
-            }
-        });
-    }
+    std::thread::scope(|scope| {
+        for (mistake, make) in decks {
+            // Load, Play, Loop in, Loop out, and what shows the mistake. Some need quantize for a fraction.
+            scope.spawn(move || find_and_make_short(make, &format!("{mistake:?}"), 10, 10));
+        }
+    });
 }

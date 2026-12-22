@@ -107,6 +107,7 @@ on_both_decks! {
     rule_29_exit_heard_before_the_loop_was_on_goes_back_to_the_straight_track,
     rule_29_a_way_back_past_the_end_of_the_track_lets_the_old_lap_fall,
     rule_29_play_heard_before_a_way_back_past_the_end_pauses_where_it_was_heard,
+    rule_29_the_same_when_the_way_back_waited_and_the_loop_ends_after_the_track,
     rule_29_a_way_back_begins_before_a_pause_at_the_same_frame,
     rule_29_a_new_loop_cancels_a_way_back_that_has_not_begun,
     rule_29_what_was_heard_since_the_jump_counts_on_the_lap_the_exit_goes_back_to,
@@ -778,6 +779,23 @@ fn rule_29_play_heard_before_a_way_back_past_the_end_pauses_where_it_was_heard(m
         let played = play(make, &script.press_heard(5300, heard, Press::Play));
         stands(&played, 5300, State::Paused, 5000.0);
         stands(&played, 5301, State::Paused, place);
+    }
+}
+
+fn rule_29_the_same_when_the_way_back_waited_and_the_loop_ends_after_the_track(make: Make) {
+    // The loop goes from 7600 to 9000.25, and the track has 9000 frames. The first jump is at 9088. The Exit was heard on
+    // lap 0 and comes in the blend before the second jump, so the way back begins when that blend is over. Lap 0 is past
+    // the end by then. What was heard after the first jump counts on lap 0, so Play pauses on the last frame.
+    let script = playing(12_000, 9000, &[4799.75, 6200.0, 7600.25, 9000.5])
+        .press(0, Press::Quantize(true))
+        .press(7680, Press::LoopIn)
+        .press(8145, Press::LoopOut)
+        .press_heard(10_049, 8510, Press::LoopExit);
+    for (heard, place) in [(8600, 8512.0), (9087, 8999.0), (9150, 8999.0), (9900, 8999.0)] {
+        for at in [10_487, 10_490, 10_700] {
+            let played = play(make, &script.clone().press_heard(at, heard, Press::Play));
+            stands(&played, at + 1, State::Paused, place);
+        }
     }
 }
 
