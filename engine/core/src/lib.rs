@@ -25,6 +25,7 @@ mod deck;
 mod engine;
 mod fade;
 mod press;
+mod sinc;
 mod track;
 
 pub use beats::Beats;
