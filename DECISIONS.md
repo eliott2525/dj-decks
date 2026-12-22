@@ -80,6 +80,9 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | Held pads count 10% in [the exam for key lock](engine/notes/03-key-lock-measures.md#the-second-exam) | A repair for kicks put long chords out of tune, and the exam didn't ask about them. Close drums, notes under drums, rolls and voice gave the points |
 | 2026-12-22 | A repair of our key lock must keep every limit for held pads that the machine keeps today, whatever its total is | The repair that bent long chords still had a better total than the machine without it |
 | 2026-12-22 | Our key lock lets a kick in a very dense mix be a bit soft, and keeps basses and chords in tune | The repair for such kicks took a held bass for a kick, and put it up to 71 cents out of tune. Two better detectors were tried, and each one bent other notes. [The numbers](engine/notes/03-key-lock-measures.md#with-held-pads-and-without-the-kick-repair) |
+| 2026-12-22 | After a hard push, the disc goes on turning and slows down like a record. On a trackpad a small program does that, and the engine only sees a hand that still moves | The owner asked for it, and the finished decks need it too. A real wheel does it by itself, so the engine must not add a second one. The weight of the disc can be chosen, and the owner tries three |
+| 2026-12-22 | A hand that lets go while it moves gives the track back without adding its speed to the deck's own | A breaker found that a push along with the music jumped up by an octave for 25 ms at the release |
+| 2026-12-22 | The test window finds the tempo and the beats by itself, before chapter 3 | The owner asked for it. Loops, quantize and beat jumps need beats, and typing them in for each track is slow. It becomes the first version of what chapter 3 needs |
 
 ## Still open
 
