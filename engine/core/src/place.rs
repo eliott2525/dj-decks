@@ -3,14 +3,361 @@ use crate::loops::{ActiveBlend, PendingExit};
 use crate::sinc::{SincTable, track_pos_lap};
 use crate::{Loop, MAX_FRAMES};
 
-/// Where the playhead reads: straight anchor, loop lap offset, and any running blend.
+/// Double-double number (`hi + lo`, with `|lo| <= 0.5 ulp(hi)`).
+/// Gives ~106 bits of significand so 3 hours with a tempo move every 10 ms stays far below 1 frame of error.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExactPos {
+    pub hi: f64,
+    pub lo: f64,
+}
+
+impl ExactPos {
+    #[inline]
+    pub const fn from_f64(x: f64) -> ExactPos {
+        ExactPos { hi: x, lo: 0.0 }
+    }
+
+    #[inline]
+    pub fn to_f64(self) -> f64 {
+        self.hi + self.lo
+    }
+
+    #[inline]
+    fn two_sum(a: f64, b: f64) -> (f64, f64) {
+        let s = a + b;
+        let v = s - a;
+        let e = (a - (s - v)) + (b - v);
+        (s, e)
+    }
+
+    #[inline]
+    fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
+        let s = a + b;
+        let e = b - (s - a);
+        (s, e)
+    }
+
+    #[inline]
+    fn two_prod(a: f64, b: f64) -> (f64, f64) {
+        let p = a * b;
+        let e = a.mul_add(b, -p);
+        (p, e)
+    }
+
+    #[inline]
+    pub fn add(self, rhs: ExactPos) -> ExactPos {
+        let (s1, s2) = Self::two_sum(self.hi, rhs.hi);
+        let (t1, t2) = Self::two_sum(self.lo, rhs.lo);
+        let (s1, s2) = Self::quick_two_sum(s1, s2 + t1);
+        let (hi, lo) = Self::quick_two_sum(s1, s2 + t2);
+        ExactPos { hi, lo }
+    }
+
+    #[inline]
+    pub fn sub(self, rhs: ExactPos) -> ExactPos {
+        self.add(ExactPos { hi: -rhs.hi, lo: -rhs.lo })
+    }
+
+    #[inline]
+    pub fn mul(self, rhs: ExactPos) -> ExactPos {
+        let (p1, p2) = Self::two_prod(self.hi, rhs.hi);
+        let p2 = p2 + (self.hi * rhs.lo + self.lo * rhs.hi);
+        let (hi, lo) = Self::quick_two_sum(p1, p2);
+        ExactPos { hi, lo }
+    }
+
+    #[inline]
+    pub fn div(self, rhs: ExactPos) -> ExactPos {
+        if rhs.hi == 0.0 && rhs.lo == 0.0 {
+            return ExactPos::from_f64(0.0);
+        }
+        let q1 = self.hi / rhs.hi;
+        let r = self.sub(rhs.mul(ExactPos::from_f64(q1)));
+        let q2 = r.hi / rhs.hi;
+        let r = r.sub(rhs.mul(ExactPos::from_f64(q2)));
+        let q3 = r.hi / rhs.hi;
+        let (s1, s2) = Self::quick_two_sum(q1, q2);
+        ExactPos { hi: s1, lo: s2 }.add(ExactPos::from_f64(q3))
+    }
+}
+
+/// A straight-line speed ramp from `Line::speed` to `target` over `len` output frames (rule 41).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpeedRamp {
+    pub target: f64,
+    pub len: u64,
+}
+
+/// The straight-line trajectory of a sound in track frames as a function of output frame (rules 41 to 44).
+/// Has three parts: an anchor point, the speed there, and any ongoing ramp to a new speed.
+/// When nothing has moved since a whole-frame start at 0% tempo, `exact_zero` keeps the exact integer rational path.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Line {
+    pub start_at: u64,
+    pub start_pos: f64,
+    /// Output frame of the current anchor. Always `>= start_at + start_frames`.
+    pub anchor_frame: u64,
+    /// Track position at `anchor_frame`, before subtracting any loop `behind` offset.
+    pub anchor_pos: ExactPos,
+    /// Playback speed at `anchor_frame` (`1.0` at 0% tempo).
+    pub speed: f64,
+    /// Ongoing linear ramp from `speed` to `target` over `len` output frames.
+    pub ramp: Option<SpeedRamp>,
+    /// True only when started on a whole frame at 0% tempo and never moved since (rules 4 and 44).
+    pub exact_zero: bool,
+}
+
+impl Line {
+    /// Starts a new line whose starting point sounds at `start_at + start_frames` at `start_speed` (rules 4 and 42).
+    pub fn new(start_at: u64, start_frames: u64, start_pos: f64, start_speed: f64) -> Line {
+        let whole_start = start_pos.fract() == 0.0 && start_pos >= 0.0 && start_pos <= MAX_FRAMES as f64;
+        Line {
+            start_at,
+            start_pos,
+            anchor_frame: start_at.saturating_add(start_frames),
+            anchor_pos: ExactPos::from_f64(start_pos),
+            speed: start_speed,
+            ramp: None,
+            exact_zero: whole_start && start_speed == 1.0,
+        }
+    }
+
+    /// A steady speed-1.0 line passing through `pos` at `frame` (used for key lock natural reading).
+    pub fn steady_one(frame: u64, pos: f64) -> Line {
+        let whole = pos.fract() == 0.0 && pos >= 0.0 && pos <= MAX_FRAMES as f64;
+        Line {
+            start_at: frame,
+            start_pos: pos,
+            anchor_frame: frame,
+            anchor_pos: ExactPos::from_f64(pos),
+            speed: 1.0,
+            ramp: None,
+            exact_zero: whole,
+        }
+    }
+
+    /// Exact raw straight track position at signed output frame `n` (may lie before `anchor_frame` or before 0).
+    /// Used when lead grains of a key lock machine look before the start of a sound.
+    pub fn pos_exact_at_signed(&self, n: i64, file_rate: u32, card_rate: u32) -> ExactPos {
+        if n >= 0 && (n as u64) >= self.anchor_frame {
+            return self.pos_exact_at(n as u64, file_rate, card_rate);
+        }
+        let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+        let before = (i128::from(self.anchor_frame) - i128::from(n)) as f64;
+        let delta = ExactPos::from_f64(before).mul(ExactPos::from_f64(self.speed)).mul(ratio);
+        self.anchor_pos.sub(delta)
+    }
+
+    /// Speed that this line reaches once any ongoing ramp finishes.
+    #[inline]
+    pub fn target_speed(&self) -> f64 {
+        match self.ramp {
+            Some(r) => r.target,
+            None => self.speed,
+        }
+    }
+
+    /// Playback speed at output frame `n`.
+    #[inline]
+    pub fn speed_at(&self, n: u64) -> f64 {
+        if n <= self.anchor_frame {
+            return self.speed;
+        }
+        match self.ramp {
+            Some(r) if r.len > 0 => {
+                let k = n - self.anchor_frame;
+                if k >= r.len { r.target } else { self.speed + (r.target - self.speed) * (k as f64 / r.len as f64) }
+            }
+            Some(r) => r.target,
+            None => self.speed,
+        }
+    }
+
+    /// Maximum speed this line has at or after output frame `n`.
+    #[inline]
+    pub fn max_speed_from(&self, n: u64) -> f64 {
+        self.speed_at(n).max(self.target_speed())
+    }
+
+    /// Starts a new ramp from the speed reached at `at` to `new_speed` over `ramp_frames` (rule 41).
+    pub fn move_to(&mut self, at: u64, new_speed: f64, ramp_frames: u64, file_rate: u32, card_rate: u32) {
+        let cur_speed = self.speed_at(at);
+        if self.exact_zero && new_speed == 1.0 && cur_speed == 1.0 {
+            return;
+        }
+        let new_pos = self.pos_exact_at(at, file_rate, card_rate);
+        self.anchor_frame = at;
+        self.anchor_pos = new_pos;
+        self.exact_zero = false;
+        if ramp_frames == 0 || new_speed == cur_speed {
+            self.speed = new_speed;
+            self.ramp = None;
+        } else {
+            self.speed = cur_speed;
+            self.ramp = Some(SpeedRamp { target: new_speed, len: ramp_frames });
+        }
+    }
+
+    /// Exact raw straight track position (before subtracting `behind`) at output frame `n`.
+    pub fn pos_exact_at(&self, n: u64, file_rate: u32, card_rate: u32) -> ExactPos {
+        let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+        if n < self.anchor_frame {
+            // Before the anchor (e.g. during the 2 ms start rise): linear at `self.speed` (rule 42).
+            let before = ExactPos::from_f64((self.anchor_frame - n) as f64);
+            let delta = before.mul(ExactPos::from_f64(self.speed)).mul(ratio);
+            return self.anchor_pos.sub(delta);
+        }
+        let k = n - self.anchor_frame;
+        if k == 0 {
+            return self.anchor_pos;
+        }
+        let d_out = match self.ramp {
+            None => ExactPos::from_f64(self.speed).mul(ExactPos::from_f64(k as f64)),
+            Some(r) if r.len == 0 => ExactPos::from_f64(r.target).mul(ExactPos::from_f64(k as f64)),
+            Some(r) if k <= r.len => {
+                // Rule 41: a * k + (b - a) * k^2 / (2 * R).
+                let a = ExactPos::from_f64(self.speed);
+                let b = ExactPos::from_f64(r.target);
+                let kf = ExactPos::from_f64(k as f64);
+                let two_r = ExactPos::from_f64((2 * r.len) as f64);
+                let lin = a.mul(kf);
+                let quad = b.sub(a).mul(kf.mul(kf)).div(two_r);
+                lin.add(quad)
+            }
+            Some(r) => {
+                // Over `[0, R]`: (a + b) * R / 2. After `R`: b * (k - R).
+                let a = ExactPos::from_f64(self.speed);
+                let b = ExactPos::from_f64(r.target);
+                let rf = ExactPos::from_f64(r.len as f64);
+                let d_ramp = a.add(b).mul(rf).mul(ExactPos::from_f64(0.5));
+                let d_after = b.mul(ExactPos::from_f64((k - r.len) as f64));
+                d_ramp.add(d_after)
+            }
+        };
+        self.anchor_pos.add(d_out.mul(ratio))
+    }
+
+    /// Track position for a voice shifted back by `behind` whole track frames at output frame `n`.
+    /// When `exact_zero`, delegates to the exact `i128` rational path so 0% tempo stays bit-for-bit unchanged.
+    #[inline]
+    pub fn pos_minus(&self, behind: u64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
+        if self.exact_zero {
+            let k = n.saturating_sub(self.start_at);
+            return track_pos_lap(self.start_pos, behind, k, start_frames, file_rate, card_rate);
+        }
+        let raw = self.pos_exact_at(n, file_rate, card_rate);
+        if behind == 0 { raw.to_f64() } else { raw.sub(ExactPos::from_f64(behind as f64)).to_f64() }
+    }
+
+    /// First output frame `>= self.start_at` where `self.pos_minus(behind, n) >= target_pos`.
+    pub fn first_frame_at_or_after(
+        &self,
+        behind: u64,
+        target_pos: f64,
+        start_frames: u64,
+        file_rate: u32,
+        card_rate: u32,
+    ) -> u64 {
+        let place = |n: u64| self.pos_minus(behind, n, start_frames, file_rate, card_rate);
+        if place(self.start_at) >= target_pos {
+            return self.start_at;
+        }
+        let rate_ratio = step_for(file_rate, card_rate);
+
+        // Piece 1: before `anchor_frame`, linear at `self.speed`.
+        let p_anchor = place(self.anchor_frame);
+        if target_pos <= p_anchor {
+            let step = (self.speed * rate_ratio).max(1e-12);
+            let before = ((p_anchor - target_pos) / step).floor().max(0.0);
+            let mut n = self.anchor_frame.saturating_sub(before as u64).max(self.start_at);
+            return refine_first(place, target_pos, self.start_at, self.anchor_frame, &mut n);
+        }
+
+        // Piece 2: inside any ongoing speed ramp `[anchor_frame, ramp_end]`.
+        let ramp_end = match self.ramp {
+            Some(r) if r.len > 0 => self.anchor_frame.saturating_add(r.len),
+            _ => self.anchor_frame,
+        };
+        if ramp_end > self.anchor_frame {
+            let p_end = place(ramp_end);
+            if target_pos <= p_end {
+                let mut lo = self.anchor_frame;
+                let mut hi = ramp_end;
+                // Ramp is at most 10 ms (<= 10_000 frames at 1 MHz), so 20 bisections always finish.
+                for _ in 0..24 {
+                    if hi - lo <= 1 {
+                        break;
+                    }
+                    let mid = lo + (hi - lo) / 2;
+                    if place(mid) < target_pos {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                return if place(lo) >= target_pos { lo } else { hi };
+            }
+        }
+
+        // Piece 3: after `ramp_end`, linear at `target_speed`.
+        let p_base = place(ramp_end);
+        let step = (self.target_speed() * rate_ratio).max(1e-12);
+        let max_add = u64::MAX - ramp_end;
+        let about = ((target_pos - p_base) / step).ceil().max(0.0);
+        let mut n = if about >= max_add as f64 { u64::MAX } else { ramp_end + about as u64 };
+        refine_first(place, target_pos, ramp_end, u64::MAX, &mut n)
+    }
+
+    /// Number of frames in `0..=limit` from `n0` until `pos_minus(behind, n0 + m) >= end`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn frames_until(
+        &self,
+        behind: u64,
+        n0: u64,
+        start_frames: u64,
+        file_rate: u32,
+        card_rate: u32,
+        end: f64,
+        limit: usize,
+    ) -> usize {
+        if limit == 0 {
+            return 0;
+        }
+        if self.pos_minus(behind, n0, start_frames, file_rate, card_rate) >= end {
+            return 0;
+        }
+        let last = n0.saturating_add(limit as u64);
+        if self.pos_minus(behind, last, start_frames, file_rate, card_rate) < end {
+            return limit;
+        }
+        let target_frame = self.first_frame_at_or_after(behind, end, start_frames, file_rate, card_rate);
+        usize::try_from(target_frame.saturating_sub(n0)).unwrap_or(limit).min(limit)
+    }
+}
+
+/// Fixed 8-step local refinement for `first_frame_at_or_after` around a linear estimate.
+fn refine_first(place: impl Fn(u64) -> f64, target_pos: f64, min_n: u64, max_n: u64, n: &mut u64) -> u64 {
+    *n = (*n).clamp(min_n, max_n);
+    for _ in 0..8 {
+        if *n < max_n && place(*n) < target_pos {
+            *n += 1;
+        } else if *n > min_n && place(*n - 1) >= target_pos {
+            *n -= 1;
+        } else {
+            break;
+        }
+    }
+    *n
+}
+
+/// Where the playhead reads: straight line, loop lap offset, and any running blend.
 /// Kept separate from volume envelopes so speed changes and jumps stay independent of loudness.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Playhead {
-    /// The start that the owner made. Every frame's place is counted from here, also after a hole, so it never picks
-    /// up a rounding error.
-    pub start_at: u64,
-    pub start_pos: f64,
+    /// Straight-line trajectory in track frames (rules 41 to 44).
+    pub line: Line,
+    /// Target speed waiting for the 2 ms start rise to finish (rule 42).
+    pub pending_start_tempo: Option<f64>,
     /// Whole track frames behind the original straight line when lap 0 of the current loop began (or after Exit).
     pub base_behind: u64,
     /// Current lap of the active loop (`0` when no loop is on).
@@ -26,8 +373,27 @@ pub(crate) struct Playhead {
 }
 
 impl Playhead {
-    pub fn new(start_at: u64, start_pos: f64, loop_id: u32) -> Playhead {
-        Playhead { start_at, start_pos, base_behind: 0, lap: 0, behind: 0, loop_id, blend: None, pending_exit: None }
+    pub fn new(start_at: u64, start_frames: u64, start_pos: f64, start_speed: f64, loop_id: u32) -> Playhead {
+        Playhead {
+            line: Line::new(start_at, start_frames, start_pos, start_speed),
+            pending_start_tempo: None,
+            base_behind: 0,
+            lap: 0,
+            behind: 0,
+            loop_id,
+            blend: None,
+            pending_exit: None,
+        }
+    }
+
+    #[inline]
+    pub fn start_at(&self) -> u64 {
+        self.line.start_at
+    }
+
+    #[inline]
+    pub fn start_pos(&self) -> f64 {
+        self.line.start_pos
     }
 
     /// Starts counting laps from 0 on the currently targeted reading line (rules 30 and 37).
@@ -71,23 +437,41 @@ impl Playhead {
         }
     }
 
+    /// Applies any tempo move deferred during the 2 ms start rise once `frame` reaches its end (rule 42).
+    pub fn apply_pending_start_tempo(
+        &mut self,
+        frame: u64,
+        start_frames: u64,
+        tempo_frames: u64,
+        file_rate: u32,
+        card_rate: u32,
+    ) -> bool {
+        let rise_end = self.line.start_at.saturating_add(start_frames);
+        if frame >= rise_end
+            && let Some(target_speed) = self.pending_start_tempo.take()
+        {
+            self.line.move_to(frame, target_speed, tempo_frames, file_rate, card_rate);
+            return true;
+        }
+        false
+    }
+
     /// Raw straight place of the current loop (relative to `base_behind`) at output frame `n`, not clamped at rise.
     pub fn straight_place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
-        let k = n.saturating_sub(self.start_at);
-        track_pos_lap(self.start_pos, self.base_behind, k, start_frames, file_rate, card_rate)
+        self.line.pos_minus(self.base_behind, n, start_frames, file_rate, card_rate)
     }
 
     /// Track frame for a specific `behind` offset at output frame `n`. During the 2 ms rise it stays at `start_pos`.
     pub fn voice_place_at(&self, behind: u64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
-        let k = n.saturating_sub(self.start_at).max(start_frames);
-        track_pos_lap(self.start_pos, behind, k, start_frames, file_rate, card_rate)
+        let clamped_n = n.max(self.line.start_at.saturating_add(start_frames));
+        self.line.pos_minus(behind, clamped_n, start_frames, file_rate, card_rate)
     }
 
     /// Position and lap belonging to output frame `n` (rules 11 and 32).
     pub fn heard_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> HeardFrame {
         let clamp_lap = |l: u64| u32::try_from(l).unwrap_or(u32::MAX);
-        if n < self.start_at.saturating_add(start_frames) {
-            return HeardFrame { pos: self.start_pos, loop_id: self.loop_id, lap: clamp_lap(self.lap) };
+        if n < self.line.start_at.saturating_add(start_frames) {
+            return HeardFrame { pos: self.line.start_pos, loop_id: self.loop_id, lap: clamp_lap(self.lap) };
         }
         if let Some(b) = self.blend
             && n < b.end_frame()
@@ -112,8 +496,8 @@ impl Playhead {
 
     /// Track position belonging to output frame `n` for `status()` (rules 11 and 32).
     pub fn place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32, looping: Option<Loop>) -> f64 {
-        if n < self.start_at.saturating_add(start_frames) {
-            return self.start_pos;
+        if n < self.line.start_at.saturating_add(start_frames) {
+            return self.line.start_pos;
         }
         // When blend length is 0 (e.g. 1 Hz card), wrap immediately at `J` so `status()` stays block-size invariant.
         if self.blend.is_none()
@@ -153,86 +537,92 @@ impl Playhead {
         }
     }
 
-    /// First output frame `>= self.start_at` where the loop's straight place reaches `target_pos` (rule 30).
+    /// First output frame `>= self.line.start_at` where the loop's straight place reaches `target_pos` (rules 30 and 46).
     pub fn first_frame_for_straight(&self, target_pos: f64, start_frames: u64, file_rate: u32, card_rate: u32) -> u64 {
-        let first = track_pos_lap(self.start_pos, self.base_behind, 0, start_frames, file_rate, card_rate);
-        if first >= target_pos {
-            return self.start_at;
-        }
-        let max_k = u64::MAX - self.start_at;
-        let about = ((target_pos - first) / step_for(file_rate, card_rate)).ceil().max(0.0);
-        let mut k = if about >= max_k as f64 { max_k } else { about as u64 };
-        // Fixed 8-step refinement removes any floating-point estimate error.
-        for _ in 0..8 {
-            let p = track_pos_lap(self.start_pos, self.base_behind, k, start_frames, file_rate, card_rate);
-            if p < target_pos && k < max_k {
-                k += 1;
-            } else if k > 0
-                && track_pos_lap(self.start_pos, self.base_behind, k - 1, start_frames, file_rate, card_rate)
-                    >= target_pos
-            {
-                k -= 1;
-            } else {
-                break;
-            }
-        }
-        self.start_at.saturating_add(k)
+        self.line.first_frame_at_or_after(self.base_behind, target_pos, start_frames, file_rate, card_rate)
     }
 
-    /// Number of frames in `0..=limit` from `k0` until the voice at `behind` reaches `len`.
+    /// Number of frames in `0..=limit` from `n0` until the voice at `behind` reaches `len`.
     /// During the 2 ms of a start the track can't end, because the position doesn't move yet (rule 11).
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until_end(
         &self,
         behind: u64,
-        k0: u64,
+        n0: u64,
         start_frames: u64,
         file_rate: u32,
         card_rate: u32,
         len: u64,
         limit: usize,
     ) -> usize {
-        let len = len as f64;
-        if k0 >= start_frames {
-            return frames_until(self.start_pos, behind, k0, start_frames, file_rate, card_rate, len, limit);
+        let rise_end = self.line.start_at.saturating_add(start_frames);
+        let len_f = len as f64;
+        if n0 >= rise_end {
+            return self.line.frames_until(behind, n0, start_frames, file_rate, card_rate, len_f, limit);
         }
-        if self.start_pos - behind as f64 >= len {
+        if self.line.start_pos - behind as f64 >= len_f {
             return 0;
         }
-        let rest = usize::try_from(start_frames - k0).unwrap_or(usize::MAX);
+        let rest = usize::try_from(rise_end - n0).unwrap_or(usize::MAX);
         if rest >= limit {
             return limit;
         }
-        rest + frames_until(self.start_pos, behind, start_frames, start_frames, file_rate, card_rate, len, limit - rest)
+        rest + self.line.frames_until(behind, rise_end, start_frames, file_rate, card_rate, len_f, limit - rest)
     }
 
-    /// Number of frames in `0..=limit` from `k0` until the voice at `behind` has only one fall left in the decoded part.
+    /// Number of frames in `0..=limit` from `n0` until the voice at `behind` has only one fall left in the decoded part.
+    /// `extra_reach` adds any key lock grain lookahead on top (rule 53).
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until_underrun(
         &self,
         behind: u64,
-        k0: u64,
+        n0: u64,
         start_frames: u64,
         stop_frames: usize,
         file_rate: u32,
         card_rate: u32,
+        sinc: &SincTable,
+        extra_reach: f64,
         decoded: u64,
         limit: usize,
     ) -> usize {
-        let end = decoded as f64 - fall_before_underrun(stop_frames, file_rate, card_rate);
-        frames_until(self.start_pos, behind, k0, start_frames, file_rate, card_rate, end, limit)
+        if self.line.exact_zero && extra_reach == 0.0 {
+            let end = decoded as f64 - fall_before_underrun(stop_frames, file_rate, card_rate);
+            return self.line.frames_until(behind, n0, start_frames, file_rate, card_rate, end, limit);
+        }
+        let max_speed = self.line.max_speed_from(n0);
+        let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, self.line.exact_zero) as f64 + extra_reach;
+        let end = decoded as f64 - reach;
+        // Check `pos(n0 + m + stop_frames) >= decoded - reach`.
+        let future_n0 = n0.saturating_add(stop_frames as u64);
+        self.line.frames_until(behind, future_n0, start_frames, file_rate, card_rate, end, limit)
     }
 }
 
-/// Track frames advanced per output frame.
+/// Track frames advanced per output frame at normal speed.
 pub(crate) fn step_for(file_rate: u32, card_rate: u32) -> f64 {
-    f64::from(file_rate) / f64::from(card_rate)
+    f64::from(file_rate) / f64::from(card_rate.max(1))
 }
 
-/// Track frames that one fall needs before the decoded part runs out. The last ones are those that the rate converter
-/// needs after a place.
+/// Track frames that one fall needs before the decoded part runs out at normal speed.
 pub(crate) fn fall_before_underrun(stop_frames: usize, file_rate: u32, card_rate: u32) -> f64 {
     stop_frames as f64 * step_for(file_rate, card_rate) + SincTable::reach(file_rate, card_rate) as f64
+}
+
+/// Track frames that one fall needs before the decoded part runs out at `max_speed`.
+pub(crate) fn fall_before_underrun_speed(
+    stop_frames: usize,
+    file_rate: u32,
+    card_rate: u32,
+    max_speed: f64,
+    exact_zero: bool,
+    sinc: &SincTable,
+) -> f64 {
+    if exact_zero {
+        return fall_before_underrun(stop_frames, file_rate, card_rate);
+    }
+    stop_frames as f64 * max_speed * step_for(file_rate, card_rate)
+        + sinc.reach_for_speed(file_rate, card_rate, max_speed, false) as f64
 }
 
 /// Rounds a raw track position to a valid paused whole frame (rules 9 and 10).
@@ -245,35 +635,61 @@ pub(crate) fn round_pause_pos(raw: f64, len: Option<u64>) -> u64 {
     }
 }
 
-/// Number of frames in `0..=limit` from `k0` until the voice at `behind` is at `end` or later.
-#[allow(clippy::too_many_arguments)]
-fn frames_until(
-    start_pos: f64,
-    behind: u64,
-    k0: u64,
-    start_frames: u64,
-    file_rate: u32,
-    card_rate: u32,
-    end: f64,
-    limit: usize,
-) -> usize {
-    let place =
-        |n: usize| track_pos_lap(start_pos, behind, k0.saturating_add(n as u64), start_frames, file_rate, card_rate);
-    let first = place(0);
-    if limit == 0 || first >= end {
-        return 0;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_hours_with_move_every_10ms_matches_exact_sum() {
+        let card_rate = 44_100u32;
+        let file_rate = 96_000u32;
+        let r = 441u64; // 10 ms at 44.1 kHz
+        let start_frames = 88u64;
+        let mut line = Line::new(0, start_frames, 0.0, 1.0);
+
+        // 3 hours = 1_080_000 moves of 10 ms each, alternating between +16% and -16%.
+        // Exact displacement per 10 ms ramp from a to b is (a + b) * R / 2 * (file_rate / card_rate).
+        // Alternating 1.0 -> 1.16 -> 0.84 -> 1.16 -> ...:
+        // Move 0 (1.0 -> 1.16): avg speed 1.08.
+        // Moves 1..1_079_999 (alternating 1.16 <-> 0.84): avg speed exact 1.0!
+        let moves = 3 * 3600 * 100u64;
+        let mut frame = start_frames;
+        let mut exact_num = 0_i128; // in units of (1 / (200 * card_rate)) * file_rate * R
+        let mut cur_s_pct = 100_i128; // speed * 100
+
+        for i in 0..moves {
+            let next_s_pct = if i % 2 == 0 { 116_i128 } else { 84_i128 };
+            line.move_to(frame, next_s_pct as f64 / 100.0, r, file_rate, card_rate);
+            exact_num += (cur_s_pct + next_s_pct) * i128::from(r);
+            cur_s_pct = next_s_pct;
+            frame += r;
+        }
+        let got = line.pos_minus(0, frame, start_frames, file_rate, card_rate);
+        let exact = (exact_num as f64 * f64::from(file_rate)) / (200.0 * f64::from(card_rate));
+        let err = (got - exact).abs();
+        assert!(err < 1e-4, "3-hour error {err} frames (got {got}, exact {exact})");
     }
-    let about = ((end - first) / step_for(file_rate, card_rate)).ceil().max(0.0);
-    let mut n = if about >= limit as f64 { limit } else { about as usize };
-    // The estimate can be a frame off, because `track_pos_lap` rounds in its own way. 8 is more than enough.
-    for _ in 0..8 {
-        if n < limit && place(n) < end {
-            n += 1;
-        } else if n > 0 && place(n - 1) >= end {
-            n -= 1;
-        } else {
-            break;
+
+    #[test]
+    fn line_ramp_formula_matches_rule_41() {
+        let card_rate = 44_100u32;
+        let file_rate = 48_000u32;
+        let s = 88u64;
+        let r = 441u64;
+        let mut line = Line::new(100, s, 500.0, 1.0);
+        let at = 100 + s + 1000;
+        let pos_at = line.pos_minus(0, at, s, file_rate, card_rate);
+        line.move_to(at, 1.12, r, file_rate, card_rate);
+
+        for k in [0u64, 1, 100, 220, 441, 1000] {
+            let got = line.pos_minus(0, at + k, s, file_rate, card_rate);
+            let ratio = f64::from(file_rate) / f64::from(card_rate);
+            let want = if k <= r {
+                pos_at + (1.0 * k as f64 + 0.12 * (k * k) as f64 / (2.0 * r as f64)) * ratio
+            } else {
+                pos_at + (1.06 * r as f64 + 1.12 * (k - r) as f64) * ratio
+            };
+            assert!((got - want).abs() < 1e-9, "k={k}: got {got} want {want}");
         }
     }
-    n
 }
