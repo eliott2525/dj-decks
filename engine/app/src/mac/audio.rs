@@ -19,7 +19,7 @@ use objc2_core_audio::{
 };
 use std::mem;
 use std::ptr::{NonNull, null};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -104,24 +104,30 @@ pub struct AudioOutput {
     active: Option<ActiveStream>,
     info: CardInfo,
     last_poll: Instant,
+    mac_overloads: Arc<AtomicU64>,
 }
 
 impl AudioOutput {
     /// Opens the Mac's default sound card, or starts a pretend card if none is available.
     /// Returns the audio manager and a plain-English status note if a fallback was needed.
     pub fn start(player: Player<Engine>) -> (Self, Option<String>) {
+        Self::start_with_overloads(player, Arc::new(AtomicU64::new(0)))
+    }
+
+    /// Same as [`Self::start`], preserving an existing overload counter across an audio rebind.
+    pub fn start_with_overloads(player: Player<Engine>, mac_overloads: Arc<AtomicU64>) -> (Self, Option<String>) {
         // Initialize timebase once before any audio callback runs.
         let _ = clock::timebase();
 
-        match open_real_stream(player) {
-            Ok((stream, info)) => (Self { active: Some(stream), info, last_poll: Instant::now() }, None),
+        match open_real_stream(player, &mac_overloads) {
+            Ok((stream, info)) => (Self { active: Some(stream), info, last_poll: Instant::now(), mac_overloads }, None),
             Err((Some(player), _, reason)) => {
                 let (stream, info) = start_pretend_stream(player);
                 let note = format!(
                     "No sound card ready ({reason}). Using pretend card ({} Hz, {} frames).",
                     info.rate, info.requested_block
                 );
-                (Self { active: Some(stream), info, last_poll: Instant::now() }, Some(note))
+                (Self { active: Some(stream), info, last_poll: Instant::now(), mac_overloads }, Some(note))
             }
             Err((None, pending_return_rx, reason)) => {
                 let info = unavailable_card_info(PRETEND_RATE);
@@ -131,6 +137,7 @@ impl AudioOutput {
                         active: Some(ActiveStream::Unavailable { pending_return_rx, reason }),
                         info,
                         last_poll: Instant::now(),
+                        mac_overloads,
                     },
                     Some(note),
                 )
@@ -140,6 +147,16 @@ impl AudioOutput {
 
     pub fn info(&self) -> &CardInfo {
         &self.info
+    }
+
+    /// Total number of `ErrorKind::Xrun` overload reports received from CoreAudio.
+    pub fn mac_overloads(&self) -> u64 {
+        self.mac_overloads.load(Ordering::Relaxed)
+    }
+
+    /// Shared overload counter so a rebind preserves the lifetime count.
+    pub fn overloads_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.mac_overloads)
     }
 
     /// True only while a real or pretend sound card is actively calling `Player::fill`.
@@ -213,7 +230,7 @@ impl AudioOutput {
     }
 
     fn reconnect_with_player(&mut self, player: Player<Engine>) -> DevicePoll {
-        match open_real_stream(player) {
+        match open_real_stream(player, &self.mac_overloads) {
             Ok((stream, info)) => {
                 let msg = format!(
                     "Sound card switched to {} ({} Hz, {} frames). Track, position and cue kept.",
@@ -490,7 +507,10 @@ fn probe_one_block_size(device: &cpal::Device, rate: u32, channels: u16, request
 type OpenRealError = (Option<Player<Engine>>, Option<mpsc::Receiver<Player<Engine>>>, String);
 
 #[allow(clippy::result_large_err, reason = "The player comes back with the error, to try again with it")]
-fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInfo), OpenRealError> {
+fn open_real_stream(
+    mut player: Player<Engine>,
+    mac_overloads: &Arc<AtomicU64>,
+) -> Result<(ActiveStream, CardInfo), OpenRealError> {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
         return Err((Some(player), None, "no default output device".into()));
@@ -527,7 +547,7 @@ fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInf
         buffer_size: requested_block.map_or(BufferSize::Default, BufferSize::Fixed),
     };
 
-    match build_cpal_stream(&device, config, player, hw_latency_ns) {
+    match build_cpal_stream(&device, config, player, hw_latency_ns, mac_overloads) {
         Ok((stream, observed_block)) => {
             let info = CardInfo {
                 name,
@@ -543,7 +563,7 @@ fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInf
             // Retry with the card's default block size if a fixed size was rejected.
             let fallback =
                 StreamConfig { channels: default_cfg.channels(), sample_rate: rate, buffer_size: BufferSize::Default };
-            match build_cpal_stream(&device, fallback, player, hw_latency_ns) {
+            match build_cpal_stream(&device, fallback, player, hw_latency_ns, mac_overloads) {
                 Ok((stream, observed_block)) => {
                     let info = CardInfo {
                         name,
@@ -568,6 +588,7 @@ fn build_cpal_stream(
     config: StreamConfig,
     player: Player<Engine>,
     hw_latency_ns: u64,
+    mac_overloads: &Arc<AtomicU64>,
 ) -> Result<(ActiveStream, Arc<AtomicU32>), OpenRealError> {
     let channels = usize::from(config.channels);
     let rate = config.sample_rate;
@@ -576,6 +597,7 @@ fn build_cpal_stream(
     let observed_for_cb = Arc::clone(&observed_block);
     let reconnect = Arc::new(AtomicBool::new(false));
     let reconnect_for_err = Arc::clone(&reconnect);
+    let overloads_for_err = Arc::clone(mac_overloads);
 
     let (return_tx, return_rx) = mpsc::sync_channel::<Player<Engine>>(1);
     let mut boxed = PlayerBox { player: Some(player), return_tx };
@@ -608,11 +630,14 @@ fn build_cpal_stream(
         }
     };
 
-    let err_cb = move |err: cpal::Error| {
-        if matches!(err.kind(), ErrorKind::DeviceChanged | ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated)
-        {
+    let err_cb = move |err: cpal::Error| match err.kind() {
+        ErrorKind::Xrun => {
+            overloads_for_err.fetch_add(1, Ordering::Relaxed);
+        }
+        ErrorKind::DeviceChanged | ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
             reconnect_for_err.store(true, Ordering::Release);
         }
+        _ => {}
     };
 
     let stream = match device.build_output_stream(config, data_cb, err_cb, None) {

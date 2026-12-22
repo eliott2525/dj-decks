@@ -1,4 +1,4 @@
-//! Mac entry point and winit `ApplicationHandler` wrapper for immediate key delivery.
+//! Mac entry point and winit `ApplicationHandler` wrapper for immediate key and mouse delivery.
 
 mod audio;
 mod clock;
@@ -44,7 +44,7 @@ pub fn run() -> Result<(), String> {
         persist_window: false,
         ..Default::default()
     };
-    // Do not wait for display vsync: drawing must never hold back keyboard events.
+    // Do not wait for display vsync: drawing must never hold back keyboard or mouse events.
     native_options.glow_options.vsync = false;
 
     let event_loop = EventLoop::<UserEvent>::with_user_event()
@@ -68,7 +68,7 @@ pub fn run() -> Result<(), String> {
         &event_loop,
     );
 
-    let mut wrapper = DeckEventWrapper { inner, controller, modifiers: Modifiers::default() };
+    let mut wrapper = DeckEventWrapper { inner, controller, modifiers: Modifiers::default(), scale_factor: 1.0 };
     event_loop.run_app(&mut wrapper).map_err(|err| format!("Window loop error: {err}"))?;
 
     if let Some(err) = smoke_exit_error.borrow_mut().take() {
@@ -77,11 +77,12 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Wraps `EframeWinitApplication` to intercept Space, C, Q, focus loss, and left-mouse timestamps immediately.
+/// Wraps `EframeWinitApplication` to send keyboard and mouse transport presses at once with their OS timestamps.
 struct DeckEventWrapper<'a> {
     inner: EframeWinitApplication<'a>,
     controller: Rc<RefCell<DeckController>>,
     modifiers: Modifiers,
+    scale_factor: f64,
 }
 
 impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
@@ -94,6 +95,19 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
             WindowEvent::ModifiersChanged(new_mods) => {
                 self.modifiers = *new_mods;
             }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale_factor = *scale_factor;
+                self.controller.borrow_mut().set_scale_factor(*scale_factor as f32);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = self.controller.borrow().scale_factor().max(0.1);
+                self.scale_factor = f64::from(scale);
+                let logical = position.to_logical::<f32>(self.scale_factor);
+                self.controller.borrow_mut().set_cursor_pos(Some((logical.x, logical.y)));
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.controller.borrow_mut().set_cursor_pos(None);
+            }
             WindowEvent::Focused(false) => {
                 self.controller.borrow_mut().handle_focus_lost(clock::now_nanos());
             }
@@ -101,21 +115,24 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
                 let now = clock::now_nanos();
                 let is_down = *state == ElementState::Pressed;
                 let when = clock::mouse_event_nanos(is_down, now);
-                self.controller.borrow_mut().record_left_mouse(is_down, when);
+                // Send Play, Cue, and Quantize on the way down (and Cue release on the way up) without waiting for draw.
+                self.controller.borrow_mut().handle_left_mouse_at_cursor(is_down, when);
             }
             WindowEvent::KeyboardInput { event: key_event, is_synthetic, .. } => {
                 let state = self.modifiers.state();
                 let shortcut_mod = state.super_key() || state.control_key() || state.alt_key();
                 let allow_press = !shortcut_mod && !self.controller.borrow().is_editing_text();
                 let is_down = key_event.state == ElementState::Pressed;
+                let is_repeat = key_event.repeat;
                 let mapped = map_deck_key(key_event);
                 let now = clock::now_nanos();
                 let when = if *is_synthetic { now } else { clock::key_event_nanos(is_down, now) };
-                // Releases are matched by physical key even if Ctrl/Cmd/Alt is now held or logical_key changed.
+                // Repeats never press; releases match by physical key even if Ctrl/Cmd/Alt is held or layout changed.
                 let consumed = self.controller.borrow_mut().handle_physical_key(
                     key_event.physical_key,
                     mapped,
                     is_down,
+                    is_repeat,
                     allow_press,
                     when,
                 );
