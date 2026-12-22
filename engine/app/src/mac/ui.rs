@@ -40,7 +40,7 @@ const SMOKE_CHECK_TEMPO: bool = true;
 const SMOKE_CHECK_SCRATCH: bool = true;
 
 /// Hard watchdog limit for `--smoke` so CI never hangs.
-const SMOKE_TIMEOUT: Duration = if SMOKE_CHECK_TEMPO { Duration::from_secs(26) } else { Duration::from_secs(18) };
+const SMOKE_TIMEOUT: Duration = if SMOKE_CHECK_TEMPO { Duration::from_secs(31) } else { Duration::from_secs(23) };
 
 /// Window background fill (dark theme regardless of macOS light/dark mode).
 const BG_PANEL: Color32 = Color32::from_rgb(20, 22, 26);
@@ -101,6 +101,15 @@ impl DeckController {
 
     pub fn wheel_mode(&self) -> WheelMode {
         self.input.wheel_mode()
+    }
+
+    pub fn disc_weight(&self) -> Weight {
+        self.input.disc_weight()
+    }
+
+    /// The smallest step of the pointer in all drags so far, in points.
+    pub fn drag_step(&self) -> Option<f64> {
+        self.wheel_drag.smallest_step()
     }
 
     pub fn is_hand_active(&self) -> bool {
@@ -192,6 +201,18 @@ impl DeckController {
         }
     }
 
+    /// Sends a report of the hand. A release after a push also says how fast the hand was, for the disc.
+    fn send_hand(&mut self, sample: HandSample, when: Nanos) {
+        match sample.push {
+            Some(push) => {
+                let weight = self.input.disc_weight();
+                self.remote.push(sample.touch, sample.gone, push.speed, push.last_report, weight, when);
+            }
+            None => self.remote.hand(sample.touch, sample.gone, sample.on, when),
+        }
+        self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+    }
+
     /// Handles a left-mouse event at the current cursor position immediately inside winit.
     pub fn handle_left_mouse_at_cursor(&mut self, is_down: bool, when: Nanos) {
         let pos = self.cursor_pos;
@@ -209,16 +230,14 @@ impl DeckController {
             {
                 let event = WheelPointerEvent::Down { x, width: wave.width_f64(), mode: self.input.wheel_mode(), when };
                 if let Some((sample, at_when)) = self.wheel_drag.handle_event(event) {
-                    self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-                    self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+                    self.send_hand(sample, at_when);
                 }
                 return;
             }
         } else if let Some((sample, at_when)) =
             self.wheel_drag.handle_event(WheelPointerEvent::Up { x: pos.map(|p| p.0), when })
         {
-            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-            self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+            self.send_hand(sample, at_when);
         }
 
         let report = self.remote.report(when);
@@ -237,8 +256,7 @@ impl DeckController {
         }
         if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::Moved { x: pos.0, kind, when })
         {
-            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-            self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+            self.send_hand(sample, at_when);
         }
     }
 
@@ -250,24 +268,24 @@ impl DeckController {
         }
     }
 
-    /// Releases held keys, mouse Cue, and any active hand when the window loses focus.
+    /// Releases held keys, mouse Cue, and any active hand when the window loses focus. A turning disc stops too.
     pub fn handle_focus_lost(&mut self, when: Nanos) {
         if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::FocusLost { when }) {
-            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-            self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+            self.send_hand(sample, at_when);
         }
+        self.remote.stop_disc(when);
         if let Some(press) = self.input.focus_lost() {
             self.remote.press(press, when);
         }
     }
 
-    /// Releases any active hand when the window closes (rule 60).
+    /// Releases any active hand when the window closes (rule 60). A turning disc stops too.
     pub fn handle_window_close(&mut self, when: Nanos) {
         if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::WindowClosed { when }) {
-            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-            self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
-            let _ = self.remote.report(when);
+            self.send_hand(sample, at_when);
         }
+        self.remote.stop_disc(when);
+        let _ = self.remote.report(when);
     }
 
     pub fn set_wheel(&mut self, wheel: Wheel) {
@@ -418,7 +436,7 @@ impl SmokeRunner {
     }
 
     fn all_passed(&self) -> bool {
-        let required = 13 + usize::from(SMOKE_CHECK_TEMPO) * 2;
+        let required = 14 + usize::from(SMOKE_CHECK_TEMPO) * 2;
         self.failed.is_none() && self.checks.len() >= required && self.checks.iter().all(|(_, ok, _)| *ok)
     }
 
@@ -731,6 +749,7 @@ impl TestWindowApp {
             DiagInfo::from_report(report, card_name, card_rate, card_block, self.mac_kind.clone(), APP_VERSION.into());
         info.mac_overloads = mac_overloads;
         info.old_key_events = clock::old_key_events();
+        info.drag_step = self.controller.borrow().drag_step();
         info.clock_probe = Some(self.clock_probe.clone());
         info
     }
@@ -1690,6 +1709,12 @@ impl eframe::App for TestWindowApp {
                     egui::Button::new(egui::RichText::new(q_label).size(15.0)).min_size(Vec2::new(148.0, 36.0));
                 let q_resp = ui.add(q_btn);
                 rects.quantize = Some(rect_to_rect2(q_resp.rect));
+
+                // How long the disc goes on turning after a push.
+                let v_label = format!("Disc: {} (V)", weight_label(self.controller.borrow().disc_weight()));
+                let v_btn =
+                    egui::Button::new(egui::RichText::new(v_label).size(15.0)).min_size(Vec2::new(130.0, 36.0));
+                rects.disc_weight = Some(rect_to_rect2(ui.add(v_btn).rect));
             });
 
             // Tempo and key lock buttons (also act on mouse down via winit).
@@ -1805,6 +1830,8 @@ impl eframe::App for TestWindowApp {
                 );
                 ui.label(egui::RichText::new("|").size(13.0).color(normal));
                 ui.label(egui::RichText::new(format!("late hands: {}", diag.late_hands)).size(13.0).color(normal));
+                ui.label(egui::RichText::new("|").size(13.0).color(normal));
+                ui.label(egui::RichText::new(format_drag_step(diag.drag_step)).size(13.0).color(normal));
                 ui.label(egui::RichText::new("|").size(13.0).color(normal));
                 ui.label(
                     egui::RichText::new(format!("old keys: {}", diag.old_key_events)).size(13.0).color(normal),
