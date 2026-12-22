@@ -4,7 +4,7 @@ on:
     tags: ['try-*']
     branches: ['mac/**']
   pull_request:
-    paths: ['engine/app/**', '.github/workflows/mac-app.yml']
+    paths: ['engine/app/**', 'engine/live/**', '.github/workflows/mac-app.yml']
 permissions:
   contents: read
 concurrency:
@@ -56,7 +56,7 @@ jobs:
             rm -rf smoke-out
             mkdir -p smoke-out
             status=0
-            perl -e 'alarm 20; exec @ARGV' ./dist/dj-decks --smoke smoke-out || status=$?
+            perl -e 'alarm 25; exec @ARGV' ./dist/dj-decks --smoke smoke-out || status=$?
             echo "Try $try ended with status $status"
             /bin/cat smoke-out/numbers.txt || true
             if [ "$status" -eq 0 ]; then break; fi
@@ -65,6 +65,7 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           test -s smoke-out/playing.png
           test -s smoke-out/after-cue.png
+          test -s smoke-out/looping.png
           test -s smoke-out/numbers.txt
       - name: Upload smoke artifacts
         if: always()

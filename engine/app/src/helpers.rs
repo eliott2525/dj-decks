@@ -841,7 +841,6 @@ pub struct StartupArgs {
     pub clock_check: bool,
     pub probe_silence_secs: Option<f64>,
     pub probe_audio_secs: Option<f64>,
-    pub start_audio_after_draw: bool,
     pub skip_clock_probe: bool,
 }
 
@@ -872,8 +871,6 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<StartupArgs,
             let raw = iter.next().ok_or_else(|| "missing seconds after --probe-audio".to_string())?;
             let secs = parse_probe_secs(&raw, "--probe-audio")?;
             out.probe_audio_secs = Some(secs);
-        } else if arg == "--start-audio-after-draw" {
-            out.start_audio_after_draw = true;
         } else if arg == "--skip-clock-probe" {
             out.skip_clock_probe = true;
         } else if arg.starts_with('-') {
@@ -1171,16 +1168,9 @@ mod tests {
             StartupArgs { smoke_dir: Some(PathBuf::from("/tmp/out")), ..StartupArgs::default() }
         );
         assert_eq!(
-            parse_args([
-                "--smoke".into(),
-                "/tmp/out".into(),
-                "--start-audio-after-draw".into(),
-                "--skip-clock-probe".into(),
-            ])
-            .unwrap(),
+            parse_args(["--smoke".into(), "/tmp/out".into(), "--skip-clock-probe".into()]).unwrap(),
             StartupArgs {
                 smoke_dir: Some(PathBuf::from("/tmp/out")),
-                start_audio_after_draw: true,
                 skip_clock_probe: true,
                 ..StartupArgs::default()
             }

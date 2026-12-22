@@ -569,14 +569,8 @@ impl TestWindowApp {
         info
     }
 
-    fn format_timeline(&self) -> String {
-        let overloads = self.audio.as_ref().map_or_else(Vec::new, AudioOutput::overload_timestamps);
-        self.timeline.format(&overloads)
-    }
-
     fn step_smoke(&mut self, ctx: &egui::Context, now: Nanos, report: &Report) {
         let diag_line = format_diagnostics(&self.diag_info(report));
-        let timeline_text = self.format_timeline();
         let track_info = self.track.as_ref().map(|t| {
             let ready = !t.shape.columns().is_empty() && t.shape.columns().len() >= 100;
             (ready, t.track.rate(), t.track.len(), Arc::clone(&t.beats))
@@ -584,6 +578,7 @@ impl TestWindowApp {
         let probe = self.clock_probe.clone();
         let audio_running = self.audio_is_running();
         let rects = self.controller.borrow().button_rects();
+        let overloads = self.audio.as_ref().map_or_else(Vec::new, AudioOutput::overload_timestamps);
 
         let Some(smoke) = self.smoke.as_mut() else {
             return;
@@ -591,6 +586,7 @@ impl TestWindowApp {
 
         if smoke.started_at.elapsed() >= SMOKE_TIMEOUT {
             smoke.record("check timeout", false, format!("timed out in stage {:?}", smoke.stage));
+            let timeline_text = self.timeline.format(&overloads);
             let text = smoke.format_report(&diag_line, &probe, &timeline_text);
             print!("{text}");
             let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
@@ -610,6 +606,7 @@ impl TestWindowApp {
                 Ok(Err(err)) => {
                     smoke.shot_done = None;
                     smoke.failed = Some(err.clone());
+                    let timeline_text = self.timeline.format(&overloads);
                     let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
                     let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
@@ -622,6 +619,7 @@ impl TestWindowApp {
                     smoke.shot_done = None;
                     let err = "screenshot callback did not run".to_string();
                     smoke.failed = Some(err.clone());
+                    let timeline_text = self.timeline.format(&overloads);
                     let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
                     let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
@@ -947,6 +945,7 @@ impl TestWindowApp {
                     smoke.record("check loop one beat", false, "loop did not turn on");
                     smoke.record("check loop five laps", false, "no loop active");
                     smoke.record("check loop exit", false, "no loop active");
+                    let timeline_text = self.timeline.format(&overloads);
                     let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
                     let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
@@ -1015,6 +1014,7 @@ impl TestWindowApp {
                             report.status.looping, report.status.mark, report.heard.state, report.heard.position
                         ),
                     );
+                    let timeline_text = self.timeline.format(&overloads);
                     let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
                     if let Err(err) = std::fs::write(smoke.folder.join("numbers.txt"), text) {

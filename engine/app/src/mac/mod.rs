@@ -4,7 +4,6 @@ mod audio;
 mod clock;
 mod ui;
 
-use crate::mac::audio::AudioOutput;
 use crate::mac::ui::{DeckController, TestWindowApp};
 use deck_app::buttons::Key;
 use deck_app::helpers::{Timeline, format_clock_probe_lines, parse_args};
@@ -49,13 +48,9 @@ pub fn run() -> Result<(), String> {
 
     let initial_rate = audio::initial_sample_rate();
     let (remote, player) = deck_live::connect(Engine::new(initial_rate), initial_rate);
-    let (audio, pending_player, initial_note) = if args.start_audio_after_draw {
-        (None, Some(player), None)
-    } else {
-        timeline.mark(clock::now_nanos(), "sound started");
-        let (audio, note) = AudioOutput::start(player);
-        (Some(audio), None, note)
-    };
+    // Start the sound card only after the window has drawn its first picture, so window and GPU setup never compete
+    // with the first audio callbacks.
+    let pending_player = Some(player);
 
     let controller = Rc::new(RefCell::new(DeckController::new(remote)));
     let controller_for_app = Rc::clone(&controller);
@@ -85,11 +80,11 @@ pub fn run() -> Result<(), String> {
             Ok(Box::new(TestWindowApp::new(
                 cc,
                 controller_for_app,
-                audio,
+                None,
                 pending_player,
                 initial_rate,
                 clock_probe,
-                initial_note,
+                None,
                 timeline,
                 args,
                 smoke_exit_for_app,
