@@ -50,7 +50,7 @@ fn a_perfect_sound_passes_every_line() {
             assert!(seen.passes(), "{}: {}", LINES[seen.line].name, seen.value);
         }
         // Everything but time and memory was heard, and there is enough of it for a sure number.
-        for (i, line) in LINES.iter().enumerate().filter(|(_, line)| line.part < 8) {
+        for (i, line) in LINES.iter().enumerate().filter(|(_, line)| line.part + 1 < PARTS.len()) {
             let count: usize = seen.iter().filter(|s| s.line == i).map(|s| s.count).sum();
             let once = line.name.ends_with("peak") || line.name.ends_with("perfect");
             assert!(count >= if once { 3 } else { 20 }, "{} has only {count} numbers", line.name);
@@ -89,6 +89,24 @@ fn each_planted_fault_fails_on_its_line() {
     }
 }
 
+/// A fault must also be read as large as it is. If not, a small one could cost as much as a large one.
+#[test]
+fn a_held_chord_that_is_12_cents_off_reads_as_12() {
+    let mine = |prepared: &Prepared| {
+        let pads = FAULTS.iter().filter(|fault| fault.part == prepared.case.part && fault.line.contains("pads"));
+        pads.filter(|fault| fault.what.contains("12 cents") && fault.line.ends_with("out of tune"))
+            .map(|fault| (line(fault.line), prepared.listen(&fault.how.plant(prepared), false)))
+            .collect()
+    };
+    let found = listen(12, mine);
+    for name in ["pads", "pads over soft kicks", "mono pads", "mono pads over soft kicks"] {
+        let line = line(&format!("{name}: out of tune"));
+        for seen in seen(&found, line).iter().filter(|seen| seen.line == line) {
+            assert!((seen.value - 12.0).abs() < 1.0, "{name}: {} cents", seen.value);
+        }
+    }
+}
+
 #[test]
 fn a_seed_always_gives_the_same_exam_and_another_seed_gives_another() {
     assert_eq!(cases(5, false), cases(5, false));
@@ -108,7 +126,7 @@ fn the_table_is_complete() {
         assert!(line.bad > line.limit && line.part < PARTS.len() && !line.why.is_empty(), "{}", line.name);
     }
     // A line that nobody can fail would only make everybody look better.
-    for (i, line) in LINES.iter().enumerate().filter(|(_, line)| line.part < 8) {
+    for (i, line) in LINES.iter().enumerate().filter(|(_, line)| line.part + 1 < PARTS.len()) {
         assert!(FAULTS.iter().any(|fault| fault.line == line.name), "no fault is planted for {}", LINES[i].name);
     }
 }

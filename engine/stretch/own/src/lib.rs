@@ -7,7 +7,7 @@
 //! Only the middle quarter plays. That keeps the overlap short, so we
 //! can finish a blend before a kick. Across that join we keep turning
 //! the notes already present, and copy the new sound at normal speed.
-//! If a drum takes over the low frequencies in a dense mix,
+//! If a drum takes over the low frequencies in a dense stereo mix,
 //! copy it whole. Rotating the bass can otherwise cancel the drum.
 #![forbid(unsafe_code)]
 
@@ -359,60 +359,14 @@ fn kick_in_mix(x: &[Frame], h: usize) -> Option<usize> {
     let hit = energy[at + 1..at + 16].iter().sum::<f32>() / 15.;
     let after = &x[(at + 1) * n..(at + 16) * n];
     let loud = after.iter().map(|&s| power(s)).sum::<f32>();
-    if hit * before.len() as f32 <= 0.2 * level || hit * after.len() as f32 <= 0.4 * loud {
-        return None;
+    if width[0].min(width[1]) > 0.00005 * level
+        && hit * before.len() as f32 > 0.2 * level
+        && hit * after.len() as f32 > 0.4 * loud
+    {
+        Some(onset(x, h, false, 0).filter(|k| k.abs_diff(at * n) < h).unwrap_or(at * n))
+    } else {
+        None
     }
-    let wide = width[0].min(width[1]) > 0.00005 * level;
-    if !wide {
-        // The hats may be centred, or the whole mix mono. Then
-        // require a stronger drum over a chord with upper harmonics.
-        // Leave a bass or a few high notes on their own in phase.
-        let prior = energy[at - 46..at - 6].iter().sum::<f32>();
-        if hit * (before.len() as f32) < 1.8 * level
-            || hit * (after.len() as f32) < 0.95 * loud
-            || prior * (n as f32) < 0.1 * level
-            || !overtones(before, level)
-        {
-            return None;
-        }
-    }
-    let click = onset(x, h, false, 0).filter(|k| k.abs_diff(at * n) < h);
-    // A very clear rise can mark the start even without a click.
-    if wide || best > 7. { Some(click.unwrap_or(at * n)) } else { click }
-}
-
-// Look for sustained harmonics in the upper midrange. A few bass
-// notes have too little there, and a snare has much more treble.
-// Compare the two halves so a fading drum cannot stand in for a chord.
-fn overtones(before: &[Frame], level: f32) -> bool {
-    let mut body = [0.; 2];
-    for (power_mid, half) in body.iter_mut().zip(before.chunks_exact(before.len() / 2)) {
-        let mut treble = 0.;
-        let mut high = 0.;
-        // The longest half contains 20 blocks of 32 frames.
-        let mut means = [0.; 80];
-        for (mean, group) in means.iter_mut().zip(half.as_chunks::<8>().0) {
-            let mid = |i: usize| group[i][0] + group[i][1];
-            treble += power([mid(0) - 2. * mid(1) + mid(2), 0.]);
-            *mean = group.iter().map(|s| s[0] + s[1]).sum::<f32>() / 8.;
-        }
-        // Six differences at about 6 kHz suppress the low notes.
-        // Two averages and two more differences separate the rest
-        // into bands on either side of about 1.5 kHz.
-        for w in means[..half.len() / 8].windows(9) {
-            let pair = |i: usize| w[i] + w[8 - i];
-            *power_mid += power([pair(0) - 4. * pair(1) + 4. * (pair(2) + pair(3)) - 10. * w[4], 0.]);
-            high += power([pair(0) - 8. * pair(1) + 28. * pair(2) - 56. * pair(3) + 70. * w[4], 0.]);
-        }
-        if treble * 8. > 0.001 * level
-            || *power_mid * 8. < 0.1 * level
-            || high < 0.2 * *power_mid
-            || high > 8. * *power_mid
-        {
-            return false;
-        }
-    }
-    body[0].max(body[1]) < 4. * body[0].min(body[1])
 }
 
 fn blend(out: &mut [Frame], old: &[Frame], new: &[Frame], fade: &[f32], end: usize) {

@@ -44,6 +44,10 @@ pub fn song(case: Case) -> Song {
             song.mono = case.part == Part::DenseMono;
             song.master = Some(volume(dice.from(6.0, 9.0)));
         }
+        Part::Pads | Part::PadsMono => {
+            pads(&mut song, dice);
+            song.mono = case.part == Part::PadsMono;
+        }
     }
     song.drums.sort_by(|a, b| a.at.total_cmp(&b.at));
     song
@@ -313,5 +317,38 @@ fn dense(song: &mut Song, dice: &mut Dice) {
                 song.notes.push(note);
             }
         }
+    }
+}
+
+/// Chords that are held for 2 s or more, from a bright pad to a soft one. Nothing else sounds in the first half. In the
+/// second, there are kicks that are softer than in any other part, so that a machine may take the chord for a kick.
+fn pads(song: &mut Song, dice: &mut Dice) {
+    let kicks = dice.from(4.0, 4.6);
+    let root = dice.hz(80.0, 250.0);
+    let overtones = 10 + dice.from(0.0, 5.0) as i32;
+    let fall = dice.from(0.7, 1.7);
+    let mut chords = |mut at: f64, end: f64| {
+        // Less than this is only what is left by rounding.
+        while at < end - 1.0 {
+            let length = if end - at < 4.5 { end - at } else { dice.from(2.2, end - at - 2.0) };
+            let higher = dice.pick(&SCALE[..4]);
+            for semitones in dice.pick(&CHORDS) {
+                let levels = (1..=overtones).map(|n| 0.06 / f64::from(n).powf(fall)).collect();
+                let mut note = Note::new(at, length, up(root, higher + semitones), levels);
+                (note.attack, note.release) = (0.03, 0.03);
+                note.wide = dice.from(0.05, 0.25);
+                song.notes.push(note);
+            }
+            at += length;
+        }
+    };
+    chords(0.05, kicks);
+    chords(kicks, END);
+    let beat = 60.0 / dice.from(118.0, 136.0);
+    let kick = Drum::new(Kind::Kick, 0.0, 0.9, dice);
+    for i in 0..((END - kicks) / beat) as usize {
+        let at = kicks + i as f64 * beat;
+        song.beats.push(at);
+        song.drums.push(Drum { at, level: 0.9 * volume(dice.from(-22.0, -10.0)), ..kick });
     }
 }

@@ -13,6 +13,7 @@ pub use lines::{Aim, LINES, Line, PARTS, Seen, Zone, line, score};
 
 use super::exam::Dice;
 use super::{Ride, distance, loudness};
+use crate::measure::fft::Complex;
 use deck_core::Frame;
 use ear::{Edges, FAR, Kicked, Slow, Tone, attacks, fit, follow, high_power, highs, turned_back};
 use song::{Note, Song, Taste};
@@ -32,10 +33,14 @@ pub enum Part {
     Dense,
     /// The same songs with both sides the same.
     DenseMono,
+    /// Chords with many overtones that are held for seconds, first alone and then over soft kicks.
+    Pads,
+    /// The same songs with both sides the same.
+    PadsMono,
 }
 
 impl Part {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Close,
         Self::Rolls,
         Self::Notes,
@@ -46,6 +51,8 @@ impl Part {
         Self::Moving,
         Self::Dense,
         Self::DenseMono,
+        Self::Pads,
+        Self::PadsMono,
     ];
 }
 
@@ -76,7 +83,7 @@ pub fn cases(seed: u64, small: bool) -> Vec<Case> {
     let (mut all, mut first) = (Vec::new(), 0);
     for part in Part::ALL {
         // The mono songs are those of the part before it, so that a difference comes from the sides.
-        let again = if part == Part::DenseMono { all.len() - first } else { 0 };
+        let again = if matches!(part, Part::DenseMono | Part::PadsMono) { all.len() - first } else { 0 };
         first = all.len();
         let mut add = |percent: Option<f64>, rate: u32| {
             all.push(Case { part, seed, which: (all.len() - again) as u64, percent, rate });
@@ -98,6 +105,10 @@ pub fn cases(seed: u64, small: bool) -> Vec<Case> {
             add(Some(percents[3]), 96_000);
             add(Some(percents[4]), 96_000);
             add(Some(percents[2]), 192_000);
+        }
+        if !small && matches!(part, Part::Pads | Part::PadsMono) {
+            add(Some(percents[4]), 96_000);
+            add(Some(percents[3]), 192_000);
         }
     }
     all
@@ -251,6 +262,8 @@ impl Prepared {
             Part::Loud => self.loud(heard, &mut note),
             Part::Dense => self.dense(heard, "dense mix", &mut note),
             Part::DenseMono => self.dense(heard, "dense mono mix", &mut note),
+            Part::Pads => self.pads(heard, "pads", &mut note),
+            Part::PadsMono => self.pads(heard, "mono pads", &mut note),
             Part::Moving => {
                 self.attacks(heard, "moving", &mut note);
                 self.under_roll(heard, &mut note);
@@ -441,7 +454,7 @@ impl Prepared {
                         let apart = |sides: [_; 2]| ear::between(sides[1], sides[0]);
                         let turned = apart(now) - apart(wanted);
                         note("sides: turned against each other", 360.0 * (turned - turned.round()), what());
-                        let balance = |sides: [crate::measure::fft::Complex; 2]| {
+                        let balance = |sides: [Complex; 2]| {
                             10.0 * ((sides[0].norm_sq() + 1e-15) / (sides[1].norm_sq() + 1e-15)).log10()
                         };
                         note("sides: one gets louder than the other", balance(now) - balance(wanted), what());
@@ -514,6 +527,85 @@ impl Prepared {
                 }
                 let level = (band == 0).then_some("level of kicks below 60 Hz");
                 compare(|kick| kick.level, level, "one kick louder or softer");
+            }
+        }
+    }
+
+    /// Each partial of a held chord by itself, 0.3 s at a time: how far its pitch is off, and how far its level is from its
+    /// own middle. A chord is only steady when all of them are.
+    fn pads(&self, heard: &[Frame], name: &str, note: &mut dyn FnMut(&str, f64, String)) {
+        const SIZE: f64 = 0.300;
+        const STEP: f64 = 0.050;
+        /// How many Hz a partial is looked for on each side of its place. The next one is at least twice as far away.
+        const AROUND: f64 = 7.0;
+        let heard = Slow::new(heard, self.case.rate);
+        let end = self.frames as f64 / f64::from(self.case.rate);
+        for this in &self.song.notes {
+            let Some(start) = self.moment(this.at) else { continue };
+            // Not its first moment: how a note starts is asked in another part.
+            let (from, to) = (start + 0.15, self.moment(this.at + this.length).unwrap_or(end) - 0.05);
+            let over = self.song.drums.first().is_some_and(|kick| kick.at <= this.at);
+            let name = format!("{name}{}", if over { " over soft kicks" } else { "" });
+            let moments: Vec<f64> =
+                (0..).map(|i| from + f64::from(i) * STEP).take_while(|at| at + SIZE <= to).collect();
+            for (n, level) in (1..).map(f64::from).zip(&this.overtones) {
+                let hz = n * this.hz;
+                // Two partials that are close swing against each other, also when all is right.
+                let near = |other: &Note| {
+                    (1..=other.overtones.len()).filter(|&n| (n as f64 * other.hz - hz).abs() < 2.0 * AROUND).count()
+                };
+                let chord = self.song.notes.iter().filter(|other| other.at == this.at);
+                // One that is 25 dB softer than the note is not heard.
+                if hz > 1150.0 || *level < 0.056 * this.overtones[0] || chord.map(near).sum::<usize>() > 1 {
+                    continue;
+                }
+                let what = |i: usize| {
+                    format!("{hz:.0} Hz of {}, {:.2} s after its start", self.describe(this), moments[i] - start)
+                };
+                let cents = |off: f64| 1200.0 * (1.0 + off / hz).log2();
+                for side in 0..2 {
+                    let wave = |i: usize, off: f64| ear::partial(&heard, side, hz + off, moments[i], SIZE);
+                    // At each moment: how many Hz it is off, about, how large it is there, and whether there is any of it.
+                    let found: Vec<Option<(f64, f64, bool)>> = (0..moments.len())
+                        .map(|i| {
+                            let power = |sound| ear::partial(sound, side, hz, moments[i], SIZE).norm_sq();
+                            let right = power(&self.slow);
+                            // Where a kick is heard at this pitch, it hides the note.
+                            if self.drums.iter().any(|drums| power(drums) > 0.0025 * right) {
+                                return None;
+                            }
+                            let mut best = (0.0, wave(i, 0.0).norm_sq());
+                            if best.1 < 0.5 * right {
+                                let around = (-7..=7).map(|off| f64::from(off) / 7.0 * AROUND);
+                                let all = around.map(|off| (off, wave(i, off).norm_sq()));
+                                best = all.fold(best, |best, now| if now.1 > best.1 { now } else { best });
+                            }
+                            Some((best.0, best.1.sqrt(), best.1 > 0.06 * right))
+                        })
+                        .collect();
+                    let count = found.iter().flatten().count().max(1) as f64;
+                    let middle = found.iter().flatten().map(|(_, size, _)| size).sum::<f64>() / count;
+                    for (i, now) in found.iter().enumerate() {
+                        let Some((_, size, _)) = now else { continue };
+                        note(
+                            &format!("{name}: level moves"),
+                            20.0 * ((size + 1e-9) / (middle + 1e-9)).log10(),
+                            what(i),
+                        );
+                    }
+                    for (i, four) in found.windows(4).enumerate() {
+                        let Some(four) = four.iter().copied().collect::<Option<Vec<_>>>() else { continue };
+                        let off = if four.iter().any(|now| now.2) {
+                            // How far it turns against the pitch where it was found says the rest.
+                            let turned = |i| ear::between(wave(i + 1, four[0].0), wave(i, four[0].0));
+                            four[0].0 + (i..i + 3).map(turned).sum::<f64>() / (3.0 * STEP)
+                        } else {
+                            // It is further away than anybody looked.
+                            AROUND
+                        };
+                        note(&format!("{name}: out of tune"), cents(off), what(i));
+                    }
+                }
             }
         }
     }

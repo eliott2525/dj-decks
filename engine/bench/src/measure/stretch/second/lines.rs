@@ -1,15 +1,16 @@
 //! What the second exam asks: each line with its limit, why a DJ would hear it, and how much it counts.
 
 /// The parts of the table, and what each one counts. All together make 100.
-pub const PARTS: [(&str, f64); 9] = [
-    ("Drums close together", 18.0),
-    ("Rolls", 10.0),
-    ("Notes under drums", 18.0),
-    ("Voice", 10.0),
+pub const PARTS: [(&str, f64); 10] = [
+    ("Drums close together", 15.0),
+    ("Rolls", 8.0),
+    ("Notes under drums", 15.0),
+    ("Voice", 8.0),
     ("Left and right", 7.0),
     ("Loud mixes", 11.0),
     ("Tempo that moves", 7.0),
     ("Kicks in a dense mix", 12.0),
+    ("Held pads", 10.0),
     ("Time and memory", 7.0),
 ];
 
@@ -131,16 +132,24 @@ pub const LINES: &[Line] = &[
         "Now and then a kick is soft, or heard twice",
     ),
     new(7, "dense mono mix: one kick louder or softer", (3.0, 9.0, "dB"), LARGEST, "One kick falls out of the row"),
+    new(8, "pads: out of tune", (5.0, 40.0, "cents"), NINE, "A held chord swims, and clashes with the other track"),
+    new(8, "pads: level moves", (1.5, 8.0, "dB"), NINE, "A held chord trembles or gurgles"),
+    new(8, "pads over soft kicks: out of tune", (5.0, 40.0, "cents"), NINE, "The kicks bend the chord"),
+    new(8, "pads over soft kicks: level moves", (1.5, 8.0, "dB"), NINE, "The kicks make the chord stutter"),
+    new(8, "mono pads: out of tune", (5.0, 40.0, "cents"), NINE, "The same on one speaker, as in many clubs"),
+    new(8, "mono pads: level moves", (1.5, 8.0, "dB"), NINE, "The same on one speaker, as in many clubs"),
+    new(8, "mono pads over soft kicks: out of tune", (5.0, 40.0, "cents"), NINE, "The kicks bend the chord"),
+    new(8, "mono pads over soft kicks: level moves", (1.5, 8.0, "dB"), NINE, "The kicks make the chord stutter"),
     new(
-        8,
+        9,
         "time: slowest block, normal cards",
         (10.0, 50.0, "%"),
         WORST,
         "The target of SPEC. A late block is a crackle",
     ),
-    new(8, "time: slowest block, fast cards", (10.0, 50.0, "%"), WORST, "The same at 96 and 192 kHz"),
-    new(8, "memory: reserved", (5.0, 20.0, "MB"), WORST, "SPEC gives 20 MB to everything"),
-    new(8, "memory: asked for while it plays", (0.0, 1.0, "times"), WORST, "The system may answer late: a crackle"),
+    new(9, "time: slowest block, fast cards", (10.0, 50.0, "%"), WORST, "The same at 96 and 192 kHz"),
+    new(9, "memory: reserved", (5.0, 20.0, "MB"), WORST, "SPEC gives 20 MB to everything"),
+    new(9, "memory: asked for while it plays", (0.0, 1.0, "times"), WORST, "The system may answer late: a crackle"),
 ];
 
 /// The place of a line in [`LINES`]. A name with a mistake in it stops here, and can't get lost.

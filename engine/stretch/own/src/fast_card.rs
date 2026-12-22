@@ -14,7 +14,6 @@ pub(super) struct FastCard<const HALF: usize> {
     down: Vec<f32>,
     up: Vec<Vec<f32>>,
     inner: Grains,
-    pending: Option<super::spectrum::Pending>,
     history: Vec<Frame>,
     block: Vec<Frame>,
     sound: Vec<Frame>,
@@ -51,7 +50,6 @@ impl<const HALF: usize> FastCard<HALF> {
             down,
             up,
             inner: Grains::with_size(WINDOW),
-            pending: None,
             history: vec![SILENCE; 2 * WINDOW],
             block: vec![SILENCE; WINDOW],
             sound: vec![SILENCE; 2 * HALF + HOP],
@@ -135,7 +133,6 @@ impl<const HALF: usize> Stretch for FastCard<HALF> {
 
     fn begin(&mut self) {
         self.inner.begin();
-        self.pending = None;
         self.history.fill(SILENCE);
         self.sound.fill(SILENCE);
         self.steps.fill(0);
@@ -164,9 +161,7 @@ impl<const HALF: usize> Stretch for FastCard<HALF> {
             self.analyse();
         } else {
             if self.phase == 1 {
-                (self.inner.spread, self.pending) = self.inner.spectrum.start_shift(self.inner.mode, self.factor == 4);
-            } else if let Some(pending) = self.pending.take() {
-                self.inner.spectrum.finish(self.inner.mode, pending);
+                self.inner.shift();
             }
             if self.phase == self.factor - 1 {
                 self.sound.copy_within(HOP.., 0);
