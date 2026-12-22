@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" role="img" aria-labelledby="t">
+<title id="t">Blind test of key lock. Five musical pieces at +4%, -6% and +12% play at the same loudness and switch at the exact same beat. Pick which clip you would play out and note any faults before the engine names appear.</title>
+<style>
+text{font:700 20px B612,Helvetica,Arial,sans-serif;fill:#23292c}
+.s{font-weight:400;font-size:14.5px;fill:#4d575c}
+.m{font-weight:700;font-size:14px;fill:#d5d9da;text-anchor:middle}
+.n{font-weight:700;font-size:24px;text-anchor:middle}
+.pill{fill:#eef0f0;stroke:#8b9498;stroke-width:2}
+.pill-on{fill:#23292c;stroke:#23292c;stroke-width:2}
+.tempo{fill:#eef0f0;stroke:#8b9498;stroke-width:2}
+.tempo-on{fill:#f3ab17;stroke:#a87200;stroke-width:2}
+.card{fill:#eef0f0;stroke:#8b9498;stroke-width:3}
+.on{fill:#fff;stroke:#12934c;stroke-width:4}
+.badge{fill:#d5d9da;stroke:#8b9498;stroke-width:2}
+.badge-on{fill:#12934c;stroke:#12934c;stroke-width:2}
+.inv{fill:#fff}
+</style>
+<rect width="960" height="390" rx="18" fill="#e6e9e9" stroke="#a9b1b4" stroke-width="2"/>
+<text x="36" y="48">Blind test: compare key lock</text>
+<text class="s" x="36" y="74">Same music, same beat, same loudness. Pick what you would play out before the names appear.</text>
+<rect x="36" y="92" width="150" height="34" rx="17" class="pill-on"/><text class="s inv" x="111" y="114" text-anchor="middle">House groove</text>
+<rect x="196" y="92" width="132" height="34" rx="17" class="pill"/><text class="s" x="262" y="114" text-anchor="middle">Vocal break</text>
+<rect x="338" y="92" width="136" height="34" rx="17" class="pill"/><text class="s" x="406" y="114" text-anchor="middle">Bass + kicks</text>
+<rect x="484" y="92" width="132" height="34" rx="17" class="pill"/><text class="s" x="550" y="114" text-anchor="middle">Roll to drop</text>
+<rect x="626" y="92" width="138" height="34" rx="17" class="pill"/><text class="s" x="695" y="114" text-anchor="middle">Synth sweep</text>
+<rect x="784" y="92" width="44" height="34" rx="10" class="tempo-on"/><text class="s" x="806" y="114" text-anchor="middle" font-weight="700">+4%</text>
+<rect x="834" y="92" width="44" height="34" rx="10" class="tempo"/><text class="s" x="856" y="114" text-anchor="middle">-6%</text>
+<rect x="884" y="92" width="44" height="34" rx="10" class="tempo"/><text class="s" x="906" y="114" text-anchor="middle">+12%</text>
+<rect x="36" y="142" width="888" height="30" rx="8" fill="#23292c"/>
+<rect x="180" y="142" width="5" height="30" rx="2" fill="#f3ab17"/>
+<line x1="258" y1="142" x2="258" y2="172" stroke="#ffffff44" stroke-width="1"/>
+<line x1="480" y1="142" x2="480" y2="172" stroke="#ffffff44" stroke-width="1"/>
+<line x1="702" y1="142" x2="702" y2="172" stroke="#ffffff44" stroke-width="1"/>
+<text class="m" x="147" y="162">Bar 1</text><text class="m" x="369" y="162">Bar 2</text><text class="m" x="591" y="162">Bar 3</text><text class="m" x="813" y="162">Bar 4</text>
+<rect x="36" y="190" width="284" height="68" rx="14" class="on"/>
+<circle cx="76" cy="224" r="20" class="badge-on"/><text class="n inv" x="76" y="232">A</text>
+<text x="112" y="220">Clip A</text><text class="s" x="112" y="242">Playing</text>
+<rect x="338" y="190" width="284" height="68" rx="14" class="card"/>
+<circle cx="378" cy="224" r="20" class="badge"/><text class="n" x="378" y="232">B</text>
+<text x="414" y="220">Clip B</text><text class="s" x="414" y="242">Tap to play</text>
+<rect x="640" y="190" width="284" height="68" rx="14" class="card"/>
+<circle cx="680" cy="224" r="20" class="badge"/><text class="n" x="680" y="232">C</text>
+<text x="716" y="220">Clip C</text><text class="s" x="716" y="242">Tap to play</text>
+<rect x="36" y="272" width="284" height="68" rx="14" class="card"/>
+<circle cx="76" cy="306" r="20" class="badge"/><text class="n" x="76" y="314">D</text>
+<text x="112" y="302">Clip D</text><text class="s" x="112" y="324">Tap to play</text>
+<rect x="338" y="272" width="284" height="68" rx="14" class="card"/>
+<circle cx="378" cy="306" r="20" class="badge"/><text class="n" x="378" y="314">E</text>
+<text x="414" y="302">Clip E</text><text class="s" x="414" y="324">Tap to play</text>
+<rect x="640" y="272" width="284" height="68" rx="14" class="card"/>
+<circle cx="680" cy="306" r="20" class="badge"/><text class="n" x="680" y="314">F</text>
+<text x="716" y="302">Clip F</text><text class="s" x="716" y="324">Tap to play</text>
+<text class="s" x="36" y="370">Open the website version of this chapter to listen, judge faults and copy your answers.</text>
+</svg>

@@ -1,0 +1,710 @@
+<figure class="rig key-lock-blind" id="key-lock-blind" aria-label="Blind test of key lock" data-manifest="key-lock/clips.json">
+<style>
+.key-lock-blind{margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.8vw,26px);color:#23292c;font:400 1rem/1.5 B612,Verdana,sans-serif;user-select:auto;-webkit-user-select:auto}
+.key-lock-blind *{box-sizing:border-box}
+.key-lock-blind button,.key-lock-blind input,.key-lock-blind textarea{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.key-lock-blind button{user-select:none;-webkit-user-select:none}
+.key-lock-blind input,.key-lock-blind textarea{user-select:text;-webkit-user-select:text}
+.key-lock-blind :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
+.key-lock-blind .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;margin-bottom:10px}
+.key-lock-blind .head h3{margin:0;font-size:1.2rem;line-height:1.25}
+.key-lock-blind .sub{margin:0 0 16px;color:#4d575c;font-size:.94rem;max-width:52em}
+.key-lock-blind .tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.key-lock-blind .tab{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 13px;min-height:44px;font-size:.88rem;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.key-lock-blind .tab .dot{width:9px;height:9px;border-radius:50%;background:#a9b1b4;flex:none}
+.key-lock-blind .tab.partial .dot{background:#f3ab17}
+.key-lock-blind .tab.done .dot{background:#12934c}
+.key-lock-blind .tab[aria-selected=true]{background:#23292c;border-color:#23292c;color:#fff}
+.key-lock-blind .tempos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px}
+.key-lock-blind .tempo-btn{border:2px solid #8b9498;border-radius:12px;background:#eef0f0;padding:8px 10px;min-height:48px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;font-weight:700;font-size:.96rem;font-variant-numeric:tabular-nums}
+.key-lock-blind .tempo-btn .dot{width:9px;height:9px;border-radius:50%;background:#a9b1b4;flex:none}
+.key-lock-blind .tempo-btn.done .dot{background:#12934c}
+.key-lock-blind .tempo-btn[aria-selected=true]{background:#f3ab17;border-color:#a87200;color:#23292c}
+.key-lock-blind .piece{background:#d5d9da;border:1px solid #a9b1b4;border-radius:14px;padding:clamp(12px,2.4vw,20px);display:grid;gap:14px}
+.key-lock-blind .piece-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 14px}
+.key-lock-blind .piece-title{font-weight:700;font-size:1.06rem}
+.key-lock-blind .piece-note{color:#4d575c;font-size:.86rem}
+.key-lock-blind .status{margin:0;font-size:.92rem;font-weight:700;min-height:1.5em}
+.key-lock-blind .meter{position:relative;height:28px;background:#23292c;border-radius:8px;overflow:hidden;display:grid;grid-template-columns:repeat(4,1fr)}
+.key-lock-blind .meter span{border-right:1px solid #ffffff44;display:grid;place-items:center;font-size:.76rem;color:#d5d9da;font-variant-numeric:tabular-nums;z-index:1}
+.key-lock-blind .meter span:last-child{border-right:0}
+.key-lock-blind .meter .bar{position:absolute;left:0;top:0;bottom:0;width:3px;background:#f3ab17;transform:translateX(0);z-index:3;will-change:transform}
+.key-lock-blind .pads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.key-lock-blind .pad{border:3px solid #8b9498;border-radius:14px;background:#eef0f0;min-height:66px;padding:10px 12px;cursor:pointer;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;text-align:left}
+.key-lock-blind .pad:active{transform:scale(.99)}
+.key-lock-blind .pad .letter{width:38px;height:38px;border-radius:50%;background:#d5d9da;border:2px solid #8b9498;display:grid;place-items:center;font-weight:700;font-size:1.05rem}
+.key-lock-blind .pad .meta{display:grid;gap:2px;min-width:0}
+.key-lock-blind .pad .clip-name{margin:0;font-weight:700;font-size:.92rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.key-lock-blind .pad .state{font-size:.8rem;color:#4d575c}
+.key-lock-blind .pad .lamp{width:12px;height:12px;border-radius:50%;background:#a9b1b4}
+.key-lock-blind .pad[aria-pressed=true]{border-color:#12934c;background:#fff;box-shadow:0 0 0 3px #12934c33}
+.key-lock-blind .pad[aria-pressed=true] .letter{background:#12934c;border-color:#12934c;color:#fff}
+.key-lock-blind .pad[aria-pressed=true] .lamp{background:#12934c}
+.key-lock-blind .transport{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.key-lock-blind .stop{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 15px;min-height:44px;font-weight:700;cursor:pointer}
+.key-lock-blind .stop:disabled{opacity:.5;cursor:default}
+.key-lock-blind .hint{font-size:.84rem;color:#4d575c}
+.key-lock-blind .block{background:#e6e9e9;border:1px solid #a9b1b4;border-radius:12px;padding:14px;display:grid;gap:12px}
+.key-lock-blind .block h4{margin:0;font-size:.96rem}
+.key-lock-blind .q-group{display:grid;gap:8px}
+.key-lock-blind .q-label{font-weight:700;font-size:.94rem}
+.key-lock-blind .picks{display:flex;flex-wrap:wrap;gap:8px}
+.key-lock-blind .pick{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 14px;min-height:44px;min-width:48px;font-weight:700;cursor:pointer}
+.key-lock-blind .pick[aria-pressed=true]{background:#23292c;border-color:#23292c;color:#fff}
+.key-lock-blind .pick:disabled{opacity:.72;cursor:default}
+.key-lock-blind .fault-card{background:#eef0f0;border:1px solid #a9b1b4;border-radius:10px;padding:10px;display:grid;gap:8px}
+.key-lock-blind .fault-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.key-lock-blind .fault-letter{font-weight:700;font-size:.94rem}
+.key-lock-blind .fault-chips{display:flex;flex-wrap:wrap;gap:6px}
+.key-lock-blind .chip{border:2px solid #8b9498;border-radius:99px;background:#fff;padding:7px 11px;min-height:44px;font-size:.84rem;font-weight:700;cursor:pointer;text-align:left}
+.key-lock-blind .chip[aria-pressed=true]{background:#f3ab17;border-color:#a87200;color:#23292c}
+.key-lock-blind .chip.ok[aria-pressed=true]{background:#12934c;border-color:#0b6a35;color:#fff}
+.key-lock-blind .chip:disabled{opacity:.72;cursor:default}
+.key-lock-blind .note-input{width:100%;min-height:44px;padding:10px 12px;border:2px solid #8b9498;border-radius:10px;background:#fff;font-size:16px}
+.key-lock-blind .note-input:disabled{background:#eef0f0;color:#4d575c}
+.key-lock-blind .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.key-lock-blind .primary{border:0;border-radius:99px;background:#23292c;color:#fff;padding:11px 18px;min-height:44px;font-weight:700;cursor:pointer}
+.key-lock-blind .primary:disabled{background:#8b9498;cursor:default}
+.key-lock-blind .secondary{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:9px 16px;min-height:44px;font-weight:700;cursor:pointer}
+.key-lock-blind .secondary:disabled{opacity:.5;cursor:default}
+.key-lock-blind .reveal-table{width:100%;border-collapse:separate;border-spacing:0;background:#eef0f0;border:1px solid #a9b1b4;border-radius:10px;overflow:hidden;font-size:.88rem}
+.key-lock-blind .reveal-table th,.key-lock-blind .reveal-table td{text-align:left;padding:8px 10px;border-top:1px solid #a9b1b4;vertical-align:top}
+.key-lock-blind .reveal-table tr:first-child th{border-top:0;background:#d5d9da}
+.key-lock-blind .copy-box{width:100%;min-height:140px;padding:10px;border:1px solid #a9b1b4;border-radius:10px;background:#fff;font:400 .84rem/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+.key-lock-blind .err{background:#fff;border:2px solid #a87200;border-radius:12px;padding:14px;font-size:.94rem}
+@media (min-width:720px){
+  .key-lock-blind .pads{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+</style>
+<div class="head">
+  <h3>Blind test: compare key lock</h3>
+  <button class="secondary" type="button" data-reset>New random order</button>
+</div>
+<p class="sub">Key lock changes the speed of a track while holding its notes in tune. Without it, a faster track sounds higher like a sped-up record. Tap a letter to play, then tap another letter to switch at the exact same beat. Every clip is matched to the same loudness, and one hidden clip is calculated straight at the new tempo. Your answers are saved in this browser before any names appear. Nothing is sent anywhere.</p>
+<div class="tabs" role="tablist" aria-label="Pieces of music" data-pieces hidden></div>
+<div class="tempos" role="tablist" aria-label="Tempo shift" data-tempos hidden></div>
+<div data-body><p class="status">Loading clips...</p></div>
+<script type="module">
+const root = document.getElementById('key-lock-blind')
+const piecesEl = root.querySelector('[data-pieces]')
+const temposEl = root.querySelector('[data-tempos]')
+const bodyEl = root.querySelector('[data-body]')
+const resetBtn = root.querySelector('[data-reset]')
+const STORAGE_KEY = 'dj-decks-key-lock-blind-v1'
+const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+
+const FAULTS = [
+  ['kick', 'Kick soft or doubled'],
+  ['notes', 'Notes flutter or rough'],
+  ['hole', 'Hole at the kick'],
+  ['metallic', 'Metallic'],
+  ['nothing', 'Nothing'],
+]
+const FAULT_LABEL = Object.fromEntries(FAULTS)
+
+let manifest = null
+let activePieceId = null
+let activePercentSlug = null
+let state = loadState()
+
+// All clips in the active set play in parallel on one Web Audio clock so switching stays beat-locked.
+let ctx = null
+const bufferCache = new Map()
+let playing = null // { setId, clipIdx, sources, gains, startedAt, loopDur, rafId }
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) return JSON.parse(raw)
+  } catch {}
+  return { sets: {} }
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+  } catch {}
+}
+
+function shuffleOrder(n) {
+  const arr = Array.from({ length: n }, (_, i) => i)
+  const rnd = new Uint32Array(n)
+  crypto.getRandomValues(rnd)
+  for (let i = n - 1; i > 0; i--) {
+    const j = rnd[i] % (i + 1)
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+
+function ensureSetState(set) {
+  const n = set.clips.length
+  const existing = state.sets[set.id]
+  const valid =
+    existing &&
+    Array.isArray(existing.order) &&
+    existing.order.length === n &&
+    new Set(existing.order).size === n &&
+    existing.order.every((i) => Number.isInteger(i) && i >= 0 && i < n)
+  if (valid) return existing
+
+  const fresh = {
+    order: shuffleOrder(n),
+    playOut: null,
+    faults: {},
+    note: '',
+    revealed: false,
+    savedAt: null,
+  }
+  state.sets[set.id] = fresh
+  saveState()
+  return fresh
+}
+
+function uniquePieces() {
+  const seen = new Set()
+  const out = []
+  for (const s of manifest?.sets || []) {
+    if (!seen.has(s.pieceId)) {
+      seen.add(s.pieceId)
+      out.push({ id: s.pieceId, shortTitle: s.pieceShortTitle || s.pieceTitle })
+    }
+  }
+  return out
+}
+
+function setsForPiece(pieceId) {
+  return (manifest?.sets || []).filter((s) => s.pieceId === pieceId)
+}
+
+function currentSet() {
+  const list = setsForPiece(activePieceId)
+  return list.find((s) => s.percentSlug === activePercentSlug) || list[0] || manifest?.sets[0] || null
+}
+
+function clipUrl(clip) {
+  const folder = (manifest.folder || 'key-lock').replace(/\/+$/, '')
+  return `${folder}/${clip.file}`
+}
+
+async function ensureContext() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)()
+  if (ctx.state === 'suspended') await ctx.resume()
+  return ctx
+}
+
+async function loadBuffers(set) {
+  const ac = await ensureContext()
+  const urls = set.clips.map(clipUrl)
+  return Promise.all(
+    urls.map(async (url) => {
+      if (bufferCache.has(url)) return bufferCache.get(url)
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`Could not load ${url} (${res.status})`)
+      const arr = await res.arrayBuffer()
+      const buf = await ac.decodeAudioData(arr)
+      bufferCache.set(url, buf)
+      return buf
+    })
+  )
+}
+
+function stopAudio() {
+  if (!playing) return
+  if (playing.rafId) cancelAnimationFrame(playing.rafId)
+  const now = ctx ? ctx.currentTime : 0
+  for (const g of playing.gains) {
+    try {
+      g.gain.cancelScheduledValues(now)
+      g.gain.setValueAtTime(g.gain.value, now)
+      g.gain.linearRampToValueAtTime(0, now + 0.01)
+    } catch {}
+  }
+  const srcs = playing.sources
+  setTimeout(() => {
+    for (const s of srcs) {
+      try { s.stop() } catch {}
+    }
+  }, 20)
+  playing = null
+  updatePlayUI()
+}
+
+async function startPlayback(set, targetClipIdx) {
+  stopAudio()
+  const statusEl = bodyEl.querySelector('[data-status]')
+  if (statusEl) statusEl.textContent = 'Loading sound...'
+
+  try {
+    const buffers = await loadBuffers(set)
+    const ac = await ensureContext()
+    const loopDur = Math.min(...buffers.map((b) => b.duration))
+    const startAt = ac.currentTime + 0.03
+    const sources = []
+    const gains = []
+
+    buffers.forEach((buf, idx) => {
+      const src = ac.createBufferSource()
+      src.buffer = buf
+      src.loop = true
+      src.loopStart = 0
+      src.loopEnd = loopDur
+      const gain = ac.createGain()
+      gain.gain.setValueAtTime(0, startAt)
+      if (idx === targetClipIdx) {
+        gain.gain.linearRampToValueAtTime(1, startAt + 0.008)
+      }
+      src.connect(gain)
+      gain.connect(ac.destination)
+      src.start(startAt, 0)
+      sources.push(src)
+      gains.push(gain)
+    })
+
+    playing = {
+      setId: set.id,
+      clipIdx: targetClipIdx,
+      sources,
+      gains,
+      startedAt: startAt,
+      loopDur,
+      rafId: 0,
+    }
+    updatePlayUI()
+    tickMeter()
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Could not play audio: ${err.message}`
+  }
+}
+
+async function selectLetter(set, letterIndex) {
+  const sState = ensureSetState(set)
+  const targetClipIdx = sState.order[letterIndex]
+
+  if (playing && playing.setId === set.id && playing.clipIdx === targetClipIdx) {
+    stopAudio()
+    return
+  }
+
+  if (playing && playing.setId === set.id) {
+    const now = ctx.currentTime
+    const fade = 0.008
+    playing.gains.forEach((g, i) => {
+      g.gain.cancelScheduledValues(now)
+      g.gain.setValueAtTime(g.gain.value, now)
+      g.gain.linearRampToValueAtTime(i === targetClipIdx ? 1 : 0, now + fade)
+    })
+    playing.clipIdx = targetClipIdx
+    updatePlayUI()
+    return
+  }
+
+  await startPlayback(set, targetClipIdx)
+}
+
+function tickMeter() {
+  if (!playing || !ctx) return
+  const meter = bodyEl.querySelector('[data-meter]')
+  const bar = bodyEl.querySelector('[data-bar]')
+  if (meter && bar) {
+    const elapsed = Math.max(0, ctx.currentTime - playing.startedAt)
+    const frac = (elapsed % playing.loopDur) / playing.loopDur
+    bar.style.transform = `translateX(${(frac * meter.clientWidth).toFixed(1)}px)`
+  }
+  playing.rafId = requestAnimationFrame(tickMeter)
+}
+
+function updatePlayUI() {
+  const set = currentSet()
+  if (!set) return
+  const sState = ensureSetState(set)
+  const pads = bodyEl.querySelectorAll('[data-pad]')
+  let activeLetter = null
+  pads.forEach((btn) => {
+    const li = Number(btn.dataset.pad)
+    const clipIdx = sState.order[li]
+    const on = Boolean(playing && playing.setId === set.id && playing.clipIdx === clipIdx)
+    btn.setAttribute('aria-pressed', String(on))
+    const st = btn.querySelector('.state')
+    if (st) st.textContent = on ? 'Playing' : 'Tap to play'
+    if (on) activeLetter = LETTERS[li]
+  })
+  const stopBtn = bodyEl.querySelector('[data-stop]')
+  if (stopBtn) stopBtn.disabled = !playing
+  const replayBtn = bodyEl.querySelector('[data-replay]')
+  if (replayBtn) replayBtn.disabled = !playing
+  const statusEl = bodyEl.querySelector('[data-status]')
+  if (statusEl) {
+    statusEl.textContent = activeLetter
+      ? `Playing ${activeLetter}. Tap another letter to compare at the same beat.`
+      : 'Stopped. Tap any letter to start.'
+  }
+  if (!playing) {
+    const bar = bodyEl.querySelector('[data-bar]')
+    if (bar) bar.style.transform = 'translateX(0)'
+  }
+}
+
+function allJudged(set, sState) {
+  if (!sState.playOut) return false
+  return set.clips.every((_, li) => {
+    const picks = sState.faults[LETTERS[li]]
+    return Array.isArray(picks) && picks.length > 0
+  })
+}
+
+function formatFaultList(list) {
+  if (!Array.isArray(list) || !list.length) return '-'
+  return list.map((k) => FAULT_LABEL[k] || k).join(', ')
+}
+
+function buildReportText() {
+  const lines = ['Key lock blind test results', '']
+  for (const piece of uniquePieces()) {
+    const list = setsForPiece(piece.id)
+    const touched = list.filter((s) => {
+      const st = ensureSetState(s)
+      return st.revealed || st.playOut || Object.keys(st.faults).length > 0 || st.note.trim()
+    })
+    if (!touched.length) continue
+    lines.push(`== ${piece.shortTitle} ==`)
+    for (const set of touched) {
+      const st = ensureSetState(set)
+      lines.push(`${set.title}`)
+      if (st.savedAt) lines.push(`Saved: ${st.savedAt}`)
+      const nameFor = (opt) => {
+        if (!st.revealed || !LETTERS.includes(opt)) return opt
+        const clip = set.clips[st.order[LETTERS.indexOf(opt)]]
+        return clip ? `${opt} (${clip.name})` : opt
+      }
+      lines.push(`  Play out: ${st.playOut ? nameFor(st.playOut) : 'none'}`)
+      st.order.forEach((clipIdx, li) => {
+        const letter = LETTERS[li]
+        const clip = set.clips[clipIdx]
+        const name = st.revealed ? clip.name : '(hidden)'
+        const faults = formatFaultList(st.faults[letter])
+        lines.push(`  ${letter}: ${faults} | ${name}`)
+      })
+      if (st.note.trim()) lines.push(`  Note: ${st.note.trim()}`)
+      lines.push('')
+    }
+  }
+  return lines.join('\n').trimEnd()
+}
+
+function renderNav() {
+  const pieces = uniquePieces()
+  piecesEl.hidden = pieces.length <= 1
+  piecesEl.innerHTML = ''
+  for (const p of pieces) {
+    const list = setsForPiece(p.id)
+    const done = list.filter((s) => ensureSetState(s).revealed).length
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'tab' + (done === list.length ? ' done' : done > 0 ? ' partial' : '')
+    btn.role = 'tab'
+    btn.innerHTML = `<span class="dot" aria-hidden="true"></span><span></span>`
+    btn.querySelector('span:last-child').textContent = `${p.shortTitle} (${done}/${list.length})`
+    btn.setAttribute('aria-selected', String(p.id === activePieceId))
+    btn.onclick = () => {
+      if (p.id === activePieceId) return
+      stopAudio()
+      activePieceId = p.id
+      render()
+    }
+    piecesEl.appendChild(btn)
+  }
+
+  const tempos = setsForPiece(activePieceId)
+  temposEl.hidden = tempos.length <= 1
+  temposEl.innerHTML = ''
+  const active = currentSet()
+  for (const s of tempos) {
+    const st = ensureSetState(s)
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'tempo-btn' + (st.revealed ? ' done' : '')
+    btn.role = 'tab'
+    btn.innerHTML = `<span class="dot" aria-hidden="true"></span><span></span>`
+    btn.querySelector('span:last-child').textContent = s.percentLabel
+    btn.setAttribute('aria-selected', String(s.id === active?.id))
+    btn.onclick = () => {
+      if (s.id === active?.id) return
+      stopAudio()
+      activePercentSlug = s.percentSlug
+      render()
+    }
+    temposEl.appendChild(btn)
+  }
+}
+
+function render() {
+  if (!manifest || !manifest.sets?.length) return
+  renderNav()
+  const set = currentSet()
+  if (!set) return
+  activePieceId = set.pieceId
+  activePercentSlug = set.percentSlug
+
+  const sState = ensureSetState(set)
+  const locked = sState.revealed
+  const ready = allJudged(set, sState)
+  const letters = set.clips.map((_, i) => LETTERS[i])
+  const bars = set.bars || 4
+
+  bodyEl.innerHTML = `
+    <div class="piece">
+      <div class="piece-head">
+        <span class="piece-title"></span>
+        <span class="piece-note"></span>
+      </div>
+      <p class="status" aria-live="polite" data-status>Stopped. Tap any letter to start.</p>
+      <div class="meter" data-meter aria-hidden="true"></div>
+      <div class="pads" data-pads></div>
+      <div class="transport">
+        <button class="stop" type="button" data-stop disabled>Stop</button>
+        <button class="stop" type="button" data-replay disabled>Restart bar 1</button>
+        <span class="hint">${set.durationSec.toFixed(1)} s loop, ${set.bpm.toFixed(1)} BPM, ${manifest.loudnessLufs.toFixed(1)} LUFS.</span>
+      </div>
+
+      <div class="block">
+        <div class="q-group">
+          <span class="q-label">1. Which one would you play out?</span>
+          <div class="picks" data-playout></div>
+        </div>
+      </div>
+
+      <div class="block">
+        <h4>2. For each clip, if something is wrong, what?</h4>
+        <div data-faults></div>
+      </div>
+
+      <div class="block">
+        <label class="q-group">
+          <span class="q-label">3. Short note (optional)</span>
+          <input class="note-input" type="text" data-note placeholder="Anything else you heard?" maxlength="300">
+        </label>
+      </div>
+
+      <div class="actions">
+        <button class="primary" type="button" data-reveal></button>
+        <button class="secondary" type="button" data-copy></button>
+        <span class="hint" data-save-hint></span>
+      </div>
+
+      <div data-revealed-area hidden></div>
+    </div>
+  `
+
+  bodyEl.querySelector('.piece-title').textContent = set.title
+  bodyEl.querySelector('.piece-note').textContent = set.note || ''
+
+  // Build 4-bar meter.
+  const meterEl = bodyEl.querySelector('[data-meter]')
+  meterEl.style.gridTemplateColumns = `repeat(${bars}, 1fr)`
+  const playBar = document.createElement('div')
+  playBar.className = 'bar'
+  playBar.dataset.bar = ''
+  meterEl.appendChild(playBar)
+  for (let b = 1; b <= bars; b++) {
+    const cell = document.createElement('span')
+    cell.textContent = `Bar ${b}`
+    meterEl.appendChild(cell)
+  }
+
+  // Render A..F play pads.
+  const padsEl = bodyEl.querySelector('[data-pads]')
+  letters.forEach((letter, li) => {
+    const clip = set.clips[sState.order[li]]
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'pad'
+    btn.dataset.pad = String(li)
+    btn.setAttribute('aria-pressed', 'false')
+    btn.innerHTML = `<span class="letter">${letter}</span><span class="meta"><span class="clip-name"></span><span class="state">Tap to play</span></span><span class="lamp" aria-hidden="true"></span>`
+    btn.querySelector('.clip-name').textContent = locked ? clip.name : `Clip ${letter}`
+    btn.onclick = () => selectLetter(set, li)
+    padsEl.appendChild(btn)
+  })
+
+  bodyEl.querySelector('[data-stop]').onclick = stopAudio
+  bodyEl.querySelector('[data-replay]').onclick = () => {
+    if (playing && playing.setId === set.id) {
+      startPlayback(set, playing.clipIdx)
+    }
+  }
+
+  // Question 1: Which one would you play out?
+  const playOutEl = bodyEl.querySelector('[data-playout]')
+  ;[...letters, 'Same', 'None'].forEach((opt) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'pick'
+    b.textContent = opt
+    b.disabled = locked
+    b.setAttribute('aria-pressed', String(sState.playOut === opt))
+    b.onclick = () => {
+      if (locked) return
+      sState.playOut = sState.playOut === opt ? null : opt
+      saveState()
+      render()
+    }
+    playOutEl.appendChild(b)
+  })
+
+  // Question 2: Per-clip fault tags.
+  const faultsEl = bodyEl.querySelector('[data-faults]')
+  letters.forEach((letter, li) => {
+    const clip = set.clips[sState.order[li]]
+    const chosen = Array.isArray(sState.faults[letter]) ? sState.faults[letter] : []
+    const card = document.createElement('div')
+    card.className = 'fault-card'
+    const head = document.createElement('div')
+    head.className = 'fault-head'
+    const label = document.createElement('span')
+    label.className = 'fault-letter'
+    label.textContent = locked ? `${letter} (${clip.name})` : `Clip ${letter}`
+    head.appendChild(label)
+    const chips = document.createElement('div')
+    chips.className = 'fault-chips'
+    for (const [key, text] of FAULTS) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'chip' + (key === 'nothing' ? ' ok' : '')
+      b.textContent = text
+      b.disabled = locked
+      b.setAttribute('aria-pressed', String(chosen.includes(key)))
+      b.onclick = () => {
+        if (locked) return
+        let next = [...chosen]
+        if (key === 'nothing') {
+          next = next.includes('nothing') ? [] : ['nothing']
+        } else {
+          next = next.filter((x) => x !== 'nothing')
+          next = next.includes(key) ? next.filter((x) => x !== key) : [...next, key]
+        }
+        sState.faults[letter] = next
+        saveState()
+        render()
+      }
+      chips.appendChild(b)
+    }
+    card.append(head, chips)
+    faultsEl.appendChild(card)
+  })
+
+  // Note input.
+  const noteInput = bodyEl.querySelector('[data-note]')
+  noteInput.value = sState.note
+  noteInput.disabled = locked
+  noteInput.oninput = () => {
+    sState.note = noteInput.value
+    saveState()
+  }
+
+  // Reveal and Copy controls.
+  const revealBtn = bodyEl.querySelector('[data-reveal]')
+  const copyBtn = bodyEl.querySelector('[data-copy]')
+  const saveHint = bodyEl.querySelector('[data-save-hint]')
+
+  if (locked) {
+    revealBtn.textContent = 'Names shown'
+    revealBtn.disabled = true
+    saveHint.textContent = 'Answers saved in this browser before names were shown.'
+  } else {
+    revealBtn.textContent = 'Save answers and show names'
+    revealBtn.disabled = !ready
+    saveHint.textContent = ready
+      ? 'Ready. Answers lock once names appear.'
+      : 'Pick one to play out and mark each clip (or Nothing) to unlock the names.'
+  }
+
+  revealBtn.onclick = () => {
+    if (locked || !ready) return
+    sState.savedAt = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+    sState.revealed = true
+    saveState()
+    render()
+  }
+
+  const anyRevealed = manifest.sets.some((s) => ensureSetState(s).revealed)
+  copyBtn.textContent = 'Copy all answers'
+  copyBtn.disabled = !anyRevealed
+  copyBtn.onclick = async () => {
+    const report = buildReportText()
+    try {
+      await navigator.clipboard.writeText(report)
+      copyBtn.textContent = 'Copied'
+      setTimeout(() => { copyBtn.textContent = 'Copy all answers' }, 2000)
+    } catch {
+      const box = bodyEl.querySelector('[data-copy-box]')
+      if (box) {
+        box.hidden = false
+        box.focus()
+        box.select()
+      }
+    }
+  }
+
+  const revArea = bodyEl.querySelector('[data-revealed-area]')
+  if (locked) {
+    revArea.hidden = false
+    const rows = letters
+      .map((letter, li) => {
+        const clip = set.clips[sState.order[li]]
+        const picked = sState.playOut === letter ? 'Play out' : ''
+        const vol = typeof clip.lufs === 'number' ? `${clip.lufs.toFixed(1)} LUFS` : ''
+        return `<tr><td><b>${letter}</b></td><td></td><td>${picked}</td><td></td><td>${vol}</td></tr>`
+      })
+      .join('')
+    revArea.innerHTML = `
+      <table class="reveal-table">
+        <tr><th>Clip</th><th>Version</th><th>Pick</th><th>Heard</th><th>Loudness</th></tr>
+        ${rows}
+      </table>
+      <textarea class="copy-box" data-copy-box readonly hidden aria-label="Text summary of your answers"></textarea>
+    `
+    const trs = revArea.querySelectorAll('tr:not(:first-child)')
+    letters.forEach((letter, li) => {
+      trs[li].children[1].textContent = set.clips[sState.order[li]].name
+      trs[li].children[3].textContent = formatFaultList(sState.faults[letter])
+    })
+    revArea.querySelector('[data-copy-box]').value = buildReportText()
+  }
+
+  updatePlayUI()
+}
+
+resetBtn.onclick = () => {
+  const hasAnswers = Object.values(state.sets).some(
+    (s) => s.playOut || Object.keys(s.faults || {}).length > 0 || s.revealed
+  )
+  if (hasAnswers && !confirm('Clear your saved answers and pick a new random order?')) return
+  stopAudio()
+  state = { sets: {} }
+  saveState()
+  render()
+}
+
+async function init() {
+  const url = root.dataset.manifest || 'key-lock/clips.json'
+  try {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    manifest = await res.json()
+    if (!manifest.sets || !manifest.sets.length) throw new Error('No sets listed in clips.json')
+    activePieceId = manifest.sets[0].pieceId
+    activePercentSlug = manifest.sets[0].percentSlug
+    render()
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="err"><b>Could not load the clip list (${url}).</b><br>Open this page from a web server, not as a local file. (${err.message})</div>`
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && playing) stopAudio()
+})
+
+init()
+</script>
+</figure>
