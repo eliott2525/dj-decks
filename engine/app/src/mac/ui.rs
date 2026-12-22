@@ -1723,7 +1723,8 @@ impl eframe::App for TestWindowApp {
             }
 
             // Zoomed waveform (~8 seconds around the heard position). Dragging here is the hand on the wheel.
-            let detail_rect = draw_detail_waveform(ui, self.track.as_ref(), self.pending_beats.newest(), &report, hovering_file);
+            let newer_beats = self.pending_beats.newest();
+            let detail_rect = draw_detail_waveform(ui, self.track.as_ref(), newer_beats, &report, hovering_file);
 
             // Whole-track overview waveform.
             draw_overview_waveform(ui, self.track.as_ref(), &report);

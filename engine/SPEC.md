@@ -211,6 +211,7 @@ Everything is in `engine/`, as one Rust workspace.
 | `core` | The engine: position, step, loops, blends | Knows nothing about files, screens or sound cards |
 | `stretch` | Key lock, behind a small interface | The library inside can be swapped |
 | `decode` | Turns a file into numbers | Runs on its own thread, and gives the first seconds before the whole file is ready |
+| `beat-finder` | Finds the tempo and the beats of a whole track, or says that there is no steady tempo ([how](notes/06-beat-finder.md)) | Runs on its own thread, never in the engine. Uses no other library |
 | `bench` | Presses buttons from a script, saves the sound, measures it | Runs without a sound card and faster than real time |
 | `live` | Runs the engine in real time: gives each press its moment, tells the window what is heard now, counts what is late | Knows no window and no sound card. Same rules as `core` |
 | `app` | A plain test window for the Mac | Only for trying things. Not the design of chapter 4 |

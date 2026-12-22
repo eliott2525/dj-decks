@@ -83,6 +83,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | After a hard push, the disc goes on turning and slows down like a record. On a trackpad a small program does that, and the engine only sees a hand that still moves | The owner asked for it, and the finished decks need it too. A real wheel does it by itself, so the engine must not add a second one. The weight of the disc can be chosen, and the owner tries three |
 | 2026-12-22 | A hand that lets go while it moves gives the track back without adding its speed to the deck's own | A breaker found that a push along with the music jumped up by an octave for 25 ms at the release |
 | 2026-12-22 | The test window finds the tempo and the beats by itself, before chapter 3 | The owner asked for it. Loops, quantize and beat jumps need beats, and typing them in for each track is slow. It becomes the first version of what chapter 3 needs |
+| 2026-12-22 | Without AI, the tempo comes out from 90 to 180, and a track without a steady one gets no grid | Dance music lies there, and the sound alone can't tell 70 from 140. A wrong grid is worse than none. [How it works and what we measured](engine/notes/06-beat-finder.md) |
+| 2026-12-22 | Beats that the window finds are saved next to the track, with a first line that says so. A saved file is only replaced when the owner presses a button | The track is ready the next time, and nobody loses a correction made by hand |
 
 ## Still open
 
