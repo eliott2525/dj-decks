@@ -153,7 +153,8 @@ fn a_deck_that_follows_the_rules_of_step_1_differs_only_where_it_starts_and_jump
     // The inner deck knows nothing of the jumps, so its position is wrong here.
     let wrong: Vec<_> = failed(&measured).into_iter().filter(|m| m.0 != "Pos").collect();
     assert_eq!(wrong.iter().map(|m| m.0).collect::<Vec<_>>(), ["Exact", "Noise"], "{wrong:?}");
-    let frames = (ms(RATE, 2.0) + ms(RATE, 10.0)) as f64;
+    // Two runs that start, and 100 jumps.
+    let frames = (2 * ms(RATE, 2.0) + 100 * ms(RATE, 10.0)) as f64;
     assert!(wrong[0].1.is_some_and(|exact| exact <= frames), "{wrong:?}");
 }
 

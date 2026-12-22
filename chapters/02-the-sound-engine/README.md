@@ -98,6 +98,10 @@ The last row was missing in the first version. Two AI models from different comp
 
 In the second round they found a better one: a deck that goes silent for 10 ms at each jump, so softly that there is no click. Every measure looked just before or just after the hole. So now the bench also holds one long note through a jump. A right jump changes nothing in that note, and a hole can't hide.
 
+In the third round both found the same deck: it made the first jump right, and forgot all the others. The bench had only checked the first one. Now it repeats a loop of 60 ms a hundred times and checks every number outside the blends. The right deck has none wrong after 100 laps.
+
+What the bench still can't do: judge a loop shorter than 80 ms by its kicks. In step 2 we compare such a loop with one we calculate.
+
 ## This chapter is finished when
 
 You play for 30 minutes from the keyboard with no glitch. The engine counts every late block, and the count must be zero.

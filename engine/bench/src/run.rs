@@ -239,6 +239,9 @@ fn sole_owner(stamped: &Stamped) -> Stamped {
 fn check_sole_owner(loaded: &Loaded) {
     let track_refs = Arc::strong_count(&loaded.track);
     assert!(track_refs == 1, "deck kept another reference to a returned track (strong_count = {track_refs})");
+    // A weak one can't reach the sound, but dropping the last one still frees memory.
+    let weak_refs = Arc::weak_count(&loaded.track) + Arc::weak_count(&loaded.beats);
+    assert!(weak_refs == 0, "deck kept a weak reference to a returned track or its beats");
     let beats_refs = Arc::strong_count(&loaded.beats);
     assert!(beats_refs == 1, "deck kept another reference to returned beats (strong_count = {beats_refs})");
 }

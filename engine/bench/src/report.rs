@@ -11,6 +11,8 @@ use std::sync::{Arc, OnceLock};
 pub const RATE: u32 = 44_100;
 const BLOCK: usize = 256;
 const TIMING_RUNS: usize = 5;
+/// The spec asks that a loop hasn't drifted after this many repeats.
+const LAPS: u64 = 100;
 
 /// Target limits from `engine/SPEC.md`.
 pub const CLICK_LIMIT_DB: f64 = -80.0;
@@ -117,8 +119,10 @@ impl Fixtures {
 
         let places_frames = tracks::places(0, (r * 2) as usize);
         let places_track = Track::from_frames(RATE, &places_frames);
-        let places_jumps = vec![(r / 2, r / 4)];
-        let places_script = Script::new(r);
+        // A loop of 60 ms, with a length that no block size fits into.
+        let lap = 2_647;
+        let places_jumps: Vec<(u64, u64)> = (0..LAPS).map(|n| (r / 2 + n * lap, r / 4)).collect();
+        let places_script = Script::new(r + LAPS * lap);
 
         // Soft 100 ms start removes the file edge at frame 0 so the whole recording counts for clicks.
         let mut low_frames = tracks::low_notes(RATE, (r * 3) as usize);
@@ -199,9 +203,21 @@ fn count_wrong_frames(sound: &[Frame], track: &[Frame], jumps: &[(u64, u64)], ra
     wrong
 }
 
-/// How far the status was from what was heard, in frames. The bench counts the output frames itself: a deck that is
-/// wrong about its own clock can't use it to look right about its position.
-fn max_position_error(rec: &crate::run::Recording) -> Option<f64> {
+/// How far the status was from what was heard, in frames. The bench counts the output frames itself, from 0: a deck that
+/// is wrong about its own clock can't use it to look right about its position. During a blend two places sound at once, so
+/// those frames say nothing about the position.
+fn max_position_error(rec: &crate::run::Recording, jumps: &[(u64, u64)], rate: u32) -> Option<f64> {
+    let blend = (f64::from(rate) * 0.010).round() as u64;
+    let mut made = 0;
+    let mut clock_err = 0;
+    for block in &rec.blocks {
+        made += block.frames as u64;
+        clock_err = clock_err.max(made.abs_diff(block.status.frame));
+    }
+    if clock_err > 0 {
+        return Some(clock_err as f64);
+    }
+
     let runs = measure::runs(&rec.sound);
     let mut run_index = 0usize;
     let mut max_err: Option<f64> = None;
@@ -211,9 +227,11 @@ fn max_position_error(rec: &crate::run::Recording) -> Option<f64> {
             return Some(f64::INFINITY);
         }
         let sounds = matches!(block.status.state, State::Playing | State::Previewing);
-        let end = block.from + block.frames as u64;
-        let clock_err = end.abs_diff(block.status.frame) as f64;
-        let end = end as usize;
+        let now = block.status.frame;
+        if jumps.iter().any(|&(at, _)| (at.saturating_sub(blend)..at).contains(&now)) {
+            continue;
+        }
+        let end = now as usize;
         while run_index < runs.len() && runs[run_index].out + runs[run_index].frames <= end {
             run_index += 1;
         }
@@ -222,9 +240,8 @@ fn max_position_error(rec: &crate::run::Recording) -> Option<f64> {
             && end < r.out + r.frames
         {
             let heard = (r.place + (end - r.out) as u64) as f64;
-            let said = (block.status.position - heard).abs().max(clock_err);
             // Any place is wrong for a deck that says it is silent.
-            let err = if sounds { said } else { f64::INFINITY };
+            let err = if sounds { (block.status.position - heard).abs() } else { f64::INFINITY };
             max_err = Some(max_err.map_or(err, |m| m.max(err)));
         }
     }
@@ -245,8 +262,16 @@ where
 
     let mut places_deck = make(f.places_track.clone(), RATE, &f.places_jumps);
     let places_rec = run(places_deck.as_mut(), &f.places_script, &blocks);
-    let wrong = count_wrong_frames(&places_rec.sound, &f.places_frames, &f.places_jumps, RATE);
-    let pos_err = max_position_error(&places_rec);
+    // Once more without jumps: a deck can have another way of reading for that.
+    let mut straight_deck = make(f.places_track.clone(), RATE, &[]);
+    let straight_rec = run(straight_deck.as_mut(), &Script::new(u64::from(RATE)), &blocks);
+    let wrong = count_wrong_frames(&places_rec.sound, &f.places_frames, &f.places_jumps, RATE)
+        + count_wrong_frames(&straight_rec.sound, &f.places_frames, &[], RATE);
+    let pos_err =
+        match (max_position_error(&places_rec, &f.places_jumps, RATE), max_position_error(&straight_rec, &[], RATE)) {
+            (Some(jumping), Some(straight)) => Some(jumping.max(straight)),
+            _ => None,
+        };
 
     let mut click_deck = make(f.low_track.clone(), RATE, &f.low_jumps);
     let click_rec = run(click_deck.as_mut(), &f.low_script, &blocks);
