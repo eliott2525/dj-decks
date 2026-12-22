@@ -46,32 +46,25 @@ jobs:
           chmod +x dist/dj-decks
           codesign --force -s - dist/dj-decks
           codesign --verify --verbose dist/dj-decks
+      # GitHub's shared Mac sometimes stops its own sound for a moment. macOS then reports an overload, and the check of
+      # the play speed can't be fair. Only in that case we try again. Each try is printed.
       - name: Run smoke test
         run: |
-          mkdir -p smoke-out
-          ./dist/dj-decks --smoke smoke-out &
-          app_pid=$!
-          (
-            sleep 20
-            if kill -0 "$app_pid" 2>/dev/null; then
-              echo "Smoke test did not close within 20 seconds" >&2
-              kill -9 "$app_pid" 2>/dev/null || true
-            fi
-          ) &
-          watchdog_pid=$!
-          set +e
-          wait "$app_pid"
-          status=$?
-          set -e
-          kill "$watchdog_pid" 2>/dev/null || true
-          wait "$watchdog_pid" 2>/dev/null || true
-          if [ "$status" -ne 0 ]; then
-            exit "$status"
-          fi
+          status=1
+          for try in 1 2 3; do
+            rm -rf smoke-out
+            mkdir -p smoke-out
+            status=0
+            perl -e 'alarm 20; exec @ARGV' ./dist/dj-decks --smoke smoke-out || status=$?
+            echo "Try $try ended with status $status"
+            /bin/cat smoke-out/numbers.txt || true
+            if [ "$status" -eq 0 ]; then break; fi
+            grep -Eq 'Mac overloads: [1-9]' smoke-out/numbers.txt || break
+          done
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
           test -s smoke-out/playing.png
           test -s smoke-out/after-cue.png
           test -s smoke-out/numbers.txt
-          /bin/cat smoke-out/numbers.txt
       - name: Upload smoke artifacts
         if: always()
         uses: actions/upload-artifact@v4
