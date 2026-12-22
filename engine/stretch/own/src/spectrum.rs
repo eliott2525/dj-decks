@@ -75,6 +75,14 @@ pub(super) struct Mode {
     pub after: usize,
 }
 
+// A fast card has a spare block between shifting and rendering.
+// Resume at the first frequency that has not yet been turned.
+pub(super) struct Pending {
+    start: usize,
+    limit: usize,
+    total: f32,
+}
+
 pub(super) struct Spectrum {
     fft: Transform,
     window: Vec<f32>,
@@ -189,9 +197,10 @@ impl Spectrum {
     // Identity phase locking (Laroche and Dolson, 1999). Each peak and its
     // neighbours turn together. Opposite turns at negative frequencies keep
     // the phase difference between left and right intact.
-    fn lock(&mut self, hop: usize, moved: usize, direct: bool, after: bool) -> f32 {
+    fn lock(&mut self, mode: Mode, split: bool) -> (f32, Option<Pending>) {
         let n = self.bins.len();
-        let masked = direct || after;
+        let direct = mode.direct;
+        let masked = direct || mode.after > 0;
         let (limit, present) = self.under_attack(masked);
         let end = if direct { limit } else { n / 2 };
         for k in 1..end {
@@ -225,9 +234,25 @@ impl Spectrum {
         if limit > 0 {
             total = total.max(present);
         }
-        let mut start = 1;
-        let mut peak = 1;
-        for k in 1..n / 2 {
+        let mut pending = Pending { start: 1, limit, total };
+        // Measuring the peaks takes some of the first block.
+        let end = if split { n / 5 } else { n / 2 };
+        pending.start = self.turn(mode, &pending, end);
+        (spread, split.then_some(pending))
+    }
+
+    pub fn finish(&mut self, mode: Mode, pending: Pending) {
+        self.turn(mode, &pending, self.bins.len() / 2);
+    }
+
+    fn turn(&mut self, mode: Mode, pending: &Pending, end: usize) -> usize {
+        let n = self.bins.len();
+        let hop = n / 8;
+        let Mode { moved, direct, .. } = mode;
+        let masked = direct || mode.after > 0;
+        let Pending { mut start, limit, total } = *pending;
+        let mut peak = start;
+        for k in pending.start..end {
             if self.power[k] > self.power[peak] {
                 peak = k;
             }
@@ -293,7 +318,7 @@ impl Spectrum {
             self.bins[0] = SILENCE;
             self.bins[n / 2] = SILENCE;
         }
-        spread
+        start
     }
 
     // A held note has a narrow peak above the background, at about
@@ -367,25 +392,38 @@ impl Spectrum {
         let n = x.len();
         let h = n / 8;
         let Mode { direct, offset, cut, after, .. } = mode;
-        for (i, (z, &w)) in self.bins.iter_mut().zip(&self.window).enumerate() {
-            let at = i.wrapping_add_signed(offset);
-            let s = x.get(at).copied().unwrap_or(SILENCE);
-            let taper = if direct {
-                1.
-            } else {
-                // In the first two grains back, the previous click
-                // could spread into the tail. Exclude it on the left,
-                // just as we exclude upcoming attacks on the right.
-                let left = if after >= 6 { i.saturating_sub(2 * h).min(h) as f32 / h as f32 } else { 1. };
-                let right = if cut < n { (cut.saturating_sub(i) as f32 / (h / 2) as f32).min(1.0) } else { 1.0 };
-                left * right
-            };
-            *z = s.map(|v| v * w * taper * Self::SCALE);
+        // A direct copy can start on either side of the centre.
+        // Multiply the whole available slice before tapering its ends.
+        let begin = 0_usize.saturating_add_signed(-offset);
+        let end = n.saturating_add_signed(-offset).min(n);
+        self.bins[..begin].fill(SILENCE);
+        self.bins[end..].fill(SILENCE);
+        let src = &x[begin.saturating_add_signed(offset)..];
+        for ((z, &w), &s) in self.bins[begin..end].iter_mut().zip(&self.window[begin..end]).zip(src) {
+            *z = s.map(|v| v * w * Self::SCALE);
+        }
+        // Exclude the last click on the left and a coming one on
+        // the right. Only the two short slopes need a changing gain.
+        if !direct && after >= 6 {
+            self.bins[..2 * h].fill(SILENCE);
+            for (i, z) in self.bins[2 * h..3 * h].iter_mut().enumerate() {
+                *z = z.map(|v| v * (i as f32 / h as f32));
+            }
+        }
+        if !direct && cut < n {
+            self.bins[cut..].fill(SILENCE);
+            for (i, z) in self.bins[..cut].iter_mut().rev().take(h / 2).enumerate() {
+                *z = z.map(|v| v * ((i + 1) as f32 / (h / 2) as f32));
+            }
         }
         self.fft.run(&mut self.bins);
     }
 
     pub fn shift(&mut self, mode: Mode) -> f32 {
+        self.start_shift(mode, false).0
+    }
+
+    pub fn start_shift(&mut self, mode: Mode, split: bool) -> (f32, Option<Pending>) {
         if mode.reset {
             self.last.copy_from_slice(&self.bins);
             self.covered = 0;
@@ -394,15 +432,21 @@ impl Spectrum {
             self.pitch.fill(0.);
             self.power.fill(0.);
             self.bins.fill(SILENCE);
-            0.
+            (0., None)
         } else {
-            self.lock(self.bins.len() / 8, mode.moved, mode.direct, mode.after > 0)
+            self.lock(mode, split)
         }
     }
 
     pub fn render(&mut self, x: &[Frame], mode: Mode, spread: f32, out: &mut [Frame]) {
         let n = x.len();
         let h = n / 8;
+        // A reset has no correction to transform back.
+        if mode.reset {
+            let from = (n / 2 - h).saturating_add_signed(mode.offset);
+            out.copy_from_slice(&x[from..from + 2 * h]);
+            return;
+        }
         for s in &mut self.bins {
             s[1] = -s[1];
         }
