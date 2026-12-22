@@ -16,7 +16,7 @@ Every test sound is a formula, so we can write it **directly at the new tempo**:
 
 `cargo run --release -p deck-bench --example key_lock_exam -- --seed N` (add `--only NAME`, `--small`, `--skip-time`, `--at-most N`, `--cases NAME` or `--check`)
 
-GitHub runs a small version of it on every change of the engine, and fails when our machine gets worse than 9 points: `--seed 11 --small --only own --skip-time --at-most 9`. It had 6.9 when we added this. A small score isn't on the same scale as a full one.
+GitHub runs a small version of it on every change of the engine, and fails when our machine gets worse than 8.7 points: `--seed 11 --small --only own --skip-time --at-most 8.7`. It has 6.6 today. A small score isn't on the same scale as a full one.
 
 **To add a machine,** make a crate that implements `deck_core::Stretch`, and name it in `bench/Cargo.toml`. Then add one line to `PLAYERS` in `bench/examples/key_lock_exam.rs`.
 
@@ -24,25 +24,30 @@ It asks what the first exam doesn't hear. A seed chooses all songs, tempos and s
 
 | Part | Counts | What it plays | What it measures |
 |---|---|---|---|
-| Drums close together | 18% | 2 or 3 hits, 5 to 40 ms apart | Each attack: is it there, when, how loud |
-| Rolls | 10% | 16ths up to 64ths over a held bass or pad | The same, and the pitch and level of the note |
-| Notes under drums | 18% | A bass and chords that change under kicks and hats at random places, some notes with a kick | Pitch after 100 ms and before, how soon a bass is in tune, level |
-| Voice | 10% | A note that slides and trembles, with breath and S, alone and in a mix | Pitch and level against the known slide, each S, the breath |
+| Drums close together | 15% | 2 or 3 hits, 5 to 40 ms apart | Each attack: is it there, when, how loud |
+| Rolls | 8% | 16ths up to 64ths over a held bass or pad | The same, and the pitch and level of the note |
+| Notes under drums | 15% | A bass and chords that change under kicks and hats at random places, some notes with a kick | Pitch after 100 ms and before, how soon a bass is in tune, level |
+| Voice | 8% | A note that slides and trembles, with breath and S, alone and in a mix | Pitch and level against the known slide, each S, the breath |
 | Left and right | 7% | Notes on one side, wide notes, drums on one side | What leaks, turns or gets louder on one side |
 | Loud mixes | 11% | A full mix, limited | Highest peak, loudness of each beat, distance to perfect |
 | Tempo that moves | 7% | A beat with bass and chords, while the tempo goes slowly up and down | Attacks and notes |
 | Kicks in a dense mix | 12% | Kick, bass, wide chords and hats, limited hard, once in stereo and once in mono | How far each kick rises above the 20 ms before it at 60 to 120 and 120 to 300 Hz, and its level, also below 60 Hz. Too loud is as wrong as too soft |
+| Held pads | 10% | Chords with 10 to 14 overtones, held for 2 s or more, first alone and then over soft kicks, once in stereo and once in mono | Each overtone by itself, 0.3 s at a time: how far its pitch is off, and how far its level is from its own middle |
 | Time and memory | 7% | | The slowest block of 64 and 256 frames at 44.1, 48, 96 and 192 kHz, and bytes |
 
 A score is 0 when every line is within its limit, and 100 when every line is as bad as it can get. Tempos up to 8% count three times as much as those up to 16%.
 
-**Is the exam right?** Perfect versions with other phases, other noise and other drum tails pass every line on all seeds that we worked with, but not on every new one: see the last point of the result. So do six changes that nobody hears, such as kicks that are 0.8 ms late. Each of the 40 planted faults fails on its own line. `--check` shows this for any seed, and `stretch_second_exam` tests it.
+**Held pads came last,** after the first results. A repair for kicks took long chords for kicks and put them out of tune, and no part asked about that. Their 10 points come from drums close together (3), notes under drums (3), rolls (2) and voice (2). The limits are the same as for a held note under a roll, 5 cents and 1.5 dB, and were set before any machine played the pads.
+
+**The total isn't enough to judge a repair.** The repair that was taken out breaks 2 to 5 limits of the pads that our machine keeps, but it gets only 0.5 to 1.5 points more in that part. Its kicks are better and it is faster on fast cards, so its total is still 0.2 to 0.6 points lower. So a repair must also keep every limit of the pads that the machine before it kept.
+
+**Is the exam right?** Perfect versions with other phases, other noise and other drum tails pass every line on all seeds that we worked with, but not on every new one: see the last point of the result. So do seven changes that nobody hears, such as kicks that are 0.8 ms late. Each of the 52 planted faults fails on its own line. `--check` shows this for any seed, and `stretch_second_exam` tests it.
 
 **Where to be careful:** a bass under a kick is known only by its overtones, so its pitch is less sure there. A wave that jumps at a drum counts as a wrong pitch for as long as the jump is in view. A song drawn from formulas is thinner than a real track.
 
 ### Result, 22 December 2026
 
-Three seeds that nobody had used: 9205, 6167 and 7011. Our machine is the one with the repaired kicks. Lower is better, and each number is the mean of the three seeds.
+Three seeds that nobody had used: 9205, 6167 and 7011. Our machine is the one with the repaired kicks. Lower is better, and each number is the mean of the three seeds. The held pads were not in the exam yet, so this table has the old weights: 18% for drums close together and for notes under drums, 10% for rolls and for voice.
 
 | Part | Own | Bungee | Signalsmith | No key lock |
 |---|---|---|---|---|
@@ -64,6 +69,21 @@ Three seeds that nobody had used: 9205, 6167 and 7011. Our machine is the one wi
 - **Signalsmith is a bit better** in loud mixes, and equal to ours with drums that come close together.
 - **No machine passes** the pitch of notes under drums, or the highest peak: 3 to 5 dB above the track.
 - **One measure is weak: "one kick rises less or more".** It takes the worst single kick of a dense mix. On seed 6167 even a perfect sound broke its limit of 5 dB, with 5.3 dB in stereo and 6.9 dB in mono. So don't judge a machine by that line alone. Without the whole part, our machine still leads by 6.1 to 8.3 points.
+
+### With held pads
+
+Our machine on the same three seeds, with the new weights. All other parts have the same points as in the table above.
+
+| | Own | Each seed |
+|---|---|---|
+| Held pads | 5.1 | 4.5, 5.1, 5.8 |
+| **All together** | **10.3** | 10.4, 11.0, 9.6 |
+
+- **Mono pads are nearly right** up to 8%: 1 overtone of 10 is 0.8, 2.6 and 7.5 cents off or more on the three seeds.
+- **Stereo pads are not:** 12, 8 and 21 cents. Over soft kicks it is 14, 16 and 8.
+- **The level is nearly steady:** 1.4 dB at most alone, and 1.9 dB over soft kicks, where the limit is 1.5.
+
+### The other two machines
 
 The two other machines are no longer in the repo. These are the versions that took the exam, each with a layer of our own code around it:
 

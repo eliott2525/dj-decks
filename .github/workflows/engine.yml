@@ -34,6 +34,6 @@ jobs:
       - run: cargo test --locked --no-fail-fast
       # These machines are shared, so the times they give mean nothing.
       - run: cargo run --locked --release -p deck-bench -- --skip-time
-      # A few songs of the key lock exam. 0 is perfect, and our machine had 6.9 when this step was added.
+      # A few songs of the key lock exam. 0 is perfect, and our machine has 6.6.
       - if: matrix.name == 'Linux'
-        run: cargo run --locked --release -p deck-bench --example key_lock_exam -- --seed 11 --small --only own --skip-time --at-most 9
+        run: cargo run --locked --release -p deck-bench --example key_lock_exam -- --seed 11 --small --only own --skip-time --at-most 8.7

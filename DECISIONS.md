@@ -66,6 +66,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | More than 2 Opus 5.6 agents may work on a step of the engine | The owner said so while steps 2 to 4 were being built at the same time. The other limits stay |
 | 2026-12-22 | Our own key lock stays, and the two other candidates leave the repo | It won the harder exam too, on three sets of sounds that nobody had seen. 0 is perfect: ours 11.0, Bungee 17.2, Signalsmith 23.0. It is best on rolls and needs the least time. The others are better on kicks in a dense mix, so that gets one more round of repairs |
 | 2026-12-22 | For now, only Opus 5.6 agents work on the engine, also as attackers | The owner asked for it. Nobody attacks what they built themselves |
+| 2026-12-22 | Held pads count 10% in [the exam for key lock](engine/notes/03-key-lock-measures.md#the-second-exam) | A repair for kicks put long chords out of tune, and the exam didn't ask about them. Close drums, notes under drums, rolls and voice gave the points |
 
 ## Still open
 
