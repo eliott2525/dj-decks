@@ -103,6 +103,15 @@ impl Bends {
         }
     }
 
+    /// Takes over all steps of `other`. Both have the same room, so this reserves nothing.
+    pub fn copy(&mut self, other: &Bends) {
+        (self.span, self.center, self.back) = (other.span, other.center, other.back);
+        self.steps.clear();
+        self.steps.extend(other.steps.iter().take(self.steps.capacity()));
+        self.front.clear();
+        self.front.extend(other.front.iter().take(self.front.capacity()));
+    }
+
     /// Takes out the oldest step if it is over at `now`, and gives back when it began and its size.
     pub fn leave(&mut self, now: f64) -> Option<(f64, f64)> {
         let &(t, _) = self.steps.front()?;
@@ -439,11 +448,53 @@ impl Path {
     #[inline]
     pub fn next(&mut self) -> Step {
         self.apply_due();
+        self.next_alone()
+    }
+
+    /// The same without the reports that wait: a hand that has left goes on alone (rule 91).
+    #[inline]
+    pub fn next_alone(&mut self) -> Step {
         self.settle();
         let step = self.peek();
         self.frame = self.frame.saturating_add(1);
         self.settle();
         step
+    }
+
+    /// The path rests from `frame` on, whatever the hand did before (rule 91). When it did that still counts for the next
+    /// touch.
+    pub fn stop_at(&mut self, frame: u64) {
+        self.frame = frame;
+        self.clear_knots();
+        self.rests.clear();
+        self.further = Knot::default();
+        self.rest_y = self.current_y;
+        self.rest_frame = frame;
+        self.maybe_activate_pending_wheel();
+    }
+
+    /// From here on, this path moves like `other`. The reports that wait, and what is known of the last touch, stay. Both have
+    /// the same room, so this reserves nothing.
+    pub fn move_like(&mut self, other: &Path) {
+        let wheel = self.pending_wheel.take().unwrap_or(self.wheel);
+        self.wheel = other.wheel;
+        (self.frame, self.gap_frames, self.smooth_frames) = (other.frame, other.gap_frames, other.smooth_frames);
+        (self.touch_base, self.touch_base_comp) = (other.touch_base, other.touch_base_comp);
+        self.touch_last_gone = other.touch_last_gone;
+        (self.current_y, self.rest_y, self.rest_frame) = (other.current_y, other.rest_y, other.rest_frame);
+        (self.last_report_t, self.prev_report_t) = (other.last_report_t, other.prev_report_t);
+        (self.base, self.entered, self.further) = (other.base, other.entered, other.further);
+        self.knots.clear();
+        self.knots.extend(other.knots.iter().take(self.knots.capacity()));
+        self.bends.copy(&other.bends);
+        self.rests.copy(&other.rests);
+        // The device can have other times by now. They count once this path rests.
+        self.pending_wheel = (wheel != self.wheel).then_some(wheel);
+    }
+
+    /// The number of the last touch that took effect.
+    pub fn touch(&self) -> u64 {
+        self.applied_touch
     }
 
     /// Fills `out` with consecutive output frames starting from `self.frame`.

@@ -31,18 +31,28 @@ pub(crate) struct ExitShift {
     pub target_lap: u64,
 }
 
-/// A beat jump, or a return of slip (rule 73): for later presses, what was heard from `from` until `until` was already
-/// `distance` frames further.
+/// A beat jump, or a return of slip (rule 73): for later presses, what was heard from `from` until `until` was already on
+/// the new side.
 #[derive(Debug, Clone, Copy)]
 struct JumpShift {
     from: u64,
     until: u64,
-    distance: i64,
+    to: NewSide,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum NewSide {
+    /// So many track frames further. The ghost can go another way than the deck (rule 89).
+    Further { deck: i64, ghost: i64 },
+    /// Where the ghost was.
+    Ghost,
 }
 
 /// Ring buffer recording what was heard at each past output frame (up to `HEARD_MAX`).
 pub(crate) struct HistoryRing {
     slots: Box<[HeardFrame]>,
+    /// Where the ghost of slip was. What is older than the ghost has no meaning.
+    ghosts: Box<[f64]>,
     shifts: [Option<ExitShift>; EXIT_SHIFTS],
     shift_next: usize,
     has_shifts: bool,
@@ -61,6 +71,7 @@ impl HistoryRing {
         let len = usize::try_from(max_heard_frames.saturating_add(1)).unwrap_or(1).max(1);
         HistoryRing {
             slots: vec![HeardFrame::default(); len].into_boxed_slice(),
+            ghosts: vec![0.0; len].into_boxed_slice(),
             shifts: [None; EXIT_SHIFTS],
             shift_next: 0,
             has_shifts: false,
@@ -72,8 +83,10 @@ impl HistoryRing {
     /// Reallocates for a new sample rate, freeing the old buffer first so peak memory does not hold both at once.
     pub fn reset(&mut self, max_heard_frames: u64) {
         self.slots = Box::new([]);
+        self.ghosts = Box::new([]);
         let len = usize::try_from(max_heard_frames.saturating_add(1)).unwrap_or(1).max(1);
         self.slots = vec![HeardFrame::default(); len].into_boxed_slice();
+        self.ghosts = vec![0.0; len].into_boxed_slice();
         self.clear_shifts();
     }
 
@@ -103,21 +116,57 @@ impl HistoryRing {
         self.jump_next = 0;
     }
 
-    /// Records a jump of rule 73. What was heard from `from` on counts as if the deck had already jumped then.
-    pub fn push_jump(&mut self, from: u64, until: u64, distance: i64) {
-        if from >= until {
+    /// Records a beat jump. What was heard from `from` on counts as if the deck and the ghost had already jumped then.
+    pub fn push_jump(&mut self, from: u64, until: u64, deck: i64, ghost: i64) {
+        self.push_new_side(JumpShift { from, until, to: NewSide::Further { deck, ghost } });
+    }
+
+    /// Records a return of slip. What was heard from `from` on counts as heard where the ghost was then.
+    pub fn push_return(&mut self, from: u64, until: u64) {
+        self.push_new_side(JumpShift { from, until, to: NewSide::Ghost });
+    }
+
+    fn push_new_side(&mut self, shift: JumpShift) {
+        if shift.from >= shift.until {
             return;
         }
         if let Some(slot) = self.jumps.get_mut(self.jump_next) {
-            *slot = Some(JumpShift { from, until, distance });
+            *slot = Some(shift);
         }
         self.jump_next = (self.jump_next + 1) % JUMP_SHIFTS;
     }
 
     /// The place `pos` that was heard at `frame`, with the jumps that already count then (rule 73).
     pub fn jumped(&self, frame: u64, pos: f64) -> f64 {
-        let counts = |jump: &&JumpShift| (jump.from..jump.until).contains(&frame);
-        pos + self.jumps.iter().flatten().filter(counts).map(|jump| jump.distance).sum::<i64>() as f64
+        let (mut place, mut further, mut ghost_further) = (pos, 0, 0);
+        // The oldest one is the next to be written over.
+        let (newer, older) = self.jumps.split_at_checked(self.jump_next).unwrap_or((&self.jumps, &[]));
+        for jump in older.iter().chain(newer).flatten() {
+            if !(jump.from..jump.until).contains(&frame) {
+                continue;
+            }
+            match jump.to {
+                NewSide::Further { deck, ghost } => {
+                    further += deck;
+                    ghost_further += ghost;
+                }
+                NewSide::Ghost => (place, further) = (self.ghost_at(frame), ghost_further),
+            }
+        }
+        place + further as f64
+    }
+
+    /// Where the ghost was at `frame`, whatever a jump made of it later.
+    fn ghost_at(&self, frame: u64) -> f64 {
+        let len = (self.ghosts.len() as u64).max(1);
+        self.ghosts.get((frame % len) as usize).copied().unwrap_or(0.0)
+    }
+
+    pub fn set_ghost(&mut self, frame: u64, place: f64) {
+        let len = (self.ghosts.len() as u64).max(1);
+        if let Some(slot) = self.ghosts.get_mut((frame % len) as usize) {
+            *slot = place;
+        }
     }
 
     pub fn set(&mut self, frame: u64, entry: HeardFrame) {
@@ -231,5 +280,27 @@ mod tests {
         ring.push_shift(ExitShift { until: 220, loop_id: 2, laps: Laps::default(), length: 600.0, target_lap: 0 });
         ring.reset(1000);
         assert_eq!(ring.get(200).pos, 0.0);
+    }
+
+    /// Rule 73: a jump, a return and another jump count in their order, each for what was heard before it.
+    #[test]
+    fn jumps_and_a_return_count_in_their_order() {
+        let mut ring = HistoryRing::new(1000);
+        for frame in 0..500 {
+            ring.set(frame, HeardFrame { pos: frame as f64, loop_id: 0, lap: 0 });
+            ring.set_ghost(frame, 10_000.0 + frame as f64);
+        }
+        ring.push_jump(100, 200, 50, 70);
+        assert_eq!([99, 100, 199, 200].map(|frame| ring.get(frame).pos), [99.0, 150.0, 249.0, 200.0]);
+        ring.push_return(150, 300);
+        assert_eq!([149, 150, 250, 300].map(|frame| ring.get(frame).pos), [199.0, 10_220.0, 10_250.0, 300.0]);
+        ring.push_jump(0, 400, -1, 1000);
+        assert_eq!([149, 150, 250, 300].map(|frame| ring.get(frame).pos), [198.0, 10_219.0, 10_249.0, 299.0]);
+        // Also when the list has begun again at its start.
+        for _ in 0..JUMP_SHIFTS {
+            ring.push_jump(450, 460, 1, 0);
+        }
+        ring.push_return(450, 461);
+        assert_eq!([450, 460].map(|frame| ring.get(frame).pos), [10_450.0, 10_460.0]);
     }
 }

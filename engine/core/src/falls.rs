@@ -95,16 +95,16 @@ impl FallRing {
         FallRing { frames: vec![SILENCE; size].into_boxed_slice(), head: 0, active: 0 }
     }
 
-    /// Adds `samples[0..]` starting at the current head.
-    fn add_at_head(&mut self, samples: &[Frame]) {
+    /// Adds `samples`, whose first one sounds `ahead` output frames after the next one.
+    fn add(&mut self, ahead: usize, samples: &[Frame]) {
         let cap = self.frames.len();
-        if cap == 0 || samples.is_empty() {
+        if ahead >= cap || samples.is_empty() {
             return;
         }
-        let count = samples.len().min(cap);
-        let first_part = count.min(cap - self.head);
-        if let (Some(dst), Some(src)) =
-            (self.frames.get_mut(self.head..self.head + first_part), samples.get(..first_part))
+        let count = samples.len().min(cap - ahead);
+        let head = (self.head + ahead) % cap;
+        let first_part = count.min(cap - head);
+        if let (Some(dst), Some(src)) = (self.frames.get_mut(head..head + first_part), samples.get(..first_part))
         {
             for (d, &[sl, sr]) in dst.iter_mut().zip(src) {
                 d[0] += sl;
@@ -120,9 +120,7 @@ impl FallRing {
                 d[1] += sr;
             }
         }
-        if count > self.active {
-            self.active = count;
-        }
+        self.active = self.active.max(ahead + count);
     }
 
     /// Adds active fall frames onto `out` and zeroes the consumed ring entries.
@@ -218,6 +216,11 @@ impl Falls {
         }
     }
 
+    /// Adds a sound that was calculated in advance. Its first frame sounds `ahead` output frames after the next one.
+    pub fn add_made(&mut self, ahead: usize, made: &[Frame]) {
+        self.ring.add(ahead, made);
+    }
+
     /// The track on the deck makes place for another. It is kept as long as one of its falls sounds: a whole fall at
     /// once would make the block of the load slow. Only one track can leave at a time, so a second load within 10 ms
     /// finishes the first one early.
@@ -286,7 +289,7 @@ impl Falls {
         let rest = usize::try_from(fall.end.saturating_sub(ctx.frame)).unwrap_or(usize::MAX).min(self.scratch.len());
         self.make_fall(fall, rest, ctx);
         if let Some(made) = self.scratch.get(..rest) {
-            self.ring.add_at_head(made);
+            self.ring.add(0, made);
         }
         ctx.release(&fall.voice);
     }

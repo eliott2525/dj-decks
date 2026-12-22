@@ -107,7 +107,7 @@ impl Engine {
                     // The start takes its starting point along (rule 80).
                     head.shift_point(now, distance);
                 } else {
-                    self.history.push_jump(heard, now, distance);
+                    self.history.push_jump(heard, now, distance, distance);
                 }
             }
         }

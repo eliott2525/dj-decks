@@ -102,6 +102,30 @@ impl Voice {
         voice
     }
 
+    /// A sound that comes in during `fade`, or that is there at once.
+    pub fn rising(source: Source, fade: Option<Fade>) -> Voice {
+        let mut voice = Voice::default();
+        let weights = Weights::default();
+        voice.push(source, fade.map_or(weights, |fade| weights.with(BlendWeight::New(fade))));
+        voice
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sounds().next().is_none()
+    }
+
+    /// Whether this is only direct reading that comes in during `fade`.
+    pub fn is_rising_direct(&self, fade: Fade) -> bool {
+        let mut sounds = self.sounds();
+        let right = sounds.next().is_some_and(|sound| {
+            let mut weights = sound.weights.0.iter().flatten();
+            matches!(sound.source, Source::Direct { .. })
+                && weights.next() == Some(&BlendWeight::New(fade))
+                && weights.next().is_none()
+        });
+        right && sounds.next().is_none()
+    }
+
     /// Direct reading on lap `behind`, or on both laps of a jump that goes on.
     pub fn direct(behind: i64, jump: Option<(Fade, i64)>) -> Voice {
         Voice::of_laps(|behind| Source::Direct { behind }, behind, jump)
