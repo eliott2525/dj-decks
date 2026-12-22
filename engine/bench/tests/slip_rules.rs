@@ -1,0 +1,758 @@
+//! Rules 87 to 94 of `engine/SPEC.md`: slip. Each value was worked out by hand. Every test runs on the reference deck of
+//! `slip_reference/` and on the real one.
+//!
+//! Unless a test says something else, a deck plays from track frame 0 at normal speed, so without slip it is at track
+//! frame `n - 96` just before output frame `n`.
+//!
+//! # Where the rules can be read in two ways
+//!
+//! Taken here, and in the reference deck:
+//!
+//! - **Nudges, rules 85 and 88.** While the deck is paused or under a hand, a nudge counts for nothing for the deck, but the
+//!   ghost takes it. Otherwise the track would be out of time with the other deck after the return.
+//! - **The start of Play after a pause, rules 42, 85 and 90.** The deck takes the line of the ghost from `at` on. So a move
+//!   of the tempo or a nudge counts during those 2 ms too, and nothing has to be known in advance.
+//! - **What the deck was about to do, rule 88.** A tempo move, a glide or a start that has begun goes on in the ghost.
+//! - **`Status::ghost` in a loop, rule 89.** In a loop that was on before, it goes round. For a loop that was turned on in
+//!   slip, it is the place where Exit returns to.
+//! - **After the return of a hand, rules 69, 70 and 91.** The track no longer follows the hand: `Status::hand` is false,
+//!   and the loop, the tempo and the nudges count at once.
+//! - **Laps, rules 77 and 89.** The count of the ghost goes on after a return, so the laps are those of a deck that no hand
+//!   ever touched.
+//! - **A paused deck that a hand lets go, rules 69 and 91.** As long as there is a ghost, the loop stays on here too.
+
+mod slip_reference;
+
+use deck_bench::run::Script;
+use deck_core::{Press, State, Wheel, hand_volume};
+use slip_reference::tools::*;
+
+on_both_slip_decks! {
+    slip_alone_changes_nothing,
+    slip_stays_on_until_it_is_switched_off,
+    a_new_track_switches_slip_off,
+    slip_meant_for_the_old_track_is_ignored,
+    a_loop_from_before_slip_is_no_action,
+    a_hand_from_before_slip_is_no_action,
+    a_pause_from_before_slip_is_no_action,
+    nothing_counts_while_cue_is_held,
+    nothing_counts_under_a_hand_that_is_no_action,
+    exit_returns_to_the_ghost_in_one_blend,
+    exit_in_the_first_lap_changes_nothing,
+    a_release_returns_to_the_ghost,
+    play_returns_to_the_ghost_with_a_start,
+    the_ghost_follows_the_tempo_and_the_bend_under_a_hand,
+    the_ghost_follows_the_tempo_during_a_pause,
+    the_ghost_takes_the_nudges_of_a_pause_and_of_a_hand,
+    actions_inside_the_first_one_keep_the_same_ghost,
+    the_ghost_goes_round_a_loop_from_before,
+    exit_under_a_hand_lets_the_ghost_out_of_an_old_loop,
+    a_new_size_of_an_old_loop_counts_for_the_ghost,
+    a_new_size_of_a_slip_loop_leaves_the_ghost_alone,
+    a_beat_jump_moves_the_ghost_along,
+    a_beat_jump_moves_a_slip_loop_and_the_ghost,
+    exit_under_a_hand_does_not_return,
+    exit_during_a_pause_does_not_return,
+    play_under_a_hand_does_not_return,
+    a_hand_in_a_slip_loop_returns_into_the_loop,
+    play_returns_into_a_slip_loop,
+    a_loop_stays_on_wherever_the_hand_lets_go,
+    the_old_sound_goes_on_along_its_hand,
+    a_new_touch_during_the_blend_takes_the_new_sound,
+    a_deck_that_is_paused_at_the_release_stays_there,
+    the_ghost_goes_past_the_end_in_secret,
+    play_long_after_a_pause_ends_at_the_end,
+    a_slip_loop_goes_on_when_the_ghost_is_past_the_end,
+    cue_forgets_the_ghost_in_a_loop,
+    cue_forgets_the_ghost_in_a_pause,
+    cue_under_a_hand_forgets_the_ghost_and_moves_nothing,
+    slip_off_leaves_the_loop_on,
+    slip_off_under_a_hand_gives_a_normal_release,
+    slip_off_during_a_pause_leaves_the_pause,
+    a_new_track_forgets_the_ghost,
+    a_press_just_after_exit_counts_from_the_ghost,
+    a_loop_that_is_made_under_a_slip_hand_is_a_slip_loop,
+    without_a_track_only_the_switch_moves,
+}
+
+// Rule 87.
+
+fn slip_alone_changes_nothing(play: Play) {
+    let (_, track) = notes(60_000);
+    let plain = play(R, &playing(track.clone(), 40_000));
+    let slip = play(R, &playing(track, 40_000).press(5_000, Press::Slip(true)));
+    assert!(plain.sound == slip.sound);
+    slip_is(&slip, 5_000, false);
+    slip_is(&slip, 5_001, true);
+    slip_is(&slip, 40_000, true);
+    no_ghost(&slip, 1, 40_000);
+}
+
+fn slip_stays_on_until_it_is_switched_off(play: Play) {
+    let (sound, track) = notes(100_000);
+    let mut script = slipping(track, 70_000);
+    for touch in 1..=3 {
+        script = still_hand(script, touch, 10_000 * touch, 10_000 * touch + 5_000);
+    }
+    script = still_hand(script.press(50_000, Press::Slip(false)), 4, 55_000, 60_000);
+    let played = play(R, &script);
+    for touch in 1..=3 {
+        ghost_is(&played, 10_000 * touch + 2_500, line(10_000 * touch + 2_500));
+        slip_is(&played, 10_000 * touch + 6_000, true);
+        is_the_file(&played.sound, 10_000 * touch + 5_240, 10_000 * touch + 9_000, &sound, 10_000 * touch + 5_144);
+    }
+    slip_is(&played, 50_001, false);
+    no_ghost(&played, 50_001, 70_000);
+    // Rule 59: late by the time that the hand was there.
+    place_is(&played, 69_000, line(69_000) - 5_000.0);
+}
+
+fn a_new_track_switches_slip_off(play: Play) {
+    let (_, track) = notes(60_000);
+    let script = slipping(track.clone(), 40_000).press(20_000, track).press(25_000, Press::Play);
+    let played = play(R, &still_hand(script, 1, 30_000, 35_000));
+    slip_is(&played, 20_000, true);
+    slip_is(&played, 20_001, false);
+    no_ghost(&played, 20_001, 40_000);
+}
+
+/// Rules 22 and 94.
+fn slip_meant_for_the_old_track_is_ignored(play: Play) {
+    let (_, track) = notes(60_000);
+    let script = playing(track.clone(), 30_000)
+        .press(20_000, track)
+        .press_heard(20_500, 19_990, Press::Slip(true))
+        .press_heard(21_000, 20_490, Press::Slip(true));
+    let played = play(R, &script);
+    slip_is(&played, 20_600, false);
+    slip_is(&played, 21_001, true);
+}
+
+fn a_loop_from_before_slip_is_no_action(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = looped(playing(track, 60_000)).press(25_000, Press::Slip(true)).press(40_000, Press::LoopExit);
+    let played = play(R, &script);
+    slip_is(&played, 25_001, true);
+    no_ghost(&played, 1, 60_000);
+    // 39904 is 30000 after the start: 3 laps of 9600, and 1200.
+    place_is(&played, 40_000, 11_104.0);
+    place_is(&played, 50_000, 21_104.0);
+}
+
+fn a_hand_from_before_slip_is_no_action(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = playing(track, 60_000).press(25_000, Press::Slip(true));
+    let played = play(R, &still_hand(script, 1, 20_000, 30_000));
+    slip_is(&played, 25_001, true);
+    no_ghost(&played, 1, 60_000);
+    place_is(&played, 40_000, line(40_000) - 10_000.0);
+}
+
+fn a_pause_from_before_slip_is_no_action(play: Play) {
+    let (_, track) = notes(100_000);
+    let script =
+        playing(track, 60_000).press(20_000, Press::Play).press(25_000, Press::Slip(true)).press(30_000, Press::Play);
+    let played = play(R, &script);
+    slip_is(&played, 25_001, true);
+    no_ghost(&played, 1, 60_000);
+    // The start: track frame 19904 sounds at output frame 30096.
+    place_is(&played, 40_096, 29_904.0);
+}
+
+fn nothing_counts_while_cue_is_held(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = Script::new(60_000)
+        .press(0, track)
+        .press(0, Press::Slip(true))
+        .press(0, Press::CueDown)
+        .press(30_000, Press::LoopBeats(1.0))
+        .press(40_000, Press::Play)
+        .press(50_000, Press::LoopExit);
+    let played = play(R, &still_hand(script, 1, 10_000, 20_000));
+    slip_is(&played, 5_000, true);
+    state_is(&played, 5_000, State::Previewing);
+    // Also once Play has taken over from Cue: the loop was turned on before.
+    state_is(&played, 45_000, State::Playing);
+    no_ghost(&played, 1, 60_000);
+}
+
+fn nothing_counts_under_a_hand_that_is_no_action(play: Play) {
+    let (_, track) = notes(100_000);
+    // The hand holds a paused deck, so it is no action. Nothing under it is one.
+    let script = Script::new(60_000)
+        .press(0, track)
+        .press(0, Press::Slip(true))
+        .press(5_000, Press::Play)
+        .press(6_000, Press::LoopBeats(4.0))
+        .press(7_000, Press::Play)
+        .press(8_000, Press::Play);
+    let script = still_hand(script, 1, 1_000, 10_000).press(50_000, Press::LoopExit);
+    let played = play(R, &script);
+    slip_is(&played, 500, true);
+    assert!(before(&played, 9_000).looping.is_some());
+    no_ghost(&played, 1, 60_000);
+}
+
+// Rules 72 and 90: the return.
+
+fn exit_returns_to_the_ghost_in_one_blend(play: Play) {
+    let (sound, track) = notes(100_000);
+    let played = play(R, &looped(slipping(track, 70_000)).press(50_000, Press::LoopExit));
+    no_ghost(&played, 1, 19_601);
+    for n in [19_601, 30_000, 50_000] {
+        ghost_is(&played, n, line(n));
+    }
+    // 49904 is 40000 after the start of the loop: 4 laps of 9600, and 1600.
+    place_is(&played, 50_000, 11_504.0);
+    place_is(&played, 50_001, 49_905.0);
+    no_ghost(&played, 50_001, 70_000);
+    is_the_file(&played.sound, 49_000, 50_000, &sound, 10_504);
+    for k in 0..SHORT {
+        let [old, new] = shares(k);
+        let (from, to) = (between(&sound, 11_504.0 + k as f64), between(&sound, 49_904.0 + k as f64));
+        close(played.sound[50_000 + k as usize], [0, 1].map(|side| old * from[side] + new * to[side]), 50_000 + k);
+    }
+    is_the_file(&played.sound, 50_000 + SHORT, 70_000, &sound, 49_904 + SHORT);
+}
+
+/// The sound is already on the right place, so there is nothing to blend. The blend of the loop begins 40 ms before 29200.
+fn exit_in_the_first_lap_changes_nothing(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = slipping(track, 60_000).press(19_600, Press::LoopBeats(4.0)).press(30_000, Press::LoopExit);
+    let played = play(R, &script);
+    ghost_is(&played, 25_000, line(25_000));
+    no_ghost(&played, 30_001, 60_000);
+    is_the_file(&played.sound, S, 60_000, &sound, 0);
+}
+
+fn a_release_returns_to_the_ghost(play: Play) {
+    let (sound, track) = notes(100_000);
+    let played = play(R, &still_hand(slipping(track, 60_000), 1, 20_000, 30_000));
+    no_ghost(&played, 1, 20_001);
+    for n in [20_001, 25_000, 30_000] {
+        ghost_is(&played, n, line(n));
+    }
+    // Rule 59: half of the 10 ms is lost on the way to a standstill.
+    place_is(&played, 30_000, 19_904.0 + 240.0);
+    place_is(&played, 30_001, 29_905.0);
+    assert!(before(&played, 30_000).hand);
+    assert!(!before(&played, 30_001).hand, "the track no longer follows the hand");
+    no_ghost(&played, 30_001, 60_000);
+    // The hand stood still, so the old sound is silent.
+    for k in 0..SHORT {
+        let to = between(&sound, 29_904.0 + k as f64);
+        close(played.sound[30_000 + k as usize], to.map(|side| shares(k)[1] * side), 30_000 + k);
+    }
+    // Rule 91: at full speed at once.
+    is_the_file(&played.sound, 30_000 + SHORT, 60_000, &sound, 29_904 + SHORT);
+}
+
+fn play_returns_to_the_ghost_with_a_start(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = slipping(track, 60_000).press(20_000, Press::Play).press(30_000, Press::Play);
+    let played = play(R, &script);
+    for n in [20_001, 25_000, 30_000] {
+        ghost_is(&played, n, line(n));
+        state_is(&played, n, State::Paused);
+        place_is(&played, n, 19_904.0);
+    }
+    silent(&played.sound, 20_000 + F, 30_000);
+    no_ghost(&played, 30_001, 60_000);
+    // The ghost is at 30000 at output frame 30096. Rule 11: that is the position until then.
+    place_is(&played, 30_050, 30_000.0);
+    for k in 0..S {
+        let to = between(&sound, 29_904.0 + k as f64);
+        close(played.sound[30_000 + k as usize], to.map(|side| up(k) * side), 30_000 + k);
+    }
+    is_the_file(&played.sound, 30_000 + S, 60_000, &sound, 30_000);
+}
+
+// Rule 88: the ghost.
+
+fn the_ghost_follows_the_tempo_and_the_bend_under_a_hand(play: Play) {
+    let (_, track) = notes(150_000);
+    let script = slipping(track, 60_000).press(24_000, Press::Tempo(0.16)).press(30_000, Press::Bend(-0.02));
+    let played = play(R, &still_hand(script, 1, 20_000, 40_000));
+    ghost_is(&played, 24_000, 23_904.0);
+    // Rule 41: in the 480 frames of the move it gains 0.16 of half of them.
+    ghost_is(&played, 24_240, 23_904.0 + 240.0 + 0.16 * 60.0);
+    ghost_is(&played, 24_480, 23_904.0 + 480.0 + 0.16 * 240.0);
+    // 5520 frames at 1.16.
+    ghost_is(&played, 30_000, 24_422.4 + 6_403.2);
+    ghost_is(&played, 30_480, 30_825.6 + 480.0 * 1.16 - 0.02 * 240.0);
+    // 9520 frames at 1.14.
+    ghost_is(&played, 40_000, 31_377.6 + 10_852.8);
+    // And the deck goes on at that speed at once.
+    place_is(&played, 40_001, 42_230.4 + 1.14);
+    place_is(&played, 50_000, 42_230.4 + 11_400.0);
+    let speed = before(&played, 40_001).speed;
+    assert!((speed - 1.14).abs() < 1e-9, "the speed is {speed}");
+}
+
+fn the_ghost_follows_the_tempo_during_a_pause(play: Play) {
+    let (_, track) = notes(150_000);
+    let script =
+        slipping(track, 60_000).press(20_000, Press::Play).press(24_000, Press::Tempo(0.16)).press(40_000, Press::Play);
+    let played = play(R, &script);
+    ghost_is(&played, 24_480, 24_422.4);
+    // 15520 frames at 1.16.
+    ghost_is(&played, 40_000, 24_422.4 + 18_003.2);
+    place_is(&played, 50_000, 42_425.6 + 11_600.0);
+}
+
+/// Rule 85 is about the deck, and rule 88 about the ghost.
+fn the_ghost_takes_the_nudges_of_a_pause_and_of_a_hand(play: Play) {
+    let (_, track) = notes(150_000);
+    let common = playing(track, 80_000).press(0, Press::Slip(true));
+    // Twice 20 ms of music, 960 frames, in 100 ms each.
+    let common = push(push(common, R, 24_000, 4_800, 0.0, 0.02), R, 54_000, 4_800, 0.02, 0.02);
+    let script = common.press(20_000, Press::Play).press(40_000, Press::Play);
+    let played = play(R, &still_hand(together(&script, Script::new(0)), 1, 50_000, 70_000));
+    ghost_is(&played, 24_000, line(24_000));
+    ghost_is(&played, 39_000, line(39_000) + 960.0);
+    place_is(&played, 45_000, line(45_000) + 960.0);
+    ghost_is(&played, 69_000, line(69_000) + 1_920.0);
+    // The hand stood still, and nothing of the nudge moved the deck.
+    place_is(&played, 69_000, line(50_000) + 960.0 + 240.0);
+    place_is(&played, 75_000, line(75_000) + 1_920.0);
+}
+
+fn actions_inside_the_first_one_keep_the_same_ghost(play: Play) {
+    let (sound, track) = notes(150_000);
+    let script = looped(slipping(track, 120_000))
+        .press(40_000, Press::Play)
+        .press(50_000, Press::Play)
+        .press(80_000, Press::LoopExit);
+    let script = moved_hand(script, 1, 25_000, 33_000, -1.0);
+    // This one takes a paused deck, and Play comes under it.
+    let script = moved_hand(script.press(92_000, Press::Play), 2, 95_000, 100_000, 2.0);
+    let script = script.press(98_000, Press::Play);
+    let mut script = script;
+    script.presses.sort_by_key(|press| press.at);
+    let played = play(R, &script);
+    for n in (19_601..80_001).step_by(100) {
+        ghost_is(&played, n, line(n));
+    }
+    no_ghost(&played, 80_001, 92_001);
+    is_the_file(&played.sound, 80_000 + SHORT, 92_000, &sound, 80_144);
+    for n in (92_001..100_001).step_by(50) {
+        ghost_is(&played, n, line(n));
+    }
+    no_ghost(&played, 100_001, 120_000);
+    is_the_file(&played.sound, 100_000 + SHORT, 120_000, &sound, 100_144);
+}
+
+// Rule 89: the ghost and loops.
+
+fn the_ghost_goes_round_a_loop_from_before(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = looped(playing(track, 70_000)).press(20_000, Press::Slip(true));
+    let played = play(R, &moved_hand(script, 1, 25_000, 40_000, 1.5));
+    // 24904 is 15000 after the start: one lap, and 5400.
+    ghost_is(&played, 25_001, 9_904.0 + 5_401.0);
+    // The third lap begins at the straight place 9904 + 19200, at output frame 29200.
+    ghost_is(&played, 29_199, 19_503.0);
+    ghost_is(&played, 29_200, 9_904.0);
+    ghost_is(&played, 40_000, 11_104.0);
+    place_is(&played, 40_001, 11_105.0);
+    no_ghost(&played, 40_001, 70_000);
+    assert!(before(&played, 41_000).looping.is_some());
+    // Until the blend at the next jump, 40 ms before output frame 48400.
+    is_the_file(&played.sound, 40_000 + SHORT, 46_480, &sound, 11_104 + SHORT);
+    is_the_file(&played.sound, 48_400, 56_080, &sound, 9_904);
+}
+
+fn exit_under_a_hand_lets_the_ghost_out_of_an_old_loop(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = looped(playing(track, 70_000)).press(20_000, Press::Slip(true)).press(30_000, Press::LoopExit);
+    let played = play(R, &still_hand(script, 1, 25_000, 45_000));
+    // 29904 is 20000 after the start: two laps, and 800.
+    ghost_is(&played, 30_000, 10_704.0);
+    ghost_is(&played, 45_000, 25_704.0);
+    is_the_file(&played.sound, 45_000 + SHORT, 70_000, &sound, 25_704 + SHORT);
+}
+
+fn a_new_size_of_an_old_loop_counts_for_the_ghost(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = looped(playing(track, 70_000))
+        .press(20_000, Press::Slip(true))
+        .press(25_000, Press::Play)
+        .press(36_000, Press::LoopHalve)
+        .press(50_000, Press::Play);
+    let played = play(R, &script);
+    // 35904 is 26000 after the start: two laps, and 6800. That is past the new end, so it goes back by 4800.
+    ghost_is(&played, 36_000, 9_904.0 + 6_800.0);
+    ghost_is(&played, 36_001, 9_904.0 + 2_001.0);
+    // 14000 later: 16000, which is 3 laps of 4800, and 1600.
+    ghost_is(&played, 50_000, 9_904.0 + 1_600.0);
+    place_is(&played, 52_000, 9_904.0 + 3_600.0);
+}
+
+fn a_new_size_of_a_slip_loop_leaves_the_ghost_alone(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = looped(slipping(track, 70_000))
+        .press(27_000, Press::LoopHalve)
+        .press(33_000, Press::LoopHalve)
+        .press(41_000, Press::LoopDouble)
+        .press(50_000, Press::LoopExit);
+    let played = play(R, &script);
+    assert_eq!(before(&played, 40_000).looping.map(|on| on.length), Some(2_400.0));
+    for n in (19_601..50_001).step_by(100) {
+        ghost_is(&played, n, line(n));
+    }
+    place_is(&played, 60_000, line(60_000));
+}
+
+fn a_beat_jump_moves_the_ghost_along(play: Play) {
+    let (sound, track) = notes(150_000);
+    let script = slipping(track, 70_000)
+        .press(20_000, Press::Play)
+        .press(30_000, Press::Jump(8.0))
+        .press(35_000, Press::Jump(-2.0))
+        .press(40_000, Press::Play);
+    let played = play(R, &script);
+    place_is(&played, 32_000, 19_904.0 + 38_400.0);
+    ghost_is(&played, 30_001, line(30_001) + 38_400.0);
+    ghost_is(&played, 36_000, line(36_000) + 28_800.0);
+    is_the_file(&played.sound, 40_000 + S, 70_000, &sound, 40_000 + 28_800);
+}
+
+fn a_beat_jump_moves_a_slip_loop_and_the_ghost(play: Play) {
+    let (sound, track) = notes(150_000);
+    let script = looped(slipping(track, 70_000)).press(30_000, Press::Jump(4.0)).press(50_000, Press::LoopExit);
+    let played = play(R, &script);
+    assert_eq!(before(&played, 31_000).looping.map(|on| on.start), Some(9_904 + 19_200));
+    // 29904 was 20000 after the start: two laps, and 800.
+    place_is(&played, 30_000, 9_904.0 + 800.0);
+    place_is(&played, 30_001, 9_904.0 + 19_200.0 + 801.0);
+    ghost_is(&played, 50_000, line(50_000) + 19_200.0);
+    is_the_file(&played.sound, 50_000 + SHORT, 70_000, &sound, 49_904 + 19_200 + SHORT);
+}
+
+// Rule 90: when it returns, and when it doesn't.
+
+fn exit_under_a_hand_does_not_return(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = looped(slipping(track, 70_000)).press(35_000, Press::LoopExit);
+    let played = play(R, &still_hand(script, 1, 25_000, 45_000));
+    // 24904 is 15000 after the start: one lap, and 5400.
+    let stands = 9_904.0 + 5_400.0 + 240.0;
+    place_is(&played, 35_000, stands);
+    place_is(&played, 44_000, stands);
+    assert!(before(&played, 36_000).looping.is_none());
+    ghost_is(&played, 44_000, line(44_000));
+    is_the_file(&played.sound, 45_000 + SHORT, 70_000, &sound, 44_904 + SHORT);
+}
+
+fn exit_during_a_pause_does_not_return(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = looped(slipping(track, 70_000))
+        .press(25_000, Press::Play)
+        .press(35_000, Press::LoopExit)
+        .press(45_000, Press::Play);
+    let played = play(R, &script);
+    place_is(&played, 44_000, 9_904.0 + 5_400.0);
+    state_is(&played, 44_000, State::Paused);
+    silent(&played.sound, 25_000 + F, 45_000);
+    ghost_is(&played, 44_000, line(44_000));
+    is_the_file(&played.sound, 45_000 + S, 70_000, &sound, 45_000);
+}
+
+fn play_under_a_hand_does_not_return(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = slipping(track, 70_000).press(20_000, Press::Play).press(30_000, Press::Play);
+    let played = play(R, &still_hand(script, 1, 25_000, 40_000));
+    place_is(&played, 39_000, 19_904.0);
+    state_is(&played, 39_000, State::Playing);
+    silent(&played.sound, 20_000 + F, 40_000);
+    ghost_is(&played, 39_000, line(39_000));
+    is_the_file(&played.sound, 40_000 + SHORT, 70_000, &sound, 39_904 + SHORT);
+}
+
+fn a_hand_in_a_slip_loop_returns_into_the_loop(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = looped(slipping(track, 70_000)).press(45_000, Press::LoopExit);
+    let played = play(R, &moved_hand(script, 1, 25_000, 40_000, -1.0));
+    ghost_is(&played, 40_000, 39_904.0);
+    // 30000 after the start: 3 laps, and 1200.
+    place_is(&played, 40_001, 11_105.0);
+    ghost_is(&played, 40_001, 39_905.0);
+    is_the_file(&played.sound, 40_000 + SHORT, 45_000, &sound, 11_104 + SHORT);
+    ghost_is(&played, 45_000, 44_904.0);
+    is_the_file(&played.sound, 45_000 + SHORT, 70_000, &sound, 44_904 + SHORT);
+}
+
+fn play_returns_into_a_slip_loop(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = looped(slipping(track, 60_000)).press(25_000, Press::Play).press(40_000, Press::Play);
+    let played = play(R, &script);
+    ghost_is(&played, 40_000, 39_904.0);
+    ghost_is(&played, 41_000, 40_904.0);
+    is_the_file(&played.sound, 40_000 + S, 46_480, &sound, 11_104 + S);
+    // Rules 30 and 89: the next lap begins where it would have begun without the pause.
+    is_the_file(&played.sound, 48_400, 56_080, &sound, 9_904);
+}
+
+// Rule 91: after a hand.
+
+fn a_loop_stays_on_wherever_the_hand_lets_go(play: Play) {
+    let (_, track) = notes(150_000);
+    for speed in [4.0, -4.0] {
+        let script = looped(slipping(track.clone(), 60_000));
+        let played = play(R, &moved_hand(script, 1, 35_000, 45_000, speed));
+        let place = before(&played, 45_000).position;
+        assert!(!(9_904.0..19_504.0).contains(&place), "the hand is still in the loop, at {place}");
+        assert!(before(&played, 45_001).looping.is_some());
+        // 44904 is 35000 after the start: 3 laps, and 6200.
+        place_is(&played, 45_001, 9_904.0 + 6_201.0);
+    }
+}
+
+/// The hand moves backwards at normal speed when it lets go. The last `gap` before the release is a straight line, and it
+/// is heard `gap` later, so the old sound keeps that speed for longer than the blend lasts.
+fn the_old_sound_goes_on_along_its_hand(play: Play) {
+    let (sound, track) = notes(100_000);
+    let played = play(R, &moved_hand(slipping(track, 60_000), 1, 20_000, 30_000, -1.0));
+    let left = before(&played, 30_000).position;
+    assert!(left < 15_000.0, "the hand has not moved the track: {left}");
+    let loud = hand_volume(-1.0);
+    for k in 0..SHORT {
+        let [old, new] = shares(k);
+        let (from, to) = (between(&sound, left - k as f64), between(&sound, 29_904.0 + k as f64));
+        close(
+            played.sound[30_000 + k as usize],
+            [0, 1].map(|side| old * loud * from[side] + new * to[side]),
+            30_000 + k,
+        );
+    }
+    is_the_file(&played.sound, 30_000 + SHORT, 60_000, &sound, 29_904 + SHORT);
+}
+
+/// The hand comes back 2 ms after it left. Its new touch slows the new sound down, and the old one goes on as it was.
+fn a_new_touch_during_the_blend_takes_the_new_sound(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = moved_hand(slipping(track, 60_000), 1, 20_000, 30_000, -1.0);
+    let played = play(R, &still_hand(script, 2, 30_096, 40_000));
+    let left = before(&played, 30_000).position;
+    // The new ghost begins at the deck's place.
+    ghost_is(&played, 30_097, 30_001.0);
+    for k in 96..SHORT {
+        let place = before(&played, 30_000 + k).position;
+        // Rule 59, for the first half of the 10 ms: less than normal speed, and never backwards.
+        assert!(place >= 30_000.0 && place <= line(30_000 + k), "{place} at {k}");
+        let speed = before(&played, 30_000 + k).speed;
+        let [old, new] = shares(k);
+        let (from, to) = (between(&sound, left - k as f64), between(&sound, place));
+        let volume = new * hand_volume(speed);
+        close(played.sound[30_000 + k as usize], [0, 1].map(|side| old * from[side] + volume * to[side]), 30_000 + k);
+    }
+    ghost_is(&played, 40_000, 39_904.0);
+    is_the_file(&played.sound, 40_000 + SHORT, 60_000, &sound, 39_904 + SHORT);
+}
+
+fn a_deck_that_is_paused_at_the_release_stays_there(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = slipping(track, 70_000).press(25_000, Press::Play).press(50_000, Press::Play);
+    // It moves for 0.1 s at half speed, and then it stands.
+    let mut script = script;
+    for k in 0..=13 {
+        script = script.hand(20_000 + 384 * k, 1, 0.05 * (k as f64 / 12.5).min(1.0));
+    }
+    let played = play(R, &script.release(35_000, 1, 0.05));
+    let stands = 19_904.0 + 240.0 + 0.05 * 48_000.0;
+    for n in [34_000, 36_000, 50_000] {
+        place_is(&played, n, stands);
+        ghost_is(&played, n, line(n));
+    }
+    silent(&played.sound, 30_000, 50_000);
+    is_the_file(&played.sound, 50_000 + S, 70_000, &sound, 50_000);
+}
+
+// Rule 92: the end.
+
+fn the_ghost_goes_past_the_end_in_secret(play: Play) {
+    let (_, track) = notes(40_000);
+    let played = play(R, &moved_hand(slipping(track, 70_000), 1, 20_000, 60_000, 0.2));
+    ghost_is(&played, 39_000, 38_904.0);
+    // `Status::ghost` stops at the length of the track.
+    ghost_is(&played, 50_000, 40_000.0);
+    state_is(&played, 60_000, State::Playing);
+    state_is(&played, 60_001, State::Paused);
+    place_is(&played, 60_001, 40_000.0);
+    no_ghost(&played, 60_001, 70_000);
+    // The old sound still falls, in a blend or in a stop.
+    assert!(played.sound[60_050] != [0.0, 0.0], "the old sound is cut");
+    silent(&played.sound, 60_000 + F, 70_000);
+}
+
+fn play_long_after_a_pause_ends_at_the_end(play: Play) {
+    let (_, track) = notes(40_000);
+    let script = slipping(track, 70_000).press(20_000, Press::Play).press(60_000, Press::Play);
+    let played = play(R, &script);
+    place_is(&played, 60_000, 19_904.0);
+    state_is(&played, 60_001, State::Paused);
+    place_is(&played, 60_001, 40_000.0);
+    no_ghost(&played, 60_001, 70_000);
+    silent(&played.sound, 20_000 + F, 70_000);
+}
+
+fn a_slip_loop_goes_on_when_the_ghost_is_past_the_end(play: Play) {
+    let (sound, track) = notes(40_000);
+    let script = looped(slipping(track, 90_000)).press(80_000, Press::LoopExit);
+    let played = play(R, &still_hand(script, 1, 60_000, 70_000));
+    // 69904 is 60000 after the start: 6 laps, and 2400. The real place of the ghost counts, not the end.
+    place_is(&played, 70_001, 9_904.0 + 2_401.0);
+    is_the_file(&played.sound, 70_000 + SHORT, 75_280, &sound, 9_904 + 2_400 + SHORT);
+    state_is(&played, 80_001, State::Paused);
+    place_is(&played, 80_001, 40_000.0);
+    silent(&played.sound, 80_000 + F, 90_000);
+}
+
+// Rule 93: what ends slip without a return.
+
+fn cue_forgets_the_ghost_in_a_loop(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = looped(slipping(track, 60_000)).press(30_000, Press::CueDown).press(30_500, Press::CueUp);
+    let played = play(R, &script.press(40_000, Press::Play).press(45_000, Press::LoopExit));
+    ghost_is(&played, 30_000, line(30_000));
+    no_ghost(&played, 30_001, 60_000);
+    slip_is(&played, 60_000, true);
+    // Rule 34: Loop in had put the cue point on the start, so the loop stays on. It is an ordinary loop now.
+    state_is(&played, 35_000, State::Paused);
+    place_is(&played, 35_000, 9_904.0);
+    assert!(before(&played, 44_000).looping.is_some());
+    place_is(&played, 50_096, 19_904.0);
+}
+
+fn cue_forgets_the_ghost_in_a_pause(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = slipping(track, 60_000)
+        .press(20_000, Press::Play)
+        .press(30_000, Press::CueDown)
+        .press(30_500, Press::CueUp)
+        .press(40_000, Press::Play);
+    let played = play(R, &script);
+    ghost_is(&played, 30_000, line(30_000));
+    no_ghost(&played, 30_001, 60_000);
+    assert_eq!(before(&played, 31_000).cue, 19_904);
+    place_is(&played, 39_000, 19_904.0);
+    place_is(&played, 50_096, 29_904.0);
+}
+
+fn cue_under_a_hand_forgets_the_ghost_and_moves_nothing(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = slipping(track, 60_000).press(25_000, Press::CueDown).press(26_000, Press::LoopBeats(4.0));
+    let played = play(R, &still_hand(script, 1, 20_000, 30_000));
+    let stands = 19_904.0 + 240.0;
+    ghost_is(&played, 25_000, line(25_000));
+    no_ghost(&played, 25_001, 60_000);
+    assert_eq!(before(&played, 25_001).cue, 20_144);
+    place_is(&played, 29_000, stands);
+    // The hand is an ordinary one now, so the deck comes back to speed over 10 ms.
+    place_is(&played, 30_480, stands + 240.0);
+    slip_is(&played, 60_000, true);
+}
+
+fn slip_off_leaves_the_loop_on(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = looped(slipping(track.clone(), 60_000)).press(30_000, Press::Slip(false));
+    let slip = play(R, &script.press(50_000, Press::LoopExit));
+    let plain = play(R, &looped(playing(track, 60_000)).press(50_000, Press::LoopExit));
+    ghost_is(&slip, 30_000, line(30_000));
+    no_ghost(&slip, 30_001, 60_000);
+    assert!(slip.sound == plain.sound, "switching slip off changed the sound");
+}
+
+fn slip_off_under_a_hand_gives_a_normal_release(play: Play) {
+    let (_, track) = notes(100_000);
+    let hand = |script: Script| scratch(script, R, 1, 20_000, 35_000, 0.03, 3.0);
+    let slip = play(R, &hand(slipping(track.clone(), 60_000)).press(30_000, Press::Slip(false)));
+    let plain = play(R, &hand(playing(track, 60_000)));
+    ghost_is(&slip, 30_000, line(30_000));
+    no_ghost(&slip, 30_001, 60_000);
+    assert!(slip.sound == plain.sound, "switching slip off changed the sound");
+}
+
+fn slip_off_during_a_pause_leaves_the_pause(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = slipping(track, 60_000)
+        .press(20_000, Press::Play)
+        .press(30_000, Press::Slip(false))
+        .press(35_000, Press::Slip(true))
+        .press(40_000, Press::Play);
+    let played = play(R, &script);
+    ghost_is(&played, 30_000, line(30_000));
+    // Switched on again, it doesn't count what goes on.
+    no_ghost(&played, 30_001, 60_000);
+    state_is(&played, 39_000, State::Paused);
+    place_is(&played, 50_096, 29_904.0);
+}
+
+fn a_new_track_forgets_the_ghost(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = looped(slipping(track.clone(), 60_000)).press(30_000, track).press(40_000, Press::Play);
+    let played = play(R, &script);
+    ghost_is(&played, 30_000, line(30_000));
+    no_ghost(&played, 30_001, 60_000);
+    place_is(&played, 35_000, 0.0);
+    assert!(before(&played, 35_000).looping.is_none());
+    is_the_file(&played.sound, 40_000 + S, 60_000, &sound, 0);
+}
+
+// Rule 73.
+
+/// The sound leaves the speaker 1000 frames after it was made. Exit was heard at 49000, and Pause at 49500, when the loop
+/// was still in the speaker.
+fn a_press_just_after_exit_counts_from_the_ghost(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = looped(slipping(track, 60_000)).press_heard(50_000, 49_000, Press::LoopExit).press_heard(
+        50_500,
+        49_500,
+        Press::Play,
+    );
+    let played = play(R, &script);
+    place_is(&played, 50_001, line(50_001));
+    place_is(&played, 51_000, line(49_500));
+    // And this pause is a new action: its ghost begins at the deck's place at `at`.
+    ghost_is(&played, 51_000, line(51_000));
+}
+
+// Rule 94.
+
+fn a_loop_that_is_made_under_a_slip_hand_is_a_slip_loop(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = slipping(track, 60_000).press(25_000, Press::LoopBeats(1.0)).press(45_000, Press::LoopExit);
+    let played = play(R, &still_hand(script, 1, 20_000, 30_000));
+    // The loop is where the hand stands: from 20144 on, 4800 long.
+    let on = before(&played, 26_000).looping.expect("a loop");
+    assert_eq!(on.start, 20_144);
+    assert!((on.length - 4_800.0).abs() < 1e-6, "the loop is {} long", on.length);
+    // 29904 is 9760 after the start: 2 laps, and 160.
+    place_is(&played, 30_001, 20_144.0 + 161.0);
+    ghost_is(&played, 44_000, line(44_000));
+    is_the_file(&played.sound, 45_000 + SHORT, 60_000, &sound, 44_904 + SHORT);
+}
+
+fn without_a_track_only_the_switch_moves(play: Play) {
+    let (sound, track) = notes(50_000);
+    let script = Script::new(30_000)
+        .on_wheel(Wheel::JOG)
+        .press(100, Press::Slip(true))
+        .press(200, Press::LoopBeats(4.0))
+        .press(300, Press::LoopHalve)
+        .press(400, Press::LoopExit)
+        .press(500, Press::Play)
+        .hand(600, 1, 0.0)
+        .release(700, 1, 0.1)
+        .nudge(800, 0.1)
+        .press(1_000, track)
+        .press(1_000, Press::Slip(true))
+        .press(10_000, Press::Play)
+        .press(20_000, Press::Play)
+        .press(25_000, Press::Play);
+    let played = play(R, &script);
+    silent(&played.sound, 0, 10_000);
+    no_ghost(&played, 1, 20_001);
+    ghost_is(&played, 25_000, 14_904.0);
+    is_the_file(&played.sound, 25_000 + S, 30_000, &sound, 15_000);
+}
