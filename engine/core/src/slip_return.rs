@@ -64,17 +64,24 @@ impl Engine {
     /// The hand lets go, and the deck goes back at once (rules 90 and 91).
     pub(crate) fn return_from_hand(&mut self, snap: TrackSnap, file_rate: u32) {
         let now = self.frame;
-        let begin = self.hand_is_on_one_place_at();
-        let fade = Fade::new(begin, self.jump_blend(file_rate));
+        // This hand came and went before its sound came in after the last return. The deck comes in instead, in the same blend,
+        // so quick hands make one more blend at most (rule 72).
+        let unheard = self.hand_comes_in().filter(|fade| fade.start_frame >= now);
+        let fade = unheard.unwrap_or(Fade::new(self.hand_is_on_one_place_at(), self.jump_blend(file_rate)));
         let straight = self.ghost_straight();
         let end = snap.len.filter(|_| self.looping.is_none());
         let Some(away) = self.slip.away.take() else {
             return;
         };
-        // At the end of the track there is no new sound to wait for.
-        let fade = if end.is_some() { self.fade_to_end(fade, straight, end) } else { fade };
-        self.let_old_hand_fall(fade, snap, file_rate);
-        self.slip.left_until = fade.end_frame();
+        if unheard.is_some() {
+            self.path.stop_at(now);
+            self.drop_hand_mode_silent();
+        } else {
+            // At the end of the track there is no new sound to wait for.
+            let fade = if end.is_some() { self.fade_to_end(fade, straight, end) } else { fade };
+            self.let_old_hand_fall(fade, snap, file_rate);
+            self.slip.left_until = fade.end_frame();
+        }
         let past_end = |head: &Playhead| end.filter(|len| straight - head.behind() as f64 >= *len as f64);
         match away {
             Away::Runs(head) => {

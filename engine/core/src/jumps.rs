@@ -24,7 +24,7 @@ impl Engine {
         automatic_loop(&self.grid(snap)?, heard as f64, count, self.quantize)
     }
 
-    /// Handles `Press::LoopBeats` without a hand (rule 75).
+    /// Handles `Press::LoopBeats` without a hand (rule 75). With a loop on, also in the glide after a release.
     pub(crate) fn apply_loop_beats(&mut self, count: f64, heard: u64, snap: TrackSnap) {
         if self.looping.is_some() {
             self.apply_new_size(snap, |on, grid| on.with_beats(grid, count));
@@ -60,6 +60,13 @@ impl Engine {
         };
         self.looping = Some(new);
         let (now, id) = (self.frame, self.next_loop_id());
+        if let Some(hm) = &mut self.hand_mode {
+            // In the glide after a release there are no laps, also not back to the new end (rule 69). The deck looks at its loop
+            // when that is over.
+            hm.head.start_loop(id, new.lp);
+            self.ghost_follows_loop(old);
+            return;
+        }
         let mut sounds = false;
         match &mut self.playback {
             Playback::None => {
@@ -93,9 +100,9 @@ impl Engine {
         }
     }
 
-    /// Handles `Press::Jump` without a hand (rules 78 to 80).
+    /// Handles `Press::Jump` without a hand, also in the glide after a release (rules 78 to 80).
     pub(crate) fn apply_beat_jump(&mut self, count: f64, heard: u64, snap: TrackSnap) {
-        let place = self.current_position();
+        let place = self.free_place();
         let Some(jump) = self.grid(snap).and_then(|grid| beat_jump(&grid, place, count, self.looping.as_ref())) else {
             return;
         };
@@ -104,16 +111,21 @@ impl Engine {
         let ghost = self.ghost_jumps(count, distance, snap);
         // What the deck itself has moved for later presses (rule 73).
         let mut further = 0;
-        match &mut self.playback {
-            Playback::None => {
+        match (&mut self.hand_mode, &mut self.playback) {
+            (Some(hm), _) => {
+                hm.head.jump(distance);
+                hm.head.shift_point(now, distance);
+                further = distance;
+            }
+            (None, Playback::None) => {
                 self.position += distance as f64;
                 self.ended_while_playing = None;
             }
-            Playback::StartWaiting { start_pos } => {
+            (None, Playback::StartWaiting { start_pos }) => {
                 *start_pos += distance as f64;
                 self.line_of_ghost_moved(distance);
             }
-            Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
+            (None, Playback::Sounding { head, .. } | Playback::UnderrunSilent { head }) => {
                 head.jump(distance);
                 head.voice_since = now;
                 if now < head.start_heard_at {
@@ -139,6 +151,17 @@ impl Engine {
             None => {}
         }
         self.after_jump(snap);
+    }
+
+    /// The deck's place. In a glide it can be outside the track (rule 63).
+    fn free_place(&self) -> f64 {
+        match (&self.hand_mode, &self.track) {
+            (Some(hm), Some(loaded)) => {
+                let moved = self.moved(self.path.peek());
+                hm.place_minus(hm.head.behind(), self.frame, moved, loaded.track.rate(), self.rate)
+            }
+            _ => self.current_position(),
+        }
     }
 
     /// The deck is on its new place. A start that hasn't sounded yet simply begins there, on the line of the ghost if it began

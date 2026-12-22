@@ -1,0 +1,129 @@
+//! Loop sizes, beat jumps and slip on the whole deck, where they meet a hand that has just left (rules 69 to 93 of
+//! `engine/SPEC.md`). The files that they are in have no tests of their own, because each of them needs the deck.
+
+use crate::{Beats, CHUNK, Deck, Engine, Frame, Hand, Loaded, Press, SILENCE, Stamped, Status, Track};
+use std::sync::Arc;
+
+const RATE: u32 = 48_000;
+/// At 600 beats a minute.
+const BEAT: f64 = 4800.0;
+
+/// A low note. From one frame to the next it moves by less than 0.004.
+fn note(len: usize) -> Vec<Frame> {
+    let turn = std::f64::consts::TAU * 60.0 / f64::from(RATE);
+    (0..len).map(|i| [(0.5 * (i as f64 * turn).sin()) as f32; 2]).collect()
+}
+
+fn on_beats(track: Arc<Track>) -> Press {
+    Press::Load(Loaded { track, beats: Arc::new(Beats::steady(600.0, 0.0, RATE, 200_000)) })
+}
+
+/// Plays a track from output frame 0 on. `status[n]` is the status just before output frame `n`. The sound must be the same in
+/// big blocks.
+fn play(
+    track: &Arc<Track>,
+    presses: &[(u64, Press)],
+    hands: &[(u64, u64, bool)],
+    frames: usize,
+) -> (Vec<Frame>, Vec<Status>) {
+    let run = |size: usize| {
+        let mut deck = Engine::new(RATE);
+        let all = [(0, on_beats(track.clone())), (0, Press::Play)].into_iter().chain(presses.iter().cloned());
+        for (at, press) in all {
+            deck.press(Stamped { press, at, heard: at }).unwrap();
+        }
+        for &(at, touch, on) in hands {
+            deck.hand(Hand { touch, at, gone: 0.0, on }).unwrap();
+        }
+        let (mut sound, mut status) = (vec![SILENCE; frames], vec![deck.status()]);
+        for block in sound.chunks_mut(size) {
+            deck.render(block);
+            status.push(deck.status());
+        }
+        (sound, status)
+    };
+    let (sound, status) = run(1);
+    assert!(sound == run(512).0, "big blocks sound different");
+    (sound, status)
+}
+
+fn biggest_step(sound: &[Frame]) -> f32 {
+    sound.windows(2).map(|two| (two[1][0] - two[0][0]).abs()).fold(0.0, f32::max)
+}
+
+/// A hand that touches at 10,000 and leaves at 12,000. The track follows it for a moment longer.
+const STILL_HAND: [(u64, u64, bool); 2] = [(10_000, 1, true), (12_000, 1, false)];
+
+#[test]
+fn a_beat_jump_in_the_glide_after_a_hand_counts_at_once() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    let (_, plain) = play(&track, &[], &STILL_HAND, 20_000);
+    let (sound, jumped) = play(&track, &[(12_050, Press::Jump(2.0))], &STILL_HAND, 20_000);
+    assert!(plain[12_051].hand);
+    assert_eq!(plain[12_050].position, jumped[12_050].position);
+    for n in [12_051, 12_300, 13_000, 20_000] {
+        let gone = jumped[n].position - plain[n].position;
+        assert!((gone - 2.0 * BEAT).abs() < 1e-6, "{gone} at {n}");
+    }
+    assert!(biggest_step(&sound) < 0.02, "{}", biggest_step(&sound));
+    // Under the hand itself it does nothing (rule 80).
+    let (_, held) = play(&track, &[(11_999, Press::Jump(2.0))], &STILL_HAND, 20_000);
+    assert_eq!(held[20_000].position, plain[20_000].position);
+}
+
+/// Rule 81: the old sound falls in its blend, and doesn't stop at once.
+#[test]
+fn a_beat_jump_in_the_glide_to_a_part_that_is_not_decoded_makes_no_click() {
+    let (mut writer, track) = Track::new(RATE, None);
+    writer.push(&note(2 * CHUNK)).unwrap();
+    let (sound, status) = play(&track, &[(12_050, Press::Jump(8.0))], &STILL_HAND, 20_000);
+    assert!(status[12_051].position > 45_000.0 && status[20_000].position > 52_000.0);
+    assert!(status[20_000].missing > 7_000, "{}", status[20_000].missing);
+    assert!(biggest_step(&sound) < 0.02, "{}", biggest_step(&sound));
+    assert!(sound[12_300..].iter().all(|frame| *frame == SILENCE));
+}
+
+/// Rules 69 and 76: the loop is shorter at once, and the deck goes back into it when it no longer follows the hand.
+#[test]
+fn a_loop_can_be_halved_in_the_glide_after_a_hand() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    let presses = [(5_000, Press::LoopBeats(2.0)), (12_050, Press::LoopHalve)];
+    let (_, status) = play(&track, &presses, &STILL_HAND, 30_000);
+    let on = |n: usize| status[n].looping.unwrap();
+    assert_eq!((on(12_050).length, on(12_051).length), (2.0 * BEAT, BEAT));
+    let end = on(12_051).end();
+    assert!(status[12_051].hand && status[12_051].position > end - BEAT && status[12_051].position >= 9_904.0);
+    for (n, status) in status.iter().enumerate().skip(15_000) {
+        assert!((end - BEAT - 1.0..end).contains(&status.position), "{} at {n}", status.position);
+    }
+}
+
+/// Rule 72: ten quick returns make one more blend at most.
+#[test]
+fn quick_hands_in_slip_make_one_more_blend_at_most() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    let mut hands = vec![(20_000, 1, true), (30_000, 1, false)];
+    for touch in 2..12 {
+        let at = 30_000 + 20 * (touch - 1);
+        hands.extend([(at, touch, true), (at + 10, touch, false)]);
+    }
+    let (sound, status) = play(&track, &[(100, Press::Slip(true))], &hands, 40_000);
+    let (straight, _) = play(&track, &[], &[], 40_000);
+    assert_eq!(status[30_300].position, 30_300.0 - 96.0);
+    assert!(sound[30_480..] == straight[30_480..]);
+    assert!(biggest_step(&sound) < 0.02, "{}", biggest_step(&sound));
+}
+
+/// Rule 88: in a pause, a new tempo moves the ghost at once, and Play goes back to it.
+#[test]
+fn the_ghost_takes_the_tempo_in_a_pause() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    let presses = [(100, Press::Slip(true)), (20_000, Press::Play), (20_000, Press::Tempo(0.1)), (40_000, Press::Play)];
+    let (_, status) = play(&track, &presses, &[], 50_000);
+    assert_eq!((status[30_000].position, status[20_000].ghost), (19_904.0, None));
+    let [ghost, back] = [status[40_000].ghost.unwrap(), status[45_000].position];
+    // The speed needs 480 frames to get there.
+    assert!((ghost - (19_904.0 + 1.1 * 20_000.0 - 0.1 * 240.0)).abs() < 0.2, "{ghost}");
+    assert!((back - ghost - 1.1 * 5_000.0).abs() < 1e-3, "{back} after {ghost}");
+    assert_eq!(status[40_001].ghost, None);
+}

@@ -302,7 +302,9 @@ impl Engine {
         };
         match self.loop_on() {
             Some(new) => {
-                let deck = self.slip.away.is_none().then(|| self.deck_laps());
+                // In a glide there are no laps (rule 69), so the deck isn't in the right one yet.
+                let laps = self.slip.away.is_none() && self.hand_mode.is_none();
+                let deck = laps.then(|| self.deck_laps());
                 ghost.resize(self.ghost_straight(), &old, &new, deck);
             }
             None => ghost.loop_off(&old),

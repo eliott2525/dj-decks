@@ -45,6 +45,8 @@ mod sinc;
 mod sizes;
 mod slip;
 mod slip_return;
+#[cfg(test)]
+mod slip_tests;
 mod stretch;
 mod track;
 mod voice;

@@ -624,9 +624,8 @@ impl Engine {
         if self.follow_touch(snap, file_rate) {
             return;
         }
-        let jump = Fade::new(self.frame, self.jump_blend(file_rate));
-        if let Some(hm) = self.hand_mode.as_mut().filter(|hm| hm.jump_begins()) {
-            hm.head.blend_to_deck(jump, false);
+        if let Some(hm) = self.hand_mode.filter(|hm| hm.jump_begins()) {
+            self.jump_in_glide(hm, snap, file_rate);
         }
 
         // Rule 69: no blend of a loop begins here. Once this is finished, the playing deck looks at its loop as always.
@@ -635,6 +634,29 @@ impl Engine {
         {
             self.exit_hand_mode(snap);
         }
+    }
+
+    /// The sound begins to follow a deck that jumped in the glide `hm` after a release (rule 72).
+    fn jump_in_glide(&mut self, mut hm: HandMode, snap: TrackSnap, file_rate: u32) {
+        let fade = Fade::new(self.frame, self.jump_blend(file_rate));
+        let moved = self.moved(self.path.peek());
+        let place = hm.place_minus(hm.head.behind(), self.frame, moved, file_rate, self.rate);
+        let edge = Edge::new(file_rate, self.rate);
+        if edge.volume(place, hm.speed_at(self.frame, moved), snap).0 == 1.0 || self.slip.away.is_some() {
+            hm.head.blend_to_deck(fade, false);
+            self.hand_mode = Some(hm);
+            return;
+        }
+        // The new place isn't decoded far enough. Both sounds of a blend have the volume of rule 64, so the old one would stop at
+        // once. It falls by itself instead (rule 81), as after a return. Without a ghost of its own, slip has room for the path.
+        self.slip.path.move_like(&self.path);
+        self.slip.own.copy(&self.own);
+        self.let_old_hand_fall(fade, snap, file_rate);
+        self.slip.left_until = fade.end_frame();
+        hm.head.be_there();
+        self.path.move_like(&self.slip.path);
+        self.own.copy(&self.slip.own);
+        self.glide_like_ghost(hm, Some(fade), snap, file_rate);
     }
 
     /// Drops the blends that are over.
@@ -1111,6 +1133,9 @@ impl Engine {
                 true
             }
             Press::Load(_) | Press::Quantize(_) => false,
+            // "Under a hand" ends with the release, so in the glide after it these count (rules 76 and 80).
+            Press::LoopHalve | Press::LoopDouble | Press::Jump(_) => on,
+            Press::LoopBeats(_) if !on && self.looping.is_some() => false,
             Press::LoopBeats(count) => {
                 // Rule 94: as Loop out under a hand. Another size does nothing there (rule 76).
                 let refused = heard < self.ignore_before || self.looping.is_some() || paused_at_end;
@@ -1119,8 +1144,6 @@ impl Engine {
                 }
                 true
             }
-            // Rules 76 and 80.
-            Press::LoopHalve | Press::LoopDouble | Press::Jump(_) => true,
             Press::Slip(_) => false,
         }
     }
@@ -1319,14 +1342,17 @@ impl Engine {
         }
     }
 
+    /// The blend in which the sound of a hand comes in, just after a return of slip.
+    pub(crate) fn hand_comes_in(&self) -> Option<Fade> {
+        // A sound that goes away is in the voice.
+        self.hand_mode?.fade_out.filter(|_| self.voice.is_empty()).map(|fo| fo.fade)
+    }
+
     /// When the sound under the hand is on one place again. A return of slip waits for that (rule 72).
     pub(crate) fn hand_is_on_one_place_at(&self) -> u64 {
-        let ends = self.hand_mode.map(|hm| {
-            // Without a sound that goes away, this is the blend of the last return.
-            let comes_in = hm.fade_out.filter(|_| self.voice.is_empty()).map_or(0, |fo| fo.fade.end_frame());
-            hm.head.blend.map_or(0, |b| b.end_frame()).max(comes_in)
-        });
-        ends.unwrap_or(0).max(self.frame)
+        let blend = self.hand_mode.and_then(|hm| hm.head.blend);
+        let ends = [blend.map(|b| b.end_frame()), self.hand_comes_in().map(|fade| fade.end_frame())];
+        ends.into_iter().flatten().fold(self.frame, u64::max)
     }
 
     /// The hand has left, and the deck goes back. The old sound falls in `fade`, along the path of its own hand (rule 91). It is
