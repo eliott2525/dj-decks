@@ -1,5 +1,8 @@
 use crate::MAX_FRAMES;
 
+/// Places closer than this, in frames, are the same place. Calculating with fractions is never exact.
+const SAME: f64 = 1e-3;
+
 /// Where the beats are, in track frames, from first to last. A steady tempo is a list with equal gaps.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Beats(Box<[f64]>);
@@ -26,13 +29,13 @@ impl Beats {
         }
         let mut start = (first * f64::from(rate)).rem_euclid(gap);
         // Rounding can turn a beat at 0 into one just before 0, which would come out as a whole gap.
-        if gap - start < 1e-3 {
+        if gap - start < SAME {
             start = 0.0;
         }
-        let frames = frames.min(MAX_FRAMES);
-        // Each place is calculated from the start, so rounding errors don't add up.
-        let count = ((frames as f64 - start) / gap).floor() + 1.0;
-        Beats::new((0..count.max(0.0) as u64).map(|i| start + i as f64 * gap))
+        let end = frames.min(MAX_FRAMES) as f64;
+        // Each place is calculated from the start, so rounding errors don't add up. A beat on the very end stays on it.
+        let count = ((end + SAME - start) / gap).floor() + 1.0;
+        Beats::new((0..count.max(0.0) as u64).map(|i| (start + i as f64 * gap).min(end)))
     }
 
     /// All the places, in order.
@@ -40,7 +43,8 @@ impl Beats {
         &self.0
     }
 
-    /// The beat nearest to `place`, among those not after `end`. Exactly between two beats, the earlier one.
+    /// The beat nearest to `place`, among those not after `end`. Exactly between two beats, to a
+    /// thousandth of a frame, the earlier one.
     /// `None` when there is no such beat.
     pub fn nearest(&self, place: f64, end: Option<u64>) -> Option<f64> {
         let inside = match end {
@@ -51,7 +55,7 @@ impl Beats {
         let next = inside.get(after).copied();
         let previous = after.checked_sub(1).and_then(|i| inside.get(i)).copied();
         match (previous, next) {
-            (Some(p), Some(n)) => Some(if place - p <= n - place { p } else { n }),
+            (Some(p), Some(n)) => Some(if (place - p) - (n - place) <= SAME { p } else { n }),
             (one, other) => one.or(other),
         }
     }

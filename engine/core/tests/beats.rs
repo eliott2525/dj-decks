@@ -69,7 +69,7 @@ fn exactly_between_two_beats_the_earlier_one_wins() {
     let beats = Beats::new([100.0, 200.0, 400.0]);
     assert_eq!(beats.nearest(150.0, None), Some(100.0));
     assert_eq!(beats.nearest(300.0, None), Some(200.0));
-    assert_eq!(beats.nearest(150.0_f64.next_up(), None), Some(200.0));
+    assert_eq!(beats.nearest(150.01, None), Some(200.0));
 }
 
 #[test]
