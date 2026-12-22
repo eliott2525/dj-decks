@@ -312,7 +312,7 @@ fn behind_reach_lead_and_passthrough_exact() {
     assert_eq!(behind, 2 * hop);
     assert_eq!(lead, 3);
 
-    // At moved == hop, output matches input up to Bungee's -55.4 dB window ripple.
+    // At moved == hop, COLA-normalized output matches input to float32 FFT precision.
     let track = make_sine_track(RATE as usize * 3, RATE, 440.0, 0.8);
     let start = RATE as usize;
     let out = render_constant(s.as_mut(), &track, start as f64, 1.0, 120);
@@ -326,7 +326,37 @@ fn behind_reach_lead_and_passthrough_exact() {
         assert_eq!(frame[0], frame[1], "stereo mismatch at frame {i}");
     }
     let residual_db = 10.0 * (err_pow / sig_pow).max(1e-30).log10();
-    assert!(residual_db < -54.0, "passthrough residual too high: {residual_db:.2} dB");
+    assert!(residual_db < -115.0, "passthrough residual too high: {residual_db:.2} dB");
+}
+
+#[test]
+fn noise_level_stays_within_0_1db_and_kick_has_no_pre_ringing() {
+    let mut s = make(RATE);
+    let noise = make_noise_track(RATE as usize * 4, false);
+    let ref_noise_db = rms_db(&noise);
+    let out_grains = ((RATE as f64 * 2.0) / s.hop() as f64) as usize;
+    for &pct in &[-16.0, -4.0, 0.0, 4.0, 16.0] {
+        let out = render_constant(s.as_mut(), &noise, RATE as f64, 1.0 + pct / 100.0, out_grains);
+        // Skip first 0.25 s while the smooth level follower settles.
+        let steady = &out[(RATE as usize / 4)..];
+        let diff = (rms_db(steady) - ref_noise_db).abs();
+        assert!(diff < 0.1, "noise level diff {diff:.3} dB at {pct}%");
+    }
+
+    // Isolated kick must have virtually no pre-ringing 5..40 ms before its onset.
+    let beat = (RATE / 2) as usize;
+    let kicks = vec![2 * beat, 3 * beat, 4 * beat];
+    let track = make_kick_track(RATE as usize * 4, RATE, &kicks);
+    for &pct in &[-16.0, -4.0, 4.0, 16.0] {
+        let ratio = 1.0 + pct / 100.0;
+        let out = render_constant(s.as_mut(), &track, beat as f64, ratio, out_grains);
+        let exp = (kicks[1] - beat) as f64 / ratio;
+        let pre_lo = (exp - RATE as f64 * 0.040).round() as usize;
+        let pre_hi = (exp - RATE as f64 * 0.005).round() as usize;
+        let pre_peak = out[pre_lo..pre_hi].iter().map(|f| f[0].abs()).fold(0.0f32, f32::max);
+        let pre_db = 20.0 * pre_peak.max(1e-7).log10();
+        assert!(pre_db < -80.0, "pre-ringing {pre_db:.1} dB at {pct}%");
+    }
 }
 
 #[test]
