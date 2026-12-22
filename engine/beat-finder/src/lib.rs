@@ -41,7 +41,7 @@ const VERY_SHARP: f64 = 12.0;
 const WEAK_PARTS: usize = 3;
 /// When the second-best grid scores this much less than the best one, there is no doubt. Between a kick and a bass
 /// that plays between the kicks, it can be closer than that.
-const CLEAR: f64 = 0.4;
+const CLEAR: f64 = 0.5;
 
 /// Finds the steady tempo of a whole track, and where its beats are. `None` when there is none: a wrong grid is worse
 /// than no grid. A track that is still being decoded counts as far as it is ready.

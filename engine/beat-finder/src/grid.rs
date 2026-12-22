@@ -8,7 +8,7 @@ const RISE: usize = 8;
 /// has two loud moments, 12.5 ms apart.
 const HOLD: usize = 14;
 /// A drum starts where its rise has done this part of its way.
-const START: f32 = 0.1;
+const START: f32 = 0.15;
 
 /// Where drums start, and how strongly.
 pub struct Starts {
@@ -154,10 +154,16 @@ impl Line {
         let main = &row[..=BEFORE as usize];
         let quiet = main.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0))).map_or(0, |x| x.0);
         let top = row[quiet..].iter().fold(0.0_f32, |a, b| a.max(*b));
-        let line = row[quiet] + START * (top - row[quiet]);
-        let Some(above) = (quiet + 1..row.len()).find(|&i| row[i] > line) else { return self };
-        let part = f64::from((line - row[above - 1]) / (row[above] - row[above - 1]));
-        Line { first: self.first + (above as f64 - 1.0 + part) - f64::from(BEFORE), ..self }
+        // When the rise has done this part of its way.
+        let when = |part: f32| {
+            let line = row[quiet] + part * (top - row[quiet]);
+            let above = (quiet + 1..row.len()).find(|&i| row[i] > line)?;
+            Some(above as f64 - 1.0 + f64::from((line - row[above - 1]) / (row[above] - row[above - 1])))
+        };
+        let (Some(start), Some(half)) = (when(START), when(0.5)) else { return self };
+        // A drum that gets loud slowly began a bit before we can see it.
+        let start = start - (0.5 * (half - start)).min(2.0);
+        Line { first: self.first + start - f64::from(BEFORE), ..self }
     }
 }
 
@@ -169,8 +175,6 @@ pub struct Fit {
     pub on: Vec<(usize, Hit)>,
     /// All clear drums near a beat, on the line or beside it.
     pub near: Vec<(usize, Hit)>,
-    /// How many of the beats have a drum, from 0 to 1. Long parts without drums don't count.
-    pub full: f64,
     /// How much of all drums in the track is on the line, and how many of its beats have a drum. From 0 to 1.
     pub score: f64,
 }
@@ -209,7 +213,7 @@ impl Fit {
             on.iter().map(|(n, _)| one(*n)).sum::<f64>() / total.max(1e-20)
         };
         let share = share(&drums.main, drums.main_total) + share(&drums.high, drums.high_total);
-        Some(Fit { line, full, score: full.sqrt() * share / 2.0, on, near })
+        Some(Fit { line, score: full.sqrt() * share / 2.0, on, near })
     }
 
     /// How far the number of drums on the line is above what chance gives, in standard deviations.
@@ -218,17 +222,20 @@ impl Fit {
         (on / near - CHANCE) * (near / (CHANCE * (1.0 - CHANCE))).sqrt()
     }
 
-    /// Cuts the drums into 8 equal parts, and counts the parts that fit the line much worse than the best four.
+    /// Cuts the track into 8 equal parts, and counts the parts where the drums fit the line much worse than in the best
+    /// four. Parts with hardly any drums say nothing.
     pub fn weak_parts(&self) -> usize {
-        let on = |(n, hit): &&(usize, Hit)| (hit.at - self.line.at(*n)).abs() <= ON;
-        let piece = self.near.len().div_ceil(8).max(1);
-        let mut above: Vec<f64> = self
-            .near
-            .chunks(piece)
-            .map(|part| part.iter().filter(on).count() as f64 / part.len() as f64 - CHANCE)
-            .collect();
+        let beats = self.near.last().map_or(1, |(n, _)| n + 1);
+        let mut parts = [(0_usize, 0_usize); 8];
+        for (n, hit) in &self.near {
+            let part = &mut parts[n * 8 / beats];
+            part.0 += 1;
+            part.1 += usize::from((hit.at - self.line.at(*n)).abs() <= ON);
+        }
+        let full = parts.iter().filter(|(all, _)| *all >= 4);
+        let mut above: Vec<f64> = full.map(|(all, on)| *on as f64 / *all as f64 - CHANCE).collect();
         above.sort_by(|a, b| b.total_cmp(a));
-        let best = above.iter().take(4).sum::<f64>() / 4.0;
+        let best = above.iter().take(4).sum::<f64>() / above.len().clamp(1, 4) as f64;
         above.iter().filter(|x| **x < 0.35 * best).count()
     }
 
