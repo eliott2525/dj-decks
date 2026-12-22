@@ -62,11 +62,12 @@ const MAX_DOWN_TOTAL_WEIGHTS: usize = 1_050_000;
 const DOWN_LADDER_MAX_STEP: f64 = 3.0;
 
 /// Half-band 2x pre-decimator: 63-tap symmetric Kaiser-windowed filter (`M = 16` odd pairs, `half = 31`).
-/// For `step >= 2.45` and `f_eff >= 102 kHz`, passes up to 20.1 kHz within 0.001 dB and rejects all folded aliases
+/// For `step >= 2.47` and `f_eff >= 102 kHz`, passes up to 20.1 kHz within 0.001 dB and rejects all folded aliases
 /// below 20 kHz by > 98 dB, halving filter taps for 96/176.4/192 kHz files on 44.1/48 kHz cards.
 const HB_PAIRS: usize = 16;
 const HB_HALF: usize = 2 * HB_PAIRS - 1;
-const HB_MIN_STEP: f64 = 2.45;
+/// It begins above the place where two filters of a 44.1 kHz card meet (2.456), because only two can fade at a time.
+const HB_MIN_STEP: f64 = 2.47;
 const HB_MIN_FEFF: f64 = 102_000.0;
 
 /// The part of the speed over which one filter fades into the next. They let the highest notes through at different

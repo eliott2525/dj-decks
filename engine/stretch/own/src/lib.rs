@@ -7,8 +7,6 @@
 //! Only the middle quarter plays. That keeps the overlap short, so we
 //! can finish a blend before a kick. Across that join we keep turning
 //! the notes already present, and copy the new sound at normal speed.
-//! If a drum takes over the low frequencies in a dense stereo mix,
-//! copy it whole. Rotating the bass can otherwise cancel the drum.
 #![forbid(unsafe_code)]
 
 use deck_core::{Frame, LOUDEST, QUIETEST, SILENCE, Stretch};
@@ -49,8 +47,6 @@ struct Grains {
     offset: isize,
     hold: usize,
     skip: usize,
-    // Material frames from the centre to a drum we are copying whole.
-    kick: Option<isize>,
 }
 
 impl Grains {
@@ -80,7 +76,6 @@ impl Grains {
             offset: 0,
             hold: 0,
             skip: 0,
-            kick: None,
         }
     }
 }
@@ -104,7 +99,6 @@ impl Stretch for Grains {
         self.straight = true;
         self.hold = 0;
         self.skip = 0;
-        self.kick = None;
         self.offset = 0;
     }
 
@@ -135,35 +129,14 @@ impl Grains {
         let x = &self.input;
         let mut end = h;
         self.skip = self.skip.saturating_sub(moved);
-        // A drum can occupy the same frequencies as the last bass
-        // note. Turning those frequencies would also turn the drum
-        // and can move part of its body ahead of the attack.
-        self.kick = self.kick.map(|d| d - moved as isize).filter(|&d| d >= -(4 * h as isize));
-        let continuing = self.kick.is_some();
-        if !continuing && !self.straight && self.age > 1 {
-            self.kick = kick_in_mix(x, h).map(|t| t as isize - r as isize);
-        }
-        let attack = if self.kick.is_none() { onset(x, h, self.age == 1, self.skip) } else { None };
+        let attack = onset(x, h, self.age == 1, self.skip);
         let mut direct = self.straight;
         let mut offset = 0;
         // The deck moves by `moved`, while a direct copy advances by
         // one hop. Carry their difference until the attack has passed.
         // A second attack can claim its own time once there is room
         // for the two copies to crossfade between their leading edges.
-        if let Some(distance) = self.kick {
-            // Update the predicted position as the tempo moves.
-            // Once the hit passes, carry its offset into the tail.
-            offset = if continuing && distance + moved as isize <= 0 {
-                (self.offset + delta).clamp(-(h as isize), h as isize)
-            } else {
-                (-(distance as f64 * delta as f64 / moved.max(1) as f64).round() as isize)
-                    .clamp(-(h as isize), h as isize)
-            };
-            self.skip = 0;
-            self.after = 0;
-            self.hold = 0;
-            direct = true;
-        } else if self.hold > 0 && attack.is_none_or(|t| t > r + h / 3) {
+        if self.hold > 0 && attack.is_none_or(|t| t > r + h / 3) {
             self.hold -= 1;
             offset = self.offset + delta;
             direct = true;
@@ -196,7 +169,7 @@ impl Grains {
         self.mode = spectrum::Mode {
             moved: moved.saturating_add_signed(offset - self.offset),
             offset,
-            reset: self.straight || self.kick.is_some(),
+            reset: self.straight,
             direct,
             cut: attack.unwrap_or(x.len()),
             after: self.after,
@@ -301,72 +274,6 @@ fn onset(x: &[Frame], h: usize, starting: bool, skip: usize) -> Option<usize> {
         }
     }
     None
-}
-
-// Look for a drum rising under other sounds. The ordinary detector
-// compares peaks, but in a limited mix the peaks can all be equal.
-// Average blocks of about 0.7 ms and smooth twice. The differences
-// between these averages favour the body of a kick over a hat or sub.
-fn kick_in_mix(x: &[Frame], h: usize) -> Option<usize> {
-    let n = h / 16;
-    let mut mid = [0.; 128];
-    let mut low = [0.; 128];
-    for (m, block) in mid.iter_mut().zip(x.chunks_exact(n)) {
-        *m = block.iter().map(|s| s[0] + s[1]).sum::<f32>() * (65536. / n as f32);
-    }
-    for i in 2..126 {
-        low[i] = (mid[i - 2] + 2. * mid[i - 1] + 3. * mid[i] + 2. * mid[i + 1] + mid[i + 2]) / 9.;
-    }
-    let mut energy = [0.; 128];
-    for i in 3..125 {
-        energy[i] = (low[i + 1] - low[i - 1]).powi(2) + 0.07 * low[i].powi(2);
-    }
-    // Each candidate needs enough history to check the background
-    // and enough sound ahead to check the next ten milliseconds.
-    let mut best = 3.2;
-    let mut at = 0;
-    for i in 53..=106 {
-        let before = energy[i - 20..i - 1].iter().sum::<f32>() / 19.;
-        let after = energy[i + 1..i + 16].iter().sum::<f32>() / 15.;
-        let score = after / (before + 0.03 * after + 1e-18);
-        if score > best {
-            best = score;
-            at = i;
-        }
-    }
-    if at == 0 {
-        return None;
-    }
-    // Look for treble in the difference between the channels on
-    // both sides of the preceding 30 ms interval. A single centred
-    // click or a chord alone should leave the held notes in place.
-    let mut level = 1e-21;
-    let mut width = [0.; 2];
-    let before = &x[(at - 46) * n..(at - 6) * n];
-    let mut last = 0.;
-    let mut previous = 0.;
-    for (i, &s) in before.iter().enumerate() {
-        let side = s[0] - s[1];
-        level += power(s);
-        if i >= 2 {
-            width[usize::from(i >= before.len() / 2)] += power([side - 2. * last + previous, 0.]);
-        }
-        previous = last;
-        last = side;
-    }
-    // A rise from nearly zero also needs to account for a sizeable
-    // share of the sound. Use the click for timing when one is clear.
-    let hit = energy[at + 1..at + 16].iter().sum::<f32>() / 15.;
-    let after = &x[(at + 1) * n..(at + 16) * n];
-    let loud = after.iter().map(|&s| power(s)).sum::<f32>();
-    if width[0].min(width[1]) > 0.00005 * level
-        && hit * before.len() as f32 > 0.2 * level
-        && hit * after.len() as f32 > 0.4 * loud
-    {
-        Some(onset(x, h, false, 0).filter(|k| k.abs_diff(at * n) < h).unwrap_or(at * n))
-    } else {
-        None
-    }
 }
 
 fn blend(out: &mut [Frame], old: &[Frame], new: &[Frame], fade: &[f32], end: usize) {

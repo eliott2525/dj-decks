@@ -4,7 +4,7 @@
 
 ## Next step
 
-The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: load a track, then Play, Pause, Cue and loops. The command is in [pull request 7](https://github.com/eliott2525/dj-decks/pull/7). Until then nothing is merged after step 0, and steps 3 (tempo and key lock) and 4 (scratching) are built on top.
+The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: load a track, then Play, Pause, Cue and loops. The command is in [pull request 7](https://github.com/eliott2525/dj-decks/pull/7). Until then nothing is merged after step 0, and steps 3 (tempo and key lock), 4 (scratching) and 5 (loop sizes, beat jump, nudge and slip) are built on top.
 
 ## Waiting for the owner
 
@@ -16,7 +16,7 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 - Joined the final loops of step 2 (after three rounds of attacks) with tempo and key lock (step 3), and repaired the faults that a second breaker found in the deck around the grain machine. Not tried on the Mac yet.
 - The owner chose the blend of a loop by ear, in two blind tests: [10 ms](engine/notes/02-loop-blend.md#what-the-owner-heard).
-- Built step 2: loops, with a blend that ends on the beat. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
+- Built step 2: loops, with a blend that ends on the beat. Three rounds of attacks by two models from different companies: the last one found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
 - Built step 1: the engine reads a track, plays, pauses and cues it, in a plain window for the Mac. Three rounds of attacks by two models from different companies. [What we built and measured](chapters/02-the-sound-engine/README.md#step-1-play-pause-and-cue).
 - Read how Mixxx and OpenDeck do it: [the note](engine/notes/01-play-and-cue.md).
 - Finished step 0 of the engine: the interface, the test bench and the test tracks.
