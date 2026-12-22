@@ -10,8 +10,9 @@ use super::real::{
     measure_position, measure_slowest_block_passes,
 };
 use super::tempo::{
-    KEY_LOCK_STRETCH, make_simple_stretch, measure_key_lock, measure_key_lock_slowest, measure_tempo_1k_moves,
-    measure_tempo_clicks, measure_tempo_false_and_high_notes, measure_tempo_loop, measure_tempo_noise_and_speed,
+    KEY_LOCK_STRETCH, kl_slowest_plan, make_simple_stretch, measure_key_lock, measure_key_lock_slowest,
+    measure_tempo_1k_moves, measure_tempo_clicks, measure_tempo_false_and_high_notes, measure_tempo_loop,
+    measure_tempo_noise_and_speed,
 };
 use super::{Baseline, RealMeasurement, measure_open_file, measure_real_deck};
 use deck_core::{
@@ -1847,13 +1848,14 @@ fn reference_deck_passes_every_real_measure() {
         "kl_first_kick_db",
         "kl_beat_ms",
         "kl_switch_db",
+        "kl_pitch_cents",
         "kl_loop_clk_db",
         "kl_loop_beat_ms",
         "kl_slow_pct",
     ] {
         assert!(rows.iter().any(|m| m.key == key), "missing measure {key}");
     }
-    assert!(rows.len() >= 43, "expected all step 1-3 measures, got {}", rows.len());
+    assert!(rows.len() >= 44, "expected all step 1-3 measures, got {}", rows.len());
 }
 
 #[test]
@@ -2276,6 +2278,8 @@ enum KlFault {
     SwitchClick,
     /// Injects a click during a key-locked loop.
     LoopClick,
+    /// Ignores `Press::KeyLock` while playing (dead button during playback).
+    DeadKeyLockButton,
 }
 
 struct KeyLockFaultDeck {
@@ -2289,8 +2293,12 @@ struct KeyLockFaultDeck {
 
 impl KeyLockFaultDeck {
     fn new(card: u32, fault: KlFault) -> Self {
+        let stretch = match fault {
+            KlFault::DeadKeyLockButton => stretch_own::make,
+            _ => KEY_LOCK_STRETCH,
+        };
         Self {
-            inner: Engine::with_key_lock(card, Some(KEY_LOCK_STRETCH)),
+            inner: Engine::with_key_lock(card, Some(stretch)),
             card,
             fault,
             play_at: None,
@@ -2302,6 +2310,12 @@ impl KeyLockFaultDeck {
 
 impl Deck for KeyLockFaultDeck {
     fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        if matches!(self.fault, KlFault::DeadKeyLockButton)
+            && self.inner.status().state == State::Playing
+            && matches!(press.press, Press::KeyLock(_))
+        {
+            return Ok(());
+        }
         if matches!(press.press, Press::Play) && self.play_at.is_none() {
             self.play_at = Some(press.at);
         }
@@ -2360,6 +2374,7 @@ impl Deck for KeyLockFaultDeck {
                     self.loop_clicked = true;
                 }
             }
+            KlFault::DeadKeyLockButton => {}
         }
     }
 
@@ -2492,9 +2507,67 @@ fn catches_key_lock_faults_on_every_kl_row() {
     assert!(!kl_lc.ok, "loop click passed KL loop clk: {kl_lc:?}");
     eprintln!("FAULT LoopClick -> {} = {} ({})", kl_lc.name, kl_lc.display, kl_lc.note);
 
-    // 5. Slow grain machine -> caught by KL slowest (<10%).
+    // 5. Dead KeyLock button while playing -> caught by KL switch pitch (<=1 cent).
+    let make_dead = |rate| Box::new(KeyLockFaultDeck::new(rate, KlFault::DeadKeyLockButton)) as Box<dyn Deck>;
+    let r_dead = measure_key_lock(&make_dead);
+    let kl_pitch = find(&r_dead, "kl_pitch_cents");
+    assert!(!kl_pitch.ok, "dead KeyLock button passed KL switch pitch: {kl_pitch:?}");
+    eprintln!("FAULT DeadKeyLockButton -> {} = {} ({})", kl_pitch.name, kl_pitch.display, kl_pitch.note);
+
+    // 6. Slow grain machine -> caught by KL slowest (<10%).
     let make_slow = |rate| Box::new(Engine::with_key_lock(rate, Some(SlowStretch::make))) as Box<dyn Deck>;
     let kl_slow = measure_key_lock_slowest(&make_slow);
     assert!(!kl_slow.ok, "slow stretch passed KL slowest: {kl_slow:?}");
     eprintln!("FAULT SlowStretch -> {} = {} ({})", kl_slow.name, kl_slow.display, kl_slow.note);
+}
+
+#[test]
+fn kl_slowest_all_eight_stops_fall_inside_loop_blend() {
+    let card_rate = 44_100_u32;
+    let file_rate = 96_000_u32;
+    let plan = kl_slowest_plan(card_rate);
+    assert_eq!(plan.blen, frames_in(LOOP_MS, card_rate));
+    assert!(plan.burst.is_multiple_of(256));
+    assert!(plan.burst >= plan.blend_start && plan.burst + 256 <= plan.j2);
+    for &st in &plan.stops {
+        assert!(st >= plan.blend_start && st < plan.j2, "stop {st} outside [{}, {})", plan.blend_start, plan.j2);
+    }
+
+    // Two-level probe track: 0.2 in the loop body (old lap) and 0.8 before loop start (new lap).
+    let speed = 1.0 + TEMPO_MAX;
+    let ratio = f64::from(file_rate) / f64::from(card_rate);
+    let lp_start_approx = ((plan.in_at - plan.origin) as f64 * speed * ratio).round() as usize;
+    let mut frames = vec![[0.2_f32, 0.2_f32]; file_rate as usize * 2];
+    frames[..lp_start_approx].fill([0.8_f32, 0.8_f32]);
+    let track = Track::from_frames(file_rate, &frames);
+    let mut deck = Engine::with_key_lock(card_rate, Some(stretch_own::make));
+    for p in [
+        Stamped { press: Press::Load(Loaded { track, beats: Arc::new(Beats::default()) }), at: 0, heard: 0 },
+        Stamped { press: Press::KeyLock(true), at: 0, heard: 0 },
+        Stamped { press: Press::Tempo(TEMPO_MAX), at: 0, heard: 0 },
+        Stamped { press: Press::Play, at: plan.play_at, heard: plan.play_at },
+        Stamped { press: Press::LoopIn, at: plan.in_at, heard: plan.in_at },
+        Stamped { press: Press::LoopOut, at: plan.out_at, heard: plan.out_at },
+    ] {
+        deck.press(p).unwrap();
+    }
+    let mut buf = [SILENCE; 256];
+    let burst_blocks = (plan.burst / 256) as usize;
+    for _ in 0..burst_blocks {
+        deck.render(&mut buf);
+    }
+    let lp = deck.status().looping.expect("loop must be active at burst block");
+    let actual_j2 = plan.origin + ((lp.start as f64 + lp.behind(2) as f64) / (speed * ratio)).ceil() as u64;
+    let actual_start = actual_j2 - plan.blen;
+    for &st in &plan.stops {
+        assert!(st >= actual_start && st < actual_j2, "stop {st} outside actual blend [{actual_start}, {actual_j2})");
+    }
+    // Render the burst block without stopping to verify audio rises through the blend from 0.2 toward 0.8.
+    deck.render(&mut buf);
+    assert!(
+        buf.iter().any(|f| f[0] > 0.30 && f[0] < 0.70),
+        "expected blended samples between 0.2 and 0.8 at burst, got {:.3}..{:.3}",
+        buf[0][0],
+        buf[255][0]
+    );
 }

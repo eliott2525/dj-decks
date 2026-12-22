@@ -173,6 +173,7 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                     format!("{acc:.3} dB")
                 }
                 "pitch_cents" => format!("{acc:.4} c"),
+                "kl_pitch_cents" => format!("{acc:.3} c"),
                 "speed_pct" | "tempo_speed_pct" => format!("{acc:.5}%"),
                 "memory_mb" => format!("{acc:.2} MB"),
                 _ => format!("{acc:.3}"),

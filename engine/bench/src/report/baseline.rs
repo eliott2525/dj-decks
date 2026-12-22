@@ -156,7 +156,7 @@ fn round_for_key(key: &str, value: f64) -> f64 {
         | "tempo_loop_beat_ms"
         | "kl_beat_ms"
         | "kl_loop_beat_ms" => round_digits(value, 3),
-        "pitch_cents" => round_digits(value, 4),
+        "pitch_cents" | "kl_pitch_cents" => round_digits(value, 4),
         "speed_pct" | "tempo_speed_pct" => round_digits(value, 6),
         _ => round_digits(value, 4),
     }
@@ -210,6 +210,7 @@ pub fn is_worse(key: &str, accepted: f64, current: f64) -> bool {
             current > accepted + 0.01
         }
         "pitch_cents" => current > accepted + 0.001,
+        "kl_pitch_cents" => current > accepted + 0.05,
         "speed_pct" | "tempo_speed_pct" => current > accepted + 0.0001,
         "press_max_ms" => current > accepted + 0.05,
         "press_min_ms" => (current - START_MS).abs() > (accepted - START_MS).abs() + 0.05,
