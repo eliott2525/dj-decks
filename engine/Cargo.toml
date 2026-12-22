@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "bench"]
+members = ["core", "bench", "decode"]
 
 [workspace.package]
 version = "0.0.0"
@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 deck-core = { path = "core" }
+deck-decode = { path = "decode" }
 
 [workspace.lints.rust]
 unused_must_use = "deny"
