@@ -91,7 +91,11 @@ impl HistoryRing {
             return HeardFrame::default();
         }
         let idx = (frame % len) as usize;
-        let mut entry = self.slots.get(idx).copied().unwrap_or_default();
+        self.corrected(frame, self.slots.get(idx).copied().unwrap_or_default())
+    }
+
+    /// Reads `entry`, heard at `frame`, on the lap that an Exit goes back to (rule 29).
+    pub fn corrected(&self, frame: u64, mut entry: HeardFrame) -> HeardFrame {
         if self.has_shifts && entry.loop_id != 0 {
             for shift in self.shifts.iter().flatten() {
                 if shift.loop_id == entry.loop_id && frame < shift.until && u64::from(entry.lap) > shift.target_lap {
