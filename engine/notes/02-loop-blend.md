@@ -5,6 +5,22 @@ Both leave a kick on the beat whole. The drawing already avoids a click above 3 
 Lower down, a sudden change of bass can make a thump. A chord can also die faster than it does in the track.
 Those are guesses about what the DJ heard. The blind test still decides.
 
+## What the owner heard
+
+**The first blind test says the opposite.** On a track of 124 BPM, a loop of four beats, later laps, from 1 to 5:
+
+| Clip | Owner | Our score had said |
+|---|---:|---|
+| The drawing, 10 ms | 5 | Worse than 40 ms |
+| No jump, as a check | 4 | Perfect |
+| Our engine, 40 ms | 2 | Best |
+| Mixxx 2.4, below 1 ms | 1 | |
+| OpenDeck, a cut | 1 | |
+
+40 ms is a third of a sixteenth note at 124 BPM. During that time two places of the track sound together, and the groove before the beat gets blurred.
+The score below looks for edges, dips and thumps. It doesn't know what a rhythm is. Don't use it to choose a length.
+The next test plays 5, 10, 15, 20 and 40 ms on more rhythmic music.
+
 ## What we measured
 
 These are joins of two lists of numbers at 44.1 kHz, before the rest of the player.

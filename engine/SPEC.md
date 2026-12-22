@@ -164,7 +164,7 @@ A test build stops with an error if rule 1 is broken.
 ## What we already know
 
 - **Cutting clicks.** In the lesson's drawing, hiding the jump in 2 ms left a click at -43 dB. Blending both places for 10 ms brought it to -89 dB, the same as no jump.
-- **That was not enough.** The owner still finds it "not really smooth". Step 2 compared lengths from 5 to 60 ms and four kinds of curves ([note](notes/02-loop-blend.md)). 40 ms that end on the beat came out best. The 10 ms of the drawing hide the click, but the bass makes a small thump, and held notes stop too fast.
+- **That was not enough.** The owner still finds it "not really smooth". Step 2 compared lengths from 5 to 60 ms and four kinds of curves ([note](notes/02-loop-blend.md)). By our own score, 40 ms that end on the beat came out best. By ear they didn't: in a blind test on a track of 124 BPM, the owner preferred 10 ms by far. So `LOOP_MS` isn't final, and a second blind test between 5 and 40 ms decides.
 - **Mixxx** starts reading before the loop start so it can blend the end into it: [`readaheadmanager.cpp`](https://github.com/mixxxdj/mixxx/blob/1a41440/src/engine/readaheadmanager.cpp#L211).
 - **Loops with key lock are a known trap.** Pioneer fixed popping in loops with quantize and Master Tempo on the CDJ-2000NXS2, in firmware 1.80.
 - **Signalsmith Stretch looks good for key lock.** We tried its Rust wrapper, `signalsmith-stretch` 0.1.3, on a server (Intel i5-10505), with a kick every half second at +4%:

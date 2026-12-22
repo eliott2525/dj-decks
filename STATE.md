@@ -10,13 +10,12 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 - Try step 1 with two or three tracks they know by heart, one with a loop they like. The tracks stay on their Mac.
 - Play for 30 minutes. "late blocks" and "Mac overloads" in the window must both stay at 0.
-- Do [the blind test of the loops](chapters/02-the-sound-engine/README.md#step-2-loops): our engine, Mixxx and OpenDeck, without the names.
-- In the drawing of chapter 2: does the loop sound wrong at every lap, or only the first time it jumps back?
+- Do the second blind test of the loops, which is being made: the same loops with blends of 5, 10, 15, 20 and 40 ms. The first one said that [40 ms is too long](engine/notes/02-loop-blend.md#what-the-owner-heard).
 - On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?
 
 ## Last things done
 
-- Built step 2: loops, with a blend of 40 ms that ends on the beat. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
+- Built step 2: loops, with a blend that ends on the beat. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
 - Built step 1: the engine reads a track, plays, pauses and cues it, in a plain window for the Mac. Three rounds of attacks by two models from different companies. [What we built and measured](chapters/02-the-sound-engine/README.md#step-1-play-pause-and-cue).
 - Read how Mixxx and OpenDeck do it: [the note](engine/notes/01-play-and-cue.md).
 - Finished step 0 of the engine: the interface, the test bench and the test tracks.
