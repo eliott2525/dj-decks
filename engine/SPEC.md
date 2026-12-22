@@ -164,7 +164,7 @@ A *report* says where the hand is: the number of its touch, its moment, how far 
 **From the hand to the sound**
 
 55. **Reports have their own way in,** next to the presses: 1,000 of them can wait. Each has its `at`, with the same delay as a press (rule 2). That delay doesn't change while a hand is on. At the same frame, presses are done first. Of two reports with the same `at`, the last one counts, and an `at` before the one of the report before it counts as the same moment.
-56. **The path of the hand** is a line through its reports, as a function of time. Between two reports that are at most `gap` apart, it is straight. If they are further apart, the hand is taken as still until `gap` before the second one. The ways of all touches add up in one path, and between two touches it is flat.
+56. **The path of the hand** is a line through its reports, as a function of time. Between two reports that are at most `gap` apart, it is straight. If they are further apart, the hand is taken as still until `gap` before the second one. The ways of all touches add up in one path, and between two touches it is flat. If the first report of a touch is lost, the next one goes straight to its total in the last `gap`.
 57. **The sound follows the average of that path** over a short time, `smooth`, that ended `gap` ago. So the hand is always heard the same time later, `gap` plus half of `smooth`, whether it is slow or fast. It never overshoots. When the hand stops, the sound is exactly at rest after `gap` plus `smooth`. Both numbers belong to the device (`core::Wheel`): 12 and 16 ms for a trackpad, which reports every 8 to 16 ms, and 1.5 and 6 ms for a wheel that does it every 1 ms.
 58. **The place** is always one sum: where the track was, plus what the deck has played by itself, plus the averaged path. So nothing chases anything, and no error can add up.
 
@@ -262,7 +262,7 @@ The bench measures all of these on every change. The targets are a starting poin
 | Loudness of high notes | Pure notes up to 20 kHz, or up to 90% of half the lower rate when that is less | Within 0.1 dB |
 | Press to sound | From the time of the press to the change in the speaker | The sound card's own delay, 1 block and 3 ms: 2 for the start and 1 for a thread that wakes up late. The same each time to within 1 ms |
 | Wheel, delay | The time between a movement and its sound, on top of the delay of a press | Always the same to within 1 ms. At most 20 ms with a trackpad, and 5 ms with a wheel that reports every 1 ms |
-| Wheel, place | The sound against the path of the hand, that delay later: 60 ms each way, 4 times a second, then a stop, and 1,000 turns | Less than 1 ms of music during the scratch. Exact after a stop, and after 1,000 turns |
+| Wheel, place | The sound against the path of a hand that moves smoothly, that delay later: 60 ms each way, 4 times a second, then a stop, and 1,000 turns | Less than 1 ms of music during the scratch. Exact after a stop, and after 1,000 turns |
 | Wheel, false notes | A high note under a hand at 2, 4 and 8 times the speed, forwards and backwards | Below -60 dB |
 | Time per block | The slowest block of 256 numbers in a 10-minute script | Below 10% of the deadline on the server. On a Raspberry Pi, measured in chapter 5 |
 | Memory | Everything except the track itself | Below 20 MB |

@@ -27,7 +27,8 @@ pub const HAND_ROOM: usize = 1000;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Wheel {
     /// Between two reports that are at most this far apart, the hand goes in a straight line (rule 56).
-    /// From 0.5 to 50: a value outside counts as the nearest one inside.
+    /// From 0.5 to 50: a value outside counts as the nearest one inside, and
+    /// one that isn't a number as the one of [`Wheel::TRACKPAD`].
     pub gap: f64,
     /// The sound follows the average of the path over this time (rule 57). From 0 to 50, like `gap`.
     pub smooth: f64,
