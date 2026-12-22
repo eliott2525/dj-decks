@@ -211,6 +211,8 @@ Each one becomes a test.
 
 A plain window with the waveform, the position, the loop, the count of late blocks and the count of missing sound. It must be a window and not a terminal, because Cue needs to know when a key is released.
 
+A block is **late** when making it took longer than it lasts, when it was ready after the moment it had to leave, or when the card jumped ahead because nothing was ready. The Mac also says itself when it was overloaded: the window shows that count next to ours. In the 30-minute test, both must be zero.
+
 | Key | Does |
 |---|---|
 | Space | Play and pause |
