@@ -2529,6 +2529,8 @@ enum WheelFault {
     BadTouchDelay,
     /// Spins ~900 us per block when scratching at >= 7x speed.
     SlowHand,
+    /// Only follows hand movement on touch 1, ignoring `gone` on every later touch.
+    FirstTouchOnly,
 }
 
 struct WheelFaultDeck {
@@ -2540,7 +2542,8 @@ struct WheelFaultDeck {
     prev_gone: f64,
     prev_dir: i8,
     lag_s: f64,
-    clamped_gone: f64,
+    abs_pos: f64,
+    touch_base: f64,
     max_sent_at: u64,
 }
 
@@ -2555,7 +2558,8 @@ impl WheelFaultDeck {
             prev_gone: 0.0,
             prev_dir: 0,
             lag_s: 0.0,
-            clamped_gone: 0.0,
+            abs_pos: 0.0,
+            touch_base: 0.0,
             max_sent_at: 0,
         }
     }
@@ -2563,6 +2567,10 @@ impl WheelFaultDeck {
 
 impl Deck for WheelFaultDeck {
     fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        if matches!(press.press, Press::Load(_)) {
+            self.abs_pos = 0.0;
+            self.touch_base = 0.0;
+        }
         self.inner.press(press)
     }
 
@@ -2573,7 +2581,7 @@ impl Deck for WheelFaultDeck {
             self.prev_at = None;
             self.prev_gone = hand.gone;
             self.prev_dir = 0;
-            self.clamped_gone = hand.gone.max(0.0);
+            self.touch_base = self.abs_pos;
         }
         match self.fault {
             WheelFault::LagEachTurn => {
@@ -2612,14 +2620,17 @@ impl Deck for WheelFaultDeck {
             WheelFault::CutAtZero => {
                 let delta = hand.gone - self.prev_gone;
                 self.prev_gone = hand.gone;
-                self.clamped_gone = (self.clamped_gone + delta).max(0.0);
-                hand.gone = self.clamped_gone;
+                self.abs_pos = (self.abs_pos + delta).max(0.0);
+                hand.gone = self.abs_pos - self.touch_base;
             }
             WheelFault::LostRelease if !hand.on => {
                 return Ok(());
             }
             WheelFault::BadTouchDelay if !hand.on => {
                 hand.at += frames_in(3.0, self.card);
+            }
+            WheelFault::FirstTouchOnly if hand.touch > 1 => {
+                hand.gone = 0.0;
             }
             _ => {}
         }
@@ -2816,4 +2827,31 @@ fn catches_wheel_faults_on_every_wheel_row() {
     let r_slow = measure_wheel_slowest(&make_slow);
     assert!(!r_slow.ok, "slow wheel block passed Wheel slowest: {r_slow:?}");
     eprintln!("FAULT SlowHand -> {} = {} ({})", r_slow.name, r_slow.display, r_slow.note);
+
+    // 9. Wheel that only moves on the first touch -> caught by all multi-touch movement rows.
+    let make_first = |rate| Box::new(WheelFaultDeck::new(rate, WheelFault::FirstTouchOnly)) as Box<dyn Deck>;
+    let r_first_delay = measure_wheel_delay(&make_first);
+    let first_pad = find(&r_first_delay, "wheel_pad_ms");
+    let first_jog = find(&r_first_delay, "wheel_jog_ms");
+    let first_scratch = measure_wheel_scratch(&make_first);
+    let first_place = measure_wheel_place(&make_first);
+    let first_touch = measure_wheel_100_touches(&make_first);
+    assert!(!first_pad.ok, "first-touch-only passed Wheel pad delay: {first_pad:?}");
+    assert!(!first_jog.ok, "first-touch-only passed Wheel jog delay: {first_jog:?}");
+    assert!(!first_scratch.ok, "first-touch-only passed Wheel scratch: {first_scratch:?}");
+    assert!(!first_place.ok, "first-touch-only passed Wheel place: {first_place:?}");
+    assert!(!first_touch.ok, "first-touch-only passed Wheel 100 touch: {first_touch:?}");
+    eprintln!(
+        "FAULT FirstTouchOnly -> pad={} ({}), jog={} ({}), scratch={} ({}), place={} ({}), 100touch={} ({})",
+        first_pad.display,
+        first_pad.note,
+        first_jog.display,
+        first_jog.note,
+        first_scratch.display,
+        first_scratch.note,
+        first_place.display,
+        first_place.note,
+        first_touch.display,
+        first_touch.note,
+    );
 }

@@ -339,7 +339,7 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
             let mut rows = match catch(|| measure_wheel_delay(make)) {
                 Ok(r) => r,
                 Err(msg) => vec![
-                    RealMeasurement::failed("wheel_pad_ms", "Wheel pad delay", "<=20ms +/-1", false, msg.clone()),
+                    RealMeasurement::failed("wheel_pad_ms", "Wheel pad delay", "<=22ms +/-1", false, msg.clone()),
                     RealMeasurement::failed("wheel_jog_ms", "Wheel jog delay", "<=5ms +/-1", false, msg),
                 ],
             };
@@ -466,7 +466,7 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
         let wheel_a = t_wheel_a.join().unwrap_or_else(|e| {
             let msg = panic_message(e);
             vec![
-                RealMeasurement::failed("wheel_pad_ms", "Wheel pad delay", "<=20ms +/-1", false, msg.clone()),
+                RealMeasurement::failed("wheel_pad_ms", "Wheel pad delay", "<=22ms +/-1", false, msg.clone()),
                 RealMeasurement::failed("wheel_jog_ms", "Wheel jog delay", "<=5ms +/-1", false, msg.clone()),
                 RealMeasurement::failed("wheel_scratch_ms", "Wheel scratch", "<1.0 ms", false, msg.clone()),
                 RealMeasurement::failed("wheel_place_wrong", "Wheel place", "0 wrong", false, msg),
