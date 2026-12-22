@@ -21,8 +21,7 @@ pub struct Kick {
     /// apart are two kicks. 0 for a kick on one side only.
     pub apart: f64,
     /// Its level against the kick of [`crate::tracks::kicks`], in dB. 0 when it wasn't changed. When left and right
-    /// differ, it is the side furthest from 0. A kick on one side only counts against the whole kick, so it is about
-    /// 3 dB down.
+    /// differ, it is the side furthest from 0, so a kick on one side only has `f64::NEG_INFINITY`.
     pub db: f64,
     /// What is left once all found kicks are taken away, against the kick itself, in dB. Below -60 dB for an unchanged
     /// kick. It looks from 5 ms before the kick to 5 ms before the next one, and at least until 80 ms after it. The first
@@ -981,9 +980,11 @@ fn rest_db(
 /// Left and right are measured apart: kicks that agree within 0.02 ms merge into one, and kicks that don't each appear
 /// in the list.
 ///
-/// Level and rest are exact for whole kicks at least 80 ms apart. A kick cut short by the next one, as in a very short
-/// loop, still has the right count and place, but its level is approximate. Two kicks less than 15 ms apart can come
-/// out as more than two, and never as one.
+/// Level and rest are exact for whole kicks at least 80 ms apart. In a loop shorter than the kick (0.2 s), each lap still
+/// has its kick in the right place, but level and rest are approximate. In one shorter than 80 ms there can also be
+/// kicks that aren't there: compare such a loop with a calculated one.
+/// Two kicks less than 15 ms apart can come out as any number, but never as one good kick: if it is one, its rest is
+/// far above -60 dB.
 pub fn kicks(sound: &[Frame], rate: u32, speed: f64) -> Vec<Kick> {
     if sound.is_empty() || rate == 0 || !(0.1..=10.0).contains(&speed) {
         return Vec::new();
@@ -1025,7 +1026,6 @@ pub fn kicks(sound: &[Frame], rate: u32, speed: f64) -> Vec<Kick> {
     let mut used_r = vec![false; found_r.len()];
     // Each kick with what was found on its left and on its right: where, and how loud.
     let mut out: Vec<(Kick, Option<Side>, Option<Side>)> = Vec::new();
-    let total_e = tmpl_l.energy + tmpl_r.energy;
 
     for &(_, li, ri) in &pairs {
         if used_l[li] || used_r[ri] {
@@ -1040,16 +1040,13 @@ pub fn kicks(sound: &[Frame], rate: u32, speed: f64) -> Vec<Kick> {
         out.push((kick, Some(found_l[li]), Some(found_r[ri])));
     }
 
-    // A kick without a partner within 0.02 ms: the other side is missing, so the level of the whole kick drops.
-    let alone = |at: f64, amp: f64, energy: f64| {
-        let db = 10.0 * (energy * amp * amp / total_e).log10();
-        Kick { at, apart: 0.0, db, rest: 0.0 }
-    };
-    for (&(at, amp), _) in found_l.iter().zip(&used_l).filter(|(_, used)| !**used) {
-        out.push((alone(at, amp, tmpl_l.energy), Some((at, amp)), None));
+    // A kick without a partner within 0.02 ms: the other side is missing.
+    let alone = |at: f64| Kick { at, apart: 0.0, db: f64::NEG_INFINITY, rest: 0.0 };
+    for (&side, _) in found_l.iter().zip(&used_l).filter(|(_, used)| !**used) {
+        out.push((alone(side.0), Some(side), None));
     }
-    for (&(at, amp), _) in found_r.iter().zip(&used_r).filter(|(_, used)| !**used) {
-        out.push((alone(at, amp, tmpl_r.energy), None, Some((at, amp))));
+    for (&side, _) in found_r.iter().zip(&used_r).filter(|(_, used)| !**used) {
+        out.push((alone(side.0), None, Some(side)));
     }
     out.sort_by(|a, b| a.0.at.total_cmp(&b.0.at));
 

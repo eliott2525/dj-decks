@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 fn column_width(name: &str) -> usize {
     match name {
-        "Exact" | "Pitch" | "First" => 6,
+        "Pitch" | "First" => 6,
         "Beat" | "Level" => 8,
         _ => 7,
     }
