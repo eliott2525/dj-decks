@@ -1,4 +1,4 @@
-use crate::falls::{BlendWeight, Fall, FallCtx, Falls};
+use crate::falls::{BlendWeight, Fall, FallCtx, Falls, Loudness};
 use crate::history::HistoryRing;
 use crate::key_lock::{BaseVoice, OutgoingVoice, StretchPool, StretchedFall, VoiceMode, first_mat_for_straight};
 use crate::loops::{
@@ -796,7 +796,9 @@ impl Engine {
             behind,
             blend: active_blend,
             weight,
-            gain: 1.0,
+            fade: None,
+            gain: Loudness::FULL,
+            hand: false,
             blend_fall: None,
             rise_at: Some(rise_at),
             underrun_fall,
@@ -855,7 +857,9 @@ impl Engine {
             behind,
             blend: active_blend,
             weight,
-            gain: 1.0,
+            fade: None,
+            gain: Loudness::FULL,
+            hand: false,
             blend_fall,
             rise_at: Some(rise_at),
             underrun_fall,
@@ -910,7 +914,8 @@ impl Engine {
             slot,
             line: fall_line,
             weight,
-            gain: 1.0,
+            fade: None,
+            gain: Loudness::FULL,
             blend_fall,
             rise_at,
             underrun_fall,
@@ -1446,7 +1451,8 @@ impl Engine {
             curve.get(from.saturating_add(i)).copied().unwrap_or(1.0)
         };
         for (i, sample) in buf.iter_mut().enumerate() {
-            let mut gain = sf.gain * at(&self.rise_start, sf.rise_at, i);
+            let frame = self.frame.saturating_add(i as u64);
+            let mut gain = sf.gain.at(frame) * at(&self.rise_start, sf.rise_at, i);
             if let Some(stop_at) = sf.stop_at {
                 gain *= 1.0 - at(&self.rise_stop, stop_at, i);
             }
@@ -1460,7 +1466,7 @@ impl Engine {
             if let Some(fall_start) = sf.underrun_fall {
                 gain *= 1.0 - at(&self.rise_stop, fall_start, i);
             }
-            if let Some(w) = sf.weight {
+            for w in [sf.weight, sf.fade].into_iter().flatten() {
                 gain *= w.gain_at(self.frame.saturating_add(i as u64));
             }
             sample[0] *= gain;
@@ -3239,13 +3245,20 @@ impl Deck for Engine {
         let mut snap = self.snapshot_track();
         self.apply_known_len(snap.len);
 
-        // Rule 26: waiting presses take effect first, in order and without sound.
-        // Bounded by `ROOM`.
-        for _ in 0..ROOM {
-            let Some(item) = self.queue.pop() else {
+        // Rules 26 and 68: waiting presses and reports take effect first, in order and without sound.
+        // Bounded by the room of both queues.
+        let held = self.path.held();
+        for _ in 0..ROOM.saturating_add(HAND_ROOM) {
+            let report = self.path.next_report_at();
+            if self.queue.peek().is_some_and(|press| report.is_none_or(|at| press.at <= at))
+                && let Some(item) = self.queue.pop()
+            {
+                self.apply_press(item, &mut snap, false);
+            } else if let Some(at) = report {
+                self.take_waiting_reports(at, held, snap);
+            } else {
                 break;
-            };
-            self.apply_press(item, &mut snap, false);
+            }
         }
         self.last_press_at = self.frame;
 
@@ -3261,7 +3274,6 @@ impl Deck for Engine {
 
         let old_rate = self.rate;
         let pre_pos = self.current_position();
-        let pre_speed = self.current_speed();
         // Rules 26 and 38: compute resume position at `old_rate` before updating `self.rate`.
         let resume_pos = matches!(self.state, State::Playing | State::Previewing).then(|| {
             let mut pos = round_pause_pos(pre_pos, snap.len);
@@ -3305,8 +3317,8 @@ impl Deck for Engine {
         }
         self.ended_while_playing = None;
 
-        // Rule 68: the hand stays on, and waiting hand reports take effect first.
-        if self.set_rate_hand(old_rate, new_rate, pre_pos, pre_speed, snap) {
+        // Rule 68: the hand stays on.
+        if self.set_rate_hand(old_rate, new_rate, snap) {
             return;
         }
 

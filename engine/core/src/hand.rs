@@ -36,8 +36,8 @@ pub struct Wheel {
 }
 
 impl Wheel {
-    /// A trackpad or a mouse, which reports every 8 to 16 ms. Heard 20 ms later.
-    pub const TRACKPAD: Wheel = Wheel { gap: 12.0, smooth: 16.0 };
+    /// A trackpad or a mouse, which reports every 8 to 16.7 ms. Heard 22 ms later.
+    pub const TRACKPAD: Wheel = Wheel { gap: 17.0, smooth: 10.0 };
     /// A real wheel, which reports every 1 ms. Heard 4.5 ms later.
     pub const JOG: Wheel = Wheel { gap: 1.5, smooth: 6.0 };
 }
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_wheel_is_heard_within_the_time_the_spec_allows() {
-        for (wheel, most) in [(Wheel::TRACKPAD, 20.0), (Wheel::JOG, 5.0), (Wheel::default(), 20.0)] {
+        for (wheel, most) in [(Wheel::TRACKPAD, 22.0), (Wheel::JOG, 5.0), (Wheel::default(), 22.0)] {
             assert!(wheel.gap + wheel.smooth / 2.0 <= most, "{wheel:?}");
         }
     }

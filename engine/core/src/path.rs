@@ -307,24 +307,31 @@ impl Path {
         }
 
         // Rules 26 and 68: reports still waiting take effect at once at `self.frame`.
-        let held = self.held();
-        let mut had_report = false;
-        let cap = self.queue.capacity();
-        for _ in 0..cap {
-            let Some(h) = self.queue.pop() else {
-                break;
-            };
-            had_report = self.take(h, held, f, had_report);
-        }
-        if had_report {
-            self.record_point(f, self.current_y);
-        }
+        self.take_waiting(u64::MAX, self.held());
         self.last_push_at = self.frame;
         self.pushed_touch = self.applied_touch;
         self.pushed_on = self.applied_on;
 
         self.settle();
         self.maybe_activate_pending_wheel();
+    }
+
+    /// Reports still waiting, up to the frame `at`, take effect at `self.frame` (rules 26 and 68). `held` is the touch that was
+    /// on before all of them: one that comes and goes here takes no time, so it counts with its way only.
+    pub fn take_waiting(&mut self, at: u64, held: Option<u64>) {
+        let now = self.frame as f64;
+        let mut had_report = false;
+        for _ in 0..self.queue.capacity() {
+            if !self.queue.peek().is_some_and(|h| h.at <= at) {
+                break;
+            }
+            if let Some(h) = self.queue.pop() {
+                had_report = self.take(h, held, now, had_report);
+            }
+        }
+        if had_report {
+            self.record_point(now, self.current_y);
+        }
     }
 
     /// Queues a hand report (rules 55 and 60). Refuses with `Err(hand)` when full; never drops valid reports silently.
@@ -561,7 +568,7 @@ impl Path {
     }
 
     /// The touch that is on. Only its release can let go of something that moves (rule 57).
-    fn held(&self) -> Option<u64> {
+    pub fn held(&self) -> Option<u64> {
         self.applied_on.then_some(self.applied_touch)
     }
 
@@ -1201,7 +1208,7 @@ mod tests {
             }
             let final_gone = 0.012345;
             path.push(Hand { touch: 1, at: stop_frame, gone: final_gone, on: true }).unwrap();
-            path.push(Hand { touch: 1, at: stop_frame + 600, gone: final_gone, on: false }).unwrap();
+            path.push(Hand { touch: 1, at: stop_frame + 900, gone: final_gone, on: false }).unwrap();
 
             let settle = (0.050 * f64::from(rate)) as u64;
             let stop_check_start = stop_frame + ((wheel.gap + wheel.smooth) * f64::from(rate) / 1000.0).ceil() as u64;
@@ -1507,7 +1514,7 @@ mod tests {
 
     #[test]
     fn a_hand_that_lets_go_while_it_moves_comes_to_rest_over_20_ms() {
-        for (wheel, every, gap, short) in [(Wheel::JOG, 48, 72, 288), (Wheel::TRACKPAD, 384, 576, 768)] {
+        for (wheel, every, gap, short) in [(Wheel::JOG, 48, 72, 288), (Wheel::TRACKPAD, 384, 816, 480)] {
             for speed in [-4.0, -1.25, 0.5, 2.0] {
                 let place = speed * 0.04;
                 // The release repeats the last place some frames later, or it brings a new one.
@@ -1620,7 +1627,7 @@ mod tests {
             while path.frame() < at + 2700 {
                 path.next();
             }
-            assert_eq!(path.rest_frame(), at + 700 + 1344, "touch {touch}");
+            assert_eq!(path.rest_frame(), at + 700 + 1296, "touch {touch}");
         }
     }
 
@@ -1878,7 +1885,7 @@ mod tests {
         path.push(Hand { touch: 1, at: 300, gone: 0.8, on: true }).unwrap();
         path.push(Hand { touch: 2, at: 500, gone: 0.0, on: true }).unwrap();
         path.push(Hand { touch: 2, at: 550, gone: 0.2, on: true }).unwrap();
-        path.push(Hand { touch: 2, at: 1200, gone: 0.2, on: false }).unwrap();
+        path.push(Hand { touch: 2, at: 1500, gone: 0.2, on: false }).unwrap();
 
         for _ in 0..200 {
             let _ = path.next();
@@ -1902,7 +1909,7 @@ mod tests {
         // Touch 2 at frame 500 still works and starts from 0.0 on the new track.
         path.apply_due();
         assert!(path.is_on());
-        while path.frame() <= 1200 {
+        while path.frame() <= 1500 {
             let _ = path.next();
         }
         let rest = path.rest_frame();
@@ -2080,7 +2087,7 @@ mod tests {
         let blocks = 10_000usize;
         let mut out = [Step::default(); 256];
 
-        for (label, wheel) in [("JOG (1.5/6 ms)", Wheel::JOG), ("TRACKPAD (12/16 ms)", Wheel::TRACKPAD)] {
+        for (label, wheel) in [("JOG (1.5/6 ms)", Wheel::JOG), ("TRACKPAD (17/10 ms)", Wheel::TRACKPAD)] {
             let mut path = Path::new(rate);
             path.set_wheel(wheel);
             let mut next_report = 0u64;
