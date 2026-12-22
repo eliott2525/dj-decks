@@ -2087,7 +2087,7 @@ mod tests {
         let blocks = 10_000usize;
         let mut out = [Step::default(); 256];
 
-        for (label, wheel) in [("JOG (1.5/6 ms)", Wheel::JOG), ("TRACKPAD (17/10 ms)", Wheel::TRACKPAD)] {
+        for (label, wheel) in [("JOG (1.5/6 ms)", Wheel::JOG), ("TRACKPAD (17/14 ms)", Wheel::TRACKPAD)] {
             let mut path = Path::new(rate);
             path.set_wheel(wheel);
             let mut next_report = 0u64;
