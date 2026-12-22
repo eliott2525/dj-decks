@@ -95,6 +95,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         waiting_until_frame: None,
         waiting_until_time: None,
         late_blocks: 0,
+        last_block_late: false,
         slowest: 0.0,
         late_presses: 0,
     };
@@ -121,6 +122,7 @@ pub struct Player<D> {
     waiting_until_frame: Option<u64>,
     waiting_until_time: Option<Nanos>,
     late_blocks: u64,
+    last_block_late: bool,
     slowest: f64,
     late_presses: u64,
 }
@@ -146,7 +148,11 @@ pub struct Report {
     pub status: Status,
     /// What was leaving the speaker at the moment asked for. Behind `status` by the delay of the sound card.
     pub heard: Heard,
-    /// Blocks that took longer than the time they last. Each one can be a hole in the sound.
+    /// Blocks that were late: making the block took at least as long as it lasts, it finished after the card's trusted
+    /// leave time, or the card jumped ahead by a confirmed forward step (counting how many blocks fit in the step).
+    /// Each hole counts once even when more than one check sees it. A forward step of more than 2 seconds is treated
+    /// as a sleep of the computer and adds nothing, because an audio underrun stalls for milliseconds while a suspend
+    /// pauses the whole clock for seconds.
     pub late_blocks: u64,
     /// The slowest block so far, against the time it lasts. 1.0 is late.
     pub slowest: f64,
@@ -201,7 +207,7 @@ impl<D: Deck> Player<D> {
         let status_before = self.deck.status();
         let cur = status_before.frame;
         let len = out.len() as u64;
-        let step = self.clock_model.update(start, leaves, cur, len);
+        let step = self.clock_model.update(start, leaves, cur, len, self.last_block_late);
 
         self.delay_tracker.update(
             start,
@@ -229,9 +235,12 @@ impl<D: Deck> Player<D> {
         if share > self.slowest {
             self.slowest = share;
         }
-        if u128::from(took_ns) * u128::from(self.rate) >= u128::from(len) * 1_000_000_000 {
-            self.late_blocks = self.late_blocks.saturating_add(1);
-        }
+        let took_too_long = u128::from(took_ns) * u128::from(self.rate) >= u128::from(len) * 1_000_000_000;
+        let ready_too_late = step.has_deadline && end > step.leaves_start;
+        let block_late = took_too_long || ready_too_late;
+        let added = u64::from(block_late).saturating_add(step.skipped_blocks);
+        self.late_blocks = self.late_blocks.saturating_add(added);
+        self.last_block_late = block_late;
 
         self.history_ring.push(BlockEntry {
             leaves_start: step.leaves_start,
@@ -264,6 +273,7 @@ impl<D: Deck> Player<D> {
         self.waiting_until_time = None;
         self.clock_model = ClockModel::new(rate);
         self.delay_tracker = DelayTracker::new(rate);
+        self.last_block_late = false;
         self.publish_latest(status);
     }
 

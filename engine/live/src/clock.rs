@@ -3,6 +3,9 @@ use crate::Nanos;
 /// Half a second in nanoseconds. A `leaves` time further ahead than this is never believed.
 pub(crate) const MAX_CARD_DELAY_NS: u64 = 500_000_000;
 
+/// Forward steps longer than this are treated as a computer sleep rather than skipped audio blocks.
+pub(crate) const SLEEP_THRESHOLD_NS: f64 = 2_000_000_000.0;
+
 /// Bandwidth of the delay-locked loop that smooths block timestamps and tracks clock drift, in Hz.
 const DLL_BANDWIDTH_HZ: f64 = 1.0;
 
@@ -31,10 +34,14 @@ pub(crate) struct ClockStep {
     pub raw_delay_ns: Option<f64>,
     /// Whether this block produced a trusted delay reading (not a rejected timestamp).
     pub trusted_reading: bool,
+    /// Whether `leaves_start` is a trusted deadline from the card (used to detect blocks ready too late).
+    pub has_deadline: bool,
     /// Moment when a newly accepted timeline shift began, or `now` for normal blocks.
     pub off_start_now: Nanos,
     /// Whether presses should wait until the clock jump/wake is confirmed.
     pub hold_presses: bool,
+    /// Blocks skipped by a confirmed forward jump of the card (already deduplicated against a prior late block).
+    pub skipped_blocks: u64,
 }
 
 /// One continuous clock segment between jumps.
@@ -96,10 +103,16 @@ struct Candidate {
     streak: u8,
     /// `now` of the first block in this candidate streak.
     first_now: Nanos,
+    /// Block size of the first block in this candidate streak.
+    first_len: u64,
     /// Snapshot of the previous segment right before the streak began, in case the candidate confirms.
     prev_segment: Segment,
     /// True when `now` jumped or the old clock is impossible at `now`, so presses wait for confirmation.
     hold_presses: bool,
+    /// Forward skip in nanoseconds shared by both `leaves` and `now` (0 for pure latency changes or backward jumps).
+    skipped_ns: f64,
+    /// True if the block immediately before this jump was already counted as late (prevents double-counting one hole).
+    prev_block_late: bool,
 }
 
 /// Tracks the relationship between output frames and the computer's clock.
@@ -186,7 +199,14 @@ impl ClockModel {
         FrameMapping { raw_frame, segment: seg }
     }
 
-    pub(crate) fn update(&mut self, now: Nanos, leaves: Option<Nanos>, cur_frame: u64, block_len: u64) -> ClockStep {
+    pub(crate) fn update(
+        &mut self,
+        now: Nanos,
+        leaves: Option<Nanos>,
+        cur_frame: u64,
+        block_len: u64,
+        prev_block_late: bool,
+    ) -> ClockStep {
         let block_ns = block_len as f64 * self.nominal_ns_per_frame;
 
         if !self.initialized {
@@ -206,13 +226,13 @@ impl ClockModel {
                         ns_per_frame: self.ns_per_frame,
                         card_delay_ns: t_rel.max(0.0),
                     });
-                    return self.make_step(t_rel, block_len, now, Some(t_rel), true, now, false);
+                    return self.make_step(t_rel, block_len, now, Some(t_rel), true, true, now, false, 0);
                 }
                 Some(_) => {
                     // Impossible timestamp on the first block: fall back without locking the model to it.
                     let t_rel = block_ns;
                     self.prev_t_est = t_rel;
-                    return self.make_step(t_rel, block_len, now, None, false, now, false);
+                    return self.make_step(t_rel, block_len, now, None, false, false, now, false, 0);
                 }
                 None => {
                     let t_rel = block_ns;
@@ -227,7 +247,7 @@ impl ClockModel {
                         ns_per_frame: self.ns_per_frame,
                         card_delay_ns: t_rel.max(0.0),
                     });
-                    return self.make_step(t_rel, block_len, now, Some(t_rel), true, now, false);
+                    return self.make_step(t_rel, block_len, now, Some(t_rel), true, false, now, false, 0);
                 }
             }
         }
@@ -237,7 +257,8 @@ impl ClockModel {
         let t_pred = self.prev_t_est + self.prev_len as f64 * self.ns_per_frame;
         let now_pred = self.prev_now_rel + self.prev_len as f64 * self.ns_per_frame;
         let tol = 0.10 * self.prev_len as f64 * self.nominal_ns_per_frame;
-        let now_jumped = (now_rel - now_pred).abs() > tol;
+        let now_step = now_rel - now_pred;
+        let now_jumped = now_step.abs() > tol;
 
         match leaves {
             None => {
@@ -263,10 +284,12 @@ impl ClockModel {
                 } else {
                     self.extend_current_segment(cur_frame.saturating_add(block_len), end_leaves, block_ns);
                 }
-                self.make_step(t_est, block_len, now, Some(block_ns), true, now, false)
+                self.make_step(t_est, block_len, now, Some(block_ns), true, false, now, false, 0)
             }
             Some(t) if !is_sane(t, now) => {
                 // Impossible timestamps never build a candidate streak; the old timeline continues.
+                // If `t < now` still matches our trusted prediction, the thread woke past its real deadline.
+                let missed_real_deadline = t < now && (self.rel(t) - t_pred).abs() <= tol;
                 self.candidate = None;
                 self.hold_blocks = 0;
                 self.prev_t_est = t_pred;
@@ -275,7 +298,7 @@ impl ClockModel {
                 let end_leaves = t_pred + block_len as f64 * self.ns_per_frame;
                 let card_delay = (t_pred - now_rel).clamp(0.0, MAX_CARD_DELAY_NS as f64);
                 self.extend_current_segment(cur_frame.saturating_add(block_len), end_leaves, card_delay);
-                self.make_step(t_pred, block_len, now, None, false, now, false)
+                self.make_step(t_pred, block_len, now, None, false, missed_real_deadline, now, false, 0)
             }
             Some(t) => {
                 let t_meas = self.rel(t);
@@ -290,9 +313,20 @@ impl ClockModel {
                     let end_leaves = t_est + block_len as f64 * self.ns_per_frame;
                     let est_delay = (t_est - now_rel).max(0.0);
                     self.extend_current_segment(cur_frame.saturating_add(block_len), end_leaves, est_delay);
-                    self.make_step(t_est, block_len, now, Some(t_meas - now_rel), true, now, false)
+                    self.make_step(t_est, block_len, now, Some(t_meas - now_rel), true, true, now, false, 0)
                 } else {
-                    self.handle_outlier(now, now_rel, t_meas, t_pred, cur_frame, block_len, now_jumped)
+                    self.handle_outlier(
+                        now,
+                        now_rel,
+                        now_pred,
+                        now_step,
+                        t_meas,
+                        t_pred,
+                        cur_frame,
+                        block_len,
+                        now_jumped,
+                        prev_block_late,
+                    )
                 }
             }
         }
@@ -303,14 +337,21 @@ impl ClockModel {
         &mut self,
         now: Nanos,
         now_rel: f64,
+        now_pred: f64,
+        now_step: f64,
         t_meas: f64,
         t_pred: f64,
         cur_frame: u64,
         block_len: u64,
         now_jumped: bool,
+        prev_block_late: bool,
     ) -> ClockStep {
         let old_insane = t_pred < now_rel || (t_pred - now_rel) > MAX_CARD_DELAY_NS as f64;
         let prev_seg_snapshot = self.current_segment_snapshot();
+        let leaves_step = t_meas - t_pred;
+        // A pure latency change (e.g. switching headphones) shifts `leaves` without stalling `now`,
+        // so only the forward jump present in both `leaves` and `now` counts as skipped audio.
+        let skipped_ns = if leaves_step > 0.0 && now_step > 0.0 { leaves_step.min(now_step) } else { 0.0 };
 
         if let Some(mut cand) = self.candidate {
             let cand_pred = cand.est_t + cand.last_len as f64 * self.ns_per_frame;
@@ -339,18 +380,34 @@ impl ClockModel {
                         ns_per_frame: self.ns_per_frame,
                         card_delay_ns: est_delay,
                     });
-                    return self.make_step(t_est, block_len, now, Some(t_meas - now_rel), true, cand.first_now, false);
+                    let skipped_blocks =
+                        self.count_skipped_blocks(cand.skipped_ns, cand.first_len, cand.prev_block_late);
+                    return self.make_step(
+                        t_est,
+                        block_len,
+                        now,
+                        Some(t_meas - now_rel),
+                        true,
+                        true,
+                        cand.first_now,
+                        false,
+                        skipped_blocks,
+                    );
                 }
                 cand.hold_presses = cand.hold_presses || old_insane;
                 self.candidate = Some(cand);
             } else {
+                // Keep `prev_block_late` from the start of the disturbance so one slow block isn't double-counted.
                 self.candidate = Some(Candidate {
                     est_t: t_meas,
                     last_len: block_len,
                     streak: 1,
                     first_now: now,
+                    first_len: block_len,
                     prev_segment: prev_seg_snapshot,
                     hold_presses: old_insane || now_jumped,
+                    skipped_ns,
+                    prev_block_late: cand.prev_block_late || prev_block_late,
                 });
             }
         } else {
@@ -359,8 +416,11 @@ impl ClockModel {
                 last_len: block_len,
                 streak: 1,
                 first_now: now,
+                first_len: block_len,
                 prev_segment: prev_seg_snapshot,
                 hold_presses: old_insane || now_jumped,
+                skipped_ns,
+                prev_block_late,
             });
         }
 
@@ -372,14 +432,23 @@ impl ClockModel {
             false
         };
 
-        // Old timeline goes on until 4 blocks agree.
+        // Old timeline goes on until 4 blocks agree; keep `prev_now_rel` on the old clock so a second skip adds cleanly.
         self.prev_t_est = t_pred;
-        self.prev_now_rel = now_rel;
+        self.prev_now_rel = now_pred;
         self.prev_len = block_len;
         let end_leaves = t_pred + block_len as f64 * self.ns_per_frame;
         let card_delay = (t_pred - now_rel).clamp(0.0, MAX_CARD_DELAY_NS as f64);
         self.extend_current_segment(cur_frame.saturating_add(block_len), end_leaves, card_delay);
-        self.make_step(t_pred, block_len, now, None, false, now, hold)
+        self.make_step(t_pred, block_len, now, None, false, false, now, hold, 0)
+    }
+
+    fn count_skipped_blocks(&self, skipped_ns: f64, block_len: u64, prev_block_late: bool) -> u64 {
+        if skipped_ns <= 0.0 || skipped_ns > SLEEP_THRESHOLD_NS || block_len == 0 {
+            return 0;
+        }
+        let unit_ns = block_len as f64 * self.nominal_ns_per_frame;
+        let blocks = (skipped_ns / unit_ns).round() as u64;
+        if prev_block_late { blocks.saturating_sub(1) } else { blocks }
     }
 
     fn current_segment_snapshot(&self) -> Segment {
@@ -439,13 +508,25 @@ impl ClockModel {
         now: Nanos,
         raw_delay_ns: Option<f64>,
         trusted_reading: bool,
+        has_deadline: bool,
         off_start_now: Nanos,
         hold_presses: bool,
+        skipped_blocks: u64,
     ) -> ClockStep {
         let leaves_start = self.to_nanos(t_est_rel);
         let leaves_end = self.to_nanos(t_est_rel + block_len as f64 * self.ns_per_frame);
         let est_delay_ns = (t_est_rel - self.rel(now)).max(0.0);
-        ClockStep { leaves_start, leaves_end, est_delay_ns, raw_delay_ns, trusted_reading, off_start_now, hold_presses }
+        ClockStep {
+            leaves_start,
+            leaves_end,
+            est_delay_ns,
+            raw_delay_ns,
+            trusted_reading,
+            has_deadline,
+            off_start_now,
+            hold_presses,
+            skipped_blocks,
+        }
     }
 
     fn rel(&self, t: Nanos) -> f64 {
