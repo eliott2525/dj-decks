@@ -1,5 +1,7 @@
 //! The path of the hand (rules 56 and 57), straight from the definition.
 
+use deck_core::soft;
+
 /// Where the hand was at each moment, in seconds of music, all touches added up. Time is in output frames.
 #[derive(Debug, Clone)]
 pub struct Path {
@@ -57,37 +59,56 @@ impl Path {
         }
     }
 
-    /// Rule 57: the average of the path over `smooth`, which ended `gap` before output frame `n`. It is the surface under
-    /// the path, one straight piece after the other, divided by the time.
+    /// The straight pieces of the path from `begin` to `end`: from when to when.
+    fn pieces(&self, begin: f64, end: f64) -> impl Iterator<Item = (f64, f64)> {
+        (self.before(begin)..self.points.len())
+            .flat_map(|i| {
+                let (_, leaves, next) = self.piece(i);
+                [(self.points[i].0, leaves), (leaves, next.map_or(f64::INFINITY, |next| next.0))]
+            })
+            .map(move |(from, to)| (from.max(begin), to.min(end)))
+            .filter(|(from, to)| from < to)
+    }
+
+    /// Rule 57: the average of the path over `smooth`, which ended `gap` before output frame `n`. The middle counts most.
     pub fn heard(&self, n: u64) -> f64 {
         let end = n as f64 - self.gap;
         if self.smooth == 0.0 {
             return self.at(end);
         }
         let begin = end - self.smooth;
+        let weight = |time: f64| {
+            let x = (time - begin) / self.smooth;
+            30.0 * x * x * (1.0 - x) * (1.0 - x)
+        };
         // Counted from the first place, so that a hand at rest gives exactly the place where it rests.
         let first = self.at(begin);
-        let mut surface = 0.0;
-        for i in self.before(begin)..self.points.len() {
-            let (_, leaves, next) = self.piece(i);
-            let arrives = next.map_or(f64::INFINITY, |next| next.0);
-            for (from, to) in [(self.points[i].0, leaves), (leaves, arrives)] {
-                let (from, to) = (from.max(begin), to.min(end));
-                if from < to {
-                    // The middle of a straight piece is its average.
-                    surface += (self.at((from + to) / 2.0) - first) * (to - from);
-                }
+        let mut sum = 0.0;
+        for (from, to) in self.pieces(begin, end) {
+            // On a straight piece, the weight times the place is a curve of the fifth degree. Three points, at these
+            // distances from the middle and with these shares, give its exact average (Gauss and Legendre).
+            let (middle, half) = ((from + to) / 2.0, (to - from) / 2.0);
+            for (away, share) in [(-0.6_f64.sqrt(), 5.0 / 18.0), (0.0, 8.0 / 18.0), (0.6_f64.sqrt(), 5.0 / 18.0)] {
+                let time = middle + away * half;
+                sum += share * weight(time) * (self.at(time) - first) * (to - from);
             }
         }
-        first + surface / self.smooth
+        first + sum / self.smooth
     }
 
-    /// How fast [`Path::heard`] moves at output frame `n`, in seconds of music for each output frame.
+    /// How fast [`Path::heard`] moves at output frame `n`, in seconds of music for each output frame: the average of the
+    /// speeds of the straight pieces. The weights from one moment to another add up to the difference of `soft`.
     pub fn speed(&self, n: u64) -> f64 {
         let end = n as f64 - self.gap;
         if self.smooth == 0.0 {
             return self.at(end + 1.0) - self.at(end);
         }
-        (self.at(end) - self.at(end - self.smooth)) / self.smooth
+        let begin = end - self.smooth;
+        self.pieces(begin, end)
+            .map(|(from, to)| {
+                let share = soft((to - begin) / self.smooth) - soft((from - begin) / self.smooth);
+                (self.at(to) - self.at(from)) / (to - from) * share
+            })
+            .sum()
     }
 }

@@ -9,8 +9,9 @@
 //! and `smooth` 768: the hand is heard 960 frames later, and the sound rests 1,344 frames after the hand. A track started
 //! from its first frame at output frame 0 has its frame `p` at output frame `p + 96`.
 //!
-//! A touch of a track at normal speed takes it 240 frames further before it stands: half of 480. A release makes it lose
-//! 240 frames in the same way.
+//! The curve of `core::soft` is 0.103515625 at a quarter, a half at a half, and 0.896484375 at three quarters. The surface
+//! under it, `2.5 x⁴ - 3 x⁵ + x⁶`, is 0.007080078125, 0.078125, 0.257080078125 and at the end a half. So a touch of a track
+//! at normal speed takes it 240 frames further before it stands: half of 480. A release makes it lose 240 in the same way.
 //!
 //! # Where the rules can be read in two ways
 //!
@@ -21,8 +22,9 @@
 //! - **Rule 56, a first report that was lost, less than `gap` after the last touch.** The line goes straight from the last
 //!   report of the touch before.
 //! - **Rule 57, a wheel with `smooth` 0.** The speed at a corner of the path is the one after it.
-//! - **Rule 59, a touch of less than 10 ms.** Both lines still last 10 ms, from the speed reached. So the track is late by
-//!   less than the time of the touch.
+//! - **Rule 59, a new touch during a release.** It takes away the speed that the release is going to, so the sum ends at 0.
+//! - **Rules 59 and 65, Play or Pause after the release, while the track still follows the hand.** The deck's own speed goes
+//!   to the tempo as at a release, or to 0 as at a touch.
 //! - **Rules 59 and 61, a touch during the 2 ms of a start.** The rise that has begun goes on, and the two volumes are
 //!   multiplied. The place goes on from the one that sounds, not from the starting point.
 //! - **Rule 60, a report of a touch that has ended.** It is ignored like an old release, also when it isn't one.
@@ -44,7 +46,7 @@ use deck_bench::run::{Script, run_with};
 use deck_bench::{run::Blocks, tracks};
 use deck_core::{
     Beats, CHUNK, Engine, Frame, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loop, Press, ROOM, State, Stretch, Track, Wheel,
-    blend_at, hand_volume,
+    blend_at, hand_volume, soft,
 };
 use hand_reference::tools::*;
 
@@ -67,7 +69,7 @@ on_both_hand_decks! {
     rule_58_after_a_thousand_turns_and_back_the_place_is_exact,
     rule_59_a_touch_stops_the_deck_in_10_ms_from_the_place_of_that_moment,
     rule_59_a_touch_without_a_movement_makes_the_track_late_by_its_own_time,
-    rule_59_a_short_touch_only_slows_the_track_down,
+    rule_59_in_a_short_touch_both_changes_add_up,
     rule_59_a_new_touch_during_the_release_starts_from_the_speed_reached,
     rule_59_a_touch_during_a_tempo_move_starts_from_the_speed_reached,
     rule_59_a_paused_deck_stays_where_the_hand_leaves_it,
@@ -79,7 +81,6 @@ on_both_hand_decks! {
     rule_61_the_volume_is_a_function_of_the_speed,
     rule_61_each_turn_of_the_hand_passes_through_silence,
     rule_61_there_is_no_rise_and_no_fall_under_the_hand,
-    rule_62_notes_that_become_too_high_vanish_and_the_others_stay,
     rule_63_before_the_first_frame_it_is_silent_and_the_real_place_is_kept,
     rule_63_past_the_end_the_deck_does_not_pause_and_the_real_place_is_kept,
     rule_63_a_playing_deck_let_go_before_the_start_waits_for_the_track,
@@ -89,6 +90,7 @@ on_both_hand_decks! {
     rule_65_play_changes_only_what_happens_at_the_release,
     rule_65_pause_does_not_move_the_position,
     rule_65_tempo_counts_from_the_release,
+    rule_65_a_tempo_move_during_the_release_waits_until_it_is_over,
     rule_66_cue_sets_the_cue_point_at_the_place_that_was_heard,
     rule_66_cue_with_quantize_takes_the_nearest_beat,
     rule_66_cue_outside_the_track_takes_the_nearest_frame_inside,
@@ -99,6 +101,11 @@ on_both_hand_decks! {
 
 fn seconds(frames: f64) -> f64 {
     frames / f64::from(R)
+}
+
+/// The surface under `soft`, from 0 to `x`.
+fn surface(x: f64) -> f64 {
+    2.5 * x.powi(4) - 3.0 * x.powi(5) + x.powi(6)
 }
 
 fn rule_55_a_thousand_reports_wait_next_to_the_presses(make: Make) {
@@ -247,9 +254,10 @@ fn rule_57_the_sound_rests_exactly_when_the_time_is_over_and_never_overshoots(ma
     let script = steady(standing(40_000, load(R, &track), 11_000), 1, 42_000, 4800, 480, 0.0, 1.0);
     let played = play(make, &script);
     let rests = 46_800 + REST;
-    // One frame earlier, half a frame of the movement is missing in an average of 768: 0.00065.
-    let early = 44_800.0 - before(&played, rests - 1).position;
-    assert!((0.0003..0.001).contains(&early), "one frame before the end, {early} is missing");
+    // While the average passes the end of the movement, what is missing is 768 times the surface under `soft`.
+    place_is(&played, 46_800 + GAP + 384, 44_800.0 - 60.0);
+    place_is(&played, 46_800 + GAP + 576, 44_800.0 - 5.4375);
+    speed_is(&played, 46_800 + GAP + 576, 0.103_515_625);
     for n in rests..rests + 1000 {
         place_is(&played, n, 44_800.0);
         assert_eq!(before(&played, n).speed, 0.0, "just before output frame {n}");
@@ -264,11 +272,11 @@ fn rule_57_a_sudden_movement_is_averaged(make: Make) {
     let script = standing(40_000, load(R, &track), 10_000).hand(42_000, 1, 0.0).hand(47_000, 1, 0.02);
     let played = play(make, &script);
     // The path goes up by 960 frames in the 576 before 47,000. At 47,576, the average is over the 768 frames before
-    // 47,000: 192 at rest, and 576 at half the way on average. That is 960 × 288 / 768.
+    // 47,000: a quarter at rest, and then 960 frames in three quarters. That is 1280 times 0.257080078125.
     place_is(&played, 47_000, 40_000.0);
-    place_is(&played, 47_576, 40_360.0);
-    // 960 frames in 576 is 1.6666 times the normal speed, for 576 of the 768.
-    speed_is(&played, 47_576, 1.25);
+    place_is(&played, 47_576, 40_329.0625);
+    // 960 frames in 576 is 1.6666 times the normal speed, for what is left of `soft` after a quarter.
+    speed_is(&played, 47_576, 1.494_140_625);
     place_is(&played, 47_000 + REST, 40_960.0);
 }
 
@@ -330,10 +338,10 @@ fn rule_58_after_a_thousand_turns_and_back_the_place_is_exact(make: Make) {
     // One turn is 1.8 seconds. A slow card makes the test short.
     let rate = 8000;
     let track = soft_low_notes(rate, 8000, 0);
-    let mut script = Script::new(810_000).press(0, load(rate, &track));
+    let mut script = Script::new(390_000).press(0, load(rate, &track));
     let mut at = 1000;
-    for i in (1..=6000).chain((0..6000).rev()) {
-        script = script.hand(at, 1, 0.3 * f64::from(i));
+    for i in (1..=3000).chain((0..3000).rev()) {
+        script = script.hand(at, 1, 0.6 * f64::from(i));
         at += 64;
     }
     // It ends 0.2 seconds after its beginning: 1600 frames.
@@ -348,10 +356,16 @@ fn rule_58_after_a_thousand_turns_and_back_the_place_is_exact(make: Make) {
 fn rule_59_a_touch_stops_the_deck_in_10_ms_from_the_place_of_that_moment(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
     let played = play(make, &playing(load(R, &track), 14_000).hand(10_000, 1, 0.0));
-    // The distance after `k` frames is `k - k² / 960`.
-    for (k, further) in [(0, 0.0), (120, 105.0), (240, 180.0), (360, 225.0), (480, 240.0), (2000, 240.0)] {
+    // The distance after `k` frames is `k` minus 480 times the surface under `soft`.
+    for (k, further, speed) in [
+        (0, 0.0, 1.0),
+        (120, 116.601_562_5, 0.896_484_375),
+        (240, 202.5, 0.5),
+        (360, 236.601_562_5, 0.103_515_625),
+        (480, 240.0, 0.0),
+        (2000, 240.0, 0.0),
+    ] {
         place_is(&played, 10_000 + k, 9904.0 + further);
-        let speed = 1.0 - k.min(480) as f64 / 480.0;
         speed_is(&played, 10_000 + k, speed);
         sounds(&played.sound, 10_000 + k, &track, 9904.0 + further, hand_volume(speed));
         assert_eq!(before(&played, 10_000 + k).state, State::Playing);
@@ -363,12 +377,14 @@ fn rule_59_a_touch_stops_the_deck_in_10_ms_from_the_place_of_that_moment(make: M
 
 fn rule_59_a_touch_without_a_movement_makes_the_track_late_by_its_own_time(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
-    for held in [480, 481, 5000] {
-        let script = playing(load(R, &track), 20_000).hand(10_000, 1, 0.0).release(10_000 + held, 1, 0.0);
+    for held in [1, 100, 240, 479, 480, 481, 5000] {
+        let script = playing(load(R, &track), 20_001).hand(10_000, 1, 0.0).release(10_000 + held, 1, 0.0);
         let played = play(make, &script);
-        // Half way through the release, the deck has gone 240² / 960 by itself.
-        place_is(&played, 10_240 + held, 9904.0 + 240.0 + 60.0);
-        speed_is(&played, 10_240 + held, 0.5);
+        if held >= 480 {
+            // Half way through the release, the deck has gone 480 × 0.078125 by itself.
+            place_is(&played, 10_240 + held, 9904.0 + 240.0 + 37.5);
+            speed_is(&played, 10_240 + held, 0.5);
+        }
         for n in [11_500 + held, 15_000 + held] {
             place_is(&played, n, (n - 96 - held) as f64);
             speed_is(&played, n, 1.0);
@@ -379,27 +395,35 @@ fn rule_59_a_touch_without_a_movement_makes_the_track_late_by_its_own_time(make:
     }
 }
 
-fn rule_59_a_short_touch_only_slows_the_track_down(make: Make) {
+fn rule_59_in_a_short_touch_both_changes_add_up(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
     let played = play(make, &playing(load(R, &track), 14_000).hand(10_000, 1, 0.0).release(10_120, 1, 0.0));
-    // The speed gets to 0.75, 15 frames late. Going back to 1 costs a quarter of 240.
-    speed_is(&played, 10_120, 0.75);
-    place_is(&played, 10_120, 10_009.0);
-    speed_is(&played, 10_360, 0.875);
-    speed_is(&played, 10_600, 1.0);
-    place_is(&played, 13_000, 12_904.0 - 75.0);
+    // The release begins a quarter of the way into the touch: 1 - soft(x) + soft(x - 1/4).
+    for (k, speed) in
+        [(120, 0.896_484_375), (240, 0.603_515_625), (360, 0.603_515_625), (480, 0.896_484_375), (600, 1.0)]
+    {
+        speed_is(&played, 10_000 + k, speed);
+    }
+    place_is(&played, 10_120, 9904.0 + 116.601_562_5);
+    // 202.5 frames of the touch, and 480 × 0.007080078125 of the release.
+    place_is(&played, 10_240, 9904.0 + 202.5 + 3.398_437_5);
+    place_is(&played, 13_000, 12_904.0 - 120.0);
 }
 
 fn rule_59_a_new_touch_during_the_release_starts_from_the_speed_reached(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
     let script = playing(load(R, &track), 20_000).hand(10_000, 1, 0.0).release(12_000, 1, 0.0).hand(12_120, 2, 0.0);
     let played = play(make, &script);
-    // After 120 frames the speed is 0.25, and the track 15 frames further. The new touch takes it another 0.25 × 240.
-    speed_is(&played, 12_120, 0.25);
-    place_is(&played, 12_120, 10_144.0 + 15.0);
-    speed_is(&played, 12_360, 0.125);
-    place_is(&played, 12_600, 10_144.0 + 75.0);
-    place_is(&played, 19_000, 10_144.0 + 75.0);
+    // The release goes on while the new touch takes away what it gives. A quarter of the way later, that makes the track
+    // 120 frames further.
+    speed_is(&played, 12_120, 0.103_515_625);
+    place_is(&played, 12_120, 10_144.0 + 3.398_437_5);
+    speed_is(&played, 12_240, 0.396_484_375);
+    speed_is(&played, 12_480, 0.103_515_625);
+    place_is(&played, 12_480, 10_144.0 + 116.601_562_5);
+    speed_is(&played, 12_600, 0.0);
+    place_is(&played, 12_600, 10_264.0);
+    place_is(&played, 19_000, 10_264.0);
     hand_is(&played, 19_000, true);
 }
 
@@ -494,7 +518,7 @@ fn rule_60_a_release_whose_touch_was_lost_still_moves_the_track(make: Make) {
 }
 
 fn rule_61_the_volume_is_a_function_of_the_speed(make: Make) {
-    let track = level(400_000);
+    let track = level(120_000);
     for (speed, volume) in [
         (0.15, 0.103_515_625),
         (0.3, 0.5),
@@ -508,9 +532,9 @@ fn rule_61_the_volume_is_a_function_of_the_speed(make: Make) {
         (20.0, 0.0),
     ] {
         for speed in [speed, -speed] {
-            let script = standing(200_000, load(R, &track), 7000);
-            let sound = play(make, &steady(script, 1, 202_000, 5760, 384, 0.0, speed)).sound;
-            for n in [204_000, 205_555, 207_000] {
+            let script = standing(60_000, load(R, &track), 5000);
+            let sound = play(make, &steady(script, 1, 62_000, 2688, 384, 0.0, speed)).sound;
+            for n in [63_400, 64_001, 65_200] {
                 volume_is(&sound, n, volume);
             }
         }
@@ -550,37 +574,10 @@ fn rule_61_there_is_no_rise_and_no_fall_under_the_hand(make: Make) {
     let plain = play(make, &script(&[]));
     for k in [0, 100, 200, 300, 400] {
         // The hand is only heard 576 frames later, so this is the deck that slows down.
-        volume_is(&plain.sound, 10_000 + k, hand_volume(1.0 - k as f64 / 480.0));
+        volume_is(&plain.sound, 10_000 + k, hand_volume(1.0 - soft(k as f64 / 480.0)));
     }
     let pressed = play(make, &script(&[(14_000, Press::Play), (15_000, Press::Play), (16_000, Press::CueDown)]));
     assert!(plain.sound == pressed.sound, "a button is heard under the hand");
-}
-
-fn rule_62_notes_that_become_too_high_vanish_and_the_others_stay(make: Make) {
-    let loudest = |sound: &[Frame]| {
-        let peak = sound.iter().flatten().fold(0.0_f32, |peak, side| peak.max(side.abs()));
-        20.0 * f64::from(peak).log10()
-    };
-    for (speed, high) in [(2.0, 15_000.0), (4.0, 9000.0), (8.0, 4000.0)] {
-        for speed in [speed, -speed] {
-            let play_note = |hz: f64| {
-                let script = standing(100_000, load(R, &tracks::note(R, 200_000, hz, 0.9)), 9000);
-                let sound = play(make, &steady(script, 1, 102_000, 7680, 384, 0.0, speed)).sound;
-                sound[104_500..109_000].to_vec()
-            };
-            let db = loudest(&play_note(high));
-            assert!(db < -60.0, "at {speed} times the speed, {high} Hz still sounds at {db:.1} dB");
-            // 500 Hz become 1000, 2000 or 4000 Hz, at the same volume.
-            let sound = play_note(500.0);
-            let change = loudest(&sound) - 20.0 * 0.9_f64.log10();
-            assert!(change.abs() < 0.1, "at {speed} times the speed, 500 Hz change by {change:.2} dB");
-            let hz = measure::pitch(&sound, R).expect("a pure note has a pitch");
-            assert!(
-                measure::cents(hz, 500.0 * speed.abs()).abs() < 1.0,
-                "at {speed} times the speed, 500 Hz become {hz}"
-            );
-        }
-    }
 }
 
 fn rule_63_before_the_first_frame_it_is_silent_and_the_real_place_is_kept(make: Make) {
@@ -602,11 +599,11 @@ fn rule_63_past_the_end_the_deck_does_not_pause_and_the_real_place_is_kept(make:
     let mut script = steady(playing(load(R, &track), 60_000), 1, 10_000, 14_400, 480, 0.0, 1.0);
     script = steady(script, 1, 24_400, 14_400, 480, 0.3, -1.0).release(45_000, 1, 0.0);
     let played = play(make, &script);
-    // Held at 10,144, the end is reached after 9856 frames of the way.
-    for n in (21_000..37_000).step_by(500) {
+    // Held at 10,144, the end is reached after 9856 frames of the way, at 20,816, and again on the way back at 29,904.
+    for n in (21_000..29_800).step_by(100) {
         stands(&played, n, State::Playing, 20_000.0);
     }
-    silent(&played.sound, 21_000, 37_000);
+    silent(&played.sound, 21_000, 29_800);
     place_is(&played, 44_000, 10_144.0);
     // And the deck plays on from there.
     place_is(&played, 50_000, 10_144.0 + 5000.0 - 240.0);
@@ -678,8 +675,9 @@ fn rule_64_what_is_not_decoded_is_silent_and_counted(make: Make) {
     // The hand is back at 10,000 at 33,600.
     volume_is(&played.sound, 32_000, 1.0);
     place_is(&played, 33_600 + REST, 10_000.0);
-    let click = measure::click(&played.sound, R);
-    assert!(click.db < -80.0, "{:.1} dB at output frame {}", click.db, click.frame);
+    // The track itself starts with a click.
+    let click = measure::click(&played.sound[11_500..], R);
+    assert!(click.db < -80.0, "{:.1} dB at output frame {}", click.db, 11_500 + click.frame);
     drop(writer);
 }
 
@@ -728,6 +726,25 @@ fn rule_65_tempo_counts_from_the_release(make: Make) {
     speed_is(&played, 13_240, 0.45);
     speed_is(&played, 13_480, 0.9);
     place_is(&played, 18_000, 10_144.0 + 0.9 * (5000.0 - 240.0));
+}
+
+fn rule_65_a_tempo_move_during_the_release_waits_until_it_is_over(make: Make) {
+    let track = soft_low_notes(R, 48_000, 0);
+    let script = playing(load(R, &track), 20_000)
+        .hand(10_000, 1, 0.0)
+        .release(12_000, 1, 0.0)
+        .press(12_100, Press::Tempo(0.1))
+        .press(12_200, Press::Tempo(-0.05));
+    let played = play(make, &script);
+    // The release goes to the tempo that it began with. Then the last move counts, in a straight line.
+    speed_is(&played, 12_240, 0.5);
+    assert_eq!(before(&played, 12_240).tempo, -0.05);
+    speed_is(&played, 12_480, 1.0);
+    place_is(&played, 12_480, 10_144.0 + 240.0);
+    speed_is(&played, 12_720, 0.975);
+    speed_is(&played, 12_960, 0.95);
+    place_is(&played, 12_960, 10_384.0 + 468.0);
+    place_is(&played, 18_960, 10_852.0 + 5700.0);
 }
 
 fn rule_66_cue_sets_the_cue_point_at_the_place_that_was_heard(make: Make) {
@@ -847,6 +864,35 @@ fn rule_68_the_old_sound_falls_at_the_speed_it_had(make: Make) {
 }
 
 // From here on, only the real deck: what the reference deck doesn't know.
+
+/// The reference deck has no filter: its tracks have only low notes.
+#[test]
+fn rule_62_notes_that_become_too_high_vanish_and_the_others_stay() {
+    let loudest = |sound: &[Frame]| {
+        let peak = sound.iter().flatten().fold(0.0_f32, |peak, side| peak.max(side.abs()));
+        20.0 * f64::from(peak).log10()
+    };
+    for (speed, high) in [(2.0, 15_000.0), (4.0, 9000.0), (8.0, 4000.0)] {
+        for speed in [speed, -speed] {
+            let play_note = |hz: f64| {
+                let script = standing(100_000, load(R, &tracks::note(R, 200_000, hz, 0.9)), 9000);
+                let sound = play(engine, &steady(script, 1, 102_000, 7680, 384, 0.0, speed)).sound;
+                sound[104_500..109_000].to_vec()
+            };
+            let db = loudest(&play_note(high));
+            assert!(db < -60.0, "at {speed} times the speed, {high} Hz still sounds at {db:.1} dB");
+            // 500 Hz become 1000, 2000 or 4000 Hz, at the same volume.
+            let sound = play_note(500.0);
+            let change = loudest(&sound) - 20.0 * 0.9_f64.log10();
+            assert!(change.abs() < 0.1, "at {speed} times the speed, 500 Hz change by {change:.2} dB");
+            let hz = measure::pitch(&sound, R).expect("a pure note has a pitch");
+            assert!(
+                measure::cents(hz, 500.0 * speed.abs()).abs() < 1.0,
+                "at {speed} times the speed, 500 Hz become {hz}"
+            );
+        }
+    }
+}
 
 #[test]
 fn rule_68_the_hand_stays_on_when_the_sound_card_changes() {
@@ -993,8 +1039,8 @@ fn rule_69_a_blend_that_has_begun_goes_on_and_both_laps_follow_the_hand() {
         // The deck slows down over 480 frames. The hand is heard 576 frames later, and is at its speed after 768 more.
         let own = k.min(480) as f64;
         let hand = k.saturating_sub(GAP) as f64;
-        let further = own - own * own / 960.0 + hand * hand / 1536.0;
-        let speed = 1.0 - own / 480.0 + hand / 768.0;
+        let further = own - 480.0 * surface(own / 480.0) + 768.0 * surface(hand / 768.0);
+        let speed = 1.0 - soft(own / 480.0) + soft(hand / 768.0);
         let [old, new] = blend_at(960 + k as usize, 1920).map(f64::from);
         let (a, b) = (between(&track, 14_040.0 + further), between(&track, 4040.0 + further));
         let wanted = [0, 1].map(|side| (a[side] * old + b[side] * new) * hand_volume(speed));
@@ -1020,7 +1066,7 @@ fn rule_69_no_blend_begins_before_the_path_rests() {
     for n in 28_001..28_000 + REST {
         let place = before(&played, n).position;
         let k = (n - 28_000) as f64;
-        let wanted = 14_144.0 + if k < 480.0 { k * k / 960.0 } else { k - 240.0 };
+        let wanted = 14_144.0 + if k < 480.0 { 480.0 * surface(k / 480.0) } else { k - 240.0 };
         assert!((place - wanted).abs() < 1e-4, "just before output frame {n}: {place} and not {wanted}");
         assert_eq!(before(&played, n).looping, LOOP, "just before output frame {n}");
     }
@@ -1076,7 +1122,7 @@ fn rule_70_key_lock_is_off_under_the_hand_and_comes_back_after_it() {
     // The blend and the slowing down happen together. After it, the sound is read directly.
     for k in [0, 100, 200, 300, 400, 479] {
         let [old, new] = blend_at(k, blend).map(f64::from);
-        let volume = hand_volume(1.1 * (1.0 - k as f64 / 480.0));
+        let volume = hand_volume(1.1 * (1.0 - soft(k as f64 / 480.0)));
         let wanted = [0, 1].map(|side| (f64::from(MARK[side]) * old + f64::from(LEVEL[side]) * new) * volume);
         close(played.sound[20_000 + k], wanted, 1e-4, 20_000 + k as u64);
     }

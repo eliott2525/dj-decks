@@ -1,7 +1,7 @@
 use super::path::Path;
 use deck_core::{
     Deck, Frame, GONE_MAX, HAND_ROOM, HEARD_MAX, Hand, Loaded, Press, RELEASE_MS, ROOM, SILENCE, START_MS, STOP_MS,
-    Stamped, State, Status, TEMPO_MAX, TEMPO_MS, TOUCH_MS, Track, Wheel, frames_in, hand_volume, rise,
+    Stamped, State, Status, TEMPO_MAX, TEMPO_MS, TOUCH_MS, Track, Wheel, frames_in, hand_volume, rise, soft,
 };
 use std::collections::VecDeque;
 
@@ -132,9 +132,9 @@ impl Place {
     ];
 }
 
-/// The deck's own speed: a straight line from one speed to another (rules 41 and 59).
+/// The deck's own speed without a hand: a straight line from one speed to another (rule 41).
 #[derive(Debug, Clone, Copy)]
-struct Own {
+struct Line {
     at: u64,
     from: f64,
     to: f64,
@@ -143,9 +143,9 @@ struct Own {
     gone: f64,
 }
 
-impl Own {
-    fn steady(at: u64, speed: f64) -> Own {
-        Own { at, from: speed, to: speed, over: 1, gone: 0.0 }
+impl Line {
+    fn steady(at: u64, speed: f64) -> Line {
+        Line { at, from: speed, to: speed, over: 1, gone: 0.0 }
     }
 
     fn speed(&self, n: u64) -> f64 {
@@ -165,8 +165,38 @@ impl Own {
     }
 
     /// From the speed reached to another one.
-    fn turn(&self, at: u64, to: f64, over: u64) -> Own {
-        Own { at, from: self.speed(at), to, over, gone: self.gone(at) }
+    fn turn(&self, at: u64, to: f64, over: u64) -> Line {
+        Line { at, from: self.speed(at), to, over, gone: self.gone(at) }
+    }
+}
+
+/// A touch or a release (rule 59): the speed changes by `change` along `core::soft`, from `at` on for `over` frames.
+#[derive(Debug, Clone, Copy)]
+struct Change {
+    at: u64,
+    change: f64,
+    over: u64,
+}
+
+impl Change {
+    fn part(&self, n: u64) -> f64 {
+        (n - self.at) as f64 / self.over as f64
+    }
+
+    fn speed(&self, n: u64) -> f64 {
+        self.change * soft(self.part(n))
+    }
+
+    /// The surface under `soft`: `10 x³ - 15 x⁴ + 6 x⁵` gives `2.5 x⁴ - 3 x⁵ + x⁶`, which is a half at 1.
+    fn gone(&self, n: u64) -> f64 {
+        let x = self.part(n);
+        let inside = x.min(1.0);
+        let surface = inside.powi(4) * (2.5 + inside * (inside - 3.0)) + (x - inside);
+        self.change * surface * self.over as f64
+    }
+
+    fn is_over(&self, n: u64) -> bool {
+        n >= self.at + self.over
     }
 }
 
@@ -177,7 +207,7 @@ struct Fall {
     at: u64,
     /// The place at `at`, and how the deck moved from there.
     place: f64,
-    own: Own,
+    line: Line,
     /// The volume it had besides its rise and falls.
     loud: f64,
     rise_at: u64,
@@ -205,7 +235,9 @@ pub struct HandDeck {
     state: State,
     /// Rule 58: the place is `anchor`, plus what the deck has played by itself, plus what the path has gone since `way`.
     anchor: f64,
-    own: Own,
+    line: Line,
+    /// The touches and releases that aren't over yet. While there is one, `line` is steady.
+    changes: Vec<Change>,
     path: Path,
     way: f64,
     wheel: Wheel,
@@ -297,7 +329,8 @@ impl HandDeck {
             falls: Vec::with_capacity(TRACKS),
             state: State::Empty,
             anchor: 0.0,
-            own: Own::steady(0, 0.0),
+            line: Line::steady(0, 0.0),
+            changes: Vec::with_capacity(TRACKS),
             path: Path::new(0.0, 0.0, REPORTS),
             way: 0.0,
             wheel: Wheel::TRACKPAD,
@@ -388,6 +421,45 @@ impl HandDeck {
         if self.plays() { 1.0 + self.tempo } else { 0.0 }
     }
 
+    /// The deck's own speed at output frame `n`, from now on. Rule 59: the changes add up.
+    fn own_speed(&self, n: u64) -> f64 {
+        self.line.speed(n) + self.changes.iter().map(|change| change.speed(n)).sum::<f64>()
+    }
+
+    /// How far the deck has gone by itself since `anchor`, in output frames at normal speed.
+    fn own_gone(&self, n: u64) -> f64 {
+        self.line.gone(n) + self.changes.iter().map(|change| change.gone(n)).sum::<f64>()
+    }
+
+    /// The own speed of the deck begins to go to `to`, along the curve of rule 59. What hasn't finished goes on.
+    fn change_to(&mut self, to: f64, over: u64) {
+        let now = self.frame;
+        if self.line.moves(now) {
+            // The speed reached by a move of the tempo counts, and the rest of the move waits.
+            self.line = self.line.turn(now, self.line.speed(now), 1);
+        }
+        let going_to = self.line.to + self.changes.iter().map(|change| change.change).sum::<f64>();
+        if to != going_to {
+            self.changes.push(Change { at: now, change: to - going_to, over });
+        }
+    }
+
+    /// A change that is over becomes a part of the line.
+    fn finish_changes(&mut self) {
+        let now = self.frame;
+        while let Some(i) = self.changes.iter().position(|change| change.is_over(now)) {
+            let done = self.changes.remove(i);
+            let mut speed = self.line.to + done.change;
+            // So that calculating with fractions doesn't leave a hundredth of a billionth of a speed.
+            if (speed - self.wanted()).abs() < 1e-12 {
+                speed = self.wanted();
+            } else if speed.abs() < 1e-12 {
+                speed = 0.0;
+            }
+            self.line = Line { gone: self.line.gone(now) + done.gone(now), ..Line::steady(now, speed) };
+        }
+    }
+
     /// Rule 57: how far the averaged path has gone at output frame `n`.
     fn way_at(&self, n: u64) -> f64 {
         match self.mistake {
@@ -399,7 +471,7 @@ impl HandDeck {
 
     /// Rule 58: the real place at output frame `n`, from now on. It can be outside the track.
     fn place(&self, n: u64) -> f64 {
-        let own = self.own.gone(n) * self.file() / f64::from(self.rate);
+        let own = self.own_gone(n) * self.file() / f64::from(self.rate);
         let hand = if self.following.is_some() { self.way_at(n) - self.way } else { 0.0 };
         let place = self.anchor + own + hand * self.file();
         match self.len {
@@ -410,7 +482,7 @@ impl HandDeck {
 
     /// How fast the track moves at output frame `n`. 1 is normal speed.
     fn speed(&self, n: u64) -> f64 {
-        if self.following.is_some() { self.own.speed(n) + self.hand_speed(n) } else { self.own.speed(n) }
+        if self.following.is_some() { self.own_speed(n) + self.hand_speed(n) } else { self.own_speed(n) }
     }
 
     fn hand_speed(&self, n: u64) -> f64 {
@@ -420,7 +492,8 @@ impl HandDeck {
     /// The deck stands or starts at `place` now, and moves by itself at `speed`.
     fn put(&mut self, place: f64, speed: f64) {
         self.anchor = place;
-        self.own = Own::steady(self.frame, speed);
+        self.line = Line::steady(self.frame, speed);
+        self.changes.clear();
         self.way = self.path.last();
         self.following = None;
         self.waits = false;
@@ -470,7 +543,7 @@ impl HandDeck {
         let speed = 1.0 + self.tempo;
         self.full = now + self.ms(START_MS);
         self.waits = false;
-        self.own = Own::steady(now, speed);
+        self.line = Line::steady(now, speed);
         // Rule 42: rule 4 holds with each step multiplied by the speed.
         self.anchor = self.from - self.ms(START_MS) as f64 * speed * self.file() / f64::from(self.rate);
         self.rise_at = Some(now);
@@ -495,20 +568,20 @@ impl HandDeck {
     fn fall(&mut self) {
         let now = self.frame;
         let place = self.place(now);
-        let (own, loud) = if self.following.is_some() {
+        let (line, loud) = if self.following.is_some() {
             // Rule 68: at the speed it had. There is no rise under the hand, but one that had begun goes on.
             let speed = self.speed(now);
-            (Own::steady(now, speed), hand_volume(speed) * self.decoded_volume(place))
+            (Line::steady(now, speed), hand_volume(speed) * self.decoded_volume(place))
         } else if self.waits || self.rise_at.is_none() {
             return;
         } else {
-            (Own { gone: 0.0, ..self.own.turn(now, self.own.to, self.own_left()) }, 1.0)
+            (self.line_from_here(), 1.0)
         };
         let fall = Fall {
             track: self.tracks.len() - 1,
             at: now,
             place,
-            own,
+            line,
             loud,
             rise_at: self.rise_at.unwrap_or(0),
             runs_out: self.runs_out,
@@ -519,9 +592,10 @@ impl HandDeck {
         self.falls.push(fall);
     }
 
-    /// The output frames until the deck's own speed has arrived.
-    fn own_left(&self) -> u64 {
-        (self.own.at + self.own.over).saturating_sub(self.frame).max(1)
+    /// The line that the deck is on, counted from now.
+    fn line_from_here(&self) -> Line {
+        let left = (self.line.at + self.line.over).saturating_sub(self.frame).max(1);
+        Line { gone: 0.0, ..self.line.turn(self.frame, self.line.to, left) }
     }
 
     /// The place that was heard at output frame `heard` (rules 10 and 66).
@@ -676,13 +750,23 @@ impl HandDeck {
         self.tempo = to.clamp(-TEMPO_MAX, TEMPO_MAX);
         if self.following.is_some() {
             self.note(Place::TempoUnderHand);
-            // Rule 65: under the hand it counts from the release.
-            self.retarget();
-        } else if self.plays() && !self.waits && self.frame >= self.full {
-            // Rule 41. Rule 42: a move during a start waits until it is over.
-            self.own = self.own.turn(self.frame, self.wanted(), self.ms(TEMPO_MS));
-            self.fresh = false;
         }
+        if self.tempo_is_free() {
+            self.turn_to_tempo();
+        }
+    }
+
+    /// Whether a move of the tempo counts now. Rule 42: during a start it waits until that is over. Rule 65: under the
+    /// hand it waits for the release, and during the 10 ms of a release until they are over.
+    fn tempo_is_free(&self) -> bool {
+        let held = matches!(self.following, Some(Following { released: None }));
+        self.plays() && !self.waits && self.frame >= self.full && !held && self.changes.is_empty()
+    }
+
+    /// Rule 41.
+    fn turn_to_tempo(&mut self) {
+        self.line = self.line.turn(self.frame, self.wanted(), self.ms(TEMPO_MS));
+        self.fresh = false;
     }
 
     /// Rule 59: after the release, the deck's own speed goes to the tempo, or to 0 when it doesn't play. Under the hand
@@ -690,7 +774,7 @@ impl HandDeck {
     fn retarget(&mut self) {
         let Some(Following { released: Some(_) }) = self.following else { return };
         let over = if self.has(Mistake::ReleaseJumps) { 1 } else { self.ms(RELEASE_MS) };
-        self.own = self.own.turn(self.frame, self.wanted(), over);
+        self.change_to(self.wanted(), over);
     }
 
     fn load(&mut self, loaded: Loaded) {
@@ -772,11 +856,11 @@ impl HandDeck {
         if !self.falls.is_empty() {
             self.note(Place::TouchDuringFall);
         }
-        if self.own.moves(now) {
-            self.note(match self.following {
-                None => Place::TouchDuringTempoMove,
-                Some(_) => Place::TouchDuringRelease,
-            });
+        if self.line.moves(now) {
+            self.note(Place::TouchDuringTempoMove);
+        }
+        if !self.changes.is_empty() {
+            self.note(Place::TouchDuringRelease);
         }
         if self.at_end() {
             self.note(Place::TouchPastEnd);
@@ -802,7 +886,7 @@ impl HandDeck {
         }
         self.ended = None;
         self.following = Some(Following { released: None });
-        self.own = self.own.turn(now, 0.0, self.ms(TOUCH_MS));
+        self.change_to(0.0, self.ms(TOUCH_MS));
     }
 
     fn let_go(&mut self) {
@@ -821,18 +905,18 @@ impl HandDeck {
     fn rests(&self) -> bool {
         let Some(Following { released: Some(released) }) = self.following else { return false };
         let path = (self.path.gap + self.path.smooth).ceil() as u64;
-        let own = if self.plays() || self.own.moves(self.frame) { self.ms(RELEASE_MS) } else { 0 };
-        self.frame >= released + path.max(own) && (self.plays() || !self.own.moves(self.frame))
+        self.frame >= released + path && self.changes.is_empty()
     }
 
     /// What happens by itself, before output frame `frame`.
     fn settle(&mut self) {
         let now = self.frame;
+        self.finish_changes();
         if self.rests() {
             let place = self.place(now);
             if self.plays() {
                 // The deck goes on by itself from here, with the speed that it has.
-                self.own = Own { gone: 0.0, ..self.own.turn(now, self.own.to, self.own_left()) };
+                self.line = self.line_from_here();
                 self.anchor = place;
                 self.following = None;
                 // Rule 24: in a hole, the sound comes back as after any hole.
@@ -884,10 +968,9 @@ impl HandDeck {
                 self.missing += 1;
             }
         }
-        // Rule 42: the last move made during a start counts when it is over.
-        if self.plays() && self.following.is_none() && self.frame == self.full && self.own.to != self.wanted() {
-            self.own = self.own.turn(self.frame, self.wanted(), self.ms(TEMPO_MS));
-            self.fresh = false;
+        // Rules 42 and 65: of the moves that waited, the last one counts.
+        if self.tempo_is_free() && self.line.to != self.wanted() {
+            self.turn_to_tempo();
         }
         self.follow_decoder();
     }
@@ -916,7 +999,7 @@ impl HandDeck {
             }
         } else if self.runs_out.is_none()
             && self.len.is_none()
-            && place + self.own.speed(now) * STOP_MS * self.file() / 1000.0 >= self.decoded as f64
+            && place + self.own_speed(now) * STOP_MS * self.file() / 1000.0 >= self.decoded as f64
         {
             self.runs_out = Some(now);
         }
@@ -979,7 +1062,7 @@ impl HandDeck {
                 * self.fallen(fall.at, n)
                 * fall.runs_out.map_or(1.0, |at| self.fallen(at, n));
             let file = self.tracks[fall.track].as_ref().map_or(1, |loaded| loaded.track.rate());
-            add(fall.track, fall.place + fall.own.gone(n) * f64::from(file) / f64::from(self.rate), volume);
+            add(fall.track, fall.place + fall.line.gone(n) * f64::from(file) / f64::from(self.rate), volume);
         }
         sum.map(|side| side as f32)
     }
@@ -1037,7 +1120,7 @@ impl HandDeck {
     }
 
     fn speed_before(&self, n: u64) -> f64 {
-        if n > self.own.at { self.speed(n - 1) } else { 0.0 }
+        if n > self.line.at && self.changes.iter().all(|change| n > change.at) { self.speed(n - 1) } else { 0.0 }
     }
 }
 
