@@ -1,1 +1,21 @@
-{}
+{
+  "beat_ms": 0.0,
+  "click_db": -115.2,
+  "cpu": "Intel(R) Core(TM) i5-10505 CPU @ 3.20GHz",
+  "cue_attack_db": -104.8,
+  "exact_wrong": 0.0,
+  "false_notes_db": -102.3,
+  "high_notes_db": 0.0,
+  "level_db": 0.0,
+  "memory_mb": 1.88,
+  "noise_db": -118.4,
+  "pitch_cents": 0.0,
+  "pos_frames": 0.0,
+  "press_max_ms": 2.0,
+  "press_min_ms": 1.995,
+  "shape_db": -110.6,
+  "slow_pct": 2.09,
+  "slow_us": 121.5,
+  "speed_pct": 0.0,
+  "ten_min_wrong": 0.0
+}
