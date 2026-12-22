@@ -54,7 +54,7 @@ pub(crate) struct Fall {
     /// When `Some((start_frame, len))`, the voice falls with `blend_at(frame - start_frame, len)[0]` instead of the
     /// 10 ms stop curve (rule 29 when a way back lands past the end of the track).
     pub blend_fall: Option<(u64, usize)>,
-    pub rise_at: u64,
+    pub rise_at: Option<u64>,
     pub underrun_fall: Option<u64>,
     pub stop_at: Option<u64>,
     /// The first output frame without sound.
@@ -367,7 +367,10 @@ impl Falls {
             curve.get(from.saturating_add(i)).copied().unwrap_or(1.0)
         };
         for (i, sample) in buf.iter_mut().enumerate() {
-            let mut gain = fall.gain * at(ctx.rise_start, fall.rise_at, i);
+            let mut gain = fall.gain;
+            if let Some(rise_at) = fall.rise_at {
+                gain *= at(ctx.rise_start, rise_at, i);
+            }
             if let Some(stop_at) = fall.stop_at {
                 gain *= 1.0 - at(ctx.rise_stop, stop_at, i);
             }

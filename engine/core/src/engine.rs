@@ -652,7 +652,7 @@ impl Engine {
                                     .frame
                                     .saturating_sub(self.max_heard_frames)
                                     .max(self.rate_change_frame)
-                                    .max(head.start_at().saturating_add(self.start_frames))
+                                    .max(head.start_heard_at)
                                     .max(head.voice_since)
                                     .min(self.frame);
                                 let mut lo = min_f;
@@ -693,17 +693,20 @@ impl Engine {
         self.ended_while_playing = ended;
     }
 
-    /// Computes the paused position for rule 10.
-    fn pause_position_at(&self, heard: u64, head: Playhead, len: Option<u64>) -> u64 {
-        let start_heard_at = head.start_at().saturating_add(self.start_frames);
-        let raw = if heard < start_heard_at {
+    /// Raw heard position for rules 10 and 13.
+    fn raw_pause_position_at(&self, heard: u64, head: Playhead) -> f64 {
+        if heard < head.start_heard_at {
             head.start_pos()
         } else if heard == self.frame {
             self.current_position()
         } else {
             self.history.get(heard).pos
-        };
-        round_pause_pos(raw, len)
+        }
+    }
+
+    /// Computes the paused position for rule 10.
+    fn pause_position_at(&self, heard: u64, head: Playhead, len: Option<u64>) -> u64 {
+        round_pause_pos(self.raw_pause_position_at(heard, head), len)
     }
 
     /// Track frame heard at `heard` while `Playing` or `Previewing` (rules 10, 27, 28).
@@ -795,7 +798,7 @@ impl Engine {
             weight,
             gain: 1.0,
             blend_fall: None,
-            rise_at,
+            rise_at: Some(rise_at),
             underrun_fall,
             stop_at: Some(self.frame),
             end,
@@ -854,7 +857,7 @@ impl Engine {
             weight,
             gain: 1.0,
             blend_fall,
-            rise_at,
+            rise_at: Some(rise_at),
             underrun_fall,
             stop_at: None,
             end,
@@ -1718,7 +1721,7 @@ impl Engine {
             let mut return_target_behind = head.target_behind();
 
             if old_target_lap > 0 {
-                let start_heard_at = head.start_at().saturating_add(start_frames);
+                let start_heard_at = head.start_heard_at;
                 let heard_lap = if heard < start_heard_at {
                     0
                 } else if heard == now {
@@ -1784,7 +1787,7 @@ impl Engine {
             let target_lap = head.target_lap();
             let current_id = head.loop_id;
             if target_lap > 0 {
-                let start_heard_at = head.start_at().saturating_add(start_frames);
+                let start_heard_at = head.start_heard_at;
                 let heard_lap = if heard < start_heard_at {
                     0
                 } else if heard == now {
@@ -2004,9 +2007,11 @@ impl Engine {
                             if let Some(ended) = self.ended_while_playing
                                 && heard < ended.end_frame
                             {
-                                let new_pos = self.pause_position_at(heard, ended.head, snap.len);
-                                self.position = new_pos as f64;
-                                self.ended_while_playing = None;
+                                let raw = self.raw_pause_position_at(heard, ended.head);
+                                if snap.len.is_none_or(|l| raw < l as f64) {
+                                    self.position = round_pause_pos(raw, snap.len) as f64;
+                                    self.ended_while_playing = None;
+                                }
                             }
                         } else {
                             self.state = State::Playing;
@@ -2120,8 +2125,7 @@ impl Engine {
                 {
                     match &mut self.playback {
                         Playback::Sounding { head, underrun_fall, .. } => {
-                            let rise_end = head.start_at().saturating_add(self.start_frames);
-                            if self.frame < rise_end {
+                            if self.frame < head.start_heard_at {
                                 // Rule 42: waits until the 2 ms rise ends; last move wins.
                                 head.pending_start_tempo = Some(new_speed);
                             } else {
@@ -2130,8 +2134,7 @@ impl Engine {
                             }
                         }
                         Playback::UnderrunSilent { head } => {
-                            let rise_end = head.start_at().saturating_add(self.start_frames);
-                            if self.frame < rise_end {
+                            if self.frame < head.start_heard_at {
                                 head.pending_start_tempo = Some(new_speed);
                             } else {
                                 head.line.move_to(self.frame, new_speed, self.tempo_frames, file_rate, self.rate);
@@ -2874,7 +2877,7 @@ impl Engine {
                             {
                                 continue;
                             }
-                            let over = self.frame.saturating_sub(head.start_at()) >= self.start_frames;
+                            let over = self.frame >= head.start_heard_at;
                             let place =
                                 head.place_at(self.frame, self.start_frames, file_rate, self.rate, self.looping);
                             if let Some(l) = snap.len
@@ -3087,7 +3090,7 @@ impl Engine {
                             {
                                 continue;
                             }
-                            let over = self.frame.saturating_sub(head.start_at()) >= self.start_frames;
+                            let over = self.frame >= head.start_heard_at;
                             let place =
                                 head.place_at(self.frame, self.start_frames, file_rate, self.rate, self.looping);
                             if let Some(l) = snap.len
