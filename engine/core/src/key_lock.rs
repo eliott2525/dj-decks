@@ -2,7 +2,7 @@ use crate::falls::{BlendWeight, Weights};
 use crate::loops::{BLEND_CHUNK, Fade, blend_frames, lap_at_place};
 use crate::place::{ExactPos, Line};
 use crate::sinc::{SincScratch, SincTable};
-use crate::{Frame, Loop, MakeStretch, SILENCE, Stretch, Track, blend_at};
+use crate::{Frame, Loop, MakeStretch, SILENCE, Stretch, TEMPO_MAX, Track, blend_at};
 
 /// Active reading mode for key lock (rules 49, 50 and 51).
 #[derive(Debug, Clone, Copy)]
@@ -574,11 +574,12 @@ impl StretchPool {
         }
     }
 
-    /// Extra track frames ahead of the current position that the grain machine reads (rule 53).
-    pub fn extra_lookahead_frames(&self, file_rate: u32, card_rate: u32, max_speed: f64) -> f64 {
+    /// Extra track frames ahead of the current position that the grain machine reads (rule 53). It counts the fastest tempo,
+    /// so it is one number for a machine and two rates.
+    pub fn extra_lookahead_frames(&self, file_rate: u32, card_rate: u32) -> f64 {
         let ratio = f64::from(file_rate) / f64::from(card_rate.max(1));
         let s = &self.slots[0];
-        let behind_track = s.behind as f64 * max_speed.max(1.0) * ratio;
+        let behind_track = s.behind as f64 * (1.0 + TEMPO_MAX) * ratio;
         let reach_track = s.reach as f64 * ratio;
         behind_track + reach_track + SincTable::reach(file_rate, card_rate) as f64
     }

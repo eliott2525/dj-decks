@@ -231,18 +231,18 @@ impl Engine {
     }
 
     /// Extra lookahead in track frames needed by the grain machine when key lock is active (rule 53).
-    fn extra_stretch_lookahead(&self, file_rate: u32, max_speed: f64, exact_zero: bool) -> f64 {
+    fn extra_stretch_lookahead(&self, file_rate: u32, exact_zero: bool) -> f64 {
         let needs_machine =
             (self.key_lock && !exact_zero) || self.voice.active_slot().is_some() || self.preparing.is_some();
         if !needs_machine {
             return 0.0;
         }
-        self.stretch_pool.as_ref().map_or(0.0, |pool| pool.extra_lookahead_frames(file_rate, self.rate, max_speed))
+        self.stretch_pool.as_ref().map_or(0.0, |pool| pool.extra_lookahead_frames(file_rate, self.rate))
     }
 
     /// Track frames needed ahead of position before starting or resuming after an underrun (rules 24 and 53).
     fn ready_ahead_frames(&self, file_rate: u32, max_speed: f64, exact_zero: bool) -> f64 {
-        let extra = self.extra_stretch_lookahead(file_rate, max_speed, exact_zero);
+        let extra = self.extra_stretch_lookahead(file_rate, exact_zero);
         let fifty_ms = frames_in(READY_MS, file_rate).max(1) as f64 + extra;
         // Also exceed one fall length + 1 frame so bad low rates cannot enter Sounding and immediately underrun.
         let min_for_fall =
@@ -1125,7 +1125,7 @@ impl Engine {
         if self.looping.is_some() && snap.len.is_none() {
             // Rule 31: the old lap may run out of decoded file. The machine reads further ahead than the lap itself, so
             // for it that comes earlier. The laps of the deck don't change (rule 48).
-            let ahead = pool.extra_lookahead_frames(file_rate, self.rate, head.line.max_speed_from(self.frame));
+            let ahead = pool.extra_lookahead_frames(file_rate, self.rate);
             let rest = before.frames_until_decoded_end(
                 before.behind,
                 self.frame,
@@ -2173,6 +2173,11 @@ impl Engine {
                                 continue;
                             }
                             let max_speed = head.line.max_speed_from(self.frame);
+                            // What must be decoded changes when the ramp is over, so that is looked at again there.
+                            let ramp_left = head.line.frames_left_of_ramp(self.frame);
+                            if ramp_left > 0 {
+                                run_len = run_len.min(ramp_left);
+                            }
                             let exact_zero = head.line.exact_zero;
                             let loop_decoded = self.is_loop_decoded(file_rate, max_speed, exact_zero, snap);
                             let ready_ahead = self.ready_ahead_frames(file_rate, max_speed, exact_zero);
@@ -2307,6 +2312,11 @@ impl Engine {
                             }
 
                             let max_speed = head.line.max_speed_from(self.frame);
+                            // What must be decoded changes when the ramp is over, so that is looked at again there.
+                            let ramp_left = head.line.frames_left_of_ramp(self.frame);
+                            if ramp_left > 0 {
+                                run_len = run_len.min(ramp_left);
+                            }
                             let loop_decoded = self.is_loop_decoded(file_rate, max_speed, head.line.exact_zero, snap);
 
                             if let Some(fall_start) = underrun_fall {
@@ -2321,7 +2331,7 @@ impl Engine {
                                 }
                                 run_len = run_len.min(self.stop_frames - since);
                             } else if snap.len.is_none() && !loop_decoded {
-                                let extra = self.extra_stretch_lookahead(file_rate, max_speed, head.line.exact_zero);
+                                let extra = self.extra_stretch_lookahead(file_rate, head.line.exact_zero);
                                 let ur_behind = head.underrun_behind(
                                     self.frame,
                                     self.start_frames,

@@ -518,3 +518,46 @@ fn stops_and_the_end_of_the_track_never_click() {
         }
     }
 }
+
+/// Rules 24 and 53: as long as the decoder adds nothing, the blocks don't change when the sound goes and comes back. The
+/// moves come in holes too, where what the filter needs changes with the speed.
+#[test]
+fn the_blocks_never_matter_near_the_decoded_edge() {
+    for seed in 1..=60 {
+        let mut dice = Dice(seed * 15_485_863);
+        let file = [R, 48_000, 96_000][dice.below(3) as usize];
+        let sound: Vec<Frame> = (0..CHUNK).map(|p| [(p as f32 * 0.03).sin(), (p as f32 * 0.011).cos()]).collect();
+        let (mut writer, track) = Track::new(file, None);
+        writer.push(&sound).unwrap();
+        // The output frame that plays the last decoded frame, more or less.
+        let edge = CHUNK as u64 * u64::from(R) / u64::from(file);
+        let mut presses = vec![(edge / 8, edge / 8, Press::LoopIn)];
+        let mut at = edge - 1500 + dice.below(1200);
+        for _ in 0..12 {
+            let what = match dice.below(6) {
+                0 => Press::LoopIn,
+                1 | 2 => Press::LoopOut,
+                3 => Press::LoopExit,
+                _ => Press::Tempo(dice.tempo()),
+            };
+            presses.push((at, at - dice.below(900), what));
+            at += dice.below(1300);
+        }
+        for key_lock in [false, true] {
+            let play = |block: usize| {
+                let mut deck = start(track.clone(), Beats::default(), 0.0, key_lock);
+                for (at, heard, what) in &presses {
+                    press(&mut deck, *at, *heard, what.clone());
+                }
+                (render_to(&mut deck, edge + 24_000, block), deck.status())
+            };
+            let wanted = play(1);
+            for block in [64, 127, 512, 2206] {
+                let got = play(block);
+                let first = got.0.iter().zip(&wanted.0).position(|(a, b)| a != b);
+                assert_eq!(first, None, "seed {seed}, a file of {file}, key lock {key_lock}, blocks of {block}");
+                assert_eq!(got.1, wanted.1, "seed {seed}, a file of {file}, key lock {key_lock}, blocks of {block}");
+            }
+        }
+    }
+}
