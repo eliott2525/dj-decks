@@ -20,9 +20,10 @@ jobs:
           - { name: Linux, on: ubuntu-24.04 }
           # The Raspberry Pi 5 has the same kind of processor. This proves the results, not the speed.
           - { name: Linux ARM, on: ubuntu-24.04-arm }
-          - { name: Mac, on: macos-latest }
+          # GitHub almost never has a free Mac with an M chip. Linux ARM covers that kind of processor.
+          - { name: Mac, on: macos-15-intel }
     runs-on: ${{ matrix.on }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: engine
