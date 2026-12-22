@@ -42,6 +42,8 @@ pub(crate) struct ActiveBlend {
     pub rebase_on_end: bool,
     /// Rule 29 return blend multiplying this blend when Exit arrives during the blend leaving the heard lap.
     pub back: Option<ReturnBlend>,
+    /// True once the sound came back from a hole during this blend (rule 37): only the lap that stays is heard.
+    pub alone: bool,
 }
 
 impl ActiveBlend {
@@ -58,9 +60,12 @@ impl ActiveBlend {
         if self.back.is_some() { self.old_behind } else { self.new_behind }
     }
 
-    /// Volumes `[g_old, g_new]` for `old_behind` and `new_behind` at output `frame` (rules 29 and 31).
+    /// Volumes `[g_old, g_new]` for `old_behind` and `new_behind` at output `frame` (rules 29, 31 and 37).
     #[inline]
     pub fn weights_at(&self, frame: u64) -> [f32; 2] {
+        if self.alone {
+            return if self.back.is_some() { [1.0, 0.0] } else { [0.0, 1.0] };
+        }
         let idx1 = usize::try_from(frame.saturating_sub(self.start_frame)).unwrap_or(usize::MAX);
         let [g_old1, n1] = crate::blend_at(idx1, self.len);
         match self.back {
@@ -184,13 +189,15 @@ pub(crate) fn lap_at_place(lp: Loop, straight_place: f64) -> u64 {
     k
 }
 
-/// Wraps a paused whole track frame back into `lp` if it is at or past `start + O(1)` (rule 33).
-pub(crate) fn wrap_paused_pos(pos: u64, lp: Loop) -> u64 {
-    if pos < lp.start.saturating_add(lp.behind(1)) {
-        return pos;
-    }
-    let k = lap_at_place(lp, pos as f64);
-    pos.saturating_sub(lp.behind(k))
+/// Wraps a paused whole track frame back into `lp` if it is at or past `start + O(1)`, or at the very end of the track,
+/// because a loop may end one frame after it (rules 28 and 33).
+pub(crate) fn wrap_paused_pos(pos: u64, lp: Loop, len: Option<u64>) -> u64 {
+    let place = if pos < lp.start.saturating_add(lp.behind(1)) {
+        pos
+    } else {
+        pos.saturating_sub(lp.behind(lap_at_place(lp, pos as f64)))
+    };
+    if len.is_some_and(|l| place >= l) { lp.start } else { place }
 }
 
 #[cfg(test)]

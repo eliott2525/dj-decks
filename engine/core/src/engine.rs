@@ -278,7 +278,7 @@ impl Engine {
                 // Rule 37: a paused deck at or past the real end goes back into a loop that stayed on (rule 33).
                 if let Some(lp) = self.looping {
                     let pos = self.position.max(0.0).min(MAX_FRAMES as f64) as u64;
-                    let wrapped = wrap_paused_pos(pos, lp);
+                    let wrapped = wrap_paused_pos(pos, lp, Some(l));
                     if wrapped as f64 != self.position {
                         self.position = wrapped as f64;
                         self.ended_while_playing = None;
@@ -304,7 +304,9 @@ impl Engine {
             if b.back.is_some() {
                 self.begin_return_blend_fall(head, b, rise_at, underrun_fall, len);
             } else if b.guard_start.is_none() {
-                self.begin_blend_fall(head, b.old_behind, b.start_frame, b.len, rise_at, underrun_fall, len);
+                // After a hole, the lap that was left doesn't sound any more (rule 37).
+                let left_len = if b.alone { 0 } else { b.len };
+                self.begin_blend_fall(head, b.old_behind, b.start_frame, left_len, rise_at, underrun_fall, len);
             } else {
                 self.begin_chained_blend_fall(head, b, rise_at, underrun_fall, len);
             }
@@ -761,7 +763,7 @@ impl Engine {
         self.looping = Some(lp);
         self.mark = None;
         if self.state == State::Paused {
-            let wrapped = wrap_paused_pos(self.position.max(0.0).min(MAX_FRAMES as f64) as u64, lp);
+            let wrapped = wrap_paused_pos(self.position.max(0.0).min(MAX_FRAMES as f64) as u64, lp, snap.len);
             if wrapped as f64 != self.position {
                 self.position = wrapped as f64;
                 self.ended_while_playing = None;
@@ -788,7 +790,6 @@ impl Engine {
         let card_rate = self.rate;
         let now = self.frame;
 
-        let silent_hole = matches!(self.playback, Playback::UnderrunSilent { .. });
         if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback {
             head.finish_blend_if_done(now);
             let target_lap = head.target_lap();
@@ -810,11 +811,25 @@ impl Engine {
                     if leaving_heard && let Some(b) = &mut head.blend {
                         let rem1 = usize::try_from(b.end_frame().saturating_sub(now)).unwrap_or(usize::MAX);
                         let r_len = rem1.max(short_blend_frames(card_rate));
-                        b.back = Some(ReturnBlend { start_frame: now, len: r_len });
+                        head.base_behind = b.old_behind;
+                        if b.alone {
+                            // The new lap sounds alone already (rule 37), so there is nothing to multiply.
+                            *b = ActiveBlend {
+                                old_behind: b.new_behind,
+                                new_behind: b.old_behind,
+                                old_lap: b.new_lap,
+                                new_lap: 0,
+                                start_frame: now,
+                                len: r_len,
+                                alone: false,
+                                ..*b
+                            };
+                        } else {
+                            b.back = Some(ReturnBlend { start_frame: now, len: r_len });
+                        }
                         b.loop_id = 0;
                         b.guard_start = None;
                         b.rebase_on_end = false;
-                        head.base_behind = b.old_behind;
                         head.voice_since = now;
                         head.lap = 0;
                     } else {
@@ -824,7 +839,7 @@ impl Engine {
                         };
                         if head.blend.is_some() {
                             head.pending_exit = Some(PendingExit { target_behind, blend_len: b_len, left: lp });
-                        } else if b_len == 0 || silent_hole {
+                        } else if b_len == 0 {
                             head.behind = target_behind;
                             head.base_behind = target_behind;
                             head.voice_since = now;
@@ -841,6 +856,7 @@ impl Engine {
                                 guard_start: None,
                                 rebase_on_end: false,
                                 back: None,
+                                alone: false,
                             });
                             head.base_behind = target_behind;
                             head.voice_since = now;
@@ -931,7 +947,7 @@ impl Engine {
                         }
                         let mut new_pos = self.heard_playing_pos(heard, snap.len);
                         if let Some(lp) = self.looping {
-                            new_pos = wrap_paused_pos(new_pos, lp);
+                            new_pos = wrap_paused_pos(new_pos, lp, snap.len);
                         }
                         self.state = State::Paused;
                         self.position = new_pos as f64;
@@ -1082,6 +1098,7 @@ impl Engine {
                 guard_start: None,
                 rebase_on_end: false,
                 back: None,
+                alone: false,
             });
             head.base_behind = pe.target_behind;
             head.voice_since = now;
@@ -1105,19 +1122,20 @@ impl Engine {
                 let new_behind = head.base_behind.saturating_add(lp.behind(new_lap));
                 let short_min = short_blend_frames(self.rate);
                 let mut actual_len = jump_blend_len(now, j, b_full, short_min);
-                if snap.len.is_none() && j < now.saturating_add(short_min as u64) && actual_len > short_min {
+                if j < now.saturating_add(short_min as u64) && actual_len > short_min {
                     let k0 = now.saturating_sub(head.start_at);
-                    let rem_decoded = head.frames_until_decoded_end(
+                    let left = head.frames_until_file_end(
                         head.behind,
                         k0,
                         self.start_frames,
                         file_rate,
                         self.rate,
+                        snap.len,
                         snap.decoded,
                         actual_len,
                     );
-                    if rem_decoded >= short_min && rem_decoded < actual_len {
-                        actual_len = rem_decoded;
+                    if left >= short_min && left < actual_len {
+                        actual_len = left;
                     }
                 }
                 if actual_len == 0 {
@@ -1137,6 +1155,7 @@ impl Engine {
                     guard_start: Some(lp.start),
                     rebase_on_end: false,
                     back: None,
+                    alone: false,
                 });
                 return Some(rem.min(actual_len));
             }
@@ -1144,29 +1163,6 @@ impl Engine {
             return Some(rem.min(until_trigger));
         }
 
-        Some(rem)
-    }
-
-    /// Advances loop laps at their exact jump frame `J` while silent during an underrun (rule 37).
-    /// Returns `None` when a lap jump occurs at `self.frame` so the caller re-checks recovery and track end.
-    fn step_silent_laps(&self, head: &mut Playhead, file_rate: u32, rem: usize) -> Option<usize> {
-        let now = self.frame;
-        if let Some(lp) = self.looping {
-            let next_lap = head.lap.saturating_add(1);
-            let target_pos = (lp.start.saturating_add(lp.behind(next_lap))) as f64;
-            let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
-            if now >= j {
-                let straight_now = head.straight_place_at(now, self.start_frames, file_rate, self.rate);
-                let new_lap = lap_at_place(lp, straight_now).max(next_lap);
-                let new_behind = head.base_behind.saturating_add(lp.behind(new_lap));
-                head.lap = new_lap;
-                head.behind = new_behind;
-                head.voice_since = now;
-                return None;
-            }
-            let until_j = usize::try_from(j.saturating_sub(now)).unwrap_or(usize::MAX);
-            return Some(rem.min(until_j));
-        }
         Some(rem)
     }
 
@@ -1308,7 +1304,8 @@ impl Engine {
                             break;
                         }
                         Playback::UnderrunSilent { mut head } => {
-                            let Some(mut run_len) = self.step_silent_laps(&mut head, file_rate, rem) else {
+                            // Rule 37: laps and their blends go on at the same moments, without sound.
+                            let Some(mut run_len) = self.step_loop_state(&mut head, file_rate, snap, rem) else {
                                 self.playback = Playback::UnderrunSilent { head };
                                 continue;
                             };
@@ -1325,6 +1322,7 @@ impl Engine {
                             let ready_ahead = self.ready_ahead_frames(file_rate);
                             if snap.len.is_some() || loop_decoded || pos_now + ready_ahead <= snap.decoded as f64 {
                                 // Each frame sounds where it would have without the hole, so the beat stays in time.
+                                head.come_back_alone();
                                 self.playback = Playback::Sounding { head, rise_at: self.frame, underrun_fall: None };
                                 continue;
                             }
@@ -1350,6 +1348,13 @@ impl Engine {
                                 }
                                 run_len = run_len.min(until_end);
                             }
+                            // The sound can come back as soon as the position is in the new lap, so look again there.
+                            if let Some(jump) =
+                                head.next_position_jump(self.frame, self.start_frames, file_rate, self.rate)
+                            {
+                                let until = usize::try_from(jump.saturating_sub(self.frame)).unwrap_or(usize::MAX);
+                                run_len = run_len.min(until);
+                            }
                             if run_len == 0 {
                                 self.playback = Playback::UnderrunSilent { head };
                                 continue;
@@ -1367,7 +1372,7 @@ impl Engine {
                             self.frame = self.frame.saturating_add(run_len as u64);
                             done += run_len;
 
-                            let _ = self.step_silent_laps(&mut head, file_rate, 0);
+                            head.finish_blend_if_done(self.frame);
                             self.playback = Playback::UnderrunSilent { head };
 
                             let over = self.frame.saturating_sub(head.start_at) >= self.start_frames;
@@ -1428,7 +1433,6 @@ impl Engine {
                                 let since =
                                     usize::try_from(self.frame.saturating_sub(fall_start)).unwrap_or(usize::MAX);
                                 if since >= self.stop_frames {
-                                    head.drop_blend_for_silence(self.frame, self.start_frames, file_rate, self.rate);
                                     self.playback = Playback::UnderrunSilent { head };
                                     continue;
                                 }
@@ -1501,7 +1505,6 @@ impl Engine {
                             } else if let Some(fall_start) = underrun_fall
                                 && self.frame.saturating_sub(fall_start) >= self.stop_frames as u64
                             {
-                                head.drop_blend_for_silence(self.frame, self.start_frames, file_rate, self.rate);
                                 self.playback = Playback::UnderrunSilent { head };
                             }
                         }
@@ -1626,7 +1629,7 @@ impl Deck for Engine {
         let resume_pos = matches!(self.state, State::Playing | State::Previewing).then(|| {
             let mut pos = round_pause_pos(self.current_position(), snap.len);
             if let Some(lp) = self.looping {
-                pos = wrap_paused_pos(pos, lp);
+                pos = wrap_paused_pos(pos, lp, snap.len);
             }
             pos as f64
         });

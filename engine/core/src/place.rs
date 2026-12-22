@@ -88,45 +88,10 @@ impl Playhead {
         }
     }
 
-    /// Drops any active blend when the deck goes silent after an underrun fall (rule 37).
-    /// Keeps the lap that has begun by `now` (and applies any waiting Exit) with no blend.
-    pub fn drop_blend_for_silence(&mut self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) {
-        if let Some(b) = self.blend.take() {
-            let on_new = if b.back.is_some() {
-                false
-            } else if let Some(start) = b.guard_start {
-                self.voice_place_at(b.new_behind, now, start_frames, file_rate, card_rate) >= start as f64
-            } else {
-                true
-            };
-            if on_new {
-                self.behind = b.new_behind;
-                self.voice_since = now;
-                if b.rebase_on_end {
-                    self.base_behind = b.new_behind;
-                    self.lap = 0;
-                } else if b.loop_id != 0 && b.loop_id == self.loop_id {
-                    self.lap = b.new_lap;
-                }
-            } else {
-                self.behind = b.old_behind;
-                if b.back.is_some() {
-                    self.base_behind = b.old_behind;
-                    self.lap = 0;
-                    self.voice_since = now;
-                } else if b.rebase_on_end {
-                    self.base_behind = b.old_behind;
-                    self.lap = 0;
-                } else if b.loop_id != 0 && b.loop_id == self.loop_id {
-                    self.lap = b.old_lap;
-                }
-            }
-        }
-        if let Some(pe) = self.pending_exit.take() {
-            self.behind = pe.target_behind;
-            self.base_behind = pe.target_behind;
-            self.voice_since = now;
-            self.lap = 0;
+    /// The sound comes back at this frame after a hole: an old lap that was silent takes no part in a blend (rule 37).
+    pub fn come_back_alone(&mut self) {
+        if let Some(b) = &mut self.blend {
+            b.alone = true;
         }
     }
 
@@ -217,6 +182,9 @@ impl Playhead {
         let Some(b) = self.blend else {
             return self.behind;
         };
+        if b.alone {
+            return b.dest_behind();
+        }
         let reach = SincTable::reach(file_rate, card_rate) as f64;
         let out_behind = if b.back.is_some() { b.new_behind } else { b.old_behind };
         let in_behind = b.dest_behind();
@@ -249,6 +217,15 @@ impl Playhead {
             }
         }
         self.start_at.saturating_add(k)
+    }
+
+    /// The frame where the position goes over from the old lap of a loop jump to the new one, if that is still ahead of
+    /// `now` (rule 32).
+    pub fn next_position_jump(&self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> Option<u64> {
+        let b = self.blend.filter(|b| b.back.is_none())?;
+        let begin = b.guard_start?.saturating_add(b.new_behind).saturating_sub(self.base_behind);
+        let jump = self.first_frame_for_straight(begin as f64, start_frames, file_rate, card_rate);
+        (jump > now).then_some(jump)
     }
 
     /// Number of frames in `0..=limit` from `k0` until the voice at `behind` reaches `len`.
@@ -295,20 +272,24 @@ impl Playhead {
         frames_until(self.start_pos, behind, k0, start_frames, file_rate, card_rate, end, limit)
     }
 
-    /// Number of frames in `0..=limit` from `k0` until the voice at `behind` runs out of decoded audio (including
-    /// the frames after each place needed by the rate converter, rule 31).
+    /// Number of frames in `0..=limit` from `k0` until the voice at `behind` runs out of file (rule 31): at the end of
+    /// a finished track, and before that at the end of the decoded part, less what the rate converter needs after it.
     #[allow(clippy::too_many_arguments)]
-    pub fn frames_until_decoded_end(
+    pub fn frames_until_file_end(
         &self,
         behind: u64,
         k0: u64,
         start_frames: u64,
         file_rate: u32,
         card_rate: u32,
+        len: Option<u64>,
         decoded: u64,
         limit: usize,
     ) -> usize {
-        let end = decoded as f64 - SincTable::reach(file_rate, card_rate) as f64;
+        let end = match len {
+            Some(l) => l as f64,
+            None => decoded as f64 - SincTable::reach(file_rate, card_rate) as f64,
+        };
         frames_until(self.start_pos, behind, k0, start_frames, file_rate, card_rate, end, limit)
     }
 }
