@@ -363,11 +363,10 @@ impl Engine {
                         exact_zero: false,
                     };
 
-                    // Case 7: rule 70 10 ms fade from stretched/natural to direct on the same place. A grain machine
-                    // needs a `Line`, which can only change its speed evenly. It is about 0.5 ms off in the middle of
-                    // the fade, and right at both ends.
+                    // Case 7: rule 70 10 ms fade from stretched/natural to direct on the same place. The voice that goes
+                    // slows down along the same curve as the deck itself.
                     let mut line = deck_line;
-                    line.move_to(now, 0.0, self.touch_frames, file_rate, self.rate);
+                    line.bend_to(now, 0.0, self.touch_frames, file_rate, self.rate);
                     let voice = self.voice;
                     self.voice = VoiceMode::Direct;
                     let b_len = self.key_lock_blend_frames;
@@ -1409,7 +1408,8 @@ impl Engine {
 fn ramp_left(line: Line, now: u64, scale: f64) -> Option<SpeedRamp> {
     let ramp = line.ramp?;
     let left = line.anchor_frame.saturating_add(ramp.len).saturating_sub(now);
-    (left > 0).then(|| SpeedRamp { target: ramp.target, len: (left as f64 * scale).round().max(1.0) as u64 })
+    let len = (left as f64 * scale).round().max(1.0) as u64;
+    (left > 0).then_some(SpeedRamp { target: ramp.target, len, soft: false })
 }
 
 /// The deck's own steps under a hand: none yet. All memory is reserved here.
@@ -1870,6 +1870,39 @@ mod tests {
         deck.render(&mut buf5);
         assert!(!deck.status().hand);
         assert_eq!(deck.status().position, 0.0);
+    }
+
+    /// The key lock voice that goes away at a touch stays on the place of the deck itself, frame by frame.
+    #[test]
+    fn the_key_lock_voice_slows_down_with_the_deck_at_a_touch() {
+        for (rate, file_rate, tempo) in [(44_100, 44_100, 0.06), (44_100, 48_000, -0.08), (192_000, 44_100, 0.16)] {
+            let ms = |t: f64| frames_in(t, rate);
+            let mut deck = Engine::with_key_lock(rate, Some(make_stub));
+            deck.set_wheel(Wheel::JOG);
+            let track = loaded_frames(file_rate, &low_notes_track(file_rate, 1.0), Beats::default());
+            for press in [Press::Load(track), Press::KeyLock(true), Press::Tempo(tempo), Press::Play] {
+                deck.press(stamp(0, 0, press)).unwrap();
+            }
+            let touch_at = ms(200.0);
+            deck.hand(Hand { touch: 1, at: touch_at, gone: 0.0, on: true }).unwrap();
+            let mut out = vec![SILENCE; touch_at as usize];
+            deck.render(&mut out);
+            assert!(matches!(deck.voice, VoiceMode::Stretched { .. }), "{rate}");
+            let mut compared = 0;
+            for _ in 0..ms(TOUCH_MS) {
+                deck.render(&mut [SILENCE]);
+                let hm = deck.hand_mode.unwrap();
+                let Some(fade) = hm.fade_out else { continue };
+                let moved = deck.moved(deck.path.peek());
+                let own = hm.raw_place_exact(deck.frame, moved, file_rate, rate).to_f64();
+                let key_lock = fade.line.pos_exact_at(deck.frame, file_rate, rate).to_f64();
+                assert!((own - key_lock).abs() < 1e-7, "{rate}: {own} and {key_lock}");
+                let speed = fade.line.speed_at(deck.frame);
+                assert!((hm.speed_at(deck.frame, moved) - speed).abs() < 1e-9, "{rate}: speed {speed}");
+                compared += 1;
+            }
+            assert!(compared + 1 >= ms(TOUCH_MS), "{rate}: only {compared} frames");
+        }
     }
 
     #[test]
