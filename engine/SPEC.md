@@ -195,8 +195,8 @@ A *report* says where the hand is: the number of its touch, its moment, how far 
 **A disc that goes on turning**
 
 70a. **For a trackpad and a mouse only.** A real wheel goes on turning after a push, and its reports say so. A finger that leaves a trackpad says nothing more. So `deck-live` can keep a disc of its own, with a weight: when the hand lets go fast enough, it goes on sending reports for the same touch, as a wheel would, and the engine never knows the difference.
-    - *Fast enough:* the speed of the hand over its last 40 ms is at least `PUSH` = 1.5 times normal speed away from the speed that the deck would have without a hand. That one is 1 plus the tempo if it plays, and 0 if it is paused. Otherwise the release goes out at once, as before.
-    - *The way back:* the speed of the disc goes in a straight line to the speed of the deck, by the same amount in each millisecond, as with friction. It starts from at most 12 times normal speed. When it gets there, the release goes out, and rule 59 makes it without a change.
+    - *Fast enough:* the speed of the hand over its last 40 ms is at least `PUSH` = 1.5 times normal speed away from the speed that the deck would have without a hand. That one is 1 plus the tempo if it plays, and 0 if it is paused. The 40 ms end at the last movement, because the finger stands for a few milliseconds before it leaves. After 25 ms without a movement, the hand stands still and pushes nothing. Otherwise the release goes out at once, as before.
+    - *The way back:* the speed of the disc goes in a straight line to the speed of the deck, by the same amount in each millisecond, as with friction. It starts from at most 12 times normal speed. When it gets there, it keeps that speed for one `gap`, because the deck takes the last `gap` before a release as one straight line. Then the release goes out, and rule 59 makes it without a change.
     - The weight says how much that is: a push that is 5 away from the deck's speed takes 0.4 s with a light disc, 1 s with a middle one and 2 s with a heavy one. The disc can also be off. A push that is twice as hard takes twice as long.
     - *Where the reports come from:* the sound thread makes them, at least one for each 5 ms, with their own `at`. So a window that is late never makes the disc stutter.
     - *A new touch* catches the disc at once.
@@ -335,6 +335,7 @@ A block is **late** when making it took longer than it lasts, when it was ready 
 | R | Tempo back to 0% |
 | Trackpad, dragging on the large waveform | Hand on the wheel |
 | W | Switches what a drag means: the drawing moves with the finger, or 400 points are one turn of a CDJ wheel, 1.8 seconds of music |
+| V | Changes the weight of the disc for a drag (rule 70a): off, light, middle, heavy. It starts at middle, and counts from the next push |
 
 GitHub builds the program for the Mac at each step. The owner gets one command to copy that downloads and starts it.
 

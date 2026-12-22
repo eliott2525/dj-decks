@@ -775,7 +775,7 @@ fn a_push_has_the_speed_of_the_last_40_ms() {
     let mut moves: Vec<(u64, f64)> = (1..=10).map(|i| (100 + 8 * i, 400.0 + i as f64)).collect();
     moves.extend((1..=6).map(|i| (180 + 8 * i, 410.0 - 5.0 * i as f64)));
     for lifts in [1, 8, 15] {
-        let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::Up { when: (228 + lifts) * MS });
+        let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::Up { x: None, when: (228 + lifts) * MS });
         let push = sample.push.unwrap();
         assert!((push.speed - 6.25).abs() < 1e-9, "{lifts}: {}", push.speed);
         assert_eq!(push.last_report, 228 * MS);
@@ -787,9 +787,9 @@ fn a_hand_that_stands_still_a_tap_and_a_lost_focus_push_nothing() {
     let speed = |sample: deck_app::helpers::HandSample| sample.push.map_or(0.0, |push| push.speed);
     let moves: Vec<(u64, f64)> = (1..=10).map(|i| (100 + 8 * i, 400.0 - 5.0 * i as f64)).collect();
     // Still for 60 ms, then the finger leaves.
-    let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::Up { when: 240 * MS });
+    let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::Up { x: None, when: 240 * MS });
     assert_eq!(speed(sample), 0.0);
-    let (sample, _) = drag_and_let_go(&[], WheelPointerEvent::Up { when: 130 * MS });
+    let (sample, _) = drag_and_let_go(&[], WheelPointerEvent::Up { x: None, when: 130 * MS });
     assert_eq!(speed(sample), 0.0);
     let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::FocusLost { when: 181 * MS });
     assert!(sample.push.is_none());
@@ -798,7 +798,7 @@ fn a_hand_that_stands_still_a_tap_and_a_lost_focus_push_nothing() {
 #[test]
 fn the_window_keeps_the_smallest_step_of_all_drags() {
     let moves = [(108, 398.0), (116, 397.75), (124, 397.75), (132, 390.0)];
-    let (_, mut drag) = drag_and_let_go(&moves, WheelPointerEvent::Up { when: 140 * MS });
+    let (_, mut drag) = drag_and_let_go(&moves, WheelPointerEvent::Up { x: None, when: 140 * MS });
     assert_eq!(drag.smallest_step(), Some(0.25));
     drag.handle_event(WheelPointerEvent::Down { x: 100.0, width: 800.0, mode: WheelMode::Waveform, when: 200 * MS });
     drag.handle_event(WheelPointerEvent::Moved { x: 99.0, kind: PointerMoveKind::DragOrMove, when: 208 * MS });
@@ -808,7 +808,7 @@ fn the_window_keeps_the_smallest_step_of_all_drags() {
 
 #[test]
 fn the_key_and_the_button_change_the_same_weight() {
-    let mut input = DeckInput::new();
+    let mut input = DeckInput::<u32>::new();
     assert_eq!(input.disc_weight(), Weight::Middle);
     assert!(input.handle_logical_key(Key::V, true).is_none());
     assert_eq!(input.disc_weight(), Weight::Heavy);

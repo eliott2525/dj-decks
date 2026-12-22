@@ -14,6 +14,7 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 ## Last things done
 
+- Built the disc that goes on turning after a hard push on a trackpad ([rule 70a](engine/SPEC.md)). Tested with made-up hands, not tried on the Mac yet.
 - Joined scratching (step 4) with the final loops, tempo and key lock. The owner scratched real music with this engine in a browser: really good. He hasn't tried it in the Mac window yet. The second attack on it is running.
 - Took a repair out of our key lock that put held basses and chords out of tune. [What it changed](engine/notes/03-key-lock-measures.md#with-held-pads-and-without-the-kick-repair).
 - Joined the final loops of step 2 (after three rounds of attacks) with tempo and key lock (step 3), and repaired the faults that a second breaker found in the deck around the grain machine. Not tried on the Mac yet.

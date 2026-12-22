@@ -1559,6 +1559,7 @@ mod tests {
             tempo_up: Some(Rect2 { min_x: 340.0, min_y: 70.0, max_x: 390.0, max_y: 106.0 }),
             tempo_up_big: Some(Rect2 { min_x: 400.0, min_y: 70.0, max_x: 450.0, max_y: 106.0 }),
             wheel_mode: Some(Rect2 { min_x: 460.0, min_y: 70.0, max_x: 560.0, max_y: 106.0 }),
+            disc_weight: Some(Rect2 { min_x: 600.0, min_y: 20.0, max_x: 730.0, max_y: 56.0 }),
             detail_waveform: Some(Rect2 { min_x: 10.0, min_y: 120.0, max_x: 810.0, max_y: 280.0 }),
         };
         assert_eq!(rects.hit_test(60.0, 38.0), Some(MouseTarget::Play));
@@ -1572,6 +1573,7 @@ mod tests {
         assert_eq!(rects.hit_test(300.0, 88.0), Some(MouseTarget::TempoReset));
         assert_eq!(rects.hit_test(365.0, 88.0), Some(MouseTarget::TempoUp));
         assert_eq!(rects.hit_test(425.0, 88.0), Some(MouseTarget::TempoUpBig));
+        assert_eq!(rects.hit_test(665.0, 38.0), Some(MouseTarget::DiscWeight));
         assert_eq!(rects.hit_test(0.0, 0.0), None);
     }
 

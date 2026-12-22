@@ -209,7 +209,6 @@ fn the_place_after_a_push_is_where_the_maths_says() {
                     // The turn takes as long as the rule says, plus the release.
                     let over = rig.trace.iter().find(|s| s.frame > TURNS && !s.hand).unwrap().frame;
                     let took = secs(over - TURNS);
-                    println!("{weight:?}, {speed} to {to}: {took:.3} s");
                     assert!((0.0..0.06).contains(&(took - time)), "{weight:?} {speed}: took {took}");
                 }
             });
@@ -267,8 +266,6 @@ fn the_speed_has_no_jump() {
                 // From the middle of the drag to 10 ms before the end, over the release of the finger and all reports.
                 let turning = biggest_step(&rig, MOVES + 1_600 + DELAY + HAND_LATE, end - 480);
                 let at_the_end = biggest_step(&rig, end - 480, end + 9_600);
-                println!("push {speed}: at most {turning:.5} in 16 frames, friction alone {:.5}", 5.0 * secs(16));
-                println!("  at the end {at_the_end:.5}, a hand of the same speed {release_step:.5}");
                 assert!(turning < 5.0 * secs(16) * 2.0, "push {speed}: the speed jumps by {turning}");
                 assert!(
                     at_the_end < release_step + 5.0 * secs(16) * 2.0,
@@ -460,7 +457,6 @@ fn another_sound_card_ends_the_turning() {
     assert!(!after.hand && after.speed == 0.0);
     // Only what was on its way in the average and the glide of a release.
     let further = (after.position - before.position) / f64::from(RATE);
-    println!("further after the change: {:.1} ms", further * 1000.0);
     assert!((0.0..0.12).contains(&further), "{further}");
 }
 
