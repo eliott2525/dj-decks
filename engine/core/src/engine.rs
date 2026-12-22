@@ -748,7 +748,7 @@ impl Engine {
     /// Computes the paused position for rule 10.
     fn pause_position_at(&self, heard: u64, head: Playhead, len: Option<u64>) -> u64 {
         let raw = if heard < head.start_heard_at {
-            self.history.jumped(heard, head.point)
+            self.history.starting_point(head.start_heard_at.saturating_sub(self.start_frames), heard, head.point)
         } else if heard < self.frame {
             self.history.get(heard).pos
         } else if head.pending_exit.is_some()

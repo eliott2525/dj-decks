@@ -137,12 +137,22 @@ impl HistoryRing {
     }
 
     /// The place `pos` that was heard at `frame`, with the jumps that already count then (rule 73).
-    pub fn jumped(&self, frame: u64, pos: f64) -> f64 {
+    fn jumped(&self, frame: u64, pos: f64) -> f64 {
+        self.jumped_since(0, frame, pos)
+    }
+
+    /// The same for the starting point `point` of a start at `start`: a jump from before it has nothing to do with it.
+    pub fn starting_point(&self, start: u64, frame: u64, point: f64) -> f64 {
+        self.jumped_since(start, frame, point)
+    }
+
+    /// Counts the jumps that took effect after `start`.
+    fn jumped_since(&self, start: u64, frame: u64, pos: f64) -> f64 {
         let (mut place, mut further, mut ghost_further) = (pos, 0, 0);
         // The oldest one is the next to be written over.
         let (newer, older) = self.jumps.split_at_checked(self.jump_next).unwrap_or((&self.jumps, &[]));
         for jump in older.iter().chain(newer).flatten() {
-            if !(jump.from..jump.until).contains(&frame) {
+            if jump.until <= start || !(jump.from..jump.until).contains(&frame) {
                 continue;
             }
             match jump.to {
@@ -296,6 +306,8 @@ mod tests {
         assert_eq!([149, 150, 250, 300].map(|frame| ring.get(frame).pos), [199.0, 10_220.0, 10_250.0, 300.0]);
         ring.push_jump(0, 400, -1, 1000);
         assert_eq!([149, 150, 250, 300].map(|frame| ring.get(frame).pos), [198.0, 10_219.0, 10_249.0, 299.0]);
+        // A start at 200 came after the first jump, so only the return and the last jump count for its starting point.
+        assert_eq!([120, 160].map(|frame| ring.starting_point(200, frame, 5.0)), [4.0, 10_159.0]);
         // Also when the list has begun again at its start.
         for _ in 0..JUMP_SHIFTS {
             ring.push_jump(450, 460, 1, 0);

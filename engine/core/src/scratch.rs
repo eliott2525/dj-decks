@@ -904,7 +904,8 @@ impl Engine {
             if let Some(hm) = self.hand_mode
                 && heard < hm.head.start_heard_at
             {
-                return self.history.jumped(heard, hm.head.point);
+                let start = hm.head.start_heard_at.saturating_sub(self.start_frames);
+                return self.history.starting_point(start, heard, hm.head.point);
             }
             if heard == self.frame { self.hand_position().unwrap_or(0.0) } else { self.history.get(heard).pos }
         };
