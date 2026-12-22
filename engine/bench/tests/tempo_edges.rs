@@ -256,6 +256,28 @@ fn after_a_hole_in_a_loop_a_slower_track_comes_back_at_the_same_moment_with_all_
     assert!(back[0].is_some() && back.iter().all(|n| *n == back[0]), "with blocks of 1, 64, 127 and 512: {back:?}");
 }
 
+/// Rules 32 and 37: the real length becomes known during a jump, and the loop gets shorter. With a slower track the blend is
+/// over before the new lap reaches the start of the loop, and until then the position stays on the old lap.
+#[test]
+fn a_loop_that_gets_shorter_during_a_jump_never_shows_a_place_before_its_start() {
+    let track = soft_low_notes(48_000, 16_385, 0);
+    for size in [1, 64, 512] {
+        let (mut feed, shared) = Feed::new(48_000, track.clone(), &[(0, CHUNK), (17_457, 32_768)], true);
+        let beats = Beats::new([210.3, 6010.537, 11_810.774, 17_611.011]);
+        let script = Script::new(19_000)
+            .press(0, load_track(shared, beats))
+            .press(0, Press::Quantize(true))
+            .press(0, Press::Play)
+            .press(6669, Press::LoopIn)
+            .press(15_754, Press::LoopOut)
+            .press(17_228, Press::Tempo(-0.107));
+        let recording = run_with(&mut *engine(48_000), &script, &Blocks::Same(size), &mut |n| feed.before(n));
+        let mut in_loop = recording.blocks.iter().map(|block| block.status).filter(|status| status.frame > 15_754);
+        let early = in_loop.find(|status| status.looping.is_none() || status.position < 6011.0);
+        assert!(early.is_none(), "with blocks of {size}: {early:?}");
+    }
+}
+
 /// Rules 28 and 29: a new loop cancels a way back that still waits. The places that were heard before it stay on the old lap.
 #[test]
 fn a_new_loop_that_cancels_a_way_back_keeps_the_places_that_were_heard() {

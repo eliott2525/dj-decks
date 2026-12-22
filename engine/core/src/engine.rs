@@ -462,7 +462,7 @@ impl Engine {
                         let id = self.next_loop_id();
                         if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback
                         {
-                            head.start_loop(id, lp);
+                            head.shorten_loop(id, lp);
                         }
                     }
                 }

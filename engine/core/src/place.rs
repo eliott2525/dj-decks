@@ -413,6 +413,17 @@ fn refine_first(place: impl Fn(u64) -> f64, target_pos: f64, min_n: u64, max_n: 
     *n
 }
 
+/// The lap before the one that plays, while the position is still on it (rule 32). Only after a loop became shorter
+/// (rule 37): its laps count from 0 again, so the count doesn't tell that there was one before.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LapBefore {
+    old_behind: u64,
+    /// The lap that plays. Once another one plays, all this is over.
+    behind: u64,
+    /// The start of the loop, where the position goes over.
+    start: u64,
+}
+
 /// Where the playhead reads: straight line, loop lap offset, and any running blend.
 /// Kept separate from volume envelopes so speed changes and jumps stay independent of loudness.
 #[derive(Debug, Clone, Copy)]
@@ -437,6 +448,8 @@ pub(crate) struct Playhead {
     pub blend: Option<ActiveBlend>,
     /// Return blend waiting for `blend` to end after a late Exit (rule 29).
     pub pending_exit: Option<PendingExit>,
+    /// The lap that the position is still on after the loop became shorter.
+    pub lap_before: Option<LapBefore>,
 }
 
 impl Playhead {
@@ -459,6 +472,7 @@ impl Playhead {
             loop_spec,
             blend: None,
             pending_exit: None,
+            lap_before: None,
         }
     }
 
@@ -477,8 +491,17 @@ impl Playhead {
         if self.blend.is_some_and(|b| b.rebase_on_end.is_some()) { self.target_behind() } else { self.base_behind }
     }
 
+    /// The loop became shorter, and no blend is running (rule 37).
+    pub fn shorten_loop(&mut self, loop_id: u32, loop_spec: Loop) {
+        let old_behind = self.lap.checked_sub(1).map(|lap| self.base_behind.saturating_add(self.loop_spec.behind(lap)));
+        self.start_loop(loop_id, loop_spec);
+        self.lap_before =
+            old_behind.map(|old_behind| LapBefore { old_behind, behind: self.behind, start: loop_spec.start });
+    }
+
     /// Starts counting laps from 0 on the currently targeted reading line (rules 30 and 37).
     pub fn start_loop(&mut self, loop_id: u32, loop_spec: Loop) {
+        self.lap_before = None;
         let target = self.target_behind();
         self.base_behind = target;
         self.lap = 0;
@@ -492,6 +515,7 @@ impl Playhead {
 
     /// The loop is off. The track goes on straight from the lap that has begun.
     pub fn end_loop(&mut self) {
+        self.lap_before = None;
         self.base_behind = self.target_behind();
         self.lap = 0;
         self.loop_id = 0;
@@ -536,6 +560,8 @@ impl Playhead {
                 if self.loop_id != 0 {
                     self.loop_id = new_id;
                     self.loop_spec = new_lp;
+                    self.lap_before =
+                        b.guard_start.map(|start| LapBefore { old_behind: b.old_behind, behind: dest, start });
                 }
             } else if b.loop_id != 0 && b.loop_id == self.loop_id {
                 self.lap = b.new_lap;
@@ -633,6 +659,10 @@ impl Playhead {
             return at(pe.target_behind, place(pe.target_behind), 0, 0);
         }
         let pos = place(self.behind);
+        if let Some(before) = self.lap_before.filter(|before| before.behind == self.behind && pos < before.start as f64)
+        {
+            return at(before.old_behind, place(before.old_behind), 0, 0);
+        }
         if self.loop_id != 0 && self.lap > 0 && pos < self.loop_spec.start as f64 {
             let behind = self.base_behind.saturating_add(self.loop_spec.behind(self.lap - 1));
             return at(behind, place(behind), self.loop_id, self.lap - 1);
@@ -707,11 +737,12 @@ impl Playhead {
     /// The frame where the position goes over from the old lap of a loop jump to the new one, if that is still ahead of
     /// `now` (rule 32). With a slower tempo it can come after the end of the blend.
     pub fn next_position_jump(&self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> Option<u64> {
-        let (start, behind) = match self.blend {
-            Some(b) if b.fade.back.is_some() => return None,
-            Some(b) => (b.guard_start?, b.new_behind),
-            None if self.loop_id != 0 && self.lap > 0 => (self.loop_spec.start, self.behind),
-            None => return None,
+        let (start, behind) = match (self.blend, self.lap_before) {
+            (Some(b), _) if b.fade.back.is_some() => return None,
+            (Some(b), _) => (b.guard_start?, b.new_behind),
+            (None, Some(before)) if before.behind == self.behind => (before.start, self.behind),
+            (None, _) if self.loop_id != 0 && self.lap > 0 => (self.loop_spec.start, self.behind),
+            (None, _) => return None,
         };
         let begin = start.saturating_add(behind).saturating_sub(self.base_behind);
         let jump = self.first_frame_for_straight(begin as f64, start_frames, file_rate, card_rate);
