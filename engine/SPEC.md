@@ -339,7 +339,7 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 
 **How many:** for a whole step, reviewers included, at most 2 Opus 5.6, 2 Astra 6.3 and 5 Gemini Neon. The coordinator isn't counted, and up to 3 readers come on top. Use fewer when there isn't enough independent work, and ask the owner before going above. Two agents never edit the same file.
 
-**One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. The coordinator owns the full test run.
+**One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. The coordinator owns the full test run, `cargo test`, before each merge. Everyone else runs [`quick-test.sh`](quick-test.sh). It leaves out two slow groups that only check our own test tools, and it says when to run them.
 
 ### The loop for each step
 

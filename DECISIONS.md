@@ -60,6 +60,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | With a trackpad, the sound comes 24 ms after the hand, and no longer 20 | A trackpad may report only every 16.7 ms. We waited 12 ms for the next report, so with slow reports the track stood still between them and was up to 2.5 ms off its place. Now it waits 17 ms and smooths over 14. Smoothing over 10 would save 2 ms, but one lost report then clicks at -66 dB, and with 14 at -75. A real wheel stays below 5 ms |
 | 2026-12-22 | A release right after the quickest scratches on a trackpad may click at up to -70 dB, and no longer -75 | We measured -71 dB. Getting to -75 takes 2 ms more delay on every movement, for 6 turns a second at twice the normal speed. The trackpad is only for a first feel: the real wheel keeps its own numbers |
 | 2026-12-22 | Key lock is our own code, as long as the owner's blind test doesn't say otherwise | Three candidates took [the same exam](engine/notes/03-key-lock-measures.md) with three sets of sounds that nobody had seen. 0 is perfect: ours 9.4, Signalsmith Stretch 14.6, Bungee 14.8. Ours keeps the kicks sharpest and doesn't turn the bass at a kick |
+| 2026-12-22 | While working, agents run [`engine/quick-test.sh`](engine/quick-test.sh), which leaves out the two slow groups that check our own test tools. Every test still runs before a merge and on GitHub | One full run took 24 minutes on the shared server, and the two files that hold these groups took almost half of it |
 
 ## Still open
 
