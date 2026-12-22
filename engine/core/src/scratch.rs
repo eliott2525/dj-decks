@@ -1309,7 +1309,17 @@ impl Engine {
                 }
                 let clamped = raw.clamp(-TEMPO_MAX, TEMPO_MAX);
                 self.tempo = if clamped == 0.0 { 0.0 } else { clamped };
-                // Rule 65: counts from the release, and `settle_own` begins it once the release is over.
+                // Rule 65: counts from the release, and `settle_own` begins it once the release is over. After that, each
+                // press begins a new line, also one with the same tempo (rule 41).
+                if let (Some(hm), Some(loaded)) = (&mut self.hand_mode, &self.track)
+                    && !on
+                    && !hm.touch_on
+                    && self.own.is_empty()
+                    && matches!(self.state, State::Playing | State::Previewing)
+                {
+                    let rate = loaded.track.rate();
+                    hm.deck_line.move_to(self.frame, 1.0 + self.tempo, self.tempo_frames, rate, self.rate);
+                }
                 true
             }
             Press::KeyLock(kl) => {
@@ -2083,6 +2093,42 @@ mod tests {
         deck.render(&mut out4);
         assert_eq!(deck.status().state, State::Paused);
         assert_eq!(deck.status().position, data.len() as f64);
+    }
+
+    /// Rules 41 and 65: the same tempo again during its own line begins a new line, also while the track still glides.
+    #[test]
+    fn the_same_tempo_again_during_a_glide_starts_from_the_speed_reached() {
+        let data = low_notes_track(48_000, 1.0);
+        let run = |presses: &[u64]| -> Vec<f64> {
+            let mut deck = Engine::new(48_000);
+            deck.set_wheel(Wheel::JOG);
+            deck.press(stamp(0, 0, Press::Load(loaded_frames(48_000, &data, Beats::default())))).unwrap();
+            deck.press(stamp(0, 0, Press::Play)).unwrap();
+            // The hand moves at normal speed when it lets go. The release is over at 10,480, and the glide at 11,032.
+            for at in (9000..=10_000).step_by(50) {
+                let gone = (at - 9000) as f64 / 48_000.0;
+                deck.hand(Hand { touch: 1, at, gone, on: at < 10_000 }).unwrap();
+            }
+            for &at in presses {
+                deck.press(stamp(at, at, Press::Tempo(0.1))).unwrap();
+            }
+            let mut speeds = vec![];
+            for frame in 0..11_400 {
+                assert!(deck.status().hand || !(10_000..11_000).contains(&frame));
+                speeds.push(deck.status().speed);
+                deck.render(&mut [SILENCE]);
+            }
+            speeds
+        };
+        let (still, moved) = (run(&[]), run(&[10_500, 10_740]));
+        for frame in 10_500..11_400 {
+            let wanted = match frame {
+                ..10_740 => 0.1 * (frame - 10_500) as f64 / 480.0,
+                _ => 0.05 + 0.05 * ((frame - 10_740) as f64 / 480.0).min(1.0),
+            };
+            let got = moved[frame] - still[frame];
+            assert!((got - wanted).abs() < 1e-9, "{got} for {wanted} at {frame}");
+        }
     }
 
     /// Rules 10, 66 and 67: what was heard before the end of the 2 ms of a start is the starting point, also when a hand
