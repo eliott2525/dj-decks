@@ -7,7 +7,10 @@ use crate::loops::{
 use crate::place::{Playhead, fall_before_underrun, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
 use crate::sinc::{SincScratch, SincTable};
-use crate::{Deck, Frame, HEARD_MAX, Loaded, Loop, MAX_FRAMES, Press, ROOM, SILENCE, Stamped, State, Status, rise};
+use crate::{
+    Deck, Frame, HEARD_MAX, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, MAX_FRAMES, Press, ROOM, SILENCE, Stamped, State,
+    Status, rise,
+};
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
 pub const START_MS: f64 = 2.0;
@@ -79,6 +82,8 @@ pub struct Engine {
     mark: Option<Mark>,
     looping: Option<Loop>,
     loop_seq: u32,
+    /// Longest blend at a jump, in milliseconds (rule 31).
+    loop_ms: f64,
     missing: u64,
 
     playback: Playback,
@@ -130,6 +135,7 @@ impl Engine {
             mark: None,
             looping: None,
             loop_seq: 0,
+            loop_ms: LOOP_MS,
             missing: 0,
             playback: Playback::None,
             cue_held_at_end: false,
@@ -777,7 +783,7 @@ impl Engine {
         let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) else {
             return;
         };
-        let b_len = blend_frames(lp, file_rate, self.rate);
+        let b_len = blend_frames(self.loop_ms, lp, file_rate, self.rate);
         let start_frames = self.start_frames;
         let card_rate = self.rate;
         let now = self.frame;
@@ -817,7 +823,7 @@ impl Engine {
                             _ => head.base_behind.saturating_add(lp.behind(heard_lap)),
                         };
                         if head.blend.is_some() {
-                            head.pending_exit = Some(PendingExit { target_behind, blend_len: b_len });
+                            head.pending_exit = Some(PendingExit { target_behind, blend_len: b_len, left: lp });
                         } else if b_len == 0 || silent_hole {
                             head.behind = target_behind;
                             head.base_behind = target_behind;
@@ -1091,7 +1097,7 @@ impl Engine {
             let next_lap = head.lap.saturating_add(1);
             let target_pos = (lp.start.saturating_add(lp.behind(next_lap))) as f64;
             let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
-            let b_full = blend_frames(lp, file_rate, self.rate);
+            let b_full = blend_frames(self.loop_ms, lp, file_rate, self.rate);
             let trigger = j.saturating_sub(b_full as u64);
             if now >= trigger {
                 let straight_now = head.straight_place_at(now, self.start_frames, file_rate, self.rate);
@@ -1647,13 +1653,26 @@ impl Deck for Engine {
             self.begin_start(pos, snap);
         }
     }
+
+    fn set_loop_blend(&mut self, ms: f64) {
+        if ms.is_nan() {
+            return;
+        }
+        self.loop_ms = ms.clamp(LOOP_SHORT_MS, LOOP_MS);
+        let file_rate = self.track.as_ref().map_or(self.rate, |loaded| loaded.track.rate());
+        if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback
+            && let Some(back) = &mut head.pending_exit
+        {
+            back.blend_len = blend_frames(self.loop_ms, back.left, file_rate, self.rate);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sinc::track_pos;
-    use crate::{Beats, LOOP_MS, LOOP_SHORT_MS, Track, blend_at};
+    use crate::{Beats, Track, blend_at};
     use std::sync::Arc;
 
     fn loaded_frames(rate: u32, frames: &[Frame], beats: Beats) -> Loaded {

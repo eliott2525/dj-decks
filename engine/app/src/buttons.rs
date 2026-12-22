@@ -16,7 +16,12 @@ pub enum Key {
     I,
     /// Loop out, or Exit when a loop is on.
     O,
+    /// The next length of the blend at the jump of a loop.
+    B,
 }
+
+/// The lengths that B goes round, in milliseconds. The first is the one of a new deck.
+pub const LOOP_BLENDS: [u32; 5] = [40, 20, 15, 10, 5];
 
 /// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from `report.status.looping`.
 ///
@@ -44,6 +49,9 @@ pub struct Buttons {
     q_down: bool,
     i_down: bool,
     o_down: bool,
+    b_down: bool,
+    /// The place in [`LOOP_BLENDS`].
+    blend: usize,
     quantize: bool,
     locked_o: Option<LockedLoopDecision>,
 }
@@ -98,6 +106,14 @@ impl Buttons {
                 }
                 self.o_down = true;
                 Some(self.loop_out_or_exit_for(report))
+            }
+            // Not a press for the deck: the window reads [`Buttons::loop_blend`].
+            Key::B => {
+                if !self.b_down {
+                    self.b_down = true;
+                    self.blend = (self.blend + 1) % LOOP_BLENDS.len();
+                }
+                None
             }
         }
     }
@@ -155,6 +171,10 @@ impl Buttons {
                 self.o_down = false;
                 None
             }
+            Key::B => {
+                self.b_down = false;
+                None
+            }
         }
     }
 
@@ -165,12 +185,18 @@ impl Buttons {
         self.q_down = false;
         self.i_down = false;
         self.o_down = false;
+        self.b_down = false;
         if self.c_down {
             self.c_down = false;
             Some(Press::CueUp)
         } else {
             None
         }
+    }
+
+    /// How long the blend at the jump of a loop lasts at most, in milliseconds.
+    pub fn loop_blend(&self) -> u32 {
+        LOOP_BLENDS[self.blend]
     }
 
     /// Whether quantize is on.
@@ -232,6 +258,25 @@ mod tests {
         assert!(b.quantize());
         assert!(matches!(b.down(Key::Space), Some(Press::Play)));
         assert!(matches!(b.down(Key::C), Some(Press::CueDown)));
+    }
+
+    #[test]
+    fn b_goes_round_the_lengths_and_presses_nothing() {
+        let mut b = Buttons::new();
+        assert_eq!(f64::from(b.loop_blend()), deck_core::LOOP_MS);
+        for want in [20, 15, 10, 5, 40] {
+            assert!(b.down(Key::B).is_none());
+            assert_eq!(b.loop_blend(), want);
+            // A computer repeats a key that is held.
+            assert!(b.down(Key::B).is_none());
+            assert_eq!(b.loop_blend(), want);
+            assert!(b.up(Key::B).is_none());
+        }
+        b.down(Key::B);
+        assert!(b.focus_lost().is_none());
+        assert_eq!(b.loop_blend(), 20);
+        b.down(Key::B);
+        assert_eq!(b.loop_blend(), 15);
     }
 
     #[test]

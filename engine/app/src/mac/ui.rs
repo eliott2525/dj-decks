@@ -73,8 +73,13 @@ impl DeckController {
         self.input.quantize()
     }
 
+    pub fn loop_blend(&self) -> u32 {
+        self.input.loop_blend()
+    }
+
     pub fn replace_remote(&mut self, remote: Remote) {
         self.remote = remote;
+        self.remote.set_loop_blend(f64::from(self.input.loop_blend()));
         let _ = self.input.focus_lost();
     }
 
@@ -127,6 +132,7 @@ impl DeckController {
         let report = self.remote.report(when);
         let (consumed, press) =
             self.input.handle_key_with_report(physical, mapped, is_down, is_repeat, allow_press, &report);
+        self.remote.set_loop_blend(f64::from(self.input.loop_blend()));
         if let Some(press) = press {
             self.remote.press(press, when);
         }
@@ -136,7 +142,9 @@ impl DeckController {
     /// Handles a logical key event directly (used by `--smoke` through the same key pipeline).
     pub fn handle_key_event(&mut self, key: Key, is_down: bool, when: Nanos) {
         let report = self.remote.report(when);
-        if let Some(press) = self.input.handle_logical_key_with_report(key, is_down, &report) {
+        let press = self.input.handle_logical_key_with_report(key, is_down, &report);
+        self.remote.set_loop_blend(f64::from(self.input.loop_blend()));
+        if let Some(press) = press {
             self.remote.press(press, when);
         }
     }
@@ -1228,6 +1236,7 @@ impl eframe::App for TestWindowApp {
             } else {
                 Color32::from_rgb(155, 162, 174)
             };
+            let loop_line = format!("{loop_line} | blend at the jump: {} ms (B)", self.controller.borrow().loop_blend());
             ui.label(egui::RichText::new(loop_line).size(14.0).monospace().color(loop_color));
 
             // Error or status banner.
