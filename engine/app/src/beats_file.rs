@@ -7,12 +7,15 @@
 
 use std::path::{Path, PathBuf};
 
+/// Maximum accepted first beat time, in seconds (24 hours).
+pub const MAX_FIRST_SECONDS: f64 = 86_400.0;
+
 /// A steady tempo: how fast, and the time of the first beat.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BeatsFile {
     /// Beats per minute, from 1 to 1000.
     pub bpm: f64,
-    /// Where any beat is, in seconds from the start of the track. Finite, and never below 0.
+    /// Where any beat is, in seconds from the start of the track. From 0 to 86400 (24 hours).
     pub first: f64,
 }
 
@@ -83,6 +86,11 @@ pub fn parse(text: &str) -> Result<BeatsFile, String> {
                 })?;
                 if parsed < 0.0 {
                     return Err(format!("line {line_no}: first beat time cannot be below 0; write e.g. 'first 0.35'"));
+                }
+                if parsed > MAX_FIRST_SECONDS {
+                    return Err(format!(
+                        "line {line_no}: first beat time is too large (must be at most 86400 seconds); write e.g. 'first 0.35'"
+                    ));
                 }
                 // Avoid storing -0.0 when someone writes "-0".
                 first = Some(if parsed == 0.0 { 0.0 } else { parsed });
@@ -185,6 +193,9 @@ mod tests {
 
         let err = parse("bpm 120\nfirst -0.1\n").unwrap_err();
         assert!(err.contains("line 2"), "{err}");
+
+        let err = parse("bpm 120\nfirst 1e308\n").unwrap_err();
+        assert!(err.contains("line 2") && err.contains("86400"), "{err}");
 
         let err = parse("bpm NaN\nfirst 0\n").unwrap_err();
         assert!(err.contains("line 1"), "{err}");
