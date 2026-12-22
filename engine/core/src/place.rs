@@ -17,6 +17,8 @@ pub(crate) struct Playhead {
     pub lap: u64,
     /// Active single-voice behind offset (`base_behind + O(lap)`).
     pub behind: u64,
+    /// Output frame from which the current position voice has been active, for rule 13 after track end.
+    pub voice_since: u64,
     /// Unique id of the current loop playback session (`0` when no loop is on).
     pub loop_id: u32,
     /// Currently running two-voice blend, if any.
@@ -27,7 +29,17 @@ pub(crate) struct Playhead {
 
 impl Playhead {
     pub fn new(start_at: u64, start_pos: f64, loop_id: u32) -> Playhead {
-        Playhead { start_at, start_pos, base_behind: 0, lap: 0, behind: 0, loop_id, blend: None, pending_exit: None }
+        Playhead {
+            start_at,
+            start_pos,
+            base_behind: 0,
+            lap: 0,
+            behind: 0,
+            voice_since: start_at,
+            loop_id,
+            blend: None,
+            pending_exit: None,
+        }
     }
 
     /// Starts counting laps from 0 on the currently targeted reading line (rules 30 and 37).
@@ -64,7 +76,11 @@ impl Playhead {
             && frame >= b.end_frame()
         {
             self.behind = b.new_behind;
-            if b.loop_id != 0 && b.loop_id == self.loop_id {
+            self.voice_since = b.end_frame();
+            if b.rebase_on_end {
+                self.base_behind = b.new_behind;
+                self.lap = 0;
+            } else if b.loop_id != 0 && b.loop_id == self.loop_id {
                 self.lap = b.new_lap;
             }
             self.blend = None;
@@ -145,12 +161,16 @@ impl Playhead {
         self.behind
     }
 
-    /// Smallest behind offset among voices currently being read (the voice closest to the end of the decoded part).
-    pub fn leading_behind(&self) -> u64 {
-        match self.blend {
-            Some(b) => b.old_behind.min(b.new_behind),
-            None => self.behind,
-        }
+    /// Behind offset of the voice that could run out of decoded audio first (rules 24 and 37).
+    /// An outgoing blend voice that finishes before reaching `decoded - reach` will not underrun.
+    pub fn underrun_behind(&self, start_frames: u64, file_rate: u32, card_rate: u32, decoded: u64) -> u64 {
+        let Some(b) = self.blend else {
+            return self.behind;
+        };
+        let reach = SincTable::reach(file_rate, card_rate) as f64;
+        let k_end = b.end_frame().saturating_sub(self.start_at);
+        let old_at_end = track_pos_lap(self.start_pos, b.old_behind, k_end, start_frames, file_rate, card_rate);
+        if old_at_end > decoded as f64 - reach { b.old_behind.min(b.new_behind) } else { b.new_behind }
     }
 
     /// First output frame `>= self.start_at` where the loop's straight place reaches `target_pos` (rule 30).
