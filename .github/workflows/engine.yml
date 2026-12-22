@@ -17,18 +17,16 @@ jobs:
       fail-fast: false
       matrix:
         # The Raspberry Pi 5 has the same kind of processor as Linux ARM. This proves the results, not the speed.
-        # Macs are scarce at GitHub, so work in progress does without, and one Mac does all three parts.
+        # Macs are slow and few at GitHub, so work in progress does without.
         # It is an Intel Mac, because one with an M chip is almost never free. Linux ARM covers that kind of processor.
         name: ${{ fromJSON(startsWith(github.ref, 'refs/heads/check/') && '["Linux", "Linux ARM"]' || '["Linux", "Linux ARM", "Mac"]') }}
         part: [engine, test tools, report]
-        exclude:
-          - { name: Mac, part: test tools }
-          - { name: Mac, part: report }
         include:
           - { name: Linux, on: ubuntu-24.04 }
           - { name: Linux ARM, on: ubuntu-24.04-arm }
     runs-on: ${{ matrix.on || 'macos-15-intel' }}
-    timeout-minutes: 40
+    # The quick tests alone took 36 minutes on the Intel Mac (step 4).
+    timeout-minutes: ${{ matrix.name == 'Mac' && 70 || 40 }}
     defaults:
       run:
         working-directory: engine
@@ -38,16 +36,16 @@ jobs:
       # Every test runs: the ones that quick-test.sh leaves out are the part "test tools".
       - if: matrix.part == 'engine'
         run: ./quick-test.sh --locked --no-fail-fast
-      - if: (matrix.part == 'test tools' || matrix.name == 'Mac') && !cancelled()
+      - if: matrix.part == 'test tools' && !cancelled()
         run: "cargo test --locked -p deck-bench --lib --bins report::reference::"
-      - if: (matrix.part == 'test tools' || matrix.name == 'Mac') && !cancelled()
+      - if: matrix.part == 'test tools' && !cancelled()
         run: cargo test --locked -p deck-bench --test stretch_second_exam
-      - if: (matrix.part == 'report' || matrix.name == 'Mac') && !cancelled()
+      - if: matrix.part == 'report' && !cancelled()
         run: cargo fmt --check
-      - if: (matrix.part == 'report' || matrix.name == 'Mac') && !cancelled()
+      - if: matrix.part == 'report' && !cancelled()
         run: cargo clippy --locked --all-targets -- -D warnings
       # These machines are shared, so the times they give mean nothing.
-      - if: (matrix.part == 'report' || matrix.name == 'Mac') && !cancelled()
+      - if: matrix.part == 'report' && !cancelled()
         run: cargo run --locked --release -p deck-bench -- --skip-time
       # A few songs of the key lock exam. 0 is perfect, and our machine has 6.3.
       - if: matrix.part == 'report' && matrix.name == 'Linux' && !cancelled()
