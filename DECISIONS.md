@@ -68,6 +68,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | For now, only Opus 5.6 agents work on the engine, also as attackers | The owner asked for it. Nobody attacks what they built themselves |
 | 2026-12-22 | While working, agents run [`engine/quick-test.sh`](engine/quick-test.sh), which leaves out the two slow groups that check our own test tools. Every test still runs before a merge and on GitHub | One full run took 24 minutes on the shared server, and the two files that hold these groups took almost half of it |
 | 2026-12-22 | The full test run is on GitHub's machines, with [`engine/github-test.sh`](engine/github-test.sh), also for work in progress | They are free for a public repo and many run at the same time. Ours took 24 minutes for one run, got too hot, and let everyone wait |
+| 2026-12-22 | Held pads count 10% in [the exam for key lock](engine/notes/03-key-lock-measures.md#the-second-exam) | A repair for kicks put long chords out of tune, and the exam didn't ask about them. Close drums, notes under drums, rolls and voice gave the points |
+| 2026-12-22 | A repair of our key lock must keep every limit for held pads that the machine keeps today, whatever its total is | The repair that bent long chords still had a better total than the machine without it |
 
 ## Still open
 

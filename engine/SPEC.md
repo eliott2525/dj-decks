@@ -75,7 +75,7 @@ The table above says what the owner feels. These rules say exactly what the engi
 
 **Play**
 
-13. Paused: starts from the position. Playing: pauses. At the end, or without a track: does nothing. One case in between: the track has just ended, but the owner was still hearing it when they pressed (`heard` is before the moment the end was heard). They meant to pause, so the deck pauses where they heard it, as in rule 10.
+13. Paused: starts from the position. Playing: pauses. At the end, or without a track: does nothing. One case in between: the track has just ended, but the owner was still hearing it when they pressed (`heard` is before the moment the end was heard). They meant to pause, so the deck pauses where they heard it, as in rule 10. The end was heard when the position reached it, also when the length becomes known only later, after a hole (rule 24).
 14. While Cue is held and the track sounds: the track goes on with no change at all in the sound, and releasing Cue does nothing any more. From then on it is playing like after any Play, and the next Play pauses. The order decides, even at the same frame: Cue then Play goes on after the release, Play then release goes on, and release then Play stops, goes back to the cue point and starts again from there.
 
 **Cue**
