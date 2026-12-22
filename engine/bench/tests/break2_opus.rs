@@ -75,13 +75,23 @@ fn scale(frame: &mut Frame, by: f64) {
 // The report: bad decks that pass every measure.
 
 /// The spec: "Blending both places for 10 ms". This deck goes down to silence and up again in those 10 ms, so each jump
-/// has a hole. `Exact` doesn't look there, the kick track is silent there, and the note track has no jump.
+/// has a hole. `Exact` doesn't look there, the kick track is silent there, and only the held note shows it.
 #[test]
 fn a_hole_at_each_jump_fails_a_measure() {
+    a_hole_fails_a_measure(0);
+}
+
+/// The same, but the first jump is right.
+#[test]
+fn a_hole_from_the_second_jump_on_fails_a_measure() {
+    a_hole_fails_a_measure(1);
+}
+
+fn a_hole_fails_a_measure(right_ones: usize) {
     let measured = report::measure_deck(true, |track, rate, jumps| {
         let half = ms(rate, 4.9);
         let up = rise(half);
-        let holes: Vec<u64> = jumps.iter().map(|j| j.0 - 2 * half as u64).collect();
+        let holes: Vec<u64> = jumps.iter().skip(right_ones).map(|j| j.0 - 2 * half as u64).collect();
         let sound = move |from: u64, out: &mut [Frame]| {
             for (now, frame) in (from..).zip(out) {
                 for place in holes.iter().filter_map(|&hole| now.checked_sub(hole)) {

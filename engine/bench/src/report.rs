@@ -75,6 +75,7 @@ struct Fixtures {
     note_track: Arc<Track>,
     note_script: Script,
     note_jumps: Vec<(u64, u64)>,
+    note_jump_script: Script,
 
     time_track: Arc<Track>,
     time_jumps: Vec<(u64, u64)>,
@@ -145,8 +146,10 @@ impl Fixtures {
         let note_frames = tracks::note(RATE, (r * 3) as usize, 440.0, 1.0);
         let note_track = Track::from_frames(RATE, &note_frames);
         let note_script = Script::new(r * 2);
-        // Exactly 66 turns of the note, so a right jump changes nothing at all in the sound.
-        let note_jumps = vec![(r, r - 3 * r / 20)];
+        // A loop of exactly 44 turns of the note, and 66 for the first jump. A right jump changes nothing at all in the sound.
+        let note_lap = r / 10;
+        let note_jumps: Vec<(u64, u64)> = (0..LAPS).map(|n| (r + n * note_lap, r - 3 * r / 20)).collect();
+        let note_jump_script = Script::new(2 * r + LAPS * note_lap);
 
         let time_track = low_track.clone();
         let time_jumps = low_jumps.clone();
@@ -168,6 +171,7 @@ impl Fixtures {
             note_track,
             note_script,
             note_jumps,
+            note_jump_script,
             time_track,
             time_jumps,
             time_script,
@@ -301,9 +305,9 @@ where
     let note_rec = run(note_deck.as_mut(), &f.note_script, &blocks);
     let pitch_cents = measure::pitch(&note_rec.sound, RATE).map(|hz| measure::cents(hz, 440.0).abs());
     let pitch_ok = pitch_cents.is_some_and(|c| c < SPEED_LIMIT_CENTS);
-    // The second time with a jump: a blend that loses or adds something is noise too, and nothing else would show it.
+    // The second time with jumps: a blend that loses or adds something is noise too, and nothing else would show it.
     let mut jump_deck = make(f.note_track.clone(), RATE, &f.note_jumps);
-    let jump_rec = run(jump_deck.as_mut(), &f.note_script, &blocks);
+    let jump_rec = run(jump_deck.as_mut(), &f.note_jump_script, &blocks);
     let noise_db = match (measure::noise(&note_rec.sound, RATE), measure::noise(&jump_rec.sound, RATE)) {
         (Some(without), Some(with)) => Some(without.max(with)),
         _ => None,
