@@ -197,9 +197,9 @@ fn a_short_loop_still_blends_over_at_most_half_of_it() {
     }
 }
 
-/// Exit just after a jump, while the lap before it was still heard: the way back is a blend of the length set by then.
+/// Exit just after a jump, while the lap before it was still heard: the way back lasts 5 ms, whatever length is set.
 #[test]
-fn the_way_back_after_an_exit_has_the_length() {
+fn the_way_back_after_an_exit_is_always_short() {
     let on = Loop { start: START, length: 9_000.0 };
     for rate in RATES {
         for ms in LENGTHS {
@@ -209,21 +209,21 @@ fn the_way_back_after_an_exit_has_the_length() {
             script.lengths.push((rise(rate) + START + 100, ms));
             let at = rise(rate) + exit;
             script.presses.push(Stamped { press: Press::LoopExit, at, heard: at - 400 });
-            // After the Exit it doesn't change this blend any more.
+            // The same for a length that is set during it.
             script.lengths.push((at + 1, if ms == 40.0 { 5.0 } else { 40.0 }));
-            let frames = blend_frames(ms, rate);
+            let (frames, back) = (blend_frames(ms, rate), blend_frames(5.0, rate));
             check(&script.sound(), rate, 0..47_000, |p| {
-                if p < exit { wanted(p, on, &[frames; 2]) } else { mix(p - on.behind(1), p, p - exit, frames) }
+                if p < exit { wanted(p, on, &[frames; 2]) } else { mix(p - on.behind(1), p, p - exit, back) }
             });
         }
     }
 }
 
-/// Exit during a blend, while the lap two before was still heard: the way back waits for the end of that blend, so a
-/// length that is set in the meantime counts for it.
+/// Exit during a blend, while the lap two before was still heard: the way back waits for the end of that blend. A length
+/// that is set in the meantime doesn't count for it either.
 #[test]
-fn a_way_back_that_waits_takes_the_newest_length() {
-    // (length of the loop, new setting, how long the way back lasts in milliseconds or half the loop)
+fn a_way_back_that_waits_is_always_short() {
+    // The length of the loop, and the new setting.
     for (length, ms) in [(4_000.0, 10.0), (4_000.0, 40.0), (1_000.0, 5.0), (1_000.0, 40.0)] {
         let on = Loop { start: START, length };
         for rate in RATES {
@@ -236,7 +236,7 @@ fn a_way_back_that_waits_takes_the_newest_length() {
             let at = rise(rate) + exit;
             script.presses.push(Stamped { press: Press::LoopExit, at, heard: at - length as u64 });
             script.lengths.push((at + 10, ms));
-            let back = blend_frames(ms, rate).min(length as u64 / 2);
+            let back = blend_frames(5.0, rate);
             check(&script.sound(), rate, 0..47_000, |p| {
                 if p < jump {
                     wanted(p, on, &[first_blend(first, on), first, first])
