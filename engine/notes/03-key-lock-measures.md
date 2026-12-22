@@ -70,18 +70,20 @@ Three seeds that nobody had used: 9205, 6167 and 7011. Our machine is the one wi
 - **No machine passes** the pitch of notes under drums, or the highest peak: 3 to 5 dB above the track.
 - **One measure is weak: "one kick rises less or more".** It takes the worst single kick of a dense mix. On seed 6167 even a perfect sound broke its limit of 5 dB, with 5.3 dB in stereo and 6.9 dB in mono. So don't judge a machine by that line alone. Without the whole part, our machine still leads by 6.1 to 8.3 points.
 
-### With held pads
+### With held pads, and without the kick repair
 
-Our machine on the same three seeds, with the new weights. All other parts have the same points as in the table above.
+Later that day we also took the first kick repair out. It took the waves of a held bass under a wide chord for kicks, so the bass was up to 71 cents out of tune at 4% tempo. This table has the new weights, without time and memory. The first three seeds are the ones above, and nobody had used the last three: 3301, 8846 and 5172.
 
-| | Own | Each seed |
+| | With the repair | Without it |
 |---|---|---|
-| Held pads | 5.1 | 4.5, 5.1, 5.8 |
-| **All together** | **10.3** | 10.4, 11.0, 9.6 |
+| Held pads | 4.5, 5.1, 5.8, 2.1, 0.6, 7.0 | 0.0, 0.0, 0.9, 0.0, 0.0, 1.9 |
+| Kicks in a dense mix | 0.7, 3.3, 4.7, 3.6, 4.6, 9.4 | the same |
+| **All together** | 10.3, 11.0, 9.5, 8.9, 9.4, 9.9 | **9.8, 10.5, 9.0, 8.6, 9.3, 9.4** |
 
-- **Mono pads are nearly right** up to 8%: 1 overtone of 10 is 0.8, 2.6 and 7.5 cents off or more on the three seeds.
-- **Stereo pads are not:** 12, 8 and 21 cents. Over soft kicks it is 14, 16 and 8.
-- **The level is nearly steady:** 1.4 dB at most alone, and 1.9 dB over soft kicks, where the limit is 1.5.
+- **Nothing else changes.** Every other part has the same points on all six seeds. The songs of the exam almost never made the repair act on a kick.
+- **What we lose:** on one of the owner's songs, one kick rises too little from 120 to 300 Hz again, at 8%. The test for it is in the repo and marked as a known weakness.
+- **Two more tries failed.** The best detector made the kicks whole (4.1 to 1.2 points), but put the notes under drums out of tune (38.5 to 42.3). Notes in tune come first.
+- **Pads still break their limit of 5 cents** on two of the six seeds, with 5.9 to 8.1 cents up to 8%.
 
 ### The other two machines
 
