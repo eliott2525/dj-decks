@@ -839,3 +839,30 @@ fn cue_near_the_end_of_the_track_goes_to_the_start_after_any_tempo() {
         }
     }
 }
+
+/// Rules 13 and 29: the lap that plays reaches the end of the track one frame before a way back that waits begins. The
+/// owner still heard the loop when they pressed, so they meant to pause, and what they heard counts on lap 0: the end.
+#[test]
+fn a_late_pause_after_an_end_just_before_the_way_back_counts() {
+    const LEN: u64 = 9000;
+    for tempo in TEMPOS {
+        for key_lock in [false, true] {
+            for block in [1, 64, 512] {
+                let when = |place: f64| S + (place / (1.0 + tempo)).ceil() as u64;
+                let track = Track::from_frames(R, &vec![[0.5; 2]; LEN as usize]);
+                let mut deck = start(track, Beats::new([4799.75, 6200.0, 7600.25, 9000.5, 10_400.75]), tempo, key_lock);
+                press(&mut deck, 0, 0, Press::Quantize(true));
+                press(&mut deck, when(7592.0), when(7592.0), Press::LoopIn);
+                press(&mut deck, when(8057.0), when(8057.0), Press::LoopOut);
+                // Two laps are 2801 frames. The lap before ends at 9000 of the track, one frame earlier.
+                let jump = when(7600.0 + 2801.0);
+                press(&mut deck, jump - 400, when(8422.0), Press::LoopExit);
+                press(&mut deck, jump, when(9218.0), Press::Play);
+                render_to(&mut deck, jump + 1000, block);
+                let status = deck.status();
+                let name = format!("tempo {tempo}, key lock {key_lock}, blocks of {block}");
+                assert_eq!((status.state, status.position), (State::Paused, (LEN - 1) as f64), "{name}");
+            }
+        }
+    }
+}

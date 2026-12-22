@@ -579,9 +579,10 @@ impl Engine {
                         None => {
                             // After a hole at the end, the length can become known after the place passed it.
                             // Search recorded history (which includes all tempo moves in the last second) for the exact
-                            // crossing, never earlier than `head.voice_since`.
+                            // crossing, never earlier than `head.voice_since`. An Exit that waits doesn't count here: the
+                            // lap that plays is the one that ends.
                             let len_f = len as f64;
-                            if self.frame == 0 || self.history.get(self.frame - 1).pos < len_f {
+                            if self.frame == 0 || self.history.recorded(self.frame - 1).pos < len_f {
                                 self.frame
                             } else {
                                 let min_f = self
@@ -599,7 +600,7 @@ impl Engine {
                                         break;
                                     }
                                     let mid = lo + (hi - lo) / 2;
-                                    if self.history.get(mid).pos < len_f {
+                                    if self.history.recorded(mid).pos < len_f {
                                         lo = mid + 1;
                                     } else {
                                         hi = mid;
@@ -3841,7 +3842,8 @@ mod tests {
         let data = vec![[0.5, -0.5]; track_len];
         // Include two beats strictly before track end so LoopIn quantizes to 4000 (rule 18) and LoopOut to 12_000.
         let beats = Beats::new([2000.0, 4000.0, 12_000.0]);
-        let b_len = blend_frames(LOOP_LONG_MS, Loop { start: 4000, length: 8000.0 }, rate, rate);
+        // Each way back here waits, or begins after the jump. So it is short, whatever length is set (rule 29).
+        let b_len = blend_frames(LOOP_SHORT_MS, Loop { start: 4000, length: 8000.0 }, rate, rate);
         // At +8% from frame 0, straight place reaches 12_000 at `s + ceil(12_000 / 1.08) = 96 + 11_112 = 11_208`.
         let jump = s + (12_000.0 / 1.08_f64).ceil() as u64;
 
