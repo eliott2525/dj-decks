@@ -5,15 +5,14 @@ use crate::loops::{
     ActiveBlend, BLEND_CHUNK, Mark, PendingExit, blend_frames, jump_blend_len, lap_at_place, max_blend_frames,
     min_loop_frames, nearest_beat_inclusive, one_beat_gap, short_blend_frames, wrap_paused_pos,
 };
-use crate::path::Path;
+use crate::path::{Bends, Path};
 use crate::place::{Line, Playhead, fall_before_underrun_speed, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
-use crate::scratch::HandMode;
+use crate::scratch::{HandMode, new_own};
 use crate::sinc::{SincScratch, SincTable};
 use crate::{
     Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loaded, Loop, MAX_FRAMES,
-    MakeStretch, Press, RELEASE_MS, ROOM, SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, TOUCH_MS, Wheel,
-    blend_at, rise,
+    MakeStretch, Press, ROOM, SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, TOUCH_MS, Wheel, blend_at, rise,
 };
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
@@ -117,7 +116,6 @@ pub struct Engine {
     pub(crate) max_fall_frames: usize,
     pub(crate) tempo_frames: u64,
     pub(crate) touch_frames: u64,
-    pub(crate) release_frames: u64,
     pub(crate) key_lock_ready_frames: u64,
     pub(crate) key_lock_blend_frames: usize,
     max_heard_frames: u64,
@@ -132,6 +130,9 @@ pub struct Engine {
     pub(crate) stretch_pool: Option<StretchPool>,
     pub(crate) path: Path,
     pub(crate) hand_mode: Option<HandMode>,
+    /// Touches and releases whose 10 ms aren't over yet: steps of the deck's own speed (rule 59). They count only in
+    /// `hand_mode`.
+    pub(crate) own: Bends,
 }
 
 impl Engine {
@@ -149,7 +150,6 @@ impl Engine {
         let max_fall_frames = stop_frames.max(max_blend_frames(rate).saturating_mul(2));
         let tempo_frames = frames_in(TEMPO_MS, rate);
         let touch_frames = frames_in(TOUCH_MS, rate);
-        let release_frames = frames_in(RELEASE_MS, rate);
         let key_lock_ready_frames = frames_in(KEY_LOCK_READY_MS, rate);
         let key_lock_blend_frames = frames_in(KEY_LOCK_BLEND_MS, rate) as usize;
         let max_heard_frames = frames_in(HEARD_MAX * 1000.0, rate);
@@ -187,7 +187,6 @@ impl Engine {
             max_fall_frames,
             tempo_frames,
             touch_frames,
-            release_frames,
             key_lock_ready_frames,
             key_lock_blend_frames,
             max_heard_frames,
@@ -202,6 +201,7 @@ impl Engine {
             stretch_pool,
             path: Path::new(rate),
             hand_mode: None,
+            own: new_own(touch_frames),
         }
     }
 
@@ -3273,7 +3273,6 @@ impl Deck for Engine {
         let max_fall_frames = stop_frames.max(max_blend_frames(new_rate).saturating_mul(2));
         let tempo_frames = frames_in(TEMPO_MS, new_rate);
         let touch_frames = frames_in(TOUCH_MS, new_rate);
-        let release_frames = frames_in(RELEASE_MS, new_rate);
         let key_lock_ready_frames = frames_in(KEY_LOCK_READY_MS, new_rate);
         let key_lock_blend_frames = frames_in(KEY_LOCK_BLEND_MS, new_rate) as usize;
         let max_heard_frames = frames_in(HEARD_MAX * 1000.0, new_rate);
@@ -3289,7 +3288,6 @@ impl Deck for Engine {
         self.max_fall_frames = max_fall_frames;
         self.tempo_frames = tempo_frames;
         self.touch_frames = touch_frames;
-        self.release_frames = release_frames;
         self.key_lock_ready_frames = key_lock_ready_frames;
         self.key_lock_blend_frames = key_lock_blend_frames;
         self.max_heard_frames = max_heard_frames;

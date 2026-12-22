@@ -3,11 +3,10 @@ use crate::falls::{BlendWeight, Fall, FallCtx};
 use crate::history::HeardFrame;
 use crate::key_lock::{OutgoingVoice, VoiceMode};
 use crate::loops::{
-    ActiveBlend, BLEND_CHUNK, Mark, blend_frames, jump_blend_len, lap_at_place, min_loop_frames,
-    nearest_beat_inclusive, one_beat_gap, short_blend_frames, wrap_paused_pos,
+    ActiveBlend, BLEND_CHUNK, Mark, min_loop_frames, nearest_beat_inclusive, one_beat_gap, wrap_paused_pos,
 };
-use crate::path::Path;
-use crate::place::{ExactPos, Line, Playhead, round_pause_pos};
+use crate::path::{Bends, Path, Step};
+use crate::place::{ExactPos, Line, Playhead, SpeedRamp, round_pause_pos};
 use crate::sinc::{ReadPoint, SincTable};
 use crate::{
     Frame, HAND_FAST, HAND_ROOM, HAND_SILENT, Loop, MAX_FRAMES, Press, SILENCE, STOP_MS, State, TEMPO_MAX, blend_at,
@@ -26,12 +25,25 @@ pub(crate) struct HandFadeOut {
     pub len: usize,
 }
 
+/// How far the hand and the deck's own steps (`Engine::own`) have come at one output frame, and how fast the track goes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Moved {
+    /// Place of the averaged path, in seconds of music.
+    pub hand: f64,
+    /// What the steps in `Engine::own` add to `HandMode::deck_line`, in output frames.
+    pub own: f64,
+    /// Speed of the path and of those steps together.
+    pub speed: f64,
+}
+
 /// Active hand-on-the-wheel state while a hand is touching or finishing its post-release tail (rules 55 to 70).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HandMode {
-    /// Deck's own trajectory: ramps to 0 over `TOUCH_MS` on touch and to `1 + tempo` over `RELEASE_MS` on release.
+    /// Deck's own trajectory, without the steps of touch and release that are still in `Engine::own` (rule 59).
     /// Anchored with `ExactPos` so 3 hours with a touch every second stays within 1 frame of the exact sum (rule 58).
     pub deck_line: Line,
+    /// Speed of the deck itself once all steps in `Engine::own` are over.
+    pub own_to: f64,
     /// `path.peek().place` when `HandMode` started, so `(path_place - path_origin) * file_rate` is the hand delta.
     pub path_origin: f64,
     /// Loop and blend state carried across the touch (rule 69).
@@ -53,22 +65,23 @@ pub(crate) struct HandMode {
 impl HandMode {
     /// Exact raw straight track position (before subtracting `behind`) as one sum (rule 58).
     #[inline]
-    pub fn raw_place_exact(&self, frame: u64, path_place: f64, file_rate: u32, card_rate: u32) -> ExactPos {
-        let deck = self.deck_line.pos_exact_at(frame, file_rate, card_rate);
-        let delta_sec = ExactPos::from_f64(path_place).sub(ExactPos::from_f64(self.path_origin));
+    pub fn raw_place_exact(&self, frame: u64, moved: Moved, file_rate: u32, card_rate: u32) -> ExactPos {
+        let own = moved.own * f64::from(file_rate) / f64::from(card_rate.max(1));
+        let deck = self.deck_line.pos_exact_at(frame, file_rate, card_rate).add(ExactPos::from_f64(own));
+        let delta_sec = ExactPos::from_f64(moved.hand).sub(ExactPos::from_f64(self.path_origin));
         let hand_frames = delta_sec.mul(ExactPos::from_f64(f64::from(file_rate)));
         deck.add(hand_frames)
     }
 
     #[inline]
-    pub fn place_minus(&self, behind: u64, frame: u64, path_place: f64, file_rate: u32, card_rate: u32) -> f64 {
-        let raw = self.raw_place_exact(frame, path_place, file_rate, card_rate);
+    pub fn place_minus(&self, behind: u64, frame: u64, moved: Moved, file_rate: u32, card_rate: u32) -> f64 {
+        let raw = self.raw_place_exact(frame, moved, file_rate, card_rate);
         if behind == 0 { raw.to_f64() } else { raw.sub(ExactPos::from_f64(behind as f64)).to_f64() }
     }
 
     #[inline]
-    pub fn speed_at(&self, frame: u64, path_speed: f64) -> f64 {
-        self.deck_line.speed_at(frame) + path_speed
+    pub fn speed_at(&self, frame: u64, moved: Moved) -> f64 {
+        self.deck_line.speed_at(frame) + moved.speed
     }
 
     #[inline]
@@ -94,33 +107,25 @@ impl HandMode {
         }
     }
 
+    /// True once the hand is off, the path rests, touch and release are over, and any touch fade-out ended.
     #[inline]
-    pub fn deck_ramp_done(&self, frame: u64) -> bool {
-        match self.deck_line.ramp {
-            None => true,
-            Some(r) => frame >= self.deck_line.anchor_frame.saturating_add(r.len),
-        }
-    }
-
-    /// True once the hand is off, the path rests, the release ramp reached its target, and any touch fade-out ended.
-    #[inline]
-    pub fn is_finished(&self, frame: u64, path: &Path) -> bool {
-        !path.is_on() && path.is_resting() && self.deck_ramp_done(frame) && self.fade_out.is_none()
+    pub fn is_finished(&self, path: &Path, own: &Bends) -> bool {
+        !path.is_on() && path.is_resting() && own.is_empty() && self.fade_out.is_none()
     }
 
     /// Clamped track position belonging to `frame` for `Status::position` and `HistoryRing` (rules 32 and 63).
-    pub fn position_at(&self, frame: u64, path_place: f64, file_rate: u32, card_rate: u32, len: Option<u64>) -> f64 {
+    pub fn position_at(&self, frame: u64, moved: Moved, file_rate: u32, card_rate: u32, len: Option<u64>) -> f64 {
         let raw = if let Some(b) = self.blend
             && frame < b.end_frame()
         {
-            let new_pos = self.place_minus(b.new_behind, frame, path_place, file_rate, card_rate);
+            let new_pos = self.place_minus(b.new_behind, frame, moved, file_rate, card_rate);
             if b.guard_start.is_some_and(|start| new_pos < start as f64) {
-                self.place_minus(b.old_behind, frame, path_place, file_rate, card_rate)
+                self.place_minus(b.old_behind, frame, moved, file_rate, card_rate)
             } else {
                 new_pos
             }
         } else {
-            self.place_minus(self.behind, frame, path_place, file_rate, card_rate)
+            self.place_minus(self.behind, frame, moved, file_rate, card_rate)
         };
         clamp_track_pos(raw, len)
     }
@@ -136,7 +141,7 @@ fn clamp_track_pos(raw: f64, len: Option<u64>) -> f64 {
     raw.clamp(0.0, hi)
 }
 
-/// Smooth C2 fade over the last 10 ms of decoded track before the undecoded part (rule 64).
+/// Smooth fade over the last 10 ms of decoded track before the undecoded part (rule 64).
 /// Returns `(gain, is_missing)`.
 #[inline]
 pub(crate) fn hand_underrun_gain(pos: f64, decoded: u64, reach: u64, fade_len: f64) -> (f32, bool) {
@@ -165,14 +170,65 @@ impl Engine {
     pub(crate) fn hand_position(&self) -> Option<f64> {
         let hm = self.hand_mode?;
         let loaded = self.track.as_ref()?;
-        let path_place = self.path.peek().place;
-        Some(hm.position_at(self.frame, path_place, loaded.track.rate(), self.rate, self.known_len))
+        let moved = self.moved(self.path.peek());
+        Some(hm.position_at(self.frame, moved, loaded.track.rate(), self.rate, self.known_len))
     }
 
     /// Current hand-mode speed for `Engine::current_speed`.
     pub(crate) fn hand_speed(&self) -> Option<f64> {
         let hm = self.hand_mode?;
-        Some(hm.speed_at(self.frame, self.path.peek().speed))
+        Some(hm.speed_at(self.frame, self.moved(self.path.peek())))
+    }
+
+    /// Adds the deck's own steps at `self.frame` to a place and speed of the path.
+    #[inline]
+    fn moved(&self, path: Step) -> Moved {
+        let own = self.own.at(self.frame as f64);
+        Moved { hand: path.place, own: own.place, speed: path.speed + own.speed }
+    }
+
+    /// Begins a step of the deck's own speed to `to` at `self.frame`: a touch or a release (rule 59).
+    fn step_own_speed(&mut self, hm: &mut HandMode, to: f64, file_rate: u32) {
+        if self.own.is_empty() {
+            // During a move of the tempo, the speed reached counts.
+            let reached = hm.deck_line.speed_at(self.frame);
+            hm.deck_line.move_to(self.frame, reached, 0, file_rate, self.rate);
+            hm.own_to = reached;
+        }
+        if to != hm.own_to {
+            self.own.add(self.frame as f64, to - hm.own_to);
+            hm.own_to = to;
+        }
+    }
+
+    /// Puts the steps that are over at `self.frame` into the deck's line, and begins a move of the tempo that waited for
+    /// the end of a release (rule 65).
+    #[inline]
+    fn settle_own(&mut self, file_rate: u32) {
+        let now = self.frame;
+        let Some(hm) = &mut self.hand_mode else {
+            return;
+        };
+        while let Some((t, size)) = self.own.leave(now as f64) {
+            // A step that is over has gone as far as if it had come at once, half its time later.
+            let gone = ExactPos::from_f64(size)
+                .mul(ExactPos::from_f64(now as f64 - t - 0.5 * self.own.span()))
+                .mul(ExactPos::from_f64(f64::from(file_rate)))
+                .div(ExactPos::from_f64(f64::from(self.rate.max(1))));
+            let line = &mut hm.deck_line;
+            line.anchor_pos = line.pos_exact_at(now, file_rate, self.rate).add(gone);
+            line.anchor_frame = now;
+            line.speed = if self.own.is_empty() { hm.own_to } else { line.speed + size };
+        }
+        let speed = 1.0 + self.tempo;
+        if self.own.is_empty()
+            && !hm.touch_on
+            && !self.path.is_on()
+            && matches!(self.state, State::Playing | State::Previewing)
+            && hm.deck_line.target_speed() != speed
+        {
+            hm.deck_line.move_to(now, speed, self.tempo_frames, file_rate, self.rate);
+        }
     }
 
     /// Applies due hand reports at `self.frame` and handles touch / release / exit transitions.
@@ -202,19 +258,19 @@ impl Engine {
     ///
     /// Touch during something else (rules 59, 61, 64, 65, 69, 70):
     /// 1. During the 2 ms of a start: carry on from the sound's exact place at `frame`, keep the remaining
-    ///    `rise_start` curve so the waveform never jumps, clear any pending start tempo, ramp speed to 0 over `TOUCH_MS`.
+    ///    `rise_start` curve so the waveform never jumps, clear any pending start tempo, bring the speed to 0 (rule 59).
     /// 2. During the wait for the decoder (`StartWaiting`): enter at `start_pos` with speed 0; rule 64 handles undecoded audio.
     /// 3. During a fall (`self.falls` / `self.stretched_fall`): prior stop falls are untouched and keep adding to output.
     ///    An active underrun fall gives way to rule 64's position-based fade so pulling backward into decoded audio sounds.
     /// 4. During a blend of a loop (`head.blend`): keep `blend` running; both laps follow the hand until `b.end_frame()`.
-    /// 5. During a move of the tempo (`head.line.ramp`): take the speed reached at `frame` and ramp to 0 over `TOUCH_MS`.
+    /// 5. During a move of the tempo (`head.line.ramp`): take the speed reached at `frame` and bring it to 0.
     /// 6. During a grain machine that gets ready (`self.preparing`): cancel and release the preparing slot immediately.
     /// 7. During a stretched voice or mode blend (`Stretched`, `ToStretched`, `ToDirect`, `ReenterNatural`, or `Natural`
     ///    when drifted from `head.line`): fade the outgoing voice to direct hand reading over `KEY_LOCK_BLEND_MS` (10 ms)
     ///    from the exact same place (rule 70).
     /// 8. During the way back of a late Exit: an Exit-return blend already in `head.blend` keeps going under the hand;
     ///    a queued `pending_exit` is dropped because no new blend starts under the hand (rule 69).
-    /// 9. During the last release: already inside `HandMode`; `handle_hand_transitions` ramps from the speed reached to 0.
+    /// 9. During the last release: already inside `HandMode`; the release goes on, and the step of the touch adds to it.
     fn enter_hand_mode(&mut self, snap: TrackSnap) {
         let Some(file_rate) = self.track.as_ref().map(|l| l.track.rate()) else {
             return;
@@ -225,8 +281,9 @@ impl Engine {
 
         // Case 6: discard any preparing grain machine before anything else.
         self.cancel_preparing();
+        self.own.clear();
 
-        let (mut deck_line, base_behind, lap, behind, loop_id, blend, rise_at, fade_out) = match self.state {
+        let (deck_line, base_behind, lap, behind, loop_id, blend, rise_at, fade_out) = match self.state {
             State::Empty => return,
             State::Paused => {
                 self.release_voice_slot();
@@ -278,7 +335,7 @@ impl Engine {
                     self.release_voice_slot();
                     let cur_pos = head.line.pos_exact_at(now, file_rate, self.rate);
                     let cur_speed = head.line.speed_at(now);
-                    let mut line = Line {
+                    let line = Line {
                         start_at: now,
                         start_pos: cur_pos.to_f64(),
                         anchor_frame: now,
@@ -287,7 +344,6 @@ impl Engine {
                         ramp: None,
                         exact_zero: false,
                     };
-                    line.move_to(now, 0.0, self.touch_frames, file_rate, self.rate);
                     let risen = now.saturating_sub(self.start_frames);
                     let active_blend = head.blend.filter(|b| now < b.end_frame());
                     (line, head.base_behind, head.lap, head.behind, head.loop_id, active_blend, risen, None)
@@ -297,7 +353,7 @@ impl Engine {
                     let src_line = underrun_line.unwrap_or(head.line);
                     let cur_pos = src_line.pos_exact_at(now, file_rate, self.rate);
                     let cur_speed = src_line.speed_at(now);
-                    let mut line = Line {
+                    let deck_line = Line {
                         start_at: now,
                         start_pos: cur_pos.to_f64(),
                         anchor_frame: now,
@@ -306,9 +362,11 @@ impl Engine {
                         ramp: None,
                         exact_zero: false,
                     };
-                    line.move_to(now, 0.0, self.touch_frames, file_rate, self.rate);
 
-                    // Case 7: rule 70 10 ms fade from stretched/natural to direct on the same place.
+                    // Case 7: rule 70 10 ms fade from stretched/natural to direct on the same place. The voice that goes
+                    // slows down along the same curve as the deck itself.
+                    let mut line = deck_line;
+                    line.bend_to(now, 0.0, self.touch_frames, file_rate, self.rate);
                     let voice = self.voice;
                     self.voice = VoiceMode::Direct;
                     let b_len = self.key_lock_blend_frames;
@@ -388,20 +446,25 @@ impl Engine {
                     };
                     // Cases 4 & 8: keep an already-running blend; drop any queued `pending_exit`.
                     let active_blend = head.blend.filter(|b| now < b.end_frame());
-                    (line, head.base_behind, head.lap, head.behind, head.loop_id, active_blend, kept_rise, fade_out)
+                    (
+                        deck_line,
+                        head.base_behind,
+                        head.lap,
+                        head.behind,
+                        head.loop_id,
+                        active_blend,
+                        kept_rise,
+                        fade_out,
+                    )
                 }
             },
         };
 
-        // If `touch` and `release` arrived on the very same frame, apply the release right away.
         let is_on = self.path.is_on();
-        if !is_on && matches!(self.state, State::Playing | State::Previewing) {
-            deck_line.move_to(now, 1.0 + self.tempo, self.release_frames, file_rate, self.rate);
-        }
-
         self.playback = Playback::None;
-        let hm = HandMode {
+        let mut hm = HandMode {
             deck_line,
+            own_to: deck_line.speed,
             path_origin,
             base_behind,
             lap,
@@ -413,16 +476,23 @@ impl Engine {
             touch_on: is_on,
             crossed_end_frame: None,
         };
+        // If touch and release came at the very same frame, only the release counts.
+        self.step_own_speed(&mut hm, self.speed_under_hand(is_on), file_rate);
         self.hand_mode = Some(hm);
 
         if !is_on {
             self.check_loop_at_hand_release(now, file_rate);
             if let Some(cur) = self.hand_mode
-                && cur.is_finished(now, &self.path)
+                && cur.is_finished(&self.path, &self.own)
             {
                 self.exit_hand_mode(snap);
             }
         }
+    }
+
+    /// The speed that the deck itself goes to: 0 under a hand or paused, and else the tempo (rule 59).
+    fn speed_under_hand(&self, is_on: bool) -> f64 {
+        if !is_on && matches!(self.state, State::Playing | State::Previewing) { 1.0 + self.tempo } else { 0.0 }
     }
 
     /// Handles touch-release, retouch (case 9), fade-out end, and hand-mode exit at `self.frame`.
@@ -432,6 +502,7 @@ impl Engine {
             return;
         };
         let now = self.frame;
+        self.settle_own(file_rate);
         let Some(mut hm) = self.hand_mode else {
             return;
         };
@@ -448,78 +519,33 @@ impl Engine {
             hm.fade_out = None;
         }
 
-        let is_on = self.path.is_on();
-        let released = hm.touch_on && !is_on;
-        let retouched = !hm.touch_on && is_on;
-        hm.touch_on = is_on;
-
-        if retouched {
-            // Case 9 (rule 59): new touch during release starts from the speed reached.
-            hm.deck_line.move_to(now, 0.0, self.touch_frames, file_rate, self.rate);
-        } else if released {
-            // Rule 59: ramp from 0 to tempo over `RELEASE_MS` if playing.
-            if matches!(self.state, State::Playing | State::Previewing) {
-                hm.deck_line.move_to(now, 1.0 + self.tempo, self.release_frames, file_rate, self.rate);
-            }
-        }
-
         self.hand_mode = Some(hm);
+        self.follow_touch(file_rate);
 
-        if released {
-            self.check_loop_at_hand_release(now, file_rate);
-        }
-
-        // Rule 69: after release and once the path is at rest, allow a loop blend to begin during `RELEASE_MS`.
-        if let Some(mut cur) = self.hand_mode
-            && !is_on
-            && self.path.is_resting()
-            && matches!(self.state, State::Playing | State::Previewing)
-            && cur.blend.is_none()
-            && let Some(lp) = self.looping
-        {
-            let rest_path = self.path.rest_place();
-            let rest_frames = ExactPos::from_f64(rest_path)
-                .sub(ExactPos::from_f64(cur.path_origin))
-                .mul(ExactPos::from_f64(f64::from(file_rate)));
-            // Construct a temporary line shifted by the resting path so `first_frame_at_or_after` finds `J`.
-            let mut eff_line = cur.deck_line;
-            eff_line.anchor_pos = eff_line.anchor_pos.add(rest_frames);
-            eff_line.exact_zero = false;
-            let next_lap = cur.lap.saturating_add(1);
-            let target_pos = lp.start.saturating_add(lp.behind(next_lap)) as f64;
-            let j = eff_line.first_frame_at_or_after(cur.base_behind, target_pos, 0, file_rate, self.rate);
-            let b_full = blend_frames(lp, file_rate, self.rate);
-            let trigger = j.saturating_sub(b_full as u64);
-            if now >= trigger {
-                let straight_now = eff_line.pos_minus(cur.base_behind, now, 0, file_rate, self.rate);
-                let new_lap = lap_at_place(lp, straight_now).max(next_lap);
-                let new_behind = cur.base_behind.saturating_add(lp.behind(new_lap));
-                let short_min = short_blend_frames(self.rate);
-                let actual_len = jump_blend_len(now, j, b_full, short_min);
-                if actual_len == 0 {
-                    cur.lap = new_lap;
-                    cur.behind = new_behind;
-                } else {
-                    cur.blend = Some(ActiveBlend {
-                        old_behind: cur.behind,
-                        new_behind,
-                        old_lap: cur.lap,
-                        new_lap,
-                        loop_id: cur.loop_id,
-                        start_frame: now,
-                        len: actual_len,
-                        guard_start: Some(lp.start),
-                        rebase_on_end: false,
-                    });
-                }
-                self.hand_mode = Some(cur);
-            }
-        }
-
+        // Rule 69: no blend begins here. Once this is finished, the playing deck looks at its loop as always.
         if let Some(cur) = self.hand_mode
-            && cur.is_finished(now, &self.path)
+            && cur.is_finished(&self.path, &self.own)
         {
             self.exit_hand_mode(snap);
+        }
+    }
+
+    /// Begins a touch or a release if the hand came or went (rule 59).
+    #[inline]
+    fn follow_touch(&mut self, file_rate: u32) {
+        let is_on = self.path.is_on();
+        let Some(mut hm) = self.hand_mode else {
+            return;
+        };
+        if hm.touch_on == is_on {
+            return;
+        }
+        // Case 9 too: a touch during a release adds to it, so the speed never has a corner.
+        hm.touch_on = is_on;
+        self.step_own_speed(&mut hm, self.speed_under_hand(is_on), file_rate);
+        self.hand_mode = Some(hm);
+        if !is_on {
+            self.check_loop_at_hand_release(self.frame, file_rate);
         }
     }
 
@@ -528,7 +554,8 @@ impl Engine {
         let Some(mut hm) = self.hand_mode else {
             return;
         };
-        let release_place = hm.place_minus(hm.target_behind(), now, self.path.rest_place(), file_rate, self.rate);
+        let moved = Moved { hand: self.path.rest_place(), ..self.moved(Step::default()) };
+        let release_place = hm.place_minus(hm.target_behind(), now, moved, file_rate, self.rate);
         if let Some(lp) = self.looping {
             if release_place >= lp.end() {
                 self.looping = None;
@@ -548,7 +575,7 @@ impl Engine {
         self.hand_mode = Some(hm);
     }
 
-    /// Leaves `HandMode` once the hand is off, the path rests, and the release ramp reached its target (rules 63, 69, 70).
+    /// Leaves `HandMode` once the hand is off, the path rests, and the release is over (rules 63, 69, 70).
     fn exit_hand_mode(&mut self, snap: TrackSnap) {
         let Some(hm) = self.hand_mode.take() else {
             return;
@@ -565,8 +592,8 @@ impl Engine {
             return;
         };
         let now = self.frame;
-        let path_place = self.path.peek().place;
-        let raw_exact = hm.raw_place_exact(now, path_place, file_rate, self.rate);
+        let moved = self.moved(self.path.peek());
+        let raw_exact = hm.raw_place_exact(now, moved, file_rate, self.rate);
         let target_behind = hm.target_behind();
         let voice_exact =
             if target_behind == 0 { raw_exact } else { raw_exact.sub(ExactPos::from_f64(target_behind as f64)) };
@@ -578,7 +605,7 @@ impl Engine {
             }
             State::Paused => {
                 // Rule 63 & 37: paused deck goes to the nearest whole frame inside the track, wrapped into any active loop.
-                let paused_raw = hm.position_at(now, path_place, file_rate, self.rate, None);
+                let paused_raw = hm.position_at(now, moved, file_rate, self.rate, None);
                 let mut pos = round_pause_pos(paused_raw, snap.len);
                 if let Some(lp) = self.looping {
                     pos = wrap_paused_pos(pos, lp);
@@ -587,14 +614,13 @@ impl Engine {
                 self.playback = Playback::None;
             }
             State::Playing | State::Previewing => {
-                let target_speed = 1.0 + self.tempo;
                 let line = Line {
                     start_at: hm.rise_at,
                     start_pos: voice_pos,
                     anchor_frame: now,
                     anchor_pos: raw_exact,
-                    speed: target_speed,
-                    ramp: None,
+                    speed: hm.deck_line.speed_at(now),
+                    ramp: ramp_left(hm.deck_line, now, 1.0),
                     exact_zero: false,
                 };
                 let loop_id = if self.looping.is_some() {
@@ -648,7 +674,7 @@ impl Engine {
                 // Rule 70: after release, read directly while a grain machine gets ready, then blend (rule 50).
                 self.voice = VoiceMode::Direct;
                 if self.key_lock && self.stretch_pool.is_some() {
-                    if self.tempo == 0.0 {
+                    if self.tempo == 0.0 && line.ramp.is_none() {
                         self.voice = VoiceMode::Natural { line: head.line };
                     } else {
                         self.start_preparing(self.looping, head.base_behind);
@@ -673,10 +699,10 @@ impl Engine {
             return;
         };
         let now = self.frame;
-        let step = self.path.peek();
-        let speed_now = hm.speed_at(now, step.speed);
+        let moved = self.moved(self.path.peek());
+        let speed_now = hm.speed_at(now, moved);
         let vol_now = hand_volume(speed_now) as f32;
-        let raw_exact = hm.raw_place_exact(now, step.place, file_rate, self.rate);
+        let raw_exact = hm.raw_place_exact(now, moved, file_rate, self.rate);
         let active_blend = hm.blend.filter(|b| now < b.end_frame());
         let behind = match active_blend {
             Some(b) => b.new_behind,
@@ -820,14 +846,11 @@ impl Engine {
                         }
                         State::Paused if !self.cue_held_at_end => {
                             self.state = State::Playing;
-                            if let (Some(hm), Some(loaded)) = (&mut self.hand_mode, &self.track) {
-                                hm.deck_line.move_to(
-                                    self.frame,
-                                    1.0 + self.tempo,
-                                    self.release_frames,
-                                    loaded.track.rate(),
-                                    self.rate,
-                                );
+                            if let (Some(mut hm), Some(file_rate)) =
+                                (self.hand_mode, self.track.as_ref().map(|l| l.track.rate()))
+                            {
+                                self.step_own_speed(&mut hm, 1.0 + self.tempo, file_rate);
+                                self.hand_mode = Some(hm);
                             }
                         }
                         State::Paused | State::Empty => {}
@@ -1001,19 +1024,7 @@ impl Engine {
                 }
                 let clamped = raw.clamp(-TEMPO_MAX, TEMPO_MAX);
                 self.tempo = if clamped == 0.0 { 0.0 } else { clamped };
-                // Rule 65: counts from the release. If already releasing and playing, update the ramp target.
-                if !on
-                    && matches!(self.state, State::Playing | State::Previewing)
-                    && let (Some(hm), Some(loaded)) = (&mut self.hand_mode, &self.track)
-                {
-                    hm.deck_line.move_to(
-                        self.frame,
-                        1.0 + self.tempo,
-                        self.tempo_frames,
-                        loaded.track.rate(),
-                        self.rate,
-                    );
-                }
+                // Rule 65: counts from the release, and `settle_own` begins it once the release is over.
                 true
             }
             Press::KeyLock(kl) => {
@@ -1051,25 +1062,27 @@ impl Engine {
 
         let Some(file_rate) = self.track.as_ref().map(|l| l.track.rate()) else {
             self.hand_mode = None;
+            self.own = new_own(self.touch_frames);
             return false;
         };
         let now = self.frame;
 
         if let Some(mut hm) = self.hand_mode {
             // Convert `deck_line` to the new card rate around `now`, drop blends and fade-outs (rules 26 and 38).
-            let pos_now = hm.deck_line.pos_exact_at(now, file_rate, old_rate);
+            // Touch and release go on, each as far on its way as it was. Their time is a whole number of frames on both
+            // cards, so what they have gone by now can differ a little. The line takes the difference: no jump.
+            let track_frames = |own: &Bends, rate: u32| {
+                ExactPos::from_f64(own.at(now as f64).place * f64::from(file_rate) / f64::from(rate))
+            };
+            let own_before = track_frames(&self.own, old_rate);
+            self.own = self.own.with_span(now as f64, self.touch_frames.max(1) as f64, own_room(self.touch_frames));
+            let pos_now = hm
+                .deck_line
+                .pos_exact_at(now, file_rate, old_rate)
+                .add(own_before)
+                .sub(track_frames(&self.own, new_rate));
             let speed_now = hm.deck_line.speed_at(now);
-            let new_ramp = hm.deck_line.ramp.and_then(|r| {
-                let end_old = hm.deck_line.anchor_frame.saturating_add(r.len);
-                let rem_old = end_old.saturating_sub(now);
-                if rem_old == 0 {
-                    None
-                } else {
-                    let rem_new =
-                        ((rem_old as f64) * f64::from(new_rate) / f64::from(old_rate)).round().max(1.0) as u64;
-                    Some(crate::place::SpeedRamp { target: r.target, len: rem_new })
-                }
-            });
+            let new_ramp = ramp_left(hm.deck_line, now, f64::from(new_rate) / f64::from(old_rate));
             hm.deck_line = Line {
                 start_at: now.saturating_sub(self.start_frames),
                 start_pos: pos_now.to_f64(),
@@ -1091,9 +1104,11 @@ impl Engine {
             return self.hand_mode.is_some();
         }
 
+        self.own = new_own(self.touch_frames);
+
         // Not in `HandMode` before, but waiting reports applied during `set_rate` may have started a touch.
         if self.path.is_on() || !self.path.is_resting() {
-            let mut deck_line = Line {
+            let deck_line = Line {
                 start_at: now.saturating_sub(self.start_frames),
                 start_pos: pre_pos,
                 anchor_frame: now,
@@ -1103,14 +1118,10 @@ impl Engine {
                 exact_zero: false,
             };
             let is_on = self.path.is_on();
-            if is_on && pre_speed != 0.0 {
-                deck_line.move_to(now, 0.0, self.touch_frames, file_rate, new_rate);
-            } else if !is_on && matches!(self.state, State::Playing | State::Previewing) {
-                deck_line.move_to(now, 1.0 + self.tempo, self.release_frames, file_rate, new_rate);
-            }
             self.playback = Playback::None;
-            self.hand_mode = Some(HandMode {
+            let mut hm = HandMode {
                 deck_line,
+                own_to: pre_speed,
                 path_origin: path_before,
                 base_behind: 0,
                 lap: 0,
@@ -1121,11 +1132,13 @@ impl Engine {
                 fade_out: None,
                 touch_on: is_on,
                 crossed_end_frame: None,
-            });
+            };
+            self.step_own_speed(&mut hm, self.speed_under_hand(is_on), file_rate);
+            self.hand_mode = Some(hm);
             if !is_on {
                 self.check_loop_at_hand_release(now, file_rate);
                 if let Some(cur) = self.hand_mode
-                    && cur.is_finished(now, &self.path)
+                    && cur.is_finished(&self.path, &self.own)
                 {
                     self.exit_hand_mode(snap);
                 }
@@ -1169,21 +1182,18 @@ impl Engine {
 
             for i in 0..rem {
                 let f = chunk_start.saturating_add(i as u64);
-                // Apply reports due at `f` and check if touch/release/blend/fade/exit transitions occurred.
+                // Apply reports due at `f`. A touch or a release changes nothing for the frames before it, so they can
+                // still be read together. The end of a blend, of a fade or of the hand can't wait like that.
                 self.frame = f;
                 self.path.apply_due();
+                self.settle_own(file_rate);
+                self.follow_touch(file_rate);
                 let need_transition = match self.hand_mode {
                     None => true,
                     Some(cur) => {
-                        cur.touch_on != self.path.is_on()
-                            || cur.blend.is_some_and(|b| f >= b.end_frame())
+                        cur.blend.is_some_and(|b| f >= b.end_frame())
                             || cur.fade_out.is_some_and(|fo| f >= fo.start_frame.saturating_add(fo.len as u64))
-                            || cur.is_finished(f, &self.path)
-                            || (!self.path.is_on()
-                                && self.path.is_resting()
-                                && cur.blend.is_none()
-                                && self.looping.is_some()
-                                && matches!(self.state, State::Playing | State::Previewing))
+                            || cur.is_finished(&self.path, &self.own)
                     }
                 };
                 if need_transition {
@@ -1210,10 +1220,11 @@ impl Engine {
                     break;
                 };
                 let step = self.path.next();
-                let speed = cur.speed_at(f, step.speed);
+                let moved = self.moved(step);
+                let speed = cur.speed_at(f, moved);
                 let vol = hand_volume(speed) as f32;
                 let filter_step = speed.abs().min(HAND_FAST) * rate_ratio;
-                let heard_pos = cur.position_at(f, step.place, file_rate, self.rate, snap.len);
+                let heard_pos = cur.position_at(f, moved, file_rate, self.rate, snap.len);
                 self.history.set(f, HeardFrame { pos: heard_pos, loop_id: 0, lap: 0 });
                 if let Some(l) = snap.len
                     && let Some(hm_mut) = &mut self.hand_mode
@@ -1228,8 +1239,8 @@ impl Engine {
                 // Compute per-voice read points and rule 63 / 64 gains.
                 let mut frame_gain = vol;
                 if let Some(b) = active_blend {
-                    let pos_a = cur.place_minus(b.old_behind, f, step.place, file_rate, self.rate);
-                    let pos_b = cur.place_minus(b.new_behind, f, step.place, file_rate, self.rate);
+                    let pos_a = cur.place_minus(b.old_behind, f, moved, file_rate, self.rate);
+                    let pos_b = cur.place_minus(b.new_behind, f, moved, file_rate, self.rate);
                     let in_a = in_track_bounds(pos_a, snap.len);
                     let in_b = in_track_bounds(pos_b, snap.len);
                     if snap.len.is_none() {
@@ -1257,7 +1268,7 @@ impl Engine {
                         }
                     }
                 } else {
-                    let pos = cur.place_minus(cur.behind, f, step.place, file_rate, self.rate);
+                    let pos = cur.place_minus(cur.behind, f, moved, file_rate, self.rate);
                     let in_bounds = in_track_bounds(pos, snap.len);
                     if snap.len.is_none() {
                         let (ug, miss) = hand_underrun_gain(pos, snap.decoded, reach, fade_len);
@@ -1393,6 +1404,24 @@ impl Engine {
     }
 }
 
+/// What is left at `now` of a move of the tempo, on a card with `scale` times as many frames.
+fn ramp_left(line: Line, now: u64, scale: f64) -> Option<SpeedRamp> {
+    let ramp = line.ramp?;
+    let left = line.anchor_frame.saturating_add(ramp.len).saturating_sub(now);
+    let len = (left as f64 * scale).round().max(1.0) as u64;
+    (left > 0).then_some(SpeedRamp { target: ramp.target, len, soft: false })
+}
+
+/// The deck's own steps under a hand: none yet. All memory is reserved here.
+pub(crate) fn new_own(touch_frames: u64) -> Bends {
+    Bends::new(touch_frames.max(1) as f64, own_room(touch_frames))
+}
+
+/// Room for a touch or a release at each frame, and some presses of Play.
+fn own_room(touch_frames: u64) -> usize {
+    usize::try_from(touch_frames).unwrap_or(0).saturating_add(256)
+}
+
 #[inline]
 fn in_track_bounds(pos: f64, len: Option<u64>) -> bool {
     if !pos.is_finite() || pos < 0.0 {
@@ -1409,7 +1438,7 @@ mod tests {
     use super::*;
     use crate::{
         Beats, Deck, Hand, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loaded, Press, RELEASE_MS, Stamped, Stretch, TOUCH_MS,
-        Track, Wheel,
+        Track, Wheel, soft,
     };
     use std::f64::consts::TAU;
     use std::sync::Arc;
@@ -1581,27 +1610,94 @@ mod tests {
     fn touch_without_movement_delays_track_by_exact_hold_duration() {
         let rate = 44_100u32;
         let data = low_notes_track(rate, 2.0);
+        // Also shorter than touch and release take, down to both on the same frame.
+        for hold in [4410u64, 441, 300, 1, 0] {
+            let mut deck = Engine::new(rate);
+            deck.set_wheel(Wheel::JOG);
+            deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, Beats::default())))).unwrap();
+            deck.press(stamp(0, 0, Press::Play)).unwrap();
+
+            let touch_at = 5000u64;
+            deck.hand(Hand { touch: 1, at: touch_at, gone: 0.0, on: true }).unwrap();
+            deck.hand(Hand { touch: 1, at: touch_at + hold, gone: 0.0, on: false }).unwrap();
+
+            let mut out = vec![SILENCE; 15_000];
+            deck.render(&mut out);
+
+            // Rule 59: TOUCH_MS == RELEASE_MS, so track is late by exact `hold` frames.
+            let s = frames_in(crate::START_MS, rate);
+            let expected_pos = (15_000 - s - hold) as f64;
+            let got_pos = deck.status().position;
+            assert!((got_pos - expected_pos).abs() < 1e-9, "hold {hold}: got={got_pos} expected={expected_pos}");
+            assert!(!deck.status().hand);
+            assert_eq!(deck.status().speed, 1.0);
+        }
+    }
+
+    /// A deck that plays, with its status after each frame up to `frames`.
+    fn speeds(presses: &[(u64, Press)], hands: &[(u64, u64, bool)], frames: usize) -> Vec<crate::Status> {
+        let rate = 44_100u32;
+        let data = low_notes_track(rate, 1.0);
         let mut deck = Engine::new(rate);
         deck.set_wheel(Wheel::JOG);
         deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, Beats::default())))).unwrap();
         deck.press(stamp(0, 0, Press::Play)).unwrap();
+        for (at, press) in presses {
+            let Press::Tempo(tempo) = press else { panic!("only the tempo here") };
+            deck.press(stamp(*at, *at, Press::Tempo(*tempo))).unwrap();
+        }
+        for &(touch, at, on) in hands {
+            deck.hand(Hand { touch, at, gone: 0.0, on }).unwrap();
+        }
+        let mut all = vec![deck.status()];
+        for _ in 0..frames {
+            deck.render(&mut [SILENCE]);
+            all.push(deck.status());
+        }
+        all
+    }
 
-        let touch_at = 5000u64;
-        let hold = 4410u64; // 100 ms hold
-        let release_at = touch_at + hold;
-        deck.hand(Hand { touch: 1, at: touch_at, gone: 0.0, on: true }).unwrap();
-        deck.hand(Hand { touch: 1, at: release_at, gone: 0.0, on: false }).unwrap();
+    #[test]
+    fn touch_and_release_follow_the_curve_and_add_up() {
+        let t = frames_in(TOUCH_MS, 44_100) as f64;
+        let curve = |now: usize, at: u64| soft((now as f64 - at as f64) / t);
+        // The second touch comes during the first release, and the second release during that touch.
+        let hands = [(1, 1000, true), (1, 2000, false), (2, 2150, true), (2, 2400, false)];
+        let all = speeds(&[], &hands, 4000);
+        for (now, status) in all.iter().enumerate().skip(200) {
+            let slow = 1.0 - curve(now, 1000) + curve(now, 2000) - curve(now, 2150) + curve(now, 2400);
+            assert!((status.speed - slow).abs() < 1e-12, "frame {now}: {} != {slow}", status.speed);
+            assert_eq!(status.hand, (1001..2841).contains(&now), "frame {now}");
+        }
+        // The place is the sum of the speeds. A sum of values in the middle of each frame is close enough to see it.
+        for pair in all.windows(2).skip(200) {
+            let gone = pair[1].position - pair[0].position;
+            assert!((gone - 0.5 * (pair[0].speed + pair[1].speed)).abs() < 1e-5);
+        }
+    }
 
-        let mut out = vec![SILENCE; 15_000];
-        deck.render(&mut out);
+    #[test]
+    fn a_move_of_the_tempo_during_a_release_waits_until_it_is_over() {
+        let t = frames_in(TOUCH_MS, 44_100);
+        let release = 2000;
+        let over = release + t;
+        let presses = [(release + 100, Press::Tempo(0.16)), (release + 200, Press::Tempo(-0.08))];
+        let all = speeds(&presses, &[(1, 1000, true), (1, release, false)], 4000);
+        for now in release..over {
+            let slow = soft((now - release) as f64 / t as f64);
+            assert!((all[now as usize].speed - slow).abs() < 1e-12, "frame {now}");
+        }
+        // Then the last one counts, in the straight line of rule 41. The track no longer follows the hand.
+        for now in over..4000 {
+            let line = 1.0 - 0.08 * ((now - over) as f64 / t as f64).min(1.0);
+            assert!((all[now as usize].speed - line).abs() < 1e-12, "frame {now}: {}", all[now as usize].speed);
+            assert!(!all[now as usize].hand, "frame {now}");
+        }
 
-        // Rule 59: TOUCH_MS == RELEASE_MS, so track is late by exact `hold` frames.
-        let s = frames_in(crate::START_MS, rate);
-        let expected_pos = (15_000 - s - hold) as f64;
-        let got_pos = deck.status().position;
-        assert!((got_pos - expected_pos).abs() < 1e-9, "got={got_pos} expected={expected_pos}");
-        assert!(!deck.status().hand);
-        assert_eq!(deck.status().speed, 1.0);
+        // A touch before the release is over: the move waits for the next release.
+        let all = speeds(&presses, &[(1, 1000, true), (1, release, false), (2, 2300, true), (2, 3000, false)], 4000);
+        assert_eq!(all[2900].speed, 0.0);
+        assert!((all[4000].speed - 0.92).abs() < 1e-12);
     }
 
     #[test]
@@ -1609,50 +1705,35 @@ mod tests {
         let rate = 44_100u32;
         let file_rate = 96_000u32;
         let touch_frames = frames_in(TOUCH_MS, rate);
-        let release_frames = frames_in(RELEASE_MS, rate);
-        assert_eq!(touch_frames, release_frames);
+        assert_eq!(touch_frames, frames_in(RELEASE_MS, rate));
 
-        // Simulate 10,800 touches (one per second for 3 hours), each holding 100 ms and moving +0.05 s then -0.05 s.
+        // 10,800 touches (one per second for 3 hours), moving +0.05 s then -0.05 s. One in three is a tap that is shorter
+        // than touch and release take.
         let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(rate)));
         let one_sec = u64::from(rate);
-        let hold = u64::from(rate) / 10; // 100 ms
-        let mut frame = 0u64;
+        let mut deck = Engine::new(rate);
         let mut exact_pos = ExactPos::from_f64(0.0);
         let mut expected_deck_frames = 0_u64;
 
         for i in 0..10_800u64 {
-            // Play freely for 0.9 s before touching.
-            let play_free = one_sec - hold;
-            let free_line = Line {
+            let hold = if i % 3 == 0 { 100 } else { one_sec / 10 };
+            // Play freely before touching.
+            let free = one_sec - hold - touch_frames;
+            let line = |frame, pos: ExactPos| Line {
                 start_at: 0,
-                start_pos: exact_pos.to_f64(),
+                start_pos: pos.to_f64(),
                 anchor_frame: frame,
-                anchor_pos: exact_pos,
+                anchor_pos: pos,
                 speed: 1.0,
                 ramp: None,
                 exact_zero: false,
             };
-            frame += play_free;
-            exact_pos = free_line.pos_exact_at(frame, file_rate, rate);
-            expected_deck_frames += play_free;
+            exact_pos = line(deck.frame, exact_pos).pos_exact_at(deck.frame + free, file_rate, rate);
+            deck.frame += free;
 
-            // Touch for `hold` frames with alternating +0.05 / -0.05 s movement, then release over `release_frames`.
-            let mut deck_line = Line {
-                start_at: 0,
-                start_pos: exact_pos.to_f64(),
-                anchor_frame: frame,
-                anchor_pos: exact_pos,
-                speed: 1.0,
-                ramp: None,
-                exact_zero: false,
-            };
-            deck_line.move_to(frame, 0.0, touch_frames, file_rate, rate);
-            frame += hold;
-            deck_line.move_to(frame, 1.0, release_frames, file_rate, rate);
-            frame += release_frames;
-
-            let hm = HandMode {
-                deck_line,
+            let mut hm = HandMode {
+                deck_line: line(deck.frame, exact_pos),
+                own_to: 1.0,
                 path_origin: 0.0,
                 base_behind: 0,
                 lap: 0,
@@ -1664,10 +1745,26 @@ mod tests {
                 touch_on: false,
                 crossed_end_frame: None,
             };
-            let delta = if i % 2 == 0 { 0.05 } else { -0.05 };
-            exact_pos = hm.raw_place_exact(frame, delta, file_rate, rate);
-            // Deck advances by `touch_frames` during touch+release ramps combined (= half * touch + half * release).
-            expected_deck_frames += touch_frames;
+            let touch = deck.frame;
+            deck.step_own_speed(&mut hm, 0.0, file_rate);
+            deck.hand_mode = Some(hm);
+            for frame in touch + 1..=touch + hold + touch_frames {
+                deck.frame = frame;
+                deck.settle_own(file_rate);
+                if frame == touch + hold {
+                    let mut hm = deck.hand_mode.unwrap();
+                    deck.step_own_speed(&mut hm, 1.0, file_rate);
+                    deck.hand_mode = Some(hm);
+                }
+            }
+            assert!(deck.own.is_empty());
+            let hm = deck.hand_mode.unwrap();
+            assert_eq!(hm.deck_line.speed, 1.0);
+            let hand = if i % 2 == 0 { 0.05 } else { -0.05 };
+            let moved = deck.moved(Step { place: hand, speed: 0.0 });
+            exact_pos = hm.raw_place_exact(deck.frame, moved, file_rate, rate);
+            // Rule 59: the track is late by the time that the hand was there.
+            expected_deck_frames += free + touch_frames;
         }
 
         let expected = ExactPos::from_f64(expected_deck_frames as f64).mul(ratio).to_f64();
@@ -1775,6 +1872,39 @@ mod tests {
         assert_eq!(deck.status().position, 0.0);
     }
 
+    /// The key lock voice that goes away at a touch stays on the place of the deck itself, frame by frame.
+    #[test]
+    fn the_key_lock_voice_slows_down_with_the_deck_at_a_touch() {
+        for (rate, file_rate, tempo) in [(44_100, 44_100, 0.06), (44_100, 48_000, -0.08), (192_000, 44_100, 0.16)] {
+            let ms = |t: f64| frames_in(t, rate);
+            let mut deck = Engine::with_key_lock(rate, Some(make_stub));
+            deck.set_wheel(Wheel::JOG);
+            let track = loaded_frames(file_rate, &low_notes_track(file_rate, 1.0), Beats::default());
+            for press in [Press::Load(track), Press::KeyLock(true), Press::Tempo(tempo), Press::Play] {
+                deck.press(stamp(0, 0, press)).unwrap();
+            }
+            let touch_at = ms(200.0);
+            deck.hand(Hand { touch: 1, at: touch_at, gone: 0.0, on: true }).unwrap();
+            let mut out = vec![SILENCE; touch_at as usize];
+            deck.render(&mut out);
+            assert!(matches!(deck.voice, VoiceMode::Stretched { .. }), "{rate}");
+            let mut compared = 0;
+            for _ in 0..ms(TOUCH_MS) {
+                deck.render(&mut [SILENCE]);
+                let hm = deck.hand_mode.unwrap();
+                let Some(fade) = hm.fade_out else { continue };
+                let moved = deck.moved(deck.path.peek());
+                let own = hm.raw_place_exact(deck.frame, moved, file_rate, rate).to_f64();
+                let key_lock = fade.line.pos_exact_at(deck.frame, file_rate, rate).to_f64();
+                assert!((own - key_lock).abs() < 1e-7, "{rate}: {own} and {key_lock}");
+                let speed = fade.line.speed_at(deck.frame);
+                assert!((hm.speed_at(deck.frame, moved) - speed).abs() < 1e-9, "{rate}: speed {speed}");
+                compared += 1;
+            }
+            assert!(compared + 1 >= ms(TOUCH_MS), "{rate}: only {compared} frames");
+        }
+    }
+
     #[test]
     fn loop_under_hand_checked_once_at_release_and_key_lock_blends_rule_69_70() {
         let rate = 44_100u32;
@@ -1836,7 +1966,7 @@ mod tests {
         deck.press(stamp(0, 0, Press::Play)).unwrap();
         // Touch 1 ms into the 2 ms rise (`start_frames = 88`, touch at frame 44).
         deck.hand(Hand { touch: 1, at: 44, gone: 0.0, on: true }).unwrap();
-        // Release after 30 ms, then retouch halfway through the climb of `RELEASE_MS`.
+        // Release after 30 ms, then retouch halfway through `RELEASE_MS`.
         deck.hand(Hand { touch: 1, at: 44 + 1323, gone: 0.0, on: false }).unwrap();
         let retouch_at = 44 + 1323 + frames_in(RELEASE_MS / 2.0, rate);
         deck.hand(Hand { touch: 2, at: retouch_at, gone: 0.0, on: true }).unwrap();
@@ -1847,7 +1977,7 @@ mod tests {
         assert!((spd - 0.5).abs() < 0.05, "expected ~0.5 at retouch, got {spd}");
         let mut buf2 = vec![SILENCE; 2000];
         deck.render(&mut buf2);
-        // Once `TOUCH_MS` has passed, speed reached 0.0.
+        // Once both are over, the speed is 0.
         assert_eq!(deck.status().speed, 0.0);
 
         // 2. Touch during a tempo move takes the speed reached and applies the new tempo on release.
@@ -2193,6 +2323,58 @@ mod tests {
         let mut out2 = vec![SILENCE; 2000];
         deck.render(&mut out2);
         assert!(deck.status().hand);
+
+        // In the middle of a touch and of a release too: no jump, and the rest of both goes on.
+        for (new_rate, release_at) in [(48_000, 700), (96_000, 9_000), (8_000, 700)] {
+            let mut deck = Engine::new(44_100);
+            deck.press(stamp(0, 0, Press::Load(loaded_frames(44_100, &data, Beats::default())))).unwrap();
+            deck.press(stamp(0, 0, Press::Play)).unwrap();
+            deck.hand(Hand { touch: 1, at: 600, gone: 0.0, on: true }).unwrap();
+            deck.render(&mut vec![SILENCE; 650]);
+            deck.hand(Hand { touch: 1, at: release_at, gone: 0.0, on: release_at > 1000 }).unwrap();
+            deck.render(&mut vec![SILENCE; 150]);
+            let before = deck.status();
+            assert!(before.speed > 0.0 && before.speed < 1.0);
+            deck.set_rate(new_rate);
+            let after = deck.status();
+            assert!((after.position - before.position).abs() < 1e-6, "{new_rate}: {before:?} {after:?}");
+            assert!((after.speed - before.speed).abs() < 1e-9, "{new_rate}: {before:?} {after:?}");
+            deck.render(&mut vec![SILENCE; frames_in(TOUCH_MS + 28.0, new_rate) as usize]);
+            assert_eq!(deck.status().speed, if release_at > 1000 { 0.0 } else { 1.0 });
+        }
+    }
+
+    #[test]
+    fn a_touch_and_a_release_at_each_frame_are_exact_at_every_block_size() {
+        let rate = 192_000u32;
+        let data = low_notes_track(rate, 0.5);
+        let run = |block: usize| -> (Vec<Frame>, Vec<u64>) {
+            let mut deck = Engine::new(rate);
+            deck.set_wheel(Wheel::JOG);
+            deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, Beats::default())))).unwrap();
+            deck.press(stamp(0, 0, Press::Play)).unwrap();
+            let mut next = 1000u64;
+            let mut out = vec![SILENCE; 12_288];
+            let mut positions = Vec::new();
+            for (i, chunk) in out.chunks_mut(256).enumerate() {
+                while next < (i as u64 + 1) * 256 && next < 6000 {
+                    let on = next.is_multiple_of(2);
+                    deck.hand(Hand { touch: next / 2, at: next, gone: (next % 3) as f64 * 1e-5, on }).unwrap();
+                    next += 1;
+                }
+                for part in chunk.chunks_mut(block) {
+                    deck.render(part);
+                }
+                positions.push(deck.status().position.to_bits());
+            }
+            assert!(!deck.status().hand);
+            assert_eq!(deck.status().speed, 1.0);
+            (out, positions)
+        };
+        let one = run(1);
+        for block in [64, 127, 256] {
+            assert!(run(block) == one, "block size {block}");
+        }
     }
 
     #[test]
@@ -2225,7 +2407,7 @@ mod tests {
             }
         }
 
-        // 2. Clicks above 3 kHz on low notes (target < -80 dB).
+        // 2. Clicks above 3 kHz on low notes.
         let low = low_notes_track(rate, 4.0);
         let measure_click_scenario = |name: &str, run: &dyn Fn(&mut Engine) -> Vec<Frame>| -> f64 {
             let mut deck = Engine::new(rate);
@@ -2238,7 +2420,7 @@ mod tests {
         };
 
         // 2a. Touch while playing.
-        let _ = measure_click_scenario("touch", &|deck| {
+        let db = measure_click_scenario("touch", &|deck| {
             deck.press(stamp(0, 0, Press::Play)).unwrap();
             let mut pre = vec![SILENCE; 4000];
             deck.render(&mut pre);
@@ -2247,9 +2429,10 @@ mod tests {
             deck.render(&mut rec);
             rec
         });
+        assert!(db < -80.0, "{db:.1} dB");
 
         // 2b. Release returning to playing.
-        let _ = measure_click_scenario("release", &|deck| {
+        let db = measure_click_scenario("release", &|deck| {
             deck.press(stamp(0, 0, Press::Play)).unwrap();
             deck.hand(Hand { touch: 1, at: 2000, gone: 0.0, on: true }).unwrap();
             let mut pre = vec![SILENCE; 6000];
@@ -2259,9 +2442,10 @@ mod tests {
             deck.render(&mut rec);
             rec
         });
+        assert!(db < -80.0, "{db:.1} dB");
 
         // 2c. Hand turning 8 times a second (4 Hz back and forth, 60 ms each way, starting smoothly from speed 0).
-        let _ = measure_click_scenario("8 turns/sec (JOG)", &|deck| {
+        let db = measure_click_scenario("8 turns/sec (JOG)", &|deck| {
             deck.hand(Hand { touch: 1, at: 0, gone: 0.0, on: true }).unwrap();
             deck.hand(Hand { touch: 1, at: 44, gone: 1.0, on: true }).unwrap();
             let mut pre = vec![SILENCE; 2000];
@@ -2278,7 +2462,8 @@ mod tests {
             deck.render(&mut rec);
             rec
         });
-        let _ = measure_click_scenario("8 turns/sec (+/-60ms, JOG)", &|deck| {
+        assert!(db < -80.0, "{db:.1} dB");
+        let db = measure_click_scenario("8 turns/sec (+/-60ms, JOG)", &|deck| {
             deck.hand(Hand { touch: 1, at: 0, gone: 0.0, on: true }).unwrap();
             deck.hand(Hand { touch: 1, at: 44, gone: 1.0, on: true }).unwrap();
             let mut pre = vec![SILENCE; 2000];
@@ -2294,6 +2479,7 @@ mod tests {
             deck.render(&mut rec);
             rec
         });
+        assert!(db < -80.0, "{db:.1} dB");
 
         // 2d. Two turns within 10 ms.
         let _ = measure_click_scenario("two turns in 10 ms", &|deck| {
@@ -2356,123 +2542,6 @@ mod tests {
             deck.render(&mut rec);
             rec
         });
-
-        // 2g. Parameter sweep on `TOUCH_MS`, `RELEASE_MS`, and `HAND_SLOW` + C2 curve (diagnostic only, no constant changes).
-        for &ms in &[10.0_f64, 20.0, 40.0] {
-            let mut d_touch = Engine::new(rate);
-            d_touch.set_wheel(Wheel::JOG);
-            d_touch.touch_frames = frames_in(ms, rate);
-            d_touch.press(stamp(0, 0, Press::Load(loaded_frames(rate, &low, Beats::default())))).unwrap();
-            d_touch.press(stamp(0, 0, Press::Play)).unwrap();
-            let mut pre = vec![SILENCE; 4000];
-            d_touch.render(&mut pre);
-            d_touch.hand(Hand { touch: 1, at: 6000, gone: 0.0, on: true }).unwrap();
-            let mut rec = vec![SILENCE; 6000];
-            d_touch.render(&mut rec);
-            let db_t = highpass_peak_db(&rec, rate);
-
-            let mut d_rel = Engine::new(rate);
-            d_rel.set_wheel(Wheel::JOG);
-            d_rel.release_frames = frames_in(ms, rate);
-            d_rel.press(stamp(0, 0, Press::Load(loaded_frames(rate, &low, Beats::default())))).unwrap();
-            d_rel.press(stamp(0, 0, Press::Play)).unwrap();
-            d_rel.hand(Hand { touch: 1, at: 2000, gone: 0.0, on: true }).unwrap();
-            let mut pre2 = vec![SILENCE; 6000];
-            d_rel.render(&mut pre2);
-            d_rel.hand(Hand { touch: 1, at: 8000, gone: 0.0, on: false }).unwrap();
-            let mut rec2 = vec![SILENCE; 6000];
-            d_rel.render(&mut rec2);
-            let db_r = highpass_peak_db(&rec2, rate);
-            eprintln!("sweep TOUCH/RELEASE={ms:.0} ms: touch={db_t:.1} dB, release={db_r:.1} dB");
-        }
-
-        // Sweep `HAND_SLOW` and C1 smoothstep vs C2 quintic curve on a steady-ramp touch and 8-turns/sec scratch.
-        for &(curve_name, quintic) in &[("C1 smoothstep (current)", false), ("C2 quintic", true)] {
-            for &slow in &[0.15_f64, 0.30, 0.60] {
-                let eval_vol = |spd: f64| -> f32 {
-                    let t = (spd.abs() / slow).clamp(0.0, 1.0);
-                    let g = if quintic { t * t * t * (10.0 + t * (6.0 * t - 15.0)) } else { t * t * (3.0 - 2.0 * t) };
-                    g as f32
-                };
-                // Simulate 8 turns/sec (4 Hz, 60 ms sine) on low notes.
-                let n = 12_000usize;
-                let mut rec = vec![SILENCE; n];
-                let mut ph = 1.0_f64;
-                let dt = 1.0 / f64::from(rate);
-                for (i, slot) in rec.iter_mut().enumerate() {
-                    let t = i as f64 * dt;
-                    let spd = 0.06 * TAU * 4.0 * (TAU * 4.0 * t).cos();
-                    ph += spd * dt;
-                    let sample = (0.5 * (TAU * 110.0 * ph).sin() + 0.5 * (TAU * 220.0 * ph).sin()) as f32;
-                    let g = eval_vol(spd);
-                    *slot = [sample * g, sample * g];
-                }
-                let db_turn = highpass_peak_db(&rec, rate);
-
-                // Simulate linear deceleration 1 -> 0 over `TOUCH_MS`.
-                let mut rec_t = vec![SILENCE; 6000];
-                let mut ph2 = 0.5_f64;
-                let touch_n = frames_in(TOUCH_MS, rate);
-                for (i, slot) in rec_t.iter_mut().enumerate() {
-                    let spd = if (i as u64) < 2000 {
-                        1.0
-                    } else if (i as u64) < 2000 + touch_n {
-                        1.0 - (i as u64 - 2000) as f64 / touch_n as f64
-                    } else {
-                        0.0
-                    };
-                    ph2 += spd * dt;
-                    let sample = (0.5 * (TAU * 110.0 * ph2).sin() + 0.5 * (TAU * 220.0 * ph2).sin()) as f32;
-                    let g = eval_vol(spd);
-                    *slot = [sample * g, sample * g];
-                }
-                let db_touch = highpass_peak_db(&rec_t, rate);
-
-                // Simulate two turns in 10 ms (using `Path` with `Wheel::JOG`) and 0.1 mm tremble under each curve.
-                let run_path_click = |reports: &[(u64, f64)], total_len: usize| -> f64 {
-                    let mut p = Path::new(rate);
-                    p.set_wheel(Wheel::JOG);
-                    p.push(Hand { touch: 1, at: 0, gone: 0.0, on: true }).unwrap();
-                    p.push(Hand { touch: 1, at: 44, gone: 1.0, on: true }).unwrap();
-                    for &(at, gone) in reports {
-                        p.push(Hand { touch: 1, at, gone, on: true }).unwrap();
-                    }
-                    for _ in 0..2000 {
-                        let _ = p.next();
-                    }
-                    let mut out_s = vec![SILENCE; total_len];
-                    for slot in &mut out_s {
-                        let st = p.next();
-                        let sample =
-                            (0.5 * (TAU * 110.0 * st.place).sin() + 0.5 * (TAU * 220.0 * st.place).sin()) as f32;
-                        let g = eval_vol(st.speed);
-                        *slot = [sample * g, sample * g];
-                    }
-                    highpass_peak_db(&out_s, rate)
-                };
-                let two_turn_reps: Vec<(u64, f64)> = (1..=60u64)
-                    .map(|i| {
-                        let gone = if i <= 20 {
-                            1.0 + i as f64 * 0.001
-                        } else if i <= 24 {
-                            1.020 - (i - 20) as f64 * 0.001
-                        } else if i <= 28 {
-                            1.016 + (i - 24) as f64 * 0.001
-                        } else {
-                            1.020 + (i - 28) as f64 * 0.001
-                        };
-                        (2000 + i * 44, gone)
-                    })
-                    .collect();
-                let tremble_reps: Vec<(u64, f64)> =
-                    (1..=200u64).map(|i| (2000 + i * 44, if i % 4 < 2 { 1.0 + 0.0002865 } else { 1.0 })).collect();
-                let db_two = run_path_click(&two_turn_reps, 4000);
-                let db_tremble = run_path_click(&tremble_reps, 8000);
-                eprintln!(
-                    "sweep {curve_name}, HAND_SLOW={slow:.2}: touch={db_touch:.1} dB, 8-turns/s={db_turn:.1} dB, 2-turns-10ms={db_two:.1} dB, tremble={db_tremble:.1} dB"
-                );
-            }
-        }
 
         // 3. Worst-case 256-frame block time: 8x speed, 96 kHz file on 44.1 kHz card, during a loop blend,
         //    with 1,000 reports/second AND with a flood of 1,000 reports in one block.
