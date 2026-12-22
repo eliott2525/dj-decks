@@ -26,6 +26,39 @@ pub(crate) fn is_he_aac(params: &AudioCodecParameters) -> bool {
     asc_has_sbr(extra).unwrap_or(false)
 }
 
+/// Returns a plain-English reason why an AAC stream cannot be decoded.
+pub(crate) fn unsupported_reason(params: &AudioCodecParameters) -> String {
+    if is_he_aac(params) {
+        return "HE-AAC".into();
+    }
+    let channels = params
+        .channels
+        .as_ref()
+        .map(|c| c.count())
+        .or_else(|| params.extra_data.as_deref().and_then(asc_channel_count));
+    if let Some(count) = channels
+        && count > 2
+    {
+        return format!("AAC with {count} channels (only mono and stereo are supported)");
+    }
+    "unsupported AAC profile".into()
+}
+
+fn asc_channel_count(extra: &[u8]) -> Option<usize> {
+    if extra.len() < 2 {
+        return None;
+    }
+    let mut bs = BitReaderLtr::new(extra);
+    let _aot = read_aot(&mut bs)?;
+    read_sample_rate(&mut bs)?;
+    let cfg = bs.read_bits_leq32(4).ok()?;
+    match cfg {
+        1..=6 => Some(cfg as usize),
+        7 => Some(8),
+        _ => None,
+    }
+}
+
 fn asc_has_sbr(extra: &[u8]) -> Option<bool> {
     if extra.len() < 2 {
         return None;

@@ -33,13 +33,14 @@ pub(crate) struct TrackEdit {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Mp4Edits {
     pub movie_timescale: u32,
+    pub fragmented: bool,
     pub tracks: Vec<TrackEdit>,
 }
 
 impl Mp4Edits {
     /// Computes delay and optional valid length for `track_id` at `sample_rate`.
-    /// When `trim_end` is true (AAC), prefers `stts_frames - delay` over the coarser `elst` movie duration
-    /// whenever they agree within one `mvhd` tick, so frame-exact sample table durations are preserved.
+    /// When `trim_end` is true (non-fragmented AAC), prefers `stts_frames - delay` over the coarser
+    /// `elst` movie duration whenever they agree within one `mvhd` tick.
     pub(crate) fn trim_for(
         &self,
         track_id: u32,
@@ -57,7 +58,7 @@ impl Mp4Edits {
             return None;
         }
 
-        let valid_frames = if trim_end {
+        let valid_frames = if trim_end && !self.fragmented {
             let stts_valid = stts_frames.map(|total| total.saturating_sub(delay));
             let elst_valid = (edit.segment_duration > 0 && self.movie_timescale > 0)
                 .then(|| scale_rounded(edit.segment_duration, sample_rate, self.movie_timescale));
@@ -197,18 +198,32 @@ fn read_box_header(file: &mut File, pos: u64, parent_end: u64) -> Option<BoxHead
 
 fn scan_top_level(file: &mut File, file_len: u64, budget: &mut usize) -> Option<Mp4Edits> {
     let mut pos = 0u64;
+    let mut saw_moof = false;
+    let mut edits: Option<Mp4Edits> = None;
     while pos < file_len && *budget > 0 {
         *budget -= 1;
         let hdr = read_box_header(file, pos, file_len)?;
-        if hdr.kind == *b"moov" {
-            return parse_moov(file, hdr.payload_start, hdr.end, budget);
+        if hdr.kind == *b"moof" {
+            saw_moof = true;
+            if let Some(ref mut e) = edits {
+                e.fragmented = true;
+                return edits;
+            }
+        } else if hdr.kind == *b"moov" {
+            edits = parse_moov(file, hdr.payload_start, hdr.end, budget);
+            if let Some(ref mut e) = edits {
+                e.fragmented |= saw_moof;
+                if e.fragmented {
+                    return edits;
+                }
+            }
         }
         if hdr.end <= pos {
             break;
         }
         pos = hdr.end;
     }
-    None
+    edits
 }
 
 fn parse_moov(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Option<Mp4Edits> {
@@ -224,6 +239,7 @@ fn parse_moov(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Opti
                     edits.movie_timescale = ts;
                 }
             }
+            b"mvex" => edits.fragmented = true,
             b"trak" => {
                 if let Some(track_edit) = parse_trak(file, hdr.payload_start, hdr.end, budget) {
                     edits.tracks.push(track_edit);
@@ -360,8 +376,8 @@ fn parse_elst(file: &mut File, start: u64, end: u64) -> Option<(u64, u64)> {
         _ => return None,
     };
 
-    let mut first_media_time = None;
-    let mut total_segment_duration = 0u64;
+    let mut active_edit = None;
+    let mut active_count = 0u32;
     let mut remaining = len - 8;
 
     for _ in 0..entry_count {
@@ -370,38 +386,40 @@ fn parse_elst(file: &mut File, start: u64, end: u64) -> Option<(u64, u64)> {
         }
         remaining -= entry_size;
 
-        let (seg_dur, media_time) = if version == 0 {
+        let (seg_dur, media_time, rate_int, rate_frac) = if version == 0 {
             let mut buf = [0u8; 12];
             file.read_exact(&mut buf).ok()?;
             let sd = u64::from(u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]));
             let mt = i64::from(i32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]));
-            let rate_int = i16::from_be_bytes([buf[8], buf[9]]);
-            if rate_int != 1 {
-                continue;
-            }
-            (sd, mt)
+            let r_int = i16::from_be_bytes([buf[8], buf[9]]);
+            let r_frac = i16::from_be_bytes([buf[10], buf[11]]);
+            (sd, mt, r_int, r_frac)
         } else {
             let mut buf = [0u8; 20];
             file.read_exact(&mut buf).ok()?;
             let sd = u64::from_be_bytes([buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]]);
             let mt = i64::from_be_bytes([buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15]]);
-            let rate_int = i16::from_be_bytes([buf[16], buf[17]]);
-            if rate_int != 1 {
-                continue;
-            }
-            (sd, mt)
+            let r_int = i16::from_be_bytes([buf[16], buf[17]]);
+            let r_frac = i16::from_be_bytes([buf[18], buf[19]]);
+            (sd, mt, r_int, r_frac)
         };
 
-        // Ignore empty edits (media_time == -1); record the first active edit's delay.
+        if rate_int != 1 || rate_frac != 0 {
+            continue;
+        }
+
+        // Ignore empty edits (media_time == -1). If there is more than one active cut, ignore the
+        // edit list and play the full audio stream instead of cutting off the end.
         if media_time >= 0 {
-            if first_media_time.is_none() {
-                first_media_time = Some(media_time as u64);
+            active_count += 1;
+            if active_count > 1 {
+                return None;
             }
-            total_segment_duration = total_segment_duration.saturating_add(seg_dur);
+            active_edit = Some((media_time as u64, seg_dur));
         }
     }
 
-    first_media_time.map(|mt| (mt, total_segment_duration))
+    active_edit
 }
 
 #[cfg(test)]

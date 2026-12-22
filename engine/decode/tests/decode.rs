@@ -525,6 +525,100 @@ fn make_faststart_m4a(m4a: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn piped_wav_and_zero_sized_crashed_wav_play_cleanly_and_rf64_is_named() {
+    let samples: [i16; 8] = [16_384, -16_384, 8_192, -8_192, 0, 0, -32_768, 32_767];
+    let mut pcm = Vec::new();
+    for s in samples {
+        pcm.extend_from_slice(&s.to_le_bytes());
+    }
+    let base_path = write_wav("wav_base_r2.wav", 1, 2, 48_000, 16, &pcm);
+    let base = fs::read(&base_path).expect("read base wav");
+    let _ = fs::remove_file(&base_path);
+
+    // 1. Piped WAV: RIFF size and data size both 0xFFFF_FFFF.
+    let mut piped = base.clone();
+    piped[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    piped[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    let path = temp_file("piped.wav");
+    fs::write(&path, &piped).expect("write piped");
+    let (track, outcome) = open(&path).expect("open piped wav").wait();
+    let _ = fs::remove_file(&path);
+    assert_eq!(outcome, Outcome::default());
+    assert_eq!(track.len(), Some(4));
+
+    // 2. Crashed-recorder WAV: RIFF size 0 and data size 0 with audio present.
+    let mut crashed = base.clone();
+    crashed[4..8].copy_from_slice(&0u32.to_le_bytes());
+    crashed[40..44].copy_from_slice(&0u32.to_le_bytes());
+    let path = temp_file("crashed.wav");
+    fs::write(&path, &crashed).expect("write crashed");
+    let (track, outcome) = open(&path).expect("open crashed wav").wait();
+    let _ = fs::remove_file(&path);
+    assert_eq!(outcome, Outcome::default());
+    assert_eq!(track.len(), Some(4));
+
+    // 3. RF64 (WAV over 4 GB): refused with a clear format name.
+    let mut rf64 = base;
+    rf64[0..4].copy_from_slice(b"RF64");
+    let path = temp_file("over4gb.wav");
+    fs::write(&path, &rf64).expect("write rf64");
+    assert_eq!(open(&path).unwrap_err(), Problem::Unknown(Some("RF64 (WAV over 4 GB)".into())));
+    let _ = fs::remove_file(&path);
+}
+
+#[test]
+fn six_channel_aac_explains_channel_limit() {
+    // Patch clicks.m4a's AAC-LC AudioSpecificConfig channel config from 2 (stereo) to 6 (5.1).
+    // 48 kHz (freq_idx=3): stereo is 0x11 0x90 (00010 0011 0010 000), 6-ch is 0x11 0xB0 (00010 0011 0110 000).
+    let mut file = include_bytes!("made/clicks.m4a").to_vec();
+    let asc = file.windows(2).position(|w| w == [0x11, 0x90]).expect("find 48k stereo ASC");
+    file[asc + 1] = 0xB0;
+    let path = temp_file("aac_6ch.m4a");
+    fs::write(&path, &file).expect("write 6ch aac");
+    let err = open(&path).unwrap_err();
+    let _ = fs::remove_file(&path);
+    match err {
+        Problem::Unknown(Some(msg)) => assert!(msg.contains("6 channels"), "unexpected message: {msg}"),
+        other => panic!("expected Unknown(Some(...6 channels...)), got {other:?}"),
+    }
+}
+
+#[test]
+fn mp4_with_multiple_edit_cuts_plays_full_stream() {
+    // Replace clicks.m4a's single-entry elst with a two-entry elst (two active cuts).
+    let base = include_bytes!("made/clicks.m4a");
+    let elst_pos = base.windows(4).position(|w| w == b"elst").unwrap() - 4;
+    let extra_entry: [u8; 12] = [
+        0, 0, 0, 100, // segment_duration = 100 ms
+        0, 0, 0x20, 0, // media_time = 8192
+        0, 1, 0, 0, // media_rate = 1.0
+    ];
+    let mut out = base.to_vec();
+    // Update enclosing box sizes (moov, trak, edts, elst) by +12 bytes.
+    let mut offsets = Vec::new();
+    collect_enclosing_boxes(base, 0, base.len(), elst_pos + 8, &mut offsets);
+    for off in offsets {
+        let old = u32::from_be_bytes(out[off..off + 4].try_into().unwrap());
+        out[off..off + 4].copy_from_slice(&(old + 12).to_be_bytes());
+    }
+    // Entry count 1 -> 2.
+    out[elst_pos + 12..elst_pos + 16].copy_from_slice(&2u32.to_be_bytes());
+    let insert_at = elst_pos + 28;
+    out.splice(insert_at..insert_at, extra_entry);
+
+    let path = temp_file("multi_cut.m4a");
+    fs::write(&path, &out).expect("write multi cut");
+    let (track, outcome) = open(&path).expect("open multi cut").wait();
+    let _ = fs::remove_file(&path);
+    assert_eq!(outcome, Outcome::default());
+    // Full audio stream (stts = 13,024 frames, no cuts applied) plays to the end with both clicks intact.
+    assert_eq!(track.len(), Some(13_024));
+    let frames = read_all(&track);
+    assert_eq!(peak_side(&frames, 0), 2400 + 1024);
+    assert_eq!(peak_side(&frames, 1), 9600 + 1024);
+}
+
+#[test]
 #[ignore = "generates a 7-minute MP3 with ffmpeg and measures open + full decode time"]
 fn bench_seven_minute_mp3() {
     let mp3 = temp_file("seven_minutes.mp3");
@@ -673,7 +767,7 @@ fn collect_enclosing_boxes(buf: &[u8], start: usize, end: usize, target: usize, 
         if target >= pos && target < pos + size {
             out.push(pos);
             let child_start = match kind {
-                b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" => pos + 8,
+                b"moov" | b"trak" | b"edts" | b"mdia" | b"minf" | b"stbl" => pos + 8,
                 b"stsd" => pos + 16,
                 b"mp4a" => pos + 36,
                 _ => return,

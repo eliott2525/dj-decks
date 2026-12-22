@@ -6,6 +6,7 @@
 mod aac;
 mod convert;
 mod mp4;
+mod wave;
 
 use deck_core::{CHUNK, Frame, MAX_FRAMES, SILENCE, Track, TrackWriter};
 use std::collections::VecDeque;
@@ -77,6 +78,7 @@ pub enum Problem {
 /// - A damaged piece becomes silence of the same length, so every beat after it stays in place.
 /// - In an MP3, a damaged frame header loses one packet (1,152 frames, 24 ms at 48 kHz) and shifts later audio by that
 ///   packet; beats prepared with this decoder shift by the same amount.
+/// - MP4 edit lists with multiple cuts are ignored and the full audio stream is played.
 pub fn open(path: &Path) -> Result<Decoding, Problem> {
     let file = File::open(path).map_err(|err| Problem::Unreadable(err.to_string()))?;
     let done = Arc::new((Mutex::new(None), Condvar::new()));
@@ -168,7 +170,9 @@ fn decode_file(
     // Read ISO/MP4 edit lists before probing because Symphonia 0.6.1 does not apply or expose `elst`.
     let mp4_edits = mp4::sniff_mp4_edits(&mut file);
 
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    // Patch WAV files left with size 0 by a crashed recorder so Symphonia reads them to EOF.
+    let source = wave::PatchedWav::wrap_if_zero_sized(file);
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut format = match symphonia::default::get_probe().probe(
         &Hint::new(),
         mss,
@@ -244,7 +248,10 @@ fn decode_file(
                 continue;
             }
             Err(Error::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => {
-                if state.writer.is_some() {
+                // Streaming/piped WAV files (and zero-sized WAVs patched to u32::MAX) have no known data
+                // length, so UnexpectedEof is their normal end of stream.
+                let is_streaming_wav = format_id == FORMAT_ID_WAVE && declared_frames.is_none();
+                if state.writer.is_some() && !is_streaming_wav {
                     outcome.cut = true;
                 }
                 break;
@@ -312,8 +319,12 @@ fn decode_file(
                 state.raw_pos = ts_to_frames(start_ts, time_base, pkt_rate).unwrap_or(0);
             }
 
-            let stts_frames = if format_id == FORMAT_ID_ISOMP4 {
-                declared_frames.or_else(|| declared_duration.and_then(|dur| dur_to_frames(dur, time_base, pkt_rate)))
+            let is_fragmented_mp4 = format_id == FORMAT_ID_ISOMP4 && mp4_edits.as_ref().is_some_and(|e| e.fragmented);
+
+            let stts_frames = if format_id == FORMAT_ID_ISOMP4 && !is_fragmented_mp4 {
+                declared_frames
+                    .or_else(|| declared_duration.and_then(|dur| dur_to_frames(dur, time_base, pkt_rate)))
+                    .filter(|&n| n > 0)
             } else {
                 None
             };
@@ -326,7 +337,7 @@ fn decode_file(
                             .and_then(|edits| edits.trim_for(track_id, pkt_rate, codec_id == CODEC_ID_AAC, stts_frames))
                     })
                     .or_else(|| {
-                        (codec_id == CODEC_ID_AAC)
+                        (codec_id == CODEC_ID_AAC && !is_fragmented_mp4)
                             .then(|| {
                                 stts_frames.map(|valid| mp4::Mp4Trim {
                                     delay: 0,
@@ -350,7 +361,11 @@ fn decode_file(
                 state.trim = Trimmer::new(u64::from(mp3_delay.unwrap_or(0)), None, u64::from(mp3_padding.unwrap_or(0)));
             }
 
-            let expected = compute_expected_len(declared_frames, mp4_trim, format_id).filter(|&n| n > 0);
+            let expected = if is_fragmented_mp4 {
+                None
+            } else {
+                compute_expected_len(declared_frames, mp4_trim, format_id).filter(|&n| n > 0)
+            };
             let (writer, track) = Track::new(pkt_rate, expected.map(|n| n.min(MAX_FRAMES)));
             state.writer = Some(writer);
             state.track = Some(track);
@@ -731,7 +746,7 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
             }
             Err(_) => {
                 let kind = unsupported_codec_name(params);
-                first_problem.get_or_insert_with(|| Problem::Unknown(kind.map(str::to_string)));
+                first_problem.get_or_insert(Problem::Unknown(kind));
             }
         }
     }
@@ -739,28 +754,28 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
     Err(first_problem.unwrap_or(Problem::Unknown(None)))
 }
 
-fn unsupported_codec_name(params: &AudioCodecParameters) -> Option<&'static str> {
-    if aac::is_he_aac(params) {
-        return Some("HE-AAC");
+fn unsupported_codec_name(params: &AudioCodecParameters) -> Option<String> {
+    if params.codec == CODEC_ID_AAC {
+        return Some(aac::unsupported_reason(params));
     }
-    match params.codec {
-        CODEC_ID_AAC => Some("AAC"),
-        CODEC_ID_OPUS => Some("Opus"),
-        CODEC_ID_VORBIS => Some("Vorbis"),
-        CODEC_ID_AC3 => Some("AC-3"),
-        CODEC_ID_EAC3 => Some("E-AC-3"),
-        CODEC_ID_DCA => Some("DTS"),
-        CODEC_ID_MP1 => Some("MP1"),
-        CODEC_ID_MP2 => Some("MP2"),
-        CODEC_ID_WMA => Some("WMA"),
+    let name = match params.codec {
+        CODEC_ID_OPUS => "Opus",
+        CODEC_ID_VORBIS => "Vorbis",
+        CODEC_ID_AC3 => "AC-3",
+        CODEC_ID_EAC3 => "E-AC-3",
+        CODEC_ID_DCA => "DTS",
+        CODEC_ID_MP1 => "MP1",
+        CODEC_ID_MP2 => "MP2",
+        CODEC_ID_WMA => "WMA",
         CODEC_ID_ADPCM_G722
         | CODEC_ID_ADPCM_G726
         | CODEC_ID_ADPCM_G726LE
         | CODEC_ID_ADPCM_MS
         | CODEC_ID_ADPCM_IMA_WAV
-        | CODEC_ID_ADPCM_IMA_QT => Some("ADPCM"),
-        _ => None,
-    }
+        | CODEC_ID_ADPCM_IMA_QT => "ADPCM",
+        _ => return None,
+    };
+    Some(name.into())
 }
 
 fn compute_expected_len(declared: Option<u64>, mp4_trim: Option<mp4::Mp4Trim>, format_id: FormatId) -> Option<u64> {
@@ -867,6 +882,9 @@ fn sniff_header(file: &mut File) -> Result<[u8; 32], Problem> {
 }
 
 fn identify_container(head: &[u8; 32]) -> Option<String> {
+    if head.starts_with(b"RF64") && head.get(8..12) == Some(b"WAVE") {
+        return Some("RF64 (WAV over 4 GB)".into());
+    }
     if head.starts_with(b"OggS") {
         return Some("Ogg".into());
     }
