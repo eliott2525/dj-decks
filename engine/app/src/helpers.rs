@@ -388,13 +388,13 @@ impl ButtonRects {
 /// - Key releases are matched by physical key regardless of modifiers or layout changes.
 /// - Mouse Play, Cue, and Quantize act immediately on mouse down with the event's own timestamp.
 /// - Cue release (`Press::CueUp`) is emitted only when both the C key and the mouse Cue button are up.
-/// - After `focus_lost`, a still-held mouse Cue button is ignored until seen up.
+/// - `focus_lost` lets go of Cue. The mouse button's own release that comes later does nothing. If it never comes, the
+///   next mouse down still counts: the system only sends one for a new press.
 #[derive(Debug)]
 pub struct DeckInput<P> {
     keys: PhysicalKeyTracker<P>,
     key_cue_down: bool,
     mouse_cue_down: bool,
-    mouse_cue_ignored_until_up: bool,
 }
 
 impl<P: Copy + Eq> Default for DeckInput<P> {
@@ -405,12 +405,7 @@ impl<P: Copy + Eq> Default for DeckInput<P> {
 
 impl<P: Copy + Eq> DeckInput<P> {
     pub fn new() -> Self {
-        Self {
-            keys: PhysicalKeyTracker::new(),
-            key_cue_down: false,
-            mouse_cue_down: false,
-            mouse_cue_ignored_until_up: false,
-        }
+        Self { keys: PhysicalKeyTracker::new(), key_cue_down: false, mouse_cue_down: false }
     }
 
     pub fn quantize(&self) -> bool {
@@ -427,36 +422,23 @@ impl<P: Copy + Eq> DeckInput<P> {
         allow_press: bool,
     ) -> (bool, Option<Press>) {
         let (consumed, raw) = self.keys.handle_with_repeat(physical, mapped, is_down, is_repeat, allow_press);
-        let press = match raw {
-            Some(Press::CueDown) => {
-                let was_held = self.key_cue_down || self.mouse_cue_down;
-                self.key_cue_down = true;
-                if was_held { None } else { Some(Press::CueDown) }
-            }
-            Some(Press::CueUp) => {
-                self.key_cue_down = false;
-                if self.mouse_cue_down { None } else { Some(Press::CueUp) }
-            }
-            other => other,
-        };
-        (consumed, press)
+        (consumed, raw.and_then(|press| self.join_key_cue(press)))
     }
 
     /// Processes a logical key event (used by `--smoke` through the same state machine).
     pub fn handle_logical_key(&mut self, key: Key, is_down: bool) -> Option<Press> {
         let raw = self.keys.handle_logical(key, is_down);
-        match raw {
-            Some(Press::CueDown) => {
-                let was_held = self.key_cue_down || self.mouse_cue_down;
-                self.key_cue_down = true;
-                if was_held { None } else { Some(Press::CueDown) }
-            }
-            Some(Press::CueUp) => {
-                self.key_cue_down = false;
-                if self.mouse_cue_down { None } else { Some(Press::CueUp) }
-            }
-            other => other,
+        raw.and_then(|press| self.join_key_cue(press))
+    }
+
+    /// Drops the Cue presses of the keyboard that change nothing because the mouse holds Cue too.
+    fn join_key_cue(&mut self, press: Press) -> Option<Press> {
+        match press {
+            Press::CueDown => self.key_cue_down = true,
+            Press::CueUp => self.key_cue_down = false,
+            other => return Some(other),
         }
+        (!self.mouse_cue_down).then_some(press)
     }
 
     /// Processes an immediate left-mouse down or up event from winit.
@@ -467,9 +449,6 @@ impl<P: Copy + Eq> DeckInput<P> {
                 Some(MouseTarget::Play) => Some(Press::Play),
                 Some(MouseTarget::Quantize) => Some(self.keys.toggle_quantize()),
                 Some(MouseTarget::Cue) => {
-                    if self.mouse_cue_ignored_until_up || self.mouse_cue_down {
-                        return None;
-                    }
                     let was_held = self.key_cue_down || self.mouse_cue_down;
                     self.mouse_cue_down = true;
                     if was_held { None } else { Some(Press::CueDown) }
@@ -477,37 +456,25 @@ impl<P: Copy + Eq> DeckInput<P> {
                 None => None,
             }
         } else {
-            self.mouse_cue_ignored_until_up = false;
-            if self.mouse_cue_down {
-                self.mouse_cue_down = false;
-                if self.key_cue_down { None } else { Some(Press::CueUp) }
-            } else {
-                None
-            }
+            let was_held = std::mem::take(&mut self.mouse_cue_down);
+            (was_held && !self.key_cue_down).then_some(Press::CueUp)
         }
     }
 
-    /// Releases any held keyboard or mouse Cue on focus loss. A still-held mouse Cue button stays ignored until up.
+    /// Releases any held keyboard or mouse Cue on focus loss.
     pub fn focus_lost(&mut self) -> Option<Press> {
         let was_held = self.key_cue_down || self.mouse_cue_down;
         let _ = self.keys.focus_lost();
         self.key_cue_down = false;
-        if self.mouse_cue_down {
-            self.mouse_cue_down = false;
-            self.mouse_cue_ignored_until_up = true;
-        }
+        self.mouse_cue_down = false;
         was_held.then_some(Press::CueUp)
     }
 
     /// Releases only keyboard keys when the owner clicks into a text field.
     pub fn keyboard_focus_lost(&mut self) -> Option<Press> {
         let _ = self.keys.focus_lost();
-        if self.key_cue_down {
-            self.key_cue_down = false;
-            if self.mouse_cue_down { None } else { Some(Press::CueUp) }
-        } else {
-            None
-        }
+        let was_held = std::mem::take(&mut self.key_cue_down);
+        (was_held && !self.mouse_cue_down).then_some(Press::CueUp)
     }
 }
 
@@ -595,75 +562,6 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
 
     pub fn toggle_quantize(&mut self) -> Press {
         self.buttons.toggle_quantize()
-    }
-}
-
-/// Tracks the on-screen mouse Cue button when driven per frame.
-/// After `focus_lost`, ignores the button until it has been seen up.
-#[derive(Debug, Default)]
-pub struct MouseCueTracker {
-    held: bool,
-    ignored_until_up: bool,
-}
-
-impl MouseCueTracker {
-    /// Computes the ordered presses to emit for this UI frame.
-    pub fn update(
-        &mut self,
-        is_down_now: bool,
-        clicked: bool,
-        pressed_ts: Option<Nanos>,
-        released_ts: Option<Nanos>,
-        fallback_now: Nanos,
-    ) -> Vec<(Press, Nanos)> {
-        if self.ignored_until_up {
-            if !is_down_now {
-                self.ignored_until_up = false;
-            }
-            return Vec::new();
-        }
-
-        let mut out = Vec::new();
-        let down_at = pressed_ts.unwrap_or(fallback_now);
-        let up_at = released_ts.unwrap_or(fallback_now);
-
-        match (self.held, is_down_now) {
-            (false, true) => {
-                self.held = true;
-                out.push((Press::CueDown, down_at));
-            }
-            (true, false) => {
-                self.held = false;
-                out.push((Press::CueUp, up_at));
-            }
-            (false, false) if clicked => {
-                // Press and release happened in the same UI frame: emit both in order.
-                out.push((Press::CueDown, down_at));
-                out.push((Press::CueUp, up_at.max(down_at)));
-            }
-            (true, true) => {
-                // If released and pressed again within the same UI frame, reflect both edges.
-                if let (Some(u), Some(d)) = (released_ts, pressed_ts)
-                    && u <= d
-                {
-                    out.push((Press::CueUp, u));
-                    out.push((Press::CueDown, d));
-                }
-            }
-            _ => {}
-        }
-        out
-    }
-
-    /// Releases a held mouse Cue button when the window loses focus and ignores it until seen up.
-    pub fn focus_lost(&mut self, when: Nanos) -> Option<(Press, Nanos)> {
-        if self.held {
-            self.held = false;
-            self.ignored_until_up = true;
-            Some((Press::CueUp, when))
-        } else {
-            None
-        }
     }
 }
 
@@ -882,11 +780,13 @@ mod tests {
         assert!(input.handle_key(8u32, Some(Key::C), false, false, true).1.is_none());
         assert!(matches!(input.handle_left_mouse(false, Some(MouseTarget::Cue)), Some(Press::CueUp)));
 
-        // Focus loss while mouse Cue is held releases once and ignores button until seen up.
+        // Focus loss while mouse Cue is held releases once. The button's own release does nothing more.
         assert!(matches!(input.handle_left_mouse(true, Some(MouseTarget::Cue)), Some(Press::CueDown)));
         assert!(matches!(input.focus_lost(), Some(Press::CueUp)));
-        assert!(input.handle_left_mouse(true, Some(MouseTarget::Cue)).is_none());
         assert!(input.handle_left_mouse(false, Some(MouseTarget::Cue)).is_none());
+        // The same, but the release never arrives: the next press still counts.
+        assert!(matches!(input.handle_left_mouse(true, Some(MouseTarget::Cue)), Some(Press::CueDown)));
+        assert!(matches!(input.focus_lost(), Some(Press::CueUp)));
         assert!(matches!(input.handle_left_mouse(true, Some(MouseTarget::Cue)), Some(Press::CueDown)));
     }
 
@@ -924,28 +824,6 @@ mod tests {
         assert!(matches!(tracker.focus_lost(), Some(Press::CueUp)));
         let (consumed, press) = tracker.handle(8u32, Some(Key::C), false, true);
         assert!(!consumed && press.is_none());
-    }
-
-    #[test]
-    fn mouse_cue_tracker_handles_quick_tap_and_focus_loss() {
-        let mut cue = MouseCueTracker::default();
-        let events = cue.update(false, true, Some(1000), Some(2000), 3000);
-        assert_eq!(events.len(), 2);
-        assert!(matches!(events[0], (Press::CueDown, 1000)));
-        assert!(matches!(events[1], (Press::CueUp, 2000)));
-
-        let events = cue.update(true, false, Some(4000), None, 4500);
-        assert_eq!(events.len(), 1);
-        assert!(matches!(events[0], (Press::CueDown, 4000)));
-
-        assert!(matches!(cue.focus_lost(5000), Some((Press::CueUp, 5000))));
-        // Still down after focus loss: must not re-press until seen up.
-        assert!(cue.update(true, false, None, None, 5500).is_empty());
-        assert!(cue.update(false, false, None, Some(6000), 6000).is_empty());
-        // Fresh press after release works again.
-        let events = cue.update(true, false, Some(7000), None, 7000);
-        assert_eq!(events.len(), 1);
-        assert!(matches!(events[0], (Press::CueDown, 7000)));
     }
 
     #[test]

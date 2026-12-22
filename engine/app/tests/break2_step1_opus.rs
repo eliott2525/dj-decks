@@ -2,7 +2,7 @@
 
 use deck_app::beats_file;
 use deck_app::buttons::Key;
-use deck_app::helpers::{MouseCueTracker, PhysicalKeyTracker};
+use deck_app::helpers::{DeckInput, MouseTarget, PhysicalKeyTracker};
 use deck_core::{Deck, Engine, Loaded, Press, SILENCE, Stamped, State, Track};
 
 /// A deck that is paused at its cue point, and a hand on it.
@@ -31,32 +31,31 @@ impl Desk {
     }
 }
 
-/// `MouseCueTracker::focus_lost` "releases a held mouse Cue button when the window loses focus". The owner holds Cue with
-/// the mouse and another window comes to the front. The hand never moved, so the next drawing still sees the button down.
-/// It must not count as a new press: the track would start again from the cue point by itself.
+/// The owner holds Cue with the mouse and another window comes to the front. That lets go of Cue. The hand never moved,
+/// and its release that comes later must do nothing: the track must not start again by itself. If the system never sends
+/// that release, the next click still counts.
 #[test]
 fn a_mouse_cue_that_was_released_by_the_focus_does_not_press_itself_again() {
-    let (mut desk, mut mouse) = (Desk::new(), MouseCueTracker::default());
-    let down = mouse.update(true, false, Some(0), None, 0);
-    assert_eq!(desk.after(down.into_iter().map(|(press, _)| press)), State::Previewing);
-    let lost = mouse.focus_lost(1);
-    assert_eq!(desk.after(lost.into_iter().map(|(press, _)| press)), State::Paused);
-    let drawn = mouse.update(true, false, None, None, 2);
-    assert_eq!(desk.after(drawn.into_iter().map(|(press, _)| press)), State::Paused);
+    for release_arrives in [true, false] {
+        let (mut desk, mut input) = (Desk::new(), DeckInput::<u32>::new());
+        assert_eq!(desk.after(input.handle_left_mouse(true, Some(MouseTarget::Cue))), State::Previewing);
+        assert_eq!(desk.after(input.focus_lost()), State::Paused);
+        if release_arrives {
+            assert_eq!(desk.after(input.handle_left_mouse(false, Some(MouseTarget::Cue))), State::Paused);
+        }
+        assert_eq!(desk.after(input.handle_left_mouse(true, Some(MouseTarget::Cue))), State::Previewing);
+    }
 }
 
 /// Rule 16: the track plays from the cue point as long as Cue is held. The key C is held, and the mouse taps the Cue
 /// button on the screen. The key is still down after the tap, so the sound has to go on until the key comes up.
 #[test]
 fn a_tap_with_the_mouse_does_not_let_go_of_the_key() {
-    let mut desk = Desk::new();
-    let (mut mouse, mut keys) = (MouseCueTracker::default(), PhysicalKeyTracker::new());
-    let (_, down) = keys.handle(8_u32, Some(Key::C), true, true);
-    assert_eq!(desk.after(down), State::Previewing);
-    let tap = mouse.update(false, true, Some(1), Some(2), 3);
-    assert_eq!(desk.after(tap.into_iter().map(|(press, _)| press)), State::Previewing);
-    let (_, up) = keys.handle(8_u32, Some(Key::C), false, true);
-    assert_eq!(desk.after(up), State::Paused);
+    let (mut desk, mut input) = (Desk::new(), DeckInput::new());
+    assert_eq!(desk.after(input.handle_key(8_u32, Some(Key::C), true, false, true).1), State::Previewing);
+    assert_eq!(desk.after(input.handle_left_mouse(true, Some(MouseTarget::Cue))), State::Previewing);
+    assert_eq!(desk.after(input.handle_left_mouse(false, Some(MouseTarget::Cue))), State::Previewing);
+    assert_eq!(desk.after(input.handle_key(8_u32, Some(Key::C), false, false, true).1), State::Paused);
 }
 
 /// Rules 20 and 21: a new track forgets the held Cue, and the release that comes later does nothing. A key that is held

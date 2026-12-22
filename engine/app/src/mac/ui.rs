@@ -574,7 +574,7 @@ impl TestWindowApp {
                     && let Some(play_rect) = rects.play
                     && smoke.started_at.elapsed() >= Duration::from_millis(250)
                 {
-                    // Point 5: start playback with mouse Play DOWN alone (before releasing mouse button).
+                    // Start playback with mouse Play DOWN alone (before releasing mouse button).
                     let mut ctrl = self.controller.borrow_mut();
                     ctrl.handle_left_mouse_at(true, Some(play_rect.center()), clock::now_nanos());
                     smoke.stage = SmokeStage::WaitMousePlayStart(Instant::now());
@@ -681,7 +681,7 @@ impl TestWindowApp {
                             report.status.cue, expected_cue, report.status.quantize
                         ),
                     );
-                    // Point 2: press mouse Cue down on cue point -> Previewing, then focus_lost -> must stay Paused.
+                    // Hold Cue with the mouse at the cue point, then lose the focus: the deck must stop and stay paused.
                     let mut ctrl = self.controller.borrow_mut();
                     ctrl.handle_left_mouse_at(true, rects.cue.map(|r| r.center()), clock::now_nanos());
                     smoke.stage = SmokeStage::MouseCueFocusPreview { cue: report.status.cue, since: Instant::now() };
@@ -690,10 +690,7 @@ impl TestWindowApp {
             SmokeStage::MouseCueFocusPreview { cue, since } => {
                 if report.heard.state == State::Previewing || since.elapsed() >= Duration::from_millis(400) {
                     let mut ctrl = self.controller.borrow_mut();
-                    let t = clock::now_nanos();
-                    ctrl.handle_focus_lost(t);
-                    // Simulate another press while mouse has not been seen up: must be ignored.
-                    ctrl.handle_left_mouse_at(true, rects.cue.map(|r| r.center()), t + 10_000);
+                    ctrl.handle_focus_lost(clock::now_nanos());
                     smoke.stage = SmokeStage::MouseCueFocusCheck { cue, since: Instant::now() };
                 }
             }
@@ -705,7 +702,7 @@ impl TestWindowApp {
                         stayed_paused,
                         format!("state={:?} after focus_lost while held", report.heard.state),
                     );
-                    // Release the mouse button, then hold physical C key to test Point 3 (mouse tap while C held).
+                    // Release the mouse button, then hold the C key for the next check: a mouse tap while C is held.
                     let mut ctrl = self.controller.borrow_mut();
                     let t = clock::now_nanos();
                     ctrl.handle_left_mouse_at(false, rects.cue.map(|r| r.center()), t);
@@ -737,7 +734,7 @@ impl TestWindowApp {
                     saw_previewing = true;
                 }
                 if !tapped_mouse && saw_previewing && since.elapsed() >= Duration::from_millis(120) {
-                    // Point 3: tap mouse Cue while C key stays held.
+                    // Tap mouse Cue while C key stays held.
                     let mut ctrl = self.controller.borrow_mut();
                     let t = clock::now_nanos();
                     ctrl.handle_left_mouse_at(true, rects.cue.map(|r| r.center()), t);
