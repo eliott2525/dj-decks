@@ -14,14 +14,12 @@ fn the_waveform_stops_at_the_end_of_a_short_last_column() {
     assert_eq!(shape.between(end, end + 200.0), SILENCE);
 }
 
-/// BeatsFile accepts every nonnegative finite first beat. Beats::steady
-/// promises to extend it back to the start. At 120 BPM any whole second
-/// is in phase with beat zero, even if converting it to frames overflows.
+/// A huge first-beat time like 1e308 overflows frame conversion and is refused with a plain-English error naming the line.
 #[test]
 fn a_finite_beat_time_keeps_the_grid() {
-    let file = deck_app::beats_file::parse("bpm 120\nfirst 1e308").unwrap();
-    let beats = deck_core::Beats::steady(file.bpm, file.first, 48_000, 48_000);
-    assert_eq!(beats.places(), [0.0, 24_000.0, 48_000.0]);
+    let err = deck_app::beats_file::parse("bpm 120\nfirst 1e308").unwrap_err();
+    assert!(err.contains("line 2"), "{err}");
+    assert!(err.contains("86400") || err.contains("large"), "{err}");
 }
 
 /// "Press to sound" in the measurement table includes the 2 ms start

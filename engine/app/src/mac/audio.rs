@@ -1,9 +1,12 @@
-//! Mac sound card stream (`cpal` CoreAudio) with hot-swap recovery and a pretend-card fallback.
+//! Mac sound card stream (`cpal` CoreAudio) with hot-swap recovery, clock probe, and pretend-card fallback.
 
 use crate::mac::clock;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, Stream, StreamConfig, SupportedBufferSize};
-use deck_app::helpers::{TARGET_BLOCK_FRAMES, choose_buffer_size, frames_to_nanos, mix_to_output, speaker_time};
+use deck_app::helpers::{
+    BlockProbe, ClockProbe, TARGET_BLOCK_FRAMES, choose_buffer_size, frames_to_nanos, median_f64, mix_to_output,
+    speaker_time,
+};
 use deck_app::protect;
 use deck_core::{Engine, Frame, SILENCE};
 use deck_live::Player;
@@ -30,6 +33,12 @@ const PRETEND_RATE: u32 = 48_000;
 /// How often the main thread checks whether the default output device changed without firing a callback.
 const DEVICE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Warmup callbacks skipped before recording CoreAudio timestamp probe samples.
+const PROBE_WARMUP: usize = 4;
+
+/// Number of measured callbacks per block size in the CoreAudio clock probe.
+const PROBE_SAMPLES: usize = 16;
+
 /// Summary of the currently running sound output, shown in the window and diagnostics.
 #[derive(Debug, Clone)]
 pub struct CardInfo {
@@ -49,6 +58,14 @@ impl CardInfo {
     }
 }
 
+/// Outcome of polling the sound card on the UI thread.
+pub enum DevicePoll {
+    Unchanged,
+    Notice(String),
+    /// The old stream dropped without returning `Player`; caller must create a fresh `(Remote, Player)` and reload.
+    NeedsRebind(String),
+}
+
 /// Owns the [`Player`] inside a `cpal` render callback and sends it back when the stream is dropped.
 struct PlayerBox {
     player: Option<Player<Engine>>,
@@ -65,8 +82,20 @@ impl Drop for PlayerBox {
 
 #[allow(clippy::large_enum_variant, reason = "There is only ever one, and it moves only when the card changes")]
 enum ActiveStream {
-    Real { stream: Stream, return_rx: mpsc::Receiver<Player<Engine>>, reconnect: Arc<AtomicBool> },
-    Pretend { stop: Arc<AtomicBool>, join: JoinHandle<Player<Engine>> },
+    Real {
+        stream: Stream,
+        return_rx: mpsc::Receiver<Player<Engine>>,
+        reconnect: Arc<AtomicBool>,
+    },
+    Pretend {
+        stop: Arc<AtomicBool>,
+        join: JoinHandle<Player<Engine>>,
+    },
+    /// No sound card is currently calling `Player::fill`. Never report Playing while in this state.
+    Unavailable {
+        pending_return_rx: Option<mpsc::Receiver<Player<Engine>>>,
+        reason: String,
+    },
     Stopped(Player<Engine>),
 }
 
@@ -86,13 +115,25 @@ impl AudioOutput {
 
         match open_real_stream(player) {
             Ok((stream, info)) => (Self { active: Some(stream), info, last_poll: Instant::now() }, None),
-            Err((player, reason)) => {
+            Err((Some(player), _, reason)) => {
                 let (stream, info) = start_pretend_stream(player);
                 let note = format!(
                     "No sound card ready ({reason}). Using pretend card ({} Hz, {} frames).",
                     info.rate, info.requested_block
                 );
                 (Self { active: Some(stream), info, last_poll: Instant::now() }, Some(note))
+            }
+            Err((None, pending_return_rx, reason)) => {
+                let info = unavailable_card_info(PRETEND_RATE);
+                let note = format!("No sound ({reason}). Retrying sound card...");
+                (
+                    Self {
+                        active: Some(ActiveStream::Unavailable { pending_return_rx, reason }),
+                        info,
+                        last_poll: Instant::now(),
+                    },
+                    Some(note),
+                )
             }
         }
     }
@@ -101,9 +142,37 @@ impl AudioOutput {
         &self.info
     }
 
+    /// True only while a real or pretend sound card is actively calling `Player::fill`.
+    pub fn is_running(&self) -> bool {
+        matches!(self.active, Some(ActiveStream::Real { .. } | ActiveStream::Pretend { .. }))
+    }
+
+    /// Plain-English reason when no card is calling `Player::fill`.
+    pub fn unavailable_reason(&self) -> Option<&str> {
+        match &self.active {
+            Some(ActiveStream::Unavailable { reason, .. }) => Some(reason.as_str()),
+            _ => None,
+        }
+    }
+
     /// Checks whether the sound card was unplugged, changed, or plugged back in, and reconnects if needed.
-    /// Returns a plain-English notice when the card switched.
-    pub fn poll_device(&mut self) -> Option<String> {
+    pub fn poll_device(&mut self) -> DevicePoll {
+        // If we are waiting for an old stream to release `Player`, check immediately on every tick.
+        if let Some(ActiveStream::Unavailable { pending_return_rx, reason }) = &mut self.active {
+            let reason_copy = reason.clone();
+            if let Some(rx) = pending_return_rx {
+                match rx.try_recv() {
+                    Ok(player) => return self.reconnect_with_player(player),
+                    Err(mpsc::TryRecvError::Empty) => return DevicePoll::Unchanged,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        *pending_return_rx = None;
+                        return DevicePoll::NeedsRebind(reason_copy);
+                    }
+                }
+            }
+            return DevicePoll::NeedsRebind(reason_copy);
+        }
+
         let flag_triggered = match &self.active {
             Some(ActiveStream::Real { reconnect, .. }) => reconnect.swap(false, Ordering::AcqRel),
             _ => false,
@@ -111,18 +180,39 @@ impl AudioOutput {
 
         let poll_due = self.last_poll.elapsed() >= DEVICE_POLL_INTERVAL;
         if !flag_triggered && !poll_due {
-            return None;
+            return DevicePoll::Unchanged;
         }
         self.last_poll = Instant::now();
 
         if !flag_triggered && !self.default_device_changed() {
-            return None;
+            return DevicePoll::Unchanged;
         }
 
-        let Some(player) = self.take_player() else {
-            return Some("Sound card stopped and could not be restarted.".into());
-        };
+        match self.take_player() {
+            TakeResult::Recovered(player) => self.reconnect_with_player(*player),
+            TakeResult::Pending(rx) => {
+                let reason = "old sound card did not stop in time".to_string();
+                self.info = unavailable_card_info(self.info.rate);
+                self.active = Some(ActiveStream::Unavailable { pending_return_rx: Some(rx), reason: reason.clone() });
+                DevicePoll::Notice(format!("No sound ({reason}). Waiting to reconnect..."))
+            }
+            TakeResult::Lost => {
+                let reason = "sound card stopped unexpectedly".to_string();
+                self.info = unavailable_card_info(self.info.rate);
+                self.active = Some(ActiveStream::Unavailable { pending_return_rx: None, reason: reason.clone() });
+                DevicePoll::NeedsRebind(reason)
+            }
+        }
+    }
 
+    /// Stops audio cleanly so the callback is never running while the program exits.
+    pub fn shutdown(&mut self) {
+        if let TakeResult::Recovered(player) = self.take_player() {
+            self.active = Some(ActiveStream::Stopped(*player));
+        }
+    }
+
+    fn reconnect_with_player(&mut self, player: Player<Engine>) -> DevicePoll {
         match open_real_stream(player) {
             Ok((stream, info)) => {
                 let msg = format!(
@@ -131,29 +221,27 @@ impl AudioOutput {
                 );
                 self.active = Some(stream);
                 self.info = info;
-                Some(msg)
+                DevicePoll::Notice(msg)
             }
-            Err((player, reason)) => {
+            Err((Some(player), _, reason)) => {
                 let was_pretend = self.info.is_pretend;
                 let (stream, info) = start_pretend_stream(player);
                 self.active = Some(stream);
                 self.info = info;
                 if was_pretend {
-                    None
+                    DevicePoll::Unchanged
                 } else {
-                    Some(format!(
+                    DevicePoll::Notice(format!(
                         "Sound card disconnected ({reason}). Switched to pretend card ({} Hz, {} frames).",
                         self.info.rate, self.info.requested_block
                     ))
                 }
             }
-        }
-    }
-
-    /// Stops audio cleanly so the callback is never running while the program exits.
-    pub fn shutdown(&mut self) {
-        if let Some(player) = self.take_player() {
-            self.active = Some(ActiveStream::Stopped(player));
+            Err((None, pending_return_rx, reason)) => {
+                self.info = unavailable_card_info(self.info.rate);
+                self.active = Some(ActiveStream::Unavailable { pending_return_rx, reason: reason.clone() });
+                DevicePoll::Notice(format!("No sound ({reason}). Retrying sound card..."))
+            }
         }
     }
 
@@ -177,25 +265,51 @@ impl AudioOutput {
         false
     }
 
-    fn take_player(&mut self) -> Option<Player<Engine>> {
-        match self.active.take()? {
-            ActiveStream::Real { stream, return_rx, .. } => {
+    fn take_player(&mut self) -> TakeResult {
+        match self.active.take() {
+            Some(ActiveStream::Real { stream, return_rx, .. }) => {
                 let _ = stream.pause();
                 drop(stream);
-                return_rx.recv_timeout(Duration::from_millis(600)).ok()
+                match return_rx.recv_timeout(Duration::from_millis(800)) {
+                    Ok(player) => TakeResult::Recovered(Box::new(player)),
+                    Err(mpsc::RecvTimeoutError::Timeout) => TakeResult::Pending(return_rx),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => TakeResult::Lost,
+                }
             }
-            ActiveStream::Pretend { stop, join } => {
+            Some(ActiveStream::Pretend { stop, join }) => {
                 stop.store(true, Ordering::Release);
-                join.join().ok()
+                match join.join() {
+                    Ok(player) => TakeResult::Recovered(Box::new(player)),
+                    Err(_) => TakeResult::Lost,
+                }
             }
-            ActiveStream::Stopped(player) => Some(player),
+            Some(ActiveStream::Stopped(player)) => TakeResult::Recovered(Box::new(player)),
+            Some(ActiveStream::Unavailable { pending_return_rx: Some(rx), .. }) => TakeResult::Pending(rx),
+            Some(ActiveStream::Unavailable { pending_return_rx: None, .. }) | None => TakeResult::Lost,
         }
     }
+}
+
+enum TakeResult {
+    Recovered(Box<Player<Engine>>),
+    Pending(mpsc::Receiver<Player<Engine>>),
+    Lost,
 }
 
 impl Drop for AudioOutput {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+fn unavailable_card_info(rate: u32) -> CardInfo {
+    CardInfo {
+        name: "no sound card".into(),
+        uid: String::new(),
+        rate,
+        requested_block: TARGET_BLOCK_FRAMES,
+        is_pretend: true,
+        observed_block: Arc::new(AtomicU32::new(0)),
     }
 }
 
@@ -209,24 +323,190 @@ pub fn initial_sample_rate() -> u32 {
         .unwrap_or(PRETEND_RATE)
 }
 
-#[allow(clippy::result_large_err, reason = "The player comes back with the error, to try again with it")]
-fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInfo), (Player<Engine>, String)> {
+/// Measures `median(cpal callback - now)` and `median(cpal playback - now)` at 128 and 512 frames on the default
+/// CoreAudio output device, without affecting any running deck.
+pub fn probe_coreaudio_clock() -> ClockProbe {
+    let _ = clock::timebase();
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
-        return Err((player, "no default output device".into()));
+        return ClockProbe {
+            card_name: "no sound card".into(),
+            rate: 0,
+            device_latency_frames: 0,
+            stream_latency_frames: 0,
+            safety_offset_frames: 0,
+            block_128: Some(BlockProbe::Refused { requested: 128, reason: "no default output device".into() }),
+            block_512: Some(BlockProbe::Refused { requested: 512, reason: "no default output device".into() }),
+        };
+    };
+
+    let card_name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Mac output".into());
+    let default_cfg = match device.default_output_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            let reason = err.to_string();
+            return ClockProbe {
+                card_name,
+                rate: 0,
+                device_latency_frames: 0,
+                stream_latency_frames: 0,
+                safety_offset_frames: 0,
+                block_128: Some(BlockProbe::Refused { requested: 128, reason: reason.clone() }),
+                block_512: Some(BlockProbe::Refused { requested: 512, reason }),
+            };
+        }
+    };
+
+    let rate = default_cfg.sample_rate();
+    let channels = default_cfg.channels();
+    let (device_latency_frames, stream_latency_frames, safety_offset_frames) =
+        default_output_device_id().map(query_hal_output_latency).unwrap_or((0, 0, 0));
+
+    let block_128 = Some(probe_one_block_size(&device, rate, channels, 128));
+    let block_512 = Some(probe_one_block_size(&device, rate, channels, 512));
+
+    ClockProbe {
+        card_name,
+        rate,
+        device_latency_frames,
+        stream_latency_frames,
+        safety_offset_frames,
+        block_128,
+        block_512,
+    }
+}
+
+struct ProbeState {
+    warmup_left: usize,
+    count: usize,
+    actual_frames: u32,
+    cb_minus_now_ns: [i64; PROBE_SAMPLES],
+    pb_minus_now_ns: [i64; PROBE_SAMPLES],
+}
+
+struct ProbeReturn {
+    state: Option<ProbeState>,
+    tx: mpsc::SyncSender<ProbeState>,
+}
+
+impl Drop for ProbeReturn {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            let _ = self.tx.send(state);
+        }
+    }
+}
+
+fn probe_one_block_size(device: &cpal::Device, rate: u32, channels: u16, requested: u32) -> BlockProbe {
+    let ch = usize::from(channels);
+    if rate == 0 || ch == 0 {
+        return BlockProbe::Refused { requested, reason: "device reported 0 Hz or 0 channels".into() };
+    }
+
+    let config = StreamConfig { channels, sample_rate: rate, buffer_size: BufferSize::Fixed(requested) };
+    let (numer, denom) = clock::timebase();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_cb = Arc::clone(&done);
+    let (tx, rx) = mpsc::sync_channel::<ProbeState>(1);
+
+    let mut holder = ProbeReturn {
+        state: Some(ProbeState {
+            warmup_left: PROBE_WARMUP,
+            count: 0,
+            actual_frames: 0,
+            cb_minus_now_ns: [0; PROBE_SAMPLES],
+            pb_minus_now_ns: [0; PROBE_SAMPLES],
+        }),
+        tx,
+    };
+
+    let data_cb = move |out: &mut [f32], info: &OutputCallbackInfo| {
+        // Sample `now` at the very start of the callback before doing any other work.
+        // SAFETY: `mach_absolute_time` is lock-free and never allocates.
+        let now_ns = clock::ticks_to_nanos(unsafe { mach2::mach_time::mach_absolute_time() }, numer, denom);
+        out.fill(0.0);
+
+        let Some(state) = holder.state.as_mut() else {
+            return;
+        };
+        if state.count >= PROBE_SAMPLES {
+            return;
+        }
+        if state.warmup_left > 0 {
+            state.warmup_left -= 1;
+            return;
+        }
+        let cb_ns = info.timestamp().callback.as_nanos().min(u128::from(u64::MAX)) as u64;
+        let pb_ns = info.timestamp().playback.as_nanos().min(u128::from(u64::MAX)) as u64;
+        let idx = state.count;
+        state.cb_minus_now_ns[idx] =
+            (i128::from(cb_ns) - i128::from(now_ns)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+        state.pb_minus_now_ns[idx] =
+            (i128::from(pb_ns) - i128::from(now_ns)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+        state.actual_frames = (out.len() / ch) as u32;
+        state.count += 1;
+        if state.count >= PROBE_SAMPLES {
+            done_cb.store(true, Ordering::Release);
+        }
+    };
+
+    let stream = match device.build_output_stream(config, data_cb, |_| {}, None) {
+        Ok(stream) => stream,
+        Err(err) => return BlockProbe::Refused { requested, reason: err.to_string() },
+    };
+
+    if let Err(err) = stream.play() {
+        drop(stream);
+        return BlockProbe::Refused { requested, reason: err.to_string() };
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let _ = stream.pause();
+    drop(stream);
+
+    let Ok(state) = rx.recv_timeout(Duration::from_millis(500)) else {
+        return BlockProbe::Refused { requested, reason: "stream did not release probe buffer".into() };
+    };
+    if state.count == 0 {
+        return BlockProbe::Refused { requested, reason: "no audio callbacks arrived".into() };
+    }
+
+    let mut cb_ms: Vec<f64> = state.cb_minus_now_ns[..state.count].iter().map(|&ns| ns as f64 / 1_000_000.0).collect();
+    let mut pb_ms: Vec<f64> = state.pb_minus_now_ns[..state.count].iter().map(|&ns| ns as f64 / 1_000_000.0).collect();
+
+    BlockProbe::Measured {
+        requested,
+        actual: state.actual_frames,
+        samples: state.count,
+        callback_minus_now_ms: median_f64(&mut cb_ms).unwrap_or(0.0),
+        playback_minus_now_ms: median_f64(&mut pb_ms).unwrap_or(0.0),
+    }
+}
+
+type OpenRealError = (Option<Player<Engine>>, Option<mpsc::Receiver<Player<Engine>>>, String);
+
+#[allow(clippy::result_large_err, reason = "The player comes back with the error, to try again with it")]
+fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInfo), OpenRealError> {
+    let host = cpal::default_host();
+    let Some(device) = host.default_output_device() else {
+        return Err((Some(player), None, "no default output device".into()));
     };
 
     let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Mac output".into());
     let uid = device.id().map(|id| id.to_string()).unwrap_or_default();
     let default_cfg = match device.default_output_config() {
         Ok(cfg) => cfg,
-        Err(err) => return Err((player, err.to_string())),
+        Err(err) => return Err((Some(player), None, err.to_string())),
     };
 
     let rate = default_cfg.sample_rate();
     let channels = usize::from(default_cfg.channels());
     if rate == 0 || channels == 0 {
-        return Err((player, "device reported 0 Hz or 0 channels".into()));
+        return Err((Some(player), None, "device reported 0 Hz or 0 channels".into()));
     }
 
     let requested_block = match *default_cfg.buffer_size() {
@@ -235,10 +515,6 @@ fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInf
     };
 
     // Query device and output stream latency directly from CoreAudio HAL.
-    // cpal 0.18.2's `playback` calls AudioUnitGetProperty with HAL selectors (which fails and falls back to 0)
-    // and adds `device_buffer_frames` on top of `inTimeStamp->mHostTime` (which already includes the buffer and
-    // safety offset on CoreAudio AUHAL). We instead use `info.timestamp().callback` (`mHostTime`) plus the true
-    // HAL device + stream latencies.
     let (device_latency, stream_latency, _safety_offset) =
         default_output_device_id().map(query_hal_output_latency).unwrap_or((0, 0, 0));
     let hw_latency_ns = frames_to_nanos(u64::from(device_latency) + u64::from(stream_latency), rate);
@@ -263,7 +539,7 @@ fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInf
             };
             Ok((stream, info))
         }
-        Err((player, err)) if requested_block.is_some() => {
+        Err((Some(player), _, err)) if requested_block.is_some() => {
             // Retry with the card's default block size if a fixed size was rejected.
             let fallback =
                 StreamConfig { channels: default_cfg.channels(), sample_rate: rate, buffer_size: BufferSize::Default };
@@ -279,10 +555,10 @@ fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInf
                     };
                     Ok((stream, info))
                 }
-                Err((player, err2)) => Err((player, format!("{err}; fallback failed: {err2}"))),
+                Err((player, pending_rx, err2)) => Err((player, pending_rx, format!("{err}; fallback failed: {err2}"))),
             }
         }
-        Err((player, err)) => Err((player, err)),
+        Err(other) => Err(other),
     }
 }
 
@@ -292,7 +568,7 @@ fn build_cpal_stream(
     config: StreamConfig,
     player: Player<Engine>,
     hw_latency_ns: u64,
-) -> Result<(ActiveStream, Arc<AtomicU32>), (Player<Engine>, String)> {
+) -> Result<(ActiveStream, Arc<AtomicU32>), OpenRealError> {
     let channels = usize::from(config.channels);
     let rate = config.sample_rate;
     let (numer, denom) = clock::timebase();
@@ -342,28 +618,24 @@ fn build_cpal_stream(
     let stream = match device.build_output_stream(config, data_cb, err_cb, None) {
         Ok(stream) => stream,
         Err(err) => {
-            let recovered = return_rx.recv_timeout(Duration::from_millis(500));
-            return match recovered {
-                Ok(player) => Err((player, err.to_string())),
-                Err(_) => Err((recover_fallback_player(rate), err.to_string())),
+            return match return_rx.recv_timeout(Duration::from_millis(800)) {
+                Ok(player) => Err((Some(player), None, err.to_string())),
+                Err(mpsc::RecvTimeoutError::Timeout) => Err((None, Some(return_rx), err.to_string())),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err((None, None, err.to_string())),
             };
         }
     };
 
     if let Err(err) = stream.play() {
         drop(stream);
-        let player =
-            return_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_else(|_| recover_fallback_player(rate));
-        return Err((player, err.to_string()));
+        return match return_rx.recv_timeout(Duration::from_millis(800)) {
+            Ok(player) => Err((Some(player), None, err.to_string())),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err((None, Some(return_rx), err.to_string())),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err((None, None, err.to_string())),
+        };
     }
 
     Ok((ActiveStream::Real { stream, return_rx, reconnect }, observed_block))
-}
-
-/// Only reachable if CoreAudio leaked a failed stream callback; never happens in normal operation.
-fn recover_fallback_player(rate: u32) -> Player<Engine> {
-    let (_remote, player) = deck_live::connect(Engine::new(rate), rate);
-    player
 }
 
 fn start_pretend_stream(mut player: Player<Engine>) -> (ActiveStream, CardInfo) {

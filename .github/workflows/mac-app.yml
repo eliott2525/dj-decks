@@ -71,7 +71,7 @@ jobs:
           test -s smoke-out/playing.png
           test -s smoke-out/after-cue.png
           test -s smoke-out/numbers.txt
-          cat smoke-out/numbers.txt
+          /bin/cat smoke-out/numbers.txt
       - name: Upload smoke artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -117,8 +117,10 @@ jobs:
             printf '```sh\n'
             printf 'curl -L https://github.com/%s/releases/download/%s/dj-decks-mac.zip -o dj-decks-mac.zip && unzip -o dj-decks-mac.zip && ./dj-decks\n' "$REPO" "$TAG"
             printf '```\n\n'
-            printf 'Smoke test numbers:\n'
-            printf '`%s`\n' "$(tr -d '\r\n' < smoke-out/numbers.txt)"
+            printf 'Smoke test results:\n\n'
+            printf '```text\n'
+            /bin/cat smoke-out/numbers.txt
+            printf '```\n'
           } > notes.md
           gh release create "$TAG" dj-decks-mac.zip \
             --repo "$REPO" \

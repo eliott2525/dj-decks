@@ -73,13 +73,14 @@ impl Shape {
             return [0.0, 0.0];
         }
 
-        let max_frames = (self.columns.len() as u64).saturating_mul(COLUMN) as f64;
-        if from >= max_frames {
+        let valid_frames =
+            if self.finished { self.read_frames } else { (self.columns.len() as u64).saturating_mul(COLUMN) } as f64;
+        if from >= valid_frames {
             return [0.0, 0.0];
         }
 
         let start = from.max(0.0);
-        let end = to.min(max_frames);
+        let end = to.min(valid_frames);
         let lo = (start / COLUMN as f64).floor() as usize;
         let hi = ((end / COLUMN as f64).ceil() as usize).min(self.columns.len());
         if lo >= hi {

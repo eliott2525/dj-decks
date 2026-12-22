@@ -7,19 +7,25 @@ mod ui;
 use crate::mac::audio::AudioOutput;
 use crate::mac::ui::{DeckController, TestWindowApp};
 use deck_app::buttons::Key;
-use deck_app::helpers::parse_args;
+use deck_app::helpers::{format_clock_probe_lines, parse_args};
 use deck_core::Engine;
 use eframe::{EframeWinitApplication, NativeOptions, UserEvent, egui};
 use std::cell::RefCell;
 use std::rc::Rc;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, Modifiers, StartCause, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, Modifiers, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::WindowId;
 
 pub fn run() -> Result<(), String> {
     let args = parse_args(std::env::args().skip(1))?;
+
+    let clock_probe = audio::probe_coreaudio_clock();
+    if args.clock_check {
+        println!("{}", format_clock_probe_lines(&clock_probe));
+        return Ok(());
+    }
 
     let initial_rate = audio::initial_sample_rate();
     let (remote, player) = deck_live::connect(Engine::new(initial_rate), initial_rate);
@@ -33,8 +39,8 @@ pub fn run() -> Result<(), String> {
     let mut native_options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("dj-decks")
-            .with_inner_size([920.0, 480.0])
-            .with_min_inner_size([720.0, 420.0]),
+            .with_inner_size([920.0, 500.0])
+            .with_min_inner_size([720.0, 440.0]),
         persist_window: false,
         ..Default::default()
     };
@@ -49,7 +55,15 @@ pub fn run() -> Result<(), String> {
         "dj-decks",
         native_options,
         Box::new(move |cc| {
-            Ok(Box::new(TestWindowApp::new(cc, controller_for_app, audio, initial_note, args, smoke_exit_for_app)))
+            Ok(Box::new(TestWindowApp::new(
+                cc,
+                controller_for_app,
+                audio,
+                clock_probe,
+                initial_note,
+                args,
+                smoke_exit_for_app,
+            )))
         }),
         &event_loop,
     );
@@ -63,7 +77,7 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Wraps `EframeWinitApplication` to intercept Space, C, Q and focus loss the instant winit delivers them.
+/// Wraps `EframeWinitApplication` to intercept Space, C, Q, focus loss, and left-mouse timestamps immediately.
 struct DeckEventWrapper<'a> {
     inner: EframeWinitApplication<'a>,
     controller: Rc<RefCell<DeckController>>,
@@ -83,19 +97,30 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
             WindowEvent::Focused(false) => {
                 self.controller.borrow_mut().handle_focus_lost(clock::now_nanos());
             }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let now = clock::now_nanos();
+                let is_down = *state == ElementState::Pressed;
+                let when = clock::mouse_event_nanos(is_down, now);
+                self.controller.borrow_mut().record_left_mouse(is_down, when);
+            }
             WindowEvent::KeyboardInput { event: key_event, is_synthetic, .. } => {
                 let state = self.modifiers.state();
                 let shortcut_mod = state.super_key() || state.control_key() || state.alt_key();
-                let editing = self.controller.borrow().is_editing_text();
-                if !shortcut_mod
-                    && !editing
-                    && let Some(deck_key) = map_deck_key(key_event)
-                {
-                    let now = clock::now_nanos();
-                    let is_down = key_event.state == ElementState::Pressed;
-                    let when = if *is_synthetic { now } else { clock::key_event_nanos(is_down, now) };
-                    self.controller.borrow_mut().handle_key_event(deck_key, is_down, when);
-                    // Do not forward Space/C/Q to egui while playing so focused buttons never double-fire.
+                let allow_press = !shortcut_mod && !self.controller.borrow().is_editing_text();
+                let is_down = key_event.state == ElementState::Pressed;
+                let mapped = map_deck_key(key_event);
+                let now = clock::now_nanos();
+                let when = if *is_synthetic { now } else { clock::key_event_nanos(is_down, now) };
+                // Releases are matched by physical key even if Ctrl/Cmd/Alt is now held or logical_key changed.
+                let consumed = self.controller.borrow_mut().handle_physical_key(
+                    key_event.physical_key,
+                    mapped,
+                    is_down,
+                    allow_press,
+                    when,
+                );
+                if consumed {
+                    // Do not forward deck keys to egui so focused buttons never double-fire.
                     return;
                 }
             }

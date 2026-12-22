@@ -1,17 +1,19 @@
 //! Monotonic clock (`mach_absolute_time`), macOS `NSEvent` timestamps, Mac model name, and clipboard copy.
 
+use deck_app::helpers::clamp_event_timestamp;
 use deck_live::Nanos;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEventType};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-
-/// Maximum age accepted for an `NSEvent.timestamp` before falling back to the handler's own clock.
-const MAX_EVENT_AGE_NS: u64 = 200_000_000;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Cached `(numer, denom)` for converting `mach_absolute_time` ticks to nanoseconds.
 static TIMEBASE: OnceLock<(u64, u64)> = OnceLock::new();
+
+/// Number of OS input events whose timestamp was more than 1 second old and had to be replaced by now.
+static OLD_KEY_EVENTS: AtomicU64 = AtomicU64::new(0);
 
 /// Reads and caches `mach_timebase_info` once, so the audio callback never makes a system call for it.
 pub fn timebase() -> (u64, u64) {
@@ -39,9 +41,25 @@ pub fn now_nanos() -> Nanos {
     ticks_to_nanos(ticks, numer, denom)
 }
 
+/// Count of key or mouse events whose OS timestamp was more than 1 second older than the handler clock.
+pub fn old_key_events() -> u64 {
+    OLD_KEY_EVENTS.load(Ordering::Relaxed)
+}
+
 /// Reads the current AppKit key event's timestamp (`NSEvent.timestamp`, seconds since boot on `mach_absolute_time`),
-/// falling back to `fallback_now` if unavailable or out of range.
+/// keeping timestamps up to 1 second old and counting older ones.
 pub fn key_event_nanos(is_down: bool, fallback_now: Nanos) -> Nanos {
+    let expected = if is_down { NSEventType::KeyDown } else { NSEventType::KeyUp };
+    current_event_nanos(expected, fallback_now)
+}
+
+/// Reads the current AppKit left-mouse event's timestamp, keeping timestamps up to 1 second old.
+pub fn mouse_event_nanos(is_down: bool, fallback_now: Nanos) -> Nanos {
+    let expected = if is_down { NSEventType::LeftMouseDown } else { NSEventType::LeftMouseUp };
+    current_event_nanos(expected, fallback_now)
+}
+
+fn current_event_nanos(expected: NSEventType, fallback_now: Nanos) -> Nanos {
     let Some(mtm) = MainThreadMarker::new() else {
         return fallback_now;
     };
@@ -49,7 +67,6 @@ pub fn key_event_nanos(is_down: bool, fallback_now: Nanos) -> Nanos {
     let Some(event) = app.currentEvent() else {
         return fallback_now;
     };
-    let expected = if is_down { NSEventType::KeyDown } else { NSEventType::KeyUp };
     if event.r#type() != expected {
         return fallback_now;
     }
@@ -58,11 +75,11 @@ pub fn key_event_nanos(is_down: bool, fallback_now: Nanos) -> Nanos {
         return fallback_now;
     }
     let event_ns = (secs * 1_000_000_000.0).round() as u64;
-    if event_ns <= fallback_now && fallback_now.saturating_sub(event_ns) <= MAX_EVENT_AGE_NS {
-        event_ns
-    } else {
-        fallback_now
+    let (chosen, too_old) = clamp_event_timestamp(event_ns, fallback_now);
+    if too_old {
+        OLD_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
     }
+    chosen
 }
 
 /// Returns the Mac hardware model and CPU architecture, e.g. `Mac15,3 (aarch64)`.

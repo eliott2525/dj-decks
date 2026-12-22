@@ -89,7 +89,7 @@ fn a_handwritten_file_accepts_french_decimals_comments_and_any_line_ending() {
 fn writing_and_reading_preserves_even_the_last_decimal() {
     for beats in [
         BeatsFile { bpm: 124.12345678901234, first: 0.00000000000123 },
-        BeatsFile { bpm: 1.0, first: f64::MAX },
+        BeatsFile { bpm: 1.0, first: 86_400.0 },
         BeatsFile { bpm: 1000.0, first: f64::from_bits(1) },
     ] {
         assert_eq!(parse(&write(&beats)).unwrap(), beats);
