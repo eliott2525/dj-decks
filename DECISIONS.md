@@ -41,6 +41,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | Eight stops within one block must keep the time target only on a card of 44.1 or 48 kHz | On a 192 kHz card a block lasts 1.3 ms, and no hand stops a track eight times in that |
 | 2026-12-22 | When the start of an MP3 is damaged, everything after it moves by one packet (about 24 ms), and we leave it so | Our own app finds the beats with the same decoder, so both move together. It would only matter with beats from another program |
 | 2026-12-22 | We count late blocks with the times of the sound card too, and show the Mac's own count next to ours | A block can be made fast and still come too late, when the computer wakes the engine up late. Then the time it took says nothing |
+| 2026-12-22 | While working, agents run [`engine/quick-test.sh`](engine/quick-test.sh), which leaves out the two slow groups that check our own test tools. Every test still runs before a merge and on GitHub | One full run took 24 minutes on the shared server, and the two files that hold these groups took almost half of it |
 
 ## Still open
 
