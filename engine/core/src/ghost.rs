@@ -142,8 +142,6 @@ mod tests {
 
     #[test]
     fn the_ghost_runs_on_while_its_second_place_goes_round() {
-        let beats = beats();
-        let grid = grid(&beats);
         let lp = looping(100_000, 22_050.0);
         let mut ghost = Ghost::begin(Laps { base: 5000, ..Laps::default() });
         ghost.loop_on(107_000.0, &lp);
@@ -171,8 +169,6 @@ mod tests {
 
     #[test]
     fn a_loop_from_before_is_part_of_the_ghost() {
-        let beats = beats();
-        let grid = grid(&beats);
         let (lp, half) = (looping(0, 44_100.0), looping(0, 22_050.0));
         let place = |ghost: &Ghost, straight: f64, on: Option<&Loop>| ghost.place(straight, on);
         let mut ghost = Ghost::begin(Laps { base: 0, lap: 1, rest: 0.0 });

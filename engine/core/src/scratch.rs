@@ -960,10 +960,11 @@ impl Engine {
                     if matches!(self.state, State::Empty | State::Previewing) {
                         return true;
                     }
-                    self.slip.forget_ghost();
                     // Rule 66: sets cue point at the place that was heard (rules 17 and 18); track stays under hand.
                     // Outside the track counts as the nearest frame inside, and then quantize looks for a beat.
                     let raw = heard_pos_raw();
+                    // Rule 93.
+                    self.slip.forget_ghost();
                     let mut new_cue = round_pause_pos(raw, snap.len);
                     if self.quantize
                         && let Some(loaded) = &self.track
