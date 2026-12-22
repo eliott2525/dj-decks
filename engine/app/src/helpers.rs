@@ -1,8 +1,8 @@
 //! Platform-independent helpers for the test window, tested on Linux and macOS.
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
-use crate::buttons::{Buttons, Key};
-use deck_core::{Beats, Frame, MAX_FRAMES, Press, START_MS, Track};
+use crate::buttons::{Buttons, Key, loop_out_or_exit};
+use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, Track};
 use deck_decode::{Outcome, Problem};
 use deck_live::{LateEvent, LateKind, Nanos, Report};
 use std::path::{Path, PathBuf};
@@ -378,12 +378,63 @@ impl Rect2 {
     }
 }
 
+/// Computes how many beats a loop spans against `beats` (supporting steady grids and live-drum lists).
+/// Returns `None` when there are fewer than two beats.
+pub fn loop_length_beats(on: Loop, beats: &Beats) -> Option<f64> {
+    let places = beats.places();
+    if places.len() < 2 || !on.length.is_finite() || on.length <= 0.0 {
+        return None;
+    }
+    let idx_at = |pos: f64| -> f64 {
+        let n = places.len();
+        if pos <= places[0] {
+            let gap = places[1] - places[0];
+            if gap > 0.0 { (pos - places[0]) / gap } else { 0.0 }
+        } else if pos >= places[n - 1] {
+            let gap = places[n - 1] - places[n - 2];
+            if gap > 0.0 { (n - 1) as f64 + (pos - places[n - 1]) / gap } else { (n - 1) as f64 }
+        } else {
+            let hi = places.partition_point(|&b| b < pos).clamp(1, n - 1);
+            let lo = hi - 1;
+            let gap = places[hi] - places[lo];
+            if gap > 0.0 { lo as f64 + (pos - places[lo]) / gap } else { lo as f64 }
+        }
+    };
+    let span = idx_at(on.end()) - idx_at(on.start as f64);
+    (span.is_finite() && span >= 0.0).then_some(span)
+}
+
+/// Formats the loop status line shown in the window: length in beats and in milliseconds when a loop is on,
+/// marked start when waiting for Loop out, or "Loop: off".
+pub fn format_loop_info(mark: Option<u64>, looping: Option<Loop>, rate: u32, beats: &Beats) -> String {
+    let rate_f = f64::from(rate.max(1));
+    if let Some(on) = looping {
+        let ms = on.length * 1000.0 / rate_f;
+        let beats_part = match loop_length_beats(on, beats) {
+            Some(b) if (b - b.round()).abs() < 0.005 => {
+                let whole = b.round() as i64;
+                if whole == 1 { "1 beat".to_string() } else { format!("{whole} beats") }
+            }
+            Some(b) => format!("{b:.2} beats"),
+            None => "no beats".to_string(),
+        };
+        format!("Loop: {beats_part} ({ms:.1} ms)")
+    } else if let Some(start) = mark {
+        let start_secs = start as f64 / rate_f;
+        format!("Loop in: {} (press O for Loop out)", format_time(start_secs))
+    } else {
+        "Loop: off".to_string()
+    }
+}
+
 /// On-screen transport buttons that act immediately on mouse press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseTarget {
     Play,
     Cue,
     Quantize,
+    LoopIn,
+    LoopOut,
 }
 
 /// Screen bounds of the transport buttons from the last draw pass.
@@ -392,6 +443,8 @@ pub struct ButtonRects {
     pub play: Option<Rect2>,
     pub cue: Option<Rect2>,
     pub quantize: Option<Rect2>,
+    pub loop_in: Option<Rect2>,
+    pub loop_out: Option<Rect2>,
 }
 
 impl ButtonRects {
@@ -402,6 +455,10 @@ impl ButtonRects {
             Some(MouseTarget::Cue)
         } else if self.quantize.is_some_and(|r| r.contains(x, y)) {
             Some(MouseTarget::Quantize)
+        } else if self.loop_in.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::LoopIn)
+        } else if self.loop_out.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::LoopOut)
         } else {
             None
         }
@@ -447,13 +504,31 @@ impl<P: Copy + Eq> DeckInput<P> {
         is_repeat: bool,
         allow_press: bool,
     ) -> (bool, Option<Press>) {
-        let (consumed, raw) = self.keys.handle_with_repeat(physical, mapped, is_down, is_repeat, allow_press);
+        self.handle_key_with_report(physical, mapped, is_down, is_repeat, allow_press, &Report::default())
+    }
+
+    /// Processes a physical keyboard event using `report` to resolve O into Loop out or Exit.
+    pub fn handle_key_with_report(
+        &mut self,
+        physical: P,
+        mapped: Option<Key>,
+        is_down: bool,
+        is_repeat: bool,
+        allow_press: bool,
+        report: &Report,
+    ) -> (bool, Option<Press>) {
+        let (consumed, raw) = self.keys.handle_with_report(physical, mapped, is_down, is_repeat, allow_press, report);
         (consumed, raw.and_then(|press| self.join_key_cue(press)))
     }
 
     /// Processes a logical key event (used by `--smoke` through the same state machine).
     pub fn handle_logical_key(&mut self, key: Key, is_down: bool) -> Option<Press> {
-        let raw = self.keys.handle_logical(key, is_down);
+        self.handle_logical_key_with_report(key, is_down, &Report::default())
+    }
+
+    /// Processes a logical key event using `report` to resolve O into Loop out or Exit.
+    pub fn handle_logical_key_with_report(&mut self, key: Key, is_down: bool, report: &Report) -> Option<Press> {
+        let raw = self.keys.handle_logical_with_report(key, is_down, report);
         raw.and_then(|press| self.join_key_cue(press))
     }
 
@@ -470,6 +545,16 @@ impl<P: Copy + Eq> DeckInput<P> {
     /// Processes an immediate left-mouse down or up event from winit.
     /// Returns the press to send right now, if any.
     pub fn handle_left_mouse(&mut self, is_down: bool, target: Option<MouseTarget>) -> Option<Press> {
+        self.handle_left_mouse_with_report(is_down, target, &Report::default())
+    }
+
+    /// Processes an immediate left-mouse down or up event, using `report` for the Loop out / Exit button.
+    pub fn handle_left_mouse_with_report(
+        &mut self,
+        is_down: bool,
+        target: Option<MouseTarget>,
+        report: &Report,
+    ) -> Option<Press> {
         if is_down {
             match target {
                 Some(MouseTarget::Play) => Some(Press::Play),
@@ -479,6 +564,8 @@ impl<P: Copy + Eq> DeckInput<P> {
                     self.mouse_cue_down = true;
                     if was_held { None } else { Some(Press::CueDown) }
                 }
+                Some(MouseTarget::LoopIn) => Some(Press::LoopIn),
+                Some(MouseTarget::LoopOut) => Some(loop_out_or_exit(report)),
                 None => None,
             }
         } else {
@@ -550,6 +637,19 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
         is_repeat: bool,
         allow_press: bool,
     ) -> (bool, Option<Press>) {
+        self.handle_with_report(physical, mapped_key, is_down, is_repeat, allow_press, &Report::default())
+    }
+
+    /// Same as [`Self::handle_with_repeat`], passing `report` so [`Key::O`] resolves to Loop out or Exit.
+    pub fn handle_with_report(
+        &mut self,
+        physical: P,
+        mapped_key: Option<Key>,
+        is_down: bool,
+        is_repeat: bool,
+        allow_press: bool,
+        report: &Report,
+    ) -> (bool, Option<Press>) {
         if is_down {
             if is_repeat {
                 let consumed = self.held.iter().any(|(p, _)| *p == physical) || (allow_press && mapped_key.is_some());
@@ -564,7 +664,7 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
             if !self.held.iter().any(|(p, _)| *p == physical) {
                 self.held.push((physical, key));
             }
-            return (true, self.buttons.down(key));
+            return (true, self.buttons.down_for(key, report));
         }
 
         if let Some(pos) = self.held.iter().position(|(p, _)| *p == physical) {
@@ -577,7 +677,12 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
 
     /// Direct logical key injection (used by `--smoke` through the same `Buttons` path).
     pub fn handle_logical(&mut self, key: Key, is_down: bool) -> Option<Press> {
-        if is_down { self.buttons.down(key) } else { self.buttons.up(key) }
+        self.handle_logical_with_report(key, is_down, &Report::default())
+    }
+
+    /// Direct logical key injection using `report` to resolve [`Key::O`].
+    pub fn handle_logical_with_report(&mut self, key: Key, is_down: bool, report: &Report) -> Option<Press> {
+        if is_down { self.buttons.down_for(key, report) } else { self.buttons.up(key) }
     }
 
     /// Releases all held keys on focus loss or when entering a text field.
@@ -960,10 +1065,14 @@ mod tests {
             play: Some(Rect2 { min_x: 10.0, min_y: 20.0, max_x: 110.0, max_y: 56.0 }),
             cue: Some(Rect2 { min_x: 120.0, min_y: 20.0, max_x: 220.0, max_y: 56.0 }),
             quantize: Some(Rect2 { min_x: 230.0, min_y: 20.0, max_x: 350.0, max_y: 56.0 }),
+            loop_in: Some(Rect2 { min_x: 360.0, min_y: 20.0, max_x: 460.0, max_y: 56.0 }),
+            loop_out: Some(Rect2 { min_x: 470.0, min_y: 20.0, max_x: 590.0, max_y: 56.0 }),
         };
         assert_eq!(rects.hit_test(60.0, 38.0), Some(MouseTarget::Play));
         assert_eq!(rects.hit_test(170.0, 38.0), Some(MouseTarget::Cue));
         assert_eq!(rects.hit_test(290.0, 38.0), Some(MouseTarget::Quantize));
+        assert_eq!(rects.hit_test(410.0, 38.0), Some(MouseTarget::LoopIn));
+        assert_eq!(rects.hit_test(530.0, 38.0), Some(MouseTarget::LoopOut));
         assert_eq!(rects.hit_test(0.0, 0.0), None);
     }
 

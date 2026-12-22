@@ -3,8 +3,8 @@
 // Tests use threads, mutexes and printing only in the test harness.
 #![allow(clippy::disallowed_methods, clippy::disallowed_macros, clippy::disallowed_types)]
 
-use deck_core::{Beats, Deck, Frame, Loaded, Press, SILENCE, Stamped, State, Status, Track, frames_in};
-use deck_live::{Heard, Nanos, Player, Remote, connect};
+use deck_core::{Beats, Deck, Frame, Loaded, Loop, Press, SILENCE, Stamped, State, Status, Track, frames_in};
+use deck_live::{Heard, LateEvent, LateKind, Nanos, Player, Remote, connect};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -1277,4 +1277,182 @@ fn heard_never_interpolates_backwards_on_mid_block_cue_jump() {
     let h_next = remote.report(jump_l + block_dur).heard;
     assert_eq!(h_next.state, State::Paused);
     assert_eq!(h_next.position, 0.0);
+}
+
+/// Mock deck that loops continuously with exact rule-30 lap offsets, to test `Heard` across mid-block loop jumps.
+struct LoopingDeck {
+    frame: u64,
+    start: u64,
+    length: f64,
+    lap: u64,
+    straight: u64,
+}
+
+impl LoopingDeck {
+    fn new(start: u64, length: f64) -> Self {
+        Self { frame: 0, start, length, lap: 0, straight: start }
+    }
+
+    fn looping(&self) -> Loop {
+        Loop { start: self.start, length: self.length }
+    }
+
+    fn current_pos(&self) -> f64 {
+        (self.straight - self.looping().behind(self.lap)) as f64
+    }
+}
+
+impl Deck for LoopingDeck {
+    fn press(&mut self, _stamped: Stamped) -> Result<(), Stamped> {
+        Ok(())
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        let on = self.looping();
+        for slot in out.iter_mut() {
+            *slot = SILENCE;
+            self.straight += 1;
+            self.frame += 1;
+            while self.straight >= self.start + on.behind(self.lap + 1) {
+                self.lap += 1;
+            }
+        }
+    }
+
+    fn status(&self) -> Status {
+        Status {
+            frame: self.frame,
+            state: State::Playing,
+            track: 1,
+            position: self.current_pos(),
+            looping: Some(self.looping()),
+            ..Status::default()
+        }
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        None
+    }
+
+    fn set_rate(&mut self, _rate: u32) {}
+}
+
+#[test]
+fn heard_stays_inside_loop_and_wraps_forward_across_mid_block_jumps() {
+    let rate = 48_000;
+    let start = 48_000_u64;
+    // Fractional length (~125 ms) so laps alternate between 6000 and 6001 frames, exercising rule 30 rounding too.
+    let length = 6_000.4_f64;
+    let end = start as f64 + length;
+    let card_delay = 10 * NS_PER_MS;
+
+    for block in [128usize, 240, 512] {
+        let step_ns = block_ns(block, rate);
+        let deck = LoopingDeck::new(start, length);
+        let (mut remote, mut player) = connect(deck, rate);
+
+        let mut t = 1_000_000_000.0_f64;
+        let mut saw_jump_block = 0u32;
+        let mut prev_heard = start as f64;
+
+        // Run ~12 full laps.
+        let total_blocks = (12 * 6000) / block + 10;
+        for b in 0..total_blocks {
+            let now = t.round() as u64;
+            let leaves = now + card_delay;
+            let pos_before = remote.report(now).status.position;
+            run_block(&mut player, block, Some(leaves), now, 5_000);
+            let pos_after = remote.report(now).status.position;
+
+            // Sample 10 points inside this block's speaker window.
+            let next_leaves = (t + step_ns).round() as u64 + card_delay;
+            let is_jump = b > 0 && pos_after < pos_before;
+            if is_jump {
+                saw_jump_block += 1;
+            }
+            for step in 0..=10u64 {
+                let sample_t = leaves + (next_leaves - leaves) * step / 10;
+                let h = remote.report(sample_t).heard;
+                assert!(
+                    h.position >= start as f64 && h.position <= end + 1.0,
+                    "block={block} b={b} step={step}: position {} outside [{start}, {end}]",
+                    h.position
+                );
+                if b > 0 && step > 0 {
+                    // Either moved forward, or wrapped cleanly from near `end` back to near `start` (never sliding
+                    // backwards through the middle of the loop).
+                    let moved_forward = h.position >= prev_heard - 1e-6;
+                    let wrapped =
+                        prev_heard > end - (block as f64 + 2.0) && h.position < start as f64 + (block as f64 + 2.0);
+                    assert!(
+                        moved_forward || wrapped,
+                        "block={block} b={b} step={step}: slid backwards from {prev_heard} to {}",
+                        h.position
+                    );
+                }
+                prev_heard = h.position;
+            }
+            t += step_ns;
+        }
+        assert!(saw_jump_block >= 10, "expected at least 10 jump blocks, saw {saw_jump_block}");
+    }
+}
+
+#[test]
+fn late_events_record_all_three_kinds_with_exact_counts() {
+    let rate = 48_000;
+    let block = 240usize; // 5 ms
+    let block_dur = 5 * NS_PER_MS;
+    let card_delay = 10 * NS_PER_MS;
+    let (deck, _, _) = MockDeck::new(rate);
+    let (mut remote, mut player) = connect(deck, rate);
+
+    let mut now = 100 * NS_PER_MS;
+    for _ in 0..10 {
+        run_block(&mut player, block, Some(now + card_delay), now, 100_000);
+        now += block_dur;
+    }
+
+    // 1. TookTooLong: work lasts 6 ms for a 5 ms block.
+    let took_long_at = now;
+    run_block(&mut player, block, Some(now + card_delay), now, 6 * NS_PER_MS);
+    now += block_dur;
+
+    // 2. ReadyTooLate: short work (0.5 ms), but woke up 9.8 ms after `asked`, finishing 0.3 ms past `leaves`.
+    let ready_late_at = now + 9_800_000;
+    run_block(&mut player, block, Some(now + card_delay), ready_late_at, 500_000);
+    now += block_dur;
+
+    // Settle back for 6 healthy blocks so the next jump is clean.
+    for _ in 0..6 {
+        run_block(&mut player, block, Some(now + card_delay), now, 100_000);
+        now += block_dur;
+    }
+
+    // 3. LeftOut: card skips 3 blocks (15 ms) and then runs 5 healthy blocks to confirm.
+    now += 3 * block_dur;
+    let hole_woke_at = now;
+    for _ in 0..5 {
+        run_block(&mut player, block, Some(now + card_delay), now, 100_000);
+        now += block_dur;
+    }
+
+    let report = remote.report(now);
+    let mut events: Vec<LateEvent> = Vec::new();
+    remote.take_late_events(&mut events);
+
+    let total_from_events: u64 = events.iter().map(|e| e.count).sum();
+    assert_eq!(total_from_events, report.late_blocks);
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events[0].kind, LateKind::TookTooLong);
+    assert_eq!(events[0].when, took_long_at);
+    assert_eq!(events[0].count, 1);
+
+    assert_eq!(events[1].kind, LateKind::ReadyTooLate);
+    assert_eq!(events[1].when, ready_late_at);
+    assert_eq!(events[1].count, 1);
+
+    assert_eq!(events[2].kind, LateKind::LeftOut);
+    assert_eq!(events[2].when, hole_woke_at);
+    assert_eq!(events[2].count, 3);
 }

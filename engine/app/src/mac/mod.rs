@@ -65,8 +65,8 @@ pub fn run() -> Result<(), String> {
     let mut native_options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("dj-decks")
-            .with_inner_size([920.0, 500.0])
-            .with_min_inner_size([720.0, 440.0]),
+            .with_inner_size([920.0, 520.0])
+            .with_min_inner_size([720.0, 460.0]),
         persist_window: false,
         ..Default::default()
     };
@@ -206,12 +206,14 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
     }
 }
 
-/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C and Q only.
+/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C, Q, I and O only.
 fn map_deck_key(event: &KeyEvent) -> Option<Key> {
     match &event.logical_key {
         WinitKey::Named(NamedKey::Space) => Some(Key::Space),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("c") => Some(Key::C),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("q") => Some(Key::Q),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("i") => Some(Key::I),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("o") => Some(Key::O),
         _ => None,
     }
 }

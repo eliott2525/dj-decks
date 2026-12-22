@@ -294,6 +294,7 @@ impl<D: Deck> Player<D> {
             });
         }
 
+        let looping = if status_before.looping == status_after.looping { status_before.looping } else { None };
         self.history_ring.push(BlockEntry {
             leaves_start: step.leaves_start,
             leaves_end: step.leaves_end,
@@ -303,6 +304,7 @@ impl<D: Deck> Player<D> {
             end_state: status_after.state,
             end_pos: status_after.position,
             end_track: status_after.track,
+            looping,
         });
         self.publish_latest(status_after);
     }
@@ -597,19 +599,46 @@ impl Remote {
             return Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track };
         }
 
-        // Only advance inside the block when the same track kept moving forward.
+        let span = entry.leaves_end.saturating_sub(entry.leaves_start);
+        let frac =
+            if span == 0 { 0.0 } else { (now.saturating_sub(entry.leaves_start) as f64 / span as f64).clamp(0.0, 1.0) };
+
+        // Advance smoothly inside the block when the same track kept moving forward.
         if entry.end_track == entry.start_track && entry.end_pos >= entry.start_pos {
-            let span = entry.leaves_end.saturating_sub(entry.leaves_start);
-            let frac = if span == 0 {
-                0.0
-            } else {
-                (now.saturating_sub(entry.leaves_start) as f64 / span as f64).clamp(0.0, 1.0)
-            };
             let position = entry.start_pos + frac * (entry.end_pos - entry.start_pos);
-            Heard { state: entry.start_state, position, track: entry.start_track }
-        } else {
-            Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
+            return Heard { state: entry.start_state, position, track: entry.start_track };
         }
+
+        // When a loop jumped back inside this block, move forward and wrap at the loop end so the playhead
+        // never slides backwards through the loop.
+        if entry.end_track == entry.start_track
+            && entry.end_state == entry.start_state
+            && let Some(on) = entry.looping
+            && on.length > 0.0
+        {
+            let start = on.start as f64;
+            let end = on.end();
+            // A lap can run up to half a frame past `end` when `O(k)` rounds up (rule 30).
+            if entry.start_pos >= start
+                && entry.start_pos <= end + 1.0
+                && entry.end_pos >= start
+                && entry.end_pos <= end + 1.0
+            {
+                let wrap_end = end.max(entry.start_pos);
+                let step = (entry.end_pos - entry.start_pos) + (wrap_end - start);
+                if step > 0.0 && step <= wrap_end - start {
+                    let raw = entry.start_pos + frac * step;
+                    let position = if raw >= wrap_end {
+                        (start + (raw - wrap_end)).clamp(start, wrap_end)
+                    } else {
+                        raw.clamp(start, wrap_end)
+                    };
+                    return Heard { state: entry.start_state, position, track: entry.start_track };
+                }
+            }
+        }
+
+        Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
     }
 }
 
