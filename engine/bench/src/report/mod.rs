@@ -6,6 +6,7 @@ pub mod rates;
 pub mod real;
 #[cfg(test)]
 mod reference;
+pub mod tempo;
 
 use crate::measure;
 use crate::pretend::{Fault, Pretend};
@@ -21,6 +22,7 @@ pub use real::{
     MEMORY_LIMIT_MB, OPEN_READY_LIMIT_SECS, PRESS_SPREAD_LIMIT_MS, PRESS_TARGET_TOL_MS, RealMeasurement,
     SPEED_LIMIT_PCT, measure_open_file, measure_real_deck,
 };
+pub use tempo::{KEY_LOCK_BEAT_LIMIT_MS, KEY_LOCK_STRETCH};
 
 pub const RATE: u32 = 44_100;
 const BLOCK: usize = 256;
