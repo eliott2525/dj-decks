@@ -133,9 +133,9 @@ What the bench measured on the server:
 
 The drawing at the top of this page hides the click of a loop with a blend of 10 ms. The owner tried it and still found the loop "not really smooth". So step 2 had one question: what is wrong when nothing clicks?
 
-**A blend can be too short for the bass.** We calculated ten pieces of music through every jump and looked at each group of notes by itself. A bass note of 55 Hz takes 18 ms for one wave. A blend of 10 ms bends it within half a wave, and that makes a small thump. A held chord stops faster than it ever does in the music. Neither is a click, and both can be heard.
+**Our first idea was: the blend is too short for the bass.** We calculated ten pieces of music through every jump and looked at each group of notes by itself. A bass note of 55 Hz takes 18 ms for one wave. A blend of 10 ms bends it within half a wave, and that makes a small thump. A held chord stops faster than it ever does in the music. Neither is a click, and we expected both to be heard.
 
-**40 ms came out best, and it must end on the beat.** The old lap falls and the new one rises during the last 40 ms before the jump. So the first kick of the loop comes out whole. A blend that starts on the beat eats the attack.
+**By our numbers 40 ms came out best, and it must end on the beat.** The old lap falls and the new one rises just before the jump. So the first kick of the loop comes out whole. A blend that starts on the beat eats the attack.
 
 **One thing stays hard.** When the bass at the end of the loop points the other way than the bass at its start, both cancel in the middle of the blend. The bass drops by up to 13 dB for a few hundredths of a second. No volume curve can repair that. When both point the same way, nothing drops.
 
@@ -143,11 +143,13 @@ We also recorded two free DJ programs on the same track, with the same loop of f
 
 | | How it jumps | Length of the loop |
 |---|---|---|
-| Our engine | A blend of 40 ms, the same at each lap | Exact. The fraction of a number is carried into the next lap |
+| Our engine | A blend of 10 ms, the same at each lap | Exact. The fraction of a number is carried into the next lap |
 | Mixxx 2.4 | A blend of 0 to 40 numbers, less than 1 ms, different at each lap | Exact |
 | OpenDeck | A cut | Rounded to a whole number |
 
-**Now your ears.** Our score is a guess of what an ear hears. Only a blind test can say if it is right.
+**Then your ears said no.** Our score is a guess of what an ear hears. In the first blind test, on a track of 124 BPM, the owner gave the 10 ms of the drawing 5 out of 5 and our 40 ms only 2. Before a kick, 40 ms is a third of a sixteenth note, and during that time two places of the track sound together. That blurs the rhythm, and our score doesn't know what a rhythm is.
+
+**A second test on a song the owner knows gave the answer.** The same loop, with five lengths and no names on them. 5, 10 and 15 ms got 5 out of 5. 20 and 40 ms got 3. A track that just plays on, without any jump, got 4. So up to 15 ms the jump can't be heard at all, and the engine uses 10 ms. The numbers had the ending on the beat right, and the length wrong. So our score no longer decides how a loop sounds.
 
 ![A blind test: which loop is the smoothest?](loops.svg)
 

@@ -200,7 +200,7 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
     }
 }
 
-/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C, Q, I, O, K, R, Up and Down.
+/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C, Q, I, O, K, R, B, Up and Down.
 fn map_deck_key(event: &KeyEvent, shift: bool) -> Option<Key> {
     match &event.logical_key {
         WinitKey::Named(NamedKey::Space) => Some(Key::Space),
@@ -212,6 +212,7 @@ fn map_deck_key(event: &KeyEvent, shift: bool) -> Option<Key> {
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("o") => Some(Key::O),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("k") => Some(Key::K),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("r") => Some(Key::R),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("b") => Some(Key::B),
         _ => None,
     }
 }

@@ -1,7 +1,8 @@
 use crate::falls::{BlendWeight, Fall, FallCtx, Falls, Weights};
 use crate::history::HistoryRing;
 use crate::key_lock::{
-    BaseVoice, Entry, OutgoingVoice, Reentry, Source, StretchPool, StretchedFall, VoiceMode, first_mat_for_straight,
+    BaseVoice, Entry, OutgoingVoice, Reentry, Source, StretchPool, StretchSlot, StretchedFall, VoiceMode,
+    first_mat_for_straight,
 };
 use crate::loops::{
     ActiveBlend, BLEND_CHUNK, Fade, Mark, PendingExit, blend_frames, jump_blend_len, lap_at_place, max_blend_frames,
@@ -11,8 +12,8 @@ use crate::place::{Line, Playhead, fall_before_underrun_speed, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
 use crate::sinc::{SincScratch, SincTable};
 use crate::{
-    Deck, Frame, HEARD_MAX, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loaded, Loop, MAX_FRAMES, MakeStretch, Press, ROOM,
-    SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, rise,
+    Deck, Frame, HEARD_MAX, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop,
+    MAX_FRAMES, MakeStretch, Press, ROOM, SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, rise,
 };
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
@@ -108,6 +109,8 @@ pub struct Engine {
     mark: Option<Mark>,
     looping: Option<Loop>,
     loop_seq: u32,
+    /// Longest blend at a jump, in milliseconds (rule 31).
+    loop_ms: f64,
     missing: u64,
 
     playback: Playback,
@@ -159,7 +162,7 @@ impl Engine {
         let rate = rate.clamp(1, MAX_RATE);
         let start_frames = frames_in(START_MS, rate);
         let stop_frames = frames_in(STOP_MS, rate) as usize;
-        // Room for a finishing loop blend followed by its rule 29 way-back fall (up to 2 * LOOP_MS).
+        // Room for a finishing loop blend followed by its rule 29 way-back fall (up to 2 * LOOP_LONG_MS).
         let max_fall_frames = stop_frames.max(max_blend_frames(rate).saturating_mul(2));
         let tempo_frames = frames_in(TEMPO_MS, rate);
         let key_lock_ready_frames = frames_in(KEY_LOCK_READY_MS, rate);
@@ -182,6 +185,7 @@ impl Engine {
             mark: None,
             looping: None,
             loop_seq: 0,
+            loop_ms: LOOP_MS,
             missing: 0,
             playback: Playback::None,
             voice: VoiceMode::Direct,
@@ -231,18 +235,18 @@ impl Engine {
     }
 
     /// Extra lookahead in track frames needed by the grain machine when key lock is active (rule 53).
-    fn extra_stretch_lookahead(&self, file_rate: u32, max_speed: f64, exact_zero: bool) -> f64 {
+    fn extra_stretch_lookahead(&self, file_rate: u32, exact_zero: bool) -> f64 {
         let needs_machine =
             (self.key_lock && !exact_zero) || self.voice.active_slot().is_some() || self.preparing.is_some();
         if !needs_machine {
             return 0.0;
         }
-        self.stretch_pool.as_ref().map_or(0.0, |pool| pool.extra_lookahead_frames(file_rate, self.rate, max_speed))
+        self.stretch_pool.as_ref().map_or(0.0, |pool| pool.extra_lookahead_frames(file_rate, self.rate))
     }
 
     /// Track frames needed ahead of position before starting or resuming after an underrun (rules 24 and 53).
     fn ready_ahead_frames(&self, file_rate: u32, max_speed: f64, exact_zero: bool) -> f64 {
-        let extra = self.extra_stretch_lookahead(file_rate, max_speed, exact_zero);
+        let extra = self.extra_stretch_lookahead(file_rate, exact_zero);
         let fifty_ms = frames_in(READY_MS, file_rate).max(1) as f64 + extra;
         // Also exceed one fall length + 1 frame so bad low rates cannot enter Sounding and immediately underrun.
         let min_for_fall =
@@ -269,7 +273,7 @@ impl Engine {
         self.voice = VoiceMode::Direct;
     }
 
-    fn start_preparing(&mut self, looping: Option<Loop>, base_behind: u64) {
+    fn start_preparing(&mut self, since: u64, looping: Option<Loop>, base_behind: u64) {
         if self.preparing.is_some() || self.stretch_pool.is_none() {
             return;
         }
@@ -284,7 +288,7 @@ impl Engine {
         }
         if let (Some(slot), Some(pool)) = (free, &mut self.stretch_pool) {
             if let Some(s) = pool.slots.get_mut(slot) {
-                s.start_session(self.frame, self.key_lock_ready_frames, looping, base_behind);
+                s.start_session(since, self.key_lock_ready_frames, looping, base_behind, self.loop_ms);
             }
             self.preparing = Some(slot);
         }
@@ -308,12 +312,12 @@ impl Engine {
         };
         self.voice = VoiceMode::Natural { line: natural_line };
         if !head.line.exact_zero {
-            self.start_preparing(self.looping, head.base_behind);
+            self.start_preparing(self.frame, self.looping, head.future_base_behind());
         }
     }
 
     /// Starts preparing if we are playing Natural with key lock on and tempo has just left 0% (rule 49).
-    fn maybe_prepare_after_tempo_move(&mut self, head: Playhead, underrun_fall: Option<u64>) {
+    fn maybe_prepare_after_tempo_move(&mut self, pressed_at: u64, head: Playhead, underrun_fall: Option<u64>) {
         if underrun_fall.is_none()
             && self.key_lock
             && self.stretch_pool.is_some()
@@ -321,7 +325,7 @@ impl Engine {
             && matches!(self.voice, VoiceMode::Natural { .. })
             && self.preparing.is_none()
         {
-            self.start_preparing(self.looping, head.future_base_behind());
+            self.start_preparing(pressed_at, self.looping, head.future_base_behind());
         }
     }
 
@@ -388,10 +392,7 @@ impl Engine {
         }
         // Rule 37: a loop that ends more than one frame after the real length ends there, and is off if < 10 ms is left.
         let old_loop = self.looping;
-        let old_base_behind = match self.playback {
-            Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => head.base_behind,
-            Playback::None | Playback::StartWaiting { .. } => 0,
-        };
+        let before = self.playback;
         let mut loop_changed = false;
         if let Some(mut lp) = self.looping {
             if lp.start >= l {
@@ -434,10 +435,16 @@ impl Engine {
             }
         }
         if loop_changed
-            && self.stretch_pool.is_some()
             && let Playback::Sounding { head, underrun_fall: None, .. } = self.playback
+            && let Playback::Sounding { head: before, .. } = before
         {
-            self.on_loop_cut_key_lock(old_loop, old_base_behind, head, l, file_rate);
+            match (self.looping, old_loop) {
+                (Some(lp), _) => self.on_new_loop_key_lock(lp, head, head.future_base_behind(), file_rate),
+                (None, Some(lp)) => {
+                    self.on_no_loop_key_lock(lp, before, before.target_lap(), head.target_behind(), file_rate);
+                }
+                (None, None) => {}
+            }
         }
         match self.state {
             State::Empty => {}
@@ -448,7 +455,7 @@ impl Engine {
                 // Rule 37: a paused deck at or past the real end goes back into a loop that stayed on (rule 33).
                 if let Some(lp) = self.looping {
                     let pos = self.position.max(0.0).min(MAX_FRAMES as f64) as u64;
-                    let wrapped = wrap_paused_pos(pos, lp);
+                    let wrapped = wrap_paused_pos(pos, lp, Some(l));
                     if wrapped as f64 != self.position {
                         self.position = wrapped as f64;
                         self.ended_while_playing = None;
@@ -465,102 +472,63 @@ impl Engine {
         }
     }
 
-    /// Updates active/preparing grain machines after rule 37 shortens or cancels a loop.
-    fn on_loop_cut_key_lock(
-        &mut self,
-        old_loop: Option<Loop>,
-        old_base_behind: u64,
-        head: Playhead,
-        track_len: u64,
-        file_rate: u32,
-    ) {
-        if let Some(lp) = self.looping {
-            let new_base = head.future_base_behind();
-            let b_full = blend_frames(lp, file_rate, self.rate);
-            let target_1 = lp.start.saturating_add(lp.behind(1)) as f64;
-            let m_blend_1 =
-                first_mat_for_straight(target_1, new_base, file_rate, self.rate).saturating_sub(b_full as i64);
-            let j = head.line.first_frame_at_or_after(new_base, target_1, self.start_frames, file_rate, self.rate);
-            let late_for_head = self.frame >= j.saturating_sub(b_full as u64);
-
-            // When the jump is late, the machine goes on as it is, and `follow_jump` takes over when the jump begins.
-            let mut reentered = false;
-            if !late_for_head && let Some(slot) = self.voice.main_slot() {
-                let stale = self.stretch_pool.as_ref().and_then(|p| p.slots.get(slot)).is_some_and(|s| {
-                    s.session.base_behind != new_base
-                        || (s.session.grains_done > 0
-                            && s.session.last_center.saturating_add(s.reach as i64) > m_blend_1)
-                });
-                if stale {
-                    self.reenter_natural(head, None, self.key_lock_fade(), new_base, file_rate);
-                    reentered = true;
-                } else if let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(slot)) {
-                    s.session.looping = Some(lp);
-                    s.session.base_behind = new_base;
-                    s.invalidate_from(m_blend_1);
-                }
-            }
-
-            if !reentered
-                && let Some(prep_slot) = self.preparing
-                && let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(prep_slot))
-            {
-                let stale = s.session.grains_done > 0
-                    && (s.session.base_behind != new_base
-                        || late_for_head
-                        || s.session.last_center.saturating_add(s.reach as i64) > m_blend_1);
-                if stale {
-                    s.start_session(self.frame, self.key_lock_ready_frames, Some(lp), new_base);
-                } else {
-                    s.session.looping = Some(lp);
-                    s.session.base_behind = new_base;
-                    s.invalidate_from(i64::MIN);
-                }
-            }
+    /// Tells the grain machines about a loop that is new, or that rule 37 made shorter. Its laps count from `base`. A
+    /// machine that has already read its first jump goes on as it is, and `follow_jump` takes over when the jump begins.
+    fn on_new_loop_key_lock(&mut self, lp: Loop, head: Playhead, base: u64, file_rate: u32) {
+        let Some(pool) = &mut self.stretch_pool else {
             return;
-        }
+        };
+        let blend = blend_frames(self.loop_ms, lp, file_rate, self.rate);
+        let jump = lp.start.saturating_add(lp.behind(1)) as f64;
+        let from_mat = first_mat_for_straight(jump, base, file_rate, self.rate).saturating_sub(blend as i64);
+        let j = head.line.first_frame_at_or_after(base, jump, self.start_frames, file_rate, self.rate);
+        let late = self.frame >= j.saturating_sub(blend as u64);
 
-        // Loop was cancelled. If we are already at/past `track_len`, `finish_at_end` handles it right after.
-        if self.current_position() >= track_len as f64 {
-            return;
+        if let Some(s) = self.voice.main_slot().and_then(|slot| pool.slots.get_mut(slot)) {
+            if s.session.looping == Some(lp) && s.session.base_behind == base {
+                // The same loop is back before its jump, so the deck makes it after all.
+                s.session.cancelled = None;
+            } else if !late && head.blend.is_none() && s.session.cancelled.is_none() && !s.has_read(from_mat) {
+                s.set_loop(Some(lp), base, self.loop_ms, from_mat);
+            }
         }
-        let new_base = head.target_behind();
-        let old_m_blend = old_loop.map_or(i64::MIN, |olp| {
-            let b_old = blend_frames(olp, file_rate, self.rate) as i64;
-            let target_1 = olp.start.saturating_add(olp.behind(1)) as f64;
-            first_mat_for_straight(target_1, old_base_behind, file_rate, self.rate).saturating_sub(b_old)
-        });
-        let mut reentered = false;
-        if let Some(slot) = self.voice.main_slot() {
-            let stale = self.stretch_pool.as_ref().and_then(|p| p.slots.get(slot)).is_some_and(|s| {
-                s.session.grains_done > 0
-                    && (s.session.base_behind != new_base
-                        || s.session.last_center.saturating_add(s.reach as i64) > old_m_blend)
-            });
-            if !stale {
-                if let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(slot)) {
-                    s.session.looping = None;
-                    s.session.base_behind = new_base;
-                    s.invalidate_from(i64::MIN);
-                }
+        if let Some(s) = self.preparing.and_then(|slot| pool.slots.get_mut(slot)) {
+            if late || (s.session.grains_done > 0 && (s.session.base_behind != base || s.has_read(from_mat))) {
+                s.start_session(self.frame, self.key_lock_ready_frames, Some(lp), base, self.loop_ms);
             } else {
-                self.reenter_natural(head, None, self.key_lock_fade(), new_base, file_rate);
-                reentered = true;
+                s.set_loop(Some(lp), base, self.loop_ms, from_mat);
             }
         }
-        if !reentered
-            && let Some(prep_slot) = self.preparing
-            && let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(prep_slot))
+    }
+
+    /// Tells the grain machines that the deck, which was on `lap` of the loop `lp`, goes on straight on the lap `base`. A
+    /// machine that has already read the next jump goes on as it is, and leaves at that jump (rule 51).
+    fn on_no_loop_key_lock(&mut self, lp: Loop, before: Playhead, lap: u64, base: u64, file_rate: u32) {
+        let Some(pool) = &mut self.stretch_pool else {
+            return;
+        };
+        let next = lap.saturating_add(1);
+        let jump = lp.start.saturating_add(lp.behind(next)) as f64;
+        let jump = first_mat_for_straight(jump, before.base_behind, file_rate, self.rate);
+        let read = |s: &StretchSlot| {
+            let blend = blend_frames(s.session.blend_ms_of(next), lp, file_rate, self.rate) as i64;
+            let from_mat = jump.saturating_sub(blend);
+            (from_mat, before.blend.is_some() || s.has_read(from_mat))
+        };
+        if let Some(s) = self.voice.main_slot().and_then(|slot| pool.slots.get_mut(slot))
+            && s.has_loop(Some(lp), before.base_behind)
         {
-            let stale = s.session.grains_done > 0
-                && (s.session.base_behind != new_base
-                    || s.session.last_center.saturating_add(s.reach as i64) > old_m_blend);
-            if stale {
-                s.start_session(self.frame, self.key_lock_ready_frames, None, new_base);
-            } else {
-                s.session.looping = None;
-                s.session.base_behind = new_base;
-                s.invalidate_from(i64::MIN);
+            match read(s) {
+                (_, true) => s.session.cancelled = Some(next),
+                (from_mat, false) => s.set_loop(None, base, self.loop_ms, from_mat),
+            }
+        }
+        if let Some(s) = self.preparing.and_then(|slot| pool.slots.get_mut(slot)) {
+            match read(s) {
+                (_, true) if s.session.grains_done > 0 => {
+                    s.start_session(self.frame, self.key_lock_ready_frames, None, base, self.loop_ms);
+                }
+                (from_mat, _) => s.set_loop(None, base, self.loop_ms, from_mat),
             }
         }
     }
@@ -851,6 +819,10 @@ impl Engine {
         };
         let blend_end = b.end_frame();
         if b.guard_start.is_none() {
+            // After a hole the other lap doesn't sound any more (rule 37).
+            if b.alone && matches!(source, Source::Deck { .. }) {
+                return PartFall { until: Some(self.frame), ..stop(last_lap) };
+            }
             // A way back, whose lap is the one that is over.
             let (behind, weight) = if b.fade.back.is_some() {
                 (b.new_behind, BlendWeight::New(b.fade))
@@ -1045,13 +1017,15 @@ impl Engine {
         Fade::new(self.frame, self.key_lock_blend_frames)
     }
 
-    /// Rule 51: a new natural sound takes over from the playing grain machine, while the other one gets ready on the lap
-    /// `new_base_behind`. `before` is where the deck read until now. `lap` is where it jumps to, or `None` for no jump.
+    /// Rule 51: a new natural sound takes over from the playing grain machine during `fade`, and is on the line where that
+    /// ends. The other machine gets ready from `until` on, on the lap `new_base_behind`. `before` is where the deck read
+    /// until now. `lap` is where it jumps to, or `None` for no jump.
     fn reenter_natural(
         &mut self,
         before: Playhead,
         lap: Option<u64>,
         fade: Fade,
+        until: u64,
         new_base_behind: u64,
         file_rate: u32,
     ) {
@@ -1064,8 +1038,8 @@ impl Engine {
             _ => return,
         };
         self.cancel_preparing();
-        let raw_now = before.voice_place_at(0, self.frame, self.start_frames, file_rate, self.rate);
-        let line = Line::steady_one(self.frame, raw_now);
+        let end = fade.end_frame();
+        let line = Line::steady_one(end, before.line.pos_minus(0, end, self.start_frames, file_rate, self.rate));
         if fade.len == 0 {
             if let Some(pool) = &mut self.stretch_pool {
                 pool.release(slot);
@@ -1087,11 +1061,11 @@ impl Engine {
                 let weights = Weights::default().with(BlendWeight::Old(entry.fade)).with(BlendWeight::Old(fade));
                 self.push_track_fall(from, part, weights, rise_at, None, self.known_len, file_rate);
             }
-            let (entry, until) = (entry.map(|e| e.fade), fade.end_frame());
+            let entry = entry.map(|e| e.fade);
             self.voice = VoiceMode::Reenter(Reentry { slot, entry, line, lap, fade, until });
         }
         if self.key_lock {
-            self.start_preparing(self.looping, new_base_behind);
+            self.start_preparing(until, self.looping, new_base_behind);
         }
     }
 
@@ -1106,15 +1080,18 @@ impl Engine {
             if self.looping.is_none()
                 && let Some(s) = self.preparing.and_then(|slot| pool.slots.get_mut(slot))
             {
-                s.start_session(self.frame, self.key_lock_ready_frames, None, head.base_behind);
+                s.start_session(self.frame, self.key_lock_ready_frames, None, head.base_behind, self.loop_ms);
+            }
+            // A machine that stays after a way back is on the lap before this jump, so it leaves as soon as it can.
+            if let VoiceMode::Reenter(Reentry { slot, fade: Fade { back: Some(_), .. }, .. }) = self.voice
+                && let Some(s) = pool.slots.get_mut(slot)
+            {
+                s.set_loop(None, s.session.base_behind, self.loop_ms, i64::MAX);
+                s.session.cancelled = Some(0);
             }
             return;
         };
-        let joined = self.looping.is_some()
-            && pool
-                .slots
-                .get(slot)
-                .is_some_and(|s| s.session.looping == self.looping && s.session.base_behind == head.base_behind);
+        let joined = pool.slots.get(slot).is_some_and(|s| s.has_loop(self.looping, head.base_behind));
         if joined {
             return;
         }
@@ -1125,8 +1102,8 @@ impl Engine {
         if self.looping.is_some() && snap.len.is_none() {
             // Rule 31: the old lap may run out of decoded file. The machine reads further ahead than the lap itself, so
             // for it that comes earlier. The laps of the deck don't change (rule 48).
-            let ahead = pool.extra_lookahead_frames(file_rate, self.rate, head.line.max_speed_from(self.frame));
-            let rest = before.frames_until_decoded_end(
+            let ahead = pool.extra_lookahead_frames(file_rate, self.rate);
+            let rest = before.frames_until_file_end(
                 before.behind,
                 self.frame,
                 self.start_frames,
@@ -1134,6 +1111,7 @@ impl Engine {
                 self.rate,
                 &self.sinc,
                 ahead,
+                None,
                 snap.decoded,
                 fade.len,
             );
@@ -1141,54 +1119,65 @@ impl Engine {
                 fade.len = rest;
             }
         }
-        self.reenter_natural(before, Some(lap), fade, head.base_behind, file_rate);
         // The natural sound stays on its lap until the blend of the deck is over too.
-        if let (VoiceMode::Reenter(reentry), Some(b)) = (&mut self.voice, head.blend) {
-            reentry.until = reentry.until.max(b.end_frame());
-        }
+        let until = head.blend.map_or(self.frame, |b| b.end_frame()).max(fade.end_frame());
+        self.reenter_natural(before, Some(lap), fade, until, head.base_behind, file_rate);
     }
 
-    /// Updates active/preparing grain machines after `LoopOut` (rule 51).
-    fn on_loop_out_key_lock(&mut self, lp: Loop, head: Playhead, file_rate: u32) {
-        if self.stretch_pool.is_none() {
-            return;
-        }
-        let b_full = blend_frames(lp, file_rate, self.rate);
-        let b_mat = b_full as i64;
-        let target_1 = lp.start.saturating_add(lp.behind(1)) as f64;
-        let m_blend_1 = first_mat_for_straight(target_1, head.base_behind, file_rate, self.rate).saturating_sub(b_mat);
-        let j = head.first_frame_for_straight(target_1, self.start_frames, file_rate, self.rate);
-        let late_for_head = self.frame >= j.saturating_sub(b_full as u64);
-
-        // When the jump is late, the machine goes on as it is, and `follow_jump` takes over when the jump begins.
-        let mut reentered = false;
-        if !late_for_head && let Some(slot) = self.voice.main_slot() {
-            let already_past = self.stretch_pool.as_ref().and_then(|p| p.slots.get(slot)).is_some_and(|s| {
-                s.session.grains_done > 0 && s.session.last_center.saturating_add(s.reach as i64) > m_blend_1
+    /// Rule 51: lets the playing grain machine leave where a jump that was cancelled would have been. The blend is the one
+    /// that the jump would have had. Gives the output frames until then.
+    fn step_cancelled_jump(&mut self, head: Playhead, file_rate: u32, snap: TrackSnap, rem: usize) -> usize {
+        let now = self.frame;
+        let (Some(slot), Some(pool), None) = (self.voice.main_slot(), &self.stretch_pool, head.blend) else {
+            return rem;
+        };
+        let Some(s) = pool.slots.get(slot) else {
+            return rem;
+        };
+        let (left, len) = if let Some(lap) = s.session.cancelled {
+            let (due, len) = s.session.looping.map_or((now, self.key_lock_blend_frames), |lp| {
+                let jump = lp.start.saturating_add(lp.behind(lap)) as f64;
+                let base = s.session.base_behind;
+                let j = head.line.first_frame_at_or_after(base, jump, self.start_frames, file_rate, self.rate);
+                let blend = blend_frames(s.session.blend_ms_of(lap), lp, file_rate, self.rate);
+                let len = jump_blend_len(now, j, blend, short_blend_frames(self.rate));
+                (j.saturating_sub(blend as u64), len)
             });
-            // A blend that still goes on is in the material of the old loop only.
-            if already_past || head.blend.is_some() {
-                self.reenter_natural(head, None, self.key_lock_fade(), head.base_behind, file_rate);
-                reentered = true;
-            } else if let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(slot)) {
-                s.session.looping = Some(lp);
-                s.session.base_behind = head.base_behind;
-                s.invalidate_from(m_blend_1);
-            }
+            (usize::try_from(due.saturating_sub(now)).unwrap_or(usize::MAX), len)
+        } else if self.looping.is_some() && snap.len.is_none() && !s.has_loop(self.looping, head.base_behind) {
+            // The loop is decoded, but this machine reads on after its end. It leaves before that part runs out.
+            let left = head.frames_until_underrun(
+                head.behind,
+                now,
+                self.start_frames,
+                self.stop_frames.max(self.key_lock_blend_frames),
+                file_rate,
+                self.rate,
+                &self.sinc,
+                pool.extra_lookahead_frames(file_rate, self.rate),
+                snap.decoded,
+                rem,
+            );
+            (left, self.key_lock_blend_frames)
+        } else {
+            return rem;
+        };
+        if left == 0 {
+            let fade = Fade::new(now, len);
+            self.reenter_natural(head, None, fade, fade.end_frame(), head.base_behind, file_rate);
+            return rem;
         }
+        rem.min(left)
+    }
 
-        if !reentered
-            && let Some(prep_slot) = self.preparing
-            && let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(prep_slot))
-        {
-            if s.session.grains_done > 0
-                && (late_for_head || s.session.last_center.saturating_add(s.reach as i64) > m_blend_1)
-            {
-                s.start_session(self.frame, self.key_lock_ready_frames, Some(lp), head.base_behind);
-            } else {
-                s.session.looping = Some(lp);
-                s.session.base_behind = head.base_behind;
-                s.invalidate_from(m_blend_1);
+    /// Tells the grain machines about a new length of the blend.
+    fn on_loop_blend_key_lock(&mut self) {
+        let (Some(loaded), Some(pool)) = (&self.track, &mut self.stretch_pool) else {
+            return;
+        };
+        for slot in [self.voice.main_slot(), self.preparing].into_iter().flatten() {
+            if let Some(s) = pool.slots.get_mut(slot) {
+                s.set_blend(self.loop_ms, loaded.track.rate(), self.rate);
             }
         }
     }
@@ -1235,7 +1224,7 @@ impl Engine {
         self.looping = Some(lp);
         self.mark = None;
         if self.state == State::Paused {
-            let wrapped = wrap_paused_pos(self.position.max(0.0).min(MAX_FRAMES as f64) as u64, lp);
+            let wrapped = wrap_paused_pos(self.position.max(0.0).min(MAX_FRAMES as f64) as u64, lp, snap.len);
             if wrapped as f64 != self.position {
                 self.position = wrapped as f64;
                 self.ended_while_playing = None;
@@ -1252,7 +1241,7 @@ impl Engine {
                 head.start_loop(id);
             }
             if let Some(head) = sounding_head {
-                self.on_loop_out_key_lock(lp, head, file_rate);
+                self.on_new_loop_key_lock(lp, head, head.base_behind, file_rate);
             }
         }
     }
@@ -1266,12 +1255,11 @@ impl Engine {
         let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) else {
             return;
         };
-        let b_len = blend_frames(lp, file_rate, self.rate);
+        let b_len = blend_frames(self.loop_ms, lp, file_rate, self.rate);
         let start_frames = self.start_frames;
         let card_rate = self.rate;
         let now = self.frame;
 
-        let silent_hole = matches!(self.playback, Playback::UnderrunSilent { .. });
         let mut heads = None;
         let mut jumped = false;
         if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback {
@@ -1296,17 +1284,31 @@ impl Engine {
                     && b.old_lap == heard_lap
                 {
                     let rest = usize::try_from(b.end_frame().saturating_sub(now)).unwrap_or(usize::MAX);
-                    b.fade.back = Some((now, rest.max(short_blend_frames(card_rate))));
+                    let len = rest.max(short_blend_frames(card_rate));
+                    head.base_behind = b.old_behind;
+                    if b.alone {
+                        // The new lap sounds alone already (rule 37), so there is nothing to multiply.
+                        *b = ActiveBlend {
+                            old_behind: b.new_behind,
+                            new_behind: b.old_behind,
+                            old_lap: b.new_lap,
+                            new_lap: 0,
+                            fade: Fade::new(now, len),
+                            alone: false,
+                            ..*b
+                        };
+                    } else {
+                        b.fade.back = Some((now, len));
+                    }
                     b.loop_id = 0;
                     b.guard_start = None;
                     b.rebase_on_end = false;
-                    head.base_behind = b.old_behind;
                     head.voice_since = now;
                     head.lap = 0;
                     jumped = true;
                 } else {
                     let target_behind = head.base_behind.saturating_add(lp.behind(heard_lap));
-                    let pe = PendingExit { target_behind, blend_len: if silent_hole { 0 } else { b_len } };
+                    let pe = PendingExit { target_behind, blend_len: b_len, left: lp };
                     if head.blend.is_some() {
                         head.pending_exit = Some(pe);
                     } else {
@@ -1364,11 +1366,10 @@ impl Engine {
             let slot = reentry.slot;
             self.cancel_preparing();
             if let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(slot))
+                && s.session.cancelled.is_none()
                 && (s.session.looping.is_some() || s.session.base_behind != b.old_behind)
             {
-                s.session.looping = None;
-                s.session.base_behind = b.old_behind;
-                s.invalidate_from(i64::MIN);
+                s.set_loop(None, b.old_behind, self.loop_ms, i64::MIN);
             }
             return;
         }
@@ -1381,39 +1382,7 @@ impl Engine {
             return;
         }
 
-        let m_cancelled = first_mat_for_straight(
-            lp.start.saturating_add(lp.behind(before.target_lap().saturating_add(1))) as f64,
-            before.base_behind,
-            file_rate,
-            self.rate,
-        )
-        .saturating_sub(blend_frames(lp, file_rate, self.rate) as i64);
-        let new_base = head.target_behind();
-        let mut reentered = false;
-        if let Some(slot) = self.voice.main_slot()
-            && let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(slot))
-        {
-            if s.session.grains_done > 0 && s.session.last_center.saturating_add(s.reach as i64) > m_cancelled {
-                self.reenter_natural(before, None, self.key_lock_fade(), new_base, file_rate);
-                reentered = true;
-            } else {
-                s.session.looping = None;
-                s.session.base_behind = new_base;
-                s.invalidate_from(m_cancelled);
-            }
-        }
-        if !reentered
-            && let Some(prep_slot) = self.preparing
-            && let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(prep_slot))
-        {
-            if s.session.grains_done > 0 && s.session.last_center.saturating_add(s.reach as i64) > m_cancelled {
-                s.start_session(self.frame, self.key_lock_ready_frames, None, new_base);
-            } else {
-                s.session.looping = None;
-                s.session.base_behind = new_base;
-                s.invalidate_from(m_cancelled);
-            }
-        }
+        self.on_no_loop_key_lock(lp, before, before.target_lap(), head.target_behind(), file_rate);
     }
 
     /// Applies one press at `self.frame`. `with_fall` is false during `set_rate` (rule 26).
@@ -1491,7 +1460,7 @@ impl Engine {
                         }
                         let mut new_pos = self.heard_playing_pos(heard, snap.len);
                         if let Some(lp) = self.looping {
-                            new_pos = wrap_paused_pos(new_pos, lp);
+                            new_pos = wrap_paused_pos(new_pos, lp, snap.len);
                         }
                         self.state = State::Paused;
                         self.position = new_pos as f64;
@@ -1629,7 +1598,7 @@ impl Engine {
                             let rise_end = head.start_at().saturating_add(self.start_frames);
                             if self.frame < rise_end {
                                 // Rule 42: waits until the 2 ms rise ends; last move wins.
-                                head.pending_start_tempo = Some(new_speed);
+                                head.pending_start_tempo = Some((new_speed, self.frame));
                             } else {
                                 head.line.move_to(self.frame, new_speed, self.tempo_frames, file_rate, self.rate);
                                 check_prep = Some((*head, *underrun_fall));
@@ -1638,7 +1607,7 @@ impl Engine {
                         Playback::UnderrunSilent { head } => {
                             let rise_end = head.start_at().saturating_add(self.start_frames);
                             if self.frame < rise_end {
-                                head.pending_start_tempo = Some(new_speed);
+                                head.pending_start_tempo = Some((new_speed, self.frame));
                             } else {
                                 head.line.move_to(self.frame, new_speed, self.tempo_frames, file_rate, self.rate);
                             }
@@ -1647,7 +1616,7 @@ impl Engine {
                     }
                 }
                 if let Some((head, underrun_fall)) = check_prep {
-                    self.maybe_prepare_after_tempo_move(head, underrun_fall);
+                    self.maybe_prepare_after_tempo_move(self.frame, head, underrun_fall);
                 }
             }
             Press::KeyLock(on) => {
@@ -1666,16 +1635,16 @@ impl Engine {
                                 // Rule 50: 0% and always was since start -> nothing changes.
                                 self.voice = VoiceMode::Natural { line: head.line };
                             } else {
-                                self.start_preparing(self.looping, prep_base);
+                                self.start_preparing(self.frame, self.looping, prep_base);
                             }
                         }
                         VoiceMode::Natural { .. } => {
                             if !head.line.exact_zero {
-                                self.start_preparing(self.looping, prep_base);
+                                self.start_preparing(self.frame, self.looping, prep_base);
                             }
                         }
                         VoiceMode::ToDirect { .. } => {
-                            self.start_preparing(self.looping, prep_base);
+                            self.start_preparing(self.frame, self.looping, prep_base);
                         }
                         VoiceMode::Stretched { .. } | VoiceMode::ToStretched { .. } | VoiceMode::Reenter { .. } => {}
                     }
@@ -1760,7 +1729,7 @@ impl Engine {
             let next_lap = head.lap.saturating_add(1);
             let target_pos = (lp.start.saturating_add(lp.behind(next_lap))) as f64;
             let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
-            let b_full = blend_frames(lp, file_rate, self.rate);
+            let b_full = blend_frames(self.loop_ms, lp, file_rate, self.rate);
             let trigger = j.saturating_sub(b_full as u64);
             if now >= trigger {
                 let straight_now = head.straight_place_at(now, self.start_frames, file_rate, self.rate);
@@ -1768,8 +1737,8 @@ impl Engine {
                 let new_behind = head.base_behind.saturating_add(lp.behind(new_lap));
                 let short_min = short_blend_frames(self.rate);
                 let mut actual_len = jump_blend_len(now, j, b_full, short_min);
-                if snap.len.is_none() && j < now.saturating_add(short_min as u64) && actual_len > short_min {
-                    let rem_decoded = head.frames_until_decoded_end(
+                if j < now.saturating_add(short_min as u64) && actual_len > short_min {
+                    let left = head.frames_until_file_end(
                         head.behind,
                         now,
                         self.start_frames,
@@ -1777,11 +1746,12 @@ impl Engine {
                         self.rate,
                         &self.sinc,
                         0.0,
+                        snap.len,
                         snap.decoded,
                         actual_len,
                     );
-                    if rem_decoded >= short_min && rem_decoded < actual_len {
-                        actual_len = rem_decoded;
+                    if left >= short_min && left < actual_len {
+                        actual_len = left;
                     }
                 }
                 *jumped = true;
@@ -1800,6 +1770,7 @@ impl Engine {
                     fade: Fade::new(now, actual_len),
                     guard_start: Some(lp.start),
                     rebase_on_end: false,
+                    alone: false,
                 });
                 return Some(rem.min(actual_len));
             }
@@ -1888,29 +1859,6 @@ impl Engine {
         limit
     }
 
-    /// Advances loop laps at their exact jump frame `J` while silent during an underrun (rule 37).
-    /// Returns `None` when a lap jump occurs at `self.frame` so the caller re-checks recovery and track end.
-    fn step_silent_laps(&self, head: &mut Playhead, file_rate: u32, rem: usize) -> Option<usize> {
-        let now = self.frame;
-        if let Some(lp) = self.looping {
-            let next_lap = head.lap.saturating_add(1);
-            let target_pos = (lp.start.saturating_add(lp.behind(next_lap))) as f64;
-            let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
-            if now >= j {
-                let straight_now = head.straight_place_at(now, self.start_frames, file_rate, self.rate);
-                let new_lap = lap_at_place(lp, straight_now).max(next_lap);
-                let new_behind = head.base_behind.saturating_add(lp.behind(new_lap));
-                head.lap = new_lap;
-                head.behind = new_behind;
-                head.voice_since = now;
-                return None;
-            }
-            let until_j = usize::try_from(j.saturating_sub(now)).unwrap_or(usize::MAX);
-            return Some(rem.min(until_j));
-        }
-        Some(rem)
-    }
-
     /// Reads `dst` from `head` (one voice or a two-voice blend) along `render_line`, without volume envelopes.
     fn render_direct_raw(&mut self, head: Playhead, render_line: Line, frame0: u64, dst: &mut [Frame]) {
         let Some(loaded) = &self.track else {
@@ -1948,7 +1896,7 @@ impl Engine {
                         &mut self.read_scratch,
                     );
                     for (i, (old, new)) in out_chunk.iter_mut().zip(new_buf.iter()).enumerate() {
-                        let [g_old, g_new] = b.fade.weights_at(frame_chunk.saturating_add(i as u64));
+                        let [g_old, g_new] = b.weights_at(frame_chunk.saturating_add(i as u64));
                         old[0] = old[0] * g_old + new[0] * g_new;
                         old[1] = old[1] * g_old + new[1] * g_new;
                     }
@@ -2152,7 +2100,10 @@ impl Engine {
                                 file_rate,
                                 self.rate,
                             );
-                            let Some(mut run_len) = self.step_silent_laps(&mut head, file_rate, rem) else {
+                            // Rule 37: laps and their blends go on at the same moments, without sound. Key lock has no
+                            // sound that must follow a jump here.
+                            let step = self.step_loop_state(&mut head, file_rate, snap, rem, &mut false);
+                            let Some(mut run_len) = step else {
                                 self.playback = Playback::UnderrunSilent { head };
                                 continue;
                             };
@@ -2173,11 +2124,17 @@ impl Engine {
                                 continue;
                             }
                             let max_speed = head.line.max_speed_from(self.frame);
+                            // What must be decoded changes when the ramp is over, so that is looked at again there.
+                            let ramp_left = head.line.frames_left_of_ramp(self.frame);
+                            if ramp_left > 0 {
+                                run_len = run_len.min(ramp_left);
+                            }
                             let exact_zero = head.line.exact_zero;
                             let loop_decoded = self.is_loop_decoded(file_rate, max_speed, exact_zero, snap);
                             let ready_ahead = self.ready_ahead_frames(file_rate, max_speed, exact_zero);
                             if snap.len.is_some() || loop_decoded || pos_now + ready_ahead <= snap.decoded as f64 {
                                 // Each frame sounds where it would have without the hole, so the beat stays in time.
+                                head.come_back_alone();
                                 // Rule 53: with key lock, recovery starts natural and prepares stretched as after a start.
                                 self.playback = Playback::Sounding {
                                     head,
@@ -2209,6 +2166,13 @@ impl Engine {
                                 }
                                 run_len = run_len.min(until_end);
                             }
+                            // The sound can come back as soon as the position is in the new lap, so look again there.
+                            if let Some(jump) =
+                                head.next_position_jump(self.frame, self.start_frames, file_rate, self.rate)
+                            {
+                                let until = usize::try_from(jump.saturating_sub(self.frame)).unwrap_or(usize::MAX);
+                                run_len = run_len.min(until);
+                            }
                             if run_len == 0 {
                                 self.playback = Playback::UnderrunSilent { head };
                                 continue;
@@ -2226,6 +2190,7 @@ impl Engine {
                             self.frame = self.frame.saturating_add(run_len as u64);
                             done += run_len;
 
+                            head.finish_blend_if_done(self.frame);
                             head.apply_pending_start_tempo(
                                 self.frame,
                                 self.start_frames,
@@ -2233,7 +2198,6 @@ impl Engine {
                                 file_rate,
                                 self.rate,
                             );
-                            let _ = self.step_silent_laps(&mut head, file_rate, 0);
                             self.playback = Playback::UnderrunSilent { head };
 
                             let over = self.frame.saturating_sub(head.start_at()) >= self.start_frames;
@@ -2249,14 +2213,14 @@ impl Engine {
                         }
                         Playback::Sounding { mut head, rise_at, underrun_fall, underrun_line } => {
                             head.finish_blend_if_done(self.frame);
-                            if head.apply_pending_start_tempo(
+                            if let Some(pressed_at) = head.apply_pending_start_tempo(
                                 self.frame,
                                 self.start_frames,
                                 self.tempo_frames,
                                 file_rate,
                                 self.rate,
                             ) {
-                                self.maybe_prepare_after_tempo_move(head, underrun_fall);
+                                self.maybe_prepare_after_tempo_move(pressed_at, head, underrun_fall);
                             }
                             if head.blend.is_none()
                                 && let Some(pe) = head.pending_exit
@@ -2281,6 +2245,9 @@ impl Engine {
                                 let until_rise_end =
                                     usize::try_from(rise_end.saturating_sub(self.frame)).unwrap_or(usize::MAX);
                                 run_len = run_len.min(until_rise_end);
+                            }
+                            if underrun_fall.is_none() {
+                                run_len = self.step_cancelled_jump(head, file_rate, snap, run_len);
                             }
                             run_len = self.step_key_lock_state(head, underrun_fall, run_len);
 
@@ -2307,13 +2274,17 @@ impl Engine {
                             }
 
                             let max_speed = head.line.max_speed_from(self.frame);
+                            // What must be decoded changes when the ramp is over, so that is looked at again there.
+                            let ramp_left = head.line.frames_left_of_ramp(self.frame);
+                            if ramp_left > 0 {
+                                run_len = run_len.min(ramp_left);
+                            }
                             let loop_decoded = self.is_loop_decoded(file_rate, max_speed, head.line.exact_zero, snap);
 
                             if let Some(fall_start) = underrun_fall {
                                 let since =
                                     usize::try_from(self.frame.saturating_sub(fall_start)).unwrap_or(usize::MAX);
                                 if since >= self.stop_frames {
-                                    head.drop_blend_for_silence(self.frame, self.start_frames, file_rate, self.rate);
                                     self.cancel_preparing();
                                     self.release_voice_slot();
                                     self.playback = Playback::UnderrunSilent { head };
@@ -2321,7 +2292,7 @@ impl Engine {
                                 }
                                 run_len = run_len.min(self.stop_frames - since);
                             } else if snap.len.is_none() && !loop_decoded {
-                                let extra = self.extra_stretch_lookahead(file_rate, max_speed, head.line.exact_zero);
+                                let extra = self.extra_stretch_lookahead(file_rate, head.line.exact_zero);
                                 let ur_behind = head.underrun_behind(
                                     self.frame,
                                     self.start_frames,
@@ -2378,14 +2349,14 @@ impl Engine {
 
                             // Transition immediately after the final frame so `status()` never depends on block size.
                             head.finish_blend_if_done(self.frame);
-                            if head.apply_pending_start_tempo(
+                            if let Some(pressed_at) = head.apply_pending_start_tempo(
                                 self.frame,
                                 self.start_frames,
                                 self.tempo_frames,
                                 file_rate,
                                 self.rate,
                             ) {
-                                self.maybe_prepare_after_tempo_move(head, underrun_fall);
+                                self.maybe_prepare_after_tempo_move(pressed_at, head, underrun_fall);
                             }
                             self.finish_voice_blend_if_done();
                             self.playback = Playback::Sounding { head, rise_at, underrun_fall, underrun_line };
@@ -2408,7 +2379,6 @@ impl Engine {
                             } else if let Some(fall_start) = underrun_fall
                                 && self.frame.saturating_sub(fall_start) >= self.stop_frames as u64
                             {
-                                head.drop_blend_for_silence(self.frame, self.start_frames, file_rate, self.rate);
                                 self.cancel_preparing();
                                 self.release_voice_slot();
                                 self.playback = Playback::UnderrunSilent { head };
@@ -2548,7 +2518,7 @@ impl Deck for Engine {
         let resume_pos = matches!(self.state, State::Playing | State::Previewing).then(|| {
             let mut pos = round_pause_pos(self.current_position(), snap.len);
             if let Some(lp) = self.looping {
-                pos = wrap_paused_pos(pos, lp);
+                pos = wrap_paused_pos(pos, lp, snap.len);
             }
             pos as f64
         });
@@ -2589,13 +2559,32 @@ impl Deck for Engine {
             self.begin_start(pos, snap);
         }
     }
+
+    fn set_loop_blend(&mut self, ms: f64) {
+        if ms.is_nan() {
+            return;
+        }
+        let ms = ms.clamp(LOOP_SHORT_MS, LOOP_LONG_MS);
+        // The program for the Mac says it before each block.
+        if ms == self.loop_ms {
+            return;
+        }
+        self.loop_ms = ms;
+        let file_rate = self.track.as_ref().map_or(self.rate, |loaded| loaded.track.rate());
+        if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback
+            && let Some(back) = &mut head.pending_exit
+        {
+            back.blend_len = blend_frames(self.loop_ms, back.left, file_rate, self.rate);
+        }
+        self.on_loop_blend_key_lock();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sinc::track_pos;
-    use crate::{Beats, LOOP_MS, LOOP_SHORT_MS, Track, blend_at};
+    use crate::{Beats, Track, blend_at};
     use std::sync::Arc;
 
     fn loaded_frames(rate: u32, frames: &[Frame], beats: Beats) -> Loaded {
@@ -2604,6 +2593,13 @@ mod tests {
 
     fn stamp(at: u64, heard: u64, press: Press) -> Stamped {
         Stamped { press, at, heard }
+    }
+
+    /// A deck with the longest blends, so that a press can come at many places in one.
+    fn long_blends(rate: u32) -> Engine {
+        let mut deck = Engine::new(rate);
+        deck.set_loop_blend(LOOP_LONG_MS);
+        deck
     }
 
     fn ramp_track(len: usize) -> Vec<Frame> {
@@ -3014,13 +3010,13 @@ mod tests {
     fn short_blend_when_j_between_5ms_and_40ms_and_full_when_closer() {
         let rate = 44_100;
         let s = frames_in(START_MS, rate);
-        let b_full = (LOOP_MS * f64::from(rate) / 1000.0).floor() as usize;
+        let b_full = (LOOP_LONG_MS * f64::from(rate) / 1000.0).floor() as usize;
         let short_min = (LOOP_SHORT_MS * f64::from(rate) / 1000.0).floor() as usize;
         let data = ramp_track(40_000);
         let beats = Beats::new([1000.0, 11_000.0, 21_000.0]);
 
         // Case 1: LoopOut takes effect 500 frames before J (500 >= 220, < 1764) -> 500-frame blend ending at J.
-        let mut d1 = Engine::new(rate);
+        let mut d1 = long_blends(rate);
         d1.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
         d1.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d1.press(stamp(0, 0, Press::Play)).unwrap();
@@ -3037,7 +3033,7 @@ mod tests {
         assert_eq!(o1[j - 250][0].to_bits(), want.to_bits());
 
         // Case 2: LoopOut takes effect `short_min - 1` frames before J -> full B-frame blend running past J.
-        let mut d2 = Engine::new(rate);
+        let mut d2 = long_blends(rate);
         d2.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats)))).unwrap();
         d2.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d2.press(stamp(0, 0, Press::Play)).unwrap();
@@ -3059,14 +3055,14 @@ mod tests {
     fn late_exit_mid_blend_finishes_current_blend_then_returns_to_heard_lap() {
         let rate = 44_100;
         let s = frames_in(START_MS, rate);
-        let b = (LOOP_MS * f64::from(rate) / 1000.0).floor() as usize;
+        let b = (LOOP_LONG_MS * f64::from(rate) / 1000.0).floor() as usize;
         let short_min = (LOOP_SHORT_MS * f64::from(rate) / 1000.0).floor() as usize;
         let data = ramp_track(40_000);
         let beats = Beats::new([2000.0, 12_000.0, 22_000.0]);
 
         // Case 1: Exit 500 frames (>= LOOP_SHORT_MS) before J during the blend leaving lap 0.
         // Rule 29: way back begins at once, multiplies the first blend, and ends at J.
-        let mut deck = Engine::new(rate);
+        let mut deck = long_blends(rate);
         deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
         deck.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         deck.press(stamp(0, 0, Press::Play)).unwrap();
@@ -3106,7 +3102,7 @@ mod tests {
         assert_eq!(out[j as usize + 50][0].to_bits(), data[12_050][0].to_bits());
 
         // Case 2: Exit 50 frames (< LOOP_SHORT_MS) before J extends to `exit_at + short_min`.
-        let mut d2 = Engine::new(rate);
+        let mut d2 = long_blends(rate);
         d2.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats)))).unwrap();
         d2.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d2.press(stamp(0, 0, Press::Play)).unwrap();
@@ -3134,14 +3130,14 @@ mod tests {
         let rate = 44_100;
         let s = frames_in(START_MS, rate);
         let f_stop = frames_in(STOP_MS, rate) as usize;
-        let b = (LOOP_MS * f64::from(rate) / 1000.0).floor() as usize;
+        let b = (LOOP_LONG_MS * f64::from(rate) / 1000.0).floor() as usize;
         let short_min = (LOOP_SHORT_MS * f64::from(rate) / 1000.0).floor() as usize;
         let data = ramp_track(40_000);
         let beats = Beats::new([2000.0, 12_000.0, 22_000.0]);
         let j = s + 12_000;
 
         // 1. Stop at the same frame as Exit multiplies the double-blend and continues on old lap after blend ends.
-        let mut d1 = Engine::new(rate);
+        let mut d1 = long_blends(rate);
         d1.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
         d1.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d1.press(stamp(0, 0, Press::Play)).unwrap();
@@ -3166,7 +3162,7 @@ mod tests {
         assert!((o1[at as usize + 350][0] - after).abs() < 1e-6);
 
         // 2. LoopIn + LoopOut during the double-blend does not cancel it and starts the new loop on lap 0.
-        let mut d2 = Engine::new(rate);
+        let mut d2 = long_blends(rate);
         d2.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
         d2.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d2.press(stamp(0, 0, Press::Play)).unwrap();
@@ -3189,7 +3185,7 @@ mod tests {
         // 3. Track ends during the 5 ms tail of a double-blend: pauses at EOF and lets the incoming lap fall smoothly.
         let short_data = ramp_track(12_000);
         let short_beats = Beats::new([2000.0, 12_000.0]);
-        let mut d3 = Engine::new(rate);
+        let mut d3 = long_blends(rate);
         d3.press(stamp(0, 0, Press::Load(loaded_frames(rate, &short_data, short_beats)))).unwrap();
         d3.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d3.press(stamp(0, 0, Press::Play)).unwrap();
@@ -4264,7 +4260,7 @@ mod tests {
         let data = vec![[0.5, -0.5]; track_len];
         // Include two beats strictly before track end so LoopIn quantizes to 4000 (rule 18) and LoopOut to 12_000.
         let beats = Beats::new([2000.0, 4000.0, 12_000.0]);
-        let b_len = blend_frames(Loop { start: 4000, length: 8000.0 }, rate, rate);
+        let b_len = blend_frames(LOOP_LONG_MS, Loop { start: 4000, length: 8000.0 }, rate, rate);
         // At +8% from frame 0, straight place reaches 12_000 at `s + ceil(12_000 / 1.08) = 96 + 11_112 = 11_208`.
         let jump = s + (12_000.0 / 1.08_f64).ceil() as u64;
 
@@ -4272,6 +4268,7 @@ mod tests {
         let at_after = jump + 400;
         let run_case = |make: Option<MakeStretch>, kl: bool, at_exit: u64, heard_exit: u64, block: usize| {
             let mut deck = Engine::with_key_lock(rate, make);
+            deck.set_loop_blend(LOOP_LONG_MS);
             deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
             deck.press(stamp(0, 0, Press::Quantize(true))).unwrap();
             deck.press(stamp(0, 0, Press::Tempo(0.08))).unwrap();

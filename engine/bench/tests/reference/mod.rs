@@ -217,7 +217,12 @@ impl Reference {
             {
                 // Rule 35: a start or a stop multiplies both laps of a blend.
                 for (offset, share) in self.sounding(path, n) {
-                    let frame = read(&loaded.track, path.file, path.card, path.straight(n) - offset as f64);
+                    let place = path.straight(n) - offset as f64;
+                    // Rule 24: a press that leaves less room than its fall needs. The rules leave open how it sounds.
+                    if loaded.track.len().is_none() && place >= loaded.track.decoded() as f64 {
+                        self.doubt("a fall is cut short, because the decoded part runs out");
+                    }
+                    let frame = read(&loaded.track, path.file, path.card, place);
                     sum[0] += volume * share * frame[0];
                     sum[1] += volume * share * frame[1];
                 }
@@ -339,7 +344,7 @@ impl Reference {
             // An Exit during a blend: the way back comes after it, and only then the lap that played falls.
             if self.lap_place(&self.paths[index], cut) < len as f64 {
                 let (offset, frames) = going.lap.back.unwrap_or((blend.old, blend.until - blend.at));
-                self.blends.push(Blend { at: cut, until: cut + frames, old: blend.new, new: offset, start: None });
+                self.blends.push(Blend::new(cut, cut + frames, blend.new, offset, None));
                 self.paths[index].last = self.blends.len();
                 cut += frames;
             }
@@ -407,6 +412,7 @@ impl Reference {
             if self.ready(self.position_at(going, now)) {
                 // The position went on, so the sound comes back where it would have been without the hole.
                 going.sounding = Some(self.start(index));
+                self.back_alone(index);
             } else {
                 going.sounding = None;
                 self.missing += 1;
@@ -458,16 +464,10 @@ impl Reference {
     /// Rule 5: what plays now begins to fall, and the deck stands at `position`.
     fn stop(&mut self, position: f64) {
         if let Some(going) = self.going
-            && let (Some(index), Some(sounding)) = (going.path, going.sounding)
+            && let Some(sounding) = going.sounding
         {
-            let now = self.frame;
             // The fall reads on, also past the end of a loop (rule 35: no jump begins any more).
-            let after = self.paths[index].straight(now + 2 * self.fall()) - going.lap.offset as f64;
-            let start = &mut self.history[sounding];
-            if self.len.is_none() && start.runs_out.is_none() && after >= self.decoded as f64 {
-                self.unsure.set(Some("a stop just before the decoded part runs out"));
-            }
-            start.stop = Some(now);
+            self.history[sounding].stop = Some(self.frame);
         }
         self.going = None;
         self.ended = None;

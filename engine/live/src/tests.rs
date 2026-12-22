@@ -498,3 +498,56 @@ fn a_sleep_that_looks_short_counts_nothing_after_restart_clock() {
     }
     assert_eq!(remote.report(now).late_blocks, 0);
 }
+
+/// Keeps every length it is given.
+#[derive(Default)]
+struct LengthDeck {
+    lengths: Vec<f64>,
+    /// How many lengths were there when each block was made.
+    before_block: Vec<usize>,
+}
+
+impl Deck for LengthDeck {
+    fn press(&mut self, _stamp: Stamped) -> Result<(), Stamped> {
+        Ok(())
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        out.fill(SILENCE);
+        self.before_block.push(self.lengths.len());
+    }
+
+    fn status(&self) -> Status {
+        Status::default()
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        None
+    }
+
+    fn set_rate(&mut self, _rate: u32) {}
+
+    fn set_loop_blend(&mut self, ms: f64) {
+        self.lengths.push(ms);
+    }
+}
+
+#[test]
+fn the_length_of_the_blend_reaches_the_deck_before_the_next_block() {
+    let (remote, mut player) = connect(LengthDeck::default(), RATE);
+    let mut frame = 0;
+    let mut block = |player: &mut Player<LengthDeck>| {
+        fill_block(player, frame, BLOCK, CARD_LATENCY);
+        frame += BLOCK as u64;
+        (*player.deck.lengths.last().unwrap(), player.deck.lengths.len() == *player.deck.before_block.last().unwrap())
+    };
+    // Until the window sets it, the deck gets no number, which changes nothing.
+    assert!(block(&mut player).0.is_nan());
+    remote.set_loop_blend(10.0);
+    assert_eq!(block(&mut player), (10.0, true));
+    remote.set_loop_blend(20.0);
+    remote.set_loop_blend(5.0);
+    assert_eq!(block(&mut player), (5.0, true));
+    assert_eq!(block(&mut player), (5.0, true));
+    assert!(!player.deck.lengths.contains(&20.0));
+}

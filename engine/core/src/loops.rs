@@ -1,4 +1,4 @@
-use crate::{Beats, LOOP_MS, LOOP_SHORT_MS, Loop, blend_at};
+use crate::{Beats, LOOP_LONG_MS, LOOP_SHORT_MS, Loop, blend_at};
 
 /// Places closer than this, in frames, are the same place (matches `beats.rs`).
 const SAME: f64 = 1e-3;
@@ -70,6 +70,8 @@ pub(crate) struct ActiveBlend {
     pub guard_start: Option<u64>,
     /// True when the loop was shortened mid-blend (rule 37), so lap counting rebases once this blend ends.
     pub rebase_on_end: bool,
+    /// True once the sound came back from a hole during this blend (rule 37): only the lap that stays is heard.
+    pub alone: bool,
 }
 
 impl ActiveBlend {
@@ -81,6 +83,15 @@ impl ActiveBlend {
     pub fn dest_behind(&self) -> u64 {
         if self.fade.back.is_some() { self.old_behind } else { self.new_behind }
     }
+
+    /// Volumes `[g_old, g_new]` for `old_behind` and `new_behind` at output `frame` (rules 29, 31 and 37).
+    #[inline]
+    pub fn weights_at(&self, frame: u64) -> [f32; 2] {
+        if self.alone {
+            return if self.fade.back.is_some() { [1.0, 0.0] } else { [0.0, 1.0] };
+        }
+        self.fade.weights_at(frame)
+    }
 }
 
 /// An Exit-return blend waiting for the current loop blend to finish (rule 29).
@@ -88,11 +99,13 @@ impl ActiveBlend {
 pub(crate) struct PendingExit {
     pub target_behind: u64,
     pub blend_len: usize,
+    /// The loop that was left, because its length still limits the blend if the setting changes before it begins.
+    pub left: Loop,
 }
 
-/// Blend length for `lp` in whole output frames: `LOOP_MS` or half the loop, rounded down (rule 31).
-pub(crate) fn blend_frames(lp: Loop, file_rate: u32, card_rate: u32) -> usize {
-    let cap = LOOP_MS * f64::from(card_rate) / 1000.0;
+/// Blend length for `lp` in whole output frames: `ms` or half the loop, rounded down (rule 31).
+pub(crate) fn blend_frames(ms: f64, lp: Loop, file_rate: u32, card_rate: u32) -> usize {
+    let cap = ms * f64::from(card_rate) / 1000.0;
     let half_loop = 0.5 * lp.length * f64::from(card_rate) / f64::from(file_rate.max(1));
     cap.min(half_loop).floor().max(0.0) as usize
 }
@@ -104,7 +117,7 @@ pub(crate) fn short_blend_frames(card_rate: u32) -> usize {
 
 /// Longest possible loop blend at `card_rate`, in whole output frames rounded down (rule 31).
 pub(crate) fn max_blend_frames(card_rate: u32) -> usize {
-    (LOOP_MS * f64::from(card_rate) / 1000.0).floor().max(0.0) as usize
+    (LOOP_LONG_MS * f64::from(card_rate) / 1000.0).floor().max(0.0) as usize
 }
 
 /// Actual length of a loop blend starting at `now` for jump frame `j` (rule 31).
@@ -189,13 +202,15 @@ pub(crate) fn lap_at_place(lp: Loop, straight_place: f64) -> u64 {
     k
 }
 
-/// Wraps a paused whole track frame back into `lp` if it is at or past `start + O(1)` (rule 33).
-pub(crate) fn wrap_paused_pos(pos: u64, lp: Loop) -> u64 {
-    if pos < lp.start.saturating_add(lp.behind(1)) {
-        return pos;
-    }
-    let k = lap_at_place(lp, pos as f64);
-    pos.saturating_sub(lp.behind(k))
+/// Wraps a paused whole track frame back into `lp` if it is at or past `start + O(1)`, or at the very end of the track,
+/// because a loop may end one frame after it (rules 28 and 33).
+pub(crate) fn wrap_paused_pos(pos: u64, lp: Loop, len: Option<u64>) -> u64 {
+    let place = if pos < lp.start.saturating_add(lp.behind(1)) {
+        pos
+    } else {
+        pos.saturating_sub(lp.behind(lap_at_place(lp, pos as f64)))
+    };
+    if len.is_some_and(|l| place >= l) { lp.start } else { place }
 }
 
 #[cfg(test)]

@@ -594,9 +594,18 @@ impl SincTable {
         let behind_dd = crate::place::ExactPos::from_f64(behind as f64);
         // Bounded by `out.len()` because `chunk >= 1`.
         while done < out.len() {
-            let chunk = (out.len() - done).min(SUB_BLOCK);
             let f0 = frame0.saturating_add(done as u64);
-            let f_last = f0.saturating_add((chunk - 1) as u64);
+            // Each piece of the line has its own formula, so a chunk never crosses from one into the next. If it did, the
+            // last digit would depend on the blocks.
+            let piece_end = if f0 < line.anchor_frame {
+                line.anchor_frame
+            } else if f0 < ramp_end {
+                ramp_end
+            } else {
+                u64::MAX
+            };
+            let until_piece_end = usize::try_from(piece_end - f0).unwrap_or(usize::MAX).max(1);
+            let chunk = (out.len() - done).min(SUB_BLOCK).min(until_piece_end);
             if let (Some(pts), Some(dst)) = (points.get_mut(..chunk), out.get_mut(done..done + chunk)) {
                 if f0 >= ramp_end {
                     let speed = line.target_speed();
@@ -608,7 +617,7 @@ impl SincTable {
                         pt.pos = base.add(step_dd.mul(crate::place::ExactPos::from_f64(k as f64))).to_f64();
                         pt.step = abs_step;
                     }
-                } else if f_last <= line.anchor_frame {
+                } else if f0 < line.anchor_frame {
                     let speed = line.speed;
                     let base = line.anchor_pos.sub(behind_dd);
                     let step_dd = crate::place::ExactPos::from_f64(speed).mul(ratio_dd);
@@ -648,12 +657,32 @@ impl SincTable {
         let mut done = 0usize;
         // Bounded by `count` because `chunk >= 1`.
         while done < count {
-            let chunk = (count - done).min(SUB_BLOCK);
-            if let (Some(pts), Some(dst)) = (points.get(done..done + chunk), out.get_mut(done..done + chunk)) {
-                self.read_points_chunk(track, pts, card_rate, dst, scratch);
+            let max_chunk = (count - done).min(SUB_BLOCK);
+            let Some(rest) = points.get(done..done + max_chunk) else {
+                break;
+            };
+            let (chunk, halfband) = self.same_way(rest, card_rate);
+            if let (Some(pts), Some(dst)) = (rest.get(..chunk), out.get_mut(done..done + chunk)) {
+                self.read_points_chunk(track, pts, card_rate, halfband, dst, scratch);
             }
             done += chunk;
         }
+    }
+
+    /// How many of the first points are read in the same way, and whether that is with the half-band filter. The step of a
+    /// point alone decides it, never its neighbours: they depend on how the output is cut into blocks.
+    fn same_way(&self, pts: &[ReadPoint], card_rate: u32) -> (usize, bool) {
+        let mut step = pts.first().map_or(0.0, |pt| pt.step);
+        let halfband = self.use_halfband(card_rate, step);
+        let other = pts.iter().position(|pt| {
+            // At a steady tempo all steps are the same, and there is nothing to calculate.
+            if pt.step.to_bits() == step.to_bits() {
+                return false;
+            }
+            step = pt.step;
+            self.use_halfband(card_rate, step) != halfband
+        });
+        (other.unwrap_or(pts.len()).max(1), halfband)
     }
 
     fn read_points_chunk(
@@ -661,18 +690,13 @@ impl SincTable {
         track: &Track,
         pts: &[ReadPoint],
         card_rate: u32,
+        halfband: bool,
         dst: &mut [Frame],
         scratch: &mut SincScratch,
     ) {
-        // Fast 2x half-band pre-decimation when every point in the chunk is a high-rate downsampling step
-        // (e.g. 96 kHz -> 44.1 kHz at +16%), halving filter length and keeping banks in L1/L2 cache.
-        if let Some(first_pt) = pts.first()
-            && self.use_halfband(card_rate, first_pt.step)
-            && pts.iter().all(|pt| pt.step.to_bits() == first_pt.step.to_bits())
-            && let Some(idx) = self.downsample.index_of(first_pt.step * 0.5)
-            && let Some(bank) = self.downsample.banks.get(idx)
-            && self.read_points_halfband_2x(track, bank, pts, dst, scratch)
-        {
+        // Fast 2x half-band pre-decimation for high-rate downsampling steps (e.g. 96 kHz -> 44.1 kHz at +16%), halving
+        // filter length and keeping banks in L1/L2 cache.
+        if halfband && self.read_points_halfband_2x(track, pts, dst, scratch) {
             return;
         }
 
@@ -764,24 +788,40 @@ impl SincTable {
         }
     }
 
-    /// Pre-decimates the chunk's source span by 2x with the 63-tap symmetric half-band filter, then resamples
-    /// with `bank` at half the step. Returns `false` if the span exceeds scratch so the caller falls back cleanly.
+    /// Pre-decimates the chunk's source span by 2x with the 63-tap symmetric half-band filter, then resamples each point
+    /// with the bank for half its step. Returns `false` if the span exceeds scratch, which only a jump inside the chunk
+    /// can cause.
     fn read_points_halfband_2x(
         &self,
         track: &Track,
-        bank: &InterpBank,
         pts: &[ReadPoint],
         dst: &mut [Frame],
         scratch: &mut SincScratch,
     ) -> bool {
-        let half_taps = bank.half_taps;
-        let stride = bank.stride;
-        let max_bound = MAX_FRAMES as f64 + (half_taps * 2 + HB_HALF) as f64 + 2.0;
+        let bank_for = |step: f64| self.downsample.index_of(step * 0.5).and_then(|idx| self.downsample.banks.get(idx));
+        let bound = |bank: &InterpBank| MAX_FRAMES as f64 + (bank.half_taps * 2 + HB_HALF) as f64 + 2.0;
+        let Some(first_pt) = pts.first() else {
+            return true;
+        };
+        let Some(first_bank) = bank_for(first_pt.step) else {
+            return false;
+        };
 
         let mut any_valid = false;
         let mut min_dec_c = i64::MAX;
         let mut max_dec_c = i64::MIN;
+        let (mut half_taps, mut stride) = (first_bank.half_taps, first_bank.stride);
+        let (mut step, mut bank) = (first_pt.step, first_bank);
         for pt in pts {
+            if pt.step.to_bits() != step.to_bits() {
+                let Some(next) = bank_for(pt.step) else {
+                    return false;
+                };
+                (step, bank) = (pt.step, next);
+                half_taps = half_taps.max(bank.half_taps);
+                stride = stride.max(bank.stride);
+            }
+            let max_bound = bound(bank);
             if pt.pos.is_finite() && pt.pos >= 0.0 && pt.pos <= max_bound {
                 let c = (pt.pos * 0.5).floor() as i64;
                 min_dec_c = min_dec_c.min(c);
@@ -839,14 +879,19 @@ impl SincTable {
             }
         }
 
-        let phases_f = bank.phases as f64;
-        let last_phase = bank.phases.saturating_sub(1);
-        let tap_bias = half_taps as i64 - 1;
+        (step, bank) = (first_pt.step, first_bank);
         for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
-            if !pt.pos.is_finite() || pt.pos < 0.0 || pt.pos > max_bound {
+            if pt.step.to_bits() != step.to_bits() {
+                (step, bank) = (pt.step, bank_for(pt.step).unwrap_or(bank));
+            }
+            if !pt.pos.is_finite() || pt.pos < 0.0 || pt.pos > bound(bank) {
                 *slot = SILENCE;
                 continue;
             }
+            let stride = bank.stride;
+            let phases_f = bank.phases as f64;
+            let last_phase = bank.phases.saturating_sub(1);
+            let tap_bias = bank.half_taps as i64 - 1;
             let pos_d = pt.pos * 0.5;
             let center = pos_d.floor();
             let frac = pos_d - center;
