@@ -1,7 +1,7 @@
 //! The length of the blend as a setting, together with tempo and key lock (rules 31, 46 and 51).
 
 use deck_core::{
-    Beats, Deck, Engine, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Press, Stamped, State, Stretch, Track, blend_at,
+    Beats, Deck, Engine, Frame, LOOP_LONG_MS, LOOP_SHORT_MS, Loaded, Press, Stamped, State, Stretch, Track, blend_at,
 };
 use std::sync::Arc;
 
@@ -77,7 +77,7 @@ fn play(key_lock: bool, set: &[(u64, f64)], block: usize) -> Vec<Frame> {
     let mut sound = vec![[0.0; 2]; jump(3) as usize + 3000];
     let mut done = 0;
     let end = sound.len();
-    for (at, ms) in set.iter().copied().chain([(end as u64, LOOP_MS)]) {
+    for (at, ms) in set.iter().copied().chain([(end as u64, LOOP_LONG_MS)]) {
         sound[done..at as usize].chunks_mut(block).for_each(|part| deck.render(part));
         done = at as usize;
         deck.set_loop_blend(ms);
@@ -110,7 +110,7 @@ fn check_jump(sound: &[Frame], lap: u64, ms: f64, in_material: bool, name: &str)
 #[test]
 fn the_blend_has_the_length_of_the_setting_at_plus_8() {
     for key_lock in [false, true] {
-        for ms in [LOOP_SHORT_MS, 10.0, LOOP_MS] {
+        for ms in [LOOP_SHORT_MS, 10.0, LOOP_LONG_MS] {
             let sound = play(key_lock, &[(0, ms)], 256);
             for lap in 1..=3 {
                 check_jump(&sound, lap, ms, key_lock, &format!("{ms} ms, key lock {key_lock}"));
@@ -124,9 +124,14 @@ fn the_blend_has_the_length_of_the_setting_at_plus_8() {
 #[test]
 fn a_new_length_counts_from_the_next_blend_while_a_loop_runs() {
     for key_lock in [false, true] {
-        for (first, then) in
-            [(LOOP_MS, 5.0), (LOOP_MS, 10.0), (10.0, 5.0), (5.0, 10.0), (10.0, LOOP_MS), (5.0, LOOP_MS)]
-        {
+        for (first, then) in [
+            (LOOP_LONG_MS, 5.0),
+            (LOOP_LONG_MS, 10.0),
+            (10.0, 5.0),
+            (5.0, 10.0),
+            (10.0, LOOP_LONG_MS),
+            (5.0, LOOP_LONG_MS),
+        ] {
             let longest = in_frames(first.max(then)) as i64;
             for before in [6000, 3500, longest + 700, longest + 60, longest + 1, in_frames(first) as i64 / 2, -1, -200]
             {

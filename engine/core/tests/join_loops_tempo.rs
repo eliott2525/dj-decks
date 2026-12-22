@@ -2,8 +2,8 @@
 //! reading, and in falls.
 
 use deck_core::{
-    Beats, CHUNK, Deck, Engine, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, SILENCE, Stamped, State, Status,
-    Stretch, TEMPO_MAX, Track, TrackWriter, blend_at, frames_in, rise,
+    Beats, CHUNK, Deck, Engine, Frame, LOOP_LONG_MS, LOOP_SHORT_MS, Loaded, Loop, Press, SILENCE, Stamped, State,
+    Status, Stretch, TEMPO_MAX, Track, TrackWriter, blend_at, frames_in, rise,
 };
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ const R: u32 = 44_100;
 /// 2 ms at that rate: the rise of a start.
 const S: u64 = 88;
 /// The blend of a jump and the shortest one, in output frames.
-const B: usize = (LOOP_MS * R as f64 / 1000.0) as usize;
+const B: usize = (LOOP_LONG_MS * R as f64 / 1000.0) as usize;
 const SHORT: usize = (LOOP_SHORT_MS * R as f64 / 1000.0) as usize;
 
 const TEMPOS: [f64; 5] = [-TEMPO_MAX, -0.03, 0.0, 0.08, TEMPO_MAX];
@@ -76,6 +76,7 @@ fn render_more(deck: &mut Engine, frames: u64, block: usize) -> Vec<Frame> {
 /// A deck that plays `track` from output frame 0.
 fn start(track: Arc<Track>, beats: Beats, tempo: f64, key_lock: bool) -> Engine {
     let mut deck = Engine::with_key_lock(R, Some(follow));
+    deck.set_loop_blend(LOOP_LONG_MS);
     press(&mut deck, 0, 0, Press::Load(Loaded { track, beats: Arc::new(beats) }));
     press(&mut deck, 0, 0, Press::Tempo(tempo));
     press(&mut deck, 0, 0, Press::KeyLock(key_lock));
@@ -139,6 +140,12 @@ impl Case {
         self.late.map_or(end - B as u64, |late| end + late)
     }
 
+    /// How long the first blend lasts. A late one ends where the old lap runs out of track (rule 31).
+    fn first_len(&self) -> usize {
+        let left = self.when(self.len).saturating_sub(self.first()) as usize;
+        if self.late.is_some() && (SHORT..B).contains(&left) { left } else { B }
+    }
+
     /// The deck with every press on it, and the frame of the Exit.
     fn pressed(&self) -> (Engine, u64) {
         let mut deck = self.deck();
@@ -165,8 +172,9 @@ impl Case {
     fn new_lap(&self, n: u64) -> (f32, u64) {
         let (first, at) = (self.first(), self.first() + self.exit);
         let since = |from: u64| n.saturating_sub(from) as usize;
-        let n1 = if n < first { 0.0 } else { blend_at(since(first), B)[1] };
-        let len = if self.exit < B as u64 { (B - self.exit as usize).max(SHORT) } else { B };
+        let (first_len, exit) = (self.first_len(), self.exit as usize);
+        let n1 = if n < first { 0.0 } else { blend_at(since(first), first_len)[1] };
+        let len = if exit < first_len { (first_len - exit).max(SHORT) } else { B };
         let n2 = if n < at { 0.0 } else { blend_at(since(at), len)[1] };
         (n1 * (1.0 - n2), at + len as u64)
     }
@@ -645,6 +653,7 @@ fn the_machine_is_ready_60_ms_after_a_move_during_the_start() {
     let ready = frames_in(60.0, R);
     for moves in [vec![0], vec![1], vec![50], vec![87], vec![88], vec![10, 70]] {
         let mut deck = Engine::with_key_lock(R, Some(|_| Box::new(Loud)));
+        deck.set_loop_blend(LOOP_LONG_MS);
         let track = Track::from_frames(R, &vec![[0.5; 2]; 20_000]);
         press(&mut deck, 0, 0, Press::Load(Loaded { track, beats: Arc::default() }));
         press(&mut deck, 0, 0, Press::KeyLock(true));

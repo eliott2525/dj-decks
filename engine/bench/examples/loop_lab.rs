@@ -299,8 +299,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn core_uses_the_measured_winner_even_on_short_loops() {
-        assert_eq!(deck_core::LOOP_MS, WINNER.ms as f64);
+    fn core_uses_the_measured_curve_even_on_short_loops() {
         for n in [0, 220, 441, frames(WINNER.ms), 192 * WINNER.ms] {
             let gains = deck_core::blend(n);
             assert_eq!(gains.len(), n);

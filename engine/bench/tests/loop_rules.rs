@@ -1168,22 +1168,22 @@ fn rule_37_a_loop_out_in_a_hole_brings_the_sound_back_once(make: Make) {
 }
 
 fn rule_37_sound_that_comes_back_during_a_blend_is_the_new_lap_alone(make: Make) {
-    // The loop goes from 2000 to 20,000, and its first jump is at 20,088. The missing part comes 1000 frames before.
+    // The loop goes from 2000 to 20,000, and its first jump is at 20,088. The missing part comes 300 frames before.
     let track = places(60_000);
     let script = Script::new(30_000)
         .press(0, Press::Quantize(true))
         .press(0, Press::Play)
         .press(2088, Press::LoopIn)
         .press(3000, Press::LoopOut);
-    let steps = [(0, CHUNK), (19_088, 2 * CHUNK)];
+    let steps = [(0, CHUNK), (19_788, 2 * CHUNK)];
     let played = play_fed(make, &track, &[2000.0, 20_000.0], &steps, false, script);
-    silent(&played.sound, CHUNK as u64 + S, 19_088);
+    silent(&played.sound, CHUNK as u64 + S, 19_788);
     for k in 0..S {
-        close(played.sound[(19_088 + k) as usize], times(track[(1000 + k) as usize], up(k, S)), 1e-6, 19_088 + k);
+        close(played.sound[(19_788 + k) as usize], times(track[(1700 + k) as usize], up(k, S)), 1e-6, 19_788 + k);
     }
-    plays_exactly(&played.sound, 19_088 + S, &track, 1000 + S, 10_000);
+    plays_exactly(&played.sound, 19_788 + S, &track, 1700 + S, 10_000);
     // The position is the one of rule 32 all along.
-    for (n, place) in [(19_100, 19_012.0), (20_087, 19_999.0), (20_088, 2000.0)] {
+    for (n, place) in [(19_800, 19_712.0), (20_087, 19_999.0), (20_088, 2000.0)] {
         stands(&played, n, State::Playing, place);
     }
 }

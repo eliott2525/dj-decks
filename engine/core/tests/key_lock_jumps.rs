@@ -2,8 +2,8 @@
 //! and 51). None of them may click.
 
 use deck_core::{
-    Beats, Deck, Engine, Frame, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_MS, Loaded, Press, Stamped, Stretch, Track,
-    frames_in,
+    Beats, Deck, Engine, Frame, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_LONG_MS, LOOP_MS, Loaded, Press, Stamped,
+    Stretch, Track, frames_in,
 };
 use std::sync::Arc;
 
@@ -61,11 +61,18 @@ fn corner(sound: &[Frame]) -> (usize, f64) {
 
 /// Plays the loop with `presses(at, key_lock)`, for each `at` from 15 ms before its blend to the end of it.
 fn sweep(presses: impl Fn(u64, bool) -> Vec<(u64, Press)>) {
+    for ms in [LOOP_MS, LOOP_LONG_MS] {
+        sweep_with(ms, &presses);
+    }
+}
+
+/// The same with blends of `ms` milliseconds.
+fn sweep_with(ms: f64, presses: impl Fn(u64, bool) -> Vec<(u64, Press)>) {
     let turn = |p: u64| p as f64 / ROUND * std::f64::consts::TAU;
     let frames: Vec<Frame> = (0..20_000).map(|p| [0.25 * turn(p).sin() as f32, 0.25 * turn(p).cos() as f32]).collect();
     let track = Track::from_frames(R, &frames);
     let beats = Arc::new(Beats::new([START as f64, END as f64]));
-    let blend = frames_in(LOOP_MS, R);
+    let blend = frames_in(ms, R);
     let begins = when(END) - blend;
     // Long enough for the machine to get ready again after the last press.
     let until = begins + 2 * blend + frames_in(KEY_LOCK_READY_MS + 2.0 * KEY_LOCK_BLEND_MS, R);
@@ -73,6 +80,7 @@ fn sweep(presses: impl Fn(u64, bool) -> Vec<(u64, Press)>) {
         for at in (begins - frames_in(15.0, R)..=begins + blend).step_by(47) {
             let play = |block: usize| {
                 let mut deck = Engine::with_key_lock(R, Some(|_| Box::new(Follow)));
+                deck.set_loop_blend(ms);
                 let mut press = |at: u64, press: Press| {
                     assert!(deck.press(Stamped { press, at, heard: at }).is_ok(), "the deck refused a press");
                 };
@@ -98,7 +106,7 @@ fn sweep(presses: impl Fn(u64, bool) -> Vec<(u64, Press)>) {
             let db = 20.0 * size.log10();
             assert!(
                 size < QUIET,
-                "pressed {pressed} after the blend began, key lock {key_lock}: {db:.1} dB at {clicked}"
+                "blend of {ms} ms, pressed {pressed} after it began, key lock {key_lock}: {db:.1} dB at {clicked}"
             );
             for block in [1, 7] {
                 assert!(play(block) == sound, "pressed at {pressed}, key lock {key_lock}: blocks of {block} matter");
@@ -155,11 +163,13 @@ fn the_button_two_times() {
 /// Each frame of this track says its place.
 const PLACES: f32 = 20_000.0;
 
-/// Plays the track of the places at +6% with these presses. Gives the places that sound, and the positions.
-fn places(presses: &[(u64, Press)], until: u64) -> Vec<(f64, f64)> {
+/// Plays the track of the places at +6% with these presses and blends of `ms` milliseconds. Gives the places that sound,
+/// and the positions.
+fn places(ms: f64, presses: &[(u64, Press)], until: u64) -> Vec<(f64, f64)> {
     let frames: Vec<Frame> = (0..PLACES as usize).map(|p| [p as f32 / PLACES; 2]).collect();
     let beats = Arc::new(Beats::new([START as f64, END as f64]));
     let mut deck = Engine::with_key_lock(R, Some(|_| Box::new(Follow)));
+    deck.set_loop_blend(ms);
     let mut press = |at: u64, press: Press| {
         assert!(deck.press(Stamped { press, at, heard: at }).is_ok(), "the deck refused a press");
     };
@@ -185,29 +195,35 @@ fn places(presses: &[(u64, Press)], until: u64) -> Vec<(f64, f64)> {
 /// the new sound is on the line, and it stays near it until the machine is back.
 #[test]
 fn a_late_press_changes_the_sound_only_in_the_blend_and_lands_on_the_line() {
-    let blend = frames_in(LOOP_MS, R);
-    let jump = when(END);
-    let until = jump + 4000;
-    let straight = places(&[], until);
-    let looped = places(&[early()], until);
-    for before in [1100, 900, 700, 500, 441, 300, 221] {
-        let at = jump - before;
-        let begins = at.max(jump - blend) as usize;
-        for (name, presses, old) in [
-            ("Loop out", vec![(at, Press::LoopOut)], &straight),
-            ("Exit", vec![early(), (at, Press::LoopExit)], &looped),
-        ] {
-            let heard = places(&presses, until);
-            let first = heard.iter().zip(old).position(|(a, b)| a.0 != b.0).unwrap();
-            assert!(first >= begins, "{name} {before} before the jump: the sound changed at {first}, before {begins}");
-            for (n, (place, position)) in heard.iter().enumerate().skip(jump as usize) {
-                let since = n as f64 - jump as f64;
-                // The natural sound leaves the line at the speed of the slider, for 60 ms and the blend of 10 ms.
-                let most = 1.5 + if since < 3200.0 { TEMPO * since } else { 0.0 };
+    for ms in [LOOP_MS, LOOP_LONG_MS] {
+        let blend = frames_in(ms, R);
+        let jump = when(END);
+        // Until the next blend begins.
+        let until = jump + ((END - START) as f64 / (1.0 + TEMPO)) as u64 - blend - 64;
+        let straight = places(ms, &[], until);
+        let looped = places(ms, &[early()], until);
+        for before in [1100, 900, 700, 500, 441, 300, 221] {
+            let at = jump - before;
+            let begins = at.max(jump - blend) as usize;
+            for (name, presses, old) in [
+                ("Loop out", vec![(at, Press::LoopOut)], &straight),
+                ("Exit", vec![early(), (at, Press::LoopExit)], &looped),
+            ] {
+                let heard = places(ms, &presses, until);
+                let first = heard.iter().zip(old).position(|(a, b)| a.0 != b.0).unwrap();
                 assert!(
-                    (place - position).abs() < most,
-                    "{name} {before} before: {place} at {position}, {since} after"
+                    first >= begins,
+                    "{ms} ms, {name} {before} before the jump: the sound changed at {first}, before {begins}"
                 );
+                for (n, (place, position)) in heard.iter().enumerate().skip(jump as usize) {
+                    let since = n as f64 - jump as f64;
+                    // The natural sound leaves the line at the speed of the slider, for 60 ms and the blend of 10 ms.
+                    let most = 1.0 + if since < 3200.0 { TEMPO * since } else { 0.0 };
+                    assert!(
+                        (place - position).abs() < most,
+                        "{ms} ms, {name} {before} before: {place} at {position}, {since} after"
+                    );
+                }
             }
         }
     }

@@ -330,7 +330,7 @@ impl Falls {
                         ctx.read_scratch,
                     );
                     for (i, (old, new)) in dst.iter_mut().zip(new_buf.iter()).enumerate() {
-                        let [g_old, g_new] = b.fade.weights_at(frame_chunk.saturating_add(i as u64));
+                        let [g_old, g_new] = b.weights_at(frame_chunk.saturating_add(i as u64));
                         old[0] = old[0] * g_old + new[0] * g_new;
                         old[1] = old[1] * g_old + new[1] * g_new;
                     }

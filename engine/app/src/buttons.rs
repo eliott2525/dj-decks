@@ -55,7 +55,7 @@ impl Key {
 }
 
 /// The lengths that B goes round, in milliseconds. The first is the one of a new deck.
-pub const LOOP_BLENDS: [u32; 5] = [40, 20, 15, 10, 5];
+pub const LOOP_BLENDS: [u32; 5] = [10, 5, 40, 20, 15];
 
 /// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from `report.status.looping`.
 ///
@@ -365,7 +365,7 @@ mod tests {
     fn b_goes_round_the_lengths_and_presses_nothing() {
         let mut b = Buttons::new();
         assert_eq!(f64::from(b.loop_blend()), deck_core::LOOP_MS);
-        for want in [20, 15, 10, 5, 40] {
+        for want in [5, 40, 20, 15, 10] {
             assert!(b.down(Key::B).is_none());
             assert_eq!(b.loop_blend(), want);
             // A computer repeats a key that is held.
@@ -375,9 +375,9 @@ mod tests {
         }
         b.down(Key::B);
         assert!(b.focus_lost().is_none());
-        assert_eq!(b.loop_blend(), 20);
+        assert_eq!(b.loop_blend(), 5);
         b.down(Key::B);
-        assert_eq!(b.loop_blend(), 15);
+        assert_eq!(b.loop_blend(), 40);
     }
 
     #[test]

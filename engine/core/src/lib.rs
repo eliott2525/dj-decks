@@ -38,7 +38,7 @@ mod track;
 pub use beats::Beats;
 pub use deck::{Deck, Loop, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
-pub use fade::{LOOP_MS, LOOP_SHORT_MS, blend, blend_at, rise};
+pub use fade::{LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, blend, blend_at, rise};
 pub use press::{HEARD_MAX, Loaded, Press, Stamped, TEMPO_MAX, TEMPO_MS};
 pub use stretch::{KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, MakeStretch, Stretch};
 pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};

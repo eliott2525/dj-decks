@@ -520,6 +520,7 @@ impl Playhead {
                 fade: Fade::new(now, exit.blend_len),
                 guard_start: None,
                 rebase_on_end: false,
+                alone: false,
             });
         }
         self.base_behind = exit.target_behind;
@@ -527,42 +528,10 @@ impl Playhead {
         self.lap = 0;
     }
 
-    /// Drops any active blend when the deck goes silent after an underrun fall (rule 37).
-    /// Keeps the lap that has begun by `now` (and applies any waiting Exit) with no blend.
-    pub fn drop_blend_for_silence(&mut self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) {
-        if let Some(b) = self.blend.take() {
-            let on_new = if b.fade.back.is_some() {
-                false
-            } else if let Some(start) = b.guard_start {
-                self.voice_place_at(b.new_behind, now, start_frames, file_rate, card_rate) >= start as f64
-            } else {
-                true
-            };
-            if on_new {
-                self.behind = b.new_behind;
-                self.voice_since = now;
-                if b.rebase_on_end {
-                    self.base_behind = b.new_behind;
-                    self.lap = 0;
-                } else if b.loop_id != 0 && b.loop_id == self.loop_id {
-                    self.lap = b.new_lap;
-                }
-            } else {
-                self.behind = b.old_behind;
-                if b.fade.back.is_some() {
-                    self.base_behind = b.old_behind;
-                    self.lap = 0;
-                    self.voice_since = now;
-                } else if b.rebase_on_end {
-                    self.base_behind = b.old_behind;
-                    self.lap = 0;
-                } else if b.loop_id != 0 && b.loop_id == self.loop_id {
-                    self.lap = b.old_lap;
-                }
-            }
-        }
-        if let Some(pe) = self.pending_exit {
-            self.begin_way_back(now, PendingExit { blend_len: 0, ..pe });
+    /// The sound comes back at this frame after a hole: an old lap that was silent takes no part in a blend (rule 37).
+    pub fn come_back_alone(&mut self) {
+        if let Some(b) = &mut self.blend {
+            b.alone = true;
         }
     }
 
@@ -662,6 +631,9 @@ impl Playhead {
         let Some(b) = self.blend else {
             return self.behind;
         };
+        if b.alone {
+            return b.dest_behind();
+        }
         let max_speed = self.line.max_speed_from(now);
         let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, self.line.exact_zero) as f64 + extra_reach;
         let out_behind = if b.fade.back.is_some() { b.new_behind } else { b.old_behind };
@@ -674,6 +646,15 @@ impl Playhead {
     /// First output frame `>= self.line.start_at` where the loop's straight place reaches `target_pos` (rules 30 and 46).
     pub fn first_frame_for_straight(&self, target_pos: f64, start_frames: u64, file_rate: u32, card_rate: u32) -> u64 {
         self.line.first_frame_at_or_after(self.base_behind, target_pos, start_frames, file_rate, card_rate)
+    }
+
+    /// The frame where the position goes over from the old lap of a loop jump to the new one, if that is still ahead of
+    /// `now` (rule 32).
+    pub fn next_position_jump(&self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> Option<u64> {
+        let b = self.blend.filter(|b| b.fade.back.is_none())?;
+        let begin = b.guard_start?.saturating_add(b.new_behind).saturating_sub(self.base_behind);
+        let jump = self.first_frame_for_straight(begin as f64, start_frames, file_rate, card_rate);
+        (jump > now).then_some(jump)
     }
 
     /// Number of frames in `0..=limit` from `n0` until the voice at `behind` reaches `len`.
@@ -720,10 +701,11 @@ impl Playhead {
         self.line.frames_until(behind, future_n0, start_frames, file_rate, card_rate, end, limit)
     }
 
-    /// Number of frames in `0..=limit` from `n0` until the voice at `behind` needs a frame that isn't decoded (rule 31).
+    /// Number of frames in `0..=limit` from `n0` until the voice at `behind` runs out of file (rule 31): at the end of
+    /// a finished track, and before that at the end of the decoded part, less what the rate converter needs after it.
     /// `extra_reach` adds any key lock grain lookahead on top (rule 53).
     #[allow(clippy::too_many_arguments)]
-    pub fn frames_until_decoded_end(
+    pub fn frames_until_file_end(
         &self,
         behind: u64,
         n0: u64,
@@ -732,12 +714,19 @@ impl Playhead {
         card_rate: u32,
         sinc: &SincTable,
         extra_reach: f64,
+        len: Option<u64>,
         decoded: u64,
         limit: usize,
     ) -> usize {
-        let max_speed = self.line.max_speed_from(n0);
-        let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, self.line.exact_zero) as f64 + extra_reach;
-        self.line.frames_until(behind, n0, start_frames, file_rate, card_rate, decoded as f64 - reach, limit)
+        let end = match len {
+            Some(l) => l as f64,
+            None => {
+                let max_speed = self.line.max_speed_from(n0);
+                let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, self.line.exact_zero);
+                decoded as f64 - reach as f64 - extra_reach
+            }
+        };
+        self.line.frames_until(behind, n0, start_frames, file_rate, card_rate, end, limit)
     }
 }
 

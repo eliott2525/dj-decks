@@ -580,7 +580,7 @@ impl StretchSlot {
 /// - Preparing a grain machine takes `KEY_LOCK_READY_MS` (60 ms) before it can produce heard sound.
 /// - Every transition that retires a playing machine ends sooner than 60 ms: a stop fall lasts `STOP_MS` (10 ms),
 ///   a switch to direct reading lasts `KEY_LOCK_BLEND_MS` (10 ms), and a late-loop or Exit re-entry blend lasts at
-///   most `LOOP_MS` (40 ms), and only then the other machine begins to get ready. An Exit during a late loop's blend keeps the playing machine and discards the other.
+///   most `LOOP_LONG_MS` (40 ms), and only then the other machine begins to get ready. An Exit during a late loop's blend keeps the playing machine and discards the other.
 /// - Stopping, switching key lock off, or loading during preparation discards the preparing machine immediately,
 ///   because it has produced no heard sound yet.
 /// - Therefore at most one machine is ever playing or fading out, and at most one is ever preparing.

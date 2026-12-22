@@ -129,17 +129,17 @@ fn the_faulty_loops_are_really_faulty() {
         out
     };
     let right = play(&mut Engine::new(48_000));
-    // The planned jump comes at 50,096, and its blend lasts 1920 frames.
+    // The planned jump comes at 50,096, and its blend lasts 480 frames.
     assert_eq!(tracks::place(right[50_096]), Some(10_000));
     let dip = play(&mut Faulty::new(48_000, Fault::Dip));
-    assert!(dip[50_096 - 960] == SILENCE && dip[50_096] == right[50_096]);
+    assert!(dip[50_096 - 240] == SILENCE && dip[50_096] == right[50_096]);
     let late = play(&mut Faulty::new(48_000, Fault::OneFrameLate));
     assert_eq!(tracks::place(late[50_097]), Some(10_000));
     assert_eq!(tracks::place(late[55_097]), Some(15_000));
 }
 
 /// Rule 31: during the jump both laps sound, with the two volumes of `core::blend_at`, which "add up to 1, so two
-/// identical bars keep their level". This deck goes down to silence 20 ms before each return, and the report says "ok"
+/// identical bars keep their level". This deck goes down to silence in the middle of the blend before each return, and the report says "ok"
 /// for every target. "Loop laps" skips the frames of each blend, and "Loop bass" and "Loop smooth", which see the hole,
 /// are only for information.
 #[test]
