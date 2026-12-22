@@ -2,7 +2,7 @@
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
 use crate::buttons::{Buttons, Key};
-use deck_core::{Frame, Press, START_MS, Track};
+use deck_core::{Beats, Frame, MAX_FRAMES, Press, START_MS, Track};
 use deck_decode::{Outcome, Problem};
 use deck_live::{Nanos, Report};
 use std::path::{Path, PathBuf};
@@ -110,6 +110,38 @@ pub fn median_f64(values: &mut [f64]) -> Option<f64> {
     if values.len() % 2 == 1 { Some(values[mid]) } else { Some(0.5 * (values[mid - 1] + values[mid])) }
 }
 
+/// Builds steady beats for `track`. Uses `track.len()` once decoding is complete, or `MAX_FRAMES` while decoding so an
+/// underestimated header length (such as raw ADTS AAC) never leaves the end of the track without beats.
+pub fn steady_beats_for_track(bf: BeatsFile, track: &Track) -> Arc<Beats> {
+    let frames = track.len().unwrap_or(MAX_FRAMES);
+    Arc::new(Beats::steady(bf.bpm, bf.first, track.rate(), frames))
+}
+
+/// Preserves cumulative diagnostic counts when the window has to rebind to a fresh `Remote`/`Player` pair.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CounterOffsets {
+    pub late_blocks: u64,
+    pub late_presses: u64,
+    pub missing_frames: u64,
+}
+
+impl CounterOffsets {
+    /// Adds the last counts from a retiring engine before replacing it.
+    pub fn carry_over(&mut self, report: &Report) {
+        self.late_blocks = self.late_blocks.saturating_add(report.late_blocks);
+        self.late_presses = self.late_presses.saturating_add(report.late_presses);
+        self.missing_frames = self.missing_frames.saturating_add(report.status.missing);
+    }
+
+    /// Returns a copy of `report` with prior counts added in.
+    pub fn apply(&self, mut report: Report) -> Report {
+        report.late_blocks = report.late_blocks.saturating_add(self.late_blocks);
+        report.late_presses = report.late_presses.saturating_add(self.late_presses);
+        report.status.missing = report.status.missing.saturating_add(self.missing_frames);
+        report
+    }
+}
+
 /// Result of measuring CoreAudio callback timestamps at one requested block size.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockProbe {
@@ -181,6 +213,7 @@ pub fn format_clock_probe_lines(probe: &ClockProbe) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiagInfo {
     pub late_blocks: u64,
+    pub mac_overloads: u64,
     pub late_presses: u64,
     pub missing_frames: u64,
     pub slowest_ratio: f64,
@@ -209,6 +242,7 @@ impl DiagInfo {
             if report.delay.is_finite() && report.delay > 0.0 { report.delay + START_MS / 1000.0 } else { 0.0 };
         Self {
             late_blocks: report.late_blocks,
+            mac_overloads: 0,
             late_presses: report.late_presses,
             missing_frames: report.status.missing,
             slowest_ratio: report.slowest,
@@ -257,8 +291,9 @@ pub fn format_diagnostics(info: &DiagInfo) -> String {
     let slowest_pct = if info.slowest_ratio.is_finite() { info.slowest_ratio * 100.0 } else { 0.0 };
     let delay_ms = if info.delay_seconds.is_finite() { info.delay_seconds * 1000.0 } else { 0.0 };
     let mut line = format!(
-        "late blocks: {} | late presses: {} | old keys: {} | sound missing: {} | slowest block: {:.1}% | press to sound: {:.1} ms | card: {} ({} Hz, {} frames) | Mac: {} | version: {}",
+        "late blocks: {} | Mac overloads: {} | late presses: {} | old keys: {} | sound missing: {} | slowest block: {:.1}% | press to sound: {:.1} ms | card: {} ({} Hz, {} frames) | Mac: {} | version: {}",
         info.late_blocks,
+        info.mac_overloads,
         info.late_presses,
         info.old_key_events,
         info.missing_frames,
@@ -298,6 +333,184 @@ pub fn parse_beats_inputs(bpm_text: &str, first_text: &str) -> Result<BeatsFile,
     Ok(BeatsFile { bpm, first: if first == 0.0 { 0.0 } else { first } })
 }
 
+/// Axis-aligned rectangle in logical window points, used for immediate mouse hit-testing in winit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect2 {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+impl Rect2 {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
+    }
+
+    pub fn center(&self) -> (f32, f32) {
+        (0.5 * (self.min_x + self.max_x), 0.5 * (self.min_y + self.max_y))
+    }
+}
+
+/// On-screen transport buttons that act immediately on mouse press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseTarget {
+    Play,
+    Cue,
+    Quantize,
+}
+
+/// Screen bounds of the transport buttons from the last draw pass.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ButtonRects {
+    pub play: Option<Rect2>,
+    pub cue: Option<Rect2>,
+    pub quantize: Option<Rect2>,
+}
+
+impl ButtonRects {
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<MouseTarget> {
+        if self.play.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::Play)
+        } else if self.cue.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::Cue)
+        } else if self.quantize.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::Quantize)
+        } else {
+            None
+        }
+    }
+}
+
+/// Unified keyboard and mouse input state for the window.
+///
+/// - Keyboard repeats (`is_repeat = true`) never trigger a new press, even when focus returns while a key is held.
+/// - Key releases are matched by physical key regardless of modifiers or layout changes.
+/// - Mouse Play, Cue, and Quantize act immediately on mouse down with the event's own timestamp.
+/// - Cue release (`Press::CueUp`) is emitted only when both the C key and the mouse Cue button are up.
+/// - After `focus_lost`, a still-held mouse Cue button is ignored until seen up.
+#[derive(Debug)]
+pub struct DeckInput<P> {
+    keys: PhysicalKeyTracker<P>,
+    key_cue_down: bool,
+    mouse_cue_down: bool,
+    mouse_cue_ignored_until_up: bool,
+}
+
+impl<P: Copy + Eq> Default for DeckInput<P> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<P: Copy + Eq> DeckInput<P> {
+    pub fn new() -> Self {
+        Self {
+            keys: PhysicalKeyTracker::new(),
+            key_cue_down: false,
+            mouse_cue_down: false,
+            mouse_cue_ignored_until_up: false,
+        }
+    }
+
+    pub fn quantize(&self) -> bool {
+        self.keys.quantize()
+    }
+
+    /// Processes a physical keyboard event immediately. Returns `(consumed, Option<Press>)`.
+    pub fn handle_key(
+        &mut self,
+        physical: P,
+        mapped: Option<Key>,
+        is_down: bool,
+        is_repeat: bool,
+        allow_press: bool,
+    ) -> (bool, Option<Press>) {
+        let (consumed, raw) = self.keys.handle_with_repeat(physical, mapped, is_down, is_repeat, allow_press);
+        let press = match raw {
+            Some(Press::CueDown) => {
+                let was_held = self.key_cue_down || self.mouse_cue_down;
+                self.key_cue_down = true;
+                if was_held { None } else { Some(Press::CueDown) }
+            }
+            Some(Press::CueUp) => {
+                self.key_cue_down = false;
+                if self.mouse_cue_down { None } else { Some(Press::CueUp) }
+            }
+            other => other,
+        };
+        (consumed, press)
+    }
+
+    /// Processes a logical key event (used by `--smoke` through the same state machine).
+    pub fn handle_logical_key(&mut self, key: Key, is_down: bool) -> Option<Press> {
+        let raw = self.keys.handle_logical(key, is_down);
+        match raw {
+            Some(Press::CueDown) => {
+                let was_held = self.key_cue_down || self.mouse_cue_down;
+                self.key_cue_down = true;
+                if was_held { None } else { Some(Press::CueDown) }
+            }
+            Some(Press::CueUp) => {
+                self.key_cue_down = false;
+                if self.mouse_cue_down { None } else { Some(Press::CueUp) }
+            }
+            other => other,
+        }
+    }
+
+    /// Processes an immediate left-mouse down or up event from winit.
+    /// Returns the press to send right now, if any.
+    pub fn handle_left_mouse(&mut self, is_down: bool, target: Option<MouseTarget>) -> Option<Press> {
+        if is_down {
+            match target {
+                Some(MouseTarget::Play) => Some(Press::Play),
+                Some(MouseTarget::Quantize) => Some(self.keys.toggle_quantize()),
+                Some(MouseTarget::Cue) => {
+                    if self.mouse_cue_ignored_until_up || self.mouse_cue_down {
+                        return None;
+                    }
+                    let was_held = self.key_cue_down || self.mouse_cue_down;
+                    self.mouse_cue_down = true;
+                    if was_held { None } else { Some(Press::CueDown) }
+                }
+                None => None,
+            }
+        } else {
+            self.mouse_cue_ignored_until_up = false;
+            if self.mouse_cue_down {
+                self.mouse_cue_down = false;
+                if self.key_cue_down { None } else { Some(Press::CueUp) }
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Releases any held keyboard or mouse Cue on focus loss. A still-held mouse Cue button stays ignored until up.
+    pub fn focus_lost(&mut self) -> Option<Press> {
+        let was_held = self.key_cue_down || self.mouse_cue_down;
+        let _ = self.keys.focus_lost();
+        self.key_cue_down = false;
+        if self.mouse_cue_down {
+            self.mouse_cue_down = false;
+            self.mouse_cue_ignored_until_up = true;
+        }
+        was_held.then_some(Press::CueUp)
+    }
+
+    /// Releases only keyboard keys when the owner clicks into a text field.
+    pub fn keyboard_focus_lost(&mut self) -> Option<Press> {
+        let _ = self.keys.focus_lost();
+        if self.key_cue_down {
+            self.key_cue_down = false;
+            if self.mouse_cue_down { None } else { Some(Press::CueUp) }
+        } else {
+            None
+        }
+    }
+}
+
 /// Tracks physical keys whose press was accepted so their release is never lost even if modifiers or layout change.
 #[derive(Debug)]
 pub struct PhysicalKeyTracker<P> {
@@ -316,11 +529,11 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
         Self { buttons: Buttons::new(), held: Vec::with_capacity(4) }
     }
 
-    /// Processes a physical key event.
-    /// Returns `(consumed, Option<Press>)`:
-    /// - A key-down is accepted only when `allow_press` is true and `mapped_key` is `Some`.
-    /// - A key-up for a previously accepted physical key is ALWAYS consumed and released, even when `allow_press` is false
-    ///   or `mapped_key` changed (e.g. Ctrl/Cmd/Alt pressed while holding Cue).
+    pub fn quantize(&self) -> bool {
+        self.buttons.quantize()
+    }
+
+    /// Processes a physical key event without OS repeat metadata (equivalent to `is_repeat = false`).
     pub fn handle(
         &mut self,
         physical: P,
@@ -328,7 +541,27 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
         is_down: bool,
         allow_press: bool,
     ) -> (bool, Option<Press>) {
+        self.handle_with_repeat(physical, mapped_key, is_down, false, allow_press)
+    }
+
+    /// Processes a physical key event.
+    /// - A repeat (`is_repeat = true`) is never a press, even if the key was held before focus returned.
+    /// - A key-down is accepted only when `allow_press` is true and `mapped_key` is `Some`.
+    /// - A key-up for a previously accepted physical key is always consumed and released, even when `allow_press` is
+    ///   false or `mapped_key` changed (e.g. Ctrl/Cmd/Alt pressed while holding Cue).
+    pub fn handle_with_repeat(
+        &mut self,
+        physical: P,
+        mapped_key: Option<Key>,
+        is_down: bool,
+        is_repeat: bool,
+        allow_press: bool,
+    ) -> (bool, Option<Press>) {
         if is_down {
+            if is_repeat {
+                let consumed = self.held.iter().any(|(p, _)| *p == physical) || (allow_press && mapped_key.is_some());
+                return (consumed, None);
+            }
             if !allow_press {
                 return (false, None);
             }
@@ -365,15 +598,16 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
     }
 }
 
-/// Tracks the on-screen mouse Cue button so both hold and quick single-frame taps emit CueDown + CueUp in order.
+/// Tracks the on-screen mouse Cue button when driven per frame.
+/// After `focus_lost`, ignores the button until it has been seen up.
 #[derive(Debug, Default)]
 pub struct MouseCueTracker {
     held: bool,
+    ignored_until_up: bool,
 }
 
 impl MouseCueTracker {
     /// Computes the ordered presses to emit for this UI frame.
-    /// `pressed_ts` and `released_ts` are the left-mouse timestamps captured in winit during this frame, if any.
     pub fn update(
         &mut self,
         is_down_now: bool,
@@ -382,6 +616,13 @@ impl MouseCueTracker {
         released_ts: Option<Nanos>,
         fallback_now: Nanos,
     ) -> Vec<(Press, Nanos)> {
+        if self.ignored_until_up {
+            if !is_down_now {
+                self.ignored_until_up = false;
+            }
+            return Vec::new();
+        }
+
         let mut out = Vec::new();
         let down_at = pressed_ts.unwrap_or(fallback_now);
         let up_at = released_ts.unwrap_or(fallback_now);
@@ -414,10 +655,11 @@ impl MouseCueTracker {
         out
     }
 
-    /// Releases a held mouse Cue button when the window loses focus.
+    /// Releases a held mouse Cue button when the window loses focus and ignores it until seen up.
     pub fn focus_lost(&mut self, when: Nanos) -> Option<(Press, Nanos)> {
         if self.held {
             self.held = false;
+            self.ignored_until_up = true;
             Some((Press::CueUp, when))
         } else {
             None
@@ -501,6 +743,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<StartupArgs,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deck_core::{CHUNK, SILENCE};
 
     #[test]
     fn format_time_handles_normal_and_edge_cases() {
@@ -588,25 +831,94 @@ mod tests {
     }
 
     #[test]
+    fn steady_beats_cover_past_underestimated_header_length() {
+        // Simulate raw AAC announcing 100,000 frames when real audio reaches 150,000 frames.
+        let (mut writer, track) = Track::new(48_000, Some(100_000));
+        writer.push(&vec![SILENCE; CHUNK]).unwrap();
+        let beats = steady_beats_for_track(BeatsFile { bpm: 120.0, first: 0.0 }, &track);
+        // Must still have beats well past the 100,000-frame estimate.
+        assert_eq!(beats.nearest(144_100.0, Some(150_000)), Some(144_000.0));
+    }
+
+    #[test]
+    fn counter_offsets_preserve_counts_across_rebind() {
+        let mut offsets = CounterOffsets::default();
+        let mut first = Report { late_blocks: 2, late_presses: 1, ..Default::default() };
+        first.status.missing = 128;
+        offsets.carry_over(&first);
+
+        let mut after = Report { late_blocks: 3, late_presses: 0, ..Default::default() };
+        after.status.missing = 64;
+        let combined = offsets.apply(after);
+        assert_eq!(combined.late_blocks, 5);
+        assert_eq!(combined.late_presses, 1);
+        assert_eq!(combined.status.missing, 192);
+    }
+
+    #[test]
+    fn deck_input_handles_repeats_modifiers_immediate_mouse_and_combined_cue() {
+        let mut input = DeckInput::new();
+
+        // Key repeat after focus returns is never a press.
+        let (consumed, press) = input.handle_key(8u32, Some(Key::C), true, true, true);
+        assert!(consumed && press.is_none());
+
+        // Mouse Play acts immediately on mouse down, never on mouse up.
+        assert!(matches!(input.handle_left_mouse(true, Some(MouseTarget::Play)), Some(Press::Play)));
+        assert!(input.handle_left_mouse(false, Some(MouseTarget::Play)).is_none());
+
+        // Holding C key and tapping mouse Cue does not release Cue until C comes up.
+        let (_, p) = input.handle_key(8u32, Some(Key::C), true, false, true);
+        assert!(matches!(p, Some(Press::CueDown)));
+        assert!(input.handle_left_mouse(true, Some(MouseTarget::Cue)).is_none());
+        assert!(input.handle_left_mouse(false, Some(MouseTarget::Cue)).is_none());
+        // Release C even while modifier is held and logical key changed.
+        let (consumed, p) = input.handle_key(8u32, None, false, false, false);
+        assert!(consumed && matches!(p, Some(Press::CueUp)));
+
+        // Reverse: holding mouse Cue and tapping C key does not release Cue until mouse comes up.
+        assert!(matches!(input.handle_left_mouse(true, Some(MouseTarget::Cue)), Some(Press::CueDown)));
+        assert!(input.handle_key(8u32, Some(Key::C), true, false, true).1.is_none());
+        assert!(input.handle_key(8u32, Some(Key::C), false, false, true).1.is_none());
+        assert!(matches!(input.handle_left_mouse(false, Some(MouseTarget::Cue)), Some(Press::CueUp)));
+
+        // Focus loss while mouse Cue is held releases once and ignores button until seen up.
+        assert!(matches!(input.handle_left_mouse(true, Some(MouseTarget::Cue)), Some(Press::CueDown)));
+        assert!(matches!(input.focus_lost(), Some(Press::CueUp)));
+        assert!(input.handle_left_mouse(true, Some(MouseTarget::Cue)).is_none());
+        assert!(input.handle_left_mouse(false, Some(MouseTarget::Cue)).is_none());
+        assert!(matches!(input.handle_left_mouse(true, Some(MouseTarget::Cue)), Some(Press::CueDown)));
+    }
+
+    #[test]
+    fn button_rects_hit_test_and_center() {
+        let rects = ButtonRects {
+            play: Some(Rect2 { min_x: 10.0, min_y: 20.0, max_x: 110.0, max_y: 56.0 }),
+            cue: Some(Rect2 { min_x: 120.0, min_y: 20.0, max_x: 220.0, max_y: 56.0 }),
+            quantize: Some(Rect2 { min_x: 230.0, min_y: 20.0, max_x: 350.0, max_y: 56.0 }),
+        };
+        assert_eq!(rects.hit_test(60.0, 38.0), Some(MouseTarget::Play));
+        assert_eq!(rects.hit_test(170.0, 38.0), Some(MouseTarget::Cue));
+        assert_eq!(rects.hit_test(290.0, 38.0), Some(MouseTarget::Quantize));
+        assert_eq!(rects.hit_test(0.0, 0.0), None);
+    }
+
+    #[test]
     fn physical_key_tracker_releases_cue_even_with_modifiers_or_changed_logical_key() {
         let mut tracker = PhysicalKeyTracker::new();
-        // Press C with physical id 8, no modifiers.
         let (consumed, press) = tracker.handle(8u32, Some(Key::C), true, true);
         assert!(consumed);
         assert!(matches!(press, Some(Press::CueDown)));
 
-        // Release physical id 8 while Cmd/Ctrl/Alt is held (allow_press=false, logical key changed to None).
         let (consumed, press) = tracker.handle(8u32, None, false, false);
         assert!(consumed);
         assert!(matches!(press, Some(Press::CueUp)));
 
-        // Pressing C while Cmd is held is ignored, and releasing it is also ignored.
         let (consumed, press) = tracker.handle(8u32, Some(Key::C), true, false);
         assert!(!consumed && press.is_none());
         let (consumed, press) = tracker.handle(8u32, Some(Key::C), false, false);
         assert!(!consumed && press.is_none());
 
-        // Focus loss releases held Cue and clears the physical key.
         let (_, press) = tracker.handle(8u32, Some(Key::C), true, true);
         assert!(matches!(press, Some(Press::CueDown)));
         assert!(matches!(tracker.focus_lost(), Some(Press::CueUp)));
@@ -615,33 +927,32 @@ mod tests {
     }
 
     #[test]
-    fn mouse_cue_tracker_handles_quick_tap_in_same_frame() {
+    fn mouse_cue_tracker_handles_quick_tap_and_focus_loss() {
         let mut cue = MouseCueTracker::default();
-        // Single-frame tap: down at 1000, up at 2000, both before frame draws at 3000.
         let events = cue.update(false, true, Some(1000), Some(2000), 3000);
         assert_eq!(events.len(), 2);
         assert!(matches!(events[0], (Press::CueDown, 1000)));
         assert!(matches!(events[1], (Press::CueUp, 2000)));
 
-        // Hold across frames.
         let events = cue.update(true, false, Some(4000), None, 4500);
         assert_eq!(events.len(), 1);
         assert!(matches!(events[0], (Press::CueDown, 4000)));
 
-        let events = cue.update(false, false, None, Some(5000), 5500);
+        assert!(matches!(cue.focus_lost(5000), Some((Press::CueUp, 5000))));
+        // Still down after focus loss: must not re-press until seen up.
+        assert!(cue.update(true, false, None, None, 5500).is_empty());
+        assert!(cue.update(false, false, None, Some(6000), 6000).is_empty());
+        // Fresh press after release works again.
+        let events = cue.update(true, false, Some(7000), None, 7000);
         assert_eq!(events.len(), 1);
-        assert!(matches!(events[0], (Press::CueUp, 5000)));
-
-        // Focus loss releases held mouse Cue.
-        let _ = cue.update(true, false, Some(6000), None, 6000);
-        assert!(matches!(cue.focus_lost(7000), Some((Press::CueUp, 7000))));
-        assert!(cue.focus_lost(7100).is_none());
+        assert!(matches!(events[0], (Press::CueDown, 7000)));
     }
 
     #[test]
     fn format_diagnostics_contains_all_required_fields() {
         let line = format_diagnostics(&DiagInfo {
             late_blocks: 2,
+            mac_overloads: 4,
             late_presses: 1,
             missing_frames: 64,
             slowest_ratio: 0.123,
@@ -654,7 +965,7 @@ mod tests {
             version: "try-1".into(),
             clock_probe: None,
         });
-        assert!(line.contains("late blocks: 2"));
+        assert!(line.contains("late blocks: 2 | Mac overloads: 4"));
         assert!(line.contains("late presses: 1"));
         assert!(line.contains("old keys: 3"));
         assert!(line.contains("sound missing: 64"));
@@ -730,6 +1041,7 @@ mod tests {
         report.status.missing = 42;
         let info = DiagInfo::from_report(&report, "Card".into(), 48_000, 128, "Mac".into(), "0.0.0".into());
         assert_eq!(info.late_blocks, 3);
+        assert_eq!(info.mac_overloads, 0);
         assert_eq!(info.late_presses, 1);
         assert_eq!(info.missing_frames, 42);
         assert!((info.delay_seconds - 0.011).abs() < 1e-9);
