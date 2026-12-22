@@ -78,7 +78,8 @@ pub(crate) struct HandMode {
     /// Preserves the last actual start (`start_at`, `start_pos`) across hand mode for rule 10 `pause_position_at`.
     pub orig_start_at: Option<u64>,
     pub orig_start_pos: f64,
-    /// Before this output frame, the starting point is what was heard (rule 10). From the touch on, the hand moves the track.
+    /// Before this output frame, 2 ms after the last start, the starting point is what was heard (rule 10). That holds also
+    /// when the hand came earlier, and when the deck was paused under it. 0 without such a start.
     pub start_heard_at: u64,
     /// True while silent in an undecoded hole.
     pub in_hole: bool,
@@ -504,7 +505,7 @@ impl Engine {
                         None,
                         orig_at,
                         head.line.start_pos,
-                        head.start_heard_at.min(now),
+                        head.start_heard_at,
                         None,
                     )
                 }
@@ -614,7 +615,7 @@ impl Engine {
                         kept_rise,
                         orig_at,
                         head.line.start_pos,
-                        head.start_heard_at.min(now),
+                        head.start_heard_at,
                         fade_out,
                     )
                 }
@@ -1063,8 +1064,7 @@ impl Engine {
 
         let on = self.path.is_on();
         let heard_pos_raw = || -> f64 {
-            if matches!(self.state, State::Playing | State::Previewing)
-                && let Some(hm) = self.hand_mode
+            if let Some(hm) = self.hand_mode
                 && heard < hm.start_heard_at
             {
                 return hm.orig_start_pos;
@@ -2083,6 +2083,60 @@ mod tests {
         deck.render(&mut out4);
         assert_eq!(deck.status().state, State::Paused);
         assert_eq!(deck.status().position, data.len() as f64);
+    }
+
+    /// Rules 10, 66 and 67: what was heard before the end of the 2 ms of a start is the starting point, also when a hand
+    /// came during them and has already moved the track.
+    #[test]
+    fn what_was_heard_in_the_2_ms_of_a_start_is_the_starting_point_under_a_hand_too() {
+        let data = low_notes_track(48_000, 2.0);
+        // The deck is let go at 5000 and starts there at output frame 10,000. The hand comes at 10,030.
+        let started = |gone: f64| {
+            let mut deck = Engine::new(48_000);
+            deck.set_wheel(Wheel { gap: 1.0, smooth: 0.0 });
+            deck.press(stamp(0, 0, Press::Load(loaded_frames(48_000, &data, Beats::default())))).unwrap();
+            deck.press(stamp(0, 0, Press::LoopIn)).unwrap();
+            deck.hand(Hand { touch: 1, at: 0, gone: 5000.0 / 48_000.0, on: false }).unwrap();
+            deck.press(stamp(10_000, 10_000, Press::Play)).unwrap();
+            deck.hand(Hand { touch: 2, at: 10_030, gone: 0.0, on: true }).unwrap();
+            deck.hand(Hand { touch: 2, at: 10_040, gone, on: true }).unwrap();
+            deck
+        };
+        for gone in [0.0, 0.2, -0.05] {
+            for heard in [10_000, 10_050, 10_095, 10_096, 10_150] {
+                let mut deck = started(gone);
+                deck.render(&mut vec![SILENCE; heard as usize]);
+                let moved = deck.status().position;
+                assert!(gone == 0.0 || heard < 10_090 || (moved - 5000.0).abs() > 200.0, "{moved}");
+                let place = if heard < 10_096 { 5000 } else { round_pause_pos(moved, None) };
+                let label = format!("the hand moves {gone}, heard at {heard}");
+
+                for paused in [false, true] {
+                    let run = |press: Press| {
+                        let mut deck = started(gone);
+                        if paused {
+                            deck.press(stamp(10_160, 10_160, Press::Play)).unwrap();
+                        }
+                        deck.press(stamp(10_200, heard, press)).unwrap();
+                        deck.render(&mut [SILENCE; 10_201]);
+                        deck.status()
+                    };
+                    assert_eq!(run(Press::CueDown).cue, place, "{label}, paused {paused}");
+                    assert_eq!(run(Press::LoopIn).mark, Some(place), "{label}, paused {paused}");
+                    let end = run(Press::LoopOut).looping.map(|lp| lp.end());
+                    assert_eq!(end, Some(place as f64), "{label}, paused {paused}");
+                }
+                // Pause after the release, while the track still follows the hand and later.
+                for at in [10_210, 12_000] {
+                    let mut deck = started(gone);
+                    deck.hand(Hand { touch: 2, at: 10_200, gone, on: false }).unwrap();
+                    deck.press(stamp(at, heard, Press::Play)).unwrap();
+                    deck.render(&mut vec![SILENCE; at as usize + 1]);
+                    let status = deck.status();
+                    assert_eq!((status.state, status.position), (State::Paused, place as f64), "{label}, at {at}");
+                }
+            }
+        }
     }
 
     #[test]
