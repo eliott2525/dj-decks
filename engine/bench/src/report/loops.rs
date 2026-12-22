@@ -4,10 +4,13 @@
 use super::rates::{Complex, bessel_i0, fft_in_place};
 use super::real::{RESAMPLE_SOUND_TOL, RealMeasurement, cubic4, format_db, loaded_track, pair_label};
 use super::{BEAT_LIMIT_MS, CLICK_LIMIT_DB, LEVEL_LIMIT_DB, POSITION_LIMIT_FRAMES, RATE, SHAPE_LIMIT_DB, soft_start};
-use crate::measure;
+use crate::measure::{self, smooth};
 use crate::run::{Blocks, Script, run};
 use crate::tracks;
-use deck_core::{Beats, Deck, Frame, LOOP_MS, Loaded, Loop, Press, SILENCE, START_MS, STOP_MS, State, Track, frames_in};
+use deck_core::{
+    Beats, Deck, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, SILENCE, START_MS, STOP_MS, State, Track,
+    frames_in,
+};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
@@ -41,6 +44,22 @@ fn blend_len(lp: Loop, file_rate: u32, card_rate: u32) -> u64 {
     let full = LOOP_MS * f64::from(card_rate) / 1000.0;
     let half_loop = 0.5 * lp.length * f64::from(card_rate) / f64::from(file_rate.max(1));
     full.min(half_loop).floor().max(1.0) as u64
+}
+
+fn short_blend_min(card_rate: u32) -> u64 {
+    (LOOP_SHORT_MS * f64::from(card_rate) / 1000.0).floor().max(1.0) as u64
+}
+
+/// First blend window `(start, end)` for lap 1 given `out_at` and jump frame `j1` (rule 31).
+fn first_blend_window(out_at: u64, j1: u64, blen: u64, card_rate: u32) -> (u64, u64) {
+    let sched_start = j1.saturating_sub(blen);
+    if out_at <= sched_start {
+        (sched_start, j1)
+    } else if out_at < j1 && j1 - out_at >= short_blend_min(card_rate) {
+        (out_at, j1)
+    } else {
+        (out_at, out_at + blen)
+    }
 }
 
 /// Evaluates `track` at continuous frame `int_pos + frac` using 4-point Lagrange cubic interpolation.
@@ -94,8 +113,8 @@ fn check_places_laps(make: &dyn Fn(u32) -> Box<dyn Deck>, case: &PlacesLapCase) 
     let mut wrong = 0_u64;
     // Check steady frames on lap 0 up to the first blend, then laps 1..=LAPS outside every blend.
     let j1 = lap_jump_frame(origin, 0, case.lp, 1, rate, rate);
-    let lap0_end = j1.saturating_sub(blen);
-    for out_idx in origin..lap0_end {
+    let (b1_start, b1_end) = first_blend_window(case.loop_out_at, j1, blen, rate);
+    for out_idx in origin..b1_start {
         let want = case.frames[(out_idx - origin) as usize];
         let got = rec.sound[out_idx as usize];
         if got[0].to_bits() != want[0].to_bits() || got[1].to_bits() != want[1].to_bits() {
@@ -105,8 +124,9 @@ fn check_places_laps(make: &dyn Fn(u32) -> Box<dyn Deck>, case: &PlacesLapCase) 
     for lap in 1..=LAPS {
         let j = lap_jump_frame(origin, 0, case.lp, lap, rate, rate);
         let next_j = lap_jump_frame(origin, 0, case.lp, lap + 1, rate, rate);
+        let steady_start = if lap == 1 { b1_end } else { j };
         let steady_end = next_j.saturating_sub(blen);
-        for out_idx in j..steady_end {
+        for out_idx in steady_start..steady_end {
             let track_idx = (case.lp.start + (out_idx - j)) as usize;
             let want = case.frames[track_idx];
             let got = rec.sound[out_idx as usize];
@@ -126,7 +146,8 @@ fn check_places_laps(make: &dyn Fn(u32) -> Box<dyn Deck>, case: &PlacesLapCase) 
         None => f64::INFINITY,
     };
 
-    let still_playing = rec.blocks.last().is_some_and(|b| b.status.state == State::Playing && b.status.looping.is_some());
+    let still_playing =
+        rec.blocks.last().is_some_and(|b| b.status.state == State::Playing && b.status.looping.is_some());
     (wrong, drift, still_playing)
 }
 
@@ -157,7 +178,7 @@ fn check_cross_rate_laps(
     let origin = play_at + s;
     let loop_in_at = origin + (b1 / ratio).round() as u64;
     let j1 = lap_jump_frame(origin, 0, lp, 1, file_rate, card_rate);
-    let loop_out_at = j1 - frames_in(80.0, card_rate);
+    let loop_out_at = j1 - frames_in(LOOP_MS + 40.0, card_rate);
     let j_after = lap_jump_frame(origin, 0, lp, LAPS + 1, file_rate, card_rate);
     let total = j_after + 64;
 
@@ -196,7 +217,8 @@ fn check_cross_rate_laps(
             }
         }
     }
-    let still_playing = rec.blocks.last().is_some_and(|b| b.status.state == State::Playing && b.status.looping.is_some());
+    let still_playing =
+        rec.blocks.last().is_some_and(|b| b.status.state == State::Playing && b.status.looping.is_some());
 
     // Measure drift after 100 laps directly from a kick sitting cleanly inside the loop (100 ms past `lp.start`).
     let kick_offset_file = 0.100 * f64::from(file_rate);
@@ -391,9 +413,9 @@ pub(super) fn measure_loop_laps(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeas
     let b2 = beats_127.places()[2];
     let lp_127 = Loop { start: (b1 + 0.5).floor() as u64, length: b2 - b1 };
 
-    let places_end = tracks::places(0, 10_000);
-    let beats_end = Beats::new([0.0, 5_000.0, 10_000.0]);
-    let lp_end = Loop { start: 5_000, length: 5_000.0 };
+    let places_end = tracks::places(0, 16_000);
+    let beats_end = Beats::new([0.0, 8_000.0, 16_000.0]);
+    let lp_end = Loop { start: 8_000, length: 8_000.0 };
 
     let cases = [
         PlacesLapCase {
@@ -403,7 +425,7 @@ pub(super) fn measure_loop_laps(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeas
             quantize: true,
             play_at: 100,
             loop_in_at: 100 + s + b1.round() as u64,
-            loop_out_at: 100 + s + lp_127.start + lp_127.behind(1) - frames_in(80.0, rate),
+            loop_out_at: 100 + s + lp_127.start + lp_127.behind(1) - frames_in(LOOP_MS + 40.0, rate),
             lp: lp_127,
         },
         PlacesLapCase {
@@ -432,8 +454,8 @@ pub(super) fn measure_loop_laps(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeas
             beats: beats_end,
             quantize: true,
             play_at: 100,
-            loop_in_at: 100 + s + 5_000,
-            loop_out_at: 100 + s + 8_200,
+            loop_in_at: 100 + s + 8_000,
+            loop_out_at: 100 + s + 13_000,
             lp: lp_end,
         },
     ];
@@ -473,7 +495,7 @@ pub(super) fn measure_loop_laps(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeas
             .press(0, Press::Quantize(true))
             .press(100, Press::Play)
             .press(origin + b1.round() as u64, Press::LoopIn)
-            .press(origin + lp_127.start + lp_127.behind(1) - frames_in(80.0, rate), Press::LoopOut);
+            .press(origin + lp_127.start + lp_127.behind(1) - frames_in(LOOP_MS + 40.0, rate), Press::LoopOut);
         let mut d_a = make(rate);
         let mut d_b = make(rate);
         let rec_a = run(d_a.as_mut(), &script, &Blocks::Same(BLOCK));
@@ -688,10 +710,12 @@ pub(super) fn measure_loop_clicks_and_thump(make: &dyn Fn(u32) -> Box<dyn Deck>)
         let mut scenarios: Vec<(&'static str, Script, usize, bool)> = Vec::new();
         let wait = ms(8.0);
 
-        // 1. Out early (-100 ms), slightly early (-5 ms, inside 10 ms blend), on time (0 wait & 8 ms wait).
+        // 1. Out early (before J - B), shortened blend (between J - B and J - LOOP_SHORT_MS),
+        //    near jump (< LOOP_SHORT_MS), and on time (0 wait & 8 ms wait).
         for (lbl, b_start, b_end, delta_ms, press_wait, blk) in [
-            ("early", 1_usize, 2_usize, -100.0_f64, wait, BLOCK),
-            ("early -5ms", 2, 3, -5.0, 0, BLOCK),
+            ("early", 1_usize, 2_usize, -(LOOP_MS + 60.0), wait, BLOCK),
+            ("short -15ms", 2, 3, -(LOOP_SHORT_MS + 10.0), 0, BLOCK),
+            ("near -2ms", 2, 3, -2.0, 0, BLOCK),
             ("on time 0w", 3, 4, 0.0, 0, BLOCK),
             ("on time", 4, 5, 0.0, wait, BLOCK),
             ("on time 128", 4, 5, 0.0, wait, 128),
@@ -762,23 +786,23 @@ pub(super) fn measure_loop_clicks_and_thump(make: &dyn Fn(u32) -> Box<dyn Deck>)
                     .press_heard(in_heard, in_heard, Press::LoopIn)
                     .press_heard(out_heard, out_heard, Press::LoopOut)
                     .press_heard(exit_at, exit_heard, Press::LoopExit);
-                cursor = exit_at + ms(80.0);
+                cursor = exit_at + ms(LOOP_MS + 80.0);
             }
             script.frames = cursor + ms(120.0);
             scenarios.push(("exit +/-15ms", script.clone(), BLOCK, true));
             scenarios.push(("exit 128", script, 128, true));
         }
 
-        // 4. Pause and Cue during a blend (scheduled blend, late-Out blend, and resume).
+        // 4. Pause and Cue during a blend (scheduled blend, shortened blend, and resume).
         {
             let play_at = ms(20.0);
             let origin = play_at + s;
             let b1 = beat_out(1, origin);
             let b2 = beat_out(2, origin);
-            let pause_in_blend = b2 - ms(5.0);
+            let pause_in_blend = b2 - ms(LOOP_MS * 0.5);
             let resume1 = pause_in_blend + f + ms(40.0);
-            // After pausing at `pause_in_blend` (5 ms before end), Play resumes 5 ms before end, so a blend runs right away.
-            let cue_in_blend = resume1 + s + ms(2.0);
+            // After pausing halfway through the blend, Play resumes inside the shortened-blend window.
+            let cue_in_blend = resume1 + s + ms(5.0);
             let resume2 = cue_in_blend + f + ms(40.0);
             let total = resume2 + s + ms(550.0);
             let script = Script::new(total)
@@ -786,7 +810,7 @@ pub(super) fn measure_loop_clicks_and_thump(make: &dyn Fn(u32) -> Box<dyn Deck>)
                 .press(0, Press::Quantize(true))
                 .press(play_at, Press::Play)
                 .press(b1, Press::LoopIn)
-                .press(b2 - ms(80.0), Press::LoopOut)
+                .press(b2 - ms(LOOP_MS + 60.0), Press::LoopOut)
                 .press_heard(pause_in_blend, pause_in_blend - ms(3.0), Press::Play)
                 .press(resume1, Press::Play)
                 .press(cue_in_blend, Press::CueDown)
@@ -807,7 +831,7 @@ pub(super) fn measure_loop_clicks_and_thump(make: &dyn Fn(u32) -> Box<dyn Deck>)
                 .press(play_at, Press::Play)
                 .press(in_at, Press::LoopIn)
                 .press(out_at, Press::LoopOut);
-            scenarios.push(("20ms loop", script, BLOCK, true));
+            scenarios.push(("20ms loop", script, BLOCK, false));
         }
 
         let start_margin = ms(170.0) as usize;
@@ -928,8 +952,10 @@ pub(super) fn measure_loop_bass(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeas
             saw_loop = true;
         }
 
-        let scan_lo = j2.saturating_sub(1_600) as usize;
-        let scan_hi = ((j2 + 1_600) as usize).min(rec.sound.len());
+        let lp = Loop { start, length: loop_len as f64 };
+        let blen = blend_len(lp, rate, rate);
+        let scan_lo = j2.saturating_sub(blen + PERIOD as u64) as usize;
+        let scan_hi = ((j2 + PERIOD as u64) as usize).min(rec.sound.len());
         let mut phase_dev = 0.0_f64;
         for ch in 0..2 {
             let mut sum_sq = 0.0_f64;
@@ -963,16 +989,8 @@ pub(super) fn measure_loop_bass(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeas
     }
 
     let ok = saw_loop && best_signed.is_finite() && worst_signed.is_finite();
-    let display = if !saw_loop {
-        "no loop".to_string()
-    } else {
-        format!("{best_signed:+.1}/{worst_signed:+.1} dB")
-    };
-    let note = if !saw_loop {
-        "deck did not loop".to_string()
-    } else {
-        format!("55Hz {best_deg}deg / {worst_deg}deg")
-    };
+    let display = if !saw_loop { "no loop".to_string() } else { format!("{best_signed:+.1}/{worst_signed:+.1} dB") };
+    let note = if !saw_loop { "deck did not loop".to_string() } else { format!("55Hz {best_deg}deg / {worst_deg}deg") };
 
     RealMeasurement {
         key: "loop_bass_db",
@@ -1045,40 +1063,42 @@ pub(super) fn measure_loop_beat(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<Real
         let wait = ms(8.0);
 
         // Track A: 120 BPM (0.5 s beat), kick on start (0.5 s) and mid (1.0 s), SILENCE at loop end (1.5 s).
-        // Any blend that runs past `J` eats the attack of the return kicks.
+        // Any blend that runs past `J` eats the attack of the return kicks; also checks rule 31's shortened blend.
         {
             let kick_at = [0.5 * r_file, 1.0 * r_file];
             let frames = tracks::kicks(file_rate, file_rate as usize * 3, &kick_at);
             let beats = Beats::steady(120.0, 0.5, file_rate, frames.len() as u64);
             let track = Track::from_frames(file_rate, &frames);
 
-            let play_at = 200_u64;
-            let origin = play_at + s;
-            let in_at = origin + ms(500.0);
-            let out_heard = origin + ms(1_380.0);
-            let total = origin + ms(4_900.0);
-            let script = Script::new(total)
-                .press(0, Press::Load(loaded_with_beats(track, beats)))
-                .press(0, Press::Quantize(true))
-                .press(play_at, Press::Play)
-                .press(in_at, Press::LoopIn)
-                .press_heard(out_heard + wait, out_heard, Press::LoopOut);
+            for (albl, lead_ms) in [("early attack", LOOP_MS + 80.0), ("short attack", LOOP_SHORT_MS + 10.0)] {
+                let play_at = 200_u64;
+                let origin = play_at + s;
+                let in_at = origin + ms(500.0);
+                let out_at = origin + ms(1_500.0 - lead_ms);
+                let total = origin + ms(4_900.0);
+                let script = Script::new(total)
+                    .press(0, Press::Load(loaded_with_beats(track.clone(), beats.clone())))
+                    .press(0, Press::Quantize(true))
+                    .press(play_at, Press::Play)
+                    .press(in_at, Press::LoopIn)
+                    .press(out_at, Press::LoopOut);
 
-            let mut deck = make(card_rate);
-            let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
-            let found = measure::kicks(&rec.sound, card_rate, 1.0);
-            // 9 kicks: 0.5, 1.0 (lap 0), 1.5, 2.0 (1st return), 2.5, 3.0, 3.5, 4.0, 4.5 (later returns).
-            let expected: Vec<f64> = (1..=9).map(|i| origin as f64 + i as f64 * 0.5 * r_card).collect();
-            if found.len() != expected.len() {
-                first.mark_missed(format!("{tag} attack missed {}/{}", found.len(), expected.len()));
-                later.mark_missed(format!("{tag} attack missed {}/{}", found.len(), expected.len()));
-            } else {
-                let lbl = format!("{tag} early attack");
-                for i in 2..4 {
-                    first.record(found[i], expected[i], card_rate, &lbl);
-                }
-                for i in 4..expected.len() {
-                    later.record(found[i], expected[i], card_rate, &lbl);
+                let mut deck = make(card_rate);
+                let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
+                let found = measure::kicks(&rec.sound, card_rate, 1.0);
+                // 9 kicks: 0.5, 1.0 (lap 0), 1.5, 2.0 (1st return), 2.5, 3.0, 3.5, 4.0, 4.5 (later returns).
+                let expected: Vec<f64> = (1..=9).map(|i| origin as f64 + i as f64 * 0.5 * r_card).collect();
+                if found.len() != expected.len() {
+                    first.mark_missed(format!("{tag} {albl} {}/{}", found.len(), expected.len()));
+                    later.mark_missed(format!("{tag} {albl} {}/{}", found.len(), expected.len()));
+                } else {
+                    let lbl = format!("{tag} {albl}");
+                    for i in 2..4 {
+                        first.record(found[i], expected[i], card_rate, &lbl);
+                    }
+                    for i in 4..expected.len() {
+                        later.record(found[i], expected[i], card_rate, &lbl);
+                    }
                 }
             }
         }
@@ -1090,8 +1110,9 @@ pub(super) fn measure_loop_beat(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<Real
             let beats = Beats::steady(120.0, 0.5, file_rate, frames.len() as u64);
             let track = Track::from_frames(file_rate, &frames);
 
-            let presses: [(&str, f64, u64); 7] = [
-                ("early", -120.0, wait),
+            let presses: [(&str, f64, u64); 8] = [
+                ("early", -(LOOP_MS + 80.0), wait),
+                ("short", -(LOOP_SHORT_MS + 10.0), 0),
                 ("on time", 0.0, wait),
                 ("+1ms", 1.0, wait),
                 ("+20ms", 20.0, wait),
@@ -1153,14 +1174,14 @@ pub(super) fn measure_loop_beat(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<Real
         let b0 = beats.places()[0];
         let b2 = beats.places()[2];
 
-        for (plbl, delta_ms) in [("127 early", -100.0_f64), ("127 +200ms", 200.0)] {
+        for (plbl, delta_ms) in [("127 early", -(LOOP_MS + 60.0)), ("127 +200ms", 200.0)] {
             let play_at = 200_u64;
             let origin = play_at + s;
             let in_heard = origin + (b0 / ratio).round() as u64;
             let end_out = origin + (b2 / ratio).round() as u64;
             let out_heard = (end_out as i64 + (delta_ms * r_card / 1000.0).round() as i64) as u64;
             let wait = ms(8.0);
-            let total = origin + ((first_sec + 8.0 * beat_sec + 0.35) * r_card).ceil() as u64;
+            let total = origin + ((first_sec + 7.0 * beat_sec + 0.35) * r_card).ceil() as u64;
             let script = Script::new(total)
                 .press(0, Press::Load(loaded_with_beats(track.clone(), beats.clone())))
                 .press(0, Press::Quantize(true))
@@ -1171,7 +1192,8 @@ pub(super) fn measure_loop_beat(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<Real
             let mut deck = make(card_rate);
             let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
             let found = measure::kicks(&rec.sound, card_rate, 1.0);
-            let expected: Vec<f64> = (0..8).map(|i| origin as f64 + (first_sec + i as f64 * beat_sec) * r_card).collect();
+            let expected: Vec<f64> =
+                (0..8).map(|i| origin as f64 + (first_sec + i as f64 * beat_sec) * r_card).collect();
             let lbl = format!("{tag} {plbl}");
             if found.len() != expected.len() {
                 first.mark_missed(format!("{lbl} missed {}/{}", found.len(), expected.len()));
@@ -1309,10 +1331,10 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
         let lp = Loop { start: 22_050, length: 22_050.0 };
         let blen = blend_len(lp, rate, rate);
         let in_at = origin + 22_050;
-        let out_at = origin + 38_000; // early (6_100 frames before J1 = origin + 44_100)
         let j1 = origin + 44_100;
         let j2 = origin + 66_150;
         let j3 = origin + 88_200;
+        let out_at = j1 - ms(LOOP_MS + 60.0);
         let total = j3 + 4_000;
 
         let script = Script::new(total)
@@ -1374,8 +1396,6 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
         }
 
         // Exact single-frame check across J1-1 and J1 to verify jump happens on frame J1 itself (rule 32).
-        let mut d1 = make(rate);
-        let rec1 = run(d1.as_mut(), &Script { frames: j1 + 4, ..script }, &Blocks::Cycle(vec![256, 1]));
         let mut d_exact = make(rate);
         let exact_blocks = Blocks::Cycle(vec![(j1 - 1) as usize, 1, 1, 2]);
         let rec_exact = run(
@@ -1397,7 +1417,6 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
             },
             &exact_blocks,
         );
-        let _ = rec1;
         // Block 0 ends at frame J1 - 1 (last frame of blend -> position = end - 1 = 44_099).
         // Block 1 ends at frame J1 (first frame of lap 1 -> position = start = 22_050).
         let pos_before = rec_exact.blocks[0].status.position;
@@ -1409,15 +1428,16 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
         }
     }
 
-    // B: Slightly late Out (at = J1 - 4 ms, inside blend): rule 32 stays on old lap before J1, switches at J1.
-    {
+    // B: Rule 31 shortened blend (-15 ms, >= LOOP_SHORT_MS -> ends at J1) and near jump (-2 ms, < LOOP_SHORT_MS -> full B).
+    for (lbl, lead_ms, shortened) in [("out -15ms short", LOOP_SHORT_MS + 10.0, true), ("out -2ms full", 2.0, false)] {
         let play_at = 100_u64;
         let origin = play_at + s;
         let in_at = origin + 22_050;
         let j1 = origin + 44_100;
-        let out_at = j1 - ms(4.0);
-        let blen = ms(LOOP_MS);
-        let total = j1 + blen + 1_000;
+        let out_at = j1 - ms(lead_ms);
+        let blen = blend_len(Loop { start: 22_050, length: 22_050.0 }, rate, rate);
+        let blend_end = if shortened { j1 } else { out_at + blen };
+        let total = blend_end + 1_000;
         let script = Script::new(total)
             .press(0, Press::Load(loaded_with_beats(places_track.clone(), beats_120.clone())))
             .press(0, Press::Quantize(true))
@@ -1435,11 +1455,11 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
                 continue;
             }
             let expected = if now < j1 { (now - origin) as f64 } else { (now - origin - 22_050) as f64 };
-            record_err((b.status.position - expected).abs(), "out -4ms blend");
-            if now >= out_at + blen {
+            record_err((b.status.position - expected).abs(), lbl);
+            if now >= blend_end {
                 match tracks::place(rec.sound[now as usize]) {
-                    Some(heard) => record_err((b.status.position - heard as f64).abs(), "out -4ms after"),
-                    None => record_err(f64::INFINITY, "out -4ms bad sound"),
+                    Some(heard) => record_err((b.status.position - heard as f64).abs(), lbl),
+                    None => record_err(f64::INFINITY, lbl),
                 }
             }
         }
@@ -1453,7 +1473,7 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
         let j1 = origin + 44_100;
         let out_heard = j1 + ms(60.0);
         let out_at = out_heard + ms(8.0);
-        let blen = ms(LOOP_MS);
+        let blen = blend_len(Loop { start: 22_050, length: 22_050.0 }, rate, rate);
         let total = out_at + blen + 2_000;
         let script = Script::new(total)
             .press(0, Press::Load(loaded_with_beats(places_track.clone(), beats_120.clone())))
@@ -1488,10 +1508,10 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
         let origin = play_at + s;
         let in_at = origin + 22_050;
         let j1 = origin + 44_100;
-        let out_at = j1 - ms(80.0);
+        let out_at = j1 - ms(LOOP_MS + 60.0);
         let exit_heard = j1 - ms(5.0);
         let exit_at = j1 + ms(3.0);
-        let blen = ms(LOOP_MS);
+        let blen = blend_len(Loop { start: 22_050, length: 22_050.0 }, rate, rate);
         let total = exit_at + blen + 2_000;
         let script = Script::new(total)
             .press(0, Press::Load(loaded_with_beats(places_track.clone(), beats_120.clone())))
@@ -1530,7 +1550,7 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
         let origin = play_at + s;
         let in_at = origin + 22_050;
         let j1 = origin + 44_100;
-        let out_at = j1 - ms(80.0);
+        let out_at = j1 - ms(LOOP_MS + 60.0);
         let pause_heard = j1 - 100;
         let pause_at = j1 + 200;
         let resume_at = pause_at + f + 500;
@@ -1586,7 +1606,7 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
         let in_at = origin + msc(500.0);
         let j1 = origin + msc(1_500.0);
         let j2 = origin + msc(2_500.0);
-        let out_at = j1 - msc(100.0);
+        let out_at = j1 - msc(LOOP_MS + 60.0);
         let total = origin + msc(3_300.0);
         let script = Script::new(total)
             .press(0, Press::Load(loaded_with_beats(track, beats)))
@@ -1620,12 +1640,10 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
             } else {
                 2
             };
-            let anchor = found
-                .iter()
-                .zip(&kick_track_pos)
-                .zip(&kick_lap)
-                .filter(|((_, _), l)| **l == lap)
-                .min_by(|((ka, _), _), ((kb, _), _)| (ka.at - now as f64).abs().total_cmp(&(kb.at - now as f64).abs()));
+            let anchor =
+                found.iter().zip(&kick_track_pos).zip(&kick_lap).filter(|((_, _), l)| **l == lap).min_by(
+                    |((ka, _), _), ((kb, _), _)| (ka.at - now as f64).abs().total_cmp(&(kb.at - now as f64).abs()),
+                );
             if let Some(((k, &kf), _)) = anchor {
                 let heard_pos = kf + (now as f64 - k.at) * ratio;
                 record_err((b.status.position - heard_pos).abs(), &tag);
@@ -1658,5 +1676,147 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
         time_dependent: false,
         note,
         baseline_values: if worst_err.is_finite() { vec![("loop_pos_frames", worst_err)] } else { Vec::new() },
+    }
+}
+
+/// Roughness score from `measure::smooth` on the worst lap of a real loop at 44.1 kHz
+/// (8 laps of `low_notes` at 127 BPM plus out-of-phase 55.125 Hz bass, both channels). For information.
+pub(super) fn measure_loop_smooth(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
+    let rate = RATE;
+    let s = frames_in(START_MS, rate);
+    let ms = |t: f64| frames_in(t, rate);
+    // Keep > 40 ms clear on both sides of the blend so `measure::smooth`'s 46 ms windows see the full join.
+    let pre = ms(LOOP_MS + 60.0) as usize;
+    let post = ms(80.0) as usize;
+
+    let mut worst_score = f64::NEG_INFINITY;
+    let mut worst_where = String::new();
+    let mut saw_loop = false;
+
+    let eval_join = |track: &[Frame],
+                     joined: &[Frame],
+                     jump_out: usize,
+                     old_at_jump: usize,
+                     new_at_jump: usize,
+                     worst_score: &mut f64,
+                     worst_where: &mut String,
+                     label: &str| {
+        if jump_out < pre || jump_out + post > joined.len() || old_at_jump < pre || new_at_jump < pre {
+            return;
+        }
+        if old_at_jump + post > track.len() || new_at_jump + post > track.len() {
+            return;
+        }
+        for ch in 0..2 {
+            let old: Vec<f32> = track[old_at_jump - pre..old_at_jump + post].iter().map(|f| f[ch]).collect();
+            let new: Vec<f32> = track[new_at_jump - pre..new_at_jump + post].iter().map(|f| f[ch]).collect();
+            let mix: Vec<f32> = joined[jump_out - pre..jump_out + post].iter().map(|f| f[ch]).collect();
+            let change = smooth::Reference::new(&old, &new).compare(&mix);
+            let sc = change.score();
+            if sc.is_nan() || sc > *worst_score || worst_where.is_empty() {
+                *worst_score = sc;
+                *worst_where = format!("{label} (+{:.1}dB L{:.1})", change.added, change.level);
+            }
+        }
+    };
+
+    // 1. 8 laps of `low_notes` at 127 BPM (fractional length, non-harmonic phases).
+    {
+        let mut low = tracks::low_notes(rate, rate as usize * 3);
+        soft_start(&mut low, (rate / 10) as usize);
+        let beats = Beats::steady(127.0, 0.503, rate, low.len() as u64);
+        let b1 = beats.places()[1];
+        let b2 = beats.places()[2];
+        let lp = Loop { start: (b1 + 0.5).floor() as u64, length: b2 - b1 };
+        let track = Track::from_frames(rate, &low);
+
+        let play_at = 100_u64;
+        let origin = play_at + s;
+        let j1 = lap_jump_frame(origin, 0, lp, 1, rate, rate);
+        let j_end = lap_jump_frame(origin, 0, lp, 9, rate, rate);
+        let script = Script::new(j_end + post as u64)
+            .press(0, Press::Load(loaded_with_beats(track, beats)))
+            .press(0, Press::Quantize(true))
+            .press(play_at, Press::Play)
+            .press(origin + b1.round() as u64, Press::LoopIn)
+            .press(j1 - ms(LOOP_MS + 40.0), Press::LoopOut);
+
+        let mut deck = make(rate);
+        let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
+        if rec.blocks.iter().any(|b| b.status.looping.is_some()) {
+            saw_loop = true;
+        }
+        for lap in 1..=8_u64 {
+            let j = lap_jump_frame(origin, 0, lp, lap, rate, rate) as usize;
+            let lap_len = (lp.behind(lap) - lp.behind(lap - 1)) as usize;
+            let start = lp.start as usize;
+            eval_join(
+                &low,
+                &rec.sound,
+                j,
+                start + lap_len,
+                start,
+                &mut worst_score,
+                &mut worst_where,
+                &format!("low lap {lap}"),
+            );
+        }
+    }
+
+    // 2. Out-of-phase 55.125 Hz bass (the lab's benchmark: ~4.8 for 40 ms, ~6.7 for 10 ms, ~14.8 for hard cut).
+    {
+        let bass = tracks::note(rate, rate as usize * 3, 55.125, 0.9);
+        let track = Track::from_frames(rate, &bass);
+        let start = 10_000_u64;
+        let loop_len = 22_000_u64; // 27.5 periods of 55.125 Hz -> exact 180 deg opposite phase
+        let play_at = 100_u64;
+        let origin = play_at + s;
+        let in_at = origin + start;
+        let out_at = in_at + loop_len;
+        let j2 = out_at + loop_len;
+        let script = Script::new(j2 + post as u64 + 256)
+            .press(0, Press::Load(loaded_track(track)))
+            .press(play_at, Press::Play)
+            .press(in_at, Press::LoopIn)
+            .press(out_at, Press::LoopOut);
+
+        let mut deck = make(rate);
+        let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
+        if rec.blocks.iter().any(|b| b.status.looping.is_some()) {
+            saw_loop = true;
+        }
+        eval_join(
+            &bass,
+            &rec.sound,
+            j2 as usize,
+            (start + loop_len) as usize,
+            start as usize,
+            &mut worst_score,
+            &mut worst_where,
+            "55Hz 180d",
+        );
+    }
+
+    let ok = saw_loop && worst_score.is_finite();
+    let display = if !saw_loop {
+        "no loop".to_string()
+    } else if worst_score.is_finite() {
+        format!("{worst_score:.2}")
+    } else {
+        "NaN".to_string()
+    };
+    let note = if !saw_loop { "deck did not loop".to_string() } else { worst_where };
+
+    RealMeasurement {
+        key: "loop_smooth",
+        name: "Loop smooth",
+        target: "info",
+        value: ok.then_some(worst_score),
+        display,
+        ok,
+        info: true,
+        time_dependent: false,
+        note,
+        baseline_values: Vec::new(),
     }
 }
