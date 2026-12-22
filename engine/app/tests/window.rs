@@ -1,6 +1,9 @@
 use deck_app::beats_file::{BeatsFile, parse, path_for, write};
 use deck_app::buttons::{Buttons, Key, loop_out_or_exit};
-use deck_app::helpers::{DeckInput, MouseTarget, OverloadLog, Timeline, format_loop_info, loop_length_beats};
+use deck_app::helpers::{
+    DeckInput, MouseTarget, OverloadLog, PendingBeats, Timeline, format_loop_info, loop_labels_outside,
+    loop_length_beats, silence_probe_capacity,
+};
 use deck_app::protect;
 use deck_app::shape::{COLUMN, Shape};
 use deck_core::{Beats, CHUNK, Deck, Frame, Loaded, Loop, Press, SILENCE, Stamped, State, Status, Track};
@@ -423,4 +426,88 @@ fn overload_log_and_timeline_sort_events_chronologically() {
     let i_win = text.find("window made").unwrap();
     assert!(i_start < i_ov1 && i_ov1 < i_late && i_late < i_ov2 && i_ov2 < i_win, "{text}");
     let _ = Arc::new(Beats::default());
+}
+
+#[test]
+fn pending_beats_keeps_engine_beats_until_pause_and_load() {
+    let old_beats = Arc::new(Beats::steady(120.0, 0.0, 48_000, 48_000 * 60));
+    let new_beats = Arc::new(Beats::steady(60.0, 0.0, 48_000, 48_000 * 60));
+    let mut active = Arc::clone(&old_beats);
+    let mut pending = PendingBeats::default();
+
+    // Save during playback: active beats stay the old ones while playing.
+    pending.queue_for_pause(Arc::clone(&new_beats));
+    assert!(pending.take_ready_for_pause(State::Playing).is_none());
+    assert!(pending.take_loaded(1, true).is_none());
+    assert_eq!(active.places(), old_beats.places());
+
+    // Once paused, beats are sent to the engine, but active beats still wait until the engine loads track 2.
+    let to_send = pending.take_ready_for_pause(State::Paused).unwrap();
+    pending.mark_sent(2, to_send);
+    assert!(pending.take_loaded(1, true).is_none());
+    assert_eq!(active.places(), old_beats.places());
+
+    // Once the engine reports track 2, active beats switch over.
+    active = pending.take_loaded(2, true).unwrap();
+    assert_eq!(active.places(), new_beats.places());
+}
+
+#[test]
+fn silence_probe_reserves_for_long_runs_and_narrow_loop_labels_stay_in_order() {
+    // A 30-minute run at 48 kHz / 128 frames needs 675,000 callbacks; capacity must exceed that with headroom.
+    let cap_30m = silence_probe_capacity(1800.0, 48_000, Some(128));
+    assert!(cap_30m >= 675_000 * 2, "got {cap_30m}");
+    assert!(silence_probe_capacity(5.0, 48_000, Some(128)) >= 4096);
+
+    // Narrow loops put IN left of its line and OUT right of its line; wide loops keep them inside.
+    assert!(loop_labels_outside(100.0, 102.0));
+    assert!(loop_labels_outside(100.0, 140.0));
+    assert!(!loop_labels_outside(100.0, 200.0));
+}
+
+#[test]
+fn mouse_and_key_o_keep_first_decision_until_press_is_heard() {
+    let mut input = DeckInput::<u32>::new();
+    let ms = 1_000_000u64;
+    let loop_on = Some(Loop { start: 24_000, length: 24_000.0 });
+
+    // First click with mouse at 21 ms while no loop is on -> LoopOut, locked until 37 ms.
+    let mut rep1 = Report { now: 21 * ms, delay: 0.016, ..Default::default() };
+    rep1.status.track = 1;
+    assert!(matches!(
+        input.handle_left_mouse_with_report(true, Some(MouseTarget::LoopOut), &rep1),
+        Some(Press::LoopOut)
+    ));
+    let _ = input.handle_left_mouse_with_report(false, Some(MouseTarget::LoopOut), &rep1);
+
+    // Second click 6 ms later after card already rendered the loop -> still LoopOut!
+    let mut rep2 = Report { now: 27 * ms, delay: 0.016, ..Default::default() };
+    rep2.status.track = 1;
+    rep2.status.looping = loop_on;
+    assert!(matches!(
+        input.handle_left_mouse_with_report(true, Some(MouseTarget::LoopOut), &rep2),
+        Some(Press::LoopOut)
+    ));
+    let _ = input.handle_left_mouse_with_report(false, Some(MouseTarget::LoopOut), &rep2);
+
+    // Keyboard O during the same wait also keeps LoopOut.
+    let (_, p) = input.handle_key_with_report(31, Some(Key::O), true, false, true, &rep2);
+    assert!(matches!(p, Some(Press::LoopOut)));
+    let _ = input.handle_key_with_report(31, Some(Key::O), false, false, true, &rep2);
+
+    // Once the first press is heard (at 37 ms), O decides Exit and holds Exit until 53 ms.
+    let mut rep3 = Report { now: 37 * ms, delay: 0.016, ..Default::default() };
+    rep3.status.track = 1;
+    rep3.status.looping = loop_on;
+    assert!(matches!(
+        input.handle_left_mouse_with_report(true, Some(MouseTarget::LoopOut), &rep3),
+        Some(Press::LoopExit)
+    ));
+    let mut rep4 = Report { now: 43 * ms, delay: 0.016, ..Default::default() };
+    rep4.status.track = 1;
+    rep4.status.looping = None;
+    assert!(matches!(
+        input.handle_left_mouse_with_report(true, Some(MouseTarget::LoopOut), &rep4),
+        Some(Press::LoopExit)
+    ));
 }

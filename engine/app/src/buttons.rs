@@ -1,7 +1,7 @@
 //! Turns keys into presses.
 
 use deck_core::Press;
-use deck_live::Report;
+use deck_live::{Nanos, Report};
 
 /// The keys that do something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,15 +18,22 @@ pub enum Key {
     O,
 }
 
-/// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from the newest `Report`.
+/// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from `report.status.looping`.
 ///
-/// Why pressing O twice within the wait of a press cannot turn a loop on and off again:
-/// while the first press is still waiting to take effect in the engine, `report.status.looping` has not changed yet.
-/// Both presses therefore see the same state and emit the same `Press`: two `LoopOut`s when no loop is on, or two
-/// `LoopExit`s when a loop is on. Rule 28 ignores the second `LoopOut` once the loop is on, and rule 29 ignores the
-/// second `LoopExit` once it is off.
+/// Use [`Buttons::loop_out_or_exit_for`] (or [`crate::helpers::DeckInput`]) for live presses: it keeps the first
+/// decision until that press is heard (`report.now + report.delay`) so two taps during the wait cannot turn a loop on
+/// and off again even when the sound card has already rendered the first press ahead of the speaker.
 pub fn loop_out_or_exit(report: &Report) -> Press {
     if report.status.looping.is_some() { Press::LoopExit } else { Press::LoopOut }
+}
+
+/// First O / Loop out decision held until that press is heard at the speaker.
+#[derive(Debug, Clone, Copy)]
+struct LockedLoopDecision {
+    exit: bool,
+    since: Nanos,
+    until: Nanos,
+    track: u64,
 }
 
 /// Which keys are down, and whether quantize is on.
@@ -38,6 +45,7 @@ pub struct Buttons {
     i_down: bool,
     o_down: bool,
     quantize: bool,
+    locked_o: Option<LockedLoopDecision>,
 }
 
 impl Buttons {
@@ -89,9 +97,35 @@ impl Buttons {
                     return None;
                 }
                 self.o_down = true;
-                Some(loop_out_or_exit(report))
+                Some(self.loop_out_or_exit_for(report))
             }
         }
+    }
+
+    /// Decides between Loop out and Exit for key `O` or the on-screen button, keeping the first decision until that
+    /// press is heard at the speaker (`report.now + report.delay`) so two taps during the wait cannot toggle a loop on
+    /// and off again.
+    pub fn loop_out_or_exit_for(&mut self, report: &Report) -> Press {
+        if let Some(lock) = self.locked_o
+            && lock.track == report.status.track
+            && report.now >= lock.since
+            && report.now < lock.until
+        {
+            return if lock.exit { Press::LoopExit } else { Press::LoopOut };
+        }
+        let exit = report.status.looping.is_some();
+        let delay_ns = if report.delay.is_finite() && report.delay > 0.0 {
+            (report.delay.min(10.0) * 1_000_000_000.0).round() as u64
+        } else {
+            0
+        };
+        self.locked_o = (delay_ns > 0).then_some(LockedLoopDecision {
+            exit,
+            since: report.now,
+            until: report.now.saturating_add(delay_ns),
+            track: report.status.track,
+        });
+        if exit { Press::LoopExit } else { Press::LoopOut }
     }
 
     /// A key came up. Only Cue does something then. `None` when it wasn't down.
