@@ -324,6 +324,7 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
                 RealMeasurement::failed("kl_first_kick_db", "KL 1st kick", "<-60 dB", false, msg.clone()),
                 RealMeasurement::failed("kl_beat_ms", "KL beat", "<=1.0 ms", false, msg.clone()),
                 RealMeasurement::failed("kl_switch_db", "KL switch clk", "<-80 dB", false, msg.clone()),
+                RealMeasurement::failed("kl_pitch_cents", "KL switch pitch", "<=1 cent", false, msg.clone()),
                 RealMeasurement::failed("kl_loop_clk_db", "KL loop clk", "<-80 dB", false, msg.clone()),
                 RealMeasurement::failed("kl_loop_beat_ms", "KL loop beat", "<=1.0 ms", false, msg),
             ],
@@ -419,6 +420,7 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
                 RealMeasurement::failed("kl_first_kick_db", "KL 1st kick", "<-60 dB", false, msg.clone()),
                 RealMeasurement::failed("kl_beat_ms", "KL beat", "<=1.0 ms", false, msg.clone()),
                 RealMeasurement::failed("kl_switch_db", "KL switch clk", "<-80 dB", false, msg.clone()),
+                RealMeasurement::failed("kl_pitch_cents", "KL switch pitch", "<=1 cent", false, msg.clone()),
                 RealMeasurement::failed("kl_loop_clk_db", "KL loop clk", "<-80 dB", false, msg.clone()),
                 RealMeasurement::failed("kl_loop_beat_ms", "KL loop beat", "<=1.0 ms", false, msg),
             ]
