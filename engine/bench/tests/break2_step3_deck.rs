@@ -531,7 +531,9 @@ impl Room {
                 model.advance(n);
                 let mut busy = 0;
                 if model.lap != lap {
-                    busy = 5 * ms;
+                    // In a very short loop, this blend can have waited for the one of a late Loop out.
+                    let out = take.presses.iter().any(|p| p.2 == Do::Out && p.0 <= n && p.0 + 30 * ms > n);
+                    busy = if out { 17 * ms } else { 5 * ms };
                     take.busy[i.saturating_sub(blend)..i].fill(true);
                 }
                 while let Some(hand) = waiting.pop_front_if(|p: &mut Hand| p.0 == n) {
@@ -986,7 +988,8 @@ fn holes_and_a_late_end() {
                         &mut deck,
                         &mut presses,
                         room.late,
-                        at + dice.roll(900),
+                        // No hand is faster than the delay of the card.
+                        at + room.late + dice.roll(900),
                         dice.pick(&[Do::Play, Do::Exit]),
                     ));
                 }
