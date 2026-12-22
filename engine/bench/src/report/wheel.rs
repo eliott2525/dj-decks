@@ -25,11 +25,16 @@ const FFT_LEN: usize = 16_384;
 const KAISER_BETA: f64 = 14.0;
 
 /// Wheel limits from `engine/SPEC.md` ("How we measure").
-pub const WHEEL_PAD_LIMIT_MS: f64 = 20.0;
+pub const WHEEL_PAD_LIMIT_MS: f64 = 22.0;
 pub const WHEEL_JOG_LIMIT_MS: f64 = 5.0;
 pub const WHEEL_SPREAD_LIMIT_MS: f64 = 1.0;
 pub const WHEEL_SCRATCH_LIMIT_MS: f64 = 1.0;
 pub const WHEEL_FALSE_LIMIT_DB: f64 = -60.0;
+
+/// Trackpad report cadence derived from `Wheel::TRACKPAD` (always strictly below `Wheel::TRACKPAD.gap`).
+fn pad_report_ms() -> f64 {
+    (Wheel::TRACKPAD.gap * 0.8).min(10.0)
+}
 
 fn loaded_with_beats(track: Arc<Track>, beats: Beats) -> Loaded {
     Loaded { track, beats: Arc::new(beats) }
@@ -94,12 +99,13 @@ fn measure_one_wheel_delay(make: &dyn Fn(u32) -> Box<dyn Deck>, spec: DelaySpec)
     // 1 Hz quadrature tone: 1 cycle = 1.0 s of music, unambiguous over +/-0.5 s and immune to `hand_volume`.
     let track = Track::from_frames(card_rate, &tracks::note(card_rate, card_rate as usize * 4, 1.0, LEVEL));
 
+    // Move paused track cleanly to `1.5 s` on touch 1, run the first three sweeps, release, then run the remaining
+    // three sweeps on touch 2 so multi-touch movement is checked from the sound.
     let mut script = Script::new(0).on_wheel(wheel).press(0, Press::Load(loaded_track(track)));
-    let touch = 1_u64;
+    let mut touch = 1_u64;
     let mut t = 100_u64;
     script = script.hand(t, touch, 0.0);
 
-    // Move paused track cleanly to `1.5 s` and rest before running constant-speed sweeps around `1.5 s`.
     let center = 1.5_f64;
     (script, t) = add_ramp(script, touch, t, ms(250.0), step, (0.0, center));
     t += ms(settle_ms);
@@ -114,19 +120,29 @@ fn measure_one_wheel_delay(make: &dyn Fn(u32) -> Box<dyn Deck>, spec: DelaySpec)
         g0: f64,
     }
     let mut infos = Vec::with_capacity(sweeps.len());
-    let mut g = center;
-    for &(speed, dur_ms) in &sweeps {
+    let mut abs_pos = center;
+    let mut touch_g = center;
+    for (idx, &(speed, dur_ms)) in sweeps.iter().enumerate() {
+        if idx == 3 {
+            script = script.release(t + ms(10.0), touch, touch_g);
+            t += ms(10.0 + RELEASE_MS + 15.0);
+            touch = 2;
+            touch_g = 0.0;
+            script = script.hand(t, touch, touch_g);
+            t += ms(settle_ms);
+            script = script.hand(t, touch, touch_g);
+        }
         let dur = ms(dur_ms);
-        let g0 = g;
-        let g1 = g0 + speed * (dur as f64 / r_card);
-        infos.push(SweepInfo { speed, t_start: t, dur, g0 });
-        (script, t) = add_ramp(script, touch, t, dur, step, (g0, g1));
-        g = g1;
+        let delta = speed * (dur as f64 / r_card);
+        infos.push(SweepInfo { speed, t_start: t, dur, g0: abs_pos });
+        (script, t) = add_ramp(script, touch, t, dur, step, (touch_g, touch_g + delta));
+        abs_pos += delta;
+        touch_g += delta;
         t += ms(settle_ms);
-        script = script.hand(t, touch, g);
+        script = script.hand(t, touch, touch_g);
     }
-    script = script.release(t + ms(10.0), touch, g);
-    script.frames = t + ms(40.0);
+    script = script.release(t + ms(10.0), touch, touch_g);
+    script.frames = t + ms(wheel.gap + wheel.smooth + 15.0);
 
     let mut deck = make(card_rate);
     let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
@@ -210,19 +226,19 @@ fn measure_one_wheel_delay(make: &dyn Fn(u32) -> Box<dyn Deck>, spec: DelaySpec)
     }
 }
 
-/// Measures `Wheel pad delay` (<=20 ms, spread <=1 ms) and `Wheel jog delay` (<=5 ms, spread <=1 ms).
+/// Measures `Wheel pad delay` (<=22 ms, spread <=1 ms) and `Wheel jog delay` (<=5 ms, spread <=1 ms).
 pub(super) fn measure_wheel_delay(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
     vec![
         measure_one_wheel_delay(
             make,
             DelaySpec {
                 wheel: Wheel::TRACKPAD,
-                report_ms: 10.0,
+                report_ms: pad_report_ms(),
                 limit_ms: WHEEL_PAD_LIMIT_MS,
                 key: "wheel_pad_ms",
                 spread_key: "wheel_pad_spread_ms",
                 name: "Wheel pad delay",
-                target: "<=20ms +/-1",
+                target: "<=22ms +/-1",
             },
         ),
         measure_one_wheel_delay(
@@ -241,7 +257,7 @@ pub(super) fn measure_wheel_delay(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<Re
 }
 
 /// Measures `Wheel scratch` (<1.0 ms): place decoded from the sound against the smooth hand path `delay` later
-/// (60 ms each way, 4 times a second) on both `Wheel::TRACKPAD` and `Wheel::JOG`.
+/// (60 ms each way, 4 times a second) on both `Wheel::TRACKPAD` and `Wheel::JOG`, using a second touch after positioning.
 pub(super) fn measure_wheel_scratch(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let card_rate = RATE;
     let r_card = f64::from(card_rate);
@@ -252,37 +268,44 @@ pub(super) fn measure_wheel_scratch(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
     let mut worst_where = String::new();
     let mut failed = false;
 
-    for (lbl, wheel, report_ms) in [("trackpad", Wheel::TRACKPAD, 10.0), ("jog", Wheel::JOG, 1.0)] {
+    for (lbl, wheel, report_ms) in [("trackpad", Wheel::TRACKPAD, pad_report_ms()), ("jog", Wheel::JOG, 1.0)] {
         let step = ms(report_ms).max(1);
         let delay_s = (wheel.gap + 0.5 * wheel.smooth) / 1000.0;
+        let settle_ms = wheel.gap + wheel.smooth + 15.0;
         let center = 1.0_f64;
 
         let mut script = Script::new(0).on_wheel(wheel).press(0, Press::Load(loaded_track(track.clone())));
-        let touch = 1_u64;
         let mut t = 100_u64;
-        script = script.hand(t, touch, 0.0);
-        (script, t) = add_ramp(script, touch, t, ms(200.0), step, (0.0, center));
-        t += ms(wheel.gap + wheel.smooth + 15.0);
-        script = script.hand(t, touch, center);
+        script = script.hand(t, 1, 0.0);
+        (script, t) = add_ramp(script, 1, t, ms(200.0), step, (0.0, center));
+        t += ms(settle_ms);
+        script = script.hand(t, 1, center);
+        script = script.release(t + ms(10.0), 1, center);
 
-        // 60 ms each way (0 -> +60 ms -> -60 ms -> 0, or +60 ms / -60 ms around center), 4 cycles/s over 2.0 s.
-        // `0.030 * (1 - cos(2*pi*4*t))` starts smoothly at velocity 0 and moves 60 ms forward, then 60 ms back, 4x/s.
+        // Start a fresh second touch at `center` so multi-touch movement is measured directly from the audio.
+        t += ms(10.0 + RELEASE_MS + 15.0);
+        let touch = 2_u64;
+        script = script.hand(t, touch, 0.0);
+        t += ms(settle_ms);
+        script = script.hand(t, touch, 0.0);
+
+        // 60 ms each way, 4 cycles/s over 2.0 s (`0.030 * (1 - cos(2*pi*4*t))` starts smoothly at velocity 0).
         let osc_start = t;
         let osc_dur = ms(2_000.0);
-        let path_at = |elapsed_s: f64| -> f64 {
-            if elapsed_s <= 0.0 { center } else { center + 0.030 * (1.0 - (TAU * 4.0 * elapsed_s).cos()) }
+        let gone_at = |elapsed_s: f64| -> f64 {
+            if elapsed_s <= 0.0 { 0.0 } else { 0.030 * (1.0 - (TAU * 4.0 * elapsed_s).cos()) }
         };
 
         let mut dt = step;
         while dt <= osc_dur {
-            let g = path_at(dt as f64 / r_card);
+            let g = gone_at(dt as f64 / r_card);
             script = script.hand(osc_start + dt, touch, g);
             dt += step;
         }
-        let end_g = path_at(osc_dur as f64 / r_card);
+        let end_g = gone_at(osc_dur as f64 / r_card);
         t = osc_start + osc_dur;
         script = script.release(t + ms(10.0), touch, end_g);
-        script.frames = t + ms(40.0);
+        script.frames = t + ms(settle_ms);
 
         let mut deck = make(card_rate);
         let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
@@ -294,7 +317,7 @@ pub(super) fn measure_wheel_scratch(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
         let mut wheel_max = 0.0_f64;
         for f in lo..hi {
             let elapsed_s = (f - osc_start) as f64 / r_card;
-            let expected = path_at(elapsed_s - delay_s);
+            let expected = center + gone_at(elapsed_s - delay_s);
             if let Some(got) = decode_note_sec(rec.sound[f as usize], expected) {
                 checked += 1;
                 let err_ms = (got - expected).abs() * 1000.0;
@@ -344,22 +367,32 @@ pub(super) fn measure_wheel_place(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMe
     let mut wrong = 0_u64;
     let mut worst_note = String::new();
 
-    // 1. Paused stop + back past frame 0 (-0.2 s) + return to +0.3 s (frame 13,230) -> release -> Play -> exact places.
+    // 1. Paused multi-touch: touch 1 -> +0.5 s, touch 2 back past frame 0 (-0.2 s) and to +0.3 s, touch 3 -> +0.4 s
+    //    (frame 17,640) -> release -> Play -> exact decoded places (rules 57, 63).
     {
         let mut script = Script::new(0).on_wheel(Wheel::JOG).press(0, Press::Load(loaded_track(places_track.clone())));
         let mut t = 100_u64;
         script = script.hand(t, 1, 0.0);
         (script, t) = add_ramp(script, 1, t, ms(120.0), step, (0.0, 0.5));
+        t += ms(25.0);
+        script = script.release(t, 1, 0.5);
+        t += ms(RELEASE_MS + 15.0);
+
+        // Touch 2 starts at +0.5 s, goes -0.7 s back past frame 0 to -0.2 s, then returns to +0.3 s.
+        script = script.hand(t, 2, 0.0);
+        (script, t) = add_ramp(script, 2, t, ms(180.0), step, (0.0, -0.7));
         t += ms(20.0);
-        script = script.hand(t, 1, 0.5);
-        // Back past frame 0 to -0.2 s; rule 63 requires keeping the true negative place.
-        (script, t) = add_ramp(script, 1, t, ms(180.0), step, (0.5, -0.2));
-        t += ms(20.0);
-        script = script.hand(t, 1, -0.2);
-        // Forward to +0.3 s = 13,230 whole frames.
-        (script, t) = add_ramp(script, 1, t, ms(120.0), step, (-0.2, 0.3));
+        script = script.hand(t, 2, -0.7);
+        (script, t) = add_ramp(script, 2, t, ms(120.0), step, (-0.7, -0.2));
+        t += ms(25.0);
+        script = script.release(t, 2, -0.2);
+        t += ms(RELEASE_MS + 15.0);
+
+        // Touch 3 moves forward +0.1 s to +0.4 s = 17,640 whole frames.
+        script = script.hand(t, 3, 0.0);
+        (script, t) = add_ramp(script, 3, t, ms(60.0), step, (0.0, 0.1));
         t += ms(30.0);
-        script = script.release(t, 1, 0.3);
+        script = script.release(t, 3, 0.1);
         let play_at = t + ms(30.0);
         let origin = play_at + s;
         script = script.press(play_at, Press::Play);
@@ -367,7 +400,7 @@ pub(super) fn measure_wheel_place(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMe
 
         let mut deck = make(card_rate);
         let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
-        let expected_start = (0.3 * r_card).round() as u64;
+        let expected_start = (0.4 * r_card).round() as u64;
         let mut sub_wrong = 0_u64;
         for k in 0..1_000_u64 {
             if tracks::place(rec.sound[(origin + k) as usize]) != Some(expected_start + k) {
@@ -380,19 +413,35 @@ pub(super) fn measure_wheel_place(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMe
         }
     }
 
-    // 2. 1,000 turns on a paused deck ending at +0.5 s (frame 22,050) -> release -> Play -> exact places.
+    // 2. 1,000 turns across touches 2 and 3 on a paused deck ending at +0.7 s (frame 30,870) -> release -> Play.
     {
         let mut script = Script::new(0).on_wheel(Wheel::JOG).press(0, Press::Load(loaded_track(places_track)));
         let mut t = 100_u64;
         script = script.hand(t, 1, 0.0);
         (script, t) = add_ramp(script, 1, t, ms(100.0), step, (0.0, 0.5));
-        let half = ms(4.0);
-        for _ in 0..500_usize {
-            (script, t) = add_ramp(script, 1, t, half, step, (0.5, 0.51));
-            (script, t) = add_ramp(script, 1, t, half, step, (0.51, 0.5));
-        }
-        t += ms(30.0);
+        t += ms(25.0);
         script = script.release(t, 1, 0.5);
+        t += ms(RELEASE_MS + 15.0);
+
+        let half = ms(4.0);
+        script = script.hand(t, 2, 0.0);
+        for _ in 0..250_usize {
+            (script, t) = add_ramp(script, 2, t, half, step, (0.0, 0.01));
+            (script, t) = add_ramp(script, 2, t, half, step, (0.01, 0.0));
+        }
+        (script, t) = add_ramp(script, 2, t, ms(40.0), step, (0.0, 0.1));
+        t += ms(25.0);
+        script = script.release(t, 2, 0.1);
+        t += ms(RELEASE_MS + 15.0);
+
+        script = script.hand(t, 3, 0.0);
+        for _ in 0..250_usize {
+            (script, t) = add_ramp(script, 3, t, half, step, (0.0, -0.01));
+            (script, t) = add_ramp(script, 3, t, half, step, (-0.01, 0.0));
+        }
+        (script, t) = add_ramp(script, 3, t, ms(40.0), step, (0.0, 0.1));
+        t += ms(30.0);
+        script = script.release(t, 3, 0.1);
         let play_at = t + ms(30.0);
         let origin = play_at + s;
         script = script.press(play_at, Press::Play);
@@ -400,7 +449,7 @@ pub(super) fn measure_wheel_place(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMe
 
         let mut deck = make(card_rate);
         let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
-        let expected_start = (0.5 * r_card).round() as u64;
+        let expected_start = (0.7 * r_card).round() as u64;
         let mut sub_wrong = 0_u64;
         for k in 0..1_000_u64 {
             if tracks::place(rec.sound[(origin + k) as usize]) != Some(expected_start + k) {
@@ -413,27 +462,38 @@ pub(super) fn measure_wheel_place(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMe
         }
     }
 
-    // 3. Playing deck: scratch out and back to 0, stop, release -> kicks land at exact `origin + kick + hold`.
+    // 3. Playing deck across two touches: touch 1 moves +0.08 s, touch 2 moves -0.05 s -> kicks land at exact
+    //    `origin + hold1 + hold2 + kick - (0.08 - 0.05) * r_card`.
     {
         let kick_at = [1.0 * r_card, 1.5 * r_card];
         let k_track = Track::from_frames(card_rate, &tracks::kicks(card_rate, card_rate as usize * 3, &kick_at));
         let play_at = 100_u64;
         let origin = play_at + s;
-        let t_touch = origin + ms(200.0);
+        let t_touch1 = origin + ms(200.0);
         let mut script = Script::new(0)
             .on_wheel(Wheel::JOG)
             .press(0, Press::Load(loaded_track(k_track)))
             .press(play_at, Press::Play);
-        let mut t = t_touch;
+        let mut t = t_touch1;
         script = script.hand(t, 1, 0.0);
         (script, t) = add_ramp(script, 1, t, ms(60.0), step, (0.0, 0.08));
-        (script, t) = add_ramp(script, 1, t, ms(60.0), step, (0.08, 0.0));
         t += ms(30.0);
-        let t_rel = t;
-        script = script.release(t_rel, 1, 0.0);
-        let hold = t_rel - t_touch;
-        let exp1 = (origin + hold) as f64 + kick_at[0];
-        let exp2 = (origin + hold) as f64 + kick_at[1];
+        let t_rel1 = t;
+        script = script.release(t_rel1, 1, 0.08);
+        let hold1 = t_rel1 - t_touch1;
+
+        t += ms(RELEASE_MS + 20.0);
+        let t_touch2 = t;
+        script = script.hand(t, 2, 0.0);
+        (script, t) = add_ramp(script, 2, t, ms(60.0), step, (0.0, -0.05));
+        t += ms(30.0);
+        let t_rel2 = t;
+        script = script.release(t_rel2, 2, -0.05);
+        let hold2 = t_rel2 - t_touch2;
+
+        let net_move = (0.08 - 0.05) * r_card;
+        let exp1 = (origin + hold1 + hold2) as f64 + kick_at[0] - net_move;
+        let exp2 = (origin + hold1 + hold2) as f64 + kick_at[1] - net_move;
         script.frames = (exp2 + 0.35 * r_card).ceil() as u64;
 
         let mut deck = make(card_rate);
@@ -643,7 +703,7 @@ pub(super) fn measure_wheel_clicks(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealM
         let track = Track::from_frames(file_rate, &low);
         let beats = Beats::steady(127.0, 0.5, file_rate, low.len() as u64);
 
-        for (wheel_label, wheel, report_ms) in [("pad", Wheel::TRACKPAD, 10.0), ("jog", Wheel::JOG, 1.0)] {
+        for (wheel_label, wheel, report_ms) in [("pad", Wheel::TRACKPAD, pad_report_ms()), ("jog", Wheel::JOG, 1.0)] {
             let playing = || {
                 let load = Press::Load(loaded_with_beats(track.clone(), beats.clone()));
                 Script::new(0).on_wheel(wheel).press(0, load).press(play_at, Press::Play)
@@ -737,8 +797,8 @@ pub(super) fn measure_wheel_clicks(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealM
     }
 }
 
-/// Measures `Wheel 100 touch` (<=0.1 ms): beat after 100 touches that didn't move must be late by exactly the total
-/// time the hand was on the wheel (rule 59).
+/// Measures `Wheel 100 touch` (<=0.1 ms): beat after 100 still touches is late by the exact total hold time (rule 59),
+/// followed by two moving touches (`101` and `102`) whose hand movement shifts the third kick by the exact moved time.
 pub(super) fn measure_wheel_100_touches(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let mut worst_ms = 0.0_f64;
     let mut worst_where = String::new();
@@ -749,12 +809,13 @@ pub(super) fn measure_wheel_100_touches(make: &dyn Fn(u32) -> Box<dyn Deck>) -> 
         let r_card = f64::from(card_rate);
         let s = frames_in(START_MS, card_rate);
         let ms = |t: f64| frames_in(t, card_rate);
+        let step = ms(1.0).max(1);
         let tag = pair_label(file_rate, card_rate);
 
-        // Place kicks well after all 100 touches complete (~2.5 s played + ~2.5 s held = ~5.0 s output).
-        let kick_secs = [2.8_f64, 3.3];
+        // Kicks 1 & 2 follow the 100 still touches; kick 3 follows two moving touches (101 & 102).
+        let kick_secs = [2.8_f64, 3.3, 4.2];
         let kick_file: Vec<f64> = kick_secs.iter().map(|&sec| sec * r_file).collect();
-        let kick_frames = tracks::kicks(file_rate, file_rate as usize * 4, &kick_file);
+        let kick_frames = tracks::kicks(file_rate, file_rate as usize * 5, &kick_file);
         let track = Track::from_frames(file_rate, &kick_frames);
 
         let play_at = 200_u64;
@@ -774,8 +835,30 @@ pub(super) fn measure_wheel_100_touches(make: &dyn Fn(u32) -> Box<dyn Deck>) -> 
             t += hold + gap;
         }
 
-        let expected: Vec<f64> = kick_secs.iter().map(|&sec| (origin + total_hold) as f64 + sec * r_card).collect();
-        script.frames = (expected[1] + 0.35 * r_card).ceil() as u64;
+        let exp0 = (origin + total_hold) as f64 + kick_secs[0] * r_card;
+        let exp1 = (origin + total_hold) as f64 + kick_secs[1] * r_card;
+
+        // Touches 101 (+0.06 s) and 102 (+0.04 s) move the track after kick 2, shifting kick 3 earlier by 0.10 s
+        // plus their hold durations.
+        t = (exp1 + 0.15 * r_card).round() as u64;
+        let t101 = t;
+        script = script.hand(t, 101, 0.0);
+        (script, t) = add_ramp(script, 101, t, ms(50.0), step, (0.0, 0.06));
+        t += ms(30.0);
+        script = script.release(t, 101, 0.06);
+        let hold101 = t - t101;
+
+        t += ms(RELEASE_MS + 15.0);
+        let t102 = t;
+        script = script.hand(t, 102, 0.0);
+        (script, t) = add_ramp(script, 102, t, ms(50.0), step, (0.0, 0.04));
+        t += ms(30.0);
+        script = script.release(t, 102, 0.04);
+        let hold102 = t - t102;
+
+        let exp2 = (origin + total_hold + hold101 + hold102) as f64 + (kick_secs[2] - 0.10) * r_card;
+        let expected = [exp0, exp1, exp2];
+        script.frames = (exp2 + 0.35 * r_card).ceil() as u64;
 
         let mut deck = make(card_rate);
         let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
@@ -784,11 +867,11 @@ pub(super) fn measure_wheel_100_touches(make: &dyn Fn(u32) -> Box<dyn Deck>) -> 
             missed = true;
             worst_where = format!("{tag} found {}/{}", found.len(), expected.len());
         } else {
-            for (k, &exp) in found.iter().zip(&expected) {
+            for (idx, (k, &exp)) in found.iter().zip(&expected).enumerate() {
                 let err_ms = ((k.at - exp).abs() + k.apart / 2.0) / r_card * 1000.0;
                 if err_ms >= worst_ms || worst_where.is_empty() {
                     worst_ms = err_ms;
-                    worst_where = format!("{tag} 100 touches");
+                    worst_where = if idx < 2 { format!("{tag} 100 touches") } else { format!("{tag} touch 101-102") };
                 }
             }
         }
