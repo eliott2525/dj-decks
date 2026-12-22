@@ -1,6 +1,7 @@
 //! Measures any deck against the targets of `engine/SPEC.md`.
 
 pub mod baseline;
+pub mod loops;
 pub mod rates;
 pub mod real;
 #[cfg(test)]

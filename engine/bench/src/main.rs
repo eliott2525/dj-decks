@@ -149,11 +149,18 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 return ("-".to_string(), false);
             };
             let text = match m.key {
-                "exact_wrong" | "ten_min_wrong" => format!("{}", acc.round() as u64),
-                "pos_frames" => format!("{acc:.2} fr"),
-                "click_db" | "shape_db" | "cue_attack_db" | "noise_db" | "false_notes_db" => format_accepted_db(acc),
-                "beat_ms" => format!("{acc:.3} ms"),
-                "level_db" | "high_notes_db" => format!("{acc:.3} dB"),
+                "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" => format!("{}", acc.round() as u64),
+                "pos_frames" | "loop_pos_frames" => format!("{acc:.2} fr"),
+                "click_db"
+                | "shape_db"
+                | "cue_attack_db"
+                | "noise_db"
+                | "false_notes_db"
+                | "loop_click_db"
+                | "loop_first_shape_db"
+                | "loop_shape_db" => format_accepted_db(acc),
+                "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" => format!("{acc:.3} ms"),
+                "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" => format!("{acc:.3} dB"),
                 "pitch_cents" => format!("{acc:.4} c"),
                 "speed_pct" => format!("{acc:.5}%"),
                 "memory_mb" => format!("{acc:.2} MB"),
