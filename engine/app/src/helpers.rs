@@ -1,8 +1,8 @@
 //! Platform-independent helpers for the test window, tested on Linux and macOS.
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
-use crate::buttons::{Buttons, Key, loop_out_or_exit};
-use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, Track};
+use crate::buttons::{Buttons, Key, TEMPO_STEP_BIG, TEMPO_STEP_SMALL, WheelMode, loop_out_or_exit};
+use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, TEMPO_MAX, Track};
 use deck_decode::{Outcome, Problem};
 use deck_live::{LateEvent, LateKind, Nanos, Report};
 use std::path::{Path, PathBuf};
@@ -146,6 +146,7 @@ pub struct CounterOffsets {
     pub slowest: f64,
     pub late_blocks: u64,
     pub late_presses: u64,
+    pub late_hands: u64,
     pub missing_frames: u64,
 }
 
@@ -155,6 +156,7 @@ impl CounterOffsets {
         self.slowest = self.slowest.max(report.slowest);
         self.late_blocks = self.late_blocks.saturating_add(report.late_blocks);
         self.late_presses = self.late_presses.saturating_add(report.late_presses);
+        self.late_hands = self.late_hands.saturating_add(report.late_hands);
         self.missing_frames = self.missing_frames.saturating_add(report.status.missing);
     }
 
@@ -163,6 +165,7 @@ impl CounterOffsets {
         report.slowest = report.slowest.max(self.slowest);
         report.late_blocks = report.late_blocks.saturating_add(self.late_blocks);
         report.late_presses = report.late_presses.saturating_add(self.late_presses);
+        report.late_hands = report.late_hands.saturating_add(self.late_hands);
         report.status.missing = report.status.missing.saturating_add(self.missing_frames);
         report
     }
@@ -241,6 +244,7 @@ pub struct DiagInfo {
     pub late_blocks: u64,
     pub mac_overloads: u64,
     pub late_presses: u64,
+    pub late_hands: u64,
     pub missing_frames: u64,
     pub slowest_ratio: f64,
     pub delay_seconds: f64,
@@ -270,6 +274,7 @@ impl DiagInfo {
             late_blocks: report.late_blocks,
             mac_overloads: 0,
             late_presses: report.late_presses,
+            late_hands: report.late_hands,
             missing_frames: report.status.missing,
             slowest_ratio: report.slowest,
             delay_seconds,
@@ -317,10 +322,11 @@ pub fn format_diagnostics(info: &DiagInfo) -> String {
     let slowest_pct = if info.slowest_ratio.is_finite() { info.slowest_ratio * 100.0 } else { 0.0 };
     let delay_ms = if info.delay_seconds.is_finite() { info.delay_seconds * 1000.0 } else { 0.0 };
     let mut line = format!(
-        "late blocks: {} | Mac overloads: {} | late presses: {} | old keys: {} | sound missing: {} | slowest block: {:.1}% | press to sound: {:.1} ms | card: {} ({} Hz, {} frames) | Mac: {} | version: {}",
+        "late blocks: {} | Mac overloads: {} | late presses: {} | late hands: {} | old keys: {} | sound missing: {} | slowest block: {:.1}% | press to sound: {:.1} ms | card: {} ({} Hz, {} frames) | Mac: {} | version: {}",
         info.late_blocks,
         info.mac_overloads,
         info.late_presses,
+        info.late_hands,
         info.old_key_events,
         info.missing_frames,
         slowest_pct,
@@ -373,8 +379,83 @@ impl Rect2 {
         x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
     }
 
+    pub fn contains_f64(&self, x: f64, y: f64) -> bool {
+        x >= f64::from(self.min_x)
+            && x <= f64::from(self.max_x)
+            && y >= f64::from(self.min_y)
+            && y <= f64::from(self.max_y)
+    }
+
+    pub fn width_f64(&self) -> f64 {
+        f64::from((self.max_x - self.min_x).max(1.0))
+    }
+
     pub fn center(&self) -> (f32, f32) {
         (0.5 * (self.min_x + self.max_x), 0.5 * (self.min_y + self.max_y))
+    }
+}
+
+/// One hand-on-wheel report emitted by [`WheelDrag`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HandSample {
+    pub touch: u64,
+    pub gone: f64,
+    pub on: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveDrag {
+    touch: u64,
+    anchor_x: f64,
+    secs_per_point: f64,
+    last_gone: f64,
+}
+
+/// Turns a left-mouse drag on the large waveform into hand reports (totals in seconds of music).
+///
+/// Dragging left (`dx < 0`) moves the track forward (`gone > 0`) so the waveform moves under the finger.
+/// Preserves fractional points (`f64`). Releases cleanly once on mouse up, cursor leave, focus loss, or close.
+#[derive(Debug, Default)]
+pub struct WheelDrag {
+    next_touch: u64,
+    active: Option<ActiveDrag>,
+}
+
+impl WheelDrag {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Starts a new touch at horizontal coordinate `x`, locking `mode` and `waveform_width` for this touch so
+    /// switching mode or resizing mid-drag cannot jump `gone`.
+    pub fn start(&mut self, x: f64, waveform_width: f64, mode: WheelMode) -> HandSample {
+        self.next_touch = self.next_touch.saturating_add(1);
+        let touch = self.next_touch;
+        let anchor_x = if x.is_finite() { x } else { 0.0 };
+        let secs_per_point = mode.seconds_per_point(waveform_width);
+        self.active = Some(ActiveDrag { touch, anchor_x, secs_per_point, last_gone: 0.0 });
+        HandSample { touch, gone: 0.0, on: true }
+    }
+
+    /// Updates the running total for the active touch from horizontal coordinate `x` (preserving fractional points).
+    pub fn move_to(&mut self, x: f64) -> Option<HandSample> {
+        let drag = self.active.as_mut()?;
+        if !x.is_finite() {
+            return None;
+        }
+        let dx = x - drag.anchor_x;
+        let gone = -dx * drag.secs_per_point;
+        drag.last_gone = gone;
+        Some(HandSample { touch: drag.touch, gone, on: true })
+    }
+
+    /// Releases the active touch once, carrying its final total. Further calls return `None`.
+    pub fn release(&mut self) -> Option<HandSample> {
+        self.active.take().map(|drag| HandSample { touch: drag.touch, gone: drag.last_gone, on: false })
     }
 }
 
@@ -427,6 +508,60 @@ pub fn format_loop_info(mark: Option<u64>, looping: Option<Loop>, rate: u32, bea
     }
 }
 
+/// Formats a tempo fraction (`0.04` -> `+4.0%`, `0.0` -> `0.0%`) without `-0.0%` or float noise.
+pub fn format_tempo_percent(tempo: f64) -> String {
+    if !tempo.is_finite() {
+        return "0.0%".into();
+    }
+    let tenths = (tempo.clamp(-TEMPO_MAX, TEMPO_MAX) * 1000.0).round() as i32;
+    if tenths == 0 {
+        "0.0%".into()
+    } else if tenths > 0 {
+        format!("+{}.{}%", tenths / 10, tenths % 10)
+    } else {
+        let abs = tenths.unsigned_abs();
+        format!("-{}.{}%", abs / 10, abs % 10)
+    }
+}
+
+/// Computes the resulting BPM at `position` given the track rate, tempo, and beat list.
+/// Returns `None` when the beat list is missing, too short, frozen (zero/invalid gap), or out of range.
+pub fn effective_bpm_at(position: f64, rate: u32, tempo: f64, beats: &Beats) -> Option<f64> {
+    if !position.is_finite() || rate == 0 || !tempo.is_finite() {
+        return None;
+    }
+    let places = beats.places();
+    if places.len() < 2 {
+        return None;
+    }
+    let hi = places.partition_point(|&b| b <= position);
+    let (b0, b1) = if hi == 0 {
+        (places[0], places[1])
+    } else if hi >= places.len() {
+        (places[places.len() - 2], places[places.len() - 1])
+    } else {
+        (places[hi - 1], places[hi])
+    };
+    let gap = b1 - b0;
+    if !gap.is_finite() || gap < 1.0 {
+        return None;
+    }
+    let speed = 1.0 + tempo.clamp(-TEMPO_MAX, TEMPO_MAX);
+    let bpm = (60.0 * f64::from(rate) / gap) * speed;
+    (bpm.is_finite() && (0.5..=2000.0).contains(&bpm)).then_some(bpm)
+}
+
+/// Formats the tempo, resulting BPM at the playhead, and key-lock state for the window.
+pub fn format_tempo_info(tempo: f64, key_lock: bool, bpm: Option<f64>) -> String {
+    let pct = format_tempo_percent(tempo);
+    let bpm_str = match bpm {
+        Some(v) => format!("{v:.1}"),
+        None => "--".into(),
+    };
+    let kl = if key_lock { "On" } else { "Off" };
+    format!("Tempo: {pct} | BPM: {bpm_str} | Key lock: {kl}")
+}
+
 /// On-screen transport buttons that act immediately on mouse press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseTarget {
@@ -435,9 +570,16 @@ pub enum MouseTarget {
     Quantize,
     LoopIn,
     LoopOut,
+    KeyLock,
+    TempoDownBig,
+    TempoDown,
+    TempoReset,
+    TempoUp,
+    TempoUpBig,
+    WheelMode,
 }
 
-/// Screen bounds of the transport buttons from the last draw pass.
+/// Screen bounds of the transport buttons and large waveform from the last draw pass.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ButtonRects {
     pub play: Option<Rect2>,
@@ -445,6 +587,14 @@ pub struct ButtonRects {
     pub quantize: Option<Rect2>,
     pub loop_in: Option<Rect2>,
     pub loop_out: Option<Rect2>,
+    pub key_lock: Option<Rect2>,
+    pub tempo_down_big: Option<Rect2>,
+    pub tempo_down: Option<Rect2>,
+    pub tempo_reset: Option<Rect2>,
+    pub tempo_up: Option<Rect2>,
+    pub tempo_up_big: Option<Rect2>,
+    pub wheel_mode: Option<Rect2>,
+    pub detail_waveform: Option<Rect2>,
 }
 
 impl ButtonRects {
@@ -459,6 +609,20 @@ impl ButtonRects {
             Some(MouseTarget::LoopIn)
         } else if self.loop_out.is_some_and(|r| r.contains(x, y)) {
             Some(MouseTarget::LoopOut)
+        } else if self.key_lock.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::KeyLock)
+        } else if self.tempo_down_big.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoDownBig)
+        } else if self.tempo_down.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoDown)
+        } else if self.tempo_reset.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoReset)
+        } else if self.tempo_up.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoUp)
+        } else if self.tempo_up_big.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoUpBig)
+        } else if self.wheel_mode.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::WheelMode)
         } else {
             None
         }
@@ -493,6 +657,22 @@ impl<P: Copy + Eq> DeckInput<P> {
 
     pub fn quantize(&self) -> bool {
         self.keys.quantize()
+    }
+
+    pub fn key_lock(&self) -> bool {
+        self.keys.key_lock()
+    }
+
+    pub fn tempo(&self) -> f64 {
+        self.keys.tempo()
+    }
+
+    pub fn tempo_tenths(&self) -> i32 {
+        self.keys.tempo_tenths()
+    }
+
+    pub fn wheel_mode(&self) -> WheelMode {
+        self.keys.wheel_mode()
     }
 
     /// Processes a physical keyboard event immediately. Returns `(consumed, Option<Press>)`.
@@ -566,6 +746,16 @@ impl<P: Copy + Eq> DeckInput<P> {
                 }
                 Some(MouseTarget::LoopIn) => Some(Press::LoopIn),
                 Some(MouseTarget::LoopOut) => Some(loop_out_or_exit(report)),
+                Some(MouseTarget::KeyLock) => Some(self.keys.toggle_key_lock()),
+                Some(MouseTarget::TempoDownBig) => Some(self.keys.step_tempo(-TEMPO_STEP_BIG)),
+                Some(MouseTarget::TempoDown) => Some(self.keys.step_tempo(-TEMPO_STEP_SMALL)),
+                Some(MouseTarget::TempoReset) => Some(self.keys.reset_tempo()),
+                Some(MouseTarget::TempoUp) => Some(self.keys.step_tempo(TEMPO_STEP_SMALL)),
+                Some(MouseTarget::TempoUpBig) => Some(self.keys.step_tempo(TEMPO_STEP_BIG)),
+                Some(MouseTarget::WheelMode) => {
+                    let _ = self.keys.toggle_wheel_mode();
+                    None
+                }
                 None => None,
             }
         } else {
@@ -613,6 +803,38 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
         self.buttons.quantize()
     }
 
+    pub fn key_lock(&self) -> bool {
+        self.buttons.key_lock()
+    }
+
+    pub fn tempo(&self) -> f64 {
+        self.buttons.tempo()
+    }
+
+    pub fn tempo_tenths(&self) -> i32 {
+        self.buttons.tempo_tenths()
+    }
+
+    pub fn toggle_key_lock(&mut self) -> Press {
+        self.buttons.toggle_key_lock()
+    }
+
+    pub fn step_tempo(&mut self, delta_tenths: i32) -> Press {
+        self.buttons.step_tempo(delta_tenths)
+    }
+
+    pub fn reset_tempo(&mut self) -> Press {
+        self.buttons.reset_tempo()
+    }
+
+    pub fn wheel_mode(&self) -> WheelMode {
+        self.buttons.wheel_mode()
+    }
+
+    pub fn toggle_wheel_mode(&mut self) -> WheelMode {
+        self.buttons.toggle_wheel_mode()
+    }
+
     /// Processes a physical key event without OS repeat metadata (equivalent to `is_repeat = false`).
     pub fn handle(
         &mut self,
@@ -652,6 +874,14 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
     ) -> (bool, Option<Press>) {
         if is_down {
             if is_repeat {
+                // Held tempo keys repeat only when their initial key-down happened inside this window.
+                if allow_press
+                    && let Some(key) = mapped_key
+                    && key.repeats()
+                    && self.held.iter().any(|(p, _)| *p == physical)
+                {
+                    return (true, self.buttons.down_for(key, report));
+                }
                 let consumed = self.held.iter().any(|(p, _)| *p == physical) || (allow_press && mapped_key.is_some());
                 return (consumed, None);
             }
@@ -841,6 +1071,7 @@ pub struct StartupArgs {
     pub clock_check: bool,
     pub probe_silence_secs: Option<f64>,
     pub probe_audio_secs: Option<f64>,
+    pub probe_mouse: bool,
     pub skip_clock_probe: bool,
 }
 
@@ -871,6 +1102,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<StartupArgs,
             let raw = iter.next().ok_or_else(|| "missing seconds after --probe-audio".to_string())?;
             let secs = parse_probe_secs(&raw, "--probe-audio")?;
             out.probe_audio_secs = Some(secs);
+        } else if arg == "--probe-mouse" {
+            out.probe_mouse = true;
         } else if arg == "--skip-clock-probe" {
             out.skip_clock_probe = true;
         } else if arg.starts_with('-') {
@@ -1064,12 +1297,26 @@ mod tests {
             quantize: Some(Rect2 { min_x: 230.0, min_y: 20.0, max_x: 350.0, max_y: 56.0 }),
             loop_in: Some(Rect2 { min_x: 360.0, min_y: 20.0, max_x: 460.0, max_y: 56.0 }),
             loop_out: Some(Rect2 { min_x: 470.0, min_y: 20.0, max_x: 590.0, max_y: 56.0 }),
+            key_lock: Some(Rect2 { min_x: 10.0, min_y: 70.0, max_x: 140.0, max_y: 106.0 }),
+            tempo_down_big: Some(Rect2 { min_x: 150.0, min_y: 70.0, max_x: 200.0, max_y: 106.0 }),
+            tempo_down: Some(Rect2 { min_x: 210.0, min_y: 70.0, max_x: 260.0, max_y: 106.0 }),
+            tempo_reset: Some(Rect2 { min_x: 270.0, min_y: 70.0, max_x: 330.0, max_y: 106.0 }),
+            tempo_up: Some(Rect2 { min_x: 340.0, min_y: 70.0, max_x: 390.0, max_y: 106.0 }),
+            tempo_up_big: Some(Rect2 { min_x: 400.0, min_y: 70.0, max_x: 450.0, max_y: 106.0 }),
+            wheel_mode: Some(Rect2 { min_x: 460.0, min_y: 70.0, max_x: 560.0, max_y: 106.0 }),
+            detail_waveform: Some(Rect2 { min_x: 10.0, min_y: 120.0, max_x: 810.0, max_y: 280.0 }),
         };
         assert_eq!(rects.hit_test(60.0, 38.0), Some(MouseTarget::Play));
         assert_eq!(rects.hit_test(170.0, 38.0), Some(MouseTarget::Cue));
         assert_eq!(rects.hit_test(290.0, 38.0), Some(MouseTarget::Quantize));
         assert_eq!(rects.hit_test(410.0, 38.0), Some(MouseTarget::LoopIn));
         assert_eq!(rects.hit_test(530.0, 38.0), Some(MouseTarget::LoopOut));
+        assert_eq!(rects.hit_test(75.0, 88.0), Some(MouseTarget::KeyLock));
+        assert_eq!(rects.hit_test(175.0, 88.0), Some(MouseTarget::TempoDownBig));
+        assert_eq!(rects.hit_test(235.0, 88.0), Some(MouseTarget::TempoDown));
+        assert_eq!(rects.hit_test(300.0, 88.0), Some(MouseTarget::TempoReset));
+        assert_eq!(rects.hit_test(365.0, 88.0), Some(MouseTarget::TempoUp));
+        assert_eq!(rects.hit_test(425.0, 88.0), Some(MouseTarget::TempoUpBig));
         assert_eq!(rects.hit_test(0.0, 0.0), None);
     }
 
@@ -1102,6 +1349,7 @@ mod tests {
             late_blocks: 2,
             mac_overloads: 4,
             late_presses: 1,
+            late_hands: 2,
             missing_frames: 64,
             slowest_ratio: 0.123,
             delay_seconds: 0.0084,

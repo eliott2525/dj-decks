@@ -1,8 +1,11 @@
 use deck_app::beats_file::{BeatsFile, parse, path_for, write};
-use deck_app::buttons::{Buttons, Key, loop_out_or_exit};
-use deck_app::helpers::{DeckInput, MouseTarget, OverloadLog, Timeline, format_loop_info, loop_length_beats};
-use deck_app::protect;
+use deck_app::buttons::{Buttons, Key, MAX_TEMPO_TENTHS, WheelMode, loop_out_or_exit, tenths_to_tempo};
+use deck_app::helpers::{
+    DeckInput, MouseTarget, OverloadLog, Timeline, WheelDrag, effective_bpm_at, format_loop_info, format_tempo_info,
+    format_tempo_percent, loop_length_beats,
+};
 use deck_app::shape::{COLUMN, Shape};
+use deck_app::{KEY_LOCK_STRETCH, make_engine, protect};
 use deck_core::{Beats, CHUNK, Deck, Frame, Loaded, Loop, Press, SILENCE, Stamped, State, Status, Track};
 use deck_live::{LateEvent, LateKind, Report, connect};
 use std::collections::VecDeque;
@@ -423,4 +426,164 @@ fn overload_log_and_timeline_sort_events_chronologically() {
     let i_win = text.find("window made").unwrap();
     assert!(i_start < i_ov1 && i_ov1 < i_late && i_late < i_ov2 && i_ov2 < i_win, "{text}");
     let _ = Arc::new(Beats::default());
+}
+
+#[test]
+fn tempo_keys_repeat_keep_exact_tenths_clamp_and_reset_to_zero() {
+    let mut input = DeckInput::<u32>::new();
+    let rep = Report::default();
+
+    // Repeat before initial key-down (held before focus) is ignored.
+    let (consumed, press) = input.handle_key_with_report(126, Some(Key::TempoUp), true, true, true, &rep);
+    assert!(consumed && press.is_none());
+    assert_eq!(input.tempo_tenths(), 0);
+
+    // Initial key-down + 9 repeats of +0.1% -> +1.0% (+10 tenths).
+    let (c, p) = input.handle_key_with_report(126, Some(Key::TempoUp), true, false, true, &rep);
+    assert!(c && matches!(p, Some(Press::Tempo(v)) if (v - 0.001).abs() < 1e-12));
+    for _ in 0..9 {
+        let (c, p) = input.handle_key_with_report(126, Some(Key::TempoUp), true, true, true, &rep);
+        assert!(c && p.is_some());
+    }
+    assert_eq!(input.tempo_tenths(), 10);
+
+    // Shift pressed mid-hold switches repeat to +1.0%, 3 times -> +4.0% (+40 tenths).
+    for _ in 0..3 {
+        let (_, p) = input.handle_key_with_report(126, Some(Key::TempoUpBig), true, true, true, &rep);
+        assert!(p.is_some());
+    }
+    assert_eq!(input.tempo_tenths(), 40);
+    assert_eq!(input.tempo(), 0.04);
+
+    // Step back down by 1% four times -> exact 0.0 (bit-exact positive zero).
+    let _ = input.handle_key_with_report(126, Some(Key::TempoUp), false, false, true, &rep);
+    for _ in 0..4 {
+        let p = input.handle_left_mouse_with_report(true, Some(MouseTarget::TempoDownBig), &rep);
+        assert!(p.is_some());
+    }
+    assert_eq!(input.tempo_tenths(), 0);
+    assert_eq!(input.tempo().to_bits(), 0.0_f64.to_bits());
+
+    // Clamp at +16.0% and -16.0%, and R / mouse Reset brings it back to exact 0.0.
+    for _ in 0..25 {
+        let _ = input.handle_left_mouse_with_report(true, Some(MouseTarget::TempoUpBig), &rep);
+    }
+    assert_eq!(input.tempo_tenths(), MAX_TEMPO_TENTHS);
+    assert_eq!(input.tempo(), 0.16);
+
+    let (_, p) = input.handle_key_with_report(15, Some(Key::R), true, false, true, &rep);
+    assert!(matches!(p, Some(Press::Tempo(v)) if v.to_bits() == 0.0_f64.to_bits()));
+    // Repeating R while held does nothing.
+    assert!(input.handle_key_with_report(15, Some(Key::R), true, true, true, &rep).1.is_none());
+    let _ = input.handle_key_with_report(15, Some(Key::R), false, false, true, &rep);
+
+    for _ in 0..25 {
+        let _ = input.handle_left_mouse_with_report(true, Some(MouseTarget::TempoDownBig), &rep);
+    }
+    assert_eq!(input.tempo_tenths(), -MAX_TEMPO_TENTHS);
+    assert_eq!(input.tempo(), -0.16);
+    let p = input.handle_left_mouse_with_report(true, Some(MouseTarget::TempoReset), &rep);
+    assert!(matches!(p, Some(Press::Tempo(v)) if v.to_bits() == 0.0_f64.to_bits()));
+    assert_eq!(tenths_to_tempo(0).to_bits(), 0.0_f64.to_bits());
+
+    // Key lock toggles via K (no repeat) and via mouse button on down only, staying in sync.
+    assert!(!input.key_lock());
+    let (_, p) = input.handle_key_with_report(40, Some(Key::K), true, false, true, &rep);
+    assert!(matches!(p, Some(Press::KeyLock(true))));
+    assert!(input.key_lock());
+    assert!(input.handle_key_with_report(40, Some(Key::K), true, true, true, &rep).1.is_none());
+    let _ = input.handle_key_with_report(40, Some(Key::K), false, false, true, &rep);
+    let p = input.handle_left_mouse_with_report(true, Some(MouseTarget::KeyLock), &rep);
+    assert!(matches!(p, Some(Press::KeyLock(false))));
+    assert!(input.handle_left_mouse_with_report(false, Some(MouseTarget::KeyLock), &rep).is_none());
+    assert!(!input.key_lock());
+}
+
+#[test]
+fn effective_bpm_and_tempo_formatting_survive_steady_live_missing_and_frozen_beats() {
+    let rate = 48_000u32;
+    let steady = Beats::steady(120.0, 0.5, rate, rate as u64 * 60);
+
+    assert_eq!(format_tempo_percent(0.0), "0.0%");
+    assert_eq!(format_tempo_percent(-0.0), "0.0%");
+    assert_eq!(format_tempo_percent(0.04), "+4.0%");
+    assert_eq!(format_tempo_percent(-0.123), "-12.3%");
+    assert_eq!(format_tempo_percent(f64::NAN), "0.0%");
+
+    let bpm = effective_bpm_at(48_000.0, rate, 0.04, &steady).unwrap();
+    assert!((bpm - 124.8).abs() < 1e-6, "got {bpm}");
+    assert_eq!(format_tempo_info(0.04, true, Some(bpm)), "Tempo: +4.0% | BPM: 124.8 | Key lock: On");
+
+    // Live drums: first gap 24000 (120 BPM), second gap 20000 (144 BPM).
+    let live = Beats::new([0.0, 24_000.0, 44_000.0]);
+    assert!((effective_bpm_at(12_000.0, rate, 0.0, &live).unwrap() - 120.0).abs() < 1e-6);
+    assert!((effective_bpm_at(30_000.0, rate, 0.0, &live).unwrap() - 144.0).abs() < 1e-6);
+    // Past the last beat uses the last gap cleanly.
+    assert!((effective_bpm_at(999_000.0, rate, 0.0, &live).unwrap() - 144.0).abs() < 1e-6);
+
+    // Missing, single-beat, frozen (sub-frame gap), and NaN inputs never panic or produce bad numbers.
+    assert_eq!(effective_bpm_at(10_000.0, rate, 0.0, &Beats::default()), None);
+    assert_eq!(effective_bpm_at(10_000.0, rate, 0.0, &Beats::new([1000.0])), None);
+    assert_eq!(effective_bpm_at(10_000.0, rate, 0.0, &Beats::new([1000.0, 1000.25])), None);
+    assert_eq!(effective_bpm_at(f64::NAN, rate, 0.0, &steady), None);
+    assert_eq!(effective_bpm_at(10_000.0, 0, 0.0, &steady), None);
+    assert_eq!(format_tempo_info(0.0, false, None), "Tempo: 0.0% | BPM: -- | Key lock: Off");
+
+    // Single choice point for key-lock grain machine starts as `None`.
+    assert!(KEY_LOCK_STRETCH.is_none());
+    let deck = make_engine(48_000);
+    assert_eq!(deck.status().state, State::Empty);
+}
+
+#[test]
+fn wheel_drag_keeps_fractional_points_supports_both_modes_and_releases_once() {
+    let mut drag = WheelDrag::new();
+    assert!(!drag.is_active());
+    assert!(drag.move_to(100.0).is_none());
+    assert!(drag.release().is_none());
+
+    // Waveform 1:1 mode on an 800-point wide detail waveform (8.0 s -> 0.01 s/pt).
+    // Dragging left by 12.25 points moves forward by +0.1225 s so the drawing stays under the finger.
+    let s0 = drag.start(400.0, 800.0, WheelMode::Waveform);
+    assert_eq!((s0.touch, s0.gone, s0.on), (1, 0.0, true));
+    let s1 = drag.move_to(387.75).unwrap();
+    assert_eq!(s1.touch, 1);
+    assert!(s1.on);
+    assert!((s1.gone - 0.1225).abs() < 1e-12, "got {}", s1.gone);
+
+    // Dragging right by 50.5 points from anchor pulls backwards by -0.505 s.
+    let s2 = drag.move_to(450.5).unwrap();
+    assert!((s2.gone + 0.505).abs() < 1e-12, "got {}", s2.gone);
+
+    // Release carries the last total and fires only once (a second release after focus loss/leave does nothing).
+    let rel = drag.release().unwrap();
+    assert_eq!(rel.touch, 1);
+    assert!(!rel.on);
+    assert!((rel.gone + 0.505).abs() < 1e-12);
+    assert!(drag.release().is_none());
+    assert!(drag.move_to(500.0).is_none());
+
+    // Fixed CDJ mode: 400 points = 1.8 s of music, regardless of waveform width.
+    let t0 = drag.start(500.0, 1200.0, WheelMode::FixedCdj);
+    assert_eq!(t0.touch, 2);
+    let t1 = drag.move_to(100.0).unwrap(); // -400 points -> +1.8 s
+    assert!((t1.gone - 1.8).abs() < 1e-12, "got {}", t1.gone);
+    let t_rel = drag.release().unwrap();
+    assert_eq!(t_rel.touch, 2);
+    assert!(!t_rel.on);
+    assert!((t_rel.gone - 1.8).abs() < 1e-12);
+
+    // Key W and on-screen Wheel button stay in sync without repeating.
+    let mut input = DeckInput::<u32>::new();
+    let rep = Report::default();
+    assert_eq!(input.wheel_mode(), WheelMode::Waveform);
+    let (consumed, press) = input.handle_key_with_report(13, Some(Key::W), true, false, true, &rep);
+    assert!(consumed && press.is_none());
+    assert_eq!(input.wheel_mode(), WheelMode::FixedCdj);
+    // OS repeat on W does not flip it back.
+    let _ = input.handle_key_with_report(13, Some(Key::W), true, true, true, &rep);
+    assert_eq!(input.wheel_mode(), WheelMode::FixedCdj);
+    let _ = input.handle_key_with_report(13, Some(Key::W), false, false, true, &rep);
+    assert!(input.handle_left_mouse_with_report(true, Some(MouseTarget::WheelMode), &rep).is_none());
+    assert_eq!(input.wheel_mode(), WheelMode::Waveform);
 }

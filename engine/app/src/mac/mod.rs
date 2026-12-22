@@ -7,7 +7,6 @@ mod ui;
 use crate::mac::ui::{DeckController, TestWindowApp};
 use deck_app::buttons::Key;
 use deck_app::helpers::{Timeline, format_clock_probe_lines, parse_args};
-use deck_core::Engine;
 use eframe::{EframeWinitApplication, NativeOptions, UserEvent, egui};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -47,7 +46,7 @@ pub fn run() -> Result<(), String> {
     }
 
     let initial_rate = audio::initial_sample_rate();
-    let (remote, player) = deck_live::connect(Engine::new(initial_rate), initial_rate);
+    let (remote, player) = deck_live::connect(deck_app::make_engine(initial_rate), initial_rate);
     // Start the sound card only after the window has drawn its first picture, so window and GPU setup never compete
     // with the first audio callbacks.
     let pending_player = Some(player);
@@ -60,8 +59,8 @@ pub fn run() -> Result<(), String> {
     let mut native_options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("dj-decks")
-            .with_inner_size([920.0, 520.0])
-            .with_min_inner_size([720.0, 460.0]),
+            .with_inner_size([920.0, 580.0])
+            .with_min_inner_size([720.0, 520.0]),
         persist_window: false,
         ..Default::default()
     };
@@ -125,22 +124,28 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
                 self.controller.borrow_mut().set_scale_factor(*scale_factor as f32);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self.controller.borrow().scale_factor().max(0.1);
-                self.scale_factor = f64::from(scale);
-                let logical = position.to_logical::<f32>(self.scale_factor);
-                self.controller.borrow_mut().set_cursor_pos(Some((logical.x, logical.y)));
+                let scale = f64::from(self.controller.borrow().scale_factor().max(0.1));
+                self.scale_factor = scale;
+                // Keep full `f64` fractional points so fine trackpad movements reach the wheel unrounded.
+                let logical = (position.x / scale, position.y / scale);
+                let now = clock::now_nanos();
+                let when = clock::mouse_drag_event_nanos(now);
+                self.controller.borrow_mut().handle_cursor_moved(logical, when);
             }
             WindowEvent::CursorLeft { .. } => {
-                self.controller.borrow_mut().set_cursor_pos(None);
+                self.controller.borrow_mut().handle_cursor_left(clock::now_nanos());
             }
             WindowEvent::Focused(false) => {
                 self.controller.borrow_mut().handle_focus_lost(clock::now_nanos());
+            }
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                self.controller.borrow_mut().handle_window_close(clock::now_nanos());
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let now = clock::now_nanos();
                 let is_down = *state == ElementState::Pressed;
                 let when = clock::mouse_event_nanos(is_down, now);
-                // Send Play, Cue, and Quantize on the way down (and Cue release on the way up) without waiting for draw.
+                // Send transport buttons and waveform touch on the way down (and Cue/hand release on the way up).
                 self.controller.borrow_mut().handle_left_mouse_at_cursor(is_down, when);
             }
             WindowEvent::KeyboardInput { event: key_event, is_synthetic, .. } => {
@@ -149,7 +154,7 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
                 let allow_press = !shortcut_mod && !self.controller.borrow().is_editing_text();
                 let is_down = key_event.state == ElementState::Pressed;
                 let is_repeat = key_event.repeat;
-                let mapped = map_deck_key(key_event);
+                let mapped = map_deck_key(key_event, state.shift_key());
                 let now = clock::now_nanos();
                 let when = if *is_synthetic { now } else { clock::key_event_nanos(is_down, now) };
                 // Repeats never press; releases match by physical key even if Ctrl/Cmd/Alt is held or layout changed.
@@ -201,14 +206,19 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
     }
 }
 
-/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C, Q, I and O only.
-fn map_deck_key(event: &KeyEvent) -> Option<Key> {
+/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C, Q, I, O, K, R, W, Up and Down.
+fn map_deck_key(event: &KeyEvent, shift: bool) -> Option<Key> {
     match &event.logical_key {
         WinitKey::Named(NamedKey::Space) => Some(Key::Space),
+        WinitKey::Named(NamedKey::ArrowUp) => Some(if shift { Key::TempoUpBig } else { Key::TempoUp }),
+        WinitKey::Named(NamedKey::ArrowDown) => Some(if shift { Key::TempoDownBig } else { Key::TempoDown }),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("c") => Some(Key::C),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("q") => Some(Key::Q),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("i") => Some(Key::I),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("o") => Some(Key::O),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("k") => Some(Key::K),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("r") => Some(Key::R),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("w") => Some(Key::W),
         _ => None,
     }
 }
