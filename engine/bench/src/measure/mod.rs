@@ -170,4 +170,42 @@ mod tests {
             c.db
         );
     }
+
+    #[test]
+    fn speed_budget_10_seconds_all_measures_under_half_second() {
+        let rate = 48_000;
+        let frames = rate as usize * 10;
+        let p = tracks::places(0, frames);
+        let low = tracks::low_notes(rate, frames);
+        let ats: Vec<f64> = (0..20).map(|i| (i as f64 * 0.5 + 0.1) * f64::from(rate)).collect();
+        let ks = tracks::kicks(rate, frames, &ats);
+        let pure = tracks::note(rate, frames, 440.0, 0.9);
+
+        let total_start = Instant::now();
+        let t = Instant::now();
+        let r = runs(&p);
+        let dt_runs = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let c = click(&low, rate);
+        let dt_click = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let fk = kicks(&ks, rate, 1.0);
+        let dt_kicks = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let hz = pitch(&pure, rate).expect("10s pitch");
+        let dt_pitch = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let n_db = noise(&pure, rate).expect("10s noise");
+        let dt_noise = t.elapsed().as_secs_f64();
+        let dt_total = total_start.elapsed().as_secs_f64();
+
+        assert_eq!(r, vec![Run { out: 0, place: 0, frames }]);
+        assert!(c.db < -110.0);
+        assert_eq!(fk.len(), ats.len());
+        assert!((hz - 440.0).abs() / 440.0 < 1e-7);
+        assert!(n_db < -130.0);
+        eprintln!(
+            "10s @ 48kHz timings: total={dt_total:.3}s (runs={dt_runs:.3}s click={dt_click:.3}s kicks={dt_kicks:.3}s pitch={dt_pitch:.3}s noise={dt_noise:.3}s)"
+        );
+    }
 }

@@ -5,10 +5,11 @@ mod sounds;
 
 use deck_bench::measure::{cents, click, kicks, noise, pitch};
 use deck_bench::pretend::{Fault, Pretend};
+use deck_bench::report::{BEAT_LIMIT_MS, CLICK_LIMIT_DB, NOISE_LIMIT_DB, PITCH_LIMIT_CENTS, SLOW_LIMIT_SHARE};
 use deck_bench::run::{Blocks, Script, run, slowest};
 use deck_bench::tracks;
 use deck_core::{Deck, Frame, Track};
-use sounds::{CLICK, LATE, NOISE, PITCH, RATES, SLOW};
+use sounds::RATES;
 use std::sync::Arc;
 
 /// What the bench says about a deck. `true` is over the target.
@@ -33,15 +34,13 @@ fn jumps(rate: u32) -> [(u64, u64); 2] {
     [(2 * half, 6 * half), (4 * half, half)]
 }
 
-/// Over -80 dB, or over the same track without a jump by more than 6 dB. The track itself only promises to stay below
-/// -120 dB, so 6 dB are counted from there when the measurement without a jump goes even lower.
+/// Over the report's click limit (-80 dB).
 fn has_a_click(rate: u32, fault: Fault) -> bool {
     let track = tracks::low_notes(rate, 5 * rate as usize);
     // An odd place, so the jump doesn't land where the notes happen to be at the same point of their turn.
     let jumps = jumps(rate).map(|(at, to)| (at, to + 1234));
     let found = click(&play(rate, &track, &jumps, fault, 3), rate).db;
-    let without = click(&play(rate, &track, &[], Fault::None, 3), rate).db;
-    found > CLICK || found > without.max(-120.0) + 6.0
+    found.is_nan() || found >= CLICK_LIMIT_DB
 }
 
 /// A kick is missing, there is one too many, or one is further than the target from where it should be.
@@ -51,20 +50,21 @@ fn has_a_wrong_kick(rate: u32, fault: Fault) -> bool {
     let track = tracks::kicks(rate, 5 * rate as usize, &at);
     let found = kicks(&play(rate, &track, &jumps(rate), fault, 3), rate, 1.0);
     // The jumps go from half second to half second, so the kicks go on as if nothing happened.
-    found.len() != 6 || found.iter().zip(&at).any(|(kick, at)| (kick.at - at).abs() * 1000.0 / second > LATE)
+    found.len() != 6 || found.iter().zip(&at).any(|(kick, at)| (kick.at - at).abs() * 1000.0 / second > BEAT_LIMIT_MS)
 }
 
 fn has_a_wrong_pitch(rate: u32, fault: Fault) -> bool {
     let track = tracks::note(rate, 6 * rate as usize, 440.0, 0.8);
     let sound = play(rate, &track, &[], fault, 5);
-    pitch(&sound, rate).is_none_or(|hz| cents(hz, 440.0).abs() > PITCH)
+    pitch(&sound, rate).is_none_or(|hz| cents(hz, 440.0).abs() > PITCH_LIMIT_CENTS)
 }
 
 /// The jump is in the middle of a block of 256.
 fn has_a_slow_block(rate: u32, fault: Fault) -> bool {
     let track: Arc<Track> = Track::from_frames(rate, &tracks::low_notes(rate, rate as usize));
-    let make = || -> Box<dyn Deck> { Box::new(Pretend::new(track.clone(), rate, &[(256 * 50 + 128, 100)], fault)) };
-    slowest(&make, &Script::new(u64::from(rate) / 2), 256, rate, 8).share > SLOW
+    let target = u64::from(rate) / 10;
+    let make = || -> Box<dyn Deck> { Box::new(Pretend::new(track.clone(), rate, &[(256 * 50 + 128, target)], fault)) };
+    slowest(&make, &Script::new(u64::from(rate) / 2), 256, rate, 8).share >= SLOW_LIMIT_SHARE
 }
 
 fn judge(rate: u32, fault: Fault) -> Verdict {
@@ -133,6 +133,6 @@ fn the_right_deck_adds_no_noise() {
     for rate in RATES {
         let track = tracks::note(rate, 3 * rate as usize, 440.0, 0.8);
         let found = noise(&play(rate, &track, &[], Fault::None, 2), rate).expect("a clear note");
-        assert!(found < NOISE, "{found} dB at {rate} Hz");
+        assert!(found < NOISE_LIMIT_DB, "{found} dB at {rate} Hz");
     }
 }

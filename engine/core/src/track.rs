@@ -13,8 +13,8 @@ pub const LOUDEST: f32 = 8.0;
 
 /// A track in memory. One [`TrackWriter`] fills it from start to end while the deck reads it.
 ///
-/// Reading never waits and never reserves memory. A clone is a second way to reach the same sound: it copies no sound.
-#[derive(Clone)]
+/// Reading never waits and never reserves memory. It can't be cloned: whoever holds the `Arc` holds the sound, so counting
+/// the `Arc`s tells who can still reach it. [`Track::another`] is the one exception.
 pub struct Track(Arc<Sound>);
 
 struct Sound {
@@ -36,7 +36,7 @@ impl Track {
             decoded: AtomicU64::new(0),
             len: OnceLock::new(),
         }));
-        (TrackWriter { track: track.clone(), partial: Vec::with_capacity(CHUNK) }, Arc::new(track))
+        (TrackWriter { track: Track(track.0.clone()), partial: Vec::with_capacity(CHUNK) }, Arc::new(track))
     }
 
     /// A track that is ready from the start. Anything past [`MAX_FRAMES`] is cut.
@@ -62,6 +62,12 @@ impl Track {
         track.0.decoded.store(decoded, Ordering::Release);
         writer.finish();
         track
+    }
+
+    /// A second way to reach the same sound, counted apart from this one. It copies no sound, but it reserves memory, so
+    /// a deck must never call it while sound plays. For the test bench, which wants to know what a deck kept.
+    pub fn another(&self) -> Arc<Track> {
+        Arc::new(Track(self.0.clone()))
     }
 
     /// Whether both reach the same sound in memory.

@@ -76,7 +76,10 @@ fn a_beat_on_the_end_or_after_it_does_not_count() {
     let beats = Beats::new([100.0, 200.0, 400.0]);
     assert_eq!(beats.nearest(390.0, Some(401)), Some(400.0));
     assert_eq!(beats.nearest(390.0, Some(400)), None);
-    assert_eq!(beats.nearest(290.0, Some(400)), Some(200.0));
+    // Without the one at 400 the last beat lasts 100 frames, so half a beat ends at 250.
+    assert_eq!(beats.nearest(250.0, Some(400)), Some(200.0));
+    assert_eq!(beats.nearest(290.0, Some(400)), None);
+    assert_eq!(beats.nearest(100.0, Some(200)), None);
     assert_eq!(beats.nearest(100.0, Some(0)), None);
     assert_eq!(beats.nearest(390.0, Some(u64::MAX)), Some(400.0));
 }

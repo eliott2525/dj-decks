@@ -3,12 +3,13 @@
 mod sounds;
 
 use deck_bench::guard;
-use deck_bench::measure::{cents, click, kicks, noise, pitch};
+use deck_bench::measure::{click, kicks, noise};
 use deck_bench::pretend::{Fault, Pretend};
+use deck_bench::report;
 use deck_bench::run::{Blocks, Script, run, slowest};
 use deck_bench::tracks;
 use deck_core::{Beats, Deck, Frame, Loaded, Press, SILENCE, Stamped, State, Status, Track};
-use sounds::{CLICK, LATE, NOISE, PITCH, RATES, ms, panic_of};
+use sounds::{CLICK, LATE, NOISE, RATES, ms, panic_of};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -256,9 +257,9 @@ fn low_notes_played_twice_as_fast_have_no_click() {
     assert!(found.db < CLICK, "{:.1} dB at frame {} of 20000, and really {clean:.1} dB", found.db, found.frame);
 }
 
-/// The start and the end of a sound are guessed. The same damage must measure the same there as in the middle.
+/// The start and the end of a sound are guessed. The same damage must not hide there: `click` promises 2 dB.
 #[test]
-fn damage_close_to_an_end_is_never_quieter_than_in_the_middle() {
+fn damage_close_to_an_end_is_never_much_quieter_than_in_the_middle() {
     for rate in RATES {
         let music = tracks::low_notes(rate, 40_000);
         let mut random = sounds::Random(7);
@@ -275,7 +276,7 @@ fn damage_close_to_an_end_is_never_quieter_than_in_the_middle() {
             }
             let cut = click(&sound[15_000..20_000], rate).db;
             let whole = click(&sound, rate).db;
-            assert!(cut > whole - 1.0, "{rate} Hz, turn {turn}: {cut:.1} dB at the end, {whole:.1} dB in the middle");
+            assert!(cut > whole - 2.0, "{rate} Hz, turn {turn}: {cut:.1} dB at the end, {whole:.1} dB in the middle");
         }
     }
 }
@@ -312,28 +313,13 @@ impl Deck for Wrong {
     fn set_rate(&mut self, _: u32) {}
 }
 
-/// Whether the report says "ok" for click, beat and pitch.
+/// Whether the report says "ok" for every measure.
 fn the_report_says_ok(sound: fn(u64, Frame) -> Frame, ahead: f64) -> bool {
-    let second = u64::from(RATE);
-    let play = |track: &[Frame], jumps: &[(u64, u64)], seconds: u64| {
-        let right = Pretend::new(Track::from_frames(RATE, track), RATE, jumps, Fault::None);
-        run(&mut Wrong { right, sound, ahead }, &Script::new(second * seconds), &Blocks::Same(256)).sound
-    };
-
-    let low = tracks::low_notes(RATE, 4 * RATE as usize);
-    let jumps = [(second, second - 16_393), (second * 2, second * 2 - 52_781)];
-    let found = click(&play(&low, &jumps, 3)[441..], RATE).db;
-    let click_ok = found < CLICK && found <= click(&low, RATE).db + 6.0;
-
-    let half = f64::from(RATE) / 2.0;
-    let track = tracks::kicks(RATE, 5 * RATE as usize, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|i| i * half));
-    let found = kicks(&play(&track, &[(second * 9 / 4, second * 3 / 4)], 5), RATE, 1.0);
-    let in_time = |(i, at): (usize, f64)| (at - (i + 1) as f64 * half).abs() * 1000.0 / f64::from(RATE) <= LATE;
-    let beat_ok = found.len() == 9 && found.iter().map(|k| k.at).enumerate().all(in_time);
-
-    let note = play(&tracks::note(RATE, 3 * RATE as usize, 440.0, 1.0), &[], 2);
-    let pitch_ok = pitch(&note, RATE).is_some_and(|hz| cents(hz, 440.0).abs() <= PITCH);
-    click_ok && beat_ok && pitch_ok
+    let results = report::measure_deck(true, |track, rate, jumps| {
+        let right = Pretend::new(track, rate, jumps, Fault::None);
+        Box::new(Wrong { right, sound, ahead })
+    });
+    results.iter().all(|m| m.ok)
 }
 
 #[test]

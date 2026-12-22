@@ -8,7 +8,8 @@ pub const ROOM: usize = 64;
 /// All methods except [`Deck::set_rate`] run inside the sound card's deadline: no memory reserved or freed, no lock,
 /// no file, no system call, no panic.
 ///
-/// The sound depends only on the presses and their stamps. It never depends on how the output is cut into blocks.
+/// The sound depends only on the presses and their stamps. It never depends on how the output is cut into blocks, as long
+/// as no press was refused and the track is decoded far enough. How far it is decoded is looked at once in each block.
 pub trait Deck: Send {
     /// Hands over a press. Presses take effect in the order they were handed over, never one before an earlier one.
     /// At least [`ROOM`] presses can wait for their moment. When the deck has no room left, it gives the press back

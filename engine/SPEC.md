@@ -54,46 +54,46 @@ The table above says what the owner feels. These rules say exactly what the engi
 **When a press counts**
 
 1. Each press carries two moments, as output frames: `heard`, what was leaving the speaker when the owner pressed, and `at`, when the press takes effect. `at` is `heard` plus a fixed delay, so every press waits the same time, wherever it falls in a block.
-2. The fixed delay is the delay of the sound card, plus the biggest block it has asked for lately, plus 1 ms for a thread that wakes up late. A press that still arrives after its `at` takes effect at the next frame made, and is counted as late.
-3. `heard` is at most 1 second before `at`. An older one counts as that old. Presses take effect in the order they were made, never one before an earlier one. Two presses at the same frame are both done before any sound is made.
+2. The fixed delay is the delay of the sound card, plus the biggest block it usually asks for, plus 1 ms for a thread that wakes up late. It is set when the card starts, and then it stays: a delay that keeps changing would feel worse than a longer one. It grows when two bigger blocks come within a second, and it never shrinks until the card or its rate changes. The card's own delay is taken again only when it was off by more than 1 ms for a whole second. A press that already has its `at` keeps it. A press that still arrives after its `at` takes effect at the next frame made, and is counted as late.
+3. `heard` is at most 1 second before `at`. An older one counts as that old. Presses take effect in the order they were made. An `at` before the one of the press before it counts as the same moment. Two presses at the same frame are both done, in order, before any sound is made.
 
 **Starting and stopping**
 
-4. **Start.** The track frame at the position sounds exactly 2 ms after `at`, at full strength. During those 2 ms the engine plays the 2 ms of track just before it, with the volume rising from 0. So a kick on the cue point keeps its attack, and starting in the middle of a note doesn't click. From there on, the output is exactly the file. In numbers: with `S` = 2 ms in output frames, output frame `at + k` is the track at `position - (S - k)` frames, times `rise(S)[k]`, and `at + S` is the position itself.
+4. **Start.** The track frame at the position sounds exactly 2 ms after `at`, at full strength. During those 2 ms the engine plays the 2 ms of track just before it, with the volume rising from 0. So a kick on the cue point keeps its attack, and starting in the middle of a note doesn't click. From there on, the output is exactly the file. In numbers: with `S` = 2 ms in output frames, output frame `at + k` is the track at `position - (S - k) × file rate / card rate`, times `rise(S)[k]`, and `at + S` is the position itself.
 5. **Stop.** The engine reads on for 10 ms while the volume falls to 0. After that the output is exactly 0. In numbers: with `F` = 10 ms in output frames, output frame `at + k` is multiplied by `1 - rise(F)[k]`, and by 0 from `at + F`. A stop during the 2 ms of a start doesn't cut the rise short: the rise goes on and the two volumes are multiplied. (Falling from the volume reached so far would click at -33 dB. Multiplied, it is -114 dB.) A stop at the same frame as its start makes no sound.
-6. A start never cuts a fall that is still going on: the two are added. Any number of them can overlap, and the time per block keeps its target.
+6. A start never cuts a fall that is still going on: the two are added. Any number of them can overlap, and a block in which 8 of them start still keeps the time target.
 7. Both volumes follow one curve, `core::rise`. It adds nothing above 3 kHz louder than -90 dB on a low note at full volume.
 8. **Edges of the file.** Before the first frame there is silence, and at the end the last frame is played as it is, without a fall. A file that starts or stops in the middle of a note clicks there. That click is in the file, and we keep the file exact.
 
 **Position**
 
 9. Paused positions and cue points are whole track frames. "At the cue point" means less than half a frame away.
-10. **Pause** puts the position at the track frame that was heard at `heard`, to the nearest whole frame. If that moment is before the starting point was heard (the last start plus 2 ms), the position is the starting point.
+10. **Pause** puts the position at the track frame that was heard at `heard`, to the nearest whole frame, and never past the last one. If that moment is before the starting point was heard (the last start plus 2 ms), the position is the starting point.
 11. During the 2 ms of a start, the position the engine reports is the starting point.
 12. At the end of the track the deck pauses by itself. The position is the length of the track.
 
 **Play**
 
-13. Paused: starts from the position. Playing: pauses. At the end, or without a track: does nothing.
-14. While Cue is held and the track sounds: the track goes on with no change at all in the sound, and releasing Cue does nothing any more.
+13. Paused: starts from the position. Playing: pauses. At the end, or without a track: does nothing. One case in between: the track has just ended, but the owner was still hearing it when they pressed (`heard` is before the moment the end was heard). They meant to pause, so the deck pauses where they heard it, as in rule 10.
+14. While Cue is held and the track sounds: the track goes on with no change at all in the sound, and releasing Cue does nothing any more. From then on it is playing like after any Play, and the next Play pauses. The order decides, even at the same frame: Play then release goes on, and release then Play stops, goes back to the cue point and starts again from there.
 
 **Cue**
 
 15. Playing: stops, and the position goes to the cue point. Nothing more happens while it is held or when it is released.
 16. Paused at the cue point: starts, as long as it is held. Releasing it stops, and the position goes back to the cue point. If the track ends in between, the deck is paused at the end and Play does nothing, but the release still goes back to the cue point.
 17. Paused elsewhere: the cue point comes here, and the position is the cue point. No sound, and nothing on release.
-18. With quantize on, rule 17 takes the nearest beat, if it is at most half a beat away and before the end of the track. Exactly between two beats, the earlier one. Before the first beat of the list, half a beat is half the first gap, and after the last beat half the last gap. If no beat is that close, or there are fewer than two beats, the cue point comes exactly here. The beat is rounded to a whole frame.
-19. Paused at the end of the track: the position goes to the cue point. No sound.
+18. With quantize on, rule 17 takes the nearest beat, if it is at most half a beat away and before the end of the track. Exactly between two beats, the earlier one. Before the first beat of the list, half a beat is half the first gap, and after the last beat half the last gap. If no beat is that close, or there are fewer than two beats, the cue point comes exactly here. Only beats before the end of the track count, also for the gaps and for the two beats. The beat is rounded to a whole frame, and never past the last one.
+19. Paused at the end of the track: the position goes to the cue point. No sound. This rule comes before 16 and 17, also on a track without a single frame.
 20. A second press while Cue plays the track is ignored. In any other state it counts as a new press. A release that doesn't end rule 16 is ignored.
 
 **Loading**
 
 21. The old track falls as in rule 5. The new one is there at once: paused, position 0, cue point 0. Quantize stays as it was. A held Cue is forgotten.
-22. If a track was playing when the new one came, Play and Cue presses made while the owner still heard the old one (`heard` before the `at` of the load) are ignored. They were not meant for the new one.
+22. If a track was playing, or held by Cue, when the new one came, Play and Cue presses made while the owner still heard the old one (`heard` before the `at` of that load) are ignored. They were not meant for the new one. More loads right after it don't move that moment, because they interrupt nothing the owner could hear.
 23. The engine never frees a track. It gives it back, and if there is no room left to do so it refuses the next load until there is.
-24. A track can play before it is fully decoded. When the decoded part is about to run out, the engine falls to silence over its last 10 ms. The position goes on, and each output frame whose track frame isn't decoded is counted as missing. The sound comes back with a 2 ms rise as soon as 50 ms of it are decoded ahead of the position.
+24. A track can play before it is fully decoded. When the decoded part is about to run out, the engine falls to silence over its last 10 ms. The position goes on. The sound comes back with the 2 ms of rule 4 as soon as 50 ms are decoded ahead of the position, or the whole rest of the track. A fall that has begun is always finished first. A start waits for the same 50 ms. Each output frame that is silent because of this rule is counted as missing. When the real length becomes known and is shorter than expected, a position past it becomes the end of the track, and a cue point past it becomes 0.
 25. When the file and the sound card have different rates, the engine reads the file in steps of file rate / card rate. The places are exact: after 3 hours they are still less than one frame off.
-26. When the sound card changes, or its rate, everything stays where it was. Presses still waiting take effect at once. A track that was playing goes on from its position with a new start (rule 4), and falls that were going on are dropped, because the old card is already silent.
+26. When the sound card changes, or its rate, everything stays where it was. Presses still waiting take effect first, in order and without sound. Then a track that is playing, or held by Cue, goes on from its position with a new start (rule 4), and falls that were going on are dropped, because the old card is already silent.
 
 ## How it is built
 
@@ -159,7 +159,7 @@ The bench measures all of these on every change. The targets are a starting poin
 |---|---|---|
 | Which number is read | A track where each number encodes its own place | Exact at normal speed. Loops drift by less than 1 number after 100 repeats |
 | Clicks | A track of low notes only. What appears above 3 kHz around a jump was made by the engine | Below -80 dB. On real music, which has high sounds of its own: at most 6 dB above the same music with no jump |
-| Beat | A track of kicks. Where each one lands on each side, against where it should, and how loud it is | 0.1 ms without key lock, 1 ms with it. Within 0.1 dB |
+| Beat | A track of kicks. Where each one lands on each side, against where it should, how loud it is, and what is left when the right kick is taken away | 0.1 ms without key lock, 1 ms with it. Without key lock also: within 0.1 dB, and nothing left above -60 dB |
 | Position | The place that the engine reports, against the place that is heard in the same frame | Less than 1 number |
 | Kick sharpness | How fast the kick rises with key lock, against the original | As good as the best engine we compare |
 | Pitch and speed | A pure 440 Hz note | Pitch within 1 cent (a hundredth of a semitone). Speed within 0.001% |

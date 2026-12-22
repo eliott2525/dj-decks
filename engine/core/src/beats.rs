@@ -44,34 +44,29 @@ impl Beats {
     }
 
     /// Where quantize puts a press made at `place`: on the nearest beat, if it is at most half a beat away and before
-    /// `end`, the length of the track. Exactly between two beats, to a thousandth of a frame, on the earlier one.
+    /// `end`, the length of the track. Beats from `end` on don't exist for this, also not to know how long a beat is.
+    /// Exactly between two beats, to a thousandth of a frame, on the earlier one.
     /// Outside the list, a beat is as long as the first or the last one. `None` when no beat is that close, or when
     /// there are fewer than two.
     pub fn nearest(&self, place: f64, end: Option<u64>) -> Option<f64> {
-        let at = |i: usize| self.0.get(i).copied();
-        let after = self.0.partition_point(|b| *b < place);
-        let found = match (after.checked_sub(1).and_then(at), at(after)) {
+        let inside = self.0.partition_point(|b| end.is_none_or(|end| *b < end as f64));
+        let beats = self.0.get(..inside)?;
+        let at = |i: usize| beats.get(i).copied();
+        let after = beats.partition_point(|b| *b < place);
+        match (after.checked_sub(1).and_then(at), at(after)) {
             (Some(previous), Some(next)) => {
-                if (place - previous) - (next - place) <= SAME {
-                    previous
-                } else {
-                    next
-                }
+                Some(if (place - previous) - (next - place) <= SAME { previous } else { next })
             }
             (Some(last), None) => {
                 let gap = last - at(after.checked_sub(2)?)?;
-                if place - last > gap / 2.0 + SAME {
-                    return None;
-                }
-                last
+                (place - last <= gap / 2.0 + SAME).then_some(last)
             }
             (None, Some(first)) => {
                 let gap = at(1)? - first;
                 // Written so that a place that isn't a number has no beat.
-                if first - place <= gap / 2.0 + SAME { first } else { return None }
+                (first - place <= gap / 2.0 + SAME).then_some(first)
             }
-            (None, None) => return None,
-        };
-        end.is_none_or(|end| found < end as f64).then_some(found)
+            (None, None) => None,
+        }
     }
 }

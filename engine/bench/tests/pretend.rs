@@ -199,7 +199,7 @@ fn a_slow_deck_is_slow_in_the_block_of_the_first_jump() {
     // With blocks of 512, block 10 goes from 5120 to 5632. The whole blend is inside it.
     for wasted in [0.3, 0.6] {
         let make = || -> Box<dyn Deck> {
-            Box::new(Pretend::new(track.clone(), 44_100, &[(5600, 30_000), (9000, 100)], Fault::Slow(wasted)))
+            Box::new(Pretend::new(track.clone(), 44_100, &[(5600, 30_000), (9000, 1000)], Fault::Slow(wasted)))
         };
         let found = slowest(&make, &Script::new(12_000), 512, 44_100, 5);
         assert_eq!(found.block, 10);
@@ -211,7 +211,7 @@ fn a_slow_deck_is_slow_in_the_block_of_the_first_jump() {
 #[test]
 fn the_sound_does_not_depend_on_the_blocks() {
     let track = places(0, 50_000);
-    let jumps = [(3000, 20_000), (6001, 20_000), (9000, 0)];
+    let jumps = [(3000, 20_000), (6001, 20_000), (9000, 1000)];
     for fault in [Fault::None, Fault::Click, Fault::Late(0.15), Fault::Pitch(1.3)] {
         let play = |blocks| run(&mut deck(44_100, &track, &jumps, fault), &Script::new(12_000), &blocks).sound;
         let wanted = bits(&play(Blocks::Same(256)));
@@ -243,8 +243,9 @@ fn after_the_end_of_the_track_there_is_silence() {
 #[test]
 fn a_jump_to_the_start_of_the_track_is_exact() {
     let track = places(0, 50_000);
-    let sound = play(44_100, &track, &[(10_000, 0)], Fault::None, 20_000);
-    assert!(sound[10_000..] == track[..10_000]);
+    let earliest = ms(44_100, 10.0);
+    let sound = play(44_100, &track, &[(10_000, earliest as u64)], Fault::None, 20_000);
+    assert!(sound[10_000..] == track[earliest..earliest + 10_000]);
     assert!(sound.iter().flatten().all(|n| n.is_finite()));
 }
 

@@ -25,10 +25,6 @@ impl Complex {
         Self { re: self.re * other.re - self.im * other.im, im: self.re * other.im + self.im * other.re }
     }
 
-    pub(super) fn mul_conj(self, other: Self) -> Self {
-        Self { re: self.re * other.re + self.im * other.im, im: self.im * other.re - self.re * other.im }
-    }
-
     pub(super) fn norm_sq(self) -> f64 {
         self.re * self.re + self.im * self.im
     }

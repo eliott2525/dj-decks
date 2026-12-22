@@ -49,7 +49,8 @@ pub struct Report {
     pub delay: f64,
 }
 
-/// What the owner hears.
+/// What the owner hears. Exact where a block begins. Inside a block in which something was pressed or loaded, it can be
+/// off by that one block, because the deck says where it stands once for each block.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Heard {
     pub state: State,
@@ -64,16 +65,18 @@ impl<D: Deck> Player<D> {
     ///
     /// `clock` gives the time now. It is asked once at the beginning, and once at the end to know how long it took.
     /// `leaves` is when the card says the first of these frames will leave the speaker. Cards can be wrong about it:
-    /// a time that is more than 10% of a block away from what the blocks before it announced is not believed until
-    /// several blocks in a row agree, and a time before now, or more than half a second ahead, never is. `None` when
-    /// the card doesn't say. Then the sound is taken to leave one block after it was asked for.
+    /// a time that is more than 10% of the block before away from what the blocks before it announced is not believed
+    /// until 4 blocks in a row agree with each other, and until then the old one goes on. A time before now, or more than
+    /// half a second ahead, never is. `None` when the card doesn't say. Then the sound is taken to leave one block after
+    /// it was asked for.
     ///
     /// Blocks can have any size, and change size at any time.
     pub fn fill(&mut self, out: &mut [Frame], leaves: Option<Nanos>, clock: impl Fn() -> Nanos) {
         todo!()
     }
 
-    /// The sound card changed, or its rate. Never called during a block. Presses still waiting take effect at once.
+    /// The sound card changed, or its rate. Never called during a block. Presses the deck still holds take effect
+    /// at once. Presses that are still on their way carry a time and not a frame, so they get their frame with the new card.
     pub fn set_rate(&mut self, rate: u32) {
         todo!()
     }
