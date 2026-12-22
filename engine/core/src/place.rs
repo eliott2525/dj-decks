@@ -420,6 +420,8 @@ pub(crate) struct Playhead {
     pub behind: u64,
     /// Output frame from which the current position voice has been active, for rule 13 after track end.
     pub voice_since: u64,
+    /// Output frame when the last start's starting point was heard (`start_at + start_frames`, or `0` after a hand start).
+    pub start_heard_at: u64,
     /// Unique id of the current loop playback session (`0` when no loop is on).
     pub loop_id: u32,
     /// Currently running two-voice blend, if any.
@@ -437,6 +439,7 @@ impl Playhead {
             lap: 0,
             behind: 0,
             voice_since: start_at,
+            start_heard_at: start_at.saturating_add(start_frames),
             loop_id,
             blend: None,
             pending_exit: None,
@@ -507,13 +510,12 @@ impl Playhead {
     pub fn apply_pending_start_tempo(
         &mut self,
         frame: u64,
-        start_frames: u64,
+        _start_frames: u64,
         tempo_frames: u64,
         file_rate: u32,
         card_rate: u32,
     ) -> bool {
-        let rise_end = self.line.start_at.saturating_add(start_frames);
-        if frame >= rise_end
+        if frame >= self.start_heard_at
             && let Some(target_speed) = self.pending_start_tempo.take()
         {
             self.line.move_to(frame, target_speed, tempo_frames, file_rate, card_rate);
@@ -529,14 +531,14 @@ impl Playhead {
 
     /// Track frame for a specific `behind` offset at output frame `n`. During the 2 ms rise it stays at `start_pos`.
     pub fn voice_place_at(&self, behind: u64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
-        let clamped_n = n.max(self.line.start_at.saturating_add(start_frames));
+        let clamped_n = n.max(self.start_heard_at);
         self.line.pos_minus(behind, clamped_n, start_frames, file_rate, card_rate)
     }
 
     /// Position and lap belonging to output frame `n` (rules 11 and 32).
     pub fn heard_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> HeardFrame {
         let clamp_lap = |l: u64| u32::try_from(l).unwrap_or(u32::MAX);
-        if n < self.line.start_at.saturating_add(start_frames) {
+        if n < self.start_heard_at {
             return HeardFrame { pos: self.line.start_pos, loop_id: self.loop_id, lap: clamp_lap(self.lap) };
         }
         if let Some(b) = self.blend
@@ -562,7 +564,7 @@ impl Playhead {
 
     /// Track position belonging to output frame `n` for `status()` (rules 11 and 32).
     pub fn place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32, looping: Option<Loop>) -> f64 {
-        if n < self.line.start_at.saturating_add(start_frames) {
+        if n < self.start_heard_at {
             return self.line.start_pos;
         }
         // When blend length is 0 (e.g. 1 Hz card), wrap immediately at `J` so `status()` stays block-size invariant.
