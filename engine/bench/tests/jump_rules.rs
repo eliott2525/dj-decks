@@ -5,19 +5,17 @@
 //!
 //! # Where the rules can be read in two ways
 //!
-//! - Rule 76, a loop that gets smaller while it already blends to its next lap: the blend goes on to the start of the
-//!   loop. Which place the deck reports until then is left open here.
-//! - Rule 76, Exit after a new size and one more jump of the loop, made by somebody who still heard the time before the new
-//!   size: open.
-//! - Rule 77, the rest after a way back of rule 29: the lap that was left, or the one that goes on? Open.
+//! - Rule 72, a jump that goes straight to the next lap: its blend is as long as any other blend of a jump. If that is over
+//!   before the lap comes to the start of the loop, the position is left open for that moment.
+//! - Rule 76, an Exit after a new size and one more lap, made by somebody who still heard the time before the new size: it
+//!   goes back to no lap at all, and the one that sounds plays on.
 //! - Rule 80, a jump during the 2 ms of a start counts its distance from the starting point.
-//! - Rule 72, a jump at the very frame of a start or of a stop: the place is sure. Whether there is a blend is open.
 //! - Rule 28, a loop with both ends on the list that was lengthened to one beat is a loop of 1 beat.
 
 mod jump_reference;
 
 use deck_bench::run::{Recording, Script};
-use deck_core::{Press, SILENCE, State};
+use deck_core::{Press, SILENCE, State, blend_at};
 use jump_reference::tools::*;
 
 on_both_jump_decks! {
@@ -64,6 +62,14 @@ on_both_jump_decks! {
     a_loop_that_would_not_fit_does_not_jump,
     a_loop_of_beats_keeps_its_number_on_live_drums,
     a_jump_to_a_shorter_loop_stays_in_the_loop,
+    a_jump_just_before_the_next_lap_goes_straight_to_it,
+    a_jump_at_the_frame_of_a_start_is_the_starting_point,
+    a_jump_at_the_frame_of_a_stop_counts_in_its_order,
+    the_way_back_into_a_shorter_loop_counts_from_the_press,
+    exit_after_a_new_size_and_one_more_lap,
+    the_rest_after_a_way_back_is_the_one_of_that_lap,
+    a_small_loop_without_a_beat_or_a_point_starts_here,
+    the_smallest_size_is_of_the_beat_of_the_start,
 }
 
 /// Beats of a drummer: no two of them last the same.
@@ -261,8 +267,8 @@ fn halving_goes_back_by_whole_new_lengths(make: Make) {
     loop_is(&recording, 60_097, 0, 48_000.0, Some(2.0));
     stands(&recording, 60_097, State::Playing, 12_001.0);
     sheet.blends(&recording.sound, 60_096, SHORT, 60_000, 12_000);
-    sheet.plays(&recording.sound, 60_336, 12_240, 33_840);
-    sheet.blends(&recording.sound, 94_176, B, 46_080, -1920);
+    sheet.plays(&recording.sound, 60_336, 12_240, 96_096 - B - 60_336);
+    sheet.next_lap(&recording.sound, 96_096, 48_000, 0);
     stands(&recording, 96_095, State::Playing, 47_999.0);
     stands(&recording, 96_096, State::Playing, 0.0);
     sheet.plays(&recording.sound, 96_096, 0, 3000);
@@ -271,8 +277,8 @@ fn halving_goes_back_by_whole_new_lengths(make: Make) {
 fn halving_in_the_first_half_makes_no_sound(make: Make) {
     let sheet = Sheet::new(240_000);
     let recording = play(make, &four_beats(&sheet, 52_000).press(30_096, Press::LoopHalve));
-    sheet.plays(&recording.sound, 96, 0, 46_080);
-    sheet.blends(&recording.sound, 46_176, B, 46_080, -1920);
+    sheet.plays(&recording.sound, 96, 0, 48_000 - B);
+    sheet.next_lap(&recording.sound, 48_096, 48_000, 0);
     sheet.plays(&recording.sound, 48_096, 0, 3000);
 }
 
@@ -281,9 +287,9 @@ fn halving_1_ms_before_the_new_end(make: Make) {
     let recording = play(make, &four_beats(&sheet, 52_000).press(48_048, Press::LoopHalve));
     stands(&recording, 48_095, State::Playing, 47_999.0);
     stands(&recording, 48_096, State::Playing, 0.0);
-    // The next lap is too near for a short blend, so this one lasts its 40 ms (rule 31).
+    // The next lap is too near for a short blend, so this one lasts as long as usual (rule 31).
     sheet.blends(&recording.sound, 48_048, B, 47_952, -48);
-    sheet.plays(&recording.sound, 49_968, 1872, 2000);
+    sheet.plays(&recording.sound, 48_048 + B, B - 48, 2000);
 }
 
 fn halving_1_ms_after_the_new_end(make: Make) {
@@ -309,7 +315,7 @@ fn doubling_in_an_odd_lap_counts_from_that_lap(make: Make) {
     let script = sheet.quantized(76_000).press(196, Press::LoopBeats(1.0)).press(34_096, Press::LoopDouble);
     let recording = play(make, &script);
     loop_is(&recording, 34_097, 0, 48_000.0, Some(2.0));
-    sheet.plays(&recording.sound, 24_096, 0, 46_080);
+    sheet.plays(&recording.sound, 24_096, 0, 48_000 - B);
     stands(&recording, 72_095, State::Playing, 47_999.0);
     stands(&recording, 72_096, State::Playing, 0.0);
     sheet.plays(&recording.sound, 72_096, 0, 3000);
@@ -574,4 +580,127 @@ fn a_jump_to_a_shorter_loop_stays_in_the_loop(make: Make) {
     loop_is(&recording, 42_097, 0, 20_000.0, Some(1.0));
     stands(&recording, 42_097, State::Playing, 2001.0);
     sheet.blends(&recording.sound, 42_096, SHORT, 42_000, 2000);
+}
+
+/// Rule 72. A loop of 4 beats starts at 24,000. Near 96,000 it becomes a loop of 1 beat, so the deck goes back by 48,000,
+/// and the next lap begins `gap` output frames later.
+fn a_jump_just_before_the_next_lap_goes_straight_to_it(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let lap = 96_096;
+    let shorter = |gap: u64| {
+        let script = sheet.quantized(100_000).press(24_196, Press::LoopBeats(4.0));
+        play(make, &script.press(lap - gap, Press::LoopBeats(1.0)))
+    };
+    for gap in [2, 100, SHORT - 1, SHORT, 2 * SHORT - 1] {
+        let (recording, at) = (shorter(gap), lap - gap);
+        stands(&recording, at + 1, State::Playing, (48_001 - gap) as f64);
+        sheet.blends(&recording.sound, at, SHORT, (96_000 - gap) as i64, (24_000 - gap) as i64);
+        // No other blend for that lap.
+        sheet.plays(&recording.sound, at + SHORT, 24_000 - gap + SHORT, 3000);
+        stands(&recording, lap, State::Playing, 24_000.0);
+    }
+    // With time for two blends, the second one ends at the start of the lap.
+    let (recording, at) = (shorter(2 * SHORT), lap - 2 * SHORT);
+    sheet.blends(&recording.sound, at, SHORT, (96_000 - 2 * SHORT) as i64, (48_000 - 2 * SHORT) as i64);
+    sheet.blends(&recording.sound, at + SHORT, SHORT, (48_000 - SHORT) as i64, (24_000 - SHORT) as i64);
+    stands(&recording, lap - 1, State::Playing, 47_999.0);
+    stands(&recording, lap, State::Playing, 24_000.0);
+    sheet.plays(&recording.sound, lap, 24_000, 3000);
+}
+
+/// Rule 72: nothing has sounded yet, so there is nothing to blend. It is the same as the press before Play.
+fn a_jump_at_the_frame_of_a_start_is_the_starting_point(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let paused = four_beats(&sheet, 66_000).press(60_096, Press::Play);
+    for press in [Press::Jump(1.0), Press::LoopHalve] {
+        let after = paused.clone().press(62_000, Press::Play).press(62_000, press.clone());
+        let before = paused.clone().press(62_000, press).press(62_000, Press::Play);
+        let (after, before) = (play(make, &after), play(make, &before));
+        assert!(after.sound == before.sound, "a jump at the frame of a start has a blend");
+    }
+    let recording = play(make, &paused.press(62_000, Press::Play).press(62_000, Press::Jump(1.0)));
+    stands(&recording, 62_001, State::Playing, 84_000.0);
+    sheet.plays(&recording.sound, 62_096, 84_000, 3000);
+}
+
+/// Rules 35 and 72: the blend of the jump begins, and the stop multiplies both sounds.
+fn a_jump_at_the_frame_of_a_stop_counts_in_its_order(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let at = 36_096;
+    let falls = |script: Script, new: f64| {
+        let recording = play(make, &script);
+        stands(&recording, at + 1, State::Paused, 132_000.0);
+        for k in 0..F {
+            let [low, high] = blend_at(k as usize, SHORT as usize).map(|volume| f64::from(volume) * new);
+            let low = if new == 0.0 { 1.0 } else { low };
+            for side in 0..2 {
+                let one = |place: u64| f64::from(sheet.frames[(place + k) as usize][side]);
+                let wanted = down(k) * (low * one(36_000) + high * one(132_000));
+                let got = f64::from(recording.sound[(at + k) as usize][side]);
+                assert!((got - wanted).abs() < 3e-6, "{k} frames after the stop it is {got}, and should be {wanted}");
+            }
+        }
+    };
+    falls(sheet.playing(40_000).press(at, Press::Jump(4.0)).press(at, Press::Play), 1.0);
+    // The other way round the old sound falls alone, and the jump moves a paused deck.
+    falls(sheet.playing(40_000).press(at, Press::Play).press(at, Press::Jump(4.0)), 0.0);
+}
+
+/// Rule 76. The jump takes the place along from its own `heard` on, by 20,000. The way back by one lap doesn't.
+fn the_way_back_into_a_shorter_loop_counts_from_the_press(make: Make) {
+    let sheet = Sheet::with(240_000, &[0.0, 20_000.0, 44_000.0, 70_000.0]);
+    let script = sheet.quantized(44_000).press(20_196, Press::LoopBeats(1.0));
+    let script = script.press_heard(42_096, 39_000, Press::Jump(-1.0));
+    let recording = play(make, &script.press_heard(42_196, 39_496, Press::Play));
+    stands(&recording, 42_097, State::Playing, 2001.0);
+    stands(&recording, 42_197, State::Paused, 19_400.0);
+}
+
+/// Rule 76: an Exit never goes back to a lap from before a new size.
+fn exit_after_a_new_size_and_one_more_lap(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let script = sheet.quantized(90_000).press(196, Press::LoopBeats(2.0)).press(40_096, Press::LoopHalve);
+    let recording = play(make, &script.press_heard(48_196, 39_000, Press::LoopExit));
+    no_loop(&recording, 48_197);
+    sheet.plays(&recording.sound, 48_096, 0, 40_000);
+}
+
+/// Rule 77. Lap 2 has 0.4 of a frame left, and lap 3 has 0.4 too much.
+fn the_rest_after_a_way_back_is_the_one_of_that_lap(make: Make) {
+    let sheet = Sheet::with(240_000, &steady(20_671.2, 240_000));
+    // Lap 3 begins at output frame 62,110, and the Exit still heard lap 2. That one plays 41,342 behind.
+    let script = sheet.quantized(90_000).press(196, Press::LoopBeats(1.0)).press_heard(62_200, 62_000, Press::LoopExit);
+    let script = script.press(67_000, Press::LoopBeats(1.0));
+    let recording = play(make, &script);
+    loop_is(&recording, 67_001, 20_671, 20_671.2, Some(1.0));
+    // So the next lap comes after 20,671.6, which is 20,672.
+    stands(&recording, 82_780, State::Playing, 41_342.0);
+    stands(&recording, 82_781, State::Playing, 20_671.0);
+    // A pause doesn't know the rest (rule 33).
+    stands(&play(make, &script.press(82_780, Press::Play)), 82_781, State::Paused, 20_671.0);
+}
+
+/// Rule 75: then the start is the place itself.
+fn a_small_loop_without_a_beat_or_a_point_starts_here(make: Make) {
+    // The first beat is more than half a beat away.
+    let sheet = Sheet::with(240_000, &[30_000.0, 54_000.0, 78_000.0]);
+    let recording = play(make, &sheet.quantized(11_000).press(10_096, Press::LoopBeats(0.25)));
+    loop_is(&recording, 10_097, 10_000, 6000.0, Some(0.25));
+    // The nearest point is at -500.
+    let sheet = Sheet::with(240_000, &[5500.0, 29_500.0, 53_500.0]);
+    let recording = play(make, &sheet.quantized(2000).press(1096, Press::LoopBeats(0.25)));
+    loop_is(&recording, 1097, 1000, 6000.0, Some(0.25));
+}
+
+/// Rule 76. The first beat is 48,000 long, and 1/32 of it is 1,500. For the second one it is 375.
+fn the_smallest_size_is_of_the_beat_of_the_start(make: Make) {
+    let sheet = Sheet::with(240_000, &[0.0, 48_000.0, 60_000.0, 72_000.0]);
+    for (start, length) in [(40_000, 2000.0), (47_000, 2000.0), (50_000, 1000.0)] {
+        let script = sheet
+            .playing(56_000)
+            .press(start + S, Press::LoopIn)
+            .press(start + S + 2000, Press::LoopOut)
+            .press(start + S + 2100, Press::LoopHalve);
+        loop_is(&play(make, &script), start + S + 2101, start, length, None);
+    }
 }

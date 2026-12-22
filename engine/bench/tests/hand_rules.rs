@@ -81,8 +81,8 @@ use deck_bench::measure;
 use deck_bench::run::{Recording, Script, run, run_with};
 use deck_bench::{run::Blocks, tracks};
 use deck_core::{
-    Beats, CHUNK, Engine, Frame, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loop, Press, ROOM, State, Stretch, Track,
-    TrackWriter, Wheel, blend_at, hand_volume, soft,
+    Beats, CHUNK, Engine, Frame, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_LONG_MS, Loop, Press, ROOM, State, Stretch,
+    Track, TrackWriter, Wheel, blend_at, hand_volume, soft,
 };
 use hand_reference::tools::*;
 
@@ -1904,7 +1904,13 @@ fn rule_69_a_blend_that_has_begun_goes_on_and_both_laps_follow_the_hand() {
     let track = soft_low_notes(R, 100_000, 0);
     // Half way through the blend: the old lap is at 14,040, and the new one at 4040.
     let script = steady(in_a_loop(&track, 40_000), 1, 24_136, 4800, 480, 0.0, 1.0);
-    let played = play(engine, &script);
+    // The longest blend, so that it still goes on when the hand is heard.
+    let long_blend = |rate| {
+        let mut deck = engine(rate);
+        deck.set_loop_blend(LOOP_LONG_MS);
+        deck
+    };
+    let played = play(long_blend, &script);
     place_is(&played, 24_136, 14_040.0);
     for k in [0_u64, 100, 200, 300, 400, 900, 950] {
         // The deck slows down over 480 frames. The hand is heard 816 frames later, and is at its speed after 480 more.

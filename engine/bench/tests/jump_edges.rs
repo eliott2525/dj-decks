@@ -107,7 +107,8 @@ fn each_two_presses(make: Make, before: &[(u64, What)], at: u64) {
             }
         }
     }
-    assert!(sure * 10 >= all * 7, "the rules leave {} of {all} pairs open", all - sure);
+    println!("{sure} of {all} pairs have one answer");
+    assert!(sure * 10 >= all * 9, "the rules leave {} of {all} pairs open", all - sure);
 }
 
 fn each_two_presses_in_a_loop(make: Make) {
@@ -246,15 +247,18 @@ fn doubling_up_to_the_end_of_the_track(make: Make) {
     loop_is(&play(make, &script), 73_001, 72_000, 36_000.0, Some(1.5));
 }
 
-/// A loop of 2 beats blends to its next lap from output frame 46,176 to 48,096.
+/// A loop of 2 beats blends to its next lap, which begins at output frame 48,096.
 fn halving_during_the_blend_of_the_loop(make: Make) {
     let sheet = Sheet::new(200_000);
-    for at in [46_177, 47_000, 48_095] {
+    for at in [48_097 - B, 48_096 - B / 2, 48_094] {
         let script = sheet.quantized(80_000).press(196, Press::LoopBeats(2.0)).press(at, Press::LoopHalve);
         let recording = play(make, &script);
         // The blend goes on, and ends on the start of the loop. Then the new length counts.
-        sheet.blends(&recording.sound, 46_176, B, 46_080, -1920);
-        sheet.plays(&recording.sound, 48_096, 0, 22_080);
+        sheet.next_lap(&recording.sound, 48_096, 48_000, 0);
+        sheet.plays(&recording.sound, 48_096, 0, BEAT - B);
+        // Until then the position is the one of before.
+        place_is(&recording, at + 1, (at + 1 - S) as f64);
+        place_is(&recording, 48_095, 47_999.0);
         place_is(&recording, 48_096, 0.0);
         place_is(&recording, 48_096 + 24_000, 0.0);
         loop_is(&recording, at + 1, 0, 24_000.0, Some(1.0));
@@ -277,9 +281,9 @@ fn halving_then_exit_or_pause_at_once(make: Make) {
 /// Rule 29, for a loop made by one press: the next lap blends in, but the old one is still what is heard.
 fn exit_during_the_blend_of_the_loop(make: Make) {
     let sheet = Sheet::new(200_000);
-    let script = sheet.quantized(60_000).press(196, Press::LoopBeats(1.0)).press(23_096, Press::LoopExit);
+    let script = sheet.quantized(60_000).press(196, Press::LoopBeats(1.0)).press(24_096 - B / 2, Press::LoopExit);
     let recording = play(make, &script);
-    sheet.blends(&recording.sound, 22_176, B, 22_080, -1920);
+    sheet.next_lap(&recording.sound, 24_096, 24_000, 0);
     sheet.blends(&recording.sound, 24_096, B, 0, 24_000);
     sheet.plays(&recording.sound, 24_096 + B, 24_000 + B, 30_000);
     // After the blend the same press is late by nothing: the new lap is heard, and it plays on.
@@ -343,13 +347,14 @@ fn a_jump_past_the_loop_itself(make: Make) {
 /// Rule 72: the blend of the lap goes on, and the jump follows as soon as it is over.
 fn a_jump_during_the_blend_of_a_loop(make: Make) {
     let sheet = Sheet::new(400_000);
-    let script = sheet.quantized(80_000).press(196, Press::LoopBeats(1.0)).press(23_096, Press::Jump(4.0));
+    let at = 24_096 - B / 2;
+    let script = sheet.quantized(80_000).press(196, Press::LoopBeats(1.0)).press(at, Press::Jump(4.0));
     let recording = play(make, &script);
     // The old lap still counts as the place, until the new one is at the start.
-    place_is(&recording, 23_096, 23_000.0);
-    place_is(&recording, 23_097, 96_000.0 + 23_001.0);
+    place_is(&recording, at, (at - S) as f64);
+    place_is(&recording, at + 1, (96_000 + at + 1 - S) as f64);
     place_is(&recording, 24_097, 96_001.0);
-    sheet.blends(&recording.sound, 22_176, B, 22_080, -1920);
+    sheet.next_lap(&recording.sound, 24_096, 24_000, 0);
     sheet.blends(&recording.sound, 24_096, SHORT, 0, 96_000);
     sheet.plays(&recording.sound, 24_096 + SHORT, 96_000 + SHORT, 21_000);
     place_is(&recording, 48_097, 96_001.0);

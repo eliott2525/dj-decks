@@ -8,7 +8,7 @@
 //!
 //! - Rule 85, a turn while the deck is paused, just before Play: is the smoothed end of it, which falls after the start,
 //!   lost too? No test here depends on it.
-//! - Rule 43, a sound that falls during a turn of the edge: does it keep the speed of that moment? Open.
+//! - Rule 43, a sound that falls during a turn of the edge: it keeps the speed of that moment (rule 85).
 
 mod jump_reference;
 

@@ -21,11 +21,15 @@ pub fn rise(frames: usize) -> Box<[f32]> {
         .collect()
 }
 
-/// How long the blend at the jump of a loop lasts, in milliseconds. It ends at the jump, so the first kick stays whole.
-/// Chosen in `engine/notes/02-loop-blend.md`.
-pub const LOOP_MS: f64 = 40.0;
+/// How long the blend at the jump of a loop lasts, in milliseconds, as long as nobody sets another length. It ends at the
+/// jump, so the first kick stays whole. The owner chose it by ear, in two blind tests: `engine/notes/02-loop-blend.md`.
+pub const LOOP_MS: f64 = 10.0;
 
-/// The shortest blend, in milliseconds, for a jump that is already near when the loop is turned on (rule 31).
+/// The longest blend, in milliseconds, that [`Deck::set_loop_blend`](crate::Deck::set_loop_blend) takes.
+pub const LOOP_LONG_MS: f64 = 40.0;
+
+/// The shortest blend, in milliseconds: for a jump that is already near when the loop is turned on (rule 31), and for
+/// [`Deck::set_loop_blend`](crate::Deck::set_loop_blend).
 pub const LOOP_SHORT_MS: f64 = 5.0;
 
 /// The volumes of the old lap and of the new one at frame `i` of a blend that lasts `frames`. They add up to 1, so two

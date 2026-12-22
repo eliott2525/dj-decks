@@ -12,7 +12,7 @@ use crate::Frame;
 /// All methods run inside the sound card's deadline: no memory reserved or freed, no lock, no system call, no panic. The
 /// result depends only on what is given, and never on the clock or on what was made before [`Stretch::begin`].
 pub trait Stretch: Send {
-    /// The output frames that one grain completes. It never changes.
+    /// The output frames that one grain completes. At least 32, and it never changes.
     fn hop(&self) -> usize;
 
     /// The material frames that a grain looks at, on each side of its place.

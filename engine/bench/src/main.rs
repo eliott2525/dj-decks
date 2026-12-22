@@ -2,7 +2,7 @@
 
 use deck_bench::report::baseline::{DB_ZERO_FLOOR, json_value};
 use deck_bench::report::{
-    Baseline, Comparison, Measurement, RealMeasurement, Row, cpu_name, measure_open_file, measure_real_deck,
+    Baseline, Comparison, Measurement, NOT_BUILT, RealMeasurement, Row, cpu_name, measure_open_file, measure_real_deck,
     run_self_check,
 };
 use deck_core::Engine;
@@ -157,7 +157,7 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" | "wheel_place_wrong" => {
                     format!("{}", acc.round() as u64)
                 }
-                "pos_frames" | "loop_pos_frames" => format!("{acc:.2} fr"),
+                "pos_frames" | "loop_pos_frames" | "slip_hour_frames" | "nudge_frames" => format!("{acc:.2} fr"),
                 "click_db"
                 | "shape_db"
                 | "cue_attack_db"
@@ -174,20 +174,30 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 | "kl_switch_db"
                 | "kl_loop_clk_db"
                 | "wheel_false_db"
-                | "wheel_click_db" => format_accepted_db(acc),
+                | "wheel_click_db"
+                | "nudge_click_db" => format_accepted_db(acc),
                 "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" | "tempo_moves_ms" | "tempo_loop_beat_ms"
                 | "kl_beat_ms" | "kl_loop_beat_ms" | "wheel_pad_ms" | "wheel_jog_ms" | "wheel_scratch_ms"
-                | "wheel_touches_ms" => format!("{acc:.3} ms"),
+                | "wheel_touches_ms" | "jumps_ms" => format!("{acc:.3} ms"),
                 "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" | "tempo_high_db" => {
                     format!("{acc:.3} dB")
                 }
+                "loop_hold_db" => format!("{acc:.4} dB"),
                 "pitch_cents" => format!("{acc:.4} c"),
+                "kl_pitch_cents" => format!("{acc:.3} c"),
                 "speed_pct" | "tempo_speed_pct" => format!("{acc:.5}%"),
                 "memory_mb" => format!("{acc:.2} MB"),
                 _ => format!("{acc:.3}"),
             };
-            let worse =
-                m.value.is_some_and(|v| baseline.compare(m.key, v, m.time_dependent, current_cpu) == Comparison::Worse);
+            // The row "Jumps" keeps four numbers, and shows one.
+            let values = if m.key == "jumps_ms" {
+                m.baseline_values.clone()
+            } else {
+                m.value.map(|v| (m.key, v)).into_iter().collect()
+            };
+            let worse = values
+                .iter()
+                .any(|&(key, v)| baseline.compare(key, v, m.time_dependent, current_cpu) == Comparison::Worse);
             (text, worse)
         }
     }
@@ -224,6 +234,8 @@ fn format_real_table(
         }
         let status = if !m.ok && !m.info {
             "FAIL"
+        } else if m.display == NOT_BUILT {
+            "-"
         } else if worse {
             "ok*"
         } else {
@@ -337,6 +349,10 @@ fn main() -> ExitCode {
     QUIET_PANICS.store(true, Ordering::Relaxed);
     let mut real =
         measure_real_deck(args.skip_time, &|rate| Box::new(Engine::with_key_lock(rate, Some(stretch_own::make))));
+    // Once a function has an accepted result, a deck without it has lost it.
+    for m in real.iter_mut().filter(|m| m.display == NOT_BUILT) {
+        m.info = !baseline.values.contains_key(m.key);
+    }
     if let Some(path) = &args.file {
         real.extend(measure_open_file(path));
     }

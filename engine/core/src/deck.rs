@@ -57,6 +57,13 @@ pub trait Deck: Send {
     /// The track, the position and the buttons stay as they were, as in rule 26 of `engine/SPEC.md`. `frame` goes on
     /// counting, and what was heard before the change counts as heard at the change.
     fn set_rate(&mut self, rate: u32);
+
+    /// How long the blend at the jump of a loop lasts at most, in milliseconds. It is [`LOOP_MS`](crate::LOOP_MS) before
+    /// the first call. It can be from [`LOOP_SHORT_MS`](crate::LOOP_SHORT_MS) to [`LOOP_LONG_MS`](crate::LOOP_LONG_MS): a
+    /// value outside counts as the nearest one inside, and one that isn't a number does nothing.
+    /// It counts for each blend that hasn't begun, and stays with a new track and another sound card.
+    /// A deck without this setting ignores it.
+    fn set_loop_blend(&mut self, _ms: f64) {}
 }
 
 /// What the deck is doing.

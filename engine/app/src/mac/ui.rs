@@ -7,11 +7,11 @@ use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::{Key, WheelMode};
 use deck_app::fingers::{FingerEvent, FingerReport, Fingers};
 use deck_app::helpers::{
-    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, HandSample, OverloadLog, PointerMoveKind, Rect2,
-    StartupArgs, TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent, describe_decode_outcome,
-    describe_open_problem, effective_bpm_at, format_clock_probe_lines, format_diagnostics, format_loop_info,
-    format_loop_size, format_nudge, format_size, format_tempo_info, format_tempo_percent, format_time,
-    parse_beats_inputs, slip_label, smoke_track, steady_beats_for_track,
+    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, HandSample, OverloadLog, PendingBeats,
+    PointerMoveKind, Rect2, StartupArgs, TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent,
+    describe_decode_outcome, describe_open_problem, effective_bpm_at, format_clock_probe_lines, format_diagnostics,
+    format_loop_info, format_loop_size, format_nudge, format_size, format_tempo_info, format_tempo_percent,
+    format_time, loop_labels_outside, parse_beats_inputs, slip_label, smoke_track, steady_beats_for_track,
 };
 use deck_app::shape::Shape;
 use deck_core::{Beats, Engine, Loaded, Loop, Press, State, Track, Wheel};
@@ -198,8 +198,13 @@ impl DeckController {
         self.mouse_probe_log.take().unwrap_or_default()
     }
 
+    pub fn loop_blend(&self) -> u32 {
+        self.input.loop_blend()
+    }
+
     pub fn replace_remote(&mut self, remote: Remote) {
         self.remote = remote;
+        self.remote.set_loop_blend(f64::from(self.input.loop_blend()));
         let _ = self.input.let_go();
         let _ = self.wheel_drag.release();
         self.fingers.new_deck();
@@ -250,6 +255,7 @@ impl DeckController {
         let report = self.remote.report(when);
         let (consumed, press) =
             self.input.handle_key_with_report(physical, mapped, is_down, is_repeat, allow_press, &report);
+        self.remote.set_loop_blend(f64::from(self.input.loop_blend()));
         if let Some(press) = press {
             self.remote.press(press, when);
         }
@@ -259,7 +265,9 @@ impl DeckController {
     /// Handles a logical key event directly (used by `--smoke` through the same key pipeline).
     pub fn handle_key_event(&mut self, key: Key, is_down: bool, when: Nanos) {
         let report = self.remote.report(when);
-        if let Some(press) = self.input.handle_logical_key_with_report(key, is_down, &report) {
+        let press = self.input.handle_logical_key_with_report(key, is_down, &report);
+        self.remote.set_loop_blend(f64::from(self.input.loop_blend()));
+        if let Some(press) = press {
             self.remote.press(press, when);
         }
     }
@@ -522,7 +530,7 @@ pub struct TestWindowApp {
     pending_open: Option<PendingOpen>,
     bpm_text: String,
     first_text: String,
-    pending_beats: Option<Arc<Beats>>,
+    pending_beats: PendingBeats,
     beats_message: Option<String>,
     beats_error: Option<String>,
     error_message: Option<String>,
@@ -569,7 +577,7 @@ impl TestWindowApp {
             pending_open: None,
             bpm_text: String::new(),
             first_text: String::new(),
-            pending_beats: None,
+            pending_beats: PendingBeats::default(),
             beats_message: None,
             beats_error: None,
             error_message: None,
@@ -648,7 +656,7 @@ impl TestWindowApp {
                 self.first_text = bf.map(|b| format!("{}", b.first)).unwrap_or_default();
                 self.beats_error = beats_err;
                 self.beats_message = None;
-                self.pending_beats = None;
+                self.pending_beats.clear();
                 self.install_track(name, Some(path), track, Some(decoding), beats);
             }
             Err(problem) => {
@@ -667,6 +675,7 @@ impl TestWindowApp {
     ) {
         let loaded = Loaded { track: track.another(), beats: Arc::clone(&beats) };
         self.expected_track_id += 1;
+        self.pending_beats.clear();
         let now = clock::now_nanos();
         self.controller.borrow_mut().send_press(Press::Load(loaded), now);
         self.timeline.mark(now, format!("track loaded: {name}"));
@@ -686,7 +695,8 @@ impl TestWindowApp {
         };
 
         let rate = crate::mac::audio::initial_sample_rate();
-        let (remote, player) = deck_live::connect(deck_app::make_engine(rate), rate);
+        let deck = Engine::with_key_lock_state(rate, deck_app::KEY_LOCK_STRETCH, key_lock_was_on);
+        let (remote, player) = deck_live::connect(deck, rate);
         self.controller.borrow_mut().replace_remote(remote);
         self.expected_track_id = 0;
 
@@ -697,13 +707,13 @@ impl TestWindowApp {
         if quantize_was_on {
             self.controller.borrow_mut().send_press(Press::Quantize(true), now);
         }
-        if key_lock_was_on {
-            self.controller.borrow_mut().send_press(Press::KeyLock(true), now);
-        }
         if tempo_tenths != 0 {
             self.controller.borrow_mut().send_press(Press::Tempo(tempo_was), now);
         }
-        if let Some(loaded) = &self.track {
+        if let Some(loaded) = self.track.as_mut() {
+            if let Some(newer) = self.pending_beats.take_latest() {
+                loaded.beats = newer;
+            }
             let req = Loaded { track: loaded.track.another(), beats: Arc::clone(&loaded.beats) };
             self.expected_track_id = 1;
             self.controller.borrow_mut().send_press(Press::Load(req), now);
@@ -715,6 +725,7 @@ impl TestWindowApp {
     }
 
     fn apply_or_queue_beats(&mut self, report: &Report) {
+        let audio_running = self.audio_is_running();
         let Some(loaded) = self.track.as_mut() else {
             self.beats_error = Some("Load a track first.".into());
             return;
@@ -738,31 +749,45 @@ impl TestWindowApp {
         }
 
         let new_beats = steady_beats_for_track(bf, &loaded.track);
-        loaded.beats = Arc::clone(&new_beats);
 
         if matches!(report.status.state, State::Paused | State::Empty) {
-            let req = Loaded { track: loaded.track.another(), beats: new_beats };
+            let req = Loaded { track: loaded.track.another(), beats: Arc::clone(&new_beats) };
             self.expected_track_id += 1;
             self.controller.borrow_mut().send_press(Press::Load(req), clock::now_nanos());
-            self.pending_beats = None;
+            if audio_running {
+                self.pending_beats.mark_sent(self.expected_track_id, new_beats);
+            } else {
+                loaded.beats = new_beats;
+                self.pending_beats.clear();
+            }
             self.beats_message = Some("Beats saved and applied (reloaded at 00:00.000).".into());
         } else {
-            self.pending_beats = Some(new_beats);
-            self.beats_message = Some("Beats saved. Pause the track to apply them (resets to 00:00.000).".into());
+            self.pending_beats.queue_for_pause(new_beats);
+            self.beats_message =
+                Some("Beats saved. They count from the next time the deck stands still (reloads at 00:00.000).".into());
         }
     }
 
     fn flush_pending_beats(&mut self, report: &Report) {
-        if report.status.state != State::Paused {
-            return;
+        let audio_running = self.audio_is_running();
+        if let Some(loaded) = self.track.as_mut()
+            && let Some(applied) = self.pending_beats.take_loaded(report.status.track, audio_running)
+        {
+            loaded.beats = applied;
         }
-        let Some(new_beats) = self.pending_beats.take() else {
+        let Some(new_beats) = self.pending_beats.take_ready_for_pause(report.status.state) else {
             return;
         };
-        if let Some(loaded) = self.track.as_ref() {
-            let req = Loaded { track: loaded.track.another(), beats: new_beats };
+        if let Some(loaded) = self.track.as_mut() {
+            let req = Loaded { track: loaded.track.another(), beats: Arc::clone(&new_beats) };
             self.expected_track_id += 1;
             self.controller.borrow_mut().send_press(Press::Load(req), clock::now_nanos());
+            if audio_running {
+                self.pending_beats.mark_sent(self.expected_track_id, new_beats);
+            } else {
+                loaded.beats = new_beats;
+                self.pending_beats.clear();
+            }
             self.beats_message = Some("Beats applied while paused (reloaded at 00:00.000).".into());
         }
     }
@@ -1254,11 +1279,9 @@ impl TestWindowApp {
                         ),
                     );
                     if SMOKE_CHECK_TEMPO {
-                        // Turn key lock on and step tempo to +4.0% (+1% four times).
+                        // Check the startup setting at +4.0% without pressing K.
                         let mut ctrl = self.controller.borrow_mut();
                         let t = clock::now_nanos();
-                        ctrl.handle_key_event(Key::K, true, t);
-                        ctrl.handle_key_event(Key::K, false, t + 10_000);
                         for step in 0..4u64 {
                             let at = t + (step + 1) * 100_000;
                             ctrl.handle_key_event(Key::TempoUpBig, true, at);
@@ -1676,6 +1699,8 @@ impl eframe::App for TestWindowApp {
                 } else {
                     Color32::from_rgb(155, 162, 174)
                 };
+                let loop_line =
+                    format!("{loop_line} | blend at the jump: {} ms (B)", self.controller.borrow().loop_blend());
                 ui.label(egui::RichText::new(loop_line).size(14.0).monospace().color(loop_color));
 
                 ui.separator();
@@ -2172,23 +2197,28 @@ fn draw_detail_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report:
     if let Some(on) = report.status.looping {
         let start = on.start as f64;
         let end = on.end();
+        let x_start = rect.left() + ((start - view_start) / span) as f32 * width;
+        let x_end = rect.left() + ((end - view_start) / span) as f32 * width;
+        let outside = loop_labels_outside(x_start, x_end);
         if start >= view_start && start <= view_end {
-            let x = rect.left() + ((start - view_start) / span) as f32 * width;
-            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(2.0, loop_edge));
-            painter.text(
-                Pos2::new(x + 4.0, rect.bottom() - 4.0),
-                Align2::LEFT_BOTTOM,
-                "IN",
-                FontId::proportional(11.0),
-                loop_edge,
+            painter.line_segment(
+                [Pos2::new(x_start, rect.top()), Pos2::new(x_start, rect.bottom())],
+                Stroke::new(2.0, loop_edge),
             );
+            let (in_x, in_align) =
+                if outside { (x_start - 4.0, Align2::RIGHT_BOTTOM) } else { (x_start + 4.0, Align2::LEFT_BOTTOM) };
+            painter.text(Pos2::new(in_x, rect.bottom() - 4.0), in_align, "IN", FontId::proportional(11.0), loop_edge);
         }
         if end >= view_start && end <= view_end {
-            let x = rect.left() + ((end - view_start) / span) as f32 * width;
-            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(2.0, loop_edge));
+            painter.line_segment(
+                [Pos2::new(x_end, rect.top()), Pos2::new(x_end, rect.bottom())],
+                Stroke::new(2.0, loop_edge),
+            );
+            let (out_x, out_align) =
+                if outside { (x_end + 4.0, Align2::LEFT_BOTTOM) } else { (x_end - 4.0, Align2::RIGHT_BOTTOM) };
             painter.text(
-                Pos2::new(x - 4.0, rect.bottom() - 4.0),
-                Align2::RIGHT_BOTTOM,
+                Pos2::new(out_x, rect.bottom() - 4.0),
+                out_align,
                 "OUT",
                 FontId::proportional(11.0),
                 loop_edge,

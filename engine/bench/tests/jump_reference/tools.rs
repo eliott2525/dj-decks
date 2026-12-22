@@ -3,7 +3,10 @@
 use super::Reference;
 use deck_bench::run::{Blocks, Recording, Script, run};
 use deck_bench::tracks;
-use deck_core::{Beats, Deck, Engine, Frame, Loaded, Press, State, Status, Track, blend_at, rise};
+use deck_core::{
+    Beats, Deck, Engine, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Press, START_MS, STOP_MS, State, Status, Track,
+    blend_at, rise,
+};
 use std::sync::Arc;
 
 /// Makes a new deck for a sound card with this rate.
@@ -37,16 +40,20 @@ macro_rules! on_both_jump_decks {
 
 /// Most tests use this rate for the file and the card, because all the times are whole output frames there.
 pub const R: u32 = 48_000;
-/// 2 ms: a start.
-pub const S: u64 = 96;
-/// 5 ms: the blend of a jump (rule 72).
-pub const SHORT: u64 = 240;
-/// 10 ms: a stop, and a move of the speed.
-pub const F: u64 = 480;
-/// 40 ms: the blend of a loop.
-pub const B: u64 = 1920;
+/// A start: 2 ms are 96 output frames. Many tests count with that number.
+pub const S: u64 = frames_of(START_MS);
+/// The blend of a jump (rule 72).
+pub const SHORT: u64 = frames_of(LOOP_SHORT_MS);
+/// A stop.
+pub const F: u64 = frames_of(STOP_MS);
+/// The blend of a loop.
+pub const B: u64 = frames_of(LOOP_MS);
 /// One beat at 120 beats a minute.
 pub const BEAT: u64 = 24_000;
+
+const fn frames_of(ms: f64) -> u64 {
+    (ms * R as f64 / 1000.0) as u64
+}
 
 pub fn load_track(track: Arc<Track>, beats: Beats) -> Press {
     Press::Load(Loaded { track, beats: Arc::new(beats) })
@@ -103,6 +110,12 @@ impl Sheet {
                 place + i
             );
         }
+    }
+
+    /// The usual blend of a loop, whose next lap begins at output frame `at`: from its end at `end` to its start at `start`.
+    #[track_caller]
+    pub fn next_lap(&self, sound: &[Frame], at: u64, end: u64, start: u64) {
+        self.blends(sound, at - B, B, (end - B) as i64, start as i64 - B as i64);
     }
 
     /// From output frame `out` on, the track goes from `old` to `new` in a blend of `frames`.

@@ -42,7 +42,7 @@ fn loaded_with_beats(track: Arc<Track>, beats: Beats) -> Loaded {
 
 /// Decodes the track position in seconds from a 1 Hz quadrature `tracks::note` frame (`L = A sin`, `R = -A cos`),
 /// unwrapped to the nearest whole second of `hint_sec`. Returns `None` when the frame is near silence.
-fn decode_note_sec(frame: Frame, hint_sec: f64) -> Option<f64> {
+pub(super) fn decode_note_sec(frame: Frame, hint_sec: f64) -> Option<f64> {
     let l = f64::from(frame[0]);
     let r = f64::from(frame[1]);
     let amp = l.hypot(r);
