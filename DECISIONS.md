@@ -74,6 +74,11 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | The way back after a late Exit lasts 5 ms, whatever length is set for the loop. The rest of a fraction is dropped when a loop ends | The kick after the loop may already have begun, and every millisecond of a blend takes something from it. The rest is at most 0.01 ms for each loop: after 2,000 loops in one track without a stop, an attack measured 15 ms. Nobody makes that many |
 | 2026-12-22 | More than 2 Opus 5.6 agents may work on a step of the engine | The owner said so while steps 2 to 4 were being built at the same time. The other limits stay |
 | 2026-12-22 | Our own key lock stays, and the two other candidates leave the repo | It won the harder exam too, on three sets of sounds that nobody had seen. 0 is perfect: ours 11.0, Bungee 17.2, Signalsmith 23.0. It is best on rolls and needs the least time. The others are better on kicks in a dense mix, so that gets one more round of repairs |
+| 2026-12-22 | For now, only Opus 5.6 agents work on the engine, also as attackers | The owner asked for it. Nobody attacks what they built themselves |
+| 2026-12-22 | While working, agents run [`engine/quick-test.sh`](engine/quick-test.sh), which leaves out the two slow groups that check our own test tools. Every test still runs before a merge and on GitHub | One full run took 24 minutes on the shared server, and the two files that hold these groups took almost half of it |
+| 2026-12-22 | The full test run is on GitHub's machines, with [`engine/github-test.sh`](engine/github-test.sh), also for work in progress | They are free for a public repo and many run at the same time. Ours took 24 minutes for one run, got too hot, and let everyone wait |
+| 2026-12-22 | Held pads count 10% in [the exam for key lock](engine/notes/03-key-lock-measures.md#the-second-exam) | A repair for kicks put long chords out of tune, and the exam didn't ask about them. Close drums, notes under drums, rolls and voice gave the points |
+| 2026-12-22 | A repair of our key lock must keep every limit for held pads that the machine keeps today, whatever its total is | The repair that bent long chords still had a better total than the machine without it |
 
 ## Still open
 

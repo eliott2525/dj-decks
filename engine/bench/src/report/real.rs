@@ -2290,7 +2290,7 @@ pub(super) fn measure_pitch_speed_noise(make: &dyn Fn(u32) -> Box<dyn Deck>) -> 
 
 /// Measure 5 (press to sound): from `at` to the first frame at full strength, over many presses, block sizes,
 /// same-rate pairs (44.1, 48, 96 kHz) and cross-rate pairs (48->44.1, 44.1->48 kHz).
-fn measure_press_to_sound(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
+pub(super) fn measure_press_to_sound(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let patterns = [
         Blocks::Same(1),
         Blocks::Same(64),
@@ -3440,7 +3440,7 @@ pub(super) fn measure_slowest_block_passes(
 }
 
 /// Measure 7 (memory): peak bytes reserved by one deck across standard rates and `set_rate`, without any track.
-fn measure_memory(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
+pub(super) fn measure_memory(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let mut max_bytes = 0_usize;
     let mut worst_rate = "44.1k";
 

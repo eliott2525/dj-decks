@@ -75,7 +75,7 @@ The table above says what the owner feels. These rules say exactly what the engi
 
 **Play**
 
-13. Paused: starts from the position. Playing: pauses. At the end, or without a track: does nothing. One case in between: the track has just ended, but the owner was still hearing it when they pressed (`heard` is before the moment the end was heard). They meant to pause, so the deck pauses where they heard it, as in rule 10.
+13. Paused: starts from the position. Playing: pauses. At the end, or without a track: does nothing. One case in between: the track has just ended, but the owner was still hearing it when they pressed (`heard` is before the moment the end was heard). They meant to pause, so the deck pauses where they heard it, as in rule 10. The end was heard when the position reached it, also when the length becomes known only later, after a hole (rule 24).
 14. While Cue is held and the track sounds: the track goes on with no change at all in the sound, and releasing Cue does nothing any more. From then on it is playing like after any Play, and the next Play pauses. The order decides, even at the same frame: Cue then Play goes on after the release, Play then release goes on, and release then Play stops, goes back to the cue point and starts again from there.
 
 **Cue**
@@ -111,7 +111,7 @@ The table above says what the owner feels. These rules say exactly what the engi
     - Any other end more than one frame after the end of the track moves to it. Up to one frame later it stays, because only the start was rounded, and a loop to a beat at the very end of the track must keep its length. The old lap is silent there.
     - If less than 10 ms of the file is left after all that, nothing happens, and the start stays marked.
     - It works on a paused deck too, without a sound, and that is also what a press finds that arrives just after the track has ended. On one that has reached the end with Cue still held (rule 16), Play does nothing before the release, here too.
-    - It cancels a way back of rule 29 that has not begun.
+    - It cancels a way back of rule 29 that has not begun. What was heard since that jump still counts as places on the old lap, because the new loop was marked there.
 29. **Exit** turns the loop off and forgets the start, so a Loop out by mistake, two minutes later, can't throw the track back. The track plays on past the end. If a jump had begun before the press took effect, and the lap that was heard at `heard` was an earlier one, the engine goes back to that lap as soon as the current blend is over. This blend lasts `LOOP_SHORT_MS`, or half the loop that was left if that is shorter, whatever length is set, because the kick after the loop may already have begun. One case doesn't wait: the current blend is the one that leaves the lap that was heard. Then the way back begins with the press, as a second blend that multiplies the first: with `n1` and `n2` the volumes of the new lap in the first and of the old one in the second, the new lap sounds with `n1 × (1 - n2)` and the old one with the rest. It ends where the first one ends, but lasts at least `LOOP_SHORT_MS`. So the kick on the beat after the loop is whole, also when Exit comes just before it. Only in the last `LOOP_SHORT_MS` does it lose a little of its first moment, at most 1.5 dB: a faster way back would click. When the Exit takes effect after the jump, the kick has already begun, so it loses that part too, unless the loop begins with a kick itself: 1.6 dB when it is 3.5 ms late. The track goes on from what the owner was hearing. For every later press, what was heard since the jump counts as places on that lap too. So a Loop in right after such an Exit marks the beat that the owner hears as the next one, and not the start of the old loop. If that lap is past the end of the track by then, the deck pauses at the end at once (rule 12), before any other press at that frame, and the lap that played still falls as in a blend. Without a loop, Exit only forgets the start. An Exit and a stop at the same output frame count in their order.
 
 **Playing**
@@ -136,7 +136,7 @@ The table above says what the owner feels. These rules say exactly what the engi
 
 **Tempo**
 
-40. **A move** is a press with its own time. A tempo outside the limits becomes the nearest limit, and one that isn't a number does nothing. Presses at the same output frame count in their order, and two moves there are one: the last. A new track, a pause and another sound card leave the tempo as it is.
+40. **A move** is a press with its own time. A tempo outside the limits becomes the nearest limit, and one that isn't a number does nothing. Presses at the same output frame count in their order, and two moves there are one: the last, also with a Play or a Pause between them. A new track, a pause and another sound card leave the tempo as it is.
 41. **While the deck plays,** the speed goes from what it is to the new one in a straight line over 10 ms, from `at` on. A move during that line starts a new one from the speed reached. The position never jumps. In numbers: with `R` = 10 ms in output frames, `a` the speed at the output frame `at` and `b` the new one, the position at `at + k` is the position at `at`, plus `(a × k + (b - a) × k² / 2R) × file rate / card rate`, for `k` up to `R`. From there on it goes on at `b`.
 42. **When nothing moves yet** (paused, or a start that waits for the decoder), the new speed counts at once. During the 2 ms of a start, a move waits until they are over, and then the last one counts. If the deck stops before that, the move counts at once, as when paused. So the starting point always sounds exactly 2 ms after `at`, and rule 4 holds with each step multiplied by the speed.
 43. **A sound that falls keeps its line.** That goes for the fall of a stop and for the one of rule 24. Moves made after it began don't touch it.
@@ -342,7 +342,9 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 
 **How many:** for a whole step, reviewers included, at most 2 Astra 6.3 and 5 Gemini Neon, and as many Opus 5.6 as there is independent work for (2 until 2026-12-22). The coordinator isn't counted, and up to 3 readers come on top. Use fewer when there isn't enough independent work, and ask the owner before going above. Two agents never edit the same file.
 
-**One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. The coordinator owns the full test run.
+**One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. While working, run only the tests of what you change, or [`quick-test.sh`](quick-test.sh). It leaves out two slow groups that only check our own test tools, and it says when to run them.
+
+**The full test run is on GitHub:** [`github-test.sh`](github-test.sh) tests the last commit there. It costs the shared server nothing, and many can run at the same time. The coordinator does it before each merge, and anyone may do it for work in progress. Only what needs a quiet machine, like how long a block takes, is measured here.
 
 ### The loop for each step
 

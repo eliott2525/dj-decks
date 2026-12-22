@@ -1,6 +1,6 @@
 //! Faults that are planted in a perfect sound, to see that the exam finds each of them on the line where it belongs.
 
-use super::song::{Drum, Kind, Off, Song};
+use super::song::{Drum, Kind, Note, Off, Song};
 use super::{Part, Prepared};
 use crate::measure::stretch::scatter;
 use deck_core::Frame;
@@ -71,6 +71,12 @@ fn kicks_at(sound: &mut [Frame], prepared: &Prepared, nth: usize, ms: f64, volum
         let to = (from + (0.001 * ms * rate) as usize).min(sound.len());
         sound[from..to].iter_mut().for_each(|frame| *frame = frame.map(|side| volume * side));
     }
+}
+
+/// The notes of the chords that are held alone, or of those over soft kicks.
+fn pads(song: &mut Song, over_kicks: bool) -> impl Iterator<Item = &mut Note> {
+    let first = song.drums.first().map_or(f64::INFINITY, |kick| kick.at);
+    song.notes.iter_mut().filter(move |note| (note.at >= first) == over_kicks)
 }
 
 /// The voice loses more than half of its vibrato.
@@ -268,6 +274,38 @@ pub const FAULTS: &[Fault] = &[
         },
     )
     .also(&["dense mono mix: one kick rises less or more"]),
+    song("a chord is 12 cents off", Part::Pads, "pads: out of tune", |s| {
+        pads(s, false).for_each(|note| note.off = Off::From(12.0, 0.0));
+    }),
+    song("1 note of 3 is 9 cents off", Part::Pads, "pads: out of tune", |s| {
+        pads(s, false).step_by(3).for_each(|note| note.off = Off::From(-9.0, 0.0));
+    }),
+    song(WOBBLE, Part::Pads, "pads: level moves", |s| pads(s, false).for_each(|note| note.wobble = 0.45)),
+    song("a chord is 12 cents off", Part::Pads, "pads over soft kicks: out of tune", |s| {
+        pads(s, true).for_each(|note| note.off = Off::From(12.0, 0.0));
+    }),
+    song("1 note of 3 is 9 cents off", Part::Pads, "pads over soft kicks: out of tune", |s| {
+        pads(s, true).step_by(3).for_each(|note| note.off = Off::From(-9.0, 0.0));
+    }),
+    song(WOBBLE, Part::Pads, "pads over soft kicks: level moves", |s| {
+        pads(s, true).for_each(|note| note.wobble = 0.45)
+    }),
+    song("a chord is 12 cents off", Part::PadsMono, "mono pads: out of tune", |s| {
+        pads(s, false).for_each(|note| note.off = Off::From(12.0, 0.0));
+    }),
+    song("1 note of 3 is 9 cents off", Part::PadsMono, "mono pads: out of tune", |s| {
+        pads(s, false).step_by(3).for_each(|note| note.off = Off::From(-9.0, 0.0));
+    }),
+    song(WOBBLE, Part::PadsMono, "mono pads: level moves", |s| pads(s, false).for_each(|note| note.wobble = 0.45)),
+    song("a chord is 12 cents off", Part::PadsMono, "mono pads over soft kicks: out of tune", |s| {
+        pads(s, true).for_each(|note| note.off = Off::From(12.0, 0.0));
+    }),
+    song("1 note of 3 is 9 cents off", Part::PadsMono, "mono pads over soft kicks: out of tune", |s| {
+        pads(s, true).step_by(3).for_each(|note| note.off = Off::From(-9.0, 0.0));
+    }),
+    song(WOBBLE, Part::PadsMono, "mono pads over soft kicks: level moves", |s| {
+        pads(s, true).for_each(|note| note.wobble = 0.45)
+    }),
 ];
 
 impl How {
@@ -282,6 +320,13 @@ impl How {
             change(&mut sound, prepared);
         }
         sound
+    }
+}
+
+/// Only pads have this many overtones.
+fn tremble(song: &mut Song) {
+    for note in song.notes.iter_mut().filter(|note| note.overtones.len() >= 10) {
+        (note.trembles, note.wobble) = ([1.5, 2.0], 0.05);
     }
 }
 
@@ -303,6 +348,7 @@ pub const HARMLESS: &[(&str, How)] = &[
     ("notes stay, and all kicks are 0.8 ms late", How::Song(|song| kicks(song).for_each(|kick| kick.late = 0.0008))),
     ("all kicks and snares are turned a bit", How::Song(|song| drums(song, 1, |drum| drum.turned = 0.08))),
     ("notes start 6 ms softer", How::Song(|song| song.notes.iter_mut().for_each(|note| note.attack += 0.006))),
+    ("held chords tremble by 2 cents and 0.4 dB", How::Song(tremble)),
     ("a noise 45 dB below the music", How::Sound(hiss)),
     (
         "everything is 0.7 dB softer",

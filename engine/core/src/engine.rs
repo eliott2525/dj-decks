@@ -493,7 +493,7 @@ impl Engine {
                     } else if rebase_now {
                         let id = self.next_loop_id();
                         if let Some(head) = self.head_mut() {
-                            head.start_loop(id, lp);
+                            head.shorten_loop(id, lp);
                         }
                     }
                 }
