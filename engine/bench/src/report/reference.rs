@@ -2,7 +2,8 @@
 
 use super::rates::measure_false_and_high_notes;
 use super::real::{
-    evaluate_silence_vs_music, measure_beat, measure_exact, measure_pitch_speed_noise, measure_slowest_block,
+    evaluate_silence_vs_music, measure_beat, measure_clicks, measure_exact, measure_pitch_speed_noise,
+    measure_position, measure_slowest_block_passes,
 };
 use super::{Baseline, RealMeasurement, measure_open_file, measure_real_deck};
 use deck_core::{
@@ -91,17 +92,26 @@ impl PolyTable {
         let alpha = (p_f - p0 as f64) as f32;
         let r0 = &self.weights[p0 * self.taps..(p0 + 1) * self.taps];
         let r1 = &self.weights[(p0 + 1) * self.taps..(p0 + 2) * self.taps];
-        let mut l0 = 0.0_f32;
-        let mut r_acc0 = 0.0_f32;
-        let mut l1 = 0.0_f32;
-        let mut r_acc1 = 0.0_f32;
-        for ((&frame, &w0), &w1) in buf.iter().zip(r0).zip(r1) {
-            l0 += w0 * frame[0];
-            r_acc0 += w0 * frame[1];
-            l1 += w1 * frame[0];
-            r_acc1 += w1 * frame[1];
+        let mut l = [0.0_f32; 4];
+        let mut r = [0.0_f32; 4];
+        let (b_chunks, b_rem) = buf.as_chunks::<4>();
+        let (w0_chunks, w0_rem) = r0.as_chunks::<4>();
+        let (w1_chunks, w1_rem) = r1.as_chunks::<4>();
+        for ((bc, w0c), w1c) in b_chunks.iter().zip(w0_chunks).zip(w1_chunks) {
+            for lane in 0..4 {
+                let w = w0c[lane] + alpha * (w1c[lane] - w0c[lane]);
+                l[lane] += w * bc[lane][0];
+                r[lane] += w * bc[lane][1];
+            }
         }
-        [l0 + alpha * (l1 - l0), r_acc0 + alpha * (r_acc1 - r_acc0)]
+        let mut l_sum = (l[0] + l[1]) + (l[2] + l[3]);
+        let mut r_sum = (r[0] + r[1]) + (r[2] + r[3]);
+        for ((&frame, &w0), &w1) in b_rem.iter().zip(w0_rem).zip(w1_rem) {
+            let w = w0 + alpha * (w1 - w0);
+            l_sum += w * frame[0];
+            r_sum += w * frame[1];
+        }
+        [l_sum, r_sum]
     }
 }
 
@@ -134,6 +144,8 @@ struct Voice {
     origin: i64,
     rise_start: u64,
     fall_start: Option<u64>,
+    hole_fall: Option<u64>,
+    in_hole: bool,
 }
 
 /// Independent step-1 deck proving the real-deck report passes a clean implementation from scratch.
@@ -263,6 +275,8 @@ impl ReferenceDeck {
             origin: (at + self.s_frames()) as i64,
             rise_start: at,
             fall_start: None,
+            hole_fall: None,
+            in_hole: false,
         });
         self.state = state;
     }
@@ -467,25 +481,71 @@ impl Deck for ReferenceDeck {
             }
 
             let mut mix = SILENCE;
-            if let Some(v) = self.active {
-                let s = self.sample_voice(&v, self.frame);
-                mix[0] += s[0];
-                mix[1] += s[1];
-                if let Some(len) = self.track_len(v.slot) {
-                    let next_pos = self.voice_pos_at(&v, self.frame + 1);
-                    if next_pos >= len as f64 {
-                        self.active = None;
-                        self.position = len as f64;
-                        self.state = State::Paused;
-                    } else if (self.frame as i64 + 1) < v.origin {
+            let fall_len = self.f_frames();
+            if let Some(mut v) = self.active {
+                let (decoded, len) =
+                    self.slots[v.slot].as_ref().map_or((0, Some(0)), |l| (l.track.decoded(), l.track.len()));
+                let radius = if v.file_rate == self.rate {
+                    0_i64
+                } else {
+                    self.tables.iter().find(|t| t.file_rate == v.file_rate).map_or(1, |t| t.radius as i64)
+                };
+                let ahead_50 = frames_in(50.0, v.file_rate) as f64;
+                let can_resume = |pos: f64| len.is_some() || pos + ahead_50 + radius as f64 <= decoded as f64;
+
+                if v.in_hole {
+                    let pos_now = self.voice_pos_at(&v, self.frame);
+                    if can_resume(pos_now) {
+                        v.in_hole = false;
+                        v.rise_start = self.frame;
+                    } else {
+                        self.missing += 1;
+                    }
+                } else if len.is_none() && v.hole_fall.is_none() {
+                    let end_pos = self.voice_pos_at(&v, self.frame + fall_len).ceil() as i64 + radius;
+                    if end_pos >= decoded as i64 {
+                        v.hole_fall = Some(self.frame);
+                    }
+                }
+
+                if let Some(hf) = v.hole_fall
+                    && self.frame >= hf + fall_len
+                {
+                    v.hole_fall = None;
+                    let pos_now = self.voice_pos_at(&v, self.frame);
+                    if can_resume(pos_now) {
+                        v.rise_start = self.frame;
+                    } else {
+                        v.in_hole = true;
+                        self.missing += 1;
+                    }
+                }
+
+                if !v.in_hole {
+                    let mut s = self.sample_voice(&v, self.frame);
+                    if let Some(hf) = v.hole_fall {
+                        let g = 1.0 - self.rise_f[(self.frame - hf) as usize];
+                        s[0] *= g;
+                        s[1] *= g;
+                    }
+                    mix[0] += s[0];
+                    mix[1] += s[1];
+                }
+
+                let next_pos = self.voice_pos_at(&v, self.frame + 1);
+                if len.is_some_and(|l| next_pos >= l as f64) {
+                    self.active = None;
+                    self.position = len.unwrap_or(0) as f64;
+                    self.state = State::Paused;
+                } else {
+                    self.active = Some(v);
+                    if (self.frame as i64 + 1) < v.origin {
                         self.position = v.start_pos as f64;
                     } else {
                         self.position = next_pos;
                     }
                 }
             }
-
-            let fall_len = self.f_frames();
             for i in 0..MAX_FALLS {
                 if let Some(v) = self.falls[i] {
                     if let Some(fall_at) = v.fall_start
@@ -574,6 +634,16 @@ enum EngineFault {
     TenMinMutedReloadedPreview,
     /// Isolated fault: +0.0005 ticks on reloaded 96 kHz music (verifies 10-min cross-rate 0.0001 tolerance).
     TenMinCrossRateTicks,
+    /// Isolated fault: jumps forward 64 frames on 44.1k->48k card change while keeping clock/pitch/position self-consistent.
+    CardChangeJumpAheadOnly,
+    /// Isolated fault: halves nonzero stop-fall amplitude after 12 loads (verifies 10-min stop fall curve check).
+    TenMinHalfStopFallOnly,
+    /// Isolated fault: flips the sign of `out[64]` during a paused fall only in 128-frame blocks.
+    BadFallIn128Only,
+    /// Isolated fault: adds a small +2.5 frame position drift only after a decoding hole (`missing > 0`).
+    DecodeHolePosDriftOnly,
+    /// Isolated fault: delays audio by 4 frames after a decoding hole while keeping `status.position` right.
+    DecodeHoleDelayedSoundOnly,
     /// 10-minute bundle: 12 ms first-use late block + silence/ticks after 10 s.
     TenMinStopAndLateFirst,
 }
@@ -590,6 +660,9 @@ struct FaultyEngine {
     last_start_at: Option<u64>,
     right_delay: [f32; 1200],
     right_head: usize,
+    frame_bias: u64,
+    hole_delay: [Frame; 4],
+    hole_head: usize,
     _ballast: Vec<u8>,
 }
 
@@ -609,6 +682,9 @@ impl FaultyEngine {
             last_start_at: None,
             right_delay: [0.0; 1200],
             right_head: 0,
+            frame_bias: 0,
+            hole_delay: [SILENCE; 4],
+            hole_head: 0,
             _ballast: ballast,
         }
     }
@@ -620,6 +696,8 @@ impl Deck for FaultyEngine {
             self.file = loaded.track.rate();
         }
         let given = press.at;
+        press.at += self.frame_bias;
+        press.heard += self.frame_bias;
         let starting =
             self.inner.status().state == State::Paused && matches!(press.press, Press::Play | Press::CueDown);
         if starting {
@@ -789,7 +867,32 @@ impl Deck for FaultyEngine {
                     }
                 }
             }
-            EngineFault::BundleC | EngineFault::LeakReusedBuffer64 | EngineFault::IgnoreSetRateOnly => {}
+            EngineFault::TenMinHalfStopFallOnly => {
+                if status.track >= 12 && status.state == State::Paused {
+                    for frame in out.iter_mut() {
+                        frame[0] *= 0.5;
+                        frame[1] *= 0.5;
+                    }
+                }
+            }
+            EngineFault::BadFallIn128Only => {
+                if out.len() == 128 && status.state == State::Paused && out[64] != SILENCE {
+                    out[64] = [-out[64][0], -out[64][1]];
+                }
+            }
+            EngineFault::DecodeHoleDelayedSoundOnly => {
+                if status.missing > 0 {
+                    for frame in out.iter_mut() {
+                        std::mem::swap(frame, &mut self.hole_delay[self.hole_head]);
+                        self.hole_head = (self.hole_head + 1) % self.hole_delay.len();
+                    }
+                }
+            }
+            EngineFault::BundleC
+            | EngineFault::LeakReusedBuffer64
+            | EngineFault::IgnoreSetRateOnly
+            | EngineFault::CardChangeJumpAheadOnly
+            | EngineFault::DecodeHolePosDriftOnly => {}
         }
 
         if let Some(old) = leaked_old {
@@ -799,6 +902,7 @@ impl Deck for FaultyEngine {
 
     fn status(&self) -> Status {
         let mut s = self.inner.status();
+        s.frame = s.frame.saturating_sub(self.frame_bias);
         match self.fault {
             EngineFault::BundleA => {
                 s.frame += 1;
@@ -816,6 +920,9 @@ impl Deck for FaultyEngine {
             EngineFault::BundleC if self.file == 44_100 && self.card == 48_000 && s.state == State::Playing => {
                 s.position += 50.0;
             }
+            EngineFault::DecodeHolePosDriftOnly if s.missing > 0 => {
+                s.position += 2.5;
+            }
             _ => {}
         }
         s
@@ -831,6 +938,14 @@ impl Deck for FaultyEngine {
         }
         self.card = rate;
         self.inner.set_rate(rate);
+        if matches!(self.fault, EngineFault::CardChangeJumpAheadOnly)
+            && rate == 48_000
+            && self.inner.status().state == State::Playing
+        {
+            let mut skip = [SILENCE; 64];
+            self.inner.render(&mut skip);
+            self.frame_bias += 64;
+        }
     }
 }
 
@@ -979,15 +1094,59 @@ fn catches_ten_minute_stop_and_first_use_late_block() {
 #[test]
 fn catches_muted_reloaded_cue_preview() {
     let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::TenMinMutedReloadedPreview)) as Box<dyn Deck>;
-    let muted = measure_slowest_block(&make);
+    let muted = measure_slowest_block_passes(&make, 1);
     assert!(!find(&muted, "ten_min_wrong").ok, "muted right side during reloaded Cue preview was missed");
 }
 
 #[test]
 fn catches_small_ticks_on_reloaded_cross_rate() {
     let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::TenMinCrossRateTicks)) as Box<dyn Deck>;
-    let ticks = measure_slowest_block(&make);
+    let ticks = measure_slowest_block_passes(&make, 1);
     assert!(!find(&ticks, "ten_min_wrong").ok, "+0.0005 ticks on reloaded 96 kHz music were missed");
+}
+
+#[test]
+fn catches_forward_jump_on_card_change() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::CardChangeJumpAheadOnly)) as Box<dyn Deck>;
+    let pos = measure_position(&make);
+    assert!(!pos.ok, "64-frame forward jump on 44.1k->48k card change was missed");
+    assert!(pos.note.contains("card change"), "unexpected note: {}", pos.note);
+}
+
+#[test]
+fn catches_distorted_stop_fall_after_twelve_loads() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::TenMinHalfStopFallOnly)) as Box<dyn Deck>;
+    let rows = measure_slowest_block_passes(&make, 1);
+    let long = find(&rows, "ten_min_wrong");
+    assert!(!long.ok, "half-amplitude stop fall after 12 loads was missed");
+    assert!(long.note.contains("stop fall"), "unexpected note: {}", long.note);
+}
+
+#[test]
+fn catches_bad_fall_only_in_128_frame_blocks() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::BadFallIn128Only)) as Box<dyn Deck>;
+    let clicks = measure_clicks(&make);
+    assert!(!clicks.ok, "sign-flipped sample during 128-frame fall was missed by Clicks");
+    assert!(clicks.note.contains("128"), "unexpected clicks note: {}", clicks.note);
+    let exact = measure_exact(&make);
+    assert!(!exact.ok, "sign-flipped sample during 128-frame fall was missed by Exact frames");
+    assert!(exact.note.contains("128"), "unexpected exact note: {}", exact.note);
+}
+
+#[test]
+fn catches_small_position_drift_and_wrong_sound_after_decode_hole() {
+    let make_pos = |rate| Box::new(FaultyEngine::new(rate, EngineFault::DecodeHolePosDriftOnly)) as Box<dyn Deck>;
+    let pos = measure_position(&make_pos);
+    assert!(!pos.ok, "+2.5 frame position drift after decode hole was missed");
+    assert!(pos.note.contains("decode hole"), "unexpected pos note: {}", pos.note);
+
+    let make_snd = |rate| Box::new(FaultyEngine::new(rate, EngineFault::DecodeHoleDelayedSoundOnly)) as Box<dyn Deck>;
+    let pos_snd = measure_position(&make_snd);
+    assert!(!pos_snd.ok, "4-frame delayed audio after decode hole was missed by Position");
+    assert!(pos_snd.note.contains("decode hole"), "unexpected pos note: {}", pos_snd.note);
+    let exact_snd = measure_exact(&make_snd);
+    assert!(!exact_snd.ok, "4-frame delayed audio after decode hole was missed by Exact frames");
+    assert!(exact_snd.note.contains("decode hole"), "unexpected exact note: {}", exact_snd.note);
 }
 
 #[test]
