@@ -1,0 +1,127 @@
+name: Mac app
+on:
+  push:
+    tags: ['try-*']
+  pull_request:
+    paths: ['engine/app/**', '.github/workflows/mac-app.yml']
+permissions:
+  contents: read
+concurrency:
+  group: mac-app-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    name: Build and smoke test (Mac)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      DJ_DECKS_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust toolchain and Apple targets
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Check formatting and lints
+        working-directory: engine
+        run: |
+          cargo fmt --check
+          cargo clippy --locked -p deck-app --all-targets -- -D warnings
+          cargo test --locked -p deck-app
+      - name: Build Apple Silicon and Intel releases
+        working-directory: engine
+        run: |
+          cargo build --locked --release -p deck-app --target aarch64-apple-darwin
+          cargo build --locked --release -p deck-app --target x86_64-apple-darwin
+      - name: Join universal binary and sign ad hoc
+        run: |
+          mkdir -p dist
+          lipo -create \
+            engine/target/aarch64-apple-darwin/release/dj-decks \
+            engine/target/x86_64-apple-darwin/release/dj-decks \
+            -output dist/dj-decks
+          chmod +x dist/dj-decks
+          codesign --force -s - dist/dj-decks
+          codesign --verify --verbose dist/dj-decks
+      - name: Run smoke test
+        run: |
+          mkdir -p smoke-out
+          ./dist/dj-decks --smoke smoke-out &
+          app_pid=$!
+          (
+            sleep 20
+            if kill -0 "$app_pid" 2>/dev/null; then
+              echo "Smoke test did not close within 20 seconds" >&2
+              kill -9 "$app_pid" 2>/dev/null || true
+            fi
+          ) &
+          watchdog_pid=$!
+          set +e
+          wait "$app_pid"
+          status=$?
+          set -e
+          kill "$watchdog_pid" 2>/dev/null || true
+          wait "$watchdog_pid" 2>/dev/null || true
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          test -s smoke-out/playing.png
+          test -s smoke-out/after-cue.png
+          test -s smoke-out/numbers.txt
+          cat smoke-out/numbers.txt
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-smoke
+          path: smoke-out
+          if-no-files-found: warn
+      - name: Pack dj-decks-mac.zip
+        run: |
+          (cd dist && zip -9 ../dj-decks-mac.zip dj-decks)
+      - name: Upload release zip
+        if: startsWith(github.ref, 'refs/tags/try-')
+        uses: actions/upload-artifact@v4
+        with:
+          name: dj-decks-mac
+          path: dj-decks-mac.zip
+
+  release:
+    name: Publish prerelease
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/try-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dj-decks-mac
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-smoke
+          path: smoke-out
+      - name: Create GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            printf 'Mac test window for `%s`.\n\n' "$TAG"
+            printf 'Download and start on your Mac:\n\n'
+            printf '```sh\n'
+            printf 'curl -L https://github.com/%s/releases/download/%s/dj-decks-mac.zip -o dj-decks-mac.zip && unzip -o dj-decks-mac.zip && ./dj-decks\n' "$REPO" "$TAG"
+            printf '```\n\n'
+            printf 'Smoke test numbers:\n'
+            printf '`%s`\n' "$(tr -d '\r\n' < smoke-out/numbers.txt)"
+          } > notes.md
+          gh release create "$TAG" dj-decks-mac.zip \
+            --repo "$REPO" \
+            --prerelease \
+            --title "$TAG" \
+            --notes-file notes.md
