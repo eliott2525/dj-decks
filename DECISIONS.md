@@ -47,6 +47,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | If Exit comes just before the end of the loop and the engine has already jumped, it jumps forward again | What the owner heard is the reference: they pressed before the end, so the track goes on past it |
 | 2026-12-22 | The jump of a loop is a blend of 40 ms that ends on the beat | On ten pieces of music it scores 3.62 against 5.39 for the 10 ms of the drawing (lower is smoother), and the kick on the beat stays whole. The score is our own guess of what the ear hears, so a blind test still decides |
 | 2026-12-22 | A paused deck that stands on the first frame of the next lap is at the start of the loop, and a paused deck goes back into a loop that the real end of the track cuts | The test writer found that the rules could be read in two ways there. This way, Play never does nothing while a loop is on, and never blends over the first kick |
+| 2026-12-22 | An Exit during the blend turns back at once, and doesn't wait for its end | Pressed 40 ms before the beat, the old way made the kick on that beat 15 dB softer. DJs press right on the beat, so this happens often |
+| 2026-12-22 | With Quantize on, a loop that has no room for a whole beat before the end of the track isn't made | It would be shorter than a beat, so the deck would leave the beat of the other one |
 
 ## Still open
 
