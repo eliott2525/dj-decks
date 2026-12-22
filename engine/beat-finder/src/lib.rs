@@ -79,20 +79,28 @@ pub fn variants(track: &Track) -> Vec<(Found, Vec<f64>)> {
             let (d1, d2) = (sum(&starts, 1) / total, sum(&starts, 2) / starts.total_of(2));
             let (h1, h2) = (sum(&highs, 1) / highs.total_of(1), sum(&highs, 2) / highs.total_of(2));
             let (f1, f2) = (sum(&fulls, 1) / fulls.total_of(1), sum(&fulls, 2) / fulls.total_of(2));
+            let back = |s: &Starts| {
+                let mut sides = [0.0_f64; 2];
+                for (n, _) in &fit.on {
+                    sides[n % 2] += f64::from(s.near(fit.line.at(*n), 6.0).map_or(0.0, |h| h.strength)).powi(2);
+                }
+                (sides[0] - sides[1]).abs() / s.total_of(2)
+            };
+            let (bh, bf, bd) = (back(&highs), back(&fulls), back(&starts));
             let v = vec![
-                q * f2,
-                q * d2,
                 q * (d2 + h2),
-                q * (d1 + h1),
-                q * (f2 + h2),
-                q * (d2 + 0.5 * h2),
-                q * (d2 + 2.0 * h2),
-                q * (d2 + h2 + f2),
-                q * (f1 + h1 + d1),
-                q * sum(&fulls, 4),
-                q * (d2 * h2).sqrt(),
-                q * (d2 * f2 * h2).cbrt(),
-                full * (d2 + h2),
+                q * (d2 + h2 + bh),
+                q * (d2 + h2 + 2.0 * bh),
+                q * (d2 + h2 + 4.0 * bh),
+                q * (d2 + 2.0 * bh),
+                q * (d2 + bh),
+                q * (d2 + h2 + bf),
+                q * (d2 + h2 + bh + bd),
+                q * (d1 + h1 + 2.0 * bh),
+                full * (d2 + h2 + 2.0 * bh),
+                d2 + h2 + 2.0 * bh,
+                q * (f2 + h2 + 2.0 * bh),
+                q * (f1 + f2 + bf),
             ];
             let found = Found { bpm: 60.0 / fit.line.gap * sound.rate, first: fit.line.first / sound.rate, sure: full };
             all.push((found, v));
