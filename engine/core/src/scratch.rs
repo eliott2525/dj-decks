@@ -1795,18 +1795,18 @@ mod tests {
         deck.press(stamp(0, 0, Press::Play)).unwrap();
         // Touch 1 ms into the 2 ms rise (`start_frames = 88`, touch at frame 44).
         deck.hand(Hand { touch: 1, at: 44, gone: 0.0, on: true }).unwrap();
-        // Release after 30 ms, then retouch 10 ms later (halfway through the 20 ms release climb!).
+        // Release after 30 ms, then retouch halfway through the climb of `RELEASE_MS`.
         deck.hand(Hand { touch: 1, at: 44 + 1323, gone: 0.0, on: false }).unwrap();
-        let retouch_at = 44 + 1323 + 441;
+        let retouch_at = 44 + 1323 + frames_in(RELEASE_MS / 2.0, rate);
         deck.hand(Hand { touch: 2, at: retouch_at, gone: 0.0, on: true }).unwrap();
         let mut buf = vec![SILENCE; retouch_at as usize];
         deck.render(&mut buf);
-        // Right at `retouch_at`, speed has climbed to ~0.5 (halfway through 20 ms release).
+        // Right at `retouch_at`, speed has climbed to ~0.5.
         let spd = deck.status().speed;
         assert!((spd - 0.5).abs() < 0.05, "expected ~0.5 at retouch, got {spd}");
         let mut buf2 = vec![SILENCE; 2000];
         deck.render(&mut buf2);
-        // After 20 ms from retouch, speed reached 0.0.
+        // Once `TOUCH_MS` has passed, speed reached 0.0.
         assert_eq!(deck.status().speed, 0.0);
 
         // 2. Touch during a tempo move takes the speed reached and applies the new tempo on release.
@@ -2111,7 +2111,7 @@ mod tests {
                 }
                 let db_turn = highpass_peak_db(&rec, rate);
 
-                // Simulate linear deceleration 1 -> 0 over 20 ms (`TOUCH_MS`).
+                // Simulate linear deceleration 1 -> 0 over `TOUCH_MS`.
                 let mut rec_t = vec![SILENCE; 6000];
                 let mut ph2 = 0.5_f64;
                 let touch_n = frames_in(TOUCH_MS, rate);

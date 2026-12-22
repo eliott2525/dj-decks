@@ -80,8 +80,9 @@ pub struct Status {
     pub quantize: bool,
     /// Where the tempo slider stands: 0.04 is 4% faster.
     pub tempo: f64,
-    /// How fast the track moves at `frame`: 1 at normal speed, 0 when it stands still. It differs from `1 + tempo` only
-    /// while the speed is on its way to a new tempo, and under the hand. There it can be below 0, which is backwards.
+    /// How fast the track moves at `frame`: 1 at normal speed, 0 when it stands still (no track, paused, or a start that
+    /// waits for the decoder). While it plays, it differs from `1 + tempo` only while the speed is on its way to a new
+    /// tempo, and under the hand. There it can be below 0, which is backwards.
     pub speed: f64,
     /// The hand is on the wheel, or the track still follows it after the release (rules 57 and 59). `state` says what the
     /// deck does without the hand.
