@@ -114,6 +114,8 @@ The engine now loads a track and plays it, in a plain window on the Mac. Five pa
 
 **A file and a sound card can disagree.** Most music has 44,100 numbers per second, and many cards want 48,000. The engine then has to calculate the numbers in between. A simple calculation adds notes that aren't in the music. Ours looks at 70 numbers around each place. The strongest wrong note we found is at -102 dB, far below what anyone can hear.
 
+**Fast on average isn't enough.** The card asks for a new block every few milliseconds, and the engine needs about 1% of that time. But the computer also does other things. If it wakes the engine up too late, the block is made fast and still misses its moment, and you hear a hole. So we count late blocks in two ways: how long each one took, and whether the times that the card gives jumped ahead. If they jumped, the card had nothing to play.
+
 What the bench measured on the server:
 
 | We measure | Result | Limit |
@@ -122,8 +124,8 @@ What the bench measured on the server:
 | Loudest click | -115 dB | -80 dB |
 | Kicks, against where they should be | 0.000 ms | 0.1 ms |
 | From the moment a press takes effect to the full sound | 2.00 ms, always | 2 ms |
-| Slowest block, with 8 stops at once | 2% of its time | 10% |
-| Memory, without the track | 1.9 MB | 20 MB |
+| Slowest block, with 8 stops at once | 1.1% of its time | 10% |
+| Memory, without the track | 2.3 MB | 20 MB |
 
 **How do we know the rules were understood?** One model wrote the engine from the [26 rules](../../engine/SPEC.md#exact-rules-play-pause-cue-and-loading). Another one, who never saw it, wrote a second deck from the same rules, as simple and slow as it liked. Then both decks got the same random presses, thousands of times, and every number had to agree. That showed two mistakes in the engine, and one rule that could be read in two ways. In one of the mistakes, you let go of Cue around the moment a new track loads, and the engine doesn't notice. The track then plays on, as if you still held the button.
 
