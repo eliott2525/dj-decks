@@ -288,7 +288,7 @@ fn a_loop_that_ends_on_the_last_frame(make: Make) {
             .press(0, Press::Quantize(true))
             .press(0, Press::Play)
             .press(10_088, Press::LoopIn)
-            .press(18_000, Press::LoopOut);
+            .press(17_000, Press::LoopOut);
         let played = play(make, &script);
         assert_eq!(before(&played, 45_000).state, State::Playing);
         laps_are(&played.sound, 10_088, &track, 10_000, &behind, blend_frames(R, last - 10_000.0));

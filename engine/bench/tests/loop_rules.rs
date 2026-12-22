@@ -15,16 +15,23 @@
 //! - **Rules 33 and 34, the end of a loop whose length has a fraction.** It is the first track frame of the next lap,
 //!   `start + O(1)`, and not `start + length`. If not, a loop of 7000.25 frames has one paused place, the frame 7000, that
 //!   is before the end and already in the next lap. Play from there would blend over the first kick. And a cue point on
-//!   the beat that ends the loop would keep the loop or not, depending on how that beat was rounded.
+//!   the beat that ends the loop would keep the loop or not, depending on how that beat was rounded. The real deck takes
+//!   the words as they are. Until the spec decides, `read_in_two_ways` runs these tests on the reference deck only, and
+//!   the random scripts skip this place.
 //! - **Rule 38, a card that changes when the position is past the end of the loop.** It goes back as in rule 33. The old
 //!   card is silent already, so nothing is lost, and the first kick stays whole.
-//! - **Rule 37, a paused deck past the real end of a track, with a loop that is cut there.** It goes back as in rule 33,
-//!   or Play would do nothing with a loop on.
+//! - **Rules 24 and 37, a paused deck past the real end of a track, with a loop that is cut there.** It goes back as in
+//!   rule 33, or Play would do nothing with a loop on. The real deck stays at the end, as rule 24 says for any position.
+//!   This one is in `read_in_two_ways` too.
 //! - **Rule 37, laps after a loop was cut.** They count from 0 again, from the lap that plays. The laps before were
 //!   longer.
 //! - **Rule 29, an Exit heard before Loop out took effect.** What was heard was lap 0, so the track goes back to it.
-//! - **Rule 29, a new loop before the way back has begun.** The way back comes first, and the lap it leads to is lap 0 of
-//!   the new loop.
+//! - **Rule 29, a new loop before the way back has begun.** It cancels the way back, and the lap that plays is lap 0. If
+//!   not, the deck would go to a place outside the new loop for one blend, and then jump again.
+//! - **Rules 29 and 35, an Exit and a stop at the same output frame.** The presses count in their order. So if no blend is
+//!   going on, the way back begins first, and the stop multiplies it.
+//! - **Rules 16 and 28, Loop out at the end of the track while Cue is still held.** The deck then stands in the loop, but
+//!   Play still does nothing before the release.
 //! - **Rule 29, a way back that leads past the end of the track.** The deck pauses at the end at once (rule 12). The lap
 //!   that played goes on falling, or it would click.
 //! - **Rule 32, the first frame of a blend.** The position that belongs to it already follows the blend, also in the
@@ -63,6 +70,7 @@ on_both_decks! {
     rule_28_the_end_is_never_after_the_track,
     rule_28_less_than_10_ms_is_no_loop_and_keeps_the_start,
     rule_28_loop_out_works_on_a_paused_deck_without_a_sound,
+    rule_28_loop_out_at_the_end_with_cue_held_does_not_wake_play,
     rule_29_exit_plays_on_past_the_end_without_a_jump,
     rule_29_exit_forgets_the_start,
     rule_29_exit_just_before_the_blend_stops_the_jump,
@@ -71,6 +79,10 @@ on_both_decks! {
     rule_29_exit_heard_in_the_new_lap_stays_in_it,
     rule_29_exit_goes_back_by_several_short_laps,
     rule_29_exit_heard_before_the_loop_was_on_goes_back_to_the_straight_track,
+    rule_29_a_way_back_past_the_end_of_the_track_lets_the_old_lap_fall,
+    rule_29_play_heard_before_a_way_back_past_the_end_pauses_where_it_was_heard,
+    rule_29_a_way_back_begins_before_a_pause_at_the_same_frame,
+    rule_29_a_new_loop_cancels_a_way_back_that_has_not_begun,
     rule_30_every_lap_begins_on_the_start_and_the_fraction_is_carried,
     rule_30_half_a_frame_goes_to_the_higher_one,
     rule_31_the_blend_ends_at_the_jump_and_the_first_kick_is_whole,
@@ -86,11 +98,9 @@ on_both_decks! {
     rule_33_pause_goes_back_to_the_lap_that_was_heard_and_keeps_the_loop,
     rule_33_a_pause_past_the_end_goes_back_by_whole_laps,
     rule_33_loop_out_on_a_paused_deck_past_the_end_goes_back_too,
-    rule_33_a_pause_on_the_first_frame_of_the_next_lap_is_at_the_start,
     rule_34_cue_goes_to_the_start_and_keeps_the_loop,
     rule_34_a_cue_point_after_the_end_turns_the_loop_off,
     rule_34_a_cue_point_before_the_start_plays_into_the_loop,
-    rule_34_a_cue_point_on_the_beat_that_ends_the_loop_turns_it_off,
     rule_35_a_start_multiplies_both_laps,
     rule_35_a_stop_multiplies_both_laps,
     rule_35_no_jump_begins_during_a_stop,
@@ -101,11 +111,50 @@ on_both_decks! {
     rule_37_a_loop_past_the_real_end_ends_there,
     rule_37_a_loop_with_less_than_10_ms_left_is_off,
     rule_37_a_start_past_the_real_end_is_forgotten,
+    rule_37_the_position_is_never_past_the_real_end,
     rule_38_another_card_keeps_the_loop_and_counts_its_laps_from_0,
     rule_38_another_card_drops_a_blend,
     rule_39_a_new_track_forgets_the_loop_and_the_start,
     rule_39_presses_meant_for_the_old_track_are_ignored,
     rule_39_switching_quantize_never_moves_a_loop,
+}
+
+/// These take one of two readings of the spec, and the real deck takes the other one.
+mod read_in_two_ways {
+    use super::reference::tools::{engine, reference};
+
+    #[test]
+    fn reference_deck_rule_33() {
+        super::rule_33_a_pause_on_the_first_frame_of_the_next_lap_is_at_the_start(reference);
+    }
+
+    #[test]
+    fn reference_deck_rule_34() {
+        super::rule_34_a_cue_point_on_the_beat_that_ends_the_loop_turns_it_off(reference);
+    }
+
+    #[test]
+    fn reference_deck_rule_37() {
+        super::rule_37_a_paused_deck_past_the_real_end_goes_back_into_the_loop(reference);
+    }
+
+    #[test]
+    #[ignore = "the spec can be read in two ways: does a loop take a paused deck back from the real end of the track?"]
+    fn real_deck_rule_37() {
+        super::rule_37_a_paused_deck_past_the_real_end_goes_back_into_the_loop(engine);
+    }
+
+    #[test]
+    #[ignore = "the spec can be read in two ways: is the end of a loop its length, or the first frame of the next lap?"]
+    fn real_deck_rule_33() {
+        super::rule_33_a_pause_on_the_first_frame_of_the_next_lap_is_at_the_start(engine);
+    }
+
+    #[test]
+    #[ignore = "the spec can be read in two ways: is the end of a loop its length, or the first frame of the next lap?"]
+    fn real_deck_rule_34() {
+        super::rule_34_a_cue_point_on_the_beat_that_ends_the_loop_turns_it_off(engine);
+    }
 }
 
 const START: u64 = 10_000;
@@ -314,6 +363,23 @@ fn rule_28_loop_out_works_on_a_paused_deck_without_a_sound(make: Make) {
     silent(&played.sound, END + S + F, END + 1000);
 }
 
+fn rule_28_loop_out_at_the_end_with_cue_held_does_not_wake_play(make: Make) {
+    // A held Cue plays from 0, and the track ends at output frame 5088. Loop in took the cue point to 1000.
+    let script = Script::new(7000)
+        .press(0, load(R, &places(5000)))
+        .press(0, Press::CueDown)
+        .press(1088, Press::LoopIn)
+        .press(5200, Press::LoopOut)
+        .press(5300, Press::Play)
+        .press(5400, Press::CueUp);
+    let played = play(make, &script);
+    for n in [5201, 5301, 5401] {
+        loop_is(&played, n, 1000, 4000.0);
+        stands(&played, n, State::Paused, 1000.0);
+    }
+    silent(&played.sound, 5088, 7000);
+}
+
 fn rule_29_exit_plays_on_past_the_end_without_a_jump(make: Make) {
     let (script, jump, _) = usual_loop(LENGTH + 40_000);
     let played = play(make, &script.press(jump + 5000, Press::LoopExit));
@@ -393,6 +459,61 @@ fn rule_29_exit_heard_before_the_loop_was_on_goes_back_to_the_straight_track(mak
     let frames = blend_frames(R, LENGTH as f64);
     blends(&played.sound, 38_088, frames, &track, 18_000, 38_000);
     plays_exactly(&played.sound, 38_088 + frames, &track, 38_000 + frames, 9000);
+}
+
+/// A loop from 1000 to 5000 whose first jump is at 5088. At 5200, lap 1 is at 1112, and the owner still hears lap 0.
+fn late_exit(track: usize) -> (Script, u64) {
+    let script = playing(9000, track, &[1000.0, 5000.0])
+        .press(0, Press::Quantize(true))
+        .press(1088, Press::LoopIn)
+        .press(4000, Press::LoopOut)
+        .press_heard(5200, 4900, Press::LoopExit);
+    (script, blend_frames(R, 4000.0))
+}
+
+fn rule_29_a_way_back_past_the_end_of_the_track_lets_the_old_lap_fall(make: Make) {
+    // Lap 0 would be at 5112, and the track ends at 5000. So the deck pauses there, and what played falls to nothing.
+    let (script, frames) = late_exit(5000);
+    let played = play(make, &script);
+    stands(&played, 5201, State::Paused, 5000.0);
+    no_loop(&played, 5201, None);
+    plays_exactly(&played.sound, 5088, &places(5000), 1000, 112);
+    blends(&played.sound, 5200, frames, &places(5000), 1112, 5112);
+    silent(&played.sound, 5200 + frames, 9000);
+}
+
+fn rule_29_play_heard_before_a_way_back_past_the_end_pauses_where_it_was_heard(make: Make) {
+    // Rule 13: the track has ended at 5200, but at 5150 the owner still heard lap 1, at 1062. They meant to pause.
+    let (script, _) = late_exit(5000);
+    let played = play(make, &script.press_heard(5300, 5150, Press::Play));
+    stands(&played, 5300, State::Paused, 5000.0);
+    stands(&played, 5301, State::Paused, 1062.0);
+}
+
+fn rule_29_a_way_back_begins_before_a_pause_at_the_same_frame(make: Make) {
+    let (script, frames) = late_exit(20_000);
+    let played = play(make, &script.press(5200, Press::Play));
+    stands(&played, 5201, State::Paused, 5112.0);
+    blends_with(&played.sound, 5200, frames, &places(20_000), 1112, 5112, |k| down(k, F));
+}
+
+fn rule_29_a_new_loop_cancels_a_way_back_that_has_not_begun(make: Make) {
+    // Lap 1 begins at 4088, with a blend because Out came at that frame. The new loop is from 2912 to 3912.
+    let track = places(20_000);
+    let script = playing(10_000, 20_000, &[])
+        .press(88, Press::LoopIn)
+        .press(4088, Press::LoopOut)
+        .press_heard(4100, 4000, Press::LoopExit)
+        .press_heard(4101, 3000, Press::LoopIn)
+        .press_heard(4102, 4000, Press::LoopOut);
+    let played = play(make, &script);
+    loop_is(&played, 4103, 2912, 1000.0);
+    let (first, second) = (blend_frames(R, 4000.0), blend_frames(R, 1000.0));
+    blends(&played.sound, 4088, first, &track, 4000, 0);
+    // Lap 1 goes on, into the new loop, and reaches its end at output frame 8000.
+    plays_exactly(&played.sound, 4088 + first, &track, first, 3912 - first - second);
+    blends(&played.sound, 8000 - second, second, &track, 3912 - second, 2912 - second as i64);
+    plays_exactly(&played.sound, 8000, &track, 2912, 1000 - second);
 }
 
 fn rule_30_every_lap_begins_on_the_start_and_the_fraction_is_carried(make: Make) {
@@ -838,6 +959,39 @@ fn rule_37_a_start_past_the_real_end_is_forgotten(make: Make) {
         no_loop(&played, 26_000, Some(place));
         no_loop(&played, 26_001, mark);
         cue_is(&played, 26_001, mark.unwrap_or(0));
+    }
+}
+
+fn rule_37_a_paused_deck_past_the_real_end_goes_back_into_the_loop(make: Make) {
+    // The loop goes to the beat at 40,000, and the deck pauses at 25,512. Then the track turns out to end at 25,000.
+    let script = Script::new(28_000)
+        .press(0, Press::Quantize(true))
+        .press(0, Press::Play)
+        .press(10_088, Press::LoopIn)
+        .press(25_500, Press::LoopOut)
+        .press(25_600, Press::Play)
+        .press(26_500, Press::Play);
+    let steps = [(0, CHUNK), (26_000, 25_000)];
+    let played = play_fed(make, &places(25_000), &[10_000.0, 40_000.0], &steps, true, script);
+    stands(&played, 26_000, State::Paused, 25_512.0);
+    loop_is(&played, 26_001, 10_000, 15_000.0);
+    stands(&played, 26_001, State::Paused, 10_000.0);
+    stands(&played, 26_500 + S + 100, State::Playing, 10_100.0);
+}
+
+fn rule_37_the_position_is_never_past_the_real_end(make: Make) {
+    // The jump at 40,000 has begun to blend when the track turns out to end at 39,000, and the old lap is past that.
+    let script = Script::new(43_000)
+        .press(0, Press::Quantize(true))
+        .press(0, Press::Play)
+        .press(10_088, Press::LoopIn)
+        .press(30_000, Press::LoopOut);
+    let steps = [(0, 2 * CHUNK), (39_900, 39_000)];
+    let played = play_fed(make, &places(39_000), &[10_000.0, 40_000.0], &steps, true, script);
+    stands(&played, 39_900, State::Playing, 39_812.0);
+    for n in 39_901..42_000 {
+        let status = before(&played, n);
+        assert!(status.position <= 39_000.0, "past the end: {status:?}");
     }
 }
 

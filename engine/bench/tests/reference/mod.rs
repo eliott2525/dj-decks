@@ -311,7 +311,11 @@ impl Reference {
         }
         self.cut_loop(len);
         if self.going.is_none() {
-            self.position = self.into_loop(self.position.min(len as f64));
+            let position = self.position.min(len as f64);
+            self.position = self.folded(position);
+            if self.position != position {
+                self.doubt("a paused deck past the real end of the track, with a loop that is cut there");
+            }
         }
         self.end();
     }
@@ -330,8 +334,20 @@ impl Reference {
         // The way back after a late Exit can lead past the end (rule 29). The lap that played still falls to its end.
         self.follow_laps();
         let going = self.going.unwrap_or(going);
-        let path = going.path.map(|index| self.paths[index]);
-        let cut = path.and_then(|path| self.blend_until(&path, self.frame)).unwrap_or(self.frame);
+        let mut cut = self.frame;
+        if let Some(index) = going.path
+            && let Some(blend) = self.blend_at(&self.paths[index], self.frame).copied()
+            && blend.until > self.frame
+        {
+            cut = blend.until;
+            // An Exit during a blend: the way back comes after it, and only then the lap that played falls.
+            if self.lap_place(&self.paths[index], cut) < len as f64 {
+                let (offset, frames) = going.lap.back.unwrap_or((blend.old, blend.until - blend.at));
+                self.blends.push(Blend { at: cut, until: cut + frames, old: blend.new, new: offset, start: None });
+                self.paths[index].last = self.blends.len();
+                cut += frames;
+            }
+        }
         if let Some(start) = going.sounding.and_then(|i| self.history.get_mut(i)) {
             start.cut = Some(cut);
         }
@@ -347,6 +363,8 @@ impl Reference {
             let Some(next) = self.waiting.pop_front() else { break };
             self.take_effect(next);
         }
+        // After an Exit, the lap to go back to may already be past the end.
+        self.end();
         self.begin();
         self.follow_laps();
         self.follow_decoder();
@@ -463,7 +481,8 @@ impl Reference {
 
     /// Rule 10: the whole track frame that was heard at output frame `heard`.
     fn heard_place(&mut self, going: Going, heard: u64) -> f64 {
-        let mut place = self.position_at(going, heard);
+        // What is heard at the next output frame is what the status says of it.
+        let mut place = if heard < self.frame { self.position_at(going, heard) } else { self.place_now() };
         if self.has(Planted::PauseInNewestLap)
             && let Some(path) = going.path.map(|index| &self.paths[index])
             && heard >= path.full
@@ -510,7 +529,7 @@ impl Reference {
                 let position = self.heard_place(going, heard);
                 self.note_pause(heard);
                 // Rule 33.
-                let position = self.into_loop(position);
+                let position = self.folded(position);
                 self.stop(position);
             }
             (State::Paused, _) if self.at_end() => {
@@ -523,6 +542,8 @@ impl Reference {
                     self.ended = None;
                 }
             }
+            // Rule 16: the track ended while Cue was held. Play does nothing, also after a Loop out there.
+            (State::Paused, _) if self.held => {}
             (State::Paused, _) => self.go(State::Playing),
             _ => {}
         }
@@ -530,7 +551,7 @@ impl Reference {
 
     fn cue_down(&mut self) {
         let cue = self.cue as f64;
-        // Rule 34: every way to the cue point goes through `to_cue`.
+        // Rule 34: every way to the cue point goes through `go_to_cue`.
         match self.state {
             // Rule 20.
             State::Empty | State::Previewing => return,
@@ -539,12 +560,12 @@ impl Reference {
                 if self.blending() {
                     self.note(Event::CueDuringBlend);
                 }
-                let cue = self.to_cue();
+                let cue = self.go_to_cue();
                 self.stop(cue);
             }
             // Rule 19 comes before 16 and 17.
             State::Paused if self.at_end() => {
-                self.position = self.to_cue();
+                self.position = self.go_to_cue();
                 self.ended = None;
             }
             // Rules 9 and 16.
@@ -559,7 +580,7 @@ impl Reference {
                 let beat = beats.and_then(|beats| beats.nearest(self.position, self.len));
                 let last = self.len.map_or(u64::MAX, |len| len.saturating_sub(1));
                 self.cue = (beat.unwrap_or(self.position).round() as u64).min(last);
-                self.position = self.to_cue();
+                self.position = self.go_to_cue();
             }
         }
         // A new press takes the place of an older one that was still held.
@@ -572,7 +593,7 @@ impl Reference {
             return;
         }
         self.held = false;
-        let cue = self.to_cue();
+        let cue = self.go_to_cue();
         self.stop(cue);
     }
 
@@ -673,7 +694,7 @@ impl Deck for Reference {
         let position = self.position_now().round();
         let position = self.len.map_or(position, |len| position.min(len.saturating_sub(1) as f64));
         // Rule 38: the laps count from 0 again, from a place inside the loop.
-        let position = self.into_loop(position);
+        let position = self.folded(position);
         if self.looping.is_some() && self.going.is_some() {
             self.note(if self.blending() { Event::CardDuringBlend } else { Event::CardDuringLoop });
         }

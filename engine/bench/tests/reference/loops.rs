@@ -15,6 +15,10 @@ const SHORTEST: f64 = 0.010;
 /// Places closer than this are the same place, as for [`deck_core::Beats::nearest`].
 const SAME: f64 = 1e-3;
 
+/// Rules 33 and 34 say "the end of the loop". Where the length has a fraction, the next lap can begin on the whole frame
+/// just before that end, and a deck that stands on this frame can be read in two ways.
+const END: &str = "the deck stands between the first frame of the next lap and the end of the loop";
+
 /// One start of the deck and what the loops made of it.
 #[derive(Debug, Clone, Copy)]
 pub struct Path {
@@ -201,7 +205,7 @@ impl Reference {
     }
 
     /// The last blend of a path that has begun at output frame `n`.
-    fn blend_at(&self, path: &Path, n: u64) -> Option<&Blend> {
+    pub(super) fn blend_at(&self, path: &Path, n: u64) -> Option<&Blend> {
         let blends = self.blends.get(path.first..path.last)?;
         blends.get(blends.partition_point(|blend| blend.at <= n).checked_sub(1)?)
     }
@@ -234,7 +238,7 @@ impl Reference {
         if self.blend_until(path, n).is_some() {
             return None;
         }
-        // Rule 29: the way back comes before the jumps of a newer loop.
+        // Rule 29.
         if let Some((offset, frames)) = lap.back {
             let blend = Blend { at: n, until: n + frames, old: lap.offset, new: offset, start: None };
             return Some((blend, Lap { offset, back: None, ..lap }));
@@ -347,9 +351,12 @@ impl Reference {
     }
 
     /// Rule 33: a deck that stands at the end of a loop, or after it, goes back by whole laps.
-    pub(super) fn into_loop(&self, position: f64) -> f64 {
+    pub(super) fn folded(&self, position: f64) -> f64 {
         let Some(on) = self.looping else { return position };
         let start = on.shape.start as f64;
+        if (on.next_lap()..on.shape.end()).contains(&position) {
+            self.doubt(END);
+        }
         let mut lap = 0;
         while start + self.behind(&on, lap + 1) as f64 <= position {
             lap += 1;
@@ -358,10 +365,13 @@ impl Reference {
     }
 
     /// Rule 34: the position goes to the cue point. The loop only stays on when the cue point is before its end.
-    pub(super) fn to_cue(&mut self) -> f64 {
+    pub(super) fn go_to_cue(&mut self) -> f64 {
         let cue = self.cue as f64;
         if let Some(on) = self.looping {
             let stays = cue < on.next_lap();
+            if (on.next_lap()..on.shape.end()).contains(&cue) {
+                self.doubt(END);
+            }
             self.note(if stays { Event::CueKeepsLoop } else { Event::CueEndsLoop });
             if !stays {
                 self.looping = None;
@@ -431,9 +441,9 @@ impl Reference {
         self.looping = Some(Looping { shape: Loop { start: mark.start, length }, simple, on_at: now });
         self.mark = None;
         if let Some(going) = &mut self.going {
-            // Rule 30: lap 0 is what plays now. After an Exit that still has to go back, it is the lap it goes back to.
-            let base = going.lap.back.map_or(going.lap.offset, |back| back.0);
-            going.lap = Lap { base, number: 0, ..going.lap };
+            // Rule 30: lap 0 is what plays now. An Exit that still had to go back is forgotten.
+            let base = going.lap.offset;
+            going.lap = Lap { offset: base, base, number: 0, back: None };
             let straight = going.path.map(|index| self.paths[index].straight(now));
             if straight.is_some_and(|place| place - base as f64 >= mark.start as f64 + length) {
                 self.note(Event::LateOut);
@@ -441,7 +451,7 @@ impl Reference {
         } else {
             self.note(Event::OutWhilePaused);
             // Rule 33 holds for Loop out on a paused deck too.
-            self.position = self.into_loop(self.position);
+            self.position = self.folded(self.position);
             self.ended = None;
         }
     }
@@ -479,6 +489,8 @@ impl Reference {
             self.doubt("an exit just before the decoded part runs out");
         }
         self.going = Some(going);
+        // Presses take effect in order, also at the same output frame. So the way back begins before a stop there.
+        self.follow_laps();
     }
 
     /// Rule 37, when the real length becomes known.
@@ -493,7 +505,7 @@ impl Reference {
         self.note(Event::LoopCutByLength);
         // The laps so far were as long as the loop was then. From here they count from 0 again.
         if let Some(going) = &mut self.going {
-            let base = going.lap.back.map_or(going.lap.offset, |back| back.0);
+            let base = going.lap.offset;
             going.lap = Lap { base, number: 0, ..going.lap };
         }
         on.shape.length = len as f64 - on.shape.start as f64;

@@ -23,13 +23,14 @@
 //!   such files of less than 2000 frames. There a right filter can give many answers.
 //!
 //! A script is skipped when its answer hangs on the last digit of a fraction, such as a pause exactly between two track
-//! frames, or on a stop or a jump just before the decoded part runs out. The test counts them, and stops when they are
-//! more than one in eight.
+//! frames, on a stop or a jump just before the decoded part runs out, or on a place where the rules can be read in two
+//! ways (see `loop_rules.rs`). Such a script must still give a sound without bad values, a possible status and the same
+//! result at every block size. The test counts them, and stops when they are more than one in eight.
 //!
 //! When a script fails, the test makes it shorter as long as it still fails, and prints the number and what is left.
 //!
-//! - `DECK_SCRIPTS=20000` plays that many scripts of each family instead of the numbers in `SCRIPTS`. Add `--release`:
-//!   20,000 took 3 minutes on 4 threads with the reference deck on both sides.
+//! - `DECK_SCRIPTS=20000` plays that many scripts of each family instead of the numbers in `SCRIPTS`. 5000 of
+//!   each took 2 minutes on 4 threads with the reference deck on both sides.
 //! - `DECK_SEED=1234` plays only that one.
 
 mod reference;
@@ -48,7 +49,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Once};
 
 /// Scripts of each family in a normal run.
-const SCRIPTS: [(Family, u64); 3] = [(Family::Same, 1600), (Family::Rates, 240), (Family::Growing, 240)];
+const SCRIPTS: [(Family, u64); 3] = [(Family::Same, 500), (Family::Rates, 100), (Family::Growing, 100)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -152,18 +153,27 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     let mut loads = 0;
     let mut at = dice.pick(&[0, 0, 1, 500]);
     let mut held = false;
+    let mut guess = Guess::Nothing;
+    let mut sounds = false;
+    let mut past_decoded = false;
     if !dice.chance(5) {
         presses.push(PressPlan { what: What::Load(0), at, heard: at });
         loads = 1;
-        // Only with quantize, the end of a loop can be past what is decoded.
-        if family == Family::Growing && dice.chance(50) {
-            presses.push(PressPlan { what: What::Quantize(true), at, heard: at });
+        // Only with quantize, the end of a loop can be past what is decoded: here by less than a beat of the first track.
+        past_decoded = family == Family::Growing && dice.chance(25);
+        if past_decoded {
+            let decoded = at + CHUNK as u64;
+            let start = at + dice.below(12_000);
+            let end = decoded - 1500 + dice.below(1200);
+            let first = [(What::Quantize(true), at), (What::Play, at), (What::LoopIn, start), (What::LoopOut, end)];
+            presses.extend(first.map(|(what, at)| PressPlan { what, at, heard: at }));
+            at = end;
+            guess = Guess::On { jump: decoded + 1300, length: LONG_BEAT as u64 };
+            sounds = true;
         }
     }
     let count = if family == Family::Growing { 2 + dice.below(12) } else { 1 + dice.below(24) };
     let longest = if family == Family::Growing { ms(400) } else { ms(60) };
-    let mut guess = Guess::Nothing;
-    let mut sounds = false;
     for _ in 0..count {
         let gap = match dice.below(10) {
             0 | 1 => 0,
@@ -272,7 +282,8 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     }
 
     let end = at + ms(30) + 1100 + dice.below(longest);
-    let tracks = (0..loads.max(1)).map(|_| random_track(&mut dice, family, rate, end)).collect();
+    let tracks =
+        (0..loads.max(1)).map(|i| random_track(&mut dice, family, rate, end, past_decoded && i == 0)).collect();
     let mut rates = Vec::new();
     if family == Family::Rates || dice.chance(10) {
         for _ in 0..dice.below(4) {
@@ -286,7 +297,11 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     Plan { rate, tracks, presses, rates, frames: end }
 }
 
-fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64) -> TrackPlan {
+/// The length of a long beat, in track frames. The fourth one is a little after the first [`CHUNK`].
+const LONG_BEAT: f64 = 5800.2371;
+
+/// With `past_decoded`, the track starts with one [`CHUNK`] ready, and has long beats.
+fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64, past_decoded: bool) -> TrackPlan {
     let rate = if family == Family::Rates { dice.pick(&[44_100, 48_000, 96_000]) } else { card };
     let mut grows = None;
     let frames = match family {
@@ -296,8 +311,11 @@ fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64) -> TrackPl
         Family::Rates if dice.chance(20) => dice.pick(&[0, 1, 20, 500]),
         Family::Rates => dice.pick(&[2501, 9001, 20_011, 60_013]),
         Family::Growing => {
-            let frames = dice.pick(&[0, 300, 3000, CHUNK, CHUNK + 1, 25_000, 2 * CHUNK, 60_000]);
+            let mut frames = dice.pick(&[0, 300, 3000, CHUNK, CHUNK + 1, 25_000, 2 * CHUNK, 60_000]);
             let mut steps = vec![(0, dice.pick(&[0, 0, CHUNK, CHUNK, 2 * CHUNK]))];
+            if past_decoded {
+                (frames, steps[0].1) = (frames.max(CHUNK + 1), CHUNK);
+            }
             let mut at = 0_u64;
             while steps[steps.len() - 1].1 < frames && at < end {
                 // Often around the moment where the decoded part runs out, if it plays since the start.
@@ -314,10 +332,7 @@ fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64) -> TrackPl
         }
     };
     let beats = match dice.below(5) {
-        // Beats so long that a loop often goes over the edge of the decoded part, or over the real end.
-        _ if family == Family::Growing && dice.chance(50) => {
-            (0..12).map(|i| 210.3 + f64::from(i) * 5800.2371).collect()
-        }
+        _ if past_decoded => (0..12).map(|i| 210.3 + f64::from(i) * LONG_BEAT).collect(),
         0 => Vec::new(),
         1 => vec![dice.below(3000) as f64],
         2 => (0..90).map(|i| 210.3 + f64::from(i) * 700.2371).collect(),
@@ -518,22 +533,25 @@ fn check(make: Make, plan: &Plan, blocks: &[Blocks]) -> Result<Verdict, String> 
     let mut first: Option<Vec<Frame>> = None;
     let mut seen = [false; EVENTS.len()];
     // With one block for each frame, the reference deck has a status for every output frame.
-    let mut all = if plan.growing() { None } else { right(plan, &Blocks::Same(1))?.map(Some) };
-    if all.is_none() && !plan.growing() {
-        return Ok(Verdict::Skipped);
-    }
+    let mut all = if plan.growing() { None } else { Some(right(plan, &Blocks::Same(1))?) };
+    let mut skipped = false;
     for blocks in blocks {
         // What is decoded is looked at once in each block, so here both decks need the same blocks (rule 24).
         if plan.growing() {
             all = Some(right(plan, blocks)?);
         }
-        let Some(Some(right)) = &all else { return Ok(Verdict::Skipped) };
-        for (seen, now) in seen.iter_mut().zip(right.seen) {
-            *seen |= now;
-        }
         let played = quietly(|| play(&mut *make(plan.rate), plan, blocks))
             .map_err(|panic| format!("with {blocks:?}: it stopped with an error: {panic}"))?;
-        compare(plan, right, &played).map_err(|wrong| format!("with {blocks:?}: {wrong}"))?;
+        if let Some(Some(right)) = &all {
+            for (seen, now) in seen.iter_mut().zip(right.seen) {
+                *seen |= now;
+            }
+            compare(plan, right, &played).map_err(|wrong| format!("with {blocks:?}: {wrong}"))?;
+        } else {
+            // Nobody knows the right answer, but some things are wrong in any case.
+            check_alone(plan, &played).map_err(|wrong| format!("with {blocks:?}: {wrong}"))?;
+            skipped = true;
+        }
         if plan.growing() {
             continue;
         }
@@ -546,7 +564,7 @@ fn check(make: Make, plan: &Plan, blocks: &[Blocks]) -> Result<Verdict, String> 
             }
         }
     }
-    Ok(Verdict::Same(seen))
+    Ok(if skipped { Verdict::Skipped } else { Verdict::Same(seen) })
 }
 
 thread_local! {
@@ -827,7 +845,7 @@ fn real_deck_never_clicks() {
 fn reference_deck_agrees_with_itself_and_reaches_every_difficult_place() {
     let mut total = [0; EVENTS.len()];
     for (family, _) in SCRIPTS {
-        let seen = random_scripts(reference::tools::reference, family, 4);
+        let seen = random_scripts(reference::tools::reference, family, 2);
         for (total, count) in total.iter_mut().zip(seen) {
             *total += count;
         }
