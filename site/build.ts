@@ -1,5 +1,5 @@
 // Turns the Markdown files into the website in dist/.
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Marked } from 'marked'
 import { type Chapter, read, readRoadmap, readState, root, slug } from './content'
@@ -107,5 +107,8 @@ for (const c of all) {
   const folder = `chapters/${c.folder}`
   const body = `<p class="where">Chapter ${c.number} of ${all.length}</p>${markdown(read(`${folder}/README.md`), folder)}`
   writeFileSync(join(dist, `chapter-${c.number}.html`), page(`${c.name}, DJ decks`, body, 'lesson'))
+  // Sounds and other files that an interactive picture loads.
+  for (const entry of readdirSync(join(root, folder), { withFileTypes: true }))
+    if (entry.isDirectory()) cpSync(join(root, folder, entry.name), join(dist, entry.name), { recursive: true })
 }
 console.log(`Built the roadmap, the decisions, the engine plan and ${all.filter((c) => c.folder).length} chapter(s) in dist/`)
