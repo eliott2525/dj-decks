@@ -43,7 +43,7 @@ We follow the CDJ, because the owner already knows it.
 | Tempo | From -16% to +16%. Changing it never moves the position |
 | Key lock | Keeps the pitch when the tempo changes. Off while a hand is on the wheel |
 | Hand on the wheel | The sound follows the hand, forwards and backwards. A still hand is silent |
-| Hand off the wheel | The track goes back to its tempo if it was playing, and stops if it was paused. If the hand left the loop, the loop ends |
+| Hand off the wheel | The track goes back to its tempo if it was playing, and stops if it was paused. If the hand let go after the end of the loop, the loop ends. Before its start, the track plays into it |
 | Before the start, after the end | Silence before the start. At the end, the track pauses |
 
 **What the owner hears is the reference.** Sound leaves the speaker a little after the engine made it. A press must be placed at the sound that was heard at that moment, so every press carries its time, and the engine subtracts what was still waiting to be played.
@@ -157,6 +157,38 @@ The table above says what the owner feels. These rules say exactly what the engi
 53. **Decoding.** The machine looks ahead in the track, so rule 24 counts what it needs on top. When the sound comes back, it comes back as after a start.
 54. **Stops, and the end of the track.** A stretched sound falls as in rule 5, and here also at the end of the track.
 
+### Exact rules: the hand on the wheel
+
+A *report* says where the hand is: the number of its touch, its moment, how far the hand has gone since it touched, and if it has let go. The way is counted in seconds of music at normal speed, forwards or backwards. It is a total and never a difference, so a report that is lost or comes twice does no harm.
+
+**From the hand to the sound**
+
+55. **Reports have their own way in,** next to the presses: 1,000 of them can wait. Each has its `at`, with the same delay as a press (rule 2). At the same frame, presses are done first. Of two reports with the same `at`, the last one counts, and an `at` before the one of the report before it counts as the same moment.
+56. **The path of the hand** is a line through its reports, as a function of time. Between two reports that are at most `gap` apart, it is straight. If they are further apart, the hand is taken as still until `gap` before the second one. The ways of all touches add up in one path, and between two touches it is flat.
+57. **The sound follows the average of that path** over a short time, `smooth`, that ended `gap` ago. So the hand is always heard the same time later, `gap` plus half of `smooth`, whether it is slow or fast. It never overshoots. When the hand stops, the sound is exactly at rest after `gap` plus `smooth`. Both numbers belong to the device: a trackpad reports every 8 to 16 ms, a wheel can do it every 1 ms.
+58. **The place** is always one sum: where the track was, plus what the deck has played by itself, plus the averaged path. So nothing chases anything, and no error can add up.
+
+**Touch and release**
+
+59. **Touch.** From `at` on, the deck's own speed goes to 0 in a straight line over `TOUCH_MS`. The sound carries on from the place of that moment, and doesn't go back to what was heard. **Release.** From `at` on, the deck's own speed goes from 0 to the tempo over `RELEASE_MS`, if the deck plays. The path rests by itself, as in rule 57. Both times are the same, so a touch without a movement makes the track late by exactly the time that the hand was there. A new touch during the release starts from the speed reached.
+60. **A release belongs to its touch.** One with an older number is ignored. A higher number while the hand is still on ends the touch before it. If no report comes, the hand is still: a minute like that is normal. Whoever sends the reports must send a release when the window closes or the wheel is unplugged.
+61. **Volume.** It is a function of the speed at each output frame, `core::hand_volume`: 0 at a standstill, 1 from a slow speed on, and from 8 times the normal speed on it falls, to 0 at 16 times. So a still hand is silent, each turn of the hand passes through silence, and nothing clicks. There is no rise of 2 ms and no fall of 10 ms under the hand. The place follows the hand at any speed.
+62. **False notes.** The filter of rule 47 follows the speed up to 8 times, forwards and backwards.
+63. **Edges.** Under the hand, the place can be before frame 0 or past the end. There it is silent, the deck doesn't pause, and the real place is kept, so a hand that goes too far and comes back is right again. The position that the deck reports is cut to the track. After the release, a playing deck that is before frame 0 plays silence until the track begins, and one at the end or past it pauses (rule 12). A paused one goes to the nearest whole frame inside the track.
+64. **Not decoded yet** is silent under the hand, and the volume falls over the last 10 ms of the track before it. The frames count as missing (rule 24).
+
+**Buttons under the hand**
+
+65. **Play** changes only what happens at the release. **Pause** doesn't move the position, not even as in rule 10. **Tempo and key lock** count from the release.
+66. **Cue** sets the cue point at the place that was heard, as in rules 17 and 18. The track stays under the hand, nothing starts, and its release does nothing. If Cue was already held when the hand came (rule 16), its release makes the deck paused, and the track stays under the hand.
+67. **Loop in, Loop out and Exit** follow rules 27 to 29 with the place that was heard, and never move the track under the hand.
+68. **A new track** forgets the hand until the next touch. The old sound falls as in rule 5, at the speed it had. When the sound card changes (rule 26), the hand stays on, and the reports still waiting take effect first.
+
+**Loops and key lock**
+
+69. **No laps under the hand.** The hand moves through the whole track, so it can pull back the first kick of a loop and hear what is before it. A blend that had begun goes on, and both laps follow the hand. The loop is looked at once, at the release, with the place where the hand let go: before the end of the loop it stays on, also before its start, and the track then plays into it. At the end or past it, the loop is off and its start is forgotten. The laps count from 0 again. No blend begins before the path is at rest.
+70. **Key lock is off under the hand.** At the touch, a stretched sound goes over to direct reading in a blend of 10 ms, both on the same place. After the release the deck reads directly while a grain machine gets ready, and then blends, as in rule 50.
+
 ## How it is built
 
 Everything is in `engine/`, as one Rust workspace.
@@ -229,7 +261,9 @@ The bench measures all of these on every change. The targets are a starting poin
 | False notes | A note too high for the card, or close to half the rate of the file, can come back as a wrong, lower note. Notes around both limits, for each two rates | Below -90 dB up to 20 kHz, the highest a young ear hears |
 | Loudness of high notes | Pure notes up to 20 kHz, or up to 90% of half the lower rate when that is less | Within 0.1 dB |
 | Press to sound | From the time of the press to the change in the speaker | The sound card's own delay, 1 block and 3 ms: 2 for the start and 1 for a thread that wakes up late. The same each time to within 1 ms |
-| Wheel | The distance between the hand and the sound during a scratch | At most 10 ms |
+| Wheel, delay | The time between a movement and its sound, on top of the delay of a press | Always the same to within 1 ms. At most 20 ms with a trackpad, and 5 ms with a wheel that reports every 1 ms |
+| Wheel, place | The sound against the path of the hand, that delay later: 60 ms each way, 4 times a second, then a stop, and 1,000 turns | Less than 1 ms of music during the scratch. Exact after a stop, and after 1,000 turns |
+| Wheel, false notes | A high note under a hand at 2, 4 and 8 times the speed, forwards and backwards | Below -60 dB |
 | Time per block | The slowest block of 256 numbers in a 10-minute script | Below 10% of the deadline on the server. On a Raspberry Pi, measured in chapter 5 |
 | Memory | Everything except the track itself | Below 20 MB |
 | Time to first sound | From opening a 7-minute MP3 to a track that can play | Below 0.24 s. OpenDeck publishes that figure for a 5-minute MP3 on a desktop computer, measured a little differently |
@@ -250,7 +284,7 @@ Each one becomes a test.
 | Loop shapes | 1 beat, 1 bar, 64 bars. With quantize off: 20 ms and any odd length. Starting at number 0. Ending on the last number. Longer than the track |
 | During a loop | Tempo from -16% to +16% in one move. Key lock on and off. Pause and play. Cue. Scratching out of each end. Exit exactly at the jump |
 | Cue | 20 presses in one second. Release and Play in the same block. Cue on the first and last number. Hold across the end of the track |
-| Wheel | Back past the start. Past the end. Direction changes every 50 ms. A hand that stays still for a minute. A release that arrives late or twice |
+| Wheel | Back past the start. Past the end. Direction changes every 50 ms, and two in one block. A hand that stays still for a minute. A release that arrives late or twice. A touch during the blend of a loop, during the 2 ms of a start, and during the last release. Reports that come late, twice or with the same moment |
 | Key lock | Switched during a kick, during a blend, at 0% tempo, 50 times in a second |
 | Tracks | Mono. 48 and 96 kHz files on a 44.1 kHz output, and the reverse. 1 second and 3 hours long. Silence. Full volume. Live drums. No beats at all |
 | Files | MP3, AAC, ALAC, FLAC, WAV, AIFF. Cut in the middle. Damaged. Wrong extension. Empty. MP3 with silence added at the start by its encoder |

@@ -49,6 +49,9 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | With key lock, each start plays the track itself first, and the stretched sound takes over within 70 ms | The first kick is untouched, and Play stays as quick as without key lock. The price is a place that is up to 3 ms off at +6%, for that moment only |
 | 2026-12-22 | Three key lock machines are built and compared before we choose: Bungee, Signalsmith and our own | On paper each has one weak point, and only a measure on the same music can tell which one matters |
 | 2026-12-22 | The jump of a loop is a blend of 40 ms that ends on the beat | On ten pieces of music it scores 3.62 against 5.39 for the 10 ms of the drawing (lower is smoother), and the kick on the beat stays whole. The score is our own guess of what the ear hears, so a blind test still decides |
+| 2026-12-22 | Under the hand, the sound follows the path of the hand a fixed moment later. It doesn't run after its last position | Between two reports, a sound that runs after the last one speeds up and slows down. Calculated on a trackpad, its pitch wobbles by more than an octave. On the path it wobbles by 8 cents |
+| 2026-12-22 | The wheel target "at most 10 ms" becomes two: a delay that never changes, and a place that is right | A trackpad reports every 8 to 16 ms, so nothing can follow it within 10 ms. A real wheel can report every 1 ms, and there the delay is at most 5 ms |
+| 2026-12-22 | A loop doesn't repeat while the hand moves the track. It is looked at once, when the hand lets go | A hand that pulls back the first kick wants to hear what is before it, as on a record. Letting go just before the start then plays into the loop. If a CDJ does it differently and the owner prefers that, it is a small change |
 
 ## Still open
 
