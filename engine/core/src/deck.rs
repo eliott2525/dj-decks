@@ -1,4 +1,4 @@
-use crate::{Frame, Hand, Loaded, Stamped, Wheel};
+use crate::{Frame, Hand, Loaded, Nudge, Stamped, Wheel};
 
 /// Presses that a deck can always keep waiting. Nobody presses this often in the time that a press waits.
 pub const ROOM: usize = 64;
@@ -24,6 +24,16 @@ pub trait Deck: Send {
     /// A deck without a wheel ignores it.
     fn hand(&mut self, hand: Hand) -> Result<(), Hand> {
         let _ = hand;
+        Ok(())
+    }
+
+    /// Hands over how far the edge of the wheel has gone (rules 84 to 86), in the order in which the reports were made. At
+    /// least [`HAND_ROOM`](crate::HAND_ROOM) can wait, next to the presses and the reports of the hand. When the deck has no
+    /// room left, it gives the report back unchanged. At the same output frame, presses and hands take effect first.
+    ///
+    /// A deck without a wheel ignores it.
+    fn nudge(&mut self, nudge: Nudge) -> Result<(), Nudge> {
+        let _ = nudge;
         Ok(())
     }
 
@@ -82,7 +92,7 @@ pub struct Status {
     pub tempo: f64,
     /// How fast the track moves at `frame`: 1 at normal speed, 0 when it stands still (no track, paused, or a start that
     /// waits for the decoder). While it plays, it differs from `1 + tempo` only while the speed is on its way to a new
-    /// tempo, and under the hand. There it can be below 0, which is backwards.
+    /// tempo, during a nudge, and under the hand. There it can be below 0, which is backwards.
     pub speed: f64,
     /// The hand is on the wheel, or the track still follows it after the release (rules 57 and 59). `state` says what the
     /// deck does without the hand.
@@ -93,6 +103,13 @@ pub struct Status {
     pub mark: Option<u64>,
     /// The loop that is on.
     pub looping: Option<Loop>,
+    /// How many beats the loop that is on has, if it is a loop of beats (rule 74).
+    pub loop_beats: Option<f64>,
+    /// Slip is on.
+    pub slip: bool,
+    /// While slip is in use: where the track would be, which is where it returns to (rules 88 to 90). Between 0 and the
+    /// length of the track.
+    pub ghost: Option<f64>,
     /// Output frames that needed a part of the track that wasn't decoded yet. Counted since the deck was made.
     pub missing: u64,
 }

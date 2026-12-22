@@ -826,6 +826,13 @@ impl ReferenceDeck {
                 }
             }
             Press::KeyLock(on) => self.key_lock = on,
+            // Step 5 fills these in (rules 71 to 94).
+            Press::LoopBeats(_)
+            | Press::LoopHalve
+            | Press::LoopDouble
+            | Press::Jump(_)
+            | Press::Bend(_)
+            | Press::Slip(_) => {}
             Press::Play | Press::CueDown | Press::CueUp | Press::LoopIn | Press::LoopOut | Press::LoopExit => {
                 if !matches!(stamped.press, Press::CueUp)
                     && let Some(cut) = self.ignore_before_heard
@@ -1423,6 +1430,9 @@ impl Deck for ReferenceDeck {
             hand: false,
             mark: if self.looping.is_none() { self.mark.map(|(w, _)| w) } else { None },
             looping: self.looping,
+            loop_beats: None,
+            slip: false,
+            ghost: None,
             missing: self.missing,
         }
     }

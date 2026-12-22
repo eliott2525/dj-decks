@@ -506,6 +506,12 @@ impl Reference {
             Press::CueUp => self.cue_up(),
             Press::Quantize(on) => self.quantize = on,
             Press::Tempo(_) | Press::KeyLock(_) => todo!("step 3"),
+            Press::LoopBeats(_)
+            | Press::LoopHalve
+            | Press::LoopDouble
+            | Press::Jump(_)
+            | Press::Bend(_)
+            | Press::Slip(_) => todo!("step 5"),
             // Rule 39: rule 22 holds for loops too.
             Press::LoopIn if !deaf => self.loop_in(heard),
             Press::LoopOut if !deaf => self.loop_out(heard),

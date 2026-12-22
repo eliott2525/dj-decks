@@ -18,7 +18,27 @@ pub struct Hand {
 /// The furthest that one touch can go, in seconds of music.
 pub const GONE_MAX: f64 = 100_000.0;
 
-/// Reports of the hand that a deck can always keep waiting. A wheel can send one each millisecond.
+/// How far the edge of the wheel wants the track moved, at one moment (rules 84 to 86 of `engine/SPEC.md`).
+///
+/// A turn of the edge is a distance: the same turn moves the track by the same way, fast or slow. How much track one turn
+/// is worth is the business of whoever sends it, and [`NUDGE`] is where we start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Nudge {
+    /// The output frame at which the edge is there, moved by the fixed delay of the presses (rule 2).
+    pub at: u64,
+    /// The whole way since the deck was made, in seconds of music at normal speed. Below 0 is backwards. It never starts
+    /// again from 0. More than [`GONE_MAX`] either way counts as that much. A report whose value isn't a number is ignored.
+    pub gone: f64,
+}
+
+/// How far the edge moves the track, against a hand that turns the wheel as far on its top. A quarter turn of a CDJ wheel
+/// is 22 ms. The owner's hand decides the final value.
+pub const NUDGE: f64 = 0.05;
+
+/// The most that the edge can change the speed, either way. 1 is normal speed. What is more than that is lost (rule 85).
+pub const NUDGE_MAX: f64 = 0.5;
+
+/// Reports of the hand that a deck can always keep waiting, and as many of the edge. A wheel can send one each millisecond.
 pub const HAND_ROOM: usize = 1000;
 
 /// What the engine must know about the thing the hand is on. Both times are in milliseconds.

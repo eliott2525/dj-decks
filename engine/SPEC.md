@@ -45,6 +45,11 @@ We follow the CDJ, because the owner already knows it.
 | Key lock | Keeps the pitch when the tempo changes. Off while a hand is on the wheel |
 | Hand on the wheel | The sound follows the hand, forwards and backwards. A still hand is silent |
 | Hand off the wheel | The track goes back to its tempo if it was playing, and stops if it was paused. If the hand let go after the end of the loop, the loop ends. Before its start, the track plays into it |
+| Automatic loop | A loop of 4 beats, or another number, in one press. With quantize on, it starts on the nearest beat |
+| Halve, Double | The loop gets shorter or longer. Its start never moves, and the beat goes on |
+| Beat jump | The track jumps by a number of beats, forwards or backwards, and stays in time. A loop that is on moves along |
+| Edge of the wheel, or two keys | A nudge: moves the track a little, to line up two kicks. With key lock on, the pitch stays |
+| Slip | While it is on, a loop, a scratch or a pause leaves the track running in secret. At the end of it, the track is where it would have been |
 | Before the start, after the end | Silence before the start. At the end, the track pauses |
 
 **What the owner hears is the reference.** Sound leaves the speaker a little after the engine made it. A press must be placed at the sound that was heard at that moment, so every press carries its time, and the engine subtracts what was still waiting to be played.
@@ -191,6 +196,69 @@ A *report* says where the hand is: the number of its touch, its moment, how far 
 69. **No laps under the hand.** The hand moves through the whole track, so it can pull back the first kick of a loop and hear what is before it. A blend that had begun goes on, and both laps follow the hand. The loop is looked at once, at the release, with the place where the hand let go: before the end of the loop it stays on, also before its start, and the track then plays into it. At the end or past it, the loop is off and its start is forgotten. The laps count from 0 again. No blend begins before the path is at rest and the release is over.
 70. **Key lock is off under the hand.** At the touch, a stretched sound goes over to direct reading in a blend of 10 ms, both on the same place. After the release, once the track no longer follows the hand (`Status::hand`), a grain machine gets ready while the deck reads directly. Then it blends, as in rule 50.
 
+### Exact rules: loop sizes, beat jump, nudge and slip
+
+Why each one is as it is, and what goes wrong elsewhere, is in [the note](notes/05-loops-jumps-slip-nudge.md).
+
+The *deck's place* is the track frame that belongs to an output frame when nothing blends: the laps, the jumps and the hand are in it. *Under a hand* means from the output frame where a touch counts to the one where its release does.
+
+**Counting in beats**
+
+71. **Beat numbers.** The beats of the list have the numbers 0, 1, 2 and so on. A number with a fraction lies between two beats, in a straight line. Outside the list, beats go on in both directions with the first or the last gap. `place(x)` is the place of number `x`, and `number(p)` is the way back. Here a beat on the very end of the track counts, as in rule 28, and later ones don't exist. With fewer than two beats, nothing can be counted: an automatic loop and a beat jump do nothing. A size in beats is a number from 1/32 to 64. Any other value does nothing.
+
+**Jumps**
+
+72. **A jump that nobody could foresee** is the way back after halving, a beat jump or a return of slip. The deck's place changes at once, at `at`. The sound follows in one blend, with the volumes of `core::blend_at`, that starts at `at` and lasts `LOOP_SHORT_MS`, or half the loop if a loop is on and that is shorter. So a beat of the new place that falls after the blend is whole, and one that falls inside it loses as little as after a late Exit (rule 29). While another blend of two places is still going on, the new one starts as soon as that is over. It then goes straight to where the deck is by then. So ten quick presses add up, and make at most one more blend. If the sound is already on the right place, there is nothing to blend. Rule 35 holds here too.
+73. **What was heard, after a jump.** For the presses that come after it, a beat jump and a return of slip by Exit or Play count from their own `heard` on, not from `at`. For a press whose `heard` lies between those two moments, the place that was heard is the place that the deck would have had then, had it already jumped. So Pause just after a jump doesn't undo it, and Loop in marks a place on the new side.
+
+**Loop sizes**
+
+74. **A loop of beats** is one whose start and end both came from the list (rule 28), or one whose size was given in beats (rule 75). It has a number of beats. Every loop keeps the fraction of its start, next to the whole frame where its laps begin. The length of a loop of beats is always `place(number(start) + beats) - start`, with that fraction. So it stays on the beat on live drums too. Any other loop has only a length.
+75. **Automatic loop.** Turns on a loop of the given number of beats, in one press.
+    - The start is the place that was heard, as in rule 27. With quantize on, it is the beat of rule 18. For 1/2, 1/4, 1/8, 1/16 and 1/32, each beat is cut into parts of that size, and it is the nearest of those points instead (the earlier one when it is exactly between two). So a loop of a quarter can catch the hi-hat between two kicks. If rule 18 finds no beat, it is the place itself.
+    - If the end would be after the end of the track, when that is known, the number is halved until it fits. If that makes it smaller than rule 76 allows, nothing happens. The loop is never cut to fit, because then it would be out of time.
+    - From there on it is as after Loop out (rules 28, 31 and 33): a start that is still ahead is played into, an end that is already past sends the track back by whole lengths, and it works on a paused deck. It cancels the same way back as rule 28, and forgets the marked start.
+    - The cue point doesn't move.
+    - With a loop on, the start stays and the size changes to this number, made to fit in the same way (rule 76). It is a loop of beats from then on. A press with the number that it has does nothing.
+76. **Halve, Double and another size.** The start never moves. A loop of beats gets half or twice its number, and any other loop half or twice its length. If the loop would be shorter than 10 ms or than 1/32 of a beat, or if Double would put the end after the end of the track, the press does nothing. Without a loop, and under a hand, it does nothing either.
+    - The laps count from 0 again, from the newest lap that sounds. A blend that has begun goes on.
+    - If the deck's place is at the first frame of the next lap (`start + O(1)`) or after it, it goes back to the last lap that has begun there, minus the biggest `O(k)` that doesn't take it before the start. That is a jump of rule 72, so the beat goes on. On a paused deck it makes no sound.
+    - Otherwise the sound doesn't change.
+    - An Exit that comes later never goes back to a lap from before the change (rule 29). A Pause that heard one ends up in the loop as in rule 33.
+77. **The rest.** The fraction of rule 30 is not dropped any more. `O(k)` is the whole number of track frames nearest to `k × length + rest`. `rest` is 0 at each start. When the laps count from 0 again without a start, or when a loop ends, it becomes what was left at the lap `k` that played: `k × length + rest - O(k)`. So a hundred loops or halvings in one track don't add up to anything.
+
+**Beat jump**
+
+78. **The distance.** The deck's place moves by a number of beats, forwards or backwards, and never to the grid. It moves by `place(q + beats) - place(q)`, each of the two rounded to a whole frame, the later one when it is exactly between two. `q` is the number of the next beat after the deck's place at `at`. So the next kick comes exactly when it would have come, also on live drums, where no two beats are the same length. Only when less than a quarter of the beat has gone, `q` is the beat before, or a kick could sound twice. For 1/2 of a beat and the smaller sizes of rule 75, the same holds with the points that are used there. So the deck stays as far from the beat as it was, whether it is a little early or late. A deck at normal speed still plays the exact numbers of the file, and on steady beats, jumps there and back end where they began. Quantize plays no part.
+79. **In a loop,** the start moves by that number of beats, and the place by the same distance as the start. A loop of beats keeps its number, and any other loop its length. The laps go on. If the length changed, because the beats aren't steady, the laps count from 0 again as in rule 76.
+80. **It does nothing** under a hand, without a track, or when the place would be before frame 0, or at the end of the track or after it. The same when the loop that is on would not fit in the track. On a paused deck the position moves, without a sound, also from the end of the track. The cue point and a marked start stay where they are. While Cue is held it jumps, and the release still goes back to the cue point. A start that is still in its 2 ms, or that waits for the decoder, takes its starting point along.
+81. **Not decoded there yet:** the old sound falls in its blend, and the rest is as in rule 24: silence that counts as missing, while the position goes on. The return of slip does the same.
+82. **Key lock.** After a jump of rule 72 the new sound is natural until a grain machine is ready, as in rule 51. It no longer begins on its line. It begins where it will be exactly on its line at the first beat of the list that it meets before the stretched sound takes over, or, if there is none, halfway. So the first kick after a jump is in time at any tempo. The same goes for the other jumps of rule 51.
+
+**Nudge**
+
+83. **With keys.** `Bend` adds to the tempo as long as it is held: 0.02 is 2% faster. From -16% to +16%, like the tempo, and 0 when the key comes up. The speed is 1 plus the tempo plus the bend. It moves as in rules 41 to 46 and 65, and `Status::tempo` doesn't show it. A new track, a pause and another sound card leave it as it is. Whoever sends it must send 0 when the window closes.
+84. **With the edge of the wheel.** A nudge is a distance. A report says how far the edge wants the track moved so far, in seconds of music: one total since the deck was made, so a lost report does no harm. The path of that total is smoothed as in rules 56 and 57, with `gap` and `smooth` of the same device, and without touches or releases. The deck's place moves by the change of that path, on top of its own speed. So the same turn always gives the same distance, fast or slow, whatever the blocks. It has a way in of its own, for 1,000 reports.
+85. **Its limits.** A nudge changes the speed by at most half the normal speed, either way. What is more than that is lost. While the deck is paused, while a start waits for the decoder or is in its 2 ms, and as long as the track follows a hand (rule 59), the way counts for nothing, now or later. A sound that falls keeps its line (rule 43).
+86. **What it doesn't change.** The volume, the loop and key lock stay as they are: with key lock on, the pitch stays. Rules 45 and 46 count nudges like moves of the tempo. After one, the position can have a fraction, as in rule 44.
+
+**Slip**
+
+87. **Slip is a switch.** It stays on until it is switched off, or until a new track comes. When it is on, three actions leave the track running in secret: a loop that is turned on, a hand that touches, and Pause. The first one only counts when the deck plays, not while Cue is held, and not under a hand that isn't one of these actions. What was already going on when slip was switched on doesn't count.
+88. **The ghost** is the place where the deck would be without the action. It begins at the deck's place at the `at` of the first action, and moves at the speed that the deck would have if it simply played on. So the tempo and the bend count at once, as in rule 41, also under a hand, where rule 65 makes the deck itself wait. A nudge moves the ghost and the deck alike. More actions can begin inside the first one, and they keep the same ghost. It lasts until none is left: no loop that was turned on in slip, no hand, and no pause.
+89. **The ghost and loops.** *Its place in the loop* is the ghost minus the biggest `O(k)` that doesn't take it before the start, when it is at the first frame of the next lap or after it. If not, it is the ghost itself. A loop that was on before the first action is part of the ghost: Exit and a new size do to the ghost what they would do to a deck that is there. The rest of rule 29 doesn't apply then. A loop that was turned on in slip isn't: they leave the ghost alone. A beat jump moves the ghost by the same distance as the deck.
+90. **The return.** It is a jump of rule 72, to the ghost, or to its place in the loop if a loop is on. It happens
+    - when the hand lets go and the deck plays,
+    - at Exit, if the loop was turned on in slip, no hand is on and the deck plays. The rest of rule 29 doesn't apply then,
+    - at Play after a pause: a start (rule 4) whose starting point is the place of the ghost at the frame `at + S`. That one can have a fraction.
+91. **After a hand,** the old sound goes on along the path of its own hand, with the glide of rule 57, while it falls. The new one is at full speed at once: the deck doesn't take `RELEASE_MS` to start again. The earlier path never moves the new sound, and a new touch never moves the old one. Rule 69 doesn't look at the loop, which stays on. If the deck is paused when the hand lets go, nothing returns: the position is where the hand left it.
+92. **The end.** The ghost goes on past the end of the track, in secret. If it is there when the deck returns to it, the deck pauses at the end (rule 12), and the old sound still falls.
+93. **What ends slip without a return.** Any press of Cue, a new track, and switching slip off forget the ghost, and move nothing. The action itself goes on as it would without slip: a loop stays on, a hand stays on, a pause stays a pause. When the sound card changes, the ghost keeps its place.
+
+**With the earlier rules**
+
+94. Rule 22 holds for the new presses too, except `Bend`. Rule 67 holds for an automatic loop that is pressed under a hand while no loop is on. Presses that need a track do nothing without one, and so does an automatic loop at the end of the track, like Loop in.
+
 ## How it is built
 
 Everything is in `engine/`, as one Rust workspace.
@@ -265,6 +333,10 @@ The bench measures all of these on every change. The targets are a starting poin
 | Press to sound | From the time of the press to the change in the speaker | The sound card's own delay, 1 block and 3 ms: 2 for the start and 1 for a thread that wakes up late. The same each time to within 1 ms |
 | Wheel, delay | The time between a movement and its sound, on top of the delay of a press | Always the same to within 1 ms. At most 22 ms with a trackpad, and 5 ms with a wheel that reports every 1 ms |
 | Wheel, place | The sound against the path of a hand that moves smoothly, that delay later: 60 ms each way, 4 times a second, then a stop, and 1,000 turns | Less than 1 ms of music during the scratch. Exact after a stop, and after 1,000 turns |
+| Jumps | Tracks of kicks, steady and drifting. The first kick after a beat jump, a halving, a late automatic loop and a return of slip | The targets of "Beat", at every tempo, with the tempo moving and with key lock |
+| Slip, hour | The ghost against a second deck that got the same tempo moves and nudges, and no slip | Less than 1 number after an hour of loops, scratches and pauses |
+| Nudge | How far the track has moved after a turn of the edge, against the way that was asked. Slow and fast turns, blocks from 1 to 512 | Less than 1 number |
+| Nudge, clicks | The low notes of the first row, under slow and fast turns and both keys, with and without key lock | Below -80 dB |
 | Wheel, false notes | A high note under a hand at 2, 4 and 8 times the speed, forwards and backwards | Below -60 dB |
 | Wheel, clicks | The low notes of the first row, under a hand that touches, turns, trembles, taps and lets go, with a loop and with key lock. It takes at least 12 ms to turn around, because a real hand has weight. Turns without any time are measured and shown, without a limit | Below -80 dB. Four rare cases may be louder: a release right after the quickest scratches on a trackpad (6 turns a second at twice the normal speed), below -75 dB. A hand that lets go while it moves backwards faster than normal speed, below -70 dB. One lost report during a steady push faster than normal speed, below -70 dB. And a turn in 12 ms at twice the normal speed or more, in a loud place of the low notes, below -65 dB: the volume then goes through 0 in 4 ms |
 | Time per block | The slowest block of 256 numbers in a 10-minute script | Below 10% of the deadline on the server. On a Raspberry Pi, measured in chapter 5 |
@@ -289,6 +361,10 @@ Each one becomes a test.
 | Cue | 20 presses in one second. Release and Play in the same block. Cue on the first and last number. Hold across the end of the track |
 | Wheel | Back past the start. Past the end. Direction changes every 50 ms, and two in one block. A hand that stays still for a minute. A release that arrives late or twice. A touch during the blend of a loop, during the 2 ms of a start, and during the last release. Reports that come late, twice or with the same moment |
 | Key lock | Switched during a kick, during a blend, at 0% tempo, 50 times in a second |
+| Loop sizes | Halving in the first half and in the second. 1 ms before and after the new end. Twice at one frame. During the blend of the loop. Then Exit or Pause at once. Doubling in an odd lap, and at the end of the track. 100 halvings and doublings. A loop of 1/32 at blocks of 1 to 512. A loop made by hand, and one of 3 beats. Live drums |
+| Beat jump | 20 in a second, with and without a loop. Two at one frame. There and back 100 times. Then Pause, Loop in or Exit before it is heard. Exactly on a beat, a thousandth of a frame before it, and halfway. Before the start and past the end. A kick that is only in the new place |
+| Slip | A scratch inside a slip loop, and a loop under a slip scratch. A loop that was on before. Tempo moves and nudges meanwhile. Pause, then Play much later. The ghost at the end of the track. Cue, a new track and slip off in the middle of it. A backspin that goes on after the hand has left |
+| Nudge | A turn during a blend, a stop, a start and a move of the tempo. Across 0%. More than the limit. Both keys. A key held while a new track comes |
 | Tracks | Mono. 48 and 96 kHz files on a 44.1 kHz output, and the reverse. 1 second and 3 hours long. Silence. Full volume. Live drums. No beats at all |
 | Files | MP3, AAC, ALAC, FLAC, WAV, AIFF. Cut in the middle. Damaged. Wrong extension. Empty. MP3 with silence added at the start by its encoder |
 | Sound card | Blocks of 1, 64, 127, 512, and sizes that change. Sample rate that changes. Card unplugged |
@@ -321,6 +397,12 @@ A block is **late** when making it took longer than it lasts, when it was ready 
 | Up, Down | Tempo by 0.1%, with Shift by 1%. Held, they repeat |
 | R | Tempo back to 0% |
 | Trackpad, dragging on the large waveform | Hand on the wheel |
+| L | Automatic loop, with the size on the screen, 4 beats at first. O exits |
+| H, D | Halve and double the loop. Without a loop, the size on the screen |
+| Left, Right | Beat jump, by the number on the screen, 4 beats at first. With Shift, they halve and double that number |
+| N, M | Nudge: 2% slower or faster while held, with Shift 4% |
+| S | Slip |
+| Trackpad, two fingers sideways | The edge of the wheel. On a paused deck, a hand on the wheel |
 | W | Switches what a drag means: the drawing moves with the finger, or 400 points are one turn of a CDJ wheel, 1.8 seconds of music |
 
 GitHub builds the program for the Mac at each step. The owner gets one command to copy that downloads and starts it.

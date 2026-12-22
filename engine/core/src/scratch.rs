@@ -1177,6 +1177,13 @@ impl Engine {
                 true
             }
             Press::Load(_) | Press::Quantize(_) => false,
+            // Step 5 fills these in (rules 71 to 94).
+            Press::LoopBeats(_)
+            | Press::LoopHalve
+            | Press::LoopDouble
+            | Press::Jump(_)
+            | Press::Bend(_)
+            | Press::Slip(_) => false,
         }
     }
 

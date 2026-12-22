@@ -2148,6 +2148,13 @@ impl Engine {
                     self.maybe_prepare_after_tempo_move(head, underrun_fall);
                 }
             }
+            // Step 5 fills these in (rules 71 to 94).
+            Press::LoopBeats(_)
+            | Press::LoopHalve
+            | Press::LoopDouble
+            | Press::Jump(_)
+            | Press::Bend(_)
+            | Press::Slip(_) => {}
             Press::KeyLock(on) => {
                 self.key_lock = on;
                 if self.stretch_pool.is_none() || !matches!(self.state, State::Playing | State::Previewing) {
@@ -3223,6 +3230,9 @@ impl Deck for Engine {
             quantize: self.quantize,
             mark: self.mark.map(|m| m.start),
             looping: self.looping,
+            loop_beats: None,
+            slip: false,
+            ghost: None,
             tempo: self.tempo,
             speed: self.current_speed(),
             key_lock: self.key_lock,

@@ -63,6 +63,13 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | A new step 5 of the engine builds them, together with the nudge of the wheel. It starts now, before the owner has tried the steps before. Making it faster becomes step 6 | Nudge was in version 1 from the start, and the plan had forgotten it. Without sync it is how two tracks are lined up. Slip comes last in the step, because it touches loops, scratching and jumps |
 | 2026-12-22 | The musical key belongs to chapter 3 | The Mac app finds it when it prepares a track. The engine doesn't need it |
 | 2026-12-22 | Every agent of step 5 is Opus 5.6 | The owner asked for it |
+| 2026-12-22 | What loop sizes, beat jump, nudge and slip do is written down as [24 more exact rules](engine/SPEC.md#exact-rules-loop-sizes-beat-jump-nudge-and-slip) | Three agents read the CDJ-3000 manual, Mixxx and OpenDeck first: [the note](engine/notes/05-loops-jumps-slip-nudge.md). Where the CDJ manual says what happens, we do the same |
+| 2026-12-22 | Every jump is a distance in beats, worked out by the engine. The sound follows in 5 ms, and a press counts it from the moment the owner pressed | OpenDeck once took the place from the screen and landed 23 ms off. And with the old rule, Pause just after a jump would have undone it |
+| 2026-12-22 | A loop that is halved goes back by whole new lengths, at once. Its start never moves | Going back to the start, as OpenDeck does, loses the beat. A blend of 5 ms hides the seam, where Mixxx cuts |
+| 2026-12-22 | An automatic loop starts on the nearest beat, never moves the cue point, and gets smaller when the track is almost over | Taking the beat before started it a whole beat early for whoever presses just before the kick: Mixxx had to repair that. Cut at the end of the track, it would be out of time |
+| 2026-12-22 | A nudge with the edge of the wheel is a distance. A quarter turn moves the track by 22 ms, fast or slow | DJs compare two wheels by turning both by the same angle. In Mixxx the result changes with the sound card's blocks, and in OpenDeck a slower push moves the track more. The 22 ms are a first value for the owner's hand |
+| 2026-12-22 | With slip on, the engine always calculates where the track would be, with the tempo and the nudges | Mixxx keeps the old speed: a move of 1% during four beats brings the track back 19 ms off (calculated) |
+| 2026-12-22 | Slip works for loops, scratches and Pause, and a new track switches it off | As the CDJ-3000 does |
 
 ## Still open
 
@@ -74,6 +81,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | Which chip reads the buttons? | 6 |
 | Buy, salvage or build the wheel? | 7 |
 | Where do Cue and Play go? | 8 |
+| Loop sizes: a knob that turns and pushes, or Loop in and Loop out that halve and double during a loop? | 8 |
+| Does Exit, pressed again, go back into the loop, as on a CDJ? | 2, after the owner has tried step 5 |
 | Which computer runs the mixer, and which cables carry the sound? | 10 |
 | Can both players share one USB stick? | 11 |
 | How much do we want to spend in total? | 5, before the first purchase |
