@@ -1200,7 +1200,7 @@ fn rule_65_a_tempo_move_during_the_release_waits_until_it_is_over(make: Make) {
     place_is(&played, 18_960, 10_852.0 + 5700.0);
 }
 
-/// Red on the real deck until its repair: in the glide after a release, it ignores the second press.
+/// In the glide after a release too.
 fn rule_65_the_same_tempo_again_starts_a_new_line(make: Make) {
     let track = soft_low_notes(R, 60_000, 0);
     // The release is over at 9960, and the movement of the hand is heard until 11,256.
