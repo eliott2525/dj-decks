@@ -609,7 +609,8 @@ impl Playhead {
             if self.loop_id != 0 {
                 self.loop_id = new_id;
                 self.loop_spec = new_lp;
-                self.lap_before = b.guard_start.map(|start| LapBefore { old_behind: b.old_behind, behind: dest, start });
+                self.lap_before =
+                    b.guard_start.map(|start| LapBefore { old_behind: b.old_behind, behind: dest, start });
             }
         } else if b.loop_id != 0 && b.loop_id == self.loop_id {
             self.lap = b.new_lap;

@@ -3,7 +3,7 @@
 use super::HandDeck;
 use deck_bench::run::{Blocks, Recording, Script, run};
 use deck_bench::tracks;
-use deck_core::{Beats, Deck, Engine, Frame, Hand, Loaded, Press, SILENCE, Stamped, State, Status, Track, rise};
+use deck_core::{Beats, Deck, Engine, Frame, Hand, Loaded, Press, SILENCE, Stamped, State, Status, Track, Wheel, rise};
 use std::sync::Arc;
 
 /// Makes a new deck for a sound card with this rate.
@@ -15,6 +15,11 @@ pub fn reference(rate: u32) -> Box<dyn Deck> {
 
 pub fn engine(rate: u32) -> Box<dyn Deck> {
     Box::new(Engine::new(rate))
+}
+
+/// The real deck with our own grain machine.
+pub fn engine_that_locks(rate: u32) -> Box<dyn Deck> {
+    Box::new(Engine::with_key_lock(rate, Some(stretch_own::make)))
 }
 
 /// Runs each test on the reference deck and on the real one: `reference_deck::name` and `real_deck::name`.
@@ -36,11 +41,19 @@ pub const R: u32 = 48_000;
 pub const S: u64 = 96;
 /// 10 ms: a stop, a touch, a release and a tempo move.
 pub const F: u64 = 480;
-/// The `gap` and the `smooth` of a trackpad, and the time after which its hand is heard: `gap` and half of `smooth`.
-pub const GAP: u64 = 576;
-pub const SMOOTH: u64 = 768;
-pub const DELAY: u64 = 960;
-/// How long after the last movement of a trackpad the sound rests.
+/// The tests that are worked out by hand use this wheel. It is like a trackpad, with round numbers that are its own, so
+/// these tests stay right when `Wheel::TRACKPAD` changes. The tests of clicks and the random scripts use that one.
+pub const EASY: Wheel = Wheel { gap: 17.0, smooth: 10.0 };
+/// Its `gap` and its `smooth` in output frames, and the time after which its hand is heard: `gap` and half of `smooth`.
+pub const GAP: u64 = 816;
+pub const SMOOTH: u64 = 480;
+pub const DELAY: u64 = 1056;
+/// The same time for any wheel, at 48,000 Hz.
+pub fn delay(wheel: Wheel) -> f64 {
+    48.0 * (wheel.gap + wheel.smooth / 2.0)
+}
+
+/// How long after its last movement the sound rests.
 pub const REST: u64 = GAP + SMOOTH;
 
 pub fn load(rate: u32, frames: &[Frame]) -> Press {
@@ -96,8 +109,11 @@ pub fn play(make: Make, script: &Script) -> Recording {
     play_at(make, R, script)
 }
 
+/// On the easy wheel, if the script doesn't say what the hand is on.
 pub fn play_at(make: Make, rate: u32, script: &Script) -> Recording {
-    run(&mut *make(rate), script, &Blocks::Same(1))
+    let mut deck = make(rate);
+    deck.set_wheel(EASY);
+    run(&mut *deck, script, &Blocks::Same(1))
 }
 
 /// Where the deck stood just before output frame `n`, in a recording made one frame at a time.
@@ -189,7 +205,9 @@ pub struct ByHand {
 
 impl ByHand {
     pub fn new(make: Make) -> ByHand {
-        ByHand { deck: make(R) }
+        let mut deck = make(R);
+        deck.set_wheel(EASY);
+        ByHand { deck }
     }
 
     #[track_caller]
@@ -225,4 +243,22 @@ impl ByHand {
             status.position
         );
     }
+}
+
+/// Rule 68: the volume `k` output frames after a stop under a hand, besides the fall of rule 5. `last` is the volume at the
+/// frame before the stop, and `first` the one at the stop.
+pub fn goes_on(last: f64, first: f64, k: u64) -> f64 {
+    let c = first - last;
+    // The whole way is half of `c` times the time, and it must end at 0 or 1 at the latest.
+    let longest = match c {
+        _ if c > 0.0 => 2.0 * (1.0 - first) / c,
+        _ if c < 0.0 => 2.0 * first / -c,
+        _ => f64::INFINITY,
+    };
+    let frames = longest.min(F as f64);
+    if k as f64 >= frames {
+        return first + c * frames / 2.0;
+    }
+    let x = k as f64 / frames;
+    first + c * frames * (x - x * x * x + x * x * x * x / 2.0)
 }
