@@ -1,5 +1,5 @@
 use crate::ring::RingQueue;
-use crate::{GONE_MAX, HAND_ROOM, Hand, REST_MS, Wheel};
+use crate::{GONE_MAX, HAND_ROOM, Hand, REST_MS, Wheel, soft};
 use std::collections::VecDeque;
 
 /// Upper limit on card sample rate, matching `Engine`.
@@ -510,6 +510,30 @@ impl Path {
         self.rest_frame
     }
 
+    /// For a release at `self.frame` that has just taken effect: the speed that the averaged path will have a `gap` later,
+    /// from when on the speed of the hand goes away, and how long that takes in output frames (rule 59).
+    pub fn letting_go(&self) -> (f64, f64, f64) {
+        let at = self.frame as f64;
+        // How much of the way a change at `t` will have gone by then, if it takes `span`.
+        let gone = |t: f64, span: f64| if at - t >= span { 1.0 } else { soft((at - t) / span) };
+        // Each line counts with the part of the window that it fills. The newest ones come first.
+        let (mut speed, mut filled) = (0.0, 0.0);
+        for line in self.knots.iter().rev().chain([&self.base]) {
+            let with_it = if std::ptr::eq(line, &self.base) { 1.0 } else { gone(line.t, self.smooth_frames) };
+            speed += line.v * (with_it - filled);
+            filled = with_it;
+            if filled == 1.0 {
+                break;
+            }
+        }
+        // Hands that let go a short time ago have a longer way to 0 than the window. Some aren't in `rests` yet.
+        let waiting = self.knots.range(self.entered.min(self.knots.len())..).map(|knot| (knot.t, knot.let_go));
+        for (t, let_go) in self.rests.steps.iter().map(|&(t, size)| (t, -size)).chain(waiting) {
+            speed += let_go * (gone(t, self.smooth_frames) - gone(t, self.rests.span));
+        }
+        (speed, at + self.gap_frames, self.rests.span)
+    }
+
     /// The place of the hand itself after the last report, in seconds of music. If it has just let go while it moved,
     /// the track still goes a little further.
     pub fn hand_place(&self) -> f64 {
@@ -724,6 +748,8 @@ impl Path {
 
     fn clear_knots(&mut self) {
         self.knots.clear();
+        // The hand is still from here on, also for a release that comes before the next movement.
+        self.base.v = 0.0;
         self.entered = 0;
         self.bends.clear();
     }
@@ -872,7 +898,6 @@ fn compute_rest_frame(t_last: f64, gw: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::soft;
 
     /// Simple deterministic PRNG (SplitMix64) so tests never depend on luck.
     struct Rng(u64);

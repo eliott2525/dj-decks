@@ -5,10 +5,10 @@ use crate::loops::{
     ActiveBlend, BLEND_CHUNK, Fade, Mark, PendingExit, SAME, beats_inclusive, blend_frames, jump_blend_len,
     lap_at_place, max_blend_frames, min_loop_frames, short_blend_frames, whole_beat_length, wrap_paused_pos,
 };
-use crate::path::{Bends, Path};
+use crate::path::Path;
 use crate::place::{Line, Playhead, fall_before_underrun_speed, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
-use crate::scratch::{HandMode, new_own};
+use crate::scratch::{HandMode, OwnSpeed};
 use crate::sinc::{SincScratch, SincTable};
 use crate::voice::{BlendWeight, Reader, SOUNDS, Source, Voice};
 use crate::{
@@ -142,9 +142,9 @@ pub struct Engine {
     pub(crate) stretch_pool: Option<StretchPool>,
     pub(crate) path: Path,
     pub(crate) hand_mode: Option<HandMode>,
-    /// Touches and releases whose 10 ms aren't over yet: steps of the deck's own speed (rule 59). They count only in
+    /// Touches and releases that aren't over yet: changes of the deck's own speed (rule 59). They count only in
     /// `hand_mode`.
-    pub(crate) own: Bends,
+    pub(crate) own: OwnSpeed,
 }
 
 impl Engine {
@@ -218,7 +218,7 @@ impl Engine {
             stretch_pool,
             path: Path::new(rate),
             hand_mode: None,
-            own: new_own(touch_frames),
+            own: OwnSpeed::new(touch_frames),
         }
     }
 
