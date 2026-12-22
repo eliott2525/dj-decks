@@ -13,7 +13,7 @@ use deck_core::{LOOP_MS, LOOP_SHORT_MS, Loop, State, blend_at};
 /// The shortest loop, in seconds (rule 28).
 const SHORTEST: f64 = 0.010;
 /// Places closer than this are the same place, as for [`deck_core::Beats::nearest`].
-const SAME: f64 = 1e-3;
+pub(super) const SAME: f64 = 1e-3;
 
 /// One start of the deck and what the loops made of it.
 #[derive(Debug, Clone, Copy)]
@@ -109,8 +109,7 @@ pub struct Lap {
     /// The offset of lap 0 of the loop that is on, and the number of the newest lap.
     pub base: u64,
     pub number: u64,
-    /// Rule 29: the offset to go back to, and the loop that was left. How long that blend lasts is only known when it
-    /// begins (rule 31).
+    /// Rule 29: the offset to go back to, and the loop that was left.
     pub back: Option<(u64, Looping)>,
 }
 
@@ -156,7 +155,10 @@ pub enum Event {
     LoopCutByLength,
     PressAfterWayBack,
     CueOnTheEnd,
+    CueOnTheTrackEnd,
     OtherBlendLength,
+    FoldedOntoNextLap,
+    CardDuringWayBack,
     MoveDuringStart,
     MoveDuringMove,
     MoveDuringBlend,
@@ -177,7 +179,7 @@ pub enum Event {
 }
 
 /// Every event.
-pub const EVENTS: [Event; 49] = [
+pub const EVENTS: [Event; 52] = [
     Event::Blend,
     Event::LateOut,
     Event::SeveralLapsLate,
@@ -209,7 +211,10 @@ pub const EVENTS: [Event; 49] = [
     Event::LoopCutByLength,
     Event::PressAfterWayBack,
     Event::CueOnTheEnd,
+    Event::CueOnTheTrackEnd,
     Event::OtherBlendLength,
+    Event::FoldedOntoNextLap,
+    Event::CardDuringWayBack,
     Event::MoveDuringStart,
     Event::MoveDuringMove,
     Event::MoveDuringBlend,
@@ -262,6 +267,12 @@ pub enum Planted {
     CueTakesTheEnd,
     /// The length of the blend can't be changed.
     BlendStays,
+    /// The way back after an Exit has the length that is set for a jump.
+    WayBackAsSet,
+    /// A pause can stand on the first frame of the next lap, when that lap is one frame longer.
+    FoldedOnce,
+    /// Another card forgets a way back that waits.
+    CardForgetsWayBack,
     /// The new speed holds at once, without the 10 ms.
     MoveAtOnce,
     /// The place is calculated from the start with the new speed, so it jumps.
@@ -350,7 +361,7 @@ impl Reference {
         }
         // Rule 29.
         if let Some((offset, left)) = lap.back {
-            let frames = self.blend_frames(path, &left, n);
+            let frames = self.way_back_frames(path, &left, n);
             let blend = Blend::new(n, n + frames, lap.offset, offset, None);
             return Some((blend, Lap { offset, back: None, ..lap }));
         }
@@ -431,9 +442,20 @@ impl Reference {
         (LOOP_SHORT_MS * f64::from(self.rate) / 1000.0).floor() as u64
     }
 
-    /// Rules 31 and 46: `B`, how many output frames a blend lasts. Half the loop is counted at normal speed.
-    pub(super) fn blend_frames(&self, path: &Path, on: &Looping, n: u64) -> u64 {
-        let usual = self.loop_blend * f64::from(self.rate) / 1000.0;
+    /// Rules 31 and 46: `B`, how many output frames the blend at a jump lasts.
+    fn blend_frames(&self, path: &Path, on: &Looping, n: u64) -> u64 {
+        self.frames_or_half(self.loop_blend, path, on, n)
+    }
+
+    /// Rule 29: how many output frames a way back lasts, but for the one that doesn't wait.
+    pub(super) fn way_back_frames(&self, path: &Path, left: &Looping, n: u64) -> u64 {
+        let ms = if self.has(Planted::WayBackAsSet) { self.loop_blend } else { LOOP_SHORT_MS };
+        self.frames_or_half(ms, path, left, n)
+    }
+
+    /// This many milliseconds in output frames, or half the loop, counted at normal speed.
+    fn frames_or_half(&self, ms: f64, path: &Path, on: &Looping, n: u64) -> u64 {
+        let usual = ms * f64::from(self.rate) / 1000.0;
         let exact = on.simple && exact_step(path.file, path.card);
         let normal = on.shape.length * f64::from(path.card) / (2.0 * f64::from(path.file));
         let half = if self.has(Planted::BlendAtThisSpeed) { normal / self.goal_at(path, n) } else { normal };
@@ -496,7 +518,7 @@ impl Reference {
         let path = self.paths[index];
         let Some((blend, lap)) = self.next_blend(&path, going.lap, now) else { return };
         self.note(Event::Blend);
-        if self.loop_blend != LOOP_MS {
+        if self.loop_blend != LOOP_MS && blend.start.is_some() {
             self.note(Event::OtherBlendLength);
         }
         if self.blend_at(&path, now).is_some_and(|before| before.until == now) {
@@ -536,6 +558,11 @@ impl Reference {
             lap += 1;
         }
         let place = position - self.behind(&on, lap) as f64;
+        // Two laps can differ by one frame, so this can still be the first frame of the next lap.
+        if place >= on.next_lap() && !self.has(Planted::FoldedOnce) {
+            self.note(Event::FoldedOntoNextLap);
+            return start;
+        }
         // The loop may end one frame after the track (rules 28 and 37). A deck at the very end goes to the start then too.
         if self.len.is_some_and(|len| place >= len as f64) { start } else { place }
     }
@@ -765,6 +792,25 @@ impl Reference {
 /// Steps like 1, 2 or 1/2 are exact in binary numbers, so there is no last digit to get wrong.
 fn exact_step(file: u32, card: u32) -> bool {
     (f64::from(file) / f64::from(card) * 1024.0).fract() == 0.0
+}
+
+/// Rule 18 on a list of beats: the nearest one, if it is at most half a beat away. Between two, the earlier one.
+pub(super) fn nearest(beats: &[f64], place: f64) -> Option<f64> {
+    let [first, second, ..] = beats else { return None };
+    let [.., before_last, last] = beats else { return None };
+    if place < *first {
+        return (first - place <= (second - first) / 2.0 + SAME).then_some(*first);
+    }
+    if place > *last {
+        return (place - last <= (last - before_last) / 2.0 + SAME).then_some(*last);
+    }
+    let mut best = *first;
+    for beat in beats {
+        if (beat - place).abs() < (best - place).abs() - SAME {
+            best = *beat;
+        }
+    }
+    Some(best)
 }
 
 /// Rule 28: the gap that a place belongs to, by its first beat. The first gap also holds before the list, and the last one

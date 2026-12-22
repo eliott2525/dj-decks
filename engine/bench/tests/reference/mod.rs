@@ -19,7 +19,7 @@ pub mod tools;
 use deck_core::{Deck, Frame, HEARD_MAX, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Press, ROOM, START_MS, STOP_MS};
 use deck_core::{Stamped, State, Status, frames_in, rise};
 use filter::{edges, read};
-use loops::{Blend, Event, Lap, Laps, Looping, Mark, Path, Planted};
+use loops::{Blend, Event, Lap, Laps, Looping, Mark, Path, Planted, SAME, nearest};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use tempo::{How, Leg, Voice, Way};
@@ -414,7 +414,7 @@ impl Reference {
                 let back = going
                     .lap
                     .back
-                    .map(|(offset, left)| (offset, self.blend_frames(&self.paths[index], &left, self.frame)));
+                    .map(|(offset, left)| (offset, self.way_back_frames(&self.paths[index], &left, self.frame)));
                 let (offset, frames) = back.unwrap_or((blend.old, blend.until - blend.at));
                 self.blends.push(Blend::new(cut, cut + frames, blend.new, offset, None));
                 self.paths[index].last = self.blends.len();
@@ -753,18 +753,30 @@ impl Reference {
                 let last = self.len.map_or(u64::MAX, |len| len.saturating_sub(1));
                 self.cue = (beat.unwrap_or(self.position).round() as u64).min(last);
                 // Rule 34: inside a loop, the beat that ends it is its start.
-                if let Some(on) = self.looping.filter(|on| on.has(self.position) && !on.keeps(self.cue))
-                    && beat.is_some()
+                if let Some(on) = self.looping.filter(|on| on.has(self.position))
                     && !self.has(Planted::CueTakesTheEnd)
                 {
-                    self.note(Event::CueOnTheEnd);
-                    self.cue = on.shape.start;
+                    let track_end = self.nearest_is_the_track_end();
+                    if track_end || (beat.is_some() && !on.keeps(self.cue)) {
+                        self.note(if track_end { Event::CueOnTheTrackEnd } else { Event::CueOnTheEnd });
+                        self.cue = on.shape.start;
+                    }
                 }
                 self.position = self.go_to_cue();
             }
         }
         // A new press takes the place of an older one that was still held.
         self.held = false;
+    }
+
+    /// Rule 34: whether the nearest beat is one at the end of the track, up to one frame after it. Rule 18 doesn't count
+    /// that one.
+    fn nearest_is_the_track_end(&self) -> bool {
+        let (Some(loaded), Some(len), true) = (self.track(), self.len, self.quantize) else { return false };
+        let all = loaded.beats.places();
+        let beats = &all[..all.partition_point(|beat| *beat <= len as f64 + 1.0)];
+        // A beat less than a thousandth of a frame before the end is at the end.
+        nearest(beats, self.position).is_some_and(|beat| beat > len as f64 - SAME)
     }
 
     /// Rules 16 and 20.
@@ -886,8 +898,17 @@ impl Deck for Reference {
             self.take_effect(next);
         }
         self.last_at = self.last_at.min(self.frame);
+        // Rule 38: from the lap that a way back leads to, also when it still waits.
+        let back = self.going.and_then(|going| {
+            let path = going.path.map(|index| self.paths[index]).filter(|path| self.frame >= path.full)?;
+            Some(self.straight(&path, self.frame) - going.lap.back?.0 as f64)
+        });
+        if back.is_some() {
+            self.note(Event::CardDuringWayBack);
+        }
+        let back = back.filter(|_| !self.has(Planted::CardForgetsWayBack));
         // To the nearest whole frame, and never past the last one.
-        let position = self.position_now().round();
+        let position = back.unwrap_or(self.position_now()).round();
         let position = self.len.map_or(position, |len| position.min(len.saturating_sub(1) as f64));
         // Rule 38: the laps count from 0 again, from a place inside the loop.
         let position = self.folded(position);
