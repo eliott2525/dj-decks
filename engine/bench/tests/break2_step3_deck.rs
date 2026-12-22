@@ -520,6 +520,7 @@ impl Room {
                 take.presses.push(hand);
                 waiting.push_back(hand);
             }
+            let mut lap = model.lap;
             model.advance(n);
             let status = deck.status();
             take.said.push((status.state, status.position));
@@ -527,7 +528,6 @@ impl Room {
             deck.render(out);
             for i in from..from + out.len() {
                 let n = i as u64;
-                let lap = model.lap;
                 model.advance(n);
                 let mut busy = 0;
                 if model.lap != lap {
@@ -543,6 +543,7 @@ impl Room {
                     }
                 }
                 take.busy[i..i + busy as usize].fill(true);
+                lap = model.lap;
                 model.record(n);
                 take.places.push(model.place(n));
                 take.plays.push(model.plays());
@@ -551,6 +552,8 @@ impl Room {
                 }
             }
         }
+        // The blend of a jump after the last frame.
+        take.busy[frames - blend..].fill(true);
         take
     }
 }
