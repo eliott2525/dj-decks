@@ -1,4 +1,8 @@
-use crate::sinc::{SincScratch, SincTable, track_pos};
+use crate::falls::{Fall, FallCtx, Falls};
+use crate::history::HistoryRing;
+use crate::place::{Playhead, fall_before_underrun, round_pause_pos};
+use crate::ring::{QueuedPress, RingQueue};
+use crate::sinc::{SincScratch, SincTable};
 use crate::{Deck, Frame, HEARD_MAX, Loaded, MAX_FRAMES, Press, ROOM, SILENCE, Stamped, State, Status, rise};
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
@@ -29,16 +33,7 @@ struct TrackSnap {
 #[derive(Debug, Clone, Copy)]
 struct EndedInfo {
     end_frame: u64,
-    start_at: u64,
-    start_pos: f64,
-}
-
-/// A press waiting in the deck's queue with its resolved execution frame.
-#[derive(Debug)]
-struct QueuedPress {
-    press: Press,
-    at: u64,
-    heard: u64,
+    head: Playhead,
 }
 
 /// Active playback phase while `state` is `Playing` or `Previewing`.
@@ -51,244 +46,16 @@ enum Playback {
     },
     /// Making sound (either in the 2 ms rise, steady playback, or an underrun fall).
     Sounding {
-        /// The start that the owner made. The place of every frame is counted from here, also after a hole, so it never
-        /// picks up a rounding error.
-        start_at: u64,
-        start_pos: f64,
-        /// Output frame where the volume began to rise: `start_at`, or the end of the last hole (rule 24).
+        head: Playhead,
+        /// Output frame where the volume began to rise: `head.start_at`, or the end of the last hole (rule 24).
         rise_at: u64,
         /// Output frame where a decode-underrun fall began, if one is running.
         underrun_fall: Option<u64>,
     },
     /// Silent after an underrun fall finished; position keeps moving forward.
     UnderrunSilent {
-        start_at: u64,
-        start_pos: f64,
+        head: Playhead,
     },
-}
-
-/// A sound that was stopped and still falls (rule 5). It is calculated block by block: a whole fall at once would make
-/// the block of the press slow.
-#[derive(Debug, Clone, Copy)]
-struct Fall {
-    start_at: u64,
-    start_pos: f64,
-    rise_at: u64,
-    underrun_fall: Option<u64>,
-    stop_at: u64,
-    /// The first output frame without sound.
-    end: u64,
-    /// It belongs to the track that is leaving, and not to the one on the deck.
-    leaving: bool,
-}
-
-/// Falls calculated block by block. More of them at once are calculated whole, into the ring.
-const FALLS: usize = 8;
-
-/// Fixed-capacity ring queue that never allocates or drops after creation.
-#[derive(Debug)]
-struct RingQueue<T> {
-    slots: Box<[Option<T>]>,
-    head: usize,
-    len: usize,
-}
-
-impl<T> RingQueue<T> {
-    fn with_capacity(cap: usize) -> RingQueue<T> {
-        let mut slots = Vec::with_capacity(cap);
-        for _ in 0..cap {
-            slots.push(None);
-        }
-        RingQueue { slots: slots.into_boxed_slice(), head: 0, len: 0 }
-    }
-
-    fn capacity(&self) -> usize {
-        self.slots.len()
-    }
-
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn is_full(&self) -> bool {
-        self.len >= self.slots.len()
-    }
-
-    fn push(&mut self, item: T) -> Result<(), T> {
-        let cap = self.slots.len();
-        if cap == 0 || self.len >= cap {
-            return Err(item);
-        }
-        let idx = (self.head + self.len) % cap;
-        if let Some(slot) = self.slots.get_mut(idx) {
-            *slot = Some(item);
-            self.len += 1;
-            Ok(())
-        } else {
-            Err(item)
-        }
-    }
-
-    fn peek(&self) -> Option<&T> {
-        if self.len == 0 {
-            return None;
-        }
-        self.slots.get(self.head).and_then(Option::as_ref)
-    }
-
-    fn pop(&mut self) -> Option<T> {
-        let cap = self.slots.len();
-        if cap == 0 || self.len == 0 {
-            return None;
-        }
-        let item = self.slots.get_mut(self.head).and_then(Option::take);
-        if item.is_some() {
-            self.head = (self.head + 1) % cap;
-            self.len -= 1;
-        }
-        item
-    }
-}
-
-/// Ring buffer holding future frames of overlapping falls (rule 6).
-struct FallRing {
-    frames: Box<[Frame]>,
-    head: usize,
-    active: usize,
-}
-
-impl std::fmt::Debug for FallRing {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FallRing").field("len", &self.frames.len()).field("active", &self.active).finish()
-    }
-}
-
-impl FallRing {
-    fn new(len: usize) -> FallRing {
-        let size = len.max(1);
-        FallRing { frames: vec![SILENCE; size].into_boxed_slice(), head: 0, active: 0 }
-    }
-
-    /// Adds `samples[0..]` starting at the current head.
-    fn add_at_head(&mut self, samples: &[Frame]) {
-        let cap = self.frames.len();
-        if cap == 0 || samples.is_empty() {
-            return;
-        }
-        let count = samples.len().min(cap);
-        let first_part = count.min(cap - self.head);
-        if let (Some(dst), Some(src)) =
-            (self.frames.get_mut(self.head..self.head + first_part), samples.get(..first_part))
-        {
-            for (d, &[sl, sr]) in dst.iter_mut().zip(src) {
-                d[0] += sl;
-                d[1] += sr;
-            }
-        }
-        let second_part = count - first_part;
-        if second_part > 0
-            && let (Some(dst), Some(src)) = (self.frames.get_mut(..second_part), samples.get(first_part..count))
-        {
-            for (d, &[sl, sr]) in dst.iter_mut().zip(src) {
-                d[0] += sl;
-                d[1] += sr;
-            }
-        }
-        if count > self.active {
-            self.active = count;
-        }
-    }
-
-    /// Adds active fall frames onto `out` and zeroes the consumed ring entries.
-    fn mix_into(&mut self, out: &mut [Frame]) {
-        if self.active == 0 || out.is_empty() {
-            return;
-        }
-        let cap = self.frames.len();
-        let take = out.len().min(self.active);
-        let first_part = take.min(cap - self.head);
-        if let (Some(dst), Some(src)) =
-            (out.get_mut(..first_part), self.frames.get_mut(self.head..self.head + first_part))
-        {
-            for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
-                d[0] += s[0];
-                d[1] += s[1];
-                *s = SILENCE;
-            }
-        }
-        let second_part = take - first_part;
-        if second_part > 0
-            && let (Some(dst), Some(src)) = (out.get_mut(first_part..take), self.frames.get_mut(..second_part))
-        {
-            for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
-                d[0] += s[0];
-                d[1] += s[1];
-                *s = SILENCE;
-            }
-        }
-        self.head = (self.head + take) % cap;
-        self.active -= take;
-    }
-}
-
-/// Ring buffer recording the track position heard at each past output frame (up to `HEARD_MAX`).
-struct HistoryRing {
-    positions: Box<[f64]>,
-}
-
-impl std::fmt::Debug for HistoryRing {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HistoryRing").field("len", &self.positions.len()).finish()
-    }
-}
-
-impl HistoryRing {
-    fn new(max_heard_frames: u64) -> HistoryRing {
-        let len = usize::try_from(max_heard_frames.saturating_add(1)).unwrap_or(1).max(1);
-        HistoryRing { positions: vec![0.0; len].into_boxed_slice() }
-    }
-
-    fn set(&mut self, frame: u64, pos: f64) {
-        let len = self.positions.len() as u64;
-        if len == 0 {
-            return;
-        }
-        let idx = (frame % len) as usize;
-        if let Some(slot) = self.positions.get_mut(idx) {
-            *slot = pos;
-        }
-    }
-
-    fn get(&self, frame: u64) -> f64 {
-        let len = self.positions.len() as u64;
-        if len == 0 {
-            return 0.0;
-        }
-        let idx = (frame % len) as usize;
-        self.positions.get(idx).copied().unwrap_or(0.0)
-    }
-
-    fn fill_const(&mut self, from_frame: u64, count: usize, pos: f64) {
-        let cap = self.positions.len();
-        if cap == 0 || count == 0 {
-            return;
-        }
-        if count >= cap {
-            self.positions.fill(pos);
-            return;
-        }
-        let start = (from_frame % cap as u64) as usize;
-        let first = count.min(cap - start);
-        if let Some(s) = self.positions.get_mut(start..start + first) {
-            s.fill(pos);
-        }
-        let second = count - first;
-        if second > 0
-            && let Some(s) = self.positions.get_mut(..second)
-        {
-            s.fill(pos);
-        }
-    }
 }
 
 /// The real deck. Its rules are in `engine/SPEC.md`, "Exact rules: Play, Pause, Cue and loading".
@@ -324,12 +91,7 @@ pub struct Engine {
     max_heard_frames: u64,
     rise_start: Box<[f32]>,
     rise_stop: Box<[f32]>,
-    falls: [Option<Fall>; FALLS],
-    /// The track that was on the deck before, as long as one of its falls still sounds.
-    leaving: Option<Loaded>,
-    /// Falls that were calculated whole: they found no place in `falls`, or a second load came during the fall.
-    fall_ring: FallRing,
-    fall_scratch: Box<[Frame]>,
+    falls: Falls,
     history: HistoryRing,
     sinc: SincTable,
     read_scratch: SincScratch,
@@ -366,10 +128,7 @@ impl Engine {
             max_heard_frames,
             rise_start: rise(start_frames as usize),
             rise_stop: rise(stop_frames),
-            falls: [None; FALLS],
-            leaving: None,
-            fall_ring: FallRing::new(stop_frames),
-            fall_scratch: vec![SILENCE; stop_frames.max(1)].into_boxed_slice(),
+            falls: Falls::new(stop_frames),
             history: HistoryRing::new(max_heard_frames),
             sinc: SincTable::new(rate),
             read_scratch: SincScratch::new(),
@@ -388,15 +147,11 @@ impl Engine {
         }
     }
 
-    fn step_for(&self, file_rate: u32) -> f64 {
-        f64::from(file_rate) / f64::from(self.rate)
-    }
-
     /// Track frames needed ahead of position before starting or resuming after an underrun.
     fn ready_ahead_frames(&self, file_rate: u32) -> f64 {
         let fifty_ms = frames_in(READY_MS, file_rate).max(1) as f64;
         // Also exceed one fall length + 1 frame so bad low rates cannot enter Sounding and immediately underrun.
-        let min_for_fall = self.fall_before_underrun(file_rate) + 1.0;
+        let min_for_fall = fall_before_underrun(self.stop_frames, file_rate, self.rate) + 1.0;
         fifty_ms.max(min_for_fall)
     }
 
@@ -409,12 +164,6 @@ impl Engine {
         len.is_some_and(|l| self.position >= l as f64)
     }
 
-    /// The position that belongs to output frame `n`. During the 2 ms of a start it is the starting point (rule 11).
-    fn place_at(&self, start_at: u64, start_pos: f64, n: u64, file_rate: u32) -> f64 {
-        let k = n.saturating_sub(start_at).max(self.start_frames);
-        track_pos(start_pos, k, self.start_frames, file_rate, self.rate)
-    }
-
     /// Current track position belonging to `self.frame`, for `status()` and `set_rate`.
     fn current_position(&self) -> f64 {
         let Some(loaded) = &self.track else {
@@ -424,8 +173,8 @@ impl Engine {
         let pos = match self.playback {
             Playback::None => self.position,
             Playback::StartWaiting { start_pos } => start_pos,
-            Playback::Sounding { start_at, start_pos, .. } | Playback::UnderrunSilent { start_at, start_pos } => {
-                self.place_at(start_at, start_pos, self.frame, file_rate)
+            Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
+                head.place_at(self.frame, self.start_frames, file_rate, self.rate)
             }
         };
         pos.clamp(0.0, MAX_FRAMES as f64)
@@ -461,12 +210,12 @@ impl Engine {
         let was_previewing = self.state == State::Previewing;
         let ended = if self.state == State::Playing && was_heard {
             match self.playback {
-                Playback::Sounding { start_at, start_pos, .. } | Playback::UnderrunSilent { start_at, start_pos } => {
+                Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
                     // After a hole at the end, the length can become known long after the place went past it.
-                    let since = usize::try_from(self.frame.saturating_sub(start_at)).unwrap_or(usize::MAX);
+                    let since = usize::try_from(self.frame.saturating_sub(head.start_at)).unwrap_or(usize::MAX);
                     let file_rate = self.track.as_ref().map_or(self.rate, |loaded| loaded.track.rate());
-                    let until_end = self.frames_until_end(start_pos, 0, file_rate, len, since);
-                    Some(EndedInfo { end_frame: start_at.saturating_add(until_end as u64), start_at, start_pos })
+                    let until_end = head.frames_until_end(0, self.start_frames, file_rate, self.rate, len, since);
+                    Some(EndedInfo { end_frame: head.start_at.saturating_add(until_end as u64), head })
                 }
                 Playback::None | Playback::StartWaiting { .. } => None,
             }
@@ -480,27 +229,17 @@ impl Engine {
         self.ended_while_playing = ended;
     }
 
-    /// Rounds a raw track position to a valid paused whole frame (rules 9 and 10).
-    fn round_pause_pos(raw: f64, len: Option<u64>) -> u64 {
-        let whole = if raw.is_finite() && raw >= 0.0 { raw.round().min(MAX_FRAMES as f64) as u64 } else { 0 };
-        match len {
-            Some(0) => 0,
-            Some(l) => whole.min(l - 1),
-            None => whole.min(MAX_FRAMES - 1),
-        }
-    }
-
     /// Computes the paused position for rule 10.
-    fn pause_position_at(&self, heard: u64, start_at: u64, start_pos: f64, len: Option<u64>) -> u64 {
-        let start_heard_at = start_at.saturating_add(self.start_frames);
+    fn pause_position_at(&self, heard: u64, head: Playhead, len: Option<u64>) -> u64 {
+        let start_heard_at = head.start_at.saturating_add(self.start_frames);
         let raw = if heard < start_heard_at {
-            start_pos
+            head.start_pos
         } else if heard == self.frame {
             self.current_position()
         } else {
             self.history.get(heard)
         };
-        Self::round_pause_pos(raw, len)
+        round_pause_pos(raw, len)
     }
 
     /// Starts playback from `start_pos` at `self.frame`, waiting for 50 ms if still decoding (rules 4 and 24).
@@ -516,8 +255,11 @@ impl Engine {
         }
         let ready_ahead = self.ready_ahead_frames(loaded.track.rate());
         if snap.len.is_some() || start_pos + ready_ahead <= snap.decoded as f64 {
-            self.playback =
-                Playback::Sounding { start_at: self.frame, start_pos, rise_at: self.frame, underrun_fall: None };
+            self.playback = Playback::Sounding {
+                head: Playhead::new(self.frame, start_pos),
+                rise_at: self.frame,
+                underrun_fall: None,
+            };
         } else {
             self.playback = Playback::StartWaiting { start_pos };
         }
@@ -525,7 +267,7 @@ impl Engine {
 
     /// What sounds now begins to fall (rules 5 and 6).
     fn begin_fall(&mut self, snap: TrackSnap) {
-        let Playback::Sounding { start_at, start_pos, rise_at, underrun_fall } = self.playback else {
+        let Playback::Sounding { head, rise_at, underrun_fall } = self.playback else {
             return;
         };
         // Rule 5: a stop at the same frame as its start makes no sound.
@@ -542,111 +284,42 @@ impl Engine {
         }
         // Cut the fall where the track itself ends (rule 8: after the end is silence).
         if let Some(l) = snap.len {
-            len = self.frames_until_end(start_pos, self.frame.saturating_sub(start_at), file_rate, l, len);
+            let k0 = self.frame.saturating_sub(head.start_at);
+            len = head.frames_until_end(k0, self.start_frames, file_rate, self.rate, l, len);
         }
         if len == 0 {
             return;
         }
         let end = self.frame.saturating_add(len as u64);
-        let fall = Fall { start_at, start_pos, rise_at, underrun_fall, stop_at: self.frame, end, leaving: false };
-        match self.falls.iter_mut().find(|slot| slot.is_none()) {
-            Some(slot) => *slot = Some(fall),
-            None => self.finish_fall_early(fall),
-        }
-    }
-
-    /// Makes the next `n` frames of a fall in `fall_scratch`. `n` is never more than a whole fall.
-    fn make_fall(&mut self, fall: Fall, n: usize) {
-        let track = if fall.leaving { &self.leaving } else { &self.track };
-        let (Some(loaded), Some(buf)) = (track, self.fall_scratch.get_mut(..n)) else {
-            return;
+        let fall = Fall { head, rise_at, underrun_fall, stop_at: self.frame, end, leaving: false };
+        let mut ctx = FallCtx {
+            frame: self.frame,
+            rate: self.rate,
+            start_frames: self.start_frames,
+            stop_frames: self.stop_frames,
+            rise_start: &self.rise_start,
+            rise_stop: &self.rise_stop,
+            track: self.track.as_ref(),
+            sinc: &self.sinc,
+            read_scratch: &mut self.read_scratch,
         };
-        let k0 = self.frame.saturating_sub(fall.start_at);
-        self.sinc.read_span(
-            &loaded.track,
-            fall.start_pos,
-            k0,
-            self.start_frames,
-            self.rate,
-            buf,
-            &mut self.read_scratch,
-        );
-        let at = |curve: &[f32], since: u64, i: usize| {
-            let from = usize::try_from(self.frame.saturating_sub(since)).unwrap_or(usize::MAX);
-            curve.get(from.saturating_add(i)).copied().unwrap_or(1.0)
-        };
-        for (i, sample) in buf.iter_mut().enumerate() {
-            let mut gain = at(&self.rise_start, fall.rise_at, i) * (1.0 - at(&self.rise_stop, fall.stop_at, i));
-            if let Some(fall_start) = fall.underrun_fall {
-                gain *= 1.0 - at(&self.rise_stop, fall_start, i);
-            }
-            sample[0] *= gain;
-            sample[1] *= gain;
-        }
-    }
-
-    /// Calculates the whole rest of a fall now, into the ring.
-    fn finish_fall_early(&mut self, fall: Fall) {
-        let rest = usize::try_from(fall.end.saturating_sub(self.frame)).unwrap_or(usize::MAX).min(self.stop_frames);
-        self.make_fall(fall, rest);
-        if let Some(made) = self.fall_scratch.get(..rest) {
-            self.fall_ring.add_at_head(made);
-        }
-    }
-
-    /// The track on the deck makes place for another. It is kept as long as one of its falls sounds: a whole fall at once
-    /// would make the block of the load slow. Only one track can leave at a time, so a second load within 10 ms finishes
-    /// the first one early.
-    fn send_away(&mut self, old: Loaded) {
-        for i in 0..FALLS {
-            if let Some(fall) = self.falls.get(i).copied().flatten().filter(|fall| fall.leaving) {
-                self.finish_fall_early(fall);
-                if let Some(slot) = self.falls.get_mut(i) {
-                    *slot = None;
-                }
-            }
-        }
-        self.give_back_leaving();
-        for fall in self.falls.iter_mut().flatten() {
-            fall.leaving = true;
-        }
-        self.leaving = Some(old);
-        self.give_back_leaving();
-    }
-
-    /// Gives the leaving track back once none of its falls sounds.
-    fn give_back_leaving(&mut self) {
-        if !self.falls.iter().flatten().any(|fall| fall.leaving)
-            && let Some(old) = self.leaving.take()
-        {
-            // Rule 23 guaranteed a free slot when the Load was accepted.
-            let _ = self.returned.push(old);
-        }
+        self.falls.push(fall, &mut ctx);
     }
 
     /// Adds every fall to `out`, whose first frame is `self.frame`.
     fn add_falls(&mut self, out: &mut [Frame]) {
-        self.fall_ring.mix_into(out);
-        for i in 0..FALLS {
-            let Some(fall) = self.falls.get(i).copied().flatten() else {
-                continue;
-            };
-            let rest = usize::try_from(fall.end.saturating_sub(self.frame)).unwrap_or(usize::MAX);
-            let n = rest.min(out.len()).min(self.stop_frames);
-            self.make_fall(fall, n);
-            if let Some(made) = self.fall_scratch.get(..n) {
-                for (sum, one) in out.iter_mut().zip(made) {
-                    sum[0] += one[0];
-                    sum[1] += one[1];
-                }
-            }
-            if n == rest
-                && let Some(slot) = self.falls.get_mut(i)
-            {
-                *slot = None;
-            }
-        }
-        self.give_back_leaving();
+        let mut ctx = FallCtx {
+            frame: self.frame,
+            rate: self.rate,
+            start_frames: self.start_frames,
+            stop_frames: self.stop_frames,
+            rise_start: &self.rise_start,
+            rise_stop: &self.rise_stop,
+            track: self.track.as_ref(),
+            sinc: &self.sinc,
+            read_scratch: &mut self.read_scratch,
+        };
+        self.falls.add_to(out, &mut ctx, &mut self.returned);
     }
 
     /// Applies one press at `self.frame`. `with_fall` is false during `set_rate` (rule 26).
@@ -668,7 +341,18 @@ impl Engine {
                 }
                 let same_track = self.track.as_ref().is_some_and(|old| old.track.same(&loaded.track));
                 if let Some(old) = self.track.replace(loaded) {
-                    self.send_away(old);
+                    let mut ctx = FallCtx {
+                        frame: self.frame,
+                        rate: self.rate,
+                        start_frames: self.start_frames,
+                        stop_frames: self.stop_frames,
+                        rise_start: &self.rise_start,
+                        rise_stop: &self.rise_stop,
+                        track: self.track.as_ref(),
+                        sinc: &self.sinc,
+                        read_scratch: &mut self.read_scratch,
+                    };
+                    self.falls.send_away(old, &mut ctx, &mut self.returned);
                 }
                 if !same_track {
                     *snap = self.snapshot_track();
@@ -692,12 +376,11 @@ impl Engine {
                             self.begin_fall(*snap);
                         }
                         let new_pos = match self.playback {
-                            Playback::StartWaiting { start_pos } => Self::round_pause_pos(start_pos, snap.len),
-                            Playback::Sounding { start_at, start_pos, .. }
-                            | Playback::UnderrunSilent { start_at, start_pos } => {
-                                self.pause_position_at(heard, start_at, start_pos, snap.len)
+                            Playback::StartWaiting { start_pos } => round_pause_pos(start_pos, snap.len),
+                            Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
+                                self.pause_position_at(heard, head, snap.len)
                             }
-                            Playback::None => Self::round_pause_pos(self.position, snap.len),
+                            Playback::None => round_pause_pos(self.position, snap.len),
                         };
                         self.state = State::Paused;
                         self.position = new_pos as f64;
@@ -716,7 +399,7 @@ impl Engine {
                             if let Some(ended) = self.ended_while_playing
                                 && heard < ended.end_frame
                             {
-                                let new_pos = self.pause_position_at(heard, ended.start_at, ended.start_pos, snap.len);
+                                let new_pos = self.pause_position_at(heard, ended.head, snap.len);
                                 self.position = new_pos as f64;
                                 self.ended_while_playing = None;
                             }
@@ -799,58 +482,6 @@ impl Engine {
         }
     }
 
-    /// Number of frames in `0..=limit` from `k0` until the end of the track is reached. During the 2 ms of a start the
-    /// track can't end, because the position doesn't move yet (rule 11).
-    fn frames_until_end(&self, start_pos: f64, k0: u64, file_rate: u32, len: u64, limit: usize) -> usize {
-        let len = len as f64;
-        if k0 >= self.start_frames {
-            return self.frames_until(start_pos, k0, file_rate, len, limit);
-        }
-        if start_pos >= len {
-            return 0;
-        }
-        let rest = usize::try_from(self.start_frames - k0).unwrap_or(usize::MAX);
-        if rest >= limit {
-            return limit;
-        }
-        rest + self.frames_until(start_pos, self.start_frames, file_rate, len, limit - rest)
-    }
-
-    /// Track frames that one fall needs before the decoded part runs out. The last ones are those that the rate
-    /// converter needs after a place.
-    fn fall_before_underrun(&self, file_rate: u32) -> f64 {
-        self.stop_frames as f64 * self.step_for(file_rate) + SincTable::reach(file_rate, self.rate) as f64
-    }
-
-    /// Number of frames in `0..=limit` from `k0` until exactly one fall is left in the decoded part.
-    fn frames_until_underrun(&self, start_pos: f64, k0: u64, file_rate: u32, decoded: u64, limit: usize) -> usize {
-        let end = decoded as f64 - self.fall_before_underrun(file_rate);
-        self.frames_until(start_pos, k0, file_rate, end, limit)
-    }
-
-    /// Number of frames in `0..=limit` from `k0` until the place in the track is `end` or later.
-    fn frames_until(&self, start_pos: f64, k0: u64, file_rate: u32, end: f64, limit: usize) -> usize {
-        let place =
-            |n: usize| track_pos(start_pos, k0.saturating_add(n as u64), self.start_frames, file_rate, self.rate);
-        let first = place(0);
-        if limit == 0 || first >= end {
-            return 0;
-        }
-        let about = ((end - first) / self.step_for(file_rate)).ceil().max(0.0);
-        let mut n = if about >= limit as f64 { limit } else { about as usize };
-        // The estimate can be a frame off, because `track_pos` rounds in its own way. 8 is more than enough.
-        for _ in 0..8 {
-            if n < limit && place(n) < end {
-                n += 1;
-            } else if n > 0 && place(n - 1) >= end {
-                n -= 1;
-            } else {
-                break;
-            }
-        }
-        n
-    }
-
     /// Renders a press-free segment `out` using the block's track snapshot.
     fn render_segment(&mut self, out: &mut [Frame], snap: TrackSnap) {
         let mut done = 0usize;
@@ -893,8 +524,7 @@ impl Engine {
                             let ready_ahead = self.ready_ahead_frames(file_rate);
                             if snap.len.is_some() || start_pos + ready_ahead <= snap.decoded as f64 {
                                 self.playback = Playback::Sounding {
-                                    start_at: self.frame,
-                                    start_pos,
+                                    head: Playhead::new(self.frame, start_pos),
                                     rise_at: self.frame,
                                     underrun_fall: None,
                                 };
@@ -909,8 +539,8 @@ impl Engine {
                             self.frame = self.frame.saturating_add(rem as u64);
                             break;
                         }
-                        Playback::UnderrunSilent { start_at, start_pos } => {
-                            let pos_now = self.place_at(start_at, start_pos, self.frame, file_rate);
+                        Playback::UnderrunSilent { head } => {
+                            let pos_now = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && pos_now >= l as f64
                             {
@@ -920,12 +550,7 @@ impl Engine {
                             let ready_ahead = self.ready_ahead_frames(file_rate);
                             if snap.len.is_some() || pos_now + ready_ahead <= snap.decoded as f64 {
                                 // Each frame sounds where it would have without the hole, so the beat stays in time.
-                                self.playback = Playback::Sounding {
-                                    start_at,
-                                    start_pos,
-                                    rise_at: self.frame,
-                                    underrun_fall: None,
-                                };
+                                self.playback = Playback::Sounding { head, rise_at: self.frame, underrun_fall: None };
                                 continue;
                             }
                             // `snap.len` is None and `pos_now` only grows, so this lasts for the rest of `out`.
@@ -935,18 +560,19 @@ impl Engine {
                             }
                             for i in 0..rem {
                                 let f = self.frame.saturating_add(i as u64);
-                                self.history.set(f, self.place_at(start_at, start_pos, f, file_rate));
+                                self.history.set(f, head.place_at(f, self.start_frames, file_rate, self.rate));
                             }
                             self.missing = self.missing.saturating_add(rem as u64);
                             self.frame = self.frame.saturating_add(rem as u64);
                             break;
                         }
-                        Playback::Sounding { start_at, start_pos, rise_at, underrun_fall } => {
-                            let k0 = self.frame.saturating_sub(start_at);
+                        Playback::Sounding { head, rise_at, underrun_fall } => {
+                            let k0 = self.frame.saturating_sub(head.start_at);
                             let mut run_len = rem;
 
                             if let Some(l) = snap.len {
-                                let until_end = self.frames_until_end(start_pos, k0, file_rate, l, run_len);
+                                let until_end =
+                                    head.frames_until_end(k0, self.start_frames, file_rate, self.rate, l, run_len);
                                 if until_end == 0 {
                                     self.finish_at_end(l, true);
                                     continue;
@@ -958,16 +584,23 @@ impl Engine {
                                 let since =
                                     usize::try_from(self.frame.saturating_sub(fall_start)).unwrap_or(usize::MAX);
                                 if since >= self.stop_frames {
-                                    self.playback = Playback::UnderrunSilent { start_at, start_pos };
+                                    self.playback = Playback::UnderrunSilent { head };
                                     continue;
                                 }
                                 run_len = run_len.min(self.stop_frames - since);
                             } else if snap.len.is_none() {
-                                let until_ur =
-                                    self.frames_until_underrun(start_pos, k0, file_rate, snap.decoded, run_len);
+                                let until_ur = head.frames_until_underrun(
+                                    k0,
+                                    self.start_frames,
+                                    self.stop_frames,
+                                    file_rate,
+                                    self.rate,
+                                    snap.decoded,
+                                    run_len,
+                                );
                                 if until_ur == 0 {
                                     let underrun_fall = Some(self.frame);
-                                    self.playback = Playback::Sounding { start_at, start_pos, rise_at, underrun_fall };
+                                    self.playback = Playback::Sounding { head, rise_at, underrun_fall };
                                     continue;
                                 }
                                 run_len = run_len.min(until_ur);
@@ -976,7 +609,7 @@ impl Engine {
                             if let (Some(loaded), Some(dst)) = (&self.track, out.get_mut(done..done + run_len)) {
                                 self.sinc.read_span(
                                     &loaded.track,
-                                    start_pos,
+                                    head.start_pos,
                                     k0,
                                     self.start_frames,
                                     self.rate,
@@ -1006,15 +639,15 @@ impl Engine {
                             // Record heard position history for each rendered frame.
                             for i in 0..run_len {
                                 let f = self.frame.saturating_add(i as u64);
-                                self.history.set(f, self.place_at(start_at, start_pos, f, file_rate));
+                                self.history.set(f, head.place_at(f, self.start_frames, file_rate, self.rate));
                             }
 
                             self.frame = self.frame.saturating_add(run_len as u64);
                             done += run_len;
 
                             // Transition immediately after the final frame so `status()` never depends on block size.
-                            let over = self.frame.saturating_sub(start_at) >= self.start_frames;
-                            let place = self.place_at(start_at, start_pos, self.frame, file_rate);
+                            let over = self.frame.saturating_sub(head.start_at) >= self.start_frames;
+                            let place = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && over
                                 && place >= l as f64
@@ -1023,7 +656,7 @@ impl Engine {
                             } else if let Some(fall_start) = underrun_fall
                                 && self.frame.saturating_sub(fall_start) >= self.stop_frames as u64
                             {
-                                self.playback = Playback::UnderrunSilent { start_at, start_pos };
+                                self.playback = Playback::UnderrunSilent { head };
                             }
                         }
                     }
@@ -1041,7 +674,7 @@ impl Deck for Engine {
         if matches!(press.press, Press::Load(_)) {
             // Rule 23: reserve a return slot for every track that queued loads plus this one will displace.
             let displaced =
-                usize::from(self.track.is_some()) + usize::from(self.leaving.is_some()) + self.pending_loads;
+                usize::from(self.track.is_some()) + usize::from(self.falls.has_leaving()) + self.pending_loads;
             if self.returned.len() + displaced > self.returned.capacity() {
                 return Err(press);
             }
@@ -1136,7 +769,7 @@ impl Deck for Engine {
 
         // Rule 26: from a whole frame, so a card with the file's own rate plays exactly the file again.
         let resume_pos = matches!(self.state, State::Playing | State::Previewing)
-            .then(|| Self::round_pause_pos(self.current_position(), snap.len) as f64);
+            .then(|| round_pause_pos(self.current_position(), snap.len) as f64);
 
         let new_rate = rate.clamp(1, MAX_RATE);
         let start_frames = frames_in(START_MS, new_rate);
@@ -1150,10 +783,7 @@ impl Deck for Engine {
         self.max_heard_frames = max_heard_frames;
         self.rise_start = rise(start_frames as usize);
         self.rise_stop = rise(stop_frames);
-        self.falls = [None; FALLS];
-        self.give_back_leaving();
-        self.fall_ring = FallRing::new(stop_frames);
-        self.fall_scratch = vec![SILENCE; stop_frames.max(1)].into_boxed_slice();
+        self.falls.reset(stop_frames, &mut self.returned);
         self.history = HistoryRing::new(max_heard_frames);
         self.sinc.set_rate(new_rate);
         self.ended_while_playing = None;
@@ -1167,6 +797,7 @@ impl Deck for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sinc::track_pos;
     use crate::{Beats, Track};
     use std::sync::Arc;
 
