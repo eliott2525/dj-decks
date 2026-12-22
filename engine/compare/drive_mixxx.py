@@ -495,24 +495,31 @@ def main() -> None:
                 if wid:
                     subprocess.run(["xdotool", "windowactivate", "--sync", wid], env=env, check=False)
 
+                # Warm up the audio stream once and cue back to 0.000s so Play starts with minimal jitter.
+                print("Warming up Mixxx playback ('d' -> 'f')...", flush=True)
+                send_key(wid, "d", env)
+                time.sleep(0.6)
+                send_key(wid, "f", env)
+                time.sleep(0.4)
+
                 # Start Mixxx built-in lossless WAV recording ('r' via Custom.kbd.cfg).
                 print("Starting Mixxx recording ('r')...", flush=True)
                 send_key(wid, "r", env)
-                time.sleep(0.5)
+                time.sleep(0.4)
 
-                # Start playback on Deck 1 ('d').
+                # Start playback on Deck 1 ('d') from 0.000s.
                 t_play = time.monotonic()
                 print("Starting playback ('d')...", flush=True)
                 send_key(wid, "d", env)
 
-                # Press Loop In ('1') near beat 8 (+0.15s offsets Mixxx's Play start latency so quantize snaps to beat 8).
-                wait_in = max(0.0, loop_start_sec + 0.15 - (time.monotonic() - t_play))
+                # Press Loop In ('1') at beat 8 (quantize is on, so it snaps to beat 8).
+                wait_in = max(0.0, loop_start_sec - (time.monotonic() - t_play))
                 time.sleep(wait_in)
                 print(f"Pressing Loop In ('1') at +{time.monotonic() - t_play:.3f}s (target {loop_start_sec:.3f}s)...", flush=True)
                 send_key(wid, "1", env)
 
-                # Press Loop Out ('2') near beat 12 (quantize snaps to beat 12 and starts looping).
-                wait_out = max(0.0, loop_end_sec + 0.15 - (time.monotonic() - t_play))
+                # Press Loop Out ('2') at beat 12 (quantize snaps to beat 12 and starts looping).
+                wait_out = max(0.0, loop_end_sec - (time.monotonic() - t_play))
                 time.sleep(wait_out)
                 print(f"Pressing Loop Out ('2') at +{time.monotonic() - t_play:.3f}s (target {loop_end_sec:.3f}s)...", flush=True)
                 send_key(wid, "2", env)
