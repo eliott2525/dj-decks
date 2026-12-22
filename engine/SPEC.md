@@ -317,7 +317,8 @@ A block is **late** when making it took longer than it lasts, when it was ready 
 | I, O | Loop in, Loop out. O exits a running loop |
 | Q, K | Quantize, key lock |
 | Up, Down | Tempo by 0.1%, with Shift by 1% |
-| Trackpad, dragging on the waveform | Hand on the wheel |
+| Trackpad, dragging on the large waveform | Hand on the wheel |
+| W | Switches what a drag means: the drawing moves with the finger, or 400 points are one turn of a CDJ wheel, 1.8 seconds of music |
 
 GitHub builds the program for the Mac at each step. The owner gets one command to copy that downloads and starts it.
 
