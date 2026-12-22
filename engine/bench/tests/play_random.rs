@@ -285,7 +285,8 @@ fn play(deck: &mut dyn Deck, plan: &Plan, blocks: &Blocks) -> Played {
         };
         Stamped { press: what, at: press.at, heard: press.heard }
     });
-    let script = Script { presses: presses.collect(), rates: plan.rates.clone(), frames: plan.frames };
+    let script =
+        Script { presses: presses.collect(), rates: plan.rates.clone(), frames: plan.frames, ..Script::default() };
     let recording = run_with(deck, &script, blocks, &mut |frame| {
         for feed in &mut feeds {
             feed.before(frame);

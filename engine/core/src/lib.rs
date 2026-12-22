@@ -5,6 +5,7 @@
 //! - [`Track`]: the list of numbers in memory, written by one thread and read by another;
 //! - [`Beats`]: where the beats are;
 //! - [`Press`] and [`Stamped`]: what the owner did, and when;
+//! - [`Hand`]: where the hand on the wheel is, and when;
 //! - [`Deck`]: the thing that turns presses into sound, and [`Status`], what it tells the screen;
 //! - [`Engine`]: the real deck.
 //!
@@ -25,6 +26,7 @@ mod deck;
 mod engine;
 mod fade;
 mod falls;
+mod hand;
 mod history;
 mod loops;
 mod place;
@@ -38,6 +40,9 @@ pub use beats::Beats;
 pub use deck::{Deck, Loop, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
 pub use fade::{LOOP_MS, LOOP_SHORT_MS, blend, blend_at, rise};
+pub use hand::{
+    GONE_MAX, HAND_FAST, HAND_ROOM, HAND_SILENT, HAND_SLOW, Hand, RELEASE_MS, TOUCH_MS, Wheel, hand_volume,
+};
 pub use press::{HEARD_MAX, Loaded, Press, Stamped, TEMPO_MAX, TEMPO_MS};
 pub use stretch::{KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, MakeStretch, Stretch};
 pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};

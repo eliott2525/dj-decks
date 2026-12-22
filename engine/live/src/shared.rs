@@ -137,7 +137,7 @@ impl LatestSlot {
             fence(Ordering::Acquire);
             let s2 = self.seq.load(Ordering::Acquire);
             if s1 == s2 {
-                let (state, quantize, key_lock) = unpack_status_flags(flags);
+                let (state, quantize, key_lock, hand) = unpack_status_flags(flags);
                 let data = LatestData {
                     status: Status {
                         frame,
@@ -149,6 +149,7 @@ impl LatestSlot {
                         tempo,
                         speed,
                         key_lock,
+                        hand,
                         mark: (mark != NO_PLACE).then_some(mark),
                         looping: (start != NO_PLACE).then_some(Loop { start, length }),
                         missing,
@@ -305,11 +306,14 @@ fn decode_state(bits: u64) -> State {
 }
 
 fn pack_status_flags(status: &Status) -> u64 {
-    encode_state(status.state) | (u64::from(status.quantize) << 8) | (u64::from(status.key_lock) << 9)
+    encode_state(status.state)
+        | (u64::from(status.quantize) << 8)
+        | (u64::from(status.key_lock) << 9)
+        | (u64::from(status.hand) << 10)
 }
 
-fn unpack_status_flags(flags: u64) -> (State, bool, bool) {
-    (decode_state(flags), (flags >> 8) & 1 != 0, (flags >> 9) & 1 != 0)
+fn unpack_status_flags(flags: u64) -> (State, bool, bool, bool) {
+    (decode_state(flags), (flags >> 8) & 1 != 0, (flags >> 9) & 1 != 0, (flags >> 10) & 1 != 0)
 }
 
 fn pack_states(start: State, end: State) -> u64 {

@@ -1,7 +1,7 @@
 use crate::{Beats, Track};
 use std::sync::Arc;
 
-/// What the owner can do. The next step of the plan adds the wheel.
+/// What the owner can do with the buttons and the slider. The wheel has its own way in, [`Hand`](crate::Hand).
 #[derive(Debug, Clone)]
 pub enum Press {
     /// Put this track on the deck, instead of the one that is there.

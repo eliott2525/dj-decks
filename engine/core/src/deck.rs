@@ -1,4 +1,4 @@
-use crate::{Frame, Loaded, Stamped};
+use crate::{Frame, Hand, Loaded, Stamped, Wheel};
 
 /// Presses that a deck can always keep waiting. Nobody presses this often in the time that a press waits.
 pub const ROOM: usize = 64;
@@ -15,6 +15,23 @@ pub trait Deck: Send {
     /// At least [`ROOM`] presses can wait for their moment. When the deck has no room left, it gives the press back
     /// unchanged, and the caller tries again after the next block.
     fn press(&mut self, press: Stamped) -> Result<(), Stamped>;
+
+    /// Hands over where the hand on the wheel is (rules 55 to 60). Reports are handed over in the order they were made.
+    /// At least [`HAND_ROOM`](crate::HAND_ROOM) can wait, next to the presses. When the deck has no room left, it gives
+    /// the report back unchanged. At the same output frame, presses take effect before reports, whatever the order in
+    /// which the two kinds were handed over.
+    ///
+    /// A deck without a wheel ignores it.
+    fn hand(&mut self, hand: Hand) -> Result<(), Hand> {
+        let _ = hand;
+        Ok(())
+    }
+
+    /// Says what the hand is on. [`Wheel::TRACKPAD`] before the first call. It counts from the next output frame at which
+    /// no hand is on and the path rests. A deck without a wheel ignores it.
+    fn set_wheel(&mut self, wheel: Wheel) {
+        let _ = wheel;
+    }
 
     /// Makes the next `out.len()` output frames. `out` can have any length, including 0, and any content.
     fn render(&mut self, out: &mut [Frame]);
@@ -54,8 +71,9 @@ pub struct Status {
     pub state: State,
     /// How many tracks were put on the deck so far. 0 before the first.
     pub track: u64,
-    /// The track frame that belongs to `frame`. Between 0 and the length of the track. While a start rises or waits for
-    /// the decoder, it is the starting point (rules 11 and 24 of `engine/SPEC.md`).
+    /// The track frame that belongs to `frame`. Between 0 and the length of the track, also when the hand is further
+    /// (rule 63). While a start rises or waits for the decoder, it is the starting point (rules 11 and 24 of
+    /// `engine/SPEC.md`).
     pub position: f64,
     /// The cue point, in track frames.
     pub cue: u64,
@@ -63,8 +81,11 @@ pub struct Status {
     /// Where the tempo slider stands: 0.04 is 4% faster.
     pub tempo: f64,
     /// How fast the track moves at `frame`: 1 at normal speed, 0 when it stands still. It differs from `1 + tempo` only
-    /// while the speed is on its way to a new tempo.
+    /// while the speed is on its way to a new tempo, and under the hand. There it can be below 0, which is backwards.
     pub speed: f64,
+    /// The hand is on the wheel, or the track still follows it after the release (rules 57 and 59). `state` says what the
+    /// deck does without the hand.
+    pub hand: bool,
     /// The pitch stays the same when the tempo changes.
     pub key_lock: bool,
     /// The start that Loop in marked, as long as no loop is on.

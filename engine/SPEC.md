@@ -163,9 +163,9 @@ A *report* says where the hand is: the number of its touch, its moment, how far 
 
 **From the hand to the sound**
 
-55. **Reports have their own way in,** next to the presses: 1,000 of them can wait. Each has its `at`, with the same delay as a press (rule 2). At the same frame, presses are done first. Of two reports with the same `at`, the last one counts, and an `at` before the one of the report before it counts as the same moment.
+55. **Reports have their own way in,** next to the presses: 1,000 of them can wait. Each has its `at`, with the same delay as a press (rule 2). That delay doesn't change while a hand is on. At the same frame, presses are done first. Of two reports with the same `at`, the last one counts, and an `at` before the one of the report before it counts as the same moment.
 56. **The path of the hand** is a line through its reports, as a function of time. Between two reports that are at most `gap` apart, it is straight. If they are further apart, the hand is taken as still until `gap` before the second one. The ways of all touches add up in one path, and between two touches it is flat.
-57. **The sound follows the average of that path** over a short time, `smooth`, that ended `gap` ago. So the hand is always heard the same time later, `gap` plus half of `smooth`, whether it is slow or fast. It never overshoots. When the hand stops, the sound is exactly at rest after `gap` plus `smooth`. Both numbers belong to the device: a trackpad reports every 8 to 16 ms, a wheel can do it every 1 ms.
+57. **The sound follows the average of that path** over a short time, `smooth`, that ended `gap` ago. So the hand is always heard the same time later, `gap` plus half of `smooth`, whether it is slow or fast. It never overshoots. When the hand stops, the sound is exactly at rest after `gap` plus `smooth`. Both numbers belong to the device (`core::Wheel`): 12 and 16 ms for a trackpad, which reports every 8 to 16 ms, and 1.5 and 6 ms for a wheel that does it every 1 ms.
 58. **The place** is always one sum: where the track was, plus what the deck has played by itself, plus the averaged path. So nothing chases anything, and no error can add up.
 
 **Touch and release**

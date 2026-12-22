@@ -1,0 +1,116 @@
+/// Where the hand on the wheel is, at one moment (rules 55 to 60 of `engine/SPEC.md`).
+///
+/// It holds a total and never a difference, so a report that is lost or comes twice does no harm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hand {
+    /// Which touch this is. Each touch has a higher number than the one before, starting from 1.
+    pub touch: u64,
+    /// The output frame at which the hand is there, moved by the fixed delay of the presses (rule 2).
+    pub at: u64,
+    /// How far the hand has gone since this touch began, in seconds of music at normal speed. Below 0 is backwards.
+    /// Fractions of a step count. More than [`GONE_MAX`] either way counts as that much. A report whose value isn't a
+    /// number is ignored.
+    pub gone: f64,
+    /// The hand is on the wheel. `false` is the release, and still carries how far the hand has gone.
+    pub on: bool,
+}
+
+/// The furthest that one touch can go, in seconds of music.
+pub const GONE_MAX: f64 = 100_000.0;
+
+/// Reports of the hand that a deck can always keep waiting. A wheel can send one each millisecond.
+pub const HAND_ROOM: usize = 1000;
+
+/// What the engine must know about the thing the hand is on. Both times are in milliseconds.
+///
+/// The hand is always heard `gap` plus half of `smooth` later, on top of the delay of a press (rule 57).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wheel {
+    /// Between two reports that are at most this far apart, the hand goes in a straight line (rule 56).
+    /// From 0.5 to 50: a value outside counts as the nearest one inside.
+    pub gap: f64,
+    /// The sound follows the average of the path over this time (rule 57). From 0 to 50, like `gap`.
+    pub smooth: f64,
+}
+
+impl Wheel {
+    /// A trackpad or a mouse, which reports every 8 to 16 ms. Heard 20 ms later.
+    pub const TRACKPAD: Wheel = Wheel { gap: 12.0, smooth: 16.0 };
+    /// A real wheel, which reports every 1 ms. Heard 4.5 ms later.
+    pub const JOG: Wheel = Wheel { gap: 1.5, smooth: 6.0 };
+}
+
+impl Default for Wheel {
+    fn default() -> Wheel {
+        Wheel::TRACKPAD
+    }
+}
+
+/// How long the deck's own speed takes to get to 0 when the hand comes, in milliseconds (rule 59).
+pub const TOUCH_MS: f64 = 20.0;
+
+/// How long the deck's own speed takes to get back to the tempo when the hand goes, in milliseconds (rule 59).
+pub const RELEASE_MS: f64 = TOUCH_MS;
+
+/// Under the hand, the volume is full from this speed on. 1 is normal speed (rule 61).
+pub const HAND_SLOW: f64 = 0.3;
+
+/// Up to this speed the filter keeps every false note out, and the volume is full (rules 61 and 62).
+pub const HAND_FAST: f64 = 8.0;
+
+/// From this speed on, the hand is silent (rule 61).
+pub const HAND_SILENT: f64 = 16.0;
+
+/// The volume under the hand at a speed, forwards or backwards. 1 is normal speed (rule 61).
+///
+/// 0 at a standstill, 1 between [`HAND_SLOW`] and [`HAND_FAST`], and 0 again from [`HAND_SILENT`] on. The slope is 0 at
+/// both ends of the rise and of the fall, so a hand that turns round doesn't click.
+#[inline]
+pub fn hand_volume(speed: f64) -> f64 {
+    let speed = speed.abs();
+    let soft = |t: f64| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    if speed <= HAND_FAST {
+        soft(speed / HAND_SLOW)
+    } else if speed < HAND_SILENT {
+        1.0 - soft((speed - HAND_FAST) / (HAND_SILENT - HAND_FAST))
+    } else {
+        // Also when the speed isn't a number.
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_volume_follows_the_speed_the_same_in_both_directions() {
+        for (speed, volume) in [(0.0, 0.0), (HAND_SLOW, 1.0), (1.0, 1.0), (HAND_FAST, 1.0), (12.0, 0.5), (16.0, 0.0)] {
+            assert!((hand_volume(speed) - volume).abs() < 1e-12, "{speed}");
+            assert!((hand_volume(-speed) - volume).abs() < 1e-12, "-{speed}");
+        }
+        for speed in [100.0, f64::INFINITY, f64::NAN] {
+            assert_eq!(hand_volume(speed), 0.0, "{speed}");
+        }
+    }
+
+    #[test]
+    fn the_volume_never_jumps() {
+        let mut before = hand_volume(-20.0);
+        for i in 1..=40_000 {
+            let now = hand_volume(-20.0 + f64::from(i) * 0.001);
+            assert!((now - before).abs() <= 0.006, "at {i}");
+            before = now;
+        }
+    }
+
+    #[test]
+    fn a_wheel_is_heard_within_the_time_the_spec_allows() {
+        for (wheel, most) in [(Wheel::TRACKPAD, 20.0), (Wheel::JOG, 5.0), (Wheel::default(), 20.0)] {
+            assert!(wheel.gap + wheel.smooth / 2.0 <= most, "{wheel:?}");
+        }
+    }
+}

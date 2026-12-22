@@ -1223,6 +1223,7 @@ impl Deck for Engine {
             tempo: 0.0,
             speed: 1.0,
             key_lock: false,
+            hand: false,
             missing: self.missing,
         }
     }
