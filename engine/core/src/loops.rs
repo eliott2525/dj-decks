@@ -89,10 +89,6 @@ pub(crate) struct PendingExit {
     pub blend_len: usize,
     /// The loop that was left, because its length still limits the blend if the setting changes before it begins.
     pub left: Loop,
-    /// Loop session id and original loop for rule 29 history correction once this way back begins.
-    pub loop_id: u32,
-    pub shift_lp: Loop,
-    pub target_lap: u64,
 }
 
 /// Blend length for `lp` in whole output frames: `ms` or half the loop, rounded down (rule 31).

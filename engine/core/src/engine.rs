@@ -854,12 +854,12 @@ impl Engine {
                             _ => head.base_behind.saturating_add(shift_lp.behind(heard_lap)),
                         };
                         if head.blend.is_some() {
-                            head.pending_exit = Some(PendingExit {
-                                target_behind,
-                                blend_len: b_len,
-                                left: lp,
+                            head.pending_exit = Some(PendingExit { target_behind, blend_len: b_len, left: lp });
+                            // For every later press, also while the way back still waits.
+                            new_shift = Some(ExitShift {
+                                until: u64::MAX,
                                 loop_id: current_id,
-                                shift_lp,
+                                lp: shift_lp,
                                 target_lap: heard_lap,
                             });
                         } else if b_len == 0 {
@@ -1132,12 +1132,6 @@ impl Engine {
         if head.blend.is_none()
             && let Some(pe) = head.pending_exit.take()
         {
-            self.history.push_shift(ExitShift {
-                until: now,
-                loop_id: pe.loop_id,
-                lp: pe.shift_lp,
-                target_lap: pe.target_lap,
-            });
             if pe.blend_len == 0 {
                 head.behind = pe.target_behind;
                 head.base_behind = pe.target_behind;
@@ -1460,12 +1454,6 @@ impl Engine {
                                     true,
                                 )
                             {
-                                self.history.push_shift(ExitShift {
-                                    until: self.frame,
-                                    loop_id: pe.loop_id,
-                                    lp: pe.shift_lp,
-                                    target_lap: pe.target_lap,
-                                });
                                 continue;
                             }
                             let Some(mut run_len) = self.step_loop_state(&mut head, file_rate, snap, rem) else {
@@ -1558,12 +1546,6 @@ impl Engine {
                                     true,
                                 )
                             {
-                                self.history.push_shift(ExitShift {
-                                    until: self.frame,
-                                    loop_id: pe.loop_id,
-                                    lp: pe.shift_lp,
-                                    target_lap: pe.target_lap,
-                                });
                                 continue;
                             }
                             let over = self.frame.saturating_sub(head.start_at) >= self.start_frames;
