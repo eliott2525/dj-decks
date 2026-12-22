@@ -162,13 +162,16 @@ fn random_plan(seed: u64) -> Plan {
     moments.sort_unstable();
     // Sometimes a loop whose start is not on a beat: it is marked before quantize is on. And sometimes near the end of the
     // track, where not every number of beats fits (rule 28).
-    let short = dice.chance(12);
+    let short = dice.chance(15);
+    let mut tracks = vec![random_track(&mut dice, rate, short)];
     if short || dice.chance(20) {
-        let from = if short { ms(dice.between(430.0, 730.0)) } else { ms(20.0) + dice.below(end / 2) };
-        let to = if short { ms(dice.between(740.0, 795.0)) } else { from + ms(dice.between(20.0, 300.0)) };
+        let long = tracks[0].frames as f64 * 1_000.0 / f64::from(tracks[0].rate);
+        let from = if short { ms(long - dice.between(70.0, 370.0)) } else { ms(20.0) + dice.below(end / 2) };
+        let to = if short { ms(long - dice.between(5.0, 60.0)) } else { from + ms(dice.between(20.0, 300.0)) };
+        let on_beat = dice.chance(30);
         moments.retain(|at| !(from..to + ms(5.0)).contains(at) && !(short && *at < from));
         let mut add = |what, at| presses.push(PressPlan { what, at, heard: at });
-        add(What::Quantize(false), from);
+        add(What::Quantize(on_beat), from);
         add(What::LoopIn, from);
         add(What::Quantize(true), from);
         add(What::LoopOut, to);
@@ -209,6 +212,14 @@ fn random_plan(seed: u64) -> Plan {
         };
         held = what == What::CueDown || (held && what != What::CueUp);
         presses.push(PressPlan { what, at, heard: at.saturating_sub(delay) });
+        // Sometimes Exit comes at the very frame of Play, and sometimes Cue comes in a pause.
+        if what == What::Play && dice.chance(12) {
+            presses.push(PressPlan { what: What::LoopExit, at, heard: at.saturating_sub(delay) });
+        } else if what == What::Play && dice.chance(8) {
+            let at = at + dice.below(ms(60.0));
+            presses.push(PressPlan { what: What::CueDown, at, heard: at });
+            presses.push(PressPlan { what: What::CueUp, at: at + ms(20.0), heard: at + ms(20.0) });
+        }
         // Sometimes the owner is quick after a start or a return: inside its 2 ms, or before it came out of the speaker.
         // And sometimes inside the 10 ms of a move of the tempo.
         if matches!(what, What::Play | What::LoopExit | What::Tempo(_)) && dice.chance(30) {
@@ -219,7 +230,7 @@ fn random_plan(seed: u64) -> Plan {
         }
     }
     presses.sort_by_key(|press| press.at);
-    let tracks = (0..loads).map(|i| random_track(&mut dice, rate, short && i == 0)).collect();
+    tracks.extend((1..loads).map(|_| random_track(&mut dice, rate, false)));
     Plan { rate, wheel, tracks, presses, hands, nudges, frames: end }
 }
 
@@ -233,7 +244,13 @@ fn random_track(dice: &mut Dice, card: u32, short: bool) -> TrackPlan {
     // Sometimes live drums: no two beats next to each other are the same length.
     let drift = if dice.chance(35) { gap / 20 * 4 } else { 0 };
     let place = |beat: u64| beat * gap + beat % 3 * drift + 16;
-    let beats = (0..frames as u64 / gap).map(|beat| place(beat) as f64).collect();
+    let mut beats: Vec<f64> = (0..frames as u64 / gap).map(|beat| place(beat) as f64).collect();
+    let mut frames = frames;
+    if short && dice.chance(60) {
+        // The track ends in the middle of the frame of its last beat. A loop up to there ends one frame after it (rule 28).
+        beats.iter_mut().for_each(|beat| *beat += 0.75);
+        frames = beats.last().map_or(frames, |last| *last as usize);
+    }
     TrackPlan { rate, frames, beats }
 }
 
