@@ -14,7 +14,7 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 ## Last things done
 
-- Changed the [Mac build](.github/workflows/mac-app.yml) to verify which processor the app was built for before testing playback. [Which Macs we support](DECISIONS.md#decided).
+- Updated the [Mac checks](engine/SPEC.md#how-we-measure). Compare the first run with the next one to see how much time reusing compiled libraries saves.
 - Took a repair out of our key lock that put held basses and chords out of tune. [What it changed](engine/notes/03-key-lock-measures.md#with-held-pads-and-without-the-kick-repair).
 - Joined the final loops of step 2 (after three rounds of attacks) with tempo and key lock (step 3), and repaired the faults that a second breaker found in the deck around the grain machine. Not tried on the Mac yet.
 - The owner chose the blend of a loop by ear, in two blind tests: [10 ms](engine/notes/02-loop-blend.md#what-the-owner-heard).

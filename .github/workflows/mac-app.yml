@@ -2,9 +2,10 @@ name: Mac app
 on:
   push:
     tags: ['try-*']
-    branches: ['mac/**']
+    branches: [main, 'mac/**']
   pull_request:
-    paths: ['engine/app/**', 'engine/live/**', '.github/workflows/mac-app.yml']
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths: [engine/**, .github/workflows/engine.yml, .github/workflows/mac-app.yml, .github/workflows/timings.yml]
 permissions:
   contents: read
 concurrency:
@@ -26,19 +27,20 @@ jobs:
           test "$(uname -m)" = arm64
           rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
           rustup default 1.100.1
-      # The window and its drawing library take most of the time, and they rarely change.
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            engine/target
-          key: mac-app-${{ runner.arch }}-1.100.1-${{ hashFiles('engine/Cargo.lock') }}
+          workspaces: engine
       - name: Check formatting and lints
         working-directory: engine
         run: |
           cargo fmt --check
           cargo clippy --locked -p deck-app --all-targets -- -D warnings
-          cargo test --locked -p deck-app
+      - name: Build app tests
+        working-directory: engine
+        run: cargo test --locked -p deck-app --no-run
+      - name: Test app
+        working-directory: engine
+        run: cargo test --locked -p deck-app
       - name: Build for Apple Silicon
         working-directory: engine
         run: cargo build --locked --release -p deck-app
@@ -51,7 +53,7 @@ jobs:
           codesign --verify --verbose dist/dj-decks
       # GitHub's shared Mac sometimes stops its own sound for a moment. macOS then reports an overload, and the check of
       # the play speed can't be fair. Only in that case we try again. Each try is printed.
-      - name: Run smoke test
+      - name: Test playback
         run: |
           status=1
           for try in 1 2 3; do
@@ -77,6 +79,7 @@ jobs:
           path: smoke-out
           if-no-files-found: warn
       - name: Pack dj-decks-mac.zip
+        if: startsWith(github.ref, 'refs/tags/try-')
         run: |
           (cd dist && zip -9 ../dj-decks-mac.zip dj-decks)
       - name: Upload release zip
@@ -85,6 +88,14 @@ jobs:
         with:
           name: dj-decks-mac
           path: dj-decks-mac.zip
+
+  timings:
+    name: App durations
+    needs: build
+    if: ${{ !cancelled() }}
+    permissions:
+      actions: read
+    uses: ./.github/workflows/timings.yml
 
   release:
     name: Publish prerelease

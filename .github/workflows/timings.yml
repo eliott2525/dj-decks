@@ -1,0 +1,38 @@
+name: Check durations
+on:
+  workflow_call:
+permissions:
+  actions: read
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Read the finished jobs from Linux so a Mac timeout still has a report.
+      - uses: actions/github-script@v8
+        continue-on-error: true
+        with:
+          script: |
+            const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRunAttempt({
+              ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT),
+              per_page: 100
+            })
+            const rows = [['Job', 'Result', 'Wait', 'Build', 'Test', 'Total on runner']]
+            const linuxEnd = Math.max(0, ...jobs.filter(j => j.name.startsWith('Linux') && j.completed_at)
+              .map(j => Date.parse(j.completed_at)))
+            const format = ms => Number.isFinite(ms) && ms >= 0 ? Math.round(ms / 1000) + 's' : '-'
+            for (const job of jobs) {
+              if (job.status !== 'completed' || job.conclusion === 'skipped') continue
+              // The full Mac job cannot start until the Linux jobs finish.
+              const ready = Math.max(Date.parse(job.created_at), job.name === 'Mac' ? linuxEnd : 0)
+              const start = Date.parse(job.started_at)
+              const elapsed = prefix => {
+                const steps = (job.steps ?? []).filter(s => s.name.startsWith(prefix) && s.conclusion !== 'skipped')
+                return steps.length ? format(steps.reduce((ms, s) =>
+                  ms + Date.parse(s.completed_at) - Date.parse(s.started_at), 0)) : '-'
+              }
+              rows.push([job.name, job.conclusion, format(start - ready), elapsed('Build '),
+                elapsed('Test '), format(Date.parse(job.completed_at) - start)])
+            }
+            await core.summary.addHeading('Check durations', 3).addTable(rows)
+              .addRaw('Wait estimates time before a runner starts. Total includes setup, caching and linting.').write()

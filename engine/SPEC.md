@@ -239,7 +239,9 @@ The bench measures all of these on every change. The targets are a starting poin
 
 **One command runs the bench:** `cargo run --release -p deck-bench`, in the `engine` folder. It is the same on the server, on the Mac and on a Raspberry Pi, so we can use it the day we have one.
 
-**Three kinds of machine check every change on GitHub:** Linux on a normal processor, Linux on an ARM one (the kind in the Raspberry Pi 5) and a Mac. They prove that the results are right everywhere. They say nothing about speed on a Raspberry Pi, which waits for a real one.
+**Checks on GitHub.** Every engine pull request runs all tests on Linux and Linux ARM and tries the Mac app on Apple Silicon. On a draft, that one Mac builds the app, runs its tests and checks playback. Marking the pull request ready for review adds the full Mac engine tests and sound report after both Linux suites pass. Each new commit on a ready pull request and each push to `main` gets the full checks. Check both Mac results before merging.
+
+The [workflow summaries](../.github/workflows/timings.yml) show how long each job waited, built and tested. These times measure the checks themselves.
 
 Time and memory are measured on one quiet machine, never on GitHub's. The results of the last accepted version are kept in `engine/bench/baseline.json`. A change that makes a number worse says so, and says why it is worth it.
 
@@ -308,7 +310,7 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 
 **One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. While working, run only the tests of what you change, or [`quick-test.sh`](quick-test.sh). It leaves out two slow groups that only check our own test tools, and it says when to run them.
 
-**The full test run is on GitHub:** [`github-test.sh`](github-test.sh) tests the last commit there. It costs the shared server nothing, and many can run at the same time. The coordinator does it before each merge, and anyone may do it for work in progress. Only what needs a quiet machine, like how long a block takes, is measured here.
+**Work in progress.** [`github-test.sh`](github-test.sh) tests the last commit on both Linux machines only. It costs the shared server nothing, and many can run at the same time. The coordinator does it before each merge, and anyone may do it for work in progress. Only what needs a quiet machine, like how long a block takes, is measured here.
 
 ### The loop for each step
 

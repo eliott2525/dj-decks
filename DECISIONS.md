@@ -72,6 +72,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | A repair of our key lock must keep every limit for held pads that the machine keeps today, whatever its total is | The repair that bent long chords still had a better total than the machine without it |
 | 2026-12-22 | Our key lock lets a kick in a very dense mix be a bit soft, and keeps basses and chords in tune | The repair for such kicks took a held bass for a kick, and put it up to 71 cents out of tune. Two better detectors were tried, and each one bent other notes. [The numbers](engine/notes/03-key-lock-measures.md#with-held-pads-and-without-the-kick-repair) |
 | 2026-12-22 | We build and test the Mac app only on Apple Silicon | Building a second copy for Intel took time on every release and we only need the Apple Silicon version |
+| 2026-12-22 | [Mac checks](engine/SPEC.md#how-we-measure) depend on whether an engine pull request is a draft. We reuse compiled Rust dependencies and record how long each job takes | Waiting for four Macs and building the same libraries on each delayed feedback. The full suite still runs before merging |
 
 ## Still open
 
