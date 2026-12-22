@@ -214,7 +214,7 @@ fn the_reference_deck_has_room_for_loads() {
     assert_eq!(std::iter::from_fn(|| deck.take_back()).count(), ROOM);
 }
 
-/// click allows at most 10 dB of loss on the first 3 frames. Cropping leaves
+/// click allows at most 10 dB of loss in the first 10 ms. Cropping leaves
 /// the damaged sample at frame zero and the clean samples after it.
 #[test]
 fn the_first_frame_cannot_hide_a_click() {

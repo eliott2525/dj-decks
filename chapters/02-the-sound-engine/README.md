@@ -96,6 +96,8 @@ How do we know that the judge is right? We gave it decks that are wrong on purpo
 
 The last row was missing in the first version. Two AI models from different companies had the job of fooling the bench, and they did: it said "ok" to a deck with no sound on the right.
 
+In the second round they found a better one: a deck that goes silent for 10 ms at each jump, so softly that there is no click. Every measure looked just before or just after the hole. So now the bench also holds one long note through a jump. A right jump changes nothing in that note, and a hole can't hide.
+
 ## This chapter is finished when
 
 You play for 30 minutes from the keyboard with no glitch. The engine counts every late block, and the count must be zero.
