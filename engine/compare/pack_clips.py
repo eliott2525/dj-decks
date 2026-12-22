@@ -216,14 +216,22 @@ def main() -> None:
                 if not src.exists():
                     raise FileNotFoundError(f"Missing loop_lab clip: {src}")
                 fname = f"{key}-{case}-{vid}.flac"
-                # loop_lab WAVs are already matched to -23.7 LUFS; convert to mono 16-bit lossless FLAC and verify.
-                encode_flac(src, args.out_dir / fname, mono=True)
+                # loop_lab WAVs are already matched to -23.7 LUFS in stereo; keep stereo FLAC so every clip
+                # has the exact same -23.70 LUFS in ebur128 and identical playback gain across browsers.
+                encode_flac(src, args.out_dir / fname, mono=False)
                 lufs = measure_ffmpeg_lufs(args.out_dir / fname)
                 size = (args.out_dir / fname).stat().st_size
                 if size >= MAX_CLIP_BYTES:
                     raise RuntimeError(f"{fname} exceeds 1 MB ({size} bytes)")
                 clips.append({"id": vid, "name": vname, "file": fname, "lufs": round(lufs, 2), "bytes": size})
                 print(f"  {fname}: {lufs:.2f} LUFS, {size / 1024:.1f} KiB")
+
+            join_marks = []
+            for lap in range(1, 7):
+                delay = 0.06 if (group == "first" and lap == 1) else 0.0
+                at = (0.10 + lap * beat_sec + delay) / total_sec
+                if at < 0.995:
+                    join_marks.append({"at": round(at, 4), "primary": group == "laps" or lap == 1})
 
             pieces.append(
                 {
@@ -233,8 +241,8 @@ def main() -> None:
                     "title": full_title,
                     "note": note_text,
                     "bpm": bpm,
-                    "loopBeats": 1 if group == "laps" else 6,
-                    "joinAtFraction": round(join_sec / total_sec, 4) if group == "first" else 0.0,
+                    "loopBeats": 6,
+                    "joinMarks": join_marks,
                     "clips": clips,
                 }
             )

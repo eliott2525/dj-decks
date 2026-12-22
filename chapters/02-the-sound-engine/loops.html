@@ -1,8 +1,9 @@
 <figure class="rig loops-blind" id="loops-blind" aria-label="Blind test of loops" data-manifest="loops/clips.json">
 <style>
-.loops-blind{margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.8vw,26px);color:#23292c;font:400 1rem/1.5 B612,Verdana,sans-serif}
+.loops-blind{margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.8vw,26px);color:#23292c;font:400 1rem/1.5 B612,Verdana,sans-serif;user-select:auto;-webkit-user-select:auto}
 .loops-blind *{box-sizing:border-box}
-.loops-blind button,.loops-blind input{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.loops-blind button,.loops-blind input,.loops-blind textarea{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.loops-blind input,.loops-blind textarea{user-select:text;-webkit-user-select:text}
 .loops-blind :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
 .loops-blind .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;margin-bottom:10px}
 .loops-blind .head h3{margin:0;font-size:1.2rem;line-height:1.25}
@@ -27,13 +28,14 @@
 .loops-blind .meter span{border-right:1px solid #ffffff33;display:grid;place-items:center;font-size:.76rem;color:#d5d9da;font-variant-numeric:tabular-nums;z-index:1}
 .loops-blind .meter span:last-child{border-right:0}
 .loops-blind .meter .join{position:absolute;top:0;bottom:0;width:4px;background:#f3ab17;z-index:2}
+.loops-blind .meter .join.dim{width:2px;background:#f3ab1788}
 .loops-blind .meter .bar{position:absolute;left:0;top:0;bottom:0;width:3px;background:#fff;transform:translateX(0);z-index:3;will-change:transform}
 .loops-blind .pads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .loops-blind .pad{border:3px solid #8b9498;border-radius:14px;background:#eef0f0;min-height:66px;padding:10px 12px;cursor:pointer;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;text-align:left}
 .loops-blind .pad:active{transform:scale(.99)}
 .loops-blind .pad .letter{width:38px;height:38px;border-radius:50%;background:#d5d9da;border:2px solid #8b9498;display:grid;place-items:center;font-weight:700;font-size:1.05rem}
 .loops-blind .pad .meta{display:grid;gap:2px;min-width:0}
-.loops-blind .pad .label{font-weight:700;font-size:.94rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.loops-blind .pad .clip-name{margin:0;font-weight:700;font-size:.94rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .loops-blind .pad .state{font-size:.82rem;color:#4d575c}
 .loops-blind .pad .lamp{width:12px;height:12px;border-radius:50%;background:#a9b1b4}
 .loops-blind .pad[aria-pressed=true]{border-color:#12934c;background:#fff;box-shadow:0 0 0 3px #12934c33}
@@ -243,9 +245,9 @@ async function startPlayback(piece, targetClipIdx) {
       gains.push(gain)
     })
 
-    const isFirst = pieceGroup(piece) === 'first'
+    const fullClipMeter = Array.isArray(piece.joinMarks) && piece.joinMarks.length > 0
     const barDur =
-      !isFirst && piece.bpm && piece.loopBeats ? (60 / piece.bpm) * piece.loopBeats : loopDur
+      !fullClipMeter && piece.bpm && piece.loopBeats ? (60 / piece.bpm) * piece.loopBeats : loopDur
     playing = {
       pieceId: piece.id,
       clipIdx: targetClipIdx,
@@ -253,7 +255,7 @@ async function startPlayback(piece, targetClipIdx) {
       gains,
       startedAt: startAt,
       loopDur,
-      meterDur: isFirst ? loopDur : barDur,
+      meterDur: fullClipMeter ? loopDur : barDur,
       rafId: 0,
     }
     updatePlayUI()
@@ -506,16 +508,22 @@ function render() {
   bodyEl.querySelector('.piece-title').textContent = piece.title
   bodyEl.querySelector('.piece-note').textContent = piece.note || ''
 
-  // Build beat meter with amber join mark.
+  // Build beat meter with exact amber join mark(s).
   const meterEl = bodyEl.querySelector('[data-meter]')
   meterEl.style.gridTemplateColumns = `repeat(${beats}, 1fr)`
-  const joinMark = document.createElement('div')
-  joinMark.className = 'join'
-  joinMark.style.left = `${joinPct}%`
+  const marks = Array.isArray(piece.joinMarks) && piece.joinMarks.length
+    ? piece.joinMarks
+    : [{ at: joinPct / 100, primary: true }]
+  for (const m of marks) {
+    const joinMark = document.createElement('div')
+    joinMark.className = m.primary === false ? 'join dim' : 'join'
+    joinMark.style.left = `${(m.at * 100).toFixed(2)}%`
+    meterEl.appendChild(joinMark)
+  }
   const playBar = document.createElement('div')
   playBar.className = 'bar'
   playBar.dataset.bar = ''
-  meterEl.append(joinMark, playBar)
+  meterEl.appendChild(playBar)
   for (let b = 1; b <= beats; b++) {
     const cell = document.createElement('span')
     cell.textContent = String(b)
@@ -531,8 +539,8 @@ function render() {
     btn.className = 'pad'
     btn.dataset.pad = String(li)
     btn.setAttribute('aria-pressed', 'false')
-    btn.innerHTML = `<span class="letter">${letter}</span><span class="meta"><span class="label"></span><span class="state">Tap to play</span></span><span class="lamp" aria-hidden="true"></span>`
-    btn.querySelector('.label').textContent = locked ? clip.name : `Clip ${letter}`
+    btn.innerHTML = `<span class="letter">${letter}</span><span class="meta"><span class="clip-name"></span><span class="state">Tap to play</span></span><span class="lamp" aria-hidden="true"></span>`
+    btn.querySelector('.clip-name').textContent = locked ? clip.name : `Clip ${letter}`
     btn.onclick = () => selectLetter(piece, li)
     padsEl.appendChild(btn)
   })
