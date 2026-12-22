@@ -14,7 +14,7 @@ pub use lines::{Aim, LINES, Line, PARTS, Seen, Zone, line, score};
 use super::exam::Dice;
 use super::{Ride, distance, loudness};
 use deck_core::Frame;
-use ear::{Edges, FAR, Slow, Tone, attacks, fit, follow, high_power, highs, turned_back};
+use ear::{Edges, FAR, Kicked, Slow, Tone, attacks, fit, follow, high_power, highs, turned_back};
 use song::{Note, Song, Taste};
 
 /// The parts that are heard. The time and the memory of a machine are measured outside.
@@ -28,11 +28,25 @@ pub enum Part {
     Sides,
     Loud,
     Moving,
+    /// Kick, bass, wide chords and hats, pressed hard.
+    Dense,
+    /// The same songs with both sides the same.
+    DenseMono,
 }
 
 impl Part {
-    pub const ALL: [Self; 8] =
-        [Self::Close, Self::Rolls, Self::Notes, Self::Voice, Self::VoiceInMix, Self::Sides, Self::Loud, Self::Moving];
+    pub const ALL: [Self; 10] = [
+        Self::Close,
+        Self::Rolls,
+        Self::Notes,
+        Self::Voice,
+        Self::VoiceInMix,
+        Self::Sides,
+        Self::Loud,
+        Self::Moving,
+        Self::Dense,
+        Self::DenseMono,
+    ];
 }
 
 /// One song at one tempo on one sound card.
@@ -59,18 +73,23 @@ pub fn cases(seed: u64, small: bool) -> Vec<Case> {
             percents.push(way * (dice.from(low, high) * 10.0).round() / 10.0);
         }
     }
-    let mut all = Vec::new();
+    let (mut all, mut first) = (Vec::new(), 0);
     for part in Part::ALL {
+        // The mono songs are those of the part before it, so that a difference comes from the sides.
+        let again = if part == Part::DenseMono { all.len() - first } else { 0 };
+        first = all.len();
         let mut add = |percent: Option<f64>, rate: u32| {
-            all.push(Case { part, seed, which: all.len() as u64, percent, rate });
+            all.push(Case { part, seed, which: (all.len() - again) as u64, percent, rate });
         };
         if part == Part::Moving {
             let rates: &[u32] = if small { &[48_000] } else { &[44_100, 48_000, 44_100, 48_000] };
             rates.iter().for_each(|&rate| add(None, rate));
             continue;
         }
+        // A song has few kicks, and it takes many to find the middle.
+        let some: &[usize] = if matches!(part, Part::Dense | Part::DenseMono) { &[0, 2, 5, 7, 8] } else { &[2, 5, 8] };
         for (i, &percent) in percents.iter().enumerate() {
-            if !small || [2, 5, 8].contains(&i) {
+            if !small || some.contains(&i) {
                 add(Some(percent), if (i / 2 + i).is_multiple_of(2) { 44_100 } else { 48_000 });
             }
         }
@@ -106,6 +125,8 @@ pub struct Prepared {
     /// How loud each beat is in perfect sounds, the softest and the loudest of them. It depends on how the notes are
     /// turned against each other.
     beats: Vec<(f64, f64)>,
+    /// The kicks of a dense mix in perfect sounds. Each perfect sound has one list.
+    kicked: Vec<Vec<[Kicked; 3]>>,
 }
 
 /// Something that was found: on which line, how much, and what it was.
@@ -158,6 +179,7 @@ impl Case {
             frames,
             wanted,
             beats: Vec::new(),
+            kicked: Vec::new(),
         };
         if self.part == Part::Loud {
             let mut all: Vec<Vec<f64>> = prepared.wanted.iter().map(|sound| prepared.loud_beats(sound)).collect();
@@ -170,6 +192,15 @@ impl Case {
                 .map(|i| {
                     let ends = (f64::INFINITY, f64::NEG_INFINITY);
                     all.iter().fold(ends, |(low, high), one| (low.min(one[i]), high.max(one[i])))
+                })
+                .collect();
+        }
+        if matches!(self.part, Part::Dense | Part::DenseMono) {
+            prepared.kicked = (31..43)
+                .map(|turned| {
+                    let taste = Taste { long_tails: turned % 2 == 0, turned, noise: turned };
+                    let sound = prepared.song.draw(self.rate, &prepared.ride, frames, taste);
+                    ear::kicked(&sound, self.rate, &prepared.kicks())
                 })
                 .collect();
         }
@@ -218,6 +249,8 @@ impl Prepared {
             Part::VoiceInMix => self.voice(heard, true, &mut note),
             Part::Sides => self.sides(heard, record, &mut note),
             Part::Loud => self.loud(heard, &mut note),
+            Part::Dense => self.dense(heard, "dense mix", &mut note),
+            Part::DenseMono => self.dense(heard, "dense mono mix", &mut note),
             Part::Moving => {
                 self.attacks(heard, "moving", &mut note);
                 self.under_roll(heard, &mut note);
@@ -447,6 +480,42 @@ impl Prepared {
         let apart = |wanted: &Vec<Frame>| distance(heard, wanted, self.case.rate);
         let nearer = self.wanted.iter().map(apart).fold(f64::INFINITY, f64::min);
         note("loud mix: distance to perfect", nearer, "the whole mix".into());
+    }
+
+    /// When the kicks of a beat come, without the first one, which has nothing before it.
+    fn kicks(&self) -> Vec<f64> {
+        let last = self.frames as f64 / f64::from(self.case.rate) - 0.05;
+        self.song.beats.iter().skip(1).filter_map(|&beat| self.moment(beat)).take_while(|&at| at < last).collect()
+    }
+
+    /// Each kick against perfect sounds: how far it rises above what is just before it, and how loud it is. Too much is as
+    /// wrong as too little.
+    fn dense(&self, heard: &[Frame], name: &str, note: &mut dyn FnMut(&str, f64, String)) {
+        let now = ear::kicked(heard, self.case.rate, &self.kicks());
+        for (i, now) in now.iter().enumerate() {
+            for (band, (low, high)) in ear::KICK.iter().enumerate() {
+                let what = || format!("{low} to {high} Hz, the kick at {:.3} s of the track", self.song.beats[i + 1]);
+                let mut compare = |of: fn(&Kicked) -> f64, middle: Option<&str>, one: &str| {
+                    let right = || self.kicked.iter().map(|sound| of(&sound[i][band]));
+                    let now = of(&now[band]);
+                    if let Some(middle) = middle {
+                        let mean = right().sum::<f64>() / right().count() as f64;
+                        note(&format!("{name}: {middle}"), now - mean, what());
+                    }
+                    // Notes swing against each other in many right ways, so one kick must be outside all of them.
+                    let (least, most) =
+                        (right().fold(f64::INFINITY, f64::min), right().fold(f64::NEG_INFINITY, f64::max));
+                    note(&format!("{name}: {one}"), now - now.clamp(least, most), what());
+                };
+                // Below 60 Hz one wave takes longer than the time before the kick, so only the level says something.
+                let rise = [None, Some("kicks rise, 60 to 120 Hz"), Some("kicks rise, 120 to 300 Hz")][band];
+                if rise.is_some() {
+                    compare(|kick| kick.rise, rise, "one kick rises less or more");
+                }
+                let level = (band == 0).then_some("level of kicks below 60 Hz");
+                compare(|kick| kick.level, level, "one kick louder or softer");
+            }
+        }
     }
 
     /// The range in which a pitch is looked for, so a table can say that a number is at its end.
