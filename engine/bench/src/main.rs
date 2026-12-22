@@ -6,20 +6,18 @@ use deck_bench::report::{
     run_self_check,
 };
 use deck_core::Engine;
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_WIDTH: usize = 100;
 
-thread_local! {
-    static QUIET_PANICS: Cell<bool> = const { Cell::new(false) };
-}
+static QUIET_PANICS: AtomicBool = AtomicBool::new(false);
 
 fn install_quiet_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if !QUIET_PANICS.with(Cell::get) {
+        if !QUIET_PANICS.load(Ordering::Relaxed) {
             default_hook(info);
         }
     }));
@@ -151,11 +149,11 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 return ("-".to_string(), false);
             };
             let text = match m.key {
-                "exact_wrong" => format!("{}", acc.round() as u64),
+                "exact_wrong" | "ten_min_wrong" => format!("{}", acc.round() as u64),
                 "pos_frames" => format!("{acc:.2} fr"),
-                "click_db" | "shape_db" | "cue_attack_db" | "noise_db" => format_accepted_db(acc),
+                "click_db" | "shape_db" | "cue_attack_db" | "noise_db" | "false_notes_db" => format_accepted_db(acc),
                 "beat_ms" => format!("{acc:.3} ms"),
-                "level_db" => format!("{acc:.3} dB"),
+                "level_db" | "high_notes_db" => format!("{acc:.3} dB"),
                 "pitch_cents" => format!("{acc:.4} c"),
                 "speed_pct" => format!("{acc:.5}%"),
                 "memory_mb" => format!("{acc:.2} MB"),
@@ -309,12 +307,12 @@ fn main() -> ExitCode {
         }
     };
 
-    QUIET_PANICS.with(|c| c.set(true));
+    QUIET_PANICS.store(true, Ordering::Relaxed);
     let mut real = measure_real_deck(args.skip_time, &|rate| Box::new(Engine::new(rate)));
     if let Some(path) = &args.file {
         real.extend(measure_open_file(path));
     }
-    QUIET_PANICS.with(|c| c.set(false));
+    QUIET_PANICS.store(false, Ordering::Relaxed);
 
     for line in format_real_table(&real, &baseline, &cpu, args.skip_time) {
         println!("{line}");
