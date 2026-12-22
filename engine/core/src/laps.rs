@@ -3,7 +3,6 @@
 //!
 //! The *straight place* is where the track would be if it never jumped. Everything here is a whole number of track frames
 //! behind it, so a deck at normal speed plays the exact numbers of the file.
-#![cfg_attr(not(test), expect(dead_code, reason = "the engine begins to use it when steps 3 and 4 are joined"))]
 
 use crate::Loop;
 
@@ -31,15 +30,21 @@ fn left(length: f64, rest: f64, lap: u64) -> f64 {
 /// The last lap that has begun at `place`, a place on lap 0: the biggest `k` whose `O(k)` doesn't take it before the start
 /// of the loop. It takes the same time after two laps and after a million.
 fn last_begun(lp: &Loop, rest: f64, place: f64) -> u64 {
-    let gone = place - lp.start as f64 + HAIR;
+    let gone = place - lp.start as f64;
     // Written so that a number that isn't one gives lap 0.
     if !(lp.length >= 1.0 && gone >= 0.0) {
         return 0;
     }
-    // Rounding moves a lap by half a frame at most, so the real one is this one or one of the few before it.
-    let mut lap = (((gone + 0.5 - rest) / lp.length).floor().max(0.0) as u64).saturating_add(1);
-    while lap > 0 && behind(lp.length, rest, lap) as f64 > gone {
-        lap -= 1;
+    // Rounding moves a lap by half a frame at most, so the real one is this one or one next to it.
+    let mut lap = ((gone + 0.5 - rest) / lp.length).floor().clamp(0.0, (u64::MAX / 2) as f64) as u64;
+    for _ in 0..8 {
+        if behind(lp.length, rest, lap.saturating_add(1)) as f64 <= gone {
+            lap = lap.saturating_add(1);
+        } else if lap > 0 && behind(lp.length, rest, lap) as f64 > gone {
+            lap -= 1;
+        } else {
+            break;
+        }
     }
     lap
 }
@@ -56,6 +61,26 @@ pub(crate) struct Laps {
 }
 
 impl Laps {
+    /// Straight on, `base` frames behind the straight place.
+    pub fn straight(base: i64) -> Laps {
+        Laps { base, lap: 0, rest: 0.0 }
+    }
+
+    /// The same laps, seen from lap 0.
+    pub fn from_zero(self) -> Laps {
+        Laps { lap: 0, ..self }
+    }
+
+    /// Where lap `lap` of the loop begins, as a place on lap 0.
+    pub fn start_of(&self, lp: &Loop, lap: u64) -> f64 {
+        lp.start as f64 + behind(lp.length, self.rest, lap) as f64
+    }
+
+    /// The last lap that has begun at `place`, a place on lap 0.
+    pub fn last_begun(&self, lp: &Loop, place: f64) -> u64 {
+        last_begun(lp, self.rest, place)
+    }
+
     /// How many track frames the lap that plays lies behind the straight place, in a loop of `length` frames.
     pub fn behind(&self, length: f64) -> i64 {
         self.base.saturating_add(behind(length, self.rest, self.lap))
@@ -73,7 +98,7 @@ impl Laps {
 
     /// Goes to the last lap that has begun by the time the straight place is `straight`. Never back to an earlier one.
     pub fn turn(&mut self, straight: f64, lp: &Loop) {
-        self.lap = self.lap.max(last_begun(lp, self.rest, straight - self.base as f64));
+        self.lap = self.lap.max(last_begun(lp, self.rest, straight - self.base as f64 + HAIR));
     }
 
     /// The laps count from 0 again without a start, from the lap that plays. That is also what the end of a loop does. The
@@ -87,7 +112,7 @@ impl Laps {
     pub fn resize(&mut self, straight: f64, old: f64, new: &Loop) -> i64 {
         self.count_again(old);
         let before = self.base;
-        self.lap = last_begun(new, self.rest, straight - self.base as f64);
+        self.lap = last_begun(new, self.rest, straight - self.base as f64 + HAIR);
         self.count_again(new.length);
         self.base - before
     }
@@ -127,8 +152,20 @@ mod tests {
                     while place - behind(length, rest, lap + 1) as f64 >= 1000.0 - HAIR {
                         lap += 1;
                     }
-                    assert_eq!(last_begun(&lp, rest, place), lap, "{place} in {length} with {rest}");
+                    assert_eq!(last_begun(&lp, rest, place + HAIR), lap, "{place} in {length} with {rest}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_lap_is_found_far_away_too() {
+        let lp = looping(100, 441.37);
+        for lap in [0, 1, 2, 10, 99, 1_000, 100_000] {
+            let edge = Laps::default().start_of(&lp, lap);
+            assert_eq!((last_begun(&lp, 0.0, edge), last_begun(&lp, 0.0, edge + 0.99)), (lap, lap));
+            if lap > 0 {
+                assert_eq!(last_begun(&lp, 0.0, edge - 1e-6), lap - 1);
             }
         }
     }

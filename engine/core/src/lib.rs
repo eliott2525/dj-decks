@@ -32,6 +32,7 @@ mod falls;
 mod ghost;
 mod hand;
 mod history;
+mod jumps;
 mod key_lock;
 mod laps;
 mod loops;

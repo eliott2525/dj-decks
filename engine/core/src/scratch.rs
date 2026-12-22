@@ -5,6 +5,7 @@ use crate::loops::{ActiveBlend, BLEND_CHUNK, Fade, wrap_paused_pos};
 use crate::path::{Bends, Path, Step};
 use crate::place::{ExactPos, Line, Playhead, SpeedRamp, round_pause_pos};
 use crate::sinc::{HAND_FILTER, ReadPoint};
+use crate::sizes::SizedLoop;
 use crate::voice::{BlendWeight, Reader, Source, Voice};
 use crate::{Frame, HAND_ROOM, HAND_SILENT, MAX_FRAMES, Press, SILENCE, STOP_MS, State, TEMPO_MAX, hand_volume, soft};
 
@@ -97,7 +98,7 @@ impl HandMode {
     }
 
     #[inline]
-    pub fn place_minus(&self, behind: u64, frame: u64, moved: Moved, file_rate: u32, card_rate: u32) -> f64 {
+    pub fn place_minus(&self, behind: i64, frame: u64, moved: Moved, file_rate: u32, card_rate: u32) -> f64 {
         let raw = self.raw_place_exact(frame, moved, file_rate, card_rate);
         if behind == 0 { raw.to_f64() } else { raw.sub(ExactPos::from_f64(behind as f64)).to_f64() }
     }
@@ -140,7 +141,7 @@ impl HandMode {
     fn lead(&self, frame: u64, moved: Moved, file_rate: u32, card_rate: u32) -> f64 {
         let behind = match self.blend_at(frame) {
             Some(b) => b.old_behind.min(b.new_behind),
-            None => self.head.target_behind(),
+            None => self.head.behind(),
         };
         self.place_minus(behind, frame, moved, file_rate, card_rate)
     }
@@ -172,13 +173,16 @@ impl HandMode {
 
     /// Clamped track position belonging to `frame` for `Status::position` and `HistoryRing` (rules 32 and 63).
     pub fn position_at(&self, frame: u64, moved: Moved, file_rate: u32, card_rate: u32, len: Option<u64>) -> f64 {
-        let place = |behind: u64| self.place_minus(behind, frame, moved, file_rate, card_rate);
+        let place = |behind: i64| self.place_minus(behind, frame, moved, file_rate, card_rate);
         let raw = match self.blend_at(frame) {
             Some(b) => {
                 let new = place(b.dest_behind());
-                if b.guard_start.is_some_and(|start| new < start as f64) { place(b.old_behind) } else { new }
+                match self.head.before {
+                    Some(before) if new < before.start as f64 => place(before.behind),
+                    _ => new,
+                }
             }
-            None => place(self.head.behind),
+            None => place(self.head.behind()),
         };
         clamp_track_pos(raw, len)
     }
@@ -489,9 +493,9 @@ impl Engine {
         if self.settle_laps_for_hand(&mut head) {
             self.follow_jump(head, file_rate);
             self.cancel_preparing();
-        } else if let (Some(lp), None) = (self.looping, head.blend) {
+        } else if let (Some(lp), None) = (self.loop_on(), head.blend) {
             // There are no laps under a hand, so the machine that goes away must not jump either.
-            self.on_no_loop_key_lock(lp, head, head.target_lap(), head.target_behind(), file_rate);
+            self.on_no_loop_key_lock(lp, head, head.laps.lap, head.behind(), file_rate);
         }
         head.line = line_under_hand(head.line, source, now, file_rate, self.rate);
         if source.exact_zero {
@@ -576,8 +580,8 @@ impl Engine {
             return;
         };
         let moved = Moved { hand: self.path.hand_place(), ..self.moved(Step::default()) };
-        let release_place = hm.place_minus(hm.head.target_behind(), now, moved, file_rate, self.rate);
-        if let Some(lp) = self.looping {
+        let release_place = hm.place_minus(hm.head.behind(), now, moved, file_rate, self.rate);
+        if let Some(lp) = self.loop_on() {
             if release_place >= lp.end() {
                 self.looping = None;
                 self.mark = None;
@@ -619,7 +623,7 @@ impl Engine {
                 } else {
                     round_pause_pos(paused_raw, snap.len)
                 };
-                if let Some(lp) = self.looping {
+                if let Some(lp) = self.loop_on() {
                     pos = wrap_paused_pos(pos, lp, snap.len);
                 }
                 self.position = pos as f64;
@@ -628,10 +632,10 @@ impl Engine {
             State::Playing | State::Previewing => {
                 let mut head = hm.head;
                 let started = head.start_heard_at > 0;
-                let behind = ExactPos::from_f64(head.target_behind() as f64);
+                let behind = ExactPos::from_f64(head.behind() as f64);
                 head.line = Line {
                     start_at: if started { head.start_at() } else { now.saturating_sub(self.start_frames) },
-                    start_pos: if started { head.start_pos() } else { raw_exact.sub(behind).to_f64() },
+                    start_pos: if started { head.point } else { raw_exact.sub(behind).to_f64() },
                     anchor_frame: now,
                     anchor_pos: raw_exact,
                     speed: head.line.speed_at(now),
@@ -640,7 +644,7 @@ impl Engine {
                 };
                 // Rule 13 looks for the end of the track only from here on, because a hand moves back and forth.
                 head.voice_since = now;
-                match self.looping {
+                match self.loop_on() {
                     Some(lp) if head.loop_id == 0 => head.start_loop(self.next_loop_id(), lp),
                     Some(_) => {}
                     None => head.end_loop(),
@@ -675,7 +679,7 @@ impl Engine {
                     if self.tempo == 0.0 && head.line.ramp.is_none() {
                         self.voice.rename(|behind| Source::Natural { line: head.line, behind });
                     } else {
-                        self.start_preparing(now, self.looping, head.future_base_behind());
+                        self.start_preparing(now, self.loop_on(), head.future_laps());
                     }
                 }
             }
@@ -777,7 +781,7 @@ impl Engine {
             if let Some(hm) = self.hand_mode
                 && heard < hm.head.start_heard_at
             {
-                return hm.head.start_pos();
+                return self.history.jumped(heard, hm.head.point);
             }
             if heard == self.frame { self.hand_position().unwrap_or(0.0) } else { self.history.get(heard).pos }
         };
@@ -812,7 +816,7 @@ impl Engine {
                                 self.drop_hand_mode_silent();
                             }
                             self.path.forget();
-                            let wrapped = match self.looping {
+                            let wrapped = match self.loop_on() {
                                 Some(lp) => wrap_paused_pos(new_pos, lp, snap.len),
                                 None => new_pos,
                             };
@@ -945,18 +949,10 @@ impl Engine {
                 if heard < self.ignore_before || self.looping.is_some() {
                     return true;
                 }
-                let Some(lp) = self.loop_until(round_pause_pos(heard_pos_raw(), snap.len) as f64, snap) else {
+                let Some(on) = self.loop_until(round_pause_pos(heard_pos_raw(), snap.len) as f64, snap) else {
                     return true;
                 };
-                // Rules 67 and 69: the loop is on, and the track stays where the hand has it.
-                self.looping = Some(lp);
-                self.mark = None;
-                if !on {
-                    let id = self.next_loop_id();
-                    if let Some(hm) = &mut self.hand_mode {
-                        hm.head.start_loop(id, lp);
-                    }
-                }
+                self.turn_loop_on_in_hand_mode(on);
                 true
             }
             Press::LoopExit => {
@@ -996,13 +992,30 @@ impl Engine {
                 true
             }
             Press::Load(_) | Press::Quantize(_) => false,
-            // Step 5 fills these in (rules 71 to 94).
-            Press::LoopBeats(_)
-            | Press::LoopHalve
-            | Press::LoopDouble
-            | Press::Jump(_)
-            | Press::Bend(_)
-            | Press::Slip(_) => false,
+            Press::LoopBeats(count) => {
+                // Rule 94: as Loop out under a hand. Another size does nothing there (rule 76).
+                let refused = heard < self.ignore_before || self.looping.is_some() || paused_at_end;
+                if !refused && let Some(new) = self.automatic(round_pause_pos(heard_pos_raw(), snap.len), count, snap) {
+                    self.turn_loop_on_in_hand_mode(new);
+                }
+                true
+            }
+            // Rules 76 and 80.
+            Press::LoopHalve | Press::LoopDouble | Press::Jump(_) => true,
+            // Step 5 fills these in (rules 83 to 93).
+            Press::Bend(_) | Press::Slip(_) => false,
+        }
+    }
+
+    /// Rules 67 and 69: the loop is on, and the track stays where the hand has it.
+    fn turn_loop_on_in_hand_mode(&mut self, on: SizedLoop) {
+        self.looping = Some(on);
+        self.mark = None;
+        if !self.path.is_on() {
+            let id = self.next_loop_id();
+            if let Some(hm) = &mut self.hand_mode {
+                hm.head.start_loop(id, on.lp);
+            }
         }
     }
 
@@ -1055,18 +1068,11 @@ impl Engine {
                 ramp: new_ramp,
                 exact_zero: false,
             };
-            let behind = hm.head.target_behind();
             // `start_heard_at` is 0: no start counts any more.
-            hm.head = Playhead {
-                line,
-                base_behind: behind,
-                lap: 0,
-                behind,
-                start_heard_at: 0,
-                blend: None,
-                pending_exit: None,
-                ..hm.head
-            };
+            hm.head = Playhead { line, start_heard_at: 0, blend: None, pending_exit: None, before: None, ..hm.head };
+            let (id, lp) = (hm.head.loop_id, hm.head.loop_spec);
+            hm.head.start_loop(id, lp);
+            hm.head.sound = hm.head.behind();
             hm.fade_out = None;
             hm.rise_at = None;
             hm.arrival = None;
@@ -1214,7 +1220,7 @@ impl Engine {
                         }
                     }
                 } else {
-                    let pos = cur.place_minus(cur.head.behind, f, moved, file_rate, self.rate);
+                    let pos = cur.place_minus(cur.head.behind(), f, moved, file_rate, self.rate);
                     let in_bounds = in_track_bounds(pos, snap.len);
                     frame_gain = self.hand_loudness(f, pos, speed, snap, edge);
                     if frame_gain > 0.0
@@ -1310,10 +1316,10 @@ impl Engine {
 }
 
 /// The lap that sounds at `now`, and with a jump that goes on, its blend and the lap that it goes to.
-fn laps(head: &Playhead, now: u64) -> (u64, Option<(Fade, u64)>) {
+fn laps(head: &Playhead, now: u64) -> (i64, Option<(Fade, i64)>) {
     match head.blend.filter(|b| now < b.end_frame()) {
         Some(b) => (b.old_behind, Some((b.fade, b.new_behind))),
-        None => (head.target_behind(), None),
+        None => (head.behind(), None),
     }
 }
 

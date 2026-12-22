@@ -132,7 +132,7 @@ impl Beats {
     }
 
     /// The beats that aren't after the end of the track, when there are at least two.
-    fn until(&self, end: Option<u64>) -> Option<&[f64]> {
+    pub(crate) fn until(&self, end: Option<u64>) -> Option<&[f64]> {
         let inside = self.0.partition_point(|b| end.is_none_or(|end| *b - end as f64 <= SAME));
         self.0.get(..inside).filter(|beats| beats.len() >= 2)
     }

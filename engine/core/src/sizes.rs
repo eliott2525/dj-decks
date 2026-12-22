@@ -1,5 +1,4 @@
 //! How long a loop is, in beats or in frames, and whether that is allowed (rules 74 to 76 of `engine/SPEC.md`).
-#![cfg_attr(not(test), expect(dead_code, reason = "the engine begins to use it when steps 3 and 4 are joined"))]
 
 use crate::loops::min_loop_frames;
 use crate::{BEATS_MAX, BEATS_MIN, Beats, Loop, MAX_FRAMES};
@@ -35,14 +34,10 @@ impl Grid<'_> {
         exact + length <= self.end_place() + SAME
     }
 
-    /// The limits of rule 76: 10 ms, and 1/32 of a beat. A loop of beats has its number to compare. Any other loop is
-    /// compared with the beat that its start lies in, and without beats with the 10 ms alone.
-    fn is_long_enough(&self, exact: f64, length: f64, count: Option<f64>) -> bool {
-        let of_a_beat = match count {
-            Some(count) => count >= BEATS_MIN,
-            None => self.beat_at(exact).is_none_or(|beat| length >= beat * BEATS_MIN - SAME),
-        };
-        of_a_beat && length >= min_loop_frames(self.file_rate) - SAME
+    /// The limits of rule 76: 10 ms, and 1/32 of the beat that the start lies in. Without beats, the 10 ms alone.
+    fn is_long_enough(&self, exact: f64, length: f64) -> bool {
+        self.beat_at(exact).is_none_or(|beat| length >= beat * BEATS_MIN - SAME)
+            && length >= min_loop_frames(self.file_rate) - SAME
     }
 
     /// How long the beat is that `place` lies in.
@@ -61,7 +56,7 @@ impl Grid<'_> {
         for _ in 0..HALVINGS {
             let length = self.length(exact, count)?;
             if self.fits(exact, length) {
-                return self.is_long_enough(exact, length, Some(count)).then_some((count, length));
+                return self.is_long_enough(exact, length).then_some((count, length));
             }
             count /= 2.0;
         }
@@ -112,7 +107,7 @@ impl SizedLoop {
             None => self.lp.length * by,
         };
         let new = SizedLoop { lp: Loop { length, ..self.lp }, beats, ..*self };
-        grid.is_long_enough(self.exact, length, beats).then_some(new)
+        grid.is_long_enough(self.exact, length).then_some(new)
     }
 
     /// The same loop, moved by `count` beats (rule 79). A loop of beats keeps its number, and any other loop its length.

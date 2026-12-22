@@ -215,7 +215,6 @@ fn an_hour_by_ear_without_quantize_does_what_was_heard() {
 /// frames. A loop of 4 beats that jumps once puts the deck half a frame behind, always to the same side, and the next loop
 /// starts to count from there. After ten such loops in one track, the deck is 5 frames behind: 0.11 ms.
 #[test]
-#[ignore = "a known limit of rule 30: half a frame for each loop. Step 5 carries the fraction on"]
 fn ten_loops_stay_within_a_tenth_of_a_millisecond() {
     const GAP: u64 = 82_687;
     let gap = 60.0 * f64::from(R) / 128.0;

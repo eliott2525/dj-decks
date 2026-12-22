@@ -1,8 +1,11 @@
-use crate::Loop;
+use crate::laps::Laps;
 
 /// Number of recent Exit history corrections kept in the ring (covers more than one 10 ms loop exit per 10 ms over
 /// `HEARD_MAX = 1 s`, without allocating).
 const EXIT_SHIFTS: usize = 128;
+
+/// The same for beat jumps and returns of slip. Nobody presses this often in the time that a sound needs to be heard.
+const JUMP_SHIFTS: usize = 128;
 
 /// What was heard at one past output frame: track position and which lap of which loop it belonged to.
 #[derive(Debug, Clone, Copy, Default)]
@@ -22,8 +25,19 @@ pub(crate) struct ExitShift {
     /// `lap > target_lap` shift back to `target_lap`.
     pub until: u64,
     pub loop_id: u32,
-    pub lp: Loop,
+    /// How those laps are counted, and how long the loop is.
+    pub laps: Laps,
+    pub length: f64,
     pub target_lap: u64,
+}
+
+/// A beat jump, or a return of slip (rule 73): for later presses, what was heard from `from` until `until` was already
+/// `distance` frames further.
+#[derive(Debug, Clone, Copy)]
+struct JumpShift {
+    from: u64,
+    until: u64,
+    distance: i64,
 }
 
 /// Ring buffer recording what was heard at each past output frame (up to `HEARD_MAX`).
@@ -32,6 +46,8 @@ pub(crate) struct HistoryRing {
     shifts: [Option<ExitShift>; EXIT_SHIFTS],
     shift_next: usize,
     has_shifts: bool,
+    jumps: [Option<JumpShift>; JUMP_SHIFTS],
+    jump_next: usize,
 }
 
 impl std::fmt::Debug for HistoryRing {
@@ -48,6 +64,8 @@ impl HistoryRing {
             shifts: [None; EXIT_SHIFTS],
             shift_next: 0,
             has_shifts: false,
+            jumps: [None; JUMP_SHIFTS],
+            jump_next: 0,
         }
     }
 
@@ -81,6 +99,25 @@ impl HistoryRing {
         self.shifts = [None; EXIT_SHIFTS];
         self.shift_next = 0;
         self.has_shifts = false;
+        self.jumps = [None; JUMP_SHIFTS];
+        self.jump_next = 0;
+    }
+
+    /// Records a jump of rule 73. What was heard from `from` on counts as if the deck had already jumped then.
+    pub fn push_jump(&mut self, from: u64, until: u64, distance: i64) {
+        if from >= until {
+            return;
+        }
+        if let Some(slot) = self.jumps.get_mut(self.jump_next) {
+            *slot = Some(JumpShift { from, until, distance });
+        }
+        self.jump_next = (self.jump_next + 1) % JUMP_SHIFTS;
+    }
+
+    /// The place `pos` that was heard at `frame`, with the jumps that already count then (rule 73).
+    pub fn jumped(&self, frame: u64, pos: f64) -> f64 {
+        let counts = |jump: &&JumpShift| (jump.from..jump.until).contains(&frame);
+        pos + self.jumps.iter().flatten().filter(counts).map(|jump| jump.distance).sum::<i64>() as f64
     }
 
     pub fn set(&mut self, frame: u64, entry: HeardFrame) {
@@ -113,7 +150,10 @@ impl HistoryRing {
         if self.has_shifts && entry.loop_id != 0 {
             for shift in self.shifts.iter().flatten() {
                 if shift.loop_id == entry.loop_id && frame < shift.until && u64::from(entry.lap) > shift.target_lap {
-                    let delta = shift.lp.behind(u64::from(entry.lap)).saturating_sub(shift.lp.behind(shift.target_lap));
+                    let delta = {
+                        let behind = |lap: u64| shift.laps.behind_at(shift.length, lap);
+                        behind(u64::from(entry.lap)).saturating_sub(behind(shift.target_lap))
+                    };
                     entry.pos += delta as f64;
                     entry.loop_id = 0;
                     entry.lap = 0;
@@ -121,6 +161,7 @@ impl HistoryRing {
                 }
             }
         }
+        entry.pos = self.jumped(frame, entry.pos);
         entry
     }
 
@@ -151,6 +192,7 @@ impl HistoryRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Loop;
 
     #[test]
     fn exit_shifts_correct_multi_lap_history_and_clear_on_reset() {
@@ -162,7 +204,7 @@ mod tests {
         ring.set(120, HeardFrame { pos: 1020.0, loop_id: 1, lap: 3 });
         ring.set(150, HeardFrame { pos: 2050.0, loop_id: 0, lap: 0 });
 
-        ring.push_shift(ExitShift { until: 140, loop_id: 1, lp: lp1, target_lap: 1 });
+        ring.push_shift(ExitShift { until: 140, loop_id: 1, laps: Laps::default(), length: lp1.length, target_lap: 1 });
 
         // Frame in target_lap (lap 1) is unchanged.
         let h1 = ring.get(100);
@@ -178,16 +220,15 @@ mod tests {
         assert_eq!((h3.loop_id, h3.lap), (0, 0));
 
         // Second independent Exit on loop_id 2 coexists with loop_id 1's shift.
-        let lp2 = Loop { start: 3000, length: 600.0 };
         ring.set(200, HeardFrame { pos: 3050.0, loop_id: 2, lap: 1 });
-        ring.push_shift(ExitShift { until: 220, loop_id: 2, lp: lp2, target_lap: 0 });
+        ring.push_shift(ExitShift { until: 220, loop_id: 2, laps: Laps::default(), length: 600.0, target_lap: 0 });
         assert_eq!(ring.get(200).pos, 3650.0);
         assert_eq!(ring.get(110).pos, 1010.0 + (lp1.behind(2) - lp1.behind(1)) as f64);
 
         // `clear_shifts` and `reset` drop all corrections.
         ring.clear_shifts();
         assert_eq!(ring.get(110).pos, 1010.0);
-        ring.push_shift(ExitShift { until: 220, loop_id: 2, lp: lp2, target_lap: 0 });
+        ring.push_shift(ExitShift { until: 220, loop_id: 2, laps: Laps::default(), length: 600.0, target_lap: 0 });
         ring.reset(1000);
         assert_eq!(ring.get(200).pos, 0.0);
     }

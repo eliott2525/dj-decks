@@ -1,5 +1,4 @@
 //! How far a beat jump goes, alone and with a loop (rules 78 to 80 of `engine/SPEC.md`).
-#![cfg_attr(not(test), expect(dead_code, reason = "the engine begins to use it when steps 3 and 4 are joined"))]
 
 use crate::laps::whole;
 use crate::sizes::{Grid, SizedLoop};

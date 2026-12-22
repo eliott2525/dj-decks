@@ -1,5 +1,4 @@
 //! Where an automatic loop begins, and how long it is (rule 75 of `engine/SPEC.md`).
-#![cfg_attr(not(test), expect(dead_code, reason = "the engine begins to use it when steps 3 and 4 are joined"))]
 
 use crate::BEATS_MIN;
 use crate::laps::whole;
