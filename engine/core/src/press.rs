@@ -32,7 +32,7 @@ pub struct Stamped {
     pub press: Press,
     /// When the press takes effect. If that frame is already made, the press takes effect at the next one.
     pub at: u64,
-    /// What was leaving the speaker when the owner pressed. Never after `at`, and at most [`HEARD_MAX`] seconds before
-    /// it: the deck may take an older one as that old.
+    /// What was leaving the speaker when the owner pressed. Never after `at`. The deck takes one that is more than
+    /// [`HEARD_MAX`] seconds before the press takes effect as that old.
     pub heard: u64,
 }

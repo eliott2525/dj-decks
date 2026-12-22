@@ -47,6 +47,54 @@ We follow the CDJ, because the owner already knows it.
 
 **What the owner hears is the reference.** Sound leaves the speaker a little after the engine made it. A press must be placed at the sound that was heard at that moment, so every press carries its time, and the engine subtracts what was still waiting to be played.
 
+### Exact rules: Play, Pause, Cue and loading
+
+The table above says what the owner feels. These rules say exactly what the engine does, so that builders and test writers agree. A *track frame* counts pairs of numbers (left and right) from the start of the file. An *output frame* counts the pairs given to the sound card since the deck was made.
+
+**When a press counts**
+
+1. Each press carries two moments, as output frames: `heard`, what was leaving the speaker when the owner pressed, and `at`, when the press takes effect. `at` is `heard` plus a fixed delay, so every press waits the same time, wherever it falls in a block.
+2. The fixed delay is the delay of the sound card, plus the biggest block it usually asks for, plus 1 ms for a thread that wakes up late. It is set by the card's first block, and then it stays: a delay that keeps changing would feel worse than a longer one. It grows when two bigger blocks come within a second, and it never shrinks until the card or its rate changes. The card's own delay is taken again only when it was off by more than 1 ms for a whole second. A new delay counts from the first press that comes when no other press is waiting, so the time between two presses never changes on the way. A press waits from the moment it is made until the engine makes the frame `at`, also while no block has seen it yet. After a sleep or a jump of the clock, presses are held until the clock is sure again, and a press made before the jump is placed with the clock from before it. A press that already has its `at` keeps it. A press that still arrives after its `at` takes effect at the next frame made, and is counted as late.
+3. `heard` is at most 1 second before the press takes effect. An older one counts as that old. Presses take effect in the order they were made. An `at` before the one of the press before it counts as the same moment. Two presses at the same frame are both done, in order, before any sound is made.
+
+**Starting and stopping**
+
+4. **Start.** The track frame at the position sounds exactly 2 ms after `at`, at full strength. During those 2 ms the engine plays the 2 ms of track just before it, with the volume rising from 0. So a kick on the cue point keeps its attack, and starting in the middle of a note doesn't click. From there on, the output is exactly the file. In numbers: with `S` = 2 ms in output frames, output frame `at + k` is the track at `position - (S - k) × file rate / card rate`, times `rise(S)[k]`, and `at + S` is the position itself.
+5. **Stop.** The engine reads on for 10 ms while the volume falls to 0. After that the output is exactly 0. In numbers: with `F` = 10 ms in output frames, output frame `at + k` is multiplied by `1 - rise(F)[k]`, and by 0 from `at + F`. A stop during the 2 ms of a start doesn't cut the rise short: the rise goes on and the two volumes are multiplied. (Falling from the volume reached so far would click at -33 dB. Multiplied, it is -114 dB.) A stop at the same frame as its start makes no sound. So two late presses that arrive together can make none.
+6. A start never cuts a fall that is still going on: the two are added. The sum can go over full volume, and the engine doesn't limit it: the mixer will, and until then the sound card does. Any number of them can overlap, and a block in which 8 of them start still keeps the time target, on a card of 44.1 or 48 kHz. On a faster card the block is much shorter, and there one stop keeps it.
+7. Both volumes follow one curve, `core::rise`. It adds nothing above 3 kHz louder than -90 dB on a low note at full volume.
+8. **Edges of the file.** Before the first frame there is silence, and at the end the last frame is played as it is, without a fall. A file that starts or stops in the middle of a note clicks there. That click is in the file, and we keep the file exact.
+
+**Position**
+
+9. Paused positions and cue points are whole track frames. "At the cue point" means less than half a frame away.
+10. **Pause** puts the position at the track frame that was heard at `heard`, to the nearest whole frame (the later one when it is exactly between two), and never past the last one. If that moment is before the starting point was heard (the last start plus 2 ms), the position is the starting point.
+11. During the 2 ms of a start, the position the engine reports is the starting point.
+12. At the end of the track the deck pauses by itself. The position is the length of the track.
+
+**Play**
+
+13. Paused: starts from the position. Playing: pauses. At the end, or without a track: does nothing. One case in between: the track has just ended, but the owner was still hearing it when they pressed (`heard` is before the moment the end was heard). They meant to pause, so the deck pauses where they heard it, as in rule 10.
+14. While Cue is held and the track sounds: the track goes on with no change at all in the sound, and releasing Cue does nothing any more. From then on it is playing like after any Play, and the next Play pauses. The order decides, even at the same frame: Cue then Play goes on after the release, Play then release goes on, and release then Play stops, goes back to the cue point and starts again from there.
+
+**Cue**
+
+15. Playing: stops, and the position goes to the cue point. Nothing more happens while it is held or when it is released.
+16. Paused at the cue point: starts, as long as it is held. Releasing it stops, and the position goes back to the cue point. If the track ends in between, the deck is paused at the end and Play does nothing, but the release still goes back to the cue point.
+17. Paused elsewhere: the cue point comes here, and the position is the cue point. No sound, and nothing on release.
+18. With quantize on, rule 17 takes the nearest beat, if it is at most half a beat away and before the end of the track. Exactly between two beats, the earlier one. Before the first beat of the list, half a beat is half the first gap, and after the last beat half the last gap. If no beat is that close, or there are fewer than two beats, the cue point comes exactly here. Only beats before the end of the track count, also for the gaps and for the two beats. A beat less than a thousandth of a frame before the end is at the end. The beat is rounded to a whole frame, and never past the last one.
+19. Paused at the end of the track: the position goes to the cue point. No sound. This rule comes before 16 and 17, also on a track without a single frame.
+20. A second press while Cue plays the track is ignored. In any other state it counts as a new press. A release that doesn't end rule 16 is ignored.
+
+**Loading**
+
+21. The old track falls as in rule 5. The new one is there at once: paused, position 0, cue point 0. Quantize stays as it was. A held Cue is forgotten.
+22. If a track was playing, or held by Cue (also after its end), when the new one came, Play and Cue presses made while the owner still heard the old one (`heard` before the frame where that load took effect) are ignored. They were not meant for the new one. A release is never ignored, or a held Cue could play for ever. More loads right after it don't move that moment, because they interrupt nothing the owner could hear.
+23. The engine never frees a track. It gives it back, once its last fall is over. It keeps the place for that from the moment it accepts a load, so an accepted load always happens. Without a free place it refuses the load, and the presses behind it wait.
+24. A track can play before it is fully decoded. When the decoded part is about to run out, the engine falls to silence over its last 10 ms. At another rate, the engine also needs some numbers after each place to calculate it, so the fall is over that much earlier. The position goes on. The sound comes back with a rise of 2 ms, during which the position goes on too: every frame sounds where it would have without the hole, so the beat stays in time. It comes back as soon as 50 ms are decoded ahead of the position, or the whole rest of the track. A fall that has begun is always finished first. A start is different: it waits for the same 50 ms with the position at the starting point, so the first kick is never lost. The deck already says that it plays, and Pause during the wait goes back to the starting point. Each output frame that is silent because of this rule is counted as missing, and stays counted. What is decoded is looked at once in each block, so this rule is the one place where the sound depends on the blocks. When the real length becomes known, a position past it becomes the end of the track, and a cue point at the end or past it becomes 0: there is nothing left to play from there.
+25. When the file and the sound card have different rates, the engine reads the file in steps of file rate / card rate. The places are exact: after 3 hours they are still less than one frame off.
+26. When the sound card changes, or its rate, everything stays where it was. A new card with the same rate counts too. Presses still waiting take effect first, in order and without sound. Then a track that is playing, or held by Cue, goes on from its position with a new start (rule 4), to the nearest whole frame as in rule 10, and falls that were going on are dropped, because the old card is already silent. The few milliseconds that the old card hadn't played yet are skipped.
+
 ## How it is built
 
 Everything is in `engine/`, as one Rust workspace.
@@ -57,6 +105,7 @@ Everything is in `engine/`, as one Rust workspace.
 | `stretch` | Key lock, behind a small interface | The library inside can be swapped |
 | `decode` | Turns a file into numbers | Runs on its own thread, and gives the first seconds before the whole file is ready |
 | `bench` | Presses buttons from a script, saves the sound, measures it | Runs without a sound card and faster than real time |
+| `live` | Runs the engine in real time: gives each press its moment, tells the window what is heard now, counts what is late | Knows no window and no sound card. Same rules as `core` |
 | `app` | A plain test window for the Mac | Only for trying things. Not the design of chapter 4 |
 
 - **The track** is held as 32-bit floats, left and right. It records how much is decoded so far, because playing can start before the end is ready. Reading past that point gives silence and adds to a count of missing sound.
@@ -64,11 +113,11 @@ Everything is in `engine/`, as one Rust workspace.
 - **Presses** reach the engine through a queue that never waits. If the queue is full, the sender keeps the press and tries again. A release is never lost.
 - **The position** is exact. After 100 repeats, a loop has drifted by less than one number.
 - **Reading between two numbers** uses a filter good enough to add no audible noise, and avoids false high notes when the step is bigger than 1.
-- **At normal speed with nothing pressed,** the output is exactly the file, bit for bit.
+- **At normal speed with nothing pressed,** the output is exactly the file, bit for bit. Only numbers below -400 dB become 0, because a processor calculates them very slowly.
 
 ### Rules for the code that makes sound
 
-`core` and `stretch` run inside the sound card's deadline. In that code:
+`core`, `stretch` and the sound card's side of `live` run inside the sound card's deadline. In that code:
 
 1. No memory is reserved or freed. That includes the last reference to an old track: it is sent back and freed elsewhere.
 2. No lock, no file, no log, no system call. No table calculated at its first use: that block would be late once in each program.
@@ -114,8 +163,10 @@ The bench measures all of these on every change. The targets are a starting poin
 | Position | The place that the engine reports, against the place that is heard in the same frame | Less than 1 number |
 | Kick sharpness | How fast the kick rises with key lock, against the original | As good as the best engine we compare |
 | Pitch and speed | A pure 440 Hz note | Pitch within 1 cent (a hundredth of a semitone). Speed within 0.001% |
-| Noise added | Pure notes at every tempo from -16% to +16% | Below -90 dB |
-| Press to sound | From the time of the press to the change in the output | At most 1 block, and the same delay each time to within 1 ms |
+| Noise added | Pure notes at every tempo from -16% to +16%, and between every two usual rates | Below -90 dB |
+| False notes | A note too high for the card, or close to half the rate of the file, can come back as a wrong, lower note. Notes around both limits, for each two rates | Below -90 dB up to 20 kHz, the highest a young ear hears |
+| Loudness of high notes | Pure notes up to 20 kHz, or up to 90% of half the lower rate when that is less | Within 0.1 dB |
+| Press to sound | From the time of the press to the change in the speaker | The sound card's own delay, 1 block and 3 ms: 2 for the start and 1 for a thread that wakes up late. The same each time to within 1 ms |
 | Wheel | The distance between the hand and the sound during a scratch | At most 10 ms |
 | Time per block | The slowest block of 256 numbers in a 10-minute script | Below 10% of the deadline on the server. On a Raspberry Pi, measured in chapter 5 |
 | Memory | Everything except the track itself | Below 20 MB |
@@ -159,6 +210,8 @@ Each one becomes a test.
 ## The test window
 
 A plain window with the waveform, the position, the loop, the count of late blocks and the count of missing sound. It must be a window and not a terminal, because Cue needs to know when a key is released.
+
+A block is **late** when making it took longer than it lasts, when it was ready after the moment it had to leave, or when the card jumped ahead because nothing was ready. When the computer sleeps, nothing counts as late. The Mac also says itself when it was overloaded: the window shows that count next to ours. In the 30-minute test, both must be zero.
 
 | Key | Does |
 |---|---|

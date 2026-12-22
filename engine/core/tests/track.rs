@@ -3,7 +3,7 @@
 // Only the code that makes sound has to do without threads.
 #![allow(clippy::disallowed_methods)]
 
-use deck_core::{CHUNK, Frame, LOUDEST, MAX_FRAMES, SILENCE, Track};
+use deck_core::{CHUNK, Frame, LOUDEST, MAX_FRAMES, QUIETEST, SILENCE, Track};
 use std::sync::Arc;
 use std::thread;
 
@@ -232,13 +232,25 @@ fn every_other_number_is_kept_bit_for_bit() {
         [LOUDEST, -LOUDEST],
         [LOUDEST.next_down(), -LOUDEST.next_down()],
         [1.0, -1.0],
-        [0.0, -0.0],
-        [f32::MIN_POSITIVE, -f32::MIN_POSITIVE],
-        [f32::from_bits(1), -f32::from_bits(1)],
+        [0.0, 0.0],
+        [QUIETEST, -QUIETEST],
+        [QUIETEST.next_up(), -QUIETEST.next_up()],
         [0.1, -0.3],
     ];
     let track = Track::from_frames(44_100, &frames);
     assert_eq!(bits(&read(&track, 0, frames.len()).0), bits(&frames));
+}
+
+/// They would make a block late: a processor needs up to 40 times longer for them.
+#[test]
+fn numbers_far_below_anything_audible_become_silence() {
+    let frames = [
+        [QUIETEST.next_down(), -QUIETEST.next_down()],
+        [f32::MIN_POSITIVE, -f32::MIN_POSITIVE],
+        [f32::from_bits(1), -f32::from_bits(1)],
+    ];
+    let track = Track::from_frames(44_100, &frames);
+    assert_eq!(read(&track, 0, frames.len()).0, [SILENCE; 3]);
 }
 
 #[test]

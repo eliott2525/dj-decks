@@ -8,7 +8,8 @@ pub const ROOM: usize = 64;
 /// All methods except [`Deck::set_rate`] run inside the sound card's deadline: no memory reserved or freed, no lock,
 /// no file, no system call, no panic.
 ///
-/// The sound depends only on the presses and their stamps. It never depends on how the output is cut into blocks.
+/// The sound depends only on the presses and their stamps. It never depends on how the output is cut into blocks, as long
+/// as no press was refused and the track is decoded far enough. How far it is decoded is looked at once in each block.
 pub trait Deck: Send {
     /// Hands over a press. Presses take effect in the order they were handed over, never one before an earlier one.
     /// At least [`ROOM`] presses can wait for their moment. When the deck has no room left, it gives the press back
@@ -26,7 +27,8 @@ pub trait Deck: Send {
     fn take_back(&mut self) -> Option<Loaded>;
 
     /// The sound card now runs at another rate. Never called during a block, so it may reserve memory.
-    /// The track, the position and the buttons stay as they were.
+    /// The track, the position and the buttons stay as they were, as in rule 26 of `engine/SPEC.md`. `frame` goes on
+    /// counting, and what was heard before the change counts as heard at the change.
     fn set_rate(&mut self, rate: u32);
 }
 
@@ -50,7 +52,10 @@ pub struct Status {
     /// The next output frame to be made.
     pub frame: u64,
     pub state: State,
-    /// The track frame that belongs to `frame`. Between 0 and the length of the track.
+    /// How many tracks were put on the deck so far. 0 before the first.
+    pub track: u64,
+    /// The track frame that belongs to `frame`. Between 0 and the length of the track. While a start rises or waits for
+    /// the decoder, it is the starting point (rules 11 and 24 of `engine/SPEC.md`).
     pub position: f64,
     /// The cue point, in track frames.
     pub cue: u64,

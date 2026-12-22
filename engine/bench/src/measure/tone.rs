@@ -380,7 +380,8 @@ pub fn pitch(sound: &[Frame], rate: u32) -> Option<f64> {
 
 /// Everything in the sound that isn't the pure note itself, against the level of the note, in dB. The note is fitted
 /// on the sound itself: its exact frequency, level and phase. False notes, hiss, wobbles and drop-outs all count.
-/// `None` when there is no clear note.
+/// The worst side counts, against the level of the note over both sides, so a clean side can't hide a noisy one.
+/// A side that is too quiet or silent isn't noise: compare the levels to see that. `None` when there is no clear note.
 pub fn noise(sound: &[Frame], rate: u32) -> Option<f64> {
     let fit = fit_note(sound, rate)?;
 
@@ -390,7 +391,8 @@ pub fn noise(sound: &[Frame], rate: u32) -> Option<f64> {
     let (d_sin, d_cos) = fit.omega.sin_cos();
     let mut sin_t = 0.0_f64;
     let mut cos_t = 1.0_f64;
-    let mut err_energy = 0.0_f64;
+    let mut err_l = 0.0_f64;
+    let mut err_r = 0.0_f64;
 
     const RESYNC: usize = 4096;
     for (i, &[l_raw, r_raw]) in sound.iter().enumerate() {
@@ -402,7 +404,8 @@ pub fn noise(sound: &[Frame], rate: u32) -> Option<f64> {
         }
         let el = f64::from(l_raw) - (fit.a_l * cos_t + fit.b_l * sin_t);
         let er = f64::from(r_raw) - (fit.a_r * cos_t + fit.b_r * sin_t);
-        err_energy += el * el + er * er;
+        err_l += el * el;
+        err_r += er * er;
 
         let next_s = sin_t * d_cos + cos_t * d_sin;
         let next_c = cos_t * d_cos - sin_t * d_sin;
@@ -410,6 +413,8 @@ pub fn noise(sound: &[Frame], rate: u32) -> Option<f64> {
         cos_t = next_c;
     }
 
+    // Twice the worst side: the same as the sum of both when they are equally noisy.
+    let err_energy = 2.0 * err_l.max(err_r);
     if err_energy <= 0.0 { Some(f64::NEG_INFINITY) } else { Some(10.0 * (err_energy / fit.fit_energy).log10()) }
 }
 
@@ -522,6 +527,21 @@ mod tests {
         }
         let got_wobble = noise(&wobbled, rate).expect("wobbled note");
         assert!(got_wobble > -20.0, "slow pitch wobble hidden: {got_wobble:.2} dB");
+    }
+
+    #[test]
+    fn a_clean_side_does_not_hide_a_noisy_one() {
+        let rate = 48_000;
+        let pure = tracks::note(rate, rate as usize, 440.0, 0.8);
+        let spur = tracks::note(rate, rate as usize, 1320.0, 0.8 * 1e-3);
+        for side in 0..2 {
+            let mut one = pure.clone();
+            for (a, b) in one.iter_mut().zip(&spur) {
+                a[side] += b[side];
+            }
+            let got = noise(&one, rate).expect("a clear note");
+            assert!((got - (-60.0)).abs() < 0.2, "side {side}: {got:.2} dB");
+        }
     }
 
     #[test]

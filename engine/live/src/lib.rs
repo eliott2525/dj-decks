@@ -1,0 +1,569 @@
+//! Runs a deck in real time: the window on one side, the sound card on the other.
+//!
+//! It turns the moment of a press into output frames, hands the presses over without ever waiting, tells the window what
+//! the owner is hearing now, and counts what came too late. It knows no window and no sound card: a test can be both.
+//!
+//! The [`Player`] follows the rules for the code that makes sound in `engine/SPEC.md`: no memory reserved or freed, no
+//! lock, no system call, no panic. The clock it is given is the only exception.
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::todo)
+)]
+
+mod clock;
+mod delay;
+mod holes;
+mod shared;
+#[cfg(test)]
+mod tests;
+
+use crate::clock::ClockModel;
+use crate::delay::DelayTracker;
+use crate::holes::Holes;
+use crate::shared::{BlockEntry, HISTORY_RING_CAP, HistoryRing, LatestData, LatestSlot};
+use deck_core::{Deck, Frame, HEARD_MAX, Loaded, Press, Stamped, State, Status, frames_in};
+use rtrb::{Consumer, Producer, PushError, RingBuffer};
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+/// Capacity of the press queue from window to audio thread.
+const PRESS_QUEUE_CAP: usize = 256;
+
+/// Capacity of the queue that returns old tracks from audio thread to window for freeing.
+const RETURN_QUEUE_CAP: usize = 64;
+
+/// How far back `Remote` keeps block history, in nanoseconds (covers cards with up to 0.5 s delay with margin).
+const REMOTE_HISTORY_NS: u64 = 1_000_000_000;
+
+/// Upper bound on blocks kept in `Remote`'s local history (protects against pathological 1-frame blocks).
+const MAX_REMOTE_HISTORY: usize = 65_536;
+
+/// A moment on the computer's clock, in nanoseconds. Presses and the sound card use the same clock.
+pub type Nanos = u64;
+
+#[derive(Debug)]
+struct TimedPress {
+    press: Press,
+    when: Nanos,
+}
+
+#[derive(Debug)]
+struct HeldPress {
+    press: Press,
+    when: Nanos,
+    /// Preserved `(at, heard, render_time_of_at)` while retrying after a deck refused the press. Cleared on `set_rate`.
+    stamped: Option<(u64, u64, Nanos)>,
+}
+
+/// Puts a deck between the window and the sound card. The [`Remote`] stays with the window. The [`Player`] goes into the
+/// sound card's callback. They talk through queues that never wait.
+pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
+    let rate = rate.max(1);
+    let initial_status = deck.status();
+    let initial_latest =
+        LatestData { status: initial_status, late_blocks: 0, slowest: 0.0, late_presses: 0, delay: 0.0 };
+
+    let (press_tx, press_rx) = RingBuffer::new(PRESS_QUEUE_CAP);
+    let (returns_tx, returns_rx) = RingBuffer::new(RETURN_QUEUE_CAP);
+    let latest_slot = Arc::new(LatestSlot::new(initial_latest));
+    let history_ring = Arc::new(HistoryRing::new());
+
+    let remote = Remote {
+        press_tx,
+        returns_rx,
+        pending: VecDeque::new(),
+        latest_slot: Arc::clone(&latest_slot),
+        history_ring: Arc::clone(&history_ring),
+        last_latest_seq: 0,
+        last_history_id: 0,
+        latest: initial_latest,
+        history: VecDeque::new(),
+    };
+
+    let player = Player {
+        deck,
+        rate,
+        press_rx,
+        returns_tx,
+        latest_slot,
+        history_ring,
+        clock_model: ClockModel::new(rate),
+        delay_tracker: DelayTracker::new(rate),
+        held: None,
+        held_return: None,
+        min_frame: initial_status.frame,
+        last_stamped_at: None,
+        waiting_until_frame: None,
+        waiting_until_time: None,
+        holes: Holes::new(rate),
+        late_blocks: 0,
+        last_block_late: false,
+        slowest: 0.0,
+        late_presses: 0,
+    };
+
+    (remote, player)
+}
+
+/// The sound card's side: turns the times of presses into output frames, runs the deck and watches the clock.
+#[derive(Debug)]
+pub struct Player<D> {
+    deck: D,
+    rate: u32,
+    press_rx: Consumer<TimedPress>,
+    returns_tx: Producer<Loaded>,
+    latest_slot: Arc<LatestSlot>,
+    history_ring: Arc<HistoryRing>,
+    clock_model: ClockModel,
+    delay_tracker: DelayTracker,
+    held: Option<HeldPress>,
+    /// Safety slot so a track taken from the deck is never dropped inside `fill`.
+    held_return: Option<Loaded>,
+    min_frame: u64,
+    last_stamped_at: Option<u64>,
+    waiting_until_frame: Option<u64>,
+    waiting_until_time: Option<Nanos>,
+    holes: Holes,
+    late_blocks: u64,
+    last_block_late: bool,
+    slowest: f64,
+    late_presses: u64,
+}
+
+/// The window's side.
+#[derive(Debug)]
+pub struct Remote {
+    press_tx: Producer<TimedPress>,
+    returns_rx: Consumer<Loaded>,
+    pending: VecDeque<TimedPress>,
+    latest_slot: Arc<LatestSlot>,
+    history_ring: Arc<HistoryRing>,
+    last_latest_seq: u64,
+    last_history_id: u64,
+    latest: LatestData,
+    history: VecDeque<BlockEntry>,
+}
+
+/// What the window can show.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Report {
+    /// What the deck said after the newest block.
+    pub status: Status,
+    /// What was leaving the speaker at the moment asked for. Behind `status` by the delay of the sound card.
+    pub heard: Heard,
+    /// Blocks that were late: it took longer to make the block than it lasts, it was ready after the moment it had to
+    /// leave, or the card left it out because nothing was ready. Each hole counts once, also when two of these are true.
+    /// A block that was left out counts a few blocks later, when the card's times show that it wasn't an error.
+    /// A jump of more than 2 seconds is a sleep of the computer and counts nothing.
+    pub late_blocks: u64,
+    /// The slowest block so far, against the time it lasts. 1.0 is late.
+    pub slowest: f64,
+    /// Presses that arrived after the moment they should have taken effect.
+    pub late_presses: u64,
+    /// The time from a press to its effect in the speaker, in seconds, as it is now.
+    pub delay: f64,
+}
+
+/// What the owner hears, for the screen only: the deck itself knows the exact place for each press. Exact while the track
+/// plays on or stands still. In a block in which a press takes effect, a start rises or the track ends, it can be off by
+/// that block and the 2 ms of a start, because the deck says where it stands once for each block.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Heard {
+    pub state: State,
+    /// In track frames.
+    pub position: f64,
+    /// Which track it belongs to, as in [`Status::track`].
+    pub track: u64,
+}
+
+impl<D: Deck> Player<D> {
+    /// The sound card asks for the next `out.len()` frames.
+    ///
+    /// `clock` gives the time now. It is asked once at the beginning, and once at the end to know how long it took.
+    /// `leaves` is when the card says the first of these frames will leave the speaker. Cards can be wrong about it:
+    /// a time that is more than 10% of the block before away from what the blocks before it announced is not believed
+    /// until 4 blocks in a row agree with each other, and until then the old one goes on. A time before now, or more than
+    /// half a second ahead, never is. `None` when the card doesn't say. Then the sound is taken to leave one block after
+    /// it was asked for.
+    ///
+    /// Blocks can have any size, and change size at any time.
+    pub fn fill(&mut self, out: &mut [Frame], leaves: Option<Nanos>, clock: impl Fn() -> Nanos) {
+        let start = clock();
+        self.drain_returns();
+
+        if out.is_empty() {
+            if self.clock_model.is_initialized() {
+                let cur = self.deck.status().frame;
+                self.deliver_presses(start, cur, self.clock_model.is_holding_presses());
+                self.deck.render(out);
+                self.drain_returns();
+                if self.no_press_waiting_at(cur, start) {
+                    self.delay_tracker.adopt_target();
+                }
+            }
+            let _end = clock();
+            self.publish_latest(self.deck.status());
+            return;
+        }
+
+        let status_before = self.deck.status();
+        let cur = status_before.frame;
+        let len = out.len() as u64;
+        let step = self.clock_model.update(start, leaves, cur, len);
+        let seen = self.holes.block(start, leaves, len, self.last_block_late);
+
+        self.delay_tracker.update(
+            start,
+            len,
+            step.est_delay_ns,
+            step.raw_delay_ns,
+            step.trusted_reading,
+            step.off_start_now,
+        );
+
+        self.deliver_presses(start, cur, step.hold_presses);
+        self.deck.render(out);
+
+        let status_after = self.deck.status();
+        self.drain_returns();
+
+        if self.no_press_waiting_at(status_after.frame, start) {
+            self.delay_tracker.adopt_target();
+        }
+
+        let end = clock();
+        let took_ns = end.saturating_sub(start);
+        let block_dur_ns = len as f64 * 1e9 / f64::from(self.rate);
+        let share = took_ns as f64 / block_dur_ns;
+        if share > self.slowest {
+            self.slowest = share;
+        }
+        let took_too_long = u128::from(took_ns) * u128::from(self.rate) >= u128::from(len) * 1_000_000_000;
+        let ready_too_late = seen.leaves.is_some_and(|leaves| end > leaves);
+        let block_late = took_too_long || ready_too_late;
+        let added = u64::from(block_late).saturating_add(seen.left_out);
+        self.late_blocks = self.late_blocks.saturating_add(added);
+        self.last_block_late = block_late;
+
+        self.history_ring.push(BlockEntry {
+            leaves_start: step.leaves_start,
+            leaves_end: step.leaves_end,
+            start_state: status_before.state,
+            start_pos: status_before.position,
+            start_track: status_before.track,
+            end_state: status_after.state,
+            end_pos: status_after.position,
+            end_track: status_after.track,
+        });
+        self.publish_latest(status_after);
+    }
+
+    /// The sound card changed, or its rate. Never called during a block. Presses the deck still holds take effect
+    /// at once. Presses that are still on their way carry a time and not a frame, so they get their frame with the new card.
+    pub fn set_rate(&mut self, rate: u32) {
+        self.rate = rate.max(1);
+        self.deck.set_rate(self.rate);
+        self.drain_returns();
+        self.restart_clock();
+    }
+
+    /// The computer has slept, so the card's times from before and after don't belong together. The deck goes on from
+    /// where it was, and the sleep doesn't count as late. Never called during a block.
+    pub fn restart_clock(&mut self) {
+        if let Some(held) = &mut self.held {
+            held.stamped = None;
+        }
+        let status = self.deck.status();
+        self.min_frame = status.frame;
+        self.last_stamped_at = None;
+        self.waiting_until_frame = None;
+        self.waiting_until_time = None;
+        self.clock_model = ClockModel::new(self.rate);
+        self.delay_tracker = DelayTracker::new(self.rate);
+        self.holes = Holes::new(self.rate);
+        self.last_block_late = false;
+        self.publish_latest(status);
+    }
+
+    fn no_press_waiting_at(&self, cur: u64, when: Nanos) -> bool {
+        self.held.is_none()
+            && self.waiting_until_frame.is_none_or(|until| until < cur)
+            && self.waiting_until_time.is_none_or(|until| when >= until)
+    }
+
+    fn drain_returns(&mut self) {
+        if let Some(loaded) = self.held_return.take()
+            && let Err(PushError::Full(loaded)) = self.returns_tx.push(loaded)
+        {
+            self.held_return = Some(loaded);
+            return;
+        }
+        for _ in 0..RETURN_QUEUE_CAP {
+            if self.returns_tx.is_full() {
+                break;
+            }
+            let Some(loaded) = self.deck.take_back() else {
+                break;
+            };
+            if let Err(PushError::Full(loaded)) = self.returns_tx.push(loaded) {
+                self.held_return = Some(loaded);
+                break;
+            }
+        }
+    }
+
+    fn deliver_presses(&mut self, now: Nanos, cur: u64, hold_presses: bool) {
+        if let Some(held) = self.held.take() {
+            let (at, heard, render_time) = match held.stamped {
+                Some(triple) => triple,
+                None => {
+                    if hold_presses {
+                        self.held = Some(held);
+                        return;
+                    }
+                    self.stamp_when(held.when, now, cur)
+                }
+            };
+            match self.deck.press(Stamped { press: held.press, at, heard }) {
+                Ok(()) => self.record_accepted(at, cur, render_time),
+                Err(stamped) => {
+                    self.held = Some(HeldPress {
+                        press: stamped.press,
+                        when: held.when,
+                        stamped: Some((at, heard, render_time)),
+                    });
+                    return;
+                }
+            }
+        }
+
+        if hold_presses {
+            return;
+        }
+
+        for _ in 0..PRESS_QUEUE_CAP {
+            let Ok(item) = self.press_rx.pop() else {
+                break;
+            };
+            let (at, heard, render_time) = self.stamp_when(item.when, now, cur);
+            match self.deck.press(Stamped { press: item.press, at, heard }) {
+                Ok(()) => self.record_accepted(at, cur, render_time),
+                Err(stamped) => {
+                    self.held = Some(HeldPress {
+                        press: stamped.press,
+                        when: item.when,
+                        stamped: Some((at, heard, render_time)),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    fn stamp_when(&mut self, when: Nanos, now: Nanos, cur: u64) -> (u64, u64, Nanos) {
+        // A press already in the queue cannot legitimately come from the future.
+        let effective_when = when.min(now);
+
+        // Rule 2: a press waits from when it is made until its `at`, also while no block has seen it yet.
+        // Only adopt the delay in force at `effective_when` when no earlier press is waiting then.
+        if self.no_press_waiting_at(cur, effective_when) {
+            let delay_then = self.delay_tracker.delay_at(effective_when);
+            self.delay_tracker.set_active(delay_then);
+        }
+
+        let mapping = self.clock_model.map_when(effective_when, cur);
+        let delay_frames = self.delay_tracker.active_delay_frames();
+        let raw_at_f = mapping.raw_frame + delay_frames as f64;
+        // A press can never land further ahead than the fixed delay from `cur`, plus any already-waiting press.
+        let max_ahead = cur.saturating_add(delay_frames);
+
+        let mut at = clamp_frame(raw_at_f, self.min_frame).min(max_ahead);
+        if let Some(prev_at) = self.last_stamped_at
+            && at < prev_at
+        {
+            at = prev_at;
+        }
+
+        let max_heard_gap = frames_in(HEARD_MAX * 1000.0, self.rate);
+        let heard_raw = clamp_frame(mapping.raw_frame, self.min_frame);
+        let heard = heard_raw.max(at.saturating_sub(max_heard_gap)).min(at);
+        let render_time = mapping.render_time_of_frame(at);
+        (at, heard, render_time)
+    }
+
+    fn record_accepted(&mut self, at: u64, cur: u64, render_time: Nanos) {
+        if at < cur {
+            self.late_presses = self.late_presses.saturating_add(1);
+        }
+        self.last_stamped_at = Some(at);
+        let effective = at.max(cur);
+        self.waiting_until_frame = Some(self.waiting_until_frame.map_or(effective, |prev| prev.max(effective)));
+        self.waiting_until_time = Some(self.waiting_until_time.map_or(render_time, |prev| prev.max(render_time)));
+    }
+
+    fn publish_latest(&self, status: Status) {
+        self.latest_slot.store(LatestData {
+            status,
+            late_blocks: self.late_blocks,
+            slowest: self.slowest,
+            late_presses: self.late_presses,
+            delay: self.delay_tracker.active_delay_secs(),
+        });
+    }
+}
+
+impl Remote {
+    /// The owner pressed something at the moment `when`. Nothing is ever lost: when the queue is full, the press waits
+    /// here, in order, and goes with the next call of [`Remote::press`] or [`Remote::report`]. Both also free the tracks that
+    /// came back, so a window that isn't drawn doesn't keep them.
+    pub fn press(&mut self, press: Press, when: Nanos) {
+        self.free_returns();
+        self.flush_presses();
+        let item = TimedPress { press, when };
+        if self.pending.is_empty() {
+            if let Err(PushError::Full(item)) = self.press_tx.push(item) {
+                self.pending.push_back(item);
+            }
+        } else {
+            self.pending.push_back(item);
+        }
+    }
+
+    /// The newest report, for what is heard at the moment `now`. Also sends the presses that wait and frees the tracks
+    /// that came back, so the window calls it each time it draws.
+    pub fn report(&mut self, now: Nanos) -> Report {
+        self.free_returns();
+        self.flush_presses();
+        self.sync_from_player();
+
+        Report {
+            status: self.latest.status,
+            heard: self.heard_at(now),
+            late_blocks: self.latest.late_blocks,
+            slowest: self.latest.slowest,
+            late_presses: self.latest.late_presses,
+            delay: self.latest.delay,
+        }
+    }
+
+    fn free_returns(&mut self) {
+        while let Ok(loaded) = self.returns_rx.pop() {
+            drop(loaded);
+        }
+    }
+
+    fn flush_presses(&mut self) {
+        while let Some(item) = self.pending.pop_front() {
+            if let Err(PushError::Full(item)) = self.press_tx.push(item) {
+                self.pending.push_front(item);
+                break;
+            }
+        }
+    }
+
+    fn sync_from_player(&mut self) {
+        if let Some((seq, data)) = self.latest_slot.load_if_newer(self.last_latest_seq) {
+            self.last_latest_seq = seq;
+            self.latest = data;
+        }
+
+        let latest_id = self.history_ring.latest_id();
+        if latest_id > self.last_history_id {
+            let min_id = latest_id.saturating_sub(HISTORY_RING_CAP as u64 - 1).max(1);
+            let start_id = self.last_history_id.saturating_add(1).max(min_id);
+            if start_id > self.last_history_id.saturating_add(1) {
+                self.history.clear();
+            }
+            for id in start_id..=latest_id {
+                if let Some(entry) = self.history_ring.read(id) {
+                    self.push_history_entry(entry);
+                }
+            }
+            self.last_history_id = latest_id;
+        }
+    }
+
+    fn push_history_entry(&mut self, entry: BlockEntry) {
+        // Keep history strictly ordered in speaker time, dropping skipped old-card entries after `set_rate` or clock jumps.
+        while let Some(back) = self.history.back() {
+            if back.leaves_start >= entry.leaves_start {
+                self.history.pop_back();
+            } else {
+                break;
+            }
+        }
+        if let Some(back) = self.history.back_mut()
+            && back.leaves_end > entry.leaves_start
+        {
+            back.leaves_end = entry.leaves_start;
+        }
+        self.history.push_back(entry);
+
+        let cutoff = entry.leaves_end.saturating_sub(REMOTE_HISTORY_NS);
+        while self.history.len() > 2 {
+            let drop_front = self.history.get(1).is_some_and(|second| second.leaves_start <= cutoff)
+                || self.history.len() > MAX_REMOTE_HISTORY;
+            if drop_front {
+                self.history.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn heard_at(&self, now: Nanos) -> Heard {
+        let Some(first) = self.history.front() else {
+            return Heard {
+                state: self.latest.status.state,
+                position: self.latest.status.position,
+                track: self.latest.status.track,
+            };
+        };
+        if now < first.leaves_start {
+            return Heard { state: first.start_state, position: first.start_pos, track: first.start_track };
+        }
+        if let Some(last) = self.history.back()
+            && now >= last.leaves_end
+        {
+            return Heard { state: last.end_state, position: last.end_pos, track: last.end_track };
+        }
+
+        let idx = self.history.partition_point(|e| e.leaves_start <= now).saturating_sub(1);
+        let Some(entry) = self.history.get(idx) else {
+            return Heard::default();
+        };
+        if now >= entry.leaves_end {
+            return Heard { state: entry.end_state, position: entry.end_pos, track: entry.end_track };
+        }
+
+        let playing = matches!(entry.start_state, State::Playing | State::Previewing);
+        if !playing || now == entry.leaves_start {
+            return Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track };
+        }
+
+        // Only advance inside the block when the same track kept moving forward.
+        if entry.end_track == entry.start_track && entry.end_pos >= entry.start_pos {
+            let span = entry.leaves_end.saturating_sub(entry.leaves_start);
+            let frac = if span == 0 {
+                0.0
+            } else {
+                (now.saturating_sub(entry.leaves_start) as f64 / span as f64).clamp(0.0, 1.0)
+            };
+            let position = entry.start_pos + frac * (entry.end_pos - entry.start_pos);
+            Heard { state: entry.start_state, position, track: entry.start_track }
+        } else {
+            Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
+        }
+    }
+}
+
+fn clamp_frame(raw: f64, min_frame: u64) -> u64 {
+    if !raw.is_finite() || raw <= min_frame as f64 {
+        min_frame
+    } else if raw >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        raw.round() as u64
+    }
+}

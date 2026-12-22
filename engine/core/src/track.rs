@@ -11,6 +11,10 @@ pub const MAX_FRAMES: u64 = 1 << 30;
 /// A number in a track is never larger than this. Full volume is 1.0, and some files go a little over.
 pub const LOUDEST: f32 = 8.0;
 
+/// Anything quieter is silence: -400 dB, far below what any file or sound card can hold. A processor calculates very small
+/// numbers (below 1.2e-38) up to 40 times slower, and the end of a long fade-out in a 32-bit file is made of them.
+pub const QUIETEST: f32 = 1e-20;
+
 /// A track in memory. One [`TrackWriter`] fills it from start to end while the deck reads it.
 ///
 /// Reading never waits and never reserves memory. It can't be cloned: whoever holds the `Arc` holds the sound, so counting
@@ -170,7 +174,8 @@ impl std::error::Error for TooLong {}
 
 impl TrackWriter {
     /// Adds frames at the end. They become readable one [`CHUNK`] at a time.
-    /// Numbers that aren't finite become 0, and numbers over [`LOUDEST`] are limited. Everything else is kept bit for bit.
+    /// Numbers that aren't finite become 0, and so do numbers below [`QUIETEST`]. Numbers over [`LOUDEST`] are limited.
+    /// Everything else is kept bit for bit.
     pub fn push(&mut self, mut frames: &[Frame]) -> Result<(), TooLong> {
         while !frames.is_empty() {
             if self.track.decoded() + self.partial.len() as u64 >= MAX_FRAMES {
@@ -215,5 +220,6 @@ impl Drop for TrackWriter {
 
 /// Bad numbers stop here, so the code that makes sound never meets one.
 fn clean(frames: &[Frame]) -> Arc<[Frame]> {
-    frames.iter().map(|f| f.map(|n| if n.is_finite() { n.clamp(-LOUDEST, LOUDEST) } else { 0.0 })).collect()
+    let one = |n: f32| if n.is_finite() && n.abs() >= QUIETEST { n.clamp(-LOUDEST, LOUDEST) } else { 0.0 };
+    frames.iter().map(|f| f.map(one)).collect()
 }

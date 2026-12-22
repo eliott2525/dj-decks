@@ -43,20 +43,31 @@ impl Beats {
         &self.0
     }
 
-    /// The beat nearest to `place`, among those not after `end`. Exactly between two beats, to a
-    /// thousandth of a frame, the earlier one.
-    /// `None` when there is no such beat.
+    /// Where quantize puts a press made at `place`: on the nearest beat, if it is at most half a beat away and before
+    /// `end`, the length of the track. Beats from `end` on, to a thousandth of a frame, don't exist for this, also not to
+    /// know how long a beat is.
+    /// Exactly between two beats, to a thousandth of a frame, on the earlier one.
+    /// Outside the list, a beat is as long as the first or the last one. `None` when no beat is that close, or when
+    /// there are fewer than two.
     pub fn nearest(&self, place: f64, end: Option<u64>) -> Option<f64> {
-        let inside = match end {
-            Some(end) => self.0.get(..self.0.partition_point(|b| *b <= end as f64))?,
-            None => &self.0,
-        };
-        let after = inside.partition_point(|b| *b < place);
-        let next = inside.get(after).copied();
-        let previous = after.checked_sub(1).and_then(|i| inside.get(i)).copied();
-        match (previous, next) {
-            (Some(p), Some(n)) => Some(if (place - p) - (n - place) <= SAME { p } else { n }),
-            (one, other) => one.or(other),
+        let inside = self.0.partition_point(|b| end.is_none_or(|end| end as f64 - *b >= SAME));
+        let beats = self.0.get(..inside)?;
+        let at = |i: usize| beats.get(i).copied();
+        let after = beats.partition_point(|b| *b < place);
+        match (after.checked_sub(1).and_then(at), at(after)) {
+            (Some(previous), Some(next)) => {
+                Some(if (place - previous) - (next - place) <= SAME { previous } else { next })
+            }
+            (Some(last), None) => {
+                let gap = last - at(after.checked_sub(2)?)?;
+                (place - last <= gap / 2.0 + SAME).then_some(last)
+            }
+            (None, Some(first)) => {
+                let gap = at(1)? - first;
+                // Written so that a place that isn't a number has no beat.
+                (first - place <= gap / 2.0 + SAME).then_some(first)
+            }
+            (None, None) => None,
         }
     }
 }

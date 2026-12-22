@@ -5,7 +5,8 @@
 //! - [`Track`]: the list of numbers in memory, written by one thread and read by another;
 //! - [`Beats`]: where the beats are;
 //! - [`Press`] and [`Stamped`]: what the owner did, and when;
-//! - [`Deck`]: the thing that turns presses into sound, and [`Status`], what it tells the screen.
+//! - [`Deck`]: the thing that turns presses into sound, and [`Status`], what it tells the screen;
+//! - [`Engine`]: the real deck.
 //!
 //! Words used everywhere:
 //!
@@ -21,13 +22,18 @@
 
 mod beats;
 mod deck;
+mod engine;
+mod fade;
 mod press;
+mod sinc;
 mod track;
 
 pub use beats::Beats;
 pub use deck::{Deck, ROOM, State, Status};
+pub use engine::{Engine, START_MS, STOP_MS, frames_in};
+pub use fade::rise;
 pub use press::{HEARD_MAX, Loaded, Press, Stamped};
-pub use track::{CHUNK, LOUDEST, MAX_FRAMES, TooLong, Track, TrackWriter};
+pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};
 
 /// One number for the left speaker, one for the right. Full volume is 1.0.
 pub type Frame = [f32; 2];
