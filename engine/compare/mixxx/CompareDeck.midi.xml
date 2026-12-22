@@ -1,0 +1,52 @@
+<?xml version='1.0' encoding='utf-8'?>
+<MixxxControllerPreset mixxxVersion="2.4+" schemaVersion="1">
+    <info>
+        <name>CompareDeck</name>
+        <author>dj-decks</author>
+        <description>Virtual MIDI driver for automated loop recording tests.</description>
+    </info>
+    <controller id="CompareDeck">
+        <scriptfiles>
+            <file filename="CompareDeck-scripts.js" functionprefix="CompareDeck"/>
+        </scriptfiles>
+        <controls>
+            <control>
+                <group>[Channel1]</group>
+                <key>CompareDeck.onCommand</key>
+                <status>0xB0</status>
+                <midino>0x01</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>CompareDeck.onCommand</key>
+                <status>0xB0</status>
+                <midino>0x02</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>CompareDeck.onCommand</key>
+                <status>0xB0</status>
+                <midino>0x03</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>CompareDeck.onCommand</key>
+                <status>0xB0</status>
+                <midino>0x04</midino>
+                <options>
+                    <Script-Binding/>
+                </options>
+            </control>
+        </controls>
+        <outputs/>
+    </controller>
+</MixxxControllerPreset>
