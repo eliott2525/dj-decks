@@ -179,6 +179,46 @@ def rms_db(samples: list[float]) -> float:
     return 10.0 * math.log10(max(mean_sq, 1e-16))
 
 
+def k_weighted_lufs(left: list[float], right: list[float], rate: int = 44100) -> float:
+    """Measure integrated BS.1770 K-weighted loudness (LUFS) on 400 ms blocks (100 ms hop)."""
+    # Exact 44.1 kHz K-weighting biquad coefficients (matching loop_lab / BS.1770-4).
+    if rate != 44100:
+        left = resample_linear(left, rate, 44100)
+        right = resample_linear(right, rate, 44100)
+    stages = (
+        (1.53084123005, -2.65097999515, 1.16907907992, -1.66365511326, 0.71259542807),
+        (1.0, -2.0, 1.0, -1.98916967363, 0.98919903579),
+    )
+
+    def filter_ch(ch: list[float]) -> list[float]:
+        y = list(ch)
+        for b0, b1, b2, a1, a2 in stages:
+            u = 0.0
+            v = 0.0
+            for i, x in enumerate(y):
+                out = b0 * x + u
+                u = b1 * x - a1 * out + v
+                v = b2 * x - a2 * out
+                y[i] = out
+        return y
+
+    fl = filter_ch(left)
+    fr = filter_ch(right)
+    block = 17640  # 400 ms at 44.1 kHz
+    hop = 4410     # 100 ms at 44.1 kHz
+    n = min(len(fl), len(fr))
+    if n < block:
+        mean_p = (sum(x * x for x in fl) + sum(x * x for x in fr)) / max(1, n)
+        return -0.691 + 10.0 * math.log10(max(mean_p, 1e-16))
+    powers = []
+    for start in range(0, n - block + 1, hop):
+        pl = sum(fl[i] * fl[i] for i in range(start, start + block)) / block
+        pr = sum(fr[i] * fr[i] for i in range(start, start + block)) / block
+        powers.append(pl + pr)
+    mean_p = sum(powers) / len(powers)
+    return -0.691 + 10.0 * math.log10(max(mean_p, 1e-16))
+
+
 def biquad_highpass(samples: list[float], rate: int, cutoff_hz: float) -> list[float]:
     """Second-order Butterworth high-pass filter."""
     w0 = 2.0 * math.pi * cutoff_hz / rate
@@ -704,15 +744,15 @@ def analyze(
 
         clip_l = r_l_cmp[start_rec:end_rec]
         clip_r = r_r_cmp[start_rec:end_rec]
-        cur_rms = rms_db(clip_l + clip_r)
-        scale = 10.0 ** ((target_rms_db - cur_rms) / 20.0)
+        cur_lufs = k_weighted_lufs(clip_l, clip_r, o_rate)
+        scale = 10.0 ** ((target_rms_db - cur_lufs) / 20.0)
         # Check peak safety.
         peak = max(max(abs(x) for x in clip_l), max(abs(x) for x in clip_r), 1e-9)
         if peak * scale > 0.98:
             scale = 0.98 / peak
         clip_l = [x * scale for x in clip_l]
         clip_r = [x * scale for x in clip_r]
-        final_rms = rms_db(clip_l + clip_r)
+        final_lufs = k_weighted_lufs(clip_l, clip_r, o_rate)
 
         out_clip.parent.mkdir(parents=True, exist_ok=True)
         if out_clip.suffix.lower() == ".flac":
@@ -745,7 +785,8 @@ def analyze(
             "path": str(out_clip),
             "frames": len(clip_l),
             "duration_sec": len(clip_l) / o_rate,
-            "rms_db": final_rms,
+            "lufs": final_lufs,
+            "rms_db": rms_db(clip_l + clip_r),
             "bytes": out_clip.stat().st_size,
         }
 
@@ -760,12 +801,12 @@ def main() -> None:
     parser.add_argument("--name", default="unknown", help="Program name for report")
     parser.add_argument("--out-clip", type=Path, help="Optional normalized clip output (.flac or .wav)")
     parser.add_argument("--clip-laps", type=int, default=3, help="Number of laps to include in clip")
-    parser.add_argument("--target-rms-db", type=float, default=-18.0, help="Target RMS in dBFS for clip")
+    parser.add_argument("--target-lufs", "--target-rms-db", dest="target_lufs", type=float, default=-23.7, help="Target BS.1770 K-weighted loudness in LUFS for clip")
     parser.add_argument("--json", type=Path, help="Optional path to write full JSON report")
     args = parser.parse_args()
 
     meta = json.loads(args.meta.read_text()) if args.meta and args.meta.exists() else None
-    report = analyze(args.track, args.recording, meta, args.name, args.out_clip, args.clip_laps, args.target_rms_db)
+    report = analyze(args.track, args.recording, meta, args.name, args.out_clip, args.clip_laps, args.target_lufs)
 
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
@@ -803,7 +844,7 @@ def main() -> None:
     if "clip" in report:
         c = report["clip"]
         print(
-            f"Clip: {c['path']} ({c['duration_sec']:.3f} s, {c['rms_db']:.2f} dBFS RMS, "
+            f"Clip: {c['path']} ({c['duration_sec']:.3f} s, {c['lufs']:.2f} LUFS, "
             f"{c['bytes'] / 1024:.1f} KiB)"
         )
 
