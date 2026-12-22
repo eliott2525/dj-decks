@@ -45,6 +45,7 @@ fn slow_plan(presses: Vec<PressPlan>, frames: u64) -> Plan {
     Plan {
         rate: SLOW,
         wheel: Wheel::JOG,
+        blend: None,
         tracks: vec![track(0), track(5000)],
         presses,
         nudges: Vec::new(),
@@ -283,9 +284,20 @@ fn exit_during_the_blend_of_the_loop(make: Make) {
     let sheet = Sheet::new(200_000);
     let script = sheet.quantized(60_000).press(196, Press::LoopBeats(1.0)).press(24_096 - B / 2, Press::LoopExit);
     let recording = play(make, &script);
-    sheet.next_lap(&recording.sound, 24_096, 24_000, 0);
-    sheet.blends(&recording.sound, 24_096, B, 0, 24_000);
-    sheet.plays(&recording.sound, 24_096 + B, 24_000 + B, 30_000);
+    // The way back doesn't wait: a second blend multiplies the first one, and ends with it.
+    let at = 24_096 - B / 2;
+    for k in 0..B / 2 {
+        let rising = f64::from(blend_at((B / 2 + k) as usize, B as usize)[1]);
+        let new = rising * f64::from(blend_at(k as usize, SHORT as usize)[0]);
+        // The start of the loop hasn't come yet, and before frame 0 there is silence.
+        let one = |side: usize| f64::from(sheet.frames[(24_000 - B / 2 + k) as usize][side]) * (1.0 - new);
+        for (side, got) in recording.sound[(at + k) as usize].iter().enumerate() {
+            let (got, wanted) = (f64::from(*got), one(side));
+            assert!((got - wanted).abs() < 3e-6, "{k} frames after the Exit it is {got}, and should be {wanted}");
+        }
+    }
+    sheet.plays(&recording.sound, 24_096, 24_000, 30_000);
+    place_is(&recording, 24_097, 24_001.0);
     // After the blend the same press is late by nothing: the new lap is heard, and it plays on.
     let script = sheet.quantized(60_000).press(196, Press::LoopBeats(1.0)).press(24_096, Press::LoopExit);
     sheet.plays(&play(make, &script).sound, 24_096, 0, 30_000);

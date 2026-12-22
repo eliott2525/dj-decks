@@ -23,6 +23,7 @@ on_both_jump_decks! {
     a_key_has_the_limits_of_the_tempo,
     a_key_stays_over_a_pause_and_a_new_track,
     a_key_during_a_start_waits,
+    two_moves_at_one_frame_are_one,
     a_press_counts_what_was_heard_during_a_nudge,
     a_turn_is_a_distance_fast_or_slow,
     a_turn_backwards,
@@ -109,6 +110,21 @@ fn a_key_during_a_start_waits(make: Make) {
     assert_eq!(before(&recording, 90).speed, 1.0);
     place_is(&recording, 96, 0.0);
     place_is(&recording, 576, 480.0 + 24.0);
+}
+
+/// Rule 40, also with a pause or a start between the two.
+fn two_moves_at_one_frame_are_one(make: Make) {
+    let paused = playing(12_000).press(5096, Press::Play);
+    let moved = playing(12_000).press(5096, Press::Bend(0.1)).press(5096, Press::Play).press(5096, Press::Bend(0.0));
+    let (paused, moved) = (play(make, &paused), play(make, &moved));
+    for (n, (a, b)) in paused.sound.iter().zip(&moved.sound).enumerate() {
+        assert!((0..2).all(|side| (a[side] - b[side]).abs() < 1e-6), "output frame {n} is {b:?}, and should be {a:?}");
+    }
+    let script = playing(12_000).press(5096, Press::Play).press(7000, Press::Bend(0.1));
+    let script = script.press(8000, Press::Bend(0.05)).press(8000, Press::Play).press(8000, Press::Bend(-0.05));
+    let recording = play(make, &script);
+    // It starts at the last speed at once.
+    place_is(&recording, 9096, 5950.0);
 }
 
 fn a_press_counts_what_was_heard_during_a_nudge(make: Make) {
