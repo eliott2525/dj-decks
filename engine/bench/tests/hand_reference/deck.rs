@@ -56,6 +56,16 @@ pub enum Mistake {
     LastLineOnly,
     /// The deck is at the tempo again at once after a release (rule 59).
     ReleaseJumps,
+    /// The deck's own speed comes back in 10 ms, however fast the hand still is, and both add up (rule 59).
+    ReleaseAddsUp,
+    /// The second part of a release begins with the first one, and not when the hand's speed begins to go (rule 59).
+    SecondPartAtOnce,
+    /// A hand that is faster than the deck counts with more than the whole speed of the deck (rule 59).
+    MoreThanTheDeck,
+    /// Only a hand that moves forwards has a second part (rule 59).
+    OnlyForwards,
+    /// A touch forgets the second part, which then comes under the hand (rule 59).
+    SecondPartStays,
     /// Any release ends the touch that is on (rule 60).
     AnyRelease,
     /// A total is added to the one before (rule 55).
@@ -91,13 +101,18 @@ pub enum Mistake {
 }
 
 impl Mistake {
-    pub const ALL: [Mistake; 22] = [
+    pub const ALL: [Mistake; 27] = [
         Mistake::LastPlace,
         Mistake::TooEarly,
         Mistake::TouchGoesBack,
         Mistake::StopsAtOnce,
         Mistake::LastLineOnly,
         Mistake::ReleaseJumps,
+        Mistake::ReleaseAddsUp,
+        Mistake::SecondPartAtOnce,
+        Mistake::MoreThanTheDeck,
+        Mistake::OnlyForwards,
+        Mistake::SecondPartStays,
         Mistake::AnyRelease,
         Mistake::TotalsAddUp,
         Mistake::VolumeOfHandOnly,
@@ -129,6 +144,13 @@ pub enum Place {
     TouchDuringRelease,
     TouchBeforeTheHandRests,
     LetGoWhileMoving,
+    LetGoSlowerThanTheDeck,
+    LetGoFasterThanTheDeck,
+    LetGoBackwards,
+    LetGoWithItsPlaceOnly,
+    TouchBeforeTheSecondPart,
+    TouchDuringTheSecondPart,
+    TempoBeforeTheReleaseIsOver,
     TouchWaitingForDecoder,
     TouchInHole,
     TouchPastEnd,
@@ -164,7 +186,7 @@ pub enum Place {
 }
 
 impl Place {
-    pub const ALL: [Place; 41] = [
+    pub const ALL: [Place; 48] = [
         Place::TouchPlaying,
         Place::TouchPaused,
         Place::TouchWhileCueHeld,
@@ -174,6 +196,13 @@ impl Place {
         Place::TouchDuringRelease,
         Place::TouchBeforeTheHandRests,
         Place::LetGoWhileMoving,
+        Place::LetGoSlowerThanTheDeck,
+        Place::LetGoFasterThanTheDeck,
+        Place::LetGoBackwards,
+        Place::LetGoWithItsPlaceOnly,
+        Place::TouchBeforeTheSecondPart,
+        Place::TouchDuringTheSecondPart,
+        Place::TempoBeforeTheReleaseIsOver,
         Place::TouchWaitingForDecoder,
         Place::TouchInHole,
         Place::TouchPastEnd,
@@ -274,6 +303,65 @@ impl Change {
 
     fn is_over(&self, n: u64) -> bool {
         n >= self.at + self.over
+    }
+}
+
+/// The part of the deck's own speed that comes back while the hand's speed goes (rule 59): `change` along `core::soft`, from
+/// `at` on for `over` frames, both with their fraction.
+#[derive(Debug, Clone, Copy)]
+struct Second {
+    at: f64,
+    change: f64,
+    over: f64,
+    /// Another touch came at this frame, and takes this many to multiply it down to 0.
+    touched: Option<(u64, u64)>,
+}
+
+impl Second {
+    fn speed_at(&self, time: f64) -> f64 {
+        let since = time - self.at;
+        let there = match since {
+            _ if since < 0.0 => 0.0,
+            _ if since >= self.over => 1.0,
+            _ => soft(since / self.over),
+        };
+        let left =
+            self.touched.map_or(1.0, |(at, over)| 1.0 - soft(((time - at as f64) / over as f64).clamp(0.0, 1.0)));
+        self.change * there * left
+    }
+
+    fn speed(&self, n: u64) -> f64 {
+        self.speed_at(n as f64)
+    }
+
+    /// The surface under the speed. Between two corners it is a curve of at most the tenth degree, and six points give that
+    /// exactly (Gauss and Legendre).
+    fn gone(&self, n: u64) -> f64 {
+        const POINTS: [(f64, f64); 3] = [
+            (0.238_619_186_083_196_9, 0.467_913_934_572_691),
+            (0.661_209_386_466_264_5, 0.360_761_573_048_138_6),
+            (0.932_469_514_203_152, 0.171_324_492_379_170_35),
+        ];
+        let now = n as f64;
+        let touch = self.touched.map_or([now; 2], |(at, over)| [at as f64, (at + over) as f64]);
+        let mut corners =
+            [self.at, self.at + self.over, touch[0], touch[1], now].map(|time| time.max(self.at).min(now));
+        corners.sort_unstable_by(f64::total_cmp);
+        let piece = |two: &[f64]| {
+            let (middle, half) = ((two[0] + two[1]) / 2.0, (two[1] - two[0]) / 2.0);
+            let both = |away: f64| self.speed_at(middle - away * half) + self.speed_at(middle + away * half);
+            half * POINTS.iter().map(|(away, share)| share * both(*away)).sum::<f64>()
+        };
+        if now <= self.at { 0.0 } else { corners.windows(2).filter(|two| two[0] < two[1]).map(piece).sum() }
+    }
+
+    fn is_over(&self, n: u64) -> bool {
+        self.touched.map_or(n as f64 >= self.at + self.over, |(at, over)| n >= at + over)
+    }
+
+    /// The speed that is left when it is over.
+    fn goes_to(&self) -> f64 {
+        if self.touched.is_some() { 0.0 } else { self.change }
     }
 }
 
@@ -386,6 +474,8 @@ pub struct HandDeck {
     line: Line,
     /// The touches and releases that aren't over yet. While there is one, `line` is steady.
     changes: Vec<Change>,
+    /// The second parts of the releases that aren't over yet.
+    seconds: Vec<Second>,
     path: Path,
     way: f64,
     wheel: Wheel,
@@ -502,6 +592,7 @@ impl HandDeck {
             anchor: 0.0,
             line: Line::steady(0, 0.0),
             changes: Vec::with_capacity(TRACKS),
+            seconds: Vec::with_capacity(TRACKS),
             path: Path::new(0.0, 0.0, REPORTS),
             way: 0.0,
             wheel: Wheel::TRACKPAD,
@@ -609,12 +700,14 @@ impl HandDeck {
 
     /// The deck's own speed at output frame `n`, from now on. Rule 59: the changes add up.
     fn own_speed(&self, n: u64) -> f64 {
-        self.line.speed(n) + self.changes.iter().map(|change| change.speed(n)).sum::<f64>()
+        let first = self.changes.iter().map(|change| change.speed(n)).sum::<f64>();
+        self.line.speed(n) + first + self.seconds.iter().map(|second| second.speed(n)).sum::<f64>()
     }
 
     /// How far the deck has gone by itself since `anchor`, in output frames at normal speed.
     fn own_gone(&self, n: u64) -> f64 {
-        self.line.gone(n) + self.changes.iter().map(|change| change.gone(n)).sum::<f64>()
+        let first = self.changes.iter().map(|change| change.gone(n)).sum::<f64>();
+        self.line.gone(n) + first + self.seconds.iter().map(|second| second.gone(n)).sum::<f64>()
     }
 
     /// The own speed of the deck begins to go to `to`, along the curve of rule 59. What hasn't finished goes on.
@@ -652,6 +745,17 @@ impl HandDeck {
             }
             self.line = Line { gone: self.line.gone(now) + done.gone(now), ..Line::steady(now, speed) };
         }
+        while let Some(i) = self.seconds.iter().position(|second| second.is_over(now)) {
+            let done = self.seconds.remove(i);
+            let speed = self.line.to + done.goes_to();
+            let speed = if (speed - self.wanted()).abs() < 1e-12 { self.wanted() } else { speed };
+            self.line = Line { gone: self.line.gone(now) + done.gone(now), ..Line::steady(now, speed) };
+        }
+    }
+
+    /// Whether no touch or release is on its way any more (rule 59).
+    fn is_steady(&self) -> bool {
+        self.changes.is_empty() && self.seconds.is_empty()
     }
 
     /// Rule 57: how far the averaged path has gone at output frame `n`.
@@ -688,6 +792,7 @@ impl HandDeck {
         self.anchor = place;
         self.line = Line::steady(self.frame, speed);
         self.changes.clear();
+        self.seconds.clear();
         // Nothing that is left of a movement may be heard under the next touch.
         self.path.forget();
         self.way = self.path.last();
@@ -910,9 +1015,6 @@ impl HandDeck {
         }
         if self.following.is_some() {
             self.note(Place::LoopInUnderHand);
-            if self.state == State::Paused && !self.under_hand() {
-                self.doubt("Loop in on a paused deck that still moves after the release");
-            }
         }
         let place =
             if self.plays() || self.following.is_some() { self.heard_place(heard) } else { self.place(self.frame) };
@@ -984,6 +1086,10 @@ impl HandDeck {
             State::Paused if self.following.is_some() && self.paused_at_end() && !self.has(Mistake::PlaysAtEnd) => {}
             // That movement still sounds, so there is nothing to start. As at a release.
             State::Paused if self.following.is_some() => {
+                // Without a second part, each way to read the rules gives the same.
+                if self.path.speed_let_go(self.frame).0 != 0.0 {
+                    self.doubt("Play on a paused deck that still glides after the release");
+                }
                 self.state = State::Playing;
                 self.retarget();
             }
@@ -1080,15 +1186,18 @@ impl HandDeck {
         if self.following.is_some() {
             self.note(Place::TempoUnderHand);
         }
+        if self.plays() && !self.under_hand() && !self.seconds.is_empty() {
+            self.note(Place::TempoBeforeTheReleaseIsOver);
+        }
         if self.tempo_is_free() {
             self.turn_to_tempo();
         }
     }
 
     /// Whether a move of the tempo counts now. Rule 42: during a start it waits until that is over. Rule 65: under the
-    /// hand it waits for the release, and during the 10 ms of a release until they are over.
+    /// hand it waits for the release, and during a release until both of its parts are over.
     fn tempo_is_free(&self) -> bool {
-        self.plays() && !self.waits && self.frame >= self.full && !self.under_hand() && self.changes.is_empty()
+        self.plays() && !self.waits && self.frame >= self.full && !self.under_hand() && self.is_steady()
     }
 
     /// Rule 41.
@@ -1105,7 +1214,36 @@ impl HandDeck {
     fn retarget(&mut self) {
         let Some(Following { released: Some(_) }) = self.following else { return };
         let over = if self.has(Mistake::ReleaseJumps) { 1 } else { self.ms(RELEASE_MS) };
-        self.change_to(self.wanted(), over);
+        let (now, wanted) = (self.frame, self.wanted());
+        let (hand, rest) = self.path.speed_let_go(now);
+        let hand = hand * f64::from(self.rate);
+        // `w`: how fast the hand still is, as a part of the deck's own speed, forwards or backwards.
+        let still = match self.mistake {
+            _ if wanted == 0.0 => 0.0,
+            Some(Mistake::ReleaseAddsUp) => 0.0,
+            Some(Mistake::MoreThanTheDeck) => hand.abs() / wanted,
+            Some(Mistake::OnlyForwards) => (hand / wanted).clamp(0.0, 1.0),
+            _ => (hand.abs() / wanted).min(1.0),
+        };
+        self.change_to((1.0 - still) * wanted, over);
+        if still > 0.0 {
+            if self.path.glides_from_before(now) {
+                self.doubt("a release without a movement of its own, while an earlier one still glides");
+            }
+            let at = now as f64 + if self.has(Mistake::SecondPartAtOnce) { 0.0 } else { self.path.gap };
+            self.seconds.push(Second { at, change: still * wanted, over: rest, touched: None });
+            self.note_release(hand, wanted);
+        }
+    }
+
+    fn note_release(&mut self, hand: f64, wanted: f64) {
+        if hand < 0.0 {
+            self.note(Place::LetGoBackwards);
+        } else if hand < 0.9 * wanted {
+            self.note(Place::LetGoSlowerThanTheDeck);
+        } else if hand > 1.1 * wanted {
+            self.note(Place::LetGoFasterThanTheDeck);
+        }
     }
 
     fn load(&mut self, loaded: Loaded) {
@@ -1169,6 +1307,9 @@ impl HandDeck {
         let total = self.before + gone;
         if hand.on || !seen || self.has(Mistake::StopsAtOnce) {
             // Rule 57: a release without a report of its touch before it counts with its place only.
+            if !hand.on && self.plays() && total != self.path.last() {
+                self.note(Place::LetGoWithItsPlaceOnly);
+            }
             self.path.report(now, total);
         } else if self.has(Mistake::LastLineOnly) {
             self.path.let_go_after_last_report(now, total);
@@ -1205,6 +1346,10 @@ impl HandDeck {
         }
         if !self.changes.is_empty() {
             self.note(Place::TouchDuringRelease);
+        }
+        if let Some(second) = self.seconds.iter().find(|second| second.touched.is_none()) {
+            let begun = second.at < now as f64;
+            self.note(if begun { Place::TouchDuringTheSecondPart } else { Place::TouchBeforeTheSecondPart });
         }
         if self.path.runs_down(now) {
             self.note(Place::TouchBeforeTheHandRests);
@@ -1256,7 +1401,14 @@ impl HandDeck {
         }
         self.ended = None;
         self.following = Some(Following { released: None });
-        self.change_to(0.0, self.ms(TOUCH_MS));
+        let over = self.ms(TOUCH_MS);
+        if !self.has(Mistake::SecondPartStays) {
+            // Rule 59: what is there of a second part, or still comes, is multiplied down to 0.
+            for second in self.seconds.iter_mut().filter(|second| second.touched.is_none()) {
+                second.touched = Some((now, over));
+            }
+        }
+        self.change_to(0.0, over);
     }
 
     fn let_go(&mut self) {
@@ -1284,7 +1436,7 @@ impl HandDeck {
     /// Whether the track no longer follows the hand at output frame `now` (rules 57 and 59).
     fn rests(&self) -> bool {
         let let_go = self.following.is_some_and(|following| following.released.is_some());
-        let_go && self.changes.is_empty() && self.path.rests(self.frame)
+        let_go && self.is_steady() && self.path.rests(self.frame)
     }
 
     /// What happens by itself, before output frame `frame`.
@@ -1742,7 +1894,8 @@ impl Deck for HandDeck {
         self.slack = 2.0;
         // How far a deck goes by itself while a touch or a release is on its way, at most.
         let change = 0.6 * TOUCH_MS / 1000.0 * (1.0 + TEMPO_MAX) * self.file();
-        self.slack += change * self.changes.len() as f64;
+        let second = (1.0 + TEMPO_MAX) * (self.path.gap + self.path.rest) / f64::from(self.rate) * self.file();
+        self.slack += change * self.changes.len() as f64 + second * self.seconds.len() as f64;
         // What waits takes effect in the order of `at`, and at the same frame presses are done first (rule 55).
         loop {
             let hand = self.reports.front().map(|hand| hand.at);
@@ -1761,6 +1914,8 @@ impl Deck for HandDeck {
                 self.moved_while_waiting += (self.path.last() - before).abs();
                 if !next.on {
                     self.slack += self.moved_while_waiting * (1.0 + longer / gap) * self.file();
+                    // So it is open too how much of the deck's own speed comes back later.
+                    self.slack += if self.moved_while_waiting > 0.0 { second } else { 0.0 };
                 }
             } else {
                 break;
@@ -1778,6 +1933,11 @@ impl Deck for HandDeck {
         for change in &mut self.changes {
             let gone = frames(now - change.at);
             *change = Change { at: now.saturating_sub(gone), over: frames(change.over).max(1), ..*change };
+        }
+        for second in &mut self.seconds {
+            let touched = second.touched.map(|(at, over)| (now.saturating_sub(frames(now - at)), frames(over).max(1)));
+            let at = now as f64 + (second.at - now as f64) * ratio;
+            *second = Second { at, over: second.over * ratio, touched, ..*second };
         }
         self.path.other_rate(now, ratio);
         self.rate = rate;

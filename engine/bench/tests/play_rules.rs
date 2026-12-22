@@ -71,6 +71,9 @@ on_both_decks! {
     rule_13_play_starts_and_pauses,
     rule_13_play_does_nothing_at_the_end_or_without_a_track,
     rule_13_play_just_after_the_end_pauses_where_the_owner_heard_it,
+    rule_13_the_end_was_heard_when_the_position_reached_it_also_after_a_hole,
+    rule_13_a_start_past_an_end_that_is_not_known_yet_was_never_heard,
+    rule_13_the_end_was_heard_when_the_position_reached_it_also_with_a_loop_on,
     rule_14_play_while_cue_is_held_changes_nothing_in_the_sound,
     rule_14_the_order_decides_even_on_the_same_frame,
     rule_15_cue_while_playing_goes_back_to_the_cue_point_and_stays_there,
@@ -489,6 +492,65 @@ fn rule_13_play_just_after_the_end_pauses_where_the_owner_heard_it(make: Make) {
         silent(&played.sound, 3088, 4000);
         stands(&played, at + 1, State::Paused, position as f64);
         plays_exactly(&played.sound, 4000 + S, &track, position, 3000 - position.max(1100));
+    }
+}
+
+fn rule_13_the_end_was_heard_when_the_position_reached_it_also_after_a_hole(make: Make) {
+    // The last of 16,385 frames isn't decoded in time, so the sound falls from 16,031 on (see `RUNS_OUT`). The position goes
+    // on and reaches the end at 88 + 16,385 = 16,473. Large blocks look at the decoder only after that.
+    let track = soft_low_notes(R, 16_385, 0);
+    for size in [1, 512, 2206] {
+        for ready in [15_954, 17_500] {
+            for (heard, position) in [(16_100, 16_012.0), (16_472, 16_384.0), (16_473, 16_385.0), (17_000, 16_385.0)] {
+                let (mut feed, shared) = Feed::new(R, track.clone(), &[(0, CHUNK), (ready, 16_385)], true);
+                let script = Script::new(19_000)
+                    .press(0, load_track(shared, Beats::default()))
+                    .press(0, Press::Play)
+                    .press_heard(18_141, heard, Press::Play);
+                let played = run_with(&mut *make(R), &script, &Blocks::Same(size), &mut |n| feed.before(n));
+                let last = played.blocks.last().map(|block| (block.status.state, block.status.position));
+                assert_eq!(last, Some((State::Paused, position)), "blocks of {size}, ready at {ready}, heard {heard}");
+            }
+        }
+    }
+}
+
+fn rule_13_a_start_past_an_end_that_is_not_known_yet_was_never_heard(make: Make) {
+    // As above, but a pause in the hole at 17,000 stands at 16,912, and the next start waits there. Then the length becomes
+    // known, and the position is the end. Nothing was heard since, so there is nothing to pause.
+    let track = soft_low_notes(R, 16_385, 0);
+    for size in [1, 512, 2206] {
+        for heard in [16_990, 17_000, 18_000, 20_290] {
+            let (mut feed, shared) = Feed::new(R, track.clone(), &[(0, CHUNK), (18_500, 16_385)], true);
+            let script = Script::new(22_000)
+                .press(0, load_track(shared, Beats::default()))
+                .press(0, Press::Play)
+                .press(17_000, Press::Play)
+                .press(17_000, Press::Play)
+                .press_heard(21_000, heard, Press::Play);
+            let played = run_with(&mut *make(R), &script, &Blocks::Same(size), &mut |n| feed.before(n));
+            let last = played.blocks.last().map(|block| (block.status.state, block.status.position));
+            assert_eq!(last, Some((State::Paused, 16_385.0)), "blocks of {size}, heard {heard}");
+        }
+    }
+}
+
+fn rule_13_the_end_was_heard_when_the_position_reached_it_also_with_a_loop_on(make: Make) {
+    // The loop goes from 0 to the beat at 17,600. The track has only 16,385 frames, but nobody knows that yet, so the position
+    // goes on past them. It reaches the end at 88 + 16,385 = 16,473. At 17,000 the length becomes known and Exit ends the
+    // loop, both at the same frame, so the deck pauses at the end.
+    let track = soft_low_notes(R, 16_385, 0);
+    for (heard, position) in [(16_472, 16_384.0), (16_473, 16_385.0), (16_900, 16_385.0)] {
+        let script = Script::new(17_100)
+            .press(0, Press::Quantize(true))
+            .press(0, Press::LoopIn)
+            .press(0, Press::Play)
+            .press(10_000, Press::LoopOut)
+            .press(17_000, Press::LoopExit)
+            .press_heard(17_000, heard, Press::Play);
+        let played = play_fed(make, &track, &[0.0, 17_600.0], &[(0, CHUNK), (17_000, 16_385)], true, script);
+        let status = before(&played, 17_001);
+        assert_eq!((status.state, status.position), (State::Paused, position), "heard {heard}");
     }
 }
 

@@ -16,7 +16,7 @@ Every test sound is a formula, so we can write it **directly at the new tempo**:
 
 `cargo run --release -p deck-bench --example key_lock_exam -- --seed N` (add `--only NAME`, `--small`, `--skip-time`, `--at-most N`, `--cases NAME` or `--check`)
 
-GitHub runs a small version of it on every change of the engine, and fails when our machine gets worse than 8.7 points: `--seed 11 --small --only own --skip-time --at-most 8.7`. It has 6.6 today. A small score isn't on the same scale as a full one.
+GitHub runs a small version of it on every change of the engine, and fails when our machine gets worse than 8.7 points: `--seed 11 --small --only own --skip-time --at-most 8.7`. It has 6.3 today. A small score isn't on the same scale as a full one.
 
 **To add a machine,** make a crate that implements `deck_core::Stretch`, and name it in `bench/Cargo.toml`. Then add one line to `PLAYERS` in `bench/examples/key_lock_exam.rs`.
 
