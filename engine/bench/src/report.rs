@@ -72,6 +72,7 @@ struct Fixtures {
 
     note_track: Arc<Track>,
     note_script: Script,
+    note_jumps: Vec<(u64, u64)>,
 
     time_track: Arc<Track>,
     time_jumps: Vec<(u64, u64)>,
@@ -140,6 +141,8 @@ impl Fixtures {
         let note_frames = tracks::note(RATE, (r * 3) as usize, 440.0, 1.0);
         let note_track = Track::from_frames(RATE, &note_frames);
         let note_script = Script::new(r * 2);
+        // Exactly 66 turns of the note, so a right jump changes nothing at all in the sound.
+        let note_jumps = vec![(r, r - 3 * r / 20)];
 
         let time_track = low_track.clone();
         let time_jumps = low_jumps.clone();
@@ -160,6 +163,7 @@ impl Fixtures {
             kick_expected,
             note_track,
             note_script,
+            note_jumps,
             time_track,
             time_jumps,
             time_script,
@@ -206,6 +210,7 @@ fn max_position_error(rec: &crate::run::Recording) -> Option<f64> {
         if !block.status.position.is_finite() {
             return Some(f64::INFINITY);
         }
+        let sounds = matches!(block.status.state, State::Playing | State::Previewing);
         let end = block.from + block.frames as u64;
         let clock_err = end.abs_diff(block.status.frame) as f64;
         let end = end as usize;
@@ -217,7 +222,9 @@ fn max_position_error(rec: &crate::run::Recording) -> Option<f64> {
             && end < r.out + r.frames
         {
             let heard = (r.place + (end - r.out) as u64) as f64;
-            let err = (block.status.position - heard).abs().max(clock_err);
+            let said = (block.status.position - heard).abs().max(clock_err);
+            // Any place is wrong for a deck that says it is silent.
+            let err = if sounds { said } else { f64::INFINITY };
             max_err = Some(max_err.map_or(err, |m| m.max(err)));
         }
     }
@@ -225,6 +232,9 @@ fn max_position_error(rec: &crate::run::Recording) -> Option<f64> {
 }
 
 /// Measures any deck made from `(track, rate, jumps)` against every target of `engine/SPEC.md`.
+/// The deck must do what a right [`Pretend`] does: play from output frame 0, without a rise, and end each blend at the
+/// jump. A deck that is started by a press, or blends after a jump that nobody could know in advance, needs a script and
+/// limits of its own.
 /// When `skip_time` is true, `Slow` and `First` are omitted.
 pub fn measure_deck<F>(skip_time: bool, make: F) -> Vec<Measurement>
 where
@@ -266,7 +276,13 @@ where
     let note_rec = run(note_deck.as_mut(), &f.note_script, &blocks);
     let pitch_cents = measure::pitch(&note_rec.sound, RATE).map(|hz| measure::cents(hz, 440.0).abs());
     let pitch_ok = pitch_cents.is_some_and(|c| c < SPEED_LIMIT_CENTS);
-    let noise_db = measure::noise(&note_rec.sound, RATE);
+    // The second time with a jump: a blend that loses or adds something is noise too, and nothing else would show it.
+    let mut jump_deck = make(f.note_track.clone(), RATE, &f.note_jumps);
+    let jump_rec = run(jump_deck.as_mut(), &f.note_script, &blocks);
+    let noise_db = match (measure::noise(&note_rec.sound, RATE), measure::noise(&jump_rec.sound, RATE)) {
+        (Some(without), Some(with)) => Some(without.max(with)),
+        _ => None,
+    };
     let noise_ok = noise_db.is_some_and(|db| !db.is_nan() && db < NOISE_LIMIT_DB);
 
     let mut out = vec![
@@ -411,8 +427,12 @@ pub fn run_self_check(skip_time: bool) -> Vec<Row> {
     let cases = [
         Case { name: "right", expected_failures: &[], make: make_none },
         Case { name: "click", expected_failures: &["Click"], make: make_click },
-        Case { name: "0.5ms late", expected_failures: &["Exact", "Beat"], make: make_late },
-        Case { name: "3 cents", expected_failures: &["Exact", "Beat", "Shape", "Pitch", "Pos"], make: make_pitch },
+        Case { name: "0.5ms late", expected_failures: &["Exact", "Beat", "Noise"], make: make_late },
+        Case {
+            name: "3 cents",
+            expected_failures: &["Exact", "Beat", "Shape", "Pitch", "Noise", "Pos"],
+            make: make_pitch,
+        },
         Case { name: "slow", expected_failures: &["Slow"], make: make_slow },
         Case { name: "swapped", expected_failures: &["Exact", "Beat", "Level", "Shape", "Pos"], make: make_swapped },
         Case { name: "one side", expected_failures: &["Exact", "Level", "Pos"], make: make_one_side },

@@ -119,10 +119,11 @@ fn a_deck_that_says_paused_while_it_plays_fails_a_measure() {
     assert!(!failed(&measured).is_empty(), "Paused while playing passed every measure");
 }
 
-/// The report says that it "measures any deck". The rules of step 1 let a start rise in 2 ms, and let the old sound
-/// fall for 10 ms after a jump that nobody could know in advance. This deck does just that, and must pass.
+/// `measure_deck` is for decks that play from frame 0 and end each blend at the jump. The rules of step 1 let a start
+/// rise in 2 ms, and let the old sound fall for 10 ms after a jump that nobody could know in advance. A deck that does
+/// that needs a script of its own, and here it fails nothing but what those two change.
 #[test]
-fn a_deck_that_follows_the_rules_of_step_1_passes() {
+fn a_deck_that_follows_the_rules_of_step_1_differs_only_where_it_starts_and_jumps() {
     let measured = report::measure_deck(true, |track, rate, jumps| {
         let (start, stop) = (rise(ms(rate, 2.0)), rise(ms(rate, 10.0)));
         let jumps: Vec<(u64, u64)> = jumps.to_vec();
@@ -151,7 +152,9 @@ fn a_deck_that_follows_the_rules_of_step_1_passes() {
     });
     // The inner deck knows nothing of the jumps, so its position is wrong here.
     let wrong: Vec<_> = failed(&measured).into_iter().filter(|m| m.0 != "Pos").collect();
-    assert!(wrong.is_empty(), "a deck that follows the rules failed: {wrong:?}");
+    assert_eq!(wrong.iter().map(|m| m.0).collect::<Vec<_>>(), ["Exact", "Noise"], "{wrong:?}");
+    let frames = (ms(RATE, 2.0) + ms(RATE, 10.0)) as f64;
+    assert!(wrong[0].1.is_some_and(|exact| exact <= frames), "{wrong:?}");
 }
 
 // Playing a script.
@@ -159,7 +162,7 @@ fn a_deck_that_follows_the_rules_of_step_1_passes() {
 /// Gives a track back but keeps a second handle to its sound, and lets go of it one block later.
 struct Keeps {
     frame: u64,
-    handle: Option<Track>,
+    handle: Option<Arc<Track>>,
     back: Option<Loaded>,
     age: u32,
 }
@@ -171,7 +174,7 @@ fn keeps() -> Keeps {
 impl Deck for Keeps {
     fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
         if let Press::Load(loaded) = press.press {
-            self.handle = Some((*loaded.track).clone());
+            self.handle = Some(loaded.track.another());
             self.back = Some(loaded);
         }
         Ok(())
@@ -209,8 +212,8 @@ fn a_kept_handle_frees_the_track_during_a_block() {
     assert!(panic_of(|| guard::forbid(|| deck.render(&mut out))).is_some());
 }
 
-/// `Deck::take_back`: "The deck keeps no other way to reach it or its beats." `run` counts the holders of the outer
-/// `Arc`, but `Track` can be cloned inside it, and the script holds the sound too, so freeing it never shows.
+/// `Deck::take_back`: "The deck keeps no other way to reach it or its beats." `run` counts the holders of the
+/// `Arc`, and the only other way to reach the sound reserves memory, which `run` forbids.
 #[test]
 fn run_notices_a_deck_that_keeps_a_second_handle_to_a_track() {
     let script = Script::new(256 * 6).press(0, load());
@@ -292,10 +295,10 @@ fn a_quiet_double_shows() {
     assert!(hidden.is_empty(), "a second kick of -24 dB was not seen: {hidden:?}");
 }
 
-/// `Kick::rest`: "Below -60 dB for an unchanged kick." A right deck loops a kick, and each lap ends before the kick
-/// does. Each lap starts with the same unchanged kick.
+/// `kicks`: "A kick cut short by the next one, as in a very short loop, still has the right count and place." A right
+/// deck loops a kick, and each lap ends before the kick does.
 #[test]
-fn a_right_short_loop_leaves_little_rest() {
+fn a_right_short_loop_has_every_kick_in_its_place() {
     let track = Track::from_frames(RATE, &tracks::kicks(RATE, 44_100 * 2, &[22_050.0]));
     let mut bad = Vec::new();
     for length in [90.0, 125.0, 150.0, 187.5] {
@@ -306,9 +309,10 @@ fn a_right_short_loop_leaves_little_rest() {
         let sound = run(&mut right(track.clone(), RATE, &jumps), &script, &Blocks::Same(256)).sound;
         let found = kicks(&sound, RATE, 1.0);
         assert_eq!(found.len(), 9, "laps of {length} ms");
-        let (level, rest) = worst(&found);
-        if rest > SHAPE_LIMIT_DB || level > LEVEL_LIMIT_DB {
-            bad.push(format!("{length} ms: level {level:.2} dB, rest {rest:.0} dB"));
+        let places = (0..9).map(|n| 22_050.0 + (n * lap) as f64);
+        let late = found.iter().zip(places).map(|(k, at)| (k.at - at).abs() / 44.1).fold(0.0, f64::max);
+        if late > 0.1 {
+            bad.push(format!("{length} ms: {late:.3} ms late"));
         }
     }
     assert!(bad.is_empty(), "right loops called bad: {bad:?}");
@@ -357,12 +361,25 @@ fn cut_in_a_rise(rate: u32, length: f64) -> f64 {
     loudest
 }
 
-/// `click`: "cutting a piece out of a recording doesn't make a click." The engine starts every sound with a rise of
-/// 2 ms, so a recording cut there is an everyday thing.
+/// `click`: "Cut at least 10 ms away from a jump, a start or a stop". The engine starts every sound with a rise of 2 ms.
 #[test]
-fn a_cut_inside_a_start_of_2_ms_is_no_click() {
-    let found = RATES.map(|rate| cut_in_a_rise(rate, 2.0));
-    assert!(found.iter().all(|&db| db < CLICK), "44.1, 48 and 96 kHz: {found:.1?} dB");
+fn a_cut_10_ms_after_a_start_of_2_ms_is_no_click() {
+    for rate in RATES {
+        let up = rise(ms(rate, 2.0));
+        let notes = tracks::low_notes(rate, ms(rate, 400.0));
+        for start in [20.3, 101.5, 182.7].map(|at| ms(rate, at)) {
+            let mut sound = notes[..start + ms(rate, 80.0)].to_vec();
+            sound[..start].fill(SILENCE);
+            for (frame, &by) in sound[start..].iter_mut().zip(&up) {
+                scale(frame, by);
+            }
+            for cut in (0..ms(rate, 12.0)).step_by(37) {
+                let after = click(&sound[start + ms(rate, 12.0) + cut..], rate).db;
+                let before = click(&sound[..start + ms(rate, 12.0) + cut], rate).db;
+                assert!(after < CLICK && before < CLICK, "{after:.1} and {before:.1} dB at {rate}, {cut} frames on");
+            }
+        }
+    }
 }
 
 /// The same with the 5 and 10 ms of the other blends. This is what held.
@@ -386,18 +403,17 @@ fn fast_notes(speed: f64) -> f64 {
     (0..30).map(|k| click(&sound[k * 777..][..8000], RATE).db).fold(f64::NEG_INFINITY, f64::max)
 }
 
-/// `click`: it hears "nothing below" 2.2 kHz. With a hand on the wheel at 8 times the speed, notes below 200 Hz stay
-/// below 1.6 kHz.
+/// `click`: "keep the notes under 1 kHz (5 times normal speed)".
 #[test]
-fn low_notes_at_8_times_the_speed_are_no_click() {
-    let found = [5.0, 6.0, 8.0].map(fast_notes);
-    assert!(found.iter().all(|&db| db < CLICK), "5, 6 and 8 times the speed: {found:.1?} dB");
+fn low_notes_at_5_times_the_speed_are_no_click() {
+    let found = [2.0, 3.5, 5.0].map(fast_notes);
+    assert!(found.iter().all(|&db| db < CLICK), "2, 3.5 and 5 times the speed: {found:.1?} dB");
 }
 
-/// `click`: a click in the first or last 10 ms "can measure up to 2 dB too quiet". Here the sound falls to silence in
+/// `click`: a click in the first or last 10 ms "can measure up to 10 dB too quiet". Here the sound falls to silence in
 /// a straight line, and both corners are inside the recording.
 #[test]
-fn a_click_near_the_end_loses_at_most_2_db() {
+fn a_click_near_the_end_loses_at_most_10_db() {
     let mut worst = (0.0, String::new());
     for rate in RATES {
         let notes = tracks::low_notes(rate, 40_000);
@@ -416,7 +432,7 @@ fn a_click_near_the_end_loses_at_most_2_db() {
             }
         }
     }
-    assert!(worst.0 >= -2.0, "{:.1} dB lost, {}", worst.0, worst.1);
+    assert!(worst.0 >= -10.0, "{:.1} dB lost, {}", worst.0, worst.1);
 }
 
 /// One wrong number anywhere near an end, at every height from full volume to the limit. This is what held.

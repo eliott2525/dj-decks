@@ -24,8 +24,9 @@ pub struct Kick {
     /// differ, it is the side furthest from 0. A kick on one side only counts against the whole kick, so it is about
     /// 3 dB down.
     pub db: f64,
-    /// The level of what is left around the kick (from 5 ms before it to 80 ms after) once all found
-    /// kicks are taken away, against the kick itself, in dB. Below -60 dB for an unchanged kick.
+    /// What is left once all found kicks are taken away, against the kick itself, in dB. Below -60 dB for an unchanged
+    /// kick. It looks from 5 ms before the kick to 5 ms before the next one, and at least until 80 ms after it. The first
+    /// kick also counts what comes before it, and the last what comes after, so nothing in the sound can hide.
     pub rest: f64,
 }
 
@@ -925,21 +926,23 @@ fn find_channel_kicks(signal: &[f64], tmpl: &ChannelTemplate) -> Vec<(f64, f64)>
     kicks
 }
 
-/// Computes `Kick::rest` in dB for the window `[at - 5 ms, at + 80 ms]` around a kick,
-/// against the energy of that kick itself inside the same window.
+/// A kick on one side: where it starts, and how loud it is.
+type Side = (f64, f64);
+
+/// Computes `Kick::rest` in dB for the window `from..until` around a kick, in frames, against the energy of that kick
+/// itself inside the same window.
 fn rest_db(
     res_l: &[f64],
     res_r: &[f64],
     tmpl_l: &ChannelTemplate,
     tmpl_r: &ChannelTemplate,
-    at: f64,
-    left_kick: Option<(f64, f64)>,
-    right_kick: Option<(f64, f64)>,
+    (from, until): (f64, f64),
+    left_kick: Option<Side>,
+    right_kick: Option<Side>,
 ) -> f64 {
     let n = res_l.len();
-    let rate_f = f64::from(tmpl_l.rate);
-    let w0 = (at - 0.005 * rate_f).round().max(0.0) as usize;
-    let w1 = (at + 0.080 * rate_f).round().clamp(0.0, n as f64) as usize;
+    let w0 = from.round().max(0.0) as usize;
+    let w1 = until.round().clamp(0.0, n as f64) as usize;
     if w0 >= w1 {
         return f64::NEG_INFINITY;
     }
@@ -1020,7 +1023,8 @@ pub fn kicks(sound: &[Frame], rate: u32, speed: f64) -> Vec<Kick> {
 
     let mut used_l = vec![false; found_l.len()];
     let mut used_r = vec![false; found_r.len()];
-    let mut out: Vec<Kick> = Vec::new();
+    // Each kick with what was found on its left and on its right: where, and how loud.
+    let mut out: Vec<(Kick, Option<Side>, Option<Side>)> = Vec::new();
     let total_e = tmpl_l.energy + tmpl_r.energy;
 
     for &(_, li, ri) in &pairs {
@@ -1029,37 +1033,37 @@ pub fn kicks(sound: &[Frame], rate: u32, speed: f64) -> Vec<Kick> {
         }
         used_l[li] = true;
         used_r[ri] = true;
-        let (at_l, amp_l) = found_l[li];
-        let (at_r, amp_r) = found_r[ri];
-        let at = at_l.midpoint(at_r);
+        let ((at_l, amp_l), (at_r, amp_r)) = (found_l[li], found_r[ri]);
         let (db_l, db_r) = (20.0 * amp_l.log10(), 20.0 * amp_r.log10());
         let db = if db_l.abs() > db_r.abs() { db_l } else { db_r };
-        let rest = rest_db(&res_l, &res_r, &tmpl_l, &tmpl_r, at, Some((at_l, amp_l)), Some((at_r, amp_r)));
-        out.push(Kick { at, apart: (at_l - at_r).abs(), db, rest });
+        let kick = Kick { at: at_l.midpoint(at_r), apart: (at_l - at_r).abs(), db, rest: 0.0 };
+        out.push((kick, Some(found_l[li]), Some(found_r[ri])));
     }
 
-    // Unpaired left kicks: right side had no matching kick within 0.02 ms, so stereo level drops.
-    for (li, &(at_l, amp_l)) in found_l.iter().enumerate() {
-        if used_l[li] {
-            continue;
-        }
-        let stereo_amp = (tmpl_l.energy * amp_l * amp_l / total_e).sqrt();
-        let rest = rest_db(&res_l, &res_r, &tmpl_l, &tmpl_r, at_l, Some((at_l, amp_l)), None);
-        out.push(Kick { at: at_l, apart: 0.0, db: 20.0 * stereo_amp.log10(), rest });
+    // A kick without a partner within 0.02 ms: the other side is missing, so the level of the whole kick drops.
+    let alone = |at: f64, amp: f64, energy: f64| {
+        let db = 10.0 * (energy * amp * amp / total_e).log10();
+        Kick { at, apart: 0.0, db, rest: 0.0 }
+    };
+    for (&(at, amp), _) in found_l.iter().zip(&used_l).filter(|(_, used)| !**used) {
+        out.push((alone(at, amp, tmpl_l.energy), Some((at, amp)), None));
     }
-
-    // Unpaired right kicks.
-    for (ri, &(at_r, amp_r)) in found_r.iter().enumerate() {
-        if used_r[ri] {
-            continue;
-        }
-        let stereo_amp = (tmpl_r.energy * amp_r * amp_r / total_e).sqrt();
-        let rest = rest_db(&res_l, &res_r, &tmpl_l, &tmpl_r, at_r, None, Some((at_r, amp_r)));
-        out.push(Kick { at: at_r, apart: 0.0, db: 20.0 * stereo_amp.log10(), rest });
+    for (&(at, amp), _) in found_r.iter().zip(&used_r).filter(|(_, used)| !**used) {
+        out.push((alone(at, amp, tmpl_r.energy), None, Some((at, amp))));
     }
+    out.sort_by(|a, b| a.0.at.total_cmp(&b.0.at));
 
-    out.sort_by(|a, b| a.at.total_cmp(&b.at));
-    out
+    let frames = |seconds: f64| seconds * f64::from(rate);
+    (0..out.len())
+        .map(|i| {
+            let (kick, left_kick, right_kick) = out[i];
+            let from = if i == 0 { 0.0 } else { kick.at - frames(0.005) };
+            let next = out.get(i + 1).map_or(f64::INFINITY, |next| next.0.at - frames(0.005));
+            let window = (from, next.max(kick.at + frames(0.080)));
+            let rest = rest_db(&res_l, &res_r, &tmpl_l, &tmpl_r, window, left_kick, right_kick);
+            Kick { rest, ..kick }
+        })
+        .collect()
 }
 
 #[cfg(test)]
