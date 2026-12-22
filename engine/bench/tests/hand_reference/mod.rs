@@ -9,6 +9,7 @@
 // Each test file uses only some of these.
 #![allow(dead_code)]
 
+pub mod compare;
 mod deck;
 pub mod path;
 pub mod tools;

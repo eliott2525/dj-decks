@@ -1019,8 +1019,8 @@ impl HandDeck {
             return 1.0;
         }
         let left = (self.decoded as f64 - place) / (STOP_MS * self.file() / 1000.0);
-        let left = left.clamp(0.0, 1.0);
-        if left == 1.0 { 1.0 } else { self.fallen(0, ((1.0 - left) * self.down.len() as f64) as u64) }
+        // The rules don't name the curve. This one has no corner at any speed.
+        soft(left)
     }
 
     /// The volume of what is on the deck now.
@@ -1082,6 +1082,12 @@ impl HandDeck {
         let same_rate = self.file() == f64::from(self.rate);
         let exact = self.fresh && same_rate && self.falls.is_empty() && self.volume() == 1.0;
         if still || exact { 0.0 } else { FILTERED }
+    }
+
+    /// Rule 24: the decoder is looked at once in each block.
+    pub fn begin_block(&mut self) {
+        self.look();
+        self.settle();
     }
 
     /// Makes one output frame, and says how close another right deck must be.
@@ -1157,8 +1163,7 @@ impl Deck for HandDeck {
     }
 
     fn render(&mut self, out: &mut [Frame]) {
-        self.look();
-        self.settle();
+        self.begin_block();
         for slot in out {
             *slot = self.step().0;
         }
