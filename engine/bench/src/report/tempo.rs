@@ -7,8 +7,8 @@ use super::real::{
     RealMeasurement, format_db, loaded_track, pair_label, rate_label, stereo_residual_db, stereo_tone_integrity_ok,
 };
 use super::{
-    BEAT_LIMIT_MS, CLICK_LIMIT_DB, FALSE_NOTES_LIMIT_DB, HIGH_NOTES_LIMIT_DB, NOISE_LIMIT_DB, RATE, SHAPE_LIMIT_DB,
-    SLOW_LIMIT_SHARE, SPEED_LIMIT_PCT, soft_start,
+    BEAT_LIMIT_MS, CLICK_LIMIT_DB, FALSE_NOTES_LIMIT_DB, HIGH_NOTES_LIMIT_DB, NOISE_LIMIT_DB, PITCH_LIMIT_CENTS, RATE,
+    SHAPE_LIMIT_DB, SLOW_LIMIT_SHARE, SPEED_LIMIT_PCT, soft_start,
 };
 use crate::guard;
 use crate::measure;
@@ -843,6 +843,10 @@ pub(super) fn measure_key_lock(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealM
     let mut loop_beat_missed = false;
     let mut loop_beat_where = String::new();
 
+    let mut worst_pitch_cents = 0.0_f64;
+    let mut pitch_missed = false;
+    let mut pitch_where = String::new();
+
     let pairs = [(44_100_u32, 44_100_u32), (48_000, 44_100)];
 
     for (file_rate, card_rate) in pairs {
@@ -1056,6 +1060,77 @@ pub(super) fn measure_key_lock(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealM
                 }
             }
         }
+
+        // 4. Live KeyLock on/off switches while playing at non-zero tempo: check pitch before and after each switch
+        // (rules 48-50). Catches a dead or stuck KeyLock button during playback.
+        {
+            const HZ: f64 = 440.0;
+            let note_frames = tracks::note(file_rate, (r_file * 2.4).ceil() as usize, HZ, LEVEL);
+            let note_track = Track::from_frames(file_rate, &note_frames);
+            let play_at = 64_u64;
+            let origin = play_at + s;
+
+            struct SwitchPitchCase {
+                lbl: &'static str,
+                tempo: f64,
+                start_kl: bool,
+                sw1_ms: f64,
+                sw2_ms: f64,
+                windows: [(f64, f64, bool); 3],
+            }
+            let switch_cases = [
+                SwitchPitchCase {
+                    lbl: "off->on->off +8%",
+                    tempo: 0.08,
+                    start_kl: false,
+                    sw1_ms: 400.0,
+                    sw2_ms: 860.0,
+                    windows: [(60.0, 360.0, false), (520.0, 820.0, true), (920.0, 1_220.0, false)],
+                },
+                SwitchPitchCase {
+                    lbl: "on->off->on -8%",
+                    tempo: -0.08,
+                    start_kl: true,
+                    sw1_ms: 460.0,
+                    sw2_ms: 860.0,
+                    windows: [(120.0, 420.0, true), (520.0, 820.0, false), (980.0, 1_280.0, true)],
+                },
+            ];
+
+            for SwitchPitchCase { lbl, tempo, start_kl, sw1_ms, sw2_ms, windows } in switch_cases {
+                let speed = 1.0 + tempo;
+                let script = Script::new(origin + ms(1_340.0))
+                    .press(0, Press::Load(loaded_track(note_track.clone())))
+                    .press(0, Press::Tempo(tempo))
+                    .press(0, Press::KeyLock(start_kl))
+                    .press(play_at, Press::Play)
+                    .press(origin + ms(sw1_ms), Press::KeyLock(!start_kl))
+                    .press(origin + ms(sw2_ms), Press::KeyLock(start_kl));
+
+                let mut deck = make(card_rate);
+                let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
+
+                for (w_idx, (from_ms, to_ms, locked)) in windows.into_iter().enumerate() {
+                    let expected_hz = if locked { HZ } else { HZ * speed };
+                    let lo = (origin + ms(from_ms)) as usize;
+                    let hi = (origin + ms(to_ms)) as usize;
+                    let slice = &rec.sound[lo..hi];
+                    match measure::pitch(slice, card_rate) {
+                        Some(got) => {
+                            let err_c = measure::cents(got, expected_hz).abs();
+                            if err_c >= worst_pitch_cents || pitch_where.is_empty() {
+                                worst_pitch_cents = err_c;
+                                pitch_where = format!("{tag} {lbl} #{w_idx}");
+                            }
+                        }
+                        None => {
+                            pitch_missed = true;
+                            pitch_where = format!("{tag} {lbl} #{w_idx} none");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if first_not_exact_zero {
@@ -1066,6 +1141,7 @@ pub(super) fn measure_key_lock(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealM
     let first_ok = !first_not_exact_zero && !worst_first_db.is_nan() && worst_first_db < SHAPE_LIMIT_DB;
     let beat_ok = !beat_missed && worst_beat_ms.is_finite() && worst_beat_ms <= KEY_LOCK_BEAT_LIMIT_MS;
     let switch_ok = !worst_switch_db.is_nan() && worst_switch_db < CLICK_LIMIT_DB;
+    let pitch_ok = !pitch_missed && worst_pitch_cents.is_finite() && worst_pitch_cents <= PITCH_LIMIT_CENTS;
     let loop_clk_ok = !worst_loop_clk_db.is_nan() && worst_loop_clk_db < CLICK_LIMIT_DB;
     let loop_beat_ok =
         !loop_beat_missed && worst_loop_beat_ms.is_finite() && worst_loop_beat_ms <= KEY_LOCK_BEAT_LIMIT_MS;
@@ -1120,6 +1196,22 @@ pub(super) fn measure_key_lock(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealM
             },
         },
         RealMeasurement {
+            key: "kl_pitch_cents",
+            name: "KL switch pitch",
+            target: "<=1 cent",
+            value: (!pitch_missed && worst_pitch_cents.is_finite()).then_some(worst_pitch_cents),
+            display: if pitch_missed { "none".to_string() } else { format!("{worst_pitch_cents:.3} c") },
+            ok: pitch_ok,
+            info: false,
+            time_dependent: false,
+            note: pitch_where,
+            baseline_values: if !pitch_missed && worst_pitch_cents.is_finite() {
+                vec![("kl_pitch_cents", worst_pitch_cents)]
+            } else {
+                Vec::new()
+            },
+        },
+        RealMeasurement {
             key: "kl_loop_clk_db",
             name: "KL loop clk",
             target: "<-80 dB",
@@ -1154,12 +1246,60 @@ pub(super) fn measure_key_lock(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealM
     ]
 }
 
+/// Geometry of the 8-stop worst-case block inside a `LOOP_MS` blend at `+16%` (96 -> 44.1 kHz).
+pub(super) struct KlSlowestPlan {
+    pub(super) play_at: u64,
+    pub(super) origin: u64,
+    pub(super) in_at: u64,
+    pub(super) out_at: u64,
+    pub(super) blen: u64,
+    pub(super) blend_start: u64,
+    pub(super) j2: u64,
+    pub(super) burst: u64,
+    pub(super) stops: [u64; 8],
+}
+
+/// Computes `in_at`, `out_at`, and block-aligned `burst` directly from `LOOP_MS` so all 8 stops fall strictly inside
+/// lap 2's `[j2 - blen, j2)` blend and every restarted voice also enters a blend before its stop.
+pub(super) fn kl_slowest_plan(card_rate: u32) -> KlSlowestPlan {
+    let s = frames_in(START_MS, card_rate);
+    let ms = |t: f64| frames_in(t, card_rate);
+    let blen = frames_in(LOOP_MS, card_rate);
+    let play_at = 64_u64;
+    let origin = play_at + s;
+    let loop_out_frames = ms(200.0);
+
+    // Center `burst` inside `[j2 - blen, j2 - BLOCK]` while keeping `j2 - (burst + 4) < blen - s`,
+    // so the initial stretched voice is blending at `burst` and all 7 restarts immediately blend too.
+    let max_before_j2 = blen.saturating_sub(s).max(BLOCK as u64).min(blen);
+    let target_before_j2 = ((BLOCK as u64 + max_before_j2) / 2).max(BLOCK as u64).min(blen);
+
+    let raw_in = origin + ms(120.0);
+    let raw_j2 = raw_in + 2 * loop_out_frames;
+    let raw_burst = raw_j2 - target_before_j2;
+    let shift = (BLOCK as u64 - (raw_burst % BLOCK as u64)) % BLOCK as u64;
+
+    let in_at = raw_in + shift;
+    let out_at = in_at + loop_out_frames;
+    let j2 = out_at + loop_out_frames;
+    let blend_start = j2 - blen;
+    let burst = j2 - target_before_j2;
+
+    let mut stops = [0_u64; 8];
+    stops[0] = burst + 4;
+    for (i, slot) in stops[1..].iter_mut().enumerate() {
+        let a = burst + 20 + (i as u64) * 30;
+        *slot = a + 15;
+    }
+
+    KlSlowestPlan { play_at, origin, in_at, out_at, blen, blend_start, j2, burst, stops }
+}
+
 /// Measures `KL slowest` (<10% of deadline): worst-case block with key lock on at +16% from 96 to 44.1 kHz
-/// in a loop blend with 8 stops inside one 256-frame block.
+/// in a `LOOP_MS` loop blend with 8 stops inside one 256-frame block.
 pub(super) fn measure_key_lock_slowest(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let card_rate = RATE;
     let file_rate = 96_000_u32;
-    let s = frames_in(START_MS, card_rate);
     let f = frames_in(STOP_MS, card_rate);
     let ms = |t: f64| frames_in(t, card_rate);
     let deadline_ns = BLOCK as f64 * 1_000_000_000.0 / f64::from(card_rate);
@@ -1167,34 +1307,30 @@ pub(super) fn measure_key_lock_slowest(make: &dyn Fn(u32) -> Box<dyn Deck>) -> R
     let piece = tracks::low_notes(file_rate, CHUNK * 2);
     let track = Track::repeating(file_rate, &piece, 16);
 
-    // Play at +16% with key lock on through a 200 ms loop until stretched (> 100 ms), then fire 8 stops
-    // in one 256-frame block right inside a stretched loop blend (first stop pauses the stretched blending voice,
-    // and 7 more start+stop bursts pile up in the same block).
-    let play_at = 64_u64;
-    let in_at = play_at + s + ms(120.0);
-    let out_at = in_at + ms(200.0);
-    // Lap 2's blend runs `[j2 - 40ms, j2)`, where `j2` is `out_at + 200ms` (since In->Out was 200 ms at +16%).
-    let burst = ((out_at + ms(175.0)) / BLOCK as u64) * BLOCK as u64;
-    let total_blocks = ((burst + BLOCK as u64 + f + ms(40.0)).div_ceil(BLOCK as u64)) as usize;
+    let plan = kl_slowest_plan(card_rate);
+    let plan_in_blend = plan.stops.iter().all(|&st| st >= plan.blend_start && st < plan.j2);
+    let burst_block = (plan.burst / BLOCK as u64) as usize;
+    let total_blocks = ((plan.burst + BLOCK as u64 + f + ms(40.0)).div_ceil(BLOCK as u64)) as usize;
 
     let mut presses = vec![
         Stamped { press: Press::Load(loaded_track(track)), at: 0, heard: 0 },
         Stamped { press: Press::KeyLock(true), at: 0, heard: 0 },
         Stamped { press: Press::Tempo(TEMPO_MAX), at: 0, heard: 0 },
-        Stamped { press: Press::Play, at: play_at, heard: play_at },
-        Stamped { press: Press::LoopIn, at: in_at, heard: in_at },
-        Stamped { press: Press::LoopOut, at: out_at, heard: out_at },
-        // First stop hits the actively stretched blending voice.
-        Stamped { press: Press::Play, at: burst + 4, heard: burst + 4 },
+        Stamped { press: Press::Play, at: plan.play_at, heard: plan.play_at },
+        Stamped { press: Press::LoopIn, at: plan.in_at, heard: plan.in_at },
+        Stamped { press: Press::LoopOut, at: plan.out_at, heard: plan.out_at },
+        // First stop hits the actively stretched blending voice inside `[blend_start, j2)`.
+        Stamped { press: Press::Play, at: plan.stops[0], heard: plan.stops[0] },
     ];
-    for i in 0..7_u64 {
-        let a = burst + 20 + i * 30;
-        presses.push(Stamped { press: Press::Play, at: a, heard: a });
-        presses.push(Stamped { press: Press::Play, at: a + 15, heard: a + 15 });
+    for &stop_at in &plan.stops[1..] {
+        let start_at = stop_at - 15;
+        presses.push(Stamped { press: Press::Play, at: start_at, heard: start_at });
+        presses.push(Stamped { press: Press::Play, at: stop_at, heard: stop_at });
     }
 
     let mut best_nanos = vec![u64::MAX; total_blocks];
     let mut first_worst_ns = 0_u64;
+    let mut stops_in_blend = false;
     let passes = 5_usize;
 
     for pass in 0..passes {
@@ -1203,6 +1339,17 @@ pub(super) fn measure_key_lock_slowest(make: &dyn Fn(u32) -> Box<dyn Deck>) -> R
         let mut next = 0_usize;
         let mut buf = [SILENCE; BLOCK];
         for (b_idx, slot) in best_nanos.iter_mut().enumerate() {
+            if pass == 0 && b_idx == burst_block {
+                // Verify before the 8-stop block that the loop is active and all 8 stops sit inside `[j2 - blen, j2)`.
+                if let Some(lp) = deck.status().looping {
+                    let speed = 1.0 + TEMPO_MAX;
+                    let ratio = f64::from(file_rate) / f64::from(card_rate);
+                    let target_straight = lp.start as f64 + lp.behind(2) as f64;
+                    let actual_j2 = plan.origin + (target_straight / (speed * ratio)).ceil() as u64;
+                    let actual_start = actual_j2.saturating_sub(plan.blen);
+                    stops_in_blend = plan_in_blend && plan.stops.iter().all(|&st| st >= actual_start && st < actual_j2);
+                }
+            }
             let block_end = (b_idx as u64 + 1) * BLOCK as u64;
             let (first_back, mut nanos) = guard::forbid(|| {
                 let start = Instant::now();
@@ -1260,10 +1407,12 @@ pub(super) fn measure_key_lock_slowest(make: &dyn Fn(u32) -> Box<dyn Deck>) -> R
         target: "<10%",
         value: Some(worst_pct),
         display,
-        ok: !first_late && worst_share < SLOW_LIMIT_SHARE,
+        ok: stops_in_blend && !first_late && worst_share < SLOW_LIMIT_SHARE,
         info: false,
         time_dependent: true,
-        note: if first_late {
+        note: if !stops_in_blend {
+            "8 stops missed loop blend".to_string()
+        } else if first_late {
             "late 1st run: 96k+16% KL".to_string()
         } else {
             format!("{}->{} +16% 8 stops", rate_label(file_rate), rate_label(card_rate))

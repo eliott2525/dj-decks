@@ -38,6 +38,8 @@ pub(crate) struct BlockEntry {
     pub looping: Option<Loop>,
     /// True when the deck was under the hand across the whole block (so `Heard` may move backwards too).
     pub hand: bool,
+    /// True when the two ends of this block form one straight forward line of uninterrupted play.
+    pub straight: bool,
 }
 
 /// Wait-free single-writer seqlock holding the newest [`Wheel`] settings sent from the window.
@@ -294,7 +296,8 @@ impl HistoryRing {
         slot.end_pos.store(entry.end_pos.to_bits(), Ordering::Relaxed);
         slot.start_track.store(entry.start_track, Ordering::Relaxed);
         slot.end_track.store(entry.end_track, Ordering::Relaxed);
-        slot.states.store(pack_states(entry.start_state, entry.end_state, entry.hand), Ordering::Relaxed);
+        slot.states
+            .store(pack_states(entry.start_state, entry.end_state, entry.hand, entry.straight), Ordering::Relaxed);
         let (loop_start, loop_length) = entry.looping.map_or((NO_PLACE, 0.0), |on| (on.start, on.length));
         slot.loop_start.store(loop_start, Ordering::Relaxed);
         slot.loop_length.store(loop_length.to_bits(), Ordering::Relaxed);
@@ -333,7 +336,7 @@ impl HistoryRing {
             fence(Ordering::Acquire);
             let s2 = slot.seq.load(Ordering::Acquire);
             if s1 == s2 {
-                let (start_state, end_state, hand) = unpack_states(states);
+                let (start_state, end_state, hand, straight) = unpack_states(states);
                 let looping = (loop_start != NO_PLACE).then_some(Loop { start: loop_start, length: loop_length });
                 return Some(BlockEntry {
                     leaves_start,
@@ -346,6 +349,7 @@ impl HistoryRing {
                     end_track,
                     looping,
                     hand,
+                    straight,
                 });
             }
         }
@@ -384,10 +388,10 @@ fn unpack_status_flags(flags: u64) -> (State, [bool; 4]) {
     (decode_state(flags), [8, 9, 10, 11].map(|bit| (flags >> bit) & 1 != 0))
 }
 
-fn pack_states(start: State, end: State, hand: bool) -> u64 {
-    encode_state(start) | (encode_state(end) << 8) | (u64::from(hand) << 16)
+fn pack_states(start: State, end: State, hand: bool, straight: bool) -> u64 {
+    encode_state(start) | (encode_state(end) << 8) | (u64::from(hand) << 16) | (u64::from(straight) << 17)
 }
 
-fn unpack_states(packed: u64) -> (State, State, bool) {
-    (decode_state(packed), decode_state(packed >> 8), (packed >> 16) & 1 != 0)
+fn unpack_states(packed: u64) -> (State, State, bool, bool) {
+    (decode_state(packed), decode_state(packed >> 8), (packed >> 16) & 1 != 0, (packed >> 17) & 1 != 0)
 }

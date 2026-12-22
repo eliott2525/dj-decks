@@ -1,6 +1,6 @@
-<figure class="rig loops-blind" id="loops-blind" aria-label="Blind test of loops" data-manifest="loops/clips.json">
 <style>
 .loops-blind{margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.8vw,26px);color:#23292c;font:400 1rem/1.5 B612,Verdana,sans-serif;user-select:auto;-webkit-user-select:auto}
+.loops-blind[hidden]{display:none}
 .loops-blind *{box-sizing:border-box}
 .loops-blind button,.loops-blind input,.loops-blind textarea{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 .loops-blind input,.loops-blind textarea{user-select:text;-webkit-user-select:text}
@@ -23,6 +23,8 @@
 .loops-blind .piece-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 14px}
 .loops-blind .piece-title{font-weight:700;font-size:1.06rem}
 .loops-blind .piece-note{color:#4d575c;font-size:.86rem}
+.loops-blind .listen{margin:0;max-width:46em}
+.loops-blind .best{margin:0;font-weight:700}
 .loops-blind .status{margin:0;font-size:.92rem;font-weight:700;min-height:1.5em}
 .loops-blind .meter{position:relative;height:30px;background:#23292c;border-radius:8px;overflow:hidden;display:grid}
 .loops-blind .meter span{border-right:1px solid #ffffff33;display:grid;place-items:center;font-size:.76rem;color:#d5d9da;font-variant-numeric:tabular-nums;z-index:1}
@@ -41,6 +43,11 @@
 .loops-blind .pad[aria-pressed=true]{border-color:#12934c;background:#fff;box-shadow:0 0 0 3px #12934c33}
 .loops-blind .pad[aria-pressed=true] .letter{background:#12934c;border-color:#12934c;color:#fff}
 .loops-blind .pad[aria-pressed=true] .lamp{background:#12934c}
+.loops-blind[data-lengths] .clip-name{white-space:normal}
+@media (max-width:480px){
+  .loops-blind[data-lengths] .pad{grid-template-columns:auto 1fr}
+  .loops-blind[data-lengths] .lamp{display:none}
+}
 .loops-blind .transport{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .loops-blind .stop{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 16px;min-height:44px;font-weight:700;cursor:pointer}
 .loops-blind .stop:disabled{opacity:.5;cursor:default}
@@ -76,6 +83,17 @@
   .loops-blind .pads{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
 }
 </style>
+<figure class="rig loops-blind" id="loops-length" aria-label="Blind test of the length of the blend" data-manifest="loops-length/clips.json" data-store="dj-decks-loops-length-v1" data-lengths hidden>
+<div class="head">
+  <h3>Blind test: how long should the blend be?</h3>
+  <button class="secondary" type="button" data-reset>New random order</button>
+</div>
+<p class="sub">Each letter plays the same loop from our engine, with a blend of 5, 10, 15, 20 or 40 ms at the jump. One letter has no loop at all: there the track simply plays on, so after the first lap its music can differ. Tap a letter to play, and another one to switch at the same moment. Use headphones or good speakers, because a phone hides the bass. When you have rated all six, the names appear.</p>
+<div class="groups" role="tablist" aria-label="Loop part to judge" data-groups hidden></div>
+<div class="tabs" role="tablist" aria-label="Pieces of music" data-tabs hidden></div>
+<div data-body></div>
+</figure>
+<figure class="rig loops-blind" id="loops-blind" aria-label="Blind test of loops" data-manifest="loops/clips.json" data-store="dj-decks-loops-blind-v2">
 <div class="head">
   <h3>Blind test: compare the loops</h3>
   <button class="secondary" type="button" data-reset>New random order</button>
@@ -84,13 +102,18 @@
 <div class="groups" role="tablist" aria-label="Loop part to judge" data-groups hidden></div>
 <div class="tabs" role="tablist" aria-label="Pieces of music" data-tabs hidden></div>
 <div data-body><p class="status">Loading clips...</p></div>
+</figure>
 <script type="module">
-const root = document.getElementById('loops-blind')
+for (const root of document.querySelectorAll('.loops-blind')) blindTest(root)
+
+function blindTest(root) {
 const groupsEl = root.querySelector('[data-groups]')
 const tabsEl = root.querySelector('[data-tabs]')
 const bodyEl = root.querySelector('[data-body]')
 const resetBtn = root.querySelector('[data-reset]')
-const STORAGE_KEY = 'dj-decks-loops-blind-v2'
+const STORAGE_KEY = root.dataset.store
+// The test of the length asks for ratings only, and shows the names after the last one.
+const lengths = 'lengths' in root.dataset
 const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
 
 let manifest = null
@@ -101,6 +124,7 @@ let state = loadState()
 // All clips in the active piece play in parallel on one Web Audio clock so switching never drifts.
 let ctx = null
 const bufferCache = new Map()
+let starting = 0
 let playing = null // { pieceId, clipIdx, sources, gains, startedAt, loopDur, meterDur, rafId }
 
 function loadState() {
@@ -172,9 +196,41 @@ function clipUrl(clip) {
 }
 
 async function ensureContext() {
-  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)()
-  if (ctx.state === 'suspended') await ctx.resume()
+  if (!ctx) {
+    // Without this, an iPhone with its silent switch on plays nothing.
+    if (navigator.audioSession) navigator.audioSession.type = 'playback'
+    ctx = new (window.AudioContext || window.webkitAudioContext)()
+  }
+  // An iPhone also calls it 'interrupted', after a phone call.
+  if (ctx.state !== 'running') await ctx.resume()
   return ctx
+}
+
+// Fetched before the first tap, so the sound starts soon after it.
+const files = new Map()
+function fetchClip(url) {
+  if (!files.has(url)) {
+    const file = fetch(url).then((res) => {
+      if (!res.ok) throw new Error(`Could not load ${url} (${res.status})`)
+      return res.arrayBuffer()
+    })
+    file.catch(() => files.delete(url))
+    files.set(url, file)
+  }
+  return files.get(url)
+}
+
+// A phone has no room for the decoded sound of every piece.
+function forgetSounds() {
+  files.clear()
+  bufferCache.clear()
+}
+
+let inView = false
+function prepare() {
+  const piece = currentPiece()
+  if (!lengths || !inView || !piece) return
+  for (const url of piece.clips.map(clipUrl)) if (!bufferCache.has(url)) fetchClip(url).catch(() => {})
 }
 
 async function loadBuffers(piece) {
@@ -183,10 +239,10 @@ async function loadBuffers(piece) {
   return Promise.all(
     urls.map(async (url) => {
       if (bufferCache.has(url)) return bufferCache.get(url)
-      const res = await fetch(url)
-      if (!res.ok) throw new Error(`Could not load ${url} (${res.status})`)
-      const arr = await res.arrayBuffer()
-      const buf = await ac.decodeAudioData(arr)
+      const arr = await fetchClip(url)
+      files.delete(url)
+      // Decoding empties what it is given, so a second tap in the meantime needs its own copy.
+      const buf = await ac.decodeAudioData(arr.slice(0))
       bufferCache.set(url, buf)
       return buf
     })
@@ -194,6 +250,7 @@ async function loadBuffers(piece) {
 }
 
 function stopAudio() {
+  starting++
   if (!playing) return
   if (playing.rafId) cancelAnimationFrame(playing.rafId)
   const now = ctx ? ctx.currentTime : 0
@@ -216,12 +273,16 @@ function stopAudio() {
 
 async function startPlayback(piece, targetClipIdx) {
   stopAudio()
+  window.dispatchEvent(new CustomEvent('blind-start', { detail: root }))
+  const mine = starting
   const statusEl = bodyEl.querySelector('[data-status]')
   if (statusEl) statusEl.textContent = 'Loading sound...'
 
   try {
     const buffers = await loadBuffers(piece)
     const ac = await ensureContext()
+    // Another letter was tapped, or Stop, while this one was loading.
+    if (mine !== starting) return
     const loopDur = Math.min(...buffers.map((b) => b.duration))
     const startAt = ac.currentTime + 0.03
     const sources = []
@@ -247,7 +308,8 @@ async function startPlayback(piece, targetClipIdx) {
 
     const fullClipMeter = Array.isArray(piece.joinMarks) && piece.joinMarks.length > 0
     const barDur =
-      !fullClipMeter && piece.bpm && piece.loopBeats ? (60 / piece.bpm) * piece.loopBeats : loopDur
+      !fullClipMeter && piece.beatSeconds ? piece.beatSeconds * piece.loopBeats
+      : !fullClipMeter && piece.bpm && piece.loopBeats ? (60 / piece.bpm) * piece.loopBeats : loopDur
     playing = {
       pieceId: piece.id,
       clipIdx: targetClipIdx,
@@ -256,6 +318,7 @@ async function startPlayback(piece, targetClipIdx) {
       startedAt: startAt,
       loopDur,
       meterDur: fullClipMeter ? loopDur : barDur,
+      musicDur: piece.clipSeconds || Infinity,
       rafId: 0,
     }
     updatePlayUI()
@@ -297,7 +360,9 @@ function tickMeter() {
   const bar = bodyEl.querySelector('[data-bar]')
   if (meter && bar) {
     const elapsed = Math.max(0, ctx.currentTime - playing.startedAt)
-    const frac = (elapsed % playing.meterDur) / playing.meterDur
+    const at = elapsed % playing.loopDur
+    // The bar waits at the start during the silence at the end of a clip.
+    const frac = at < playing.musicDur ? (at % playing.meterDur) / playing.meterDur : 0
     bar.style.transform = `translateX(${(frac * meter.clientWidth).toFixed(1)}px)`
   }
   playing.rafId = requestAnimationFrame(tickMeter)
@@ -334,6 +399,11 @@ function updatePlayUI() {
   }
 }
 
+function reveal(pState) {
+  pState.savedAt = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+  pState.revealed = true
+}
+
 function allRated(piece, pState) {
   return piece.clips.every((_, li) => {
     const v = pState.ratings[LETTERS[li]]
@@ -341,7 +411,41 @@ function allRated(piece, pState) {
   })
 }
 
+function bestLengths(piece, pState) {
+  const rated = piece.clips.filter((c) => c.ms).map((c) => ({
+    name: c.name,
+    score: pState.ratings[LETTERS[pState.order.indexOf(piece.clips.indexOf(c))]],
+  }))
+  const top = Math.max(...rated.map((c) => c.score))
+  return `${rated.filter((c) => c.score === top).map((c) => c.name).join(' and ')} (${top}/5)`
+}
+
+function buildLengthsReport() {
+  const lines = ['Blind test: how long should the blend be?', '']
+  const totals = new Map()
+  for (const piece of manifest.pieces) {
+    const pState = ensurePieceState(piece)
+    if (!pState.revealed) continue
+    lines.push(`${piece.title} (${piece.note})`)
+    for (const clip of piece.clips) {
+      const letter = LETTERS[pState.order.indexOf(piece.clips.indexOf(clip))]
+      const score = pState.ratings[letter]
+      lines.push(`  ${clip.name}: ${score}/5 (was ${letter})`)
+      totals.set(clip.name, [...(totals.get(clip.name) || []), score])
+    }
+    lines.push(`  Best length: ${bestLengths(piece, pState)}`)
+    if (pState.note.trim()) lines.push(`  Note: ${pState.note.trim()}`)
+    lines.push('')
+  }
+  const done = manifest.pieces.filter((p) => ensurePieceState(p).revealed).length
+  lines.push(`Average of ${done} of ${manifest.pieces.length} pieces`)
+  for (const [name, scores] of totals)
+    lines.push(`  ${name}: ${(scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1)}/5`)
+  return lines.join('\n')
+}
+
 function buildReportText() {
+  if (lengths) return buildLengthsReport()
   const lines = ['Loop blind test results', '']
   const groups = [
     ['laps', 'Later laps (on the beat)'],
@@ -432,8 +536,10 @@ function renderTabs() {
     btn.onclick = () => {
       if (piece.id === active?.id) return
       stopAudio()
+      forgetSounds()
       activePieceId = piece.id
       render()
+      prepare()
     }
     tabsEl.appendChild(btn)
   }
@@ -461,6 +567,7 @@ function render() {
         <span class="piece-title"></span>
         <span class="piece-note"></span>
       </div>
+      ${piece.listen ? '<p class="listen" data-listen></p>' : ''}
       <p class="status" aria-live="polite" data-status>Stopped. Tap any letter to start.</p>
       <div class="meter" data-meter aria-hidden="true"></div>
       <div class="pads" data-pads></div>
@@ -470,33 +577,37 @@ function render() {
         <span class="hint">${
           isFirst
             ? 'The amber line marks the first late jump. Listen for that jump first.'
-            : 'The amber line marks where each lap jumps back.'
+            : piece.joins > 1
+              ? 'The loop jumps back at every amber line. After 24 laps there is a short silence, and it starts again.'
+              : piece.joins
+                ? 'The loop jumps back at the amber line, for the first time after one lap. After 6 laps there is a short silence, and it starts again.'
+                : 'The amber line marks where each lap jumps back.'
         }</span>
       </div>
 
       <div class="block">
-        <h4>1. Rate each clip</h4>
+        <h4>${lengths ? 'Rate each clip' : '1. Rate each clip'}</h4>
         <p class="scale-help">1 = rough or annoying, 5 = completely smooth</p>
         <div data-rates></div>
       </div>
 
       <div class="block">
-        <div class="q-group">
+        ${lengths ? '' : `<div class="q-group">
           <span class="q-label">2. Which one is the smoothest?</span>
           <div class="picks" data-smooth></div>
         </div>
         <div class="q-group">
           <span class="q-label">3. Which one bothers you?</span>
           <div class="picks" data-bother></div>
-        </div>
+        </div>`}
         <label class="q-group">
-          <span class="q-label">4. Short note (optional)</span>
+          <span class="q-label">${lengths ? 'Short note (optional)' : '4. Short note (optional)'}</span>
           <input class="note-input" type="text" data-note placeholder="What did you hear at the join?" maxlength="300">
         </label>
       </div>
 
       <div class="actions">
-        <button class="primary" type="button" data-reveal></button>
+        ${lengths ? '' : '<button class="primary" type="button" data-reveal></button>'}
         <button class="secondary" type="button" data-copy></button>
         <span class="hint" data-save-hint></span>
       </div>
@@ -507,12 +618,14 @@ function render() {
 
   bodyEl.querySelector('.piece-title').textContent = piece.title
   bodyEl.querySelector('.piece-note').textContent = piece.note || ''
+  if (piece.listen) bodyEl.querySelector('[data-listen]').textContent = piece.listen
 
   // Build beat meter with exact amber join mark(s).
   const meterEl = bodyEl.querySelector('[data-meter]')
   meterEl.style.gridTemplateColumns = `repeat(${beats}, 1fr)`
   const marks = Array.isArray(piece.joinMarks) && piece.joinMarks.length
     ? piece.joinMarks
+    : piece.joins ? Array.from({ length: piece.joins }, (_, i) => ({ at: i / piece.joins }))
     : [{ at: joinPct / 100, primary: true }]
   for (const m of marks) {
     const joinMark = document.createElement('div')
@@ -575,8 +688,10 @@ function render() {
       b.onclick = () => {
         if (locked) return
         pState.ratings[letter] = s
+        if (lengths && allRated(piece, pState)) reveal(pState)
         saveState()
         render()
+        updatePlayUI()
       }
       scores.appendChild(b)
     }
@@ -585,51 +700,53 @@ function render() {
   })
 
   // Render "Which one is the smoothest?" (single select).
-  const smoothEl = bodyEl.querySelector('[data-smooth]')
-  ;[...letters, 'Same'].forEach((opt) => {
-    const b = document.createElement('button')
-    b.type = 'button'
-    b.className = 'pick'
-    b.textContent = opt
-    b.disabled = locked
-    b.setAttribute('aria-pressed', String(pState.smoothest === opt))
-    b.onclick = () => {
-      if (locked) return
-      pState.smoothest = pState.smoothest === opt ? null : opt
-      saveState()
-      render()
-    }
-    smoothEl.appendChild(b)
-  })
-
-  // Render "Which one bothers you?" (multi select or None).
-  const botherEl = bodyEl.querySelector('[data-bother]')
-  ;[...letters, 'None'].forEach((opt) => {
-    const b = document.createElement('button')
-    b.type = 'button'
-    b.className = 'pick'
-    b.textContent = opt
-    b.disabled = locked
-    const active = pState.bothers.includes(opt)
-    b.setAttribute('aria-pressed', String(active))
-    b.onclick = () => {
-      if (locked) return
-      if (opt === 'None') {
-        pState.bothers = pState.bothers.includes('None') ? [] : ['None']
-      } else {
-        const next = pState.bothers.filter((x) => x !== 'None')
-        pState.bothers = next.includes(opt) ? next.filter((x) => x !== opt) : [...next, opt]
+  if (!lengths) {
+    const smoothEl = bodyEl.querySelector('[data-smooth]')
+    ;[...letters, 'Same'].forEach((opt) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'pick'
+      b.textContent = opt
+      b.disabled = locked
+      b.setAttribute('aria-pressed', String(pState.smoothest === opt))
+      b.onclick = () => {
+        if (locked) return
+        pState.smoothest = pState.smoothest === opt ? null : opt
+        saveState()
+        render()
       }
-      saveState()
-      render()
-    }
-    botherEl.appendChild(b)
-  })
+      smoothEl.appendChild(b)
+    })
+
+    // Render "Which one bothers you?" (multi select or None).
+    const botherEl = bodyEl.querySelector('[data-bother]')
+    ;[...letters, 'None'].forEach((opt) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'pick'
+      b.textContent = opt
+      b.disabled = locked
+      const active = pState.bothers.includes(opt)
+      b.setAttribute('aria-pressed', String(active))
+      b.onclick = () => {
+        if (locked) return
+        if (opt === 'None') {
+          pState.bothers = pState.bothers.includes('None') ? [] : ['None']
+        } else {
+          const next = pState.bothers.filter((x) => x !== 'None')
+          pState.bothers = next.includes(opt) ? next.filter((x) => x !== opt) : [...next, opt]
+        }
+        saveState()
+        render()
+      }
+      botherEl.appendChild(b)
+    })
+  }
 
   // Free text note.
   const noteInput = bodyEl.querySelector('[data-note]')
   noteInput.value = pState.note
-  noteInput.disabled = locked
+  noteInput.disabled = locked && !lengths
   noteInput.oninput = () => {
     pState.note = noteInput.value
     saveState()
@@ -640,7 +757,11 @@ function render() {
   const copyBtn = bodyEl.querySelector('[data-copy]')
   const saveHint = bodyEl.querySelector('[data-save-hint]')
 
-  if (locked) {
+  if (lengths) {
+    saveHint.textContent = locked
+      ? 'Your ratings are saved in this browser.'
+      : 'The names appear with your last rating. You can change the others until then.'
+  } else if (locked) {
     revealBtn.textContent = 'Names shown'
     revealBtn.disabled = true
     saveHint.textContent = 'Answers saved in this browser before names were shown.'
@@ -652,23 +773,25 @@ function render() {
       : 'Rate every clip and pick the smoothest to unlock the names.'
   }
 
-  revealBtn.onclick = () => {
+  if (revealBtn) revealBtn.onclick = () => {
     if (locked || !readyToReveal) return
-    pState.savedAt = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
-    pState.revealed = true
+    reveal(pState)
     saveState()
     render()
   }
 
   const anyRevealed = manifest.pieces.some((p) => ensurePieceState(p).revealed)
-  copyBtn.textContent = 'Copy all answers'
+  const copyText = lengths ? 'Copy all results' : 'Copy all answers'
+  copyBtn.textContent = copyText
   copyBtn.disabled = !anyRevealed
   copyBtn.onclick = async () => {
     const report = buildReportText()
+    const shown = bodyEl.querySelector('[data-copy-box]')
+    if (shown) shown.value = report
     try {
       await navigator.clipboard.writeText(report)
       copyBtn.textContent = 'Copied'
-      setTimeout(() => { copyBtn.textContent = 'Copy all answers' }, 2000)
+      setTimeout(() => { copyBtn.textContent = copyText }, 2000)
     } catch {
       const box = bodyEl.querySelector('[data-copy-box]')
       if (box) {
@@ -687,12 +810,13 @@ function render() {
         const clip = piece.clips[pState.order[li]]
         const score = pState.ratings[letter]
         const vol = typeof clip.lufs === 'number' ? `${clip.lufs.toFixed(1)} LUFS` : ''
-        return `<tr><td><b>${letter}</b></td><td></td><td>${score} / 5</td><td>${vol}</td></tr>`
+        return `<tr><td><b>${letter}</b></td><td></td><td>${score} / 5</td>${lengths ? '' : `<td>${vol}</td>`}</tr>`
       })
       .join('')
     revArea.innerHTML = `
+      ${lengths ? `<p class="best">Best length here: ${bestLengths(piece, pState)}</p>` : ''}
       <table class="reveal-table">
-        <tr><th>Clip</th><th>Version</th><th>Score</th><th>Loudness</th></tr>
+        <tr><th>Clip</th><th>Version</th><th>Score</th>${lengths ? '' : '<th>Loudness</th>'}</tr>
         ${rows}
       </table>
       <textarea class="copy-box" data-copy-box readonly hidden aria-label="Text summary of your answers"></textarea>
@@ -728,15 +852,30 @@ async function init() {
     activeGroup = piecesInGroup('laps').length ? 'laps' : 'first'
     activePieceId = piecesInGroup(activeGroup)[0]?.id || manifest.pieces[0].id
     render()
+    root.hidden = false
+    if (lengths) {
+      // It was hidden when the browser looked for the address, so go there now.
+      if (location.hash === `#${root.id}`) root.scrollIntoView({ behavior: 'instant' })
+      new IntersectionObserver((seen) => {
+        inView = seen.at(-1).isIntersecting
+        prepare()
+      }).observe(root)
+    }
   } catch (err) {
+    // The clips of this test are not in the repo. Without them there is nothing to show.
+    if (lengths) return
     bodyEl.innerHTML = `<div class="err"><b>Could not load the clip list (${url}).</b><br>Open this page from a web server, not as a local file. (${err.message})</div>`
   }
 }
+
+window.addEventListener('blind-start', (e) => {
+  if (e.detail !== root) stopAudio()
+})
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && playing) stopAudio()
 })
 
 init()
+}
 </script>
-</figure>

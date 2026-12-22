@@ -238,6 +238,7 @@ fn map_deck_key(event: &KeyEvent, shift: bool) -> Option<Key> {
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("n") => Some(Key::N),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("m") => Some(Key::M),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("s") => Some(Key::S),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("b") => Some(Key::B),
         _ => None,
     }
 }

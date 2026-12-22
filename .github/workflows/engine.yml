@@ -1,8 +1,8 @@
 name: Engine
 on:
   push:
-    branches: [main]
-    paths: [engine/**, .github/workflows/engine.yml]
+    # `engine/github-test.sh` pushes work in progress to a branch check/...
+    branches: [main, "check/**"]
   pull_request:
     paths: [engine/**, .github/workflows/engine.yml]
 permissions:
@@ -16,12 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The Raspberry Pi 5 has the same kind of processor as Linux ARM. This proves the results, not the speed.
+        # Macs are scarce at GitHub, so work in progress does without.
+        name: ${{ fromJSON(startsWith(github.ref, 'refs/heads/check/') && '["Linux", "Linux ARM"]' || '["Linux", "Linux ARM", "Mac"]') }}
         include:
           - { name: Linux, on: ubuntu-24.04 }
-          # The Raspberry Pi 5 has the same kind of processor. This proves the results, not the speed.
           - { name: Linux ARM, on: ubuntu-24.04-arm }
-          - { name: Mac, on: macos-latest }
-    runs-on: ${{ matrix.on }}
+    runs-on: ${{ matrix.on || 'macos-latest' }}
     timeout-minutes: 20
     defaults:
       run:
@@ -34,3 +35,6 @@ jobs:
       - run: cargo test --locked --no-fail-fast
       # These machines are shared, so the times they give mean nothing.
       - run: cargo run --locked --release -p deck-bench -- --skip-time
+      # A few songs of the key lock exam. 0 is perfect, and our machine has 6.6.
+      - if: matrix.name == 'Linux'
+        run: cargo run --locked --release -p deck-bench --example key_lock_exam -- --seed 11 --small --only own --skip-time --at-most 8.7

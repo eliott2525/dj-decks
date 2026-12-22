@@ -38,11 +38,12 @@ mod scratch;
 mod sinc;
 mod stretch;
 mod track;
+mod voice;
 
 pub use beats::Beats;
 pub use deck::{Deck, Loop, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
-pub use fade::{LOOP_MS, LOOP_SHORT_MS, blend, blend_at, rise};
+pub use fade::{LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, blend, blend_at, rise};
 pub use hand::{
     GONE_MAX, HAND_FAST, HAND_ROOM, HAND_SILENT, HAND_SLOW, Hand, NUDGE, NUDGE_MAX, Nudge, RELEASE_MS, REST_MS,
     TOUCH_MS, Wheel, hand_volume, soft,

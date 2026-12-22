@@ -1,5 +1,5 @@
 use crate::place::Line;
-use crate::{Frame, MAX_FRAMES, SILENCE, Track, soft};
+use crate::{Frame, MAX_FRAMES, SILENCE, Track};
 use std::f64::consts::PI;
 use std::ops::Range;
 
@@ -83,12 +83,17 @@ const HB_STAGES: u32 = 5;
 /// up to `HAND_SILENT` would make the slowest block slower than 10%.
 pub(crate) const HAND_FILTER: f64 = 12.0;
 
-/// Two filters that lie next to each other blend over this part of the speed where they meet. Smaller than the distance
-/// between any two of those places, except for one pair that has its own smaller blend.
-const FILTER_BLEND: f64 = 0.002;
-
 /// Below this part, a filter in a blend isn't calculated (-140 dB).
 const FILTER_LEAST: f64 = 1e-7;
+
+/// The part of the speed over which one filter fades into the next. They let the highest notes through at different
+/// volumes, so a sudden change makes a false note of such a tone while the tempo moves. A hand uses the same part, so
+/// nothing changes when it comes or goes. Smaller than the distance between any two of the places where filters meet,
+/// except for one pair that only a hand reaches, with its own smaller blend.
+const MEET: f64 = 0.005;
+
+/// Just past the place where two filters meet.
+const PAST: f64 = 1e-9;
 
 /// Size of the per-deck decimation scratch buffer (holds half of what `SCRATCH_LEN` holds: the frames after the first half-band stage).
 const DEC_SCRATCH_LEN: usize = 12_288;
@@ -413,6 +418,20 @@ impl DownLadder {
     }
 }
 
+/// A step near a place where two filters meet: a step on each side of it, and the share of the one above.
+#[derive(Debug, Clone, Copy)]
+struct Meeting {
+    below: f64,
+    above: f64,
+    share: f32,
+}
+
+/// The share of the next filter, from 0 to 1, with `part` from 0 to 1 the way through the blend.
+fn meeting_share(part: f64) -> f64 {
+    let part = part.clamp(0.0, 1.0);
+    part * part * (3.0 - 2.0 * part)
+}
+
 /// Identifies which precomputed bank (or fallback) a read point uses, for fast uniform-bank chunks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BankChoice {
@@ -519,12 +538,26 @@ impl SincTable {
         if file_rate == card_rate { 0 } else { filter_spec(file_rate, card_rate).half_taps as u64 }
     }
 
-    /// How many track frames after a place are needed at `abs_speed` (rule 24 with tempo).
-    pub fn reach_for_speed(&self, file_rate: u32, card_rate: u32, abs_speed: f64, exact_zero: bool) -> u64 {
+    /// How many track frames after a place are needed while the speed goes from the one to the other (rule 24 with
+    /// tempo). A slow track needs a longer filter below the file's own rate, and a fast one above it, so the most is
+    /// always at one of the two ends.
+    pub fn reach_for_speeds(&self, file_rate: u32, card_rate: u32, speeds: [f64; 2], exact_zero: bool) -> u64 {
         if exact_zero {
             return SincTable::reach(file_rate, card_rate);
         }
+        let [a, b] = speeds.map(|speed| self.reach_for_speed(file_rate, card_rate, speed));
+        a.max(b)
+    }
+
+    fn reach_for_speed(&self, file_rate: u32, card_rate: u32, abs_speed: f64) -> u64 {
         let step = abs_speed.abs() * f64::from(file_rate) / f64::from(card_rate.max(1));
+        match self.meeting(card_rate, step) {
+            Some(m) => self.reach_for_step(card_rate, m.below).max(self.reach_for_step(card_rate, m.above)),
+            None => self.reach_for_step(card_rate, step),
+        }
+    }
+
+    fn reach_for_step(&self, card_rate: u32, step: f64) -> u64 {
         if self.use_halfband(card_rate, step) {
             let dec_ht = self.half_taps_for_step(card_rate, step * 0.5);
             return (dec_ht * 2 + HB_HALF + 2) as u64;
@@ -601,6 +634,38 @@ impl SincTable {
         }
     }
 
+    /// Whether two filters fade into each other at this step. Normal speed is never inside such a range, so it costs one
+    /// filter: the range lies above it at that place, and below all others.
+    fn meeting(&self, card_rate: u32, step: f64) -> Option<Meeting> {
+        if card_rate != self.card_rate || !step.is_finite() || step <= 0.0 || step == 1.0 {
+            return None;
+        }
+        let below = |place: f64| {
+            let share = meeting_share((step / place - 1.0 + MEET) / MEET) as f32;
+            let near = step < place && step > place * (1.0 - MEET);
+            near.then_some(Meeting { below: place * (1.0 - PAST), above: place * (1.0 + PAST), share })
+        };
+        let card = f64::from(card_rate);
+        if step < 1.0 {
+            let places = [42_000.0, 44_100.0, 48_000.0].into_iter().filter(|rate| *rate <= card);
+            return places.map(|rate| rate / card).find_map(below).map(|m| Meeting { above: m.above.min(1.0), ..m });
+        }
+        if step < 1.0 + MEET {
+            return Some(Meeting { below: 1.0, above: 1.0 + PAST, share: meeting_share((step - 1.0) / MEET) as f32 });
+        }
+        let halfband = self.use_halfband(card_rate, step);
+        if !halfband
+            && card_rate >= 44_100
+            && let Some(m) = below(HB_MIN_STEP.max(HB_MIN_FEFF / card))
+        {
+            return Some(m);
+        }
+        let unit = if halfband { 2.0 } else { 1.0 };
+        let next = self.downsample.index_of(step / unit)? + 1;
+        self.downsample.banks.get(next)?;
+        below(unit * self.downsample.ratio.powi(i32::try_from(next).ok()?))
+    }
+
     #[inline]
     fn half_taps_for_step(&self, card_rate: u32, step: f64) -> usize {
         match self.choose_bank(card_rate, step) {
@@ -609,11 +674,10 @@ impl SincTable {
         }
     }
 
-    /// Reads a sound that falls. One that was under a `hand` can be as fast as a hand, and gets the same filters.
+    /// Reads a sound that falls after a hand moved it. It can be as fast as a hand, and gets the same filters.
     #[allow(clippy::too_many_arguments)]
     pub fn read_fall(
         &self,
-        hand: bool,
         track: &Track,
         line: &Line,
         behind: u64,
@@ -623,10 +687,6 @@ impl SincTable {
         out: &mut [Frame],
         scratch: &mut SincScratch,
     ) {
-        if !hand {
-            self.read_line(track, line, behind, frame0, start_frames, card_rate, out, scratch);
-            return;
-        }
         let file_rate = track.rate();
         let ratio = f64::from(file_rate) / f64::from(card_rate.max(1));
         let mut points = [ReadPoint { pos: 0.0, step: 0.0 }; SUB_BLOCK];
@@ -682,7 +742,7 @@ impl SincTable {
             }
             let (main, second) = all.split_at(points.len());
             if blends == 0 {
-                self.read_points(track, main, card_rate, out, scratch);
+                self.read_points_mixed(track, main, card_rate, out, scratch);
                 continue;
             }
             let mut sound = [SILENCE; 2 * SUB_BLOCK];
@@ -693,8 +753,8 @@ impl SincTable {
                 self.read_points_halfband_multi(track, stages, both, card_rate, &mut sound, scratch);
             } else {
                 let (first, rest) = sound.split_at_mut(points.len());
-                self.read_points(track, main, card_rate, first, scratch);
-                self.read_points(track, second.get(..blends).unwrap_or(&[]), card_rate, rest, scratch);
+                self.read_points_mixed(track, main, card_rate, first, scratch);
+                self.read_points_mixed(track, second.get(..blends).unwrap_or(&[]), card_rate, rest, scratch);
             }
             let (first, rest) = sound.split_at(points.len());
             let mut rest = rest.iter();
@@ -713,60 +773,50 @@ impl SincTable {
     /// The filter on the other side of the nearest place where two filters meet, as a step that chooses it, and its share
     /// from 0 to 1. `None` where one filter does it alone. With it comes the range of steps around `step` where one does.
     ///
-    /// Exactly at such a place, the filter that a steady deck has there is alone. So the blend is just above it, or for the
-    /// ones up to normal speed just below.
+    /// The places and the shares are those of `meeting`, so a deck sounds the same with a hand at its speed and without.
+    /// A hand is faster too, and there `meeting` has no places.
     #[inline]
     fn filter_beside(&self, card_rate: u32, step: f64) -> (Option<(f64, f64)>, Range<f64>) {
-        const NEAR: f64 = 1e-9;
         let card = f64::from(card_rate);
-        if !step.is_finite() {
-            return (None, 0.0..0.0);
+        if !step.is_finite() || card_rate != self.card_rate {
+            return (None, 0.0..f64::INFINITY);
         }
-        if step <= 1.0 {
-            let mut alone = 0.0..1.0;
-            for hz in [48_000.0, 44_100.0, 42_000.0] {
-                let part = step * card / hz;
-                if hz > card {
-                    continue;
-                }
-                if part >= 1.0 {
-                    alone.start = hz / card;
-                    break;
-                }
-                if part > 1.0 - FILTER_BLEND {
-                    let away = (1.0 - part) / FILTER_BLEND;
-                    return (Some(((hz / card * (1.0 + NEAR)).min(1.0), 1.0 - soft(away))), 0.0..0.0);
-                }
-                alone.end = (1.0 - FILTER_BLEND) * hz / card;
-            }
-            return (None, alone);
-        }
-        if card_rate != self.card_rate {
-            return (None, 1.0..f64::INFINITY);
-        }
-        let stages = self.hb_stages(card_rate, step);
-        let whole = f64::from(1u32 << stages);
-        let ladder = &self.downsample;
-        let Some(index) = ladder.index_of(step / whole) else {
-            return (None, 0.0..0.0);
+        // `begins` is where the filter of this step begins, and `ends` where the next one does.
+        let (begins, ends) = if step < 1.0 {
+            let places = [42_000.0, 44_100.0, 48_000.0].map(|hz| hz / card);
+            let begins = places.into_iter().filter(|place| *place <= step).fold(0.0, f64::max);
+            let Some(ends) = places.into_iter().find(|place| *place > step && *place <= 1.0) else {
+                return (None, begins..1.0);
+            };
+            (begins, ends)
+        } else if step < 1.0 + MEET {
+            let share = 1.0 - meeting_share((step - 1.0) / MEET);
+            return ((step > 1.0).then_some((1.0, share)), 0.0..0.0);
+        } else {
+            let stages = self.hb_stages(card_rate, step);
+            let whole = f64::from(1u32 << stages);
+            let ladder = &self.downsample;
+            let Some(index) = ladder.index_of(step / whole) else {
+                return (None, 0.0..0.0);
+            };
+            let first_stage = if card_rate >= 44_100 { HB_MIN_STEP.max(HB_MIN_FEFF / card) } else { f64::INFINITY };
+            // The steps that this many stages are for.
+            let (from, to) = match stages {
+                0 => (1.0 + MEET, first_stage),
+                1 => (first_stage, whole * ladder.max_step),
+                HB_STAGES => (0.5 * whole * ladder.max_step, f64::INFINITY),
+                _ => (0.5 * whole * ladder.max_step, whole * ladder.max_step),
+            };
+            let place = |index: usize| ladder.ratio.powi(i32::try_from(index).unwrap_or(0)) * whole;
+            let next = if index + 1 < ladder.banks.len() { place(index + 1) } else { f64::INFINITY };
+            (place(index).max(from), next.min(to))
         };
-        let index = i32::try_from(index).unwrap_or(0);
-        let stage = match stages {
-            0 => 1.0,
-            1 => HB_MIN_STEP.max(HB_MIN_FEFF / card),
-            _ => 0.5 * whole * ladder.max_step,
-        };
-        let begins = (ladder.ratio.powi(index) * whole).max(stage);
-        let ends = ladder.ratio.powi(index + 1) * whole;
-        let blend = (FILTER_BLEND * begins).min(ends - begins);
-        let away = (step - begins) / blend;
-        if away < 1.0 {
-            let before = if begins == 1.0 { 1.0 } else { begins * (1.0 - NEAR) };
-            return (Some((before, 1.0 - soft(away.max(0.0)))), 0.0..0.0);
+        let blend = (MEET * ends).min(ends - begins);
+        if step >= ends - blend {
+            let after = if step < 1.0 { (ends * (1.0 + PAST)).min(1.0) } else { ends * (1.0 + PAST) };
+            return (Some((after, meeting_share((step - (ends - blend)) / blend))), 0.0..0.0);
         }
-        // With no half-band stage yet, the first of them can begin before this filter ends.
-        let ends = if stages == 0 { ends.min(HB_MIN_STEP) } else { ends };
-        (None, begins + blend..ends)
+        (None, begins..ends - blend)
     }
 
     /// Reads `out.len()` frames along `line` shifted back by `behind` whole track frames, starting at output frame `frame0`.
@@ -808,9 +858,18 @@ impl SincTable {
         let behind_dd = crate::place::ExactPos::from_f64(behind as f64);
         // Bounded by `out.len()` because `chunk >= 1`.
         while done < out.len() {
-            let chunk = (out.len() - done).min(SUB_BLOCK);
             let f0 = frame0.saturating_add(done as u64);
-            let f_last = f0.saturating_add((chunk - 1) as u64);
+            // Each piece of the line has its own formula, so a chunk never crosses from one into the next. If it did, the
+            // last digit would depend on the blocks.
+            let piece_end = if f0 < line.anchor_frame {
+                line.anchor_frame
+            } else if f0 < ramp_end {
+                ramp_end
+            } else {
+                u64::MAX
+            };
+            let until_piece_end = usize::try_from(piece_end - f0).unwrap_or(usize::MAX).max(1);
+            let chunk = (out.len() - done).min(SUB_BLOCK).min(until_piece_end);
             if let (Some(pts), Some(dst)) = (points.get_mut(..chunk), out.get_mut(done..done + chunk)) {
                 if f0 >= ramp_end {
                     let speed = line.target_speed();
@@ -822,7 +881,7 @@ impl SincTable {
                         pt.pos = base.add(step_dd.mul(crate::place::ExactPos::from_f64(k as f64))).to_f64();
                         pt.step = abs_step;
                     }
-                } else if f_last <= line.anchor_frame {
+                } else if f0 < line.anchor_frame {
                     let speed = line.speed;
                     let base = line.anchor_pos.sub(behind_dd);
                     let step_dd = crate::place::ExactPos::from_f64(speed).mul(ratio_dd);
@@ -862,14 +921,74 @@ impl SincTable {
         let mut done = 0usize;
         // Bounded by `count` because `chunk >= 1`.
         while done < count {
-            let chunk = (count - done).min(SUB_BLOCK);
-            if let (Some(pts), Some(dst)) = (points.get(done..done + chunk), out.get_mut(done..done + chunk)) {
-                self.read_points_chunk(track, pts, card_rate, dst, scratch);
+            let max_chunk = (count - done).min(SUB_BLOCK);
+            let Some(rest) = points.get(done..done + max_chunk) else {
+                break;
+            };
+            let (chunk, meeting) = self.same_way(rest, card_rate);
+            if let (Some(pts), Some(dst)) = (rest.get(..chunk), out.get_mut(done..done + chunk)) {
+                match meeting {
+                    Some(m) => self.read_points_meeting(track, pts, card_rate, m, dst, scratch),
+                    None => self.read_points_chunk(track, pts, card_rate, dst, scratch),
+                }
             }
             done += chunk;
         }
     }
 
+    /// How many of the first points are read in the same way, and whether two filters meet there. The step of a point
+    /// alone decides it, never its neighbours: they depend on how the output is cut into blocks.
+    fn same_way(&self, pts: &[ReadPoint], card_rate: u32) -> (usize, Option<Meeting>) {
+        let way = |step: f64| (self.use_halfband(card_rate, step), self.meeting(card_rate, step));
+        let mut step = pts.first().map_or(0.0, |pt| pt.step);
+        let (halfband, meeting) = way(step);
+        let place = meeting.map(|m| m.above);
+        let other = pts.iter().position(|pt| {
+            // At a steady tempo all steps are the same, and there is nothing to calculate.
+            if pt.step.to_bits() == step.to_bits() {
+                return false;
+            }
+            step = pt.step;
+            let (next_halfband, next) = way(step);
+            next_halfband != halfband || next.map(|m| m.above) != place
+        });
+        (other.unwrap_or(pts.len()).max(1), meeting)
+    }
+
+    /// Reads points between two filters with both of them, and mixes the two.
+    fn read_points_meeting(
+        &self,
+        track: &Track,
+        pts: &[ReadPoint],
+        card_rate: u32,
+        meeting: Meeting,
+        dst: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) {
+        let mut points = [ReadPoint { pos: 0.0, step: 0.0 }; SUB_BLOCK];
+        let mut above = [SILENCE; SUB_BLOCK];
+        let (Some(points), Some(above)) = (points.get_mut(..pts.len()), above.get_mut(..pts.len())) else {
+            return;
+        };
+        for (point, pt) in points.iter_mut().zip(pts) {
+            *point = ReadPoint { pos: pt.pos, step: meeting.below };
+        }
+        self.read_points_chunk(track, points, card_rate, dst, scratch);
+        points.iter_mut().for_each(|point| point.step = meeting.above);
+        self.read_points_chunk(track, points, card_rate, above, scratch);
+        let mut step = f64::NAN;
+        let mut share = 0.0;
+        for ((out, above), pt) in dst.iter_mut().zip(above.iter()).zip(pts) {
+            if pt.step.to_bits() != step.to_bits() {
+                step = pt.step;
+                share = self.meeting(card_rate, step).map_or(meeting.share, |m| m.share);
+            }
+            out[0] += (above[0] - out[0]) * share;
+            out[1] += (above[1] - out[1]) * share;
+        }
+    }
+
+    /// Reads points that `same_way` puts together.
     fn read_points_chunk(
         &self,
         track: &Track,
@@ -878,18 +997,24 @@ impl SincTable {
         dst: &mut [Frame],
         scratch: &mut SincScratch,
     ) {
-        // Fast 2x half-band pre-decimation when every point in the chunk is a high-rate downsampling step
-        // (e.g. 96 kHz -> 44.1 kHz at +16%), halving filter length and keeping banks in L1/L2 cache.
-        if let Some(first_pt) = pts.first()
-            && self.use_halfband(card_rate, first_pt.step)
-            && pts.iter().all(|pt| pt.step.to_bits() == first_pt.step.to_bits())
-            && let Some(idx) = self.downsample.index_of(first_pt.step * 0.5)
-            && let Some(bank) = self.downsample.banks.get(idx)
-            && self.read_points_halfband_2x(track, bank, pts, dst, scratch)
-        {
+        // Fast 2x half-band pre-decimation for high-rate downsampling steps (e.g. 96 kHz -> 44.1 kHz at +16%), halving
+        // filter length and keeping banks in L1/L2 cache.
+        let halfband = pts.first().is_some_and(|pt| self.use_halfband(card_rate, pt.step));
+        if halfband && self.read_points_halfband_2x(track, pts, dst, scratch) {
             return;
         }
+        self.read_points_mixed(track, pts, card_rate, dst, scratch);
+    }
 
+    /// Reads any points, each with the filter of its own step alone.
+    fn read_points_mixed(
+        &self,
+        track: &Track,
+        pts: &[ReadPoint],
+        card_rate: u32,
+        dst: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) {
         // Variable-speed high-step chunks (e.g. scratching at 2x to 8x): split into runs by cascaded half-band stage.
         if pts.iter().any(|pt| self.hb_stages(card_rate, pt.step) > 0) {
             let mut pos = 0usize;
@@ -1274,24 +1399,40 @@ impl SincTable {
         true
     }
 
-    /// Pre-decimates the chunk's source span by 2x with the 63-tap symmetric half-band filter, then resamples
-    /// with `bank` at half the step. Returns `false` if the span exceeds scratch so the caller falls back cleanly.
+    /// Pre-decimates the chunk's source span by 2x with the 63-tap symmetric half-band filter, then resamples each point
+    /// with the bank for half its step. Returns `false` if the span exceeds scratch, which only a jump inside the chunk
+    /// can cause.
     fn read_points_halfband_2x(
         &self,
         track: &Track,
-        bank: &InterpBank,
         pts: &[ReadPoint],
         dst: &mut [Frame],
         scratch: &mut SincScratch,
     ) -> bool {
-        let half_taps = bank.half_taps;
-        let stride = bank.stride;
-        let max_bound = MAX_FRAMES as f64 + (half_taps * 2 + HB_HALF) as f64 + 2.0;
+        let bank_for = |step: f64| self.downsample.index_of(step * 0.5).and_then(|idx| self.downsample.banks.get(idx));
+        let bound = |bank: &InterpBank| MAX_FRAMES as f64 + (bank.half_taps * 2 + HB_HALF) as f64 + 2.0;
+        let Some(first_pt) = pts.first() else {
+            return true;
+        };
+        let Some(first_bank) = bank_for(first_pt.step) else {
+            return false;
+        };
 
         let mut any_valid = false;
         let mut min_dec_c = i64::MAX;
         let mut max_dec_c = i64::MIN;
+        let (mut half_taps, mut stride) = (first_bank.half_taps, first_bank.stride);
+        let (mut step, mut bank) = (first_pt.step, first_bank);
         for pt in pts {
+            if pt.step.to_bits() != step.to_bits() {
+                let Some(next) = bank_for(pt.step) else {
+                    return false;
+                };
+                (step, bank) = (pt.step, next);
+                half_taps = half_taps.max(bank.half_taps);
+                stride = stride.max(bank.stride);
+            }
+            let max_bound = bound(bank);
             if pt.pos.is_finite() && pt.pos >= 0.0 && pt.pos <= max_bound {
                 let c = (pt.pos * 0.5).floor() as i64;
                 min_dec_c = min_dec_c.min(c);
@@ -1349,14 +1490,19 @@ impl SincTable {
             }
         }
 
-        let phases_f = bank.phases as f64;
-        let last_phase = bank.phases.saturating_sub(1);
-        let tap_bias = half_taps as i64 - 1;
+        (step, bank) = (first_pt.step, first_bank);
         for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
-            if !pt.pos.is_finite() || pt.pos < 0.0 || pt.pos > max_bound {
+            if pt.step.to_bits() != step.to_bits() {
+                (step, bank) = (pt.step, bank_for(pt.step).unwrap_or(bank));
+            }
+            if !pt.pos.is_finite() || pt.pos < 0.0 || pt.pos > bound(bank) {
                 *slot = SILENCE;
                 continue;
             }
+            let stride = bank.stride;
+            let phases_f = bank.phases as f64;
+            let last_phase = bank.phases.saturating_sub(1);
+            let tap_bias = bank.half_taps as i64 - 1;
             let pos_d = pt.pos * 0.5;
             let center = pos_d.floor();
             let frac = pos_d - center;
@@ -2496,13 +2642,45 @@ mod tests {
                 meets.extend(banks.map(|i| whole * sinc.downsample.ratio.powi(i)));
             }
             meets.retain(|step| *step < HAND_FILTER * 192_000.0 / f64::from(card));
-            for step in meets.iter().flat_map(|step| [step * (1.0 - FILTER_BLEND), *step, step * (1.0 + FILTER_BLEND)])
-            {
+            for step in meets.iter().flat_map(|step| [step * (1.0 - MEET), *step, step * (1.0 + MEET)]) {
                 let points = [step * (1.0 - 1e-8), step * (1.0 + 1e-8)].map(|step| ReadPoint { pos: 10_000.3, step });
                 let mut out = [SILENCE; 2];
                 sinc.read_hand(&track, &points, card, &mut out, &mut scratch);
                 let jump = (out[0][0] - out[1][0]).abs();
                 assert!(jump < 1e-5, "{jump} at step {step} on a card of {card} Hz");
+            }
+        }
+    }
+
+    /// At a speed that a deck can have too, it doesn't matter to the sound whether a hand is there.
+    #[test]
+    fn a_hand_and_a_steady_deck_have_the_same_filters() {
+        for card in [44_100, 48_000, 96_000, 192_000] {
+            let sinc = SincTable::new(card);
+            // Two places can be closer together than a blend is long. A steady deck starts in the middle of the second
+            // blend then. A hand can stay there and tremble, so for a hand that blend is shorter.
+            let first_stage = HB_MIN_STEP.max(HB_MIN_FEFF / f64::from(card));
+            let close = first_stage..first_stage * (1.0 + 2.0 * MEET);
+            // From 0.1 to 5.1: a file of 192 kHz on a card of 44.1 kHz, 16% faster. None of these steps is exactly a place
+            // where two filters meet: there the last digit of a fraction says which one comes.
+            for step in (0..500_000).map(|i| 0.1 + (f64::from(i) + 0.37) * 1e-5) {
+                if close.contains(&step) {
+                    continue;
+                }
+                let steady = sinc.meeting(card, step);
+                let (hand, alone) = sinc.filter_beside(card, step);
+                let share = match hand {
+                    Some((beside, share)) if beside > step => share,
+                    Some((_, share)) => 1.0 - share,
+                    None => 0.0,
+                };
+                let expected = steady.map_or(0.0, |m| f64::from(m.share));
+                assert!((share - expected).abs() < 1e-6, "{share} and not {expected} at {step} on a card of {card} Hz");
+                if let (Some(m), Some((beside, _))) = (steady, hand) {
+                    let other = if beside > step { m.above } else { m.below };
+                    assert!((beside - other).abs() < 1e-7, "{beside} and not {other} at {step}");
+                }
+                assert!(hand.is_some() || alone.is_empty() || alone.contains(&step));
             }
         }
     }
@@ -2593,6 +2771,34 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// One place of a high tone, read at all speeds: the volume may change only little by little. A sudden change is a
+    /// false note while the tempo moves.
+    #[test]
+    fn no_speed_changes_the_volume_of_a_high_tone_suddenly() {
+        let mut scratch = SincScratch::new();
+        for card_rate in [44_100u32, 48_000, 96_000] {
+            let sinc = SincTable::new(card_rate);
+            let track = sine_track(card_rate, 4000, 18_000.0);
+            const STEP: f64 = 2e-5;
+            let mut out = vec![SILENCE; 256];
+            let mut before: Option<f32> = None;
+            let mut worst = (0.0f32, 0.0);
+            for block in 0..(2.4 / STEP) as usize / 256 {
+                let step = |i: usize| 0.4 + (block * 256 + i) as f64 * STEP;
+                let points: Vec<ReadPoint> = (0..256).map(|i| ReadPoint { pos: 2000.3, step: step(i) }).collect();
+                sinc.read_points(&track, &points, card_rate, &mut out, &mut scratch);
+                for (i, f) in out.iter().enumerate() {
+                    let change = (f[0] - before.unwrap_or(f[0])).abs();
+                    if change > worst.0 {
+                        worst = (change, step(i));
+                    }
+                    before = Some(f[0]);
+                }
+            }
+            assert!(worst.0 < 2e-3, "{card_rate}: {} at a step of {}", worst.0, worst.1);
         }
     }
 }
