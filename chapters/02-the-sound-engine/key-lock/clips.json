@@ -1,0 +1,997 @@
+{
+  "version": 1,
+  "folder": "key-lock",
+  "loudnessLufs": -18.0,
+  "sets": [
+    {
+      "id": "house-p4",
+      "pieceId": "house",
+      "pieceShortTitle": "House groove",
+      "pieceTitle": "House groove (124 BPM)",
+      "percent": 4.0,
+      "percentSlug": "p4",
+      "percentLabel": "+4%",
+      "title": "House groove (124 BPM) at +4%",
+      "note": "Kick, bass, held chord, hats and claps. Listen to the kick punch, the chord and the hats.",
+      "bpm": 128.96,
+      "baseBpm": 124.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 7.444,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "house-p4-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.8,
+          "bytes": 617665
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "house-p4-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.6,
+          "bytes": 615295
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "house-p4-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.1,
+          "bytes": 618294
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "house-p4-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.8,
+          "bytes": 636732
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "house-p4-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.0,
+          "bytes": 622788
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "house-p4-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.8,
+          "bytes": 626817
+        }
+      ]
+    },
+    {
+      "id": "house-m6",
+      "pieceId": "house",
+      "pieceShortTitle": "House groove",
+      "pieceTitle": "House groove (124 BPM)",
+      "percent": -6.0,
+      "percentSlug": "m6",
+      "percentLabel": "-6%",
+      "title": "House groove (124 BPM) at -6%",
+      "note": "Kick, bass, held chord, hats and claps. Listen to the kick punch, the chord and the hats.",
+      "bpm": 116.56,
+      "baseBpm": 124.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 8.236,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "house-m6-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.9,
+          "bytes": 677372
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "house-m6-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.5,
+          "bytes": 676893
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "house-m6-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.0,
+          "bytes": 679117
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "house-m6-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.5,
+          "bytes": 639642
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "house-m6-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.1,
+          "bytes": 662981
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "house-m6-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.1,
+          "bytes": 691059
+        }
+      ]
+    },
+    {
+      "id": "house-p12",
+      "pieceId": "house",
+      "pieceShortTitle": "House groove",
+      "pieceTitle": "House groove (124 BPM)",
+      "percent": 12.0,
+      "percentSlug": "p12",
+      "percentLabel": "+12%",
+      "title": "House groove (124 BPM) at +12%",
+      "note": "Kick, bass, held chord, hats and claps. Listen to the kick punch, the chord and the hats.",
+      "bpm": 138.88,
+      "baseBpm": 124.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 6.912,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "house-p12-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.4,
+          "bytes": 580801
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "house-p12-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.6,
+          "bytes": 579356
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "house-p12-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.1,
+          "bytes": 582077
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "house-p12-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.0,
+          "bytes": 631029
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "house-p12-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.4,
+          "bytes": 594066
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "house-p12-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.6,
+          "bytes": 587607
+        }
+      ]
+    },
+    {
+      "id": "break-p4",
+      "pieceId": "break",
+      "pieceShortTitle": "Vocal break",
+      "pieceTitle": "Vocal break and pad (122 BPM)",
+      "percent": 4.0,
+      "percentSlug": "p4",
+      "percentLabel": "+4%",
+      "title": "Vocal break and pad (122 BPM) at +4%",
+      "note": "A voice-like lead over a wide pad, with no kicks. Listen for flutter, roughness or metallic tone.",
+      "bpm": 126.88,
+      "baseBpm": 122.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 7.566,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "break-p4-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.9,
+          "bytes": 530434
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "break-p4-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.6,
+          "bytes": 530078
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "break-p4-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.2,
+          "bytes": 529446
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "break-p4-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.9,
+          "bytes": 540457
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "break-p4-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.7,
+          "bytes": 529851
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "break-p4-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.7,
+          "bytes": 554683
+        }
+      ]
+    },
+    {
+      "id": "break-m6",
+      "pieceId": "break",
+      "pieceShortTitle": "Vocal break",
+      "pieceTitle": "Vocal break and pad (122 BPM)",
+      "percent": -6.0,
+      "percentSlug": "m6",
+      "percentLabel": "-6%",
+      "title": "Vocal break and pad (122 BPM) at -6%",
+      "note": "A voice-like lead over a wide pad, with no kicks. Listen for flutter, roughness or metallic tone.",
+      "bpm": 114.68,
+      "baseBpm": 122.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 8.371,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "break-m6-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.5,
+          "bytes": 578866
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "break-m6-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.9,
+          "bytes": 577020
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "break-m6-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.1,
+          "bytes": 577348
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "break-m6-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.8,
+          "bytes": 551142
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "break-m6-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.9,
+          "bytes": 569949
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "break-m6-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.7,
+          "bytes": 611338
+        }
+      ]
+    },
+    {
+      "id": "break-p12",
+      "pieceId": "break",
+      "pieceShortTitle": "Vocal break",
+      "pieceTitle": "Vocal break and pad (122 BPM)",
+      "percent": 12.0,
+      "percentSlug": "p12",
+      "percentLabel": "+12%",
+      "title": "Vocal break and pad (122 BPM) at +12%",
+      "note": "A voice-like lead over a wide pad, with no kicks. Listen for flutter, roughness or metallic tone.",
+      "bpm": 136.64,
+      "baseBpm": 122.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 7.026,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "break-p12-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.9,
+          "bytes": 495476
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "break-p12-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.6,
+          "bytes": 495435
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "break-p12-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.8,
+          "bytes": 495759
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "break-p12-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -9.0,
+          "bytes": 528977
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "break-p12-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.9,
+          "bytes": 497524
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "break-p12-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.3,
+          "bytes": 520106
+        }
+      ]
+    },
+    {
+      "id": "bass-kicks-p4",
+      "pieceId": "bass-kicks",
+      "pieceShortTitle": "Bass + kicks",
+      "pieceTitle": "Bass line through kicks (126 BPM)",
+      "percent": 4.0,
+      "percentSlug": "p4",
+      "percentLabel": "+4%",
+      "title": "Bass line through kicks (126 BPM) at +4%",
+      "note": "A rolling bass runs straight through every kick. Listen for holes or dips around each kick.",
+      "bpm": 131.04,
+      "baseBpm": 126.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 7.326,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "bass-kicks-p4-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -4.2,
+          "bytes": 404748
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "bass-kicks-p4-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.3,
+          "bytes": 405666
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "bass-kicks-p4-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.8,
+          "bytes": 403678
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "bass-kicks-p4-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.2,
+          "bytes": 409361
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "bass-kicks-p4-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.8,
+          "bytes": 404928
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "bass-kicks-p4-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.9,
+          "bytes": 425425
+        }
+      ]
+    },
+    {
+      "id": "bass-kicks-m6",
+      "pieceId": "bass-kicks",
+      "pieceShortTitle": "Bass + kicks",
+      "pieceTitle": "Bass line through kicks (126 BPM)",
+      "percent": -6.0,
+      "percentSlug": "m6",
+      "percentLabel": "-6%",
+      "title": "Bass line through kicks (126 BPM) at -6%",
+      "note": "A rolling bass runs straight through every kick. Listen for holes or dips around each kick.",
+      "bpm": 118.44,
+      "baseBpm": 126.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 8.105,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "bass-kicks-m6-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.4,
+          "bytes": 440541
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "bass-kicks-m6-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.7,
+          "bytes": 441183
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "bass-kicks-m6-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.5,
+          "bytes": 440249
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "bass-kicks-m6-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.8,
+          "bytes": 420193
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "bass-kicks-m6-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.6,
+          "bytes": 427265
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "bass-kicks-m6-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.5,
+          "bytes": 463948
+        }
+      ]
+    },
+    {
+      "id": "bass-kicks-p12",
+      "pieceId": "bass-kicks",
+      "pieceShortTitle": "Bass + kicks",
+      "pieceTitle": "Bass line through kicks (126 BPM)",
+      "percent": 12.0,
+      "percentSlug": "p12",
+      "percentLabel": "+12%",
+      "title": "Bass line through kicks (126 BPM) at +12%",
+      "note": "A rolling bass runs straight through every kick. Listen for holes or dips around each kick.",
+      "bpm": 141.12,
+      "baseBpm": 126.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 6.803,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "bass-kicks-p12-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.1,
+          "bytes": 378033
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "bass-kicks-p12-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.8,
+          "bytes": 380629
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "bass-kicks-p12-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -4.7,
+          "bytes": 380139
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "bass-kicks-p12-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.4,
+          "bytes": 398968
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "bass-kicks-p12-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.3,
+          "bytes": 389000
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "bass-kicks-p12-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.1,
+          "bytes": 399703
+        }
+      ]
+    },
+    {
+      "id": "roll-drop-p4",
+      "pieceId": "roll-drop",
+      "pieceShortTitle": "Roll to drop",
+      "pieceTitle": "Drum roll into a drop (126 BPM)",
+      "percent": 4.0,
+      "percentSlug": "p4",
+      "percentLabel": "+4%",
+      "title": "Drum roll into a drop (126 BPM) at +4%",
+      "note": "Two bars of snare roll and rising chord, then a heavy drop. Listen to the fast hits and the first kick.",
+      "bpm": 131.04,
+      "baseBpm": 126.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 7.326,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "roll-drop-p4-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.0,
+          "bytes": 529078
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "roll-drop-p4-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.2,
+          "bytes": 522730
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "roll-drop-p4-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.8,
+          "bytes": 524225
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "roll-drop-p4-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.3,
+          "bytes": 534943
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "roll-drop-p4-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.0,
+          "bytes": 528072
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "roll-drop-p4-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.9,
+          "bytes": 539175
+        }
+      ]
+    },
+    {
+      "id": "roll-drop-m6",
+      "pieceId": "roll-drop",
+      "pieceShortTitle": "Roll to drop",
+      "pieceTitle": "Drum roll into a drop (126 BPM)",
+      "percent": -6.0,
+      "percentSlug": "m6",
+      "percentLabel": "-6%",
+      "title": "Drum roll into a drop (126 BPM) at -6%",
+      "note": "Two bars of snare roll and rising chord, then a heavy drop. Listen to the fast hits and the first kick.",
+      "bpm": 118.44,
+      "baseBpm": 126.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 8.105,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "roll-drop-m6-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.8,
+          "bytes": 585287
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "roll-drop-m6-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.6,
+          "bytes": 580976
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "roll-drop-m6-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.7,
+          "bytes": 574311
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "roll-drop-m6-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.1,
+          "bytes": 550967
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "roll-drop-m6-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.8,
+          "bytes": 565685
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "roll-drop-m6-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.6,
+          "bytes": 595925
+        }
+      ]
+    },
+    {
+      "id": "roll-drop-p12",
+      "pieceId": "roll-drop",
+      "pieceShortTitle": "Roll to drop",
+      "pieceTitle": "Drum roll into a drop (126 BPM)",
+      "percent": 12.0,
+      "percentSlug": "p12",
+      "percentLabel": "+12%",
+      "title": "Drum roll into a drop (126 BPM) at +12%",
+      "note": "Two bars of snare roll and rising chord, then a heavy drop. Listen to the fast hits and the first kick.",
+      "bpm": 141.12,
+      "baseBpm": 126.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 6.803,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "roll-drop-p12-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.4,
+          "bytes": 495500
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "roll-drop-p12-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -5.2,
+          "bytes": 491285
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "roll-drop-p12-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.0,
+          "bytes": 491557
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "roll-drop-p12-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.4,
+          "bytes": 527424
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "roll-drop-p12-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.1,
+          "bytes": 508907
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "roll-drop-p12-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -6.9,
+          "bytes": 515014
+        }
+      ]
+    },
+    {
+      "id": "sweep-p4",
+      "pieceId": "sweep",
+      "pieceShortTitle": "Synth sweep",
+      "pieceTitle": "Slow synth sweep (120 BPM)",
+      "percent": 4.0,
+      "percentSlug": "p4",
+      "percentLabel": "+4%",
+      "title": "Slow synth sweep (120 BPM) at +4%",
+      "note": "A wide synth chord opening and closing slowly. Listen for wobble, roughness or ringing.",
+      "bpm": 124.8,
+      "baseBpm": 120.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 7.692,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "sweep-p4-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.3,
+          "bytes": 382953
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "sweep-p4-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.4,
+          "bytes": 382202
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "sweep-p4-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.1,
+          "bytes": 380460
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "sweep-p4-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.5,
+          "bytes": 388488
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "sweep-p4-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.7,
+          "bytes": 384295
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "sweep-p4-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.1,
+          "bytes": 395838
+        }
+      ]
+    },
+    {
+      "id": "sweep-m6",
+      "pieceId": "sweep",
+      "pieceShortTitle": "Synth sweep",
+      "pieceTitle": "Slow synth sweep (120 BPM)",
+      "percent": -6.0,
+      "percentSlug": "m6",
+      "percentLabel": "-6%",
+      "title": "Slow synth sweep (120 BPM) at -6%",
+      "note": "A wide synth chord opening and closing slowly. Listen for wobble, roughness or ringing.",
+      "bpm": 112.8,
+      "baseBpm": 120.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 8.511,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "sweep-m6-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.0,
+          "bytes": 420748
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "sweep-m6-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.1,
+          "bytes": 418758
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "sweep-m6-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.2,
+          "bytes": 420413
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "sweep-m6-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.2,
+          "bytes": 407316
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "sweep-m6-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.9,
+          "bytes": 412850
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "sweep-m6-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.4,
+          "bytes": 437339
+        }
+      ]
+    },
+    {
+      "id": "sweep-p12",
+      "pieceId": "sweep",
+      "pieceShortTitle": "Synth sweep",
+      "pieceTitle": "Slow synth sweep (120 BPM)",
+      "percent": 12.0,
+      "percentSlug": "p12",
+      "percentLabel": "+12%",
+      "title": "Slow synth sweep (120 BPM) at +12%",
+      "note": "A wide synth chord opening and closing slowly. Listen for wobble, roughness or ringing.",
+      "bpm": 134.4,
+      "baseBpm": 120.0,
+      "bars": 4,
+      "beats": 16,
+      "durationSec": 7.143,
+      "clips": [
+        {
+          "id": "own",
+          "name": "Own engine",
+          "file": "sweep-p12-own.flac",
+          "lufs": -18.0,
+          "peakDbfs": -8.0,
+          "bytes": 355210
+        },
+        {
+          "id": "bungee",
+          "name": "Bungee",
+          "file": "sweep-p12-bungee.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.1,
+          "bytes": 356320
+        },
+        {
+          "id": "signalsmith",
+          "name": "Signalsmith",
+          "file": "sweep-p12-signalsmith.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.3,
+          "bytes": 356378
+        },
+        {
+          "id": "no-key-lock",
+          "name": "No key lock",
+          "file": "sweep-p12-no-key-lock.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.7,
+          "bytes": 375083
+        },
+        {
+          "id": "perfect",
+          "name": "Calculated directly (check)",
+          "file": "sweep-p12-perfect.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.5,
+          "bytes": 361315
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "sweep-p12-mixxx.flac",
+          "lufs": -18.0,
+          "peakDbfs": -7.3,
+          "bytes": 367607
+        }
+      ]
+    }
+  ]
+}
