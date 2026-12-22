@@ -12,6 +12,8 @@ use std::sync::Arc;
 pub struct Plan {
     pub rate: u32,
     pub wheel: Wheel,
+    /// The length of the blend of a loop, in milliseconds. `None` leaves it as it is (rule 31).
+    pub blend: Option<f64>,
     pub tracks: Vec<TrackPlan>,
     pub presses: Vec<PressPlan>,
     pub nudges: Vec<Nudge>,
@@ -113,6 +115,9 @@ pub fn wanted(plan: &Plan, sounds: &Sounds) -> Wanted {
     let script = script(plan, sounds);
     let mut deck = Reference::new(plan.rate);
     deck.set_wheel(plan.wheel);
+    if let Some(ms) = plan.blend {
+        deck.set_loop_blend(ms);
+    }
     let mut presses = script.presses.into_iter().peekable();
     let mut nudges = script.nudges.into_iter().peekable();
     let mut rates = script.rates.into_iter().peekable();
@@ -140,7 +145,11 @@ pub fn wanted(plan: &Plan, sounds: &Sounds) -> Wanted {
 }
 
 pub fn record(plan: &Plan, sounds: &Sounds, make: &dyn Fn(u32) -> Box<dyn Deck>, blocks: &Blocks) -> Recording {
-    run(&mut *make(plan.rate), &script(plan, sounds), blocks)
+    let mut deck = make(plan.rate);
+    if let Some(ms) = plan.blend {
+        deck.set_loop_blend(ms);
+    }
+    run(&mut *deck, &script(plan, sounds), blocks)
 }
 
 fn status_differs(got: &Status, wanted: &Status, nudged: bool) -> Option<String> {
@@ -154,14 +163,12 @@ fn status_differs(got: &Status, wanted: &Status, nudged: bool) -> Option<String>
     };
     let length = |s: &Status| s.looping.map(|on| on.length);
     let (place, speed) = if nudged { (5e-3, 5e-3) } else { (1e-4, 1e-6) };
-    // Where the rules leave the position open, the reference deck says that it isn't a number.
-    let position = wanted.position.is_nan() && got.position.is_finite() || near(got.position, wanted.position, place);
     let empty = wanted.state == State::Empty && got.state == State::Empty;
     let same = exact(got) == exact(wanted)
         && rest(got) == rest(wanted)
         && both(length(got), length(wanted), 1e-6)
         && both(got.loop_beats, wanted.loop_beats, 1e-9)
-        && position
+        && near(got.position, wanted.position, place)
         && near(got.speed, wanted.speed, speed);
     // Rule 9: a paused place is a whole frame.
     let whole = wanted.state != State::Paused || got.position == wanted.position;

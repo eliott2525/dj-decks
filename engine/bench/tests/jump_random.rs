@@ -159,20 +159,47 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     }
     presses.push(press(0, What::Play));
     let mut at = ms(dice.between(0.0, 250.0));
+    // On a real sound card, each press is as late as the one before.
+    let lag = if dice.chance(35) { Some(dice.between(5.0, 120.0)) } else { None };
     while at < frames && presses.len() < 30 {
         let late = match dice.below(20) {
+            _ if lag.is_some() => lag.unwrap_or(0.0),
             0..=8 => 0.0,
             9..=14 => dice.between(1.0, 15.0),
             15..=18 => dice.between(15.0, 120.0),
             _ => dice.between(100.0, 1200.0),
         };
+        if dice.chance(4) {
+            // A loop in whole beats whose start isn't on a beat (rule 28).
+            let out = at + ms(dice.between(20.0, 1500.0));
+            let again = What::Quantize(dice.chance(75));
+            for what in [What::LoopExit, What::Quantize(false), What::LoopIn, again] {
+                presses.push(press(at, what));
+            }
+            presses.push(press(out, What::LoopOut));
+            at = out + ms(dice.between(0.0, 100.0));
+            continue;
+        }
+        if dice.chance(4) {
+            // A short loop, an Exit that can come after the jump, and another press just after it (rule 29).
+            let late = dice.between(20.0, 100.0);
+            presses.push(press(at, What::LoopBeats(dice.pick(&[0.5, 1.0]))));
+            at += ms(dice.between(100.0, 600.0));
+            let next = dice.pick(&[What::Play, What::LoopIn, What::LoopBeats(0.5), What::LoopBeats(1.0)]);
+            for what in [What::LoopExit, next] {
+                presses.push(PressPlan { what, at, heard: at.saturating_sub(ms(late)) });
+                at += ms(dice.between(0.0, 60.0));
+            }
+            continue;
+        }
         let mut one = what(&mut dice, tracks.len());
         // Each start and stop during a turn is a place where the rules leave a little open, so there are fewer of them.
         if family == Family::Nudged && matches!(one, What::Play | What::CueUp | What::Load(_)) && dice.chance(70) {
             one = What::Jump(1.0);
         }
         // Sometimes something comes in the 2 ms of a start.
-        let soon = one == What::Play && dice.chance(25);
+        let soon = one == What::Play && dice.chance(40);
+
         presses.push(PressPlan { what: one, at, heard: at.saturating_sub(ms(late)) });
         at += ms(match dice.below(10) {
             _ if soon => dice.between(0.0, 2.0),
@@ -188,7 +215,8 @@ fn random_plan(seed: u64, family: Family) -> Plan {
         rates.push((dice.below(frames), dice.pick(&[8000, 16_000, 11_025])));
     }
     let wheel = if dice.chance(75) { Wheel::JOG } else { Wheel::TRACKPAD };
-    Plan { rate, wheel, tracks, presses, nudges, rates, frames }
+    let blend = if dice.chance(40) { Some(dice.pick(&[5.0, 20.0, 40.0])) } else { None };
+    Plan { rate, wheel, blend, tracks, presses, nudges, rates, frames }
 }
 
 fn number(name: &str) -> Option<u64> {
@@ -361,8 +389,8 @@ fn planted_mistakes_are_found() {
     assert!(missed.is_empty(), "these mistakes pass the random scripts: {missed:?}");
 }
 
-/// The older presses alone. The engine of step 4 already did the same as the reference deck here, apart from the new
-/// `Status::loop_beats`. So this also checks the reference deck.
+/// The older presses alone. The engine without the new ones already did the same as the reference deck here, apart from the
+/// new `Status::loop_beats` and the rest of rule 77. So this also checks the reference deck.
 #[test]
 fn without_the_new_presses() {
     let old = |seed: u64| {
