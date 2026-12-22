@@ -30,6 +30,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-21 | Before each step of the engine, up to three models from different companies read how Mixxx and OpenDeck do it, and we write down what we take, adapt or leave. No code crosses over | They already met these problems. But neither is right by default, and both are GPL while ours is MIT |
 | 2026-12-21 | Every change of the engine is also tested on an ARM Linux machine at GitHub | The Raspberry Pi 5 has the same kind of processor. Its real speed waits for a real one |
 | 2026-12-22 | A jump may add at most -80 dB above 3 kHz on our low notes. The second limit, 6 dB above the same track without a jump, now only counts for real music | On our low notes, no jump measures -129 dB, so the second limit asked for -123 dB and refused smooth blends that nobody can hear |
+| 2026-12-22 | While working, agents run [`engine/quick-test.sh`](engine/quick-test.sh), which leaves out the two slow groups that check our own test tools. Every test still runs before a merge and on GitHub | One full run took 24 minutes on the shared server, and the two files that hold these groups took almost half of it |
 
 ## Still open
 
