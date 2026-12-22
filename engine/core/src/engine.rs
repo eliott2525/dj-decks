@@ -628,10 +628,16 @@ impl Engine {
         let start_heard_at = head.start_at().saturating_add(self.start_frames);
         let raw = if heard < start_heard_at {
             head.start_pos()
-        } else if heard == self.frame {
-            self.current_position()
-        } else {
+        } else if heard < self.frame {
             self.history.get(heard).pos
+        } else if head.pending_exit.is_some()
+            && let Some(loaded) = &self.track
+        {
+            // This frame isn't in the history yet, and the Exit already counts for it (rule 29).
+            let entry = head.heard_at(self.frame, self.start_frames, loaded.track.rate(), self.rate);
+            self.history.corrected(self.frame, entry).pos
+        } else {
+            self.current_position()
         };
         round_pause_pos(raw, len)
     }
