@@ -39,6 +39,11 @@ pub fn song(case: Case) -> Song {
             song.master = Some(volume(dice.from(5.0, 8.0)));
         }
         Part::Moving => beat(&mut song, dice, 0.6),
+        Part::Dense | Part::DenseMono => {
+            dense(&mut song, dice);
+            song.mono = case.part == Part::DenseMono;
+            song.master = Some(volume(dice.from(6.0, 9.0)));
+        }
     }
     song.drums.sort_by(|a, b| a.at.total_cmp(&b.at));
     song
@@ -276,5 +281,37 @@ fn beat(song: &mut Song, dice: &mut Dice, level: f64) {
         let higher = dice.pick(&SCALE[..4]);
         let at = 0.1 + bar as f64 * 4.0 * beat;
         chord(song, dice, at, 4.0 * beat, up(root, 24.0 + higher), 0.1 * level);
+    }
+}
+
+/// A kick on each beat, a bass that plays between the kicks or through them, wide chords with many overtones that lie
+/// where the kick is, and hats.
+fn dense(song: &mut Song, dice: &mut Dice) {
+    let beat = 60.0 / dice.from(118.0, 136.0);
+    let root = dice.hz(41.0, 55.0);
+    let mut kick = Drum::new(Kind::Kick, 0.0, 0.9, dice);
+    // A kick that is heard in both bands: it falls slowly from 200 Hz or more.
+    (kick.high, kick.fall) = (dice.from(200.0, 280.0), dice.from(0.020, 0.035));
+    let hat = Drum::new(Kind::Hat, 0.0, 0.5, dice);
+    let through = dice.from(0.0, 1.0) < 0.4;
+    for i in 0..(END / beat) as usize {
+        let at = 0.1 + i as f64 * beat;
+        song.beats.push(at);
+        song.drums.push(Drum { at, ..kick });
+        for (place, soft) in [(0.25, 0.4), (0.5, 1.0), (0.75, 0.4)] {
+            song.drums.push(Drum { at: at + place * beat, level: soft * hat.level, ..hat });
+        }
+        let hz = up(root, dice.pick(&SCALE));
+        let (from, length) = if through { (0.0, 1.0) } else { (0.25, 0.72) };
+        song.notes.push(bass(at + from * beat, length * beat, hz, 0.14));
+        if i % 4 == 0 {
+            let higher = dice.pick(&SCALE[..4]);
+            for semitones in dice.pick(&CHORDS) {
+                let overtones = (1..=8).map(|n| 0.045 / f64::from(n).powf(0.7)).collect();
+                let mut note = Note::new(at, 4.0 * beat, up(root, 12.0 + higher + semitones), overtones);
+                note.wide = dice.from(0.05, 0.25);
+                song.notes.push(note);
+            }
+        }
     }
 }

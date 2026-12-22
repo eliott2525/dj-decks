@@ -337,6 +337,8 @@ pub struct Song {
     pub airs: Vec<Air>,
     /// Where the beats are, in seconds of the track.
     pub beats: Vec<f64>,
+    /// Both sides are the same.
+    pub mono: bool,
     /// The mix is made this many times louder, and pressed under full level as a modern master is.
     pub master: Option<f64>,
 }
@@ -349,6 +351,9 @@ impl Song {
         self.drums.iter().for_each(|drum| drum.draw(&mut out, hz, ride, taste));
         self.notes.iter().zip(0..).for_each(|(note, which)| note.draw(&mut out, hz, ride, taste, which));
         self.airs.iter().for_each(|air| air.draw(&mut out, hz, ride, taste));
+        if self.mono {
+            out.iter_mut().for_each(|frame| *frame = [(frame[0] + frame[1]) / 2.0; 2]);
+        }
         if let Some(louder) = self.master {
             press(&mut out, louder, hz);
         }

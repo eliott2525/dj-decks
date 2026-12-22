@@ -1,6 +1,6 @@
 //! Faults that are planted in a perfect sound, to see that the exam finds each of them on the line where it belongs.
 
-use super::song::{Off, Song};
+use super::song::{Drum, Kind, Off, Song};
 use super::{Part, Prepared};
 use crate::measure::stretch::scatter;
 use deck_core::Frame;
@@ -50,6 +50,27 @@ fn gone(song: &mut Song) {
 
 fn quiet(song: &mut Song) {
     drums(song, 4, |drum| drum.level *= 0.5);
+}
+
+fn kicks(song: &mut Song) -> impl Iterator<Item = &mut Drum> {
+    song.drums.iter_mut().filter(|drum| drum.kind == Kind::Kick)
+}
+
+/// Each kick is also heard 12 ms too early, as with grains that repeat a piece.
+fn twice(song: &mut Song) {
+    let early: Vec<Drum> =
+        kicks(song).map(|kick| Drum { at: kick.at - 0.012, level: 0.6 * kick.level, ..*kick }).collect();
+    song.drums.extend(early);
+}
+
+/// The first `ms` of each `nth` kick at another volume. This comes after the master, which would even it out again.
+fn kicks_at(sound: &mut [Frame], prepared: &Prepared, nth: usize, ms: f64, volume: f32) {
+    let rate = f64::from(prepared.case.rate);
+    for at in prepared.kicks().into_iter().skip(nth / 2).step_by(nth) {
+        let from = (at * rate) as usize;
+        let to = (from + (0.001 * ms * rate) as usize).min(sound.len());
+        sound[from..to].iter_mut().for_each(|frame| *frame = frame.map(|side| volume * side));
+    }
 }
 
 /// The voice loses more than half of its vibrato.
@@ -124,7 +145,8 @@ const WOBBLE: &str = "the level goes up and down by 4 dB";
 
 pub const FAULTS: &[Fault] = &[
     song(LATE, Part::Close, "close: attacks off their time", late).also(&["close: attacks lost"]),
-    song(SOFT, Part::Close, "close: attacks lost", soft).also(&["close: attacks louder or softer"]),
+    song(SOFT, Part::Close, "close: attacks lost", soft)
+        .also(&["close: attacks louder or softer", "close: attacks off their time"]),
     song(GONE, Part::Close, "close: attacks lost", gone),
     song(QUIET, Part::Close, "close: attacks louder or softer", quiet).also(&["close: attacks lost"]),
     song(LATE, Part::Rolls, "roll: attacks off their time", late).also(&["roll: attacks lost"]),
@@ -167,6 +189,85 @@ pub const FAULTS: &[Fault] = &[
     song("notes are 12 cents off", Part::Moving, "moving: note out of tune", |s| off(s, Off::From(12.0, 0.0)))
         .also(&["moving: note louder or softer"]),
     song(WOBBLE, Part::Moving, "moving: note louder or softer", wobble),
+    sound("kicks start 4 dB softer", Part::Dense, "dense mix: kicks rise, 60 to 120 Hz", |sound, prepared| {
+        kicks_at(sound, prepared, 1, 40.0, 0.63);
+    })
+    .also(&[
+        "dense mix: kicks rise, 120 to 300 Hz",
+        "dense mix: level of kicks below 60 Hz",
+        "dense mix: one kick rises less or more",
+        "dense mix: one kick louder or softer",
+    ]),
+    song("kicks are heard twice", Part::Dense, "dense mix: kicks rise, 120 to 300 Hz", twice).also(&[
+        "dense mix: kicks rise, 60 to 120 Hz",
+        "dense mix: level of kicks below 60 Hz",
+        "dense mix: one kick rises less or more",
+        "dense mix: one kick louder or softer",
+    ]),
+    sound("kicks are 3 dB louder", Part::Dense, "dense mix: level of kicks below 60 Hz", |sound, prepared| {
+        kicks_at(sound, prepared, 1, 90.0, 1.41);
+    })
+    .also(&[
+        "dense mix: kicks rise, 60 to 120 Hz",
+        "dense mix: kicks rise, 120 to 300 Hz",
+        "dense mix: one kick rises less or more",
+        "dense mix: one kick louder or softer",
+    ]),
+    sound(
+        "1 kick of 8 starts 10 dB softer",
+        Part::Dense,
+        "dense mix: one kick rises less or more",
+        |sound, prepared| {
+            kicks_at(sound, prepared, 8, 40.0, 0.316);
+        },
+    )
+    .also(&["dense mix: one kick louder or softer"]),
+    sound("1 kick of 8 is 5 dB louder", Part::Dense, "dense mix: one kick louder or softer", |sound, prepared| {
+        kicks_at(sound, prepared, 8, 90.0, 1.78);
+    })
+    .also(&["dense mix: one kick rises less or more"]),
+    sound("kicks start 4 dB softer", Part::DenseMono, "dense mono mix: kicks rise, 60 to 120 Hz", |sound, prepared| {
+        kicks_at(sound, prepared, 1, 40.0, 0.63);
+    })
+    .also(&[
+        "dense mono mix: kicks rise, 120 to 300 Hz",
+        "dense mono mix: level of kicks below 60 Hz",
+        "dense mono mix: one kick rises less or more",
+        "dense mono mix: one kick louder or softer",
+    ]),
+    song("kicks are heard twice", Part::DenseMono, "dense mono mix: kicks rise, 120 to 300 Hz", twice).also(&[
+        "dense mono mix: kicks rise, 60 to 120 Hz",
+        "dense mono mix: level of kicks below 60 Hz",
+        "dense mono mix: one kick rises less or more",
+        "dense mono mix: one kick louder or softer",
+    ]),
+    sound("kicks are 3 dB louder", Part::DenseMono, "dense mono mix: level of kicks below 60 Hz", |sound, prepared| {
+        kicks_at(sound, prepared, 1, 90.0, 1.41);
+    })
+    .also(&[
+        "dense mono mix: kicks rise, 60 to 120 Hz",
+        "dense mono mix: kicks rise, 120 to 300 Hz",
+        "dense mono mix: one kick rises less or more",
+        "dense mono mix: one kick louder or softer",
+    ]),
+    sound(
+        "1 kick of 8 starts 10 dB softer",
+        Part::DenseMono,
+        "dense mono mix: one kick rises less or more",
+        |sound, prepared| {
+            kicks_at(sound, prepared, 8, 40.0, 0.316);
+        },
+    )
+    .also(&["dense mono mix: one kick louder or softer"]),
+    sound(
+        "1 kick of 8 is 5 dB louder",
+        Part::DenseMono,
+        "dense mono mix: one kick louder or softer",
+        |sound, prepared| {
+            kicks_at(sound, prepared, 8, 90.0, 1.78);
+        },
+    )
+    .also(&["dense mono mix: one kick rises less or more"]),
 ];
 
 impl How {
@@ -199,6 +300,7 @@ fn hiss(sound: &mut [Frame], _: &Prepared) {
 /// the same numbers and not for the same sound.
 pub const HARMLESS: &[(&str, How)] = &[
     ("all drums are 0.3 ms late", How::Song(|song| drums(song, 1, |drum| drum.late = 0.0003))),
+    ("notes stay, and all kicks are 0.8 ms late", How::Song(|song| kicks(song).for_each(|kick| kick.late = 0.0008))),
     ("all kicks and snares are turned a bit", How::Song(|song| drums(song, 1, |drum| drum.turned = 0.08))),
     ("notes start 6 ms softer", How::Song(|song| song.notes.iter_mut().for_each(|note| note.attack += 0.006))),
     ("a noise 45 dB below the music", How::Sound(hiss)),

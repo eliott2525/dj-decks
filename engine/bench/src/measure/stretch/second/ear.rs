@@ -27,6 +27,10 @@ pub struct Edges {
 
 impl Edges {
     pub fn new(sound: &[Frame], rate: u32) -> Self {
+        Self::of(&BANDS, sound, rate)
+    }
+
+    fn of(bands: &[(f64, f64)], sound: &[Frame], rate: u32) -> Self {
         let rate = f64::from(rate);
         let side = |band: (f64, f64), side: usize| {
             // The highest band is cut twice, because there everything else is much louder.
@@ -40,7 +44,7 @@ impl Edges {
             }
             all
         };
-        Self { rate, added: BANDS.iter().map(|&band| [side(band, 0), side(band, 1)]).collect() }
+        Self { rate, added: bands.iter().map(|&band| [side(band, 0), side(band, 1)]).collect() }
     }
 
     /// The energy between two moments in seconds, on one side.
@@ -74,6 +78,27 @@ impl Edges {
             .map(|i| self.both(band, middle(i) - look.blur / 2.0, middle(i) + look.blur / 2.0).max(0.0).sqrt())
             .collect()
     }
+}
+
+/// Where a kick is in a mix, in Hz: its deepest part, its low part, and the lower middle where it starts.
+pub const KICK: [(f64, f64); 3] = [(25.0, 60.0), (60.0, 120.0), (120.0, 300.0)];
+
+/// How a kick came out in one band of [`KICK`], in dB.
+#[derive(Debug, Clone, Copy)]
+pub struct Kicked {
+    /// The 30 ms after its start against the 20 ms before it.
+    pub rise: f64,
+    /// Its first 80 ms.
+    pub level: f64,
+}
+
+/// What each band of [`KICK`] does when a kick starts, at each moment.
+pub fn kicked(sound: &[Frame], rate: u32, at: &[f64]) -> Vec<[Kicked; 3]> {
+    let edges = Edges::of(&KICK, sound, rate);
+    let look = Look { before: 0.020, after: 0.030, blur: 0.0 };
+    let band =
+        |band: usize, at: f64| Kicked { rise: edges.step(band, at, look), level: db(edges.both(band, at, at + 0.080)) };
+    at.iter().map(|&at| [0, 1, 2].map(|i| band(i, at))).collect()
 }
 
 /// How far around an attack to look, in seconds.
@@ -300,7 +325,12 @@ pub fn fit(
     let nothing = Corner::default();
     for drums in drums {
         for side in &drums.sides {
-            fixed.add((0..size).map(|i| weights[i] * side.get(first + i).unwrap_or(&0.0)).collect(), &nothing);
+            // Also 1 ms earlier and later. A drum may be that much off its time, and what is then left of a kick must
+            // not count as a note.
+            for shift in [3, 0, 6] {
+                let at = |i: usize| (first + i + shift).checked_sub(3).and_then(|i| side.get(i)).unwrap_or(&0.0);
+                fixed.add((0..size).map(|i| weights[i] * at(i)).collect(), &nothing);
+            }
         }
     }
     for other in others {

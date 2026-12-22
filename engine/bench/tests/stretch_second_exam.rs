@@ -50,7 +50,7 @@ fn a_perfect_sound_passes_every_line() {
             assert!(seen.passes(), "{}: {}", LINES[seen.line].name, seen.value);
         }
         // Everything but time and memory was heard, and there is enough of it for a sure number.
-        for (i, line) in LINES.iter().enumerate().filter(|(_, line)| line.part < 7) {
+        for (i, line) in LINES.iter().enumerate().filter(|(_, line)| line.part < 8) {
             let count: usize = seen.iter().filter(|s| s.line == i).map(|s| s.count).sum();
             let once = line.name.ends_with("peak") || line.name.ends_with("perfect");
             assert!(count >= if once { 3 } else { 20 }, "{} has only {count} numbers", line.name);
@@ -108,7 +108,7 @@ fn the_table_is_complete() {
         assert!(line.bad > line.limit && line.part < PARTS.len() && !line.why.is_empty(), "{}", line.name);
     }
     // A line that nobody can fail would only make everybody look better.
-    for (i, line) in LINES.iter().enumerate().filter(|(_, line)| line.part < 7) {
+    for (i, line) in LINES.iter().enumerate().filter(|(_, line)| line.part < 8) {
         assert!(FAULTS.iter().any(|fault| fault.line == line.name), "no fault is planted for {}", LINES[i].name);
     }
 }
@@ -123,4 +123,7 @@ fn a_line_takes_the_right_number_out_of_many() {
     assert_eq!(value("close: attacks lost", &[0.0, 1.0, 0.0, 0.0]), Some(25.0));
     assert_eq!(value("loud mix: highest peak", &[-3.0, -1.0]), Some(-1.0));
     assert_eq!(value("loud mix: highest peak", &[]), None);
+    // Too much is as wrong as too little.
+    assert_eq!(value("dense mix: kicks rise, 60 to 120 Hz", &[-4.0, 1.0, -3.0]), Some(3.0));
+    assert_eq!(value("dense mix: one kick louder or softer", &[-4.0, 1.0, 3.0]), Some(4.0));
 }
