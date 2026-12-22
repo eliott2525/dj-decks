@@ -25,7 +25,10 @@ Each made-up track lasts 5 to 8 minutes. Tempo, attack, bass, hats, swing, intro
 |---|---|
 | 200 made-up tracks with a steady tempo | 178 right. 2 at most 6.3 ms late, both with a kick that takes 10 ms to get loud. 20 wrong, and all 20 said "not sure" |
 | 100 made-up tracks of people who play without a click | 100 times "no steady tempo" |
-| Time for one of these tracks, on one core of a GitHub machine | 0.43 s at most |
+| 100 real pieces of 2 minutes from the public [GiantSteps tempo set](https://github.com/GiantSteps/giantsteps-tempo-dataset), kept apart until the end | 78 right tempos, 22 of them "sure". 7 wrong ones, 1 of them "sure". 15 times "no steady tempo" |
+| Time for one made-up track, on one core of a GitHub machine | 0.43 s at most |
+
+The real set only gives a rough tempo. So there, right means within 3% of it, or of its half or double. It doesn't show whether the grid lies on the kicks.
 
 The two exams can be run again:
 
@@ -37,6 +40,6 @@ cargo run --release -p beat-finder --example exam -- live 1000 1100
 ## Where it fails
 
 - **Drum and bass and broken beats with a loud bass between the beats.** The tempo is right, but the grid is on the bass. Most of the 20 wrong tracks are like this. They are harder than most real music, because the bass is as loud as the kick.
-- **A tempo of 3/4 or 4/3.** Rare, in drum and bass and broken beats.
+- **A tempo of 3/4, 4/3 or 3/2.** Rare, mostly in drum and bass and broken beats. One real piece came out at 3/2 and said "sure".
 - **Rough or soft drums, mostly in drum and bass and dubstep.** Many right answers come with "not sure", and some tracks get no answer.
 - **Kicks that get loud slowly, under a loud bass.** The grid can be up to 7 ms late.
