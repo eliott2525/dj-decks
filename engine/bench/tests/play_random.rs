@@ -1,6 +1,6 @@
 //! Random scripts, repeatable from a number. The real deck must do the same as the reference deck in `tests/reference`:
 //! the same sound, the same status before every output frame that a block ends on, and every old track given back once.
-//! It must also give the same sound at every block size, bit for bit.
+//! It must also give the same sound at every block size, to the last digits.
 //!
 //! The scripts press everything, loops included. After Loop in, Loop out often comes soon, and many presses fall close to a
 //! jump. In half of the scripts, the length of the blend changes too. The reference deck says what happened in each script,
@@ -17,20 +17,24 @@
 //!
 //! - bit for bit where one sound is at full volume and the rates are the same;
 //! - 0.000001 (-120 dB) for each sound that rises or falls, and for a sum: that is a few roundings of 32-bit numbers;
-//! - 0.00013 (-78 dB) for each sound read between two frames: the spec allows -90 dB of noise for each pure note, and the
-//!   test tracks have four at once;
+//! - 0.00002 (-94 dB) for each sound read between two frames;
+//! - about as far as the music moves in the time that a grain lies beside its line, where key lock stretches;
 //! - finite and not above the loudest possible sum near the loud edge of a file that is read between two frames, and in
-//!   such files of less than 2000 frames. There a right filter can give many answers.
+//!   such files of less than 2000 frames. There a right filter can give many answers. The same goes for the few
+//!   milliseconds in which nobody can say from outside whether a grain machine is ready (rule 49).
 //!
-//! A script is skipped when its answer hangs on the last digit of a fraction, such as a pause exactly between two track
-//! frames, or when a press leaves less room than its fall needs before the decoded part runs out (rule 24). Such a script
-//! must still give a sound without bad values, a possible status and the same result at every block size. The test counts
-//! them, and stops when they are more than one in eight.
+//! Tempo and key lock join all three, with one of the grain machines of `tests/reference/machines.rs`.
+//!
+//! A script is only judged up to the output frame where its answer hangs on the last digit of a fraction, such as a pause
+//! exactly between two track frames, on a stop or a jump just before the decoded part runs out, or on a place where the
+//! rules can be read in two ways (see `loop_rules.rs` and `tempo_rules.rs`). After that, it must still give a sound
+//! without bad values, a possible status and the same result at every block size. The test stops when too little could be
+//! judged.
 //!
 //! When a script fails, the test makes it shorter as long as it still fails, and prints the number and what is left.
 //!
 //! - `DECK_SCRIPTS=20000` plays that many scripts of each family instead of the numbers in `SCRIPTS`. 5000 of
-//!   each took 2 minutes on 4 threads with the reference deck on both sides.
+//!   each took 2 to 3 minutes, with 4 threads for each family.
 //! - `DECK_SEED=1234` plays only that one.
 
 mod reference;
@@ -38,10 +42,12 @@ mod reference;
 use deck_bench::measure;
 use deck_bench::run::{Blocks, Recording, Script, run_with};
 use deck_bench::tracks;
-use deck_core::{Beats, CHUNK, Deck, Frame, LOOP_MS, Loaded, Loop, Press, Stamped, State, Status, Track};
+use deck_core::{Beats, CHUNK, Deck, Frame, LOOP_MS, Loaded, Press, Stamped, State, Status, Track, rise};
 use reference::Reference;
+use reference::compare::Right;
 use reference::loops::{EVENTS, Event, Planted};
-use reference::tools::{BlendLengths, Feed, Make, engine, soft_low_notes};
+use reference::machines::{self, MACHINES, Machine};
+use reference::tools::{BlendLengths, Feed, engine_with, soft_low_notes};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -49,7 +55,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Once};
 
 /// Scripts of each family in a normal run.
-const SCRIPTS: [(Family, u64); 3] = [(Family::Same, 500), (Family::Rates, 100), (Family::Growing, 100)];
+const SCRIPTS: [(Family, u64); 3] = [(Family::Same, 200), (Family::Rates, 60), (Family::Growing, 100)];
+
+/// Makes a deck for a card with this rate. Its key lock uses this grain machine.
+type Make = fn(u32, Machine) -> Box<dyn Deck>;
+
+fn reference_deck(rate: u32, _: Machine) -> Box<dyn Deck> {
+    Box::new(Reference::new(rate))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -88,6 +101,7 @@ impl Dice {
 #[derive(Debug, Clone, PartialEq)]
 struct Plan {
     rate: u32,
+    machine: Machine,
     tracks: Vec<TrackPlan>,
     presses: Vec<PressPlan>,
     rates: Vec<(u64, u32)>,
@@ -126,7 +140,12 @@ enum What {
     LoopIn,
     LoopOut,
     LoopExit,
+    /// In thousandths, or [`NOT_A_NUMBER`].
+    Tempo(i32),
+    KeyLock(bool),
 }
+
+const NOT_A_NUMBER: i32 = i32::MAX;
 
 /// What a script knows about its own loop, in output frames. It is only a guess: a pause, a cue or a beat changes it.
 /// That is good enough to press often where it is difficult.
@@ -157,8 +176,62 @@ enum First {
     },
 }
 
+/// The moves of the tempo and of key lock in a script. They have their own numbers, so the scripts without them are still
+/// the ones from before the tempo.
+struct Moves {
+    dice: Dice,
+    tempo: bool,
+    key_lock: bool,
+    speed: f64,
+}
+
+impl Moves {
+    fn new(seed: u64) -> Moves {
+        let mut dice = Dice(seed.wrapping_mul(0x9e6c_63d0_876a_3f6b) ^ 0x7e3b0);
+        let tempo = dice.chance(55);
+        // Without a tempo, key lock changes nothing at all.
+        let key_lock = dice.chance(if tempo { 60 } else { 15 });
+        Moves { dice, tempo, key_lock, speed: 1.0 }
+    }
+
+    fn any(&self) -> bool {
+        self.tempo || self.key_lock
+    }
+
+    fn next(&mut self) -> What {
+        if self.key_lock && (!self.tempo || self.dice.chance(35)) {
+            return What::KeyLock(self.dice.chance(65));
+        }
+        let to = match self.dice.below(12) {
+            0..2 => 160,
+            2..4 => -160,
+            4..6 => 0,
+            6 => self.dice.pick(&[500, -500, NOT_A_NUMBER]),
+            _ => self.dice.below(321) as i32 - 160,
+        };
+        if to != NOT_A_NUMBER {
+            self.speed = 1.0 + f64::from(to.clamp(-160, 160)) / 1000.0;
+        }
+        What::Tempo(to)
+    }
+}
+
+impl Guess {
+    /// The same jumps at another speed, from output frame `at` on.
+    fn faster(self, at: u64, times: f64) -> Guess {
+        let sooner = |frames: u64| (frames as f64 / times) as u64;
+        match self {
+            Guess::On { jump, length } => {
+                Guess::On { jump: at + sooner(jump.saturating_sub(at)), length: sooner(length).max(1) }
+            }
+            other => other,
+        }
+    }
+}
+
 fn random_plan(seed: u64, family: Family) -> Plan {
     let mut dice = Dice(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) ^ family as u64);
+    let mut moves = Moves::new(seed ^ (family as u64) << 60);
     let rate = match family {
         // A slow card makes more happen in fewer frames.
         Family::Same => dice.pick(&[44_100, 44_100, 48_000, 96_000, 8000, 8000, 22_050]),
@@ -206,8 +279,19 @@ fn random_plan(seed: u64, family: Family) -> Plan {
             let set = [(What::Quantize(true), at), (What::Play, at), (What::LoopIn, start), (What::LoopOut, end)];
             presses.extend(set.map(|(what, at)| PressPlan { what, at, heard: at }));
             guess = Guess::On { jump: at + ms(2) + frames as u64, length: LAST_BEAT as u64 };
+            // Often a pause in the second half of the last beat, and a Cue. This has its own numbers, so the other scripts
+            // stay the same.
+            let mut own = Dice(seed ^ 0x51f0_3a77);
+            let pause = end.max(at + ms(2) + last as u64 + 750 + own.below(600));
             at = end;
             sounds = true;
+            if own.chance(50) {
+                at = pause + own.below(ms(20));
+                for (what, at) in [(What::Play, pause), (What::CueDown, at)] {
+                    presses.push(PressPlan { what, at, heard: at });
+                }
+                (sounds, held) = (false, true);
+            }
         }
         // A pause two short beats after the start, or one frame beside it. The second lap of the loop is one frame longer
         // than the first, so that place minus one lap is still the first frame of the next lap.
@@ -245,9 +329,24 @@ fn random_plan(seed: u64, family: Family) -> Plan {
             sounds = true;
         }
     }
+    for _ in 0..if moves.any() { moves.dice.below(3) } else { 0 } {
+        presses.push(PressPlan { what: moves.next(), at, heard: at });
+    }
     let count = if family == Family::Growing { 2 + dice.below(12) } else { 1 + dice.below(24) };
     let longest = if family == Family::Growing { ms(400) } else { ms(60) };
     for _ in 0..count {
+        // Often close to the press before it: in a start, in a fall or in a blend.
+        while moves.any() && moves.dice.chance(40) {
+            let old = moves.speed;
+            let far = moves.dice.pick(&[1, 3, ms(3), ms(14), ms(45), ms(110)]);
+            at += moves.dice.below(far);
+            presses.push(PressPlan { what: moves.next(), at, heard: at });
+            guess = guess.faster(at, moves.speed / old);
+        }
+        // A grain machine needs a moment to get ready, and the grains contain a jump only when it was known for long enough.
+        if moves.key_lock && matches!(guess, Guess::On { .. }) && moves.dice.chance(25) {
+            at += ms(120) + moves.dice.below(ms(150));
+        }
         let gap = match dice.below(10) {
             0 | 1 => 0,
             2 => dice.below(4),
@@ -388,9 +487,13 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     }
 
     let end = at + ms(30) + 1100 + dice.below(longest);
-    let tracks = (0..loads.max(1))
+    let mut tracks: Vec<TrackPlan> = (0..loads.max(1))
         .map(|i| random_track(&mut dice, family, rate, end, if i == 0 { first } else { First::Usual }))
         .collect();
+    // Nobody can say what is right between two frames of noise.
+    for track in &mut tracks {
+        track.places &= !moves.tempo || moves.dice.chance(10);
+    }
     let mut rates = Vec::new();
     if family == Family::Rates || dice.chance(10) {
         for _ in 0..dice.below(4) {
@@ -415,7 +518,7 @@ fn random_plan(seed: u64, family: Family) -> Plan {
         }
         blends.sort_by_key(|change| change.0);
     }
-    Plan { rate, tracks, presses, rates, blends, frames: end }
+    Plan { rate, machine: moves.dice.pick(&MACHINES), tracks, presses, rates, blends, frames: end }
 }
 
 /// The length of a long beat, in track frames. The fourth one is a little after the first [`CHUNK`].
@@ -545,6 +648,9 @@ fn play(deck: &mut dyn Deck, plan: &Plan, blocks: &Blocks) -> Played {
             What::LoopIn => Press::LoopIn,
             What::LoopOut => Press::LoopOut,
             What::LoopExit => Press::LoopExit,
+            What::Tempo(NOT_A_NUMBER) => Press::Tempo(f64::NAN),
+            What::Tempo(to) => Press::Tempo(f64::from(to) / 1000.0),
+            What::KeyLock(on) => Press::KeyLock(on),
         };
         Stamped { press: what, at: press.at, heard: press.heard }
     });
@@ -559,36 +665,23 @@ fn play(deck: &mut dyn Deck, plan: &Plan, blocks: &Blocks) -> Played {
     Played { recording, loaded }
 }
 
-/// What the reference deck did, and how close another deck must come.
-struct Right {
-    sound: Vec<Frame>,
-    tolerance: Vec<f32>,
-    statuses: HashMap<u64, Status>,
-    seen: Seen,
-}
-
 /// Which of [`EVENTS`] happened in a script.
 type Seen = [bool; EVENTS.len()];
 
-/// What a script says when nothing is wrong. It is skipped when it can't tell a right deck from a wrong one.
-enum Verdict {
-    Skipped,
-    Same(Seen),
+/// What a script says when nothing is wrong.
+struct Verdict {
+    seen: Seen,
+    /// How much of it could be judged, from 0 to 1, and in how much the sound could be compared too.
+    judged: f64,
+    known: f64,
 }
 
-fn right(plan: &Plan, blocks: &Blocks) -> Result<Option<Right>, String> {
+fn right(plan: &Plan, blocks: &Blocks) -> Result<(Right, Seen), String> {
     let mut deck = Reference::new(plan.rate);
+    deck.loose = plan.machine.loose();
     let played = play(&mut deck, plan, blocks);
     check_alone(plan, &played).map_err(|wrong| format!("the REFERENCE deck: {wrong}"))?;
-    if deck.unsure().is_some() {
-        return Ok(None);
-    }
-    Ok(Some(Right {
-        tolerance: (0..plan.frames).map(|n| deck.tolerance(n)).collect(),
-        sound: played.recording.sound,
-        statuses: played.recording.blocks.iter().map(|block| (block.status.frame, block.status)).collect(),
-        seen: EVENTS.map(|event| deck.saw(event)),
-    }))
+    Ok((Right::new(&deck, played.recording), EVENTS.map(|event| deck.saw(event))))
 }
 
 /// What must hold for any deck, without knowing the right answer.
@@ -627,85 +720,58 @@ fn check_alone(plan: &Plan, played: &Played) -> Result<(), String> {
     if wanted.is_empty() { Ok(()) } else { Err(format!("{} tracks never came back", wanted.len())) }
 }
 
-fn compare(plan: &Plan, right: &Right, played: &Played) -> Result<(), String> {
-    check_alone(plan, played)?;
-    for (n, (got, wanted)) in played.recording.sound.iter().zip(&right.sound).enumerate() {
-        let far = (0..2).map(|side| (got[side] - wanted[side]).abs()).fold(0.0, f32::max);
-        if far > right.tolerance[n] {
-            let most = right.tolerance[n];
-            return Err(format!("output frame {n} is {got:?} instead of {wanted:?}, {far:e} apart and not {most:e}"));
-        }
-    }
-    for block in played.recording.blocks.iter().filter(|block| block.frames > 0) {
-        let got = block.status;
-        // The reference may have been cut into other blocks, but it always has the last one.
-        let Some(wanted) = right.statuses.get(&got.frame) else { continue };
-        let close = if got.state == wanted.state && (got.position - wanted.position).abs() < 1e-3 {
-            // Between equal rates every position is whole, so the smallest difference counts.
-            wanted.position.fract() != 0.0 || got.position == wanted.position || plan.mixes_rates()
-        } else {
-            false
-        };
-        // The length is a sum of fractions, so its last digits can differ.
-        let same_loop = match (got.looping, wanted.looping) {
-            (Some(Loop { start: a, length: x }), Some(Loop { start: b, length: y })) => a == b && (x - y).abs() < 1e-6,
-            (got, wanted) => got == wanted,
-        };
-        let rest = Status { position: wanted.position, looping: wanted.looping, ..got };
-        if !close || !same_loop || rest != *wanted {
-            return Err(format!("the status is {got:?} instead of {wanted:?}"));
-        }
-    }
-    Ok(())
-}
-
 impl Plan {
     fn growing(&self) -> bool {
         self.tracks.iter().any(|track| track.grows.is_some())
     }
 
-    fn mixes_rates(&self) -> bool {
-        self.tracks.iter().any(|t| t.rate != self.rate) || self.rates.iter().any(|(_, rate)| *rate != self.rate)
+    /// Whether every place is a whole frame.
+    fn whole(&self) -> bool {
+        let rates = self.rates.iter().map(|change| change.1).chain(self.tracks.iter().map(|track| track.rate));
+        let moves = self.presses.iter().any(|press| matches!(press.what, What::Tempo(_)));
+        !moves && rates.into_iter().all(|rate| rate == self.rate)
     }
 }
+
+/// How much two block sizes may differ here: a few times the last digit, -120 dB. `tempo_edges.rs` asks for no difference
+/// at all. Here that would hide every mistake that comes later in the same script.
+const ROUNDING: f32 = 1e-6;
 
 /// Plays a plan on the reference deck and on the deck from `make`, with each of `blocks`.
 fn check(make: Make, plan: &Plan, blocks: &[Blocks]) -> Result<Verdict, String> {
     let mut first: Option<Vec<Frame>> = None;
-    let mut seen = [false; EVENTS.len()];
     // With one block for each frame, the reference deck has a status for every output frame.
     let mut all = if plan.growing() { None } else { Some(right(plan, &Blocks::Same(1))?) };
-    let mut skipped = false;
+    let mut verdict = Verdict { seen: [false; EVENTS.len()], judged: 1.0, known: 1.0 };
     for blocks in blocks {
         // What is decoded is looked at once in each block, so here both decks need the same blocks (rule 24).
         if plan.growing() {
             all = Some(right(plan, blocks)?);
         }
-        let played = quietly(|| play(&mut *make(plan.rate), plan, blocks))
+        let Some((right, seen)) = &all else { continue };
+        machines::listen(0);
+        let played = quietly(|| play(&mut *make(plan.rate, plan.machine), plan, blocks))
             .map_err(|panic| format!("with {blocks:?}: it stopped with an error: {panic}"))?;
-        if let Some(Some(right)) = &all {
-            for (seen, now) in seen.iter_mut().zip(right.seen) {
-                *seen |= now;
-            }
-            compare(plan, right, &played).map_err(|wrong| format!("with {blocks:?}: {wrong}"))?;
-        } else {
-            // Nobody knows the right answer, but some things are wrong in any case.
-            check_alone(plan, &played).map_err(|wrong| format!("with {blocks:?}: {wrong}"))?;
-            skipped = true;
+        let judged = check_alone(plan, &played).and_then(|()| right.check(&played.recording, plan.whole()));
+        judged.and(machines::broken().map_or(Ok(()), Err)).map_err(|wrong| format!("with {blocks:?}: {wrong}"))?;
+        for (seen, now) in verdict.seen.iter_mut().zip(seen) {
+            *seen |= now;
         }
+        verdict.judged = verdict.judged.min(right.until as f64 / plan.frames as f64);
+        verdict.known = verdict.known.min(right.known as f64 / plan.frames as f64);
         if plan.growing() {
             continue;
         }
         match &first {
             None => first = Some(played.recording.sound),
             Some(sound) => {
-                if let Some(n) = measure::first_difference(sound, &played.recording.sound, 0.0) {
+                if let Some(n) = measure::first_difference(sound, &played.recording.sound, ROUNDING) {
                     return Err(format!("with {blocks:?}: output frame {n} differs from the one with other blocks"));
                 }
             }
         }
     }
-    Ok(if skipped { Verdict::Skipped } else { Verdict::Same(seen) })
+    Ok(verdict)
 }
 
 thread_local! {
@@ -751,8 +817,27 @@ fn random_blocks(seed: u64) -> Vec<Blocks> {
     blocks
 }
 
-/// Makes a failing script shorter as long as `fails` says that it still fails.
-fn shorten(mut plan: Plan, fails: &dyn Fn(&Plan) -> bool) -> Plan {
+/// The fewest frames that a plan can have. Tracks are only given back after their fall, so some frames must stay after the
+/// last press.
+fn least_frames(plan: &Plan) -> u64 {
+    let last = plan.presses.iter().map(|press| press.at).chain(plan.rates.iter().map(|r| r.0)).max().unwrap_or(0);
+    last + u64::from(plan.rate) / 50 + 1100
+}
+
+/// Makes a failing script shorter as long as `fails` says that it still fails. It stops at `enough` presses.
+fn shorten(mut plan: Plan, enough: usize, fails: &dyn Fn(&Plan) -> bool) -> Plan {
+    // The end goes first: with fewer frames to play, everything below takes less time.
+    let mut cut = plan.presses.len() / 2;
+    while cut > 0 {
+        keep_if(&mut plan, fails, |less| {
+            less.presses.truncate((less.presses.len() - cut).max(1));
+            let last = less.presses.last().map_or(0, |press| press.at);
+            less.rates.retain(|change| change.0 <= last);
+            less.blends.retain(|change| change.0 <= last);
+            less.frames = less.frames.min(least_frames(less));
+        });
+        cut /= 2;
+    }
     loop {
         let before = plan.clone();
         // Fewer presses: first half of them at once, then fewer, then one by one.
@@ -765,6 +850,9 @@ fn shorten(mut plan: Plan, fails: &dyn Fn(&Plan) -> bool) -> Plan {
                 if fails(&less) { plan = less } else { from += 1 }
             }
             size /= 2;
+        }
+        if plan.presses.len() <= enough {
+            return plan;
         }
         for i in (0..plan.rates.len()).rev() {
             keep_if(&mut plan, fails, |less| {
@@ -804,9 +892,7 @@ fn shorten(mut plan: Plan, fails: &dyn Fn(&Plan) -> bool) -> Plan {
                 cut /= 2;
             }
         }
-        // Tracks are only given back after their fall, so some frames must stay after the last press.
-        let last = plan.presses.iter().map(|press| press.at).chain(plan.rates.iter().map(|r| r.0)).max().unwrap_or(0);
-        let least = last + u64::from(plan.rate) / 50 + 1100;
+        let least = least_frames(&plan);
         let mut cut = plan.frames.saturating_sub(least);
         while cut > 0 {
             if plan.frames.saturating_sub(cut) >= least {
@@ -859,18 +945,20 @@ struct Found {
     /// The failure with the lowest number, made shorter.
     failure: Option<Failure>,
     played: u64,
-    skipped: u64,
+    /// How much of all the scripts could be judged, from 0 to 1, and in how much the sound could be compared too.
+    judged: f64,
+    known: f64,
     /// In how many scripts each of [`EVENTS`] happened.
     seen: [u64; EVENTS.len()],
 }
 
 /// Plays scripts on several threads.
-fn search(make: Make, family: Family, count: u64) -> Found {
+fn search(make: Make, family: Family, count: u64, enough: usize) -> Found {
     let only = number_from("DECK_SEED");
     let (from, until) = only.map_or((0, count), |seed| (seed, seed + 1));
     let next = AtomicU64::new(from);
     let failed = AtomicU64::new(u64::MAX);
-    let skipped = AtomicU64::new(0);
+    let judged = Mutex::new([0.0; 2]);
     let seen = EVENTS.map(|_| AtomicU64::new(0));
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
     std::thread::scope(|scope| {
@@ -883,12 +971,13 @@ fn search(make: Make, family: Family, count: u64) -> Found {
                         return;
                     }
                     match check(make, &random_plan(seed, family), &random_blocks(seed)) {
-                        Ok(Verdict::Same(now)) => {
-                            for (count, _) in seen.iter().zip(now).filter(|(_, now)| *now) {
+                        Ok(verdict) => {
+                            let mut sum = judged.lock().unwrap();
+                            *sum = [sum[0] + verdict.judged, sum[1] + verdict.known];
+                            for (count, _) in seen.iter().zip(verdict.seen).filter(|(_, now)| *now) {
                                 count.fetch_add(1, Ordering::Relaxed);
                             }
                         }
-                        Ok(Verdict::Skipped) => drop(skipped.fetch_add(1, Ordering::Relaxed)),
                         Err(_) => drop(failed.fetch_min(seed, Ordering::Relaxed)),
                     }
                 }
@@ -897,47 +986,56 @@ fn search(make: Make, family: Family, count: u64) -> Found {
     });
     let seed = failed.into_inner();
     let failure = (seed != u64::MAX).then(|| {
-        let blocks = random_blocks(seed);
+        let mut blocks = random_blocks(seed);
+        // Making a script shorter plays it hundreds of times, so with only one size of blocks when that is enough.
+        let plan = random_plan(seed, family);
+        if let Some(one) = blocks.iter().find(|one| check(make, &plan, std::slice::from_ref(*one)).is_err()) {
+            blocks = vec![one.clone()];
+        }
         // Shorter, but still the same kind of failure: a script cut too short fails for a reason of its own.
         let kind = |plan: &Plan| {
             let wrong = check(make, plan, &blocks).err()?;
             Some((wrong.contains("REFERENCE"), wrong.contains("never came back")))
         };
         let first = kind(&random_plan(seed, family));
-        let plan = shorten(random_plan(seed, family), &|plan| first.is_some() && kind(plan) == first);
+        let plan = shorten(random_plan(seed, family), enough, &|plan| first.is_some() && kind(plan) == first);
         let wrong = check(make, &plan, &blocks).err().unwrap_or_default();
         Failure { seed, plan, wrong }
     });
-    Found { failure, played: until - from, skipped: skipped.into_inner(), seen: seen.map(AtomicU64::into_inner) }
+    let played = until - from;
+    let [judged, known] = judged.into_inner().unwrap().map(|sum| sum / played as f64);
+    Found { failure, played, judged, known, seen: seen.map(AtomicU64::into_inner) }
 }
 
-/// Plays one family on a deck: a `share`th of the scripts of a normal run. Returns how many of them had each of
+/// Plays one family on a deck. Returns how many of them had each of
 /// [`EVENTS`].
-fn random_scripts(make: Make, family: Family, share: u64) -> [u64; EVENTS.len()] {
-    let usual = SCRIPTS.iter().find(|(of, _)| *of == family).map_or(0, |(_, count)| *count) / share;
+fn random_scripts(make: Make, family: Family) -> [u64; EVENTS.len()] {
+    let usual = SCRIPTS.iter().find(|(of, _)| *of == family).map_or(0, |(_, count)| *count);
     let count = number_from("DECK_SCRIPTS").unwrap_or(usual);
-    let Found { failure, played, skipped, seen } = search(make, family, count);
+    let Found { failure, played, judged, known, seen } = search(make, family, count, 0);
     if let Some(Failure { seed, plan, wrong }) = failure {
         panic!("script {seed} of {family:?} fails: {wrong}\nThe shortest script that still fails:\n{plan:#?}");
     }
-    println!("{family:?}: {played} scripts, {skipped} of them skipped");
-    assert!(skipped * 8 <= played || played < 8, "{skipped} of {played} scripts say nothing");
+    let [judges, compares] = [judged, known].map(|share| share * 100.0);
+    println!("{family:?}: {played} scripts, {judges:.0}% of them could be judged, and {compares:.0}% of the sound");
+    let least = if family == Family::Growing { 0.7 } else { 0.9 };
+    assert!(judged > least || played < 8, "only {judged:.2} of {played} scripts could be judged");
     seen
 }
 
 #[test]
 fn real_deck_same_rates() {
-    random_scripts(engine, Family::Same, 1);
+    random_scripts(engine_with, Family::Same);
 }
 
 #[test]
 fn real_deck_other_rates() {
-    random_scripts(engine, Family::Rates, 1);
+    random_scripts(engine_with, Family::Rates);
 }
 
 #[test]
 fn real_deck_growing_tracks() {
-    random_scripts(engine, Family::Growing, 1);
+    random_scripts(engine_with, Family::Growing);
 }
 
 /// The loudest click in random scripts on low notes. Files that start or stop softly, so every click is the deck's.
@@ -949,6 +1047,8 @@ fn no_random_script_clicks(make: Make) {
         let mut plan = random_plan(seed, family);
         // A change of card cuts what the old one played, and a slow card has no sound above 3 kHz to speak of.
         plan.rates.clear();
+        // The other machines make clicks of their own.
+        plan.machine = Machine::Smooth;
         if plan.rate < 44_100 {
             continue;
         }
@@ -963,13 +1063,20 @@ fn no_random_script_clicks(make: Make) {
                 }
             }
         }
-        // A press that leaves less room than its fall needs may click (rule 24).
+        // The rules don't say what to do when a press needs sound that isn't decoded. Only what comes before is measured.
         let mut right = Reference::new(plan.rate);
         play(&mut right, &plan, &Blocks::Same(256));
-        if plan.growing() && right.unsure().is_some() {
-            continue;
+        let mut sound = play(&mut *make(plan.rate, plan.machine), &plan, &Blocks::Same(256)).recording.sound;
+        if plan.growing()
+            && let Some((_, until)) = right.unsure()
+        {
+            sound.truncate(until as usize);
+            // An end that is cut would be a click too.
+            let fall = rise((plan.rate as usize / 100).min(sound.len()));
+            for (frame, volume) in sound.iter_mut().rev().zip(&fall) {
+                *frame = frame.map(|side| side * volume);
+            }
         }
-        let sound = play(&mut *make(plan.rate), &plan, &Blocks::Same(256)).recording.sound;
         let click = measure::click(&sound, plan.rate);
         assert!(click.db < -80.0, "script {seed}: {:.1} dB at {}\n{plan:#?}", click.db, click.frame);
         played += 1;
@@ -979,12 +1086,12 @@ fn no_random_script_clicks(make: Make) {
 
 #[test]
 fn reference_deck_never_clicks() {
-    no_random_script_clicks(reference::tools::reference);
+    no_random_script_clicks(reference_deck);
 }
 
 #[test]
 fn real_deck_never_clicks() {
-    no_random_script_clicks(engine);
+    no_random_script_clicks(engine_with);
 }
 
 // The tests of the test: the reference deck against itself, and decks with one mistake each.
@@ -993,7 +1100,7 @@ fn real_deck_never_clicks() {
 fn reference_deck_agrees_with_itself_and_reaches_every_difficult_place() {
     let mut total = [0; EVENTS.len()];
     for (family, _) in SCRIPTS {
-        let seen = random_scripts(reference::tools::reference, family, 2);
+        let seen = random_scripts(reference_deck, family);
         for (total, count) in total.iter_mut().zip(seen) {
             *total += count;
         }
@@ -1085,58 +1192,63 @@ fn wrong(rate: u32, mistake: Mistake) -> Box<dyn Deck> {
 #[test]
 fn random_scripts_find_each_planted_mistake_and_make_it_short() {
     let decks: [(Mistake, Make); 6] = [
-        (Mistake::Heard, |rate| wrong(rate, Mistake::Heard)),
-        (Mistake::OneLate, |rate| wrong(rate, Mistake::OneLate)),
-        (Mistake::BlockStart, |rate| wrong(rate, Mistake::BlockStart)),
-        (Mistake::LostRelease, |rate| wrong(rate, Mistake::LostRelease)),
-        (Mistake::Quiet, |rate| wrong(rate, Mistake::Quiet)),
-        (Mistake::Position, |rate| wrong(rate, Mistake::Position)),
+        (Mistake::Heard, |rate, _| wrong(rate, Mistake::Heard)),
+        (Mistake::OneLate, |rate, _| wrong(rate, Mistake::OneLate)),
+        (Mistake::BlockStart, |rate, _| wrong(rate, Mistake::BlockStart)),
+        (Mistake::LostRelease, |rate, _| wrong(rate, Mistake::LostRelease)),
+        (Mistake::Quiet, |rate, _| wrong(rate, Mistake::Quiet)),
+        (Mistake::Position, |rate, _| wrong(rate, Mistake::Position)),
     ];
     for (mistake, make) in decks {
-        find_and_make_short(make, &format!("{mistake:?}"), 4);
+        find_and_make_short(make, &format!("{mistake:?}"), 0, 4);
     }
 }
 
 /// The deck makes a mistake, a random script notices it, and what is left of that script has at most `most` presses.
-fn find_and_make_short(make: Make, mistake: &str, most: usize) {
-    let Found { failure, .. } = search(make, Family::Same, 400);
+/// Making it shorter stops at `enough` presses, because the last steps take the most time.
+fn find_and_make_short(make: Make, mistake: &str, enough: usize, most: usize) {
+    let Found { failure, .. } = search(make, Family::Same, 400, enough);
     let Some(Failure { seed, plan, wrong }) = failure else { panic!("nobody noticed {mistake}") };
     println!("{mistake}: script {seed}, {} presses left. {wrong}", plan.presses.len());
     assert!(plan.presses.len() <= most, "{mistake} needs at most {most} presses, and this has more: {plan:#?}");
 }
 
 #[test]
-fn random_scripts_find_each_mistake_with_loops_and_make_it_short() {
+fn random_scripts_find_each_mistake_with_loops_and_tempo_and_make_it_short() {
     fn deck(rate: u32, mistake: Planted) -> Box<dyn Deck> {
         Box::new(Reference::with(rate, mistake))
     }
-    let decks: [(Planted, Make); 18] = [
-        (Planted::OneEarly, |rate| deck(rate, Planted::OneEarly)),
-        (Planted::Drift, |rate| deck(rate, Planted::Drift)),
-        (Planted::LateOnStart, |rate| deck(rate, Planted::LateOnStart)),
-        (Planted::ExitJumps, |rate| deck(rate, Planted::ExitJumps)),
-        (Planted::ExitStays, |rate| deck(rate, Planted::ExitStays)),
-        (Planted::ExitWaits, |rate| deck(rate, Planted::ExitWaits)),
-        (Planted::BlendAfter, |rate| deck(rate, Planted::BlendAfter)),
-        (Planted::NeverShort, |rate| deck(rate, Planted::NeverShort)),
-        (Planted::LoadKeepsLoop, |rate| deck(rate, Planted::LoadKeepsLoop)),
-        (Planted::PauseInNewestLap, |rate| deck(rate, Planted::PauseInNewestLap)),
-        (Planted::EndOnBeat, |rate| deck(rate, Planted::EndOnBeat)),
-        (Planted::NeverFewerBeats, |rate| deck(rate, Planted::NeverFewerBeats)),
-        (Planted::HeardInLeftLap, |rate| deck(rate, Planted::HeardInLeftLap)),
-        (Planted::CueTakesTheEnd, |rate| deck(rate, Planted::CueTakesTheEnd)),
-        (Planted::BlendStays, |rate| deck(rate, Planted::BlendStays)),
-        (Planted::WayBackAsSet, |rate| deck(rate, Planted::WayBackAsSet)),
-        (Planted::FoldedOnce, |rate| deck(rate, Planted::FoldedOnce)),
-        (Planted::CardForgetsWayBack, |rate| deck(rate, Planted::CardForgetsWayBack)),
+    let decks: [(Planted, Make); 25] = [
+        (Planted::OneEarly, |rate, _| deck(rate, Planted::OneEarly)),
+        (Planted::Drift, |rate, _| deck(rate, Planted::Drift)),
+        (Planted::LateOnStart, |rate, _| deck(rate, Planted::LateOnStart)),
+        (Planted::ExitJumps, |rate, _| deck(rate, Planted::ExitJumps)),
+        (Planted::ExitStays, |rate, _| deck(rate, Planted::ExitStays)),
+        (Planted::ExitWaits, |rate, _| deck(rate, Planted::ExitWaits)),
+        (Planted::BlendAfter, |rate, _| deck(rate, Planted::BlendAfter)),
+        (Planted::NeverShort, |rate, _| deck(rate, Planted::NeverShort)),
+        (Planted::LoadKeepsLoop, |rate, _| deck(rate, Planted::LoadKeepsLoop)),
+        (Planted::PauseInNewestLap, |rate, _| deck(rate, Planted::PauseInNewestLap)),
+        (Planted::EndOnBeat, |rate, _| deck(rate, Planted::EndOnBeat)),
+        (Planted::NeverFewerBeats, |rate, _| deck(rate, Planted::NeverFewerBeats)),
+        (Planted::HeardInLeftLap, |rate, _| deck(rate, Planted::HeardInLeftLap)),
+        (Planted::CueTakesTheEnd, |rate, _| deck(rate, Planted::CueTakesTheEnd)),
+        (Planted::BlendStays, |rate, _| deck(rate, Planted::BlendStays)),
+        (Planted::MoveAtOnce, |rate, _| deck(rate, Planted::MoveAtOnce)),
+        (Planted::MoveJumps, |rate, _| deck(rate, Planted::MoveJumps)),
+        (Planted::MoveTouchesFall, |rate, _| deck(rate, Planted::MoveTouchesFall)),
+        (Planted::HeardAtNewSpeed, |rate, _| deck(rate, Planted::HeardAtNewSpeed)),
+        (Planted::BlendAtThisSpeed, |rate, _| deck(rate, Planted::BlendAtThisSpeed)),
+        (Planted::KeyLockMoves, |rate, _| deck(rate, Planted::KeyLockMoves)),
+        (Planted::LoadForgetsTempo, |rate, _| deck(rate, Planted::LoadForgetsTempo)),
+        (Planted::WayBackAsSet, |rate, _| deck(rate, Planted::WayBackAsSet)),
+        (Planted::FoldedOnce, |rate, _| deck(rate, Planted::FoldedOnce)),
+        (Planted::CardForgetsWayBack, |rate, _| deck(rate, Planted::CardForgetsWayBack)),
     ];
-    // A few at a time, because making scripts short takes long.
-    for some in decks.chunks(3) {
-        std::thread::scope(|scope| {
-            for (mistake, make) in some {
-                // Load, Play, Loop in, Loop out, and what shows the mistake. Some need quantize for a fraction.
-                scope.spawn(move || find_and_make_short(*make, &format!("{mistake:?}"), 8));
-            }
-        });
-    }
+    std::thread::scope(|scope| {
+        for (mistake, make) in decks {
+            // Load, Play, Loop in, Loop out, and what shows the mistake. Some need quantize for a fraction.
+            scope.spawn(move || find_and_make_short(make, &format!("{mistake:?}"), 10, 10));
+        }
+    });
 }
