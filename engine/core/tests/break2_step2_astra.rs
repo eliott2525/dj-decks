@@ -22,11 +22,10 @@ fn render(deck: &mut Engine, n: u64, block: usize) -> Vec<Frame> {
     out
 }
 
-/// Rules 30, 36 and 37. The decoder finishes five ms before the real
-/// end. The old jump is still 35 ms away. From EOF the new lap should
-/// sound from In, with no silent tail or music from before In.
+/// Rule 37. The decoder finishes five ms before the real end, during a blend that ends 35 ms later.
+/// That blend goes on as it was planned, with the new lap alone. After it, the loop has its new end.
 #[test]
-fn the_first_jump_uses_the_real_end_when_it_arrives_during_a_hole() {
+fn a_blend_that_has_begun_goes_on_when_the_real_end_arrives() {
     let (mut writer, track) = Track::new(R, None);
     let data: Vec<_> = (0..36_000).map(|p| [p as f32 / 65536.; 2]).collect();
     writer.push(&data).unwrap();
@@ -44,7 +43,11 @@ fn the_first_jump_uses_the_real_end_when_it_arrives_during_a_hole() {
     let s = deck.status();
     assert_eq!(s.looping.unwrap().end(), 36_000.);
     let at_end = render(&mut deck, 1, 1)[0][0] * 65536.;
-    assert_eq!((s.position, at_end), (13_440., 13_440.));
+    assert_eq!((s.position, at_end), (36_000., 12_000.));
+    let rest = render(&mut deck, 1440 + 22_560, 256);
+    assert_eq!(rest[1439][0] * 65536., 13_440.);
+    assert_eq!(rest[1439 + 20_000][0] * 65536., 33_440.);
+    assert_eq!(rest[1439 + 22_560][0] * 65536., 13_440.);
 }
 
 /// The new lap sounds alone after a hole, but Exit should still blend

@@ -842,15 +842,15 @@ impl ReferenceDeck {
                         new_offset = new_offset.saturating_add(20);
                     }
                     let short_min = short_blend_min(self.rate);
-                    // Rule 31: if `J` is still at least `LOOP_SHORT_MS` away, shorten the blend to end at `J`.
+                    // Rule 31: before `J`, the blend ends at `J`, but lasts at least `LOOP_SHORT_MS`.
                     let actual_len = if self.loop_fault == LoopFault::HardCut
                         || (self.loop_fault == LoopFault::HardCut128Only && self.in_128_block)
                     {
                         0
                     } else if self.loop_fault == LoopFault::BlendAfterJump {
                         blen
-                    } else if out_frame < next_j && next_j - out_frame >= short_min {
-                        next_j - out_frame
+                    } else if out_frame < next_j {
+                        (next_j - out_frame).max(short_min).min(blen)
                     } else {
                         blen
                     };

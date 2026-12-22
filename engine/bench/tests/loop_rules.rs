@@ -756,7 +756,7 @@ fn rule_31_a_blend_that_begins_late_still_ends_at_the_jump_if_that_is_5_ms_away(
             .press(at, Press::Quantize(true))
             .press(at, Press::LoopOut);
         let sound = play(make, &script).sound;
-        let lasts = if left < short() { frames } else { left.min(frames) };
+        let lasts = left.max(short()).min(frames);
         let begin = at.max(jump - frames);
         plays_exactly(&sound, S, &track, 0, begin - S);
         blends(&sound, begin, lasts, &track, begin - S, begin as i64 - S as i64 - LENGTH as i64);
@@ -1040,8 +1040,8 @@ fn rule_34_a_cue_point_on_the_beat_that_ends_the_loop_turns_it_off(make: Make) {
 
 fn rule_35_a_start_multiplies_both_laps(make: Make) {
     // Paused 10 frames before the end. Even the shortest blend has to begin before the start does, so it begins with it.
-    let (script, jump, frames) = usual_loop(2 * LENGTH);
-    let again = jump + 2000;
+    let (script, jump, _) = usual_loop(2 * LENGTH);
+    let (again, frames) = (jump + 2000, short());
     let script = script.press_heard(jump + 300, jump - 10, Press::Play).press(again, Press::Play);
     let played = play(make, &script);
     let (old, new) = ((END - 10 - S) as i64, (START - 10 - S) as i64);
@@ -1292,12 +1292,13 @@ fn rule_38_another_card_keeps_the_loop_and_counts_its_laps_from_0(make: Make) {
 }
 
 fn rule_38_another_card_drops_a_blend(make: Make) {
-    let (script, jump, frames) = usual_loop(LENGTH + 8000);
+    let (script, jump, _) = usual_loop(LENGTH + 8000);
+    let frames = short();
     // The end is still 100 frames away, so the position is in the old lap.
     let change = jump - 100;
     let played = play(make, &script.rate(change, R));
     stands(&played, change, State::Playing, (END - 100) as f64);
-    // The next jump is 188 frames after the change. Its blend begins at once, because it lasts longer than that.
+    // The next jump is 188 frames after the change. Its blend begins at once, and is the shortest one.
     let (old, new) = ((END - 100 - S) as i64, (START - 100 - S) as i64);
     blends_with(&played.sound, change, frames, &places(60_000), old, new, |k| up(k, S));
     plays_exactly(&played.sound, change + frames, &places(60_000), START - 100 - S + frames, 5000);

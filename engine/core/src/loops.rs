@@ -108,13 +108,13 @@ pub(crate) fn max_blend_frames(card_rate: u32) -> usize {
 }
 
 /// Actual length of a loop blend starting at `now` for jump frame `j` (rule 31).
-/// When `J - B` is already past and `J` is still at least `LOOP_SHORT_MS` away, the blend ends at `J`.
-/// Otherwise it lasts `b_full` frames.
+/// When `J - B` is already past, the blend ends at `J`, but lasts at least `LOOP_SHORT_MS`.
+/// At `J` or after it, it lasts `b_full` frames.
 pub(crate) fn jump_blend_len(now: u64, j: u64, b_full: usize, short_min: usize) -> usize {
     if j > now {
         let rem = j - now;
-        if rem < b_full as u64 && rem >= short_min as u64 {
-            return rem as usize;
+        if rem < b_full as u64 {
+            return (rem as usize).max(short_min).min(b_full);
         }
     }
     b_full
@@ -218,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn jump_blend_len_shortens_to_j_above_min_and_uses_full_below() {
+    fn jump_blend_len_ends_at_j_but_never_below_the_shortest() {
         let b_full = 1764;
         let short_min = 220;
         // Normal on-time start at `J - B`.
@@ -227,8 +227,11 @@ mod tests {
         assert_eq!(jump_blend_len(4500, 5000, b_full, short_min), 500);
         // Exactly `short_min` frames before J: shortened to 220, ends at J.
         assert_eq!(jump_blend_len(4780, 5000, b_full, short_min), 220);
-        // 1 frame closer than `short_min`: uses full B frames.
-        assert_eq!(jump_blend_len(4781, 5000, b_full, short_min), 1764);
+        // Closer than `short_min`: the shortest blend, a little past J.
+        assert_eq!(jump_blend_len(4781, 5000, b_full, short_min), 220);
+        assert_eq!(jump_blend_len(4999, 5000, b_full, short_min), 220);
+        // Half a short loop can be shorter still.
+        assert_eq!(jump_blend_len(4999, 5000, 200, short_min), 200);
         // At or past J: uses full B frames.
         assert_eq!(jump_blend_len(5000, 5000, b_full, short_min), 1764);
         assert_eq!(jump_blend_len(6000, 5000, b_full, short_min), 1764);
