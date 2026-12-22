@@ -311,11 +311,7 @@ impl Reference {
         }
         self.cut_loop(len);
         if self.going.is_none() {
-            let position = self.position.min(len as f64);
-            self.position = self.folded(position);
-            if self.position != position {
-                self.doubt("a paused deck past the real end of the track, with a loop that is cut there");
-            }
+            self.position = self.folded(self.position.min(len as f64));
         }
         self.end();
     }

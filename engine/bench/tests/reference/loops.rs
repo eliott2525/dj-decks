@@ -15,10 +15,6 @@ const SHORTEST: f64 = 0.010;
 /// Places closer than this are the same place, as for [`deck_core::Beats::nearest`].
 const SAME: f64 = 1e-3;
 
-/// Rules 33 and 34 say "the end of the loop". Where the length has a fraction, the next lap can begin on the whole frame
-/// just before that end, and a deck that stands on this frame can be read in two ways.
-const END: &str = "the deck stands between the first frame of the next lap and the end of the loop";
-
 /// One start of the deck and what the loops made of it.
 #[derive(Debug, Clone, Copy)]
 pub struct Path {
@@ -354,9 +350,6 @@ impl Reference {
     pub(super) fn folded(&self, position: f64) -> f64 {
         let Some(on) = self.looping else { return position };
         let start = on.shape.start as f64;
-        if (on.next_lap()..on.shape.end()).contains(&position) {
-            self.doubt(END);
-        }
         let mut lap = 0;
         while start + self.behind(&on, lap + 1) as f64 <= position {
             lap += 1;
@@ -369,9 +362,6 @@ impl Reference {
         let cue = self.cue as f64;
         if let Some(on) = self.looping {
             let stays = cue < on.next_lap();
-            if (on.next_lap()..on.shape.end()).contains(&cue) {
-                self.doubt(END);
-            }
             self.note(if stays { Event::CueKeepsLoop } else { Event::CueEndsLoop });
             if !stays {
                 self.looping = None;

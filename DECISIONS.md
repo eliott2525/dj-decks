@@ -46,6 +46,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | Loop out and Exit are two presses for the engine, and Exit forgets the start of the loop | A contact that bounces would turn the loop on and off again. A Loop out by mistake, minutes later, would throw the track back |
 | 2026-12-22 | If Exit comes just before the end of the loop and the engine has already jumped, it jumps forward again | What the owner heard is the reference: they pressed before the end, so the track goes on past it |
 | 2026-12-22 | The jump of a loop is a blend of 40 ms that ends on the beat | On ten pieces of music it scores 3.62 against 5.39 for the 10 ms of the drawing (lower is smoother), and the kick on the beat stays whole. The score is our own guess of what the ear hears, so a blind test still decides |
+| 2026-12-22 | A paused deck that stands on the first frame of the next lap is at the start of the loop, and a paused deck goes back into a loop that the real end of the track cuts | The test writer found that the rules could be read in two ways there. This way, Play never does nothing while a loop is on, and never blends over the first kick |
 
 ## Still open
 

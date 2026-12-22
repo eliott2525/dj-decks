@@ -10,19 +10,17 @@
 //!
 //! # Where the rules can be read in two ways
 //!
-//! These tests and the reference deck take the reading that is best for a DJ:
+//! These tests and the reference deck take the reading that is best for a DJ. The spec now says the first and the third
+//! in its own words:
 //!
 //! - **Rules 33 and 34, the end of a loop whose length has a fraction.** It is the first track frame of the next lap,
 //!   `start + O(1)`, and not `start + length`. If not, a loop of 7000.25 frames has one paused place, the frame 7000, that
 //!   is before the end and already in the next lap. Play from there would blend over the first kick. And a cue point on
-//!   the beat that ends the loop would keep the loop or not, depending on how that beat was rounded. The real deck takes
-//!   the words as they are. Until the spec decides, `read_in_two_ways` runs these tests on the reference deck only, and
-//!   the random scripts skip this place.
+//!   the beat that ends the loop would keep the loop or not, depending on how that beat was rounded.
 //! - **Rule 38, a card that changes when the position is past the end of the loop.** It goes back as in rule 33. The old
 //!   card is silent already, so nothing is lost, and the first kick stays whole.
 //! - **Rules 24 and 37, a paused deck past the real end of a track, with a loop that is cut there.** It goes back as in
-//!   rule 33, or Play would do nothing with a loop on. The real deck stays at the end, as rule 24 says for any position.
-//!   This one is in `read_in_two_ways` too.
+//!   rule 33, or Play would do nothing with a loop on.
 //! - **Rule 37, laps after a loop was cut.** They count from 0 again, from the lap that plays. The laps before were
 //!   longer.
 //! - **Rule 29, an Exit heard before Loop out took effect.** What was heard was lap 0, so the track goes back to it.
@@ -98,7 +96,9 @@ on_both_decks! {
     rule_33_pause_goes_back_to_the_lap_that_was_heard_and_keeps_the_loop,
     rule_33_a_pause_past_the_end_goes_back_by_whole_laps,
     rule_33_loop_out_on_a_paused_deck_past_the_end_goes_back_too,
+    rule_33_a_pause_on_the_first_frame_of_the_next_lap_is_at_the_start,
     rule_34_cue_goes_to_the_start_and_keeps_the_loop,
+    rule_34_a_cue_point_on_the_beat_that_ends_the_loop_turns_it_off,
     rule_34_a_cue_point_after_the_end_turns_the_loop_off,
     rule_34_a_cue_point_before_the_start_plays_into_the_loop,
     rule_35_a_start_multiplies_both_laps,
@@ -110,6 +110,7 @@ on_both_decks! {
     rule_37_laps_go_on_while_the_sound_is_away,
     rule_37_a_loop_past_the_real_end_ends_there,
     rule_37_a_loop_with_less_than_10_ms_left_is_off,
+    rule_37_a_paused_deck_past_the_real_end_goes_back_into_the_loop,
     rule_37_a_start_past_the_real_end_is_forgotten,
     rule_37_the_position_is_never_past_the_real_end,
     rule_38_another_card_keeps_the_loop_and_counts_its_laps_from_0,
@@ -117,44 +118,6 @@ on_both_decks! {
     rule_39_a_new_track_forgets_the_loop_and_the_start,
     rule_39_presses_meant_for_the_old_track_are_ignored,
     rule_39_switching_quantize_never_moves_a_loop,
-}
-
-/// These take one of two readings of the spec, and the real deck takes the other one.
-mod read_in_two_ways {
-    use super::reference::tools::{engine, reference};
-
-    #[test]
-    fn reference_deck_rule_33() {
-        super::rule_33_a_pause_on_the_first_frame_of_the_next_lap_is_at_the_start(reference);
-    }
-
-    #[test]
-    fn reference_deck_rule_34() {
-        super::rule_34_a_cue_point_on_the_beat_that_ends_the_loop_turns_it_off(reference);
-    }
-
-    #[test]
-    fn reference_deck_rule_37() {
-        super::rule_37_a_paused_deck_past_the_real_end_goes_back_into_the_loop(reference);
-    }
-
-    #[test]
-    #[ignore = "the spec can be read in two ways: does a loop take a paused deck back from the real end of the track?"]
-    fn real_deck_rule_37() {
-        super::rule_37_a_paused_deck_past_the_real_end_goes_back_into_the_loop(engine);
-    }
-
-    #[test]
-    #[ignore = "the spec can be read in two ways: is the end of a loop its length, or the first frame of the next lap?"]
-    fn real_deck_rule_33() {
-        super::rule_33_a_pause_on_the_first_frame_of_the_next_lap_is_at_the_start(engine);
-    }
-
-    #[test]
-    #[ignore = "the spec can be read in two ways: is the end of a loop its length, or the first frame of the next lap?"]
-    fn real_deck_rule_34() {
-        super::rule_34_a_cue_point_on_the_beat_that_ends_the_loop_turns_it_off(engine);
-    }
 }
 
 const START: u64 = 10_000;
