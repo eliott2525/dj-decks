@@ -399,8 +399,9 @@ impl Reference {
     }
 
     fn take_effect(&mut self, stamped: Stamped) {
-        // Rule 26: what was heard before the card changed counts as heard at the change.
-        let heard = stamped.heard.max(self.heard_from).min(self.frame);
+        // Rule 3: at most a second old. Rule 26: what was heard before the card changed counts as heard at the change.
+        let second = (HEARD_MAX * f64::from(self.rate)).round() as u64;
+        let heard = stamped.heard.max(self.frame.saturating_sub(second)).max(self.heard_from).min(self.frame);
         // Rule 22.
         let deaf = heard < self.deaf_until;
         match stamped.press {
@@ -511,9 +512,7 @@ impl Deck for Reference {
         if self.waiting.len() >= ROOM || full {
             return Err(stamped);
         }
-        // Rule 3. What the owner heard is measured from the `at` on the press, also when it comes late.
-        let second = (HEARD_MAX * f64::from(self.rate)).round() as u64;
-        stamped.heard = stamped.heard.clamp(stamped.at.saturating_sub(second), stamped.at);
+        stamped.heard = stamped.heard.min(stamped.at);
         stamped.at = stamped.at.max(self.last_at);
         self.last_at = stamped.at;
         self.waiting.push_back(stamped);

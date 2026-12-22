@@ -11,8 +11,6 @@
 //!
 //! These tests and the reference deck take the reading that is best for a DJ:
 //!
-//! - **Rule 3, a late press with an old `heard`.** The second is counted back from the `at` on the press, not from the
-//!   later frame where it takes effect. It is closer to what the owner really heard.
 //! - **Rule 5, a stop during the fall of rule 24.** Both volumes are multiplied, as for a stop during a rise.
 //! - **Rules 12 and 13, a press on the very frame where the track ends.** The end comes first: the last frame has already
 //!   sounded, so the deck is paused at the end.
@@ -50,7 +48,7 @@ on_both_decks! {
     rule_02_a_late_press_takes_effect_at_the_next_frame_made,
     rule_03_a_press_stamped_before_the_one_before_it_counts_as_the_same_moment,
     rule_03_what_was_heard_is_at_most_a_second_old,
-    rule_03_that_second_is_counted_back_from_the_stamp_of_a_late_press,
+    rule_03_that_second_is_counted_back_from_the_frame_where_a_late_press_takes_effect,
     rule_03_presses_on_the_same_frame_are_all_done_before_any_sound,
     rule_04_a_start_rises_during_the_2_ms_before_the_position_and_is_then_the_file,
     rule_04_a_start_between_different_rates_follows_the_formula,
@@ -169,15 +167,15 @@ fn rule_03_what_was_heard_is_at_most_a_second_old(make: Make) {
     stands(&play(make, &script), 60_001, State::Paused, 15_812.0);
 }
 
-fn rule_03_that_second_is_counted_back_from_the_stamp_of_a_late_press(make: Make) {
+fn rule_03_that_second_is_counted_back_from_the_frame_where_a_late_press_takes_effect(make: Make) {
     let mut hand = Hand::new(make);
     hand.press(0, 0, load(R, &places(70_000)));
     hand.press(0, 0, Press::Play);
     hand.render(60_000);
-    // Heard 40,000 before its stamp, and 50,000 before the frame where it takes effect.
+    // Heard 40,000 before its stamp, and 50,000 before the frame where it takes effect. 60,000 - 44,100 = 15,900.
     hand.press(50_000, 10_000, Press::Play);
     hand.render(1);
-    hand.stands(State::Paused, 9912.0);
+    hand.stands(State::Paused, 15_812.0);
 }
 
 fn rule_03_presses_on_the_same_frame_are_all_done_before_any_sound(make: Make) {

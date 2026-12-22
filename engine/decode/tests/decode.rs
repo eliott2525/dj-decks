@@ -226,31 +226,8 @@ fn he_aac_is_rejected_as_unknown_he_aac() {
 
 #[test]
 fn damaged_flac_keeps_later_sound_in_place() {
-    // Make a multi-frame FLAC (1.0 s = 44,100 frames) with a sharp start at frame 24,576.
-    // Use 440 Hz tone before frame 20,000, silence 20,000..24,576, and a louder 0.8 onset at 24,576
-    // so frames before the onset are non-trivial and corrupting one visibly damages audio.
-    let path = temp_file("long_for_damage.flac");
-    let status = std::process::Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "aevalsrc='lt(n,18000)*0.15*sin(2*PI*300*n/44100)+gte(n,24576)*0.8*cos(2*PI*440*(n-24576)/44100)|lt(n,18000)*0.15*sin(2*PI*350*n/44100)+gte(n,24576)*-0.4*cos(2*PI*660*(n-24576)/44100)':s=44100:d=1.0",
-            "-map_metadata",
-            "-1",
-            "-c:a",
-            "flac",
-            "-sample_fmt",
-            "s16",
-            path.to_str().unwrap(),
-        ])
-        .status()
-        .expect("run ffmpeg");
-    assert!(status.success());
-
+    // Quiet notes until frame 18,000, silence, and a loud start at frame 24,576, in packets of 4,608 frames.
+    let path = fixture("two_sounds.flac");
     let (clean, outcome) = open(&path).expect("clean flac").wait();
     assert_eq!(outcome, Outcome::default());
     let clean_frames = read_all(&clean);

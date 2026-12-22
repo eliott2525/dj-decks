@@ -588,7 +588,13 @@ fn search(make: Make, family: Family, count: u64) -> (Option<Failure>, u64) {
     let seed = failed.into_inner();
     let failure = (seed != u64::MAX).then(|| {
         let blocks = random_blocks(seed);
-        let plan = shorten(random_plan(seed, family), &|plan| check(make, plan, &blocks).is_err());
+        // Shorter, but still the same kind of failure: a script cut too short fails for a reason of its own.
+        let kind = |plan: &Plan| {
+            let wrong = check(make, plan, &blocks).err()?;
+            Some((wrong.contains("REFERENCE"), wrong.contains("never came back")))
+        };
+        let first = kind(&random_plan(seed, family));
+        let plan = shorten(random_plan(seed, family), &|plan| first.is_some() && kind(plan) == first);
         let wrong = check(make, &plan, &blocks).err().unwrap_or_default();
         Failure { seed, plan, wrong }
     });

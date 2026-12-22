@@ -29,3 +29,9 @@ ffmpeg -y -v error -f lavfi -i "aevalsrc='gte(t,0.05)*0.5*cos(2*PI*440*(t-0.05))
 ffmpeg -y -v error -f lavfi -i "aevalsrc='gte(t,0.02)*0.5*cos(2*PI*440*(t-0.02))|gte(t,0.02)*0.25*cos(2*PI*880*(t-0.02))':s=96000:d=0.1" -map_metadata -1 -c:a flac -sample_fmt s16 "$DIR/flac_96k.flac"
 ffmpeg -y -v error -f lavfi -i "aevalsrc='0.5*sin(2*PI*440*t)|-0.25*sin(2*PI*440*t)|0.9*sin(2*PI*1000*t)|0.9*sin(2*PI*1200*t)|0.9*sin(2*PI*1400*t)|0.9*sin(2*PI*1600*t)':s=44100:d=0.05:c=5.1" -map_metadata -1 -c:a pcm_s16le "$DIR/surround_51.wav"
 ```
+
+`two_sounds.flac` has quiet notes, a silence, and a loud start at frame 24,576. A test damages it on the way.
+
+```bash
+ffmpeg -y -f lavfi -i "aevalsrc='lt(n,18000)*0.15*sin(2*PI*300*n/44100)+gte(n,24576)*0.8*cos(2*PI*440*(n-24576)/44100)|lt(n,18000)*0.15*sin(2*PI*350*n/44100)+gte(n,24576)*-0.4*cos(2*PI*660*(n-24576)/44100)':s=44100:d=0.6" -map_metadata -1 -c:a flac -sample_fmt s16 two_sounds.flac
+```

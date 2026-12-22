@@ -58,6 +58,8 @@ enum Playback {
         user_start_pos: f64,
         /// Output frame where a decode-underrun fall began, if one is running.
         underrun_fall: Option<u64>,
+        /// Back after a hole (rule 24): the position goes on during the rise, as if the hole had never been.
+        resumed: bool,
     },
     /// Silent after an underrun fall finished; position keeps moving forward.
     UnderrunSilent {
@@ -326,7 +328,7 @@ pub struct Engine {
     cue_held_at_end: bool,
     /// Set when a `Playing` track auto-pauses at the end, for rule 13's late pause.
     ended_while_playing: Option<EndedInfo>,
-    /// Rule 22: Play and Cue presses with `heard < ignore_before` are ignored.
+    /// Rule 22: Play and Cue presses (not releases) with `heard < ignore_before` are ignored.
     ignore_before: u64,
 
     /// Last accepted press's effective `at`, so later presses never take effect before earlier ones (rule 3).
@@ -428,9 +430,9 @@ impl Engine {
         let pos = match self.playback {
             Playback::None => self.position,
             Playback::StartWaiting { start_pos } => start_pos,
-            Playback::Sounding { start_at, start_pos, .. } => {
+            Playback::Sounding { start_at, start_pos, resumed, .. } => {
                 let k = self.frame.saturating_sub(start_at);
-                if k < self.start_frames {
+                if k < self.start_frames && !resumed {
                     start_pos
                 } else {
                     track_pos(start_pos, k, self.start_frames, file_rate, self.rate)
@@ -532,6 +534,7 @@ impl Engine {
                 user_start_at: self.frame,
                 user_start_pos: start_pos,
                 underrun_fall: None,
+                resumed: false,
             };
         } else {
             self.playback = Playback::StartWaiting { start_pos };
@@ -543,7 +546,7 @@ impl Engine {
         if self.stop_frames == 0 {
             return;
         }
-        let Playback::Sounding { start_at, start_pos, underrun_fall, .. } = self.playback else {
+        let Playback::Sounding { start_at, start_pos, underrun_fall, resumed, .. } = self.playback else {
             return;
         };
         // Rule 5: a stop at the same frame as its start makes no sound.
@@ -570,7 +573,7 @@ impl Engine {
 
         // Cut the fall where the track itself ends (rule 8: after the end is silence).
         if let Some(l) = snap.len {
-            let until_end = self.frames_until_end(start_pos, k0, file_rate, l, fall_len);
+            let until_end = self.frames_until_end(start_pos, k0, resumed, file_rate, l, fall_len);
             fall_len = fall_len.min(until_end);
         }
         if fall_len == 0 {
@@ -733,112 +736,79 @@ impl Engine {
                     }
                 }
             }
-            Press::CueUp => {
-                if heard < self.ignore_before {
-                    return;
-                }
-                match self.state {
-                    State::Previewing => {
-                        if bake_fall {
-                            self.bake_current_fall(*snap);
-                        }
-                        self.state = State::Paused;
-                        self.position = self.cue as f64;
-                        self.playback = Playback::None;
-                        self.ended_while_playing = None;
+            // Rule 22 doesn't hold for a release: it can only end a hold, and a hold that never ends plays for ever.
+            Press::CueUp => match self.state {
+                State::Previewing => {
+                    if bake_fall {
+                        self.bake_current_fall(*snap);
                     }
-                    State::Paused if self.cue_held_at_end => {
-                        self.position = self.cue as f64;
-                        self.cue_held_at_end = false;
-                        self.ended_while_playing = None;
-                    }
-                    _ => {}
+                    self.state = State::Paused;
+                    self.position = self.cue as f64;
+                    self.playback = Playback::None;
+                    self.ended_while_playing = None;
                 }
-            }
+                State::Paused if self.cue_held_at_end => {
+                    self.position = self.cue as f64;
+                    self.cue_held_at_end = false;
+                    self.ended_while_playing = None;
+                }
+                _ => {}
+            },
         }
     }
 
-    /// Number of frames in `0..=limit` starting at `k0` before `k >= start_frames && track_pos >= len`.
-    fn frames_until_end(&self, start_pos: f64, k0: u64, file_rate: u32, len: u64, limit: usize) -> usize {
-        if limit == 0 {
+    /// Number of frames in `0..=limit` from `k0` until the end of the track is reached. During the 2 ms of a start the
+    /// track can't end, because the position doesn't move yet (rule 11).
+    fn frames_until_end(
+        &self,
+        start_pos: f64,
+        k0: u64,
+        resumed: bool,
+        file_rate: u32,
+        len: u64,
+        limit: usize,
+    ) -> usize {
+        let len = len as f64;
+        if resumed || k0 >= self.start_frames {
+            return self.frames_until(start_pos, k0, file_rate, len, limit);
+        }
+        if start_pos >= len {
             return 0;
         }
-        let len_f = len as f64;
-        if start_pos >= len_f {
-            return 0;
-        }
-        let rise_rem = self.start_frames.saturating_sub(k0);
-        if rise_rem >= limit as u64 {
+        let rest = usize::try_from(self.start_frames - k0).unwrap_or(usize::MAX);
+        if rest >= limit {
             return limit;
         }
-        let after_start = k0.saturating_sub(self.start_frames);
-        let pos_at_steady = track_pos(start_pos, self.start_frames.max(k0), self.start_frames, file_rate, self.rate);
-        if pos_at_steady >= len_f {
-            return rise_rem as usize;
-        }
-        let step = self.step_for(file_rate);
-        let est = ((len_f - start_pos) / step).ceil().max(0.0);
-        let steady_rem_limit = (limit as u64).saturating_sub(rise_rem);
-        let mut n = if est >= (after_start.saturating_add(steady_rem_limit)) as f64 {
-            steady_rem_limit
-        } else {
-            (est as u64).saturating_sub(after_start).min(steady_rem_limit)
-        };
-        // Adjust by at most a few frames for exact floating-point agreement with `track_pos`.
-        // Bounded by 8 iterations.
-        for _ in 0..8 {
-            if n < steady_rem_limit {
-                let k = self.start_frames.max(k0).saturating_add(n);
-                if track_pos(start_pos, k, self.start_frames, file_rate, self.rate) < len_f {
-                    n += 1;
-                    continue;
-                }
-            }
-            if n > 0 {
-                let k = self.start_frames.max(k0).saturating_add(n - 1);
-                if track_pos(start_pos, k, self.start_frames, file_rate, self.rate) >= len_f {
-                    n -= 1;
-                    continue;
-                }
-            }
-            break;
-        }
-        (rise_rem.saturating_add(n) as usize).min(limit)
+        rest + self.frames_until(start_pos, self.start_frames, file_rate, len, limit - rest)
     }
 
-    /// Number of frames in `0..=limit` starting at `k0` before `read_pos + stop_frames * step >= decoded`.
+    /// Number of frames in `0..=limit` from `k0` until exactly one fall is left in the decoded part.
     fn frames_until_underrun(&self, start_pos: f64, k0: u64, file_rate: u32, decoded: u64, limit: usize) -> usize {
-        if limit == 0 {
+        let fall = self.stop_frames as f64 * self.step_for(file_rate);
+        self.frames_until(start_pos, k0, file_rate, decoded as f64 - fall, limit)
+    }
+
+    /// Number of frames in `0..=limit` from `k0` until the place in the track is `end` or later.
+    fn frames_until(&self, start_pos: f64, k0: u64, file_rate: u32, end: f64, limit: usize) -> usize {
+        let place =
+            |n: usize| track_pos(start_pos, k0.saturating_add(n as u64), self.start_frames, file_rate, self.rate);
+        let first = place(0);
+        if limit == 0 || first >= end {
             return 0;
         }
-        let step = self.step_for(file_rate);
-        let margin = self.stop_frames as f64 * step;
-        let threshold = decoded as f64 - margin;
-        if track_pos(start_pos, k0, self.start_frames, file_rate, self.rate) >= threshold {
-            return 0;
-        }
-        let pos0 = track_pos(start_pos, k0, self.start_frames, file_rate, self.rate);
-        let est = ((threshold - pos0) / step).ceil().max(0.0);
-        let mut n = if est >= limit as f64 { limit } else { est as usize };
-        // Bounded by 8 iterations.
+        let about = ((end - first) / self.step_for(file_rate)).ceil().max(0.0);
+        let mut n = if about >= limit as f64 { limit } else { about as usize };
+        // The estimate can be a frame off, because `track_pos` rounds in its own way. 8 is more than enough.
         for _ in 0..8 {
-            if n < limit {
-                let k = k0.saturating_add(n as u64);
-                if track_pos(start_pos, k, self.start_frames, file_rate, self.rate) < threshold {
-                    n += 1;
-                    continue;
-                }
+            if n < limit && place(n) < end {
+                n += 1;
+            } else if n > 0 && place(n - 1) >= end {
+                n -= 1;
+            } else {
+                break;
             }
-            if n > 0 {
-                let k = k0.saturating_add((n - 1) as u64);
-                if track_pos(start_pos, k, self.start_frames, file_rate, self.rate) >= threshold {
-                    n -= 1;
-                    continue;
-                }
-            }
-            break;
         }
-        n.min(limit)
+        n
     }
 
     /// Renders a press-free segment `out` using the block's track snapshot.
@@ -887,6 +857,7 @@ impl Engine {
                                     user_start_at: self.frame,
                                     user_start_pos: start_pos,
                                     underrun_fall: None,
+                                    resumed: false,
                                 };
                                 continue;
                             }
@@ -909,12 +880,20 @@ impl Engine {
                             }
                             let ready_ahead = self.ready_ahead_frames(file_rate);
                             if snap.len.is_some() || pos_now + ready_ahead <= snap.decoded as f64 {
+                                // Each frame sounds where it would have without the hole, so the beat stays in time.
+                                let start_pos = track_pos_forward(
+                                    origin_pos,
+                                    elapsed.saturating_add(self.start_frames),
+                                    file_rate,
+                                    self.rate,
+                                );
                                 self.playback = Playback::Sounding {
                                     start_at: self.frame,
-                                    start_pos: pos_now,
+                                    start_pos,
                                     user_start_at,
                                     user_start_pos,
                                     underrun_fall: None,
+                                    resumed: true,
                                 };
                                 continue;
                             }
@@ -932,12 +911,19 @@ impl Engine {
                             self.frame = self.frame.saturating_add(rem as u64);
                             break;
                         }
-                        Playback::Sounding { start_at, start_pos, user_start_at, user_start_pos, underrun_fall } => {
+                        Playback::Sounding {
+                            start_at,
+                            start_pos,
+                            user_start_at,
+                            user_start_pos,
+                            underrun_fall,
+                            resumed,
+                        } => {
                             let k0 = self.frame.saturating_sub(start_at);
                             let mut run_len = rem;
 
                             if let Some(l) = snap.len {
-                                let until_end = self.frames_until_end(start_pos, k0, file_rate, l, run_len);
+                                let until_end = self.frames_until_end(start_pos, k0, resumed, file_rate, l, run_len);
                                 if until_end == 0 {
                                     self.finish_at_end(l, true);
                                     continue;
@@ -987,6 +973,7 @@ impl Engine {
                                             user_start_at,
                                             user_start_pos,
                                             underrun_fall: Some(self.frame),
+                                            resumed,
                                         };
                                     }
                                     continue;
@@ -1041,7 +1028,7 @@ impl Engine {
                             for i in 0..run_len {
                                 let f = self.frame.saturating_add(i as u64);
                                 let k = k0.saturating_add(i as u64);
-                                let p = if k < self.start_frames {
+                                let p = if k < self.start_frames && !resumed {
                                     start_pos
                                 } else {
                                     track_pos(start_pos, k, self.start_frames, file_rate, self.rate)
@@ -1066,7 +1053,7 @@ impl Engine {
                                     Playback::UnderrunSilent { origin_at, origin_pos, user_start_at, user_start_pos };
                             } else if let Some(l) = snap.len {
                                 let k_next = self.frame.saturating_sub(start_at);
-                                if k_next >= self.start_frames
+                                if (resumed || k_next >= self.start_frames)
                                     && track_pos(start_pos, k_next, self.start_frames, file_rate, self.rate) >= l as f64
                                 {
                                     self.finish_at_end(l, true);

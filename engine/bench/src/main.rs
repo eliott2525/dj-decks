@@ -360,9 +360,9 @@ mod tests {
         baseline.values.insert("press_min_ms".to_string(), 2.0);
         baseline.values.insert("press_max_ms".to_string(), 2.0);
 
-        let real = measure_real_deck(true, &|rate| Box::new(Engine::new(rate)));
+        let real = measure_real_deck(true, &|_| panic!("a deck that can't be made"));
         assert!(real.len() >= 10, "expected all real measures to run after panics, got {}", real.len());
-        assert!(real.iter().all(|m| !m.ok), "todo Engine should fail every measure");
+        assert!(real.iter().all(|m| !m.ok), "a deck that can't be made fails every measure");
 
         for line in format_real_table(&real, &baseline, "Test CPU", false) {
             assert!(line.chars().count() <= 100, "line too wide ({} chars): {line}", line.chars().count());
