@@ -14,7 +14,7 @@ use crate::{LOOP_SHORT_MS, Loop, State};
 
 impl Engine {
     /// What the track on the deck knows about its beats and its length.
-    fn grid(&self, snap: TrackSnap) -> Option<Grid<'_>> {
+    pub(crate) fn grid(&self, snap: TrackSnap) -> Option<Grid<'_>> {
         let loaded = self.track.as_ref()?;
         Some(Grid { beats: &loaded.beats, end: snap.len, file_rate: loaded.track.rate() })
     }
@@ -60,6 +60,7 @@ impl Engine {
         };
         self.looping = Some(new);
         let (now, id) = (self.frame, self.next_loop_id());
+        let mut sounds = false;
         match &mut self.playback {
             Playback::None => {
                 let place = wrap_paused_pos(self.position.max(0.0) as u64, new.lp, snap.len) as f64;
@@ -69,7 +70,9 @@ impl Engine {
                 }
             }
             Playback::StartWaiting { start_pos } => {
-                *start_pos -= Laps::default().resize(*start_pos, old.length, &new.lp) as f64;
+                let back = Laps::default().resize(*start_pos, old.length, &new.lp);
+                *start_pos -= back as f64;
+                self.line_of_ghost_moved(-back);
             }
             Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
                 let before = *head;
@@ -81,8 +84,12 @@ impl Engine {
                 }
                 let head = *head;
                 self.on_new_size_key_lock(old, new.lp, before, head, file_rate);
-                self.after_jump(snap);
+                sounds = true;
             }
+        }
+        self.ghost_follows_loop(old);
+        if sounds {
+            self.after_jump(snap);
         }
     }
 
@@ -94,12 +101,18 @@ impl Engine {
         };
         let BeatJump { distance, looping } = jump;
         let now = self.frame;
+        let ghost = self.ghost_jumps(count, distance, snap);
+        // What the deck itself has moved for later presses (rule 73).
+        let mut further = 0;
         match &mut self.playback {
             Playback::None => {
                 self.position += distance as f64;
                 self.ended_while_playing = None;
             }
-            Playback::StartWaiting { start_pos } => *start_pos += distance as f64,
+            Playback::StartWaiting { start_pos } => {
+                *start_pos += distance as f64;
+                self.line_of_ghost_moved(distance);
+            }
             Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
                 head.jump(distance);
                 head.voice_since = now;
@@ -107,9 +120,12 @@ impl Engine {
                     // The start takes its starting point along (rule 80).
                     head.shift_point(now, distance);
                 } else {
-                    self.history.push_jump(heard, now, distance, distance);
+                    further = distance;
                 }
             }
+        }
+        if further != 0 || ghost.is_some() {
+            self.history.push_jump(heard, now, further, ghost.unwrap_or(distance));
         }
         match looping {
             // The laps go on (rule 79).
@@ -125,13 +141,19 @@ impl Engine {
         self.after_jump(snap);
     }
 
-    /// The deck is on its new place. A start that hasn't sounded yet simply begins there, and what is silent has nothing to
-    /// blend. Everything else follows as soon as it can (rule 72).
-    fn after_jump(&mut self, snap: TrackSnap) {
+    /// The deck is on its new place. A start that hasn't sounded yet simply begins there, on the line of the ghost if it began
+    /// on that (rule 90), and what is silent has nothing to blend. Everything else follows as soon as it can (rule 72).
+    pub(crate) fn after_jump(&mut self, snap: TrackSnap) {
         match &mut self.playback {
-            Playback::Sounding { head, rise_at, .. } if head.start_at() == self.frame && *rise_at == self.frame => {
-                let point = head.point;
-                self.begin_start(point, snap);
+            Playback::Sounding { head, rise_at, .. } if *rise_at == self.frame => {
+                let head = *head;
+                if head.start_at() == self.frame && head.start_heard_at <= head.free_at {
+                    self.begin_start(head.point, snap);
+                    self.line_of_ghost_moved((head.point - head.line.start_pos).round() as i64);
+                } else if let Some(loaded) = &self.track {
+                    let file_rate = loaded.track.rate();
+                    self.start_on_line(head, snap, file_rate);
+                }
             }
             Playback::UnderrunSilent { head } => head.be_there(),
             _ => {}
@@ -139,12 +161,15 @@ impl Engine {
     }
 
     /// The sound begins to follow the deck, if a jump waits and no other blend goes on (rule 72). The next lap of the loop can
-    /// begin in this blend, or too soon after it for a blend of its own: then the sound goes straight there.
+    /// begin in this blend, or too soon after it for a blend of its own: then the sound goes straight there. After a return, it
+    /// comes in when the sound of the hand falls.
     pub(crate) fn begin_waiting_jump(&self, head: &mut Playhead, file_rate: u32) -> bool {
-        if head.blend.is_some() || head.pending_exit.is_some() || head.sound == head.behind() {
+        let (now, short) = (self.frame, short_blend_frames(self.rate));
+        let enters = head.enters;
+        let waits = enters.map_or(head.sound != head.behind(), |fade| now >= fade.start_frame);
+        if !waits || head.blend.is_some() || head.pending_exit.is_some() {
             return false;
         }
-        let (now, short) = (self.frame, short_blend_frames(self.rate));
         let mut len = short;
         let mut to_next_lap = false;
         if let Some(lp) = self.loop_on() {
@@ -160,7 +185,12 @@ impl Engine {
         if len == 0 {
             head.be_there();
         } else {
-            head.blend_to_deck(Fade::new(now, len), to_next_lap);
+            head.blend_to_deck(enters.unwrap_or(Fade::new(now, len)), to_next_lap);
+            // The sound of the hand falls by itself, so only the new one is part of this blend.
+            if let Some(b) = head.blend.as_mut().filter(|_| enters.is_some()) {
+                b.alone = true;
+            }
+            head.enters = None;
         }
         true
     }

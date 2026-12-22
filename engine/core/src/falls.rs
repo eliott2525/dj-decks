@@ -104,8 +104,7 @@ impl FallRing {
         let count = samples.len().min(cap - ahead);
         let head = (self.head + ahead) % cap;
         let first_part = count.min(cap - head);
-        if let (Some(dst), Some(src)) = (self.frames.get_mut(head..head + first_part), samples.get(..first_part))
-        {
+        if let (Some(dst), Some(src)) = (self.frames.get_mut(head..head + first_part), samples.get(..first_part)) {
             for (d, &[sl, sr]) in dst.iter_mut().zip(src) {
                 d[0] += sl;
                 d[1] += sr;
@@ -121,6 +120,17 @@ impl FallRing {
             }
         }
         self.active = self.active.max(ahead + count);
+    }
+
+    /// Everything in here falls along `gone` from the next output frame on.
+    fn stop(&mut self, gone: &[f32]) {
+        let cap = self.frames.len();
+        for i in 0..self.active {
+            if let Some(frame) = self.frames.get_mut((self.head + i) % cap) {
+                let gain = gone.get(i).map_or(0.0, |part| 1.0 - part);
+                *frame = frame.map(|side| side * gain);
+            }
+        }
     }
 
     /// Adds active fall frames onto `out` and zeroes the consumed ring entries.
@@ -219,6 +229,11 @@ impl Falls {
     /// Adds a sound that was calculated in advance. Its first frame sounds `ahead` output frames after the next one.
     pub fn add_made(&mut self, ahead: usize, made: &[Frame]) {
         self.ring.add(ahead, made);
+    }
+
+    /// What was calculated in advance stops too, along the curve `rise_stop` (rule 5).
+    pub fn stop_made(&mut self, rise_stop: &[f32]) {
+        self.ring.stop(rise_stop);
     }
 
     /// The track on the deck makes place for another. It is kept as long as one of its falls sounds: a whole fall at

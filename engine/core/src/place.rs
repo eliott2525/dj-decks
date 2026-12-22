@@ -634,6 +634,24 @@ impl Playhead {
         self.leave_before();
     }
 
+    /// The loop is off, and the deck goes to the ghost of slip (rule 90). The sound follows as soon as it can (rule 72).
+    pub fn leave_loop_to(&mut self, now: u64, to: Laps) {
+        (self.laps, self.loop_id, self.voice_since) = (to, 0, now);
+        (self.before, self.pending_exit, self.resized) = (None, None, false);
+        if let Some(b) = &mut self.blend {
+            b.rebase_on_end = None;
+        }
+    }
+
+    /// The deck is in another place of its line. If its starting point isn't heard yet at `now`, that is on the line too, where
+    /// the deck begins to move (rule 90).
+    pub fn point_from_line(&mut self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) {
+        if now < self.start_heard_at {
+            self.start_heard_at = self.free_at;
+            self.point = self.line.pos_minus(self.behind(), self.free_at, start_frames, file_rate, card_rate);
+        }
+    }
+
     /// Without a blend, the position is on the newest lap from now on.
     fn leave_before(&mut self) {
         if self.blend.is_none() {

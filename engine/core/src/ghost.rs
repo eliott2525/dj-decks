@@ -107,7 +107,6 @@ impl Ghost {
         !action && self.inside.is_none()
     }
 
-
     /// Where the ghost is. It can be past the end of the track (rule 92).
     pub fn place(&self, straight: f64, on: Option<&Loop>) -> f64 {
         // Outside its own loop it is in lap 0, which has no length.

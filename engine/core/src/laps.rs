@@ -92,6 +92,7 @@ impl Laps {
     }
 
     /// The straight place at which the next lap begins (rule 30).
+    #[cfg(test)]
     pub fn next_at(&self, lp: &Loop) -> f64 {
         lp.start as f64 + self.behind_at(lp.length, self.lap.saturating_add(1)) as f64
     }

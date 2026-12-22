@@ -43,6 +43,8 @@ mod ring;
 mod scratch;
 mod sinc;
 mod sizes;
+mod slip;
+mod slip_return;
 mod stretch;
 mod track;
 mod voice;
