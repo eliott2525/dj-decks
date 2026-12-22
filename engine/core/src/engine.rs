@@ -8,8 +8,8 @@ use crate::place::{Playhead, fall_before_underrun, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
 use crate::sinc::{SincScratch, SincTable};
 use crate::{
-    Deck, Frame, HEARD_MAX, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, MAX_FRAMES, Press, ROOM, SILENCE, Stamped, State,
-    Status, rise,
+    Deck, Frame, HEARD_MAX, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, MAX_FRAMES, Press, ROOM, SILENCE,
+    Stamped, State, Status, rise,
 };
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
@@ -118,7 +118,7 @@ impl Engine {
         let rate = rate.clamp(1, MAX_RATE);
         let start_frames = frames_in(START_MS, rate);
         let stop_frames = frames_in(STOP_MS, rate) as usize;
-        // Room for a finishing loop blend followed by its rule 29 way-back fall (up to 2 * LOOP_MS).
+        // Room for a finishing loop blend followed by its rule 29 way-back fall (up to 2 * LOOP_LONG_MS).
         let max_fall_frames = stop_frames.max(max_blend_frames(rate).saturating_mul(2));
         let max_heard_frames = frames_in(HEARD_MAX * 1000.0, rate);
         Engine {
@@ -1661,7 +1661,7 @@ impl Deck for Engine {
         if ms.is_nan() {
             return;
         }
-        self.loop_ms = ms.clamp(LOOP_SHORT_MS, LOOP_MS);
+        self.loop_ms = ms.clamp(LOOP_SHORT_MS, LOOP_LONG_MS);
         let file_rate = self.track.as_ref().map_or(self.rate, |loaded| loaded.track.rate());
         if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback
             && let Some(back) = &mut head.pending_exit
@@ -1684,6 +1684,13 @@ mod tests {
 
     fn stamp(at: u64, heard: u64, press: Press) -> Stamped {
         Stamped { press, at, heard }
+    }
+
+    /// A deck with the longest blends, so that a press can come at many places in one.
+    fn long_blends(rate: u32) -> Engine {
+        let mut deck = Engine::new(rate);
+        deck.set_loop_blend(LOOP_LONG_MS);
+        deck
     }
 
     fn ramp_track(len: usize) -> Vec<Frame> {
@@ -2094,13 +2101,13 @@ mod tests {
     fn short_blend_when_j_between_5ms_and_40ms_and_full_when_closer() {
         let rate = 44_100;
         let s = frames_in(START_MS, rate);
-        let b_full = (LOOP_MS * f64::from(rate) / 1000.0).floor() as usize;
+        let b_full = (LOOP_LONG_MS * f64::from(rate) / 1000.0).floor() as usize;
         let short_min = (LOOP_SHORT_MS * f64::from(rate) / 1000.0).floor() as usize;
         let data = ramp_track(40_000);
         let beats = Beats::new([1000.0, 11_000.0, 21_000.0]);
 
         // Case 1: LoopOut takes effect 500 frames before J (500 >= 220, < 1764) -> 500-frame blend ending at J.
-        let mut d1 = Engine::new(rate);
+        let mut d1 = long_blends(rate);
         d1.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
         d1.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d1.press(stamp(0, 0, Press::Play)).unwrap();
@@ -2117,7 +2124,7 @@ mod tests {
         assert_eq!(o1[j - 250][0].to_bits(), want.to_bits());
 
         // Case 2: LoopOut takes effect `short_min - 1` frames before J -> full B-frame blend running past J.
-        let mut d2 = Engine::new(rate);
+        let mut d2 = long_blends(rate);
         d2.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats)))).unwrap();
         d2.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d2.press(stamp(0, 0, Press::Play)).unwrap();
@@ -2139,14 +2146,14 @@ mod tests {
     fn late_exit_mid_blend_finishes_current_blend_then_returns_to_heard_lap() {
         let rate = 44_100;
         let s = frames_in(START_MS, rate);
-        let b = (LOOP_MS * f64::from(rate) / 1000.0).floor() as usize;
+        let b = (LOOP_LONG_MS * f64::from(rate) / 1000.0).floor() as usize;
         let short_min = (LOOP_SHORT_MS * f64::from(rate) / 1000.0).floor() as usize;
         let data = ramp_track(40_000);
         let beats = Beats::new([2000.0, 12_000.0, 22_000.0]);
 
         // Case 1: Exit 500 frames (>= LOOP_SHORT_MS) before J during the blend leaving lap 0.
         // Rule 29: way back begins at once, multiplies the first blend, and ends at J.
-        let mut deck = Engine::new(rate);
+        let mut deck = long_blends(rate);
         deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
         deck.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         deck.press(stamp(0, 0, Press::Play)).unwrap();
@@ -2186,7 +2193,7 @@ mod tests {
         assert_eq!(out[j as usize + 50][0].to_bits(), data[12_050][0].to_bits());
 
         // Case 2: Exit 50 frames (< LOOP_SHORT_MS) before J extends to `exit_at + short_min`.
-        let mut d2 = Engine::new(rate);
+        let mut d2 = long_blends(rate);
         d2.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats)))).unwrap();
         d2.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d2.press(stamp(0, 0, Press::Play)).unwrap();
@@ -2214,14 +2221,14 @@ mod tests {
         let rate = 44_100;
         let s = frames_in(START_MS, rate);
         let f_stop = frames_in(STOP_MS, rate) as usize;
-        let b = (LOOP_MS * f64::from(rate) / 1000.0).floor() as usize;
+        let b = (LOOP_LONG_MS * f64::from(rate) / 1000.0).floor() as usize;
         let short_min = (LOOP_SHORT_MS * f64::from(rate) / 1000.0).floor() as usize;
         let data = ramp_track(40_000);
         let beats = Beats::new([2000.0, 12_000.0, 22_000.0]);
         let j = s + 12_000;
 
         // 1. Stop at the same frame as Exit multiplies the double-blend and continues on old lap after blend ends.
-        let mut d1 = Engine::new(rate);
+        let mut d1 = long_blends(rate);
         d1.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
         d1.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d1.press(stamp(0, 0, Press::Play)).unwrap();
@@ -2246,7 +2253,7 @@ mod tests {
         assert!((o1[at as usize + 350][0] - after).abs() < 1e-6);
 
         // 2. LoopIn + LoopOut during the double-blend does not cancel it and starts the new loop on lap 0.
-        let mut d2 = Engine::new(rate);
+        let mut d2 = long_blends(rate);
         d2.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
         d2.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d2.press(stamp(0, 0, Press::Play)).unwrap();
@@ -2269,7 +2276,7 @@ mod tests {
         // 3. Track ends during the 5 ms tail of a double-blend: pauses at EOF and lets the incoming lap fall smoothly.
         let short_data = ramp_track(12_000);
         let short_beats = Beats::new([2000.0, 12_000.0]);
-        let mut d3 = Engine::new(rate);
+        let mut d3 = long_blends(rate);
         d3.press(stamp(0, 0, Press::Load(loaded_frames(rate, &short_data, short_beats)))).unwrap();
         d3.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         d3.press(stamp(0, 0, Press::Play)).unwrap();

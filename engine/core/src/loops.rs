@@ -1,4 +1,4 @@
-use crate::{Beats, LOOP_MS, LOOP_SHORT_MS, Loop};
+use crate::{Beats, LOOP_LONG_MS, LOOP_SHORT_MS, Loop};
 
 /// Places closer than this, in frames, are the same place (matches `beats.rs`).
 const SAME: f64 = 1e-3;
@@ -104,7 +104,7 @@ pub(crate) fn short_blend_frames(card_rate: u32) -> usize {
 
 /// Longest possible loop blend at `card_rate`, in whole output frames rounded down (rule 31).
 pub(crate) fn max_blend_frames(card_rate: u32) -> usize {
-    (LOOP_MS * f64::from(card_rate) / 1000.0).floor().max(0.0) as usize
+    (LOOP_LONG_MS * f64::from(card_rate) / 1000.0).floor().max(0.0) as usize
 }
 
 /// Actual length of a loop blend starting at `now` for jump frame `j` (rule 31).

@@ -95,7 +95,7 @@ fn the_old_lap_must_not_cut_out_in_a_fully_decoded_loop() {
 /// The beat target also covers Out on the beat. In the blend of a loop
 /// whose length has a fraction, two laps are up to half a frame apart
 /// (rule 30 keeps whole frames so the file stays exact), so the limit
-/// there is -50 dB while the straight deck stays below -60 dB.
+/// there is -45 dB while the straight deck stays below -60 dB.
 #[test]
 fn out_on_a_fractional_beat_preserves_the_kick() {
     let beats = Beats::new([24_000.0, 48_000.5, 72_001.0]);
@@ -113,7 +113,7 @@ fn out_on_a_fractional_beat_preserves_the_kick() {
     let original = hit(&mut straight);
     let looped = hit(&mut deck);
     assert!(original.rest < -60.0);
-    assert!(looped.rest < -50.0, "straight {original:?}, looped {looped:?}");
+    assert!(looped.rest < -45.0, "straight {original:?}, looped {looped:?}");
 }
 
 /// Identical kicks should stay together on both decks, through held Cue,

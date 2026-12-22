@@ -1,9 +1,10 @@
 # Why a loop can sound rough
 
-**Try 40 ms, ending on the beat.** Let the two volumes add up to one. Try 50 ms second.
+**Use 10 ms, ending on the beat.** The owner chose it by ear. Let the two volumes add up to one.
+Our score had said 40 ms, and 50 ms second.
 Both leave a kick on the beat whole. The drawing already avoids a click above 3 kHz.
 Lower down, a sudden change of bass can make a thump. A chord can also die faster than it does in the track.
-Those are guesses about what the DJ heard. The blind test still decides.
+Those are guesses about what the DJ heard. The two blind tests below decided.
 
 ## What the owner heard
 
@@ -19,7 +20,20 @@ Those are guesses about what the DJ heard. The blind test still decides.
 
 40 ms is a third of a sixteenth note at 124 BPM. During that time two places of the track sound together, and the groove before the beat gets blurred.
 The score below looks for edges, dips and thumps. It doesn't know what a rhythm is. Don't use it to choose a length.
-The next test plays 5, 10, 15, 20 and 40 ms on songs that the owner knows.
+
+**The second blind test agrees with the first.** Our engine at five lengths, on a loop of four beats from a song that the owner knows:
+
+| Clip | Owner |
+|---|---:|
+| 5 ms | 5 |
+| 10 ms | 5 |
+| 15 ms | 5 |
+| No jump, as a check | 4 |
+| 20 ms | 3 |
+| 40 ms | 3 |
+
+So up to 15 ms a jump sounds as good as no jump, and from 20 ms on it can be heard. The engine uses 10 ms, in the middle of the good ones.
+This is one person and one song in each test. The length stays a setting, so another song can still change it.
 
 ## What we measured
 

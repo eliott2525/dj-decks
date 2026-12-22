@@ -2,7 +2,9 @@
 //! here, frame by frame, and the engine must give exactly that.
 
 use deck_bench::tracks;
-use deck_core::{Beats, Deck, Engine, Frame, Loaded, Loop, Press, START_MS, Stamped, Track, blend_at, frames_in};
+use deck_core::{
+    Beats, Deck, Engine, Frame, LOOP_MS, Loaded, Loop, Press, START_MS, Stamped, Track, blend_at, frames_in,
+};
 
 const LENGTHS: [f64; 6] = [5.0, 10.0, 12.5, 15.0, 20.0, 40.0];
 const RATES: [u32; 2] = [44_100, 48_000];
@@ -129,7 +131,7 @@ fn without_a_call_nothing_changes() {
     for rate in RATES {
         let mut script = Script::new(rate, 9_000.37, 48_000);
         let before = script.sound();
-        script.lengths.push((0, 40.0));
+        script.lengths.push((0, LOOP_MS));
         assert!(script.sound() == before);
         script.lengths[0].1 = 20.0;
         assert!(script.sound() != before);
@@ -142,8 +144,8 @@ fn a_change_counts_for_the_next_jump() {
     for rate in RATES {
         let mut script = Script::new(rate, on.length, 60_000);
         let middle = |lap: u64| rise(rate) + on.start + on.behind(lap) + 4_000;
-        script.lengths = vec![(middle(1), 10.0), (middle(2), 5.0), (middle(3), 20.0), (middle(3) + 9, 15.0)];
-        let blends = [40.0, 10.0, 5.0, 15.0, 15.0, 15.0].map(|ms| blend_frames(ms, rate));
+        script.lengths = vec![(middle(1), 40.0), (middle(2), 5.0), (middle(3), 20.0), (middle(3) + 9, 15.0)];
+        let blends = [LOOP_MS, 40.0, 5.0, 15.0, 15.0, 15.0].map(|ms| blend_frames(ms, rate));
         check(&script.sound(), rate, 0..59_000, |p| wanted(p, on, &blends));
     }
 }
@@ -156,7 +158,7 @@ fn a_blend_that_has_begun_keeps_its_length() {
         let jump = |lap: u64| rise(rate) + on.start + on.behind(lap);
         for into in [1, full / 2, full - 1] {
             let mut script = Script::new(rate, on.length, 48_000);
-            script.lengths = vec![(jump(1) - full + into, 5.0), (jump(3) - 3, 40.0)];
+            script.lengths = vec![(0, 40.0), (jump(1) - full + into, 5.0), (jump(3) - 3, 40.0)];
             let short = blend_frames(5.0, rate);
             check(&script.sound(), rate, 0..47_000, |p| wanted(p, on, &[full, short, short, full, full]));
         }
@@ -261,7 +263,7 @@ fn a_value_outside_counts_as_the_nearest_and_no_number_does_nothing() {
         assert!(sound(&[15.0, high]) == long, "{high}");
     }
     assert!(sound(&[15.0, f64::NAN]) == middle);
-    assert!(sound(&[f64::NAN]) == long);
+    assert!(sound(&[f64::NAN]) == sound(&[LOOP_MS]));
 }
 
 #[test]

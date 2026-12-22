@@ -525,7 +525,9 @@ impl Reference {
         if self.blending() {
             self.note(Event::ExitDuringBlend);
         }
-        if going.lap.number > 0 {
+        // The real end can cut the loop during a jump (rule 37). The laps count from 0 again then, but the jump had begun.
+        let jumping = self.blend_at(&path, now).is_some_and(|b| b.until > now && b.start.is_some() && b.old < b.new);
+        if going.lap.number > 0 || (jumping && heard >= on.on_at) {
             // What was heard before the loop was on was lap 0.
             let heard_lap = if heard < on.on_at { going.lap.base } else { self.offset_at(&path, heard) };
             let back = if self.has(Planted::ExitStays) {
@@ -535,8 +537,8 @@ impl Reference {
             };
             if back {
                 self.note(Event::ExitGoesBack);
-                let before = going.lap.base + self.behind(&on, going.lap.number - 1);
-                going.lap.back = Some((heard_lap.min(before), frames));
+                let before = going.lap.number.checked_sub(1).map(|lap| going.lap.base + self.behind(&on, lap));
+                going.lap.back = Some((before.map_or(heard_lap, |before| heard_lap.min(before)), frames));
             }
         }
         // One way back doesn't wait: when the blend that is going on leaves the lap that was heard.
@@ -556,8 +558,10 @@ impl Reference {
             going.lap = Lap { offset, back: None, ..going.lap };
         }
         self.going = Some(going);
-        // Presses take effect in order, also at the same output frame. So the way back begins before a stop there.
+        // Presses take effect in order, also at the same output frame. So the way back begins before a stop there, and a
+        // way back past the end of the track pauses the deck before the next press.
         self.follow_laps();
+        self.end();
     }
 
     /// Rules 28 and 37: whether the end of a loop is more than one frame after the end of the track.
