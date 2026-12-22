@@ -159,6 +159,32 @@ We also recorded two free DJ programs on the same track, with the same loop of f
 
 **No drift.** At 127 BPM, one beat is 20,834.65 numbers. Round it to 20,835, and after 100 laps the loop is 35 numbers late. So each lap is a whole number, and the fraction is kept for the next one. After 100 laps we measured less than half a number.
 
+### Step 3: tempo and key lock
+
+How does the deck change the speed without changing the notes, and why is the first kick still sharp? It cuts the track into short pieces and moves them, but it copies the attack of a drum as it is.
+
+**Without key lock, speed and pitch are one thing.** Bigger steps make the track faster and its notes higher.
+
+**With key lock, the deck moves grains.** That is the usual name for the [short slices](#why-key-lock-is-different). To play faster, it lays them closer together. To play slower, it lays them further apart. Each grain is still read with normal steps, so the notes stay.
+
+**A kick is too short for that.** Its attack lasts a few milliseconds and comes only once. Where two grains overlap, both can contain it, at two different places. Then you hear it twice, or it gets soft. So our machine looks for the sudden rise of a drum, copies the attack as it is, and stretches only what lasts.
+
+![The same kick, with every piece treated the same, and with drums copied as they are](grains.svg)
+
+**After Play, you hear the track itself first.** The grains need up to 60 ms to get ready. Until then the deck reads the track with normal steps, and then it blends to the stretched sound in 10 ms. So the first kick is whole, and Play is as quick as without key lock. The price: at +6%, the sound is 3 ms off its place after 50 ms. The blend takes that back.
+
+**What we measured.** Our own machine and two free libraries took the same exam, on calculated music that none of them had met before:
+
+| | All faults together (0 is perfect) | In music, a kick rises slower by (at most, up to 8%) |
+|---|---|---|
+| Our own | 9.4 | 0.3 ms |
+| Signalsmith Stretch | 14.6 | 0.6 ms |
+| Bungee | 14.8 | 2.9 ms |
+
+**Then the owner listened.** Five songs that the owner knows, each in four versions without names. One version had no key lock at all. Every version got 23 or 24 of 25 points. So the ear found no winner, and the measures decide. In ours, the owner heard one soft kick, and the measures confirmed it. It is being repaired.
+
+TRY: step 3
+
 ## This chapter is finished when
 
 You play for 30 minutes from the keyboard with no glitch. The engine counts every late block, and the count must be zero.
