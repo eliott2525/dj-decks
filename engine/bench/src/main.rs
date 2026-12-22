@@ -2,8 +2,8 @@
 
 use deck_bench::report::baseline::{DB_ZERO_FLOOR, json_value};
 use deck_bench::report::{
-    Baseline, Comparison, KEY_LOCK_STRETCH, Measurement, RealMeasurement, Row, cpu_name, measure_open_file,
-    measure_real_deck, run_self_check,
+    Baseline, Comparison, Measurement, RealMeasurement, Row, cpu_name, measure_open_file, measure_real_deck,
+    run_self_check,
 };
 use deck_core::Engine;
 use std::path::PathBuf;
@@ -336,7 +336,7 @@ fn main() -> ExitCode {
 
     QUIET_PANICS.store(true, Ordering::Relaxed);
     let mut real =
-        measure_real_deck(args.skip_time, &|rate| Box::new(Engine::with_key_lock(rate, Some(KEY_LOCK_STRETCH))));
+        measure_real_deck(args.skip_time, &|rate| Box::new(Engine::with_key_lock(rate, Some(stretch_own::make))));
     if let Some(path) = &args.file {
         real.extend(measure_open_file(path));
     }
