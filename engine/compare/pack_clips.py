@@ -88,8 +88,19 @@ def render_our_4beat_loop(
 
     total = int(math.floor(laps * loop_len + 0.5))
     if blend_ms is None:
-        # Straight playback (no jump) starting at the exact same beat.
-        return left[s0 : s0 + total], right[s0 : s0 + total]
+        # No jump, from the same beat on. The browser starts the clip again at its end, so that one place gets our blend.
+        # Without it, the clip that must sound perfect would hold a cut.
+        frames = int(math.floor(40.0 * rate / 1000.0))
+        out = []
+        for side in (left, right):
+            clip = list(side[s0 : s0 + total])
+            for i in range(frames):
+                t = i / frames
+                w = t * t * t * (10.0 + t * (6.0 * t - 15.0))
+                at = total - frames + i
+                clip[at] = (1.0 - w) * clip[at] + w * side[s0 - frames + i]
+            out.append(clip)
+        return out[0], out[1]
 
     b_frames = int(math.floor(blend_ms * rate / 1000.0))
     out_l: list[float] = []
