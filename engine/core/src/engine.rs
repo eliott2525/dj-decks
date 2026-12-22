@@ -907,6 +907,7 @@ impl Engine {
             slot,
             line: fall_line,
             weight,
+            gain: 1.0,
             blend_fall,
             rise_at,
             underrun_fall,
@@ -1442,7 +1443,7 @@ impl Engine {
             curve.get(from.saturating_add(i)).copied().unwrap_or(1.0)
         };
         for (i, sample) in buf.iter_mut().enumerate() {
-            let mut gain = at(&self.rise_start, sf.rise_at, i);
+            let mut gain = sf.gain * at(&self.rise_start, sf.rise_at, i);
             if let Some(stop_at) = sf.stop_at {
                 gain *= 1.0 - at(&self.rise_stop, stop_at, i);
             }

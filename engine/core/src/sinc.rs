@@ -533,18 +533,16 @@ impl SincTable {
         {
             return 0;
         }
-        let mut stages = 0u32;
-        let mut s = step;
-        while stages < 4 && s >= HB_MIN_STEP {
-            let half = s * 0.5;
-            if self.downsample.index_of(half).is_some() || half >= HB_MIN_STEP {
-                stages += 1;
-                s = half;
-            } else {
-                break;
+        // As few as possible: `use_halfband` takes one stage too wherever one is enough. So a point gets the same filter
+        // alone and next to others, and the sound doesn't depend on the size of a block.
+        let mut half = step * 0.5;
+        for stages in 1..=4 {
+            if self.downsample.index_of(half).is_some() {
+                return stages;
             }
+            half *= 0.5;
         }
-        if stages > 0 && self.downsample.index_of(s).is_some() { stages } else { 0 }
+        0
     }
 
     #[inline]
@@ -2292,6 +2290,30 @@ mod tests {
         let mid_pos = points[256].pos;
         let expected = (TAU * 440.0 * mid_pos / f64::from(rate)).sin() as f32;
         assert!((out[256][0] - expected).abs() < 1e-3, "got {}, want {expected}", out[256][0]);
+    }
+
+    /// The filter of a point depends on its own speed only. So the same points give the same sound in blocks of any size.
+    #[test]
+    fn a_point_sounds_the_same_alone_and_next_to_others() {
+        let track = sine_track(44_100, 100_000, 440.0);
+        for rate in [44_100, 48_000, 192_000] {
+            let sinc = SincTable::new(rate);
+            let mut scratch = SincScratch::new();
+            // From 0.5 to 16 track frames for each output frame, some of them twice in a row.
+            let points: Vec<_> = (0..256u32)
+                .map(|i| ReadPoint {
+                    pos: 30_000.0 + 7.3 * f64::from(i),
+                    step: 0.5 * 32_f64.powf(f64::from(i / 2) / 127.0),
+                })
+                .collect();
+            let mut together = vec![SILENCE; points.len()];
+            sinc.read_points(&track, &points, rate, &mut together, &mut scratch);
+            for (point, all) in points.iter().zip(&together) {
+                let mut alone = [SILENCE];
+                sinc.read_points(&track, &[*point], rate, &mut alone, &mut scratch);
+                assert_eq!(alone[0], *all, "{rate}: a step of {}", point.step);
+            }
+        }
     }
 
     #[test]
