@@ -13,13 +13,22 @@ use deck_core::{Frame, LOUDEST, QUIETEST, SILENCE, Stretch};
 use spectrum::Spectrum;
 use std::f64::consts::TAU;
 
+mod fast_card;
 mod spectrum;
 #[cfg(test)]
 mod tests;
 
 /// Reserve the transform, phases and both halves of the overlap before play.
 pub fn make(rate: u32) -> Box<dyn Stretch> {
-    Box::new(Grains::new(rate))
+    match rate {
+        // At 48 kHz the gap from 20 kHz to Nyquist is twice as wide
+        // as at 44.1 kHz, so half as many filter taps suffice.
+        192_000.. => Box::new(fast_card::FastCard::<24>::new(4)),
+        176_400.. => Box::new(fast_card::FastCard::<48>::new(4)),
+        96_000.. => Box::new(fast_card::FastCard::<24>::new(2)),
+        88_200.. => Box::new(fast_card::FastCard::<48>::new(2)),
+        _ => Box::new(Grains::new(rate)),
+    }
 }
 
 struct Grains {
@@ -29,6 +38,9 @@ struct Grains {
     tail: Vec<Frame>,
     next: Vec<Frame>,
     spectrum: Spectrum,
+    mode: spectrum::Mode,
+    end: usize,
+    spread: f32,
     age: usize,
     after: usize,
     straight: bool,
@@ -41,6 +53,10 @@ impl Grains {
         // Use 4096 samples at both 44.1 and 48 kHz. We need fine
         // frequency spacing to separate the notes of a low chord.
         let n = 1 << (rate.clamp(8_000, 192_000) * 4096 / 44_100).ilog2();
+        Self::with_size(n)
+    }
+
+    fn with_size(n: usize) -> Self {
         let hop = n / 8;
         let fade = (0..hop).map(|i| (0.5 - 0.5 * (TAU * 0.5 * i as f64 / (hop - 1) as f64).cos()) as f32).collect();
         Self {
@@ -50,6 +66,9 @@ impl Grains {
             tail: vec![SILENCE; hop],
             next: vec![SILENCE; hop * 2],
             spectrum: Spectrum::new(n),
+            mode: spectrum::Mode::default(),
+            end: 0,
+            spread: 0.,
             age: 0,
             after: 0,
             straight: true,
@@ -82,12 +101,22 @@ impl Stretch for Grains {
 
     fn grain(&mut self, material: &[Frame], moved: usize, out: &mut [Frame]) {
         let h = self.hop;
-        let r = self.reach();
         if material.len() != self.input.len() || out.len() != h {
             out.fill(SILENCE);
             self.begin();
             return;
         }
+        self.analyse(material, moved);
+        self.shift();
+        self.render(out);
+    }
+}
+
+impl Grains {
+    // At high card rates these three stages run in separate calls.
+    fn analyse(&mut self, material: &[Frame], moved: usize) {
+        let h = self.hop;
+        let r = self.reach();
         let moved = if self.age == 0 { h } else { moved.min(2 * h) };
         let delta = h as isize - moved as isize;
         self.straight &= delta == 0;
@@ -130,27 +159,34 @@ impl Stretch for Grains {
         }
         // The spectrum follows the shifted audio, so it must measure
         // the distance between the two shifted positions too.
-        self.spectrum.render(
-            x,
-            spectrum::Mode {
-                moved: moved.saturating_add_signed(offset - self.offset),
-                offset,
-                reset: self.straight,
-                direct,
-                cut: attack.unwrap_or(x.len()),
-                after: self.after,
-            },
-            &mut self.next,
-        );
+        self.mode = spectrum::Mode {
+            moved: moved.saturating_add_signed(offset - self.offset),
+            offset,
+            reset: self.straight,
+            direct,
+            cut: attack.unwrap_or(x.len()),
+            after: self.after,
+        };
+        self.end = end;
+        self.offset = offset;
+        self.spectrum.analyse(x, self.mode);
+    }
+
+    fn shift(&mut self) {
+        self.spread = self.spectrum.shift(self.mode);
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        let h = self.hop;
+        self.spectrum.render(&self.input, self.mode, self.spread, &mut self.next);
         self.after = self.after.saturating_sub(1);
-        if self.straight || (self.age == 1 && direct) {
+        if self.straight || (self.age == 1 && self.mode.direct) {
             out.copy_from_slice(&self.next[..h]);
         } else {
-            blend(out, &self.tail, &self.next[..h], &self.fade, end);
+            blend(out, &self.tail, &self.next[..h], &self.fade, self.end);
         }
         self.tail.copy_from_slice(&self.next[h..]);
         self.age = self.age.saturating_add(1);
-        self.offset = offset;
     }
 }
 

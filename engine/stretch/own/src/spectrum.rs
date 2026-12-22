@@ -64,6 +64,7 @@ impl Transform {
     }
 }
 
+#[derive(Clone, Copy, Default)]
 pub(super) struct Mode {
     pub moved: usize,
     pub reset: bool,
@@ -281,13 +282,13 @@ impl Spectrum {
         }
     }
 
-    pub fn render(&mut self, x: &[Frame], mode: Mode, out: &mut [Frame]) {
-        // Scaling by a power of two keeps products of quiet bins out of
-        // the slow subnormal range. Undo it alongside the inverse FFT.
-        const SCALE: f32 = 1_048_576.;
+    // Keep products of quiet bins out of the subnormal range.
+    const SCALE: f32 = 1_048_576.;
+
+    pub fn analyse(&mut self, x: &[Frame], mode: Mode) {
         let n = x.len();
-        let h = out.len() / 2;
-        let Mode { reset, direct, moved, offset, cut, after } = mode;
+        let h = n / 8;
+        let Mode { direct, offset, cut, after, .. } = mode;
         for (i, (z, &w)) in self.bins.iter_mut().zip(&self.window).enumerate() {
             let at = i.wrapping_add_signed(offset);
             let s = x.get(at).copied().unwrap_or(SILENCE);
@@ -301,10 +302,13 @@ impl Spectrum {
                 let right = if cut < n { (cut.saturating_sub(i) as f32 / (h / 2) as f32).min(1.0) } else { 1.0 };
                 left * right
             };
-            *z = s.map(|v| v * w * taper * SCALE);
+            *z = s.map(|v| v * w * taper * Self::SCALE);
         }
         self.fft.run(&mut self.bins);
-        let spread = if reset {
+    }
+
+    pub fn shift(&mut self, mode: Mode) -> f32 {
+        if mode.reset {
             self.last.copy_from_slice(&self.bins);
             self.phase.fill(0.);
             self.pitch.fill(0.);
@@ -312,19 +316,24 @@ impl Spectrum {
             self.bins.fill(SILENCE);
             0.
         } else {
-            self.lock(h, moved, direct, after > 0)
-        };
+            self.lock(self.bins.len() / 8, mode.moved, mode.direct, mode.after > 0)
+        }
+    }
+
+    pub fn render(&mut self, x: &[Frame], mode: Mode, spread: f32, out: &mut [Frame]) {
+        let n = x.len();
+        let h = n / 8;
         for s in &mut self.bins {
             s[1] = -s[1];
         }
         self.fft.run(&mut self.bins);
         let start = n / 2 - h;
         for (i, dst) in out.iter_mut().enumerate() {
-            let gain = 1.0 / (self.window[start + i] * n as f32 * SCALE);
+            let gain = 1.0 / (self.window[start + i] * n as f32 * Self::SCALE);
             *dst = conjugate(self.bins[start + i]).map(|v| v * gain);
         }
-        if direct {
-            let from = start.saturating_add_signed(offset);
+        if mode.direct {
+            let from = start.saturating_add_signed(mode.offset);
             for (dst, s) in out.iter_mut().zip(&x[from..]) {
                 dst[0] += s[0];
                 dst[1] += s[1];
