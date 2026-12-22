@@ -1,15 +1,13 @@
-use crate::falls::{Fall, FallCtx, Falls};
+use crate::falls::{BlendFall, Fall, FallCtx, Falls};
 use crate::history::HistoryRing;
 use crate::loops::{
-    ActiveBlend, BLEND_CHUNK, Mark, PendingExit, blend_frames, jump_blend_len, lap_at_place, max_blend_frames,
-    min_loop_frames, nearest_beat_inclusive, one_beat_gap, short_blend_frames, wrap_paused_pos,
+    ActiveBlend, BLEND_CHUNK, Mark, PendingExit, ReturnBlend, blend_frames, jump_blend_len, lap_at_place,
+    max_blend_frames, min_loop_frames, nearest_beat_inclusive, one_beat_gap, short_blend_frames, wrap_paused_pos,
 };
 use crate::place::{Playhead, fall_before_underrun, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
 use crate::sinc::{SincScratch, SincTable};
-use crate::{
-    Deck, Frame, HEARD_MAX, Loaded, Loop, MAX_FRAMES, Press, ROOM, SILENCE, Stamped, State, Status, blend_at, rise,
-};
+use crate::{Deck, Frame, HEARD_MAX, Loaded, Loop, MAX_FRAMES, Press, ROOM, SILENCE, Stamped, State, Status, rise};
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
 pub const START_MS: f64 = 2.0;
@@ -226,14 +224,14 @@ impl Engine {
         {
             self.mark = None;
         }
-        // Rule 37: a loop that ends after the real length ends there, and is off if less than 10 ms is left.
+        // Rule 37: a loop that ends more than one frame after the real length ends there, and is off if < 10 ms is left.
         if let Some(mut lp) = self.looping {
             if lp.start >= l {
                 self.looping = None;
                 if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback {
                     head.loop_id = 0;
                 }
-            } else if lp.end() > l as f64 {
+            } else if lp.end() > l as f64 + 1.0 {
                 lp.length = l as f64 - lp.start as f64;
                 if lp.length < min_loop_frames(file_rate) {
                     self.looping = None;
@@ -297,7 +295,9 @@ impl Engine {
             && let Some(b) = head.blend
             && self.frame < b.end_frame()
         {
-            if b.guard_start.is_none() {
+            if b.back.is_some() {
+                self.begin_return_blend_fall(head, b, rise_at, underrun_fall, len);
+            } else if b.guard_start.is_none() {
                 self.begin_blend_fall(head, b.old_behind, b.start_frame, b.len, rise_at, underrun_fall, len);
             } else {
                 self.begin_chained_blend_fall(head, b, rise_at, underrun_fall, len);
@@ -362,10 +362,11 @@ impl Engine {
         }
     }
 
-    /// Rule 34: each time the position goes to the cue point, keep the loop only if `cue` is before `start + O(1)`.
+    /// Rule 34: each time the position goes to the cue point, keep the loop only if `cue` is more than one frame before
+    /// `start + O(1)`.
     fn check_loop_at_cue(&mut self) {
         if let Some(lp) = self.looping
-            && self.cue >= lp.start.saturating_add(lp.behind(1))
+            && self.cue.saturating_add(1) >= lp.start.saturating_add(lp.behind(1))
         {
             self.looping = None;
             self.mark = None;
@@ -412,7 +413,7 @@ impl Engine {
         };
         let active_blend = head.blend.filter(|b| self.frame < b.end_frame());
         let behind = match active_blend {
-            Some(b) => b.new_behind,
+            Some(b) => b.dest_behind(),
             None => head.behind,
         };
         let mut len = self.stop_frames;
@@ -438,7 +439,7 @@ impl Engine {
             start_pos: head.start_pos,
             behind,
             blend: active_blend,
-            blend_fall: None,
+            blend_fall: BlendFall::None,
             rise_at,
             underrun_fall,
             stop_at: Some(self.frame),
@@ -494,7 +495,7 @@ impl Engine {
             start_pos: head.start_pos,
             behind: old_behind,
             blend: None,
-            blend_fall: Some((blend_start, blend_len)),
+            blend_fall: BlendFall::Simple { start: blend_start, len: blend_len },
             rise_at,
             underrun_fall,
             stop_at: None,
@@ -536,12 +537,12 @@ impl Engine {
         let (blend_fall, mut total_end) = if new_at_end < track_len as f64 {
             let fall_len = head.pending_exit.map_or(b.len, |pe| pe.blend_len);
             if fall_len > 0 {
-                (Some((blend_end, fall_len)), blend_end.saturating_add(fall_len as u64))
+                (BlendFall::Simple { start: blend_end, len: fall_len }, blend_end.saturating_add(fall_len as u64))
             } else {
-                (None, blend_end)
+                (BlendFall::None, blend_end)
             }
         } else {
-            (None, blend_end)
+            (BlendFall::None, blend_end)
         };
         if let Some(fall_start) = underrun_fall {
             total_end = total_end.min(fall_start.saturating_add(self.stop_frames as u64));
@@ -560,6 +561,58 @@ impl Engine {
             behind: b.new_behind,
             blend: Some(b),
             blend_fall,
+            rise_at,
+            underrun_fall,
+            stop_at: None,
+            end,
+            leaving: false,
+        };
+        let mut ctx = FallCtx {
+            frame: self.frame,
+            rate: self.rate,
+            start_frames: self.start_frames,
+            rise_start: &self.rise_start,
+            rise_stop: &self.rise_stop,
+            track: self.track.as_ref(),
+            sinc: &self.sinc,
+            read_scratch: &mut self.read_scratch,
+            blend_scratch: &mut self.blend_scratch,
+        };
+        self.falls.push(fall, &mut ctx);
+    }
+
+    /// Lets the incoming loop lap fall with `n1 * (1 - n2)` when a rule 29 double-blend reaches the end of the track.
+    fn begin_return_blend_fall(
+        &mut self,
+        head: Playhead,
+        b: ActiveBlend,
+        rise_at: u64,
+        underrun_fall: Option<u64>,
+        track_len: u64,
+    ) {
+        if self.frame == rise_at {
+            return;
+        }
+        let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) else {
+            return;
+        };
+        let mut len = usize::try_from(b.end_frame().saturating_sub(self.frame)).unwrap_or(usize::MAX);
+        if let Some(fall_start) = underrun_fall {
+            let since = usize::try_from(self.frame.saturating_sub(fall_start)).unwrap_or(usize::MAX);
+            len = len.min(self.stop_frames.saturating_sub(since));
+        }
+        let k0 = self.frame.saturating_sub(head.start_at);
+        len = head.frames_until_end(b.new_behind, k0, self.start_frames, file_rate, self.rate, track_len, len);
+        if len == 0 {
+            return;
+        }
+        let end = self.frame.saturating_add(len as u64);
+        let fall = Fall {
+            start_at: head.start_at,
+            start_pos: head.start_pos,
+            behind: b.new_behind,
+            blend: None,
+            blend_fall: BlendFall::ReturnNew(b),
             rise_at,
             underrun_fall,
             stop_at: None,
@@ -679,11 +732,22 @@ impl Engine {
         let mut length = end_exact - mark.exact;
         if self.quantize
             && let Some(gap) = one_beat_gap(&loaded.beats, mark.exact, snap.len)
+            && length < gap
         {
-            length = length.max(gap);
+            if let Some(l) = snap.len
+                && mark.start as f64 + gap > l as f64 + 1.0
+            {
+                return;
+            }
+            length = gap;
         }
-        let max_end = snap.len.unwrap_or(MAX_FRAMES) as f64;
-        length = length.min(max_end - mark.start as f64);
+        if let Some(l) = snap.len {
+            if mark.start as f64 + length > l as f64 + 1.0 {
+                length = l as f64 - mark.start as f64;
+            }
+        } else {
+            length = length.min(MAX_FRAMES as f64 - mark.start as f64);
+        }
         if !length.is_finite() || length < min_loop_frames(file_rate) {
             return;
         }
@@ -705,7 +769,7 @@ impl Engine {
     }
 
     /// Handles `Press::LoopExit` (rule 29).
-    fn apply_loop_exit(&mut self, heard: u64) {
+    fn apply_loop_exit(&mut self, heard: u64, snap: TrackSnap, with_fall: bool) {
         self.mark = None;
         let Some(lp) = self.looping.take() else {
             return;
@@ -718,6 +782,7 @@ impl Engine {
         let card_rate = self.rate;
         let now = self.frame;
 
+        let silent_hole = matches!(self.playback, Playback::UnderrunSilent { .. });
         if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback {
             head.finish_blend_if_done(now);
             let target_lap = head.target_lap();
@@ -734,32 +799,47 @@ impl Engine {
                     if h.loop_id == current_id { u64::from(h.lap) } else { 0 }
                 };
                 if heard_lap < target_lap {
-                    let target_behind = match head.blend {
-                        Some(b) if b.rebase_on_end && heard_lap == b.old_lap => b.old_behind,
-                        _ => head.base_behind.saturating_add(lp.behind(heard_lap)),
-                    };
-                    if head.blend.is_some() {
-                        head.pending_exit = Some(PendingExit { target_behind, blend_len: b_len });
-                    } else if b_len == 0 {
-                        head.behind = target_behind;
-                        head.base_behind = target_behind;
+                    let leaving_heard =
+                        head.blend.is_some_and(|b| b.loop_id != 0 && b.loop_id == current_id && b.old_lap == heard_lap);
+                    if leaving_heard && let Some(b) = &mut head.blend {
+                        let rem1 = usize::try_from(b.end_frame().saturating_sub(now)).unwrap_or(usize::MAX);
+                        let r_len = rem1.max(short_blend_frames(card_rate));
+                        b.back = Some(ReturnBlend { start_frame: now, len: r_len });
+                        b.loop_id = 0;
+                        b.guard_start = None;
+                        b.rebase_on_end = false;
+                        head.base_behind = b.old_behind;
                         head.voice_since = now;
                         head.lap = 0;
                     } else {
-                        head.blend = Some(ActiveBlend {
-                            old_behind: head.behind,
-                            new_behind: target_behind,
-                            old_lap: head.lap,
-                            new_lap: 0,
-                            loop_id: 0,
-                            start_frame: now,
-                            len: b_len,
-                            guard_start: None,
-                            rebase_on_end: false,
-                        });
-                        head.base_behind = target_behind;
-                        head.voice_since = now;
-                        head.lap = 0;
+                        let target_behind = match head.blend {
+                            Some(b) if b.rebase_on_end && heard_lap == b.old_lap => b.old_behind,
+                            _ => head.base_behind.saturating_add(lp.behind(heard_lap)),
+                        };
+                        if head.blend.is_some() {
+                            head.pending_exit = Some(PendingExit { target_behind, blend_len: b_len });
+                        } else if b_len == 0 || silent_hole {
+                            head.behind = target_behind;
+                            head.base_behind = target_behind;
+                            head.voice_since = now;
+                            head.lap = 0;
+                        } else {
+                            head.blend = Some(ActiveBlend {
+                                old_behind: head.behind,
+                                new_behind: target_behind,
+                                old_lap: head.lap,
+                                new_lap: 0,
+                                loop_id: 0,
+                                start_frame: now,
+                                len: b_len,
+                                guard_start: None,
+                                rebase_on_end: false,
+                                back: None,
+                            });
+                            head.base_behind = target_behind;
+                            head.voice_since = now;
+                            head.lap = 0;
+                        }
                     }
                 } else if head.blend.is_none() {
                     head.base_behind = head.behind;
@@ -770,6 +850,20 @@ impl Engine {
                 head.lap = 0;
             }
             head.loop_id = 0;
+        }
+
+        // Rules 3 and 29: if turning off the loop (or starting the way back) puts the deck at or past the real end,
+        // pause at the end at once so a later press at the same frame sees a paused deck at EOF.
+        if matches!(self.state, State::Playing | State::Previewing)
+            && let Some(l) = snap.len
+            && self.current_position() >= l as f64
+        {
+            let was_heard = !matches!(self.playback, Playback::StartWaiting { .. });
+            if with_fall {
+                self.finish_at_end_with_blend_fall(l, was_heard, Some(now));
+            } else {
+                self.finish_at_end(l, was_heard, Some(now));
+            }
         }
     }
 
@@ -950,14 +1044,14 @@ impl Engine {
                 if heard < self.ignore_before {
                     return;
                 }
-                self.apply_loop_exit(heard);
+                self.apply_loop_exit(heard, *snap, with_fall);
             }
         }
     }
 
     /// Starts any due Exit-return blend or loop blend at `self.frame`, and returns the max frames until the next blend
     /// event (`Some(limit)`), or `None` if a zero-frame lap jump occurred and the caller should re-check.
-    fn step_loop_state(&self, head: &mut Playhead, file_rate: u32, rem: usize) -> Option<usize> {
+    fn step_loop_state(&self, head: &mut Playhead, file_rate: u32, snap: TrackSnap, rem: usize) -> Option<usize> {
         let now = self.frame;
         head.finish_blend_if_done(now);
 
@@ -981,6 +1075,7 @@ impl Engine {
                 len: pe.blend_len,
                 guard_start: None,
                 rebase_on_end: false,
+                back: None,
             });
             head.base_behind = pe.target_behind;
             head.voice_since = now;
@@ -1003,7 +1098,22 @@ impl Engine {
                 let new_lap = lap_at_place(lp, straight_now).max(next_lap);
                 let new_behind = head.base_behind.saturating_add(lp.behind(new_lap));
                 let short_min = short_blend_frames(self.rate);
-                let actual_len = jump_blend_len(now, j, b_full, short_min);
+                let mut actual_len = jump_blend_len(now, j, b_full, short_min);
+                if snap.len.is_none() && j < now.saturating_add(short_min as u64) && actual_len > short_min {
+                    let k0 = now.saturating_sub(head.start_at);
+                    let rem_decoded = head.frames_until_decoded_end(
+                        head.behind,
+                        k0,
+                        self.start_frames,
+                        file_rate,
+                        self.rate,
+                        snap.decoded,
+                        actual_len,
+                    );
+                    if rem_decoded >= short_min && rem_decoded < actual_len {
+                        actual_len = rem_decoded;
+                    }
+                }
                 if actual_len == 0 {
                     head.lap = new_lap;
                     head.behind = new_behind;
@@ -1020,6 +1130,7 @@ impl Engine {
                     len: actual_len,
                     guard_start: Some(lp.start),
                     rebase_on_end: false,
+                    back: None,
                 });
                 return Some(rem.min(actual_len));
             }
@@ -1027,6 +1138,29 @@ impl Engine {
             return Some(rem.min(until_trigger));
         }
 
+        Some(rem)
+    }
+
+    /// Advances loop laps at their exact jump frame `J` while silent during an underrun (rule 37).
+    /// Returns `None` when a lap jump occurs at `self.frame` so the caller re-checks recovery and track end.
+    fn step_silent_laps(&self, head: &mut Playhead, file_rate: u32, rem: usize) -> Option<usize> {
+        let now = self.frame;
+        if let Some(lp) = self.looping {
+            let next_lap = head.lap.saturating_add(1);
+            let target_pos = (lp.start.saturating_add(lp.behind(next_lap))) as f64;
+            let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
+            if now >= j {
+                let straight_now = head.straight_place_at(now, self.start_frames, file_rate, self.rate);
+                let new_lap = lap_at_place(lp, straight_now).max(next_lap);
+                let new_behind = head.base_behind.saturating_add(lp.behind(new_lap));
+                head.lap = new_lap;
+                head.behind = new_behind;
+                head.voice_since = now;
+                return None;
+            }
+            let until_j = usize::try_from(j.saturating_sub(now)).unwrap_or(usize::MAX);
+            return Some(rem.min(until_j));
+        }
         Some(rem)
     }
 
@@ -1068,9 +1202,8 @@ impl Engine {
                         new_buf,
                         &mut self.read_scratch,
                     );
-                    let idx0 = usize::try_from(frame_chunk.saturating_sub(b.start_frame)).unwrap_or(usize::MAX);
                     for (i, (old, new)) in out_chunk.iter_mut().zip(new_buf.iter()).enumerate() {
-                        let [g_old, g_new] = blend_at(idx0.saturating_add(i), b.len);
+                        let [g_old, g_new] = b.weights_at(frame_chunk.saturating_add(i as u64));
                         old[0] = old[0] * g_old + new[0] * g_new;
                         old[1] = old[1] * g_old + new[1] * g_new;
                     }
@@ -1169,21 +1302,7 @@ impl Engine {
                             break;
                         }
                         Playback::UnderrunSilent { mut head } => {
-                            head.finish_blend_if_done(self.frame);
-                            if head.blend.is_none()
-                                && let Some(pe) = head.pending_exit
-                                && self.end_on_way_back_if_past_end(
-                                    head,
-                                    head.behind,
-                                    pe.target_behind,
-                                    pe.blend_len,
-                                    snap,
-                                    true,
-                                )
-                            {
-                                continue;
-                            }
-                            let Some(mut run_len) = self.step_loop_state(&mut head, file_rate, rem) else {
+                            let Some(mut run_len) = self.step_silent_laps(&mut head, file_rate, rem) else {
                                 self.playback = Playback::UnderrunSilent { head };
                                 continue;
                             };
@@ -1242,22 +1361,9 @@ impl Engine {
                             self.frame = self.frame.saturating_add(run_len as u64);
                             done += run_len;
 
-                            head.finish_blend_if_done(self.frame);
+                            let _ = self.step_silent_laps(&mut head, file_rate, 0);
                             self.playback = Playback::UnderrunSilent { head };
 
-                            if head.blend.is_none()
-                                && let Some(pe) = head.pending_exit
-                                && self.end_on_way_back_if_past_end(
-                                    head,
-                                    head.behind,
-                                    pe.target_behind,
-                                    pe.blend_len,
-                                    snap,
-                                    true,
-                                )
-                            {
-                                continue;
-                            }
                             let over = self.frame.saturating_sub(head.start_at) >= self.start_frames;
                             let place =
                                 head.place_at(self.frame, self.start_frames, file_rate, self.rate, self.looping);
@@ -1284,7 +1390,7 @@ impl Engine {
                             {
                                 continue;
                             }
-                            let Some(mut run_len) = self.step_loop_state(&mut head, file_rate, rem) else {
+                            let Some(mut run_len) = self.step_loop_state(&mut head, file_rate, snap, rem) else {
                                 self.playback = Playback::Sounding { head, rise_at, underrun_fall };
                                 continue;
                             };
@@ -1316,6 +1422,7 @@ impl Engine {
                                 let since =
                                     usize::try_from(self.frame.saturating_sub(fall_start)).unwrap_or(usize::MAX);
                                 if since >= self.stop_frames {
+                                    head.drop_blend_for_silence(self.frame, self.start_frames, file_rate, self.rate);
                                     self.playback = Playback::UnderrunSilent { head };
                                     continue;
                                 }
@@ -1388,6 +1495,7 @@ impl Engine {
                             } else if let Some(fall_start) = underrun_fall
                                 && self.frame.saturating_sub(fall_start) >= self.stop_frames as u64
                             {
+                                head.drop_blend_for_silence(self.frame, self.start_frames, file_rate, self.rate);
                                 self.playback = Playback::UnderrunSilent { head };
                             }
                         }
@@ -1545,7 +1653,7 @@ impl Deck for Engine {
 mod tests {
     use super::*;
     use crate::sinc::track_pos;
-    use crate::{Beats, LOOP_MS, LOOP_SHORT_MS, Track};
+    use crate::{Beats, LOOP_MS, LOOP_SHORT_MS, Track, blend_at};
     use std::sync::Arc;
 
     fn loaded_frames(rate: u32, frames: &[Frame], beats: Beats) -> Loaded {
@@ -2010,40 +2118,152 @@ mod tests {
         let rate = 44_100;
         let s = frames_in(START_MS, rate);
         let b = (LOOP_MS * f64::from(rate) / 1000.0).floor() as usize;
+        let short_min = (LOOP_SHORT_MS * f64::from(rate) / 1000.0).floor() as usize;
         let data = ramp_track(40_000);
         let beats = Beats::new([2000.0, 12_000.0, 22_000.0]);
 
+        // Case 1: Exit 500 frames (>= LOOP_SHORT_MS) before J during the blend leaving lap 0.
+        // Rule 29: way back begins at once, multiplies the first blend, and ends at J.
         let mut deck = Engine::new(rate);
-        deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats)))).unwrap();
+        deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
         deck.press(stamp(0, 0, Press::Quantize(true))).unwrap();
         deck.press(stamp(0, 0, Press::Play)).unwrap();
         deck.press(stamp(s + 2000, s + 2000, Press::LoopIn)).unwrap();
         deck.press(stamp(s + 8000, s + 8000, Press::LoopOut)).unwrap();
 
-        // Jump J = s + 12000, blend 0->1 is [J - b, J). Press Exit at J - 500 with heard = J - 1000 (lap 0).
         let j = s + 12_000;
-        deck.press(stamp(j - 500, j - 1000, Press::LoopExit)).unwrap();
+        let exit_at = j - 500;
+        deck.press(stamp(exit_at, j - 1000, Press::LoopExit)).unwrap();
 
-        let mut out = vec![SILENCE; (j as usize) + b + 100];
-        deck.render(&mut out);
-
+        let mut out = vec![SILENCE; (j as usize) + 100];
+        deck.render(&mut out[..exit_at as usize + 50]);
+        // From the press on, position is the one of the lap that was heard (lap 0).
         assert_eq!(deck.status().looping, None);
         assert_eq!(deck.status().mark, None);
+        assert_eq!(deck.status().position, (exit_at + 50 - s) as f64);
+        deck.render(&mut out[exit_at as usize + 50..]);
 
-        // During [J - 500, J), the 0->1 blend finishes unchanged.
-        let i = b - 100;
-        let [go, gn] = blend_at(i, b);
-        let want_first = data[12_000 - b + i][0] * go + data[2_000 - b + i][0] * gn;
-        assert_eq!(out[j as usize - 100][0].to_bits(), want_first.to_bits());
+        // Just before Exit: first blend unchanged.
+        let pre = exit_at - 1;
+        let [go, gn] = blend_at((pre - (j - b as u64)) as usize, b);
+        let want_pre = data[(pre - s) as usize][0] * go + data[(pre - s - 10_000) as usize][0] * gn;
+        assert_eq!(out[pre as usize][0].to_bits(), want_pre.to_bits());
 
-        // Starting at J, return blend 1->0 runs for b frames.
-        let k = b / 2;
-        let [go, gn] = blend_at(k, b);
-        let want_ret = data[2_000 + k][0] * go + data[12_000 + k][0] * gn;
-        assert_eq!(out[j as usize + k][0].to_bits(), want_ret.to_bits());
+        // During [exit_at, J): new lap has weight n1 * (1 - n2), old lap has 1 - n1 * (1 - n2).
+        for offset in [0usize, 100, 250, 499] {
+            let f = exit_at + offset as u64;
+            let [_, n1] = blend_at((f - (j - b as u64)) as usize, b);
+            let [keep_new, _] = blend_at(offset, 500);
+            let g_new = n1 * keep_new;
+            let g_old = 1.0 - g_new;
+            let want = data[(f - s) as usize][0] * g_old + data[(f - s - 10_000) as usize][0] * g_new;
+            assert_eq!(out[f as usize][0].to_bits(), want.to_bits());
+        }
+        // At frame J, the way back has finished: bit-for-bit lap 0.
+        assert_eq!(out[j as usize][0].to_bits(), data[12_000][0].to_bits());
+        assert_eq!(out[j as usize + 50][0].to_bits(), data[12_050][0].to_bits());
 
-        // After J + b, back on lap 0 bit-for-bit.
-        assert_eq!(out[j as usize + b + 10][0].to_bits(), data[12_000 + b + 10][0].to_bits());
+        // Case 2: Exit 50 frames (< LOOP_SHORT_MS) before J extends to `exit_at + short_min`.
+        let mut d2 = Engine::new(rate);
+        d2.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats)))).unwrap();
+        d2.press(stamp(0, 0, Press::Quantize(true))).unwrap();
+        d2.press(stamp(0, 0, Press::Play)).unwrap();
+        d2.press(stamp(s + 2000, s + 2000, Press::LoopIn)).unwrap();
+        d2.press(stamp(s + 8000, s + 8000, Press::LoopOut)).unwrap();
+        let late_exit = j - 50;
+        d2.press(stamp(late_exit, j - 1000, Press::LoopExit)).unwrap();
+        let mut o2 = vec![SILENCE; (late_exit as usize) + short_min + 20];
+        d2.render(&mut o2);
+        // Past J (where n1 == 1), still blending back for the remainder of `short_min`.
+        let past_j = j + 30;
+        let idx2 = (past_j - late_exit) as usize;
+        let [keep_new, _] = blend_at(idx2, short_min);
+        let g_new = keep_new;
+        let g_old = 1.0 - g_new;
+        let want_past = data[(past_j - s) as usize][0] * g_old + data[(past_j - s - 10_000) as usize][0] * g_new;
+        assert_eq!(o2[past_j as usize][0].to_bits(), want_past.to_bits());
+        // At `late_exit + short_min`, back on lap 0 bit-for-bit.
+        let done_f = late_exit + short_min as u64;
+        assert_eq!(o2[done_f as usize][0].to_bits(), data[(done_f - s) as usize][0].to_bits());
+    }
+
+    #[test]
+    fn double_blend_interactions_with_stop_loop_out_and_eof() {
+        let rate = 44_100;
+        let s = frames_in(START_MS, rate);
+        let f_stop = frames_in(STOP_MS, rate) as usize;
+        let b = (LOOP_MS * f64::from(rate) / 1000.0).floor() as usize;
+        let short_min = (LOOP_SHORT_MS * f64::from(rate) / 1000.0).floor() as usize;
+        let data = ramp_track(40_000);
+        let beats = Beats::new([2000.0, 12_000.0, 22_000.0]);
+        let j = s + 12_000;
+
+        // 1. Stop at the same frame as Exit multiplies the double-blend and continues on old lap after blend ends.
+        let mut d1 = Engine::new(rate);
+        d1.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
+        d1.press(stamp(0, 0, Press::Quantize(true))).unwrap();
+        d1.press(stamp(0, 0, Press::Play)).unwrap();
+        d1.press(stamp(s + 2000, s + 2000, Press::LoopIn)).unwrap();
+        d1.press(stamp(s + 8000, s + 8000, Press::LoopOut)).unwrap();
+        let at = j - 300;
+        d1.press(stamp(at, j - 1000, Press::LoopExit)).unwrap();
+        d1.press(stamp(at, at, Press::Play)).unwrap();
+        let mut o1 = vec![SILENCE; (at as usize) + f_stop + 10];
+        d1.render(&mut o1);
+        assert_eq!(d1.status().state, State::Paused);
+        let stop_curve = rise(f_stop);
+        // 150 frames into fall (still inside 300-frame double-blend):
+        let [_, n1] = blend_at((at + 150 - (j - b as u64)) as usize, b);
+        let [keep_new, _] = blend_at(150, 300);
+        let g_new = n1 * keep_new;
+        let g_old = 1.0 - g_new;
+        let blended = data[(at + 150 - s) as usize][0] * g_old + data[(at + 150 - s - 10_000) as usize][0] * g_new;
+        assert!((o1[at as usize + 150][0] - blended * (1.0 - stop_curve[150])).abs() < 1e-6);
+        // 350 frames into fall (50 frames after double-blend ended, still in 10 ms stop): falls on old lap (lap 0).
+        let after = data[(at + 350 - s) as usize][0] * (1.0 - stop_curve[350]);
+        assert!((o1[at as usize + 350][0] - after).abs() < 1e-6);
+
+        // 2. LoopIn + LoopOut during the double-blend does not cancel it and starts the new loop on lap 0.
+        let mut d2 = Engine::new(rate);
+        d2.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, beats.clone())))).unwrap();
+        d2.press(stamp(0, 0, Press::Quantize(true))).unwrap();
+        d2.press(stamp(0, 0, Press::Play)).unwrap();
+        d2.press(stamp(s + 2000, s + 2000, Press::LoopIn)).unwrap();
+        d2.press(stamp(s + 8000, s + 8000, Press::LoopOut)).unwrap();
+        d2.press(stamp(j - 500, j - 1000, Press::LoopExit)).unwrap();
+        d2.press(stamp(j - 400, j - 400, Press::LoopIn)).unwrap();
+        d2.press(stamp(j - 300, j - 300, Press::LoopOut)).unwrap();
+        let mut o2 = vec![SILENCE; (j as usize) + 100];
+        d2.render(&mut o2);
+        // Double-blend was not cancelled: at j - 250 it still matches n1 * (1 - n2).
+        let [_, n1] = blend_at(b - 250, b);
+        let [keep_new, _] = blend_at(250, 500);
+        let g_new = n1 * keep_new;
+        let g_old = 1.0 - g_new;
+        let want = data[12_000 - 250][0] * g_old + data[2_000 - 250][0] * g_new;
+        assert_eq!(o2[j as usize - 250][0].to_bits(), want.to_bits());
+        assert_eq!(d2.status().looping, Some(Loop { start: 12_000, length: 10_000.0 }));
+
+        // 3. Track ends during the 5 ms tail of a double-blend: pauses at EOF and lets the incoming lap fall smoothly.
+        let short_data = ramp_track(12_000);
+        let short_beats = Beats::new([2000.0, 12_000.0]);
+        let mut d3 = Engine::new(rate);
+        d3.press(stamp(0, 0, Press::Load(loaded_frames(rate, &short_data, short_beats)))).unwrap();
+        d3.press(stamp(0, 0, Press::Quantize(true))).unwrap();
+        d3.press(stamp(0, 0, Press::Play)).unwrap();
+        d3.press(stamp(s + 2000, s + 2000, Press::LoopIn)).unwrap();
+        d3.press(stamp(s + 8000, s + 8000, Press::LoopOut)).unwrap();
+        let tail_exit = j - 50;
+        d3.press(stamp(tail_exit, j - 1000, Press::LoopExit)).unwrap();
+        let mut o3 = vec![SILENCE; (tail_exit as usize) + short_min + 20];
+        d3.render(&mut o3);
+        assert_eq!(d3.status().state, State::Paused);
+        assert_eq!(d3.status().position, 12_000.0);
+        // 30 frames past J (old lap already at EOF): new lap still falls with `1 - n2`.
+        let [keep_new, _] = blend_at(50 + 30, short_min);
+        let want_tail = short_data[2030][0] * keep_new;
+        assert!((o3[(j + 30) as usize][0] - want_tail).abs() < 1e-6);
+        assert_eq!(o3[(tail_exit + short_min as u64) as usize], SILENCE);
     }
 
     #[test]

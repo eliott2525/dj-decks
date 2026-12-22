@@ -18,6 +18,13 @@ pub(crate) struct Mark {
     pub exact: f64,
 }
 
+/// A rule 29 return blend multiplying an in-progress loop blend.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReturnBlend {
+    pub start_frame: u64,
+    pub len: usize,
+}
+
 /// An active two-voice blend between two laps (rules 29, 31 and 35).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ActiveBlend {
@@ -33,11 +40,39 @@ pub(crate) struct ActiveBlend {
     pub guard_start: Option<u64>,
     /// True when the loop was shortened mid-blend (rule 37), so lap counting rebases once this blend ends.
     pub rebase_on_end: bool,
+    /// Rule 29 return blend multiplying this blend when Exit arrives during the blend leaving the heard lap.
+    pub back: Option<ReturnBlend>,
 }
 
 impl ActiveBlend {
     pub fn end_frame(&self) -> u64 {
-        self.start_frame.saturating_add(self.len as u64)
+        let first_end = self.start_frame.saturating_add(self.len as u64);
+        match self.back {
+            Some(r) => first_end.max(r.start_frame.saturating_add(r.len as u64)),
+            None => first_end,
+        }
+    }
+
+    /// The behind offset that stays active once this blend finishes.
+    pub fn dest_behind(&self) -> u64 {
+        if self.back.is_some() { self.old_behind } else { self.new_behind }
+    }
+
+    /// Volumes `[g_old, g_new]` for `old_behind` and `new_behind` at output `frame` (rules 29 and 31).
+    #[inline]
+    pub fn weights_at(&self, frame: u64) -> [f32; 2] {
+        let idx1 = usize::try_from(frame.saturating_sub(self.start_frame)).unwrap_or(usize::MAX);
+        let [g_old1, n1] = crate::blend_at(idx1, self.len);
+        match self.back {
+            None => [g_old1, n1],
+            Some(r) if frame < r.start_frame => [g_old1, n1],
+            Some(r) => {
+                let idx2 = usize::try_from(frame - r.start_frame).unwrap_or(usize::MAX);
+                let [keep_new, _] = crate::blend_at(idx2, r.len);
+                let g_new = n1 * keep_new;
+                [1.0 - g_new, g_new]
+            }
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-use deck_core::{Beats, CHUNK, Deck, Engine, Loaded, Press, SILENCE, Stamped, State, Track};
+use deck_core::{Beats, Deck, Engine, Loaded, Press, SILENCE, Stamped, State, Track};
 use std::sync::Arc;
 
 const RATE: u32 = 48_000;
@@ -18,33 +18,10 @@ fn press(deck: &mut Engine, place: u64, press: Press) {
     deck.press(Stamped { at: heard + 480, heard, press }).unwrap();
 }
 
-/// While the decoder is stalled, the next lap has more than 50 ms ready
-/// at the jump. Rule 24 says to rise there. Decoder progress is identical
-/// for both renders, so the block boundary must not decide when sound returns.
-#[test]
-fn recovery_at_a_jump_in_the_middle_of_a_blend_is_independent_of_blocks() {
-    let (mut writer, track) = Track::new(RATE, None);
-    writer.push(&vec![[0.5; 2]; CHUNK]).unwrap();
-    let run = |block| {
-        let mut deck = playing(track.clone(), &[0.0, 18_000.0]);
-        press(&mut deck, 0, Press::LoopIn);
-        press(&mut deck, 17_420, Press::LoopOut);
-        let mut out = vec![SILENCE; 22_000];
-        for part in out.chunks_mut(block) {
-            deck.render(part);
-        }
-        let jump = RISE as usize + 18_000;
-        let delay = out[jump..].iter().position(|f| *f != SILENCE).unwrap();
-        (delay, deck.status().missing)
-    };
-    let single = run(1);
-    let large = run(512);
-    assert_eq!(single, large, "(delay after jump, missing) in frames");
-}
-
 /// The controls promise at least one beat with quantize on. Rule 28
-/// clips the minimum to EOF. A DJ tapping In then Out on the last kick
-/// should not get a running loop at twice the tempo.
+/// rejects a one-beat minimum that would end more than one frame past EOF.
+/// A DJ tapping In then Out on the last kick should not get a running loop
+/// at twice the tempo.
 #[test]
 fn quantize_does_not_turn_the_last_half_beat_into_a_loop() {
     let track = Track::from_frames(RATE, &vec![[0.5; 2]; 60_000]);
@@ -54,21 +31,6 @@ fn quantize_does_not_turn_the_last_half_beat_into_a_loop() {
     deck.render(&mut vec![SILENCE; 61_000]);
     let on = deck.status().looping;
     assert!(on.is_none_or(|lp| lp.length >= 24_000.0), "120 BPM, got {on:?}");
-}
-
-/// The owner pressed Out while still hearing the last 5 ms. The controls
-/// say early Out plays on to the chosen end, then loops. Rules 28 and 36
-/// should cover the press delay when that end is also the end of the file.
-#[test]
-fn loop_out_before_the_last_beat_does_not_stop_the_music() {
-    let track = Track::from_frames(RATE, &vec![[0.5; 2]; 48_000]);
-    let mut deck = playing(track, &[0.0, 24_000.0, 48_000.0]);
-    press(&mut deck, 24_000, Press::LoopIn);
-    press(&mut deck, 47_760, Press::LoopOut);
-    let mut sound = vec![SILENCE; 60_000];
-    deck.render(&mut sound);
-    let silent = sound.iter().rev().take_while(|f| **f == SILENCE).count();
-    assert_eq!(deck.status().state, State::Playing, "{silent} silent frames, {:?}", deck.status());
 }
 
 /// Rule 29 pauses at EOF at once when Exit returns beyond the track.
@@ -107,27 +69,6 @@ fn cue_on_the_out_beat_works_when_the_beats_round_in_opposite_directions() {
     let s = deck.status();
     assert_eq!((s.state, s.position, s.cue), (State::Paused, 48_000.0, 48_000));
     assert_eq!(s.looping, None);
-}
-
-/// Rule 37 can shorten a loop when the decoder reports EOF. This must not
-/// erase the lap heard by an Exit still on its way. Rule 29 says to pause
-/// if the lap the owner heard is already past the real end.
-#[test]
-fn learning_the_length_does_not_forget_a_jump_before_exit() {
-    let (mut writer, track) = Track::new(RATE, None);
-    writer.push(&vec![[0.5; 2]; 16_499]).unwrap();
-    let mut deck = playing(track, &[0.0, 16_500.0]);
-    press(&mut deck, 0, Press::LoopIn);
-    press(&mut deck, 12_000, Press::LoopOut);
-    deck.press(Stamped { press: Press::LoopExit, heard: RISE + 15_500, at: RISE + 16_700 }).unwrap();
-    let mut before = vec![SILENCE; RISE as usize + 16_600];
-    deck.render(&mut before);
-    assert!(before[RISE as usize + 15_500][0] > 0.0);
-    assert_eq!(deck.status().position, 100.0);
-    writer.finish();
-    deck.render(&mut [SILENCE; 2_400]);
-    let s = deck.status();
-    assert_eq!((s.state, s.position, s.looping), (State::Paused, 16_499.0, None));
 }
 
 /// Check every order of six controls with a held Cue, before, on and

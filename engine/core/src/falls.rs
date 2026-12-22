@@ -6,6 +6,19 @@ use crate::{Frame, Loaded, SILENCE, blend_at};
 /// Falls calculated block by block. More of them at once are calculated whole, into the ring.
 const FALLS: usize = 8;
 
+/// Blend-shaped fall curve used when a rule 29 way back reaches the end of the track.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BlendFall {
+    None,
+    /// Falls with `blend_at(frame - start, len)[0]`.
+    Simple {
+        start: u64,
+        len: usize,
+    },
+    /// Falls with `b.weights_at(frame)[1]` (`n1 * (1 - n2)`) when a double-blend's heard lap reaches the end.
+    ReturnNew(ActiveBlend),
+}
+
 /// A sound that was stopped and still falls (rules 5, 29 and 35). It is calculated block by block: a whole fall at
 /// once would make the block of the press slow.
 #[derive(Debug, Clone, Copy)]
@@ -15,9 +28,8 @@ pub(crate) struct Fall {
     pub behind: u64,
     /// A loop or exit blend that had begun before the stop goes on during the fall (rule 35).
     pub blend: Option<ActiveBlend>,
-    /// When `Some((start_frame, len))`, the voice falls with `blend_at(frame - start_frame, len)[0]` instead of the
-    /// 10 ms stop curve (rule 29 when a way back lands past the end of the track).
-    pub blend_fall: Option<(u64, usize)>,
+    /// Optional blend curve for a rule 29 way back that lands past the end of the track.
+    pub blend_fall: BlendFall,
     pub rise_at: u64,
     pub underrun_fall: Option<u64>,
     pub stop_at: Option<u64>,
@@ -270,9 +282,8 @@ impl Falls {
                         new_buf,
                         ctx.read_scratch,
                     );
-                    let idx0 = usize::try_from(frame_chunk.saturating_sub(b.start_frame)).unwrap_or(usize::MAX);
                     for (i, (old, new)) in dst.iter_mut().zip(new_buf.iter()).enumerate() {
-                        let [g_old, g_new] = blend_at(idx0.saturating_add(i), b.len);
+                        let [g_old, g_new] = b.weights_at(frame_chunk.saturating_add(i as u64));
                         old[0] = old[0] * g_old + new[0] * g_new;
                         old[1] = old[1] * g_old + new[1] * g_new;
                     }
@@ -285,7 +296,7 @@ impl Falls {
                 ctx.sinc.read_span(
                     &loaded.track,
                     fall.start_pos,
-                    b.new_behind,
+                    b.dest_behind(),
                     k0.saturating_add(blend_rem as u64),
                     ctx.start_frames,
                     ctx.rate,
@@ -315,11 +326,18 @@ impl Falls {
             if let Some(stop_at) = fall.stop_at {
                 gain *= 1.0 - at(ctx.rise_stop, stop_at, i);
             }
-            if let Some((bf_start, bf_len)) = fall.blend_fall {
-                let f = ctx.frame.saturating_add(i as u64);
-                if f >= bf_start {
-                    let idx = usize::try_from(f - bf_start).unwrap_or(usize::MAX);
-                    gain *= blend_at(idx, bf_len)[0];
+            match fall.blend_fall {
+                BlendFall::None => {}
+                BlendFall::Simple { start, len } => {
+                    let f = ctx.frame.saturating_add(i as u64);
+                    if f >= start {
+                        let idx = usize::try_from(f - start).unwrap_or(usize::MAX);
+                        gain *= blend_at(idx, len)[0];
+                    }
+                }
+                BlendFall::ReturnNew(b) => {
+                    let f = ctx.frame.saturating_add(i as u64);
+                    gain *= b.weights_at(f)[1];
                 }
             }
             if let Some(fall_start) = fall.underrun_fall {
