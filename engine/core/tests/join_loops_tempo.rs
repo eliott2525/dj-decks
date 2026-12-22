@@ -561,3 +561,101 @@ fn the_blocks_never_matter_near_the_decoded_edge() {
         }
     }
 }
+
+/// Each frame of the track says its place.
+const PLACES: f32 = 60_000.0;
+
+/// At 0% every way of reading is on the line. So wherever a new sound begins, it is at the position from its first frame
+/// on: after a hole, a late Loop out, a way back, a switch of key lock and a new rate of the card (rules 24, 26, 51, 53).
+#[test]
+fn at_zero_every_new_sound_begins_at_its_place() {
+    let frames: Vec<Frame> = (0..PLACES as usize).map(|p| [p as f32 / PLACES; 2]).collect();
+    // `moved`: the slider left 0% and came back, so the places have a fraction and the machine plays.
+    for moved in [false, true] {
+        let make = |decoded: usize| {
+            let (mut writer, track) = Track::new(R, None);
+            writer.push(&frames[..decoded]).unwrap();
+            let mut deck = start(track, Beats::default(), 0.0, true);
+            if moved {
+                press(&mut deck, 3000, 3000, Press::Tempo(0.0777));
+                press(&mut deck, 5000, 5000, Press::Tempo(0.0));
+            }
+            (deck, writer)
+        };
+        let on_line = |deck: &mut Engine, until: u64, what: &str| {
+            while deck.status().frame < until {
+                let status = deck.status();
+                let place = f64::from(render_more(deck, 1, 1)[0][0] * PLACES);
+                let apart = (place - status.position).abs();
+                assert!(apart < 0.8, "{what}, moved {moved}: {place} sounds at {status:?}");
+            }
+        };
+
+        let (mut deck, mut writer) = make(CHUNK);
+        let back = 20_000;
+        assert_eq!(render_to(&mut deck, back, 256).last(), Some(&SILENCE));
+        writer.push(&frames[CHUNK..]).unwrap();
+        writer.finish();
+        render_to(&mut deck, back + S, 1);
+        on_line(&mut deck, back + 9000, "after a hole");
+
+        let (mut deck, writer) = make(frames.len());
+        writer.finish();
+        let blend = B as u64;
+        press(&mut deck, 10_000, 10_000, Press::LoopIn);
+        press(&mut deck, 18_000, 17_000, Press::LoopOut);
+        press(&mut deck, 20_300, 17_900, Press::LoopExit);
+        press(&mut deck, 26_000, 26_000, Press::KeyLock(false));
+        press(&mut deck, 27_000, 27_000, Press::KeyLock(true));
+        render_to(&mut deck, 9000, 256);
+        on_line(&mut deck, 18_000, "before the loop");
+        render_to(&mut deck, 18_000 + blend, 256);
+        on_line(&mut deck, 20_300, "after a late Loop out");
+        render_to(&mut deck, 20_300 + blend, 256);
+        on_line(&mut deck, 32_000, "after a way back");
+        deck.set_rate(48_000);
+        render_to(&mut deck, 32_000 + 96, 256);
+        on_line(&mut deck, 36_000, "on another card");
+    }
+}
+
+/// Rule 49: the blend to the machine begins at most 60 ms after the press, also when the slider moves during the 2 ms of
+/// the start, where the move itself waits.
+#[test]
+fn the_machine_is_ready_60_ms_after_a_move_during_the_start() {
+    struct Loud;
+    impl Stretch for Loud {
+        fn hop(&self) -> usize {
+            HOP
+        }
+        fn reach(&self) -> usize {
+            REACH
+        }
+        fn behind(&self) -> usize {
+            HOP
+        }
+        fn lead(&self) -> usize {
+            1
+        }
+        fn begin(&mut self) {}
+        fn grain(&mut self, _material: &[Frame], _moved: usize, out: &mut [Frame]) {
+            out.fill([2.0; 2]);
+        }
+    }
+    let ready = frames_in(60.0, R);
+    for moves in [vec![0], vec![1], vec![50], vec![87], vec![88], vec![10, 70]] {
+        let mut deck = Engine::with_key_lock(R, Some(|_| Box::new(Loud)));
+        let track = Track::from_frames(R, &vec![[0.5; 2]; 20_000]);
+        press(&mut deck, 0, 0, Press::Load(Loaded { track, beats: Arc::default() }));
+        press(&mut deck, 0, 0, Press::KeyLock(true));
+        press(&mut deck, 0, 0, Press::Play);
+        for at in &moves {
+            press(&mut deck, *at, *at, Press::Tempo(0.1));
+        }
+        let sound = render_to(&mut deck, 5000, 256);
+        let first = sound.iter().position(|f| f[0] > 0.6).unwrap() as u64;
+        // The sound goes from 0.5 to 2 in the 10 ms of the blend, so it says how far the blend is.
+        let begins = first.saturating_sub((0..441).position(|i| blend_at(i, 441)[1] > 0.1 / 1.5).unwrap() as u64);
+        assert_eq!(begins, moves.last().unwrap() + ready, "moves at {moves:?}");
+    }
+}

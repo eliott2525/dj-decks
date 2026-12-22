@@ -391,8 +391,8 @@ fn refine_first(place: impl Fn(u64) -> f64, target_pos: f64, min_n: u64, max_n: 
 pub(crate) struct Playhead {
     /// Straight-line trajectory in track frames (rules 41 to 44).
     pub line: Line,
-    /// Target speed waiting for the 2 ms start rise to finish (rule 42).
-    pub pending_start_tempo: Option<f64>,
+    /// Target speed waiting for the 2 ms start rise to finish (rule 42), and the output frame of its press.
+    pub pending_start_tempo: Option<(f64, u64)>,
     /// Whole track frames behind the original straight line when lap 0 of the current loop began (or after Exit).
     pub base_behind: u64,
     /// Current lap of the active loop (`0` when no loop is on).
@@ -486,6 +486,7 @@ impl Playhead {
     }
 
     /// Applies any tempo move deferred during the 2 ms start rise once `frame` reaches its end (rule 42).
+    /// Gives the output frame of its press.
     pub fn apply_pending_start_tempo(
         &mut self,
         frame: u64,
@@ -493,15 +494,15 @@ impl Playhead {
         tempo_frames: u64,
         file_rate: u32,
         card_rate: u32,
-    ) -> bool {
+    ) -> Option<u64> {
         let rise_end = self.line.start_at.saturating_add(start_frames);
         if frame >= rise_end
-            && let Some(target_speed) = self.pending_start_tempo.take()
+            && let Some((target_speed, pressed_at)) = self.pending_start_tempo.take()
         {
             self.line.move_to(frame, target_speed, tempo_frames, file_rate, card_rate);
-            return true;
+            return Some(pressed_at);
         }
-        false
+        None
     }
 
     /// Starts a way back of rule 29 at `now`, from the lap that plays. Without a length it is there at once.

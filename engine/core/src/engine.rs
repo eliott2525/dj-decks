@@ -269,7 +269,7 @@ impl Engine {
         self.voice = VoiceMode::Direct;
     }
 
-    fn start_preparing(&mut self, looping: Option<Loop>, base_behind: u64) {
+    fn start_preparing(&mut self, since: u64, looping: Option<Loop>, base_behind: u64) {
         if self.preparing.is_some() || self.stretch_pool.is_none() {
             return;
         }
@@ -284,7 +284,7 @@ impl Engine {
         }
         if let (Some(slot), Some(pool)) = (free, &mut self.stretch_pool) {
             if let Some(s) = pool.slots.get_mut(slot) {
-                s.start_session(self.frame, self.key_lock_ready_frames, looping, base_behind);
+                s.start_session(since, self.key_lock_ready_frames, looping, base_behind);
             }
             self.preparing = Some(slot);
         }
@@ -308,12 +308,12 @@ impl Engine {
         };
         self.voice = VoiceMode::Natural { line: natural_line };
         if !head.line.exact_zero {
-            self.start_preparing(self.looping, head.base_behind);
+            self.start_preparing(self.frame, self.looping, head.base_behind);
         }
     }
 
     /// Starts preparing if we are playing Natural with key lock on and tempo has just left 0% (rule 49).
-    fn maybe_prepare_after_tempo_move(&mut self, head: Playhead, underrun_fall: Option<u64>) {
+    fn maybe_prepare_after_tempo_move(&mut self, pressed_at: u64, head: Playhead, underrun_fall: Option<u64>) {
         if underrun_fall.is_none()
             && self.key_lock
             && self.stretch_pool.is_some()
@@ -321,7 +321,7 @@ impl Engine {
             && matches!(self.voice, VoiceMode::Natural { .. })
             && self.preparing.is_none()
         {
-            self.start_preparing(self.looping, head.future_base_behind());
+            self.start_preparing(pressed_at, self.looping, head.future_base_behind());
         }
     }
 
@@ -1064,7 +1064,7 @@ impl Engine {
             _ => return,
         };
         self.cancel_preparing();
-        let raw_now = before.voice_place_at(0, self.frame, self.start_frames, file_rate, self.rate);
+        let raw_now = before.line.pos_minus(0, self.frame, self.start_frames, file_rate, self.rate);
         let line = Line::steady_one(self.frame, raw_now);
         if fade.len == 0 {
             if let Some(pool) = &mut self.stretch_pool {
@@ -1091,7 +1091,7 @@ impl Engine {
             self.voice = VoiceMode::Reenter(Reentry { slot, entry, line, lap, fade, until });
         }
         if self.key_lock {
-            self.start_preparing(self.looping, new_base_behind);
+            self.start_preparing(self.frame, self.looping, new_base_behind);
         }
     }
 
@@ -1629,7 +1629,7 @@ impl Engine {
                             let rise_end = head.start_at().saturating_add(self.start_frames);
                             if self.frame < rise_end {
                                 // Rule 42: waits until the 2 ms rise ends; last move wins.
-                                head.pending_start_tempo = Some(new_speed);
+                                head.pending_start_tempo = Some((new_speed, self.frame));
                             } else {
                                 head.line.move_to(self.frame, new_speed, self.tempo_frames, file_rate, self.rate);
                                 check_prep = Some((*head, *underrun_fall));
@@ -1638,7 +1638,7 @@ impl Engine {
                         Playback::UnderrunSilent { head } => {
                             let rise_end = head.start_at().saturating_add(self.start_frames);
                             if self.frame < rise_end {
-                                head.pending_start_tempo = Some(new_speed);
+                                head.pending_start_tempo = Some((new_speed, self.frame));
                             } else {
                                 head.line.move_to(self.frame, new_speed, self.tempo_frames, file_rate, self.rate);
                             }
@@ -1647,7 +1647,7 @@ impl Engine {
                     }
                 }
                 if let Some((head, underrun_fall)) = check_prep {
-                    self.maybe_prepare_after_tempo_move(head, underrun_fall);
+                    self.maybe_prepare_after_tempo_move(self.frame, head, underrun_fall);
                 }
             }
             Press::KeyLock(on) => {
@@ -1666,16 +1666,16 @@ impl Engine {
                                 // Rule 50: 0% and always was since start -> nothing changes.
                                 self.voice = VoiceMode::Natural { line: head.line };
                             } else {
-                                self.start_preparing(self.looping, prep_base);
+                                self.start_preparing(self.frame, self.looping, prep_base);
                             }
                         }
                         VoiceMode::Natural { .. } => {
                             if !head.line.exact_zero {
-                                self.start_preparing(self.looping, prep_base);
+                                self.start_preparing(self.frame, self.looping, prep_base);
                             }
                         }
                         VoiceMode::ToDirect { .. } => {
-                            self.start_preparing(self.looping, prep_base);
+                            self.start_preparing(self.frame, self.looping, prep_base);
                         }
                         VoiceMode::Stretched { .. } | VoiceMode::ToStretched { .. } | VoiceMode::Reenter { .. } => {}
                     }
@@ -2254,14 +2254,14 @@ impl Engine {
                         }
                         Playback::Sounding { mut head, rise_at, underrun_fall, underrun_line } => {
                             head.finish_blend_if_done(self.frame);
-                            if head.apply_pending_start_tempo(
+                            if let Some(pressed_at) = head.apply_pending_start_tempo(
                                 self.frame,
                                 self.start_frames,
                                 self.tempo_frames,
                                 file_rate,
                                 self.rate,
                             ) {
-                                self.maybe_prepare_after_tempo_move(head, underrun_fall);
+                                self.maybe_prepare_after_tempo_move(pressed_at, head, underrun_fall);
                             }
                             if head.blend.is_none()
                                 && let Some(pe) = head.pending_exit
@@ -2388,14 +2388,14 @@ impl Engine {
 
                             // Transition immediately after the final frame so `status()` never depends on block size.
                             head.finish_blend_if_done(self.frame);
-                            if head.apply_pending_start_tempo(
+                            if let Some(pressed_at) = head.apply_pending_start_tempo(
                                 self.frame,
                                 self.start_frames,
                                 self.tempo_frames,
                                 file_rate,
                                 self.rate,
                             ) {
-                                self.maybe_prepare_after_tempo_move(head, underrun_fall);
+                                self.maybe_prepare_after_tempo_move(pressed_at, head, underrun_fall);
                             }
                             self.finish_voice_blend_if_done();
                             self.playback = Playback::Sounding { head, rise_at, underrun_fall, underrun_line };
