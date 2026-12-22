@@ -483,10 +483,12 @@ impl Reference {
 
     /// Rule 21.
     fn load(&mut self, loaded: Loaded) {
+        // Rule 22. A Cue that is still held after the end belongs to the old track too.
+        if self.plays() || self.held {
+            self.deaf_until = self.frame;
+        }
         if self.plays() {
             self.stop(0.0);
-            // Rule 22.
-            self.deaf_until = self.frame;
         }
         self.tracks.push(Some(loaded));
         self.state = State::Paused;

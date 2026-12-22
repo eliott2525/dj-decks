@@ -44,12 +44,13 @@ impl Beats {
     }
 
     /// Where quantize puts a press made at `place`: on the nearest beat, if it is at most half a beat away and before
-    /// `end`, the length of the track. Beats from `end` on don't exist for this, also not to know how long a beat is.
+    /// `end`, the length of the track. Beats from `end` on, to a thousandth of a frame, don't exist for this, also not to
+    /// know how long a beat is.
     /// Exactly between two beats, to a thousandth of a frame, on the earlier one.
     /// Outside the list, a beat is as long as the first or the last one. `None` when no beat is that close, or when
     /// there are fewer than two.
     pub fn nearest(&self, place: f64, end: Option<u64>) -> Option<f64> {
-        let inside = self.0.partition_point(|b| end.is_none_or(|end| *b < end as f64));
+        let inside = self.0.partition_point(|b| end.is_none_or(|end| *b < end as f64 - SAME));
         let beats = self.0.get(..inside)?;
         let at = |i: usize| beats.get(i).copied();
         let after = beats.partition_point(|b| *b < place);

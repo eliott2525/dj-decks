@@ -764,15 +764,6 @@ pub fn track_pos(start_pos: f64, k: u64, start_frames: u64, file_rate: u32, card
     }
 }
 
-/// Exact track position `elapsed` output frames after `origin_pos`.
-pub fn track_pos_forward(origin_pos: f64, elapsed: u64, file_rate: u32, card_rate: u32) -> f64 {
-    if file_rate == card_rate {
-        origin_pos + elapsed as f64
-    } else {
-        origin_pos + (elapsed as f64 * f64::from(file_rate)) / f64::from(card_rate)
-    }
-}
-
 fn read_exact(track: &Track, start_pos: i64, k0: u64, start_frames: u64, out: &mut [Frame]) {
     let first = if k0 < start_frames {
         let before = i64::try_from(start_frames - k0).unwrap_or(i64::MAX);
