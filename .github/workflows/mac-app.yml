@@ -15,7 +15,7 @@ jobs:
     name: Build and smoke test (Mac)
     # An Intel Mac, because GitHub rarely has a free one with an M chip. The app is built for both.
     runs-on: macos-15-intel
-    timeout-minutes: 25
+    timeout-minutes: 50
     permissions:
       contents: read
     env:
@@ -27,6 +27,13 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
           rustup default 1.100.1
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # The window and its drawing library take most of the time, and they rarely change.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            engine/target
+          key: mac-app-${{ runner.arch }}-1.100.1-${{ hashFiles('engine/Cargo.lock') }}
       - name: Check formatting and lints
         working-directory: engine
         run: |

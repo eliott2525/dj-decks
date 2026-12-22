@@ -1,5 +1,5 @@
 use crate::falls::{Curve, Fall, FallCtx, Falls, Loudness};
-use crate::history::{ExitShift, HistoryRing};
+use crate::history::{ExitShift, HeardFrame, HistoryRing};
 use crate::key_lock::{GrainSession, StretchPool, StretchSlot, first_mat_for_straight};
 use crate::loops::{
     ActiveBlend, BLEND_CHUNK, Fade, Mark, PendingExit, SAME, beats_inclusive, blend_frames, jump_blend_len,
@@ -617,7 +617,12 @@ impl Engine {
                             // crossing, never earlier than `head.voice_since`. An Exit that waits doesn't count here: the
                             // lap that plays is the one that ends.
                             let len_f = len as f64;
-                            if self.frame == 0 || self.history.recorded(self.frame - 1).pos < len_f {
+                            let last = self.history.recorded(self.frame.saturating_sub(1));
+                            // An earlier lap of the same loop can have passed the end too, before anybody knew it.
+                            let not_yet = |heard: HeardFrame| {
+                                heard.pos < len_f || (heard.loop_id == last.loop_id && heard.lap != last.lap)
+                            };
+                            if self.frame == 0 || not_yet(last) {
                                 self.frame
                             } else {
                                 let min_f = self
@@ -635,7 +640,7 @@ impl Engine {
                                         break;
                                     }
                                     let mid = lo + (hi - lo) / 2;
-                                    if self.history.recorded(mid).pos < len_f {
+                                    if not_yet(self.history.recorded(mid)) {
                                         lo = mid + 1;
                                     } else {
                                         hi = mid;
@@ -1202,7 +1207,8 @@ impl Engine {
             && self.current_position() >= l as f64
         {
             let was_heard = !matches!(self.playback, Playback::StartWaiting { .. });
-            self.finish_at_end(l, was_heard, Some(now));
+            // Without a way back, the position can have passed the end before this press (rule 13).
+            self.finish_at_end(l, was_heard, jumped.then_some(now));
         }
     }
 
