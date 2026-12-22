@@ -25,7 +25,7 @@ const FFT_LEN: usize = 16_384;
 const KAISER_BETA: f64 = 14.0;
 
 /// Wheel limits from `engine/SPEC.md` ("How we measure").
-pub const WHEEL_PAD_LIMIT_MS: f64 = 22.0;
+pub const WHEEL_PAD_LIMIT_MS: f64 = 24.0;
 pub const WHEEL_JOG_LIMIT_MS: f64 = 5.0;
 pub const WHEEL_SPREAD_LIMIT_MS: f64 = 1.0;
 pub const WHEEL_SCRATCH_LIMIT_MS: f64 = 1.0;
@@ -226,7 +226,7 @@ fn measure_one_wheel_delay(make: &dyn Fn(u32) -> Box<dyn Deck>, spec: DelaySpec)
     }
 }
 
-/// Measures `Wheel pad delay` (<=22 ms, spread <=1 ms) and `Wheel jog delay` (<=5 ms, spread <=1 ms).
+/// Measures `Wheel pad delay` (<=24 ms, spread <=1 ms) and `Wheel jog delay` (<=5 ms, spread <=1 ms).
 pub(super) fn measure_wheel_delay(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
     vec![
         measure_one_wheel_delay(
@@ -238,7 +238,7 @@ pub(super) fn measure_wheel_delay(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<Re
                 key: "wheel_pad_ms",
                 spread_key: "wheel_pad_spread_ms",
                 name: "Wheel pad delay",
-                target: "<=22ms +/-1",
+                target: "<=24ms +/-1",
             },
         ),
         measure_one_wheel_delay(

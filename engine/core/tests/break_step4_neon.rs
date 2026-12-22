@@ -37,11 +37,10 @@ fn render_blocks(deck: &mut Engine, total: usize, block: usize) -> Vec<Frame> {
 }
 
 /// SPEC.md rules 66, 67 and 10: Cue, Loop in, Loop out and Pause use the place that was heard at `heard`.
-/// When a hand touches during the 2 ms rise of a start and moves the track before those 2 ms finish, the track is
-/// already moving under the hand and `status().position` reflects it. A press with `heard` during that movement must
-/// see the moved place, not the pre-touch starting point.
+/// When a hand touches during the 2 ms rise of a start and moves the track before those 2 ms finish, a press with `heard`
+/// in the 2 ms still means the starting point (rule 10). From their end on, it sees the moved place.
 #[test]
-fn press_with_heard_during_start_rise_sees_hand_movement() {
+fn press_with_heard_after_start_rise_sees_hand_movement() {
     let mut deck = Engine::new(RATE);
     deck.set_wheel(Wheel { gap: 1.0, smooth: 0.0 });
     deck.press(stamp(0, 0, Press::Load(loaded(RATE, RATE as usize * 5, Beats::default())))).unwrap();
@@ -66,20 +65,28 @@ fn press_with_heard_during_start_rise_sees_hand_movement() {
     assert!(now < play_at + rise_len, "test expects to still be inside the 2 ms start rise");
     assert!(pos_now > start_pos + 1000.0, "hand already moved track to {pos_now}");
 
-    // Cue under the hand at `heard = now` (rule 66) must set cue near `pos_now`, not `start_pos`.
+    // Cue under the hand at `heard = now` (rule 66) sets the cue point at the starting point.
+    deck.press(stamp(now, now, Press::CueDown)).unwrap();
+    render_blocks(&mut deck, 1, 1);
+    assert_eq!(deck.status().cue as f64, start_pos);
+    deck.press(stamp(now + 1, now + 1, Press::CueUp)).unwrap();
+
+    // Once the 2 ms are over, it is near `pos_now`, not `start_pos`.
+    render_blocks(&mut deck, (play_at + rise_len - now - 1) as usize, 1);
+    let (now, pos_now) = (deck.status().frame, deck.status().position);
     deck.press(stamp(now, now, Press::CueDown)).unwrap();
     render_blocks(&mut deck, 1, 1);
     let cue = deck.status().cue;
     assert!(
         (cue as f64 - pos_now).abs() <= 2.0,
-        "Cue under hand during 2 ms rise set cue={cue} instead of heard position {pos_now:.1} (start_pos={start_pos})"
+        "Cue under hand after 2 ms rise set cue={cue} instead of heard position {pos_now:.1} (start_pos={start_pos})"
     );
 }
 
 /// SPEC.md rules 10, 65 and 58: after a touch during the 2 ms start rise moves the track and releases, a later Pause
-/// whose `heard` falls inside that movement must pause where the track was heard, not at the pre-touch start point.
+/// whose `heard` falls after the rise must pause where the track was heard, not at the pre-touch start point.
 #[test]
-fn pause_after_release_with_heard_during_start_rise_sees_hand_movement() {
+fn pause_after_release_with_heard_after_start_rise_sees_hand_movement() {
     let mut deck = Engine::new(RATE);
     deck.set_wheel(Wheel { gap: 1.0, smooth: 0.0 });
     deck.press(stamp(0, 0, Press::Load(loaded(RATE, RATE as usize * 5, Beats::default())))).unwrap();
@@ -93,11 +100,11 @@ fn pause_after_release_with_heard_during_start_rise_sees_hand_movement() {
     deck.hand(Hand { touch: 2, at: play_at + 70, gone: 0.5, on: true }).unwrap();
     deck.hand(Hand { touch: 2, at: play_at + 120, gone: 0.5, on: false }).unwrap();
 
-    // Record the exact position at `play_at + 80` (still inside the 88-frame start rise).
-    render_blocks(&mut deck, 80, 1);
+    // Record the exact position at `play_at + 88` (the first frame after the start rise).
+    render_blocks(&mut deck, frames_in(START_MS, RATE) as usize, 1);
     let heard_at = deck.status().frame;
     let pos_at_heard = deck.status().position;
-    assert!(pos_at_heard > start_pos + 1000.0, "expected hand movement by frame 80, got {pos_at_heard}");
+    assert!(pos_at_heard > start_pos + 1000.0, "expected hand movement by frame 88, got {pos_at_heard}");
 
     // Wait until hand mode finishes completely, then pause with `heard = heard_at`.
     render_blocks(&mut deck, 3000, 128);
@@ -108,7 +115,7 @@ fn pause_after_release_with_heard_during_start_rise_sees_hand_movement() {
     assert_eq!(deck.status().state, State::Paused);
     assert!(
         (deck.status().position - pos_at_heard).abs() <= 2.0,
-        "Pause with heard inside start-rise scratch landed at {} instead of {pos_at_heard:.1} (start_pos={start_pos})",
+        "Pause with heard after start-rise scratch landed at {} instead of {pos_at_heard:.1} (start_pos={start_pos})",
         deck.status().position
     );
 }
