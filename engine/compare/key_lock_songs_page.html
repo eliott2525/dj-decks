@@ -1,0 +1,758 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Key lock blind test, DJ decks</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<header><a class="home" href="index.html">DJ decks</a><nav>
+<a href="index.html">Roadmap</a>
+<a href="decisions.html">Decisions</a>
+<a href="engine.html">Engine</a>
+<a href="https://github.com/eliott2525/dj-decks">GitHub</a></nav></header>
+<main class="lesson">
+<p class="where">Chapter 2 of 14, step 3</p>
+<h1>Which key lock sounds best?</h1>
+<p>Key lock lets you change the speed of a song while keeping its notes in tune. Without it, speeding up a track makes the pitch go up like a fast record. This test takes about five minutes, and you can stop after any song. Use headphones or good speakers if you can.</p>
+<figure class="rig key-lock-songs" id="key-lock-songs" aria-label="Blind test of key lock on songs" data-manifest="key-lock/clips.json" data-store="dj-decks-key-lock-songs-v1">
+<style>
+.key-lock-songs{margin:1.8rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.8vw,26px);color:#23292c;font:400 1rem/1.5 B612,Verdana,sans-serif;user-select:auto;-webkit-user-select:auto}
+.key-lock-songs *{box-sizing:border-box}
+.key-lock-songs button,.key-lock-songs input,.key-lock-songs textarea{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.key-lock-songs button{user-select:none;-webkit-user-select:none}
+.key-lock-songs input,.key-lock-songs textarea{user-select:text;-webkit-user-select:text}
+.key-lock-songs :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
+.key-lock-songs .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;margin-bottom:10px}
+.key-lock-songs .head h3{margin:0;font-size:1.18rem;line-height:1.25}
+.key-lock-songs .sub{margin:0 0 14px;color:#4d575c;font-size:.93rem;max-width:52em}
+.key-lock-songs .tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.key-lock-songs .tab{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 13px;min-height:44px;font-size:.88rem;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:7px}
+.key-lock-songs .tab .dot{width:9px;height:9px;border-radius:50%;background:#a9b1b4;flex:none}
+.key-lock-songs .tab.done .dot{background:#12934c}
+.key-lock-songs .tab[aria-selected=true]{background:#f3ab17;border-color:#a87200;color:#23292c}
+.key-lock-songs .tab .pct{font-size:.8rem;opacity:.85;font-variant-numeric:tabular-nums}
+.key-lock-songs .piece{background:#d5d9da;border:1px solid #a9b1b4;border-radius:14px;padding:clamp(12px,2.4vw,20px);display:grid;gap:14px}
+.key-lock-songs .piece-head{display:grid;gap:4px}
+.key-lock-songs .piece-title{font-weight:700;font-size:1.08rem}
+.key-lock-songs .piece-meta{color:#4d575c;font-size:.85rem;font-variant-numeric:tabular-nums}
+.key-lock-songs .listen-line{margin:0;background:#eef0f0;border-left:4px solid #f3ab17;border-radius:8px;padding:9px 12px;font-size:.93rem}
+.key-lock-songs .ref-box{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.key-lock-songs .ref-btn{border:2px solid #23292c;border-radius:12px;background:#eef0f0;padding:10px 14px;min-height:48px;font-weight:700;font-size:.92rem;cursor:pointer;display:inline-flex;align-items:center;gap:9px;text-align:left}
+.key-lock-songs .ref-btn .lamp{width:11px;height:11px;border-radius:50%;background:#8b9498;flex:none}
+.key-lock-songs .ref-btn[aria-pressed=true]{background:#23292c;color:#fff}
+.key-lock-songs .ref-btn[aria-pressed=true] .lamp{background:#f3ab17}
+.key-lock-songs .status{margin:0;font-size:.92rem;font-weight:700;min-height:1.5em}
+.key-lock-songs .meter{position:relative;height:28px;background:#23292c;border-radius:8px;overflow:hidden;display:grid}
+.key-lock-songs .meter span{border-right:1px solid #ffffff33;display:grid;place-items:center;font-size:.74rem;color:#d5d9da;font-variant-numeric:tabular-nums;z-index:1}
+.key-lock-songs .meter span:last-child{border-right:0}
+.key-lock-songs .meter .bar{position:absolute;left:0;top:0;bottom:0;width:3px;background:#f3ab17;transform:translateX(0);z-index:3;will-change:transform}
+.key-lock-songs .pads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.key-lock-songs .pad{border:3px solid #8b9498;border-radius:14px;background:#eef0f0;min-height:66px;padding:10px 12px;cursor:pointer;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;text-align:left}
+.key-lock-songs .pad:active{transform:scale(.99)}
+.key-lock-songs .pad .letter{width:38px;height:38px;border-radius:50%;background:#d5d9da;border:2px solid #8b9498;display:grid;place-items:center;font-weight:700;font-size:1.05rem}
+.key-lock-songs .pad .meta{display:grid;gap:2px;min-width:0}
+.key-lock-songs .pad .clip-name{margin:0;font-weight:700;font-size:.93rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.key-lock-songs .pad .state{font-size:.8rem;color:#4d575c}
+.key-lock-songs .pad .lamp{width:12px;height:12px;border-radius:50%;background:#a9b1b4}
+.key-lock-songs .pad[aria-pressed=true]{border-color:#12934c;background:#fff;box-shadow:0 0 0 3px #12934c33}
+.key-lock-songs .pad[aria-pressed=true] .letter{background:#12934c;border-color:#12934c;color:#fff}
+.key-lock-songs .pad[aria-pressed=true] .lamp{background:#12934c}
+.key-lock-songs .transport{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.key-lock-songs .stop{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 15px;min-height:44px;font-weight:700;cursor:pointer}
+.key-lock-songs .stop:disabled{opacity:.5;cursor:default}
+.key-lock-songs .hint{font-size:.84rem;color:#4d575c}
+.key-lock-songs .block{background:#e6e9e9;border:1px solid #a9b1b4;border-radius:12px;padding:14px;display:grid;gap:12px}
+.key-lock-songs .block h4{margin:0;font-size:.96rem}
+.key-lock-songs .scale-help{font-size:.84rem;color:#4d575c;margin:-6px 0 2px}
+.key-lock-songs .rate-row{display:grid;grid-template-columns:minmax(2.4rem,auto) 1fr;gap:10px;align-items:center}
+.key-lock-songs .rate-name{font-weight:700;font-size:.96rem}
+.key-lock-songs .scores{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.key-lock-songs .scores button{border:2px solid #8b9498;border-radius:10px;background:#eef0f0;min-height:44px;font-weight:700;cursor:pointer}
+.key-lock-songs .scores button[aria-pressed=true]{background:#f3ab17;border-color:#a87200}
+.key-lock-songs .scores button:disabled{opacity:.72;cursor:default}
+.key-lock-songs .fault-card{background:#eef0f0;border:1px solid #a9b1b4;border-radius:10px;padding:10px;display:grid;gap:8px}
+.key-lock-songs .fault-letter{font-weight:700;font-size:.93rem}
+.key-lock-songs .fault-chips{display:flex;flex-wrap:wrap;gap:6px}
+.key-lock-songs .chip{border:2px solid #8b9498;border-radius:99px;background:#fff;padding:7px 11px;min-height:44px;font-size:.84rem;font-weight:700;cursor:pointer;text-align:left}
+.key-lock-songs .chip[aria-pressed=true]{background:#f3ab17;border-color:#a87200;color:#23292c}
+.key-lock-songs .chip.ok[aria-pressed=true]{background:#12934c;border-color:#0b6a35;color:#fff}
+.key-lock-songs .chip:disabled{opacity:.72;cursor:default}
+.key-lock-songs .q-group{display:grid;gap:8px}
+.key-lock-songs .q-label{font-weight:700;font-size:.94rem}
+.key-lock-songs .note-input{width:100%;min-height:44px;padding:10px 12px;border:2px solid #8b9498;border-radius:10px;background:#fff;font-size:16px}
+.key-lock-songs .note-input:disabled{background:#eef0f0;color:#4d575c}
+.key-lock-songs .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.key-lock-songs .primary{border:0;border-radius:99px;background:#23292c;color:#fff;padding:11px 18px;min-height:44px;font-weight:700;cursor:pointer}
+.key-lock-songs .primary:disabled{background:#8b9498;cursor:default}
+.key-lock-songs .secondary{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:9px 16px;min-height:44px;font-weight:700;cursor:pointer}
+.key-lock-songs .secondary:disabled{opacity:.5;cursor:default}
+.key-lock-songs .reveal-table{width:100%;border-collapse:separate;border-spacing:0;background:#eef0f0;border:1px solid #a9b1b4;border-radius:10px;overflow:hidden;font-size:.88rem}
+.key-lock-songs .reveal-table th,.key-lock-songs .reveal-table td{text-align:left;padding:8px 10px;border-top:1px solid #a9b1b4;vertical-align:top}
+.key-lock-songs .reveal-table tr:first-child th{border-top:0;background:#d5d9da}
+.key-lock-songs .copy-box{width:100%;min-height:150px;padding:10px;border:1px solid #a9b1b4;border-radius:10px;background:#fff;font:400 .84rem/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+.key-lock-songs .err{background:#fff;border:2px solid #a87200;border-radius:12px;padding:14px;font-size:.94rem}
+@media (min-width:720px){
+  .key-lock-songs .pads{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+</style>
+<div class="head">
+  <h3>Blind test: key lock on your songs</h3>
+  <button class="secondary" type="button" data-reset>New random order</button>
+</div>
+<p class="sub">Tap A, B, C or D to play. Tap another letter to switch at the exact same beat. All four versions and the original reference are matched to the same loudness. One hidden letter has no key lock. Your answers are saved in this browser before any names appear. Nothing is sent anywhere.</p>
+<div class="tabs" role="tablist" aria-label="Songs" data-tabs hidden></div>
+<div data-body><p class="status">Loading clips...</p></div>
+<script type="module">
+const root = document.getElementById('key-lock-songs')
+const tabsEl = root.querySelector('[data-tabs]')
+const bodyEl = root.querySelector('[data-body]')
+const resetBtn = root.querySelector('[data-reset]')
+const STORAGE_KEY = root.dataset.store || 'dj-decks-key-lock-songs-v1'
+const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F']
+
+const FAULTS = [
+  ['kick', 'Kick soft or doubled'],
+  ['notes', 'Notes flutter or rough'],
+  ['hole', 'Hole at the kick'],
+  ['metallic', 'Metallic'],
+  ['nothing', 'Nothing'],
+]
+const FAULT_LABEL = Object.fromEntries(FAULTS)
+
+let manifest = null
+let activeSongId = null
+let state = loadState()
+
+let ctx = null
+const bufferCache = new Map()
+let starting = 0
+let playing = null // { songId, mode: 'clip'|'ref', clipIdx, sources, gains, startedAt, loopDur, rafId }
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) return JSON.parse(raw)
+  } catch {}
+  return { songs: {} }
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+  } catch {}
+}
+
+function shuffleOrder(n) {
+  const arr = Array.from({ length: n }, (_, i) => i)
+  const rnd = new Uint32Array(n)
+  crypto.getRandomValues(rnd)
+  for (let i = n - 1; i > 0; i--) {
+    const j = rnd[i] % (i + 1)
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+
+function ensureSongState(song) {
+  const n = song.clips.length
+  const existing = state.songs[song.id]
+  const valid =
+    existing &&
+    Array.isArray(existing.order) &&
+    existing.order.length === n &&
+    new Set(existing.order).size === n &&
+    existing.order.every((i) => Number.isInteger(i) && i >= 0 && i < n)
+  if (valid) return existing
+
+  const fresh = {
+    order: shuffleOrder(n),
+    ratings: {},
+    faults: {},
+    note: '',
+    revealed: false,
+    savedAt: null,
+  }
+  state.songs[song.id] = fresh
+  saveState()
+  return fresh
+}
+
+function currentSong() {
+  return (manifest?.songs || []).find((s) => s.id === activeSongId) || manifest?.songs[0] || null
+}
+
+function clipUrl(file) {
+  const folder = (manifest.folder || 'key-lock').replace(/\/+$/, '')
+  return `${folder}/${file}`
+}
+
+async function ensureContext() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)()
+  if (ctx.state === 'suspended') await ctx.resume()
+  return ctx
+}
+
+async function fetchBuffer(file) {
+  const ac = await ensureContext()
+  const url = clipUrl(file)
+  if (bufferCache.has(url)) return bufferCache.get(url)
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`Could not load ${url} (${res.status})`)
+  const arr = await res.arrayBuffer()
+  const buf = await ac.decodeAudioData(arr)
+  bufferCache.set(url, buf)
+  return buf
+}
+
+function stopAudio() {
+  starting += 1
+  if (!playing) {
+    updatePlayUI()
+    return
+  }
+  if (playing.rafId) cancelAnimationFrame(playing.rafId)
+  const now = ctx ? ctx.currentTime : 0
+  for (const g of playing.gains) {
+    try {
+      g.gain.cancelScheduledValues(now)
+      g.gain.setValueAtTime(g.gain.value, now)
+      g.gain.linearRampToValueAtTime(0, now + 0.01)
+    } catch {}
+  }
+  const srcs = playing.sources
+  setTimeout(() => {
+    for (const s of srcs) {
+      try { s.stop() } catch {}
+    }
+  }, 20)
+  playing = null
+  updatePlayUI()
+}
+
+async function startClips(song, targetClipIdx) {
+  stopAudio()
+  const token = ++starting
+  const statusEl = bodyEl.querySelector('[data-status]')
+  if (statusEl) statusEl.textContent = 'Loading sound...'
+
+  try {
+    const buffers = await Promise.all(song.clips.map((c) => fetchBuffer(c.file)))
+    if (token !== starting) return
+    const ac = await ensureContext()
+    const loopDur = Math.min(...buffers.map((b) => b.duration))
+    const startAt = ac.currentTime + 0.03
+    const sources = []
+    const gains = []
+
+    buffers.forEach((buf, idx) => {
+      const src = ac.createBufferSource()
+      src.buffer = buf
+      src.loop = true
+      src.loopStart = 0
+      src.loopEnd = loopDur
+      const gain = ac.createGain()
+      gain.gain.setValueAtTime(0, startAt)
+      if (idx === targetClipIdx) {
+        gain.gain.linearRampToValueAtTime(1, startAt + 0.008)
+      }
+      src.connect(gain)
+      gain.connect(ac.destination)
+      src.start(startAt, 0)
+      sources.push(src)
+      gains.push(gain)
+    })
+
+    playing = {
+      songId: song.id,
+      mode: 'clip',
+      clipIdx: targetClipIdx,
+      sources,
+      gains,
+      startedAt: startAt,
+      loopDur,
+      rafId: 0,
+    }
+    updatePlayUI()
+    tickMeter()
+  } catch (err) {
+    if (token === starting && statusEl) statusEl.textContent = `Could not play audio: ${err.message}`
+  }
+}
+
+async function startReference(song) {
+  stopAudio()
+  const token = ++starting
+  const statusEl = bodyEl.querySelector('[data-status]')
+  if (statusEl) statusEl.textContent = 'Loading original reference...'
+
+  try {
+    const buf = await fetchBuffer(song.reference.file)
+    if (token !== starting) return
+    const ac = await ensureContext()
+    const startAt = ac.currentTime + 0.03
+    const src = ac.createBufferSource()
+    src.buffer = buf
+    src.loop = true
+    src.loopStart = 0
+    src.loopEnd = buf.duration
+    const gain = ac.createGain()
+    gain.gain.setValueAtTime(0, startAt)
+    gain.gain.linearRampToValueAtTime(1, startAt + 0.008)
+    src.connect(gain)
+    gain.connect(ac.destination)
+    src.start(startAt, 0)
+
+    playing = {
+      songId: song.id,
+      mode: 'ref',
+      clipIdx: -1,
+      sources: [src],
+      gains: [gain],
+      startedAt: startAt,
+      loopDur: buf.duration,
+      rafId: 0,
+    }
+    updatePlayUI()
+    tickMeter()
+  } catch (err) {
+    if (token === starting && statusEl) statusEl.textContent = `Could not play audio: ${err.message}`
+  }
+}
+
+async function toggleReference(song) {
+  if (playing && playing.songId === song.id && playing.mode === 'ref') {
+    stopAudio()
+    return
+  }
+  await startReference(song)
+}
+
+async function selectLetter(song, letterIndex) {
+  const sState = ensureSongState(song)
+  const targetClipIdx = sState.order[letterIndex]
+
+  if (playing && playing.songId === song.id && playing.mode === 'clip' && playing.clipIdx === targetClipIdx) {
+    stopAudio()
+    return
+  }
+
+  if (playing && playing.songId === song.id && playing.mode === 'clip') {
+    const now = ctx.currentTime
+    const fade = 0.008
+    playing.gains.forEach((g, i) => {
+      g.gain.cancelScheduledValues(now)
+      g.gain.setValueAtTime(g.gain.value, now)
+      g.gain.linearRampToValueAtTime(i === targetClipIdx ? 1 : 0, now + fade)
+    })
+    playing.clipIdx = targetClipIdx
+    updatePlayUI()
+    return
+  }
+
+  await startClips(song, targetClipIdx)
+}
+
+function tickMeter() {
+  if (!playing || !ctx) return
+  const meter = bodyEl.querySelector('[data-meter]')
+  const bar = bodyEl.querySelector('[data-bar]')
+  if (meter && bar) {
+    const elapsed = Math.max(0, ctx.currentTime - playing.startedAt)
+    const frac = (elapsed % playing.loopDur) / playing.loopDur
+    bar.style.transform = `translateX(${(frac * meter.clientWidth).toFixed(1)}px)`
+  }
+  playing.rafId = requestAnimationFrame(tickMeter)
+}
+
+function updatePlayUI() {
+  const song = currentSong()
+  if (!song) return
+  const sState = ensureSongState(song)
+  const refBtn = bodyEl.querySelector('[data-ref]')
+  const refOn = Boolean(playing && playing.songId === song.id && playing.mode === 'ref')
+  if (refBtn) refBtn.setAttribute('aria-pressed', String(refOn))
+
+  const pads = bodyEl.querySelectorAll('[data-pad]')
+  let activeLetter = null
+  pads.forEach((btn) => {
+    const li = Number(btn.dataset.pad)
+    const clipIdx = sState.order[li]
+    const on = Boolean(playing && playing.songId === song.id && playing.mode === 'clip' && playing.clipIdx === clipIdx)
+    btn.setAttribute('aria-pressed', String(on))
+    const st = btn.querySelector('.state')
+    if (st) st.textContent = on ? 'Playing' : 'Tap to play'
+    if (on) activeLetter = LETTERS[li]
+  })
+  const stopBtn = bodyEl.querySelector('[data-stop]')
+  if (stopBtn) stopBtn.disabled = !playing
+  const replayBtn = bodyEl.querySelector('[data-replay]')
+  if (replayBtn) replayBtn.disabled = !playing
+  const statusEl = bodyEl.querySelector('[data-status]')
+  if (statusEl) {
+    if (refOn) {
+      statusEl.textContent = 'Playing the original song at its own tempo (reference, not rated).'
+    } else if (activeLetter) {
+      statusEl.textContent = `Playing ${activeLetter} (${song.percentLabel}). Tap another letter to compare at the exact same beat.`
+    } else {
+      statusEl.textContent = 'Stopped. Tap any letter or the original reference to start.'
+    }
+  }
+  if (!playing) {
+    const bar = bodyEl.querySelector('[data-bar]')
+    if (bar) bar.style.transform = 'translateX(0)'
+  }
+}
+
+function allJudged(song, sState) {
+  return song.clips.every((_, li) => {
+    const letter = LETTERS[li]
+    const r = sState.ratings[letter]
+    const f = sState.faults[letter]
+    return Number.isInteger(r) && r >= 1 && r <= 5 && Array.isArray(f) && f.length > 0
+  })
+}
+
+function formatFaultList(list) {
+  if (!Array.isArray(list) || !list.length) return '-'
+  return list.map((k) => FAULT_LABEL[k] || k).join(', ')
+}
+
+function songHeading(song) {
+  return song.artist ? `${song.artist} - ${song.title}` : song.title
+}
+
+function buildReportText() {
+  const lines = ['Key lock blind test (songs)', '']
+  for (const song of manifest?.songs || []) {
+    const st = ensureSongState(song)
+    const touched =
+      st.revealed || Object.keys(st.ratings).length > 0 || Object.keys(st.faults).length > 0 || st.note.trim()
+    if (!touched) continue
+    lines.push(`${songHeading(song)} (${song.percentLabel})`)
+    if (st.savedAt) lines.push(`Saved: ${st.savedAt}`)
+    st.order.forEach((clipIdx, li) => {
+      const letter = LETTERS[li]
+      const clip = song.clips[clipIdx]
+      const score = st.ratings[letter] ?? '-'
+      const faults = formatFaultList(st.faults[letter])
+      const name = st.revealed ? clip.name : '(hidden)'
+      lines.push(`  ${letter}: ${score}/5 | ${faults} | ${name}`)
+    })
+    if (st.note.trim()) lines.push(`  Note: ${st.note.trim()}`)
+    lines.push('')
+  }
+  return lines.join('\n').trimEnd()
+}
+
+function renderTabs() {
+  const songs = manifest?.songs || []
+  tabsEl.hidden = songs.length <= 1
+  tabsEl.innerHTML = ''
+  const active = currentSong()
+  songs.forEach((song, idx) => {
+    const st = ensureSongState(song)
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'tab' + (st.revealed ? ' done' : '')
+    btn.role = 'tab'
+    btn.innerHTML = `<span class="dot" aria-hidden="true"></span><span></span><span class="pct"></span>`
+    btn.querySelector('span:nth-child(2)').textContent = `${idx + 1}. ${song.title}`
+    btn.querySelector('.pct').textContent = song.percentLabel
+    btn.setAttribute('aria-selected', String(song.id === active?.id))
+    btn.onclick = () => {
+      if (song.id === active?.id) return
+      stopAudio()
+      activeSongId = song.id
+      render()
+    }
+    tabsEl.appendChild(btn)
+  })
+}
+
+function render() {
+  if (!manifest || !manifest.songs?.length) return
+  renderTabs()
+  const song = currentSong()
+  if (!song) return
+  activeSongId = song.id
+
+  const sState = ensureSongState(song)
+  const locked = sState.revealed
+  const ready = allJudged(song, sState)
+  const letters = song.clips.map((_, i) => LETTERS[i])
+  const bars = Math.max(1, Math.round((song.beats || 16) / 4))
+
+  bodyEl.innerHTML = `
+    <div class="piece">
+      <div class="piece-head">
+        <span class="piece-title"></span>
+        <span class="piece-meta"></span>
+      </div>
+      <p class="listen-line" data-listen></p>
+      <div class="ref-box">
+        <button class="ref-btn" type="button" data-ref aria-pressed="false">
+          <span class="lamp" aria-hidden="true"></span>
+          <span>The song itself, at its own tempo</span>
+        </button>
+        <span class="hint">Reference only, not rated.</span>
+      </div>
+      <p class="status" aria-live="polite" data-status>Stopped. Tap any letter or the original reference to start.</p>
+      <div class="meter" data-meter aria-hidden="true"></div>
+      <div class="pads" data-pads></div>
+      <div class="transport">
+        <button class="stop" type="button" data-stop disabled>Stop</button>
+        <button class="stop" type="button" data-replay disabled>Restart</button>
+        <span class="hint">${song.durationSec.toFixed(1)} s loop at ${song.percentLabel} (${song.bpm.toFixed(1)} BPM), ${song.loudnessLufs.toFixed(1)} LUFS.</span>
+      </div>
+
+      <div class="block">
+        <h4>1. Rate each clip</h4>
+        <p class="scale-help">1 = rough or annoying, 5 = clean enough to play out</p>
+        <div data-rates></div>
+      </div>
+
+      <div class="block">
+        <h4>2. For each clip, if something is wrong, what?</h4>
+        <div data-faults></div>
+      </div>
+
+      <div class="block">
+        <label class="q-group">
+          <span class="q-label">3. Short note (optional)</span>
+          <input class="note-input" type="text" data-note placeholder="Anything else you noticed?" maxlength="300">
+        </label>
+      </div>
+
+      <div class="actions">
+        <button class="primary" type="button" data-reveal></button>
+        <button class="secondary" type="button" data-copy></button>
+        <span class="hint" data-save-hint></span>
+      </div>
+
+      <div data-revealed-area hidden></div>
+    </div>
+  `
+
+  bodyEl.querySelector('.piece-title').textContent = `${songHeading(song)} (${song.percentLabel})`
+  bodyEl.querySelector('.piece-meta').textContent = `Original ${song.baseBpm.toFixed(1)} BPM, played here at ${song.bpm.toFixed(1)} BPM.`
+  bodyEl.querySelector('[data-listen]').textContent = song.listen || ''
+
+  const meterEl = bodyEl.querySelector('[data-meter]')
+  meterEl.style.gridTemplateColumns = `repeat(${bars}, 1fr)`
+  const playBar = document.createElement('div')
+  playBar.className = 'bar'
+  playBar.dataset.bar = ''
+  meterEl.appendChild(playBar)
+  for (let b = 1; b <= bars; b++) {
+    const cell = document.createElement('span')
+    cell.textContent = `Bar ${b}`
+    meterEl.appendChild(cell)
+  }
+
+  bodyEl.querySelector('[data-ref]').onclick = () => toggleReference(song)
+
+  const padsEl = bodyEl.querySelector('[data-pads]')
+  letters.forEach((letter, li) => {
+    const clip = song.clips[sState.order[li]]
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'pad'
+    btn.dataset.pad = String(li)
+    btn.setAttribute('aria-pressed', 'false')
+    btn.innerHTML = `<span class="letter">${letter}</span><span class="meta"><span class="clip-name"></span><span class="state">Tap to play</span></span><span class="lamp" aria-hidden="true"></span>`
+    btn.querySelector('.clip-name').textContent = locked ? clip.name : `Clip ${letter}`
+    btn.onclick = () => selectLetter(song, li)
+    padsEl.appendChild(btn)
+  })
+
+  bodyEl.querySelector('[data-stop]').onclick = stopAudio
+  bodyEl.querySelector('[data-replay]').onclick = () => {
+    if (!playing || playing.songId !== song.id) return
+    if (playing.mode === 'ref') {
+      startReference(song)
+    } else {
+      startClips(song, playing.clipIdx)
+    }
+  }
+
+  const ratesEl = bodyEl.querySelector('[data-rates]')
+  letters.forEach((letter, li) => {
+    const clip = song.clips[sState.order[li]]
+    const row = document.createElement('div')
+    row.className = 'rate-row'
+    const name = document.createElement('span')
+    name.className = 'rate-name'
+    name.textContent = locked ? `${letter}` : letter
+    name.title = locked ? clip.name : `Clip ${letter}`
+    const scores = document.createElement('div')
+    scores.className = 'scores'
+    for (let s = 1; s <= 5; s++) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = String(s)
+      b.disabled = locked
+      b.setAttribute('aria-pressed', String(sState.ratings[letter] === s))
+      b.setAttribute('aria-label', `Clip ${letter}, score ${s} of 5`)
+      b.onclick = () => {
+        if (locked) return
+        sState.ratings[letter] = s
+        saveState()
+        render()
+      }
+      scores.appendChild(b)
+    }
+    row.append(name, scores)
+    ratesEl.appendChild(row)
+  })
+
+  const faultsEl = bodyEl.querySelector('[data-faults]')
+  letters.forEach((letter, li) => {
+    const clip = song.clips[sState.order[li]]
+    const chosen = Array.isArray(sState.faults[letter]) ? sState.faults[letter] : []
+    const card = document.createElement('div')
+    card.className = 'fault-card'
+    const label = document.createElement('span')
+    label.className = 'fault-letter'
+    label.textContent = locked ? `${letter} (${clip.name})` : `Clip ${letter}`
+    const chips = document.createElement('div')
+    chips.className = 'fault-chips'
+    for (const [key, text] of FAULTS) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'chip' + (key === 'nothing' ? ' ok' : '')
+      b.textContent = text
+      b.disabled = locked
+      b.setAttribute('aria-pressed', String(chosen.includes(key)))
+      b.onclick = () => {
+        if (locked) return
+        let next = [...chosen]
+        if (key === 'nothing') {
+          next = next.includes('nothing') ? [] : ['nothing']
+        } else {
+          next = next.filter((x) => x !== 'nothing')
+          next = next.includes(key) ? next.filter((x) => x !== key) : [...next, key]
+        }
+        sState.faults[letter] = next
+        saveState()
+        render()
+      }
+      chips.appendChild(b)
+    }
+    card.append(label, chips)
+    faultsEl.appendChild(card)
+  })
+
+  const noteInput = bodyEl.querySelector('[data-note]')
+  noteInput.value = sState.note
+  noteInput.disabled = locked
+  noteInput.oninput = () => {
+    sState.note = noteInput.value
+    saveState()
+  }
+
+  const revealBtn = bodyEl.querySelector('[data-reveal]')
+  const copyBtn = bodyEl.querySelector('[data-copy]')
+  const saveHint = bodyEl.querySelector('[data-save-hint]')
+
+  if (locked) {
+    revealBtn.textContent = 'Names shown'
+    revealBtn.disabled = true
+    saveHint.textContent = 'Answers saved in this browser before names appeared.'
+  } else {
+    revealBtn.textContent = 'Save answers and show names'
+    revealBtn.disabled = !ready
+    saveHint.textContent = ready
+      ? 'Ready. Answers lock once names appear.'
+      : 'Rate all four clips and mark what you heard (or Nothing) for each clip to unlock names.'
+  }
+
+  revealBtn.onclick = () => {
+    if (locked || !ready) return
+    sState.savedAt = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+    sState.revealed = true
+    saveState()
+    render()
+  }
+
+  const anyRevealed = manifest.songs.some((s) => ensureSongState(s).revealed)
+  copyBtn.textContent = 'Copy all answers'
+  copyBtn.disabled = !anyRevealed
+  copyBtn.onclick = async () => {
+    const report = buildReportText()
+    try {
+      await navigator.clipboard.writeText(report)
+      copyBtn.textContent = 'Copied'
+      setTimeout(() => { copyBtn.textContent = 'Copy all answers' }, 2000)
+    } catch {
+      const box = bodyEl.querySelector('[data-copy-box]')
+      if (box) {
+        box.hidden = false
+        box.focus()
+        box.select()
+      }
+    }
+  }
+
+  const revArea = bodyEl.querySelector('[data-revealed-area]')
+  if (locked) {
+    revArea.hidden = false
+    const rows = letters
+      .map((letter, li) => {
+        const clip = song.clips[sState.order[li]]
+        const score = sState.ratings[letter]
+        const vol = typeof clip.lufs === 'number' ? `${clip.lufs.toFixed(1)} LUFS` : ''
+        return `<tr><td><b>${letter}</b></td><td></td><td>${score} / 5</td><td></td><td>${vol}</td></tr>`
+      })
+      .join('')
+    revArea.innerHTML = `
+      <table class="reveal-table">
+        <tr><th>Clip</th><th>Version</th><th>Score</th><th>Heard</th><th>Loudness</th></tr>
+        ${rows}
+      </table>
+      <textarea class="copy-box" data-copy-box readonly hidden aria-label="Text summary of your answers"></textarea>
+    `
+    const trs = revArea.querySelectorAll('tr:not(:first-child)')
+    letters.forEach((letter, li) => {
+      trs[li].children[1].textContent = song.clips[sState.order[li]].name
+      trs[li].children[3].textContent = formatFaultList(sState.faults[letter])
+    })
+    revArea.querySelector('[data-copy-box]').value = buildReportText()
+  }
+
+  updatePlayUI()
+}
+
+resetBtn.onclick = () => {
+  const hasAnswers = Object.values(state.songs).some(
+    (s) => Object.keys(s.ratings || {}).length > 0 || Object.keys(s.faults || {}).length > 0 || s.revealed
+  )
+  if (hasAnswers && !confirm('Clear your saved answers and pick a new random order?')) return
+  stopAudio()
+  state = { songs: {} }
+  saveState()
+  render()
+}
+
+async function init() {
+  const url = root.dataset.manifest || 'key-lock/clips.json'
+  try {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    manifest = await res.json()
+    if (!manifest.songs || !manifest.songs.length) throw new Error('No songs listed in clips.json')
+    activeSongId = manifest.songs[0].id
+    render()
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="err"><b>Could not load the clip list (${url}).</b><br>Open this page from a web server, not as a local file. (${err.message})</div>`
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && playing) stopAudio()
+})
+
+init()
+</script>
+</figure>
+</main>
+</html>
