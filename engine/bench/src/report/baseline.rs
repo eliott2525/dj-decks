@@ -121,16 +121,30 @@ fn round_digits(value: f64, digits: i32) -> f64 {
 
 fn round_for_key(key: &str, value: f64) -> f64 {
     match key {
-        "exact_wrong" | "ten_min_wrong" => round_digits(value, 0),
-        "click_db" | "shape_db" | "cue_attack_db" | "noise_db" | "false_notes_db" => {
-            round_digits(value.max(DB_ZERO_FLOOR), 1)
-        }
+        "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" => round_digits(value, 0),
+        "click_db"
+        | "shape_db"
+        | "cue_attack_db"
+        | "noise_db"
+        | "false_notes_db"
+        | "loop_click_db"
+        | "loop_first_shape_db"
+        | "loop_shape_db" => round_digits(value.max(DB_ZERO_FLOOR), 1),
         "slow_us" => round_digits(value, 1),
         "slow_pct" => round_digits(value, 2),
-        "beat_ms" | "level_db" | "high_notes_db" | "pos_frames" | "press_min_ms" | "press_max_ms" | "memory_mb" => {
-            round_digits(value, 3)
-        }
-        "pitch_cents" => round_digits(value, 4),
+        "beat_ms"
+        | "level_db"
+        | "high_notes_db"
+        | "pos_frames"
+        | "press_min_ms"
+        | "press_max_ms"
+        | "memory_mb"
+        | "loop_first_beat_ms"
+        | "loop_first_level_db"
+        | "loop_beat_ms"
+        | "loop_level_db"
+        | "loop_pos_frames" => round_digits(value, 3),
+        "pitch_cents" | "loop_hold_db" => round_digits(value, 4),
         "speed_pct" => round_digits(value, 6),
         _ => round_digits(value, 4),
     }
@@ -155,15 +169,23 @@ pub fn is_worse(key: &str, accepted: f64, current: f64) -> bool {
         return true;
     }
     match key {
-        "exact_wrong" | "ten_min_wrong" => current > accepted,
-        "pos_frames" => current > accepted + 0.05,
-        "click_db" | "shape_db" | "cue_attack_db" | "noise_db" | "false_notes_db" => {
+        "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" => current > accepted,
+        "pos_frames" | "loop_pos_frames" => current > accepted + 0.05,
+        "click_db"
+        | "shape_db"
+        | "cue_attack_db"
+        | "noise_db"
+        | "false_notes_db"
+        | "loop_click_db"
+        | "loop_first_shape_db"
+        | "loop_shape_db" => {
             let a = accepted.max(DB_ZERO_FLOOR);
             let c = current.max(DB_ZERO_FLOOR);
             if a <= -120.0 && c <= -120.0 { false } else { c > a + 1.0 }
         }
-        "beat_ms" => current > accepted + 0.01,
-        "level_db" | "high_notes_db" => current > accepted + 0.01,
+        "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" => current > accepted + 0.01,
+        "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" => current > accepted + 0.01,
+        "loop_hold_db" => current > accepted + 0.002,
         "pitch_cents" => current > accepted + 0.001,
         "speed_pct" => current > accepted + 0.0001,
         "press_max_ms" => current > accepted + 0.05,

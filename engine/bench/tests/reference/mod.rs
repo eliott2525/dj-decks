@@ -1,30 +1,30 @@
 //! A second deck that follows the same rules as the real one, "Exact rules" in `engine/SPEC.md`. It is written to be
 //! obviously right, one output frame at a time, and it is slow. The number of each rule is next to its code.
 //!
-//! It keeps the list of every start and every stop since it was made. [`Reference::sound_at`] calculates any output frame
-//! from that list alone.
+//! It keeps the list of every start, every stop and every jump since it was made. [`Reference::sound_at`] calculates any
+//! output frame from that list alone. Loops are in [`loops`].
 //!
-//! Where the rules allow two readings, `play_rules.rs` says which one is taken here, and why.
+//! Where the rules allow two readings, `play_rules.rs` and `loop_rules.rs` say which one is taken here, and why.
 
 // Each test file uses only some of these.
 #![allow(dead_code)]
 
+mod filter;
+pub mod loops;
 pub mod tools;
 
-use deck_core::{Deck, Frame, HEARD_MAX, Loaded, Press, ROOM, SILENCE, START_MS, STOP_MS};
-use deck_core::{Stamped, State, Status, Track, frames_in, rise};
+use deck_core::{Deck, Frame, HEARD_MAX, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Press, ROOM, START_MS, STOP_MS};
+use deck_core::{Stamped, State, Status, frames_in, rise};
+use filter::{edges, read};
+use loops::{Blend, Event, Lap, Laps, Looping, Mark, Path, Planted, SAME, nearest};
+use std::cell::Cell;
 use std::collections::VecDeque;
-use std::f64::consts::PI;
 
 /// How much must be decoded ahead of the position before a sound starts or comes back (rule 24).
 const AHEAD_MS: f64 = 50.0;
 
 /// Room for the lists. They are reserved at once, because the bench stops a deck that reserves memory while it plays.
 const HISTORY: usize = 8192;
-
-/// Half the length of the filter, in frames of the slower rate. Ten times more than the ear needs.
-const FILTER: f64 = 64.0;
-const TAPS: usize = 640;
 
 /// How far apart two right decks can be where a volume isn't full: a few roundings of a 32-bit number, or -120 dB.
 pub const FADED: f32 = 1e-6;
@@ -39,26 +39,22 @@ const EDGE: f64 = 256.0;
 /// A place this close to a border may fall on either side of it, because calculating with fractions is never exact.
 const HAIR: f64 = 1e-6;
 
-/// One start, and the stops that end it. This is the list from which every output frame is calculated.
+/// One rise of the volume, and the falls that end it. This is the list from which every output frame is calculated.
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
-    /// Which track, counted from 0.
-    pub track: usize,
-    /// The rate of the file and of the card.
-    pub file: u32,
-    pub card: u32,
+    /// What it plays, in the list of paths. The sound that comes back after a hole is on the same path (rule 24).
+    path: usize,
     /// The output frame where the volume begins to rise.
-    pub at: u64,
-    /// The track frame that sounds when the rise is over.
-    pub from: f64,
-    /// Whether `from` is a whole frame that no fraction ever touched.
-    pub whole: bool,
+    at: u64,
+    /// How many output frames a start and a stop last on this card.
+    rise: u64,
+    fall: u64,
     /// The output frame of a stop by the owner (rule 5).
-    pub stop: Option<u64>,
+    stop: Option<u64>,
     /// The output frame where the fall before a part that isn't decoded begins (rule 24).
-    pub runs_out: Option<u64>,
+    runs_out: Option<u64>,
     /// The output frame from which it is cut: the end of the track (rule 12) or another card (rule 26).
-    pub cut: Option<u64>,
+    cut: Option<u64>,
     /// Whether the file starts or stops loudly, or is so short that a filter can't be judged on it.
     loud_edges: bool,
     tiny: bool,
@@ -66,29 +62,12 @@ pub struct Start {
 }
 
 impl Start {
-    fn rise(&self) -> u64 {
-        frames_in(START_MS, self.card)
-    }
-
-    fn fall(&self) -> u64 {
-        frames_in(STOP_MS, self.card)
-    }
-
-    /// Rules 4 and 25: the place that belongs to output frame `n`.
-    fn place(&self, n: u64) -> f64 {
-        place(self.from, self.at + self.rise(), n, self.file, self.card)
-    }
-
     /// The first output frame from which it is silent for ever.
     fn silent_from(&self) -> u64 {
-        let ends = [self.stop.map(|s| s + self.fall()), self.runs_out.map(|s| s + self.fall()), self.cut];
+        let ends = [self.stop.map(|s| s + self.fall), self.runs_out.map(|s| s + self.fall), self.cut];
         let first = ends.into_iter().flatten().min().unwrap_or(u64::MAX);
         // Rule 5: a stop at the same frame as its start makes no sound.
         if self.stop.is_some_and(|stop| stop <= self.at) { self.at } else { first }
-    }
-
-    fn exact_copy(&self) -> bool {
-        self.whole && self.file == self.card
     }
 }
 
@@ -102,13 +81,19 @@ fn place(from: f64, at: u64, n: u64, file: u32, card: u32) -> f64 {
 /// Where the track is while the deck plays.
 #[derive(Debug, Clone, Copy)]
 struct Going {
-    /// The starting point.
+    /// The starting point, a whole track frame.
     from: f64,
-    whole: bool,
-    /// The output frame of the start. `None` while it waits for the decoder.
-    since: Option<u64>,
+    /// Its path. `None` while the start waits for the decoder.
+    path: Option<usize>,
     /// The start in the history that sounds now. `None` while a part is missing.
     sounding: Option<usize>,
+    lap: Lap,
+}
+
+impl Going {
+    fn new(from: f64) -> Going {
+        Going { from, path: None, sounding: None, lap: Lap::default() }
+    }
 }
 
 /// The reference deck.
@@ -124,6 +109,8 @@ pub struct Reference {
     tracks: Vec<Option<Loaded>>,
     returned: usize,
     history: Vec<Start>,
+    paths: Vec<Path>,
+    blends: Vec<Blend>,
     state: State,
     /// Where the deck stands. Only while it doesn't play.
     position: f64,
@@ -142,7 +129,15 @@ pub struct Reference {
     decoded: u64,
     len: Option<u64>,
     missing: u64,
-    unsure: Option<&'static str>,
+    /// The start that Loop in marked, and the loop that is on (rules 27 and 28).
+    mark: Option<Mark>,
+    looping: Option<Looping>,
+    /// The length of the blend at a jump, in milliseconds (rule 31).
+    loop_blend: f64,
+    unsure: Cell<Option<&'static str>>,
+    /// One bit for each [`Event`].
+    seen: Cell<u64>,
+    planted: Option<Planted>,
 }
 
 impl Reference {
@@ -158,6 +153,8 @@ impl Reference {
             tracks: Vec::with_capacity(HISTORY),
             returned: 0,
             history: Vec::with_capacity(HISTORY),
+            paths: Vec::with_capacity(HISTORY),
+            blends: Vec::with_capacity(HISTORY),
             state: State::Empty,
             position: 0.0,
             going: None,
@@ -170,19 +167,32 @@ impl Reference {
             decoded: 0,
             len: None,
             missing: 0,
-            unsure: None,
+            mark: None,
+            looping: None,
+            loop_blend: LOOP_MS,
+            unsure: Cell::new(None),
+            seen: Cell::new(0),
+            planted: None,
         }
     }
 
-    /// Every start so far, with its stops.
-    pub fn history(&self) -> &[Start] {
-        &self.history
+    /// A deck that makes one mistake, to test the tests.
+    pub fn with(rate: u32, mistake: Planted) -> Reference {
+        Reference { planted: Some(mistake), ..Reference::new(rate) }
     }
 
     /// Why this script can't tell a right deck from a wrong one: somewhere the answer hung on the last digit of a
     /// fraction, or the rules leave it open.
     pub fn unsure(&self) -> Option<&'static str> {
-        self.unsure
+        self.unsure.get()
+    }
+
+    fn doubt(&self, why: &'static str) {
+        self.unsure.set(Some(why));
+    }
+
+    fn fall(&self) -> u64 {
+        frames_in(STOP_MS, self.rate)
     }
 
     /// The volume of a start at output frame `n`.
@@ -204,36 +214,57 @@ impl Reference {
         let mut sum = [0.0; 2];
         for start in &self.history {
             let volume = self.volume(start, n);
+            let path = &self.paths[start.path];
             if volume > 0.0
-                && let Some(Some(loaded)) = self.tracks.get(start.track)
+                && let Some(Some(loaded)) = self.tracks.get(path.track)
             {
-                let frame = read(&loaded.track, start, start.place(n));
-                sum[0] += volume * frame[0];
-                sum[1] += volume * frame[1];
+                // Rule 35: a start or a stop multiplies both laps of a blend.
+                for (offset, share) in self.sounding(path, n) {
+                    let place = path.straight(n) - offset as f64;
+                    // Rule 24: a press that leaves less room than its fall needs. The rules leave open how it sounds.
+                    if loaded.track.len().is_none() && place >= loaded.track.decoded() as f64 {
+                        self.doubt("a fall is cut short, because the decoded part runs out");
+                    }
+                    let frame = read(&loaded.track, path.file, path.card, place);
+                    sum[0] += volume * share * frame[0];
+                    sum[1] += volume * share * frame[1];
+                }
             }
         }
         sum.map(|side| side as f32)
+    }
+
+    /// The laps that aren't silent at output frame `n`.
+    fn sounding(&self, path: &Path, n: u64) -> impl Iterator<Item = (u64, f64)> {
+        let laps: Laps = self.laps_at(path, n);
+        laps.into_iter().filter(|lap| lap.1 > 0.0)
     }
 
     /// How far another right deck may be from [`Reference::sound_at`] at output frame `n`. 0 means bit for bit.
     pub fn tolerance(&self, n: u64) -> f32 {
         let mut total = 0.0;
         for start in &self.history {
+            let path = &self.paths[start.path];
             // A filter may still ring just after the end of a file.
-            let ring =
-                if start.exact_copy() { 0 } else { (EDGE * f64::from(start.card) / f64::from(start.file)) as u64 };
+            let ring = if path.exact_copy() { 0 } else { (EDGE * f64::from(path.card) / f64::from(path.file)) as u64 };
             let until = start.silent_from();
             if n < start.at || until <= start.at || n >= until.saturating_add(ring) {
                 continue;
             }
-            if !start.exact_copy() {
-                let place = start.place(n);
-                let near = place < EDGE || start.len.is_some_and(|len| place > len as f64 - EDGE);
+            let blending = self.laps_at(path, n)[0].1 > 0.0;
+            if !path.exact_copy() {
+                let near = self.sounding(path, n).any(|(offset, _)| {
+                    let place = path.straight(n) - offset as f64;
+                    place < EDGE || start.len.is_some_and(|len| place > len as f64 - EDGE)
+                });
                 if start.tiny || (start.loud_edges && near) {
                     return f32::INFINITY;
                 }
                 total += FILTERED;
-            } else if n < start.at + start.rise() || [start.stop, start.runs_out].iter().flatten().any(|f| n >= *f) {
+            } else if n < start.at + start.rise || [start.stop, start.runs_out].iter().flatten().any(|f| n >= *f) {
+                total += FADED;
+            }
+            if blending {
                 total += FADED;
             }
         }
@@ -256,15 +287,21 @@ impl Reference {
 
     /// The position that belongs to output frame `n`, while the deck plays.
     fn position_at(&self, going: Going, n: u64) -> f64 {
-        let Some(since) = going.since else { return going.from };
-        let full = since + frames_in(START_MS, self.rate);
+        let Some(path) = going.path.map(|index| &self.paths[index]) else { return going.from };
         // Rule 11: the starting point until the rise is over.
-        if n < full { going.from } else { place(going.from, full, n, self.file(), self.rate) }
+        if n < path.full { going.from } else { self.lap_place(path, n) }
+    }
+
+    /// The place of the next output frame. A jump that begins there already counts (rule 32).
+    fn place_now(&self) -> f64 {
+        let Some(going) = self.going else { return self.position };
+        let path = going.path.map(|index| &self.paths[index]).filter(|path| self.frame >= path.full);
+        path.and_then(|path| self.next_place(path, going.lap, self.frame))
+            .unwrap_or_else(|| self.position_at(going, self.frame))
     }
 
     fn position_now(&self) -> f64 {
-        let position = self.going.map_or(self.position, |going| self.position_at(going, self.frame));
-        self.len.map_or(position, |len| position.min(len as f64))
+        self.len.map_or(self.place_now(), |len| self.place_now().min(len as f64))
     }
 
     fn at_end(&self) -> bool {
@@ -280,24 +317,44 @@ impl Reference {
         if self.cue >= len {
             self.cue = 0;
         }
-        self.position = self.position.min(len as f64);
+        self.cut_loop(len);
+        if self.going.is_none() {
+            self.position = self.folded(self.position.min(len as f64));
+        }
         self.end();
     }
 
-    /// Rule 12: the deck pauses by itself when no frame is left.
+    /// Rule 12: the deck pauses by itself when no frame is left. Rule 36: not in a loop, which jumps instead.
     fn end(&mut self) {
-        let (Some(going), Some(len)) = (self.going, self.len) else { return };
-        let left = len as f64 - self.position_at(going, self.frame);
-        // Steps like 1, 2 or 1/2 are exact in binary numbers, so there is no last digit to get wrong.
-        let exact_step = (f64::from(self.file()) / f64::from(self.rate) * 1024.0).fract() == 0.0;
-        if left.abs() < HAIR && !(going.whole && exact_step) {
-            self.unsure = Some("the end falls exactly on an output frame, and the rates differ");
+        let (Some(going), Some(len), None) = (self.going, self.len, self.looping) else { return };
+        let left = len as f64 - self.place_now();
+        let path = going.path.map(|index| self.paths[index]);
+        if left.abs() < HAIR && path.is_some_and(|path| !path.exact_step()) {
+            self.doubt("the end falls exactly on an output frame, and the rates differ");
         }
         if left > 0.0 {
             return;
         }
+        // The way back after a late Exit can lead past the end (rule 29). The lap that played still falls to its end.
+        self.follow_laps();
+        let going = self.going.unwrap_or(going);
+        let mut cut = self.frame;
+        if let Some(index) = going.path
+            && let Some(blend) = self.blend_at(&self.paths[index], self.frame).copied()
+            && blend.until > self.frame
+        {
+            cut = blend.until;
+            // An Exit during a blend: the way back comes after it, and only then the lap that played falls.
+            if self.lap_place(&self.paths[index], cut) < len as f64 {
+                let back = going.lap.back.map(|(offset, left)| (offset, self.way_back_frames(&left)));
+                let (offset, frames) = back.unwrap_or((blend.old, blend.until - blend.at));
+                self.blends.push(Blend::new(cut, cut + frames, blend.new, offset, None));
+                self.paths[index].last = self.blends.len();
+                cut += frames;
+            }
+        }
         if let Some(start) = going.sounding.and_then(|i| self.history.get_mut(i)) {
-            start.cut = Some(self.frame);
+            start.cut = Some(cut);
         }
         self.going = None;
         self.state = State::Paused;
@@ -311,50 +368,85 @@ impl Reference {
             let Some(next) = self.waiting.pop_front() else { break };
             self.take_effect(next);
         }
+        // After an Exit, the lap to go back to may already be past the end.
+        self.end();
+        self.begin();
+        self.follow_laps();
         self.follow_decoder();
     }
 
-    /// Rule 24.
+    /// Rules 24 and 37: whether enough is decoded to play from here. In a loop, that is never more than the loop.
+    fn ready(&self, position: f64) -> bool {
+        let ahead = position + frames_in(AHEAD_MS, self.file()) as f64;
+        self.len.is_some() || ahead <= self.decoded as f64 || self.loop_is_ready()
+    }
+
+    /// Rule 24: a start that waits begins as soon as enough is decoded.
+    fn begin(&mut self) {
+        let Some(mut going) = self.going.filter(|going| going.path.is_none()) else { return };
+        if !self.ready(going.from) {
+            self.missing += 1;
+            return;
+        }
+        let blends = self.blends.len();
+        self.paths.push(Path {
+            track: self.tracks.len() - 1,
+            file: self.file(),
+            card: self.rate,
+            from: going.from,
+            full: self.frame + frames_in(START_MS, self.rate),
+            first: blends,
+            last: blends,
+        });
+        going.path = Some(self.paths.len() - 1);
+        going.sounding = Some(self.start(self.paths.len() - 1));
+        self.going = Some(going);
+    }
+
+    /// Rule 24, while the deck plays: the fall before a hole, and the sound that comes back.
     fn follow_decoder(&mut self) {
         let Some(mut going) = self.going else { return };
+        let Some(index) = going.path else { return };
         let now = self.frame;
-        let fall = frames_in(STOP_MS, self.rate);
         let silent = going.sounding.is_none_or(|i| self.history.get(i).is_some_and(|s| s.silent_from() <= now));
         if silent {
-            let position = self.position_at(going, now);
-            let ahead = frames_in(AHEAD_MS, self.file()) as f64;
-            if self.len.is_none() && self.decoded as f64 - position < ahead {
+            if self.looping.is_some() {
+                self.note(Event::HoleInLoop);
+            }
+            if self.ready(self.position_at(going, now)) {
+                // The position went on, so the sound comes back where it would have been without the hole.
+                going.sounding = Some(self.start(index));
+                self.back_alone(index);
+            } else {
                 going.sounding = None;
                 self.missing += 1;
-            } else if going.since.is_none() {
-                going.since = Some(now);
-                going.sounding = Some(self.start(now, going.from, going.whole));
-            } else {
-                // The position went on, so the sound comes back where it would have been without the hole.
-                let full = now + frames_in(START_MS, self.rate);
-                let from = self.position_at(going, full);
-                going.sounding = Some(self.start(now, from, going.whole && self.file() == self.rate));
             }
-        } else if let Some(start) = going.sounding.and_then(|i| self.history.get_mut(i))
-            && self.len.is_none()
+        } else if self.runs_out(&self.paths[index], going.lap, now + self.fall())
+            && let Some(start) = going.sounding.and_then(|i| self.history.get_mut(i))
             && start.runs_out.is_none()
-            && start.place(now + fall) >= self.decoded as f64
         {
             start.runs_out = Some(now);
         }
         self.going = Some(going);
     }
 
-    /// Rule 4: adds a start to the history, and says which one it is.
-    fn start(&mut self, at: u64, from: f64, whole: bool) -> usize {
+    /// Whether something that sounds at output frame `n` isn't decoded yet.
+    fn runs_out(&self, path: &Path, lap: Lap, n: u64) -> bool {
+        let missing = |offset: u64| path.straight(n) - offset as f64 >= self.decoded as f64;
+        // Rule 37: a loop that is decoded to its end jumps before anything is missing.
+        let newest = !self.loop_is_ready() && missing(lap.offset);
+        let [(old, share), _] = self.laps_at(path, n);
+        self.len.is_none() && (newest || (share > 0.0 && missing(old)))
+    }
+
+    /// Rule 4: adds a rise that begins now to the history, and says which one it is.
+    fn start(&mut self, path: usize) -> usize {
         let (loud_edges, tiny) = self.track().map_or((false, false), |loaded| edges(&loaded.track));
         self.history.push(Start {
-            track: self.tracks.len() - 1,
-            file: self.file(),
-            card: self.rate,
-            at,
-            from,
-            whole,
+            path,
+            at: self.frame,
+            rise: frames_in(START_MS, self.rate),
+            fall: self.fall(),
             stop: None,
             runs_out: None,
             cut: None,
@@ -365,22 +457,21 @@ impl Reference {
         self.history.len() - 1
     }
 
-    /// Plays from the position. The sound itself starts in [`Reference::follow_decoder`], in the same frame.
+    /// Plays from the position. The sound itself starts in [`Reference::begin`], in the same frame.
     fn go(&mut self, state: State) {
         self.state = state;
-        self.going = Some(Going { from: self.position, whole: true, since: None, sounding: None });
+        // Rule 33: the laps count from 0 again.
+        self.going = Some(Going::new(self.position));
         self.ended = None;
     }
 
     /// Rule 5: what plays now begins to fall, and the deck stands at `position`.
     fn stop(&mut self, position: f64) {
-        if let Some(start) = self.going.and_then(|going| going.sounding).and_then(|i| self.history.get_mut(i)) {
-            let now = self.frame;
-            let fall = frames_in(STOP_MS, self.rate);
-            if self.len.is_none() && start.runs_out.is_none() && start.place(now + 2 * fall) >= self.decoded as f64 {
-                self.unsure = Some("a stop just before the decoded part runs out");
-            }
-            start.stop = Some(now);
+        if let Some(going) = self.going
+            && let Some(sounding) = going.sounding
+        {
+            // The fall reads on, also past the end of a loop (rule 35: no jump begins any more).
+            self.history[sounding].stop = Some(self.frame);
         }
         self.going = None;
         self.ended = None;
@@ -390,9 +481,24 @@ impl Reference {
 
     /// Rule 10: the whole track frame that was heard at output frame `heard`.
     fn heard_place(&mut self, going: Going, heard: u64) -> f64 {
-        let place = self.position_at(going, heard);
+        // What is heard at the next output frame is what the status says of it.
+        let mut place = if heard < self.frame { self.position_at(going, heard) } else { self.place_now() };
+        // Rule 29: after an Exit that goes back, every press means the lap that it went back to.
+        if let Some(path) = going.path.map(|index| self.paths[index]).filter(|path| heard >= path.full)
+            && let Some(offset) = self.went_back(&going, &path, heard)
+            && !self.has(Planted::HeardInLeftLap)
+        {
+            self.note(Event::PressAfterWayBack);
+            place = path.straight(heard) - offset as f64;
+        }
+        if self.has(Planted::PauseInNewestLap)
+            && let Some(path) = going.path.map(|index| &self.paths[index])
+            && heard >= path.full
+        {
+            place = (path.straight(heard) - going.lap.offset as f64).max(0.0);
+        }
         if ((place - place.floor()) - 0.5).abs() < HAIR {
-            self.unsure = Some("a pause exactly between two track frames");
+            self.doubt("a pause exactly between two track frames");
         }
         // Rule 9: a paused position is a whole frame. It is never past the last one.
         self.len.map_or(place.round(), |len| place.round().min(len.saturating_sub(1) as f64))
@@ -411,6 +517,11 @@ impl Reference {
             Press::Play | Press::CueDown => {}
             Press::CueUp => self.cue_up(),
             Press::Quantize(on) => self.quantize = on,
+            // Rule 39: rule 22 holds for loops too.
+            Press::LoopIn if !deaf => self.loop_in(heard),
+            Press::LoopOut if !deaf => self.loop_out(heard),
+            Press::LoopExit if !deaf => self.loop_exit(heard),
+            Press::LoopIn | Press::LoopOut | Press::LoopExit => {}
         }
     }
 
@@ -424,6 +535,9 @@ impl Reference {
             // Rules 10 and 13.
             (State::Playing, Some(going)) => {
                 let position = self.heard_place(going, heard);
+                self.note_pause(heard);
+                // Rule 33.
+                let position = self.folded(position);
                 self.stop(position);
             }
             (State::Paused, _) if self.at_end() => {
@@ -436,6 +550,8 @@ impl Reference {
                     self.ended = None;
                 }
             }
+            // Rule 16: the track ended while Cue was held. Play does nothing, also after a Loop out there.
+            (State::Paused, _) if self.held => {}
             (State::Paused, _) => self.go(State::Playing),
             _ => {}
         }
@@ -443,14 +559,21 @@ impl Reference {
 
     fn cue_down(&mut self) {
         let cue = self.cue as f64;
+        // Rule 34: every way to the cue point goes through `go_to_cue`.
         match self.state {
             // Rule 20.
             State::Empty | State::Previewing => return,
             // Rule 15.
-            State::Playing => self.stop(cue),
+            State::Playing => {
+                if self.blending() {
+                    self.note(Event::CueDuringBlend);
+                }
+                let cue = self.go_to_cue();
+                self.stop(cue);
+            }
             // Rule 19 comes before 16 and 17.
             State::Paused if self.at_end() => {
-                self.position = cue;
+                self.position = self.go_to_cue();
                 self.ended = None;
             }
             // Rules 9 and 16.
@@ -465,11 +588,31 @@ impl Reference {
                 let beat = beats.and_then(|beats| beats.nearest(self.position, self.len));
                 let last = self.len.map_or(u64::MAX, |len| len.saturating_sub(1));
                 self.cue = (beat.unwrap_or(self.position).round() as u64).min(last);
-                self.position = self.cue as f64;
+                // Rule 34: inside a loop, the beat that ends it is its start.
+                if let Some(on) = self.looping.filter(|on| on.has(self.position))
+                    && !self.has(Planted::CueTakesTheEnd)
+                {
+                    let track_end = self.nearest_is_the_track_end();
+                    if track_end || (beat.is_some() && !on.keeps(self.cue)) {
+                        self.note(if track_end { Event::CueOnTheTrackEnd } else { Event::CueOnTheEnd });
+                        self.cue = on.shape.start;
+                    }
+                }
+                self.position = self.go_to_cue();
             }
         }
         // A new press takes the place of an older one that was still held.
         self.held = false;
+    }
+
+    /// Rule 34: whether the nearest beat is one at the end of the track, up to one frame after it. Rule 18 doesn't count
+    /// that one.
+    fn nearest_is_the_track_end(&self) -> bool {
+        let (Some(loaded), Some(len), true) = (self.track(), self.len, self.quantize) else { return false };
+        let all = loaded.beats.places();
+        let beats = &all[..all.partition_point(|beat| *beat <= len as f64 + 1.0)];
+        // A beat less than a thousandth of a frame before the end is at the end.
+        nearest(beats, self.position).is_some_and(|beat| beat > len as f64 - SAME)
     }
 
     /// Rules 16 and 20.
@@ -478,7 +621,8 @@ impl Reference {
             return;
         }
         self.held = false;
-        self.stop(self.cue as f64);
+        let cue = self.go_to_cue();
+        self.stop(cue);
     }
 
     /// Rule 21.
@@ -489,6 +633,14 @@ impl Reference {
         }
         if self.plays() {
             self.stop(0.0);
+        }
+        if self.looping.is_some() {
+            self.note(Event::LoadDuringLoop);
+        }
+        // Rule 39.
+        if !self.has(Planted::LoadKeepsLoop) {
+            self.looping = None;
+            self.mark = None;
         }
         self.tracks.push(Some(loaded));
         self.state = State::Paused;
@@ -540,6 +692,8 @@ impl Deck for Reference {
             position: self.position_now(),
             cue: self.cue,
             quantize: self.quantize,
+            mark: self.mark.map(|mark| mark.start),
+            looping: self.looping.map(|on| on.shape),
             missing: self.missing,
         }
     }
@@ -548,13 +702,20 @@ impl Deck for Reference {
     fn take_back(&mut self) -> Option<Loaded> {
         let old = self.tracks.len().saturating_sub(1);
         for (i, slot) in self.tracks.iter_mut().enumerate().take(old) {
-            let sounds = self.history.iter().any(|s| s.track == i && s.silent_from() > self.frame);
+            let sounds = self.history.iter().any(|s| self.paths[s.path].track == i && s.silent_from() > self.frame);
             if slot.is_some() && !sounds {
                 self.returned += 1;
                 return slot.take();
             }
         }
         None
+    }
+
+    /// Rule 31.
+    fn set_loop_blend(&mut self, ms: f64) {
+        if !ms.is_nan() && !self.has(Planted::BlendStays) {
+            self.loop_blend = ms.clamp(LOOP_SHORT_MS, LOOP_LONG_MS);
+        }
     }
 
     /// Rule 26.
@@ -564,9 +725,23 @@ impl Deck for Reference {
             self.take_effect(next);
         }
         self.last_at = self.last_at.min(self.frame);
+        // Rule 38: from the lap that a way back leads to, also when it still waits.
+        let back = self.going.and_then(|going| {
+            let path = going.path.map(|index| self.paths[index]).filter(|path| self.frame >= path.full)?;
+            Some(path.straight(self.frame) - going.lap.back?.0 as f64)
+        });
+        if back.is_some() {
+            self.note(Event::CardDuringWayBack);
+        }
+        let back = back.filter(|_| !self.has(Planted::CardForgetsWayBack));
         // To the nearest whole frame, and never past the last one.
-        let position = self.position_now().round();
+        let position = back.unwrap_or(self.position_now()).round();
         let position = self.len.map_or(position, |len| position.min(len.saturating_sub(1) as f64));
+        // Rule 38: the laps count from 0 again, from a place inside the loop.
+        let position = self.folded(position);
+        if self.looping.is_some() && self.going.is_some() {
+            self.note(if self.blending() { Event::CardDuringBlend } else { Event::CardDuringLoop });
+        }
         for start in &mut self.history {
             start.cut = Some(start.cut.map_or(self.frame, |cut| cut.min(self.frame)));
         }
@@ -575,78 +750,7 @@ impl Deck for Reference {
         self.down = rise(frames_in(STOP_MS, self.rate) as usize);
         self.heard_from = self.frame;
         if self.going.is_some() {
-            self.going = Some(Going { from: position, whole: true, since: None, sounding: None });
+            self.going = Some(Going::new(position));
         }
     }
-}
-
-/// One frame of a track at any place, in 64-bit numbers.
-fn read(track: &Track, start: &Start, place: f64) -> [f64; 2] {
-    // Rule 8: silence before the first frame and after the last one.
-    if place < 0.0 || track.len().is_some_and(|len| place >= len as f64) {
-        return [0.0; 2];
-    }
-    if start.exact_copy() {
-        let mut one = [SILENCE];
-        track.read(place as i64, &mut one);
-        return one[0].map(f64::from);
-    }
-    // When the card is slower than the file, notes that the card can't play must go, or they come out as false ones.
-    let cutoff = (f64::from(start.card) / f64::from(start.file)).min(1.0);
-    let half = (FILTER / cutoff).min(TAPS as f64 / 2.0);
-    let first = (place - half).ceil();
-    let mut taps = [SILENCE; TAPS];
-    let count = ((place + half).floor() - first) as usize + 1;
-    let taps = &mut taps[..count.min(TAPS)];
-    track.read(first as i64, taps);
-
-    // Each frame weighs sinc(cutoff * distance) times a Blackman-Harris window. The two turns advance by a fixed angle
-    // from one frame to the next, so their sines are turned on instead of calculated again.
-    let mut wave = Turning::new(PI * cutoff * (first - place), PI * cutoff);
-    let mut window = Turning::new(PI * (first - place) / half, PI / half);
-    let (mut sum, mut weights) = ([0.0; 2], 0.0);
-    for (i, frame) in taps.iter().enumerate() {
-        let x = PI * cutoff * (first + i as f64 - place);
-        let sinc = if x.abs() < 1e-9 { 1.0 } else { wave.sin / x };
-        let c = window.cos;
-        let (c2, c3) = (2.0 * c * c - 1.0, 4.0 * c * c * c - 3.0 * c);
-        let weight = sinc * (0.35875 + 0.48829 * c + 0.14128 * c2 + 0.01168 * c3);
-        sum[0] += weight * f64::from(frame[0]);
-        sum[1] += weight * f64::from(frame[1]);
-        weights += weight;
-        wave.step();
-        window.step();
-    }
-    sum.map(|side| side / weights)
-}
-
-/// The sine and cosine of an angle that grows by the same step each time.
-struct Turning {
-    sin: f64,
-    cos: f64,
-    step_sin: f64,
-    step_cos: f64,
-}
-
-impl Turning {
-    fn new(angle: f64, step: f64) -> Turning {
-        Turning { sin: angle.sin(), cos: angle.cos(), step_sin: step.sin(), step_cos: step.cos() }
-    }
-
-    fn step(&mut self) {
-        let sin = self.sin * self.step_cos + self.cos * self.step_sin;
-        self.cos = self.cos * self.step_cos - self.sin * self.step_sin;
-        self.sin = sin;
-    }
-}
-
-/// Whether a track starts or stops loudly, and whether it is too short to judge a filter on.
-fn edges(track: &Track) -> (bool, bool) {
-    let mut ends = [SILENCE; 2];
-    track.read(0, &mut ends[..1]);
-    if let Some(len) = track.len() {
-        track.read(len as i64 - 1, &mut ends[1..]);
-    }
-    let loud = ends.iter().flatten().any(|n| n.abs() > 1e-3);
-    (loud, track.len().is_some_and(|len| len < 2000))
 }

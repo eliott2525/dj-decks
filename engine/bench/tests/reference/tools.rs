@@ -1,9 +1,10 @@
 //! What the `play_` tests share: scripts, tracks, and a way to run each test on both decks.
 
 use super::Reference;
-use deck_bench::run::{Blocks, Recording, Script, run};
+use deck_bench::run::{Blocks, Recording, Script, run, run_with};
 use deck_bench::tracks;
-use deck_core::{Beats, Deck, Engine, Frame, Loaded, Press, SILENCE, Stamped, State, Status, Track, TrackWriter, rise};
+use deck_core::{Beats, Deck, Engine, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, SILENCE, Stamped};
+use deck_core::{State, Status, Track, TrackWriter, blend, blend_at, rise};
 use std::sync::Arc;
 
 /// Makes a new deck for a sound card with this rate.
@@ -76,6 +77,53 @@ pub fn play(make: Make, script: &Script) -> Recording {
 
 pub fn play_at(make: Make, rate: u32, script: &Script) -> Recording {
     run(&mut *make(rate), script, &Blocks::Same(1))
+}
+
+/// The same, with a new length for the blend (rule 31) before each of these output frames.
+pub fn play_with_blends(make: Make, script: &Script, lengths: &[(u64, f64)]) -> Recording {
+    let mut deck = make(R);
+    run_with(&mut BlendLengths { deck: &mut *deck, lengths }, script, &Blocks::Same(1), &mut |_| {})
+}
+
+/// A deck whose blend gets a new length just before some output frames, in their order. Blocks are cut there.
+pub struct BlendLengths<'a> {
+    pub deck: &'a mut dyn Deck,
+    pub lengths: &'a [(u64, f64)],
+}
+
+impl Deck for BlendLengths<'_> {
+    fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        self.deck.press(press)
+    }
+
+    fn render(&mut self, mut out: &mut [Frame]) {
+        while let Some(((at, ms), rest)) = self.lengths.split_first() {
+            let before = at.saturating_sub(self.deck.status().frame);
+            if before >= out.len() as u64 {
+                break;
+            }
+            if before > 0 {
+                let (first, last) = out.split_at_mut(before as usize);
+                self.deck.render(first);
+                out = last;
+            }
+            self.deck.set_loop_blend(*ms);
+            self.lengths = rest;
+        }
+        self.deck.render(out);
+    }
+
+    fn status(&self) -> Status {
+        self.deck.status()
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        self.deck.take_back()
+    }
+
+    fn set_rate(&mut self, rate: u32) {
+        self.deck.set_rate(rate);
+    }
 }
 
 /// Where the deck stood just before output frame `n`, in a recording made one frame at a time.
@@ -209,4 +257,140 @@ pub fn soft_low_notes(rate: u32, frames: usize, skip: usize) -> Vec<Frame> {
         }
     }
     notes
+}
+
+/// Rule 31: how many output frames a blend lasts, in a loop that lasts `length` output frames.
+pub fn blend_frames(rate: u32, length: f64) -> u64 {
+    (LOOP_MS * f64::from(rate) / 1000.0).min(length / 2.0).floor() as u64
+}
+
+/// Rules 29 and 31: the shortest blend, in output frames at the rate [`R`].
+pub fn short() -> u64 {
+    (LOOP_SHORT_MS * f64::from(R) / 1000.0).floor() as u64
+}
+
+/// A deck at the rate [`R`] that is paused at `start`, with a loop from `start` to `end` that is on. It is silent from
+/// output frame `end + 1000` on, and Play there makes `start` sound at `end + 1088`.
+///
+/// Track frame `p` sounds at output frame `p + 88` at first. Loop out comes on the paused deck, so there is no late jump.
+pub fn loop_set(start: u64, end: u64, load: Press) -> Script {
+    Script::new(end + 1000)
+        .press(0, load)
+        .press(0, Press::Play)
+        .press(start + S, Press::LoopIn)
+        .press(end + S, Press::Play)
+        .press(end + S, Press::LoopOut)
+}
+
+/// The same deck, playing the loop. Returns the output frame where `start` sounds for the first time too.
+pub fn loop_playing(start: u64, end: u64, load: Press, more: u64) -> (Script, u64) {
+    (longer(loop_set(start, end, load), more).press(end + 1000, Press::Play), end + 1000 + S)
+}
+
+/// A frame of a track, and silence outside it (rules 8 and 36).
+pub fn frame_of(track: &[Frame], place: i64) -> Frame {
+    usize::try_from(place).ok().and_then(|place| track.get(place)).copied().unwrap_or(SILENCE)
+}
+
+/// Rule 31: from output frame `at`, the lap that is at track frame `old` goes on and falls, and the one at `new` rises.
+/// Both are multiplied by `volume`, which is given the number of frames since `at`.
+#[track_caller]
+pub fn blends_with(
+    sound: &[Frame],
+    at: u64,
+    frames: u64,
+    track: &[Frame],
+    old: i64,
+    new: i64,
+    volume: impl Fn(u64) -> f64,
+) {
+    for (i, [down, up]) in (0..).zip(blend(frames as usize)) {
+        let both = plus(
+            times(frame_of(track, old + i), f64::from(down) * volume(i as u64)),
+            times(frame_of(track, new + i), f64::from(up) * volume(i as u64)),
+        );
+        let n = at + i as u64;
+        close(sound[n as usize], both, 3e-6, n);
+    }
+}
+
+#[track_caller]
+pub fn blends(sound: &[Frame], at: u64, frames: u64, track: &[Frame], old: u64, new: i64) {
+    blends_with(sound, at, frames, track, old as i64, new, |_| 1.0);
+}
+
+/// Rule 29: from output frame `at`, the lap at track frame `old` blends into the one at `new`, for `frames` frames. At
+/// output frame `exit`, an Exit turns that back. All of it is multiplied by `volume`, which is given the output frame.
+/// Returns the first output frame where only the old lap sounds.
+#[track_caller]
+pub fn turns_back(
+    sound: &[Frame],
+    (at, frames): (u64, u64),
+    exit: u64,
+    track: &[Frame],
+    (old, new): (i64, i64),
+    volume: impl Fn(u64) -> f64,
+) -> u64 {
+    let until = (at + frames).max(exit + short());
+    for n in at..until {
+        let i = (n - at) as i64;
+        let rises = f64::from(blend_at(i as usize, frames as usize)[1]);
+        let stays = if n < exit { 1.0 } else { f64::from(blend_at((n - exit) as usize, (until - exit) as usize)[0]) };
+        let share = rises * stays;
+        let both = plus(
+            times(frame_of(track, old + i), (1.0 - share) * volume(n)),
+            times(frame_of(track, new + i), share * volume(n)),
+        );
+        close(sound[n as usize], both, 3e-6, n);
+    }
+    until
+}
+
+/// A loop from `start` that jumps in time. Lap 0 has `start` at output frame `zero`, and lap `k` begins `behind[k - 1]`
+/// frames later. Checks every frame up to the blend at the end of the last lap.
+#[track_caller]
+pub fn laps_are(sound: &[Frame], zero: u64, track: &[Frame], start: u64, behind: &[u64], frames: u64) {
+    let mut from = 0;
+    for next in behind {
+        let length = next - from;
+        plays_exactly(sound, zero + from, track, start, length - frames);
+        let old = start + length - frames;
+        blends(sound, zero + next - frames, frames, track, old, start as i64 - frames as i64);
+        from = *next;
+    }
+}
+
+/// The loop that is on just before output frame `n`: its start and its length.
+#[track_caller]
+pub fn loop_is(recording: &Recording, n: u64, start: u64, length: f64) {
+    let status = before(recording, n);
+    let Some(Loop { start: got, length: long }) = status.looping else {
+        panic!("no loop is on just before output frame {n}: {status:?}")
+    };
+    assert!(got == start && (long - length).abs() < 1e-6, "the loop is {status:?} and not {start} + {length}");
+    assert_eq!(status.mark, None, "a start is still marked while a loop is on");
+}
+
+/// No loop is on just before output frame `n`, and this is the marked start.
+#[track_caller]
+pub fn no_loop(recording: &Recording, n: u64, mark: Option<u64>) {
+    let status = before(recording, n);
+    assert_eq!((status.looping, status.mark), (None, mark), "just before output frame {n}");
+}
+
+/// Plays `script` one frame at a time on a track that is decoded in `steps`, as in [`Feed::new`]. The track is loaded at
+/// output frame 0, before the other presses.
+pub fn play_fed(
+    make: Make,
+    track: &[Frame],
+    beats: &[f64],
+    steps: &[(u64, usize)],
+    ends: bool,
+    script: Script,
+) -> Recording {
+    let (mut feed, shared) = Feed::new(R, track.to_vec(), steps, ends);
+    let mut whole = Script::new(script.frames).press(0, load_track(shared, Beats::new(beats.iter().copied())));
+    whole.presses.extend(script.presses);
+    whole.rates = script.rates;
+    run_with(&mut *make(R), &whole, &Blocks::Same(1), &mut |frame| feed.before(frame))
 }

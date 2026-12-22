@@ -2,11 +2,12 @@
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
 use crate::buttons::{Buttons, Key};
-use deck_core::{Beats, Frame, MAX_FRAMES, Press, START_MS, Track};
+use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, State, Track};
 use deck_decode::{Outcome, Problem};
-use deck_live::{Nanos, Report};
+use deck_live::{LateEvent, LateKind, Nanos, Report};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Target block size requested from the sound card, in frames.
 pub const TARGET_BLOCK_FRAMES: u32 = 128;
@@ -377,12 +378,123 @@ impl Rect2 {
     }
 }
 
+/// Computes how many beats a loop spans against `beats` (supporting steady grids and live-drum lists).
+/// Returns `None` when there are fewer than two beats.
+pub fn loop_length_beats(on: Loop, beats: &Beats) -> Option<f64> {
+    let places = beats.places();
+    if places.len() < 2 || !on.length.is_finite() || on.length <= 0.0 {
+        return None;
+    }
+    let idx_at = |pos: f64| -> f64 {
+        let n = places.len();
+        if pos <= places[0] {
+            let gap = places[1] - places[0];
+            if gap > 0.0 { (pos - places[0]) / gap } else { 0.0 }
+        } else if pos >= places[n - 1] {
+            let gap = places[n - 1] - places[n - 2];
+            if gap > 0.0 { (n - 1) as f64 + (pos - places[n - 1]) / gap } else { (n - 1) as f64 }
+        } else {
+            let hi = places.partition_point(|&b| b < pos).clamp(1, n - 1);
+            let lo = hi - 1;
+            let gap = places[hi] - places[lo];
+            if gap > 0.0 { lo as f64 + (pos - places[lo]) / gap } else { lo as f64 }
+        }
+    };
+    let span = idx_at(on.end()) - idx_at(on.start as f64);
+    (span.is_finite() && span >= 0.0).then_some(span)
+}
+
+/// Formats the loop status line shown in the window: length in beats and in milliseconds when a loop is on,
+/// marked start when waiting for Loop out, or "Loop: off".
+pub fn format_loop_info(mark: Option<u64>, looping: Option<Loop>, rate: u32, beats: &Beats) -> String {
+    let rate_f = f64::from(rate.max(1));
+    if let Some(on) = looping {
+        let ms = on.length * 1000.0 / rate_f;
+        let beats_part = match loop_length_beats(on, beats) {
+            Some(b) if (b - b.round()).abs() < 0.005 => {
+                let whole = b.round() as i64;
+                if whole == 1 { "1 beat".to_string() } else { format!("{whole} beats") }
+            }
+            Some(b) => format!("{b:.2} beats"),
+            None => "no beats".to_string(),
+        };
+        format!("Loop: {beats_part} ({ms:.1} ms)")
+    } else if let Some(start) = mark {
+        let start_secs = start as f64 / rate_f;
+        format!("Loop in: {} (press O for Loop out)", format_time(start_secs))
+    } else {
+        "Loop: off".to_string()
+    }
+}
+
+/// Minimum pixel distance between loop start and end lines for `IN` and `OUT` labels to sit inside the loop.
+const LOOP_LABELS_MIN_GAP_PX: f32 = 48.0;
+
+/// Returns true when a loop is too narrow on screen for `IN` and `OUT` to sit inside, so `IN` must go left of its
+/// line and `OUT` right of its line.
+pub fn loop_labels_outside(x_start: f32, x_end: f32) -> bool {
+    (x_end - x_start) < LOOP_LABELS_MIN_GAP_PX
+}
+
+/// Capacity (in callback slots) reserved before `--probe-silence` starts so long runs do not drop late blocks.
+pub fn silence_probe_capacity(secs: f64, rate: u32, block_frames: Option<u32>) -> usize {
+    let secs = if secs.is_finite() && secs > 0.0 { secs } else { 1.0 };
+    let rate = f64::from(rate.max(1));
+    let block = f64::from(block_frames.unwrap_or(64).clamp(16, 128));
+    let expected = (secs * rate / block * 2.0).ceil();
+    let slots = if expected.is_finite() && expected >= 0.0 { expected as usize } else { 4096 };
+    slots.saturating_add(4096).clamp(4096, 16_777_216)
+}
+
+/// Keeps newly saved beats apart from the beats currently inside the engine until the deck stands still and loads them.
+#[derive(Debug, Default)]
+pub struct PendingBeats {
+    waiting_pause: Option<Arc<Beats>>,
+    waiting_load: Option<(u64, Arc<Beats>)>,
+}
+
+impl PendingBeats {
+    pub fn clear(&mut self) {
+        self.waiting_pause = None;
+        self.waiting_load = None;
+    }
+
+    pub fn queue_for_pause(&mut self, beats: Arc<Beats>) {
+        self.waiting_pause = Some(beats);
+    }
+
+    pub fn mark_sent(&mut self, target_track: u64, beats: Arc<Beats>) {
+        self.waiting_pause = None;
+        self.waiting_load = Some((target_track, beats));
+    }
+
+    /// Takes beats waiting for pause once the deck stands still.
+    pub fn take_ready_for_pause(&mut self, state: State) -> Option<Arc<Beats>> {
+        if state == State::Paused { self.waiting_pause.take() } else { None }
+    }
+
+    /// Takes beats already sent via `Press::Load` once the engine reports that track (or when audio is stopped).
+    pub fn take_loaded(&mut self, report_track: u64, audio_running: bool) -> Option<Arc<Beats>> {
+        let ready = self.waiting_load.as_ref().is_some_and(|(target, _)| !audio_running || report_track >= *target);
+        if ready { self.waiting_load.take().map(|(_, beats)| beats) } else { None }
+    }
+
+    /// Takes the newest saved beats when audio rebinds paused at 00:00.000.
+    pub fn take_latest(&mut self) -> Option<Arc<Beats>> {
+        let paused = self.waiting_pause.take();
+        let sent = self.waiting_load.take().map(|(_, b)| b);
+        paused.or(sent)
+    }
+}
+
 /// On-screen transport buttons that act immediately on mouse press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseTarget {
     Play,
     Cue,
     Quantize,
+    LoopIn,
+    LoopOut,
 }
 
 /// Screen bounds of the transport buttons from the last draw pass.
@@ -391,6 +503,8 @@ pub struct ButtonRects {
     pub play: Option<Rect2>,
     pub cue: Option<Rect2>,
     pub quantize: Option<Rect2>,
+    pub loop_in: Option<Rect2>,
+    pub loop_out: Option<Rect2>,
 }
 
 impl ButtonRects {
@@ -401,6 +515,10 @@ impl ButtonRects {
             Some(MouseTarget::Cue)
         } else if self.quantize.is_some_and(|r| r.contains(x, y)) {
             Some(MouseTarget::Quantize)
+        } else if self.loop_in.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::LoopIn)
+        } else if self.loop_out.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::LoopOut)
         } else {
             None
         }
@@ -437,6 +555,11 @@ impl<P: Copy + Eq> DeckInput<P> {
         self.keys.quantize()
     }
 
+    /// See [`Buttons::loop_blend`].
+    pub fn loop_blend(&self) -> u32 {
+        self.keys.loop_blend()
+    }
+
     /// Processes a physical keyboard event immediately. Returns `(consumed, Option<Press>)`.
     pub fn handle_key(
         &mut self,
@@ -446,13 +569,31 @@ impl<P: Copy + Eq> DeckInput<P> {
         is_repeat: bool,
         allow_press: bool,
     ) -> (bool, Option<Press>) {
-        let (consumed, raw) = self.keys.handle_with_repeat(physical, mapped, is_down, is_repeat, allow_press);
+        self.handle_key_with_report(physical, mapped, is_down, is_repeat, allow_press, &Report::default())
+    }
+
+    /// Processes a physical keyboard event using `report` to resolve O into Loop out or Exit.
+    pub fn handle_key_with_report(
+        &mut self,
+        physical: P,
+        mapped: Option<Key>,
+        is_down: bool,
+        is_repeat: bool,
+        allow_press: bool,
+        report: &Report,
+    ) -> (bool, Option<Press>) {
+        let (consumed, raw) = self.keys.handle_with_report(physical, mapped, is_down, is_repeat, allow_press, report);
         (consumed, raw.and_then(|press| self.join_key_cue(press)))
     }
 
     /// Processes a logical key event (used by `--smoke` through the same state machine).
     pub fn handle_logical_key(&mut self, key: Key, is_down: bool) -> Option<Press> {
-        let raw = self.keys.handle_logical(key, is_down);
+        self.handle_logical_key_with_report(key, is_down, &Report::default())
+    }
+
+    /// Processes a logical key event using `report` to resolve O into Loop out or Exit.
+    pub fn handle_logical_key_with_report(&mut self, key: Key, is_down: bool, report: &Report) -> Option<Press> {
+        let raw = self.keys.handle_logical_with_report(key, is_down, report);
         raw.and_then(|press| self.join_key_cue(press))
     }
 
@@ -469,6 +610,16 @@ impl<P: Copy + Eq> DeckInput<P> {
     /// Processes an immediate left-mouse down or up event from winit.
     /// Returns the press to send right now, if any.
     pub fn handle_left_mouse(&mut self, is_down: bool, target: Option<MouseTarget>) -> Option<Press> {
+        self.handle_left_mouse_with_report(is_down, target, &Report::default())
+    }
+
+    /// Processes an immediate left-mouse down or up event, using `report` for the Loop out / Exit button.
+    pub fn handle_left_mouse_with_report(
+        &mut self,
+        is_down: bool,
+        target: Option<MouseTarget>,
+        report: &Report,
+    ) -> Option<Press> {
         if is_down {
             match target {
                 Some(MouseTarget::Play) => Some(Press::Play),
@@ -478,6 +629,8 @@ impl<P: Copy + Eq> DeckInput<P> {
                     self.mouse_cue_down = true;
                     if was_held { None } else { Some(Press::CueDown) }
                 }
+                Some(MouseTarget::LoopIn) => Some(Press::LoopIn),
+                Some(MouseTarget::LoopOut) => Some(self.keys.loop_out_or_exit(report)),
                 None => None,
             }
         } else {
@@ -525,6 +678,10 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
         self.buttons.quantize()
     }
 
+    pub fn loop_blend(&self) -> u32 {
+        self.buttons.loop_blend()
+    }
+
     /// Processes a physical key event without OS repeat metadata (equivalent to `is_repeat = false`).
     pub fn handle(
         &mut self,
@@ -549,6 +706,19 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
         is_repeat: bool,
         allow_press: bool,
     ) -> (bool, Option<Press>) {
+        self.handle_with_report(physical, mapped_key, is_down, is_repeat, allow_press, &Report::default())
+    }
+
+    /// Same as [`Self::handle_with_repeat`], passing `report` so [`Key::O`] resolves to Loop out or Exit.
+    pub fn handle_with_report(
+        &mut self,
+        physical: P,
+        mapped_key: Option<Key>,
+        is_down: bool,
+        is_repeat: bool,
+        allow_press: bool,
+        report: &Report,
+    ) -> (bool, Option<Press>) {
         if is_down {
             if is_repeat {
                 let consumed = self.held.iter().any(|(p, _)| *p == physical) || (allow_press && mapped_key.is_some());
@@ -563,7 +733,7 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
             if !self.held.iter().any(|(p, _)| *p == physical) {
                 self.held.push((physical, key));
             }
-            return (true, self.buttons.down(key));
+            return (true, self.buttons.down_for(key, report));
         }
 
         if let Some(pos) = self.held.iter().position(|(p, _)| *p == physical) {
@@ -576,7 +746,12 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
 
     /// Direct logical key injection (used by `--smoke` through the same `Buttons` path).
     pub fn handle_logical(&mut self, key: Key, is_down: bool) -> Option<Press> {
-        if is_down { self.buttons.down(key) } else { self.buttons.up(key) }
+        self.handle_logical_with_report(key, is_down, &Report::default())
+    }
+
+    /// Direct logical key injection using `report` to resolve [`Key::O`].
+    pub fn handle_logical_with_report(&mut self, key: Key, is_down: bool, report: &Report) -> Option<Press> {
+        if is_down { self.buttons.down_for(key, report) } else { self.buttons.up(key) }
     }
 
     /// Releases all held keys on focus loss or when entering a text field.
@@ -587,6 +762,11 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
 
     pub fn toggle_quantize(&mut self) -> Press {
         self.buttons.toggle_quantize()
+    }
+
+    /// Resolves Loop out vs Exit for the on-screen button, sharing the same wait lock as key `O`.
+    pub fn loop_out_or_exit(&mut self, report: &Report) -> Press {
+        self.buttons.loop_out_or_exit_for(report)
     }
 }
 
@@ -625,12 +805,117 @@ pub fn smoke_track(rate: u32) -> (Arc<Track>, BeatsFile) {
     (Track::from_frames(rate, &frames), beats)
 }
 
+/// Maximum overload timestamps kept for the startup timeline.
+pub const OVERLOAD_LOG_CAP: usize = 256;
+
+/// Lock-free record of macOS audio overload (`Xrun`) timestamps, safe to write from the audio error callback.
+#[derive(Debug)]
+pub struct OverloadLog {
+    count: AtomicU64,
+    times: [AtomicU64; OVERLOAD_LOG_CAP],
+}
+
+impl Default for OverloadLog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OverloadLog {
+    pub fn new() -> Self {
+        Self { count: AtomicU64::new(0), times: [const { AtomicU64::new(0) }; OVERLOAD_LOG_CAP] }
+    }
+
+    /// Records one overload at `when` without locking or allocating.
+    pub fn record(&self, when: Nanos) {
+        let idx = self.count.fetch_add(1, Ordering::Relaxed) as usize;
+        if let Some(slot) = self.times.get(idx) {
+            slot.store(when, Ordering::Release);
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
+    }
+
+    /// Reads the recorded overload timestamps on the main thread.
+    pub fn timestamps(&self) -> Vec<Nanos> {
+        let n = (self.count.load(Ordering::Acquire) as usize).min(OVERLOAD_LOG_CAP);
+        let mut out = Vec::with_capacity(n);
+        for slot in &self.times[..n] {
+            let t = slot.load(Ordering::Acquire);
+            if t > 0 {
+                out.push(t);
+            }
+        }
+        out
+    }
+}
+
+/// Records program milestones and late-block events to compare them against Mac overloads.
+#[derive(Debug, Clone)]
+pub struct Timeline {
+    origin: Nanos,
+    marks: Vec<(Nanos, String)>,
+    late_events: Vec<LateEvent>,
+}
+
+impl Timeline {
+    pub fn new(origin: Nanos) -> Self {
+        Self { origin, marks: vec![(origin, "program start".into())], late_events: Vec::new() }
+    }
+
+    pub fn mark(&mut self, when: Nanos, label: impl Into<String>) {
+        self.marks.push((when, label.into()));
+    }
+
+    pub fn extend_late(&mut self, events: &[LateEvent]) {
+        self.late_events.extend_from_slice(events);
+    }
+
+    /// Formats milestones, late blocks, and overloads in chronological order, in ms from `origin`.
+    pub fn format(&self, overloads: &[Nanos]) -> String {
+        let mut entries: Vec<(Nanos, u8, String)> = Vec::new();
+        for (when, label) in &self.marks {
+            entries.push((*when, 0, label.clone()));
+        }
+        for ev in &self.late_events {
+            let kind = match ev.kind {
+                LateKind::TookTooLong => "took-too-long",
+                LateKind::ReadyTooLate => "ready-too-late",
+                LateKind::LeftOut => "left-out",
+            };
+            let took_ms = ev.took_ns as f64 / 1_000_000.0;
+            entries.push((
+                ev.when,
+                1,
+                format!("LATE {kind} x{} (took {took_ms:.2} ms, {} frames)", ev.count, ev.frames),
+            ));
+        }
+        for (idx, &when) in overloads.iter().enumerate() {
+            entries.push((when, 2, format!("MAC OVERLOAD #{}", idx + 1)));
+        }
+        entries.sort_by_key(|(when, order, _)| (*when, *order));
+
+        let mut lines = Vec::with_capacity(entries.len() + 1);
+        lines.push("timeline (ms from program start):".to_string());
+        for (when, _, text) in entries {
+            let rel_ms = (i128::from(when) - i128::from(self.origin)) as f64 / 1_000_000.0;
+            lines.push(format!("  {rel_ms:+8.1} ms  {text}"));
+        }
+        lines.join("\n")
+    }
+}
+
 /// Command-line arguments for the test window.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct StartupArgs {
     pub initial_track: Option<PathBuf>,
     pub smoke_dir: Option<PathBuf>,
     pub clock_check: bool,
+    pub probe_silence_secs: Option<f64>,
+    pub probe_audio_secs: Option<f64>,
+    pub skip_clock_probe: bool,
 }
 
 /// Parses command-line arguments after the program name.
@@ -652,6 +937,16 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<StartupArgs,
             out.smoke_dir = Some(PathBuf::from(folder));
         } else if arg == "--clock-check" {
             out.clock_check = true;
+        } else if arg == "--probe-silence" {
+            let raw = iter.next().ok_or_else(|| "missing seconds after --probe-silence".to_string())?;
+            let secs = parse_probe_secs(&raw, "--probe-silence")?;
+            out.probe_silence_secs = Some(secs);
+        } else if arg == "--probe-audio" {
+            let raw = iter.next().ok_or_else(|| "missing seconds after --probe-audio".to_string())?;
+            let secs = parse_probe_secs(&raw, "--probe-audio")?;
+            out.probe_audio_secs = Some(secs);
+        } else if arg == "--skip-clock-probe" {
+            out.skip_clock_probe = true;
         } else if arg.starts_with('-') {
             return Err(format!("unknown option '{arg}'"));
         } else if out.initial_track.is_none() {
@@ -661,6 +956,14 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<StartupArgs,
         }
     }
     Ok(out)
+}
+
+fn parse_probe_secs(raw: &str, flag: &str) -> Result<f64, String> {
+    let secs: f64 = raw.parse().map_err(|_| format!("invalid seconds '{raw}' after {flag}"))?;
+    if !secs.is_finite() || secs <= 0.0 || secs > 600.0 {
+        return Err(format!("seconds after {flag} must be between 0 and 600"));
+    }
+    Ok(secs)
 }
 
 #[cfg(test)]
@@ -833,10 +1136,14 @@ mod tests {
             play: Some(Rect2 { min_x: 10.0, min_y: 20.0, max_x: 110.0, max_y: 56.0 }),
             cue: Some(Rect2 { min_x: 120.0, min_y: 20.0, max_x: 220.0, max_y: 56.0 }),
             quantize: Some(Rect2 { min_x: 230.0, min_y: 20.0, max_x: 350.0, max_y: 56.0 }),
+            loop_in: Some(Rect2 { min_x: 360.0, min_y: 20.0, max_x: 460.0, max_y: 56.0 }),
+            loop_out: Some(Rect2 { min_x: 470.0, min_y: 20.0, max_x: 590.0, max_y: 56.0 }),
         };
         assert_eq!(rects.hit_test(60.0, 38.0), Some(MouseTarget::Play));
         assert_eq!(rects.hit_test(170.0, 38.0), Some(MouseTarget::Cue));
         assert_eq!(rects.hit_test(290.0, 38.0), Some(MouseTarget::Quantize));
+        assert_eq!(rects.hit_test(410.0, 38.0), Some(MouseTarget::LoopIn));
+        assert_eq!(rects.hit_test(530.0, 38.0), Some(MouseTarget::LoopOut));
         assert_eq!(rects.hit_test(0.0, 0.0), None);
     }
 
@@ -920,19 +1227,35 @@ mod tests {
     fn parse_args_handles_track_smoke_and_clock_check() {
         assert_eq!(
             parse_args(["/tmp/song.mp3".into()]).unwrap(),
-            StartupArgs { initial_track: Some(PathBuf::from("/tmp/song.mp3")), smoke_dir: None, clock_check: false }
+            StartupArgs { initial_track: Some(PathBuf::from("/tmp/song.mp3")), ..StartupArgs::default() }
         );
         assert_eq!(
             parse_args(["--smoke".into(), "/tmp/out".into()]).unwrap(),
-            StartupArgs { initial_track: None, smoke_dir: Some(PathBuf::from("/tmp/out")), clock_check: false }
+            StartupArgs { smoke_dir: Some(PathBuf::from("/tmp/out")), ..StartupArgs::default() }
         );
         assert_eq!(
             parse_args(["--clock-check".into()]).unwrap(),
-            StartupArgs { initial_track: None, smoke_dir: None, clock_check: true }
+            StartupArgs { clock_check: true, ..StartupArgs::default() }
         );
         assert_eq!(
             parse_args(["-psn_0_12345".into(), "--smoke=/tmp/out".into()]).unwrap(),
-            StartupArgs { initial_track: None, smoke_dir: Some(PathBuf::from("/tmp/out")), clock_check: false }
+            StartupArgs { smoke_dir: Some(PathBuf::from("/tmp/out")), ..StartupArgs::default() }
+        );
+        assert_eq!(
+            parse_args(["--smoke".into(), "/tmp/out".into(), "--skip-clock-probe".into()]).unwrap(),
+            StartupArgs {
+                smoke_dir: Some(PathBuf::from("/tmp/out")),
+                skip_clock_probe: true,
+                ..StartupArgs::default()
+            }
+        );
+        assert_eq!(
+            parse_args(["--probe-silence".into(), "5".into()]).unwrap(),
+            StartupArgs { probe_silence_secs: Some(5.0), ..StartupArgs::default() }
+        );
+        assert_eq!(
+            parse_args(["--probe-audio".into(), "5".into()]).unwrap(),
+            StartupArgs { probe_audio_secs: Some(5.0), ..StartupArgs::default() }
         );
         assert!(parse_args(["--smoke".into()]).is_err());
         assert!(parse_args(["--bogus".into()]).is_err());

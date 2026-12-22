@@ -129,6 +129,38 @@ What the bench measured on the server:
 
 **How do we know the rules were understood?** One model wrote the engine from the [26 rules](../../engine/SPEC.md#exact-rules-play-pause-cue-and-loading). Another one, who never saw it, wrote a second deck from the same rules, as simple and slow as it liked. Then both decks got the same random presses, thousands of times, and every number had to agree. That showed two mistakes in the engine, and one rule that could be read in two ways. In one of the mistakes, you let go of Cue around the moment a new track loads, and the engine doesn't notice. The track then plays on, as if you still held the button.
 
+### Step 2: loops
+
+The drawing at the top of this page hides the click of a loop with a blend of 10 ms. The owner tried it and still found the loop "not really smooth". So step 2 had one question: what is wrong when nothing clicks?
+
+**Our first idea was: the blend is too short for the bass.** We calculated ten pieces of music through every jump and looked at each group of notes by itself. A bass note of 55 Hz takes 18 ms for one wave. A blend of 10 ms bends it within half a wave, and that makes a small thump. A held chord stops faster than it ever does in the music. Neither is a click, and we expected both to be heard.
+
+**By our numbers 40 ms came out best, and it must end on the beat.** The old lap falls and the new one rises just before the jump. So the first kick of the loop comes out whole. A blend that starts on the beat eats the attack.
+
+**One thing stays hard.** When the bass at the end of the loop points the other way than the bass at its start, both cancel in the middle of the blend. The bass drops by up to 13 dB for a few hundredths of a second. No volume curve can repair that. When both point the same way, nothing drops.
+
+We also recorded two free DJ programs on the same track, with the same loop of four beats:
+
+| | How it jumps | Length of the loop |
+|---|---|---|
+| Our engine | A blend of 10 ms, the same at each lap | Exact. The fraction of a number is carried into the next lap |
+| Mixxx 2.4 | A blend of 0 to 40 numbers, less than 1 ms, different at each lap | Exact |
+| OpenDeck | A cut | Rounded to a whole number |
+
+**Then your ears said no.** Our score is a guess of what an ear hears. In the first blind test, on a track of 124 BPM, the owner gave the 10 ms of the drawing 5 out of 5 and our 40 ms only 2. Before a kick, 40 ms is a third of a sixteenth note, and during that time two places of the track sound together. That blurs the rhythm, and our score doesn't know what a rhythm is.
+
+**A second test on a song the owner knows gave the answer.** The same loop, with five lengths and no names on them. 5, 10 and 15 ms got 5 out of 5. 20 and 40 ms got 3. A track that just plays on, without any jump, got 4. So up to 15 ms the jump can't be heard at all, and the engine uses 10 ms. The numbers had the ending on the beat right, and the length wrong. So our score no longer decides how a loop sounds.
+
+![A blind test: which loop is the smoothest?](loops.svg)
+
+**A late press goes back in time.** Every press takes effect a few milliseconds after you made it, so Loop out is always late, even when you are on the beat. The engine calculates where the track would be if the loop had been on from the start, and blends to that place. The beat goes on as if nothing had happened.
+
+**Exit has the same problem the other way round.** You press just before the end of the loop, and the engine has already jumped back. Then it blends forward again to what you were hearing.
+
+**No drift.** At 127 BPM, one beat is 20,834.65 numbers. Round it to 20,835, and after 100 laps the loop is 35 numbers late. So each lap is a whole number, and the fraction is kept for the next one. After 100 laps we measured less than half a number.
+
+**Two other models tried to break it, three times.** Most of what they found hides in the few milliseconds around the jump. In the last round, an Exit at the jump could make the next kick quieter. Now the way back takes only 5 ms, and that kick loses 0.7 dB, or 1.5 dB when Exit takes effect just after the jump. A Cue in the very last beat of a track could land 32 ms off, and doesn't any more. Then one of them played a whole hour by ear: 759 loops, each press up to 40 ms early or late. No beat was lost or doubled. One small limit stays for now: each loop that you leave can move the track by 0.01 ms.
+
 ## This chapter is finished when
 
 You play for 30 minutes from the keyboard with no glitch. The engine counts every late block, and the count must be zero.

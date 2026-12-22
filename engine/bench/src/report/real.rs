@@ -1,5 +1,9 @@
 //! Measures a real [`Deck`] (such as `deck_core::Engine`) on every step-1 target of `engine/SPEC.md`.
 
+use super::loops::{
+    measure_loop_bass, measure_loop_beat, measure_loop_clicks_and_thump, measure_loop_hold, measure_loop_laps,
+    measure_loop_position, measure_loop_smooth,
+};
 use super::rates::measure_false_and_high_notes;
 use super::{
     BEAT_LIMIT_MS, CLICK_LIMIT_DB, LEVEL_LIMIT_DB, NOISE_LIMIT_DB, PITCH_LIMIT_CENTS, POSITION_LIMIT_FRAMES, RATE,
@@ -10,7 +14,8 @@ use crate::measure;
 use crate::run::{Blocks, Script, run, run_with};
 use crate::tracks;
 use deck_core::{
-    Beats, CHUNK, Deck, Frame, Loaded, Press, SILENCE, START_MS, STOP_MS, Stamped, State, Track, frames_in, rise,
+    Beats, CHUNK, Deck, Frame, LOOP_MS, Loaded, Press, SILENCE, START_MS, STOP_MS, Stamped, State, Track, frames_in,
+    rise,
 };
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -37,8 +42,8 @@ const FILE_RATES: [u32; 5] = [44_100, 48_000, 88_200, 96_000, 192_000];
 const CROSS_RATES: [(u32, u32); 2] = [(48_000, 44_100), (44_100, 48_000)];
 /// Tolerance for fade frames (`track * rise`), where `f32` vs `f64` rounding differs by at most ~1e-6.
 const FADE_TOL: f32 = 1e-5;
-/// Tolerance for steady resampled `low_notes` in the 10-minute check (real converter stays under 8e-6).
-const RESAMPLE_SOUND_TOL: f64 = 1e-4;
+/// Tolerance for steady resampled `low_notes` in the 10-minute and cross-rate loop checks (real converter < 8e-6).
+pub(super) const RESAMPLE_SOUND_TOL: f64 = 1e-4;
 /// Allowed stereo phase error on `tracks::note` (~1.1 deg), catching polarity flips, swaps, mono and channel delays.
 const STEREO_PHASE_TOL_RAD: f64 = 0.02;
 /// Remaining rate pairs checked in `measure_beat` so every pair used anywhere in the report has both sides judged.
@@ -122,7 +127,7 @@ pub(super) fn rate_label(rate: u32) -> &'static str {
     }
 }
 
-fn pair_label(file_rate: u32, card_rate: u32) -> String {
+pub(super) fn pair_label(file_rate: u32, card_rate: u32) -> String {
     if file_rate == card_rate {
         rate_label(card_rate).to_string()
     } else {
@@ -130,7 +135,7 @@ fn pair_label(file_rate: u32, card_rate: u32) -> String {
     }
 }
 
-fn format_db(db: f64) -> String {
+pub(super) fn format_db(db: f64) -> String {
     if db.is_infinite() && db.is_sign_negative() {
         "-inf dB".to_string()
     } else if db.is_nan() {
@@ -159,98 +164,169 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
         }
     };
 
-    let (exact_pos_mem, clicks_row, beat_rows, pitch_rows, rate_rows, press_row) = thread::scope(|scope| {
-        let t_epm = scope.spawn(|| {
-            let exact = match catch(|| measure_exact(make)) {
+    let (exact_pos_mem, clicks_row, beat_rows, pitch_rows, rate_rows, press_row, loop_a, loop_b, loop_c) =
+        thread::scope(|scope| {
+            let t_epm = scope.spawn(|| {
+                let exact = match catch(|| measure_exact(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("exact_wrong", "Exact frames", "0 wrong", false, msg),
+                };
+                let pos = match catch(|| measure_position(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("pos_frames", "Position", "<1 frame", false, msg),
+                };
+                let mem = match catch(|| measure_memory(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("memory_mb", "Memory", "<20 MB", false, msg),
+                };
+                (exact, pos, mem)
+            });
+            let t_clicks = scope.spawn(|| match catch(|| measure_clicks(make)) {
                 Ok(m) => m,
-                Err(msg) => RealMeasurement::failed("exact_wrong", "Exact frames", "0 wrong", false, msg),
-            };
-            let pos = match catch(|| measure_position(make)) {
+                Err(msg) => RealMeasurement::failed("click_db", "Clicks", "<-80 dB", false, msg),
+            });
+            let t_beat = scope.spawn(|| match catch(|| measure_beat(make)) {
+                Ok(rows) => rows,
+                Err(msg) => vec![
+                    RealMeasurement::failed("beat_ms", "Beat timing", "<=0.1 ms", false, msg.clone()),
+                    RealMeasurement::failed("level_db", "Kick level", "<=0.1 dB", false, msg.clone()),
+                    RealMeasurement::failed("shape_db", "Kick shape", "<-60 dB", false, msg.clone()),
+                    RealMeasurement::failed("cue_attack_db", "Cue attack", "<-60 dB", false, msg),
+                ],
+            });
+            let t_pitch = scope.spawn(|| match catch(|| measure_pitch_speed_noise(make)) {
+                Ok(rows) => rows,
+                Err(msg) => vec![
+                    RealMeasurement::failed("pitch_cents", "Pitch", "<=1 cent", false, msg.clone()),
+                    RealMeasurement::failed("speed_pct", "Speed", "<=0.001%", false, msg.clone()),
+                    RealMeasurement::failed("noise_db", "Noise", "<-90 dB", false, msg),
+                ],
+            });
+            let t_rates = scope.spawn(|| match catch(|| measure_false_and_high_notes(make)) {
+                Ok(rows) => rows,
+                Err(msg) => vec![
+                    RealMeasurement::failed("false_notes_db", "False notes", "<-90 dB", false, msg.clone()),
+                    RealMeasurement::failed("high_notes_db", "High notes", "<=0.1 dB", false, msg),
+                ],
+            });
+            let t_press = scope.spawn(|| match catch(|| measure_press_to_sound(make)) {
                 Ok(m) => m,
-                Err(msg) => RealMeasurement::failed("pos_frames", "Position", "<1 frame", false, msg),
-            };
-            let mem = match catch(|| measure_memory(make)) {
-                Ok(m) => m,
-                Err(msg) => RealMeasurement::failed("memory_mb", "Memory", "<20 MB", false, msg),
-            };
-            (exact, pos, mem)
-        });
-        let t_clicks = scope.spawn(|| match catch(|| measure_clicks(make)) {
-            Ok(m) => m,
-            Err(msg) => RealMeasurement::failed("click_db", "Clicks", "<-80 dB", false, msg),
-        });
-        let t_beat = scope.spawn(|| match catch(|| measure_beat(make)) {
-            Ok(rows) => rows,
-            Err(msg) => vec![
-                RealMeasurement::failed("beat_ms", "Beat timing", "<=0.1 ms", false, msg.clone()),
-                RealMeasurement::failed("level_db", "Kick level", "<=0.1 dB", false, msg.clone()),
-                RealMeasurement::failed("shape_db", "Kick shape", "<-60 dB", false, msg.clone()),
-                RealMeasurement::failed("cue_attack_db", "Cue attack", "<-60 dB", false, msg),
-            ],
-        });
-        let t_pitch = scope.spawn(|| match catch(|| measure_pitch_speed_noise(make)) {
-            Ok(rows) => rows,
-            Err(msg) => vec![
-                RealMeasurement::failed("pitch_cents", "Pitch", "<=1 cent", false, msg.clone()),
-                RealMeasurement::failed("speed_pct", "Speed", "<=0.001%", false, msg.clone()),
-                RealMeasurement::failed("noise_db", "Noise", "<-90 dB", false, msg),
-            ],
-        });
-        let t_rates = scope.spawn(|| match catch(|| measure_false_and_high_notes(make)) {
-            Ok(rows) => rows,
-            Err(msg) => vec![
-                RealMeasurement::failed("false_notes_db", "False notes", "<-90 dB", false, msg.clone()),
-                RealMeasurement::failed("high_notes_db", "High notes", "<=0.1 dB", false, msg),
-            ],
-        });
-        let t_press = scope.spawn(|| match catch(|| measure_press_to_sound(make)) {
-            Ok(m) => m,
-            Err(msg) => RealMeasurement::failed("press_max_ms", "Press to sound", "2.0 +/-0.1ms", false, msg),
-        });
+                Err(msg) => RealMeasurement::failed("press_max_ms", "Press to sound", "2.0 +/-0.1ms", false, msg),
+            });
+            let t_loop_a = scope.spawn(|| {
+                let laps = match catch(|| measure_loop_laps(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("loop_laps_wrong", "Loop laps", "0 wrong", false, msg),
+                };
+                let lpos = match catch(|| measure_loop_position(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("loop_pos_frames", "Loop position", "<1 frame", false, msg),
+                };
+                let bass = match catch(|| measure_loop_bass(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("loop_bass_db", "Loop bass", "info", false, msg),
+                };
+                let smooth = match catch(|| measure_loop_smooth(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("loop_smooth", "Loop smooth", "info", false, msg),
+                };
+                let hold = match catch(|| measure_loop_hold(make)) {
+                    Ok(m) => m,
+                    Err(msg) => RealMeasurement::failed("loop_hold_db", "Loop hold", "<=0.01 dB", false, msg),
+                };
+                (laps, lpos, bass, smooth, hold)
+            });
+            let t_loop_b = scope.spawn(|| match catch(|| measure_loop_clicks_and_thump(make)) {
+                Ok(rows) => rows,
+                Err(msg) => vec![
+                    RealMeasurement::failed("loop_click_db", "Loop clicks", "<-80 dB", false, msg.clone()),
+                    RealMeasurement::failed("loop_thump_db", "Loop thump", "info", false, msg),
+                ],
+            });
+            let t_loop_c = scope.spawn(|| match catch(|| measure_loop_beat(make)) {
+                Ok(rows) => rows,
+                Err(msg) => vec![
+                    RealMeasurement::failed("loop_first_beat_ms", "Loop 1st beat", "<=0.1 ms", false, msg.clone()),
+                    RealMeasurement::failed("loop_first_level_db", "Loop 1st level", "<=0.1 dB", false, msg.clone()),
+                    RealMeasurement::failed("loop_first_shape_db", "Loop 1st shape", "<-60 dB", false, msg.clone()),
+                    RealMeasurement::failed("loop_beat_ms", "Loop beat", "<=0.1 ms", false, msg.clone()),
+                    RealMeasurement::failed("loop_level_db", "Loop level", "<=0.1 dB", false, msg.clone()),
+                    RealMeasurement::failed("loop_shape_db", "Loop shape", "<-60 dB", false, msg),
+                ],
+            });
 
-        let epm = t_epm.join().unwrap_or_else(|e| {
-            let msg = panic_message(e);
-            (
-                RealMeasurement::failed("exact_wrong", "Exact frames", "0 wrong", false, msg.clone()),
-                RealMeasurement::failed("pos_frames", "Position", "<1 frame", false, msg.clone()),
-                RealMeasurement::failed("memory_mb", "Memory", "<20 MB", false, msg),
-            )
+            let epm = t_epm.join().unwrap_or_else(|e| {
+                let msg = panic_message(e);
+                (
+                    RealMeasurement::failed("exact_wrong", "Exact frames", "0 wrong", false, msg.clone()),
+                    RealMeasurement::failed("pos_frames", "Position", "<1 frame", false, msg.clone()),
+                    RealMeasurement::failed("memory_mb", "Memory", "<20 MB", false, msg),
+                )
+            });
+            let clicks = t_clicks
+                .join()
+                .unwrap_or_else(|e| RealMeasurement::failed("click_db", "Clicks", "<-80 dB", false, panic_message(e)));
+            let beat = t_beat.join().unwrap_or_else(|e| {
+                let msg = panic_message(e);
+                vec![
+                    RealMeasurement::failed("beat_ms", "Beat timing", "<=0.1 ms", false, msg.clone()),
+                    RealMeasurement::failed("level_db", "Kick level", "<=0.1 dB", false, msg.clone()),
+                    RealMeasurement::failed("shape_db", "Kick shape", "<-60 dB", false, msg.clone()),
+                    RealMeasurement::failed("cue_attack_db", "Cue attack", "<-60 dB", false, msg),
+                ]
+            });
+            let pitch = t_pitch.join().unwrap_or_else(|e| {
+                let msg = panic_message(e);
+                vec![
+                    RealMeasurement::failed("pitch_cents", "Pitch", "<=1 cent", false, msg.clone()),
+                    RealMeasurement::failed("speed_pct", "Speed", "<=0.001%", false, msg.clone()),
+                    RealMeasurement::failed("noise_db", "Noise", "<-90 dB", false, msg),
+                ]
+            });
+            let rates = t_rates.join().unwrap_or_else(|e| {
+                let msg = panic_message(e);
+                vec![
+                    RealMeasurement::failed("false_notes_db", "False notes", "<-90 dB", false, msg.clone()),
+                    RealMeasurement::failed("high_notes_db", "High notes", "<=0.1 dB", false, msg),
+                ]
+            });
+            let press = t_press.join().unwrap_or_else(|e| {
+                RealMeasurement::failed("press_max_ms", "Press to sound", "2.0 +/-0.1ms", false, panic_message(e))
+            });
+            let loop_a = t_loop_a.join().unwrap_or_else(|e| {
+                let msg = panic_message(e);
+                (
+                    RealMeasurement::failed("loop_laps_wrong", "Loop laps", "0 wrong", false, msg.clone()),
+                    RealMeasurement::failed("loop_pos_frames", "Loop position", "<1 frame", false, msg.clone()),
+                    RealMeasurement::failed("loop_bass_db", "Loop bass", "info", false, msg.clone()),
+                    RealMeasurement::failed("loop_smooth", "Loop smooth", "info", false, msg.clone()),
+                    RealMeasurement::failed("loop_hold_db", "Loop hold", "<=0.01 dB", false, msg),
+                )
+            });
+            let loop_b = t_loop_b.join().unwrap_or_else(|e| {
+                let msg = panic_message(e);
+                vec![
+                    RealMeasurement::failed("loop_click_db", "Loop clicks", "<-80 dB", false, msg.clone()),
+                    RealMeasurement::failed("loop_thump_db", "Loop thump", "info", false, msg),
+                ]
+            });
+            let loop_c = t_loop_c.join().unwrap_or_else(|e| {
+                let msg = panic_message(e);
+                vec![
+                    RealMeasurement::failed("loop_first_beat_ms", "Loop 1st beat", "<=0.1 ms", false, msg.clone()),
+                    RealMeasurement::failed("loop_first_level_db", "Loop 1st level", "<=0.1 dB", false, msg.clone()),
+                    RealMeasurement::failed("loop_first_shape_db", "Loop 1st shape", "<-60 dB", false, msg.clone()),
+                    RealMeasurement::failed("loop_beat_ms", "Loop beat", "<=0.1 ms", false, msg.clone()),
+                    RealMeasurement::failed("loop_level_db", "Loop level", "<=0.1 dB", false, msg.clone()),
+                    RealMeasurement::failed("loop_shape_db", "Loop shape", "<-60 dB", false, msg),
+                ]
+            });
+            (epm, clicks, beat, pitch, rates, press, loop_a, loop_b, loop_c)
         });
-        let clicks = t_clicks
-            .join()
-            .unwrap_or_else(|e| RealMeasurement::failed("click_db", "Clicks", "<-80 dB", false, panic_message(e)));
-        let beat = t_beat.join().unwrap_or_else(|e| {
-            let msg = panic_message(e);
-            vec![
-                RealMeasurement::failed("beat_ms", "Beat timing", "<=0.1 ms", false, msg.clone()),
-                RealMeasurement::failed("level_db", "Kick level", "<=0.1 dB", false, msg.clone()),
-                RealMeasurement::failed("shape_db", "Kick shape", "<-60 dB", false, msg.clone()),
-                RealMeasurement::failed("cue_attack_db", "Cue attack", "<-60 dB", false, msg),
-            ]
-        });
-        let pitch = t_pitch.join().unwrap_or_else(|e| {
-            let msg = panic_message(e);
-            vec![
-                RealMeasurement::failed("pitch_cents", "Pitch", "<=1 cent", false, msg.clone()),
-                RealMeasurement::failed("speed_pct", "Speed", "<=0.001%", false, msg.clone()),
-                RealMeasurement::failed("noise_db", "Noise", "<-90 dB", false, msg),
-            ]
-        });
-        let rates = t_rates.join().unwrap_or_else(|e| {
-            let msg = panic_message(e);
-            vec![
-                RealMeasurement::failed("false_notes_db", "False notes", "<-90 dB", false, msg.clone()),
-                RealMeasurement::failed("high_notes_db", "High notes", "<=0.1 dB", false, msg),
-            ]
-        });
-        let press = t_press.join().unwrap_or_else(|e| {
-            RealMeasurement::failed("press_max_ms", "Press to sound", "2.0 +/-0.1ms", false, panic_message(e))
-        });
-        (epm, clicks, beat, pitch, rates, press)
-    });
 
     let (exact_row, pos_row, mem_row) = exact_pos_mem;
-    let mut out = Vec::with_capacity(17);
+    let (loop_laps_row, loop_pos_row, loop_bass_row, loop_smooth_row, loop_hold_row) = loop_a;
+    let mut out = Vec::with_capacity(30);
     out.push(exact_row);
     out.push(pos_row);
     out.push(clicks_row);
@@ -258,6 +334,13 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
     out.extend(pitch_rows);
     out.extend(rate_rows);
     out.push(press_row);
+    out.push(loop_laps_row);
+    out.extend(loop_b);
+    out.push(loop_hold_row);
+    out.push(loop_bass_row);
+    out.push(loop_smooth_row);
+    out.extend(loop_c);
+    out.push(loop_pos_row);
     out.extend(time_rows);
     out.push(mem_row);
     out
@@ -2480,6 +2563,68 @@ fn build_ten_minute_script() -> TimedScript {
         check_until: pause_load7 + f + 256,
     });
 
+    // 44.1 kHz loop stress + verified steady loop (still inside 3:15 - 4:00, before load #8 at 4:00).
+    {
+        let paused_44 = (pause_load7 - 64) - (last_44_play + s);
+        let lp_play = pause_load7 + f + ms(30.0);
+        let lp_origin = lp_play + s;
+        let lp_in_off = ms(200.0);
+        let lp_len = 22_050_u64; // 0.5 s exact
+        let lp_start = paused_44 + lp_in_off;
+        let lp_in = lp_origin + lp_in_off;
+        let lp_out = lp_in + lp_len;
+        let blen = (LOOP_MS * f64::from(rate) / 1000.0).floor() as u64;
+        push(lp_play, lp_play, Press::Play, "play loop 44.1k");
+        push(lp_in, lp_in, Press::LoopIn, "loop in 44.1k");
+        push(lp_out, lp_out, Press::LoopOut, "loop out 44.1k");
+        for lap in 2..=5_u64 {
+            let j = lp_in + lap * lp_len;
+            let next_j = j + lp_len;
+            let b0 = (j + ms(2.0)).div_ceil(BLOCK as u64) as usize;
+            let b1 = (next_j.saturating_sub(blen + ms(2.0)) / BLOCK as u64) as usize;
+            mark_blocks(b0, b1, Section::Music44, Some(SteadyExpectation { origin_out: j, start_pos: lp_start }));
+        }
+        let lp_exit = lp_in + 6 * lp_len + ms(10.0);
+        push(lp_exit, lp_exit, Press::LoopExit, "loop exit 44.1k");
+
+        // 20 presses of Loop out and Exit in 1 second (44.1 kHz).
+        let mut lt = lp_exit + ms(80.0);
+        for _ in 0..20 {
+            push(lt, lt, Press::LoopIn, "20 loop/s 44.1k");
+            push(lt + ms(25.0), lt + ms(25.0), Press::LoopOut, "20 loop/s 44.1k");
+            push(lt + ms(40.0), lt + ms(40.0), Press::LoopExit, "20 loop/s 44.1k");
+            lt += ms(50.0);
+        }
+
+        // 10 ms loop running for 1 second (100 laps at 44.1 kHz).
+        lt += ms(80.0);
+        push(lt, lt, Press::LoopIn, "10ms loop 44.1k");
+        push(lt + 441, lt + 441, Press::LoopOut, "10ms loop 44.1k");
+        lt += r;
+        push(lt, lt, Press::LoopExit, "10ms loop 44.1k");
+
+        // 8 stops in one 256-frame block during a blend (44.1 kHz): cue sits 3 ms before loop end, so every CueDown
+        // immediately begins a blend and CueUp 14 frames later stops the blending voice (rules 31 & 35).
+        lt += ms(80.0);
+        let b_in = lt;
+        let b_out = b_in + ms(200.0);
+        let b_pause = b_out + ms(197.0);
+        let b_cue = b_pause + f + ms(20.0);
+        push(b_in, b_in, Press::LoopIn, "blend burst 44.1k");
+        push(b_out, b_out, Press::LoopOut, "blend burst 44.1k");
+        push(b_pause, b_pause, Press::Play, "blend burst 44.1k");
+        push(b_cue, b_cue, Press::CueDown, "blend burst 44.1k");
+        push(b_cue + 10, b_cue + 10, Press::CueUp, "blend burst 44.1k");
+        let burst_blend44 = ((b_cue + ms(30.0)) / BLOCK as u64 + 4) * BLOCK as u64;
+        for i in 0..8_u64 {
+            let a = burst_blend44 + i * 28;
+            push(a, a, Press::CueDown, "8 blend stops 44k");
+            push(a + 14, a + 14, Press::CueUp, "8 blend stops 44k");
+        }
+        let b_end = burst_blend44 + BLOCK as u64 + f + ms(20.0);
+        push(b_end, b_end, Press::LoopExit, "blend burst 44.1k");
+    }
+
     // 4:00 - 6:00: steady 96 kHz file on 44.1 kHz card (load #8).
     let t_96 = 240 * r;
     let origin_96 = t_96 + 64 + s;
@@ -2543,6 +2688,69 @@ fn build_ten_minute_script() -> TimedScript {
         push(a + 14, a + 14, Press::CueUp, "8 starts 96k");
     }
     t = burst96 + BLOCK as u64 + f + ms(30.0);
+
+    // 96 kHz loop stress + verified steady loop (before the 4 hot reloads so load #12 at 6:45 stays intact).
+    {
+        let lp_play = t;
+        let lp_origin = lp_play + s;
+        // 0.2 s and 0.5 s are exact whole frames at both 44.1 kHz (8_820, 22_050) and 96 kHz (19_200, 48_000).
+        let lp_in_off_card = 8_820_u64;
+        let lp_in_off_file = 19_200_u64;
+        let lp_len_card = 22_050_u64;
+        let lp_start = cue_pos_96 + lp_in_off_file;
+        let lp_in = lp_origin + lp_in_off_card;
+        let lp_out = lp_in + lp_len_card;
+        let blen = (LOOP_MS * f64::from(rate) / 1000.0).floor() as u64;
+        push(lp_play, lp_play, Press::Play, "play loop 96k");
+        push(lp_in, lp_in, Press::LoopIn, "loop in 96k");
+        push(lp_out, lp_out, Press::LoopOut, "loop out 96k");
+        for lap in 2..=5_u64 {
+            let j = lp_in + lap * lp_len_card;
+            let next_j = j + lp_len_card;
+            let b0 = (j + ms(4.0)).div_ceil(BLOCK as u64) as usize;
+            let b1 = (next_j.saturating_sub(blen + ms(4.0)) / BLOCK as u64) as usize;
+            mark_blocks(b0, b1, Section::Music96, Some(SteadyExpectation { origin_out: j, start_pos: lp_start }));
+        }
+        let lp_exit = lp_in + 6 * lp_len_card + ms(10.0);
+        push(lp_exit, lp_exit, Press::LoopExit, "loop exit 96k");
+
+        // 20 presses of Loop out and Exit in 1 second (96 kHz).
+        let mut lt = lp_exit + ms(80.0);
+        for _ in 0..20 {
+            push(lt, lt, Press::LoopIn, "20 loop/s 96k");
+            push(lt + ms(25.0), lt + ms(25.0), Press::LoopOut, "20 loop/s 96k");
+            push(lt + ms(40.0), lt + ms(40.0), Press::LoopExit, "20 loop/s 96k");
+            lt += ms(50.0);
+        }
+
+        // 10 ms loop running for 1 second (441 card frames = 960 file frames exact at 96 kHz).
+        lt += ms(80.0);
+        push(lt, lt, Press::LoopIn, "10ms loop 96k");
+        push(lt + 441, lt + 441, Press::LoopOut, "10ms loop 96k");
+        lt += r;
+        push(lt, lt, Press::LoopExit, "10ms loop 96k");
+
+        // 8 stops in one 256-frame block during a blend (96 kHz).
+        lt += ms(80.0);
+        let b_in = lt;
+        let b_out = b_in + ms(200.0);
+        let b_pause = b_out + ms(197.0);
+        let b_cue = b_pause + f + ms(20.0);
+        push(b_in, b_in, Press::LoopIn, "blend burst 96k");
+        push(b_out, b_out, Press::LoopOut, "blend burst 96k");
+        push(b_pause, b_pause, Press::Play, "blend burst 96k");
+        push(b_cue, b_cue, Press::CueDown, "blend burst 96k");
+        push(b_cue + 10, b_cue + 10, Press::CueUp, "blend burst 96k");
+        let burst_blend96 = ((b_cue + ms(30.0)) / BLOCK as u64 + 4) * BLOCK as u64;
+        for i in 0..8_u64 {
+            let a = burst_blend96 + i * 28;
+            push(a, a, Press::CueDown, "8 blend stops 96k");
+            push(a + 14, a + 14, Press::CueUp, "8 blend stops 96k");
+        }
+        t = burst_blend96 + BLOCK as u64 + f + ms(30.0);
+        push(t - ms(10.0), t - ms(10.0), Press::LoopExit, "blend burst 96k");
+    }
+
     let mut last_96_play = 0_u64;
     for i in 0..4 {
         let next = if i % 2 == 0 { track_44k.clone() } else { track_96k.clone() };
@@ -2608,7 +2816,7 @@ fn build_ten_minute_script() -> TimedScript {
 }
 
 /// 4-point Lagrange cubic interpolation at `u in [0, 1)` on `y[-1..=2]`, exact to < 1e-7 on `low_notes` at 96 kHz.
-fn cubic4(y: [f64; 4], u: f64) -> f64 {
+pub(super) fn cubic4(y: [f64; 4], u: f64) -> f64 {
     let w0 = -u * (u - 1.0) * (u - 2.0) / 6.0;
     let w1 = (u + 1.0) * (u - 1.0) * (u - 2.0) / 2.0;
     let w2 = -(u + 1.0) * u * (u - 2.0) / 2.0;
@@ -3079,6 +3287,31 @@ fn measure_memory(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     if bytes > max_bytes {
         max_bytes = bytes;
         worst_rate = "set_rate 96k";
+    }
+    drop(deck);
+
+    // Also measure peak deck memory when a loop is active across a blend and a rate switch (rule 38).
+    let loop_track = Track::from_frames(44_100, &[SILENCE; 4_096]);
+    let loop_loaded = loaded_track(loop_track);
+    let (deck, bytes) = guard::peak(|| {
+        let mut d = make(44_100);
+        let _ = d.press(Stamped { press: Press::Load(loop_loaded), at: 0, heard: 0 });
+        let _ = d.press(Stamped { press: Press::Play, at: 0, heard: 0 });
+        let _ = d.press(Stamped { press: Press::LoopIn, at: 200, heard: 200 });
+        let _ = d.press(Stamped { press: Press::LoopOut, at: 2_000, heard: 2_000 });
+        let mut buf = [SILENCE; BLOCK];
+        for _ in 0..16 {
+            d.render(&mut buf);
+        }
+        d.set_rate(96_000);
+        for _ in 0..8 {
+            d.render(&mut buf);
+        }
+        d
+    });
+    if bytes > max_bytes {
+        max_bytes = bytes;
+        worst_rate = "loop + set_rate";
     }
     drop(deck);
 

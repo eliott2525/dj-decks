@@ -4,16 +4,18 @@
 
 ## Next step
 
-The owner tries step 1 of [the engine plan](engine/SPEC.md) on the Mac: load a track, then Play, Pause and Cue. The command is in [pull request 6](https://github.com/eliott2525/dj-decks/pull/6). After that comes step 2, loops.
+The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: load a track, then Play, Pause, Cue and loops. The command is in [pull request 7](https://github.com/eliott2525/dj-decks/pull/7). Until then nothing is merged after step 0, and steps 3 (tempo and key lock), 4 (scratching) and 5 (loop sizes, beat jump, nudge and slip) are built on top.
 
 ## Waiting for the owner
 
 - Try step 1 with two or three tracks they know by heart, one with a loop they like. The tracks stay on their Mac.
 - Play for 30 minutes. "late blocks" and "Mac overloads" in the window must both stay at 0.
-- In the drawing of chapter 2: does the loop sound wrong at every lap, or only the first time it jumps back?
+- On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?
 
 ## Last things done
 
+- The owner chose the blend of a loop by ear, in two blind tests: [10 ms](engine/notes/02-loop-blend.md#what-the-owner-heard).
+- Built step 2: loops, with a blend that ends on the beat. Three rounds of attacks by two models from different companies: the last one found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
 - Built step 1: the engine reads a track, plays, pauses and cues it, in a plain window for the Mac. Three rounds of attacks by two models from different companies. [What we built and measured](chapters/02-the-sound-engine/README.md#step-1-play-pause-and-cue).
 - Read how Mixxx and OpenDeck do it: [the note](engine/notes/01-play-and-cue.md).
 - Finished step 0 of the engine: the interface, the test bench and the test tracks.
@@ -26,4 +28,4 @@ The owner tries step 1 of [the engine plan](engine/SPEC.md) on the Mac: load a t
 
 ## What exists
 
-The sound engine with Play, Pause and Cue, its test bench, and a test window for the Mac, all in `engine/`. No loops, tempo or wheel yet, and no parts bought. Buying starts in chapter 5.
+The sound engine with Play, Pause, Cue and loops, its test bench, and a test window for the Mac, all in `engine/`. No tempo or wheel yet, and no parts bought. Buying starts in chapter 5.

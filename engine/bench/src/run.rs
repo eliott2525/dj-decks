@@ -80,6 +80,9 @@ enum PressKind {
     CueDown,
     CueUp,
     Quantize(bool),
+    LoopIn,
+    LoopOut,
+    LoopExit,
 }
 
 impl PressKind {
@@ -92,6 +95,9 @@ impl PressKind {
             Press::CueDown => PressKind::CueDown,
             Press::CueUp => PressKind::CueUp,
             Press::Quantize(on) => PressKind::Quantize(*on),
+            Press::LoopIn => PressKind::LoopIn,
+            Press::LoopOut => PressKind::LoopOut,
+            Press::LoopExit => PressKind::LoopExit,
         }
     }
 }

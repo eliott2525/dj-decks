@@ -1,0 +1,881 @@
+<style>
+.loops-blind{margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.8vw,26px);color:#23292c;font:400 1rem/1.5 B612,Verdana,sans-serif;user-select:auto;-webkit-user-select:auto}
+.loops-blind[hidden]{display:none}
+.loops-blind *{box-sizing:border-box}
+.loops-blind button,.loops-blind input,.loops-blind textarea{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.loops-blind input,.loops-blind textarea{user-select:text;-webkit-user-select:text}
+.loops-blind :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
+.loops-blind .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;margin-bottom:10px}
+.loops-blind .head h3{margin:0;font-size:1.2rem;line-height:1.25}
+.loops-blind .sub{margin:0 0 16px;color:#4d575c;font-size:.94rem;max-width:46em}
+.loops-blind .groups{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.loops-blind .group-btn{border:2px solid #8b9498;border-radius:12px;background:#eef0f0;padding:10px 12px;min-height:48px;text-align:left;cursor:pointer;display:grid;gap:2px}
+.loops-blind .group-btn b{font-size:.96rem}
+.loops-blind .group-btn span{font-size:.8rem;color:#4d575c}
+.loops-blind .group-btn[aria-selected=true]{background:#23292c;border-color:#23292c;color:#fff}
+.loops-blind .group-btn[aria-selected=true] span{color:#d5d9da}
+.loops-blind .tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.loops-blind .tab{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 14px;min-height:44px;font-size:.9rem;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.loops-blind .tab .dot{width:9px;height:9px;border-radius:50%;background:#a9b1b4}
+.loops-blind .tab.done .dot{background:#12934c}
+.loops-blind .tab[aria-selected=true]{background:#f3ab17;border-color:#a87200;color:#23292c}
+.loops-blind .piece{background:#d5d9da;border:1px solid #a9b1b4;border-radius:14px;padding:clamp(12px,2.4vw,20px);display:grid;gap:16px}
+.loops-blind .piece-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 14px}
+.loops-blind .piece-title{font-weight:700;font-size:1.06rem}
+.loops-blind .piece-note{color:#4d575c;font-size:.86rem}
+.loops-blind .listen{margin:0;max-width:46em}
+.loops-blind .best{margin:0;font-weight:700}
+.loops-blind .status{margin:0;font-size:.92rem;font-weight:700;min-height:1.5em}
+.loops-blind .meter{position:relative;height:30px;background:#23292c;border-radius:8px;overflow:hidden;display:grid}
+.loops-blind .meter span{border-right:1px solid #ffffff33;display:grid;place-items:center;font-size:.76rem;color:#d5d9da;font-variant-numeric:tabular-nums;z-index:1}
+.loops-blind .meter span:last-child{border-right:0}
+.loops-blind .meter .join{position:absolute;top:0;bottom:0;width:4px;background:#f3ab17;z-index:2}
+.loops-blind .meter .join.dim{width:2px;background:#f3ab1788}
+.loops-blind .meter .bar{position:absolute;left:0;top:0;bottom:0;width:3px;background:#fff;transform:translateX(0);z-index:3;will-change:transform}
+.loops-blind .pads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.loops-blind .pad{border:3px solid #8b9498;border-radius:14px;background:#eef0f0;min-height:66px;padding:10px 12px;cursor:pointer;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;text-align:left}
+.loops-blind .pad:active{transform:scale(.99)}
+.loops-blind .pad .letter{width:38px;height:38px;border-radius:50%;background:#d5d9da;border:2px solid #8b9498;display:grid;place-items:center;font-weight:700;font-size:1.05rem}
+.loops-blind .pad .meta{display:grid;gap:2px;min-width:0}
+.loops-blind .pad .clip-name{margin:0;font-weight:700;font-size:.94rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.loops-blind .pad .state{font-size:.82rem;color:#4d575c}
+.loops-blind .pad .lamp{width:12px;height:12px;border-radius:50%;background:#a9b1b4}
+.loops-blind .pad[aria-pressed=true]{border-color:#12934c;background:#fff;box-shadow:0 0 0 3px #12934c33}
+.loops-blind .pad[aria-pressed=true] .letter{background:#12934c;border-color:#12934c;color:#fff}
+.loops-blind .pad[aria-pressed=true] .lamp{background:#12934c}
+.loops-blind[data-lengths] .clip-name{white-space:normal}
+@media (max-width:480px){
+  .loops-blind[data-lengths] .pad{grid-template-columns:auto 1fr}
+  .loops-blind[data-lengths] .lamp{display:none}
+}
+.loops-blind .transport{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.loops-blind .stop{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 16px;min-height:44px;font-weight:700;cursor:pointer}
+.loops-blind .stop:disabled{opacity:.5;cursor:default}
+.loops-blind .hint{font-size:.84rem;color:#4d575c}
+.loops-blind .block{background:#e6e9e9;border:1px solid #a9b1b4;border-radius:12px;padding:14px;display:grid;gap:12px}
+.loops-blind .block h4{margin:0;font-size:.96rem}
+.loops-blind .scale-help{font-size:.84rem;color:#4d575c;margin:-6px 0 2px}
+.loops-blind .rate-row{display:grid;grid-template-columns:minmax(2.4rem,auto) 1fr;gap:10px;align-items:center}
+.loops-blind .rate-name{font-weight:700;font-size:.96rem}
+.loops-blind .scores{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.loops-blind .scores button{border:2px solid #8b9498;border-radius:10px;background:#eef0f0;min-height:44px;font-weight:700;cursor:pointer}
+.loops-blind .scores button[aria-pressed=true]{background:#f3ab17;border-color:#a87200}
+.loops-blind .scores button:disabled{opacity:.72;cursor:default}
+.loops-blind .q-group{display:grid;gap:8px}
+.loops-blind .q-label{font-weight:700;font-size:.94rem}
+.loops-blind .picks{display:flex;flex-wrap:wrap;gap:8px}
+.loops-blind .pick{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 14px;min-height:44px;min-width:48px;font-weight:700;cursor:pointer}
+.loops-blind .pick[aria-pressed=true]{background:#23292c;border-color:#23292c;color:#fff}
+.loops-blind .pick:disabled{opacity:.72;cursor:default}
+.loops-blind .note-input{width:100%;min-height:44px;padding:10px 12px;border:2px solid #8b9498;border-radius:10px;background:#fff;font-size:16px}
+.loops-blind .note-input:disabled{background:#eef0f0;color:#4d575c}
+.loops-blind .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.loops-blind .primary{border:0;border-radius:99px;background:#23292c;color:#fff;padding:11px 18px;min-height:44px;font-weight:700;cursor:pointer}
+.loops-blind .primary:disabled{background:#8b9498;cursor:default}
+.loops-blind .secondary{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:9px 16px;min-height:44px;font-weight:700;cursor:pointer}
+.loops-blind .secondary:disabled{opacity:.5;cursor:default}
+.loops-blind .reveal-table{width:100%;border-collapse:separate;border-spacing:0;background:#eef0f0;border:1px solid #a9b1b4;border-radius:10px;overflow:hidden;font-size:.9rem}
+.loops-blind .reveal-table th,.loops-blind .reveal-table td{text-align:left;padding:9px 12px;border-top:1px solid #a9b1b4}
+.loops-blind .reveal-table tr:first-child th{border-top:0;background:#d5d9da}
+.loops-blind .copy-box{width:100%;min-height:130px;padding:10px;border:1px solid #a9b1b4;border-radius:10px;background:#fff;font:400 .84rem/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+.loops-blind .err{background:#fff;border:2px solid #a87200;border-radius:12px;padding:14px;font-size:.94rem}
+@media (min-width:720px){
+  .loops-blind .pads{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+}
+</style>
+<figure class="rig loops-blind" id="loops-length" aria-label="Blind test of the length of the blend" data-manifest="loops-length/clips.json" data-store="dj-decks-loops-length-v1" data-lengths hidden>
+<div class="head">
+  <h3>Blind test: how long should the blend be?</h3>
+  <button class="secondary" type="button" data-reset>New random order</button>
+</div>
+<p class="sub">Each letter plays the same loop from our engine, with a blend of 5, 10, 15, 20 or 40 ms at the jump. One letter has no loop at all: there the track simply plays on, so after the first lap its music can differ. Tap a letter to play, and another one to switch at the same moment. Use headphones or good speakers, because a phone hides the bass. When you have rated all six, the names appear.</p>
+<div class="groups" role="tablist" aria-label="Loop part to judge" data-groups hidden></div>
+<div class="tabs" role="tablist" aria-label="Pieces of music" data-tabs hidden></div>
+<div data-body></div>
+</figure>
+<figure class="rig loops-blind" id="loops-blind" aria-label="Blind test of loops" data-manifest="loops/clips.json" data-store="dj-decks-loops-blind-v2">
+<div class="head">
+  <h3>Blind test: compare the loops</h3>
+  <button class="secondary" type="button" data-reset>New random order</button>
+</div>
+<p class="sub">Tap a letter to play. Tap another letter to switch at the same place in the loop. Every clip is at the same volume, and one hidden clip has no jump at all. Your answers are saved in this browser before the names are shown. Nothing is sent anywhere.</p>
+<div class="groups" role="tablist" aria-label="Loop part to judge" data-groups hidden></div>
+<div class="tabs" role="tablist" aria-label="Pieces of music" data-tabs hidden></div>
+<div data-body><p class="status">Loading clips...</p></div>
+</figure>
+<script type="module">
+for (const root of document.querySelectorAll('.loops-blind')) blindTest(root)
+
+function blindTest(root) {
+const groupsEl = root.querySelector('[data-groups]')
+const tabsEl = root.querySelector('[data-tabs]')
+const bodyEl = root.querySelector('[data-body]')
+const resetBtn = root.querySelector('[data-reset]')
+const STORAGE_KEY = root.dataset.store
+// The test of the length asks for ratings only, and shows the names after the last one.
+const lengths = 'lengths' in root.dataset
+const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+
+let manifest = null
+let activeGroup = 'laps'
+let activePieceId = null
+let state = loadState()
+
+// All clips in the active piece play in parallel on one Web Audio clock so switching never drifts.
+let ctx = null
+const bufferCache = new Map()
+let starting = 0
+let playing = null // { pieceId, clipIdx, sources, gains, startedAt, loopDur, meterDur, rafId }
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) return JSON.parse(raw)
+  } catch {}
+  return { pieces: {} }
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+  } catch {}
+}
+
+function shuffleOrder(n) {
+  const arr = Array.from({ length: n }, (_, i) => i)
+  const rnd = new Uint32Array(n)
+  crypto.getRandomValues(rnd)
+  for (let i = n - 1; i > 0; i--) {
+    const j = rnd[i] % (i + 1)
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+
+function ensurePieceState(piece) {
+  const n = piece.clips.length
+  const existing = state.pieces[piece.id]
+  const valid =
+    existing &&
+    Array.isArray(existing.order) &&
+    existing.order.length === n &&
+    new Set(existing.order).size === n &&
+    existing.order.every((i) => Number.isInteger(i) && i >= 0 && i < n)
+  if (valid) return existing
+
+  const fresh = {
+    order: shuffleOrder(n),
+    ratings: {},
+    smoothest: null,
+    bothers: [],
+    note: '',
+    revealed: false,
+    savedAt: null,
+  }
+  state.pieces[piece.id] = fresh
+  saveState()
+  return fresh
+}
+
+function pieceGroup(piece) {
+  return piece.group === 'first' ? 'first' : 'laps'
+}
+
+function piecesInGroup(group) {
+  return (manifest?.pieces || []).filter((p) => pieceGroup(p) === group)
+}
+
+function currentPiece() {
+  const list = piecesInGroup(activeGroup)
+  return list.find((p) => p.id === activePieceId) || list[0] || manifest?.pieces[0] || null
+}
+
+function clipUrl(clip) {
+  const folder = (manifest.folder || 'loops').replace(/\/+$/, '')
+  return `${folder}/${clip.file}`
+}
+
+async function ensureContext() {
+  if (!ctx) {
+    // Without this, an iPhone with its silent switch on plays nothing.
+    if (navigator.audioSession) navigator.audioSession.type = 'playback'
+    ctx = new (window.AudioContext || window.webkitAudioContext)()
+  }
+  // An iPhone also calls it 'interrupted', after a phone call.
+  if (ctx.state !== 'running') await ctx.resume()
+  return ctx
+}
+
+// Fetched before the first tap, so the sound starts soon after it.
+const files = new Map()
+function fetchClip(url) {
+  if (!files.has(url)) {
+    const file = fetch(url).then((res) => {
+      if (!res.ok) throw new Error(`Could not load ${url} (${res.status})`)
+      return res.arrayBuffer()
+    })
+    file.catch(() => files.delete(url))
+    files.set(url, file)
+  }
+  return files.get(url)
+}
+
+// A phone has no room for the decoded sound of every piece.
+function forgetSounds() {
+  files.clear()
+  bufferCache.clear()
+}
+
+let inView = false
+function prepare() {
+  const piece = currentPiece()
+  if (!lengths || !inView || !piece) return
+  for (const url of piece.clips.map(clipUrl)) if (!bufferCache.has(url)) fetchClip(url).catch(() => {})
+}
+
+async function loadBuffers(piece) {
+  const ac = await ensureContext()
+  const urls = piece.clips.map(clipUrl)
+  return Promise.all(
+    urls.map(async (url) => {
+      if (bufferCache.has(url)) return bufferCache.get(url)
+      const arr = await fetchClip(url)
+      files.delete(url)
+      // Decoding empties what it is given, so a second tap in the meantime needs its own copy.
+      const buf = await ac.decodeAudioData(arr.slice(0))
+      bufferCache.set(url, buf)
+      return buf
+    })
+  )
+}
+
+function stopAudio() {
+  starting++
+  if (!playing) return
+  if (playing.rafId) cancelAnimationFrame(playing.rafId)
+  const now = ctx ? ctx.currentTime : 0
+  for (const g of playing.gains) {
+    try {
+      g.gain.cancelScheduledValues(now)
+      g.gain.setValueAtTime(g.gain.value, now)
+      g.gain.linearRampToValueAtTime(0, now + 0.01)
+    } catch {}
+  }
+  const srcs = playing.sources
+  setTimeout(() => {
+    for (const s of srcs) {
+      try { s.stop() } catch {}
+    }
+  }, 20)
+  playing = null
+  updatePlayUI()
+}
+
+async function startPlayback(piece, targetClipIdx) {
+  stopAudio()
+  window.dispatchEvent(new CustomEvent('blind-start', { detail: root }))
+  const mine = starting
+  const statusEl = bodyEl.querySelector('[data-status]')
+  if (statusEl) statusEl.textContent = 'Loading sound...'
+
+  try {
+    const buffers = await loadBuffers(piece)
+    const ac = await ensureContext()
+    // Another letter was tapped, or Stop, while this one was loading.
+    if (mine !== starting) return
+    const loopDur = Math.min(...buffers.map((b) => b.duration))
+    const startAt = ac.currentTime + 0.03
+    const sources = []
+    const gains = []
+
+    buffers.forEach((buf, idx) => {
+      const src = ac.createBufferSource()
+      src.buffer = buf
+      src.loop = true
+      src.loopStart = 0
+      src.loopEnd = loopDur
+      const gain = ac.createGain()
+      gain.gain.setValueAtTime(0, startAt)
+      if (idx === targetClipIdx) {
+        gain.gain.linearRampToValueAtTime(1, startAt + 0.008)
+      }
+      src.connect(gain)
+      gain.connect(ac.destination)
+      src.start(startAt, 0)
+      sources.push(src)
+      gains.push(gain)
+    })
+
+    const fullClipMeter = Array.isArray(piece.joinMarks) && piece.joinMarks.length > 0
+    const barDur =
+      !fullClipMeter && piece.beatSeconds ? piece.beatSeconds * piece.loopBeats
+      : !fullClipMeter && piece.bpm && piece.loopBeats ? (60 / piece.bpm) * piece.loopBeats : loopDur
+    playing = {
+      pieceId: piece.id,
+      clipIdx: targetClipIdx,
+      sources,
+      gains,
+      startedAt: startAt,
+      loopDur,
+      meterDur: fullClipMeter ? loopDur : barDur,
+      musicDur: piece.clipSeconds || Infinity,
+      rafId: 0,
+    }
+    updatePlayUI()
+    tickMeter()
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Could not play audio: ${err.message}`
+  }
+}
+
+async function selectLetter(piece, letterIndex) {
+  const pState = ensurePieceState(piece)
+  const targetClipIdx = pState.order[letterIndex]
+
+  if (playing && playing.pieceId === piece.id && playing.clipIdx === targetClipIdx) {
+    stopAudio()
+    return
+  }
+
+  // Same piece already playing: switch gains smoothly at the exact same moment in the loop.
+  if (playing && playing.pieceId === piece.id) {
+    const now = ctx.currentTime
+    const fade = 0.008
+    playing.gains.forEach((g, i) => {
+      g.gain.cancelScheduledValues(now)
+      g.gain.setValueAtTime(g.gain.value, now)
+      g.gain.linearRampToValueAtTime(i === targetClipIdx ? 1 : 0, now + fade)
+    })
+    playing.clipIdx = targetClipIdx
+    updatePlayUI()
+    return
+  }
+
+  await startPlayback(piece, targetClipIdx)
+}
+
+function tickMeter() {
+  if (!playing || !ctx) return
+  const meter = bodyEl.querySelector('[data-meter]')
+  const bar = bodyEl.querySelector('[data-bar]')
+  if (meter && bar) {
+    const elapsed = Math.max(0, ctx.currentTime - playing.startedAt)
+    const at = elapsed % playing.loopDur
+    // The bar waits at the start during the silence at the end of a clip.
+    const frac = at < playing.musicDur ? (at % playing.meterDur) / playing.meterDur : 0
+    bar.style.transform = `translateX(${(frac * meter.clientWidth).toFixed(1)}px)`
+  }
+  playing.rafId = requestAnimationFrame(tickMeter)
+}
+
+function updatePlayUI() {
+  const piece = currentPiece()
+  if (!piece) return
+  const pState = ensurePieceState(piece)
+  const pads = bodyEl.querySelectorAll('[data-pad]')
+  let activeLetter = null
+  pads.forEach((btn) => {
+    const li = Number(btn.dataset.pad)
+    const clipIdx = pState.order[li]
+    const on = Boolean(playing && playing.pieceId === piece.id && playing.clipIdx === clipIdx)
+    btn.setAttribute('aria-pressed', String(on))
+    const st = btn.querySelector('.state')
+    if (st) st.textContent = on ? 'Playing' : 'Tap to play'
+    if (on) activeLetter = LETTERS[li]
+  })
+  const stopBtn = bodyEl.querySelector('[data-stop]')
+  if (stopBtn) stopBtn.disabled = !playing
+  const replayBtn = bodyEl.querySelector('[data-replay]')
+  if (replayBtn) replayBtn.disabled = !playing
+  const statusEl = bodyEl.querySelector('[data-status]')
+  if (statusEl) {
+    statusEl.textContent = activeLetter
+      ? `Playing ${activeLetter}. Tap another letter to compare at the same place.`
+      : 'Stopped. Tap any letter to start.'
+  }
+  if (!playing) {
+    const bar = bodyEl.querySelector('[data-bar]')
+    if (bar) bar.style.transform = 'translateX(0)'
+  }
+}
+
+function reveal(pState) {
+  pState.savedAt = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+  pState.revealed = true
+}
+
+function allRated(piece, pState) {
+  return piece.clips.every((_, li) => {
+    const v = pState.ratings[LETTERS[li]]
+    return Number.isInteger(v) && v >= 1 && v <= 5
+  })
+}
+
+function bestLengths(piece, pState) {
+  const rated = piece.clips.filter((c) => c.ms).map((c) => ({
+    name: c.name,
+    score: pState.ratings[LETTERS[pState.order.indexOf(piece.clips.indexOf(c))]],
+  }))
+  const top = Math.max(...rated.map((c) => c.score))
+  return `${rated.filter((c) => c.score === top).map((c) => c.name).join(' and ')} (${top}/5)`
+}
+
+function buildLengthsReport() {
+  const lines = ['Blind test: how long should the blend be?', '']
+  const totals = new Map()
+  for (const piece of manifest.pieces) {
+    const pState = ensurePieceState(piece)
+    if (!pState.revealed) continue
+    lines.push(`${piece.title} (${piece.note})`)
+    for (const clip of piece.clips) {
+      const letter = LETTERS[pState.order.indexOf(piece.clips.indexOf(clip))]
+      const score = pState.ratings[letter]
+      lines.push(`  ${clip.name}: ${score}/5 (was ${letter})`)
+      totals.set(clip.name, [...(totals.get(clip.name) || []), score])
+    }
+    lines.push(`  Best length: ${bestLengths(piece, pState)}`)
+    if (pState.note.trim()) lines.push(`  Note: ${pState.note.trim()}`)
+    lines.push('')
+  }
+  const done = manifest.pieces.filter((p) => ensurePieceState(p).revealed).length
+  lines.push(`Average of ${done} of ${manifest.pieces.length} pieces`)
+  for (const [name, scores] of totals)
+    lines.push(`  ${name}: ${(scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1)}/5`)
+  return lines.join('\n')
+}
+
+function buildReportText() {
+  if (lengths) return buildLengthsReport()
+  const lines = ['Loop blind test results', '']
+  const groups = [
+    ['laps', 'Later laps (on the beat)'],
+    ['first', 'First jump (60 ms late)'],
+  ]
+  for (const [gKey, gTitle] of groups) {
+    const list = piecesInGroup(gKey)
+    if (!list.length) continue
+    lines.push(`== ${gTitle} ==`)
+    for (const piece of list) {
+      const pState = ensurePieceState(piece)
+      const hasAny = Object.keys(pState.ratings).length > 0 || pState.smoothest || pState.note.trim() || pState.revealed
+      if (!hasAny) continue
+      lines.push(piece.title)
+      if (pState.savedAt) lines.push(`Saved: ${pState.savedAt}`)
+      pState.order.forEach((clipIdx, li) => {
+        const letter = LETTERS[li]
+        const clip = piece.clips[clipIdx]
+        const score = pState.ratings[letter] ?? '-'
+        const name = pState.revealed ? clip.name : '(hidden)'
+        lines.push(`  ${letter}: ${score}/5 | ${name}`)
+      })
+      const nameFor = (opt) => {
+        if (!pState.revealed || !LETTERS.includes(opt)) return opt
+        const clip = piece.clips[pState.order[LETTERS.indexOf(opt)]]
+        return clip ? `${opt} (${clip.name})` : opt
+      }
+      lines.push(`  Smoothest: ${pState.smoothest ? nameFor(pState.smoothest) : 'none'}`)
+      lines.push(`  Bothers me: ${pState.bothers.length ? pState.bothers.map(nameFor).join(', ') : 'none'}`)
+      if (pState.note.trim()) lines.push(`  Note: ${pState.note.trim()}`)
+      lines.push('')
+    }
+  }
+  return lines.join('\n').trimEnd()
+}
+
+function renderGroups() {
+  const hasLaps = piecesInGroup('laps').length > 0
+  const hasFirst = piecesInGroup('first').length > 0
+  if (!hasLaps || !hasFirst) {
+    groupsEl.hidden = true
+    return
+  }
+  groupsEl.hidden = false
+  groupsEl.innerHTML = ''
+  const defs = [
+    ['laps', 'Later laps', 'Every planned return on the beat'],
+    ['first', 'First jump', 'Loop out pressed 60 ms late'],
+  ]
+  for (const [key, title, desc] of defs) {
+    const list = piecesInGroup(key)
+    const done = list.filter((p) => ensurePieceState(p).revealed).length
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'group-btn'
+    btn.role = 'tab'
+    btn.setAttribute('aria-selected', String(activeGroup === key))
+    btn.innerHTML = `<b>${title} (${done}/${list.length})</b><span>${desc}</span>`
+    btn.onclick = () => {
+      if (activeGroup === key) return
+      stopAudio()
+      activeGroup = key
+      activePieceId = piecesInGroup(key)[0]?.id || null
+      render()
+    }
+    groupsEl.appendChild(btn)
+  }
+}
+
+function renderTabs() {
+  const list = piecesInGroup(activeGroup)
+  if (list.length <= 1) {
+    tabsEl.hidden = true
+    return
+  }
+  tabsEl.hidden = false
+  tabsEl.innerHTML = ''
+  const active = currentPiece()
+  for (const piece of list) {
+    const pState = ensurePieceState(piece)
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'tab' + (pState.revealed ? ' done' : '')
+    btn.role = 'tab'
+    btn.innerHTML = `<span class="dot" aria-hidden="true"></span><span></span>`
+    btn.querySelector('span:last-child').textContent = piece.shortTitle || piece.title
+    btn.setAttribute('aria-selected', String(piece.id === active?.id))
+    btn.onclick = () => {
+      if (piece.id === active?.id) return
+      stopAudio()
+      forgetSounds()
+      activePieceId = piece.id
+      render()
+      prepare()
+    }
+    tabsEl.appendChild(btn)
+  }
+}
+
+function render() {
+  if (!manifest || !manifest.pieces?.length) return
+  renderGroups()
+  renderTabs()
+  const piece = currentPiece()
+  if (!piece) return
+  activePieceId = piece.id
+
+  const pState = ensurePieceState(piece)
+  const locked = pState.revealed
+  const readyToReveal = allRated(piece, pState) && Boolean(pState.smoothest)
+  const letters = piece.clips.map((_, i) => LETTERS[i])
+  const isFirst = pieceGroup(piece) === 'first'
+  const beats = isFirst ? 6 : piece.loopBeats || 4
+  const joinPct = typeof piece.joinAtFraction === 'number' ? piece.joinAtFraction * 100 : 0
+
+  bodyEl.innerHTML = `
+    <div class="piece">
+      <div class="piece-head">
+        <span class="piece-title"></span>
+        <span class="piece-note"></span>
+      </div>
+      ${piece.listen ? '<p class="listen" data-listen></p>' : ''}
+      <p class="status" aria-live="polite" data-status>Stopped. Tap any letter to start.</p>
+      <div class="meter" data-meter aria-hidden="true"></div>
+      <div class="pads" data-pads></div>
+      <div class="transport">
+        <button class="stop" type="button" data-stop disabled>Stop</button>
+        ${isFirst ? '<button class="stop" type="button" data-replay disabled>Replay from start</button>' : ''}
+        <span class="hint">${
+          isFirst
+            ? 'The amber line marks the first late jump. Listen for that jump first.'
+            : piece.joins > 1
+              ? 'The loop jumps back at every amber line. After 24 laps there is a short silence, and it starts again.'
+              : piece.joins
+                ? 'The loop jumps back at the amber line, for the first time after one lap. After 6 laps there is a short silence, and it starts again.'
+                : 'The amber line marks where each lap jumps back.'
+        }</span>
+      </div>
+
+      <div class="block">
+        <h4>${lengths ? 'Rate each clip' : '1. Rate each clip'}</h4>
+        <p class="scale-help">1 = rough or annoying, 5 = completely smooth</p>
+        <div data-rates></div>
+      </div>
+
+      <div class="block">
+        ${lengths ? '' : `<div class="q-group">
+          <span class="q-label">2. Which one is the smoothest?</span>
+          <div class="picks" data-smooth></div>
+        </div>
+        <div class="q-group">
+          <span class="q-label">3. Which one bothers you?</span>
+          <div class="picks" data-bother></div>
+        </div>`}
+        <label class="q-group">
+          <span class="q-label">${lengths ? 'Short note (optional)' : '4. Short note (optional)'}</span>
+          <input class="note-input" type="text" data-note placeholder="What did you hear at the join?" maxlength="300">
+        </label>
+      </div>
+
+      <div class="actions">
+        ${lengths ? '' : '<button class="primary" type="button" data-reveal></button>'}
+        <button class="secondary" type="button" data-copy></button>
+        <span class="hint" data-save-hint></span>
+      </div>
+
+      <div data-revealed-area hidden></div>
+    </div>
+  `
+
+  bodyEl.querySelector('.piece-title').textContent = piece.title
+  bodyEl.querySelector('.piece-note').textContent = piece.note || ''
+  if (piece.listen) bodyEl.querySelector('[data-listen]').textContent = piece.listen
+
+  // Build beat meter with exact amber join mark(s).
+  const meterEl = bodyEl.querySelector('[data-meter]')
+  meterEl.style.gridTemplateColumns = `repeat(${beats}, 1fr)`
+  const marks = Array.isArray(piece.joinMarks) && piece.joinMarks.length
+    ? piece.joinMarks
+    : piece.joins ? Array.from({ length: piece.joins }, (_, i) => ({ at: i / piece.joins }))
+    : [{ at: joinPct / 100, primary: true }]
+  for (const m of marks) {
+    const joinMark = document.createElement('div')
+    joinMark.className = m.primary === false ? 'join dim' : 'join'
+    joinMark.style.left = `${(m.at * 100).toFixed(2)}%`
+    meterEl.appendChild(joinMark)
+  }
+  const playBar = document.createElement('div')
+  playBar.className = 'bar'
+  playBar.dataset.bar = ''
+  meterEl.appendChild(playBar)
+  for (let b = 1; b <= beats; b++) {
+    const cell = document.createElement('span')
+    cell.textContent = String(b)
+    meterEl.appendChild(cell)
+  }
+
+  // Render A, B, C, D... play pads.
+  const padsEl = bodyEl.querySelector('[data-pads]')
+  letters.forEach((letter, li) => {
+    const clip = piece.clips[pState.order[li]]
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'pad'
+    btn.dataset.pad = String(li)
+    btn.setAttribute('aria-pressed', 'false')
+    btn.innerHTML = `<span class="letter">${letter}</span><span class="meta"><span class="clip-name"></span><span class="state">Tap to play</span></span><span class="lamp" aria-hidden="true"></span>`
+    btn.querySelector('.clip-name').textContent = locked ? clip.name : `Clip ${letter}`
+    btn.onclick = () => selectLetter(piece, li)
+    padsEl.appendChild(btn)
+  })
+
+  bodyEl.querySelector('[data-stop]').onclick = stopAudio
+  const replayBtn = bodyEl.querySelector('[data-replay]')
+  if (replayBtn) {
+    replayBtn.onclick = () => {
+      if (playing && playing.pieceId === piece.id) {
+        startPlayback(piece, playing.clipIdx)
+      }
+    }
+  }
+
+  // Render 1-5 rating rows.
+  const ratesEl = bodyEl.querySelector('[data-rates]')
+  letters.forEach((letter) => {
+    const row = document.createElement('div')
+    row.className = 'rate-row'
+    const name = document.createElement('span')
+    name.className = 'rate-name'
+    name.textContent = letter
+    const scores = document.createElement('div')
+    scores.className = 'scores'
+    for (let s = 1; s <= 5; s++) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = String(s)
+      b.disabled = locked
+      b.setAttribute('aria-pressed', String(pState.ratings[letter] === s))
+      b.setAttribute('aria-label', `Clip ${letter}, score ${s} of 5`)
+      b.onclick = () => {
+        if (locked) return
+        pState.ratings[letter] = s
+        if (lengths && allRated(piece, pState)) reveal(pState)
+        saveState()
+        render()
+        updatePlayUI()
+      }
+      scores.appendChild(b)
+    }
+    row.append(name, scores)
+    ratesEl.appendChild(row)
+  })
+
+  // Render "Which one is the smoothest?" (single select).
+  if (!lengths) {
+    const smoothEl = bodyEl.querySelector('[data-smooth]')
+    ;[...letters, 'Same'].forEach((opt) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'pick'
+      b.textContent = opt
+      b.disabled = locked
+      b.setAttribute('aria-pressed', String(pState.smoothest === opt))
+      b.onclick = () => {
+        if (locked) return
+        pState.smoothest = pState.smoothest === opt ? null : opt
+        saveState()
+        render()
+      }
+      smoothEl.appendChild(b)
+    })
+
+    // Render "Which one bothers you?" (multi select or None).
+    const botherEl = bodyEl.querySelector('[data-bother]')
+    ;[...letters, 'None'].forEach((opt) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'pick'
+      b.textContent = opt
+      b.disabled = locked
+      const active = pState.bothers.includes(opt)
+      b.setAttribute('aria-pressed', String(active))
+      b.onclick = () => {
+        if (locked) return
+        if (opt === 'None') {
+          pState.bothers = pState.bothers.includes('None') ? [] : ['None']
+        } else {
+          const next = pState.bothers.filter((x) => x !== 'None')
+          pState.bothers = next.includes(opt) ? next.filter((x) => x !== opt) : [...next, opt]
+        }
+        saveState()
+        render()
+      }
+      botherEl.appendChild(b)
+    })
+  }
+
+  // Free text note.
+  const noteInput = bodyEl.querySelector('[data-note]')
+  noteInput.value = pState.note
+  noteInput.disabled = locked && !lengths
+  noteInput.oninput = () => {
+    pState.note = noteInput.value
+    saveState()
+  }
+
+  // Reveal and Copy controls.
+  const revealBtn = bodyEl.querySelector('[data-reveal]')
+  const copyBtn = bodyEl.querySelector('[data-copy]')
+  const saveHint = bodyEl.querySelector('[data-save-hint]')
+
+  if (lengths) {
+    saveHint.textContent = locked
+      ? 'Your ratings are saved in this browser.'
+      : 'The names appear with your last rating. You can change the others until then.'
+  } else if (locked) {
+    revealBtn.textContent = 'Names shown'
+    revealBtn.disabled = true
+    saveHint.textContent = 'Answers saved in this browser before names were shown.'
+  } else {
+    revealBtn.textContent = 'Save answers and show names'
+    revealBtn.disabled = !readyToReveal
+    saveHint.textContent = readyToReveal
+      ? 'Ready. Answers are locked once names are shown.'
+      : 'Rate every clip and pick the smoothest to unlock the names.'
+  }
+
+  if (revealBtn) revealBtn.onclick = () => {
+    if (locked || !readyToReveal) return
+    reveal(pState)
+    saveState()
+    render()
+  }
+
+  const anyRevealed = manifest.pieces.some((p) => ensurePieceState(p).revealed)
+  const copyText = lengths ? 'Copy all results' : 'Copy all answers'
+  copyBtn.textContent = copyText
+  copyBtn.disabled = !anyRevealed
+  copyBtn.onclick = async () => {
+    const report = buildReportText()
+    const shown = bodyEl.querySelector('[data-copy-box]')
+    if (shown) shown.value = report
+    try {
+      await navigator.clipboard.writeText(report)
+      copyBtn.textContent = 'Copied'
+      setTimeout(() => { copyBtn.textContent = copyText }, 2000)
+    } catch {
+      const box = bodyEl.querySelector('[data-copy-box]')
+      if (box) {
+        box.hidden = false
+        box.focus()
+        box.select()
+      }
+    }
+  }
+
+  const revArea = bodyEl.querySelector('[data-revealed-area]')
+  if (locked) {
+    revArea.hidden = false
+    const rows = letters
+      .map((letter, li) => {
+        const clip = piece.clips[pState.order[li]]
+        const score = pState.ratings[letter]
+        const vol = typeof clip.lufs === 'number' ? `${clip.lufs.toFixed(1)} LUFS` : ''
+        return `<tr><td><b>${letter}</b></td><td></td><td>${score} / 5</td>${lengths ? '' : `<td>${vol}</td>`}</tr>`
+      })
+      .join('')
+    revArea.innerHTML = `
+      ${lengths ? `<p class="best">Best length here: ${bestLengths(piece, pState)}</p>` : ''}
+      <table class="reveal-table">
+        <tr><th>Clip</th><th>Version</th><th>Score</th>${lengths ? '' : '<th>Loudness</th>'}</tr>
+        ${rows}
+      </table>
+      <textarea class="copy-box" data-copy-box readonly hidden aria-label="Text summary of your answers"></textarea>
+    `
+    const tds = revArea.querySelectorAll('tr:not(:first-child) td:nth-child(2)')
+    letters.forEach((_, li) => {
+      tds[li].textContent = piece.clips[pState.order[li]].name
+    })
+    revArea.querySelector('[data-copy-box]').value = buildReportText()
+  }
+
+  updatePlayUI()
+}
+
+resetBtn.onclick = () => {
+  const hasAnswers = Object.values(state.pieces).some(
+    (p) => Object.keys(p.ratings || {}).length > 0 || p.revealed
+  )
+  if (hasAnswers && !confirm('Clear your saved answers and pick a new random order?')) return
+  stopAudio()
+  state = { pieces: {} }
+  saveState()
+  render()
+}
+
+async function init() {
+  const url = root.dataset.manifest || 'loops/clips.json'
+  try {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    manifest = await res.json()
+    if (!manifest.pieces || !manifest.pieces.length) throw new Error('No pieces listed in clips.json')
+    activeGroup = piecesInGroup('laps').length ? 'laps' : 'first'
+    activePieceId = piecesInGroup(activeGroup)[0]?.id || manifest.pieces[0].id
+    render()
+    root.hidden = false
+    if (lengths) {
+      // It was hidden when the browser looked for the address, so go there now.
+      if (location.hash === `#${root.id}`) root.scrollIntoView({ behavior: 'instant' })
+      new IntersectionObserver((seen) => {
+        inView = seen.at(-1).isIntersecting
+        prepare()
+      }).observe(root)
+    }
+  } catch (err) {
+    // The clips of this test are not in the repo. Without them there is nothing to show.
+    if (lengths) return
+    bodyEl.innerHTML = `<div class="err"><b>Could not load the clip list (${url}).</b><br>Open this page from a web server, not as a local file. (${err.message})</div>`
+  }
+}
+
+window.addEventListener('blind-start', (e) => {
+  if (e.detail !== root) stopAudio()
+})
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && playing) stopAudio()
+})
+
+init()
+}
+</script>

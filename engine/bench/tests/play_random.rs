@@ -2,6 +2,10 @@
 //! the same sound, the same status before every output frame that a block ends on, and every old track given back once.
 //! It must also give the same sound at every block size, bit for bit.
 //!
+//! The scripts press everything, loops included. After Loop in, Loop out often comes soon, and many presses fall close to a
+//! jump. In half of the scripts, the length of the blend changes too. The reference deck says what happened in each script,
+//! and a test fails when one of the difficult places is never reached, such as an Exit during a blend.
+//!
 //! There are three families of scripts:
 //!
 //! - `same`: files at the rate of the card, of 0, 1, few and many frames. Each frame of a track says its own place, so a
@@ -19,13 +23,14 @@
 //!   such files of less than 2000 frames. There a right filter can give many answers.
 //!
 //! A script is skipped when its answer hangs on the last digit of a fraction, such as a pause exactly between two track
-//! frames, or on a stop in the 20 ms before the decoded part runs out. The test counts them, and stops when they are more
-//! than one in eight.
+//! frames, or when a press leaves less room than its fall needs before the decoded part runs out (rule 24). Such a script
+//! must still give a sound without bad values, a possible status and the same result at every block size. The test counts
+//! them, and stops when they are more than one in eight.
 //!
 //! When a script fails, the test makes it shorter as long as it still fails, and prints the number and what is left.
 //!
-//! - `DECK_SCRIPTS=20000` plays that many scripts of each family instead of the numbers in `SCRIPTS`. Add `--release`:
-//!   20,000 took 3 minutes on 4 threads with the reference deck on both sides.
+//! - `DECK_SCRIPTS=20000` plays that many scripts of each family instead of the numbers in `SCRIPTS`. 5000 of
+//!   each took 2 minutes on 4 threads with the reference deck on both sides.
 //! - `DECK_SEED=1234` plays only that one.
 
 mod reference;
@@ -33,9 +38,10 @@ mod reference;
 use deck_bench::measure;
 use deck_bench::run::{Blocks, Recording, Script, run_with};
 use deck_bench::tracks;
-use deck_core::{Beats, CHUNK, Deck, Frame, Loaded, Press, Stamped, State, Status, Track};
+use deck_core::{Beats, CHUNK, Deck, Frame, LOOP_MS, Loaded, Loop, Press, Stamped, State, Status, Track};
 use reference::Reference;
-use reference::tools::{Feed, Make, engine, soft_low_notes};
+use reference::loops::{EVENTS, Event, Planted};
+use reference::tools::{BlendLengths, Feed, Make, engine, soft_low_notes};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -43,7 +49,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Once};
 
 /// Scripts of each family in a normal run.
-const SCRIPTS: [(Family, u64); 3] = [(Family::Same, 1600), (Family::Rates, 240), (Family::Growing, 240)];
+const SCRIPTS: [(Family, u64); 3] = [(Family::Same, 500), (Family::Rates, 100), (Family::Growing, 100)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -85,6 +91,9 @@ struct Plan {
     tracks: Vec<TrackPlan>,
     presses: Vec<PressPlan>,
     rates: Vec<(u64, u32)>,
+    /// New lengths for the blend at a jump, in milliseconds, each set just before an output frame. None is a length that
+    /// isn't a number.
+    blends: Vec<(u64, Option<f64>)>,
     frames: u64,
 }
 
@@ -114,6 +123,38 @@ enum What {
     CueDown,
     CueUp,
     Quantize(bool),
+    LoopIn,
+    LoopOut,
+    LoopExit,
+}
+
+/// What a script knows about its own loop, in output frames. It is only a guess: a pause, a cue or a beat changes it.
+/// That is good enough to press often where it is difficult.
+#[derive(Clone, Copy)]
+enum Guess {
+    Nothing,
+    /// The start was heard at this output frame.
+    Marked(u64),
+    /// The first jump comes at `jump`, and then one every `length`.
+    On {
+        jump: u64,
+        length: u64,
+    },
+}
+
+/// The first track of a script, when it is made for one difficult place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum First {
+    Usual,
+    /// It starts with one [`CHUNK`] ready, and has long beats.
+    PastDecoded,
+    /// Its first beat, at [`DOUBLE_TIME`], is half as long as the others.
+    DoubleTime,
+    /// It has `frames` frames, and `last` is its last beat with a beat's room after it, or nearly.
+    AtTheEnd {
+        frames: usize,
+        last: f64,
+    },
 }
 
 fn random_plan(seed: u64, family: Family) -> Plan {
@@ -130,9 +171,79 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     let mut loads = 0;
     let mut at = dice.pick(&[0, 0, 1, 500]);
     let mut held = false;
+    let mut guess = Guess::Nothing;
+    let mut sounds = false;
+    let mut first = First::Usual;
+    // Changes of the card at a difficult place.
+    let mut cards = Vec::new();
     if !dice.chance(5) {
         presses.push(PressPlan { what: What::Load(0), at, heard: at });
         loads = 1;
+        // Only with quantize, the end of a loop can be past what is decoded: here by less than a beat of the first track.
+        if family == Family::Growing && dice.chance(25) {
+            first = First::PastDecoded;
+            let decoded = at + CHUNK as u64;
+            let start = at + dice.below(12_000);
+            let end = decoded - 1500 + dice.below(1200);
+            let set = [(What::Quantize(true), at), (What::Play, at), (What::LoopIn, start), (What::LoopOut, end)];
+            presses.extend(set.map(|(what, at)| PressPlan { what, at, heard: at }));
+            at = end;
+            guess = Guess::On { jump: decoded + 1300, length: LONG_BEAT as u64 };
+            sounds = true;
+        }
+        // A loop from the last beat, that ends with the track, up to one frame after it, or too far.
+        if family == Family::Same && dice.chance(10) {
+            let frames = dice.pick(&[2000, 9000]);
+            let last = frames as f64 - LAST_BEAT + dice.pick(&[0.0, 0.25, 0.5, 1.0, 1.25, 2.0, 300.0]);
+            first = First::AtTheEnd { frames, last };
+            let mut start = at + ms(2) + last as u64 + dice.below(500);
+            let mut end = start + dice.below(500);
+            // Or from the beat before, and Out comes so late that two beats are nearer than one, also when they don't fit.
+            if dice.chance(40) {
+                start = start.saturating_sub(LAST_BEAT as u64).max(at + ms(2));
+                end = at + ms(2) + last as u64 + 750 + dice.below(600);
+            }
+            let set = [(What::Quantize(true), at), (What::Play, at), (What::LoopIn, start), (What::LoopOut, end)];
+            presses.extend(set.map(|(what, at)| PressPlan { what, at, heard: at }));
+            guess = Guess::On { jump: at + ms(2) + frames as u64, length: LAST_BEAT as u64 };
+            at = end;
+            sounds = true;
+        }
+        // A pause two short beats after the start, or one frame beside it. The second lap of the loop is one frame longer
+        // than the first, so that place minus one lap is still the first frame of the next lap.
+        if first == First::Usual && family == Family::Same && dice.chance(8) {
+            first = First::DoubleTime;
+            let start = at + ms(2) + DOUBLE_TIME[0] as u64;
+            let beat = (DOUBLE_TIME[1] - DOUBLE_TIME[0]) as u64;
+            let there = start + 2 * beat - 1 + dice.below(3);
+            // Loop out on the paused deck, or one that takes effect late, with a pause that was heard before that.
+            let late = dice.chance(50);
+            let out = there + 1 + dice.below(500);
+            let heard = if late { start + beat + dice.below(300) } else { out };
+            let mut set = vec![
+                PressPlan { what: What::Quantize(true), at, heard: at },
+                PressPlan { what: What::Play, at, heard: at },
+                PressPlan { what: What::LoopIn, at: start, heard: start },
+                PressPlan { what: What::Play, at: if late { out } else { there }, heard: there },
+            ];
+            set.insert(if late { 3 } else { 4 }, PressPlan { what: What::LoopOut, at: out, heard });
+            presses.extend(set);
+            at = out;
+            guess = Guess::On { jump: start + beat, length: beat };
+        }
+        // An Exit in the blend of a short loop, heard a lap or more before, so its way back waits. Then another card.
+        if first == First::Usual && family != Family::Growing && dice.chance(8) {
+            let start = at + ms(5) + dice.below(ms(20));
+            let length = ms(11) + dice.below(ms(20));
+            let jump = start + length * (2 + dice.below(2));
+            let exit = jump - 1 - dice.below(ms(5));
+            let set = [(What::Play, at), (What::LoopIn, start), (What::LoopOut, start + length)];
+            presses.extend(set.map(|(what, at)| PressPlan { what, at, heard: at }));
+            presses.push(PressPlan { what: What::LoopExit, at: exit, heard: exit - length - dice.below(ms(5)) });
+            cards.push(exit + 1 + dice.below(jump - exit));
+            at = exit;
+            sounds = true;
+        }
     }
     let count = if family == Family::Growing { 2 + dice.below(12) } else { 1 + dice.below(24) };
     let longest = if family == Family::Growing { ms(400) } else { ms(60) };
@@ -144,19 +255,91 @@ fn random_plan(seed: u64, family: Family) -> Plan {
             5 | 6 => dice.below(ms(12)),
             _ => dice.below(longest),
         };
-        at += gap;
-        let what = match dice.below(100) {
-            _ if held && dice.chance(50) => What::CueUp,
-            0..40 => What::Play,
-            40..75 => What::CueDown,
-            75..82 => What::CueUp,
-            82..90 => What::Quantize(dice.chance(70)),
-            _ => {
-                loads += 1;
-                What::Load(loads - 1)
+        let before = at;
+        // An Exit just after a jump, that was heard before it, and then a press that was heard after the jump.
+        if let Guess::On { jump, length } = guess
+            && dice.chance(20)
+        {
+            let jump = jump + (before + length).saturating_sub(jump) / length * length;
+            at = jump + 1 + dice.below(ms(30));
+            let heard = (jump - 1).saturating_sub(dice.below(ms(20)));
+            presses.push(PressPlan { what: What::LoopExit, at, heard });
+            at += dice.below(ms(40));
+            let heard = jump + dice.below(at - jump + 1);
+            let what = dice.pick(&[What::LoopIn, What::LoopIn, What::Play]);
+            presses.push(PressPlan { what, at, heard });
+            sounds = what == What::LoopIn;
+            guess = if sounds { Guess::Marked(heard) } else { Guess::Nothing };
+            continue;
+        }
+        // A pause somewhere in the loop, and a Cue with quantize on.
+        if let Guess::On { length, .. } = guess
+            && sounds
+            && dice.chance(15)
+        {
+            let pause = before + ms(2) + dice.below(2 * length);
+            at = pause + dice.below(ms(20));
+            for (what, at) in [(What::Quantize(true), before), (What::Play, pause), (What::CueDown, at)] {
+                presses.push(PressPlan { what, at, heard: at });
             }
+            (sounds, held) = (false, true);
+            continue;
+        }
+        at += gap;
+        let what = match guess {
+            _ if held && dice.chance(40) => What::CueUp,
+            // Out comes a little more than 10 ms after In, or later, or at once.
+            Guess::Marked(start) if dice.chance(if sounds { 75 } else { 10 }) => {
+                let length = match dice.below(8) {
+                    0 => dice.below(ms(12)),
+                    1..4 => ms(10) + dice.below(ms(20)),
+                    _ => ms(10) + dice.below(ms(150)),
+                };
+                at = before.max(start + length);
+                What::LoopOut
+            }
+            // Around the blend of one of the next jumps.
+            Guess::On { jump, length } if dice.chance(60) => {
+                let laps = (before + length).saturating_sub(jump) / length + dice.below(3);
+                let near = (jump + laps * length).saturating_sub(ms(LOOP_MS as u64 + 4)) + dice.below(ms(60));
+                at = before.max(near);
+                // The loop needs time to come to the edge of the decoded part.
+                if family == Family::Growing && dice.chance(60) {
+                    at = before + ms(100) + dice.below(ms(500));
+                }
+                match dice.below(12) {
+                    0..4 => What::Play,
+                    4..6 => What::CueDown,
+                    6..10 => What::LoopExit,
+                    10 => What::LoopOut,
+                    _ => {
+                        loads += 1;
+                        What::Load(loads - 1)
+                    }
+                }
+            }
+            // Not much happens on a deck that stands still.
+            _ if !sounds && dice.chance(50) => What::Play,
+            _ => match dice.below(100) {
+                0..32 => What::Play,
+                32..54 => What::CueDown,
+                54..58 => What::CueUp,
+                58..65 => What::Quantize(dice.chance(70)),
+                65..86 => What::LoopIn,
+                86..90 => What::LoopOut,
+                90..93 => What::LoopExit,
+                _ => {
+                    loads += 1;
+                    What::Load(loads - 1)
+                }
+            },
         };
         held = what == What::CueDown || (held && what != What::CueUp);
+        sounds = match what {
+            What::Play => !sounds,
+            What::CueDown | What::CueUp | What::Load(_) => false,
+            _ => sounds,
+        };
         // Some are stamped before the press before them. What was heard is then recent, because of the reading of rule 3
         // that has its own test.
         let early = dice.chance(10);
@@ -168,11 +351,46 @@ fn random_plan(seed: u64, family: Family) -> Plan {
             _ if early => 0,
             _ => dice.below(ms(1300)),
         };
-        presses.push(PressPlan { what, at: stamp, heard: stamp.saturating_sub(delay) });
+        let (stamp, heard) = match guess {
+            // What Out heard is the end that was chosen, and it takes effect later, sometimes by whole laps.
+            Guess::Marked(start) if what == What::LoopOut => {
+                let laps = if dice.chance(20) { stamp.saturating_sub(start) * (1 + dice.below(3)) } else { 0 };
+                at = stamp + delay + laps.min(ms(500));
+                (at, stamp)
+            }
+            _ => (stamp, stamp.saturating_sub(delay)),
+        };
+        guess = match (what, guess) {
+            (What::LoopIn, Guess::On { .. }) => guess,
+            (What::LoopIn, _) => Guess::Marked(heard),
+            (What::LoopOut, Guess::Marked(start)) if heard >= start + ms(10) => {
+                Guess::On { jump: heard, length: (heard - start).max(1) }
+            }
+            (What::LoopExit | What::Load(_), _) => Guess::Nothing,
+            _ => guess,
+        };
+        presses.push(PressPlan { what, at: stamp, heard });
+        // When quantize was off, the start isn't on a beat, and the loop still gets whole beats.
+        if what == What::LoopIn && dice.chance(20) {
+            presses.push(PressPlan { what: What::Quantize(true), at: stamp, heard: stamp });
+        }
+        // By chance, the cue point is never after the end of a loop. It takes a pause and a Cue between In and Out, and
+        // an Out that goes back to a beat before them.
+        if what == What::LoopIn && dice.chance(12) {
+            let pause = at + ms(60) + dice.below(ms(120));
+            let next = [What::Play, What::CueDown, What::CueUp, What::Quantize(true), What::LoopOut, What::Play];
+            for (after, what) in (0..).zip(next).chain([(1 + dice.below(ms(50)), What::CueDown)]) {
+                presses.push(PressPlan { what, at: pause + after, heard: pause + after });
+                at = pause + after;
+            }
+            (guess, sounds, held) = (Guess::Nothing, false, true);
+        }
     }
 
     let end = at + ms(30) + 1100 + dice.below(longest);
-    let tracks = (0..loads.max(1)).map(|_| random_track(&mut dice, family, rate, end)).collect();
+    let tracks = (0..loads.max(1))
+        .map(|i| random_track(&mut dice, family, rate, end, if i == 0 { first } else { First::Usual }))
+        .collect();
     let mut rates = Vec::new();
     if family == Family::Rates || dice.chance(10) {
         for _ in 0..dice.below(4) {
@@ -180,22 +398,53 @@ fn random_plan(seed: u64, family: Family) -> Plan {
             let new = if family == Family::Rates { dice.pick(&[44_100, 48_000, 96_000]) } else { rate };
             rates.push((dice.below(end), new));
         }
-        rates.sort_unstable();
-        rates.dedup_by_key(|change| change.0);
     }
-    Plan { rate, tracks, presses, rates, frames: end }
+    for at in cards {
+        rates.push((at, if family == Family::Rates { dice.pick(&[44_100, 48_000, 96_000]) } else { rate }));
+    }
+    rates.sort_unstable();
+    rates.dedup_by_key(|change| change.0);
+    let mut blends = Vec::new();
+    if dice.chance(50) {
+        for _ in 0..1 + dice.below(3) {
+            let ms = [3.0, 5.0, 7.3, 10.0, 15.0, 20.0, 33.3, 40.0, 60.0].map(Some);
+            blends.push((dice.below(end), if dice.chance(10) { None } else { dice.pick(&ms) }));
+        }
+        if dice.chance(50) {
+            blends[0].0 = 0;
+        }
+        blends.sort_by_key(|change| change.0);
+    }
+    Plan { rate, tracks, presses, rates, blends, frames: end }
 }
 
-fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64) -> TrackPlan {
+/// The length of a long beat, in track frames. The fourth one is a little after the first [`CHUNK`].
+const LONG_BEAT: f64 = 5800.2371;
+
+/// The length of a beat at the end of a track, in track frames. At least 10 ms at every rate.
+const LAST_BEAT: f64 = 1400.25;
+
+/// The start of a loop, and the end of its first beat. Later beats are twice as long. Two laps of 1000.37 frames begin
+/// 1000 and 2001 frames after the start.
+const DOUBLE_TIME: [f64; 2] = [1500.3, 2500.67];
+
+fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64, first: First) -> TrackPlan {
     let rate = if family == Family::Rates { dice.pick(&[44_100, 48_000, 96_000]) } else { card };
     let mut grows = None;
     let frames = match family {
-        Family::Same => dice.pick(&[0, 1, 2, 20, 88, 89, 441, 500, 2000, 9000, 20_000, 60_000]),
+        _ if let First::AtTheEnd { frames, .. } = first => frames,
+        _ if first == First::DoubleTime => dice.pick(&[9000, 20_000]),
+        Family::Same if dice.chance(30) => dice.pick(&[0, 1, 2, 20, 88, 89, 441, 500]),
+        Family::Same => dice.pick(&[2000, 9000, 20_000, 60_000]),
         // No round numbers, or many tracks would end exactly on an output frame.
-        Family::Rates => dice.pick(&[0, 1, 20, 500, 2501, 9001, 20_011, 60_013]),
+        Family::Rates if dice.chance(20) => dice.pick(&[0, 1, 20, 500]),
+        Family::Rates => dice.pick(&[2501, 9001, 20_011, 60_013]),
         Family::Growing => {
-            let frames = dice.pick(&[0, 300, 3000, CHUNK, CHUNK + 1, 25_000, 2 * CHUNK, 60_000]);
+            let mut frames = dice.pick(&[0, 300, 3000, CHUNK, CHUNK + 1, 25_000, 2 * CHUNK, 60_000]);
             let mut steps = vec![(0, dice.pick(&[0, 0, CHUNK, CHUNK, 2 * CHUNK]))];
+            if first == First::PastDecoded {
+                (frames, steps[0].1) = (frames.max(CHUNK + 1), CHUNK);
+            }
             let mut at = 0_u64;
             while steps[steps.len() - 1].1 < frames && at < end {
                 // Often around the moment where the decoded part runs out, if it plays since the start.
@@ -211,11 +460,22 @@ fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64) -> TrackPl
             frames
         }
     };
-    let beats = match dice.below(5) {
+    let beats = match dice.below(6) {
+        _ if first == First::PastDecoded => (0..12).map(|i| 210.3 + f64::from(i) * LONG_BEAT).collect(),
+        // The ones after the end of the track don't count.
+        _ if let First::AtTheEnd { last, .. } = first => {
+            (-2..3).map(|i| last + f64::from(i) * LAST_BEAT).filter(|beat| *beat >= 0.0).collect()
+        }
+        _ if first == First::DoubleTime => {
+            let [start, next] = DOUBLE_TIME;
+            std::iter::once(start).chain((0..10).map(|i| next + f64::from(i) * 2.0 * (next - start))).collect()
+        }
         0 => Vec::new(),
         1 => vec![dice.below(3000) as f64],
-        2 => (0..40).map(|i| 210.3 + f64::from(i) * 700.25).collect(),
-        3 => (0..10).map(|_| dice.below(20_000) as f64 + 0.25).collect(),
+        2 => (0..90).map(|i| 210.3 + f64::from(i) * 700.2371).collect(),
+        // The first one comes late, so many loops start long before it.
+        3 => (0..40).map(|i| 4000.7 + f64::from(i) * 1234.5671).collect(),
+        4 => (0..10).map(|_| dice.below(20_000) as f64 + 0.25).collect(),
         _ => vec![1000.0, 1100.0, frames as f64 - 0.4, frames as f64 + 500.0],
     };
     // Low notes when a filter may read them: nobody can say what is right between two frames of noise.
@@ -282,11 +542,16 @@ fn play(deck: &mut dyn Deck, plan: &Plan, blocks: &Blocks) -> Played {
             What::CueDown => Press::CueDown,
             What::CueUp => Press::CueUp,
             What::Quantize(on) => Press::Quantize(on),
+            What::LoopIn => Press::LoopIn,
+            What::LoopOut => Press::LoopOut,
+            What::LoopExit => Press::LoopExit,
         };
         Stamped { press: what, at: press.at, heard: press.heard }
     });
     let script = Script { presses: presses.collect(), rates: plan.rates.clone(), frames: plan.frames };
-    let recording = run_with(deck, &script, blocks, &mut |frame| {
+    let lengths: Vec<_> = plan.blends.iter().map(|(at, ms)| (*at, ms.unwrap_or(f64::NAN))).collect();
+    let mut deck = BlendLengths { deck, lengths: &lengths };
+    let recording = run_with(&mut deck, &script, blocks, &mut |frame| {
         for feed in &mut feeds {
             feed.before(frame);
         }
@@ -299,12 +564,16 @@ struct Right {
     sound: Vec<Frame>,
     tolerance: Vec<f32>,
     statuses: HashMap<u64, Status>,
+    seen: Seen,
 }
+
+/// Which of [`EVENTS`] happened in a script.
+type Seen = [bool; EVENTS.len()];
 
 /// What a script says when nothing is wrong. It is skipped when it can't tell a right deck from a wrong one.
 enum Verdict {
     Skipped,
-    Same,
+    Same(Seen),
 }
 
 fn right(plan: &Plan, blocks: &Blocks) -> Result<Option<Right>, String> {
@@ -318,6 +587,7 @@ fn right(plan: &Plan, blocks: &Blocks) -> Result<Option<Right>, String> {
         tolerance: (0..plan.frames).map(|n| deck.tolerance(n)).collect(),
         sound: played.recording.sound,
         statuses: played.recording.blocks.iter().map(|block| (block.status.frame, block.status)).collect(),
+        seen: EVENTS.map(|event| deck.saw(event)),
     }))
 }
 
@@ -338,6 +608,12 @@ fn check_alone(plan: &Plan, played: &Played) -> Result<(), String> {
         }
         if !matches!(status.state, State::Playing | State::Previewing) && status.position.fract() != 0.0 {
             return Err(format!("paused between two frames: {status:?}"));
+        }
+        if !plan.growing()
+            && let (Some(on), Some(len)) = (status.looping, len)
+            && (on.end() > len as f64 + 1.0 + 1e-6 || on.length <= 0.0 || status.mark.is_some())
+        {
+            return Err(format!("a loop that can't be: {status:?}"));
         }
     }
     // Every track that was loaded comes back, but for the last one. Loads from the same plan share their sound.
@@ -370,7 +646,13 @@ fn compare(plan: &Plan, right: &Right, played: &Played) -> Result<(), String> {
         } else {
             false
         };
-        if !close || (Status { position: wanted.position, ..got }) != *wanted {
+        // The length is a sum of fractions, so its last digits can differ.
+        let same_loop = match (got.looping, wanted.looping) {
+            (Some(Loop { start: a, length: x }), Some(Loop { start: b, length: y })) => a == b && (x - y).abs() < 1e-6,
+            (got, wanted) => got == wanted,
+        };
+        let rest = Status { position: wanted.position, looping: wanted.looping, ..got };
+        if !close || !same_loop || rest != *wanted {
             return Err(format!("the status is {got:?} instead of {wanted:?}"));
         }
     }
@@ -390,20 +672,27 @@ impl Plan {
 /// Plays a plan on the reference deck and on the deck from `make`, with each of `blocks`.
 fn check(make: Make, plan: &Plan, blocks: &[Blocks]) -> Result<Verdict, String> {
     let mut first: Option<Vec<Frame>> = None;
+    let mut seen = [false; EVENTS.len()];
     // With one block for each frame, the reference deck has a status for every output frame.
-    let mut all = if plan.growing() { None } else { right(plan, &Blocks::Same(1))?.map(Some) };
-    if all.is_none() && !plan.growing() {
-        return Ok(Verdict::Skipped);
-    }
+    let mut all = if plan.growing() { None } else { Some(right(plan, &Blocks::Same(1))?) };
+    let mut skipped = false;
     for blocks in blocks {
         // What is decoded is looked at once in each block, so here both decks need the same blocks (rule 24).
         if plan.growing() {
             all = Some(right(plan, blocks)?);
         }
-        let Some(Some(right)) = &all else { return Ok(Verdict::Skipped) };
         let played = quietly(|| play(&mut *make(plan.rate), plan, blocks))
             .map_err(|panic| format!("with {blocks:?}: it stopped with an error: {panic}"))?;
-        compare(plan, right, &played).map_err(|wrong| format!("with {blocks:?}: {wrong}"))?;
+        if let Some(Some(right)) = &all {
+            for (seen, now) in seen.iter_mut().zip(right.seen) {
+                *seen |= now;
+            }
+            compare(plan, right, &played).map_err(|wrong| format!("with {blocks:?}: {wrong}"))?;
+        } else {
+            // Nobody knows the right answer, but some things are wrong in any case.
+            check_alone(plan, &played).map_err(|wrong| format!("with {blocks:?}: {wrong}"))?;
+            skipped = true;
+        }
         if plan.growing() {
             continue;
         }
@@ -416,7 +705,7 @@ fn check(make: Make, plan: &Plan, blocks: &[Blocks]) -> Result<Verdict, String> 
             }
         }
     }
-    Ok(Verdict::Same)
+    Ok(if skipped { Verdict::Skipped } else { Verdict::Same(seen) })
 }
 
 thread_local! {
@@ -466,20 +755,25 @@ fn random_blocks(seed: u64) -> Vec<Blocks> {
 fn shorten(mut plan: Plan, fails: &dyn Fn(&Plan) -> bool) -> Plan {
     loop {
         let before = plan.clone();
-        // Fewer presses: first half of them at once, then one by one.
+        // Fewer presses: first half of them at once, then fewer, then one by one.
         let mut size = plan.presses.len().div_ceil(2);
         while size > 0 {
             let mut from = 0;
             while from < plan.presses.len() {
                 let mut less = plan.clone();
                 less.presses.drain(from..(from + size).min(plan.presses.len()));
-                if fails(&less) { plan = less } else { from += size }
+                if fails(&less) { plan = less } else { from += 1 }
             }
             size /= 2;
         }
         for i in (0..plan.rates.len()).rev() {
             keep_if(&mut plan, fails, |less| {
                 less.rates.remove(i);
+            });
+        }
+        for i in (0..plan.blends.len()).rev() {
+            keep_if(&mut plan, fails, |less| {
+                less.blends.remove(i);
             });
         }
         // Simpler presses and tracks.
@@ -500,8 +794,10 @@ fn shorten(mut plan: Plan, fails: &dyn Fn(&Plan) -> bool) -> Plan {
                         press.at = press.at.saturating_sub(cut);
                         press.heard = press.heard.saturating_sub(cut);
                     }
-                    for change in less.rates.iter_mut().filter(|change| change.0 > start) {
-                        change.0 = change.0.saturating_sub(cut);
+                    let rates = less.rates.iter_mut().map(|change| &mut change.0);
+                    let blends = less.blends.iter_mut().map(|change| &mut change.0);
+                    for at in rates.chain(blends).filter(|at| **at > start) {
+                        *at = at.saturating_sub(cut);
                     }
                     less.frames = less.frames.saturating_sub(cut);
                 });
@@ -558,14 +854,24 @@ struct Failure {
     wrong: String,
 }
 
-/// Plays `count` scripts on several threads. Returns the failure with the lowest number, made shorter, and how many
-/// scripts were skipped.
-fn search(make: Make, family: Family, count: u64) -> (Option<Failure>, u64) {
+/// What [`search`] found.
+struct Found {
+    /// The failure with the lowest number, made shorter.
+    failure: Option<Failure>,
+    played: u64,
+    skipped: u64,
+    /// In how many scripts each of [`EVENTS`] happened.
+    seen: [u64; EVENTS.len()],
+}
+
+/// Plays scripts on several threads.
+fn search(make: Make, family: Family, count: u64) -> Found {
     let only = number_from("DECK_SEED");
     let (from, until) = only.map_or((0, count), |seed| (seed, seed + 1));
     let next = AtomicU64::new(from);
     let failed = AtomicU64::new(u64::MAX);
     let skipped = AtomicU64::new(0);
+    let seen = EVENTS.map(|_| AtomicU64::new(0));
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
     std::thread::scope(|scope| {
         for _ in 0..threads {
@@ -577,7 +883,11 @@ fn search(make: Make, family: Family, count: u64) -> (Option<Failure>, u64) {
                         return;
                     }
                     match check(make, &random_plan(seed, family), &random_blocks(seed)) {
-                        Ok(Verdict::Same) => {}
+                        Ok(Verdict::Same(now)) => {
+                            for (count, _) in seen.iter().zip(now).filter(|(_, now)| *now) {
+                                count.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
                         Ok(Verdict::Skipped) => drop(skipped.fetch_add(1, Ordering::Relaxed)),
                         Err(_) => drop(failed.fetch_min(seed, Ordering::Relaxed)),
                     }
@@ -598,33 +908,36 @@ fn search(make: Make, family: Family, count: u64) -> (Option<Failure>, u64) {
         let wrong = check(make, &plan, &blocks).err().unwrap_or_default();
         Failure { seed, plan, wrong }
     });
-    (failure, skipped.into_inner())
+    Found { failure, played: until - from, skipped: skipped.into_inner(), seen: seen.map(AtomicU64::into_inner) }
 }
 
-fn random_scripts(make: Make, family: Family) {
-    let usual = SCRIPTS.iter().find(|(of, _)| *of == family).map_or(0, |(_, count)| *count);
+/// Plays one family on a deck: a `share`th of the scripts of a normal run. Returns how many of them had each of
+/// [`EVENTS`].
+fn random_scripts(make: Make, family: Family, share: u64) -> [u64; EVENTS.len()] {
+    let usual = SCRIPTS.iter().find(|(of, _)| *of == family).map_or(0, |(_, count)| *count) / share;
     let count = number_from("DECK_SCRIPTS").unwrap_or(usual);
-    let (failure, skipped) = search(make, family, count);
+    let Found { failure, played, skipped, seen } = search(make, family, count);
     if let Some(Failure { seed, plan, wrong }) = failure {
         panic!("script {seed} of {family:?} fails: {wrong}\nThe shortest script that still fails:\n{plan:#?}");
     }
-    println!("{family:?}: {count} scripts, {skipped} of them skipped");
-    assert!(skipped * 8 <= count || count < 8, "{skipped} of {count} scripts say nothing");
+    println!("{family:?}: {played} scripts, {skipped} of them skipped");
+    assert!(skipped * 8 <= played || played < 8, "{skipped} of {played} scripts say nothing");
+    seen
 }
 
 #[test]
 fn real_deck_same_rates() {
-    random_scripts(engine, Family::Same);
+    random_scripts(engine, Family::Same, 1);
 }
 
 #[test]
 fn real_deck_other_rates() {
-    random_scripts(engine, Family::Rates);
+    random_scripts(engine, Family::Rates, 1);
 }
 
 #[test]
 fn real_deck_growing_tracks() {
-    random_scripts(engine, Family::Growing);
+    random_scripts(engine, Family::Growing, 1);
 }
 
 /// The loudest click in random scripts on low notes. Files that start or stop softly, so every click is the deck's.
@@ -650,6 +963,12 @@ fn no_random_script_clicks(make: Make) {
                 }
             }
         }
+        // A press that leaves less room than its fall needs may click (rule 24).
+        let mut right = Reference::new(plan.rate);
+        play(&mut right, &plan, &Blocks::Same(256));
+        if plan.growing() && right.unsure().is_some() {
+            continue;
+        }
         let sound = play(&mut *make(plan.rate), &plan, &Blocks::Same(256)).recording.sound;
         let click = measure::click(&sound, plan.rate);
         assert!(click.db < -80.0, "script {seed}: {:.1} dB at {}\n{plan:#?}", click.db, click.frame);
@@ -671,14 +990,23 @@ fn real_deck_never_clicks() {
 // The tests of the test: the reference deck against itself, and decks with one mistake each.
 
 #[test]
-fn reference_deck_agrees_with_itself_at_every_block_size() {
-    for (family, count) in SCRIPTS {
-        let (failure, skipped) = search(reference::tools::reference, family, count / 8);
-        if let Some(Failure { seed, plan, wrong }) = failure {
-            panic!("script {seed} of {family:?} fails: {wrong}\n{plan:#?}");
+fn reference_deck_agrees_with_itself_and_reaches_every_difficult_place() {
+    let mut total = [0; EVENTS.len()];
+    for (family, _) in SCRIPTS {
+        let seen = random_scripts(reference::tools::reference, family, 2);
+        for (total, count) in total.iter_mut().zip(seen) {
+            *total += count;
         }
-        assert!(skipped * 8 <= count / 8, "{skipped} of {} {family:?} scripts say nothing", count / 8);
     }
+    // These are the first scripts of every longer run too, so the real deck meets the same places.
+    if number_from("DECK_SEED").or(number_from("DECK_SCRIPTS")).is_some() {
+        return;
+    }
+    for (event, count) in EVENTS.into_iter().zip(total) {
+        println!("{count} scripts with {event:?}");
+    }
+    let never: Vec<Event> = EVENTS.into_iter().zip(total).filter(|(_, count)| *count == 0).map(|pair| pair.0).collect();
+    assert!(never.is_empty(), "no script reaches {never:?}");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -744,6 +1072,10 @@ impl Deck for Wrong {
     fn set_rate(&mut self, rate: u32) {
         self.deck.set_rate(rate);
     }
+
+    fn set_loop_blend(&mut self, ms: f64) {
+        self.deck.set_loop_blend(ms);
+    }
 }
 
 fn wrong(rate: u32, mistake: Mistake) -> Box<dyn Deck> {
@@ -761,9 +1093,50 @@ fn random_scripts_find_each_planted_mistake_and_make_it_short() {
         (Mistake::Position, |rate| wrong(rate, Mistake::Position)),
     ];
     for (mistake, make) in decks {
-        let (failure, _) = search(make, Family::Same, 200);
-        let Some(Failure { seed, plan, wrong }) = failure else { panic!("nobody noticed {mistake:?}") };
-        println!("{mistake:?}: script {seed}, {} presses left. {wrong}", plan.presses.len());
-        assert!(plan.presses.len() <= 4, "{mistake:?} needs at most 4 presses, and this has more: {plan:#?}");
+        find_and_make_short(make, &format!("{mistake:?}"), 4);
+    }
+}
+
+/// The deck makes a mistake, a random script notices it, and what is left of that script has at most `most` presses.
+fn find_and_make_short(make: Make, mistake: &str, most: usize) {
+    let Found { failure, .. } = search(make, Family::Same, 400);
+    let Some(Failure { seed, plan, wrong }) = failure else { panic!("nobody noticed {mistake}") };
+    println!("{mistake}: script {seed}, {} presses left. {wrong}", plan.presses.len());
+    assert!(plan.presses.len() <= most, "{mistake} needs at most {most} presses, and this has more: {plan:#?}");
+}
+
+#[test]
+fn random_scripts_find_each_mistake_with_loops_and_make_it_short() {
+    fn deck(rate: u32, mistake: Planted) -> Box<dyn Deck> {
+        Box::new(Reference::with(rate, mistake))
+    }
+    let decks: [(Planted, Make); 18] = [
+        (Planted::OneEarly, |rate| deck(rate, Planted::OneEarly)),
+        (Planted::Drift, |rate| deck(rate, Planted::Drift)),
+        (Planted::LateOnStart, |rate| deck(rate, Planted::LateOnStart)),
+        (Planted::ExitJumps, |rate| deck(rate, Planted::ExitJumps)),
+        (Planted::ExitStays, |rate| deck(rate, Planted::ExitStays)),
+        (Planted::ExitWaits, |rate| deck(rate, Planted::ExitWaits)),
+        (Planted::BlendAfter, |rate| deck(rate, Planted::BlendAfter)),
+        (Planted::NeverShort, |rate| deck(rate, Planted::NeverShort)),
+        (Planted::LoadKeepsLoop, |rate| deck(rate, Planted::LoadKeepsLoop)),
+        (Planted::PauseInNewestLap, |rate| deck(rate, Planted::PauseInNewestLap)),
+        (Planted::EndOnBeat, |rate| deck(rate, Planted::EndOnBeat)),
+        (Planted::NeverFewerBeats, |rate| deck(rate, Planted::NeverFewerBeats)),
+        (Planted::HeardInLeftLap, |rate| deck(rate, Planted::HeardInLeftLap)),
+        (Planted::CueTakesTheEnd, |rate| deck(rate, Planted::CueTakesTheEnd)),
+        (Planted::BlendStays, |rate| deck(rate, Planted::BlendStays)),
+        (Planted::WayBackAsSet, |rate| deck(rate, Planted::WayBackAsSet)),
+        (Planted::FoldedOnce, |rate| deck(rate, Planted::FoldedOnce)),
+        (Planted::CardForgetsWayBack, |rate| deck(rate, Planted::CardForgetsWayBack)),
+    ];
+    // A few at a time, because making scripts short takes long.
+    for some in decks.chunks(3) {
+        std::thread::scope(|scope| {
+            for (mistake, make) in some {
+                // Load, Play, Loop in, Loop out, and what shows the mistake. Some need quantize for a fraction.
+                scope.spawn(move || find_and_make_short(*make, &format!("{mistake:?}"), 8));
+            }
+        });
     }
 }

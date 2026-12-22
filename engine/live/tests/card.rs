@@ -30,6 +30,9 @@ enum Action {
     Down,
     Up,
     Quantize(bool),
+    LoopIn,
+    LoopOut,
+    LoopExit,
     Load,
 }
 
@@ -59,6 +62,9 @@ impl Deck for Recorder {
             Press::CueDown => Action::Down,
             Press::CueUp => Action::Up,
             Press::Quantize(on) => Action::Quantize(on),
+            Press::LoopIn => Action::LoopIn,
+            Press::LoopOut => Action::LoopOut,
+            Press::LoopExit => Action::LoopExit,
             Press::Load(track) => {
                 self.returned = Some(track);
                 Action::Load

@@ -1,6 +1,7 @@
 //! Turns keys into presses.
 
 use deck_core::Press;
+use deck_live::{Nanos, Report};
 
 /// The keys that do something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +12,33 @@ pub enum Key {
     C,
     /// Quantize, on and off.
     Q,
+    /// Loop in.
+    I,
+    /// Loop out, or Exit when a loop is on.
+    O,
+    /// The next length of the blend at the jump of a loop.
+    B,
+}
+
+/// The lengths that B goes round, in milliseconds. The first is the one of a new deck.
+pub const LOOP_BLENDS: [u32; 5] = [10, 5, 40, 20, 15];
+
+/// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from `report.status.looping`.
+///
+/// Use [`Buttons::loop_out_or_exit_for`] (or [`crate::helpers::DeckInput`]) for live presses: it keeps the first
+/// decision until that press is heard (`report.now + report.delay`) so two taps during the wait cannot turn a loop on
+/// and off again even when the sound card has already rendered the first press ahead of the speaker.
+pub fn loop_out_or_exit(report: &Report) -> Press {
+    if report.status.looping.is_some() { Press::LoopExit } else { Press::LoopOut }
+}
+
+/// First O / Loop out decision held until that press is heard at the speaker.
+#[derive(Debug, Clone, Copy)]
+struct LockedLoopDecision {
+    exit: bool,
+    since: Nanos,
+    until: Nanos,
+    track: u64,
 }
 
 /// Which keys are down, and whether quantize is on.
@@ -19,7 +47,13 @@ pub struct Buttons {
     space_down: bool,
     c_down: bool,
     q_down: bool,
+    i_down: bool,
+    o_down: bool,
+    b_down: bool,
+    /// The place in [`LOOP_BLENDS`].
+    blend: usize,
     quantize: bool,
+    locked_o: Option<LockedLoopDecision>,
 }
 
 impl Buttons {
@@ -29,7 +63,13 @@ impl Buttons {
     }
 
     /// A key went down. `None` when it was down already: a computer repeats a key that is held.
+    /// For [`Key::O`], use [`Buttons::down_for`] so the decision between Loop out and Exit comes from [`Report`].
     pub fn down(&mut self, key: Key) -> Option<Press> {
+        self.down_for(key, &Report::default())
+    }
+
+    /// A key went down, with the newest [`Report`] so [`Key::O`] sends Loop out or Exit.
+    pub fn down_for(&mut self, key: Key, report: &Report) -> Option<Press> {
         match key {
             Key::Space => {
                 if self.space_down {
@@ -53,7 +93,55 @@ impl Buttons {
                 self.quantize = !self.quantize;
                 Some(Press::Quantize(self.quantize))
             }
+            Key::I => {
+                if self.i_down {
+                    return None;
+                }
+                self.i_down = true;
+                Some(Press::LoopIn)
+            }
+            Key::O => {
+                if self.o_down {
+                    return None;
+                }
+                self.o_down = true;
+                Some(self.loop_out_or_exit_for(report))
+            }
+            // Not a press for the deck: the window reads [`Buttons::loop_blend`].
+            Key::B => {
+                if !self.b_down {
+                    self.b_down = true;
+                    self.blend = (self.blend + 1) % LOOP_BLENDS.len();
+                }
+                None
+            }
         }
+    }
+
+    /// Decides between Loop out and Exit for key `O` or the on-screen button, keeping the first decision until that
+    /// press is heard at the speaker (`report.now + report.delay`) so two taps during the wait cannot toggle a loop on
+    /// and off again.
+    pub fn loop_out_or_exit_for(&mut self, report: &Report) -> Press {
+        if let Some(lock) = self.locked_o
+            && lock.track == report.status.track
+            && report.now >= lock.since
+            && report.now < lock.until
+        {
+            return if lock.exit { Press::LoopExit } else { Press::LoopOut };
+        }
+        let exit = report.status.looping.is_some();
+        let delay_ns = if report.delay.is_finite() && report.delay > 0.0 {
+            (report.delay.min(10.0) * 1_000_000_000.0).round() as u64
+        } else {
+            0
+        };
+        self.locked_o = (delay_ns > 0).then_some(LockedLoopDecision {
+            exit,
+            since: report.now,
+            until: report.now.saturating_add(delay_ns),
+            track: report.status.track,
+        });
+        if exit { Press::LoopExit } else { Press::LoopOut }
     }
 
     /// A key came up. Only Cue does something then. `None` when it wasn't down.
@@ -75,6 +163,18 @@ impl Buttons {
                 self.q_down = false;
                 None
             }
+            Key::I => {
+                self.i_down = false;
+                None
+            }
+            Key::O => {
+                self.o_down = false;
+                None
+            }
+            Key::B => {
+                self.b_down = false;
+                None
+            }
         }
     }
 
@@ -83,12 +183,20 @@ impl Buttons {
     pub fn focus_lost(&mut self) -> Option<Press> {
         self.space_down = false;
         self.q_down = false;
+        self.i_down = false;
+        self.o_down = false;
+        self.b_down = false;
         if self.c_down {
             self.c_down = false;
             Some(Press::CueUp)
         } else {
             None
         }
+    }
+
+    /// How long the blend at the jump of a loop lasts at most, in milliseconds.
+    pub fn loop_blend(&self) -> u32 {
+        LOOP_BLENDS[self.blend]
     }
 
     /// Whether quantize is on.
@@ -150,6 +258,25 @@ mod tests {
         assert!(b.quantize());
         assert!(matches!(b.down(Key::Space), Some(Press::Play)));
         assert!(matches!(b.down(Key::C), Some(Press::CueDown)));
+    }
+
+    #[test]
+    fn b_goes_round_the_lengths_and_presses_nothing() {
+        let mut b = Buttons::new();
+        assert_eq!(f64::from(b.loop_blend()), deck_core::LOOP_MS);
+        for want in [5, 40, 20, 15, 10] {
+            assert!(b.down(Key::B).is_none());
+            assert_eq!(b.loop_blend(), want);
+            // A computer repeats a key that is held.
+            assert!(b.down(Key::B).is_none());
+            assert_eq!(b.loop_blend(), want);
+            assert!(b.up(Key::B).is_none());
+        }
+        b.down(Key::B);
+        assert!(b.focus_lost().is_none());
+        assert_eq!(b.loop_blend(), 5);
+        b.down(Key::B);
+        assert_eq!(b.loop_blend(), 40);
     }
 
     #[test]

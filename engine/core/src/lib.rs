@@ -24,14 +24,19 @@ mod beats;
 mod deck;
 mod engine;
 mod fade;
+mod falls;
+mod history;
+mod loops;
+mod place;
 mod press;
+mod ring;
 mod sinc;
 mod track;
 
 pub use beats::Beats;
-pub use deck::{Deck, ROOM, State, Status};
+pub use deck::{Deck, Loop, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
-pub use fade::rise;
+pub use fade::{LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, blend, blend_at, rise};
 pub use press::{HEARD_MAX, Loaded, Press, Stamped};
 pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};
 

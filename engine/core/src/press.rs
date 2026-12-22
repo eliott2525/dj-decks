@@ -1,7 +1,7 @@
 use crate::{Beats, Track};
 use std::sync::Arc;
 
-/// What the owner can do. Later steps of the plan add loops, tempo, key lock and the wheel.
+/// What the owner can do. Later steps of the plan add tempo, key lock and the wheel.
 #[derive(Debug, Clone)]
 pub enum Press {
     /// Put this track on the deck, instead of the one that is there.
@@ -14,6 +14,13 @@ pub enum Press {
     CueUp,
     /// Quantize is switched on or off.
     Quantize(bool),
+    /// Marks the start of a loop, and moves the cue point there (rule 27).
+    LoopIn,
+    /// Marks the end, and turns the loop on (rule 28).
+    LoopOut,
+    /// Turns the loop off (rule 29). A button of its own: if one button did both, a contact that bounces would turn the
+    /// loop on and off again.
+    LoopExit,
 }
 
 /// A track with its beats.

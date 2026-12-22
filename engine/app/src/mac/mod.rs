@@ -4,10 +4,9 @@ mod audio;
 mod clock;
 mod ui;
 
-use crate::mac::audio::AudioOutput;
 use crate::mac::ui::{DeckController, TestWindowApp};
 use deck_app::buttons::Key;
-use deck_app::helpers::{format_clock_probe_lines, parse_args};
+use deck_app::helpers::{Timeline, format_clock_probe_lines, parse_args};
 use deck_core::Engine;
 use eframe::{EframeWinitApplication, NativeOptions, UserEvent, egui};
 use std::cell::RefCell;
@@ -19,9 +18,29 @@ use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::WindowId;
 
 pub fn run() -> Result<(), String> {
+    let origin = clock::now_nanos();
     let args = parse_args(std::env::args().skip(1))?;
 
-    let clock_probe = audio::probe_coreaudio_clock();
+    if let Some(secs) = args.probe_silence_secs {
+        let out = audio::run_silence_probe(secs, args.skip_clock_probe, origin)?;
+        print!("{out}");
+        return Ok(());
+    }
+    if let Some(secs) = args.probe_audio_secs {
+        let out = audio::run_audio_only_probe(secs, args.skip_clock_probe, origin)?;
+        print!("{out}");
+        return Ok(());
+    }
+
+    let mut timeline = Timeline::new(origin);
+    let clock_probe = if args.skip_clock_probe {
+        deck_app::helpers::ClockProbe::default()
+    } else {
+        timeline.mark(clock::now_nanos(), "clock probe started");
+        let probe = audio::probe_coreaudio_clock();
+        timeline.mark(clock::now_nanos(), "clock probe done");
+        probe
+    };
     if args.clock_check {
         println!("{}", format_clock_probe_lines(&clock_probe));
         return Ok(());
@@ -29,7 +48,9 @@ pub fn run() -> Result<(), String> {
 
     let initial_rate = audio::initial_sample_rate();
     let (remote, player) = deck_live::connect(Engine::new(initial_rate), initial_rate);
-    let (audio, initial_note) = AudioOutput::start(player);
+    // Start the sound card only after the window has drawn its first picture, so window and GPU setup never compete
+    // with the first audio callbacks.
+    let pending_player = Some(player);
 
     let controller = Rc::new(RefCell::new(DeckController::new(remote)));
     let controller_for_app = Rc::clone(&controller);
@@ -39,8 +60,8 @@ pub fn run() -> Result<(), String> {
     let mut native_options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("dj-decks")
-            .with_inner_size([920.0, 500.0])
-            .with_min_inner_size([720.0, 440.0]),
+            .with_inner_size([920.0, 520.0])
+            .with_min_inner_size([720.0, 460.0]),
         persist_window: false,
         ..Default::default()
     };
@@ -55,12 +76,16 @@ pub fn run() -> Result<(), String> {
         "dj-decks",
         native_options,
         Box::new(move |cc| {
+            timeline.mark(clock::now_nanos(), "window made");
             Ok(Box::new(TestWindowApp::new(
                 cc,
                 controller_for_app,
-                audio,
+                None,
+                pending_player,
+                initial_rate,
                 clock_probe,
-                initial_note,
+                None,
+                timeline,
                 args,
                 smoke_exit_for_app,
             )))
@@ -176,12 +201,15 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
     }
 }
 
-/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C and Q only.
+/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C, Q, I, O and B only.
 fn map_deck_key(event: &KeyEvent) -> Option<Key> {
     match &event.logical_key {
         WinitKey::Named(NamedKey::Space) => Some(Key::Space),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("c") => Some(Key::C),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("q") => Some(Key::Q),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("i") => Some(Key::I),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("o") => Some(Key::O),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("b") => Some(Key::B),
         _ => None,
     }
 }
