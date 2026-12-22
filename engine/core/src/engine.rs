@@ -5,12 +5,15 @@ use crate::loops::{
     ActiveBlend, BLEND_CHUNK, Mark, PendingExit, blend_frames, jump_blend_len, lap_at_place, min_loop_frames,
     nearest_beat_inclusive, one_beat_gap, short_blend_frames, wrap_paused_pos,
 };
+use crate::path::Path;
 use crate::place::{Line, Playhead, fall_before_underrun_speed, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
+use crate::scratch::HandMode;
 use crate::sinc::{SincScratch, SincTable};
 use crate::{
-    Deck, Frame, HEARD_MAX, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loaded, Loop, MAX_FRAMES, MakeStretch, Press, ROOM,
-    SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, blend_at, rise,
+    Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loaded, Loop, MAX_FRAMES,
+    MakeStretch, Press, RELEASE_MS, ROOM, SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, TOUCH_MS, Wheel,
+    blend_at, rise,
 };
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
@@ -32,21 +35,21 @@ pub fn frames_in(ms: f64, rate: u32) -> u64 {
 
 /// Snapshot of a track's decode progress, taken once per block (rule 24).
 #[derive(Debug, Clone, Copy)]
-struct TrackSnap {
-    len: Option<u64>,
-    decoded: u64,
+pub(crate) struct TrackSnap {
+    pub len: Option<u64>,
+    pub decoded: u64,
 }
 
 /// Information kept when a playing track reaches its end, for rule 13's late pause.
 #[derive(Debug, Clone, Copy)]
-struct EndedInfo {
+pub(crate) struct EndedInfo {
     end_frame: u64,
     head: Playhead,
 }
 
 /// Active playback phase while `state` is `Playing` or `Previewing`.
 #[derive(Debug, Clone, Copy)]
-enum Playback {
+pub(crate) enum Playback {
     None,
     /// Waiting for 50 ms decoded ahead (or track end) before starting the 2 ms rise.
     StartWaiting {
@@ -68,38 +71,38 @@ enum Playback {
     },
 }
 
-/// The real deck. Its rules are in `engine/SPEC.md` (rules 1 to 54).
+/// The real deck. Its rules are in `engine/SPEC.md` (rules 1 to 70).
 #[derive(Debug)]
 pub struct Engine {
-    rate: u32,
-    frame: u64,
-    rate_change_frame: u64,
-    state: State,
-    track: Option<Loaded>,
+    pub(crate) rate: u32,
+    pub(crate) frame: u64,
+    pub(crate) rate_change_frame: u64,
+    pub(crate) state: State,
+    pub(crate) track: Option<Loaded>,
     track_count: u64,
-    position: f64,
-    cue: u64,
-    quantize: bool,
-    tempo: f64,
-    key_lock: bool,
-    mark: Option<Mark>,
-    looping: Option<Loop>,
+    pub(crate) position: f64,
+    pub(crate) cue: u64,
+    pub(crate) quantize: bool,
+    pub(crate) tempo: f64,
+    pub(crate) key_lock: bool,
+    pub(crate) mark: Option<Mark>,
+    pub(crate) looping: Option<Loop>,
     loop_seq: u32,
-    missing: u64,
+    pub(crate) missing: u64,
 
-    playback: Playback,
+    pub(crate) playback: Playback,
     /// Current key-lock reading mode while `playback` is `Sounding`.
-    voice: VoiceMode,
+    pub(crate) voice: VoiceMode,
     /// Grain machine slot (`0` or `1`) currently preparing for key lock, if any.
-    preparing: Option<usize>,
+    pub(crate) preparing: Option<usize>,
     /// Active 10 ms fall of a stopped stretched sound, if any (at most one can exist at a time).
-    stretched_fall: Option<StretchedFall>,
+    pub(crate) stretched_fall: Option<StretchedFall>,
     /// Cue was held when the track reached its end, so releasing Cue still returns to `cue` (rule 16).
-    cue_held_at_end: bool,
+    pub(crate) cue_held_at_end: bool,
     /// Set when a `Playing` track auto-pauses at the end, for rule 13's late pause.
-    ended_while_playing: Option<EndedInfo>,
+    pub(crate) ended_while_playing: Option<EndedInfo>,
     /// Rules 22 and 39: presses (except Cue release) with `heard < ignore_before` are ignored.
-    ignore_before: u64,
+    pub(crate) ignore_before: u64,
 
     /// Last accepted press's effective `at`, so later presses never take effect before earlier ones (rule 3).
     last_press_at: u64,
@@ -107,21 +110,25 @@ pub struct Engine {
     pending_loads: usize,
     returned: RingQueue<Loaded>,
 
-    start_frames: u64,
-    stop_frames: usize,
-    tempo_frames: u64,
-    key_lock_ready_frames: u64,
-    key_lock_blend_frames: usize,
+    pub(crate) start_frames: u64,
+    pub(crate) stop_frames: usize,
+    pub(crate) tempo_frames: u64,
+    pub(crate) touch_frames: u64,
+    pub(crate) release_frames: u64,
+    pub(crate) key_lock_ready_frames: u64,
+    pub(crate) key_lock_blend_frames: usize,
     max_heard_frames: u64,
-    rise_start: Box<[f32]>,
-    rise_stop: Box<[f32]>,
-    falls: Falls,
-    history: HistoryRing,
-    sinc: SincTable,
-    read_scratch: SincScratch,
-    blend_scratch: Box<[Frame]>,
+    pub(crate) rise_start: Box<[f32]>,
+    pub(crate) rise_stop: Box<[f32]>,
+    pub(crate) falls: Falls,
+    pub(crate) history: HistoryRing,
+    pub(crate) sinc: SincTable,
+    pub(crate) read_scratch: SincScratch,
+    pub(crate) blend_scratch: Box<[Frame]>,
     make_stretch: Option<MakeStretch>,
-    stretch_pool: Option<StretchPool>,
+    pub(crate) stretch_pool: Option<StretchPool>,
+    pub(crate) path: Path,
+    pub(crate) hand_mode: Option<HandMode>,
 }
 
 impl Engine {
@@ -136,6 +143,8 @@ impl Engine {
         let start_frames = frames_in(START_MS, rate);
         let stop_frames = frames_in(STOP_MS, rate) as usize;
         let tempo_frames = frames_in(TEMPO_MS, rate);
+        let touch_frames = frames_in(TOUCH_MS, rate);
+        let release_frames = frames_in(RELEASE_MS, rate);
         let key_lock_ready_frames = frames_in(KEY_LOCK_READY_MS, rate);
         let key_lock_blend_frames = frames_in(KEY_LOCK_BLEND_MS, rate) as usize;
         let max_heard_frames = frames_in(HEARD_MAX * 1000.0, rate);
@@ -170,6 +179,8 @@ impl Engine {
             start_frames,
             stop_frames,
             tempo_frames,
+            touch_frames,
+            release_frames,
             key_lock_ready_frames,
             key_lock_blend_frames,
             max_heard_frames,
@@ -182,10 +193,12 @@ impl Engine {
             blend_scratch: vec![SILENCE; BLEND_CHUNK].into_boxed_slice(),
             make_stretch: make,
             stretch_pool,
+            path: Path::new(rate),
+            hand_mode: None,
         }
     }
 
-    fn next_loop_id(&mut self) -> u32 {
+    pub(crate) fn next_loop_id(&mut self) -> u32 {
         self.loop_seq = self.loop_seq.wrapping_add(1).max(1);
         self.loop_seq
     }
@@ -223,7 +236,7 @@ impl Engine {
         fifty_ms.max(min_for_fall)
     }
 
-    fn cancel_preparing(&mut self) {
+    pub(crate) fn cancel_preparing(&mut self) {
         if let Some(slot) = self.preparing.take()
             && let Some(pool) = &mut self.stretch_pool
         {
@@ -231,7 +244,7 @@ impl Engine {
         }
     }
 
-    fn release_voice_slot(&mut self) {
+    pub(crate) fn release_voice_slot(&mut self) {
         if let Some(slot) = self.voice.active_slot()
             && let Some(pool) = &mut self.stretch_pool
         {
@@ -240,7 +253,7 @@ impl Engine {
         self.voice = VoiceMode::Direct;
     }
 
-    fn start_preparing(&mut self, looping: Option<Loop>, base_behind: u64) {
+    pub(crate) fn start_preparing(&mut self, looping: Option<Loop>, base_behind: u64) {
         if self.preparing.is_some() {
             return;
         }
@@ -298,6 +311,9 @@ impl Engine {
 
     /// Current playback speed at `self.frame` (`0.0` when standing still).
     fn current_speed(&self) -> f64 {
+        if let Some(speed) = self.hand_speed() {
+            return speed;
+        }
         match self.state {
             State::Empty | State::Paused => 0.0,
             State::Playing | State::Previewing => match self.playback {
@@ -318,6 +334,9 @@ impl Engine {
 
     /// Current track position belonging to `self.frame`, for `status()` and `set_rate`.
     fn current_position(&self) -> f64 {
+        if let Some(pos) = self.hand_position() {
+            return pos;
+        }
         let Some(loaded) = &self.track else {
             return 0.0;
         };
@@ -329,7 +348,8 @@ impl Engine {
                 head.place_at(self.frame, self.start_frames, file_rate, self.rate, self.looping)
             }
         };
-        pos.clamp(0.0, MAX_FRAMES as f64)
+        let hi = loaded.track.len().unwrap_or(MAX_FRAMES) as f64;
+        pos.clamp(0.0, hi)
     }
 
     /// Enforces a newly discovered track length (rules 24 and 37).
@@ -386,20 +406,23 @@ impl Engine {
                 }
             }
         }
-        match self.state {
-            State::Empty => {}
-            State::Paused => {
-                if self.position > l as f64 {
-                    self.position = l as f64;
+        // Rule 63: under the hand the deck does not pause or clamp its real place at the end.
+        if self.hand_mode.is_none() {
+            match self.state {
+                State::Empty => {}
+                State::Paused => {
+                    if self.position > l as f64 {
+                        self.position = l as f64;
+                    }
                 }
-            }
-            State::Playing | State::Previewing => {
-                // Rule 36: a loop ending at `l` jumps instead of pausing at the end.
-                if self.looping.is_none() {
-                    let pos = self.current_position();
-                    if pos >= l as f64 {
-                        let was_heard = !matches!(self.playback, Playback::StartWaiting { .. });
-                        self.finish_at_end(l, was_heard);
+                State::Playing | State::Previewing => {
+                    // Rule 36: a loop ending at `l` jumps instead of pausing at the end.
+                    if self.looping.is_none() {
+                        let pos = self.current_position();
+                        if pos >= l as f64 {
+                            let was_heard = !matches!(self.playback, Playback::StartWaiting { .. });
+                            self.finish_at_end(l, was_heard);
+                        }
                     }
                 }
             }
@@ -484,7 +507,7 @@ impl Engine {
     }
 
     /// Rule 34: each time the position goes to the cue point, keep the loop only if `cue` is before its end.
-    fn check_loop_at_cue(&mut self) {
+    pub(crate) fn check_loop_at_cue(&mut self) {
         if let Some(lp) = self.looping
             && self.cue as f64 >= lp.end()
         {
@@ -525,7 +548,7 @@ impl Engine {
 
     /// Pushes a non-stretched fall along `fall_line` into `self.falls`.
     #[allow(clippy::too_many_arguments)]
-    fn push_direct_fall(
+    pub(crate) fn push_direct_fall(
         &mut self,
         fall_line: Line,
         behind: u64,
@@ -586,6 +609,7 @@ impl Engine {
             behind,
             blend: active_blend,
             weight,
+            gain: 1.0,
             rise_at,
             underrun_fall,
             stop_at: self.frame,
@@ -608,7 +632,7 @@ impl Engine {
     }
 
     /// Moves an active stretched grain machine `slot` into `self.stretched_fall` for 10 ms (rules 5, 43 and 54).
-    fn push_stretched_fall(
+    pub(crate) fn push_stretched_fall(
         &mut self,
         slot: usize,
         fall_line: Line,
@@ -816,7 +840,7 @@ impl Engine {
     }
 
     /// Adds every fall (stretched and direct) to `out`, whose first frame is `self.frame`.
-    fn add_falls(&mut self, out: &mut [Frame]) {
+    pub(crate) fn add_falls(&mut self, out: &mut [Frame]) {
         if let Some(sf) = self.stretched_fall {
             let rest = usize::try_from(sf.end.saturating_sub(self.frame)).unwrap_or(usize::MAX);
             let n = rest.min(out.len()).min(self.stop_frames);
@@ -1217,6 +1241,9 @@ impl Engine {
     /// Applies one press at `self.frame`. `with_fall` is false during `set_rate` (rule 26).
     fn apply_press(&mut self, item: QueuedPress, snap: &mut TrackSnap, with_fall: bool) {
         let heard = self.clamp_heard(item.heard, self.frame);
+        if self.apply_press_in_hand_mode(&item.press, heard, *snap, with_fall) {
+            return;
+        }
         match item.press {
             Press::Quantize(on) => {
                 self.quantize = on;
@@ -1224,8 +1251,9 @@ impl Engine {
             Press::Load(loaded) => {
                 self.pending_loads = self.pending_loads.saturating_sub(1);
                 let plays = matches!(self.state, State::Playing | State::Previewing);
-                // A Cue that is still held after the end belongs to the old track too.
-                if plays || self.cue_held_at_end {
+                let had_hand = self.hand_mode.is_some();
+                // A Cue that is still held after the end, or an active hand, belongs to the old track too.
+                if plays || self.cue_held_at_end || had_hand {
                     self.ignore_before = self.frame;
                 }
                 // A second load within 10 ms finishes any leaving stretched fall early so the old track can go back.
@@ -1235,11 +1263,16 @@ impl Engine {
                     self.stretched_fall = None;
                     self.finish_stretched_fall_early(sf);
                 }
-                if plays && with_fall {
-                    self.begin_fall(*snap);
+                if had_hand {
+                    self.forget_hand_on_load(*snap, with_fall);
                 } else {
-                    self.cancel_preparing();
-                    self.release_voice_slot();
+                    self.path.forget();
+                    if plays && with_fall {
+                        self.begin_fall(*snap);
+                    } else {
+                        self.cancel_preparing();
+                        self.release_voice_slot();
+                    }
                 }
                 if let Some(sf) = &mut self.stretched_fall {
                     sf.leaving = true;
@@ -1704,7 +1737,7 @@ impl Engine {
     }
 
     /// Reads `dst` from `head` (one voice or a two-voice blend) along `render_line`, without volume envelopes.
-    fn render_direct_raw(&mut self, head: Playhead, render_line: Line, frame0: u64, dst: &mut [Frame]) {
+    pub(crate) fn render_direct_raw(&mut self, head: Playhead, render_line: Line, frame0: u64, dst: &mut [Frame]) {
         let Some(loaded) = &self.track else {
             dst.fill(SILENCE);
             return;
@@ -1763,7 +1796,7 @@ impl Engine {
     }
 
     /// Reads `dst` from grain machine `slot` along `render_line`.
-    fn render_slot_raw(&mut self, slot_idx: usize, render_line: Line, frame0: u64, dst: &mut [Frame]) {
+    pub(crate) fn render_slot_raw(&mut self, slot_idx: usize, render_line: Line, frame0: u64, dst: &mut [Frame]) {
         let (Some(loaded), Some(pool)) = (&self.track, &mut self.stretch_pool) else {
             dst.fill(SILENCE);
             return;
@@ -1786,7 +1819,7 @@ impl Engine {
 
     /// Mixes `from` (base direct or natural) into `slot` over `[start_frame, start_frame + len)` into `dst`.
     #[allow(clippy::too_many_arguments)]
-    fn render_to_stretched_raw(
+    pub(crate) fn render_to_stretched_raw(
         &mut self,
         head: Playhead,
         render_line: Line,
@@ -1836,7 +1869,7 @@ impl Engine {
 
     /// Mixes `old_slot` into `natural_line` (on `head.target_behind()`) over `[start_frame, start_frame + len)`.
     #[allow(clippy::too_many_arguments)]
-    fn render_reenter_natural_raw(
+    pub(crate) fn render_reenter_natural_raw(
         &mut self,
         head: Playhead,
         render_line: Line,
@@ -2370,6 +2403,14 @@ impl Deck for Engine {
         Ok(())
     }
 
+    fn hand(&mut self, hand: Hand) -> Result<(), Hand> {
+        self.path.push(hand)
+    }
+
+    fn set_wheel(&mut self, wheel: Wheel) {
+        self.path.set_wheel(wheel);
+    }
+
     fn render(&mut self, out: &mut [Frame]) {
         if out.is_empty() {
             return;
@@ -2379,13 +2420,13 @@ impl Deck for Engine {
 
         let mut written = 0usize;
         let total = out.len();
-        // Fixed upper bound: at most `total` segments plus `ROOM` queued presses.
-        let max_iters = total.saturating_add(ROOM).saturating_add(1);
+        // Fixed upper bound: at most `total` segments plus queued presses and hand events.
+        let max_iters = total.saturating_add(ROOM).saturating_add(HAND_ROOM).saturating_add(4);
         for _ in 0..max_iters {
             if written >= total {
                 break;
             }
-            // Bounded by `ROOM`: the queue holds at most `ROOM` presses.
+            // Bounded by `ROOM`: rule 55 says presses run before hand reports at the same frame.
             for _ in 0..ROOM {
                 let due = self.queue.peek().is_some_and(|p| p.at <= self.frame);
                 if !due {
@@ -2396,15 +2437,36 @@ impl Deck for Engine {
                 }
             }
 
+            self.sync_hand_at_frame(snap);
+
             let rem = total - written;
-            let seg_len = match self.queue.peek() {
-                Some(next) => usize::try_from(next.at.saturating_sub(self.frame)).unwrap_or(usize::MAX).min(rem),
-                None => rem,
+            let next_press = self.queue.peek().map(|p| p.at);
+            let seg_len = if self.hand_mode.is_some() {
+                match next_press {
+                    Some(at) => usize::try_from(at.saturating_sub(self.frame)).unwrap_or(usize::MAX).min(rem),
+                    None => rem,
+                }
+            } else {
+                let next_hand = self.path.next_report_at();
+                let next_event = match (next_press, next_hand) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                match next_event {
+                    Some(at) => usize::try_from(at.saturating_sub(self.frame)).unwrap_or(usize::MAX).min(rem),
+                    None => rem,
+                }
             };
             if seg_len == 0 {
                 break;
             }
             if let Some(seg) = out.get_mut(written..written + seg_len) {
+                if self.hand_mode.is_some() {
+                    let done = self.render_hand_segment(seg, snap);
+                    written += done;
+                    continue;
+                }
+                self.path.advance_idle(seg_len as u64);
                 self.render_segment(seg, snap);
             }
             written += seg_len;
@@ -2424,7 +2486,7 @@ impl Deck for Engine {
             tempo: self.tempo,
             speed: self.current_speed(),
             key_lock: self.key_lock,
-            hand: false,
+            hand: self.is_hand_active(),
             missing: self.missing,
         }
     }
@@ -2447,9 +2509,12 @@ impl Deck for Engine {
         }
         self.last_press_at = self.frame;
 
-        // Rules 26 and 38: from a whole frame, keeping the loop with laps counted from 0 and dropping any blend.
+        let old_rate = self.rate;
+        let pre_pos = self.current_position();
+        let pre_speed = self.current_speed();
+        // Rules 26 and 38: compute resume position at `old_rate` before updating `self.rate`.
         let resume_pos = matches!(self.state, State::Playing | State::Previewing).then(|| {
-            let mut pos = round_pause_pos(self.current_position(), snap.len);
+            let mut pos = round_pause_pos(pre_pos, snap.len);
             if let Some(lp) = self.looping {
                 pos = wrap_paused_pos(pos, lp);
             }
@@ -2460,6 +2525,8 @@ impl Deck for Engine {
         let start_frames = frames_in(START_MS, new_rate);
         let stop_frames = frames_in(STOP_MS, new_rate) as usize;
         let tempo_frames = frames_in(TEMPO_MS, new_rate);
+        let touch_frames = frames_in(TOUCH_MS, new_rate);
+        let release_frames = frames_in(RELEASE_MS, new_rate);
         let key_lock_ready_frames = frames_in(KEY_LOCK_READY_MS, new_rate);
         let key_lock_blend_frames = frames_in(KEY_LOCK_BLEND_MS, new_rate) as usize;
         let max_heard_frames = frames_in(HEARD_MAX * 1000.0, new_rate);
@@ -2473,6 +2540,8 @@ impl Deck for Engine {
         self.start_frames = start_frames;
         self.stop_frames = stop_frames;
         self.tempo_frames = tempo_frames;
+        self.touch_frames = touch_frames;
+        self.release_frames = release_frames;
         self.key_lock_ready_frames = key_lock_ready_frames;
         self.key_lock_blend_frames = key_lock_blend_frames;
         self.max_heard_frames = max_heard_frames;
@@ -2485,6 +2554,11 @@ impl Deck for Engine {
             pool.rebuild(new_rate, stop_frames, make);
         }
         self.ended_while_playing = None;
+
+        // Rule 68: the hand stays on, and waiting hand reports take effect first.
+        if self.set_rate_hand(old_rate, new_rate, pre_pos, pre_speed, snap) {
+            return;
+        }
 
         if let Some(pos) = resume_pos {
             self.begin_start(pos, snap);

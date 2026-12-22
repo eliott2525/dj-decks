@@ -30,11 +30,11 @@ mod hand;
 mod history;
 mod key_lock;
 mod loops;
-#[allow(dead_code)]
 mod path;
 mod place;
 mod press;
 mod ring;
+mod scratch;
 mod sinc;
 mod stretch;
 mod track;
