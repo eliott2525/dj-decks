@@ -21,11 +21,28 @@ pub fn rise(frames: usize) -> Box<[f32]> {
         .collect()
 }
 
-/// How long the blend at the jump of a loop lasts, in milliseconds.
-pub const LOOP_MS: f64 = 10.0;
+/// How long the blend at the jump of a loop lasts, in milliseconds. It ends at the jump, so the first kick stays whole.
+/// Chosen in `engine/notes/02-loop-blend.md`.
+pub const LOOP_MS: f64 = 40.0;
 
-/// The volumes of the old lap and of the new one, for each of the `frames` frames of a blend. After them, the old one is
-/// at 0 and the new one at 1.
+/// The shortest blend, in milliseconds, for a jump that is already near when the loop is turned on (rule 31).
+pub const LOOP_SHORT_MS: f64 = 5.0;
+
+/// The volumes of the old lap and of the new one at frame `i` of a blend that lasts `frames`. They add up to 1, so two
+/// identical bars keep their level. From frame `frames` on, only the new lap sounds.
+///
+/// The slope and its rate of change are 0 at both ends, so nothing clicks, not even in a short loop.
+#[inline]
+pub fn blend_at(i: usize, frames: usize) -> [f32; 2] {
+    if i >= frames {
+        return [0.0, 1.0];
+    }
+    let t = i as f64 / frames as f64;
+    let new = t * t * t * (10.0 + t * (6.0 * t - 15.0));
+    [(1.0 - new) as f32, new as f32]
+}
+
+/// All the volumes of a blend, for code that may reserve memory.
 pub fn blend(frames: usize) -> Box<[[f32; 2]]> {
-    rise(frames).iter().map(|new| [1.0 - new, *new]).collect()
+    (0..frames).map(|i| blend_at(i, frames)).collect()
 }
