@@ -26,14 +26,18 @@ pub struct Hit {
 }
 
 impl Starts {
-    pub fn of(sound: &Loudness) -> Starts {
-        Starts::of_list(&sound.drums)
-    }
-
-    pub fn of_list(list: &[f32]) -> Starts {
+    fn of(list: &[f32]) -> Starts {
         let held = hold(list, HOLD);
         let rise = (0..held.len()).map(|i| (held[(i + RISE).min(held.len() - 1)] - held[i]).max(0.0)).collect();
         Starts { held, rise }
+    }
+
+    /// The loudness at a place between two steps.
+    fn held_at(&self, place: f64) -> f32 {
+        let place = place.max(0.0);
+        let i = place as usize;
+        let get = |i: usize| self.held.get(i).copied().unwrap_or(0.0);
+        get(i) + (place.fract() as f32) * (get(i + 1) - get(i))
     }
 
     /// The strongest start at most `reach` steps from `place`.
@@ -87,22 +91,52 @@ impl Starts {
         best.into_iter().map(|first| (first + RISE as f64 / 2.0) % gap).collect()
     }
 
-    /// The sum of all starts in the track, each one counted once.
-    pub fn total(&self) -> f64 {
-        self.total_of(1)
+    /// How loud all starts of the track are together. Each one counts once, and loud ones count more.
+    fn total(&self) -> f64 {
+        self.rise.chunks(2 * RISE).map(|c| f64::from(c.iter().fold(0.0_f32, |a, b| a.max(*b))).powi(2)).sum()
+    }
+}
+
+/// The drums of a track.
+pub struct Drums {
+    /// Up to 800 Hz: kicks, and the body of snares. The grid is put on these.
+    main: Starts,
+    /// Above that: snares, claps and hats. They only help to choose between grids.
+    high: Starts,
+    main_total: f64,
+    high_total: f64,
+}
+
+impl Drums {
+    pub fn of(sound: &Loudness) -> Drums {
+        let high: Vec<f32> =
+            sound.full.iter().zip(&sound.drums).map(|(f, d)| (f * f - d * d).max(0.0).sqrt()).collect();
+        let (main, high) = (Starts::of(&sound.drums), Starts::of(&high));
+        Drums { main_total: main.total(), high_total: high.total(), main, high }
     }
 
-    pub fn total_of(&self, power: i32) -> f64 {
-        let mut sum = 0.0;
-        let mut i = 0;
-        while i < self.rise.len() {
-            let end = (i + 2 * RISE).min(self.rise.len());
-            let peak = self.rise[i..end].iter().fold(0.0_f32, |a, b| a.max(*b));
-            sum += f64::from(peak).powi(power);
-            i = end;
-        }
-        sum
+    pub fn places(&self, gap: f64) -> Vec<f64> {
+        self.main.places(gap)
     }
+
+    pub fn profile_text(&self, line: Line, steps: usize) -> String {
+        let mut text = String::new();
+        for s in [&self.main, &self.high] {
+            let count = ((steps as f64 - 40.0 - line.first) / line.gap) as usize;
+            let row: Vec<f32> = (-30..=20)
+                .map(|j| middle((1..count).map(|n| s.held_at(line.at(n) + f64::from(j))).collect()))
+                .collect();
+            let top = row.iter().fold(1e-9_f32, |a, b| a.max(*b));
+            let row: Vec<String> = row.iter().map(|x| format!("{:.0}", 100.0 * x / top)).collect();
+            text += &format!("\n   {} [0] {}", row[..30].join(" "), row[30..].join(" "));
+        }
+        text
+    }
+}
+
+fn middle(mut list: Vec<f32>) -> f32 {
+    list.sort_by(f32::total_cmp);
+    list.get(list.len() / 2).copied().unwrap_or(0.0)
 }
 
 /// The loudest of the last `steps` steps, at each step.
@@ -121,6 +155,24 @@ impl Line {
     pub fn at(&self, n: usize) -> f64 {
         self.first + n as f64 * self.gap
     }
+
+    /// Moves the line from the loudest rise of the drums to their very start, as a DJ would put it. Some drums begin
+    /// with a small click, 10 or 20 ms before their body. The middle of all beats is used, so that other sounds, which
+    /// come at other moments each time, don't count.
+    pub fn to_start(self, drums: &Drums, on: &[(usize, Hit)]) -> Line {
+        const BEFORE: i32 = 30;
+        const AFTER: i32 = 12;
+        let row: Vec<f32> = (-BEFORE..=AFTER)
+            .map(|j| middle(on.iter().map(|(n, _)| drums.main.held_at(self.at(*n) + f64::from(j))).collect()))
+            .collect();
+        let main = &row[..=BEFORE as usize];
+        let quiet = main.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0))).map_or(0, |x| x.0);
+        let top = row[quiet..].iter().fold(0.0_f32, |a, b| a.max(*b));
+        let line = row[quiet] + START * (top - row[quiet]);
+        let Some(above) = (quiet + 1..row.len()).find(|&i| row[i] > line) else { return self };
+        let part = f64::from((line - row[above - 1]) / (row[above] - row[above - 1]));
+        Line { first: self.first + (above as f64 - 1.0 + part) - f64::from(BEFORE), ..self }
+    }
 }
 
 /// A line with everything that says how good it is.
@@ -131,7 +183,9 @@ pub struct Fit {
     pub on: Vec<(usize, Hit)>,
     /// All clear drums near a beat, on the line or beside it.
     pub near: Vec<(usize, Hit)>,
-    /// How much of all drums in the track is on the line, times how many beats have a drum. From 0 to 1.
+    /// How many of the beats have a drum, from 0 to 1. Long parts without drums don't count.
+    pub full: f64,
+    /// How much of all drums in the track is on the line, and how many of its beats have a drum. From 0 to 1.
     pub score: f64,
 }
 
@@ -142,7 +196,8 @@ const ON: f64 = 4.0;
 
 impl Fit {
     /// Moves a grid with about this gap and this first beat until as many drums as possible are on it.
-    pub fn of(starts: &Starts, gap: f64, first: f64, total: f64) -> Option<Fit> {
+    pub fn of(drums: &Drums, gap: f64, first: f64) -> Option<Fit> {
+        let starts = &drums.main;
         let steps = starts.rise.len() as f64;
         let mut line = Line { first, gap };
         let near = clear_hits(starts, line, steps, REACH[0]);
@@ -160,9 +215,37 @@ impl Fit {
         // Long parts without drums say nothing about a grid, so only groups of beats with a drum count.
         let mut groups: Vec<usize> = near.iter().map(|(n, _)| n / 8).collect();
         groups.dedup();
-        let full = on.len() as f64 / (8 * groups.len()).max(1) as f64;
-        let share = on.iter().map(|(_, h)| f64::from(h.strength)).sum::<f64>() / total.max(1e-12);
-        Some(Fit { line, score: full.min(1.0) * share, on, near })
+        let full = (on.len() as f64 / (8 * groups.len()).max(1) as f64).min(1.0);
+        let share = |starts: &Starts, total: f64| {
+            let one = |n: usize| starts.near(line.at(n), ON + 2.0).map_or(0.0, |h| f64::from(h.strength).powi(2));
+            on.iter().map(|(n, _)| one(*n)).sum::<f64>() / total.max(1e-20)
+        };
+        let share = share(&drums.main, drums.main_total) + share(&drums.high, drums.high_total);
+        Some(Fit { line, full, score: full.sqrt() * share / 2.0, on, near })
+    }
+
+    /// Whether this is another grid, and not the same one found a second time.
+    pub fn differs(&self, other: &Fit) -> bool {
+        let gap = other.line.gap;
+        let off = (self.line.first - other.line.first).rem_euclid(gap);
+        (self.line.gap / gap - 1.0).abs() > 0.001 || off.min(gap - off) > 10.0
+    }
+
+    /// Dance music is nearly always made at a round tempo. So when a whole number, a half or a number with one decimal
+    /// fits the drums as well as the measured tempo, the grid gets that one.
+    pub fn rounded(&self, line: Line, rate: f64) -> Line {
+        /// How far the first and the last drum may move, in steps.
+        const MOVE: f64 = 2.5;
+        let (Some(first), Some(last)) = (self.on.first(), self.on.last()) else { return line };
+        let bpm = 60.0 * rate / line.gap;
+        let half = (last.0 - first.0) as f64 / 2.0;
+        let middle = first.0 as f64 + half;
+        [1.0, 2.0, 10.0]
+            .into_iter()
+            .map(|parts| 60.0 * rate / ((bpm * parts).round() / parts))
+            .find(|gap| (gap - line.gap).abs() * half <= MOVE)
+            // The middle of the track stays where it is.
+            .map_or(line, |gap| Line { first: line.first + middle * (line.gap - gap), gap })
     }
 }
 

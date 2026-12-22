@@ -34,15 +34,17 @@ fn one(kind: &str, seed: u64) {
     };
     let worst = made.hit.iter().map(|t| off(*t)).fold(0.0_f64, |a, b| if b.abs() > a.abs() { b } else { a });
     println!(
-        "{seed} {:?} {:.3} a{} sq{} v{} sw{} ob{:.2} rb{:.2} {}k -> {} {:.4} worst {worst:.1} end {:.1} {took:.2}s{text}",
+        "{seed} {:?} {:.3} a{} c{} sq{} v{} sw{} ob{:.2} rb{:.2} d{} {}k -> {} {:.4} worst {worst:.1} end {:.1} {took:.2}s{text}",
         recipe.style,
         recipe.bpm,
         recipe.attack_ms,
+        recipe.click,
         recipe.squeeze,
         recipe.volume,
         recipe.swing,
         recipe.offbeat_bass,
         recipe.rolling_bass,
+        recipe.duck as u8,
         recipe.rate / 1000,
         if found.is_some() { "found" } else { "NONE" },
         f.bpm,
