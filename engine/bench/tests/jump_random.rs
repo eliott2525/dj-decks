@@ -12,7 +12,7 @@
 //! - `Locked`: the real key lock. Again only the status: key lock must not move anything (rule 48).
 //!
 //! A script is skipped when the rules leave its answer open, or when it hangs on the last digit of a fraction. The test
-//! counts them, and stops when they are too many. It also counts how often each interesting place was reached.
+//! counts them, and fails when they are too many. It also counts how often each interesting place was reached.
 //!
 //! When a script fails, the test makes it shorter as long as it still fails, and prints the number and what is left.
 //!
@@ -318,7 +318,7 @@ fn the_interesting_places_are_reached() {
         }
         why.sort_by_key(|one| std::cmp::Reverse(one.1));
         println!("{family:?}: {} of {} scripts are open: {why:?}", open.len(), all.len());
-        let most = if family == Family::Nudged { 4 } else { 6 };
+        let most = if family == Family::Nudged { 6 } else { 10 };
         assert!(open.len() * most <= all.len(), "{family:?}: too many scripts are open: {why:?}");
         for (_, (_, reached)) in all.iter().filter(|(_, one)| one.0.is_none()) {
             for event in reached {

@@ -75,10 +75,12 @@ pub enum Mistake {
     BendShows,
     /// A pause lets go of the nudge key (rule 83).
     PauseEndsBend,
+    /// A jump just before the next lap gets a blend of its own, and the lap comes too late (rule 72).
+    LapAfterJump,
 }
 
 impl Mistake {
-    pub const ALL: [Mistake; 18] = [
+    pub const ALL: [Mistake; 19] = [
         Mistake::JumpCountsFromAt,
         Mistake::HalvingGoesToStart,
         Mistake::RestDropped,
@@ -97,6 +99,7 @@ impl Mistake {
         Mistake::ExitUndoesSize,
         Mistake::BendShows,
         Mistake::PauseEndsBend,
+        Mistake::LapAfterJump,
     ];
 }
 
@@ -133,7 +136,7 @@ pub enum Event {
     RestCarried,
     ExitAfterSize,
     ExitGoesBack,
-    LapWaitsForJump,
+    JumpToNextLap,
     Bend,
     BendPaused,
     BendDuringStart,
@@ -176,7 +179,7 @@ impl Event {
         Event::RestCarried,
         Event::ExitAfterSize,
         Event::ExitGoesBack,
-        Event::LapWaitsForJump,
+        Event::JumpToNextLap,
         Event::Bend,
         Event::BendPaused,
         Event::BendDuringStart,
@@ -240,8 +243,7 @@ struct Blend {
 /// The lap before the newest one, while the newest hasn't come to the start of the loop yet (rule 32).
 #[derive(Debug, Clone, Copy)]
 struct Before {
-    /// `None` when the rules leave the position open: a loop got smaller while it was already blending to its next lap.
-    shift: Option<i64>,
+    shift: i64,
     number: u64,
     start: i64,
 }
@@ -346,9 +348,9 @@ pub struct Reference {
     heard_from: u64,
     mark: Option<Mark>,
     on: Option<On>,
-    /// Rule 77. It is open after a way back, because the rules don't say which lap "played" then.
+    /// Rule 77: what is left now, and what it would be if the last Exit had not gone back.
     rest: f64,
-    rest_open: bool,
+    rest_here: f64,
     /// The place at each output frame so far, as later presses hear it (rule 73), and the number of its lap.
     places: Vec<f64>,
     laps: Vec<u64>,
@@ -356,8 +358,6 @@ pub struct Reference {
     next_place: Option<f64>,
     /// The last jump: its `heard` and its `at`.
     last_jump: Option<(u64, u64)>,
-    /// The same for a jump whose loop got shorter and took the deck back.
-    folded_jump: Option<(u64, u64)>,
     /// Output frames whose sound the rules leave open.
     open: Vec<(u64, u64)>,
     /// How far the edge was when the block began, for a planted mistake.
@@ -397,12 +397,11 @@ impl Reference {
             mark: None,
             on: None,
             rest: 0.0,
-            rest_open: false,
+            rest_here: 0.0,
             places: Vec::with_capacity(FRAMES),
             laps: Vec::with_capacity(FRAMES),
             next_place: None,
             last_jump: None,
-            folded_jump: None,
             open: Vec::with_capacity(FRAMES / 16),
             block: (0, 1),
             unsure: None,
@@ -496,9 +495,10 @@ impl Reference {
         let newest = self.along(ride, n) + ride.deck as f64;
         match ride.before {
             Some(before) if newest < before.start as f64 => {
-                // When the track got slower during the blend, it is over before the newest lap has begun.
-                let shift = before.shift.filter(|_| ride.blend.is_some_and(|blend| n < blend.until));
-                shift.map_or(f64::NAN, |shift| self.along(ride, n) + shift as f64)
+                // The blend can be over before the newest lap has begun: when the track got slower, or after a jump that
+                // went straight to that lap. The rules only say what the position is during the blend.
+                let blends = ride.blend.is_some_and(|blend| n < blend.until);
+                if blends { self.along(ride, n) + before.shift as f64 } else { f64::NAN }
             }
             _ => newest,
         }
@@ -524,9 +524,6 @@ impl Reference {
                 self.note(Event::HeardBeforeJump);
             }
         }
-        // Rule 73 counts the jump from its `heard` on. It doesn't say if the way back into the shorter loop belongs to it.
-        let folded = self.folded_jump.is_some_and(|jump| (jump.0..jump.1).contains(&heard));
-        self.doubt_if(folded, "a press that heard the time before a jump to a shorter loop");
         let place = if heard < ride.full {
             ride.point
         } else if heard < self.frame {
@@ -570,16 +567,10 @@ impl Reference {
         }
     }
 
-    /// Rule 33.
+    /// Rule 33. Each start begins without a rest (rule 77), so it doesn't count here either.
     fn folded(&mut self, position: f64) -> f64 {
         let Some(on) = self.on else { return position };
-        let (back, _) = self.laps_past(&on, 0.0, position);
-        if self.rest != 0.0 {
-            // The rules don't say whether the rest counts for a deck that stops.
-            let with_rest = self.laps_past(&on, self.rest, position).0;
-            self.doubt_if(with_rest != back, "a pause at the end of a lap that carries a rest");
-        }
-        position - back as f64
+        position - self.laps_past(&on, 0.0, position).0 as f64
     }
 
     /// Rule 77: what is left at the lap that plays.
@@ -596,20 +587,20 @@ impl Reference {
         Some(list.place(list.number(exact, end)? + beats, end)? - exact)
     }
 
-    /// Rules 75 and 76: at least 10 ms, and at least 1/32 of a beat.
-    fn big_enough(&mut self, exact: f64, length: f64, beats: Option<f64>) -> bool {
+    /// How long the beat is that a place lies in.
+    fn beat_at(&self, place: f64) -> Option<f64> {
+        let (list, end) = self.beats()?;
+        let first = list.number(place, end)?.floor();
+        Some(list.place(first + 1.0, end)? - list.place(first, end)?)
+    }
+
+    /// Rules 75 and 76: at least 10 ms, and at least 1/32 of the beat that the start lies in.
+    fn big_enough(&mut self, exact: f64, length: f64) -> bool {
         let seconds = length / self.file();
         self.doubt_if((seconds - SHORTEST).abs() < 1e-9, "a loop of exactly 10 ms");
-        let number = |place: f64| self.beats().and_then(|(list, end)| list.number(place, end));
-        // A loop by hand has no number of beats. It is measured on the list, from its start to its end.
-        let measured = number(exact + length).zip(number(exact)).map(|(to, from)| to - from);
-        if beats.is_none()
-            && let Some(measured) = measured
-        {
-            let other = length / self.length_of(exact, 1.0).unwrap_or(length);
-            self.doubt_if((measured < BEATS_MIN) != (other < BEATS_MIN), "1/32 of which beat");
-        }
-        seconds >= SHORTEST && beats.or(measured).is_none_or(|beats| beats >= BEATS_MIN)
+        let left = length - self.beat_at(exact).unwrap_or(0.0) * BEATS_MIN;
+        self.doubt_if((HAIR..2.0 * SAME).contains(&left.abs()), "a loop of almost 1/32 of a beat");
+        seconds >= SHORTEST && left >= -SAME
     }
 
     fn fits(&mut self, exact: f64, length: f64) -> bool {
@@ -639,18 +630,12 @@ impl Reference {
             if place.is_nan() {
                 return;
             }
-            let waits = ride.before.is_some_and(|before| {
-                self.frame >= ride.full && self.along(&ride, self.frame) + (ride.deck as f64) < before.start as f64
-            });
+            let newest = self.along(&ride, self.frame) + ride.deck as f64;
+            let waits = ride.before.is_some_and(|before| newest < before.start as f64);
             let (back, lap) = self.laps_past(&new, self.rest, place);
             if waits {
+                // The blend goes on to the first frame of the loop, and until then the position is the one of before.
                 self.note(Event::HalveDuringLoopBlend);
-                if back > 0
-                    && let Some(before) = &mut ride.before
-                {
-                    // The blend goes on to the first frame of the loop. Which place counts until then is open.
-                    before.shift = None;
-                }
             } else if back > 0 {
                 self.note(Event::HalveGoesBack);
                 let back = if self.has(Mistake::HalvingGoesToStart) { place as i64 - new.start } else { back };
@@ -658,7 +643,9 @@ impl Reference {
                 ride.point -= back as f64;
                 self.rest = self.left_at(&new, lap);
                 ride.base = ride.deck;
-                self.open_blend_of_new_start(&ride);
+                if ride.began == self.frame {
+                    ride.sound = ride.deck;
+                }
             }
             self.ride = Some(ride);
         } else {
@@ -672,9 +659,10 @@ impl Reference {
         self.on = Some(on);
         self.mark = None;
         if let Some(mut ride) = self.ride {
-            self.doubt_if(self.rest_open, "a loop after a way back that left a rest");
             ride.count_again(self.frame, false);
-            // An Exit that still had to go back is forgotten.
+            // An Exit that still had to go back is forgotten. The rules don't say if its rest is forgotten too.
+            let open = ride.back.is_some() && self.rest != self.rest_here;
+            self.doubt_if(open, "a loop in place of a way back that has another rest");
             ride.back = None;
             self.ride = Some(ride);
         } else {
@@ -683,16 +671,15 @@ impl Reference {
         }
     }
 
-    /// Rule 18, or the nearest smaller point of rule 75. `None` when no beat is near enough.
-    fn quantized(&mut self, place: f64, size: Option<f64>) -> Option<f64> {
+    /// Rule 18, or the nearest smaller point of rule 75. `None` when no beat is near enough, or when the point is outside
+    /// the track.
+    fn quantized(&self, place: f64, size: Option<f64>) -> Option<f64> {
         let (list, end) = self.beats()?;
-        let beat = list.nearest(place, end);
-        let Some(size) = size.filter(|size| *size < 1.0 && (1.0 / size).log2().fract() == 0.0) else { return beat };
-        let point = list.nearest_number(place, size, end).and_then(|number| list.place(number, end));
-        self.doubt_if(beat.is_none(), "a small loop far from every beat");
-        let outside = point.is_some_and(|point| !(0.0..self.len()).contains(&point));
-        self.doubt_if(outside, "a small loop that would begin outside the track");
-        point
+        let beat = list.nearest(place, end)?;
+        let small = size.filter(|size| *size < 1.0 && (1.0 / size).log2().fract() == 0.0);
+        let Some(size) = small else { return Some(beat) };
+        let point = list.nearest_number(place, size, end).and_then(|number| list.place(number, end))?;
+        (0.0..self.len()).contains(&point).then_some(point)
     }
 
     /// Rule 27.
@@ -744,7 +731,10 @@ impl Reference {
                 self.doubt_if(!near && mark.from_list && was > 0.0, "one beat, without a beat at the end");
             }
         }
-        if mark.start as f64 + length > self.len() {
+        let over = mark.start as f64 + length - self.len();
+        if over > 0.0 {
+            // The start was rounded up to a whole frame, so a loop up to the last beat is a hair too long.
+            self.doubt_if(over < 1.0 && beats.is_some(), "a loop of beats that is cut by less than a frame");
             length = self.len() - mark.start as f64;
             beats = None;
         }
@@ -785,11 +775,11 @@ impl Reference {
             }
             size /= 2.0;
             length = self.length_of(exact, size).unwrap_or(0.0);
-            if size < BEATS_MIN {
+            if !self.big_enough(exact, length) {
                 break;
             }
         }
-        if !self.big_enough(exact, length, Some(size)) {
+        if !self.big_enough(exact, length) {
             self.note(Event::SizeRefused);
             return;
         }
@@ -831,7 +821,7 @@ impl Reference {
             Some(beats) => self.length_of(on.exact, beats).unwrap_or(0.0),
             None => on.length * by,
         };
-        if !self.big_enough(on.exact, length, beats) || (by > 1.0 && !self.fits(on.exact, length)) {
+        if !self.big_enough(on.exact, length) || (by > 1.0 && !self.fits(on.exact, length)) {
             self.note(Event::SizeRefused);
             return;
         }
@@ -853,6 +843,12 @@ impl Reference {
         self.mark = None;
         let Some(on) = self.on else { return };
         let frames = self.blend_frames(&on);
+        if let Some(ride) = self.ride.filter(|ride| ride.sound != ride.deck) {
+            // At that frame the loop was still on for the jump, and it isn't any more for the blend.
+            let by = self.frame + 2 * self.jump_frames();
+            let open = self.lap_before(&ride, by).is_some();
+            self.doubt_if(open, "an exit at the frame of a jump that goes to the next lap");
+        }
         self.on = None;
         let Some(mut ride) = self.ride else { return };
         if ride.resized {
@@ -862,10 +858,11 @@ impl Reference {
         if ride.number > 0 {
             if heard >= ride.counted {
                 lap = self.laps.get(heard as usize).copied().unwrap_or(self.lap_heard(&ride)).min(ride.number);
-            } else {
-                // Before the loop was on, lap 0 was heard. Before a new size there is nothing to go back to, but the rules
-                // don't say what an Exit does when the loop has jumped since.
-                self.doubt_if(ride.resized, "an exit that heard the time before a new size, after a jump of the loop");
+                let place = self.places.get(heard as usize).copied().unwrap_or(self.place(&ride, self.frame));
+                self.doubt_if(place.is_nan(), "an exit that heard an open position");
+            } else if !ride.resized {
+                // Before the loop was on, lap 0 was heard. A lap that was heard before a new size is no place to go back to
+                // (rule 76), so then the newest lap plays on.
                 lap = 0;
             }
         } else if self.has(Mistake::ExitUndoesSize) && ride.resized && heard < ride.counted {
@@ -874,9 +871,10 @@ impl Reference {
         if lap < ride.number {
             self.note(Event::ExitGoesBack);
             ride.back = Some((ride.base - self.behind(&on, self.rest, lap), frames));
-            self.rest_open = !(simple(on.length) && on.length.fract() == 0.0 && self.rest == 0.0);
         }
-        self.rest = self.left_at(&on, ride.number);
+        // After a way back, the lap that it goes to is the one that counts.
+        self.rest_here = self.left_at(&on, ride.number);
+        self.rest = self.left_at(&on, lap);
         self.ride = Some(ride);
         // Presses at the same frame count in their order, so the way back begins before a stop there.
         self.follow();
@@ -892,6 +890,11 @@ impl Reference {
     fn blend_frames(&self, on: &On) -> u64 {
         let usual = LOOP_MS * f64::from(self.rate) / 1000.0;
         usual.min(on.length / self.step() / 2.0).floor() as u64
+    }
+
+    /// The shortest blend of a lap (rule 31).
+    fn short_frames(&self) -> u64 {
+        (LOOP_SHORT_MS * f64::from(self.rate) / 1000.0).floor() as u64
     }
 
     /// Rule 72: `LOOP_SHORT_MS`, or half the loop.
@@ -944,13 +947,16 @@ impl Reference {
             ride.point += distance as f64;
             ride.base += distance;
             if let Some(before) = &mut ride.before {
-                before.shift = before.shift.map(|shift| shift + distance);
+                before.shift += distance;
                 before.start += distance;
             }
             if let Some(back) = &mut ride.back {
                 back.0 += distance;
             }
-            self.open_blend_of_new_start(&ride);
+            if ride.began == now {
+                // Nothing has sounded yet, so the new place is simply the starting point (rule 72).
+                ride.sound = ride.deck;
+            }
             self.ride = Some(ride);
             // Rule 73: the jump counts from its own `heard` on.
             if !self.has(Mistake::JumpCountsFromAt) {
@@ -970,11 +976,8 @@ impl Reference {
             if (on.length - old.length).abs() > HAIR {
                 self.note(Event::JumpInUnevenLoop);
                 self.on = Some(On { length: old.length, ..on });
-                let was = self.ride.map(|ride| ride.deck);
+                // A way back into the shorter loop counts from this frame, and not from `heard` (rule 76).
                 self.resize(on);
-                if self.ride.map(|ride| ride.deck) != was {
-                    self.folded_jump = Some((heard, now));
-                }
             } else {
                 self.on = Some(On { length: old.length, ..on });
             }
@@ -1017,14 +1020,6 @@ impl Reference {
         Some(((whole(b) - whole(a)) as i64, None))
     }
 
-    /// A jump at the frame of a start: does the start begin at the new place, or does it blend? Nothing has sounded yet,
-    /// and the rules say neither.
-    fn open_blend_of_new_start(&mut self, ride: &Ride) {
-        if ride.began == self.frame {
-            self.open.push((self.frame, self.frame + frames_in(LOOP_MS, self.rate)));
-        }
-    }
-
     /// Begins the blend that is due, if there is one: a jump of rule 72, a way back (rule 29) or the next lap (rule 31).
     fn follow(&mut self) {
         let now = self.frame;
@@ -1038,21 +1033,30 @@ impl Reference {
             return;
         }
         let jumps = ride.sound != ride.deck;
-        let lap = self.next_lap(&ride);
-        if let Some((_, _, until, _)) = lap.filter(|_| jumps) {
-            // One blend or two? The place is the same when the lap still has its time after the blend of the jump.
-            let short = (LOOP_SHORT_MS * f64::from(self.rate) / 1000.0).floor() as u64;
-            self.doubt_if(
-                until < now + self.jump_frames() + short,
-                "a jump and a late lap that are due at the same frame",
-            );
-            self.open.push((now, until + short));
-        }
         let from = ride.sound;
-        let (deck, number, until, start) = match lap {
-            _ if jumps => (ride.deck, ride.number, now + self.jump_frames(), None),
-            Some(lap) => lap,
-            None => return,
+        let (deck, number, until, start) = if jumps {
+            self.doubt_if(ride.back.is_some(), "a jump and a way back that wait for the same blend");
+            let until = now + self.jump_frames();
+            // Rule 72: a lap that begins in this blend, or too soon after it for a blend of its own, takes its place.
+            let by = until + self.short_frames();
+            let lap = self.lap_before(&ride, by);
+            // While the speed moves, the lap may seem nearer or further away than it is. Away from normal speed, the last digit
+            // can decide.
+            let moves = self.edge.moves(now) || ride.line.moves(now);
+            let part = if moves { (by - now) / 2 } else { u64::from(!ride.exact || self.step() != 1.0) };
+            let sure = self.lap_before(&ride, by - part).is_some() == self.lap_before(&ride, by + part).is_some();
+            self.doubt_if(!sure, "a jump whose next lap is almost too far away");
+            match lap.filter(|_| !self.has(Mistake::LapAfterJump)) {
+                Some((deck, number, start)) => {
+                    self.note(Event::JumpToNextLap);
+                    (deck, number, until, Some(start))
+                }
+                None => (ride.deck, ride.number, until, None),
+            }
+        } else if let Some(lap) = self.next_lap(&ride) {
+            lap
+        } else {
+            return;
         };
         if !jumps {
             let steady = ride.line.from == 1.0 && ride.line.to == 1.0 && self.edge_speed(now) == 0.0;
@@ -1064,7 +1068,7 @@ impl Reference {
             }
         }
         if let Some(start) = start {
-            ride.before = Some(Before { shift: Some(ride.deck), number: ride.number, start });
+            ride.before = Some(Before { shift: ride.deck, number: ride.number, start });
         } else if !jumps {
             (ride.back, ride.before) = (None, None);
         }
@@ -1085,34 +1089,38 @@ impl Reference {
         }
         let on = self.on?;
         let frames = self.blend_frames(&on);
-        let exact = ride.exact && self.step() == 1.0;
-        let next = on.start + self.behind(&on, self.rest, ride.number + 1);
         // Rule 46: from the first frame at which the next lap is as near as the blend is long.
+        let (shift, number, start) = self.lap_before(ride, now + frames + 1)?;
+        let next = on.start + self.behind(&on, self.rest, ride.number + 1);
         let ahead = |deck: &Reference, n: u64| deck.along(ride, n) + ride.base as f64 - next as f64;
-        if ahead(self, now + frames) < 0.0 {
-            return None;
-        }
         let here = ahead(self, now);
-        self.doubt_if(!exact && here.abs() < HAIR, "a lap begins exactly on an output frame");
-        if here > self.step() * 2.0 && self.last_jump.is_some() {
-            self.note(Event::LapWaitsForJump);
-        }
-        // Rule 31: the last lap that has begun, and at least the next one.
-        let mut number = ride.number + 1;
-        let place = self.along(ride, now) + ride.base as f64;
-        while place >= (on.start + self.behind(&on, self.rest, number + 1)) as f64 {
-            number += 1;
-        }
         let steady = ride.line.from == 1.0 && ride.line.to == 1.0 && !self.edge.used();
         if here > 0.0 && !steady && ride.counted < now {
             // How long the blend before it lasted hangs on the speed.
             self.doubt("a lap that waited for another blend, away from normal speed");
         }
-        let short = (LOOP_SHORT_MS * f64::from(self.rate) / 1000.0).floor() as u64;
         let begins = (now..now + frames).find(|n| ahead(self, *n) >= 0.0).unwrap_or(now + frames);
-        let until = if begins >= now + short { begins } else { now + frames };
-        let shift = ride.base - self.behind(&on, self.rest, number);
-        Some((shift, number, until, Some(on.start)))
+        let until = if begins >= now + self.short_frames() { begins } else { now + frames };
+        Some((shift, number, until, Some(start)))
+    }
+
+    /// The next lap, if it begins before output frame `by`: where it is, its number, and the start of the loop. It is the
+    /// last one that has begun, and at least the one after the newest (rule 31).
+    fn lap_before(&mut self, ride: &Ride, by: u64) -> Option<(i64, u64, i64)> {
+        let on = self.on?;
+        let now = self.frame;
+        let next = (on.start + self.behind(&on, self.rest, ride.number + 1)) as f64;
+        let [here, there] = [now, by - 1].map(|n| self.along(ride, n) + ride.base as f64);
+        let exact = ride.exact && self.step() == 1.0;
+        if there < next {
+            return None;
+        }
+        self.doubt_if(!exact && (here - next).abs() < HAIR, "a lap begins exactly on an output frame");
+        let mut number = ride.number + 1;
+        while here >= (on.start + self.behind(&on, self.rest, number + 1)) as f64 {
+            number += 1;
+        }
+        Some((ride.base - self.behind(&on, self.rest, number), number, on.start))
     }
 
     // Playing.
@@ -1124,7 +1132,7 @@ impl Reference {
         let speed = self.wanted_speed();
         self.state = state;
         self.ended = None;
-        (self.rest, self.rest_open) = (0.0, false);
+        self.rest = 0.0;
         self.ride = Some(Ride {
             from: self.position,
             began: now,
@@ -1148,10 +1156,13 @@ impl Reference {
     /// Rule 5: what plays begins to fall, and the deck stands at `position`.
     fn stop(&mut self, position: f64) {
         let now = self.frame;
+        if self.ride.is_some_and(|ride| ride.sound != ride.deck) {
+            // Presses at one frame count in their order, so the blend of a jump begins before the stop does (rule 72).
+            self.follow();
+        }
         if let Some(ride) = self.ride {
             let until = now + frames_in(STOP_MS, self.rate);
-            // A jump at the frame of the stop: whether its blend still begins is open (rules 35 and 72).
-            if ride.sound != ride.deck && ride.blend.is_none_or(|blend| blend.until <= now) || self.edge.moves(now) {
+            if self.edge.moves(now) {
                 self.open.push((now, until));
             }
             // A new speed that waited for the end of the start, and a stop at that same frame: which one is first?

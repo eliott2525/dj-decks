@@ -673,7 +673,7 @@ impl Deck for Reference {
             hand: false,
             mark: self.mark.map(|mark| mark.start),
             looping: self.looping.map(|on| on.shape),
-            loop_beats: None,
+            loop_beats: self.looping.and_then(|on| on.beats),
             slip: false,
             ghost: None,
             missing: self.missing,
