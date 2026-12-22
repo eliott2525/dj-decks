@@ -172,10 +172,18 @@ impl Line {
         }
     }
 
-    /// Maximum speed this line has at or after output frame `n`.
+    /// The most that the speed can be at or after output frame `n`. During a ramp it counts the whole ramp, so it is the
+    /// same number at each of its frames, and what follows from it can't depend on the blocks.
     #[inline]
     pub fn max_speed_from(&self, n: u64) -> f64 {
-        self.speed_at(n).max(self.target_speed())
+        if self.frames_left_of_ramp(n) > 0 { self.speed.max(self.target_speed()) } else { self.target_speed() }
+    }
+
+    /// Output frames from `n` until the ramp is over, or 0 when none goes on.
+    #[inline]
+    pub fn frames_left_of_ramp(&self, n: u64) -> usize {
+        let end = self.anchor_frame.saturating_add(self.ramp.map_or(0, |r| r.len));
+        usize::try_from(end.saturating_sub(n)).unwrap_or(usize::MAX)
     }
 
     /// Starts a new ramp from the speed reached at `at` to `new_speed` over `ramp_frames` (rule 41).
