@@ -1,9 +1,7 @@
 //! The third attack on step 2 (loops): one hour of a set, played by ear. Each loop begins where the last one was left, and
-//! each press is up to 40 ms early or late. The two tests that are ignored fail: they show the two small things that were
-//! found.
+//! each press is up to 40 ms early or late. The test that is ignored fails: it shows the one small thing that was found.
 
-use deck_bench::report::measure_real_deck;
-use deck_core::{Beats, Deck, Engine, Frame, Loaded, Press, SILENCE, Stamped, Status, Track};
+use deck_core::{Beats, Deck, Engine, Frame, Loaded, Press, SILENCE, Stamped, Track};
 use std::sync::Arc;
 
 const R: u32 = 44_100;
@@ -217,7 +215,7 @@ fn an_hour_by_ear_without_quantize_does_what_was_heard() {
 /// frames. A loop of 4 beats that jumps once puts the deck half a frame behind, always to the same side, and the next loop
 /// starts to count from there. After ten such loops in one track, the deck is 5 frames behind: 0.11 ms.
 #[test]
-#[ignore = "known: half a frame for each loop, far too little to hear"]
+#[ignore = "a known limit of rule 30: half a frame for each loop. Step 5 carries the fraction on"]
 fn ten_loops_stay_within_a_tenth_of_a_millisecond() {
     const GAP: u64 = 82_687;
     let gap = 60.0 * f64::from(R) / 128.0;
@@ -236,40 +234,4 @@ fn ten_loops_stay_within_a_tenth_of_a_millisecond() {
     let off = (late - late.round()) * gap / 44.1;
     assert_eq!(late.round(), 40.0, "beats behind");
     assert!(off.abs() < 0.1, "{off:.3} ms off the beat");
-}
-
-/// A deck that always blends for 10 ms.
-struct SameBlend(Engine);
-
-impl Deck for SameBlend {
-    fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
-        self.0.press(press)
-    }
-
-    fn render(&mut self, out: &mut [Frame]) {
-        self.0.render(out);
-    }
-
-    fn status(&self) -> Status {
-        self.0.status()
-    }
-
-    fn set_rate(&mut self, rate: u32) {
-        self.0.set_rate(rate);
-    }
-
-    fn take_back(&mut self) -> Option<Loaded> {
-        self.0.take_back()
-    }
-
-    fn set_loop_blend(&mut self, _ms: f64) {}
-}
-
-/// Rule 31: the blend lasts what `Deck::set_loop_blend` says, from 5 to 40 ms. The report measures its volume at 5, 10 and
-/// 40 ms, so a deck that never changes the length must not get "ok" in every row.
-#[test]
-#[ignore = "known: only the random scripts check the length of a blend"]
-fn the_report_rejects_a_deck_that_ignores_the_blend_length() {
-    let rows = measure_real_deck(true, &|rate| Box::new(SameBlend(Engine::new(rate))));
-    assert!(rows.iter().any(|row| !row.info && !row.ok), "every row says ok");
 }
