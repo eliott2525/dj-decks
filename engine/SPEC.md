@@ -71,7 +71,7 @@ Everything is in `engine/`, as one Rust workspace.
 `core` and `stretch` run inside the sound card's deadline. In that code:
 
 1. No memory is reserved or freed. That includes the last reference to an old track: it is sent back and freed elsewhere.
-2. No lock, no file, no log, no system call.
+2. No lock, no file, no log, no system call. No table calculated at its first use: that block would be late once in each program.
 3. No panic. A bad value (not a number, too large, out of the track) is limited at the entrance.
 4. Every loop in the code has a fixed maximum length.
 5. The result doesn't depend on the block size. Blocks of 1, 64, 127, 256 and 512 give the same sound.
@@ -109,8 +109,9 @@ The bench measures all of these on every change. The targets are a starting poin
 | We measure | How | Target |
 |---|---|---|
 | Which number is read | A track where each number encodes its own place | Exact at normal speed. Loops drift by less than 1 number after 100 repeats |
-| Clicks | A track of low notes only. What appears above 3 kHz around a jump was made by the engine | Below -80 dB, and at most 6 dB above the same track with no jump |
-| Beat | A track of kicks. Where each one lands, against where it should | 0.1 ms without key lock, 1 ms with it |
+| Clicks | A track of low notes only. What appears above 3 kHz around a jump was made by the engine | Below -80 dB. On real music, which has high sounds of its own: at most 6 dB above the same music with no jump |
+| Beat | A track of kicks. Where each one lands on each side, against where it should, and how loud it is | 0.1 ms without key lock, 1 ms with it. Within 0.1 dB |
+| Position | The place that the engine reports, against the place that is heard in the same frame | Less than 1 number |
 | Kick sharpness | How fast the kick rises with key lock, against the original | As good as the best engine we compare |
 | Pitch and speed | A pure 440 Hz note | Pitch within 1 cent (a hundredth of a semitone). Speed within 0.001% |
 | Noise added | Pure notes at every tempo from -16% to +16% | Below -90 dB |

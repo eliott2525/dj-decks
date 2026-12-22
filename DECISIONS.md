@@ -29,6 +29,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-21 | At most 2 Opus 5.6, 2 Astra 6.3 and 5 Gemini Neon agents for a whole step of the engine, reviewers included, plus up to 3 readers. The same reviewers come back for the next rounds | "As many as there are jobs" was too big a team. Most jobs are well defined, and a second company's model matters most when trying to break the code |
 | 2026-12-21 | Before each step of the engine, up to three models from different companies read how Mixxx and OpenDeck do it, and we write down what we take, adapt or leave. No code crosses over | They already met these problems. But neither is right by default, and both are GPL while ours is MIT |
 | 2026-12-21 | Every change of the engine is also tested on an ARM Linux machine at GitHub | The Raspberry Pi 5 has the same kind of processor. Its real speed waits for a real one |
+| 2026-12-22 | A jump may add at most -80 dB above 3 kHz on our low notes. The second limit, 6 dB above the same track without a jump, now only counts for real music | On our low notes, no jump measures -129 dB, so the second limit asked for -123 dB and refused smooth blends that nobody can hear |
 
 ## Still open
 

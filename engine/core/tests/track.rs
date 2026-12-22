@@ -1,5 +1,8 @@
 //! The rules of `Track` and `TrackWriter`, from their doc comments.
 
+// Only the code that makes sound has to do without threads.
+#![allow(clippy::disallowed_methods)]
+
 use deck_core::{CHUNK, Frame, LOUDEST, MAX_FRAMES, SILENCE, Track};
 use std::sync::Arc;
 use std::thread;

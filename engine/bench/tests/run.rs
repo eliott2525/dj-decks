@@ -214,7 +214,7 @@ fn a_press_arrives_unchanged() {
     run(&mut deck, &script, &Blocks::Same(64));
     let stamps: Vec<(u64, u64)> = deck.presses.iter().map(|p| (p.at, p.heard)).collect();
     assert_eq!(stamps, [(0, 0), (300, 44), (900, 0)]);
-    assert!(matches!(&deck.presses[0].press, Press::Load(l) if Arc::ptr_eq(&l.track, &track.track)));
+    assert!(matches!(&deck.presses[0].press, Press::Load(l) if l.track.same(&track.track)));
     assert!(matches!(deck.presses[1].press, Press::Quantize(true)));
     assert!(matches!(deck.presses[2].press, Press::CueUp));
 }
@@ -310,7 +310,7 @@ fn the_tracks_that_come_back_are_kept_in_order() {
     let recording = run(&mut deck, &Script::new(2048), &Blocks::Same(256));
     assert_eq!(recording.returned.len(), 4);
     for (back, track) in recording.returned.iter().zip(&tracks) {
-        assert!(Arc::ptr_eq(&back.track, &track.track));
+        assert!(back.track.same(&track.track));
     }
 }
 

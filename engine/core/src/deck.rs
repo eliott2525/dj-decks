@@ -1,5 +1,8 @@
 use crate::{Frame, Loaded, Stamped};
 
+/// Presses that a deck can always keep waiting. Nobody presses this often in the time that a press waits.
+pub const ROOM: usize = 64;
+
 /// Turns presses into sound. The real engine is one, and the bench has pretend ones with faults.
 ///
 /// All methods except [`Deck::set_rate`] run inside the sound card's deadline: no memory reserved or freed, no lock,
@@ -8,7 +11,8 @@ use crate::{Frame, Loaded, Stamped};
 /// The sound depends only on the presses and their stamps. It never depends on how the output is cut into blocks.
 pub trait Deck: Send {
     /// Hands over a press. Presses take effect in the order they were handed over, never one before an earlier one.
-    /// When the deck has no room left, it gives the press back, and the caller tries again after the next block.
+    /// At least [`ROOM`] presses can wait for their moment. When the deck has no room left, it gives the press back
+    /// unchanged, and the caller tries again after the next block.
     fn press(&mut self, press: Stamped) -> Result<(), Stamped>;
 
     /// Makes the next `out.len()` output frames. `out` can have any length, including 0, and any content.
@@ -17,7 +21,8 @@ pub trait Deck: Send {
     /// Where the deck stands, just before the next output frame.
     fn status(&self) -> Status;
 
-    /// A track the deck doesn't need any more, to be freed on another thread. Call it after each block.
+    /// A track the deck doesn't need any more, to be freed on another thread. The deck keeps no other way to reach it or
+    /// its beats. Call this after each block, until it gives nothing.
     fn take_back(&mut self) -> Option<Loaded>;
 
     /// The sound card now runs at another rate. Never called during a block, so it may reserve memory.
@@ -50,6 +55,6 @@ pub struct Status {
     /// The cue point, in track frames.
     pub cue: u64,
     pub quantize: bool,
-    /// Output frames that were silent because the track wasn't decoded that far. Counted since the deck was made.
+    /// Output frames that needed a part of the track that wasn't decoded yet. Counted since the deck was made.
     pub missing: u64,
 }

@@ -1,0 +1,20 @@
+# What code that makes sound must not use (rule 2 of the spec), and tables calculated at first use, which make one late block.
+disallowed-types = [
+    { path = "std::sync::Mutex", reason = "it can wait" },
+    { path = "std::sync::RwLock", reason = "it can wait" },
+    { path = "std::sync::Condvar", reason = "it can wait" },
+    { path = "std::sync::LazyLock", reason = "calculate tables when the deck is made" },
+    { path = "std::cell::LazyCell", reason = "calculate tables when the deck is made" },
+    { path = "std::fs::File", reason = "core knows no files" },
+]
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "it asks the system" },
+    { path = "std::thread::sleep", reason = "it waits" },
+    { path = "std::time::Instant::now", reason = "the sound depends on output frames only" },
+]
+disallowed-macros = [
+    { path = "std::println", reason = "it asks the system" },
+    { path = "std::eprintln", reason = "it asks the system" },
+    { path = "std::dbg", reason = "it asks the system" },
+    { path = "std::thread_local", reason = "calculate tables when the deck is made" },
+]

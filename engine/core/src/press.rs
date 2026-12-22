@@ -23,12 +23,16 @@ pub struct Loaded {
     pub beats: Arc<Beats>,
 }
 
+/// The longest time between what is heard and what is made, in seconds. No sound card we play on comes near it.
+pub const HEARD_MAX: f64 = 1.0;
+
 /// A press, with the two moments that matter. Both are output frames.
 #[derive(Debug, Clone)]
 pub struct Stamped {
     pub press: Press,
     /// When the press takes effect. If that frame is already made, the press takes effect at the next one.
     pub at: u64,
-    /// What was leaving the speaker when the owner pressed. Never after `at`.
+    /// What was leaving the speaker when the owner pressed. Never after `at`, and at most [`HEARD_MAX`] seconds before
+    /// it: the deck may take an older one as that old.
     pub heard: u64,
 }

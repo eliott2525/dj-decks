@@ -154,8 +154,8 @@ fn a_second_run_on_the_same_deck_presses_at_the_right_moment() {
 
 // Time.
 
-/// `slowest`: "what the deck itself needs stays". A table that is calculated the first time it is needed makes one very
-/// late block in each program. Only the first of the runs has it, so the fastest time of that block hides it.
+/// A table that is calculated the first time it is needed makes one very late block in each program. Only the first of
+/// the runs has it, so the fastest time of that block hides it. `Slowest::first` still shows it.
 #[test]
 fn a_table_calculated_at_the_first_block_is_slow() {
     static TABLE: OnceLock<u64> = OnceLock::new();
@@ -172,7 +172,8 @@ fn a_table_calculated_at_the_first_block_is_slow() {
         ))
     };
     let found = slowest(&make, &Script::new(2560), 256, RATE, 5);
-    assert!(found.nanos >= 20_000_000, "20 ms were wasted, and the slowest block took {} ns", found.nanos);
+    // 20 ms against the 5.8 ms that a block lasts.
+    assert!(found.first >= 3.4, "20 ms were wasted, and the first run says {:.2}", found.first);
 }
 
 /// `Deck`: all methods except `set_rate` "run inside the sound card's deadline". `take_back` is one of them.

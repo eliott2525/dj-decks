@@ -25,8 +25,8 @@ mod press;
 mod track;
 
 pub use beats::Beats;
-pub use deck::{Deck, State, Status};
-pub use press::{Loaded, Press, Stamped};
+pub use deck::{Deck, ROOM, State, Status};
+pub use press::{HEARD_MAX, Loaded, Press, Stamped};
 pub use track::{CHUNK, LOUDEST, MAX_FRAMES, TooLong, Track, TrackWriter};
 
 /// One number for the left speaker, one for the right. Full volume is 1.0.

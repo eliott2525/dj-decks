@@ -13,9 +13,11 @@ pub const LOUDEST: f32 = 8.0;
 
 /// A track in memory. One [`TrackWriter`] fills it from start to end while the deck reads it.
 ///
-/// Reading never waits and never reserves memory.
-#[derive(Debug)]
-pub struct Track {
+/// Reading never waits and never reserves memory. A clone is a second way to reach the same sound: it copies no sound.
+#[derive(Clone)]
+pub struct Track(Arc<Sound>);
+
+struct Sound {
     rate: u32,
     expected: Option<u64>,
     chunks: Box<[OnceLock<Arc<[Frame]>>]>,
@@ -27,14 +29,14 @@ impl Track {
     /// An empty track, and the writer that fills it. `rate` is the file's sample rate, at least 1.
     /// `expected` is the length the file announces, in frames. It is only for the screen, because files can lie.
     pub fn new(rate: u32, expected: Option<u64>) -> (TrackWriter, Arc<Track>) {
-        let track = Arc::new(Track {
+        let track = Track(Arc::new(Sound {
             rate: rate.max(1),
             expected,
             chunks: (0..MAX_FRAMES as usize / CHUNK).map(|_| OnceLock::new()).collect(),
             decoded: AtomicU64::new(0),
             len: OnceLock::new(),
-        });
-        (TrackWriter { track: track.clone(), partial: Vec::with_capacity(CHUNK) }, track)
+        }));
+        (TrackWriter { track: track.clone(), partial: Vec::with_capacity(CHUNK) }, Arc::new(track))
     }
 
     /// A track that is ready from the start. Anything past [`MAX_FRAMES`] is cut.
@@ -53,28 +55,33 @@ impl Track {
         let shared: Vec<Arc<[Frame]>> = piece.as_chunks::<CHUNK>().0.iter().map(|c| clean(c)).collect();
         let mut decoded = 0;
         let times = if shared.is_empty() { 0 } else { times };
-        for (slot, chunk) in track.chunks.iter().zip((0..times).flat_map(|_| &shared)) {
+        for (slot, chunk) in track.0.chunks.iter().zip((0..times).flat_map(|_| &shared)) {
             let _ = slot.set(chunk.clone());
             decoded += CHUNK as u64;
         }
-        track.decoded.store(decoded, Ordering::Release);
+        track.0.decoded.store(decoded, Ordering::Release);
         writer.finish();
         track
     }
 
+    /// Whether both reach the same sound in memory.
+    pub fn same(&self, other: &Track) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// The file's sample rate.
     pub fn rate(&self) -> u32 {
-        self.rate
+        self.0.rate
     }
 
     /// How many frames can be read so far.
     pub fn decoded(&self) -> u64 {
-        self.decoded.load(Ordering::Acquire)
+        self.0.decoded.load(Ordering::Acquire)
     }
 
     /// The length in frames. `None` while the file is still being decoded, because the end isn't known yet.
     pub fn len(&self) -> Option<u64> {
-        self.len.get().copied()
+        self.0.len.get().copied()
     }
 
     /// Whether the track is finished and has no sound at all.
@@ -84,7 +91,7 @@ impl Track {
 
     /// The length to draw on the screen: the real one, or the one the file announced.
     pub fn expected_len(&self) -> Option<u64> {
-        self.len().or(self.expected)
+        self.len().or(self.0.expected)
     }
 
     /// Copies the frames `first`, `first + 1`, ... into `out`, and returns how many were **missing**:
@@ -105,7 +112,7 @@ impl Track {
             } else {
                 let offset = place as usize % CHUNK;
                 let (now, later) = rest.split_at_mut((CHUNK - offset).min(rest.len()));
-                let chunk = self.chunks.get(place as usize / CHUNK).and_then(OnceLock::get);
+                let chunk = self.0.chunks.get(place as usize / CHUNK).and_then(OnceLock::get);
                 let ready = chunk.and_then(|c| c.get(offset..)).unwrap_or(&[]);
                 let copied = ready.len().min(now.len());
                 for (to, from) in now.iter_mut().zip(ready) {
@@ -125,10 +132,21 @@ impl Track {
     }
 }
 
+/// Says how long it is, and not each of its millions of numbers.
+impl std::fmt::Debug for Track {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Track")
+            .field("rate", &self.rate())
+            .field("decoded", &self.decoded())
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
 /// Fills a [`Track`] from start to end, on the decoder's thread. Dropping it finishes the track.
 #[derive(Debug)]
 pub struct TrackWriter {
-    track: Arc<Track>,
+    track: Track,
     partial: Vec<Frame>,
 }
 
@@ -164,7 +182,7 @@ impl TrackWriter {
 
     /// Whether someone still holds the track. When nobody does, the decoder can stop.
     pub fn wanted(&self) -> bool {
-        Arc::strong_count(&self.track) > 1
+        Arc::strong_count(&self.track.0) > 1
     }
 
     /// Makes the last frames readable and fixes the length.
@@ -172,9 +190,9 @@ impl TrackWriter {
 
     fn publish(&mut self) {
         let at = self.track.decoded();
-        if let Some(slot) = self.track.chunks.get(at as usize / CHUNK) {
+        if let Some(slot) = self.track.0.chunks.get(at as usize / CHUNK) {
             let _ = slot.set(clean(&self.partial));
-            self.track.decoded.store(at + self.partial.len() as u64, Ordering::Release);
+            self.track.0.decoded.store(at + self.partial.len() as u64, Ordering::Release);
         }
         self.partial.clear();
     }
@@ -185,7 +203,7 @@ impl Drop for TrackWriter {
         if !self.partial.is_empty() {
             self.publish();
         }
-        let _ = self.track.len.set(self.track.decoded());
+        let _ = self.track.0.len.set(self.track.decoded());
     }
 }
 
