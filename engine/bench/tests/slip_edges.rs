@@ -140,8 +140,8 @@ fn a_return_during_the_blend_of_a_return(play: Play) {
 
 fn a_return_during_the_blend_of_a_loop(play: Play) {
     let (sound, track) = notes(100_000);
-    // The blend of the loop goes from 27200 to 29200.
-    for back in [27_290, 28_000, 29_000, 29_199] {
+    // The jump of the loop is at 29200, and its blend comes before it.
+    for back in [29_200 - LAP + 10, 29_200 - LAP / 2, 29_000, 29_199] {
         let played = play(R, &looped(slipping(track.clone(), 60_000)).press(back, Press::LoopExit));
         ghost_is(&played, back, line(back));
         place_is(&played, back + 1, line(back + 1));
