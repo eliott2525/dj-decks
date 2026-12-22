@@ -407,8 +407,8 @@ fn exit_around_the_jump(make: Make, wait: u64) {
         } else {
             // The old lap was heard, and the blend is over. So it comes back with a new one.
             plays_exactly(&sound, jump, &track, 1000, at - jump);
-            blends(&sound, at, frames, &track, 1000 + at - jump, (1600 + at - jump) as i64);
-            plays_exactly(&sound, at + frames, &track, 1600 + at - jump + frames, 1000);
+            blends(&sound, at, short(), &track, 1000 + at - jump, (1600 + at - jump) as i64);
+            plays_exactly(&sound, at + short(), &track, 1600 + at - jump + short(), 1000);
         }
     }
 }

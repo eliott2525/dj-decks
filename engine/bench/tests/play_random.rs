@@ -148,6 +148,8 @@ enum First {
     Usual,
     /// It starts with one [`CHUNK`] ready, and has long beats.
     PastDecoded,
+    /// Its first beat, at [`DOUBLE_TIME`], is half as long as the others.
+    DoubleTime,
     /// It has `frames` frames, and `last` is its last beat with a beat's room after it, or nearly.
     AtTheEnd {
         frames: usize,
@@ -172,6 +174,8 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     let mut guess = Guess::Nothing;
     let mut sounds = false;
     let mut first = First::Usual;
+    // Changes of the card at a difficult place.
+    let mut cards = Vec::new();
     if !dice.chance(5) {
         presses.push(PressPlan { what: What::Load(0), at, heard: at });
         loads = 1;
@@ -203,6 +207,41 @@ fn random_plan(seed: u64, family: Family) -> Plan {
             presses.extend(set.map(|(what, at)| PressPlan { what, at, heard: at }));
             guess = Guess::On { jump: at + ms(2) + frames as u64, length: LAST_BEAT as u64 };
             at = end;
+            sounds = true;
+        }
+        // A pause two short beats after the start, or one frame beside it. The second lap of the loop is one frame longer
+        // than the first, so that place minus one lap is still the first frame of the next lap.
+        if first == First::Usual && family == Family::Same && dice.chance(8) {
+            first = First::DoubleTime;
+            let start = at + ms(2) + DOUBLE_TIME[0] as u64;
+            let beat = (DOUBLE_TIME[1] - DOUBLE_TIME[0]) as u64;
+            let there = start + 2 * beat - 1 + dice.below(3);
+            // Loop out on the paused deck, or one that takes effect late, with a pause that was heard before that.
+            let late = dice.chance(50);
+            let out = there + 1 + dice.below(500);
+            let heard = if late { start + beat + dice.below(300) } else { out };
+            let mut set = vec![
+                PressPlan { what: What::Quantize(true), at, heard: at },
+                PressPlan { what: What::Play, at, heard: at },
+                PressPlan { what: What::LoopIn, at: start, heard: start },
+                PressPlan { what: What::Play, at: if late { out } else { there }, heard: there },
+            ];
+            set.insert(if late { 3 } else { 4 }, PressPlan { what: What::LoopOut, at: out, heard });
+            presses.extend(set);
+            at = out;
+            guess = Guess::On { jump: start + beat, length: beat };
+        }
+        // An Exit in the blend of a short loop, heard a lap or more before, so its way back waits. Then another card.
+        if first == First::Usual && family != Family::Growing && dice.chance(8) {
+            let start = at + ms(5) + dice.below(ms(20));
+            let length = ms(11) + dice.below(ms(20));
+            let jump = start + length * (2 + dice.below(2));
+            let exit = jump - 1 - dice.below(ms(5));
+            let set = [(What::Play, at), (What::LoopIn, start), (What::LoopOut, start + length)];
+            presses.extend(set.map(|(what, at)| PressPlan { what, at, heard: at }));
+            presses.push(PressPlan { what: What::LoopExit, at: exit, heard: exit - length - dice.below(ms(5)) });
+            cards.push(exit + 1 + dice.below(jump - exit));
+            at = exit;
             sounds = true;
         }
     }
@@ -359,9 +398,12 @@ fn random_plan(seed: u64, family: Family) -> Plan {
             let new = if family == Family::Rates { dice.pick(&[44_100, 48_000, 96_000]) } else { rate };
             rates.push((dice.below(end), new));
         }
-        rates.sort_unstable();
-        rates.dedup_by_key(|change| change.0);
     }
+    for at in cards {
+        rates.push((at, if family == Family::Rates { dice.pick(&[44_100, 48_000, 96_000]) } else { rate }));
+    }
+    rates.sort_unstable();
+    rates.dedup_by_key(|change| change.0);
     let mut blends = Vec::new();
     if dice.chance(50) {
         for _ in 0..1 + dice.below(3) {
@@ -382,11 +424,16 @@ const LONG_BEAT: f64 = 5800.2371;
 /// The length of a beat at the end of a track, in track frames. At least 10 ms at every rate.
 const LAST_BEAT: f64 = 1400.25;
 
+/// The start of a loop, and the end of its first beat. Later beats are twice as long. Two laps of 1000.37 frames begin
+/// 1000 and 2001 frames after the start.
+const DOUBLE_TIME: [f64; 2] = [1500.3, 2500.67];
+
 fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64, first: First) -> TrackPlan {
     let rate = if family == Family::Rates { dice.pick(&[44_100, 48_000, 96_000]) } else { card };
     let mut grows = None;
     let frames = match family {
         _ if let First::AtTheEnd { frames, .. } = first => frames,
+        _ if first == First::DoubleTime => dice.pick(&[9000, 20_000]),
         Family::Same if dice.chance(30) => dice.pick(&[0, 1, 2, 20, 88, 89, 441, 500]),
         Family::Same => dice.pick(&[2000, 9000, 20_000, 60_000]),
         // No round numbers, or many tracks would end exactly on an output frame.
@@ -418,6 +465,10 @@ fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64, first: Fir
         // The ones after the end of the track don't count.
         _ if let First::AtTheEnd { last, .. } = first => {
             (-2..3).map(|i| last + f64::from(i) * LAST_BEAT).filter(|beat| *beat >= 0.0).collect()
+        }
+        _ if first == First::DoubleTime => {
+            let [start, next] = DOUBLE_TIME;
+            std::iter::once(start).chain((0..10).map(|i| next + f64::from(i) * 2.0 * (next - start))).collect()
         }
         0 => Vec::new(),
         1 => vec![dice.below(3000) as f64],
@@ -1059,7 +1110,7 @@ fn random_scripts_find_each_mistake_with_loops_and_make_it_short() {
     fn deck(rate: u32, mistake: Planted) -> Box<dyn Deck> {
         Box::new(Reference::with(rate, mistake))
     }
-    let decks: [(Planted, Make); 15] = [
+    let decks: [(Planted, Make); 18] = [
         (Planted::OneEarly, |rate| deck(rate, Planted::OneEarly)),
         (Planted::Drift, |rate| deck(rate, Planted::Drift)),
         (Planted::LateOnStart, |rate| deck(rate, Planted::LateOnStart)),
@@ -1075,6 +1126,9 @@ fn random_scripts_find_each_mistake_with_loops_and_make_it_short() {
         (Planted::HeardInLeftLap, |rate| deck(rate, Planted::HeardInLeftLap)),
         (Planted::CueTakesTheEnd, |rate| deck(rate, Planted::CueTakesTheEnd)),
         (Planted::BlendStays, |rate| deck(rate, Planted::BlendStays)),
+        (Planted::WayBackAsSet, |rate| deck(rate, Planted::WayBackAsSet)),
+        (Planted::FoldedOnce, |rate| deck(rate, Planted::FoldedOnce)),
+        (Planted::CardForgetsWayBack, |rate| deck(rate, Planted::CardForgetsWayBack)),
     ];
     // A few at a time, because making scripts short takes long.
     for some in decks.chunks(3) {
