@@ -22,7 +22,7 @@ This is why we can build three separate boxes. If player B freezes, player A sti
 
 ## The list for version 1
 
-We agreed on this list on 21 December 2026. **Yes** means it is in version 1, because a transition needs it or because we chose it. **Later** means after version 1.
+We agreed on this list on 21 December 2026, and added five functions the day after. **Yes** means it is in version 1, because a transition needs it or because we chose it. **Later** means after version 1.
 
 | On each player | What it does | Version 1 |
 |---|---|---|
@@ -35,9 +35,14 @@ We agreed on this list on 21 December 2026. **Yes** means it is in version 1, be
 | Waveform, BPM and beat lines | See the kicks coming, the speed, and where each bar starts | Yes |
 | Loop | Press once for the start, once for the end, and that part repeats | Yes |
 | Quantize | Move the start and end of a loop onto the nearest beat, so it repeats cleanly | Yes |
+| Automatic loop | One press loops a chosen number of beats | Yes |
+| Halve or double a loop | Go from 4 beats to 2 to 1 while it plays, and back | Yes |
+| Beat jump | Skip a few beats forwards or backwards and stay in time | Yes |
+| Slip | The track goes on silently while you loop or scratch, and you land where it would have been | Yes |
 | Fix the first beat | Correct the beat lines by hand when the analysis got them wrong | Yes |
 | Key lock | Change the speed without changing the pitch | Yes |
 | Wheel, to scratch | Move the sound by hand, like a record | Yes |
+| Musical key | See which tracks go well together | Yes |
 | Sync | Let the player match the speeds for you | Later |
 | Hot cues | Jump to saved points in the track | Later |
 

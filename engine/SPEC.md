@@ -1,6 +1,6 @@
 # Building the sound engine
 
-**We build one program that plays one track, as well as a CDJ or better, from Play to scratching. It is built in six steps. Each step ends with something the owner can try and numbers that prove it works.**
+**We build one program that plays one track, as well as a CDJ or better, from Play to scratching. It is built in seven steps. Each step ends with something the owner can try and numbers that prove it works.**
 
 This is the plan for the "We do" part of [chapter 2](../chapters/02-the-sound-engine/README.md). The lesson explains the ideas. [DECISIONS.md](../DECISIONS.md) says what was chosen and why. Where the engine stands today is in [STATE.md](../STATE.md).
 
@@ -13,15 +13,16 @@ This is the plan for the "We do" part of [chapter 2](../chapters/02-the-sound-en
 | 2 | Loops with quantize | A blind test: the same loops from our engine and from others, without names | The owner finds ours at least as good as the best one |
 | 3 | Tempo and key lock | Whether kicks stay sharp from -8% to +8% | Tests pass, and the owner accepts the sound |
 | 4 | Scratching | A first feel, with a trackpad | Tests pass. The real feel is judged in chapter 7, with a wheel |
-| 5 | Making it faster and lighter | 30 minutes of playing | The test of [chapter 2](../ROADMAP.md) passes: no late block in 30 minutes |
+| 5 | Halving and doubling a loop, automatic loop, beat jump, nudge with the wheel, and slip as the last one | Loops that get shorter before a drop, and lining up two kicks by hand | Tests pass, and the owner accepts the feel |
+| 6 | Making it faster and lighter | 30 minutes of playing | The test of [chapter 2](../ROADMAP.md) passes: no late block in 30 minutes |
 
-The steps go in order. Each one has its own pull request, on top of the one before, and none is merged before the owner has tried it. On 2026-12-22 the owner asked for steps 2, 3 and 4 before trying step 1, so they are built in a row.
+The steps go in order. Each one has its own pull request, on top of the one before, and none is merged before the owner has tried it. On 2026-12-22 the owner asked for steps 2, 3 and 4 before trying step 1, and for step 5 right after, so they are built in a row.
 
 ## What it does
 
-**In:** one stereo track, Play, Pause, Cue, loops, quantize, tempo, key lock, scratching.
+**In:** one stereo track, Play, Pause, Cue, loops, quantize, tempo, key lock, scratching. Step 5 adds loops of a chosen number of beats, halving and doubling, beat jump, nudge and slip.
 
-**Out, for later:** sync, hot cues, reverse play, slip, finding the beats, reading a USB stick, the real screens, the mixer and its effects. The code must not block them, and must not contain them.
+**Out, for later:** sync, hot cues, reverse play, finding the beats and the musical key, reading a USB stick, the real screens, the mixer and its effects. The code must not block them, and must not contain them.
 
 ### How each control behaves
 
@@ -339,6 +340,8 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 
 **How many:** for a whole step, reviewers included, at most 2 Opus 5.6, 2 Astra 6.3 and 5 Gemini Neon. The coordinator isn't counted, and up to 3 readers come on top. Use fewer when there isn't enough independent work, and ask the owner before going above. Two agents never edit the same file.
 
+**In step 5, every agent is Opus 5.6**, also the readers, the builders and the breakers. The owner asked for that on 2026-12-22. The rest stays: test writers don't read the engine's code, and nobody attacks what they built.
+
 **One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. The coordinator owns the full test run.
 
 ### The loop for each step
@@ -377,4 +380,4 @@ The goal, the files it owns, the interface, the edge cases it covers, the comman
 
 ## If it doesn't work
 
-If the test of step 5 still fails after a real effort, or the owner still prefers another engine's loops after step 2, stop and ask. The fallback is in [DECISIONS.md](../DECISIONS.md#decided).
+If the test of step 6 still fails after a real effort, or the owner still prefers another engine's loops after step 2, stop and ask. The fallback is in [DECISIONS.md](../DECISIONS.md#decided).

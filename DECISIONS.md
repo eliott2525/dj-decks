@@ -59,6 +59,10 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | A hand that lets go while it moves comes to rest over 20 ms | On a wheel it stopped within 6 ms while the deck started again, and that clicked at -63 dB on a low note. With 20 ms it is about -85 dB, calculated. The track lands about 9 ms of music further after a normal backwards pull. A hand that stops first and then lets go stays exact |
 | 2026-12-22 | With a trackpad, the sound comes 22 ms after the hand, and no longer 20 | A trackpad may report only every 16.7 ms. We waited 12 ms for the next report, so with slow reports the track stood still between them and was up to 2.5 ms off its place. Waiting 17 ms and smoothing over 10 keeps it within 0.7 ms, and ordinary scratches stay below -80 dB. A real wheel stays below 5 ms |
 | 2026-12-22 | Key lock is our own code, as long as the owner's blind test doesn't say otherwise | Three candidates took [the same exam](engine/notes/03-key-lock-measures.md) with three sets of sounds that nobody had seen. 0 is perfect: ours 9.4, Signalsmith Stretch 14.6, Bungee 14.8. Ours keeps the kicks sharpest and doesn't turn the bass at a kick |
+| 2026-12-22 | Version 1 also gets halving and doubling a loop, automatic loop, beat jump, slip and the musical key. Hot cues stay out | The owner relies on loops, and these are what other players have and ours didn't. They still don't use hot cues |
+| 2026-12-22 | A new step 5 of the engine builds them, together with the nudge of the wheel. It starts now, before the owner has tried the steps before. Making it faster becomes step 6 | Nudge was in version 1 from the start, and the plan had forgotten it. Without sync it is how two tracks are lined up. Slip comes last in the step, because it touches loops, scratching and jumps |
+| 2026-12-22 | The musical key belongs to chapter 3 | The Mac app finds it when it prepares a track. The engine doesn't need it |
+| 2026-12-22 | Every agent of step 5 is Opus 5.6 | The owner asked for it |
 
 ## Still open
 
