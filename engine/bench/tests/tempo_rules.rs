@@ -45,6 +45,7 @@ on_both_decks! {
     rule_43_a_stop_keeps_its_line,
     rule_43_a_move_just_before_the_pause_still_counts,
     rule_43_the_fall_before_a_hole_keeps_its_line,
+    rule_43_the_fall_before_a_hole_is_finished_when_a_move_brings_the_end_nearer,
     rule_44_back_at_0_the_position_keeps_its_fraction,
     rule_44_the_next_start_is_exactly_the_file_again,
     rule_45_a_pause_heard_before_the_last_moves,
@@ -363,6 +364,21 @@ fn rule_43_the_fall_before_a_hole_keeps_its_line(make: Make) {
     for n in 20_088..23_900 {
         sounds(&with.sound, n, place(n));
     }
+}
+
+fn rule_43_the_fall_before_a_hole_is_finished_when_a_move_brings_the_end_nearer(make: Make) {
+    // The last frame of the track is missing until after the fall has begun. The faster position reaches the end about 30
+    // output frames before the fall is over.
+    let track = note(CHUNK + 1);
+    let from = CHUNK as u64 + S - F;
+    let script = Script::new(18_000).press(0, Press::Play).press(from + 1, Press::Tempo(0.16));
+    let played = play_fed(make, &track, &[], &[(0, CHUNK), (from + 200, CHUNK + 1)], true, script);
+    stands(&played, from + F - 10, State::Paused, (CHUNK + 1) as f64);
+    for k in 0..F {
+        let n = from + k;
+        close(played.sound[n as usize], times(note_at((n - S) as f64), down(k, F)), 1e-6, n);
+    }
+    silent(&played.sound, from + F, 18_000);
 }
 
 /// +10% for 300 output frames, and then 0% again, both on their way.

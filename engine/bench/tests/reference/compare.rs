@@ -22,10 +22,12 @@ impl Right {
         let frames = recording.sound.len() as u64;
         let (why, until) = deck.unsure().map_or((None, frames), |(why, at)| (Some(why), at.min(frames)));
         let tolerance: Vec<f32> = (0..until).map(|n| deck.tolerance(n)).collect();
+        // An empty block after a card change is on the same output frame as the block before that change.
+        let blocks = recording.blocks.iter().filter(|block| block.frames > 0);
         Right {
             known: tolerance.iter().filter(|most| most.is_finite()).count() as u64,
             tolerance,
-            statuses: recording.blocks.iter().map(|block| (block.status.frame, block.status)).collect(),
+            statuses: blocks.map(|block| (block.status.frame, block.status)).collect(),
             sound: recording.sound,
             until,
             why,
