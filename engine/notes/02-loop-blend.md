@@ -19,7 +19,7 @@ Those are guesses about what the DJ heard. The blind test still decides.
 
 40 ms is a third of a sixteenth note at 124 BPM. During that time two places of the track sound together, and the groove before the beat gets blurred.
 The score below looks for edges, dips and thumps. It doesn't know what a rhythm is. Don't use it to choose a length.
-The next test plays 5, 10, 15, 20 and 40 ms on more rhythmic music.
+The next test plays 5, 10, 15, 20 and 40 ms on real recordings, mostly house and techno.
 
 ## What we measured
 

@@ -10,7 +10,7 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 - Try step 1 with two or three tracks they know by heart, one with a loop they like. The tracks stay on their Mac.
 - Play for 30 minutes. "late blocks" and "Mac overloads" in the window must both stay at 0.
-- Do the second blind test of the loops, which is being made: the same loops with blends of 5, 10, 15, 20 and 40 ms. The first one said that [40 ms is too long](engine/notes/02-loop-blend.md#what-the-owner-heard).
+- Do the second blind test of the loops, which is being made: loops from real tracks with blends of 5, 10, 15, 20 and 40 ms. The first one said that [40 ms is too long](engine/notes/02-loop-blend.md#what-the-owner-heard).
 - On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?
 
 ## Last things done
