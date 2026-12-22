@@ -497,3 +497,26 @@ fn a_second_attack_gets_its_own_time() {
         }
     }
 }
+
+#[test]
+fn bass_can_change_on_a_hit_even_in_a_long_roll() {
+    for gap_ms in [48, 113, 174] {
+        let gap = gap_ms * RATE / 1000;
+        let change = RATE.next_multiple_of(gap);
+        let mut track = music("noise", 0., 3);
+        let mut phase = 0.;
+        for (i, s) in track.iter_mut().enumerate() {
+            let time = (i % gap) as f64 / RATE as f64;
+            phase += TAU * if i < change { 49. } else { 82.4 } / RATE as f64;
+            let hiss = 0.3 * f64::from(s[0]) * (-time / 0.008).exp();
+            *s = [(phase.sin() + hiss) as f32; 2];
+        }
+        for tempo in [-8., 4.] {
+            let p = play(&track, tempo);
+            // Fit a single phase over a second. A note that wanders
+            // away and then returns to pitch also leaves a large error.
+            let error = residual(&p.audio[RATE * 3 / 2..RATE * 5 / 2], 82.4);
+            assert!(error < -12., "{gap_ms} ms, {tempo}%: {error} dB");
+        }
+    }
+}

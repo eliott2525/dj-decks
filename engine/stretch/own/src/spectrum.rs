@@ -84,6 +84,9 @@ pub(super) struct Spectrum {
     // Frequency in bins, or zero when there is no clear note to follow.
     pitch: Vec<f32>,
     power: Vec<f32>,
+    clear: Vec<bool>,
+    covered: usize,
+    bright: bool,
 }
 
 impl Spectrum {
@@ -102,6 +105,9 @@ impl Spectrum {
             phase: vec![0.; n / 2 + 1],
             pitch: vec![0.; n / 2 + 1],
             power: vec![0.; n / 2 + 1],
+            clear: vec![false; n / 2 + 1],
+            covered: 0,
+            bright: false,
         }
     }
 
@@ -139,23 +145,72 @@ impl Spectrum {
         (phase, ((w - nominal) * n as f64 / TAU).clamp(-0.5, 0.5))
     }
 
+    // Return the range of peaks that can still change under a drum
+    // and the total energy of the incoming grain.
+    fn under_attack(&mut self, masked: bool) -> (usize, f32) {
+        let n = self.bins.len();
+        let mut present = 0.;
+        // An isolated low drum can cover even a strong bass. A short
+        // burst of treble usually leaves the lower notes clear. Never
+        // keep the same estimate through a whole run of attacks.
+        self.covered = if masked { self.covered.saturating_add(1) } else { 0 };
+        let mut treble = 0.;
+        if masked {
+            for k in 1..n / 2 {
+                let p = energy(&self.bins, k);
+                present += p;
+                if k > n / 8 {
+                    treble += p;
+                }
+            }
+        }
+        // During a single bright burst, only follow the low notes
+        // already underneath it (below about 700 Hz). When attacks
+        // run together, allow any isolated pitch to be learned again.
+        let low = n / 64;
+        self.bright = masked
+            && (self.bright || (treble > 0.002 * present && self.power[..low].iter().any(|&p| p > 0.01 * present)));
+        let limit = if self.covered > 13 {
+            n / 2
+        } else if self.bright {
+            low
+        } else {
+            0
+        };
+        if limit > 0 {
+            self.clear[limit] = false;
+            for k in 1..limit {
+                self.clear[k] = energy(&self.bins, k) > 0.001 * present && self.steady(k);
+            }
+        }
+        (limit, present)
+    }
+
     // Identity phase locking (Laroche and Dolson, 1999). Each peak and its
     // neighbours turn together. Opposite turns at negative frequencies keep
     // the phase difference between left and right intact.
     fn lock(&mut self, hop: usize, moved: usize, direct: bool, after: bool) -> f32 {
         let n = self.bins.len();
-        if !direct {
-            for k in 1..n / 2 {
-                let [a, b] = self.bins[k];
-                let [c, d] = self.bins[n - k];
-                let current = a * a + b * b + c * c + d * d;
-                // Smooth across the beat between close notes. Changes
-                // in level must not make two peaks look like one. Give
-                // the drum much less say until the low part dies away.
-                let weight = if after { 0.025 } else { 0.45 };
-                let smoothed = self.power[k] + weight * (current - self.power[k]);
-                self.power[k] = if smoothed > 1e-30 { smoothed } else { 0. };
-            }
+        let masked = direct || after;
+        let (limit, present) = self.under_attack(masked);
+        let end = if direct { limit } else { n / 2 };
+        for k in 1..end {
+            let current = energy(&self.bins, k);
+            // Give brief, broad changes little say over the locations
+            // of peaks. A narrow, persistent note can change even while
+            // there is a drum in every window.
+            let weight = if !masked
+                || (k < limit
+                    && (self.clear[k - 1] || self.clear[k] || self.clear[k + 1] || current < 0.4 * self.power[k]))
+            {
+                0.45
+            } else if direct {
+                0.
+            } else {
+                0.025
+            };
+            let smoothed = self.power[k] + weight * (current - self.power[k]);
+            self.power[k] = if smoothed > 1e-30 { smoothed } else { 0. };
         }
         // Many occupied frequencies give less coherent overlap.
         let mut sum = 0.;
@@ -165,6 +220,11 @@ impl Spectrum {
             total += p;
         }
         let spread = sum * sum / (self.power.len() as f32 * total);
+        // A sparse peak map during a drum can make individual bins of
+        // noise look important. Count all the incoming sound too.
+        if limit > 0 {
+            total = total.max(present);
+        }
         let mut start = 1;
         let mut peak = 1;
         for k in 1..n / 2 {
@@ -177,7 +237,14 @@ impl Spectrum {
             // The drum can hide the pitch of a continuing note. Use
             // its last clean measurement until the attack has passed.
             let pitch = self.pitch[peak] as f64;
-            let (phase, fraction) = if (direct || after) && pitch > 0. {
+            // During a change of note the old and new pitches share
+            // a broad peak for a few grains. Keep turning a strong
+            // component below the treble instead of restarting it.
+            let changing = limit > 0 && peak < n / 64 && self.power[peak] > 0.02 * total && self.similar_power(peak);
+            let learn = !masked || changing || (peak < limit && self.clear[peak] && self.held(peak, total));
+            let (phase, fraction) = if learn {
+                self.advance(peak, moved, hop)
+            } else if pitch > 0. {
                 let w = TAU * pitch / n as f64;
                 let phase = (self.phase[peak] + w * (hop as f64 - moved as f64)) % TAU;
                 (phase, pitch - peak as f64)
@@ -186,13 +253,17 @@ impl Spectrum {
             } else {
                 self.advance(peak, moved, hop)
             };
-            let keep = direct && pitch > 0. && self.similar_power(peak);
-            if !direct && !after {
+            if learn {
                 self.pitch[start..=k].fill(0.);
                 if self.held(peak, total) {
                     self.pitch[peak] = (peak as f64 + fraction) as f32;
                 }
             }
+            let keep = direct
+                && (changing
+                    || (self.pitch[peak] > 0.
+                        && (limit == 0 || self.power[peak] > 0.006 * total)
+                        && self.similar_power(peak)));
             let (sin, cos) = phase.sin_cos();
             let rot = [cos as f32, sin as f32];
             for j in start..=k {
@@ -235,11 +306,18 @@ impl Spectrum {
         self.similar_power(k)
     }
 
+    fn steady(&self, k: usize) -> bool {
+        if k < 2 || k + 2 >= self.power.len() {
+            return false;
+        }
+        let p = energy(&self.bins, k);
+        let last = energy(&self.last, k);
+        p > 0.75 * last && p < 1.33 * last && energy(&self.bins, k - 2) + energy(&self.bins, k + 2) < 0.14 * p
+    }
+
     fn similar_power(&self, k: usize) -> bool {
         let p = self.power[k];
-        let [a, b] = self.bins[k];
-        let [c, d] = self.bins[self.bins.len() - k];
-        let now = a * a + b * b + c * c + d * d;
+        let now = energy(&self.bins, k);
         now > 0.16 * p && now < 6. * p
     }
 
@@ -310,6 +388,8 @@ impl Spectrum {
     pub fn shift(&mut self, mode: Mode) -> f32 {
         if mode.reset {
             self.last.copy_from_slice(&self.bins);
+            self.covered = 0;
+            self.bright = false;
             self.phase.fill(0.);
             self.pitch.fill(0.);
             self.power.fill(0.);
@@ -362,4 +442,10 @@ fn overlap(k: usize, d: f32) -> f32 {
         gain *= (at - 2.) / (at + 1.);
     }
     gain
+}
+
+fn energy(x: &[Frame], k: usize) -> f32 {
+    let [a, b] = x[k];
+    let [c, d] = x[(x.len() - k) & (x.len() - 1)];
+    a * a + b * b + c * c + d * d
 }
