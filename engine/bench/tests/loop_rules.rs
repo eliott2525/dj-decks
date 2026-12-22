@@ -37,13 +37,14 @@
 //! - **Rule 28, the length of a beat at the start.** The start counts with its fraction. Rounded down, it would be before
 //!   its own beat.
 //! - **Rule 28, 10 ms.** They are counted in the time of the file, without rounding.
-//! - **Rule 31, a Play less than a blend before the end.** The rule holds as it is written: the blend lasts as long as any
-//!   other and runs into the first kick of the next lap. Better for a DJ would be a shorter blend. The report says so.
+//! - **Rule 31, a jump that is past, with another one near.** Only the jump to the next lap can make a blend shorter. When
+//!   Loop out comes laps late, the blend lasts `B` frames, also when the lap it lands in is nearly over.
+//! - **Rule 31, the way back after a late Exit.** It has no jump to end at, so it always lasts `B` frames.
 
 mod reference;
 
 use deck_bench::run::{Recording, Script};
-use deck_core::{CHUNK, Press, State};
+use deck_core::{CHUNK, LOOP_SHORT_MS, Press, State};
 use reference::tools::*;
 
 loops_on_both_decks! {
@@ -76,6 +77,8 @@ loops_on_both_decks! {
     rule_31_a_short_loop_blends_for_half_its_length_rounded_down,
     rule_31_a_late_loop_out_lands_as_late_after_the_start,
     rule_31_a_loop_out_many_laps_late_takes_the_last_lap_that_has_begun,
+    rule_31_a_blend_that_begins_late_still_ends_at_the_jump_if_that_is_5_ms_away,
+    rule_31_a_play_just_before_the_end_blends_for_what_is_left,
     rule_31_a_blend_waits_until_the_one_before_it_is_over,
     rule_32_the_position_goes_to_the_start_at_the_jump,
     rule_32_after_a_late_loop_out_the_position_is_in_the_new_lap_at_once,
@@ -459,6 +462,49 @@ fn rule_31_a_loop_out_many_laps_late_takes_the_last_lap_that_has_begun(make: Mak
     blends(&sound, 28_288, frames, &track, 28_200, 10_200);
     plays_exactly(&sound, 28_288 + frames, &track, 10_200 + frames, 5800 - 2 * frames);
     plays_exactly(&sound, 34_088, &track, START, 3000);
+}
+
+/// The shortest blend, in output frames.
+fn short() -> u64 {
+    (LOOP_SHORT_MS * f64::from(R) / 1000.0).floor() as u64
+}
+
+fn rule_31_a_blend_that_begins_late_still_ends_at_the_jump_if_that_is_5_ms_away(make: Make) {
+    // Out is pressed early, `left` frames before the jump.
+    let track = places(60_000);
+    let frames = blend_frames(R, LENGTH as f64);
+    let jump = END + S;
+    for left in [1, short() - 1, short(), short() + 1, (short() + frames) / 2, frames - 1, frames, frames + 1] {
+        let at = jump - left;
+        let script = playing(jump + 8000, 60_000, &[10_000.0, 30_000.0])
+            .press(10_088, Press::LoopIn)
+            .press(at, Press::Quantize(true))
+            .press(at, Press::LoopOut);
+        let sound = play(make, &script).sound;
+        let lasts = if left < short() { frames } else { left.min(frames) };
+        let begin = at.max(jump - frames);
+        plays_exactly(&sound, S, &track, 0, begin - S);
+        blends(&sound, begin, lasts, &track, begin - S, begin as i64 - S as i64 - LENGTH as i64);
+        plays_exactly(&sound, begin + lasts, &track, begin + lasts - S - LENGTH, 5000);
+    }
+}
+
+fn rule_31_a_play_just_before_the_end_blends_for_what_is_left(make: Make) {
+    // Paused `left` frames before the end. The jump comes 88 frames later than that, after the start.
+    let track = places(60_000);
+    for more in [0, 1, 300] {
+        let left = short() - S + more;
+        let (script, jump, frames) = usual_loop(2 * LENGTH);
+        let again = jump + 5000;
+        let script = script.press_heard(jump + 300, jump - left, Press::Play).press(again, Press::Play);
+        let sound = play(make, &script).sound;
+        let lasts = (left + S).min(frames);
+        let begin = again + left + S - lasts;
+        blends_with(&sound, begin, lasts, &track, END as i64 - lasts as i64, START as i64 - lasts as i64, |k| {
+            up(begin + k - again, S)
+        });
+        plays_exactly(&sound, begin + lasts, &track, START, 5000);
+    }
 }
 
 fn rule_31_a_blend_waits_until_the_one_before_it_is_over(make: Make) {

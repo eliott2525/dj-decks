@@ -7,9 +7,8 @@
 //!
 //! Where the rules can be read in two ways, `loop_rules.rs` says which one is taken here, and why.
 
-use super::volumes::volumes;
 use super::{HAIR, Reference, place};
-use deck_core::{LOOP_MS, Loop, State};
+use deck_core::{LOOP_MS, LOOP_SHORT_MS, Loop, State, blend_at};
 
 /// The shortest loop, in seconds (rule 28).
 const SHORTEST: f64 = 0.010;
@@ -43,9 +42,8 @@ impl Path {
         self.file == self.card
     }
 
-    /// Steps like 1, 2 or 1/2 are exact in binary numbers, so there is no last digit to get wrong.
     pub fn exact_step(&self) -> bool {
-        (f64::from(self.file) / f64::from(self.card) * 1024.0).fract() == 0.0
+        exact_step(self.file, self.card)
     }
 }
 
@@ -109,6 +107,7 @@ pub enum Event {
     LateOut,
     SeveralLapsLate,
     ShortBlend,
+    BlendCutShort,
     BlendAfterBlend,
     FractionCarried,
     ExitDuringBlend,
@@ -128,11 +127,12 @@ pub enum Event {
 }
 
 /// Every event.
-pub const EVENTS: [Event; 20] = [
+pub const EVENTS: [Event; 21] = [
     Event::Blend,
     Event::LateOut,
     Event::SeveralLapsLate,
     Event::ShortBlend,
+    Event::BlendCutShort,
     Event::BlendAfterBlend,
     Event::FractionCarried,
     Event::ExitDuringBlend,
@@ -166,6 +166,8 @@ pub enum Planted {
     ExitStays,
     /// The blend begins at the jump instead of ending there.
     BlendAfter,
+    /// A blend that begins late always lasts as long as any other, and runs into the first kick.
+    NeverShort,
     /// A new track doesn't forget the loop.
     LoadKeepsLoop,
     /// A pause takes the lap that is made for the lap that was heard.
@@ -207,8 +209,7 @@ impl Reference {
     /// Rule 31: what sounds at output frame `n`.
     pub(super) fn laps_at(&self, path: &Path, n: u64) -> Laps {
         let Some(blend) = self.blend_at(path, n) else { return [(0, 0.0), (0, 1.0)] };
-        let table = volumes((blend.until - blend.at) as usize);
-        let [old, new] = table.get((n - blend.at) as usize).map_or([0.0, 1.0], |both| both.map(f64::from));
+        let [old, new] = blend_at((n - blend.at) as usize, (blend.until - blend.at) as usize).map(f64::from);
         [(blend.old, old), (blend.new, new)]
     }
 
@@ -265,17 +266,25 @@ impl Reference {
         if self.has(Planted::LateOnStart) && path.straight(n) >= begins(number) {
             offset = path.straight(n) as u64 - on.shape.start;
         }
-        let blend = Blend { at: n, until: n + frames, old: lap.offset, new: offset, start: Some(on.shape.start) };
+        // Rule 31: a blend that begins too late for `B` frames still ends at `J`, unless `J` is very near or past.
+        let jump = (n..n + frames).find(|m| not_before(*m, begins(lap.number + 1))).unwrap_or(n + frames);
+        let short = (LOOP_SHORT_MS * f64::from(self.rate) / 1000.0).floor() as u64;
+        let until = if jump >= n + short && !self.has(Planted::NeverShort) { jump } else { n + frames };
+        if until < n + frames {
+            self.note(Event::BlendCutShort);
+        }
+        let blend = Blend { at: n, until, old: lap.offset, new: offset, start: Some(on.shape.start) };
         Some((blend, Lap { offset, number, ..lap }))
     }
 
     /// Rule 31: `B`, how many output frames a blend lasts.
     fn blend_frames(&self, on: &Looping) -> u64 {
         let usual = LOOP_MS * f64::from(self.rate) / 1000.0;
+        let exact = on.simple && exact_step(self.file(), self.rate);
         let half = on.shape.length * f64::from(self.rate) / (2.0 * f64::from(self.file()));
         if half < usual {
             self.note(Event::ShortBlend);
-            if (half - half.round()).abs() < HAIR && !(on.simple && self.file() == self.rate) {
+            if (half - half.round()).abs() < HAIR && !exact {
                 self.doubt("half a loop is exactly a whole number of output frames");
             }
         }
@@ -496,6 +505,11 @@ impl Reference {
     pub(super) fn loop_is_ready(&self) -> bool {
         self.looping.is_some_and(|on| on.shape.end() <= self.decoded as f64)
     }
+}
+
+/// Steps like 1, 2 or 1/2 are exact in binary numbers, so there is no last digit to get wrong.
+fn exact_step(file: u32, card: u32) -> bool {
+    (f64::from(file) / f64::from(card) * 1024.0).fract() == 0.0
 }
 
 /// Rule 18 on a list of beats: the nearest one, if it is at most half a beat away. Between two, the earlier one.

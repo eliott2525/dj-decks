@@ -12,7 +12,6 @@
 mod filter;
 pub mod loops;
 pub mod tools;
-mod volumes;
 
 use deck_core::{Deck, Frame, HEARD_MAX, Loaded, Press, ROOM, START_MS, STOP_MS};
 use deck_core::{Stamped, State, Status, frames_in, rise};
@@ -142,7 +141,6 @@ pub struct Reference {
 impl Reference {
     pub fn new(rate: u32) -> Reference {
         let rate = rate.max(1);
-        volumes::prepare();
         Reference {
             rate,
             frame: 0,
