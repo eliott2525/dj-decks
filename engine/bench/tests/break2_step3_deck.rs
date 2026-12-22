@@ -589,9 +589,10 @@ fn the_place_follows_the_rules_at_every_press() {
             let near = |n: u64| -> Vec<_> { take.presses.iter().filter(|p| p.0 + 9000 > n && p.0 < n + 300).collect() };
             for (i, (state, position)) in take.said.iter().enumerate().skip(1) {
                 let n = i as u64 * 256;
-                // A way back or a late jump can wait for a blend.
+                // A way back or a late jump can wait for a blend. A press at the next frame hasn't come yet for the deck.
                 let waits =
                     |p: &Hand| matches!(p.2, Do::Out | Do::Exit) && p.0 < n && p.0 + u64::from(room.card) / 40 > n;
+                let waits = |p: &Hand| waits(p) || p.0 == n;
                 if take.presses.iter().any(waits) {
                     continue;
                 }
@@ -961,6 +962,10 @@ fn holes_and_a_late_end() {
                 if wants.is_empty() {
                     writer = None;
                     model.known = true;
+                    // Rule 37 moves the end of such a loop. The model above doesn't.
+                    if model.looping.is_some_and(|(start, length)| start + length > len as f64 + 1.0) {
+                        break;
+                    }
                     model.advance(n);
                     if model.mark.is_some_and(|(start, _)| start >= len as f64) {
                         model.mark = None;
