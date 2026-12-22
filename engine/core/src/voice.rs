@@ -340,3 +340,71 @@ impl Reader<'_> {
         self.sinc.read_line(track, line, behind, frame0, self.start_frames, self.rate, dst, self.read_scratch);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NEW: u64 = 7;
+
+    fn line() -> Line {
+        Line::steady_one(0, 0.0)
+    }
+
+    fn total(voice: &Voice, frame: u64) -> f32 {
+        voice.sounds().map(|s| s.weights.gain_at(frame)).sum()
+    }
+
+    fn natural(behind: u64) -> Source {
+        Source::Natural { line: line(), behind }
+    }
+
+    /// Whatever takes over, and at whatever moment of another blend: all volumes together are 1.
+    #[test]
+    fn the_volumes_always_add_up_to_one() {
+        for key_lock_at in (0..100).step_by(7) {
+            for back_at in (10..50).step_by(9) {
+                let jump = Fade::new(10, 40);
+                let mut voice = Voice::only(natural(0));
+                for frame in 0..200 {
+                    if frame == 10 {
+                        voice.jump(jump, NEW, line());
+                    }
+                    if frame == key_lock_at {
+                        voice.cross_to(Fade::new(frame, 25), Source::Machine { slot: 0 });
+                    }
+                    if frame == key_lock_at + 12 {
+                        voice.cross_to_direct(Fade::new(frame, 25), 0, None);
+                    }
+                    if frame == back_at {
+                        voice.turn_back(jump, (back_at, 40), 0);
+                    }
+                    voice.tidy(frame);
+                    let sum = total(&voice, frame);
+                    assert!((sum - 1.0).abs() < 1e-5, "{key_lock_at} {back_at}: {sum} at {frame}");
+                }
+                assert_eq!(voice.sounds().count(), 1);
+            }
+        }
+    }
+
+    /// An Exit during the jump leaves only the lap that was heard. When a machine that has the jump in its material would
+    /// stay too, nothing changes, and the deck has to blend anew.
+    #[test]
+    fn an_exit_turns_back_only_when_no_other_lap_stays() {
+        let jump = Fade::new(0, 40);
+        let mut voice = Voice::only(natural(0));
+        voice.jump(jump, NEW, line());
+        let mut with_machine = voice;
+        with_machine.cross_to(Fade::new(5, 25), Source::Machine { slot: 1 });
+
+        assert!(voice.turn_back(jump, (20, 40), 0));
+        voice.tidy(60);
+        let left: Vec<Source> = voice.sounds().map(|s| s.source).collect();
+        assert!(matches!(left[..], [Source::Natural { behind: 0, .. }]), "{left:?}");
+
+        assert!(!with_machine.turn_back(jump, (20, 40), 0));
+        with_machine.tidy(60);
+        assert_eq!(with_machine.main_slot(), Some(1));
+    }
+}

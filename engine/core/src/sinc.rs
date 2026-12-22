@@ -2078,4 +2078,32 @@ mod tests {
             }
         }
     }
+
+    /// One place of a high tone, read at all speeds: the volume may change only little by little. A sudden change is a
+    /// false note while the tempo moves.
+    #[test]
+    fn no_speed_changes_the_volume_of_a_high_tone_suddenly() {
+        let mut scratch = SincScratch::new();
+        for card_rate in [44_100u32, 48_000, 96_000] {
+            let sinc = SincTable::new(card_rate);
+            let track = sine_track(card_rate, 4000, 18_000.0);
+            const STEP: f64 = 2e-5;
+            let mut out = vec![SILENCE; 256];
+            let mut before: Option<f32> = None;
+            let mut worst = (0.0f32, 0.0);
+            for block in 0..(2.4 / STEP) as usize / 256 {
+                let step = |i: usize| 0.4 + (block * 256 + i) as f64 * STEP;
+                let points: Vec<ReadPoint> = (0..256).map(|i| ReadPoint { pos: 2000.3, step: step(i) }).collect();
+                sinc.read_points(&track, &points, card_rate, &mut out, &mut scratch);
+                for (i, f) in out.iter().enumerate() {
+                    let change = (f[0] - before.unwrap_or(f[0])).abs();
+                    if change > worst.0 {
+                        worst = (change, step(i));
+                    }
+                    before = Some(f[0]);
+                }
+            }
+            assert!(worst.0 < 2e-3, "{card_rate}: {} at a step of {}", worst.0, worst.1);
+        }
+    }
 }

@@ -363,17 +363,11 @@ impl StretchSlot {
     }
 }
 
-/// Holds the deck's two grain machines.
+/// The deck's two grain machines. A third is never needed: one plays or is on its way out, and one gets ready.
 ///
-/// Why two grain machines are always enough and a third can never be needed:
-/// - Natural and direct reading need no grain machine.
-/// - Preparing a grain machine takes `KEY_LOCK_READY_MS` (60 ms) before it can produce heard sound.
-/// - Every transition that retires a playing machine ends sooner than 60 ms: a stop fall lasts `STOP_MS` (10 ms),
-///   a switch to direct reading lasts `KEY_LOCK_BLEND_MS` (10 ms), and a late-loop or Exit re-entry blend lasts at
-///   most `LOOP_LONG_MS` (40 ms), and only then the other machine begins to get ready. An Exit during a late loop's blend keeps the playing machine and discards the other.
-/// - Stopping, switching key lock off, or loading during preparation discards the preparing machine immediately,
-///   because it has produced no heard sound yet.
-/// - Therefore at most one machine is ever playing or fading out, and at most one is ever preparing.
+/// Getting ready takes `KEY_LOCK_READY_MS` (60 ms), and it begins once the machine that played is over. All ways out are
+/// shorter than that: a stop, key lock that goes off, and the blend of a jump. Only a way back at the end of the track can
+/// be longer, and then its fall is calculated early ([`crate::falls::Falls::free_machines`]).
 #[derive(Debug)]
 pub(crate) struct StretchPool {
     pub slots: [StretchSlot; 2],
@@ -384,7 +378,7 @@ impl StretchPool {
         StretchPool { slots: [StretchSlot::new(make(rate)), StretchSlot::new(make(rate))] }
     }
 
-    /// Picks a free slot (`0` or `1`). Always succeeds because two machines are always enough.
+    /// Picks a free slot (`0` or `1`).
     pub fn alloc_free(&self) -> Option<usize> {
         if !self.slots[0].busy {
             Some(0)
