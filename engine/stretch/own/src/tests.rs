@@ -1,0 +1,353 @@
+use super::*;
+use std::time::Instant;
+
+const RATE: usize = 48_000;
+const TEMPOS: [f64; 12] = [-16., -8., -4., -1., -0.1, 0., 0.1, 1., 4., 8., 16., f64::NAN];
+const BEAT: usize = 22_277;
+
+fn sample(i: usize, sound: &str, hz: f64, noise: f64) -> Frame {
+    let t = i as f64 / RATE as f64;
+    let u = (i % BEAT) as f64 / RATE as f64;
+    let kick = if i.is_multiple_of(BEAT) {
+        1.0
+    } else {
+        0.55 * (-21. * u).exp() * (TAU * (52. * u - 3. * (-60. * u).exp())).sin()
+    };
+    let chord = |p: f64| (TAU * 220. * t + p).sin() + (TAU * 277.18 * t - p).sin() + (TAU * 329.63 * t).sin();
+    let f = TAU * 176. * t + 0.75 * (TAU * 5. * t).sin();
+    let voice = 0.5 * f.sin() + 0.25 * (3. * f).sin() + 0.2 * (6. * f).sin();
+    let bass = (TAU * 53.1 * t).sin();
+    let l = match sound {
+        "note" => (TAU * hz * t).sin(),
+        "noise" => noise,
+        "kick" => kick,
+        "bass" => bass,
+        "chord" => chord(0.) / 3.,
+        "voice" => voice,
+        "mix" => kick + 0.12 * bass + 0.04 * chord(0.) + 0.08 * voice + 0.012 * noise,
+        _ => unreachable!(),
+    };
+    let r = if sound == "mix" { l + 0.04 * (chord(1.) - chord(0.)) } else { l };
+    [l as f32, r as f32]
+}
+
+fn music(sound: &str, hz: f64, seconds: usize) -> Vec<Frame> {
+    let mut seed = 127u32;
+    (0..seconds * RATE)
+        .map(|i| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            sample(i, sound, hz, (seed as i32 as f64) / 2147483648.)
+        })
+        .collect()
+}
+
+struct Played {
+    audio: Vec<Frame>,
+    beats: Vec<usize>,
+    times: Vec<u128>,
+}
+
+fn play<const PROTECT: bool>(track: &[Frame], percent: f64) -> Played {
+    let mut g = Grains::new(RATE as u32);
+    let h = g.hop();
+    let reach = g.reach();
+    let mut audio = Vec::new();
+    let mut beats = Vec::new();
+    let mut times = Vec::new();
+    let mut position = reach as f64;
+    let mut prev = reach;
+    let mut beat = BEAT;
+    let mut out = vec![SILENCE; h];
+    while position.round() as usize + reach <= track.len() {
+        let center = position.round() as usize;
+        let moved = center - prev;
+        let before = Instant::now();
+        g.render::<PROTECT>(&track[center - reach..center + reach], moved, &mut out);
+        times.push(before.elapsed().as_nanos());
+        if moved > 0 {
+            if beat < center {
+                beats.push(audio.len() + ((beat - prev) as f64 * h as f64 / moved as f64).round() as usize);
+                beat += BEAT;
+            }
+            audio.extend(&out);
+        }
+        let change = if percent.is_nan() { 16. * (position * TAU / 32000.).sin() } else { percent };
+        prev = center;
+        position += h as f64 * (1.0 + change / 100.);
+    }
+    Played { audio, beats, times }
+}
+
+fn db(x: f64) -> f64 {
+    10.0 * x.log10()
+}
+fn rms_change(track: &[Frame], audio: &[Frame]) -> f64 {
+    let level = |x: &[Frame]| x.iter().flatten().map(|&s| (s as f64).powi(2)).sum::<f64>() / x.len() as f64;
+    db(level(audio) / level(track))
+}
+
+fn residual(audio: &[Frame], hz: f64) -> f64 {
+    // Fit the note at the input frequency. Any pitch error also counts as noise.
+    let mut cc = 0.;
+    let mut ss = 0.;
+    let mut cs = 0.;
+    let mut xc = 0.;
+    let mut xs = 0.;
+    let mut xx = 0.;
+    for (i, sample) in audio.iter().enumerate() {
+        let x = sample[0] as f64;
+        let (s, c) = (TAU * hz * i as f64 / RATE as f64).sin_cos();
+        cc += c * c;
+        ss += s * s;
+        cs += c * s;
+        xc += x * c;
+        xs += x * s;
+        xx += x * x;
+    }
+    let det = cc * ss - cs * cs;
+    let a = (xc * ss - xs * cs) / det;
+    let b = (xs * cc - xc * cs) / det;
+    let error = audio
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let (s, c) = (TAU * hz * i as f64 / RATE as f64).sin_cos();
+            (x[0] as f64 - a * c - b * s).powi(2)
+        })
+        .sum::<f64>();
+    db(error / xx)
+}
+
+fn pitch_error(audio: &[Frame], hz: f64) -> f64 {
+    let crossings: Vec<_> = audio
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair[0][0] <= 0. && pair[1][0] > 0.)
+        .map(|(i, pair)| i as f64 + (pair[0][0] / (pair[0][0] - pair[1][0])) as f64)
+        .collect();
+    let last = crossings.len() - 1;
+    let measured = (last * RATE) as f64 / (crossings[last] - crossings[0]);
+    1200. * (measured / hz).log2().abs()
+}
+
+fn kicks(p: &Played) -> (usize, usize, usize) {
+    let mut worst = 0;
+    let mut lost = 0;
+    let mut peaks = 0;
+    for (i, s) in p.audio.iter().enumerate().skip(1) {
+        if s[0] > 0.7 && p.audio[i - 1][0] < 0.45 {
+            peaks += 1;
+        }
+    }
+    for &b in &p.beats {
+        if let Some(nearest) = (b.saturating_sub(1500).max(1)..(b + 1500).min(p.audio.len()))
+            .filter(|&i| p.audio[i][0] > 0.7 && p.audio[i - 1][0] < 0.45)
+            .map(|i| i.abs_diff(b))
+            .min()
+        {
+            worst = worst.max(nearest);
+        } else {
+            lost += 1;
+        }
+    }
+    (worst, lost, peaks + lost - p.beats.len())
+}
+
+#[test]
+#[ignore = "prints measurements from the two designs"]
+fn compare() {
+    for protect in [false, true] {
+        println!("{}", if protect { "Protected joins" } else { "Plain joins" });
+        let mut times = Vec::new();
+        for name in ["kick", "bass", "note", "noise", "chord", "voice", "mix"] {
+            let track = music(name, 440., 5);
+            let mut level = 0_f64;
+            let mut error = -200_f64;
+            let mut cents = 0_f64;
+            let mut beat = (0, 0, 0);
+            for speed in TEMPOS {
+                let mut p = if protect { play::<true>(&track, speed) } else { play::<false>(&track, speed) };
+                times.append(&mut p.times);
+                level = level.max(rms_change(&track, &p.audio).abs());
+                if name == "note" || name == "bass" {
+                    let hz = if name == "bass" { 53.1 } else { 440. };
+                    error = error.max(residual(&p.audio, hz));
+                    cents = cents.max(pitch_error(&p.audio, hz));
+                }
+                if name == "kick" || name == "mix" {
+                    let k = kicks(&p);
+                    beat = (beat.0.max(k.0), beat.1 + k.1, beat.2 + k.2);
+                }
+            }
+            print!("{name} max level change {level:.4} dB");
+            match name {
+                "note" | "bass" => println!(", worst residual {error:.2} dB, max pitch error {cents:.8} cents"),
+                "kick" | "mix" => println!(", (frames, missed, extra) {beat:?}"),
+                _ => println!(),
+            }
+        }
+        times.sort_unstable();
+        println!(
+            "Grains in ns (p50, p99, p99.9, max): {:?}",
+            [
+                times[times.len() / 2],
+                times[times.len() * 99 / 100],
+                times[times.len() * 999 / 1000],
+                times[times.len() - 1]
+            ]
+        );
+    }
+}
+
+#[test]
+#[ignore = "one hour of kicks with constant and moving tempo"]
+fn hour() {
+    let mut g = Grains::new(RATE as u32);
+    let h = g.hop();
+    let r = g.reach();
+    let beat = music("kick", 0., 1);
+    let track = beat[..BEAT].repeat(2);
+    let mut at = r as f64;
+    let mut prev = r;
+    let mut out = vec![SILENCE; h];
+    let mut expected = Vec::new();
+    let mut heard = Vec::new();
+    let mut worst = 0_f32;
+    for n in 0..=3600 * RATE / h {
+        let center = at.round() as usize;
+        let start = (center - r) % BEAT;
+        let moved = center - prev;
+        g.grain(&track[start..start + 2 * r], moved, &mut out);
+        let b = (prev / BEAT + 1) * BEAT;
+        if prev < b && b <= center {
+            let ideal = n * h + ((b - prev) as f64 * h as f64 / moved as f64).round() as usize;
+            expected.push(ideal);
+        }
+        for (i, s) in out.iter().enumerate() {
+            if s[0] > 0.7 {
+                heard.push(n * h + i);
+                worst = worst.max((s[0] - 1.).abs());
+            }
+        }
+        let tempo = TEMPOS[(n * h / (RATE * 5)) % TEMPOS.len()];
+        let change = if tempo.is_nan() { 16. * (at * TAU / 32000.).sin() } else { tempo };
+        at += h as f64 * (1. + change / 100.);
+        prev = center;
+    }
+    assert_eq!(expected.len(), heard.len());
+    let error = expected.iter().zip(heard).map(|(&a, b)| a.abs_diff(b)).max().unwrap();
+    println!("{} beats, max {error} frames and {worst} peak error", expected.len());
+    assert!(error <= 48 && worst < 0.001);
+}
+
+#[test]
+fn notes_are_steady_at_every_speed() {
+    for hz in [20., 53.1, 440., 1000., 9989.2, 20000.] {
+        let track = music("note", hz, 1);
+        for speed in TEMPOS {
+            let p = play::<true>(&track, speed);
+            assert!(p.audio.iter().all(|[l, r]| l == r));
+            let noise = residual(&p.audio, hz);
+            assert!(noise < -90., "{hz} Hz, {speed}%: {noise} dB");
+            assert!(rms_change(&track, &p.audio).abs() < 0.1);
+        }
+    }
+}
+
+#[test]
+fn kicks_and_noise_at_every_speed() {
+    let kicks_only = music("kick", 0., 2);
+    let mix = music("mix", 0., 2);
+    let noise = music("noise", 0., 2);
+    for speed in TEMPOS {
+        for track in [&kicks_only, &mix] {
+            let p = play::<true>(track, speed);
+            let (worst, missed, extra) = kicks(&p);
+            assert_eq!((missed, extra), (0, 0));
+            assert!(worst <= 48);
+            for (i, &b) in p.beats.iter().enumerate() {
+                let peak = (b - 48..=b + 48).find(|&i| p.audio[i][0] > 0.7).unwrap();
+                let source = (i + 1) * BEAT;
+                assert_eq!(&p.audio[peak..peak + 480], &track[source..source + 480]);
+            }
+        }
+        let p = play::<true>(&noise, speed);
+        assert!(rms_change(&noise, &p.audio).abs() < 0.1);
+    }
+}
+
+#[test]
+fn normal_speed_and_restart_are_exact() {
+    let track = music("mix", 0., 1);
+    let mut g = make(RATE as u32);
+    let h = g.hop();
+    let r = g.reach();
+    let mut out = vec![[f32::NAN; 2]; h];
+    for _ in 0..2 {
+        g.begin();
+        for i in 0..16 {
+            let start = i * h;
+            g.grain(&track[start..start + 2 * r], if i == 0 { usize::MAX } else { h }, &mut out);
+            assert_eq!(out, track[start + r - g.behind()..start + r - g.behind() + h]);
+        }
+        for i in 0..8 {
+            g.grain(&track[i..i + 2 * r], 0, &mut out);
+        }
+    }
+}
+
+#[test]
+fn stereo_phase_and_boundaries() {
+    for rate in [0, 8000, 44100, 48000, 96000, 192000, u32::MAX] {
+        let mut g = make(rate);
+        let h = g.hop();
+        let r = g.reach();
+        let mut out = vec![SILENCE; h];
+        let mut x = (0..2 * r)
+            .map(|i| {
+                let s = (TAU * i as f64 / 35.).sin() as f32;
+                [s, -s]
+            })
+            .collect::<Vec<_>>();
+        for n in [0, 0, h, 2 * h, h + 1, 0, usize::MAX] {
+            g.grain(&x, n, &mut out);
+            assert!(out.iter().all(|[l, r]| l.is_finite() && *l == -r));
+        }
+        x.fill([f32::NAN, f32::INFINITY]);
+        g.grain(&x, 2 * h, &mut out);
+        assert!(out.iter().flatten().all(|v| v.is_finite()));
+        g.grain(&[], 0, &mut out);
+        assert!(out.iter().all(|s| *s == SILENCE));
+    }
+}
+
+#[test]
+fn attack_outside_note_cannot_leak_into_it() {
+    let mut g = Grains::new(RATE as u32);
+    let h = g.hop();
+    let r = g.reach();
+    let mut track = music("note", 40., 1);
+    track[r + 2 * h + 54] = [8.; 2];
+    let mut out = vec![SILENCE; h];
+    for i in [0, h + 54] {
+        g.grain(&track[i..i + 2 * r], h + 54, &mut out);
+        assert!(out.iter().chain(&g.tail).flatten().all(|s| s.abs() <= 1.01));
+    }
+}
+
+#[test]
+fn kick_without_a_click() {
+    let mut track = music("kick", 0., 3);
+    for (i, s) in track.iter_mut().enumerate() {
+        let age = i % BEAT;
+        let v = s[0] * (age as f32 / 48.).min(1.);
+        *s = [v; 2];
+    }
+    for speed in TEMPOS {
+        let p = play::<true>(&track, speed);
+        for b in p.beats {
+            let at = (b - 144..b + 144).find(|&at| p.audio[at..at + 240] == track[..240]);
+            assert!(at.is_some_and(|t| t.abs_diff(b) <= 48), "{speed}%, {b}, got {at:?}");
+        }
+    }
+}
