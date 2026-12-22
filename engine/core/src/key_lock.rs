@@ -237,8 +237,10 @@ pub(crate) struct GrainSession {
     pub base_behind: u64,
     /// The longest blend at a jump of that loop, in milliseconds (rule 31).
     pub blend_ms: f64,
-    /// The last lap that had begun when the setting changed, and the length that it and the ones before it keep.
+    /// The last lap that was in the grains when the setting changed, and the length that it and the ones before it keep.
     pub begun: (u64, f64),
+    /// The deck doesn't make the jump to this lap any more, but the grains have it. So the machine leaves there.
+    pub cancelled: Option<u64>,
 }
 
 impl GrainSession {
@@ -324,12 +326,16 @@ impl StretchSlot {
             base_behind,
             blend_ms,
             begun: (0, blend_ms),
+            cancelled: None,
         };
     }
 
     /// Whether the material of this machine has the laps of `looping` in it, counted from `base_behind`.
     pub fn has_loop(&self, looping: Option<Loop>, base_behind: u64) -> bool {
-        looping.is_some() && self.session.looping == looping && self.session.base_behind == base_behind
+        looping.is_some()
+            && self.session.looping == looping
+            && self.session.base_behind == base_behind
+            && self.session.cancelled.is_none()
     }
 
     /// Whether a grain has already read material frame `mat` or a later one.
@@ -337,10 +343,27 @@ impl StretchSlot {
         self.session.grains_done > 0 && self.session.last_center.saturating_add(self.reach as i64) > mat
     }
 
-    /// Changes the length of each blend after the jump to `lap`, the last one that has begun. The material from
-    /// `from_mat` on is made again.
-    pub fn set_blend(&mut self, ms: f64, lap: u64, from_mat: i64) {
-        self.session.begun = (lap, self.session.blend_ms_of(lap));
+    /// Changes the loop of the material that no grain has read yet, from `from_mat` on.
+    pub fn set_loop(&mut self, looping: Option<Loop>, base_behind: u64, blend_ms: f64, from_mat: i64) {
+        self.session = GrainSession { looping, base_behind, blend_ms, begun: (0, blend_ms), ..self.session };
+        self.invalidate_from(from_mat);
+    }
+
+    /// Changes the length of the blends that no grain has read yet (rule 52).
+    pub fn set_blend(&mut self, ms: f64, file_rate: u32, card_rate: u32) {
+        let (Some(lp), base) = (self.session.looping, self.session.base_behind) else {
+            return;
+        };
+        let longest = blend_frames(self.session.blend_ms.max(ms), lp, file_rate, card_rate) as i64;
+        let read = if self.session.grains_done == 0 {
+            0
+        } else {
+            let end = self.session.last_center.saturating_add(self.reach as i64).saturating_add(longest);
+            lap_at_place(lp, straight_at_mat(end, base, file_rate, card_rate))
+        };
+        let next = lp.start.saturating_add(lp.behind(read.saturating_add(1))) as f64;
+        let from_mat = first_mat_for_straight(next, base, file_rate, card_rate).saturating_sub(longest);
+        self.session.begun = (read, self.session.blend_ms_of(read));
         self.session.blend_ms = ms;
         self.invalidate_from(from_mat);
     }
@@ -557,7 +580,7 @@ impl StretchSlot {
 /// - Preparing a grain machine takes `KEY_LOCK_READY_MS` (60 ms) before it can produce heard sound.
 /// - Every transition that retires a playing machine ends sooner than 60 ms: a stop fall lasts `STOP_MS` (10 ms),
 ///   a switch to direct reading lasts `KEY_LOCK_BLEND_MS` (10 ms), and a late-loop or Exit re-entry blend lasts at
-///   most `LOOP_MS` (40 ms). An Exit during a late loop's blend keeps the playing machine and discards the other.
+///   most `LOOP_MS` (40 ms), and only then the other machine begins to get ready. An Exit during a late loop's blend keeps the playing machine and discards the other.
 /// - Stopping, switching key lock off, or loading during preparation discards the preparing machine immediately,
 ///   because it has produced no heard sound yet.
 /// - Therefore at most one machine is ever playing or fading out, and at most one is ever preparing.
