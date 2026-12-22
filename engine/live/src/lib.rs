@@ -33,6 +33,35 @@ const PRESS_QUEUE_CAP: usize = 256;
 /// Capacity of the queue that returns old tracks from audio thread to window for freeing.
 const RETURN_QUEUE_CAP: usize = 64;
 
+/// Capacity of the late-block event ring from audio thread to window.
+const LATE_EVENT_CAP: usize = 512;
+
+/// Why a block, or a group of skipped blocks, was counted as late.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateKind {
+    /// Making the block took at least as long as the block lasts.
+    TookTooLong,
+    /// The block was ready after the moment it had to leave the speaker.
+    ReadyTooLate,
+    /// The sound card jumped ahead because nothing was ready.
+    LeftOut,
+}
+
+/// One late-block event recorded inside [`Player::fill`], for logging outside the callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LateEvent {
+    /// Moment on the computer's clock. For [`LateKind::LeftOut`], when the first block after the hole woke up.
+    pub when: Nanos,
+    /// How many late blocks this event added to [`Report::late_blocks`].
+    pub count: u64,
+    /// What made it late.
+    pub kind: LateKind,
+    /// How long making the block took, in nanoseconds.
+    pub took_ns: u64,
+    /// Block size in frames.
+    pub frames: u64,
+}
+
 /// How far back `Remote` keeps block history, in nanoseconds (covers cards with up to 0.5 s delay with margin).
 const REMOTE_HISTORY_NS: u64 = 1_000_000_000;
 
@@ -66,12 +95,14 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
 
     let (press_tx, press_rx) = RingBuffer::new(PRESS_QUEUE_CAP);
     let (returns_tx, returns_rx) = RingBuffer::new(RETURN_QUEUE_CAP);
+    let (late_tx, late_rx) = RingBuffer::new(LATE_EVENT_CAP);
     let latest_slot = Arc::new(LatestSlot::new(initial_latest));
     let history_ring = Arc::new(HistoryRing::new());
 
     let remote = Remote {
         press_tx,
         returns_rx,
+        late_rx,
         pending: VecDeque::new(),
         latest_slot: Arc::clone(&latest_slot),
         history_ring: Arc::clone(&history_ring),
@@ -86,6 +117,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         rate,
         press_rx,
         returns_tx,
+        late_tx,
         latest_slot,
         history_ring,
         clock_model: ClockModel::new(rate),
@@ -113,6 +145,7 @@ pub struct Player<D> {
     rate: u32,
     press_rx: Consumer<TimedPress>,
     returns_tx: Producer<Loaded>,
+    late_tx: Producer<LateEvent>,
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
     clock_model: ClockModel,
@@ -136,6 +169,7 @@ pub struct Player<D> {
 pub struct Remote {
     press_tx: Producer<TimedPress>,
     returns_rx: Consumer<Loaded>,
+    late_rx: Consumer<LateEvent>,
     pending: VecDeque<TimedPress>,
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
@@ -246,6 +280,21 @@ impl<D: Deck> Player<D> {
         self.late_blocks = self.late_blocks.saturating_add(added);
         self.last_block_late = block_late;
 
+        if block_late {
+            let kind = if took_too_long { LateKind::TookTooLong } else { LateKind::ReadyTooLate };
+            let _ = self.late_tx.push(LateEvent { when: start, count: 1, kind, took_ns, frames: len });
+        }
+        if seen.left_out > 0 {
+            let _ = self.late_tx.push(LateEvent {
+                when: seen.hole_at.unwrap_or(start),
+                count: seen.left_out,
+                kind: LateKind::LeftOut,
+                took_ns,
+                frames: len,
+            });
+        }
+
+        let looping = if status_before.looping == status_after.looping { status_before.looping } else { None };
         self.history_ring.push(BlockEntry {
             leaves_start: step.leaves_start,
             leaves_end: step.leaves_end,
@@ -255,6 +304,7 @@ impl<D: Deck> Player<D> {
             end_state: status_after.state,
             end_pos: status_after.position,
             end_track: status_after.track,
+            looping,
         });
         self.publish_latest(status_after);
     }
@@ -447,6 +497,13 @@ impl Remote {
         }
     }
 
+    /// Drains recorded late-block events into `out`, in the order they were recorded.
+    pub fn take_late_events(&mut self, out: &mut Vec<LateEvent>) {
+        while let Ok(event) = self.late_rx.pop() {
+            out.push(event);
+        }
+    }
+
     fn free_returns(&mut self) {
         while let Ok(loaded) = self.returns_rx.pop() {
             drop(loaded);
@@ -542,19 +599,46 @@ impl Remote {
             return Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track };
         }
 
-        // Only advance inside the block when the same track kept moving forward.
+        let span = entry.leaves_end.saturating_sub(entry.leaves_start);
+        let frac =
+            if span == 0 { 0.0 } else { (now.saturating_sub(entry.leaves_start) as f64 / span as f64).clamp(0.0, 1.0) };
+
+        // Advance smoothly inside the block when the same track kept moving forward.
         if entry.end_track == entry.start_track && entry.end_pos >= entry.start_pos {
-            let span = entry.leaves_end.saturating_sub(entry.leaves_start);
-            let frac = if span == 0 {
-                0.0
-            } else {
-                (now.saturating_sub(entry.leaves_start) as f64 / span as f64).clamp(0.0, 1.0)
-            };
             let position = entry.start_pos + frac * (entry.end_pos - entry.start_pos);
-            Heard { state: entry.start_state, position, track: entry.start_track }
-        } else {
-            Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
+            return Heard { state: entry.start_state, position, track: entry.start_track };
         }
+
+        // When a loop jumped back inside this block, move forward and wrap at the loop end so the playhead
+        // never slides backwards through the loop.
+        if entry.end_track == entry.start_track
+            && entry.end_state == entry.start_state
+            && let Some(on) = entry.looping
+            && on.length > 0.0
+        {
+            let start = on.start as f64;
+            let end = on.end();
+            // A lap can run up to half a frame past `end` when `O(k)` rounds up (rule 30).
+            if entry.start_pos >= start
+                && entry.start_pos <= end + 1.0
+                && entry.end_pos >= start
+                && entry.end_pos <= end + 1.0
+            {
+                let wrap_end = end.max(entry.start_pos);
+                let step = (entry.end_pos - entry.start_pos) + (wrap_end - start);
+                if step > 0.0 && step <= wrap_end - start {
+                    let raw = entry.start_pos + frac * step;
+                    let position = if raw >= wrap_end {
+                        (start + (raw - wrap_end)).clamp(start, wrap_end)
+                    } else {
+                        raw.clamp(start, wrap_end)
+                    };
+                    return Heard { state: entry.start_state, position, track: entry.start_track };
+                }
+            }
+        }
+
+        Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
     }
 }
 
