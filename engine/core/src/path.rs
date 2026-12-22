@@ -1,5 +1,6 @@
 use crate::ring::RingQueue;
 use crate::{GONE_MAX, HAND_ROOM, Hand, Wheel};
+use std::collections::VecDeque;
 
 /// Upper limit on card sample rate, matching `Engine`.
 const MAX_RATE: u32 = 1_000_000;
@@ -13,7 +14,7 @@ const WHEEL_MAX_MS: f64 = 50.0;
 /// Smooth windows narrower than this many frames act as zero so division never blows up.
 const MIN_SMOOTH_FRAMES: f64 = 1e-9;
 
-/// Place and speed of the averaged hand path at one output frame.
+/// A place and a speed at one output frame. The units are those of the averaged path; `Bends` counts places in frames.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Step {
     /// Total movement of the hand so far, in seconds of music at normal speed.
@@ -22,164 +23,136 @@ pub(crate) struct Step {
     pub speed: f64,
 }
 
+/// A point of the path where its speed changes.
 #[derive(Debug, Clone, Copy, Default)]
 struct Knot {
+    /// Output frame. Between two frames is possible.
     t: f64,
+    /// Place at `t`, in seconds of music.
     y: f64,
+    /// Speed from `t` on, until the next knot.
+    v: f64,
 }
 
-/// Fixed-capacity ring buffer of knots in strictly rising time order.
+/// Sums over steps of `size × x^k`, for `k` from 0 to 6. `x` is how far a step is on its way, from 0 to 1.
+type Sums = [f64; 7];
+
+/// Steps of a speed, each spread out along `core::soft` over the same time (rules 57 and 59).
+///
+/// `soft` is a polynomial in time, so its sum over all steps needs only the seven numbers of [`Sums`]. The steps wait in
+/// a queue of two stacks: a step that is over takes its part with it, and nothing is ever subtracted. So the cost of a
+/// frame doesn't grow with the number of steps, and no small errors add up.
 #[derive(Debug)]
-struct KnotRing {
-    slots: Box<[Knot]>,
-    head: usize,
-    len: usize,
+pub(crate) struct Bends {
+    /// How long one step takes, in output frames.
+    span: f64,
+    /// `(when it began, size)`, oldest first.
+    steps: VecDeque<(f64, f64)>,
+    /// The moment for which `front` and `back` hold their sums.
+    center: f64,
+    /// For the oldest steps, the sums over that step and all later ones in here. The oldest is the last.
+    front: Vec<Sums>,
+    /// The sums over the steps that aren't in `front`.
+    back: Sums,
 }
 
-impl KnotRing {
-    fn with_capacity(cap: usize) -> KnotRing {
-        let cap = cap.max(4);
-        KnotRing { slots: vec![Knot::default(); cap].into_boxed_slice(), head: 0, len: 0 }
+impl Bends {
+    /// All memory for `room` steps is reserved here.
+    pub fn new(span: f64, room: usize) -> Bends {
+        Bends { span, steps: ready((1.0, 1.0), room).into(), center: 0.0, front: ready([1.0; 7], room), back: [0.0; 7] }
     }
 
-    fn capacity(&self) -> usize {
-        self.slots.len()
+    pub fn span(&self) -> f64 {
+        self.span
     }
 
-    fn len(&self) -> usize {
-        self.len
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
     }
 
-    fn is_empty(&self) -> bool {
-        self.len == 0
+    pub fn clear(&mut self) {
+        self.steps.clear();
+        self.front.clear();
+        self.back = [0.0; 7];
     }
 
-    fn clear(&mut self) {
-        self.head = 0;
-        self.len = 0;
+    /// Adds a step that begins at `t`, not before the last one. Without room it is left out: the callers know the speed
+    /// after the last step themselves, so only the curve would suffer.
+    pub fn add(&mut self, t: f64, size: f64) {
+        if self.steps.is_empty() {
+            self.center = t;
+        }
+        if self.steps.len() < self.steps.capacity().min(self.front.capacity()) {
+            self.steps.push_back((t, size));
+            add_step(&mut self.back, size, (self.center - t) / self.span);
+        }
     }
 
-    #[inline]
-    fn get(&self, offset: usize) -> Option<Knot> {
-        if offset >= self.len {
+    /// Takes out the oldest step if it is over at `now`, and gives back when it began and its size.
+    pub fn leave(&mut self, now: f64) -> Option<(f64, f64)> {
+        let &(t, _) = self.steps.front()?;
+        if now - t < self.span {
             return None;
         }
-        let cap = self.slots.len();
-        let idx = (self.head + offset) % cap;
-        self.slots.get(idx).copied()
-    }
-
-    #[inline]
-    fn last(&self) -> Option<Knot> {
-        self.len.checked_sub(1).and_then(|i| self.get(i))
-    }
-
-    #[inline]
-    fn set_last_y(&mut self, y: f64) {
-        if let Some(last_off) = self.len.checked_sub(1) {
-            let cap = self.slots.len();
-            let idx = (self.head + last_off) % cap;
-            if let Some(slot) = self.slots.get_mut(idx) {
-                slot.y = y;
+        if self.front.is_empty() {
+            self.center = now;
+            let mut sums = [0.0; 7];
+            for &(t, size) in self.steps.iter().rev() {
+                add_step(&mut sums, size, (now - t) / self.span);
+                self.front.push(sums);
             }
+            self.back = [0.0; 7];
         }
+        self.front.pop();
+        self.steps.pop_front()
     }
 
-    fn pop_front(&mut self) -> Option<Knot> {
-        if self.len == 0 {
-            return None;
+    /// What the steps add at `now` to a speed, and to a place in output frames. Steps that are over must have left.
+    #[inline]
+    pub fn at(&self, now: f64) -> Step {
+        if self.steps.is_empty() {
+            return Step::default();
         }
-        let cap = self.slots.len();
-        let item = self.slots.get(self.head).copied();
-        self.head = (self.head + 1) % cap;
-        self.len -= 1;
-        item
+        let [a0, a1, a2, a3, a4, a5, a6] = self.back;
+        let [b0, b1, b2, b3, b4, b5, b6] = self.front.last().copied().unwrap_or_default();
+        let [m0, m1, m2, m3, m4, m5, m6] = [a0 + b0, a1 + b1, a2 + b2, a3 + b3, a4 + b4, a5 + b5, a6 + b6];
+        // The sums of the powers 3 to 6 at `now`, from the ones at `center`, by the binomial formula.
+        let x = (now - self.center) / self.span;
+        let p3 = m3 + x * (3.0 * m2 + x * (3.0 * m1 + x * m0));
+        let p4 = m4 + x * (4.0 * m3 + x * (6.0 * m2 + x * (4.0 * m1 + x * m0)));
+        let p5 = m5 + x * (5.0 * m4 + x * (10.0 * m3 + x * (10.0 * m2 + x * (5.0 * m1 + x * m0))));
+        let p6 = m6 + x * (6.0 * m5 + x * (15.0 * m4 + x * (20.0 * m3 + x * (15.0 * m2 + x * (6.0 * m1 + x * m0)))));
+        Step { place: self.span * (2.5 * p4 - 3.0 * p5 + p6), speed: 10.0 * p3 - 15.0 * p4 + 6.0 * p5 }
     }
 
-    /// Appends a knot. Returns `false` if the ring is full.
-    fn push_back(&mut self, knot: Knot) -> bool {
-        let cap = self.slots.len();
-        if self.len >= cap {
-            return false;
+    /// The same steps for another sound card: each one is as far on its way at `now` as it was. Reserves memory.
+    pub fn with_span(&self, now: f64, span: f64, room: usize) -> Bends {
+        let mut new = Bends::new(span, room.max(self.steps.len()));
+        for &(t, size) in &self.steps {
+            new.add(now - (now - t) / self.span * span, size);
         }
-        let idx = (self.head + self.len) % cap;
-        if let Some(slot) = self.slots.get_mut(idx) {
-            *slot = knot;
-            self.len += 1;
-            true
-        } else {
-            false
-        }
+        new
     }
 }
 
-/// Fixed-capacity two-stack queue that sums segment areas in O(1) amortized time without ever subtracting.
-#[derive(Debug)]
-struct SumQueue {
-    /// `(value, suffix_sum_including_self)`.
-    front: Box<[(f64, f64)]>,
-    front_len: usize,
-    back: Box<[f64]>,
-    back_len: usize,
-    back_sum: f64,
+/// An empty list with room for `room` values. It was written once, so the system hands over the memory here, and not in
+/// the middle of a block.
+fn ready<T: Clone>(value: T, room: usize) -> Vec<T> {
+    let mut list = vec![value; room];
+    list.clear();
+    list
 }
 
-impl SumQueue {
-    fn with_capacity(cap: usize) -> SumQueue {
-        let cap = cap.max(4);
-        SumQueue {
-            front: vec![(0.0, 0.0); cap].into_boxed_slice(),
-            front_len: 0,
-            back: vec![0.0; cap].into_boxed_slice(),
-            back_len: 0,
-            back_sum: 0.0,
-        }
-    }
-
-    fn clear(&mut self) {
-        self.front_len = 0;
-        self.back_len = 0;
-        self.back_sum = 0.0;
-    }
-
-    #[inline]
-    fn push(&mut self, val: f64) {
-        if let Some(slot) = self.back.get_mut(self.back_len) {
-            *slot = val;
-            self.back_len += 1;
-            self.back_sum += val;
-        }
-    }
-
-    #[inline]
-    fn pop(&mut self) {
-        if self.front_len == 0 {
-            if self.back_len == 0 {
-                return;
-            }
-            let count = self.back_len.min(self.front.len());
-            let mut acc = 0.0;
-            for _ in 0..count {
-                self.back_len -= 1;
-                let v = self.back.get(self.back_len).copied().unwrap_or(0.0);
-                acc += v;
-                if let Some(slot) = self.front.get_mut(self.front_len) {
-                    *slot = (v, acc);
-                    self.front_len += 1;
-                }
-            }
-            self.back_len = 0;
-            self.back_sum = 0.0;
-        }
-        if self.front_len > 0 {
-            self.front_len -= 1;
-        }
-    }
-
-    #[inline]
-    fn sum(&self) -> f64 {
-        let front_sum = self.front_len.checked_sub(1).and_then(|i| self.front.get(i)).map_or(0.0, |p| p.1);
-        front_sum + self.back_sum
+/// Adds `size × x^k` to each sum.
+#[inline]
+fn add_step(sums: &mut Sums, size: f64, x: f64) {
+    // Two chains of `x²` instead of one of `x`: a processor works on both at once.
+    let square = x * x;
+    let (p0, p1) = (size, size * x);
+    let (p2, p3) = (p0 * square, p1 * square);
+    let (p4, p5) = (p2 * square, p3 * square);
+    for (sum, part) in sums.iter_mut().zip([p0, p1, p2, p3, p4, p5, p4 * square]) {
+        *sum += part;
     }
 }
 
@@ -193,8 +166,6 @@ pub(crate) struct Path {
     pending_wheel: Option<Wheel>,
     gap_frames: f64,
     smooth_frames: f64,
-    gw_frames: f64,
-    smooth_sec: f64,
 
     queue: RingQueue<Hand>,
     /// Tracks accepted pushes so out-of-order and stale reports are filtered before entering the queue.
@@ -221,15 +192,13 @@ pub(crate) struct Path {
     /// First output frame from which the averaged path is completely at rest.
     rest_frame: u64,
 
-    knots: KnotRing,
-    /// Monotonic logical id of `knots.get(0)`.
-    knot_head_id: u64,
-    /// Logical id of the last knot with `t <= b` during sequential stepping.
-    right_id: u64,
-    /// Whole segments `[q_start, q_end)` currently held in `sum_queue`.
-    q_start: u64,
-    q_end: u64,
-    sum_queue: SumQueue,
+    /// The path before `knots`: the straight line that the oldest part of the averaging window is on.
+    base: Knot,
+    /// Later knots, in rising order of time.
+    knots: VecDeque<Knot>,
+    /// How many of `knots` are in `bends`, because the averaging window has reached them.
+    entered: usize,
+    bends: Bends,
 }
 
 impl Path {
@@ -237,8 +206,7 @@ impl Path {
     pub fn new(card_rate: u32) -> Path {
         let rate = card_rate.clamp(1, MAX_RATE);
         let wheel = Wheel::TRACKPAD;
-        let (gap_frames, smooth_frames, gw_frames, smooth_sec) = wheel_params(wheel, rate);
-        let cap = min_knot_cap(rate);
+        let (gap_frames, smooth_frames) = wheel_params(wheel, rate);
         Path {
             rate,
             frame: 0,
@@ -246,8 +214,6 @@ impl Path {
             pending_wheel: None,
             gap_frames,
             smooth_frames,
-            gw_frames,
-            smooth_sec,
             queue: RingQueue::with_capacity(HAND_ROOM),
             last_push_at: 0,
             pushed_touch: 0,
@@ -262,12 +228,10 @@ impl Path {
             last_report_t: None,
             prev_report_t: None,
             rest_frame: 0,
-            knots: KnotRing::with_capacity(cap),
-            knot_head_id: 0,
-            right_id: 0,
-            q_start: 0,
-            q_end: 0,
-            sum_queue: SumQueue::with_capacity(cap),
+            base: Knot::default(),
+            knots: ready(Knot { t: 1.0, y: 1.0, v: 1.0 }, knot_room(rate, 2.0 * WHEEL_MAX_MS)).into(),
+            entered: 0,
+            bends: Bends::new(smooth_frames, knot_room(rate, WHEEL_MAX_MS)),
         }
     }
 
@@ -289,12 +253,10 @@ impl Path {
         let scale = f64::from(new_rate) / f64::from(old_rate);
         let f = self.frame as f64;
 
-        let (gap_frames, smooth_frames, gw_frames, smooth_sec) = wheel_params(self.wheel, new_rate);
+        let (gap_frames, smooth_frames) = wheel_params(self.wheel, new_rate);
         self.rate = new_rate;
         self.gap_frames = gap_frames;
         self.smooth_frames = smooth_frames;
-        self.gw_frames = gw_frames;
-        self.smooth_sec = smooth_sec;
 
         if let Some(t) = self.last_report_t {
             self.last_report_t = Some(f - (f - t) * scale);
@@ -303,52 +265,17 @@ impl Path {
             self.prev_report_t = Some(f - (f - t) * scale);
         }
 
-        // Convert surviving knots around `self.frame` and drop those already past the left edge.
-        let left_edge = f - gw_frames;
-        let mut converted: Vec<Knot> = Vec::with_capacity(self.knots.len());
-        let old_len = self.knots.len();
-        for i in 0..old_len {
-            if let Some(k) = self.knots.get(i) {
-                let t = f - (f - k.t) * scale;
-                if let Some(prev) = converted.last_mut()
-                    && t <= prev.t
-                {
-                    prev.y = k.y;
-                } else {
-                    converted.push(Knot { t, y: k.y });
-                }
-            }
-        }
-        let mut drop_count = 0usize;
-        while drop_count + 1 < converted.len() {
-            if converted.get(drop_count + 1).is_some_and(|k| k.t <= left_edge) {
-                drop_count += 1;
-            } else {
-                break;
-            }
-        }
-        if converted.len() - drop_count == 1 && converted.get(drop_count).is_some_and(|k| k.t <= left_edge) {
-            drop_count = converted.len();
-        }
-        let surviving = converted.get(drop_count..).unwrap_or(&[]);
+        // Speeds and places stay. Moments keep their distance to `self.frame` in seconds.
+        let room = knot_room(new_rate, 2.0 * WHEEL_MAX_MS) + self.knots.len();
+        let mut knots = VecDeque::from(ready(Knot { t: 1.0, y: 1.0, v: 1.0 }, room));
+        knots.extend(self.knots.iter().map(|k| Knot { t: f - (f - k.t) * scale, ..*k }));
+        self.knots = knots;
+        self.base.t = f - (f - self.base.t) * scale;
+        self.entered = 0;
+        self.bends = Bends::new(smooth_frames, knot_room(new_rate, WHEEL_MAX_MS) + self.knots.len());
 
-        let new_cap = min_knot_cap(new_rate).saturating_add(surviving.len());
-        // Free old storage before allocating so peak memory stays low.
-        self.knots = KnotRing::with_capacity(4);
-        self.sum_queue = SumQueue::with_capacity(4);
-        let mut new_knots = KnotRing::with_capacity(new_cap);
-        for &k in surviving {
-            let _ = new_knots.push_back(k);
-        }
-        self.knots = new_knots;
-        self.sum_queue = SumQueue::with_capacity(new_cap);
-        self.knot_head_id = 0;
-        self.right_id = 0;
-        self.q_start = 0;
-        self.q_end = 0;
-
-        self.rest_frame = match self.knots.last() {
-            Some(last) => compute_rest_frame(last.t, self.gw_frames).max(self.frame),
+        self.rest_frame = match self.knots.back() {
+            Some(last) => compute_rest_frame(last.t, gap_frames + smooth_frames).max(self.frame),
             None => self.frame,
         };
 
@@ -370,6 +297,7 @@ impl Path {
         self.pushed_touch = self.applied_touch;
         self.pushed_on = self.applied_on;
 
+        self.settle();
         self.maybe_activate_pending_wheel();
     }
 
@@ -413,12 +341,7 @@ impl Path {
         self.last_report_t = None;
         self.prev_report_t = None;
         self.rest_frame = self.frame;
-        self.knots.clear();
-        self.sum_queue.clear();
-        self.knot_head_id = 0;
-        self.right_id = 0;
-        self.q_start = 0;
-        self.q_end = 0;
+        self.clear_knots();
 
         // Drop queued reports belonging to the forgotten touch while keeping any later touch already queued.
         let keep_after = self.applied_touch;
@@ -488,8 +411,10 @@ impl Path {
     #[inline]
     pub fn next(&mut self) -> Step {
         self.apply_due();
-        let step = self.eval_and_prune(self.frame);
+        self.settle();
+        let step = self.peek();
         self.frame = self.frame.saturating_add(1);
+        self.settle();
         step
     }
 
@@ -501,9 +426,17 @@ impl Path {
         }
     }
 
-    /// Evaluates place and speed at `self.frame` without mutating state (for `Deck::status`).
+    /// The averaged place and speed at `self.frame`, without moving on (for `Deck::status`).
+    #[inline]
     pub fn peek(&self) -> Step {
-        self.eval_readonly(self.frame)
+        if self.knots.is_empty() || self.is_resting() {
+            return Step { place: self.rest_y, speed: 0.0 };
+        }
+        // The average of a straight line is its place in the middle of the window. Each knot since then bends it.
+        let bends = self.bends.at(self.window_end());
+        let middle = self.window_end() - 0.5 * self.smooth_frames;
+        let line = self.base.y + self.base.v * (middle - self.base.t) / f64::from(self.rate);
+        Step { place: line + bends.place / f64::from(self.rate), speed: self.base.v + bends.speed }
     }
 
     /// The next output frame to be produced.
@@ -542,6 +475,7 @@ impl Path {
     /// Advances `frame` when no hand is active and no reports are queued (O(1) fast path without a hand).
     pub fn advance_idle(&mut self, frames: u64) {
         self.frame = self.frame.saturating_add(frames);
+        self.settle();
         if self.pending_wheel.is_some() {
             self.maybe_activate_pending_wheel();
         }
@@ -574,20 +508,14 @@ impl Path {
     }
 
     fn activate_wheel(&mut self, wheel: Wheel) {
-        let (gap_frames, smooth_frames, gw_frames, smooth_sec) = wheel_params(wheel, self.rate);
+        let (gap_frames, smooth_frames) = wheel_params(wheel, self.rate);
         self.wheel = wheel;
         self.pending_wheel = None;
         self.gap_frames = gap_frames;
         self.smooth_frames = smooth_frames;
-        self.gw_frames = gw_frames;
-        self.smooth_sec = smooth_sec;
+        self.bends.span = smooth_frames;
         // Collapse history to the resting value so a wider window cannot reach back into an old ramp.
-        self.knots.clear();
-        self.sum_queue.clear();
-        self.knot_head_id = 0;
-        self.right_id = 0;
-        self.q_start = 0;
-        self.q_end = 0;
+        self.clear_knots();
         self.last_report_t = None;
         self.prev_report_t = None;
         self.rest_y = self.current_y;
@@ -654,14 +582,19 @@ impl Path {
     }
 
     fn record_point(&mut self, t_new: f64, new_y: f64) {
-        if let Some(last) = self.knots.last()
+        let rest_after = self.gap_frames + self.smooth_frames;
+        if let Some(last) = self.knots.back_mut()
             && t_new <= last.t
         {
-            self.knots.set_last_y(new_y);
+            let old_y = std::mem::replace(&mut last.y, new_y);
+            let last_t = last.t;
+            if let Some(before) = self.knots.len().checked_sub(2).and_then(|i| self.knots.get_mut(i)) {
+                before.v = slope(*before, last_t, new_y, self.rate);
+            }
             self.rest_y = new_y;
-            self.last_report_t = Some(last.t);
-            if new_y != last.y {
-                self.rest_frame = self.rest_frame.max(compute_rest_frame(last.t, self.gw_frames));
+            self.last_report_t = Some(last_t);
+            if new_y != old_y {
+                self.rest_frame = self.rest_frame.max(compute_rest_frame(last_t, rest_after));
             }
             return;
         }
@@ -687,338 +620,87 @@ impl Path {
             None => t_new - self.gap_frames,
         };
 
-        let need_knee = match self.knots.last() {
-            Some(last) => ramp_start > last.t,
-            None => true,
-        };
-        if need_knee {
-            self.push_knot(Knot { t: ramp_start, y: prev_y });
+        if self.knots.is_empty() {
+            self.base = Knot { t: ramp_start, y: prev_y, v: 0.0 };
         }
-        self.push_knot(Knot { t: t_new, y: new_y });
+        // The last knot turns into this ramp only if no time passes between them. It never is in `bends` by then: a ramp
+        // begins at most `gap` before its report, and `bends` ends there.
+        match self.knots.back_mut() {
+            Some(last) if ramp_start <= last.t => last.v = slope(*last, t_new, new_y, self.rate),
+            _ => {
+                let start = Knot { t: ramp_start, y: prev_y, v: 0.0 };
+                self.push_knot(Knot { v: slope(start, t_new, new_y, self.rate), ..start });
+            }
+        }
+        self.push_knot(Knot { t: t_new, y: new_y, v: 0.0 });
 
         self.rest_y = new_y;
         self.last_report_t = Some(t_new);
-        self.rest_frame = compute_rest_frame(t_new, self.gw_frames);
+        self.rest_frame = compute_rest_frame(t_new, rest_after);
     }
 
+    /// `knots` has room for the longest window with a knot at each frame, so there always is some left.
     fn push_knot(&mut self, knot: Knot) {
-        if self.knots.len() >= self.knots.capacity() {
-            self.pop_oldest_knot();
+        if self.knots.len() < self.knots.capacity() {
+            self.knots.push_back(knot);
         }
-        let _ = self.knots.push_back(knot);
-    }
-
-    fn pop_oldest_knot(&mut self) {
-        let head = self.knot_head_id;
-        if self.q_start == head && self.q_start < self.q_end {
-            self.sum_queue.pop();
-            self.q_start += 1;
-        }
-        if self.knots.pop_front().is_some() {
-            self.knot_head_id += 1;
-            let new_head = self.knot_head_id;
-            if self.q_start < new_head {
-                self.q_start = new_head;
-                if self.q_end < new_head {
-                    self.q_end = new_head;
-                }
-            }
-            if self.right_id < new_head {
-                self.right_id = new_head;
-            }
-        }
-    }
-
-    #[inline]
-    fn knot(&self, id: u64) -> Option<Knot> {
-        let off = usize::try_from(id.checked_sub(self.knot_head_id)?).ok()?;
-        self.knots.get(off)
     }
 
     fn clear_knots(&mut self) {
         self.knots.clear();
-        self.sum_queue.clear();
-        self.knot_head_id = 0;
-        self.right_id = 0;
-        self.q_start = 0;
-        self.q_end = 0;
+        self.entered = 0;
+        self.bends.clear();
     }
 
-    fn eval_and_prune(&mut self, frame: u64) -> Step {
+    /// The end of the averaging window at `self.frame`.
+    #[inline]
+    fn window_end(&self) -> f64 {
+        self.frame as f64 - self.gap_frames
+    }
+
+    /// Moves the averaging window to `self.frame`. Doing it twice changes nothing.
+    fn settle(&mut self) {
         if self.knots.is_empty() {
-            return Step { place: self.rest_y, speed: 0.0 };
+            return;
         }
-        if frame >= self.rest_frame {
+        if self.is_resting() {
             self.clear_knots();
-            return Step { place: self.rest_y, speed: 0.0 };
+            return;
         }
-
-        let f = frame as f64;
-        let b = f - self.gap_frames;
+        let now = self.window_end();
         if self.smooth_frames < MIN_SMOOTH_FRAMES {
-            return self.eval_unsmoothed(b);
+            while self.knots.front().is_some_and(|k| k.t <= now) {
+                self.pop_knot();
+            }
+            return;
         }
-
-        let a = f - self.gw_frames;
-
-        // Prune knots whose following knot is already at or before `a`.
-        let max_prune = self.knots.len();
-        for _ in 0..max_prune {
-            if self.knots.len() < 2 {
-                break;
-            }
-            let next_t = self.knots.get(1).map_or(f64::INFINITY, |k| k.t);
-            if next_t <= a {
-                self.pop_oldest_knot();
-            } else {
-                break;
-            }
+        while self.bends.leave(now).is_some() {
+            self.pop_knot();
+            self.entered = self.entered.saturating_sub(1);
         }
-
-        let len = self.knots.len();
-        if len == 0 {
-            return Step { place: self.rest_y, speed: 0.0 };
+        // Not yet at `k.t == now`: a report of this frame can still change the speed from there on.
+        while let Some(&k) = self.knots.get(self.entered)
+            && k.t < now
+        {
+            let before = self.entered.checked_sub(1).and_then(|i| self.knots.get(i)).unwrap_or(&self.base).v;
+            self.bends.add(k.t, k.v - before);
+            self.entered += 1;
         }
-        let head = self.knot_head_id;
-        let tail = head + (len as u64 - 1);
-        let k_head = self.knots.get(0).unwrap_or(Knot { t: 0.0, y: self.rest_y });
-
-        if len == 1 && k_head.t <= a {
-            self.clear_knots();
-            return Step { place: self.rest_y, speed: 0.0 };
-        }
-        if b <= k_head.t {
-            return Step { place: k_head.y, speed: 0.0 };
-        }
-
-        if self.right_id < head {
-            self.right_id = head;
-        }
-        let max_adv = self.knots.len();
-        for _ in 0..max_adv {
-            if self.right_id >= tail {
-                break;
-            }
-            if self.knot(self.right_id + 1).is_some_and(|k| k.t <= b) {
-                self.right_id += 1;
-            } else {
-                break;
-            }
-        }
-        let right = self.right_id;
-
-        // Fast exact path when both edges fall on the same single segment.
-        if a >= k_head.t && right == head {
-            if self.q_start != self.q_end {
-                self.sum_queue.clear();
-                self.q_start = head;
-                self.q_end = head;
-            }
-            if let Some(k1) = self.knots.get(1) {
-                let pa = eval_seg(k_head, k1, a);
-                let pb = eval_seg(k_head, k1, b);
-                let place = if k_head.y == k1.y { k_head.y } else { 0.5 * (pa + pb) };
-                let speed = (pb - pa) / self.smooth_sec;
-                return Step { place, speed };
-            }
-            return Step { place: self.rest_y, speed: 0.0 };
-        }
-
-        let want_start = if a < k_head.t { head } else { head + 1 };
-        let want_end = right;
-
-        if want_start >= want_end {
-            if self.q_start != self.q_end {
-                self.sum_queue.clear();
-            }
-            self.q_start = want_start;
-            self.q_end = want_start;
-        } else {
-            if self.q_start == self.q_end || self.q_end <= want_start {
-                self.sum_queue.clear();
-                self.q_start = want_start;
-                self.q_end = want_start;
-            }
-            let max_ops = self.knots.len();
-            for _ in 0..max_ops {
-                if self.q_start >= want_start {
-                    break;
-                }
-                self.sum_queue.pop();
-                self.q_start += 1;
-            }
-            for _ in 0..max_ops {
-                if self.q_end >= want_end {
-                    break;
-                }
-                if let (Some(k0), Some(k1)) = (self.knot(self.q_end), self.knot(self.q_end + 1)) {
-                    let area = 0.5 * (k0.y + k1.y) * (k1.t - k0.t);
-                    self.sum_queue.push(area);
-                }
-                self.q_end += 1;
-            }
-        }
-
-        let (pa, left_area) = if a < k_head.t {
-            (k_head.y, k_head.y * (k_head.t - a))
-        } else if let Some(k1) = self.knots.get(1) {
-            let pa = eval_seg(k_head, k1, a);
-            (pa, 0.5 * (pa + k1.y) * (k1.t - a))
-        } else {
-            (self.rest_y, 0.0)
-        };
-
-        let mid_area = if want_start < want_end { self.sum_queue.sum() } else { 0.0 };
-
-        let (pb, right_area) = if right == tail {
-            let k_tail = self.knot(tail).unwrap_or(Knot { t: b, y: self.rest_y });
-            (k_tail.y, k_tail.y * (b - k_tail.t))
-        } else if let (Some(kr), Some(kr1)) = (self.knot(right), self.knot(right + 1)) {
-            let pb = eval_seg(kr, kr1, b);
-            (pb, 0.5 * (kr.y + pb) * (b - kr.t))
-        } else {
-            (self.rest_y, 0.0)
-        };
-
-        let place = (left_area + mid_area + right_area) / self.smooth_frames;
-        let speed = (pb - pa) / self.smooth_sec;
-        Step { place, speed }
     }
 
-    fn eval_unsmoothed(&mut self, b: f64) -> Step {
-        let max_prune = self.knots.len();
-        for _ in 0..max_prune {
-            if self.knots.len() < 2 {
-                break;
-            }
-            let next_t = self.knots.get(1).map_or(f64::INFINITY, |k| k.t);
-            if next_t <= b {
-                self.pop_oldest_knot();
-            } else {
-                break;
-            }
+    /// The oldest knot is behind the window, so the line that begins there is the first one now.
+    fn pop_knot(&mut self) {
+        if let Some(k) = self.knots.pop_front() {
+            self.base = k;
         }
-        let len = self.knots.len();
-        let Some(k0) = self.knots.get(0) else {
-            return Step { place: self.rest_y, speed: 0.0 };
-        };
-        if b < k0.t {
-            return Step { place: k0.y, speed: 0.0 };
-        }
-        if len == 1 {
-            self.clear_knots();
-            return Step { place: self.rest_y, speed: 0.0 };
-        }
-        let Some(k1) = self.knots.get(1) else {
-            return Step { place: self.rest_y, speed: 0.0 };
-        };
-        let place = eval_seg(k0, k1, b);
-        let dt = k1.t - k0.t;
-        let speed = if dt > 0.0 { (k1.y - k0.y) * f64::from(self.rate) / dt } else { 0.0 };
-        Step { place, speed }
     }
+}
 
-    fn eval_readonly(&self, frame: u64) -> Step {
-        if self.knots.is_empty() || frame >= self.rest_frame {
-            return Step { place: self.rest_y, speed: 0.0 };
-        }
-        let len = self.knots.len();
-        let f = frame as f64;
-        let b = f - self.gap_frames;
-
-        if self.smooth_frames < MIN_SMOOTH_FRAMES {
-            let mut idx = 0usize;
-            for i in 0..len {
-                if i + 1 < len && self.knots.get(i + 1).is_some_and(|k| k.t <= b) {
-                    idx = i + 1;
-                } else {
-                    break;
-                }
-            }
-            let Some(k0) = self.knots.get(idx) else {
-                return Step { place: self.rest_y, speed: 0.0 };
-            };
-            if b < k0.t {
-                return Step { place: k0.y, speed: 0.0 };
-            }
-            let Some(k1) = self.knots.get(idx + 1) else {
-                return Step { place: self.rest_y, speed: 0.0 };
-            };
-            let place = eval_seg(k0, k1, b);
-            let dt = k1.t - k0.t;
-            let speed = if dt > 0.0 { (k1.y - k0.y) * f64::from(self.rate) / dt } else { 0.0 };
-            return Step { place, speed };
-        }
-
-        let a = f - self.gw_frames;
-        let mut left = 0usize;
-        for i in 0..len {
-            if i + 1 < len && self.knots.get(i + 1).is_some_and(|k| k.t <= a) {
-                left = i + 1;
-            } else {
-                break;
-            }
-        }
-        let Some(k_left) = self.knots.get(left) else {
-            return Step { place: self.rest_y, speed: 0.0 };
-        };
-        if left + 1 == len && k_left.t <= a {
-            return Step { place: self.rest_y, speed: 0.0 };
-        }
-        if b <= k_left.t {
-            return Step { place: k_left.y, speed: 0.0 };
-        }
-
-        let mut right = left;
-        for i in left..len {
-            if i + 1 < len && self.knots.get(i + 1).is_some_and(|k| k.t <= b) {
-                right = i + 1;
-            } else {
-                break;
-            }
-        }
-
-        if a >= k_left.t && right == left {
-            if let Some(k1) = self.knots.get(left + 1) {
-                let pa = eval_seg(k_left, k1, a);
-                let pb = eval_seg(k_left, k1, b);
-                let place = if k_left.y == k1.y { k_left.y } else { 0.5 * (pa + pb) };
-                let speed = (pb - pa) / self.smooth_sec;
-                return Step { place, speed };
-            }
-            return Step { place: self.rest_y, speed: 0.0 };
-        }
-
-        let (pa, left_area, mid_start) = if a < k_left.t {
-            (k_left.y, k_left.y * (k_left.t - a), left)
-        } else if let Some(k1) = self.knots.get(left + 1) {
-            let pa = eval_seg(k_left, k1, a);
-            (pa, 0.5 * (pa + k1.y) * (k1.t - a), left + 1)
-        } else {
-            (self.rest_y, 0.0, right)
-        };
-
-        let mut mid_area = 0.0;
-        for i in mid_start..right {
-            if let (Some(k0), Some(k1)) = (self.knots.get(i), self.knots.get(i + 1)) {
-                mid_area += 0.5 * (k0.y + k1.y) * (k1.t - k0.t);
-            }
-        }
-
-        let (pb, right_area) = if right + 1 == len {
-            let k_tail = self.knots.get(right).unwrap_or(Knot { t: b, y: self.rest_y });
-            (k_tail.y, k_tail.y * (b - k_tail.t))
-        } else if let (Some(kr), Some(kr1)) = (self.knots.get(right), self.knots.get(right + 1)) {
-            let pb = eval_seg(kr, kr1, b);
-            (pb, 0.5 * (kr.y + pb) * (b - kr.t))
-        } else {
-            (self.rest_y, 0.0)
-        };
-
-        let place = (left_area + mid_area + right_area) / self.smooth_frames;
-        let speed = (pb - pa) / self.smooth_sec;
-        Step { place, speed }
-    }
+/// Speed of the straight line from `from` to `(t, y)`. 1 is normal speed.
+#[inline]
+fn slope(from: Knot, t: f64, y: f64, rate: u32) -> f64 {
+    let time = t - from.t;
+    if time > 0.0 { (y - from.y) * f64::from(rate) / time } else { 0.0 }
 }
 
 fn clean_wheel(wheel: Wheel) -> Wheel {
@@ -1027,43 +709,21 @@ fn clean_wheel(wheel: Wheel) -> Wheel {
     Wheel { gap, smooth }
 }
 
-fn wheel_params(wheel: Wheel, rate: u32) -> (f64, f64, f64, f64) {
-    let r = f64::from(rate);
-    let gap_frames = wheel.gap * r / 1000.0;
-    let smooth_frames = wheel.smooth * r / 1000.0;
-    let gw_frames = gap_frames + smooth_frames;
-    let smooth_sec = wheel.smooth / 1000.0;
-    (gap_frames, smooth_frames, gw_frames, smooth_sec)
+/// `gap` and `smooth` in output frames.
+fn wheel_params(wheel: Wheel, rate: u32) -> (f64, f64) {
+    let frames = |ms: f64| ms * f64::from(rate) / 1000.0;
+    (frames(wheel.gap), frames(wheel.smooth))
 }
 
-/// Enough knots for the widest possible `gap + smooth` (100 ms) at one report per frame, plus knee knots.
-fn min_knot_cap(rate: u32) -> usize {
-    let max_span_frames = ((2.0 * WHEEL_MAX_MS) * f64::from(rate) / 1000.0).ceil() as usize;
-    max_span_frames.saturating_add(256)
+/// Room for the knots of a window of `ms`, with a report at each frame.
+fn knot_room(rate: u32, ms: f64) -> usize {
+    ((ms * f64::from(rate) / 1000.0).ceil() as usize).saturating_add(256)
 }
 
 #[inline]
 fn clamp_gone(gone: f64) -> f64 {
     let c = gone.clamp(-GONE_MAX, GONE_MAX);
     if c == 0.0 { 0.0 } else { c }
-}
-
-#[inline]
-fn eval_seg(k0: Knot, k1: Knot, u: f64) -> f64 {
-    if k0.y == k1.y {
-        return k0.y;
-    }
-    if u <= k0.t {
-        return k0.y;
-    }
-    if u >= k1.t {
-        return k1.y;
-    }
-    let dt = k1.t - k0.t;
-    if dt <= 0.0 {
-        return k1.y;
-    }
-    k0.y + (k1.y - k0.y) * ((u - k0.t) / dt)
 }
 
 /// Smallest integer output frame `F` such that `(F as f64) - gw >= t_last`.
@@ -1094,6 +754,7 @@ fn compute_rest_frame(t_last: f64, gw: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::soft;
 
     /// Simple deterministic PRNG (SplitMix64) so tests never depend on luck.
     struct Rng(u64);
@@ -1120,12 +781,11 @@ mod tests {
     }
 
     /// Slow, obvious reference implementation: keeps all accepted reports and evaluates the raw path as a plain
-    /// function of time, then averages it directly (both numerically by summing many points and analytically).
+    /// function of time, then averages it with the weight of rule 57: as many small slices, and as a sum over all corners.
     struct SlowRef {
         rate: u32,
         gap_frames: f64,
         smooth_frames: f64,
-        smooth_sec: f64,
         /// Accepted `(at, cumulative_y)` reports in strictly rising `at` order.
         points: Vec<(f64, f64)>,
         last_touch: u64,
@@ -1139,12 +799,11 @@ mod tests {
     impl SlowRef {
         fn new(rate: u32, wheel: Wheel) -> SlowRef {
             let wheel = clean_wheel(wheel);
-            let (gap_frames, smooth_frames, _, smooth_sec) = wheel_params(wheel, rate);
+            let (gap_frames, smooth_frames) = wheel_params(wheel, rate);
             SlowRef {
                 rate,
                 gap_frames,
                 smooth_frames,
-                smooth_sec,
                 points: Vec::new(),
                 last_touch: 0,
                 on: false,
@@ -1242,26 +901,104 @@ mod tests {
             if u <= start { ya } else { ya + (yb - ya) * ((u - start) / (tb - start)) }
         }
 
-        /// Numerical average by adding up `samples` equally spaced points of `raw_at`.
-        fn numeric_step(&self, frame: u64, samples: usize) -> Step {
-            let f = frame as f64;
-            let b = f - self.gap_frames;
+        /// The weighted average of rule 57 as `samples` small slices. Without `smooth`, the path itself.
+        fn sliced_place(&self, frame: u64, samples: usize) -> f64 {
+            let b = frame as f64 - self.gap_frames;
             if self.smooth_frames < MIN_SMOOTH_FRAMES {
-                let place = self.raw_at(b);
-                let eps = 1e-4;
-                let speed = (self.raw_at(b + eps) - self.raw_at(b)) * f64::from(self.rate) / eps;
-                return Step { place, speed };
+                return self.raw_at(b);
             }
-            let a = b - self.smooth_frames;
-            let mut sum = 0.0;
             let n = samples as f64;
+            let (mut sum, mut weights) = (0.0, 0.0);
             for i in 0..samples {
-                let u = a + (i as f64 + 0.5) / n * self.smooth_frames;
-                sum += self.raw_at(u);
+                let x = (i as f64 + 0.5) / n;
+                let weight = 30.0 * x * x * (1.0 - x) * (1.0 - x);
+                sum += weight * self.raw_at(b - x * self.smooth_frames);
+                weights += weight;
             }
-            let place = sum / n;
-            let speed = (self.raw_at(b) - self.raw_at(a)) / self.smooth_sec;
-            Step { place, speed }
+            sum / weights
+        }
+
+        /// The same average, exactly: each corner since the beginning adds its curve.
+        fn corner_step(&self, frame: u64) -> Step {
+            let b = frame as f64 - self.gap_frames;
+            let rate = f64::from(self.rate);
+            let mut step = Step::default();
+            let mut before = (f64::NEG_INFINITY, 0.0);
+            for &(t, y) in &self.points {
+                if y != before.1 {
+                    let start = before.0.max(t - self.gap_frames);
+                    let speed = (y - before.1) * rate / (t - start);
+                    for (corner, change) in [(start, speed), (t, -speed)] {
+                        let bend = slow_bend(b - corner, change, self.smooth_frames);
+                        step.speed += bend.speed;
+                        step.place += bend.place / rate;
+                    }
+                }
+                before = (t, y);
+            }
+            step
+        }
+    }
+
+    /// One change of speed, `age` frames after it began, from the definition in rules 57 and 59.
+    fn slow_bend(age: f64, change: f64, span: f64) -> Step {
+        let x = (age / span).max(0.0);
+        let place = if x < 1.0 { x.powi(4) * (2.5 - 3.0 * x + x * x) } else { x - 0.5 };
+        Step { place: change * span * place, speed: change * soft(x) }
+    }
+
+    #[test]
+    fn bends_are_the_sum_over_all_steps() {
+        let mut rng = Rng(0x2026_1222_0004_5759);
+        // Each kind: how long a step takes, and one step in how many frames. The last one is a report at each frame of a
+        // card at 192 kHz.
+        for (span, one_in, frames) in
+            [(441.0, 40, 40_000u64), (264.6, 3, 8_000), (1.0, 2, 500), (705.6, 1, 6_000), (3072.0, 1, 12_000)]
+        {
+            let mut bends = Bends::new(span, span as usize + 2);
+            let mut all: Vec<(f64, f64)> = Vec::new();
+            let mut first = 0;
+            let mut left = 0;
+            for frame in 0..frames {
+                let now = frame as f64;
+                while let Some(step) = bends.leave(now) {
+                    assert_eq!(step, all[left], "span {span}: steps leave in order, unchanged");
+                    left += 1;
+                }
+                if rng.next_u64().is_multiple_of(one_in) {
+                    let step = (now - if one_in == 1 { 0.0 } else { rng.f64().min(0.9) }, rng.f64() * 8.0 - 4.0);
+                    all.push(step);
+                    bends.add(step.0, step.1);
+                }
+                if frame % 7 != 0 && frames > 1_000 {
+                    continue;
+                }
+                while first < all.len() && now - all[first].0 >= span {
+                    first += 1;
+                }
+                assert_eq!(left, first, "span {span}: a step leaves when it is over");
+                let mut slow = Step::default();
+                for &(t, size) in &all[first..] {
+                    let bend = slow_bend(now - t, size, span);
+                    slow.place += bend.place;
+                    slow.speed += bend.speed;
+                }
+                let got = bends.at(now);
+                assert!((got.speed - slow.speed).abs() < 1e-10, "span {span} frame {frame}: {got:?} != {slow:?}");
+                assert!(
+                    (got.place - slow.place).abs() < 1e-10 * span,
+                    "span {span} frame {frame}: {got:?} != {slow:?}"
+                );
+
+                // On another card, each step is as far on its way as it was.
+                let other = bends.with_span(now, 2.0 * span, 8).at(now);
+                assert!((other.speed - got.speed).abs() < 1e-10);
+                assert!((other.place - 2.0 * got.place).abs() < 1e-10 * span);
+                if frame > span as u64 * 3 && frames > 1_000 && frame % 91 == 0 {
+                    // The room of a queue is fixed, and it was enough.
+                    assert!(bends.steps.len() <= span as usize + 2);
+                }
+            }
         }
     }
 
@@ -1561,22 +1298,19 @@ mod tests {
                     );
                 }
                 if frame % check_stride == 0 {
-                    let ref_step = reference.numeric_step(frame, 128);
-                    // Numerical Riemann sum with 128 midpoints on piecewise-linear functions has O(1/N^2) error at corners.
+                    // Slices have an error of their own at the corners of the path.
+                    let place = reference.sliced_place(frame, 256);
                     let place_tol = if wheel.smooth == 0.0 { 1e-12 } else { 5e-5 };
-                    let speed_tol = if wheel.smooth == 0.0 { 1e-3 } else { 1e-9 };
                     assert!(
-                        (s.place - ref_step.place).abs() <= place_tol,
-                        "case {case} frame {frame} wheel={wheel:?}: place {} vs ref {}",
+                        (s.place - place).abs() <= place_tol,
+                        "case {case} frame {frame} wheel={wheel:?}: place {} vs slices {place}",
                         s.place,
-                        ref_step.place
                     );
                     if wheel.smooth > 0.0 {
+                        let slow = reference.corner_step(frame);
                         assert!(
-                            (s.speed - ref_step.speed).abs() <= speed_tol,
-                            "case {case} frame {frame} wheel={wheel:?}: speed {} vs ref {}",
-                            s.speed,
-                            ref_step.speed
+                            (s.place - slow.place).abs() <= 1e-11 && (s.speed - slow.speed).abs() <= 1e-9,
+                            "case {case} frame {frame} wheel={wheel:?}: {s:?} vs {slow:?}",
                         );
                     }
                 }
@@ -1621,6 +1355,33 @@ mod tests {
     }
 
     #[test]
+    fn a_report_at_each_frame_of_a_fast_card_is_exact() {
+        let mut rng = Rng(0x2026_1222_0192_0001);
+        let rate = 192_000;
+        for wheel in [Wheel::TRACKPAD, Wheel { gap: 0.5, smooth: 50.0 }] {
+            let mut path = Path::new(rate);
+            path.set_wheel(wheel);
+            let mut reference = SlowRef::new(rate, wheel);
+            let mut gone = 0.0;
+            for frame in 0..24_000u64 {
+                if frame < 12_000 {
+                    gone += (rng.f64() - 0.45) * 1e-4;
+                    let hand = Hand { touch: 1, at: frame, gone, on: true };
+                    path.push(hand).unwrap();
+                    reference.push(hand);
+                }
+                let got = path.next();
+                if frame % 199 == 0 {
+                    let slow = reference.corner_step(frame);
+                    assert!((got.place - slow.place).abs() < 1e-10, "frame {frame}: {got:?} vs {slow:?}");
+                    assert!((got.speed - slow.speed).abs() < 1e-8, "frame {frame}: {got:?} vs {slow:?}");
+                }
+            }
+            assert_eq!(path.next(), Step { place: gone, speed: 0.0 });
+        }
+    }
+
+    #[test]
     fn speed_is_continuous_when_smooth_is_positive() {
         let rate = 44_100u32;
         let wheel = Wheel::JOG;
@@ -1637,9 +1398,9 @@ mod tests {
         let mut buf = vec![Step::default(); total];
         path.next_block(&mut buf);
 
-        // Maximum raw speed here is ~0.02 / (80/44100) ~= 11.025; over 1 frame the slope of speed is at most 2 * 11.025 / smooth_frames.
+        // The raw speed goes from 11.025 to -11.025 and back. `soft` is at most 1.875 times as steep as a straight line.
         let smooth_frames = wheel.smooth * f64::from(rate) / 1000.0;
-        let max_delta_speed = 2.0 * 12.0 / smooth_frames;
+        let max_delta_speed = 1.875 * 2.0 * 12.0 / smooth_frames;
         let mut max_seen = 0.0f64;
         for w in buf.windows(2) {
             let ds = (w[1].speed - w[0].speed).abs();
