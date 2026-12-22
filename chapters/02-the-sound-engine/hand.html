@@ -1,0 +1,317 @@
+<figure class="rig hand" aria-label="From the hand to the sound">
+<style>
+.hand{margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.4vw,26px);color:#23292c;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.hand *{box-sizing:border-box}
+.hand .say{margin:0 0 16px;font-size:1.12rem;font-weight:700;line-height:1.4;min-height:2.8em;max-width:46em}
+.hand canvas{display:block;width:100%;background:#23292c;border-radius:8px}
+.hand .path{height:250px}
+.hand .strip{height:104px;touch-action:none;cursor:grab;border:3px solid #2558d6;border-radius:14px;margin-top:12px}
+.hand .strip:active{cursor:grabbing}
+.hand .label{margin:14px 0 6px;font-size:.86rem;line-height:1.45;max-width:none}
+.hand .facts{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:14px 0 0}
+.hand .facts div{display:grid;gap:2px;align-content:start}
+.hand .facts span{font-size:.86rem}
+.hand .facts b{font-size:1.05rem;font-variant-numeric:tabular-nums}
+.hand .panel{display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px 24px;align-items:center;background:#d5d9da;border:1px solid #a9b1b4;border-radius:14px;padding:16px 18px;margin-top:12px}
+.hand button{font:inherit;color:#23292c;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.hand .again{border:3px solid #8b9498;border-radius:99px;background:#eef0f0;font-weight:700;padding:10px 20px;min-height:52px}
+.hand .again[aria-pressed=true]{border-color:#12934c;box-shadow:0 0 0 4px #12934c33}
+.hand .ways{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.hand .ways button{border:2px solid #8b9498;border-radius:14px;background:#eef0f0;padding:8px 12px;font-size:.9rem;line-height:1.3;min-height:52px}
+.hand .ways button[aria-pressed=true]{background:#f3ab17;border-color:#a87200;font-weight:700}
+.hand :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
+@media (max-width:760px){
+  .hand .say{font-size:1.02rem;min-height:4.2em;margin-bottom:12px}
+  .hand .path{height:210px}
+  .hand .panel{grid-template-columns:1fr;padding:14px}
+  .hand .facts{gap:8px}.hand .facts b{font-size:.92rem}
+}
+</style>
+<p class="say" aria-live="polite"></p>
+<canvas class="path" aria-hidden="true"></canvas>
+<canvas class="strip" role="img" aria-label="A record to drag left and right. Without a mouse or a finger, use the button Play this scratch."></canvas>
+<div class="panel">
+  <button class="again" type="button" data-again aria-pressed="false">Play this scratch</button>
+  <div class="ways" role="group" aria-label="What the sound follows">
+    <button type="button" data-average="on" aria-pressed="true">Average on</button>
+    <button type="button" data-average="off" aria-pressed="false">Average off</button>
+  </div>
+</div>
+<p class="label">Up is forwards in the track, down is backwards. Time goes to the right. Each dot is one report of the hand. The amber line is the way of the sound. The strip is the record under your hand. A browser can report less often than a trackpad does to the deck, so the sound waits 28 ms here, and 20 ms there.</p>
+<div class="facts">
+  <div><span>A report every</span><b data-every></b></div>
+  <div><span>The sound follows</span><b data-follows></b></div>
+  <div><span>This makes it later by</span><b data-later></b></div>
+</div>
+<script type="module">
+const rig = document.querySelector('.hand'), $ = (q) => rig.querySelector(q)
+const RATE = 44100, SECOND = 340 // pixels of the record for one second of music
+// A browser tells about a finger every 8 to 17 ms. So the lines need 20 ms here: more than the 12 of the deck.
+const GAP = .02, SMOOTH = .016
+const weight = (x) => 30 * x * x * (1 - x) * (1 - x) // the middle of the time counts most
+
+// The record: eight soft low notes in a row, which repeat.
+const NOTE = .3, NOTES = [196, 220, 261.63, 293.66, 329.63, 293.66, 261.63, 220]
+const record = new Float32Array(Math.round(NOTE * NOTES.length * RATE))
+record.forEach((_, i) => {
+  const t = i / RATE, n = Math.floor(t / NOTE) % NOTES.length, u = t - n * NOTE, wave = 2 * Math.PI * NOTES[n] * u
+  record[i] = Math.sin(Math.PI * Math.min(1, u / NOTE)) ** .6 * (Math.sin(wave) + Math.sin(2 * wave) * .3 + Math.sin(3 * wave) * .1)
+})
+
+// The engine. The browser runs process() for every 128 numbers the sound card needs.
+const engine = `
+const GAP = ${GAP}, SMOOTH = ${SMOOTH}, weight = ${weight}
+const LATE = .024 // the time a report may need from the finger to here
+class Hand extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.offset = Infinity; this.held = false; this.average = true; this.mix = 1; this.points = []; this.y = 0
+    this.window = Float64Array.from({ length: Math.round(SMOOTH * sampleRate) }, (_, i, a) => weight((i + .5) / Math.round(SMOOTH * sampleRate)))
+    const sum = this.window.reduce((a, b) => a + b); this.window.forEach((v, i) => { this.window[i] = v / sum })
+    this.size = this.window.length; this.recent = new Float64Array(this.size * 2); this.k = 0; this.before = [0, 0]
+    this.port.onmessage = ({ data }) => this.hear(data)
+  }
+  hear({ record, average, stamp, y, touch, release, replay }) {
+    if (record) this.record = record
+    if (average !== undefined) this.average = average
+    // How far apart the clocks of the reports and of the sound are: the fastest message says it best. The small step
+    // follows two clocks that drift. During a touch, it stays the same.
+    if (stamp !== undefined && !this.held) this.offset = Math.min(this.offset + 1e-5, currentTime - stamp)
+    if (touch) { this.held = true; this.move(y) }
+    if (y !== undefined) this.report(stamp + this.offset + LATE, y)
+    if (release) this.held = false
+    if (replay) { this.move(replay[0].y); for (const p of replay) this.report(currentTime + .04 + p.t, p.y) }
+  }
+  // Another place on the record. Nothing moves then, so it is silent.
+  move(y) { this.points = [{ t: currentTime, y }]; this.y = y; this.recent.fill(y); this.before = [y, y] }
+  report(t, y) {
+    const now = currentTime, last = this.points[this.points.length - 1]
+    if (t <= now) { this.points = [{ t: now, y: this.y }]; t = now + .008 } // too late: go there in 8 ms
+    else if (t - last.t > GAP) this.points.push({ t: Math.max(last.t, t - GAP), y: last.y }) // still until then
+    this.points.push({ t: Math.max(t, this.points[this.points.length - 1].t + 1e-4), y })
+  }
+  line(t) {
+    const p = this.points
+    while (p.length > 1 && p[1].t <= t) p.shift()
+    return p.length > 1 && t > p[0].t ? p[0].y + (p[1].y - p[0].y) * (t - p[0].t) / (p[1].t - p[0].t) : p[0].y
+  }
+  volume(step) { const v = Math.min(1, Math.abs(step) * sampleRate / .6); return .18 * v * v * v * (10 + v * (6 * v - 15)) }
+  read(seconds) {
+    const r = this.record, L = r.length, p = seconds * ${RATE}, i = Math.floor(p), f = p - i, at = (n) => r[((n % L) + L) % L]
+    const a = at(i - 1), b = at(i), c = at(i + 1), d = at(i + 2)
+    return b + .5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
+  }
+  process(_, [[out]]) {
+    if (!this.record || !this.points.length) return true
+    const { window, size, recent } = this
+    for (let i = 0; i < out.length; i++) {
+      const y = this.y = this.line(currentTime + i / sampleRate)
+      this.k = (this.k + 1) % size; recent[this.k] = recent[this.k + size] = y
+      let smooth = 0
+      for (let n = 0, at = this.k + 1; n < size; n++) smooth += window[n] * recent[at + n]
+      // The volume follows the speed: silent at a standstill, full from 0.6 of normal speed on. Without the average,
+      // the speed jumps at each report, and the volume jumps with it.
+      const loud = this.volume(smooth - this.before[0]), rough = this.volume(y - this.before[1])
+      this.before[0] = smooth; this.before[1] = y
+      this.mix += Math.sign((this.average ? 1 : 0) - this.mix) * Math.min(.003, Math.abs((this.average ? 1 : 0) - this.mix))
+      out[i] = (this.mix * loud && this.mix * loud * this.read(smooth)) + ((1 - this.mix) * rough && (1 - this.mix) * rough * this.read(y))
+    }
+    return true
+  }
+}
+registerProcessor('hand', Hand)`
+
+let ctx = null, node = null, ready = null, failed = false
+const tell = (message) => node?.port.postMessage(message)
+const clock = () => performance.now() / 1000
+async function sound() {
+  // Without this, an iPhone with its silent switch on plays nothing.
+  if (navigator.audioSession) navigator.audioSession.type = 'playback'
+  ctx ??= new (window.AudioContext || window.webkitAudioContext)()
+  const awake = ctx.state === 'running' ? null : ctx.resume()
+  ready ??= (async () => {
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([engine], { type: 'text/javascript' })))
+    node = new AudioWorkletNode(ctx, 'hand', { numberOfInputs: 0, outputChannelCount: [1] })
+    node.connect(ctx.destination); tell({ record, average: state.average })
+  })()
+  await ready; await awake
+}
+
+// A scratch to begin with: two strokes forwards and back, reported as a finger on a phone would be.
+function example() {
+  const list = []
+  for (let t = 0; t < 1.05; t += 1 / 60) {
+    const s = Math.min(1, t / .96), y = .5 + .17 * Math.sin(2 * Math.PI * 2 * s - Math.PI / 2) * Math.sin(Math.PI * s)
+    list.push({ t, y: Math.round(y * SECOND * 2) / SECOND / 2 })
+  }
+  return list
+}
+const state = { average: true, played: false, off: false, on: false, dragged: false }
+let scratch = example(), live = null, playing = null, place = scratch[0].y
+
+// The straight lines through the reports, and their average, for the drawing.
+function corners(reports) {
+  const points = []
+  for (const p of reports) {
+    const last = points[points.length - 1]
+    if (last && p.t - last.t > GAP + .001) points.push({ t: p.t - GAP, y: last.y })
+    points.push(p)
+  }
+  return points
+}
+function line(points, t) {
+  if (t <= points[0].t) return points[0].y
+  for (let i = points.length - 1; i >= 0; i--) if (points[i].t <= t) {
+    const a = points[i], b = points[i + 1]
+    return b ? a.y + (b.y - a.y) * (t - a.t) / (b.t - a.t) : a.y
+  }
+}
+function average(points, t) {
+  let y = 0
+  for (let n = 0; n < 16; n++) y += weight((n + .5) / 16) / 16 * line(points, t - SMOOTH + SMOOTH * (n + .5) / 16)
+  return y / WEIGHT
+}
+const WEIGHT = Array.from({ length: 16 }, (_, n) => weight((n + .5) / 16) / 16).reduce((a, b) => a + b)
+
+const width = () => Math.min(.34, Math.max(.2, $('.path').clientWidth * .00042)) // seconds in the drawing
+// After a scratch, the drawing stays on the moment when the hand turned fastest.
+function sharpest(points) {
+  let best = 0, at = points[0].t
+  for (let t = points[0].t + .03; t < points[points.length - 1].t - .03; t += .008) {
+    const bend = Math.abs(line(points, t + .03) - 2 * line(points, t) + line(points, t - .03))
+    if (bend > best) { best = bend; at = t }
+  }
+  return at - width() * .42
+}
+let frozen = sharpest(corners(scratch))
+
+function paint(canvas) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, r = devicePixelRatio || 1, g = canvas.getContext('2d')
+  if (canvas.width !== Math.round(w * r) || canvas.height !== Math.round(h * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r) }
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); g.font = '12px B612, sans-serif'
+  return [g, w, h]
+}
+let middle = .5, tall = .2
+function drawPath() {
+  const [g, w, h] = paint($('.path')), span = width(), from = live ? clock() - live.from - span : frozen
+  const points = corners(live?.list ?? scratch), end = live ? from + span : Infinity
+  const seen = Array.from({ length: 41 }, (_, i) => line(points, from + span * i / 40)), low = Math.min(...seen), high = Math.max(...seen)
+  const ease = live ? .2 : 1
+  middle += ((low + high) / 2 - middle) * ease; tall += (Math.max(.05, high - low) - tall) * ease
+  const x = (t) => (t - from) / span * w, y = (v) => h / 2 + 4 - (v - middle) / tall * (h - 64)
+  const stroke = (f, colour, thick, shift) => {
+    g.strokeStyle = colour; g.lineWidth = thick; g.lineJoin = 'round'; g.beginPath()
+    for (let px = 0; px <= w; px += 1.5) { const t = from + px / w * span; if (t < end) g.lineTo(px, y(f(points, t - shift))) }
+    g.stroke()
+  }
+  const { average: on } = state, delay = GAP + SMOOTH / 2
+  stroke(line, on ? '#7ea2ff99' : '#7ea2ff66', 1.5, 0)
+  if (on) stroke(average, '#f3ab17', 3.5, GAP); else stroke(line, '#f3ab17', 3, GAP)
+  for (const p of live?.list ?? scratch) {
+    const px = x(p.t); if (px < -9 || px > w + 9) continue
+    if (!on) { g.strokeStyle = '#ff5a4f'; g.lineWidth = 2; g.beginPath(); g.arc(px + GAP / span * w, y(p.y), 6.5, 0, 7); g.stroke() }
+    g.fillStyle = '#7ea2ff'; g.beginPath(); g.arc(px, y(p.y), 4, 0, 7); g.fill()
+  }
+  // The delay, from the hand to the sound, at the turn.
+  if (!live) {
+    const at = from + span * .42, top = y(line(points, at)) < h / 2, py = top ? 26 : h - 16, a = x(at), b = x(at + (on ? delay : GAP))
+    g.fillStyle = '#fff'; g.fillRect(a, py - 1, b - a, 2); g.fillRect(a - 1, py - 6, 2, 12); g.fillRect(b - 1, py - 6, 2, 12)
+    g.fillText(`${Math.round((on ? delay : GAP) * 1000)} ms later`, b + 8, py + 4)
+  }
+  g.fillStyle = '#7ea2ff'; g.fillText('hand', 10, 18); g.fillStyle = '#f3ab17'; g.fillText('sound', 46, 18)
+  if (!on) { g.fillStyle = '#ff5a4f'; g.fillText('corners', 90, 18) }
+}
+const HOP = 256, peaks = Float32Array.from({ length: Math.ceil(record.length / HOP) }, (_, k) => record.subarray(k * HOP, k * HOP + HOP).reduce((a, v) => Math.max(a, Math.abs(v)), 0))
+function drawStrip() {
+  const [g, w, h] = paint($('.strip'))
+  g.fillStyle = '#7ea2ff'
+  for (let px = 0; px < w; px += 2) {
+    const k = Math.floor((place + (px - w / 2) / SECOND) * RATE / HOP), v = peaks[((k % peaks.length) + peaks.length) % peaks.length]
+    g.fillRect(px, h / 2 - v * h * .32, 1.6, Math.max(1, v * h * .64))
+  }
+  g.fillStyle = '#fff'; g.fillRect(w / 2 - 1, 0, 3, h)
+  if (!live && !playing) { g.font = '700 14px B612, sans-serif'; g.textAlign = 'center'; g.fillStyle = '#23292ccc'; g.fillRect(w / 2 - 92, h - 30, 184, 24); g.fillStyle = '#fff'; g.fillText('◀  drag here  ▶', w / 2, h - 13); g.textAlign = 'left' }
+}
+
+function advice() {
+  if (failed) return 'This browser can’t play the sound. The drawing still works.'
+  if (live) return state.average ? 'The sound follows the average of your last few milliseconds.' : 'The sound follows the straight lines. Each report makes a corner.'
+  if (!state.played) return 'This is a scratch of two strokes. Press “Play this scratch”.'
+  if (state.average && !state.off) return 'The amber line has no corners, so you hear only the notes. Press “Average off”, and play it again.'
+  if (!state.average && !state.on) return 'Same hand. Now the speed and the volume jump at every report, and each jump is a small click.'
+  if (!state.dragged) return 'Now make your own scratch: drag the record.'
+  return state.average ? 'Your scratch, without corners. Play it with the average off, or drag again.' : 'Your scratch, with a corner at every report. Play it with the average on, or drag again.'
+}
+const text = (el, s) => { if (el.textContent !== s) el.textContent = s }
+function show() {
+  const list = live?.list ?? scratch, gaps = list.slice(1).map((p, i) => p.t - list[i].t).sort((a, b) => a - b)
+  text($('.say'), advice())
+  if (gaps.length > 3) text($('[data-every]'), `${(gaps[gaps.length >> 1] * 1000).toFixed(0)} ms`)
+  text($('[data-follows]'), state.average ? 'the average' : 'the lines')
+  text($('[data-later]'), `${Math.round((GAP + (state.average ? SMOOTH / 2 : 0)) * 1000)} ms`)
+  text($('[data-again]'), playing ? 'Playing' : 'Play this scratch'); $('[data-again]').setAttribute('aria-pressed', !!playing)
+  for (const b of rig.querySelectorAll('[data-average]')) b.setAttribute('aria-pressed', (b.dataset.average === 'on') === state.average)
+}
+function draw() { drawPath(); drawStrip() }
+let saidAt = 0
+function frame(ms) {
+  if (ctx?.state === 'running' && !live) tell({ stamp: clock() })
+  if (playing) {
+    const t = clock() - playing.from
+    place = line(playing.points, Math.max(0, t))
+    if (t > playing.points[playing.points.length - 1].t + .15) { playing = null; show() }
+    drawStrip()
+  }
+  if (live) { draw(); if (ms - saidAt > 200) { saidAt = ms; show() } }
+  requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+
+async function again() {
+  if (live) return
+  try { await sound() } catch { failed = true; return show() }
+  window.dispatchEvent(new CustomEvent('blind-start', { detail: rig }))
+  const first = scratch[0].t, replay = scratch.map((p) => ({ t: p.t - first, y: p.y }))
+  tell({ replay }); playing = { from: clock() + .06, points: corners(replay) }
+  state.played = true; if (state.average) state.on = state.off; else state.off = true
+  show()
+}
+$('[data-again]').onclick = again
+for (const b of rig.querySelectorAll('[data-average]')) b.onclick = () => {
+  state.average = b.dataset.average === 'on'; tell({ average: state.average }); show(); draw()
+  if (state.played && !playing) again()
+}
+
+const strip = $('.strip')
+let grip = null
+strip.onpointerdown = (e) => {
+  if (grip !== null) return
+  grip = e.pointerId; strip.setPointerCapture(e.pointerId); playing = null
+  const stamp = e.timeStamp / 1000
+  live = { from: stamp, x: e.clientX, y: place, list: [{ t: 0, y: place }] }
+  if (ctx?.state === 'running') window.dispatchEvent(new CustomEvent('blind-start', { detail: rig }))
+  tell({ touch: true, stamp, y: place }); show()
+}
+strip.onpointermove = (e) => {
+  if (e.pointerId !== grip) return
+  const stamp = e.timeStamp / 1000, t = stamp - live.from
+  // The record goes with the finger: to the left, a later part of the track comes under the white line.
+  place = live.y - (e.clientX - live.x) / SECOND
+  if (t <= live.list[live.list.length - 1].t) return
+  live.list.push({ t, y: place }); if (live.list.length > 900) live.list.shift()
+  tell({ stamp, y: place })
+}
+strip.onpointerup = strip.onpointercancel = (e) => {
+  if (e.pointerId !== grip) return
+  grip = null; tell({ release: true })
+  if (live.list.length > 8) { scratch = live.list.slice(-240); state.dragged = true; frozen = sharpest(corners(scratch)) }
+  live = null; show(); draw()
+  if (ctx && ctx.state !== 'running') ctx.resume()
+}
+window.addEventListener('blind-start', (e) => { if (e.detail !== rig && playing) { playing = null; tell({ replay: [{ t: 0, y: place }] }); show() } })
+document.addEventListener('visibilitychange', () => { if (ctx) document.hidden ? ctx.suspend() : ctx.resume() })
+new ResizeObserver(draw).observe($('.path'))
+document.fonts?.ready.then(draw)
+show()
+</script>
+</figure>

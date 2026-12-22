@@ -185,6 +185,26 @@ How does the deck change the speed without changing the notes, and why is the fi
 
 TRY: step 3
 
+### Step 4: the hand on the wheel
+
+How can a finger that reports its place only every 10 ms make a smooth sound? The deck doesn't run after the last report. It follows an average of the last few milliseconds, a short time later.
+
+**The wheel sends places, and never a speed.** Each report says how far the hand has gone since it touched the wheel, and when. That is a total. If one report is lost, the next one puts everything right, so no error can add up.
+
+**Straight lines have corners.** Between two reports, nobody knows where the hand was. The simplest guess is a straight line. But at each report the line turns, so the speed jumps, and the volume of the deck jumps with it. You hear each jump as a small click, about a hundred times per second.
+
+**An average has no corners.** So the sound follows the average of the last 16 ms of those lines. The middle of that time counts most, and that matters. When every moment counted the same, a scratch still clicked at -46 dB. Now it is about -100 dB, calculated on a low note.
+
+![The reports of a hand, the straight lines between them, and the average that the sound follows](hand.svg)
+
+**The price is a delay.** On a trackpad, the sound comes 20 ms after the hand, on top of the delay of every press. On a wheel that reports every 1 ms, it will be less than 5 ms. The delay is the same for a slow hand and a fast one, so your hand can learn it.
+
+**A hand that stands still is silent.** The volume follows the speed. Below 0.6 of the normal speed the sound gets softer, and at a standstill there is none. So it is also silent for an instant each time your hand turns around.
+
+**A hand can let go while it moves.** If the track stopped at once, that would be one more corner. So it comes to rest over 20 ms, and a deck that was playing goes on from there at its own speed. If your hand stops first and then lets go, the track stays exactly where you left it.
+
+TRY: step 4
+
 ## This chapter is finished when
 
 You play for 30 minutes from the keyboard with no glitch. The engine counts every late block, and the count must be zero.
