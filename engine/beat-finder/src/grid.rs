@@ -27,7 +27,11 @@ pub struct Hit {
 
 impl Starts {
     pub fn of(sound: &Loudness) -> Starts {
-        let held = hold(&sound.drums, HOLD);
+        Starts::of_list(&sound.drums)
+    }
+
+    pub fn of_list(list: &[f32]) -> Starts {
+        let held = hold(list, HOLD);
         let rise = (0..held.len()).map(|i| (held[(i + RISE).min(held.len() - 1)] - held[i]).max(0.0)).collect();
         Starts { held, rise }
     }

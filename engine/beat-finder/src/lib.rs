@@ -31,48 +31,80 @@ pub struct Found {
 }
 
 pub fn find(track: &Track) -> Option<Found> {
-    look(track).0
+    let sound = Loudness::of(track);
+    let starts = Starts::of(&sound);
+    let total = starts.total();
+    let mut best: Option<Fit> = None;
+    for bpm in tempo::likely(&sound, SLOWEST, 2.0 * SLOWEST, 8) {
+        let gap = 60.0 / bpm * sound.rate;
+        for first in starts.places(gap) {
+            let fit = Fit::of(&starts, gap, first, total);
+            if fit.as_ref().map_or(0.0, |f| f.score) > best.as_ref().map_or(0.0, |f| f.score) {
+                best = fit;
+            }
+        }
+    }
+    let fit = best?;
+    Some(Found {
+        bpm: 60.0 / fit.line.gap * sound.rate,
+        first: fit.line.first / sound.rate,
+        sure: fit.on.len() as f64 / fit.near.len().max(1) as f64,
+    })
 }
 
 #[doc(hidden)]
 pub fn look(track: &Track) -> (Option<Found>, String) {
+    (find(track), String::new())
+}
+
+#[doc(hidden)]
+pub fn variants(track: &Track) -> Vec<(Found, Vec<f64>)> {
     let sound = Loudness::of(track);
     let starts = Starts::of(&sound);
+    let high: Vec<f32> = sound.full.iter().zip(&sound.drums).map(|(f, d)| (f * f - d * d).max(0.0).sqrt()).collect();
+    let highs = Starts::of_list(&high);
+    let lows = Starts::of_list(&sound.low);
+    let fulls = Starts::of_list(&sound.full);
     let total = starts.total();
-    let mut all: Vec<(Fit, f64)> = Vec::new();
+    let mut all = Vec::new();
     for bpm in tempo::likely(&sound, SLOWEST, 2.0 * SLOWEST, 8) {
         let gap = 60.0 / bpm * sound.rate;
         for first in starts.places(gap) {
-            if let Some(fit) = Fit::of(&starts, gap, first, total) {
-                all.push((fit, bpm));
-            }
+            let Some(fit) = Fit::of(&starts, gap, first, total) else { continue };
+            let sum = |s: &Starts, p: i32| {
+                fit.on
+                    .iter()
+                    .map(|(n, _)| f64::from(s.near(fit.line.at(*n), 6.0).map_or(0.0, |h| h.strength)).powi(p))
+                    .sum::<f64>()
+            };
+            let full = fit.score / (fit.on.iter().map(|(_, h)| f64::from(h.strength)).sum::<f64>() / total);
+            let both = fit
+                .on
+                .iter()
+                .map(|(n, h)| {
+                    f64::from(highs.near(fit.line.at(*n), 6.0).map_or(0.0, |h| h.strength) * h.strength).sqrt()
+                })
+                .sum::<f64>();
+            let d1 = sum(&starts, 1);
+            let d2 = sum(&starts, 2);
+            let v = vec![
+                full * d1,
+                full * d2,
+                full.sqrt() * d1,
+                full.sqrt() * d2,
+                d1,
+                d2,
+                full.sqrt() * sum(&lows, 1),
+                full.sqrt() * sum(&fulls, 1),
+                full.sqrt() * sum(&fulls, 2),
+                full.sqrt() * both,
+                full.sqrt() * (d1 + sum(&highs, 1)),
+                full.sqrt() * (d1 + 2.0 * both),
+                fit.on.len() as f64 / fit.near.len() as f64,
+            ];
+            let found = Found { bpm: 60.0 / fit.line.gap * sound.rate, first: fit.line.first / sound.rate, sure: full };
+            all.push((found, v));
         }
     }
-    all.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
-    let mut text = String::new();
-    for (fit, _) in all.iter().take(3) {
-        let parts = 8;
-        let last = fit.near.last().map_or(1, |x| x.0 + 1);
-        let part: Vec<String> = (0..parts)
-            .map(|p| {
-                let of = |l: &[(usize, grid::Hit)]| l.iter().filter(|x| x.0 * parts / last == p).count();
-                format!("{:.0}", 100.0 * of(&fit.on) as f64 / of(&fit.near).max(1) as f64)
-            })
-            .collect();
-        text += &format!(
-            " | {:.3} {:.0}ms s{:.2} on{}/{} {}",
-            60.0 / fit.line.gap * sound.rate,
-            fit.line.first,
-            fit.score,
-            fit.on.len(),
-            fit.near.len(),
-            part.join(",")
-        );
-    }
-    let found = all.first().map(|(fit, _)| Found {
-        bpm: 60.0 / fit.line.gap * sound.rate,
-        first: fit.line.first / sound.rate,
-        sure: fit.on.len() as f64 / fit.near.len().max(1) as f64,
-    });
-    (found, text)
+    all
 }
