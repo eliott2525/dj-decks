@@ -48,7 +48,7 @@ impl Default for Wheel {
 }
 
 /// How long the deck's own speed takes to get to 0 when the hand comes, in milliseconds (rule 59).
-pub const TOUCH_MS: f64 = 20.0;
+pub const TOUCH_MS: f64 = 10.0;
 
 /// How long the deck's own speed takes to get back to the tempo when the hand goes, in milliseconds (rule 59).
 pub const RELEASE_MS: f64 = TOUCH_MS;
