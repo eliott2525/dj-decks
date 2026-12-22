@@ -54,7 +54,7 @@ pub const TOUCH_MS: f64 = 20.0;
 pub const RELEASE_MS: f64 = TOUCH_MS;
 
 /// Under the hand, the volume is full from this speed on. 1 is normal speed (rule 61).
-pub const HAND_SLOW: f64 = 0.3;
+pub const HAND_SLOW: f64 = 0.6;
 
 /// Up to this speed the filter keeps every false note out, and the volume is full (rules 61 and 62).
 pub const HAND_FAST: f64 = 8.0;
@@ -64,14 +64,15 @@ pub const HAND_SILENT: f64 = 16.0;
 
 /// The volume under the hand at a speed, forwards or backwards. 1 is normal speed (rule 61).
 ///
-/// 0 at a standstill, 1 between [`HAND_SLOW`] and [`HAND_FAST`], and 0 again from [`HAND_SILENT`] on. The slope is 0 at
-/// both ends of the rise and of the fall, so a hand that turns round doesn't click.
+/// 0 at a standstill, 1 between [`HAND_SLOW`] and [`HAND_FAST`], and 0 again from [`HAND_SILENT`] on. The slope and its
+/// rate of change are 0 at both ends of the rise and of the fall, so a hand that turns round or trembles doesn't click.
+/// A record gets quieter as it turns slower too.
 #[inline]
 pub fn hand_volume(speed: f64) -> f64 {
     let speed = speed.abs();
     let soft = |t: f64| {
         let t = t.clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        t * t * t * (10.0 + t * (6.0 * t - 15.0))
     };
     if speed <= HAND_FAST {
         soft(speed / HAND_SLOW)

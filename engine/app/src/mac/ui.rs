@@ -32,11 +32,11 @@ const DETAIL_WINDOW_SECS: f64 = WheelMode::DETAIL_WINDOW_SECS;
 /// Target redraw interval (~60 Hz) with vsync disabled.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
-/// Switch to `true` once `deck-core` implements tempo and key lock (rules 40 to 54).
-const SMOKE_CHECK_TEMPO: bool = false;
+/// The checks of the tempo and key lock (rules 40 to 54).
+const SMOKE_CHECK_TEMPO: bool = true;
 
-/// Switch to `true` once `deck-core` implements scratching (rules 55 to 70).
-const SMOKE_CHECK_SCRATCH: bool = false;
+/// The checks of the hand on the wheel (rules 55 to 70).
+const SMOKE_CHECK_SCRATCH: bool = true;
 
 /// Hard watchdog limit for `--smoke` so CI never hangs.
 const SMOKE_TIMEOUT: Duration = if SMOKE_CHECK_TEMPO { Duration::from_secs(26) } else { Duration::from_secs(18) };
