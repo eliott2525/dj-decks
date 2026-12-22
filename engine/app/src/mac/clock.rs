@@ -3,7 +3,7 @@
 use deck_app::helpers::clamp_event_timestamp;
 use deck_live::Nanos;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEventType};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -59,7 +59,79 @@ pub fn mouse_event_nanos(is_down: bool, fallback_now: Nanos) -> Nanos {
     current_event_nanos(expected, fallback_now)
 }
 
+/// Reads the current AppKit mouse drag event's timestamp (`NSEvent.timestamp`, on `mach_absolute_time`),
+/// matching the exact clock used for presses.
+pub fn mouse_drag_event_nanos(fallback_now: Nanos) -> Nanos {
+    current_event_nanos_any(&[NSEventType::LeftMouseDragged, NSEventType::MouseMoved], fallback_now)
+}
+
+/// Disables macOS mouse coalescing so every drag sample reaches the hand on the wheel.
+/// Returns `(was_enabled_before, is_enabled_after)`.
+pub fn disable_mouse_coalescing() -> (bool, bool) {
+    if MainThreadMarker::new().is_some() {
+        let before = NSEvent::isMouseCoalescingEnabled();
+        NSEvent::setMouseCoalescingEnabled(false);
+        let after = NSEvent::isMouseCoalescingEnabled();
+        (before, after)
+    } else {
+        (false, false)
+    }
+}
+
+/// Sets macOS mouse coalescing explicitly (used only by `--probe-mouse` to compare on vs off).
+pub fn set_mouse_coalescing(enabled: bool) -> bool {
+    if MainThreadMarker::new().is_some() {
+        NSEvent::setMouseCoalescingEnabled(enabled);
+        NSEvent::isMouseCoalescingEnabled()
+    } else {
+        false
+    }
+}
+
+/// Posts a burst of synthetic `LeftMouseDragged` `NSEvent`s into our own window's AppKit queue,
+/// spaced by `step_ns` with fractional `dx` steps, to test AppKit coalescing, `NSEvent.timestamp`
+/// preservation, and sub-point precision through winit.
+pub fn post_synthetic_drag_burst(
+    start_x: f64,
+    y_window: f64,
+    dx: f64,
+    count: usize,
+    base_ns: Nanos,
+    step_ns: Nanos,
+) -> Option<usize> {
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    let win = app.keyWindow().or_else(|| app.mainWindow()).or_else(|| app.windows().firstObject())?;
+    let window_number = win.windowNumber();
+    let mut loc = win.frame().origin;
+    let mut posted = 0usize;
+    for i in 0..count {
+        loc.x = start_x + (i as f64) * dx;
+        loc.y = y_window;
+        let ts = (base_ns.saturating_add(step_ns.saturating_mul(i as u64))) as f64 / 1_000_000_000.0;
+        if let Some(ev) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::LeftMouseDragged,
+            loc,
+            NSEventModifierFlags::empty(),
+            ts,
+            window_number,
+            None,
+            i as isize + 1,
+            1,
+            1.0,
+        ) {
+            app.postEvent_atStart(&ev, false);
+            posted += 1;
+        }
+    }
+    Some(posted)
+}
+
 fn current_event_nanos(expected: NSEventType, fallback_now: Nanos) -> Nanos {
+    current_event_nanos_any(&[expected], fallback_now)
+}
+
+fn current_event_nanos_any(expected: &[NSEventType], fallback_now: Nanos) -> Nanos {
     let Some(mtm) = MainThreadMarker::new() else {
         return fallback_now;
     };
@@ -67,7 +139,7 @@ fn current_event_nanos(expected: NSEventType, fallback_now: Nanos) -> Nanos {
     let Some(event) = app.currentEvent() else {
         return fallback_now;
     };
-    if event.r#type() != expected {
+    if !expected.contains(&event.r#type()) {
         return fallback_now;
     }
     let secs = event.timestamp();

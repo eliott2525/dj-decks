@@ -43,6 +43,8 @@ pub enum Key {
     TempoUpBig,
     /// Tempo down by 1.0% (Shift + Down).
     TempoDownBig,
+    /// Switch wheel drag feel (Waveform 1:1 vs fixed CDJ turn).
+    W,
 }
 
 impl Key {
@@ -63,7 +65,50 @@ pub fn loop_out_or_exit(report: &Report) -> Press {
     if report.status.looping.is_some() { Press::LoopExit } else { Press::LoopOut }
 }
 
-/// Which keys are down, quantize, key lock, and tempo in whole tenths of a percent.
+/// How dragging on the large waveform turns pointer movement into seconds of music.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WheelMode {
+    /// The drawing moves 1:1 under the finger: dragging across the 8-second window moves 8 seconds.
+    #[default]
+    Waveform,
+    /// Fixed CDJ wheel feel: one full turn (1.8 seconds of music) is 400 points.
+    FixedCdj,
+}
+
+impl WheelMode {
+    /// Seconds of music in one full turn of a CDJ wheel.
+    pub const CDJ_TURN_SECS: f64 = 1.8;
+
+    /// Logical points for one full turn in [`WheelMode::FixedCdj`].
+    pub const CDJ_TURN_POINTS: f64 = 400.0;
+
+    /// Seconds of music visible across the large detail waveform.
+    pub const DETAIL_WINDOW_SECS: f64 = 8.0;
+
+    pub fn toggle(self) -> Self {
+        match self {
+            WheelMode::Waveform => WheelMode::FixedCdj,
+            WheelMode::FixedCdj => WheelMode::Waveform,
+        }
+    }
+
+    /// Seconds of music moved per logical point of horizontal drag.
+    pub fn seconds_per_point(self, waveform_width: f64) -> f64 {
+        match self {
+            WheelMode::Waveform => Self::DETAIL_WINDOW_SECS / waveform_width.max(1.0),
+            WheelMode::FixedCdj => Self::CDJ_TURN_SECS / Self::CDJ_TURN_POINTS,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WheelMode::Waveform => "Waveform 1:1",
+            WheelMode::FixedCdj => "CDJ fixed",
+        }
+    }
+}
+
+/// Which keys are down, quantize, key lock, wheel drag mode, and tempo in whole tenths of a percent.
 #[derive(Debug, Default)]
 pub struct Buttons {
     space_down: bool,
@@ -73,8 +118,10 @@ pub struct Buttons {
     o_down: bool,
     k_down: bool,
     r_down: bool,
+    w_down: bool,
     quantize: bool,
     key_lock: bool,
+    wheel_mode: WheelMode,
     tempo_tenths: i32,
 }
 
@@ -148,6 +195,14 @@ impl Buttons {
             Key::TempoDown => Some(self.step_tempo(-TEMPO_STEP_SMALL)),
             Key::TempoUpBig => Some(self.step_tempo(TEMPO_STEP_BIG)),
             Key::TempoDownBig => Some(self.step_tempo(-TEMPO_STEP_BIG)),
+            Key::W => {
+                if self.w_down {
+                    return None;
+                }
+                self.w_down = true;
+                self.wheel_mode = self.wheel_mode.toggle();
+                None
+            }
         }
     }
 
@@ -186,6 +241,10 @@ impl Buttons {
                 self.r_down = false;
                 None
             }
+            Key::W => {
+                self.w_down = false;
+                None
+            }
             Key::TempoUp | Key::TempoDown | Key::TempoUpBig | Key::TempoDownBig => None,
         }
     }
@@ -199,6 +258,7 @@ impl Buttons {
         self.o_down = false;
         self.k_down = false;
         self.r_down = false;
+        self.w_down = false;
         if self.c_down {
             self.c_down = false;
             Some(Press::CueUp)
@@ -249,6 +309,17 @@ impl Buttons {
     pub fn reset_tempo(&mut self) -> Press {
         self.tempo_tenths = 0;
         Press::Tempo(0.0)
+    }
+
+    /// Current waveform drag feel.
+    pub fn wheel_mode(&self) -> WheelMode {
+        self.wheel_mode
+    }
+
+    /// Switches between 1:1 waveform drag and fixed CDJ turn feel.
+    pub fn toggle_wheel_mode(&mut self) -> WheelMode {
+        self.wheel_mode = self.wheel_mode.toggle();
+        self.wheel_mode
     }
 }
 

@@ -1,7 +1,7 @@
 use deck_app::beats_file::{BeatsFile, parse, path_for, write};
-use deck_app::buttons::{Buttons, Key, MAX_TEMPO_TENTHS, loop_out_or_exit, tenths_to_tempo};
+use deck_app::buttons::{Buttons, Key, MAX_TEMPO_TENTHS, WheelMode, loop_out_or_exit, tenths_to_tempo};
 use deck_app::helpers::{
-    DeckInput, MouseTarget, OverloadLog, Timeline, effective_bpm_at, format_loop_info, format_tempo_info,
+    DeckInput, MouseTarget, OverloadLog, Timeline, WheelDrag, effective_bpm_at, format_loop_info, format_tempo_info,
     format_tempo_percent, loop_length_beats,
 };
 use deck_app::shape::{COLUMN, Shape};
@@ -533,4 +533,57 @@ fn effective_bpm_and_tempo_formatting_survive_steady_live_missing_and_frozen_bea
     assert!(KEY_LOCK_STRETCH.is_none());
     let deck = make_engine(48_000);
     assert_eq!(deck.status().state, State::Empty);
+}
+
+#[test]
+fn wheel_drag_keeps_fractional_points_supports_both_modes_and_releases_once() {
+    let mut drag = WheelDrag::new();
+    assert!(!drag.is_active());
+    assert!(drag.move_to(100.0).is_none());
+    assert!(drag.release().is_none());
+
+    // Waveform 1:1 mode on an 800-point wide detail waveform (8.0 s -> 0.01 s/pt).
+    // Dragging left by 12.25 points moves forward by +0.1225 s so the drawing stays under the finger.
+    let s0 = drag.start(400.0, 800.0, WheelMode::Waveform);
+    assert_eq!((s0.touch, s0.gone, s0.on), (1, 0.0, true));
+    let s1 = drag.move_to(387.75).unwrap();
+    assert_eq!(s1.touch, 1);
+    assert!(s1.on);
+    assert!((s1.gone - 0.1225).abs() < 1e-12, "got {}", s1.gone);
+
+    // Dragging right by 50.5 points from anchor pulls backwards by -0.505 s.
+    let s2 = drag.move_to(450.5).unwrap();
+    assert!((s2.gone + 0.505).abs() < 1e-12, "got {}", s2.gone);
+
+    // Release carries the last total and fires only once (a second release after focus loss/leave does nothing).
+    let rel = drag.release().unwrap();
+    assert_eq!(rel.touch, 1);
+    assert!(!rel.on);
+    assert!((rel.gone + 0.505).abs() < 1e-12);
+    assert!(drag.release().is_none());
+    assert!(drag.move_to(500.0).is_none());
+
+    // Fixed CDJ mode: 400 points = 1.8 s of music, regardless of waveform width.
+    let t0 = drag.start(500.0, 1200.0, WheelMode::FixedCdj);
+    assert_eq!(t0.touch, 2);
+    let t1 = drag.move_to(100.0).unwrap(); // -400 points -> +1.8 s
+    assert!((t1.gone - 1.8).abs() < 1e-12, "got {}", t1.gone);
+    let t_rel = drag.release().unwrap();
+    assert_eq!(t_rel.touch, 2);
+    assert!(!t_rel.on);
+    assert!((t_rel.gone - 1.8).abs() < 1e-12);
+
+    // Key W and on-screen Wheel button stay in sync without repeating.
+    let mut input = DeckInput::<u32>::new();
+    let rep = Report::default();
+    assert_eq!(input.wheel_mode(), WheelMode::Waveform);
+    let (consumed, press) = input.handle_key_with_report(13, Some(Key::W), true, false, true, &rep);
+    assert!(consumed && press.is_none());
+    assert_eq!(input.wheel_mode(), WheelMode::FixedCdj);
+    // OS repeat on W does not flip it back.
+    let _ = input.handle_key_with_report(13, Some(Key::W), true, true, true, &rep);
+    assert_eq!(input.wheel_mode(), WheelMode::FixedCdj);
+    let _ = input.handle_key_with_report(13, Some(Key::W), false, false, true, &rep);
+    assert!(input.handle_left_mouse_with_report(true, Some(MouseTarget::WheelMode), &rep).is_none());
+    assert_eq!(input.wheel_mode(), WheelMode::Waveform);
 }

@@ -124,22 +124,28 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
                 self.controller.borrow_mut().set_scale_factor(*scale_factor as f32);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self.controller.borrow().scale_factor().max(0.1);
-                self.scale_factor = f64::from(scale);
-                let logical = position.to_logical::<f32>(self.scale_factor);
-                self.controller.borrow_mut().set_cursor_pos(Some((logical.x, logical.y)));
+                let scale = f64::from(self.controller.borrow().scale_factor().max(0.1));
+                self.scale_factor = scale;
+                // Keep full `f64` fractional points so fine trackpad movements reach the wheel unrounded.
+                let logical = (position.x / scale, position.y / scale);
+                let now = clock::now_nanos();
+                let when = clock::mouse_drag_event_nanos(now);
+                self.controller.borrow_mut().handle_cursor_moved(logical, when);
             }
             WindowEvent::CursorLeft { .. } => {
-                self.controller.borrow_mut().set_cursor_pos(None);
+                self.controller.borrow_mut().handle_cursor_left(clock::now_nanos());
             }
             WindowEvent::Focused(false) => {
                 self.controller.borrow_mut().handle_focus_lost(clock::now_nanos());
+            }
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                self.controller.borrow_mut().handle_window_close(clock::now_nanos());
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let now = clock::now_nanos();
                 let is_down = *state == ElementState::Pressed;
                 let when = clock::mouse_event_nanos(is_down, now);
-                // Send Play, Cue, and Quantize on the way down (and Cue release on the way up) without waiting for draw.
+                // Send transport buttons and waveform touch on the way down (and Cue/hand release on the way up).
                 self.controller.borrow_mut().handle_left_mouse_at_cursor(is_down, when);
             }
             WindowEvent::KeyboardInput { event: key_event, is_synthetic, .. } => {
@@ -200,7 +206,7 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
     }
 }
 
-/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C, Q, I, O, K, R, Up and Down.
+/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C, Q, I, O, K, R, W, Up and Down.
 fn map_deck_key(event: &KeyEvent, shift: bool) -> Option<Key> {
     match &event.logical_key {
         WinitKey::Named(NamedKey::Space) => Some(Key::Space),
@@ -212,6 +218,7 @@ fn map_deck_key(event: &KeyEvent, shift: bool) -> Option<Key> {
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("o") => Some(Key::O),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("k") => Some(Key::K),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("r") => Some(Key::R),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("w") => Some(Key::W),
         _ => None,
     }
 }
