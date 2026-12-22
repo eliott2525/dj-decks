@@ -635,6 +635,14 @@ impl Reference {
             self.note(Event::PressAfterWayBack);
             place = self.straight(&path, heard) - offset as f64;
         }
+        if let Some(path) = going.path.map(|index| &self.paths[index])
+            && let Some((offset, at)) = going.lap.cancelled
+            && (path.full..at).contains(&heard)
+            && offset < self.offset_at(path, heard)
+        {
+            // Rule 29 says so of every later press, but the deck never went back.
+            self.doubt("heard after a jump, and a new loop has cancelled the way back");
+        }
         if self.has(Planted::PauseInNewestLap)
             && let Some(path) = going.path.map(|index| &self.paths[index])
             && heard >= path.full

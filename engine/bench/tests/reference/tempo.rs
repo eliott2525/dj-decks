@@ -211,8 +211,9 @@ impl Reference {
             }
             Voice::Stretched => {
                 self.note(Event::MoveStretched);
-                // Rule 52: a move while the machine gets ready changes nothing about when the sound is on its line.
-                self.unknown_for(self.ms(TEMPO_MS + SURPRISE_MS), How::Loosely);
+                // Rule 52: after a move while the machine gets ready, the sound is on its line once the blend is over.
+                let blend = self.ready_at.saturating_sub(self.frame);
+                self.unknown_for(self.ms(TEMPO_MS + SURPRISE_MS).max(blend), How::Loosely);
             }
         }
     }

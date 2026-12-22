@@ -111,6 +111,8 @@ pub struct Lap {
     pub number: u64,
     /// Rule 29: the offset to go back to, and the loop that was left.
     pub back: Option<(u64, Looping)>,
+    /// The offset of a way back that a new loop cancelled, and when.
+    pub cancelled: Option<(u64, u64)>,
 }
 
 /// The start that Loop in marked: the whole frame, and the place with its fraction (rule 28).
@@ -332,7 +334,7 @@ impl Reference {
     }
 
     /// Rule 32: the offset of the lap that gives the position at output frame `n`.
-    fn offset_at(&self, path: &Path, n: u64) -> u64 {
+    pub(super) fn offset_at(&self, path: &Path, n: u64) -> u64 {
         self.blend_at(path, n).map_or(0, |blend| self.offset_in(path, blend, n))
     }
 
@@ -687,7 +689,8 @@ impl Reference {
         if let Some(going) = &mut self.going {
             // Rule 30: lap 0 is what plays now. An Exit that still had to go back is forgotten.
             let base = going.lap.offset;
-            going.lap = Lap { offset: base, base, number: 0, back: None };
+            let cancelled = going.lap.back.map(|back| (back.0, now)).or(going.lap.cancelled);
+            going.lap = Lap { offset: base, base, number: 0, back: None, cancelled };
             let straight = going.path.map(|index| self.straight(&self.paths[index], now));
             if straight.is_some_and(|place| place - base as f64 >= mark.start as f64 + length) {
                 self.note(Event::LateOut);
