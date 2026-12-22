@@ -12,6 +12,55 @@ Every test sound is a formula, so we can write it **directly at the new tempo**:
 
 `--exam SEED` uses the same measures and limits on other sounds: other notes, keys, bass lines, kicks, drum patterns, voices, tempos and loops. The whole number after it chooses all of them, so a seed that nobody has used gives sounds that nobody has heard. With `--only NAME` it takes about a minute. A mix may keep the length of its drums or not, and the nearer one counts. The scores of two seeds differ a bit, so compare candidates on the same seed. An exam score is not on the same scale as the fixed set.
 
+## The second exam
+
+`cargo run --release -p deck-bench --example key_lock_exam -- --seed N` (add `--only NAME`, `--small`, `--skip-time`, `--at-most N`, `--cases NAME` or `--check`)
+
+It asks what the first exam doesn't hear. A seed chooses all songs, tempos and sounds, and each perfect version is drawn directly at the new tempo, also while the tempo moves. The limits, and why a DJ hears what is above them, are in `second/lines.rs`.
+
+| Part | Counts | What it plays | What it measures |
+|---|---|---|---|
+| Drums close together | 18% | 2 or 3 hits, 5 to 40 ms apart | Each attack: is it there, when, how loud |
+| Rolls | 10% | 16ths up to 64ths over a held bass or pad | The same, and the pitch and level of the note |
+| Notes under drums | 18% | A bass and chords that change under kicks and hats at random places, some notes with a kick | Pitch after 100 ms and before, how soon a bass is in tune, level |
+| Voice | 10% | A note that slides and trembles, with breath and S, alone and in a mix | Pitch and level against the known slide, each S, the breath |
+| Left and right | 7% | Notes on one side, wide notes, drums on one side | What leaks, turns or gets louder on one side |
+| Loud mixes | 11% | A full mix, limited | Highest peak, loudness of each beat, distance to perfect |
+| Tempo that moves | 7% | A beat with bass and chords, while the tempo goes slowly up and down | Attacks and notes |
+| Kicks in a dense mix | 12% | Kick, bass, wide chords and hats, limited hard, once in stereo and once in mono | How far each kick rises above the 20 ms before it at 60 to 120 and 120 to 300 Hz, and its level, also below 60 Hz. Too loud is as wrong as too soft |
+| Time and memory | 7% | | The slowest block of 64 and 256 frames at 44.1, 48, 96 and 192 kHz, and bytes |
+
+A score is 0 when every line is within its limit, and 100 when every line is as bad as it can get. Tempos up to 8% count three times as much as those up to 16%.
+
+**Is the exam right?** Perfect versions with other phases, other noise and other drum tails pass every line on all seeds that we worked with, but not on every new one: see the last point of the result. So do six changes that nobody hears, such as kicks that are 0.8 ms late. Each of the 40 planted faults fails on its own line. `--check` shows this for any seed, and `stretch_second_exam` tests it.
+
+**Where to be careful:** a bass under a kick is known only by its overtones, so its pitch is less sure there. A wave that jumps at a drum counts as a wrong pitch for as long as the jump is in view. A song drawn from formulas is thinner than a real track.
+
+### Result, 22 December 2026
+
+Three seeds that nobody had used: 9205, 6167 and 7011. Our machine is the one with the repaired kicks. Lower is better, and each number is the mean of the three seeds.
+
+| Part | Own | Bungee | Signalsmith | No key lock |
+|---|---|---|---|---|
+| Drums close together | 1.0 | 2.5 | 0.5 | 0.0 |
+| Rolls | **1.6** | 37.0 | 18.7 | 25.0 |
+| Notes under drums | **36.8** | 42.9 | 82.8 | 82.5 |
+| Voice | 0.0 | 0.0 | 0.0 | 56.9 |
+| Left and right | 0.0 | 0.0 | 0.0 | 0.0 |
+| Loud mixes | 24.2 | 27.0 | **21.5** | 7.0 |
+| Tempo that moves | **3.4** | 6.6 | 21.8 | 20.7 |
+| Kicks in a dense mix | 2.9 | **0.0** | **0.0** | 0.0 |
+| Time and memory | **10.8** | 26.5 | 33.0 | 0.0 |
+| **All together** | **11.0** | 17.2 | 23.0 | 25.3 |
+| Each seed | 11.2, 11.8, 10.0 | 17.9, 16.7, 16.9 | 22.5, 23.5, 23.1 | 25.5, 25.4, 24.9 |
+
+- **Our machine keeps its place.** It leads on each seed, by 4.9 to 6.9 points. Rolls and time make most of that lead. Without these two parts it is 0.4 to 2.9 points.
+- **Bungee is better** at kicks in a dense mix, and at the pitch of notes on 96 and 192 kHz cards. There, our machine bends a bass even without drums: 1 of 10 notes is 37 cents off or more, and with Bungee 1 of 10 is 3 to 5 cents off or more. At 44.1 and 48 kHz ours is the better one.
+- **Bungee is also faster** on normal cards: 12% of a block of 64 frames against 17%. On fast cards it needs up to 221%, and ours 21%.
+- **Signalsmith is a bit better** in loud mixes, and equal to ours with drums that come close together.
+- **No machine passes** the pitch of notes under drums, or the highest peak: 3 to 5 dB above the track.
+- **One line is weak.** On seed 6167 a perfect sound broke the limit for one single kick in a dense mix (6.9 dB, limit 5). So don't judge a machine by that line alone. Without the whole part, our machine still leads by 6.1 to 8.3 points.
+
 ## The lines
 
 | Line | What the ear hears | Source |
