@@ -209,7 +209,7 @@ mod tests {
 
     /// The way of so many points to the left, in seconds.
     fn turn(points: f64) -> f64 {
-        points * 1.8 / 400.0
+        points * (1.8 / 400.0)
     }
 
     fn nudged(reports: &[FingerReport]) -> f64 {
