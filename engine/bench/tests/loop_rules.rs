@@ -11,7 +11,7 @@
 //! # Where the rules can be read in two ways
 //!
 //! These tests and the reference deck take the reading that is best for a DJ. The spec now says the first and the third
-//! in its own words:
+//! in its own words, and most of the others:
 //!
 //! - **Rules 33 and 34, the end of a loop whose length has a fraction.** It is the first track frame of the next lap,
 //!   `start + O(1)`, and not `start + length`. If not, a loop of 7000.25 frames has one paused place, the frame 7000, that
@@ -44,12 +44,22 @@
 //! - **Rule 28, 10 ms.** They are counted in the time of the file, without rounding.
 //! - **Rule 31, a jump that is past, with another one near.** Only the jump to the next lap can make a blend shorter. When
 //!   Loop out comes laps late, the blend lasts `B` frames, also when the lap it lands in is nearly over.
-//! - **Rule 31, the way back after a late Exit.** It has no jump to end at, so it always lasts `B` frames.
+//! - **Rule 31, the way back after a late Exit.** When it begins after the blend, it has no jump to end at, so it lasts
+//!   `B` frames.
+//! - **Rule 31, a late blend just before the end of the track.** The decoded part ends there too, so the blend ends with
+//!   it. If not, the old lap would stop in the middle of the blend, and click in a file that ends loudly.
+//! - **Rule 28, one frame after the end of the track.** It is counted from the start as a whole frame plus the length.
+//! - **Rules 28 and 33, Loop out on a deck at the very end, when the loop ends one frame later.** The deck goes to the
+//!   start of the loop. If not, it would stand at the end with a loop on, and Play would do nothing.
+//! - **Rule 37, sound that comes back during the blend of a jump that is in time.** The new lap sounds alone, also before
+//!   its first frame. The old lap alone would have to stop hard at the jump.
+//! - **Rules 31 and 37, a blend that lost its old lap.** The next one still waits for its last frame, because the laps go
+//!   on at the same moments.
 
 mod reference;
 
 use deck_bench::run::{Recording, Script};
-use deck_core::{CHUNK, LOOP_SHORT_MS, Press, State};
+use deck_core::{CHUNK, Press, State};
 use reference::tools::*;
 
 on_both_decks! {
@@ -65,14 +75,21 @@ on_both_decks! {
     rule_28_with_quantize_a_loop_is_never_shorter_than_one_beat,
     rule_28_a_beat_on_the_very_end_of_the_track_counts,
     rule_28_a_beat_past_the_end_of_the_track_does_not_count,
-    rule_28_the_end_is_never_after_the_track,
+    rule_28_without_room_for_a_whole_beat_nothing_happens,
+    rule_28_a_loop_that_ends_up_to_one_frame_after_the_track_keeps_its_length,
+    rule_28_loop_out_at_the_very_end_of_the_track_goes_back_to_the_start,
     rule_28_less_than_10_ms_is_no_loop_and_keeps_the_start,
     rule_28_loop_out_works_on_a_paused_deck_without_a_sound,
     rule_28_loop_out_at_the_end_with_cue_held_does_not_wake_play,
     rule_29_exit_plays_on_past_the_end_without_a_jump,
     rule_29_exit_forgets_the_start,
     rule_29_exit_just_before_the_blend_stops_the_jump,
-    rule_29_exit_during_the_blend_goes_back_to_the_lap_that_was_heard,
+    rule_29_exit_during_the_blend_turns_it_back,
+    rule_29_exit_during_a_late_blend_turns_it_back_or_stays,
+    rule_29_exit_during_a_blend_waits_when_an_earlier_lap_was_heard,
+    rule_29_a_stop_multiplies_a_way_back,
+    rule_29_a_new_loop_waits_for_the_end_of_a_way_back,
+    rule_29_the_track_can_end_during_a_way_back,
     rule_29_exit_after_the_blend_goes_back_to_the_lap_that_was_heard,
     rule_29_exit_heard_in_the_new_lap_stays_in_it,
     rule_29_exit_goes_back_by_several_short_laps,
@@ -89,6 +106,8 @@ on_both_decks! {
     rule_31_a_loop_out_many_laps_late_takes_the_last_lap_that_has_begun,
     rule_31_a_blend_that_begins_late_still_ends_at_the_jump_if_that_is_5_ms_away,
     rule_31_a_play_just_before_the_end_blends_for_what_is_left,
+    rule_31_a_late_blend_ends_where_the_decoded_part_ends,
+    rule_31_a_late_blend_ends_with_the_track,
     rule_31_a_blend_waits_until_the_one_before_it_is_over,
     rule_32_the_position_goes_to_the_start_at_the_jump,
     rule_32_after_a_late_loop_out_the_position_is_in_the_new_lap_at_once,
@@ -99,6 +118,7 @@ on_both_decks! {
     rule_33_a_pause_on_the_first_frame_of_the_next_lap_is_at_the_start,
     rule_34_cue_goes_to_the_start_and_keeps_the_loop,
     rule_34_a_cue_point_on_the_beat_that_ends_the_loop_turns_it_off,
+    rule_34_a_cue_point_one_frame_before_the_end_turns_the_loop_off,
     rule_34_a_cue_point_after_the_end_turns_the_loop_off,
     rule_34_a_cue_point_before_the_start_plays_into_the_loop,
     rule_35_a_start_multiplies_both_laps,
@@ -108,7 +128,10 @@ on_both_decks! {
     rule_36_before_the_first_frame_a_blend_is_silent,
     rule_37_a_loop_only_needs_its_own_part_decoded,
     rule_37_laps_go_on_while_the_sound_is_away,
+    rule_37_a_loop_out_in_a_hole_brings_the_sound_back_once,
+    rule_37_sound_that_comes_back_during_a_blend_is_the_new_lap_alone,
     rule_37_a_loop_past_the_real_end_ends_there,
+    rule_37_a_loop_up_to_one_frame_past_the_real_end_keeps_its_length,
     rule_37_a_loop_with_less_than_10_ms_left_is_off,
     rule_37_a_paused_deck_past_the_real_end_goes_back_into_the_loop,
     rule_37_a_start_past_the_real_end_is_forgotten,
@@ -290,13 +313,76 @@ fn rule_28_a_beat_past_the_end_of_the_track_does_not_count(make: Make) {
     loop_is(&play(make, &script), 19_089, 10_000, 9000.0);
 }
 
-fn rule_28_the_end_is_never_after_the_track(make: Make) {
-    // One beat is 5000 frames, and only 4000 are left.
-    let script = playing(18_000, 20_000, &[5000.0, 10_000.0, 15_000.0])
-        .press(16_088, Press::LoopIn)
-        .press(16_088, Press::Quantize(true))
-        .press(16_588, Press::LoopOut);
-    loop_is(&play(make, &script), 16_589, 16_000, 4000.0);
+fn rule_28_without_room_for_a_whole_beat_nothing_happens(make: Make) {
+    // The length of the track, the last beat, where In is pressed, whether In is quantized, the start, and the loop.
+    for (track, beat, mark, quantized, start, length) in [
+        (20_000, 15_000.0, 15_000, false, 15_000, Some(5000.0)),
+        // One frame after the end of the track, and one frame more.
+        (20_000, 15_000.0, 15_001, false, 15_001, Some(5000.0)),
+        (20_000, 15_000.0, 15_002, false, 15_002, None),
+        (20_000, 15_000.0, 16_000, false, 16_000, None),
+        // The start is rounded up to 15,001, so the loop would end at 20,001.75.
+        (20_001, 15_000.75, 15_100, true, 15_001, Some(5000.75)),
+        (20_000, 15_000.75, 15_100, true, 15_001, None),
+    ] {
+        let script = playing(19_000, track, &[5000.0, 10_000.0, beat])
+            .press(0, Press::Quantize(quantized))
+            .press(mark + S, Press::LoopIn)
+            .press(mark + S, Press::Quantize(true))
+            .press(mark + S + 500, Press::LoopOut)
+            .press(18_000, Press::Quantize(false))
+            .press(18_088, Press::LoopOut);
+        let played = play(make, &script);
+        let out = mark + S + 501;
+        if let Some(length) = length {
+            loop_is(&played, out, start, length);
+            continue;
+        }
+        no_loop(&played, out, Some(start));
+        plays_exactly(&played.sound, S, &places(track), 0, 18_000);
+        // The start is still there for the next Loop out.
+        loop_is(&played, 18_089, start, 18_000.0 - if quantized { beat } else { start as f64 });
+    }
+}
+
+fn rule_28_a_loop_that_ends_up_to_one_frame_after_the_track_keeps_its_length(make: Make) {
+    let track = places(20_000);
+    // From the beat at 10,000.6 to the one on the very end. The start is rounded up, so the loop ends at 20,000.4.
+    let script = playing(45_000, 20_000, &[5000.0, 10_000.6, 20_000.0])
+        .press(0, Press::Quantize(true))
+        .press(10_188, Press::LoopIn)
+        .press(17_000, Press::LoopOut);
+    let played = play(make, &script);
+    loop_is(&played, 17_001, 10_001, 9999.4);
+    laps_are(&played.sound, 10_089, &track, 10_001, &[9999, 19_999, 29_998], blend_frames(R, 9999.4));
+
+    // One whole frame after the end: the last frame of each lap is silent, and the deck doesn't pause there.
+    let script = playing(38_000, 20_000, &[5000.0, 10_000.0, 15_000.0])
+        .press(15_089, Press::LoopIn)
+        .press(15_089, Press::Quantize(true))
+        .press(15_589, Press::LoopOut);
+    let played = play(make, &script);
+    laps_are(&played.sound, 15_089, &track, 15_001, &[5000, 10_000, 15_000], blend_frames(R, 5000.0));
+    for (n, place) in [(20_087, 19_999.0), (20_088, 20_000.0), (20_089, 15_001.0)] {
+        stands(&played, n, State::Playing, place);
+    }
+}
+
+fn rule_28_loop_out_at_the_very_end_of_the_track_goes_back_to_the_start(make: Make) {
+    // The track has ended at output frame 20,088. The loop ends with it, or one frame later.
+    for start in [15_000, 15_001] {
+        let script = playing(26_000, 20_000, &[5000.0, 10_000.0, 15_000.0])
+            .press(start + S, Press::LoopIn)
+            .press(start + S, Press::Quantize(true))
+            .press(20_200, Press::LoopOut)
+            .press(20_300, Press::Play);
+        let played = play(make, &script);
+        stands(&played, 20_200, State::Paused, 20_000.0);
+        stands(&played, 20_201, State::Paused, start as f64);
+        loop_is(&played, 20_201, start, 5000.0);
+        silent(&played.sound, 20_088, 20_300);
+        laps_are(&played.sound, 20_388, &places(20_000), start, &[5000], blend_frames(R, 5000.0));
+    }
 }
 
 fn rule_28_less_than_10_ms_is_no_loop_and_keeps_the_start(make: Make) {
@@ -373,15 +459,128 @@ fn rule_29_exit_just_before_the_blend_stops_the_jump(make: Make) {
     plays_exactly(&played.sound, jump - LENGTH, &places(60_000), START, LENGTH + 9000);
 }
 
-fn rule_29_exit_during_the_blend_goes_back_to_the_lap_that_was_heard(make: Make) {
+/// The track frames of both laps when the blend of the usual loop begins.
+fn both_laps(frames: u64) -> (i64, i64) {
+    ((END - frames) as i64, START as i64 - frames as i64)
+}
+
+fn rule_29_exit_during_the_blend_turns_it_back(make: Make) {
+    let track = places(60_000);
     let (script, jump, frames) = usual_loop(LENGTH + 10_000);
-    let at = jump - frames / 2;
-    let played = play(make, &script.press_heard(at, at - 300, Press::LoopExit));
-    let (sound, track) = (&played.sound, places(60_000));
-    // The jump that has begun is finished first. Then the end of the loop comes back where it would be.
-    blends(sound, jump - frames, frames, &track, END - frames, START as i64 - frames as i64);
-    blends(sound, jump, frames, &track, START, END as i64);
-    plays_exactly(sound, jump + frames, &track, END + frames, 6000);
+    let begin = jump - frames;
+    // The first frame of the blend, its middle, and the last places where 5 ms are left, or less.
+    for left in [frames - 1, frames / 2, short() + 1, short(), short() - 1, 1] {
+        let at = jump - left;
+        for wait in [0, 300] {
+            let played = play(make, &script.clone().press_heard(at, at - wait, Press::LoopExit));
+            let sound = &played.sound;
+            plays_exactly(sound, jump - LENGTH, &track, START, LENGTH - frames);
+            let until = turns_back(sound, (begin, frames), at, &track, both_laps(frames), |_| 1.0);
+            // With 5 ms left, the first frame after the loop is whole.
+            assert_eq!(until, if left >= short() { jump } else { at + short() });
+            plays_exactly(sound, until, &track, END + until - jump, 6000);
+            for n in begin..jump + 2000 {
+                stands(&played, n, State::Playing, (END + n - jump) as f64);
+            }
+        }
+    }
+}
+
+fn rule_29_exit_during_a_late_blend_turns_it_back_or_stays(make: Make) {
+    // Out takes effect 60 ms after the end, and the blend begins there, from 32,646 to 12,646.
+    let track = places(60_000);
+    let frames = blend_frames(R, LENGTH as f64);
+    let late = playing(45_000, 60_000, &[]).press(10_088, Press::LoopIn).press_heard(32_734, 30_088, Press::LoopOut);
+    for after in [1, frames / 2, frames - 1] {
+        let at = 32_734 + after;
+        // Heard before the jump, in lap 0.
+        let sound = play(make, &late.clone().press_heard(at, 32_733, Press::LoopExit)).sound;
+        let until = turns_back(&sound, (32_734, frames), at, &track, (32_646, 12_646), |_| 1.0);
+        plays_exactly(&sound, until, &track, until - S, 6000);
+        // Heard in lap 1, so the blend goes on.
+        let sound = play(make, &late.clone().press(at, Press::LoopExit)).sound;
+        blends(&sound, 32_734, frames, &track, 32_646, 12_646);
+        plays_exactly(&sound, 32_734 + frames, &track, 12_646 + frames, 6000);
+    }
+}
+
+/// Laps of 1000 frames from 10,000 on. In the middle of the blend from lap 1 to lap 2, an Exit that was heard in lap 0.
+/// Returns the output frames where lap 0 begins and where the Exit takes effect, and the length of a blend.
+fn exit_two_laps_late(more: u64) -> (Script, u64, u64, u64) {
+    let frames = blend_frames(R, 1000.0);
+    let (script, zero) = loop_playing(10_000, 11_000, load(R, &places(60_000)), more);
+    let at = zero + 2000 - frames / 2;
+    (script.press_heard(at, zero + 900, Press::LoopExit), zero, at, frames)
+}
+
+fn rule_29_exit_during_a_blend_waits_when_an_earlier_lap_was_heard(make: Make) {
+    let track = places(60_000);
+    let (script, zero, _, frames) = exit_two_laps_late(12_000);
+    let sound = play(make, &script).sound;
+    // The blend to lap 2 is finished first. Lap 0 would be at 12,000 then.
+    blends(&sound, zero + 2000 - frames, frames, &track, 11_000 - frames, 10_000 - frames as i64);
+    blends(&sound, zero + 2000, frames, &track, 10_000, 12_000);
+    plays_exactly(&sound, zero + 2000 + frames, &track, 12_000 + frames, 6000);
+}
+
+fn rule_29_a_stop_multiplies_a_way_back(make: Make) {
+    let track = places(60_000);
+    let (script, jump, frames) = usual_loop(LENGTH + 5000);
+    // At the same frame as the Exit, later, and when the way back runs past the jump.
+    for (left, after) in [(frames / 2, 0), (frames / 2, 100), (short(), 50), (1, 100)] {
+        let (at, stop) = (jump - left, jump - left + after);
+        let script = script.clone().press(at, Press::LoopExit).press(stop, Press::Play);
+        let played = play(make, &script);
+        let volume = |n: u64| if n < stop { 1.0 } else { down(n - stop, F) };
+        let begin = jump - frames;
+        let until = turns_back(&played.sound, (begin, frames), at, &track, both_laps(frames), volume);
+        for n in until..(stop + F).max(until) {
+            close(played.sound[n as usize], times(track[(END + n - jump) as usize], volume(n)), 1e-6, n);
+        }
+        silent(&played.sound, until.max(stop + F), jump + 4000);
+        stands(&played, stop + 1, State::Paused, (END + stop - jump) as f64);
+    }
+}
+
+fn rule_29_a_new_loop_waits_for_the_end_of_a_way_back(make: Make) {
+    // During the way back, a new loop is set from 21,000 to 28,000. The lap that comes back is past that already.
+    let track = places(60_000);
+    let (script, jump, frames) = usual_loop(LENGTH + 12_000);
+    for left in [frames / 2, 100] {
+        let at = jump - left;
+        let script = script
+            .clone()
+            .press(at, Press::LoopExit)
+            .press_heard(at + 10, jump - 9000, Press::LoopIn)
+            .press_heard(at + 20, jump - 2000, Press::LoopOut);
+        let played = play(make, &script);
+        loop_is(&played, at + 21, 21_000, 7000.0);
+        let until = turns_back(&played.sound, (jump - frames, frames), at, &track, both_laps(frames), |_| 1.0);
+        let place = END + until - jump;
+        blends(&played.sound, until, frames, &track, place, place as i64 - 7000);
+        plays_exactly(&played.sound, until + frames, &track, place - 7000 + frames, 35_000 - place - 2 * frames);
+    }
+}
+
+fn rule_29_the_track_can_end_during_a_way_back(make: Make) {
+    // The loop ends with the track, at output frame 5088.
+    let track = places(5000);
+    let frames = blend_frames(R, 4000.0);
+    for left in [frames / 2, short(), short() - 1, 1] {
+        let at = 5088 - left;
+        let script = playing(9000, 5000, &[1000.0, 5000.0])
+            .press(0, Press::Quantize(true))
+            .press(1088, Press::LoopIn)
+            .press(3000, Press::LoopOut)
+            .press(at, Press::LoopExit);
+        let played = play(make, &script);
+        stands(&played, 5087, State::Playing, 4999.0);
+        stands(&played, 5088, State::Paused, 5000.0);
+        // The lap that played falls to its end, also after that.
+        let laps = (5000 - frames as i64, 1000 - frames as i64);
+        let until = turns_back(&played.sound, (5088 - frames, frames), at, &track, laps, |_| 1.0);
+        silent(&played.sound, until, 9000);
+    }
 }
 
 fn rule_29_exit_after_the_blend_goes_back_to_the_lap_that_was_heard(make: Make) {
@@ -461,22 +660,19 @@ fn rule_29_a_way_back_begins_before_a_pause_at_the_same_frame(make: Make) {
 }
 
 fn rule_29_a_new_loop_cancels_a_way_back_that_has_not_begun(make: Make) {
-    // Lap 1 begins at 4088, with a blend because Out came at that frame. The new loop is from 2912 to 3912.
-    let track = places(20_000);
-    let script = playing(10_000, 20_000, &[])
-        .press(88, Press::LoopIn)
-        .press(4088, Press::LoopOut)
-        .press_heard(4100, 4000, Press::LoopExit)
-        .press_heard(4101, 3000, Press::LoopIn)
-        .press_heard(4102, 4000, Press::LoopOut);
+    // The new loop is set in lap 1, from 10,100 to 10,600, before the blend to lap 2 is over.
+    let track = places(60_000);
+    let (script, zero, at, first) = exit_two_laps_late(5000);
+    let script =
+        script.press_heard(at + 1, zero + 1100, Press::LoopIn).press_heard(at + 2, zero + 1600, Press::LoopOut);
     let played = play(make, &script);
-    loop_is(&played, 4103, 2912, 1000.0);
-    let (first, second) = (blend_frames(R, 4000.0), blend_frames(R, 1000.0));
-    blends(&played.sound, 4088, first, &track, 4000, 0);
-    // Lap 1 goes on, into the new loop, and reaches its end at output frame 8000.
-    plays_exactly(&played.sound, 4088 + first, &track, first, 3912 - first - second);
-    blends(&played.sound, 8000 - second, second, &track, 3912 - second, 2912 - second as i64);
-    plays_exactly(&played.sound, 8000, &track, 2912, 1000 - second);
+    loop_is(&played, at + 3, 10_100, 500.0);
+    let second = blend_frames(R, 500.0);
+    blends(&played.sound, zero + 2000 - first, first, &track, 11_000 - first, 10_000 - first as i64);
+    // Lap 2 goes on, into the new loop, and reaches its end 600 frames after its own start.
+    plays_exactly(&played.sound, zero + 2000, &track, 10_000, 600 - second);
+    blends(&played.sound, zero + 2600 - second, second, &track, 10_600 - second, 10_100 - second as i64);
+    plays_exactly(&played.sound, zero + 2600, &track, 10_100, 500 - second);
 }
 
 fn rule_30_every_lap_begins_on_the_start_and_the_fraction_is_carried(make: Make) {
@@ -548,11 +744,6 @@ fn rule_31_a_loop_out_many_laps_late_takes_the_last_lap_that_has_begun(make: Mak
     plays_exactly(&sound, 34_088, &track, START, 3000);
 }
 
-/// The shortest blend, in output frames.
-fn short() -> u64 {
-    (LOOP_SHORT_MS * f64::from(R) / 1000.0).floor() as u64
-}
-
 fn rule_31_a_blend_that_begins_late_still_ends_at_the_jump_if_that_is_5_ms_away(make: Make) {
     // Out is pressed early, `left` frames before the jump.
     let track = places(60_000);
@@ -588,6 +779,58 @@ fn rule_31_a_play_just_before_the_end_blends_for_what_is_left(make: Make) {
             up(begin + k - again, S)
         });
         plays_exactly(&sound, begin + lasts, &track, START, 5000);
+    }
+}
+
+/// A loop from 2000 to 12,000. Out takes effect when the lap that plays is `left` frames before the end of the first
+/// [`CHUNK`]. Returns that output frame too.
+fn out_before_the_chunk_ends(left: u64) -> (Script, u64) {
+    let at = CHUNK as u64 + S - left;
+    let script = Script::new(at + 5000).press(0, Press::Play).press(2088, Press::LoopIn);
+    (script.press_heard(at, 12_088, Press::LoopOut), at)
+}
+
+fn rule_31_a_late_blend_ends_where_the_decoded_part_ends(make: Make) {
+    let track = places(60_000);
+    let frames = blend_frames(R, 10_000.0);
+    let over = CHUNK as u64 + S;
+    for left in [frames + 1, frames, frames - 1, 1000, F + 1, F, F - 1, short(), short() - 1, 1] {
+        let (script, at) = out_before_the_chunk_ends(left);
+        let played = play_fed(make, &track, &[], &[(0, CHUNK)], false, script);
+        let sound = &played.sound;
+        // Rule 24: with less than 10 ms left, the sound was falling already. That fall is finished first.
+        let falling = left < F;
+        let volume = |n: u64| if falling && n + F >= over { down(n + F - over, F) } else { 1.0 };
+        let lasts = if left >= short() { left.min(frames) } else { frames };
+        for (i, [old, new]) in (0..left.min(frames)).zip(deck_core::blend(lasts as usize)) {
+            let (n, place) = (at + i, at + i - S);
+            let old = times(track[place as usize], f64::from(old) * volume(n));
+            let new = times(track[place as usize - 10_000], f64::from(new) * volume(n));
+            close(sound[n as usize], plus(old, new), 3e-6, n);
+        }
+        // Then the new lap is alone. After a fall it rises, and no frame is missing.
+        let alone = at + left.min(frames);
+        for k in 0..S {
+            let n = alone + k;
+            let share = if falling { up(k, S) } else { 1.0 };
+            close(sound[n as usize], times(track[(n - S) as usize - 10_000], share), 1e-6, n);
+        }
+        plays_exactly(sound, alone + S, &track, alone - 10_000, 2000);
+        assert_eq!(before(&played, at + 5000).missing, 0);
+    }
+}
+
+fn rule_31_a_late_blend_ends_with_the_track(make: Make) {
+    let track = places(CHUNK);
+    let frames = blend_frames(R, 10_000.0);
+    for left in [frames + 1, 1000, short(), short() - 1] {
+        let (script, at) = out_before_the_chunk_ends(left);
+        let mut whole = Script::new(script.frames).press(0, load(R, &track));
+        whole.presses.extend(script.presses);
+        let sound = play(make, &whole).sound;
+        let lasts = if left >= short() { left.min(frames) } else { frames };
+        blends(&sound, at, lasts, &track, at - S, (at - S) as i64 - 10_000);
+        plays_exactly(&sound, at + lasts, &track, at + lasts - S - 10_000, 2000);
     }
 }
 
@@ -719,6 +962,23 @@ fn rule_34_cue_goes_to_the_start_and_keeps_the_loop(make: Make) {
     loop_is(&played, released + 1, START, LENGTH as f64);
 }
 
+fn rule_34_a_cue_point_one_frame_before_the_end_turns_the_loop_off(make: Make) {
+    for (left, stays) in [(1, false), (2, true), (3, true)] {
+        // Paused that near to the end. Cue takes the place as the cue point.
+        let (script, jump, _) = usual_loop(LENGTH + 3000);
+        let script = script.press_heard(jump + 300, jump - left, Press::Play).press(jump + 1000, Press::CueDown);
+        let played = play(make, &script);
+        loop_is(&played, jump + 1000, START, LENGTH as f64);
+        cue_is(&played, jump + 1001, END - left);
+        stands(&played, jump + 1001, State::Paused, (END - left) as f64);
+        if stays {
+            loop_is(&played, jump + 1001, START, LENGTH as f64);
+        } else {
+            no_loop(&played, jump + 1001, None);
+        }
+    }
+}
+
 fn rule_34_a_cue_point_after_the_end_turns_the_loop_off(make: Make) {
     // The cue point goes to 40,000 between In and Out. Out takes the beat at 30,000.
     let script = playing(50_000, 60_000, &[10_000.0, 30_000.0, 60_000.0])
@@ -759,20 +1019,23 @@ fn rule_34_a_cue_point_before_the_start_plays_into_the_loop(make: Make) {
 }
 
 fn rule_34_a_cue_point_on_the_beat_that_ends_the_loop_turns_it_off(make: Make) {
-    // The last beat is rounded to 15,001. The start is rounded up too, so start plus length is 15,001.25.
-    let track = load_with_beats(R, &places(30_000), &[8000.7, 15_000.95, 22_000.0]);
-    let script = Script::new(20_000)
-        .press(0, track)
-        .press(0, Press::Play)
-        .press(0, Press::Quantize(true))
-        .press(8088, Press::LoopIn)
-        .press(14_000, Press::LoopOut)
-        .press(14_088, Press::Play)
-        .press(16_000, Press::CueDown);
-    let played = play(make, &script);
-    loop_is(&played, 16_000, 8001, 7000.25);
-    stands(&played, 16_001, State::Paused, 15_001.0);
-    no_loop(&played, 16_001, None);
+    // The start is rounded up to 8001 both times. The next lap begins at 15,001, and the beat is on that frame or one
+    // before it.
+    for (start, end, length, cue) in [(8000.7, 15_000.95, 7000.25, 15_001.0), (8000.6, 15_000.2, 6999.6, 15_000.0)] {
+        let track = load_with_beats(R, &places(30_000), &[start, end, 22_000.0]);
+        let script = Script::new(20_000)
+            .press(0, track)
+            .press(0, Press::Play)
+            .press(0, Press::Quantize(true))
+            .press(8088, Press::LoopIn)
+            .press(14_000, Press::LoopOut)
+            .press(14_088, Press::Play)
+            .press(16_000, Press::CueDown);
+        let played = play(make, &script);
+        loop_is(&played, 16_000, 8001, length);
+        stands(&played, 16_001, State::Paused, cue);
+        no_loop(&played, 16_001, None);
+    }
 }
 
 fn rule_35_a_start_multiplies_both_laps(make: Make) {
@@ -884,15 +1147,73 @@ fn rule_37_laps_go_on_while_the_sound_is_away(make: Make) {
     laps_are(sound, 56_088, &track, 2000, &[18_000], blend_frames(R, 18_000.0));
 }
 
+fn rule_37_a_loop_out_in_a_hole_brings_the_sound_back_once(make: Make) {
+    // Only 16,384 frames are ever decoded, and Out comes `late` frames after the last one. The loop is decoded.
+    let track = places(60_000);
+    let over = CHUNK as u64 + S;
+    for late in [0, 1, 600] {
+        let at = over + late;
+        let script = Script::new(at + 5000).press(0, Press::Play).press(2088, Press::LoopIn);
+        let script = script.press_heard(at, 12_088, Press::LoopOut);
+        let played = play_fed(make, &track, &[], &[(0, CHUNK)], false, script);
+        silent(&played.sound, over, at);
+        let place = at - S - 10_000;
+        for k in 0..S {
+            let n = at + k;
+            close(played.sound[n as usize], times(track[(place + k) as usize], up(k, S)), 1e-6, n);
+        }
+        plays_exactly(&played.sound, at + S, &track, place + S, 3000);
+        assert_eq!(before(&played, at + 5000).missing, late);
+    }
+}
+
+fn rule_37_sound_that_comes_back_during_a_blend_is_the_new_lap_alone(make: Make) {
+    // The loop goes from 2000 to 20,000, and its first jump is at 20,088. The missing part comes 1000 frames before.
+    let track = places(60_000);
+    let script = Script::new(30_000)
+        .press(0, Press::Quantize(true))
+        .press(0, Press::Play)
+        .press(2088, Press::LoopIn)
+        .press(3000, Press::LoopOut);
+    let steps = [(0, CHUNK), (19_088, 2 * CHUNK)];
+    let played = play_fed(make, &track, &[2000.0, 20_000.0], &steps, false, script);
+    silent(&played.sound, CHUNK as u64 + S, 19_088);
+    for k in 0..S {
+        close(played.sound[(19_088 + k) as usize], times(track[(1000 + k) as usize], up(k, S)), 1e-6, 19_088 + k);
+    }
+    plays_exactly(&played.sound, 19_088 + S, &track, 1000 + S, 10_000);
+    // The position is the one of rule 32 all along.
+    for (n, place) in [(19_100, 19_012.0), (20_087, 19_999.0), (20_088, 2000.0)] {
+        stands(&played, n, State::Playing, place);
+    }
+}
+
 /// A track that was said to be longer, and turns out to have 25,000 frames when output frame 26,000 is made. The loop
 /// goes from the beat at `start` to the one at 40,000.
 fn turns_out_shorter(make: Make, start: u64, more: u64) -> Recording {
+    shorter_than_the_loop(make, start, 40_000, more)
+}
+
+/// The same with another end of the loop.
+fn shorter_than_the_loop(make: Make, start: u64, end: u64, more: u64) -> Recording {
     let script = Script::new(26_000 + more)
         .press(0, Press::Quantize(true))
         .press(0, Press::Play)
         .press(start + S, Press::LoopIn)
         .press(start + 600, Press::LoopOut);
-    play_fed(make, &places(25_000), &[start as f64, 40_000.0], &[(0, CHUNK), (26_000, 25_000)], true, script)
+    play_fed(make, &places(25_000), &[start as f64, end as f64], &[(0, CHUNK), (26_000, 25_000)], true, script)
+}
+
+fn rule_37_a_loop_up_to_one_frame_past_the_real_end_keeps_its_length(make: Make) {
+    // One frame after the end, and one more. The deck is in lap 1 when the length becomes known.
+    for (end, length) in [(25_001, 15_001), (25_002, 15_000)] {
+        let played = shorter_than_the_loop(make, 10_000, end, 35_000);
+        loop_is(&played, 26_000, 10_000, (end - 10_000) as f64);
+        loop_is(&played, 26_001, 10_000, length as f64);
+        // Lap 1 began where the loop ended then, and it is as long as the loop is now.
+        let second = end + S + length;
+        laps_are(&played.sound, second, &places(25_000), 10_000, &[length], blend_frames(R, length as f64));
+    }
 }
 
 fn rule_37_a_loop_past_the_real_end_ends_there(make: Make) {
