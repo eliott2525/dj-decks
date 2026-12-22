@@ -7,7 +7,7 @@ use super::{
 };
 use crate::guard;
 use crate::measure;
-use crate::run::{Blocks, Script, run};
+use crate::run::{Blocks, Script, run, run_with};
 use crate::tracks;
 use deck_core::{
     Beats, CHUNK, Deck, Frame, Loaded, Press, SILENCE, START_MS, STOP_MS, Stamped, State, Track, frames_in, rise,
@@ -509,26 +509,36 @@ pub(super) fn measure_exact(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurem
     let rec_same = run(d_same.as_mut(), &plan.script, &Blocks::Same(BLOCK));
 
     let mut d_var = make(plan.rate);
-    let rec_var = run(d_var.as_mut(), &plan.script, &Blocks::Cycle(vec![1, 64, 127, 256, 512]));
+    let rec_var = run(d_var.as_mut(), &plan.script, &Blocks::Cycle(vec![1, 64, 127, 128, 256, 512]));
+
+    let mut d_128 = make(plan.rate);
+    let rec_128 = run(d_128.as_mut(), &plan.script, &Blocks::Same(128));
 
     let mut wrong_steady = 0_u64;
     let mut wrong_fade = 0_u64;
     let mut wrong_silence = 0_u64;
-    let block_diffs = count_bit_diffs(&rec_same.sound, &rec_var.sound);
+    let diff_128 = count_bit_diffs(&rec_same.sound, &rec_128.sound);
+    let block_diffs = count_bit_diffs(&rec_same.sound, &rec_var.sound) + diff_128;
 
     // Check reused output buffers (containing finite non-zero sound from the previous block) across block sizes.
     let mut reuse_diffs = 0_u64;
+    let mut reuse_128_diffs = 0_u64;
     for blocks in [
         Blocks::Same(1),
         Blocks::Same(64),
         Blocks::Same(127),
+        Blocks::Same(128),
         Blocks::Same(256),
         Blocks::Same(512),
-        Blocks::Cycle(vec![1, 64, 127, 256, 512]),
+        Blocks::Cycle(vec![1, 64, 127, 128, 256, 512]),
     ] {
         let mut d = make(plan.rate);
         let reused = run_reused_buffer(d.as_mut(), &plan.script, &blocks);
-        reuse_diffs += count_bit_diffs(&rec_same.sound, &reused);
+        let diffs = count_bit_diffs(&rec_same.sound, &reused);
+        if blocks == Blocks::Same(128) {
+            reuse_128_diffs += diffs;
+        }
+        reuse_diffs += diffs;
     }
 
     // Also verify reused output buffers on a resampled path (48 kHz file on 44.1 kHz card).
@@ -539,10 +549,75 @@ pub(super) fn measure_exact(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurem
         .press(8_000, Press::Play);
     let mut d_cross_nan = make(44_100);
     let cross_nan = run(d_cross_nan.as_mut(), &cross_script, &Blocks::Same(256)).sound;
-    for blocks in [Blocks::Same(64), Blocks::Same(127), Blocks::Same(256)] {
+    for blocks in [Blocks::Same(64), Blocks::Same(127), Blocks::Same(128), Blocks::Same(256)] {
         let mut d = make(44_100);
         let cross_reused = run_reused_buffer(d.as_mut(), &cross_script, &blocks);
-        reuse_diffs += count_bit_diffs(&cross_nan, &cross_reused);
+        let diffs = count_bit_diffs(&cross_nan, &cross_reused);
+        if blocks == Blocks::Same(128) {
+            reuse_128_diffs += diffs;
+        }
+        reuse_diffs += diffs;
+    }
+
+    // Rule 24: check exact sound before, during, and after a deliberate decoding hole in 128-frame blocks.
+    let mut decode_hole_wrong = 0_u64;
+    {
+        let hole_frames = tracks::places(0, 3 * CHUNK);
+        let (mut writer, track) = Track::new(RATE, None);
+        writer.push(&hole_frames[..CHUNK]).expect("initial chunk fits");
+        let mut pending = Some(writer);
+        let refill_at = 20_480_u64;
+        let total = 40_000_u64;
+        let hole_script = Script::new(total).press(0, Press::Load(loaded_track(track))).press(0, Press::Play);
+        let mut d_hole = make(RATE);
+        let rec_hole = run_with(d_hole.as_mut(), &hole_script, &Blocks::Same(128), &mut |out_frame| {
+            if out_frame >= refill_at
+                && let Some(mut w) = pending.take()
+            {
+                w.push(&hole_frames[CHUNK..]).expect("remaining chunks fit");
+                w.finish();
+            }
+        });
+        let hole_end = CHUNK as u64 + s;
+        let fall_start = hole_end - f;
+        for out_idx in 0..total {
+            let got = rec_hole.sound[out_idx as usize];
+            if out_idx < s {
+                let want = [
+                    frame_at(&hole_frames, out_idx as i64 - s as i64)[0] * rise_s[out_idx as usize],
+                    frame_at(&hole_frames, out_idx as i64 - s as i64)[1] * rise_s[out_idx as usize],
+                ];
+                if !near_frame(got, want, FADE_TOL) {
+                    decode_hole_wrong += 1;
+                }
+            } else if out_idx < fall_start {
+                let want = hole_frames[(out_idx - s) as usize];
+                if got[0].to_bits() != want[0].to_bits() || got[1].to_bits() != want[1].to_bits() {
+                    decode_hole_wrong += 1;
+                }
+            } else if out_idx < hole_end {
+                let g = 1.0 - rise_f[(out_idx - fall_start) as usize];
+                let src = hole_frames[(out_idx - s) as usize];
+                if !near_frame(got, [src[0] * g, src[1] * g], FADE_TOL) {
+                    decode_hole_wrong += 1;
+                }
+            } else if out_idx < refill_at {
+                if got != SILENCE {
+                    decode_hole_wrong += 1;
+                }
+            } else if out_idx < refill_at + s {
+                let g = rise_s[(out_idx - refill_at) as usize];
+                let src = hole_frames[(out_idx - s) as usize];
+                if !near_frame(got, [src[0] * g, src[1] * g], FADE_TOL) {
+                    decode_hole_wrong += 1;
+                }
+            } else {
+                let want = hole_frames[(out_idx - s) as usize];
+                if got[0].to_bits() != want[0].to_bits() || got[1].to_bits() != want[1].to_bits() {
+                    decode_hole_wrong += 1;
+                }
+            }
+        }
     }
 
     let check_recording = |sound: &[Frame], steady: &mut u64, fade: &mut u64, silent: &mut u64| {
@@ -591,9 +666,13 @@ pub(super) fn measure_exact(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurem
 
     check_recording(&rec_same.sound, &mut wrong_steady, &mut wrong_fade, &mut wrong_silence);
 
-    let total_wrong = wrong_steady + wrong_fade + wrong_silence + block_diffs + reuse_diffs;
+    let total_wrong = wrong_steady + wrong_fade + wrong_silence + block_diffs + reuse_diffs + decode_hole_wrong;
     let note = if total_wrong == 0 {
-        "4 starts + fades + reused".to_string()
+        "4 starts+fades+128+hole".to_string()
+    } else if decode_hole_wrong > 0 {
+        format!("after decode hole:{decode_hole_wrong}")
+    } else if diff_128 > 0 || reuse_128_diffs > 0 {
+        format!("128-frame block diff:{}", diff_128 + reuse_128_diffs)
     } else if reuse_diffs > 0 {
         format!("reused buf diff:{reuse_diffs}")
     } else if block_diffs > 0 {
@@ -622,7 +701,7 @@ pub(super) fn measure_exact(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurem
 
 /// Checks `status.frame`, `status.state` and `status.position` at every block against the bench's own frame count
 /// and the sound actually heard, both at same rate (`places`) and across 48->44.1 and 44.1->48 (`kicks`).
-fn measure_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
+pub(super) fn measure_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let mut worst_err = 0.0_f64;
     let mut worst_clock = 0_u64;
     let mut bad_state = false;
@@ -823,6 +902,339 @@ fn measure_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
         }
     }
 
+    // Rule 26: card changes (same-rate and 44.1k->48k->96k->44.1k) must continue from the nearest whole track frame.
+    {
+        // Same-rate card change on `tracks::places`: exact place in both sound and `status.position`.
+        let frames = tracks::places(0, 30_000);
+        let track = Track::from_frames(RATE, &frames);
+        let s44 = frames_in(START_MS, RATE);
+        let play_at = 200_u64;
+        let sw = play_at + s44 + 10_000;
+        let total = 20_000_u64;
+        let script =
+            Script::new(total).press(0, Press::Load(loaded_track(track))).press(play_at, Press::Play).rate(sw, RATE);
+        let mut deck = make(RATE);
+        let rec = run(deck.as_mut(), &script, &Blocks::Cycle(vec![29, 43, 61, 83]));
+        let mut cc_err = 0.0_f64;
+        let mut clock_err = 0_u64;
+        let mut made = 0_u64;
+        for block in &rec.blocks {
+            made += block.frames as u64;
+            clock_err = clock_err.max(made.abs_diff(block.status.frame));
+            let now = made;
+            if now <= play_at || now >= total {
+                continue;
+            }
+            if block.status.state != State::Playing {
+                bad_state = true;
+                cc_err = f64::INFINITY;
+                continue;
+            }
+            if !block.status.position.is_finite() {
+                cc_err = f64::INFINITY;
+                continue;
+            }
+            if now < play_at + s44 {
+                cc_err = cc_err.max(block.status.position.abs());
+            } else if now <= sw {
+                let expected = now - (play_at + s44);
+                cc_err = cc_err.max((block.status.position - expected as f64).abs());
+            } else if now < sw + s44 {
+                cc_err = cc_err.max((block.status.position - 10_000.0).abs());
+            } else {
+                let expected = 10_000 + (now - (sw + s44));
+                cc_err = cc_err.max((block.status.position - expected as f64).abs());
+                match tracks::place(rec.sound[now as usize]) {
+                    Some(heard) => {
+                        cc_err = cc_err.max((heard as f64 - expected as f64).abs());
+                        cc_err = cc_err.max((block.status.position - heard as f64).abs());
+                    }
+                    None => cc_err = f64::INFINITY,
+                }
+            }
+        }
+        worst_clock = worst_clock.max(clock_err);
+        if cc_err > worst_err {
+            worst_err = cc_err;
+            worst_note = "card change 44.1k->44.1k".to_string();
+        }
+    }
+    {
+        // Cross-rate card changes (44.1k -> 48k -> 96k -> 44.1k) on kicks, including a fractional-frame round.
+        let kick_secs = [0.5_f64, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5];
+        let kick_file: Vec<f64> = kick_secs.iter().map(|&t| t * f64::from(RATE)).collect();
+        let kick_frames = tracks::kicks(RATE, (u64::from(RATE) * 5) as usize, &kick_file);
+        let track = Track::from_frames(RATE, &kick_frames);
+
+        let s44 = frames_in(START_MS, 44_100);
+        let s48 = frames_in(START_MS, 48_000);
+        let s96 = frames_in(START_MS, 96_000);
+        let play_at = 200_u64;
+        let pos1 = 33_075_u64; // 0.75 s exact at 44.1 kHz
+        let sw1 = play_at + s44 + pos1;
+        // 48_001 frames at 48 kHz = 44_100.91875 frames at 44.1 kHz -> nearest whole track frame is +44_101.
+        let sw2 = sw1 + s48 + 48_001;
+        let pos2 = (pos1 as f64 + 48_001.0 * 44_100.0 / 48_000.0).round() as u64;
+        let sw3 = sw2 + s96 + 96_000;
+        let pos3 = pos2 + 44_100;
+        let total = sw3 + s44 + 44_100;
+
+        let script = Script::new(total)
+            .press(0, Press::Load(loaded_track(track)))
+            .press(play_at, Press::Play)
+            .rate(sw1, 48_000)
+            .rate(sw2, 96_000)
+            .rate(sw3, 44_100);
+        let mut deck = make(44_100);
+        let rec = run(deck.as_mut(), &script, &Blocks::Cycle(vec![29, 43, 61, 83]));
+
+        struct CardSegment<'a> {
+            start: u64,
+            end: u64,
+            rate: u32,
+            rise: u64,
+            start_pos: u64,
+            kicks: &'a [f64],
+            label: &'static str,
+        }
+        let segments = [
+            CardSegment {
+                start: play_at,
+                end: sw1,
+                rate: 44_100,
+                rise: s44,
+                start_pos: 0,
+                kicks: &kick_file[0..1],
+                label: "card change 44.1k",
+            },
+            CardSegment {
+                start: sw1,
+                end: sw2,
+                rate: 48_000,
+                rise: s48,
+                start_pos: pos1,
+                kicks: &kick_file[1..3],
+                label: "card change 44.1k->48k",
+            },
+            CardSegment {
+                start: sw2,
+                end: sw3,
+                rate: 96_000,
+                rise: s96,
+                start_pos: pos2,
+                kicks: &kick_file[3..5],
+                label: "card change 48k->96k",
+            },
+            CardSegment {
+                start: sw3,
+                end: total,
+                rate: 44_100,
+                rise: s44,
+                start_pos: pos3,
+                kicks: &kick_file[5..7],
+                label: "card change 96k->44.1k",
+            },
+        ];
+
+        for seg in &segments {
+            let (seg_start, seg_end, seg_rate, seg_s, seg_pos, seg_kicks, seg_label) =
+                (seg.start, seg.end, seg.rate, seg.rise, seg.start_pos, seg.kicks, seg.label);
+            let ratio = f64::from(RATE) / f64::from(seg_rate);
+            let slice = &rec.sound[seg_start as usize..seg_end as usize];
+            let found = measure::kicks(slice, seg_rate, 1.0);
+            let mut seg_err = 0.0_f64;
+            if found.len() != seg_kicks.len() {
+                seg_err = f64::INFINITY;
+            } else {
+                for (k, &kf) in found.iter().zip(seg_kicks) {
+                    let heard_start = kf - (k.at - seg_s as f64) * ratio;
+                    seg_err = seg_err.max((heard_start - seg_pos as f64).abs());
+                }
+            }
+            let mut clock_err = 0_u64;
+            let mut made = 0_u64;
+            for block in &rec.blocks {
+                made += block.frames as u64;
+                clock_err = clock_err.max(made.abs_diff(block.status.frame));
+                let now = made;
+                if now <= seg_start || now > seg_end || now >= total {
+                    continue;
+                }
+                if block.status.state != State::Playing {
+                    bad_state = true;
+                    seg_err = f64::INFINITY;
+                    continue;
+                }
+                if !block.status.position.is_finite() {
+                    seg_err = f64::INFINITY;
+                    continue;
+                }
+                let expected = if now < seg_start + seg_s {
+                    seg_pos as f64
+                } else {
+                    seg_pos as f64 + (now - (seg_start + seg_s)) as f64 * ratio
+                };
+                seg_err = seg_err.max((block.status.position - expected).abs());
+                if now >= seg_start + seg_s && found.len() == seg_kicks.len() {
+                    let rel_now = (now - seg_start) as f64;
+                    if let Some((k, &kf)) = found
+                        .iter()
+                        .zip(seg_kicks)
+                        .min_by(|(ka, _), (kb, _)| (ka.at - rel_now).abs().total_cmp(&(kb.at - rel_now).abs()))
+                    {
+                        let heard_pos = kf + (rel_now - k.at) * ratio;
+                        seg_err = seg_err.max((block.status.position - heard_pos).abs());
+                    }
+                }
+            }
+            worst_clock = worst_clock.max(clock_err);
+            if seg_err > worst_err {
+                worst_err = seg_err;
+                worst_note = seg_label.to_string();
+            }
+        }
+    }
+
+    // Rule 24: streaming track with a deliberate decoding hole (same-rate and cross-rate).
+    {
+        let frames = tracks::places(0, 3 * CHUNK);
+        let (mut writer, track) = Track::new(RATE, None);
+        writer.push(&frames[..CHUNK]).expect("initial chunk fits");
+        let mut pending = Some(writer);
+        let s = frames_in(START_MS, RATE);
+        let refill_at = 20_480_u64;
+        let total = 40_000_u64;
+        let expected_missing = refill_at - (CHUNK as u64 + s);
+        let script = Script::new(total).press(0, Press::Load(loaded_track(track))).press(0, Press::Play);
+        let mut deck = make(RATE);
+        let rec = run_with(deck.as_mut(), &script, &Blocks::Same(128), &mut |out_frame| {
+            if out_frame >= refill_at
+                && let Some(mut w) = pending.take()
+            {
+                w.push(&frames[CHUNK..]).expect("remaining chunks fit");
+                w.finish();
+            }
+        });
+        let mut hole_err = 0.0_f64;
+        let mut clock_err = 0_u64;
+        let mut saw_missing = false;
+        let mut made = 0_u64;
+        for block in &rec.blocks {
+            made += block.frames as u64;
+            clock_err = clock_err.max(made.abs_diff(block.status.frame));
+            let now = made;
+            if now >= total {
+                continue;
+            }
+            if block.status.state != State::Playing {
+                bad_state = true;
+                hole_err = f64::INFINITY;
+                continue;
+            }
+            if !block.status.position.is_finite() {
+                hole_err = f64::INFINITY;
+                continue;
+            }
+            let expected = if now < s { 0.0 } else { (now - s) as f64 };
+            hole_err = hole_err.max((block.status.position - expected).abs());
+            if now >= refill_at + s {
+                if block.status.missing == expected_missing {
+                    saw_missing = true;
+                } else {
+                    hole_err = f64::INFINITY;
+                }
+                match tracks::place(rec.sound[now as usize]) {
+                    Some(heard) => {
+                        hole_err = hole_err.max((heard as f64 - expected).abs());
+                        hole_err = hole_err.max((block.status.position - heard as f64).abs());
+                    }
+                    None => hole_err = f64::INFINITY,
+                }
+            }
+        }
+        if !saw_missing {
+            hole_err = f64::INFINITY;
+        }
+        worst_clock = worst_clock.max(clock_err);
+        if hole_err > worst_err {
+            worst_err = hole_err;
+            worst_note = "after decode hole 44.1k".to_string();
+        }
+    }
+    {
+        // Cross-rate (48k -> 44.1k) streaming track with a kick before and after a decoding hole.
+        let file_rate = 48_000_u32;
+        let card_rate = RATE;
+        let ratio = f64::from(file_rate) / f64::from(card_rate);
+        let kick_file = [0.2 * f64::from(file_rate), 0.7 * f64::from(file_rate)];
+        let frames = tracks::kicks(file_rate, 3 * CHUNK, &kick_file);
+        let (mut writer, track) = Track::new(file_rate, None);
+        writer.push(&frames[..CHUNK]).expect("initial chunk fits");
+        let mut pending = Some(writer);
+        let s = frames_in(START_MS, card_rate);
+        let refill_at = 20_480_u64;
+        let total = 40_000_u64;
+        let script = Script::new(total).press(0, Press::Load(loaded_track(track))).press(0, Press::Play);
+        let mut deck = make(card_rate);
+        let rec = run_with(deck.as_mut(), &script, &Blocks::Same(128), &mut |out_frame| {
+            if out_frame >= refill_at
+                && let Some(mut w) = pending.take()
+            {
+                w.push(&frames[CHUNK..]).expect("remaining chunks fit");
+                w.finish();
+            }
+        });
+        let found = measure::kicks(&rec.sound, card_rate, 1.0);
+        let mut hole_err = 0.0_f64;
+        let mut clock_err = 0_u64;
+        let mut saw_missing = false;
+        if found.len() != kick_file.len() {
+            hole_err = f64::INFINITY;
+        } else {
+            for (k, &kf) in found.iter().zip(&kick_file) {
+                let expected_at = s as f64 + kf / ratio;
+                hole_err = hole_err.max(((k.at - expected_at) * ratio).abs());
+            }
+        }
+        let mut made = 0_u64;
+        for block in &rec.blocks {
+            made += block.frames as u64;
+            clock_err = clock_err.max(made.abs_diff(block.status.frame));
+            let now = made;
+            if now >= total {
+                continue;
+            }
+            if block.status.state != State::Playing {
+                bad_state = true;
+                hole_err = f64::INFINITY;
+                continue;
+            }
+            if !block.status.position.is_finite() {
+                hole_err = f64::INFINITY;
+                continue;
+            }
+            let expected = if now < s { 0.0 } else { (now - s) as f64 * ratio };
+            hole_err = hole_err.max((block.status.position - expected).abs());
+            if now >= refill_at + s {
+                if block.status.missing > 0 {
+                    saw_missing = true;
+                }
+                if found.len() == kick_file.len() {
+                    let heard_pos = kick_file[1] + (now as f64 - found[1].at) * ratio;
+                    hole_err = hole_err.max((block.status.position - heard_pos).abs());
+                }
+            }
+        }
+        if !saw_missing {
+            hole_err = f64::INFINITY;
+        }
+        worst_clock = worst_clock.max(clock_err);
+        if hole_err > worst_err {
+            worst_err = hole_err;
+            worst_note = "after decode hole 48->44.1".to_string();
+        }
+    }
+
     if worst_clock > 0 {
         worst_err = worst_err.max(worst_clock as f64);
     }
@@ -853,7 +1265,7 @@ fn measure_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
 
 /// Measure 2 (clicks): Play, Pause, Cue, holds, taps, stop-in-start, start-in-fall, 20 Cue/s,
 /// at 44.1, 48 and 96 kHz plus 48->44.1 and 44.1->48 kHz.
-fn measure_clicks(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
+pub(super) fn measure_clicks(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let mut worst_db = f64::NEG_INFINITY;
     let mut worst_where = String::new();
 
@@ -885,14 +1297,22 @@ fn measure_clicks(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
 
         let tag = pair_label(file_rate, card_rate);
         for (label, script) in scenarios {
-            let mut deck = make(card_rate);
-            let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
-            let c = measure::click(&rec.sound, card_rate);
-            let is_worse = c.db.is_nan() || (!worst_db.is_nan() && c.db > worst_db);
-            if is_worse || worst_where.is_empty() {
-                worst_db = c.db;
-                let at_s = c.frame as f64 / r_card as f64;
-                worst_where = format!("{tag} {label} @{at_s:.2}s");
+            let block_sizes: &[usize] =
+                if matches!(label, "play/pause" | "cue hold/tap") { &[BLOCK, 128] } else { &[BLOCK] };
+            for &blk in block_sizes {
+                let mut deck = make(card_rate);
+                let rec = run(deck.as_mut(), &script, &Blocks::Same(blk));
+                let c = measure::click(&rec.sound, card_rate);
+                let is_worse = c.db.is_nan() || (!worst_db.is_nan() && c.db > worst_db);
+                if is_worse || worst_where.is_empty() {
+                    worst_db = c.db;
+                    let at_s = c.frame as f64 / r_card as f64;
+                    worst_where = if blk == BLOCK {
+                        format!("{tag} {label} @{at_s:.2}s")
+                    } else {
+                        format!("{tag} {label} {blk} @{at_s:.2}s")
+                    };
+                }
             }
         }
     }
@@ -1621,9 +2041,10 @@ fn measure_press_to_sound(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasuremen
         Blocks::Same(1),
         Blocks::Same(64),
         Blocks::Same(127),
+        Blocks::Same(128),
         Blocks::Same(256),
         Blocks::Same(512),
-        Blocks::Cycle(vec![1, 64, 127, 256, 512, 37]),
+        Blocks::Cycle(vec![1, 64, 127, 128, 256, 512, 37]),
     ];
 
     let mut min_ms = f64::INFINITY;
@@ -1892,12 +2313,29 @@ struct SteadyExpectation {
     start_pos: u64,
 }
 
+#[derive(Clone, Copy)]
+struct StopFall {
+    /// Output frame where the stopping press takes effect (`at`).
+    stop_at: u64,
+    /// Output frame where `start_pos` began sounding (`play_or_cue_at + S`).
+    origin_out: u64,
+    /// Track frame at `origin_out`.
+    start_pos: u64,
+    /// Whether the stopping voice is `track_96k` (otherwise `track_44k`).
+    is_96k: bool,
+    /// Stop checking at this output frame (either before the next start or `stop_at + F + 256`).
+    check_until: u64,
+}
+
 struct TimedScript {
     blocks: usize,
     presses: Vec<LabeledPress>,
     sections: Vec<Section>,
-    /// For steady `Music44` / `Music96` blocks, the output frame where track frame 0 started.
+    /// For steady `Music44` / `Music96` blocks, the output frame where `start_pos` began.
     origins: Vec<Option<SteadyExpectation>>,
+    /// Every isolated stop fall across the 10-minute script (sorted by `stop_at`).
+    falls: Vec<StopFall>,
+    rise_f: Box<[f32]>,
     track_44k: Arc<Track>,
     track_96k: Arc<Track>,
     piece_len: u64,
@@ -1925,6 +2363,7 @@ fn build_ten_minute_script() -> TimedScript {
     let mut sections = vec![Section::Hard; total_blocks];
     let mut origins: Vec<Option<SteadyExpectation>> = (0..total_blocks).map(|_| None).collect();
     let mut presses: Vec<LabeledPress> = Vec::new();
+    let mut falls: Vec<StopFall> = Vec::new();
 
     let mut push = |at: u64, heard: u64, press: Press, label: &'static str| {
         presses.push(LabeledPress { stamped: Stamped { press, at, heard }, label });
@@ -1946,13 +2385,20 @@ fn build_ten_minute_script() -> TimedScript {
     let (b0, b1) = sec_blocks(0, 90);
     mark_blocks(b0, b1, Section::Music44, Some(SteadyExpectation { origin_out: 100 + s, start_pos: 0 }));
 
-    // 1:30 - 2:30: paused silence after a 44.1 kHz fade-out.
+    // 1:30 - 2:30: paused silence after a 44.1 kHz fade-out (load #1).
     let p_pause1 = 90 * r;
     push(p_pause1, p_pause1 - 256, Press::Play, "pause 44.1k");
+    falls.push(StopFall {
+        stop_at: p_pause1,
+        origin_out: 100 + s,
+        start_pos: 0,
+        is_96k: false,
+        check_until: p_pause1 + f + 256,
+    });
     let (b0, b1) = sec_blocks(90, 150);
     mark_blocks(b0, b1, Section::PausedSilence, None);
 
-    // 2:30 - 3:15: playing a 44.1 kHz silent track.
+    // 2:30 - 3:15: playing a 44.1 kHz silent track (load #2).
     let t_s44 = 150 * r;
     push(t_s44, t_s44, Press::Load(loaded_track(silence_44k)), "load 44.1k sil");
     push(t_s44 + 64, t_s44 + 64, Press::Play, "play 44.1k sil");
@@ -1967,6 +2413,13 @@ fn build_ten_minute_script() -> TimedScript {
     let pause_mid_heard = t + 64 + s + cue_pos_44;
     let pause_mid = pause_mid_heard + 200;
     push(pause_mid, pause_mid_heard, Press::Play, "pause 44.1k");
+    falls.push(StopFall {
+        stop_at: pause_mid,
+        origin_out: t + 64 + s,
+        start_pos: 0,
+        is_96k: false,
+        check_until: pause_mid + f + 256,
+    });
     let cue_set = pause_mid + f + ms(20.0);
     push(cue_set, cue_set, Press::CueDown, "set cue 44.1k");
     push(cue_set + 10, cue_set + 10, Press::CueUp, "set cue 44.1k");
@@ -1975,6 +2428,13 @@ fn build_ten_minute_script() -> TimedScript {
     let prev44_up = prev44_down + s + 2 * r;
     push(prev44_down, prev44_down, Press::CueDown, "preview 44.1k");
     push(prev44_up, prev44_up, Press::CueUp, "preview 44.1k");
+    falls.push(StopFall {
+        stop_at: prev44_up,
+        origin_out: prev44_down + s,
+        start_pos: cue_pos_44,
+        is_96k: false,
+        check_until: prev44_up + f + 256,
+    });
     mark_blocks(
         (prev44_down + s + ms(40.0)).div_ceil(BLOCK as u64) as usize,
         (prev44_up.saturating_sub(ms(10.0)) / BLOCK as u64) as usize,
@@ -1982,9 +2442,18 @@ fn build_ten_minute_script() -> TimedScript {
         Some(SteadyExpectation { origin_out: prev44_down + s, start_pos: cue_pos_44 }),
     );
     t = prev44_up + f + ms(30.0);
-    for _ in 0..20 {
+    for idx in 0..20 {
+        let up = t + ms(42.0);
         push(t, t, Press::CueDown, "20 cue/s 44.1k");
-        push(t + ms(42.0), t + ms(42.0), Press::CueUp, "20 cue/s 44.1k");
+        push(up, up, Press::CueUp, "20 cue/s 44.1k");
+        let until = if idx == 19 { up + f + 256 } else { t + ms(50.0) };
+        falls.push(StopFall {
+            stop_at: up,
+            origin_out: t + s,
+            start_pos: cue_pos_44,
+            is_96k: false,
+            check_until: until,
+        });
         t += ms(50.0);
     }
     let burst44 = (t / BLOCK as u64 + 4) * BLOCK as u64;
@@ -1994,13 +2463,24 @@ fn build_ten_minute_script() -> TimedScript {
         push(a + 14, a + 14, Press::CueUp, "8 starts 44.1k");
     }
     t = burst44 + BLOCK as u64 + f + ms(30.0);
+    let mut last_44_play = 0_u64;
     for _ in 0..4 {
         push(t, t, Press::Load(loaded_track(track_44k.clone())), "reload 44.1k");
         push(t + 16, t + 16, Press::Play, "play after load");
+        last_44_play = t + 16;
         t += ms(120.0);
     }
+    let pause_load7 = t;
+    push(pause_load7, pause_load7 - 64, Press::Play, "pause load #7");
+    falls.push(StopFall {
+        stop_at: pause_load7,
+        origin_out: last_44_play + s,
+        start_pos: 0,
+        is_96k: false,
+        check_until: pause_load7 + f + 256,
+    });
 
-    // 4:00 - 6:00: steady 96 kHz file on 44.1 kHz card.
+    // 4:00 - 6:00: steady 96 kHz file on 44.1 kHz card (load #8).
     let t_96 = 240 * r;
     let origin_96 = t_96 + 64 + s;
     push(t_96, t_96, Press::Load(loaded_track(track_96k.clone())), "load 96k");
@@ -2014,6 +2494,13 @@ fn build_ten_minute_script() -> TimedScript {
     let pause96_heard = origin_96 + 119 * r;
     let pause96_at = pause96_heard + 256;
     push(pause96_at, pause96_heard, Press::Play, "pause 96k");
+    falls.push(StopFall {
+        stop_at: pause96_at,
+        origin_out: origin_96,
+        start_pos: 0,
+        is_96k: true,
+        check_until: pause96_at + f + 256,
+    });
     let cue_set96 = pause96_at + f + ms(20.0);
     push(cue_set96, cue_set96, Press::CueDown, "set cue 96k");
     push(cue_set96 + 10, cue_set96 + 10, Press::CueUp, "set cue 96k");
@@ -2021,6 +2508,13 @@ fn build_ten_minute_script() -> TimedScript {
     let prev96_up = prev96_down + s + 2 * r;
     push(prev96_down, prev96_down, Press::CueDown, "preview 96k");
     push(prev96_up, prev96_up, Press::CueUp, "preview 96k");
+    falls.push(StopFall {
+        stop_at: prev96_up,
+        origin_out: prev96_down + s,
+        start_pos: cue_pos_96,
+        is_96k: true,
+        check_until: prev96_up + f + 256,
+    });
     mark_blocks(
         (prev96_down + s + ms(40.0)).div_ceil(BLOCK as u64) as usize,
         (prev96_up.saturating_sub(ms(10.0)) / BLOCK as u64) as usize,
@@ -2028,9 +2522,18 @@ fn build_ten_minute_script() -> TimedScript {
         Some(SteadyExpectation { origin_out: prev96_down + s, start_pos: cue_pos_96 }),
     );
     t = prev96_up + f + ms(30.0);
-    for _ in 0..20 {
+    for idx in 0..20 {
+        let up = t + ms(42.0);
         push(t, t, Press::CueDown, "20 cue/s 96k");
-        push(t + ms(42.0), t + ms(42.0), Press::CueUp, "20 cue/s 96k");
+        push(up, up, Press::CueUp, "20 cue/s 96k");
+        let until = if idx == 19 { up + f + 256 } else { t + ms(50.0) };
+        falls.push(StopFall {
+            stop_at: up,
+            origin_out: t + s,
+            start_pos: cue_pos_96,
+            is_96k: true,
+            check_until: until,
+        });
         t += ms(50.0);
     }
     let burst96 = (t / BLOCK as u64 + 4) * BLOCK as u64;
@@ -2040,35 +2543,68 @@ fn build_ten_minute_script() -> TimedScript {
         push(a + 14, a + 14, Press::CueUp, "8 starts 96k");
     }
     t = burst96 + BLOCK as u64 + f + ms(30.0);
+    let mut last_96_play = 0_u64;
     for i in 0..4 {
         let next = if i % 2 == 0 { track_44k.clone() } else { track_96k.clone() };
         let lbl = if i % 2 == 0 { "load 44.1k hot" } else { "load 96k hot" };
         push(t, t, Press::Load(loaded_track(next)), lbl);
         push(t + 16, t + 16, Press::Play, lbl);
+        last_96_play = t + 16;
         t += ms(120.0);
     }
 
-    // 6:45 - 7:30: paused silence after 96 kHz playback.
-    let p_pause96 = 405 * r;
+    // 6:45 - 7:30: paused silence after 96 kHz playback (load #12, past 8 loads).
+    let mut p_pause96 = 405 * r;
+    let stop_pos_96 = ((u128::from(p_pause96 - (last_96_play + s)) * 96_000 / u128::from(r)) as u64) % piece_len;
+    if stop_pos_96 < 1_500 || stop_pos_96 + 1_500 >= piece_len {
+        p_pause96 += 1_500;
+    }
     push(p_pause96, p_pause96 - 256, Press::Play, "pause 96k");
+    falls.push(StopFall {
+        stop_at: p_pause96,
+        origin_out: last_96_play + s,
+        start_pos: 0,
+        is_96k: true,
+        check_until: p_pause96 + f + 256,
+    });
     let (b0, b1) = sec_blocks(405, 450);
     mark_blocks(b0, b1, Section::PausedSilence, None);
 
-    // 7:30 - 8:15: playing a 96 kHz silent track.
+    // 7:30 - 8:15: playing a 96 kHz silent track (load #13).
     let t_s96 = 450 * r;
     push(t_s96, t_s96, Press::Load(loaded_track(silence_96k)), "load 96k sil");
     push(t_s96 + 64, t_s96 + 64, Press::Play, "play 96k sil");
     let (b0, b1) = sec_blocks(450, 495);
     mark_blocks(b0, b1, Section::Silence96, None);
 
-    // 8:15 - 10:00: steady 44.1 kHz music to complete 10 minutes.
+    // 8:15 - 9:59: steady 44.1 kHz music (load #14), ending with a checked 10 ms stop fall at 9:59.
     let t_end_music = 495 * r;
     push(t_end_music, t_end_music, Press::Load(loaded_track(track_44k.clone())), "load 44.1k");
     push(t_end_music + 64, t_end_music + 64, Press::Play, "play 44.1k");
-    let (b0, b1) = sec_blocks(495, 600);
+    let (b0, b1) = sec_blocks(495, 599);
     mark_blocks(b0, b1, Section::Music44, Some(SteadyExpectation { origin_out: t_end_music + 64 + s, start_pos: 0 }));
+    let p_pause_end = 599 * r;
+    push(p_pause_end, p_pause_end - 256, Press::Play, "pause end 44.1k");
+    falls.push(StopFall {
+        stop_at: p_pause_end,
+        origin_out: t_end_music + 64 + s,
+        start_pos: 0,
+        is_96k: false,
+        check_until: p_pause_end + f + 256,
+    });
 
-    TimedScript { blocks: total_blocks, presses, sections, origins, track_44k, track_96k, piece_len }
+    falls.sort_by_key(|sf| sf.stop_at);
+    TimedScript {
+        blocks: total_blocks,
+        presses,
+        sections,
+        origins,
+        falls,
+        rise_f: rise(f as usize),
+        track_44k,
+        track_96k,
+        piece_len,
+    }
 }
 
 /// 4-point Lagrange cubic interpolation at `u in [0, 1)` on `y[-1..=2]`, exact to < 1e-7 on `low_notes` at 96 kHz.
@@ -2152,6 +2688,76 @@ fn check_steady_block(
             (wrong, first)
         }
     }
+}
+
+/// Checks any stop falls overlapping `[out_frame, out_frame + BLOCK)`, advancing `fall_cursor`.
+fn check_stop_falls(
+    buf: &[Frame; BLOCK],
+    out_frame: u64,
+    script: &TimedScript,
+    fall_cursor: &mut usize,
+) -> (u64, Option<u64>) {
+    let block_end = out_frame + BLOCK as u64;
+    while *fall_cursor < script.falls.len() && script.falls[*fall_cursor].check_until <= out_frame {
+        *fall_cursor += 1;
+    }
+    let fall_len = script.rise_f.len() as u64;
+    let mut wrong = 0_u64;
+    let mut first = None;
+    let mut one = [SILENCE; 1];
+    let mut quad = [SILENCE; 4];
+
+    for fall in &script.falls[*fall_cursor..] {
+        if fall.stop_at >= block_end {
+            break;
+        }
+        let from = fall.stop_at.max(out_frame);
+        let to = fall.check_until.min(block_end);
+        for out in from..to {
+            let got = buf[(out - out_frame) as usize];
+            let k = out - fall.stop_at;
+            if k >= fall_len {
+                if got != SILENCE {
+                    wrong += 1;
+                    first.get_or_insert(out);
+                }
+                continue;
+            }
+            let gain = 1.0 - script.rise_f[k as usize];
+            if !fall.is_96k {
+                let track_idx = (fall.start_pos + out.saturating_sub(fall.origin_out)) as i64;
+                script.track_44k.read(track_idx, &mut one);
+                let want = [one[0][0] * gain, one[0][1] * gain];
+                if !near_frame(got, want, FADE_TOL) {
+                    wrong += 1;
+                    first.get_or_insert(out);
+                }
+            } else {
+                let dt = u128::from(out.saturating_sub(fall.origin_out));
+                let num = dt * 96_000;
+                let den = u128::from(RATE);
+                let int_pos = fall.start_pos + (num / den) as u64;
+                let frac = (num % den) as f64 / den as f64;
+                let in_piece = int_pos % script.piece_len;
+                if in_piece < 256 || in_piece + 256 >= script.piece_len {
+                    continue;
+                }
+                script.track_96k.read(int_pos as i64 - 1, &mut quad);
+                let gain_f64 = f64::from(gain);
+                let want_l = cubic4(quad.map(|f| f64::from(f[0])), frac) * gain_f64;
+                let want_r = cubic4(quad.map(|f| f64::from(f[1])), frac) * gain_f64;
+                let ok = got[0].is_finite()
+                    && got[1].is_finite()
+                    && (f64::from(got[0]) - want_l).abs() <= RESAMPLE_SOUND_TOL
+                    && (f64::from(got[1]) - want_r).abs() <= RESAMPLE_SOUND_TOL;
+                if !ok {
+                    wrong += 1;
+                    first.get_or_insert(out);
+                }
+            }
+        }
+    }
+    (wrong, first)
 }
 
 fn sole_owner(stamped: &Stamped) -> Stamped {
@@ -2239,6 +2845,13 @@ fn block_location(script: &TimedScript, block_idx: usize) -> String {
 /// Reuses a single 256-frame buffer, checks steady sound outside the timer on pass 0, and catches any block that is
 /// late even once on the very first run (`first_worst_ns >= deadline_ns`).
 pub(super) fn measure_slowest_block(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
+    measure_slowest_block_passes(make, 3)
+}
+
+pub(super) fn measure_slowest_block_passes(
+    make: &dyn Fn(u32) -> Box<dyn Deck>,
+    max_passes: usize,
+) -> Vec<RealMeasurement> {
     let script = build_ten_minute_script();
     let deadline_ns = BLOCK as f64 * 1_000_000_000.0 / f64::from(RATE);
 
@@ -2247,17 +2860,18 @@ pub(super) fn measure_slowest_block(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<
     let mut first_worst_block = 0_usize;
     let mut clock_err = 0_u64;
     let mut long_wrong = 0_u64;
-    let mut first_wrong_out: Option<u64> = None;
+    let mut first_wrong_label: Option<String> = None;
     let mut runs_done = 0_usize;
     let bench_start = Instant::now();
 
-    for pass in 0..3 {
+    for pass in 0..max_passes {
         if pass == 2 && bench_start.elapsed().as_secs_f64() > 6.0 {
             break;
         }
         let mut deck = make(RATE);
         let mut queue: Vec<Option<Stamped>> = script.presses.iter().map(|p| Some(sole_owner(&p.stamped))).collect();
         let mut next_press = 0_usize;
+        let mut fall_cursor = 0_usize;
         let mut buf = [SILENCE; BLOCK];
         let mut expected_44k = [SILENCE; BLOCK];
         let mut returned: Vec<Loaded> = Vec::with_capacity(32);
@@ -2326,8 +2940,17 @@ pub(super) fn measure_slowest_block(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<
                     &mut expected_44k,
                 );
                 long_wrong += w;
-                if first_wrong_out.is_none() {
-                    first_wrong_out = first_bad;
+                if first_wrong_label.is_none()
+                    && let Some(frame) = first_bad
+                {
+                    first_wrong_label = Some(format!("first @ {:.1}s", frame as f64 / f64::from(RATE)));
+                }
+                let (wf, first_fall_bad) = check_stop_falls(&buf, out_frame, &script, &mut fall_cursor);
+                long_wrong += wf;
+                if first_wrong_label.is_none()
+                    && let Some(frame) = first_fall_bad
+                {
+                    first_wrong_label = Some(format!("stop fall @ {:.1}s", frame as f64 / f64::from(RATE)));
                 }
             }
 
@@ -2386,10 +3009,7 @@ pub(super) fn measure_slowest_block(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<
         format!("{where_label} ({runs_done}x)")
     };
 
-    let long_note = match first_wrong_out {
-        None => "all steady parts".to_string(),
-        Some(frame) => format!("first @ {:.1}s", frame as f64 / f64::from(RATE)),
-    };
+    let long_note = first_wrong_label.unwrap_or_else(|| "steady + all stop falls".to_string());
 
     let slow_display = if worst_us >= 1000.0 {
         format!("{:.1}ms {worst_pct:.0}%", worst_us / 1000.0)
