@@ -1,4 +1,4 @@
-use crate::sinc::{SCRATCH_LEN, SincTable, track_pos, track_pos_forward};
+use crate::sinc::{SincScratch, SincTable, track_pos, track_pos_forward};
 use crate::{Deck, Frame, HEARD_MAX, Loaded, MAX_FRAMES, Press, ROOM, SILENCE, Stamped, State, Status, rise};
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
@@ -346,7 +346,7 @@ pub struct Engine {
     fall_scratch: Box<[Frame]>,
     history: HistoryRing,
     sinc: SincTable,
-    read_scratch: Box<[Frame]>,
+    read_scratch: SincScratch,
 }
 
 impl Engine {
@@ -383,8 +383,8 @@ impl Engine {
             fall_ring: FallRing::new(stop_frames),
             fall_scratch: vec![SILENCE; stop_frames.max(1)].into_boxed_slice(),
             history: HistoryRing::new(max_heard_frames),
-            sinc: SincTable::new(),
-            read_scratch: vec![SILENCE; SCRATCH_LEN].into_boxed_slice(),
+            sinc: SincTable::new(rate),
+            read_scratch: SincScratch::new(),
         }
     }
 
@@ -1183,6 +1183,7 @@ impl Deck for Engine {
         self.fall_ring = FallRing::new(stop_frames);
         self.fall_scratch = vec![SILENCE; stop_frames.max(1)].into_boxed_slice();
         self.history = HistoryRing::new(max_heard_frames);
+        self.sinc.set_rate(new_rate);
         self.ended_while_playing = None;
 
         if let Some(pos) = resume_pos {
