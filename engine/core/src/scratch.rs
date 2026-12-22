@@ -1,10 +1,10 @@
-use crate::engine::{Engine, Playback, TrackSnap, frames_in};
+use crate::engine::{EndedInfo, Engine, Playback, TrackSnap, frames_in};
 use crate::falls::{BlendWeight, Fall, FallCtx};
 use crate::history::HeardFrame;
 use crate::key_lock::{OutgoingVoice, VoiceMode};
 use crate::loops::{
     ActiveBlend, BLEND_CHUNK, Mark, blend_frames, jump_blend_len, lap_at_place, min_loop_frames,
-    nearest_beat_inclusive, one_beat_gap, short_blend_frames,
+    nearest_beat_inclusive, one_beat_gap, short_blend_frames, wrap_paused_pos,
 };
 use crate::path::Path;
 use crate::place::{ExactPos, Line, Playhead, round_pause_pos};
@@ -46,6 +46,8 @@ pub(crate) struct HandMode {
     pub fade_out: Option<HandFadeOut>,
     /// Tracks `path.is_on()` at the previous frame to detect exact touch and release frames.
     pub touch_on: bool,
+    /// First frame of the current excursion at or past `snap.len`, for rule 13 if release pauses at the end.
+    pub crossed_end_frame: Option<u64>,
 }
 
 impl HandMode {
@@ -82,7 +84,10 @@ impl HandMode {
             && frame >= b.end_frame()
         {
             self.behind = b.new_behind;
-            if b.loop_id != 0 && b.loop_id == self.loop_id {
+            if b.rebase_on_end {
+                self.base_behind = b.new_behind;
+                self.lap = 0;
+            } else if b.loop_id != 0 && b.loop_id == self.loop_id {
                 self.lap = b.new_lap;
             }
             self.blend = None;
@@ -161,7 +166,7 @@ impl Engine {
         let hm = self.hand_mode?;
         let loaded = self.track.as_ref()?;
         let path_place = self.path.peek().place;
-        Some(hm.position_at(self.frame, path_place, loaded.track.rate(), self.rate, loaded.track.len()))
+        Some(hm.position_at(self.frame, path_place, loaded.track.rate(), self.rate, self.known_len))
     }
 
     /// Current hand-mode speed for `Engine::current_speed`.
@@ -406,6 +411,7 @@ impl Engine {
             rise_at,
             fade_out,
             touch_on: is_on,
+            crossed_end_frame: None,
         };
         self.hand_mode = Some(hm);
 
@@ -503,6 +509,7 @@ impl Engine {
                         start_frame: now,
                         len: actual_len,
                         guard_start: Some(lp.start),
+                        rebase_on_end: false,
                     });
                 }
                 self.hand_mode = Some(cur);
@@ -560,7 +567,9 @@ impl Engine {
         let now = self.frame;
         let path_place = self.path.peek().place;
         let raw_exact = hm.raw_place_exact(now, path_place, file_rate, self.rate);
-        let voice_exact = if hm.behind == 0 { raw_exact } else { raw_exact.sub(ExactPos::from_f64(hm.behind as f64)) };
+        let target_behind = hm.target_behind();
+        let voice_exact =
+            if target_behind == 0 { raw_exact } else { raw_exact.sub(ExactPos::from_f64(target_behind as f64)) };
         let voice_pos = voice_exact.to_f64();
 
         match self.state {
@@ -568,26 +577,16 @@ impl Engine {
                 self.playback = Playback::None;
             }
             State::Paused => {
-                // Rule 63: paused deck goes to the nearest whole frame inside the track.
-                self.position = round_pause_pos(voice_pos, snap.len) as f64;
+                // Rule 63 & 37: paused deck goes to the nearest whole frame inside the track, wrapped into any active loop.
+                let paused_raw = hm.position_at(now, path_place, file_rate, self.rate, None);
+                let mut pos = round_pause_pos(paused_raw, snap.len);
+                if let Some(lp) = self.looping {
+                    pos = wrap_paused_pos(pos, lp);
+                }
+                self.position = pos as f64;
                 self.playback = Playback::None;
             }
             State::Playing | State::Previewing => {
-                // Rule 63: playing deck at or past the end pauses (rule 12).
-                if let Some(l) = snap.len
-                    && self.looping.is_none()
-                    && voice_pos >= l as f64
-                {
-                    let was_previewing = self.state == State::Previewing;
-                    self.state = State::Paused;
-                    self.position = l as f64;
-                    self.playback = Playback::None;
-                    self.cue_held_at_end = was_previewing;
-                    self.ended_while_playing = None;
-                    return;
-                }
-
-                // Hand off seamlessly to `Playback::Sounding` with exact `ExactPos` continuity (rule 58).
                 let target_speed = 1.0 + self.tempo;
                 let line = Line {
                     start_at: hm.rise_at,
@@ -603,16 +602,46 @@ impl Engine {
                 } else {
                     0
                 };
+                // `voice_since = now` keeps future rule 13 binary searches strictly after any non-monotonic hand movement.
                 let head = Playhead {
                     line,
                     pending_start_tempo: None,
                     base_behind: hm.base_behind,
                     lap: hm.lap,
                     behind: hm.behind,
+                    voice_since: now,
                     loop_id,
                     blend: hm.blend,
                     pending_exit: None,
                 };
+
+                // Rule 63, 29, 12 & 13: playing deck at or past the end finishes any active blend fall and pauses at `l`.
+                if let Some(l) = snap.len
+                    && self.looping.is_none()
+                    && voice_pos >= l as f64
+                {
+                    if let Some(b) = hm.blend
+                        && now < b.end_frame()
+                    {
+                        self.voice = VoiceMode::Direct;
+                        if b.guard_start.is_none() {
+                            self.begin_blend_fall(head, b.old_behind, b.start_frame, b.len, hm.rise_at, None, None, l);
+                        } else {
+                            self.begin_chained_blend_fall(head, b, hm.rise_at, None, None, l);
+                        }
+                    }
+                    let was_previewing = self.state == State::Previewing;
+                    let ended = (self.state == State::Playing)
+                        .then_some(EndedInfo { end_frame: hm.crossed_end_frame.unwrap_or(now), head });
+                    self.state = State::Paused;
+                    self.position = l as f64;
+                    self.playback = Playback::None;
+                    self.cue_held_at_end = was_previewing;
+                    self.ended_while_playing = ended;
+                    return;
+                }
+
+                // Hand off seamlessly to `Playback::Sounding` with exact `ExactPos` continuity (rule 58).
                 self.playback =
                     Playback::Sounding { head, rise_at: hm.rise_at, underrun_fall: None, underrun_line: None };
 
@@ -680,9 +709,10 @@ impl Engine {
                 blend: active_blend,
                 weight,
                 gain: vol_now,
+                blend_fall: None,
                 rise_at: hm.rise_at,
                 underrun_fall: None,
-                stop_at: now,
+                stop_at: Some(now),
                 end: now.saturating_add(self.stop_frames as u64),
                 leaving: false,
             };
@@ -690,7 +720,6 @@ impl Engine {
                 frame: now,
                 rate: self.rate,
                 start_frames: self.start_frames,
-                stop_frames: self.stop_frames,
                 rise_start: &self.rise_start,
                 rise_stop: &self.rise_stop,
                 track: self.track.as_ref(),
@@ -710,7 +739,7 @@ impl Engine {
                 OutgoingVoice::Stretched { slot }
                 | OutgoingVoice::ToStretched { slot, .. }
                 | OutgoingVoice::ReenterNatural { old_slot: slot, .. } => {
-                    self.push_stretched_fall(slot, fo.line, out_w, hm.rise_at, None);
+                    self.push_stretched_fall(slot, fo.line, out_w, None, Some(now), hm.rise_at, None, self.stop_frames);
                 }
             }
         }
@@ -1091,6 +1120,7 @@ impl Engine {
                 rise_at: now.saturating_sub(self.start_frames),
                 fade_out: None,
                 touch_on: is_on,
+                crossed_end_frame: None,
             });
             if !is_on {
                 self.check_loop_at_hand_release(now, file_rate);
@@ -1185,6 +1215,15 @@ impl Engine {
                 let filter_step = speed.abs().min(HAND_FAST) * rate_ratio;
                 let heard_pos = cur.position_at(f, step.place, file_rate, self.rate, snap.len);
                 self.history.set(f, HeardFrame { pos: heard_pos, loop_id: 0, lap: 0 });
+                if let Some(l) = snap.len
+                    && let Some(hm_mut) = &mut self.hand_mode
+                {
+                    if heard_pos < l as f64 {
+                        hm_mut.crossed_end_frame = None;
+                    } else if hm_mut.crossed_end_frame.is_none() {
+                        hm_mut.crossed_end_frame = Some(f);
+                    }
+                }
 
                 // Compute per-voice read points and rule 63 / 64 gains.
                 let mut frame_gain = vol;
@@ -1291,6 +1330,7 @@ impl Engine {
                             base_behind: hm0.base_behind,
                             lap: hm0.lap,
                             behind: hm0.behind,
+                            voice_since: hm0.rise_at,
                             loop_id: hm0.loop_id,
                             blend: active_blend,
                             pending_exit: None,
@@ -1622,6 +1662,7 @@ mod tests {
                 rise_at: 0,
                 fade_out: None,
                 touch_on: false,
+                crossed_end_frame: None,
             };
             let delta = if i % 2 == 0 { 0.05 } else { -0.05 };
             exact_pos = hm.raw_place_exact(frame, delta, file_rate, rate);
@@ -1821,6 +1862,263 @@ mod tests {
         d2.render(&mut b2);
         assert!((d2.status().speed - 1.16).abs() < 1e-12);
         assert!(!d2.status().hand);
+    }
+
+    #[test]
+    fn touch_during_late_exit_blend_fall_and_chained_fall_keeps_falls_sounding() {
+        let rate = 44_100u32;
+        let data = low_notes_track(rate, 1.0); // 44,100 frames
+        let mut deck = Engine::new(rate);
+        deck.set_wheel(Wheel::JOG);
+        deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, Beats::default())))).unwrap();
+        deck.press(stamp(0, 0, Press::Play)).unwrap();
+
+        // 1. Late Exit past the end of the track (rule 29 blend_fall):
+        // Loop [34_000, 43_500] (9,500 frames). Play to `s + 45_500` (past the 40 ms loop blend ending at `s + 45_264`)
+        // so lap 1 plays cleanly while lap 0's straight place is 45,500 > 44,100.
+        let s = frames_in(crate::START_MS, rate);
+        deck.press(stamp(s + 34_000, s + 34_000, Press::LoopIn)).unwrap();
+        deck.press(stamp(s + 43_500, s + 43_500, Press::LoopOut)).unwrap();
+        let mut init = vec![SILENCE; (s + 45_500) as usize];
+        deck.render(&mut init);
+        assert_eq!(deck.status().state, State::Playing);
+
+        // Late Exit whose `heard` was on lap 0: way back lands at 45,500 > 44,100 -> triggers rule 29 blend_fall and pauses at len.
+        let exit_at = deck.status().frame;
+        deck.press(stamp(exit_at, s + 42_000, Press::LoopExit)).unwrap();
+        let mut after_exit = vec![SILENCE; 64];
+        deck.render(&mut after_exit);
+        assert_eq!(deck.status().state, State::Paused);
+        assert_eq!(deck.status().position, data.len() as f64);
+        // The blend_fall is actively sounding.
+        assert!(after_exit.iter().any(|f| f[0].abs() > 0.05));
+
+        // Touch during that blend_fall, pull backward into the track, press Play, and release.
+        let t_touch = deck.status().frame;
+        deck.hand(Hand { touch: 1, at: t_touch, gone: 0.0, on: true }).unwrap();
+        deck.hand(Hand { touch: 1, at: t_touch + 400, gone: -0.2, on: true }).unwrap();
+        deck.press(stamp(t_touch + 450, t_touch + 450, Press::Play)).unwrap();
+        deck.hand(Hand { touch: 1, at: t_touch + 600, gone: -0.2, on: false }).unwrap();
+        let mut rec = vec![SILENCE; 4000];
+        deck.render(&mut rec);
+        assert_eq!(deck.status().state, State::Playing);
+        assert!(!deck.status().hand);
+        assert!(deck.status().position < data.len() as f64);
+        assert!(rec[..500].iter().any(|f| f[0].abs() > 0.05));
+
+        // 2. Touch mid-blend when rule 37 cuts the loop and sets `rebase_on_end`: blend finishes under the hand and rebases cleanly.
+        let (mut writer2, track2) = Track::new(rate, Some(100_000));
+        let audio2 = low_notes_track(rate, 49_152.0 / f64::from(rate)); // 49,152 frames = 3 chunks
+        writer2.push(&audio2).unwrap();
+        assert_eq!(track2.decoded(), 49_152);
+        let beats_list: Vec<f64> = (0..=6u64).map(|b| 10_000.0 + b as f64 * 6_650.0).collect(); // beat 6 = 49,900
+        let mut d2 = Engine::new(rate);
+        d2.set_wheel(Wheel::JOG);
+        d2.press(stamp(0, 0, Press::Load(Loaded { track: track2.another(), beats: Arc::new(Beats::new(beats_list)) })))
+            .unwrap();
+        d2.press(stamp(0, 0, Press::Quantize(true))).unwrap();
+        d2.press(stamp(0, 0, Press::Play)).unwrap();
+        d2.press(stamp(s + 10_000, s + 10_000, Press::LoopIn)).unwrap();
+        // Press LoopOut at 47_500 -> nearest beat is 49_900 (> 49_152), 40 ms blend starts at 48_136 (< 49_152).
+        d2.press(stamp(s + 47_500, s + 47_500, Press::LoopOut)).unwrap();
+        let mut w1 = vec![SILENCE; (s + 48_500) as usize];
+        d2.render(&mut w1);
+        assert_eq!(d2.status().looping, Some(Loop { start: 10_000, length: 39_900.0 }));
+        // Touch mid-blend, then finish track at 49_152 so rule 37 cuts the loop and sets `hm.blend.rebase_on_end = true`.
+        let t2 = d2.status().frame;
+        d2.hand(Hand { touch: 1, at: t2, gone: 0.0, on: true }).unwrap();
+        let mut w1b = vec![SILENCE; 100];
+        d2.render(&mut w1b);
+        assert!(d2.status().hand);
+        writer2.finish();
+        d2.hand(Hand { touch: 1, at: t2 + 2500, gone: -0.05, on: false }).unwrap();
+        let mut w2 = vec![SILENCE; 6000];
+        d2.render(&mut w2);
+        assert_eq!(d2.status().state, State::Playing);
+        assert!(!d2.status().hand);
+        assert_eq!(d2.status().looping, Some(Loop { start: 10_000, length: 39_152.0 }));
+
+        // 3. Touch during a chained blend fall (rule 29 Exit mid-blend after rule 37 shortens the loop past `real_len`).
+        let (mut writer3, track3) = Track::new(rate, Some(100_000));
+        let real_len = 49_500usize; // 3 chunks (49,152) published + 348 buffered until finish()
+        let audio3 = low_notes_track(rate, real_len as f64 / f64::from(rate));
+        assert_eq!(audio3.len(), real_len);
+        writer3.push(&audio3).unwrap();
+        let beats3 = Beats::new(vec![10_000.0, 50_000.0]);
+        let mut d3 = Engine::new(rate);
+        d3.set_wheel(Wheel::JOG);
+        d3.press(stamp(0, 0, Press::Load(Loaded { track: track3.another(), beats: Arc::new(beats3) }))).unwrap();
+        d3.press(stamp(0, 0, Press::Quantize(true))).unwrap();
+        d3.press(stamp(0, 0, Press::Play)).unwrap();
+        d3.press(stamp(s + 10_000, s + 10_000, Press::LoopIn)).unwrap();
+        d3.press(stamp(s + 35_000, s + 35_000, Press::LoopOut)).unwrap();
+        // Advance to s + 48_500: inside the 40 ms loop blend [48_236, 50_000), before any underrun (49_152 - 441).
+        let mut w3 = vec![SILENCE; (s + 48_500) as usize];
+        d3.render(&mut w3);
+        // Real length turns out to be 49_500 (< 50_000), and Exit arrives mid-blend.
+        writer3.finish();
+        d3.press(stamp(s + 48_550, s + 48_000, Press::LoopExit)).unwrap();
+        // At s + 49_500 old_pos reaches 49_500 while `b` still runs to 50_000 -> triggers `begin_chained_blend_fall` and pauses at 49_500.
+        let mut w3b = vec![SILENCE; 1_050];
+        d3.render(&mut w3b);
+        assert_eq!(d3.status().state, State::Paused);
+        assert_eq!(d3.status().position, real_len as f64);
+        assert!(w3b[1_000..].iter().any(|f| f[0].abs() > 0.05));
+        // Touch during the chained blend fall, pull back, press Play, and release.
+        let t3 = d3.status().frame;
+        d3.hand(Hand { touch: 1, at: t3, gone: 0.0, on: true }).unwrap();
+        d3.hand(Hand { touch: 1, at: t3 + 200, gone: -0.2, on: true }).unwrap();
+        d3.press(stamp(t3 + 250, t3 + 250, Press::Play)).unwrap();
+        d3.hand(Hand { touch: 1, at: t3 + 400, gone: -0.2, on: false }).unwrap();
+        let mut w3c = vec![SILENCE; 4000];
+        d3.render(&mut w3c);
+        assert_eq!(d3.status().state, State::Playing);
+        assert!(!d3.status().hand);
+        assert!(d3.status().position < real_len as f64);
+        assert!(w3c[..400].iter().any(|f| f[0].abs() > 0.05));
+    }
+
+    #[test]
+    fn hand_on_paused_deck_inside_loop_cut_by_real_end_rules_37_and_63() {
+        let rate = 44_100u32;
+        let (mut writer, track) = Track::new(rate, Some(100_000));
+        // Publish 2 chunks = 32,768 frames, real length still unknown.
+        let audio = low_notes_track(rate, 0.743); // 32,766 frames
+        writer.push(&audio).unwrap();
+        assert!(track.len().is_none());
+
+        let mut deck = Engine::new(rate);
+        deck.set_wheel(Wheel::JOG);
+        deck.press(stamp(0, 0, Press::Load(Loaded { track: track.another(), beats: Arc::new(Beats::default()) })))
+            .unwrap();
+
+        // Scrub paused deck to 10,000, mark LoopIn, scrub to 40,000, mark LoopOut -> loop [10_000, 40_000].
+        deck.hand(Hand { touch: 1, at: 0, gone: 0.0, on: true }).unwrap();
+        deck.hand(Hand { touch: 1, at: 500, gone: 10_000.0 / f64::from(rate), on: true }).unwrap();
+        let mut b = vec![SILENCE; 1200];
+        deck.render(&mut b);
+        let now = deck.status().frame;
+        deck.press(stamp(now, now, Press::LoopIn)).unwrap();
+        deck.hand(Hand { touch: 1, at: now + 100, gone: 40_000.0 / f64::from(rate), on: true }).unwrap();
+        let mut b2 = vec![SILENCE; 1000];
+        deck.render(&mut b2);
+        let now = deck.status().frame;
+        deck.press(stamp(now, now, Press::LoopOut)).unwrap();
+        let mut b3 = vec![SILENCE; 256];
+        deck.render(&mut b3);
+        assert_eq!(deck.status().looping, Some(Loop { start: 10_000, length: 30_000.0 }));
+
+        // Finish decoding at 32,766 frames while hand is STILL ON at 40,000 (past real end).
+        writer.finish();
+        let mut b4 = vec![SILENCE; 256];
+        deck.render(&mut b4);
+        // Rule 37 cuts the loop to end at 32,766; rule 63 clamps Status::position to 32,766 but keeps real place 40,000.
+        assert_eq!(deck.status().looping, Some(Loop { start: 10_000, length: 22_766.0 }));
+        assert_eq!(deck.status().position, 32_766.0);
+        assert!(deck.status().hand);
+
+        // Pull back to 25,000 (< 32,766) and release: shortened loop stays on and paused position is 25,000.
+        let now = deck.status().frame;
+        deck.hand(Hand { touch: 1, at: now, gone: 25_000.0 / f64::from(rate), on: false }).unwrap();
+        let mut b5 = vec![SILENCE; 1500];
+        deck.render(&mut b5);
+        assert!(!deck.status().hand);
+        assert_eq!(deck.status().looping, Some(Loop { start: 10_000, length: 22_766.0 }));
+        assert_eq!(deck.status().position, 25_000.0);
+
+        // Now touch, push past 32,766, and release while paused: rule 69 turns loop off, rule 63 lands inside track.
+        let now = deck.status().frame;
+        deck.hand(Hand { touch: 2, at: now, gone: 0.0, on: true }).unwrap();
+        deck.hand(Hand { touch: 2, at: now + 200, gone: 10_000.0 / f64::from(rate), on: false }).unwrap();
+        let mut b6 = vec![SILENCE; 1500];
+        deck.render(&mut b6);
+        assert!(!deck.status().hand);
+        assert_eq!(deck.status().looping, None);
+        assert_eq!(deck.status().position, 32_765.0);
+    }
+
+    #[test]
+    fn hand_updates_voice_since_and_preserves_rule_13_late_pause() {
+        let rate = 44_100u32;
+        // Part A: playing deck pushed past end by hand auto-pauses at `len`, and rule 13 late pause works
+        // for `heard` before crossing `len` while ignoring `heard` after crossing `len`.
+        let data = low_notes_track(rate, 0.5); // 22,050 frames
+        let mut deck = Engine::new(rate);
+        deck.set_wheel(Wheel::JOG);
+        deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, Beats::default())))).unwrap();
+        deck.press(stamp(0, 0, Press::Play)).unwrap();
+        let mut p1 = vec![SILENCE; 10_000];
+        deck.render(&mut p1);
+
+        let t0 = deck.status().frame;
+        deck.hand(Hand { touch: 1, at: t0, gone: 0.0, on: true }).unwrap();
+        // Smoothly scrub from ~10,000 to ~30,000 over 1,000 frames, then release.
+        for i in 1..=25u64 {
+            let at = t0 + i * 40;
+            let gone = (i as f64 / 25.0) * (20_000.0 / f64::from(rate));
+            deck.hand(Hand { touch: 1, at, gone, on: i < 25 }).unwrap();
+        }
+        let mut p2 = vec![SILENCE; 3000];
+        deck.render(&mut p2);
+        assert_eq!(deck.status().state, State::Paused);
+        assert_eq!(deck.status().position, 22_050.0);
+
+        // Late Play with `heard` after crossing `len` (when already silent) stays at 22,050.
+        let now = deck.status().frame;
+        deck.press(stamp(now, now - 100, Press::Play)).unwrap();
+        let mut p3 = vec![SILENCE; 64];
+        deck.render(&mut p3);
+        assert_eq!(deck.status().state, State::Paused);
+        assert_eq!(deck.status().position, 22_050.0);
+
+        // Late Play with `heard` while still inside track (t0 + 200) pauses at what was heard (rule 13).
+        let now = deck.status().frame;
+        deck.press(stamp(now, t0 + 200, Press::Play)).unwrap();
+        let mut p4 = vec![SILENCE; 64];
+        deck.render(&mut p4);
+        assert_eq!(deck.status().state, State::Paused);
+        assert!(deck.status().position > 9_000.0 && deck.status().position < 22_050.0);
+
+        // Part B: non-monotonic hand excursion past real length before returning does not corrupt `voice_since`
+        // when real length becomes known later during normal playback.
+        let (mut writer, track) = Track::new(rate, Some(100_000));
+        let audio = low_notes_track(rate, 0.743); // 32,766 frames
+        writer.push(&audio).unwrap();
+        let mut d2 = Engine::new(rate);
+        d2.set_wheel(Wheel::JOG);
+        d2.press(stamp(0, 0, Press::Load(Loaded { track: track.another(), beats: Arc::new(Beats::default()) })))
+            .unwrap();
+        d2.press(stamp(0, 0, Press::Play)).unwrap();
+        let mut a1 = vec![SILENCE; 2000];
+        d2.render(&mut a1);
+
+        // Scrub past 32,766 to 40,000, then pull back to 28,000 and release.
+        let h0 = d2.status().frame;
+        d2.hand(Hand { touch: 1, at: h0, gone: 0.0, on: true }).unwrap();
+        d2.hand(Hand { touch: 1, at: h0 + 500, gone: 38_000.0 / f64::from(rate), on: true }).unwrap();
+        let mut a2 = vec![SILENCE; 1200];
+        d2.render(&mut a2);
+        let h1 = d2.status().frame;
+        d2.hand(Hand { touch: 1, at: h1, gone: 26_000.0 / f64::from(rate), on: false }).unwrap();
+        // Let hand exit cleanly, then play forward past 32,766 while length is still unknown.
+        let mut a3 = vec![SILENCE; 7000];
+        d2.render(&mut a3);
+        assert!(!d2.status().hand);
+        let post_hand_heard = d2.status().frame - 4000; // while playing forward around ~31,000 (< 32,766)
+
+        // Real length becomes known after playing past 32,766 -> auto-pauses at 32,766 with accurate post-hand `end_frame`.
+        writer.finish();
+        let mut a4 = vec![SILENCE; 64];
+        d2.render(&mut a4);
+        assert_eq!(d2.status().state, State::Paused);
+        assert_eq!(d2.status().position, 32_766.0);
+
+        // Rule 13 late pause at `post_hand_heard` succeeds because `voice_since` was set at hand exit.
+        let now = d2.status().frame;
+        d2.press(stamp(now, post_hand_heard, Press::Play)).unwrap();
+        let mut a5 = vec![SILENCE; 64];
+        d2.render(&mut a5);
+        assert!(d2.status().position < 32_766.0 && d2.status().position > 27_000.0);
     }
 
     #[test]

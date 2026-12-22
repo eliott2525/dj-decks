@@ -77,9 +77,9 @@ impl OutgoingVoice {
     }
 }
 
-/// A stopped stretched sound still falling for 10 ms (rules 5, 43 and 54).
-/// At most one stretched fall can exist at any time, because preparing a new machine takes `KEY_LOCK_READY_MS`
-/// (60 ms), which is longer than every stop fall (10 ms), key-lock blend (10 ms), and loop blend (40 ms).
+/// A stopped stretched sound still falling (rules 5, 29, 43 and 54).
+/// At most one stretched fall is kept live; if a second overlaps an 80 ms chained fall, the older finishes early
+/// into the fall ring so two grain machines are always enough.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StretchedFall {
     pub slot: usize,
@@ -87,9 +87,12 @@ pub(crate) struct StretchedFall {
     pub line: Line,
     /// Optional blend weight if stopped mid-transition between key-lock modes.
     pub weight: Option<BlendWeight>,
+    /// When `Some((start_frame, len))`, the voice falls with `blend_at(frame - start_frame, len)[0]` instead of the
+    /// 10 ms stop curve (rule 29 when a way back lands past the end of the track).
+    pub blend_fall: Option<(u64, usize)>,
     pub rise_at: u64,
     pub underrun_fall: Option<u64>,
-    pub stop_at: u64,
+    pub stop_at: Option<u64>,
     pub end: u64,
     /// True if this fall reads from `falls.leaving` rather than the current track.
     pub leaving: bool,
@@ -422,24 +425,24 @@ pub(crate) struct StretchPool {
 }
 
 impl StretchPool {
-    pub fn new(rate: u32, stop_frames: usize, make: MakeStretch) -> StretchPool {
+    pub fn new(rate: u32, max_fall_frames: usize, make: MakeStretch) -> StretchPool {
         let s0 = StretchSlot::new(make(rate));
         let s1 = StretchSlot::new(make(rate));
         StretchPool {
             slots: [s0, s1],
             mix_scratch: vec![SILENCE; BLEND_CHUNK].into_boxed_slice(),
-            fall_scratch: vec![SILENCE; stop_frames.max(1)].into_boxed_slice(),
+            fall_scratch: vec![SILENCE; max_fall_frames.max(1)].into_boxed_slice(),
         }
     }
 
     /// Rebuilds both grain machines for a new sound card rate (never called during a block).
-    pub fn rebuild(&mut self, rate: u32, stop_frames: usize, make: MakeStretch) {
+    pub fn rebuild(&mut self, rate: u32, max_fall_frames: usize, make: MakeStretch) {
         // Release scratch buffers first so peak memory stays low during reallocation.
         self.mix_scratch = Box::new([]);
         self.fall_scratch = Box::new([]);
         self.slots = [StretchSlot::new(make(rate)), StretchSlot::new(make(rate))];
         self.mix_scratch = vec![SILENCE; BLEND_CHUNK].into_boxed_slice();
-        self.fall_scratch = vec![SILENCE; stop_frames.max(1)].into_boxed_slice();
+        self.fall_scratch = vec![SILENCE; max_fall_frames.max(1)].into_boxed_slice();
     }
 
     /// Picks a free slot (`0` or `1`). Always succeeds because two machines are always enough.
