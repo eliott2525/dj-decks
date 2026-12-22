@@ -26,6 +26,7 @@ mod engine;
 mod fade;
 mod press;
 mod sinc;
+mod stretch;
 mod track;
 
 pub use beats::Beats;
@@ -33,6 +34,7 @@ pub use deck::{Deck, Loop, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
 pub use fade::{LOOP_MS, blend, rise};
 pub use press::{HEARD_MAX, Loaded, Press, Stamped};
+pub use stretch::Stretch;
 pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};
 
 /// One number for the left speaker, one for the right. Full volume is 1.0.

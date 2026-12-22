@@ -1,0 +1,39 @@
+use crate::Frame;
+
+/// Keeps the pitch while the speed changes. Key lock is made with it.
+///
+/// It works in **grains**: short pieces of the track that overlap. The deck decides which place of the track belongs in
+/// the middle of each grain, so the sound can never drift away from the position. The grain machine only makes the pieces
+/// fit together.
+///
+/// Its input is called **material**: the track read at its own pitch and at the sound card's rate, as if the speed was
+/// normal. The deck has already joined the laps of a loop in it.
+///
+/// All methods run inside the sound card's deadline: no memory reserved or freed, no lock, no system call, no panic. The
+/// result depends only on what is given, and never on the clock or on what was made before [`Stretch::begin`].
+pub trait Stretch: Send {
+    /// The output frames that one grain completes. It never changes.
+    fn hop(&self) -> usize;
+
+    /// The material frames that a grain looks at, on each side of its place.
+    fn reach(&self) -> usize;
+
+    /// How many output frames the first completed frame lies before the middle of its grain. A grain whose middle belongs
+    /// at output frame `n` completes the frames from `n - behind()` to `n - behind() + hop() - 1`.
+    fn behind(&self) -> usize;
+
+    /// How many grains after [`Stretch::begin`] give a sound that isn't complete yet. The deck makes them early, and
+    /// doesn't play what they give.
+    fn lead(&self) -> usize;
+
+    /// Forgets everything. The next grain is the first one of a new sound.
+    fn begin(&mut self);
+
+    /// Makes the next grain, whose middle belongs `hop()` output frames after the middle of the one before.
+    ///
+    /// `material` has `2 * reach()` frames, and `material[reach()]` is the place of this grain. `moved` is how many
+    /// material frames this place lies after the one of the grain before: `hop()` at normal speed, more when the track is
+    /// faster. It changes at any grain, between 0 and `2 * hop()`, and is anything at the first grain. `out` has `hop()`
+    /// frames with any content, and gets the frames that are now complete.
+    fn grain(&mut self, material: &[Frame], moved: usize, out: &mut [Frame]);
+}

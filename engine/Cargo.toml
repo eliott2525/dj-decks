@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "bench", "decode", "live", "app"]
+members = ["core", "bench", "decode", "live", "app", "stretch/own", "stretch/bungee", "stretch/signalsmith"]
 
 [workspace.package]
 version = "0.0.0"
