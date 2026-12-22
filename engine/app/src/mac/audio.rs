@@ -1020,7 +1020,7 @@ pub fn run_audio_only_probe(secs: f64, skip_clock_probe: bool, origin: Nanos) ->
     }
 
     let rate = initial_sample_rate();
-    let (mut remote, player) = deck_live::connect(Engine::new(rate), rate);
+    let (mut remote, player) = deck_live::connect(deck_app::make_engine(rate), rate);
     timeline.mark(clock::now_nanos(), "sound started (audio only)");
     let (mut audio, note) = AudioOutput::start(player);
     if let Some(note) = note {

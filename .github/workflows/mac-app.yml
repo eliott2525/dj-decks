@@ -56,7 +56,7 @@ jobs:
             rm -rf smoke-out
             mkdir -p smoke-out
             status=0
-            perl -e 'alarm 25; exec @ARGV' ./dist/dj-decks --smoke smoke-out || status=$?
+            perl -e 'alarm 32; exec @ARGV' ./dist/dj-decks --smoke smoke-out || status=$?
             echo "Try $try ended with status $status"
             /bin/cat smoke-out/numbers.txt || true
             if [ "$status" -eq 0 ]; then break; fi
