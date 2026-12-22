@@ -1406,15 +1406,14 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
                         press: Press::Load(loaded_with_beats(places_track.clone(), beats_120.clone())),
                         at: 0,
                         heard: 0,
-                        ..Script::default()
-            },
+                    },
                     deck_core::Stamped { press: Press::Quantize(true), at: 0, heard: 0 },
                     deck_core::Stamped { press: Press::Play, at: play_at, heard: play_at },
                     deck_core::Stamped { press: Press::LoopIn, at: in_at, heard: in_at },
                     deck_core::Stamped { press: Press::LoopOut, at: out_at, heard: out_at },
                 ],
-                rates: Vec::new(),
                 frames: j1 + 3,
+                ..Script::default()
             },
             &exact_blocks,
         );
