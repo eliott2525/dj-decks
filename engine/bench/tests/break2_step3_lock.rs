@@ -1,5 +1,5 @@
-//! The second attack on key lock, step 3, on the version with the repairs. Each test that fails shows one fault. The ones
-//! at the end pass, and check something that the other files don't.
+//! The second attack on key lock, step 3, on the version with the repairs. The first two tests show
+//! faults that are now repaired. The others always passed, and check something that the other files don't.
 
 use deck_bench::measure::stretch::{Ride, play};
 use deck_bench::run::{Blocks, Script, run};
@@ -97,11 +97,9 @@ fn cents(sound: &[Frame], side: usize, hz: f64, card: f64) -> f64 {
     1200.0 * (1.0 + turned / seconds / hz).log2()
 }
 
-/// Serious. Rules 48 and 49: with key lock the sound has the pitch of the track. A held sawtooth bass under a chord that
-/// differs between left and right isn't corrected: it is out of tune by the whole tempo. `kick_in_mix` takes each wave of
-/// the bass for a kick, so the machine copies the track again and again. It compares with the average of the 14 ms before,
-/// 7 ms on a fast card, and one wave of these notes is longer. The same chord in the middle has no treble in the
-/// difference of the sides, so the detector doesn't act, and there every note is right.
+/// Was serious, repaired. Rules 48 and 49: with key lock the sound has the pitch of the track. A held sawtooth bass under a
+/// chord that differs between left and right was out of tune by the whole tempo, because a detector for kicks in a dense
+/// mix took each wave of the bass for a kick. That detector is gone.
 #[test]
 fn a_bass_under_a_wide_chord_keeps_its_pitch() {
     let mut bad = vec![];
@@ -125,9 +123,8 @@ fn a_bass_under_a_wide_chord_keeps_its_pitch() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// Small. A second hit gets its own time, as `a_second_attack_gets_its_own_time` in the grain machine asks. While the
-/// detector holds on to a kick, the other one isn't asked, so a drum just before the kick keeps the distance that it has
-/// in the track, and comes about 2 ms off the beat.
+/// Was small, repaired. A second hit gets its own time, as `a_second_attack_gets_its_own_time` in the grain machine asks.
+/// In a wide mix, a drum just before a kick came about 2 ms off the beat.
 #[test]
 fn a_drum_just_before_a_kick_gets_its_own_time_in_a_wide_mix() {
     let mut bad = vec![];
