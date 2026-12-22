@@ -1,5 +1,5 @@
 //! The third attack on step 2 (loops): one hour of a set, played by ear. Each loop begins where the last one was left, and
-//! each press is up to 40 ms early or late. The test that is ignored fails: it shows the one small thing that was found.
+//! each press is up to 40 ms early or late. The last test is the one small thing that was found, and rule 77 repaired it.
 
 use deck_core::{Beats, Deck, Engine, Frame, Loaded, Press, SILENCE, Stamped, Track};
 use std::sync::Arc;
@@ -212,8 +212,8 @@ fn an_hour_by_ear_without_quantize_does_what_was_heard() {
 }
 
 /// The target for the beat is 0.1 ms (the table in SPEC.md). At 128 beats a minute and 44.1 kHz, 4 beats are 82,687.5
-/// frames. A loop of 4 beats that jumps once puts the deck half a frame behind, always to the same side, and the next loop
-/// starts to count from there. After ten such loops in one track, the deck is 5 frames behind: 0.11 ms.
+/// frames. Without the rest of rule 77, a loop of 4 beats that jumps once put the deck half a frame behind, always to the same
+/// side, and the next loop started to count from there. After ten such loops the deck was 5 frames behind: 0.11 ms.
 #[test]
 fn ten_loops_stay_within_a_tenth_of_a_millisecond() {
     const GAP: u64 = 82_687;

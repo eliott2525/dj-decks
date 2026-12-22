@@ -200,6 +200,8 @@ mod tests {
         assert_eq!(on.beats, Some(2.0));
         assert_eq!(on.doubled(&grid), None);
         assert_eq!(by_hand(22_050, 38_975.0).doubled(&grid).unwrap().lp.end(), 100_000.0);
+        // One frame after the track is allowed, because only the start of a loop was rounded (rule 28).
+        assert_eq!(by_hand(22_050, 38_975.5).doubled(&grid).unwrap().lp.end(), 100_001.0);
         assert_eq!(by_hand(22_050, 38_976.0).doubled(&grid), None);
         // Nothing fits in the last frames.
         assert_eq!(SizedLoop::of_beats(&grid, 99_900, 99_900.0, 4.0), None);
