@@ -50,6 +50,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | Three key lock machines are built and compared before we choose: Bungee, Signalsmith and our own | On paper each has one weak point, and only a measure on the same music can tell which one matters |
 | 2026-12-22 | The jump of a loop is a blend of 40 ms that ends on the beat | On ten pieces of music it scores 3.62 against 5.39 for the 10 ms of the drawing (lower is smoother), and the kick on the beat stays whole. The score is our own guess of what the ear hears, so a blind test still decides |
 | 2026-12-22 | A paused deck that stands on the first frame of the next lap is at the start of the loop, and a paused deck goes back into a loop that the real end of the track cuts | The test writer found that the rules could be read in two ways there. This way, Play never does nothing while a loop is on, and never blends over the first kick |
+| 2026-12-22 | Key lock is our own code, as long as the owner's blind test doesn't say otherwise | Three candidates took [the same exam](engine/notes/03-key-lock-measures.md) with three sets of sounds that nobody had seen. 0 is perfect: ours 9.4, Signalsmith Stretch 14.6, Bungee 14.8. Ours keeps the kicks sharpest and doesn't turn the bass at a kick |
 
 ## Still open
 

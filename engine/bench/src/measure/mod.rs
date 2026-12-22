@@ -6,6 +6,7 @@ mod click;
 mod fft;
 mod kicks;
 pub mod smooth;
+pub mod stretch;
 mod tone;
 
 use crate::tracks;
