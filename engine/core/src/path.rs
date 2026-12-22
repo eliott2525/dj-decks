@@ -1,5 +1,5 @@
 use crate::ring::RingQueue;
-use crate::{GONE_MAX, HAND_ROOM, Hand, Wheel};
+use crate::{GONE_MAX, HAND_ROOM, Hand, REST_MS, Wheel};
 use std::collections::VecDeque;
 
 /// Upper limit on card sample rate, matching `Engine`.
@@ -35,7 +35,12 @@ struct Knot {
     y: f64,
     /// Speed from `t` on, until the next knot.
     v: f64,
+    /// Speed until `t`, if the hand let go there while it moved. This speed goes to 0 over `REST_MS` (rule 57).
+    let_go: f64,
 }
+
+/// Without a zero in it, to write memory once.
+const FULL_KNOT: Knot = Knot { t: 1.0, y: 1.0, v: 1.0, let_go: 1.0 };
 
 /// Sums over steps of `size × x^k`, for `k` from 0 to 6. `x` is how far a step is on its way, from 0 to 1.
 type Sums = [f64; 7];
@@ -71,6 +76,11 @@ impl Bends {
 
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
+    }
+
+    /// When the youngest step began.
+    fn last(&self) -> Option<f64> {
+        self.steps.back().map(|&(t, _)| t)
     }
 
     pub fn clear(&mut self) {
@@ -128,11 +138,12 @@ impl Bends {
         Step { place: self.span * (2.5 * p4 - 3.0 * p5 + p6), speed: 10.0 * p3 - 15.0 * p4 + 6.0 * p5 }
     }
 
-    /// The same steps for another sound card: each one is as far on its way at `now` as it was. Reserves memory.
-    pub fn with_span(&self, now: f64, span: f64, room: usize) -> Bends {
+    /// The same steps for another sound card: each one is as far on its way at `new_now` as it was at `now`. Reserves
+    /// memory.
+    pub fn with_span(&self, now: f64, new_now: f64, span: f64, room: usize) -> Bends {
         let mut new = Bends::new(span, room.max(self.steps.len()));
         for &(t, size) in &self.steps {
-            new.add(now - (now - t) / self.span * span, size);
+            new.add(new_now - (now - t) / self.span * span, size);
         }
         new
     }
@@ -202,6 +213,11 @@ pub(crate) struct Path {
     /// How many of `knots` are in `bends`, because the averaging window has reached them.
     entered: usize,
     bends: Bends,
+
+    /// The speeds of hands that let go while they moved, on their way to 0.
+    rests: Bends,
+    /// How much further the track went after such releases, without what is in `rests`: a line, flat once all is at rest.
+    further: Knot,
 }
 
 impl Path {
@@ -232,9 +248,11 @@ impl Path {
             prev_report_t: None,
             rest_frame: 0,
             base: Knot::default(),
-            knots: ready(Knot { t: 1.0, y: 1.0, v: 1.0 }, knot_room(rate, 2.0 * WHEEL_MAX_MS)).into(),
+            knots: ready(FULL_KNOT, knot_room(rate, 2.0 * WHEEL_MAX_MS)).into(),
             entered: 0,
             bends: Bends::new(smooth_frames, knot_room(rate, WHEEL_MAX_MS)),
+            rests: Bends::new(frames_in_ms(REST_MS, rate), knot_room(rate, REST_MS)),
+            further: Knot::default(),
         }
     }
 
@@ -255,6 +273,7 @@ impl Path {
         let new_rate = card_rate.clamp(1, MAX_RATE);
         let scale = f64::from(new_rate) / f64::from(old_rate);
         let f = self.frame as f64;
+        let old_end = self.window_end();
 
         let (gap_frames, smooth_frames) = wheel_params(self.wheel, new_rate);
         self.rate = new_rate;
@@ -270,31 +289,45 @@ impl Path {
 
         // Speeds and places stay. Moments keep their distance to `self.frame` in seconds.
         let room = knot_room(new_rate, 2.0 * WHEEL_MAX_MS) + self.knots.len();
-        let mut knots = VecDeque::from(ready(Knot { t: 1.0, y: 1.0, v: 1.0 }, room));
+        let mut knots = VecDeque::from(ready(FULL_KNOT, room));
         knots.extend(self.knots.iter().map(|k| Knot { t: f - (f - k.t) * scale, ..*k }));
         self.knots = knots;
         self.base.t = f - (f - self.base.t) * scale;
-        self.entered = 0;
-        self.bends = Bends::new(smooth_frames, knot_room(new_rate, WHEEL_MAX_MS) + self.knots.len());
+        let end = self.window_end();
+        let room = knot_room(new_rate, WHEEL_MAX_MS) + self.knots.len();
+        self.bends = self.bends.with_span(old_end, end, smooth_frames, room);
+        let y = self.further.y + self.further.v * (old_end - self.further.t) / f64::from(old_rate);
+        self.further = Knot { t: end, y, ..self.further };
+        let room = knot_room(new_rate, REST_MS);
+        self.rests = self.rests.with_span(old_end, end, frames_in_ms(REST_MS, new_rate), room);
 
-        self.rest_frame = match self.knots.back() {
-            Some(last) => compute_rest_frame(last.t, gap_frames + smooth_frames).max(self.frame),
-            None => self.frame,
-        };
+        self.rest_frame = self.frame;
+        if let Some(last) = self.knots.back() {
+            self.rest_frame = self.rest_frame.max(compute_rest_frame(last.t, gap_frames + smooth_frames));
+        }
+        let waiting = self.knots.iter().rev().find(|k| k.let_go != 0.0).map(|k| k.t);
+        if let Some(t) = waiting.or(self.rests.last()) {
+            self.rest_frame = self.rest_frame.max(compute_rest_frame(t, gap_frames + self.rests.span));
+        }
 
         // Rules 26 and 68: reports still waiting take effect at once at `self.frame`.
-        let mut had_report = false;
+        let (mut had_report, mut released) = (false, false);
         let cap = self.queue.capacity();
         for _ in 0..cap {
             let Some(h) = self.queue.pop() else {
                 break;
             };
+            let was_on = self.applied_on;
             if self.apply_touch_report(h) {
                 had_report = true;
+                released |= was_on && !self.applied_on;
             }
         }
         if had_report {
             self.record_point(f, self.current_y);
+        }
+        if released {
+            self.let_go(f);
         }
         self.last_push_at = self.frame;
         self.pushed_touch = self.applied_touch;
@@ -345,6 +378,8 @@ impl Path {
         self.prev_report_t = None;
         self.rest_frame = self.frame;
         self.clear_knots();
+        self.rests.clear();
+        self.further = Knot::default();
 
         // Drop queued reports belonging to the forgotten touch while keeping any later touch already queued.
         let keep_after = self.applied_touch;
@@ -388,20 +423,25 @@ impl Path {
             let Some(first_at) = self.queue.peek().filter(|h| h.at <= limit).map(|h| h.at) else {
                 break;
             };
-            let mut had_report = false;
+            let (mut had_report, mut released) = (false, false);
             for _ in 0..cap {
                 let due = self.queue.peek().is_some_and(|h| h.at == first_at);
                 if !due {
                     break;
                 }
+                let was_on = self.applied_on;
                 if let Some(h) = self.queue.pop()
                     && self.apply_touch_report(h)
                 {
                     had_report = true;
+                    released |= was_on && !self.applied_on;
                 }
             }
             if had_report {
                 self.record_point(first_at as f64, self.current_y);
+            }
+            if released {
+                self.let_go(first_at as f64);
             }
         }
 
@@ -432,14 +472,29 @@ impl Path {
     /// The averaged place and speed at `self.frame`, without moving on (for `Deck::status`).
     #[inline]
     pub fn peek(&self) -> Step {
+        let further = self.further_now();
         if self.knots.is_empty() || self.is_resting() {
-            return Step { place: self.rest_y, speed: 0.0 };
+            return Step { place: self.rest_y + further.place, ..further };
         }
         // The average of a straight line is its place in the middle of the window. Each knot since then bends it.
         let bends = self.bends.at(self.window_end());
         let middle = self.window_end() - 0.5 * self.smooth_frames;
         let line = self.base.y + self.base.v * (middle - self.base.t) / f64::from(self.rate);
-        Step { place: line + bends.place / f64::from(self.rate), speed: self.base.v + bends.speed }
+        Step {
+            place: line + bends.place / f64::from(self.rate) + further.place,
+            speed: self.base.v + bends.speed + further.speed,
+        }
+    }
+
+    /// What hands that let go while they moved add to the path: how much further the track went by now, and its speed.
+    #[inline]
+    fn further_now(&self) -> Step {
+        if self.rests.is_empty() && self.further.v == 0.0 {
+            return Step { place: self.further.y, speed: 0.0 };
+        }
+        let rests = self.rests.at(self.window_end());
+        let way = self.further.v * (self.window_end() - self.further.t) + rests.place;
+        Step { place: self.further.y + way / f64::from(self.rate), speed: self.further.v + rests.speed }
     }
 
     /// The next output frame to be produced.
@@ -470,9 +525,10 @@ impl Path {
         self.rest_frame
     }
 
-    /// Cumulative hand movement once all currently known reports finish smoothing (seconds of music).
-    pub fn rest_place(&self) -> f64 {
-        self.rest_y
+    /// The place of the hand itself after the last report, in seconds of music. If it has just let go while it moved,
+    /// the track still goes a little further.
+    pub fn hand_place(&self) -> f64 {
+        self.rest_y + self.further_now().place
     }
 
     /// Advances `frame` when no hand is active and no reports are queued (O(1) fast path without a hand).
@@ -584,6 +640,28 @@ impl Path {
         self.touch_base = sum;
     }
 
+    /// The hand let go at `at`. If it moved until then, the speed of its last line gets the longer way to 0 (rule 57).
+    ///
+    /// That is never too late: the average gets to the end of the last line `gap` after its report, and a release that
+    /// comes later than that changes nothing. (With a `smooth` of 0, one that comes exactly then is too late as well.)
+    fn let_go(&mut self, at: f64) {
+        let Some(before) = self.prev_report_t.filter(|t| at - t <= self.gap_frames) else {
+            return;
+        };
+        let Some(end) = self.knots.len().checked_sub(1).filter(|&end| end >= self.entered) else {
+            return;
+        };
+        let speed = end.checked_sub(1).and_then(|i| self.knots.get(i)).unwrap_or(&self.base).v;
+        // The last line ends at the release if that has a new place, and else at the report before it.
+        if let Some(knot) = self.knots.back_mut().filter(|k| k.t == at || k.t == before) {
+            knot.let_go = speed;
+            if speed != 0.0 {
+                let rest = compute_rest_frame(knot.t, self.gap_frames + self.rests.span);
+                self.rest_frame = self.rest_frame.max(rest);
+            }
+        }
+    }
+
     fn record_point(&mut self, t_new: f64, new_y: f64) {
         let rest_after = self.gap_frames + self.smooth_frames;
         if let Some(last) = self.knots.back_mut()
@@ -624,22 +702,22 @@ impl Path {
         };
 
         if self.knots.is_empty() {
-            self.base = Knot { t: ramp_start, y: prev_y, v: 0.0 };
+            self.base = Knot { t: ramp_start, y: prev_y, ..Knot::default() };
         }
         // The last knot turns into this ramp only if no time passes between them. It never is in `bends` by then: a ramp
         // begins at most `gap` before its report, and `bends` ends there.
         match self.knots.back_mut() {
             Some(last) if ramp_start <= last.t => last.v = slope(*last, t_new, new_y, self.rate),
             _ => {
-                let start = Knot { t: ramp_start, y: prev_y, v: 0.0 };
+                let start = Knot { t: ramp_start, y: prev_y, ..Knot::default() };
                 self.push_knot(Knot { v: slope(start, t_new, new_y, self.rate), ..start });
             }
         }
-        self.push_knot(Knot { t: t_new, y: new_y, v: 0.0 });
+        self.push_knot(Knot { t: t_new, y: new_y, ..Knot::default() });
 
         self.rest_y = new_y;
         self.last_report_t = Some(t_new);
-        self.rest_frame = compute_rest_frame(t_new, rest_after);
+        self.rest_frame = self.rest_frame.max(compute_rest_frame(t_new, rest_after));
     }
 
     /// `knots` has room for the longest window with a knot at each frame, so there always is some left.
@@ -663,30 +741,47 @@ impl Path {
 
     /// Moves the averaging window to `self.frame`. Doing it twice changes nothing.
     fn settle(&mut self) {
-        if self.knots.is_empty() {
-            return;
-        }
-        if self.is_resting() {
-            self.clear_knots();
+        if self.knots.is_empty() && self.rests.is_empty() {
             return;
         }
         let now = self.window_end();
+        // At rest everything is over, also what a rounding error would keep for one frame more.
+        let over = if self.is_resting() { f64::INFINITY } else { now };
+        while let Some((t, size)) = self.rests.leave(over) {
+            self.go_further(size, now - t - 0.5 * self.rests.span);
+        }
         if self.smooth_frames < MIN_SMOOTH_FRAMES {
-            while self.knots.front().is_some_and(|k| k.t <= now) {
+            while let Some(k) = self.knots.front().copied().filter(|k| k.t <= over) {
                 self.pop_knot();
+                if k.let_go != 0.0 {
+                    self.rests.add(k.t, -k.let_go);
+                }
             }
+        } else {
+            while self.bends.leave(over).is_some() {
+                self.pop_knot();
+                self.entered = self.entered.saturating_sub(1);
+            }
+        }
+        if self.is_resting() {
+            self.clear_knots();
+            self.rests.clear();
+            self.further.v = 0.0;
             return;
         }
-        while self.bends.leave(now).is_some() {
-            self.pop_knot();
-            self.entered = self.entered.saturating_sub(1);
+        if self.smooth_frames < MIN_SMOOTH_FRAMES {
+            return;
         }
         // Not yet at `k.t == now`: a report of this frame can still change the speed from there on.
         while let Some(&k) = self.knots.get(self.entered)
             && k.t < now
         {
             let before = self.entered.checked_sub(1).and_then(|i| self.knots.get(i)).unwrap_or(&self.base).v;
-            self.bends.add(k.t, k.v - before);
+            // A speed that has the longer way to 0 stays out of `bends`.
+            self.bends.add(k.t, k.v - before + k.let_go);
+            if k.let_go != 0.0 {
+                self.rests.add(k.t, -k.let_go);
+            }
             self.entered += 1;
         }
     }
@@ -695,7 +790,19 @@ impl Path {
     fn pop_knot(&mut self) {
         if let Some(k) = self.knots.pop_front() {
             self.base = k;
+            // From here on, `base` has lost the speed that is still in `rests`.
+            if k.let_go != 0.0 {
+                self.go_further(k.let_go, self.window_end() - k.t - 0.5 * self.smooth_frames);
+            }
         }
+    }
+
+    /// Adds a step that is over to `further`. It has gone as far as if it had come at once, `frames` ago.
+    fn go_further(&mut self, size: f64, frames: f64) {
+        let now = self.window_end();
+        let way = self.further.v * (now - self.further.t) + size * frames;
+        self.further =
+            Knot { t: now, y: self.further.y + way / f64::from(self.rate), v: self.further.v + size, let_go: 0.0 };
     }
 }
 
@@ -714,8 +821,12 @@ fn clean_wheel(wheel: Wheel) -> Wheel {
 
 /// `gap` and `smooth` in output frames.
 fn wheel_params(wheel: Wheel, rate: u32) -> (f64, f64) {
-    let frames = |ms: f64| ms * f64::from(rate) / 1000.0;
-    (frames(wheel.gap), frames(wheel.smooth))
+    (frames_in_ms(wheel.gap, rate), frames_in_ms(wheel.smooth, rate))
+}
+
+/// `ms` in output frames, not rounded.
+fn frames_in_ms(ms: f64, rate: u32) -> f64 {
+    ms * f64::from(rate) / 1000.0
 }
 
 /// Room for the knots of a window of `ms`, with a report at each frame.
@@ -791,6 +902,8 @@ mod tests {
         smooth_frames: f64,
         /// Accepted `(at, cumulative_y)` reports in strictly rising `at` order.
         points: Vec<(f64, f64)>,
+        /// The moments of all releases.
+        releases: Vec<f64>,
         last_touch: u64,
         on: bool,
         base: f64,
@@ -808,6 +921,7 @@ mod tests {
                 gap_frames,
                 smooth_frames,
                 points: Vec::new(),
+                releases: Vec::new(),
                 last_touch: 0,
                 on: false,
                 base: 0.0,
@@ -843,6 +957,9 @@ mod tests {
             let gone = clamp_gone(hand.gone);
             let at = hand.at.max(self.last_at);
             self.last_at = at;
+            if self.on && !hand.on {
+                self.releases.push(at as f64);
+            }
 
             let y = if hand.touch == self.last_touch {
                 self.last_gone = gone;
@@ -907,8 +1024,9 @@ mod tests {
         /// The weighted average of rule 57 as `samples` small slices. Without `smooth`, the path itself.
         fn sliced_place(&self, frame: u64, samples: usize) -> f64 {
             let b = frame as f64 - self.gap_frames;
+            let further = self.further(frame).place;
             if self.smooth_frames < MIN_SMOOTH_FRAMES {
-                return self.raw_at(b);
+                return self.raw_at(b) + further;
             }
             let n = samples as f64;
             let (mut sum, mut weights) = (0.0, 0.0);
@@ -918,14 +1036,53 @@ mod tests {
                 sum += weight * self.raw_at(b - x * self.smooth_frames);
                 weights += weight;
             }
-            sum / weights
+            sum / weights + further
+        }
+
+        /// Where and how fast each hand moved that let go while it moved (rule 57), read from the reports.
+        fn let_go(&self) -> Vec<(f64, f64)> {
+            let mut all = Vec::new();
+            for &at in &self.releases {
+                let i = self.points.iter().position(|p| p.0 == at).unwrap();
+                if i == 0 || at - self.points[i - 1].0 > self.gap_frames {
+                    continue;
+                }
+                // The last line leads to the release, or to the report before it if the release has the same place.
+                let end = if self.points[i].1 != self.points[i - 1].1 { i } else { i - 1 };
+                // Without `smooth`, that report's line is over at the very frame `gap` after it.
+                if end < i && self.smooth_frames == 0.0 && at - self.points[end].0 == self.gap_frames {
+                    continue;
+                }
+                let (before, y_before) = if end > 0 { self.points[end - 1] } else { (f64::NEG_INFINITY, 0.0) };
+                let (t, y) = self.points[end];
+                let line = (t - before).min(self.gap_frames);
+                let speed = (y - y_before) * f64::from(self.rate) / line;
+                if speed != 0.0 && !all.iter().any(|&(other, _)| other == t) {
+                    all.push((t, speed));
+                }
+            }
+            all
+        }
+
+        /// What these hands add to the average: their speed goes to 0 over `REST_MS` and not over `smooth`.
+        fn further(&self, frame: u64) -> Step {
+            let b = frame as f64 - self.gap_frames;
+            let mut step = Step::default();
+            for (t, speed) in self.let_go() {
+                for (change, span) in [(speed, self.smooth_frames), (-speed, frames_in_ms(REST_MS, self.rate))] {
+                    let bend = slow_bend(b - t, change, span);
+                    step.speed += bend.speed;
+                    step.place += bend.place / f64::from(self.rate);
+                }
+            }
+            step
         }
 
         /// The same average, exactly: each corner since the beginning adds its curve.
         fn corner_step(&self, frame: u64) -> Step {
             let b = frame as f64 - self.gap_frames;
             let rate = f64::from(self.rate);
-            let mut step = Step::default();
+            let mut step = self.further(frame);
             let mut before = (f64::NEG_INFINITY, 0.0);
             for &(t, y) in &self.points {
                 if y != before.1 {
@@ -945,9 +1102,9 @@ mod tests {
 
     /// One change of speed, `age` frames after it began, from the definition in rules 57 and 59.
     fn slow_bend(age: f64, change: f64, span: f64) -> Step {
-        let x = (age / span).max(0.0);
-        let place = if x < 1.0 { x.powi(4) * (2.5 - 3.0 * x + x * x) } else { x - 0.5 };
-        Step { place: change * span * place, speed: change * soft(x) }
+        let x = if age > 0.0 { (age / span).min(1.0) } else { 0.0 };
+        let way = if x < 1.0 { span * x.powi(4) * (2.5 - 3.0 * x + x * x) } else { age - 0.5 * span };
+        Step { place: change * way, speed: change * soft(x) }
     }
 
     #[test]
@@ -994,7 +1151,7 @@ mod tests {
                 );
 
                 // On another card, each step is as far on its way as it was.
-                let other = bends.with_span(now, 2.0 * span, 8).at(now);
+                let other = bends.with_span(now, now, 2.0 * span, 8).at(now);
                 assert!((other.speed - got.speed).abs() < 1e-10);
                 assert!((other.place - 2.0 * got.place).abs() < 1e-10 * span);
                 if frame > span as u64 * 3 && frames > 1_000 && frame % 91 == 0 {
@@ -1084,7 +1241,8 @@ mod tests {
                 f += step_frames;
             }
             let final_gone = 0.012345;
-            path.push(Hand { touch: 1, at: stop_frame, gone: final_gone, on: false }).unwrap();
+            path.push(Hand { touch: 1, at: stop_frame, gone: final_gone, on: true }).unwrap();
+            path.push(Hand { touch: 1, at: stop_frame + 600, gone: final_gone, on: false }).unwrap();
 
             let settle = (0.050 * f64::from(rate)) as u64;
             let stop_check_start = stop_frame + ((wheel.gap + wheel.smooth) * f64::from(rate) / 1000.0).ceil() as u64;
@@ -1148,7 +1306,8 @@ mod tests {
 
         // Return to exact 0.0 and stop.
         let end_at = t_report + report_step;
-        path.push(Hand { touch: 1, at: end_at, gone: 0.0, on: false }).unwrap();
+        path.push(Hand { touch: 1, at: end_at, gone: 0.0, on: true }).unwrap();
+        path.push(Hand { touch: 1, at: end_at + 100, gone: 0.0, on: false }).unwrap();
         let rest_target = end_at + ((wheel.gap + wheel.smooth) * f64::from(rate) / 1000.0).ceil() as u64 + 1;
         while frame < rest_target {
             let _ = path.next();
@@ -1178,8 +1337,9 @@ mod tests {
         while path2.frame() < rest2 {
             let _ = path2.next();
         }
+        // Each of them let go while it moved, so the track went a little further each time. Those ways add up to 0 too.
         let s2 = path2.next();
-        assert_eq!(s2.place, 0.0);
+        assert!(s2.place.abs() < 1e-10, "{}", s2.place);
         assert_eq!(s2.speed, 0.0);
     }
 
@@ -1196,6 +1356,7 @@ mod tests {
         ];
 
         // 2,000 randomized hands covering 1 ms and 8-16 ms reports, late, double, lost, 50 ms turns, and two turns in one block.
+        let mut let_go = 0;
         for case in 0..2000u64 {
             let rate = rates[(rng.next_u64() as usize) % rates.len()];
             let wheel = wheels[(rng.next_u64() as usize) % wheels.len()];
@@ -1282,7 +1443,7 @@ mod tests {
                 path.push(r).unwrap();
             }
 
-            let rest_pad = ((wheel.gap + wheel.smooth) * f64::from(rate) / 1000.0).ceil() as u64 + 16;
+            let rest_pad = frames_in_ms(wheel.gap + wheel.smooth.max(REST_MS), rate).ceil() as u64 + 16;
             let total_frames = (t + rest_pad).min(t + 5000);
 
             // Sample frames densely on the first 60 cases and sparsely on the rest to keep the suite fast.
@@ -1328,7 +1489,13 @@ mod tests {
             // Verify rest at the end matches the exact last point.
             if let Some(&(_, last_y)) = reference.points.last() {
                 let end = *out_single.last().unwrap();
-                assert_eq!(end.place, last_y, "case {case}: final resting place not exact");
+                let further = reference.further(total_frames);
+                assert!((end.place - last_y - further.place).abs() < 1e-11, "case {case}: rests at {}", end.place);
+                if reference.let_go().is_empty() {
+                    assert_eq!(end.place, last_y, "case {case}: final resting place not exact");
+                } else {
+                    let_go += 1;
+                }
                 assert_eq!(end.speed, 0.0, "case {case}: final resting speed not zero");
             }
 
@@ -1352,6 +1519,131 @@ mod tests {
                         );
                         pos += n;
                     }
+                }
+            }
+        }
+        assert!(let_go > 500, "only {let_go} cases with a hand that let go while it moved");
+    }
+
+    /// A hand that moves at `speed` with a report each `every` frames until frame 1920, on a 48 kHz card.
+    fn moving_hand(wheel: Wheel, speed: f64, every: u64) -> Path {
+        let mut path = Path::new(48_000);
+        path.set_wheel(wheel);
+        for at in (0..=1920).step_by(every as usize) {
+            path.push(Hand { touch: 1, at, gone: speed * at as f64 / 48_000.0, on: true }).unwrap();
+        }
+        path
+    }
+
+    /// Runs `path` for 5,000 frames. The place never jumps: it moves as far as the speed says.
+    fn run_without_jump(path: &mut Path) -> Vec<Step> {
+        let steps: Vec<Step> = (0..5000).map(|_| path.next()).collect();
+        for (i, two) in steps.windows(2).enumerate() {
+            let way = 0.5 * (two[0].speed + two[1].speed) / f64::from(path.rate);
+            assert!((two[1].place - two[0].place - way).abs() < 1e-6, "jump at frame {i}: {two:?}");
+        }
+        steps
+    }
+
+    #[test]
+    fn a_hand_that_lets_go_while_it_moves_comes_to_rest_over_20_ms() {
+        for (wheel, every, gap, short) in [(Wheel::JOG, 48, 72, 288), (Wheel::TRACKPAD, 384, 576, 768)] {
+            for speed in [-4.0, -1.25, 0.5, 2.0] {
+                let place = speed * 0.04;
+                let longer = (20.0 - wheel.smooth) / 2000.0 * speed;
+                // (the release, its total, whether its last line ends at the release, whether it still moved)
+                for (at, gone, at_release, moved) in [
+                    (1920, place, false, true),
+                    (1921, place, false, true),
+                    (1920 + gap, place, false, true),
+                    (1921 + gap, place, false, false),
+                    (1920 + every, place + speed * every as f64 / 48_000.0, true, true),
+                ] {
+                    let label = format!("{wheel:?} at {speed}, release at {at}");
+                    let mut path = moving_hand(wheel, speed, every);
+                    path.push(Hand { touch: 1, at, gone, on: false }).unwrap();
+                    let steps = run_without_jump(&mut path);
+
+                    let last = if at_release { at } else { 1920 };
+                    let rest = (last + gap + if moved { 960 } else { short }) as usize;
+                    assert_eq!(path.rest_frame() as usize, rest, "{label}");
+                    assert_ne!(steps[rest - 40].speed, 0.0, "{label}");
+                    assert_eq!(steps[rest].speed, 0.0, "{label}");
+                    let end = gone + if moved { longer } else { 0.0 };
+                    assert!((steps[rest].place - end).abs() < 1e-12, "{label}: {} for {end}", steps[rest].place);
+                    if moved {
+                        // The same curve as before, from the same moment.
+                        for i in [0, 100, 480, 900] {
+                            let want = speed * (1.0 - soft(i as f64 / 960.0));
+                            let got = steps[(last + gap) as usize + i].speed;
+                            assert!((got - want).abs() < 1e-9, "{label}, {i} frames later: {got} for {want}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hand_that_stops_and_then_lets_go_is_as_before() {
+        for wheel in [Wheel::JOG, Wheel::TRACKPAD] {
+            let mut path = moving_hand(wheel, 1.5, 48);
+            // The last line is flat: one more report from the same place, and then the release.
+            path.push(Hand { touch: 1, at: 1968, gone: 0.06, on: true }).unwrap();
+            path.push(Hand { touch: 1, at: 2000, gone: 0.06, on: false }).unwrap();
+            let steps = run_without_jump(&mut path);
+            let rest = 1920 + frames_in_ms(wheel.gap + wheel.smooth, 48_000) as usize;
+            assert_eq!(steps[rest], Step { place: 0.06, speed: 0.0 });
+            assert_eq!(path.rest_frame() as usize, rest);
+        }
+    }
+
+    #[test]
+    fn a_new_touch_while_the_last_one_comes_to_rest_makes_no_jump() {
+        for wheel in [Wheel::JOG, Wheel::TRACKPAD] {
+            let longer = (20.0 - wheel.smooth) / 2000.0;
+            // From the frame of the release to the middle of the 20 ms.
+            for later in [0, 1, 30, 200, 700, 1100] {
+                let mut path = moving_hand(wheel, 1.5, 48);
+                path.push(Hand { touch: 1, at: 1930, gone: 0.06, on: false }).unwrap();
+                // A second release of the same touch counts for nothing.
+                path.push(Hand { touch: 1, at: 1930, gone: 0.09, on: false }).unwrap();
+                let at = 1930 + later;
+                path.push(Hand { touch: 2, at, gone: 0.0, on: true }).unwrap();
+                path.push(Hand { touch: 2, at: at + 48, gone: -0.002, on: true }).unwrap();
+                path.push(Hand { touch: 2, at: at + 96, gone: -0.004, on: false }).unwrap();
+                let end = run_without_jump(&mut path)[4999];
+                assert_eq!(end.speed, 0.0);
+                let want = 0.056 + (1.5 - 2.0) * longer;
+                assert!((end.place - want).abs() < 1e-12, "{wheel:?}, {later} frames: {} for {want}", end.place);
+            }
+        }
+    }
+
+    #[test]
+    fn another_card_while_a_hand_comes_to_rest_changes_nothing() {
+        for wheel in [Wheel::JOG, Wheel::TRACKPAD, Wheel { gap: 1.5, smooth: 0.0 }] {
+            let longer = (20.0 - wheel.smooth) / 2000.0;
+            // Before the curve begins, on it, and when only its longer part is left.
+            for frames in [1921, 1950, 2100, 2600, 2900] {
+                for rate in [8_000, 44_100, 48_000, 192_000] {
+                    let mut path = moving_hand(wheel, 1.5, 48);
+                    path.push(Hand { touch: 1, at: 1920, gone: 0.06, on: false }).unwrap();
+                    for _ in 0..frames {
+                        path.next();
+                    }
+                    let (before, left) = (path.peek(), path.rest_frame().saturating_sub(frames) as f64 / 48.0);
+                    path.set_rate(rate);
+                    let after = path.peek();
+                    assert!((before.place - after.place).abs() < 1e-12, "{before:?} {after:?}");
+                    assert!((before.speed - after.speed).abs() < 1e-9, "{before:?} {after:?}");
+                    let left_now = path.rest_frame().saturating_sub(frames) as f64 * 1000.0 / f64::from(rate);
+                    assert!((left - left_now).abs() < 0.15, "{left} ms and now {left_now} ms");
+                    while path.frame() < path.rest_frame() {
+                        path.next();
+                    }
+                    let end = path.next();
+                    assert!((end.place - 0.06 - 1.5 * longer).abs() < 1e-12 && end.speed == 0.0, "{end:?}");
                 }
             }
         }
@@ -1496,9 +1788,10 @@ mod tests {
         // Two reports with same `at` and one with earlier `at`: last one wins.
         path.push(Hand { touch: 2, at: now + 96, gone: 0.30, on: true }).unwrap();
         path.push(Hand { touch: 2, at: now + 50, gone: 0.40, on: true }).unwrap();
-        // Higher touch number with `on: false` while touch 2 is still on ends touch 2 at 0.5 + 0.40 = 0.90.
-        path.push(Hand { touch: 3, at: now + 120, gone: 99.0, on: false }).unwrap();
-        while path.frame() <= now + 120 {
+        // Higher touch number with `on: false` while touch 2 is still on ends touch 2 at 0.5 + 0.40 = 0.90. The hand has
+        // stood still for longer than `gap` by then.
+        path.push(Hand { touch: 3, at: now + 200, gone: 99.0, on: false }).unwrap();
+        while path.frame() <= now + 200 {
             let _ = path.next();
         }
         assert!(!path.is_on());
@@ -1580,7 +1873,8 @@ mod tests {
         path.push(Hand { touch: 1, at: 100, gone: 0.4, on: true }).unwrap();
         path.push(Hand { touch: 1, at: 300, gone: 0.8, on: true }).unwrap();
         path.push(Hand { touch: 2, at: 500, gone: 0.0, on: true }).unwrap();
-        path.push(Hand { touch: 2, at: 550, gone: 0.2, on: false }).unwrap();
+        path.push(Hand { touch: 2, at: 550, gone: 0.2, on: true }).unwrap();
+        path.push(Hand { touch: 2, at: 1200, gone: 0.2, on: false }).unwrap();
 
         for _ in 0..200 {
             let _ = path.next();
@@ -1604,7 +1898,7 @@ mod tests {
         // Touch 2 at frame 500 still works and starts from 0.0 on the new track.
         path.apply_due();
         assert!(path.is_on());
-        while path.frame() <= 550 {
+        while path.frame() <= 1200 {
             let _ = path.next();
         }
         let rest = path.rest_frame();
@@ -1646,12 +1940,13 @@ mod tests {
             let _ = path.next();
             assert_eq!(path.wheel(), Wheel::JOG);
         }
-        // On the exact resting frame, TRACKPAD activates and the place stays 0.5 without jumping back.
+        // On the exact resting frame, TRACKPAD activates and the place stays without jumping back. The hand let go at
+        // speed 500, which took 20 ms and not 6 ms to get to 0: that is 500 × 7 ms further.
         let at_switch = path.next();
         assert_eq!(path.wheel(), Wheel::TRACKPAD);
-        assert_eq!(at_switch, Step { place: 0.5, speed: 0.0 });
+        assert!((at_switch.place - 4.0).abs() < 1e-12 && at_switch.speed == 0.0, "{at_switch:?}");
         for _ in 0..2000 {
-            assert_eq!(path.next(), Step { place: 0.5, speed: 0.0 });
+            assert_eq!(path.next(), at_switch);
         }
     }
 

@@ -64,6 +64,10 @@ pub const TOUCH_MS: f64 = 10.0;
 /// How long the deck's own speed takes to get back to the tempo when the hand goes, in milliseconds (rule 59).
 pub const RELEASE_MS: f64 = TOUCH_MS;
 
+/// How long the speed of a hand that lets go while it moves takes to get to 0, in milliseconds, on every device
+/// (rule 57).
+pub const REST_MS: f64 = 20.0;
+
 /// Under the hand, the volume is full from this speed on. 1 is normal speed (rule 61).
 pub const HAND_SLOW: f64 = 0.6;
 

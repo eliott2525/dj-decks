@@ -554,7 +554,7 @@ impl Engine {
         let Some(mut hm) = self.hand_mode else {
             return;
         };
-        let moved = Moved { hand: self.path.rest_place(), ..self.moved(Step::default()) };
+        let moved = Moved { hand: self.path.hand_place(), ..self.moved(Step::default()) };
         let release_place = hm.place_minus(hm.target_behind(), now, moved, file_rate, self.rate);
         if let Some(lp) = self.looping {
             if release_place >= lp.end() {
@@ -1075,7 +1075,12 @@ impl Engine {
                 ExactPos::from_f64(own.at(now as f64).place * f64::from(file_rate) / f64::from(rate))
             };
             let own_before = track_frames(&self.own, old_rate);
-            self.own = self.own.with_span(now as f64, self.touch_frames.max(1) as f64, own_room(self.touch_frames));
+            self.own = self.own.with_span(
+                now as f64,
+                now as f64,
+                self.touch_frames.max(1) as f64,
+                own_room(self.touch_frames),
+            );
             let pos_now = hm
                 .deck_line
                 .pos_exact_at(now, file_rate, old_rate)
