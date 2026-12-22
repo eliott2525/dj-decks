@@ -17,12 +17,10 @@ const SECONDS: f64 = 8.0;
 /// Pieces to listen to: ours, and the first tracks of the folder `DECK_TRACKS`, 12 seconds from their middle. The files
 /// are called after a number, so no title gets out.
 fn pieces() -> Vec<(String, u32, Vec<Frame>)> {
-    let tracks = Tracks::new(RATE);
+    let ours = [("mix", Piece::Mix), ("kicks-bass-chord", Piece::KicksInMusic), ("voice", Piece::Voice)];
+    let tracks = Tracks::new(RATE, &ours.map(|(_, piece)| piece));
     let mut pieces: Vec<(String, u32, Vec<Frame>)> =
-        [("mix", Piece::Mix), ("kicks-bass-chord", Piece::KicksInMusic), ("voice", Piece::Voice)]
-            .into_iter()
-            .map(|(name, piece)| (name.to_string(), RATE, tracks.of(piece).clone()))
-            .collect();
+        ours.into_iter().map(|(name, piece)| (name.to_string(), RATE, tracks.of(piece).clone())).collect();
     let Some(folder) = std::env::var_os("DECK_TRACKS") else { return pieces };
     let Ok(entries) = std::fs::read_dir(folder) else { return pieces };
     let mut files: Vec<_> = entries.flatten().map(|entry| entry.path()).filter(|path| path.is_file()).collect();

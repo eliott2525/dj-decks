@@ -98,6 +98,13 @@ pub const LINES: &[Line] = &[
     line("held sounds: level moves by", 1, "dB", 0.4, 4.0, 0.1).counts(3.0),
     line("held sounds: added between notes", 1, "dB", -60.0, -20.0, 2.0).counts(3.0),
     line("held sounds: roughness", 1, "dB", -40.0, -15.0, 2.0).counts(3.0),
+    // The kick itself has a bit of sound at these notes, which moves the number by up to 1.3 dB.
+    line("notes under a kick: level moves by", 1, "dB", 1.5, 7.0, 0.3).counts(2.0),
+    line("bass through kicks: level moves by", 1, "dB", 0.7, 6.0, 0.2).counts(2.0),
+    line("bass through kicks: a kick turns it by", 1, "deg", 15.0, 90.0, 3.0),
+    // The ear forgives more after a loud sound than before it.
+    line("short chords: heard before them", 1, "dB", -45.0, -15.0, 2.0),
+    line("short chords: heard after them", 1, "dB", -35.0, -12.0, 2.0),
     line("full mix: distance to perfect", 1, "dB", 0.5, 5.0, 0.3),
     line("voice alone: distance to perfect", 1, "dB", 0.5, 5.0, 0.3),
     line("tempo moves: clicks", 1, "dB", -80.0, -40.0, 2.0).target(-80.0),
@@ -106,6 +113,7 @@ pub const LINES: &[Line] = &[
     line("loop: level at the join off by", 1, "dB", 0.3, 4.0, 0.1),
     line("same on both sides: apart", 2, "dB", -80.0, -30.0, 2.0),
     line("one side silent: heard there", 2, "dB", -60.0, -25.0, 2.0),
+    line("notes under a kick: sides turn by", 2, "deg", 10.0, 60.0, 2.0),
     off("wide sound: mono sum louder by", 2, "dB", 0.3, 4.0, 0.1),
     off("pure note: louder by", 3, "dB", 0.1, 3.0, 0.05).target(0.1),
     off("noise: louder by", 3, "dB", 0.1, 3.0, 0.05).target(0.1),
