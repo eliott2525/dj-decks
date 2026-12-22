@@ -1208,7 +1208,9 @@ mod tests {
             }
             let final_gone = 0.012345;
             path.push(Hand { touch: 1, at: stop_frame, gone: final_gone, on: true }).unwrap();
-            path.push(Hand { touch: 1, at: stop_frame + 900, gone: final_gone, on: false }).unwrap();
+            // Still for a whole `gap`, so the release adds nothing.
+            let let_go = stop_frame + (wheel.gap * f64::from(rate) / 1000.0).ceil() as u64;
+            path.push(Hand { touch: 1, at: let_go, gone: final_gone, on: false }).unwrap();
 
             let settle = (0.050 * f64::from(rate)) as u64;
             let stop_check_start = stop_frame + ((wheel.gap + wheel.smooth) * f64::from(rate) / 1000.0).ceil() as u64;
@@ -1514,7 +1516,8 @@ mod tests {
 
     #[test]
     fn a_hand_that_lets_go_while_it_moves_comes_to_rest_over_20_ms() {
-        for (wheel, every, gap, short) in [(Wheel::JOG, 48, 72, 288), (Wheel::TRACKPAD, 384, 816, 480)] {
+        for (wheel, every) in [(Wheel::JOG, 48), (Wheel::TRACKPAD, 384)] {
+            let [gap, short] = [wheel.gap, wheel.smooth].map(|ms| frames_in_ms(ms, 48_000) as u64);
             for speed in [-4.0, -1.25, 0.5, 2.0] {
                 let place = speed * 0.04;
                 // The release repeats the last place some frames later, or it brings a new one.
@@ -1537,7 +1540,7 @@ mod tests {
                     let end = gone + (20.0 - wheel.smooth) / 2000.0 * last;
                     assert!((steps[rest].place - end).abs() < 1e-12, "{label}: {} for {end}", steps[rest].place);
                     // The same curve as before, once the part before the release is over.
-                    for i in [short, 480, 900] {
+                    for i in [short, (short + 960) / 2, 900] {
                         let want = last * (1.0 - soft(i as f64 / 960.0));
                         let got = steps[(at + gap + i) as usize].speed;
                         assert!((got - want).abs() < 1e-9, "{label}, {i} frames later: {got} for {want}");
@@ -1605,7 +1608,8 @@ mod tests {
         // Of a touch and a release at the same frame, only the release counts.
         path.push(Hand { touch: 2, at: 5000, gone: 0.0, on: true }).unwrap();
         path.push(Hand { touch: 2, at: 5000, gone: 0.02, on: false }).unwrap();
-        for (until, place) in [(1000 + 1344, 0.01), (5000 + 1344, 0.03)] {
+        let rests = frames_in_ms(Wheel::TRACKPAD.gap + Wheel::TRACKPAD.smooth, 48_000) as u64;
+        for (until, place) in [(1000 + rests, 0.01), (5000 + rests, 0.03)] {
             while path.frame() < until {
                 assert!(path.next().speed >= 0.0);
             }
@@ -1618,6 +1622,7 @@ mod tests {
     fn the_same_place_is_exactly_the_same_whatever_the_numbers() {
         let mut rng = Rng(0x2026_1222_0004_5700);
         let mut path = Path::new(48_000);
+        let rests = frames_in_ms(Wheel::TRACKPAD.gap + Wheel::TRACKPAD.smooth, 48_000) as u64;
         for touch in 1..2000u64 {
             let at = path.frame();
             let gone = rng.f64() - 0.5;
@@ -1627,7 +1632,7 @@ mod tests {
             while path.frame() < at + 2700 {
                 path.next();
             }
-            assert_eq!(path.rest_frame(), at + 700 + 1296, "touch {touch}");
+            assert_eq!(path.rest_frame(), at + 700 + rests, "touch {touch}");
         }
     }
 
@@ -1885,7 +1890,8 @@ mod tests {
         path.push(Hand { touch: 1, at: 300, gone: 0.8, on: true }).unwrap();
         path.push(Hand { touch: 2, at: 500, gone: 0.0, on: true }).unwrap();
         path.push(Hand { touch: 2, at: 550, gone: 0.2, on: true }).unwrap();
-        path.push(Hand { touch: 2, at: 1500, gone: 0.2, on: false }).unwrap();
+        let let_go = 550 + frames_in_ms(Wheel::TRACKPAD.gap, rate) as u64;
+        path.push(Hand { touch: 2, at: let_go, gone: 0.2, on: false }).unwrap();
 
         for _ in 0..200 {
             let _ = path.next();
@@ -1909,7 +1915,7 @@ mod tests {
         // Touch 2 at frame 500 still works and starts from 0.0 on the new track.
         path.apply_due();
         assert!(path.is_on());
-        while path.frame() <= 1500 {
+        while path.frame() <= let_go {
             let _ = path.next();
         }
         let rest = path.rest_frame();

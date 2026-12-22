@@ -143,13 +143,13 @@ fn slowest_wheel_blocks() {
 }
 
 /// Rules 57 to 59. Each gesture moves exactly 3 ms after a stopped hand,
-/// or 10 ms after a release at 1x on the wheel. The 7 ms difference is
-/// half the extra time the hand takes to come to rest.
+/// or further after a release at 1x on the wheel. The difference is
+/// half the extra time the hand takes to come to rest in 20 ms.
 #[test]
 fn hundred_scratches() {
     for wheel in [Wheel::JOG, Wheel::TRACKPAD] {
         let step = if wheel == Wheel::JOG { 48 } else { 384 };
-        let extra = if wheel == Wheel::JOG { 336 } else { 240 };
+        let extra = ((20.0 - wheel.smooth) / 2.0 * 48.0) as usize;
         for gliding in [false, true] {
             let mut d = Engine::new(48_000);
             d.set_wheel(wheel);

@@ -50,18 +50,20 @@ fn delay_range(wheel: Wheel, step: usize) -> (f64, f64) {
 /// Rules 2 and 55. The wheel adds a fixed delay to the card, one block and 1 ms.
 #[test]
 fn delay_at_the_speaker() {
-    for (wheel, step, extra) in [(Wheel::JOG, 48, 4.5), (Wheel::TRACKPAD, 384, 22.0)] {
+    for (wheel, step) in [(Wheel::JOG, 48), (Wheel::TRACKPAD, 384)] {
+        let extra = wheel.gap + wheel.smooth / 2.0;
         let (lo, hi) = delay_range(wheel, step);
         assert!(lo > extra - 0.02 && hi < extra + 0.02, "{wheel:?} {lo}..{hi} ms");
     }
 }
 
-/// Rule 57 includes 16 ms reports on a trackpad. Wheel delay allows at most
-/// 20 ms of extra delay and at most 1 ms of variation.
+/// Rule 57 includes 16 ms reports on a trackpad. They add no delay to the one of
+/// the wheel, and at most 1 ms of variation.
 #[test]
 fn steady_drag_at_sixteen_ms() {
     let (lo, hi) = delay_range(Wheel::TRACKPAD, 768);
-    assert!(hi <= 22.05 && hi - lo <= 1.0, "{lo}..{hi} ms");
+    let extra = Wheel::TRACKPAD.gap + Wheel::TRACKPAD.smooth / 2.0;
+    assert!(hi <= extra + 0.05 && hi - lo <= 1.0, "{lo}..{hi} ms");
 }
 
 /// Rules 2, 55 and 60. A late copy of a movement from a finished touch

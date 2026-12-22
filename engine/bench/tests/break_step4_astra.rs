@@ -95,6 +95,11 @@ fn report_catches_a_wheel_that_only_moves_once() {
     );
 }
 
+/// How much later than the hand the sound is (rule 57).
+fn delay_ms(wheel: Wheel) -> f64 {
+    wheel.gap + wheel.smooth / 2.0
+}
+
 /// Wheel place asks for 60 ms each way at 4 Hz, with less than 1 ms error.
 /// Rule 57 includes trackpads reporting every 16 ms.
 #[test]
@@ -111,7 +116,7 @@ fn slow_trackpad() {
     for (i, &[l, r]) in sound.iter().enumerate().skip(80 * MS) {
         if l.hypot(r) > 0.05 {
             let got = f64::from(l).atan2(-f64::from(r)) / TAU;
-            worst = worst.max(1000.0 * (got - path(i as f64 / MS as f64 - 22.0)).abs());
+            worst = worst.max(1000.0 * (got - path(i as f64 / MS as f64 - delay_ms(Wheel::TRACKPAD))).abs());
         }
     }
     assert!(worst < 1.0, "{worst} ms of music");
@@ -198,7 +203,8 @@ fn twelve_ms_turn() {
 fn transform_on_a_kick() {
     let source = tracks::kicks(RATE, RATE as usize, &[330.0 * 48.0]);
     let track = Track::from_frames(RATE, &source);
-    for (wheel, cadence, delay) in [(Wheel::JOG, 1, 216), (Wheel::TRACKPAD, 8, 1056)] {
+    for (wheel, cadence) in [(Wheel::JOG, 1), (Wheel::TRACKPAD, 8)] {
+        let delay = (delay_ms(wheel) * MS as f64) as usize;
         let mut d = deck(track.clone(), wheel);
         for ms in (0..768).step_by(cadence) {
             let t = (ms % 192) as f64;
@@ -222,7 +228,7 @@ fn transform_on_a_kick() {
     }
 }
 
-/// Wheel clicks. Even the looser limit for a quick trackpad release is -75 dB.
+/// Wheel clicks. A release after a fast pull backwards may be a little louder.
 /// Here the hand reaches -3x in 32 ms, keeps that speed and lets go.
 #[test]
 fn trackpad_release_after_a_spin_back() {
