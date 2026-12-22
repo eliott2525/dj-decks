@@ -7,6 +7,10 @@ use std::f64::consts::PI;
 
 const HOP: usize = 256;
 const WINDOW: usize = 8 * HOP;
+// The search for attacks looks back 32 ms, as on a slow card. This
+// window alone holds 16 ms before the first attack. One wave of a
+// low bass is longer, and each wave would count as a drum.
+const EARLIER: usize = 3 * HOP;
 
 pub(super) struct FastCard<const HALF: usize> {
     factor: usize,
@@ -49,8 +53,9 @@ impl<const HALF: usize> FastCard<HALF> {
             clean_input: vec![SILENCE; 2 * HOP + 2 * (HALF + 1) * factor],
             down,
             up,
-            inner: Grains::with_size(WINDOW),
-            history: vec![SILENCE; 2 * WINDOW],
+            inner: Grains { block: HOP / 8, ..Grains::with_size(WINDOW) },
+            // Even at double speed it reaches back to the earlier sound.
+            history: vec![SILENCE; 2 * WINDOW + 2 * HOP],
             block: vec![SILENCE; WINDOW],
             sound: vec![SILENCE; 2 * HALF + HOP],
             normal: vec![SILENCE; (7 * factor - 1) * HOP],
@@ -97,7 +102,7 @@ impl<const HALF: usize> FastCard<HALF> {
         let len = WINDOW.min(self.history.len() - start);
         self.block[..len].copy_from_slice(&self.history[start..start + len]);
         self.block[len..].fill(SILENCE);
-        self.inner.analyse(&self.block, self.advance);
+        self.inner.analyse(&self.history[start - EARLIER..start], &self.block, self.advance);
         self.advance = 0;
     }
 }
