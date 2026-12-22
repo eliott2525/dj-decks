@@ -13,7 +13,7 @@ mod filter;
 pub mod loops;
 pub mod tools;
 
-use deck_core::{Deck, Frame, HEARD_MAX, Loaded, Press, ROOM, START_MS, STOP_MS};
+use deck_core::{Deck, Frame, HEARD_MAX, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Press, ROOM, START_MS, STOP_MS};
 use deck_core::{Stamped, State, Status, frames_in, rise};
 use filter::{edges, read};
 use loops::{Blend, Event, Lap, Laps, Looping, Mark, Path, Planted};
@@ -132,9 +132,11 @@ pub struct Reference {
     /// The start that Loop in marked, and the loop that is on (rules 27 and 28).
     mark: Option<Mark>,
     looping: Option<Looping>,
+    /// The length of the blend at a jump, in milliseconds (rule 31).
+    loop_blend: f64,
     unsure: Cell<Option<&'static str>>,
     /// One bit for each [`Event`].
-    seen: Cell<u32>,
+    seen: Cell<u64>,
     planted: Option<Planted>,
 }
 
@@ -167,6 +169,7 @@ impl Reference {
             missing: 0,
             mark: None,
             looping: None,
+            loop_blend: LOOP_MS,
             unsure: Cell::new(None),
             seen: Cell::new(0),
             planted: None,
@@ -343,7 +346,8 @@ impl Reference {
             cut = blend.until;
             // An Exit during a blend: the way back comes after it, and only then the lap that played falls.
             if self.lap_place(&self.paths[index], cut) < len as f64 {
-                let (offset, frames) = going.lap.back.unwrap_or((blend.old, blend.until - blend.at));
+                let back = going.lap.back.map(|(offset, left)| (offset, self.blend_frames(&left)));
+                let (offset, frames) = back.unwrap_or((blend.old, blend.until - blend.at));
                 self.blends.push(Blend::new(cut, cut + frames, blend.new, offset, None));
                 self.paths[index].last = self.blends.len();
                 cut += frames;
@@ -479,6 +483,14 @@ impl Reference {
     fn heard_place(&mut self, going: Going, heard: u64) -> f64 {
         // What is heard at the next output frame is what the status says of it.
         let mut place = if heard < self.frame { self.position_at(going, heard) } else { self.place_now() };
+        // Rule 29: after an Exit that goes back, every press means the lap that it went back to.
+        if let Some(path) = going.path.map(|index| self.paths[index]).filter(|path| heard >= path.full)
+            && let Some(offset) = self.went_back(&going, &path, heard)
+            && !self.has(Planted::HeardInLeftLap)
+        {
+            self.note(Event::PressAfterWayBack);
+            place = path.straight(heard) - offset as f64;
+        }
         if self.has(Planted::PauseInNewestLap)
             && let Some(path) = going.path.map(|index| &self.paths[index])
             && heard >= path.full
@@ -577,6 +589,14 @@ impl Reference {
                 let beat = beats.and_then(|beats| beats.nearest(self.position, self.len));
                 let last = self.len.map_or(u64::MAX, |len| len.saturating_sub(1));
                 self.cue = (beat.unwrap_or(self.position).round() as u64).min(last);
+                // Rule 34: inside a loop, the beat that ends it is its start.
+                if let Some(on) = self.looping.filter(|on| on.has(self.position) && !on.keeps(self.cue))
+                    && beat.is_some()
+                    && !self.has(Planted::CueTakesTheEnd)
+                {
+                    self.note(Event::CueOnTheEnd);
+                    self.cue = on.shape.start;
+                }
                 self.position = self.go_to_cue();
             }
         }
@@ -681,6 +701,13 @@ impl Deck for Reference {
             }
         }
         None
+    }
+
+    /// Rule 31.
+    fn set_loop_blend(&mut self, ms: f64) {
+        if !ms.is_nan() && !self.has(Planted::BlendStays) {
+            self.loop_blend = ms.clamp(LOOP_SHORT_MS, LOOP_LONG_MS);
+        }
     }
 
     /// Rule 26.

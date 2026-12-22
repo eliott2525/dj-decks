@@ -60,6 +60,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | The blend at the jump of a loop lasts 10 ms. The window can still change it, from 5 to 40 ms | In a second blind test, a loop of four beats from a song that the owner knows, 5, 10 and 15 ms got 5 out of 5, no jump 4, and 20 and 40 ms 3. 10 ms also won the first test, and lies in the middle of the good ones. One target changes with it: when a loop has a fraction of a number in its length, what is left of a kick inside the blend may be -45 dB instead of -50. It measures -49 dB, because the same half number of difference now goes by in a shorter time |
 | 2026-12-22 | We accept small limits in rare loop cases | An Exit in the last 5 ms before a jump takes at most 1.5 dB from the next kick, because a faster way back would click. The time and beat limits hold for files of 44.1 to 192 kHz. If the end of a file becomes known in the middle of a loop, a blend that has begun goes on as planned |
 | 2026-12-22 | With quantize on, a loop always lasts whole beats | The second attack looped an intro from the first frame of the file, which was not on a beat. The end went to a beat, so the loop lasted 4.6 beats and left the other deck. Now the length is counted in beats, wherever the start is |
+| 2026-12-22 | More than 2 Opus 5.6 agents may work on a step of the engine | The owner said so while steps 2 to 4 were being built at the same time. The other limits stay |
 
 ## Still open
 

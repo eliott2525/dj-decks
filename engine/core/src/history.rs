@@ -18,7 +18,8 @@ pub(crate) struct HeardFrame {
 /// Stored alongside the history ring instead of rewriting up to a second of entries in one block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ExitShift {
-    /// Output frames `< until` that belonged to `loop_id` with `lap > target_lap` shift back to `target_lap`.
+    /// Output frames `< until` (all of them while a way back still waits) that belonged to `loop_id` with
+    /// `lap > target_lap` shift back to `target_lap`.
     pub until: u64,
     pub loop_id: u32,
     pub lp: Loop,

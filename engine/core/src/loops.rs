@@ -1,4 +1,3 @@
-use crate::history::ExitShift;
 use crate::{Beats, LOOP_LONG_MS, LOOP_SHORT_MS, Loop, blend_at};
 
 /// Places closer than this, in frames, are the same place (matches `beats.rs`).
@@ -94,8 +93,6 @@ pub(crate) struct PendingExit {
     pub blend_len: usize,
     /// The loop that was left, because its length still limits the blend if the setting changes before it begins.
     pub left: Loop,
-    /// What the loop played since the jump that this way back undoes. It ends when the way back begins.
-    pub undone: ExitShift,
 }
 
 /// Blend length for `lp` in whole output frames: `ms` or half the loop, rounded down (rule 31).

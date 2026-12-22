@@ -776,7 +776,6 @@ impl Engine {
         }
         head.begin_way_back(self.frame, pe);
         let head = *head;
-        self.history.push_shift(ExitShift { until: self.frame, ..pe.undone });
         self.follow_jump(head, file_rate);
         self.finish_at_end(l, true, Some(self.frame));
         true
@@ -1093,9 +1092,11 @@ impl Engine {
                     jumped = true;
                 } else {
                     let target_behind = head.base_behind.saturating_add(counted.behind(heard_lap));
-                    let pe = PendingExit { target_behind, blend_len: b_len, left: lp, undone };
+                    let pe = PendingExit { target_behind, blend_len: b_len, left: lp };
                     if head.blend.is_some() {
                         head.pending_exit = Some(pe);
+                        // For every later press, also while the way back still waits.
+                        new_shift = Some(ExitShift { until: u64::MAX, ..undone });
                     } else {
                         head.begin_way_back(now, pe);
                         new_shift = Some(undone);
@@ -1444,7 +1445,6 @@ impl Engine {
             && let Some(pe) = head.pending_exit.take()
         {
             *jumped = true;
-            self.history.push_shift(ExitShift { until: now, ..pe.undone });
             head.begin_way_back(now, pe);
             head.blend?;
         }
