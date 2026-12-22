@@ -257,6 +257,10 @@ pub struct HandDeck {
     fresh: bool,
     /// A hand took the start over before the starting point had sounded.
     taken: bool,
+    /// When the last touch began.
+    touched_at: u64,
+    /// When a paused deck last went to a whole frame by itself.
+    moved_at: Option<u64>,
     /// Since when the volume rises, and falls because of a hole. `None` while no sound of its own is there.
     rise_at: Option<u64>,
     runs_out: Option<u64>,
@@ -344,6 +348,8 @@ impl HandDeck {
             waits: false,
             fresh: false,
             taken: false,
+            touched_at: 0,
+            moved_at: None,
             rise_at: None,
             runs_out: None,
             cue: 0,
@@ -494,6 +500,8 @@ impl HandDeck {
         self.anchor = place;
         self.line = Line::steady(self.frame, speed);
         self.changes.clear();
+        // Nothing that is left of a movement may be heard under the next touch.
+        self.path.forget();
         self.way = self.path.last();
         self.following = None;
         self.waits = false;
@@ -564,8 +572,15 @@ impl HandDeck {
         }
     }
 
-    /// Rules 5, 43 and 68: what sounds now begins to fall. It keeps its line.
+    /// Rules 5, 43 and 68: what sounds now begins to fall. It keeps its line, and the hand has no more part in it.
     fn fall(&mut self) {
+        self.begin_fall();
+        if self.following.is_some() {
+            self.path.clear();
+        }
+    }
+
+    fn begin_fall(&mut self) {
         let now = self.frame;
         let place = self.place(now);
         let (line, loud) = if self.following.is_some() {
@@ -600,6 +615,9 @@ impl HandDeck {
 
     /// The place that was heard at output frame `heard` (rules 10 and 66).
     fn heard_place(&mut self, heard: u64) -> f64 {
+        if heard < self.jumped && self.following.is_some() {
+            self.doubt("a press made before the last jump was heard");
+        }
         let heard = heard.max(self.jumped);
         // Rule 10: before the starting point was heard, it is the starting point.
         if self.plays() && (self.waits || heard < self.full) {
@@ -639,9 +657,14 @@ impl HandDeck {
         }
     }
 
+    /// Rules 65 to 67 hold until the hand lets go. From then on the buttons do what they always do.
+    fn under_hand(&self) -> bool {
+        matches!(self.following, Some(Following { released: None }))
+    }
+
     fn play(&mut self, heard: u64) {
         // Rule 65: under the hand, only what happens at the release changes.
-        if self.following.is_some() {
+        if self.under_hand() {
             self.note(if self.state == State::Playing { Place::PauseUnderHand } else { Place::PlayUnderHand });
             if self.has(Mistake::PauseGoesBack) && self.state == State::Playing {
                 self.anchor += self.heard_place(heard) - self.place(self.frame);
@@ -651,7 +674,6 @@ impl HandDeck {
             }
             self.state = if self.state == State::Playing { State::Paused } else { State::Playing };
             self.held = false;
-            self.retarget();
             return;
         }
         match self.state {
@@ -668,6 +690,11 @@ impl HandDeck {
                 self.fall();
                 self.stand(place);
             }
+            // The last movement of the hand still sounds, so there is nothing to start. As at a release.
+            State::Paused if self.following.is_some() => {
+                self.state = State::Playing;
+                self.retarget();
+            }
             State::Paused if self.at_end() => {
                 // Rule 13: the owner still heard the track, so they meant to pause.
                 if let Some((end, jumped)) = self.ended
@@ -675,8 +702,11 @@ impl HandDeck {
                     && !self.held
                 {
                     let place = if heard < self.full { self.from } else { self.places[heard.max(jumped) as usize] };
-                    let place = self.inside(place);
-                    self.stand(place);
+                    // Under a hand past the end there was nothing to hear.
+                    if self.len.is_none_or(|len| place < len as f64) {
+                        let place = self.inside(place);
+                        self.stand(place);
+                    }
                 }
             }
             // Rule 16: the track ended while Cue was held.
@@ -691,7 +721,7 @@ impl HandDeck {
             // Rule 20.
             State::Empty | State::Previewing => return,
             // Rule 66.
-            _ if self.following.is_some() => {
+            _ if self.under_hand() => {
                 self.note(Place::CueUnderHand);
                 let place = self.heard_place(heard);
                 self.set_cue(place);
@@ -702,9 +732,14 @@ impl HandDeck {
                 self.stand(cue);
             }
             // Rule 19.
-            State::Paused if self.at_end() => self.stand(cue),
+            State::Paused if self.at_end() => {
+                self.fall();
+                self.stand(cue);
+            }
             // Rule 16.
             State::Paused if (self.place(self.frame) - cue).abs() < 0.5 => {
+                self.fall();
+                self.stand(cue);
                 self.go(State::Previewing);
                 self.held = true;
                 return;
@@ -712,6 +747,8 @@ impl HandDeck {
             // Rule 17.
             State::Paused => {
                 self.set_cue(self.place(self.frame));
+                // Only what the hand has left can sound here.
+                self.fall();
                 self.stand(self.cue as f64);
             }
         }
@@ -720,7 +757,8 @@ impl HandDeck {
 
     /// Rules 17 and 18.
     fn set_cue(&mut self, place: f64) {
-        let place = whole(place);
+        // Rule 66: outside the track, the nearest frame inside. Then rule 18.
+        let place = self.inside(place);
         let beats = self.track().filter(|_| self.quantize).map(|loaded| &loaded.beats);
         let beat = beats.and_then(|beats| beats.nearest(place, self.len));
         self.cue = self.inside(beat.unwrap_or(place)) as u64;
@@ -732,10 +770,9 @@ impl HandDeck {
             return;
         }
         self.held = false;
-        if self.following.is_some() && !self.has(Mistake::CueUpGoesBack) {
+        if self.under_hand() && !self.has(Mistake::CueUpGoesBack) {
             self.note(Place::CueUpUnderHand);
             self.state = State::Paused;
-            self.retarget();
             return;
         }
         self.fall();
@@ -759,8 +796,7 @@ impl HandDeck {
     /// Whether a move of the tempo counts now. Rule 42: during a start it waits until that is over. Rule 65: under the
     /// hand it waits for the release, and during the 10 ms of a release until they are over.
     fn tempo_is_free(&self) -> bool {
-        let held = matches!(self.following, Some(Following { released: None }));
-        self.plays() && !self.waits && self.frame >= self.full && !held && self.changes.is_empty()
+        self.plays() && !self.waits && self.frame >= self.full && !self.under_hand() && self.changes.is_empty()
     }
 
     /// Rule 41.
@@ -778,8 +814,8 @@ impl HandDeck {
     }
 
     fn load(&mut self, loaded: Loaded) {
-        // Rule 22.
-        if self.plays() || self.held {
+        // Rule 22. A paused track that sounds under the hand is heard too.
+        if self.plays() || self.held || self.following.is_some() {
             self.deaf_until = self.frame;
         }
         if self.following.is_some() {
@@ -791,8 +827,6 @@ impl HandDeck {
         }
         self.tracks.push(Some(loaded));
         // Rule 68: the hand is forgotten until the next touch.
-        self.path.forget();
-        self.before = 0.0;
         self.over = true;
         // Rule 21.
         self.stand(0.0);
@@ -865,7 +899,15 @@ impl HandDeck {
         if self.at_end() {
             self.note(Place::TouchPastEnd);
         }
+        if self.moved_at == Some(now) {
+            self.doubt("a touch at the frame at which the last one rests");
+        }
+        if !self.plays() {
+            // A start that was stopped before it could begin.
+            self.full = 0;
+        }
         (self.touch, self.over) = (touch, false);
+        self.touched_at = now;
         self.before = self.path.last();
         if self.following.is_none() {
             // Rule 59: the sound carries on from the place of this moment. A start that waits hasn't begun: the deck stands
@@ -890,6 +932,9 @@ impl HandDeck {
     }
 
     fn let_go(&mut self) {
+        if self.touched_at == self.frame && self.at_end() {
+            self.doubt("a touch and its release at the same frame at the end of the track");
+        }
         self.over = true;
         self.following = Some(Following { released: Some(self.frame) });
         self.retarget();
@@ -903,9 +948,8 @@ impl HandDeck {
 
     /// Whether the track no longer follows the hand at output frame `now` (rules 57 and 59).
     fn rests(&self) -> bool {
-        let Some(Following { released: Some(released) }) = self.following else { return false };
-        let path = (self.path.gap + self.path.smooth).ceil() as u64;
-        self.frame >= released + path && self.changes.is_empty()
+        let let_go = self.following.is_some_and(|following| following.released.is_some());
+        let_go && self.changes.is_empty() && self.path.rests(self.frame)
     }
 
     /// What happens by itself, before output frame `frame`.
@@ -914,6 +958,8 @@ impl HandDeck {
         self.finish_changes();
         if self.rests() {
             let place = self.place(now);
+            // At rest, only the place counts. A wheel with other times must not find the old movement again.
+            self.path.forget();
             if self.plays() {
                 // The deck goes on by itself from here, with the speed that it has.
                 self.line = self.line_from_here();
@@ -925,10 +971,11 @@ impl HandDeck {
                 self.runs_out = None;
             } else {
                 // Rule 63.
+                if place.fract() != 0.0 || self.inside(place) != place {
+                    self.moved_at = Some(now);
+                }
                 self.stand(self.inside(place));
             }
-            // At rest, only the place counts. A wheel with other times must not find the old movement again.
-            self.path.forget();
         }
         if self.following.is_none() && self.next_wheel != self.wheel {
             self.take_wheel();

@@ -215,7 +215,8 @@ fn first_difference(plan: &Plan, wanted: &Wanted, got: &Recording, tracks: &[Arc
     for (n, (one, (right, tolerance))) in got.sound.iter().zip(&wanted.sound).enumerate() {
         // Up to 8 falls can sound at once, and the notes stay below full volume.
         let sane = one.iter().all(|side| side.is_finite() && side.abs() < 8.0);
-        let near = (0..2).all(|side| (one[side] - right[side]).abs() <= *tolerance);
+        // Nobody hears what is below -400 dB.
+        let near = (0..2).all(|side| (one[side] - right[side]).abs() <= tolerance.max(1e-20));
         if !sane || !near {
             found = Some((n as u64, format!("output frame {n} is {one:?}, and should be {right:?} to {tolerance}")));
             break;
@@ -243,11 +244,17 @@ fn first_difference(plan: &Plan, wanted: &Wanted, got: &Recording, tracks: &[Arc
         return Some(what);
     }
     // Rule 23: every track but the last one comes back once, in order.
-    let loads: Vec<usize> =
-        plan.presses.iter().filter_map(|press| if let What::Load(i) = press.what { Some(i) } else { None }).collect();
+    let loads: Vec<(usize, u64)> = plan
+        .presses
+        .iter()
+        .filter(|press| press.at < plan.frames)
+        .filter_map(|press| if let What::Load(i) = press.what { Some((i, press.at)) } else { None })
+        .collect();
     let old = &loads[..loads.len().saturating_sub(1)];
-    let back = got.returned.len() == old.len()
-        && got.returned.iter().zip(old).all(|(loaded, i)| loaded.track.same(&tracks[*i]));
+    // An old track is only free once it no longer sounds, 10 ms after the next one came.
+    let least = loads.iter().skip(1).filter(|next| next.1 + u64::from(plan.rate) / 50 < plan.frames).count();
+    let back = (least..=old.len()).contains(&got.returned.len())
+        && got.returned.iter().zip(old).all(|(loaded, load)| loaded.track.same(&tracks[load.0]));
     (!back).then(|| format!("{} tracks came back, and {} should have, in order", got.returned.len(), old.len()))
 }
 

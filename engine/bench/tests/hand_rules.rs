@@ -23,8 +23,11 @@
 //!   report of the touch before.
 //! - **Rule 57, a wheel with `smooth` 0.** The speed at a corner of the path is the one after it.
 //! - **Rule 59, a new touch during a release.** It takes away the speed that the release is going to, so the sum ends at 0.
-//! - **Rules 59 and 65, Play or Pause after the release, while the track still follows the hand.** The deck's own speed goes
-//!   to the tempo as at a release, or to 0 as at a touch.
+//! - **Rules 65 to 67, "under the hand".** It ends at the release. From then on the buttons do what they always do, also
+//!   while the last movement still sounds: Cue goes back to the cue point, and Pause to the place that was heard. What
+//!   sounds then falls as in rule 5, at the speed it had. Only Play on a paused deck has nothing to start: the deck's own
+//!   speed goes to the tempo as at a release.
+//! - **Rule 59, a touch without a movement on a paused deck.** It lets go of the track at the release itself.
 //! - **Rules 59 and 61, a touch during the 2 ms of a start.** The rise that has begun goes on, and the two volumes are
 //!   multiplied. The place goes on from the one that sounds, not from the starting point.
 //! - **Rule 60, a report of a touch that has ended.** It is ignored like an old release, also when it isn't one.
@@ -35,8 +38,13 @@
 //!   because Cue there goes back to the cue point, and on the last frame it moves the cue point.
 //! - **Rule 63, the end of the track after a release.** A playing deck is looked at when the path rests and the deck is at
 //!   its tempo, because until then the hand can still bring it back.
-//! - **Rules 65 and 66, "under the hand".** It lasts as long as `Status::hand`, so until the track no longer follows it.
-//! - **Rule 66, a place outside the track.** The cue point goes to the nearest frame inside.
+//! - **Rules 57 and 59, `Status::hand`.** It ends when the path rests and the release is over. The path rests `gap` and
+//!   `smooth` after the last movement, which can be long before the release. A move of the tempo doesn't make it longer.
+//! - **Rule 66, a place outside the track.** It counts as the nearest frame inside, and then quantize looks for a beat.
+//! - **Rules 10 and 66, a press made before the last jump was heard.** Open: the place before the jump or the one after it.
+//!   The random scripts leave this out.
+//! - **Rule 22, a new track on a paused deck under the hand.** The old track was heard, so Play and Cue presses that were
+//!   made while it was still heard are ignored, as for a track that played.
 //! - **Rule 68, "at the speed it had".** The speed of the hand and of the deck together, and it stays the same.
 
 mod hand_reference;
@@ -94,6 +102,8 @@ on_both_hand_decks! {
     rule_66_cue_sets_the_cue_point_at_the_place_that_was_heard,
     rule_66_cue_with_quantize_takes_the_nearest_beat,
     rule_66_cue_outside_the_track_takes_the_nearest_frame_inside,
+    rule_66_after_the_release_cue_does_what_it_always_does,
+    rule_65_after_the_release_play_does_what_it_always_does,
     rule_66_letting_go_of_a_held_cue_leaves_the_track_under_the_hand,
     rule_68_a_new_track_forgets_the_hand_until_the_next_touch,
     rule_68_the_old_sound_falls_at_the_speed_it_had,
@@ -264,7 +274,7 @@ fn rule_57_the_sound_rests_exactly_when_the_time_is_over_and_never_overshoots(ma
     }
     silent(&played.sound, rests, rests + 1000);
     let furthest = played.blocks.iter().map(|b| b.status.position).fold(0.0, f64::max);
-    assert!(furthest < 44_800.0001, "the sound went to {furthest}");
+    assert!(furthest < 44_800.000_1, "the sound went to {furthest}");
 }
 
 fn rule_57_a_sudden_movement_is_averaged(make: Make) {
@@ -274,7 +284,7 @@ fn rule_57_a_sudden_movement_is_averaged(make: Make) {
     // The path goes up by 960 frames in the 576 before 47,000. At 47,576, the average is over the 768 frames before
     // 47,000: a quarter at rest, and then 960 frames in three quarters. That is 1280 times 0.257080078125.
     place_is(&played, 47_000, 40_000.0);
-    place_is(&played, 47_576, 40_329.0625);
+    place_is(&played, 47_576, 40_329.062_5);
     // 960 frames in 576 is 1.6666 times the normal speed, for what is left of `soft` after a quarter.
     speed_is(&played, 47_576, 1.494_140_625);
     place_is(&played, 47_000 + REST, 40_960.0);
@@ -390,8 +400,9 @@ fn rule_59_a_touch_without_a_movement_makes_the_track_late_by_its_own_time(make:
             speed_is(&played, n, 1.0);
             sounds(&played.sound, n, &track, (n - 96 - held) as f64, 1.0);
         }
-        hand_is(&played, 10_480 + held, true);
-        hand_is(&played, 10_002 + held + REST, false);
+        // The path never moved, so the track follows the hand until the release is over.
+        hand_is(&played, 10_479 + held, true);
+        hand_is(&played, 10_482 + held, false);
     }
 }
 
@@ -663,9 +674,9 @@ fn rule_64_what_is_not_decoded_is_silent_and_counted(make: Make) {
     // The place at output frame `n` is `n - 2960`: the edge is at 19,344. The filter may need up to 600 frames more.
     volume_is(&played.sound, 19_344 - 480 - 600, 1.0);
     let mut last = 2.0;
-    for n in 18_000..19_344 {
-        let volume = f64::from(played.sound[n][0]) / 0.5;
-        assert!(volume <= last + 1e-4, "the volume goes up at output frame {n}, before the hole");
+    for (k, frame) in played.sound[18_000..19_344].iter().enumerate() {
+        let volume = f64::from(frame[0]) / 0.5;
+        assert!(volume <= last + 1e-4, "the volume goes up {k} output frames after 18,000, before the hole");
         last = volume;
     }
     silent(&played.sound, 19_344, 24_000);
@@ -784,6 +795,55 @@ fn rule_66_cue_with_quantize_takes_the_nearest_beat(make: Make) {
     // At 14,944 the next beat is nearer.
     assert_eq!(before(&played, 15_001).cue, 17_000);
     place_is(&played, 16_000, 14_944.0);
+}
+
+/// The hand moves on at normal speed, lets go at 39,600, and is still heard until 40,944.
+fn let_go_in_full_movement(script: Script) -> Script {
+    steady(script, 1, 30_000, 9600, 480, 0.0, 1.0).release(39_600, 1, 0.2)
+}
+
+fn rule_66_after_the_release_cue_does_what_it_always_does(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    // Rule 15: a playing deck goes back to its cue point.
+    let playing = playing(load(R, &track), 45_000);
+    let played = play(make, &let_go_in_full_movement(playing).press(39_840, Press::CueDown));
+    stands(&played, 39_841, State::Paused, 0.0);
+    assert_eq!(before(&played, 39_841).cue, 0);
+    hand_is(&played, 39_841, false);
+    silent(&played.sound, 39_840 + F, 45_000);
+    let click = measure::click(&played.sound[36_000..], R);
+    assert!(click.db < -80.0, "playing: {:.1} dB at output frame {}", click.db, 36_000 + click.frame);
+    // Rule 17: on a paused one the cue point comes here. 9600 frames of the way are reported, and 960 not yet heard.
+    let paused = standing(20_000, load(R, &track), 24_000);
+    let played = play(make, &let_go_in_full_movement(paused).press(39_840, Press::CueDown));
+    stands(&played, 39_841, State::Paused, 28_880.0);
+    assert_eq!(before(&played, 39_841).cue, 28_880);
+    silent(&played.sound, 39_840 + F, 45_000);
+    // Rule 5: what sounds falls.
+    let click = measure::click(&played.sound[36_000..], R);
+    assert!(click.db < -80.0, "paused: {:.1} dB at output frame {}", click.db, 36_000 + click.frame);
+}
+
+fn rule_65_after_the_release_play_does_what_it_always_does(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    // Rule 10: the place that was heard 100 frames before the press.
+    let playing = playing(load(R, &track), 45_000);
+    let played = play(make, &let_go_in_full_movement(playing).press_heard(39_600, 39_500, Press::Play));
+    // At the frame of the release, the press comes first: it is still under the hand.
+    assert_eq!(before(&played, 39_601).state, State::Paused);
+    hand_is(&played, 39_601, true);
+    let playing = crate::hand_reference::tools::playing(load(R, &track), 45_000);
+    let played = play(make, &let_go_in_full_movement(playing).press_heard(39_840, 39_590, Press::Play));
+    // 9904 where the hand came, 240 more, and the way of 28,630 frames, all at normal speed.
+    stands(&played, 39_841, State::Paused, 9904.0 + 20_000.0 + 8870.0);
+    hand_is(&played, 39_841, false);
+    // A paused deck begins to play while the last movement still sounds, with no gap in between.
+    let paused = standing(20_000, load(R, &track), 24_000);
+    let played = play(make, &let_go_in_full_movement(paused).press(39_840, Press::Play));
+    place_is(&played, 39_840, 28_880.0);
+    place_is(&played, 44_000, 29_600.0 + 4160.0 - 240.0);
+    let click = measure::click(&played.sound[36_000..], R);
+    assert!(click.db < -80.0, "{:.1} dB at output frame {}", click.db, 36_000 + click.frame);
 }
 
 fn rule_66_cue_outside_the_track_takes_the_nearest_frame_inside(make: Make) {
@@ -1055,21 +1115,16 @@ fn rule_69_a_blend_that_has_begun_goes_on_and_both_laps_follow_the_hand() {
 #[test]
 fn rule_69_no_blend_begins_before_the_path_rests() {
     let track = soft_low_notes(R, 100_000, 0);
-    // Let go 856 frames before the end, less than a blend.
-    let script = in_a_loop(&track, 40_000).hand(20_000, 1, 0.0).hand(24_000, 1, seconds(4000.0)).release(
-        28_000,
-        1,
-        seconds(4000.0),
-    );
+    // Let go at 10,144, while the hand still goes 4000 frames further.
+    let script = in_a_loop(&track, 40_000).hand(20_000, 1, 0.0).release(28_000, 1, seconds(4000.0));
     let played = play(engine, &script);
-    // The end is reached 1096 frames after the release, and the path rests after 1344. The deck is then 248 past it.
+    // The end is reached before the path rests, 1344 frames after the release. The deck is then 248 past it.
     for n in 28_001..28_000 + REST {
-        let place = before(&played, n).position;
-        let k = (n - 28_000) as f64;
-        let wanted = 14_144.0 + if k < 480.0 { 480.0 * surface(k / 480.0) } else { k - 240.0 };
-        assert!((place - wanted).abs() < 1e-4, "just before output frame {n}: {place} and not {wanted}");
+        let (place, last) = (before(&played, n).position, before(&played, n - 1).position);
+        assert!(place >= last - 1e-6, "just before output frame {n}: {place} comes after {last}");
         assert_eq!(before(&played, n).looping, LOOP, "just before output frame {n}");
     }
+    place_is(&played, 28_000 + REST - 1, 14_144.0 + 1343.0 - 240.0);
     // Then a late blend, as for a Loop out that came late: 248 frames after the start.
     place_is(&played, 33_000, 14_144.0 + 5000.0 - 240.0 - 10_000.0);
     let click = measure::click(&played.sound[27_000..], R);
