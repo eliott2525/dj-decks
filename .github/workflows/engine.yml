@@ -49,6 +49,6 @@ jobs:
       # These machines are shared, so the times they give mean nothing.
       - if: (matrix.part == 'report' || matrix.name == 'Mac') && !cancelled()
         run: cargo run --locked --release -p deck-bench -- --skip-time
-      # A few songs of the key lock exam. 0 is perfect, and our machine has 6.6.
+      # A few songs of the key lock exam. 0 is perfect, and our machine has 6.3.
       - if: matrix.part == 'report' && matrix.name == 'Linux' && !cancelled()
         run: cargo run --locked --release -p deck-bench --example key_lock_exam -- --seed 11 --small --only own --skip-time --at-most 8.7
