@@ -637,6 +637,11 @@ impl Playhead {
     /// and not where the blend ends: a slower tempo can move that moment to after the blend.
     fn whereabouts(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> (u64, HeardFrame) {
         let place = |behind: u64| self.voice_place_at(behind, n, start_frames, file_rate, card_rate);
+        // Asked of the straight place, as `next_jump` does. The place of the lap itself is a smaller number, so it can be
+        // rounded the other way, and the position would go over one frame after the jump.
+        let before = |start: u64, behind: u64| {
+            place(self.base_behind) < start.saturating_add(behind).saturating_sub(self.base_behind) as f64
+        };
         let at = |behind: u64, pos: f64, loop_id: u32, lap: u64| {
             let lap = if loop_id == 0 { 0 } else { u32::try_from(lap).unwrap_or(u32::MAX) };
             (behind, HeardFrame { pos, loop_id, lap })
@@ -649,25 +654,23 @@ impl Playhead {
             // are corrected once that way back begins (rule 29).
             let known = b.loop_id == self.loop_id || self.pending_exit.is_some();
             let loop_id = if known { b.loop_id } else { 0 };
-            let pos = place(b.new_behind);
-            if b.guard_start.is_some_and(|start| pos < start as f64) {
+            if b.guard_start.is_some_and(|start| before(start, b.new_behind)) {
                 return at(b.old_behind, place(b.old_behind), loop_id, b.old_lap);
             }
-            return at(b.new_behind, pos, loop_id, b.new_lap);
+            return at(b.new_behind, place(b.new_behind), loop_id, b.new_lap);
         }
         if let Some(pe) = self.pending_exit {
             return at(pe.target_behind, place(pe.target_behind), 0, 0);
         }
-        let pos = place(self.behind);
-        if let Some(before) = self.lap_before.filter(|before| before.behind == self.behind && pos < before.start as f64)
-        {
-            return at(before.old_behind, place(before.old_behind), 0, 0);
+        let lap_before = self.lap_before.filter(|last| last.behind == self.behind);
+        if let Some(last) = lap_before.filter(|last| before(last.start, last.behind)) {
+            return at(last.old_behind, place(last.old_behind), 0, 0);
         }
-        if self.loop_id != 0 && self.lap > 0 && pos < self.loop_spec.start as f64 {
+        if self.loop_id != 0 && self.lap > 0 && before(self.loop_spec.start, self.behind) {
             let behind = self.base_behind.saturating_add(self.loop_spec.behind(self.lap - 1));
             return at(behind, place(behind), self.loop_id, self.lap - 1);
         }
-        at(self.behind, pos, self.loop_id, self.lap)
+        at(self.behind, place(self.behind), self.loop_id, self.lap)
     }
 
     /// Position and lap belonging to output frame `n` (rules 11 and 32).
@@ -886,5 +889,21 @@ mod tests {
             };
             assert!((got - want).abs() < 1e-9, "k={k}: got {got} want {want}");
         }
+    }
+
+    /// A hand can leave the deck a very small part of a frame before a whole one. That part is lost when the place is
+    /// written as a big number, and stays when it is written as a small one.
+    #[test]
+    fn the_position_goes_over_at_the_jump_when_the_place_is_rounded() {
+        let lp = Loop { start: 5000, length: 10_000.0 };
+        let mut head = Playhead::new(0, 0, 0.0, 1.0, 1, lp);
+        head.line = Line::steady_one(1000, 5000.0);
+        head.line.anchor_pos = ExactPos::from_f64(5000.0).sub(ExactPos::from_f64(8e-13));
+        let jump = head.next_jump(lp, 0, 48_000, 48_000);
+        assert_eq!(jump, 11_000);
+        head.lap = 1;
+        head.behind = lp.behind(1);
+        let laps = [jump - 1, jump].map(|n| head.heard_at(n, 0, 48_000, 48_000).lap);
+        assert_eq!(laps, [0, 1]);
     }
 }
