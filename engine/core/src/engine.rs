@@ -1265,8 +1265,11 @@ impl Engine {
             let before = *head;
             let target_lap = head.laps.lap;
             let current_id = head.loop_id;
-            let heard_lap = if target_lap == 0 || heard < head.start_heard_at {
+            let heard_lap = if target_lap == 0 {
                 0
+            } else if heard < head.start_heard_at {
+                // The starting point was heard, on lap 0. Another size since then has no lap to go back to (rule 76).
+                if head.resized { target_lap } else { 0 }
             } else {
                 let h = if heard == now {
                     head.heard_at(now, start_frames, file_rate, card_rate)
