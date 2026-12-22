@@ -361,6 +361,9 @@ dependencies = [
  "deck-core",
  "deck-decode",
  "serde_json",
+ "stretch-bungee",
+ "stretch-own",
+ "stretch-signalsmith",
 ]
 
 [[package]]
