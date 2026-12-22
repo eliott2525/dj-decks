@@ -2,7 +2,7 @@
 //! bass level change across the jump, kicks on first and later returns, and reported position around the jump.
 
 use super::rates::{Complex, bessel_i0, fft_in_place};
-use super::real::{RESAMPLE_SOUND_TOL, RealMeasurement, cubic4, format_db, loaded_track, pair_label};
+use super::real::{RESAMPLE_SOUND_TOL, RealMeasurement, cubic4, format_db, loaded_track, pair_label, rate_label};
 use super::{BEAT_LIMIT_MS, CLICK_LIMIT_DB, LEVEL_LIMIT_DB, POSITION_LIMIT_FRAMES, RATE, SHAPE_LIMIT_DB, soft_start};
 use crate::measure::{self, smooth};
 use crate::run::{Blocks, Script, run};
@@ -13,6 +13,9 @@ use deck_core::{
 };
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
+
+/// Max allowed level error during any loop blend on a constant track (rules 29 and 31).
+pub const LOOP_HOLD_LIMIT_DB: f64 = 0.01;
 
 const BLOCK: usize = 256;
 const LAPS: u64 = 100;
@@ -1853,5 +1856,156 @@ pub(super) fn measure_loop_smooth(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMe
         time_dependent: false,
         note,
         baseline_values: Vec::new(),
+    }
+}
+
+/// Measures `Loop hold` (<=0.01 dB): on a constant stereo track (`[0.5, 0.5]`), every blend's gains must sum to 1
+/// (rules 29 and 31), holding the constant level across normal jumps, late Loop out (shortened and past J),
+/// Exit during a blend, Exit just after the jump, a waiting way back, and two Exits, at 44.1/48/96 kHz and
+/// blend lengths of 5, 10 and 40 ms.
+pub(super) fn measure_loop_hold(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
+    const CONST_VAL: f32 = 0.5;
+    let mut worst_db = 0.0_f64;
+    let mut worst_where = String::new();
+
+    for card_rate in [44_100_u32, 48_000, 96_000] {
+        let s = frames_in(START_MS, card_rate);
+        let f = frames_in(STOP_MS, card_rate);
+        let ms = |t: f64| frames_in(t, card_rate);
+        let track_len = (card_rate as usize * 6) / 5; // 1.2 s: well clear of frame 0 and EOF in all cases.
+        let track = Track::from_frames(card_rate, &vec![[CONST_VAL, CONST_VAL]; track_len]);
+        // 300 BPM = 200 ms per beat (beats at 0.2, 0.4, 0.6, 0.8 s), so 40 ms blends stay at full length.
+        let beats = Beats::steady(300.0, 0.2, card_rate, track_len as u64);
+        // Reuse one deck per card rate so filter tables are only built once per rate.
+        let mut deck = make(card_rate);
+
+        for blend_ms in [5.0_f64, 10.0, 40.0] {
+            deck.set_loop_blend(blend_ms);
+
+            let case_specs: [(&str, f64, bool, bool); 9] = [
+                ("jump", 950.0, true, false),
+                ("late 8ms", 750.0, true, false),
+                ("late 3ms", 750.0, true, false),
+                ("late +60ms", 750.0, true, false),
+                ("exit mid", 550.0, true, true),
+                ("exit <5ms", 550.0, true, true),
+                ("exit after", 550.0, true, true),
+                ("exit wait", 750.0, true, true),
+                ("two exits", 950.0, true, true),
+            ];
+
+            for (idx, (label, total_ms, expect_loop, expect_exit)) in case_specs.into_iter().enumerate() {
+                let base_frame = deck.status().frame;
+                // Wait past any 10 ms stop fall from the previous case's load before starting playback.
+                let play_at = base_frame + f + ms(2.0);
+                let origin = play_at + s;
+                let mid_1 = origin + ms(400.0 - blend_ms * 0.5);
+                let mid_2 = origin + ms(600.0 - blend_ms * 0.5);
+                let mid_second_loop = origin + ms(800.0 - blend_ms * 0.5);
+
+                let start = Script::new((origin - base_frame) + ms(total_ms))
+                    .press(base_frame, Press::Load(loaded_with_beats(track.clone(), beats.clone())))
+                    .press(base_frame, Press::Quantize(true))
+                    .press(play_at, Press::Play)
+                    .press(origin + ms(200.0), Press::LoopIn);
+
+                let script = match idx {
+                    // 1. Normal loop jumps (3 laps).
+                    0 => start.press(origin + ms(320.0), Press::LoopOut),
+                    // 2a. Late Loop out inside [J - B, J) with >= LOOP_SHORT_MS left (8 ms before J).
+                    1 => start.press_heard(origin + ms(392.0), origin + ms(380.0), Press::LoopOut),
+                    // 2b. Late Loop out with < LOOP_SHORT_MS left (3 ms before J).
+                    2 => start.press_heard(origin + ms(397.0), origin + ms(387.0), Press::LoopOut),
+                    // 2c. Late Loop out 60 ms past J.
+                    3 => start.press_heard(origin + ms(470.0), origin + ms(460.0), Press::LoopOut),
+                    // 3a. Exit in the middle of the blend leaving the heard lap (rule 29 double-blend).
+                    4 => start.press(origin + ms(320.0), Press::LoopOut).press_heard(
+                        mid_1,
+                        mid_1 - ms(10.0),
+                        Press::LoopExit,
+                    ),
+                    // 3b. Exit in the last 2 ms of the blend (< LOOP_SHORT_MS left).
+                    5 => start.press(origin + ms(320.0), Press::LoopOut).press_heard(
+                        origin + ms(398.0),
+                        origin + ms(388.0),
+                        Press::LoopExit,
+                    ),
+                    // 4a. Exit 2 ms after the jump (immediate way back to lap 0).
+                    6 => start.press(origin + ms(320.0), Press::LoopOut).press_heard(
+                        origin + ms(402.0),
+                        origin + ms(392.0),
+                        Press::LoopExit,
+                    ),
+                    // 4b. Exit during lap 2's blend while lap 0 was heard (way back waits until lap 2's blend ends).
+                    7 => start.press(origin + ms(320.0), Press::LoopOut).press_heard(
+                        mid_2,
+                        origin + ms(390.0),
+                        Press::LoopExit,
+                    ),
+                    // 5. Two Exits: back-to-back during an Exit way-back blend, then again on a second loop.
+                    _ => start
+                        .press(origin + ms(320.0), Press::LoopOut)
+                        .press_heard(origin + ms(402.0), origin + ms(392.0), Press::LoopExit)
+                        .press_heard(origin + ms(404.0), origin + ms(394.0), Press::LoopExit)
+                        .press(origin + ms(600.0), Press::LoopIn)
+                        .press(origin + ms(720.0), Press::LoopOut)
+                        .press_heard(mid_second_loop, mid_second_loop - ms(10.0), Press::LoopExit)
+                        .press_heard(mid_second_loop + ms(2.0), mid_second_loop - ms(8.0), Press::LoopExit),
+                };
+
+                let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
+
+                let looped = rec.blocks.iter().any(|b| b.status.looping.is_some());
+                let exited = rec.blocks.last().is_some_and(|b| b.status.looping.is_none());
+                let tag = format!("{} {}ms {label}", rate_label(card_rate), blend_ms as u32);
+                if (expect_loop && !looped) || (expect_exit && !exited) {
+                    worst_db = f64::INFINITY;
+                    worst_where =
+                        if expect_loop && !looped { format!("{tag} no loop") } else { format!("{tag} no exit") };
+                    continue;
+                }
+
+                let mut case_worst = 0.0_f64;
+                for &frame in &rec.sound[(origin - base_frame) as usize..] {
+                    for sample in frame {
+                        let x = f64::from(sample);
+                        let err_db = if !x.is_finite() || x <= 0.0 {
+                            f64::INFINITY
+                        } else {
+                            (20.0 * (x / f64::from(CONST_VAL)).log10()).abs()
+                        };
+                        if err_db.is_nan() || (!case_worst.is_nan() && err_db > case_worst) {
+                            case_worst = err_db;
+                        }
+                    }
+                }
+                if case_worst.is_nan() || (!worst_db.is_nan() && case_worst > worst_db) || worst_where.is_empty() {
+                    worst_db = case_worst;
+                    worst_where = tag;
+                }
+            }
+        }
+    }
+
+    let ok = worst_db.is_finite() && worst_db <= LOOP_HOLD_LIMIT_DB;
+    let display = if worst_db.is_nan() {
+        "NaN".to_string()
+    } else if !worst_db.is_finite() {
+        "inf dB".to_string()
+    } else {
+        format!("{worst_db:.4} dB")
+    };
+
+    RealMeasurement {
+        key: "loop_hold_db",
+        name: "Loop hold",
+        target: "<=0.01 dB",
+        value: worst_db.is_finite().then_some(worst_db),
+        display,
+        ok,
+        info: false,
+        time_dependent: false,
+        note: worst_where,
+        baseline_values: if worst_db.is_finite() { vec![("loop_hold_db", worst_db)] } else { Vec::new() },
     }
 }
