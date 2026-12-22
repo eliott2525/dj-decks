@@ -1,8 +1,6 @@
-#[path = "key_lock.rs"]
-mod key_lock;
-
 use crate::falls::{BlendWeight, Fall, FallCtx, Falls};
 use crate::history::HistoryRing;
+use crate::key_lock::{BaseVoice, OutgoingVoice, StretchPool, StretchedFall, VoiceMode, first_mat_for_straight};
 use crate::loops::{
     ActiveBlend, BLEND_CHUNK, Mark, PendingExit, blend_frames, jump_blend_len, lap_at_place, min_loop_frames,
     nearest_beat_inclusive, one_beat_gap, short_blend_frames, wrap_paused_pos,
@@ -14,7 +12,6 @@ use crate::{
     Deck, Frame, HEARD_MAX, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loaded, Loop, MAX_FRAMES, MakeStretch, Press, ROOM,
     SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, blend_at, rise,
 };
-use key_lock::{BaseVoice, OutgoingVoice, StretchPool, StretchedFall, VoiceMode, first_mat_for_straight};
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
 pub const START_MS: f64 = 2.0;
