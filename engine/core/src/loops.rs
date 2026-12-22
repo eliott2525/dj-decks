@@ -31,6 +31,8 @@ pub(crate) struct ActiveBlend {
     pub len: usize,
     /// Start of the loop for a loop jump (rule 32), or `None` for an Exit-return blend (rule 29).
     pub guard_start: Option<u64>,
+    /// True when the loop was shortened mid-blend (rule 37), so lap counting rebases once this blend ends.
+    pub rebase_on_end: bool,
 }
 
 impl ActiveBlend {
@@ -56,6 +58,11 @@ pub(crate) fn blend_frames(lp: Loop, file_rate: u32, card_rate: u32) -> usize {
 /// Shortest blend allowed when `J - B` is already past but `J` is still ahead, rounded down (rule 31).
 pub(crate) fn short_blend_frames(card_rate: u32) -> usize {
     (LOOP_SHORT_MS * f64::from(card_rate) / 1000.0).floor().max(0.0) as usize
+}
+
+/// Longest possible loop blend at `card_rate`, in whole output frames rounded down (rule 31).
+pub(crate) fn max_blend_frames(card_rate: u32) -> usize {
+    (LOOP_MS * f64::from(card_rate) / 1000.0).floor().max(0.0) as usize
 }
 
 /// Actual length of a loop blend starting at `now` for jump frame `j` (rule 31).
@@ -140,9 +147,9 @@ pub(crate) fn lap_at_place(lp: Loop, straight_place: f64) -> u64 {
     k
 }
 
-/// Wraps a paused whole track frame back into `lp` if it is at or past `lp.end()` (rule 33).
+/// Wraps a paused whole track frame back into `lp` if it is at or past `start + O(1)` (rule 33).
 pub(crate) fn wrap_paused_pos(pos: u64, lp: Loop) -> u64 {
-    if (pos as f64) < lp.end() {
+    if pos < lp.start.saturating_add(lp.behind(1)) {
         return pos;
     }
     let k = lap_at_place(lp, pos as f64);
