@@ -38,22 +38,26 @@ const RATE_PAIRS: [(u32, u32); 8] = [
 ];
 
 #[derive(Clone, Copy, Default)]
-struct Complex {
-    re: f64,
-    im: f64,
+pub(super) struct Complex {
+    pub(super) re: f64,
+    pub(super) im: f64,
 }
 
 impl Complex {
-    fn new(re: f64, im: f64) -> Self {
+    pub(super) fn new(re: f64, im: f64) -> Self {
         Self { re, im }
     }
 
-    fn norm_sq(self) -> f64 {
+    pub(super) fn mul(self, other: Self) -> Self {
+        Self { re: self.re * other.re - self.im * other.im, im: self.re * other.im + self.im * other.re }
+    }
+
+    pub(super) fn norm_sq(self) -> f64 {
         self.re * self.re + self.im * self.im
     }
 }
 
-fn fft_in_place(buf: &mut [Complex]) {
+pub(super) fn fft_in_place(buf: &mut [Complex], inverse: bool) {
     let n = buf.len();
     debug_assert!(n.is_power_of_two());
     let mut j = 0_usize;
@@ -69,10 +73,11 @@ fn fft_in_place(buf: &mut [Complex]) {
         }
     }
 
+    let sign = if inverse { 1.0 } else { -1.0 };
     let mut len = 2;
     while len <= n {
         let half = len >> 1;
-        let step = -TAU / len as f64;
+        let step = sign * TAU / len as f64;
         let (w_sin, w_cos) = step.sin_cos();
         for start in (0..n).step_by(len) {
             let mut wr = 1.0_f64;
@@ -91,9 +96,17 @@ fn fft_in_place(buf: &mut [Complex]) {
         }
         len <<= 1;
     }
+
+    if inverse {
+        let scale = 1.0 / n as f64;
+        for c in buf.iter_mut() {
+            c.re *= scale;
+            c.im *= scale;
+        }
+    }
 }
 
-fn bessel_i0(x: f64) -> f64 {
+pub(super) fn bessel_i0(x: f64) -> f64 {
     let mut sum = 1.0;
     let mut term = 1.0;
     let half = 0.5 * x;
@@ -202,7 +215,7 @@ fn worst_false_note_up_to_20k(
             *slot = Complex::new(f64::from(frame[ch]) * w, 0.0);
         }
         buf[WIN_LEN..].fill(Complex::default());
-        fft_in_place(buf);
+        fft_in_place(buf, false);
 
         for (bin, c) in buf[1..=max_bin].iter().enumerate() {
             let freq = (bin + 1) as f64 * bin_hz_step;

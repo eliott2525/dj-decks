@@ -7,8 +7,8 @@ use super::real::{
 };
 use super::{Baseline, RealMeasurement, measure_open_file, measure_real_deck};
 use deck_core::{
-    Deck, Engine, Frame, HEARD_MAX, Loaded, Press, ROOM, SILENCE, START_MS, STOP_MS, Stamped, State, Status, Track,
-    frames_in, rise,
+    Beats, Deck, Engine, Frame, HEARD_MAX, LOOP_MS, Loaded, Loop, Press, ROOM, SILENCE, START_MS, STOP_MS, Stamped,
+    State, Status, Track, frames_in, rise,
 };
 use std::f64::consts::{PI, TAU};
 use std::path::Path;
@@ -136,6 +136,172 @@ fn cached_tables(card_rate: u32) -> Box<[Arc<PolyTable>]> {
     all.iter().filter(|t| t.card_rate == card_rate).cloned().collect()
 }
 
+const HIST_CAP: usize = 256;
+const BEAT_SAME: f64 = 1e-3;
+
+fn div_ceil_i128(a: i128, b: i128) -> i128 {
+    let q = a.div_euclid(b);
+    let r = a.rem_euclid(b);
+    if r == 0 { q } else { q + 1 }
+}
+
+fn bh_leaf(i: u64, steps: u64) -> f64 {
+    let turn = TAU * (i as f64 + 0.5) / steps as f64;
+    0.35875 - 0.48829 * turn.cos() + 0.14128 * (2.0 * turn).cos() - 0.01168 * (3.0 * turn).cos()
+}
+
+fn round_pause_pos(raw: f64, len: Option<u64>) -> u64 {
+    let whole = if raw.is_finite() && raw >= 0.0 { (raw + 0.5).floor() as u64 } else { 0 };
+    match len {
+        Some(0) => 0,
+        Some(l) => whole.min(l - 1),
+        None => whole,
+    }
+}
+
+fn wrap_paused_pos(pos: u64, lp: Loop) -> u64 {
+    if pos < lp.start {
+        return pos;
+    }
+    let delta = pos - lp.start;
+    if delta < lp.behind(1) {
+        return pos;
+    }
+    let mut k = (delta as f64 / lp.length).floor().max(1.0) as u64;
+    while k > 0 && lp.behind(k) > delta {
+        k -= 1;
+    }
+    while lp.behind(k + 1) <= delta {
+        k += 1;
+    }
+    pos - lp.behind(k)
+}
+
+fn blend_frames(lp: Loop, file_rate: u32, card_rate: u32) -> u64 {
+    let full = LOOP_MS * f64::from(card_rate) / 1000.0;
+    let half_loop = 0.5 * lp.length * f64::from(card_rate) / f64::from(file_rate.max(1));
+    full.min(half_loop).floor().max(1.0) as u64
+}
+
+/// Nearest beat for Loop out (rule 28): like `Beats::nearest`, except a beat on the very end counts too.
+fn nearest_loop_end(beats: &Beats, place: f64, len: Option<u64>) -> Option<f64> {
+    let all = beats.places();
+    let count = all.partition_point(|b| len.is_none_or(|l| *b <= l as f64 + BEAT_SAME));
+    let valid = all.get(..count)?;
+    if valid.len() < 2 {
+        return None;
+    }
+    let after = valid.partition_point(|b| *b < place);
+    let chosen = match (after.checked_sub(1).and_then(|i| valid.get(i).copied()), valid.get(after).copied()) {
+        (Some(prev), Some(next)) => Some(if (place - prev) - (next - place) <= BEAT_SAME { prev } else { next }),
+        (Some(last), None) => {
+            let gap = last - valid[after - 2];
+            (place - last <= gap / 2.0 + BEAT_SAME).then_some(last)
+        }
+        (None, Some(first)) => {
+            let gap = valid[1] - first;
+            (first - place <= gap / 2.0 + BEAT_SAME).then_some(first)
+        }
+        (None, None) => None,
+    }?;
+    Some(len.map_or(chosen, |l| chosen.min(l as f64)))
+}
+
+/// Minimum 1-beat length around `start_exact` when quantize is on (rule 28).
+fn min_beat_gap(beats: &Beats, start_exact: f64, len: Option<u64>) -> Option<f64> {
+    let all = beats.places();
+    let count = all.partition_point(|b| len.is_none_or(|l| *b <= l as f64 + BEAT_SAME));
+    let valid = all.get(..count)?;
+    if valid.len() < 2 {
+        return None;
+    }
+    let idx = valid.partition_point(|b| *b <= start_exact + BEAT_SAME);
+    if idx == 0 {
+        Some(valid[1] - valid[0])
+    } else if idx < valid.len() {
+        Some(valid[idx] - valid[idx - 1])
+    } else {
+        Some(valid[valid.len() - 1] - valid[valid.len() - 2])
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Blend {
+    start: u64,
+    len: u64,
+    old_offset: u64,
+    new_offset: u64,
+    sum: f64,
+    total: f64,
+    next_k: u64,
+}
+
+impl Blend {
+    fn new(start: u64, len: u64, old_offset: u64, new_offset: u64) -> Self {
+        let steps = len + 1;
+        let total = if steps >= 4 { 0.35875 * steps as f64 } else { (0..steps).map(|i| bh_leaf(i, steps)).sum() };
+        Self { start, len, old_offset, new_offset, sum: 0.0, total, next_k: 0 }
+    }
+
+    fn weights_at(&mut self, out_frame: u64) -> [f32; 2] {
+        let k = out_frame.saturating_sub(self.start);
+        let steps = self.len + 1;
+        while self.next_k <= k && self.next_k < self.len {
+            self.sum += bh_leaf(self.next_k, steps);
+            self.next_k += 1;
+        }
+        let new_w = (self.sum / self.total) as f32;
+        [1.0 - new_w, new_w]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OffsetHistory {
+    entries: [(u64, u64); HIST_CAP],
+    head: usize,
+    len: usize,
+}
+
+impl OffsetHistory {
+    fn new() -> Self {
+        Self { entries: [(0, 0); HIST_CAP], head: 0, len: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+
+    fn push(&mut self, from_out: u64, offset: u64) {
+        if self.len > 0 {
+            let last_idx = (self.head + self.len - 1) % HIST_CAP;
+            if self.entries[last_idx].0 == from_out {
+                self.entries[last_idx].1 = offset;
+                return;
+            }
+        }
+        if self.len == HIST_CAP {
+            self.entries[self.head] = (from_out, offset);
+            self.head = (self.head + 1) % HIST_CAP;
+        } else {
+            let idx = (self.head + self.len) % HIST_CAP;
+            self.entries[idx] = (from_out, offset);
+            self.len += 1;
+        }
+    }
+
+    fn offset_at(&self, out_frame: u64) -> u64 {
+        for rev in 0..self.len {
+            let idx = (self.head + self.len - 1 - rev) % HIST_CAP;
+            let (from, off) = self.entries[idx];
+            if from <= out_frame {
+                return off;
+            }
+        }
+        0
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Voice {
     slot: usize,
@@ -146,9 +312,14 @@ struct Voice {
     fall_start: Option<u64>,
     hole_fall: Option<u64>,
     in_hole: bool,
+    offset: u64,
+    loop_base: u64,
+    lap: u64,
+    blend: Option<Blend>,
+    pending_exit: Option<(u64, u64)>,
 }
 
-/// Independent step-1 deck proving the real-deck report passes a clean implementation from scratch.
+/// Independent step-2 deck proving the real-deck report passes a clean implementation from scratch.
 struct ReferenceDeck {
     rate: u32,
     linear_resample: bool,
@@ -159,8 +330,11 @@ struct ReferenceDeck {
     position: f64,
     cue: u64,
     quantize: bool,
+    mark: Option<(u64, f64)>,
+    looping: Option<Loop>,
     missing: u64,
     active: Option<Voice>,
+    history: OffsetHistory,
     falls: [Option<Voice>; MAX_FALLS],
     slots: [Option<Loaded>; MAX_SLOTS],
     returned: [Option<Loaded>; RETURN_CAP],
@@ -193,8 +367,11 @@ impl ReferenceDeck {
             position: 0.0,
             cue: 0,
             quantize: false,
+            mark: None,
+            looping: None,
             missing: 0,
             active: None,
+            history: OffsetHistory::new(),
             falls: [None; MAX_FALLS],
             slots: std::array::from_fn(|_| None),
             returned: std::array::from_fn(|_| None),
@@ -251,9 +428,39 @@ impl ReferenceDeck {
         self.slots[slot].as_ref().and_then(|l| l.track.len())
     }
 
-    fn voice_pos_at(&self, v: &Voice, out_frame: u64) -> f64 {
+    fn raw_pos_at(&self, v: &Voice, out_frame: u64) -> f64 {
         let dt = out_frame as i128 - v.origin as i128;
         v.start_pos as f64 + (dt as f64) * f64::from(v.file_rate) / f64::from(self.rate)
+    }
+
+    fn jump_frame(&self, v: &Voice, lp: Loop, lap: u64) -> u64 {
+        let target_raw = (lp.start + lp.behind(lap) + v.loop_base) as i128 - v.start_pos as i128;
+        let dt = div_ceil_i128(target_raw * i128::from(self.rate), i128::from(v.file_rate));
+        (v.origin as i128 + dt).max(0) as u64
+    }
+
+    fn last_begun_lap(&self, v: &Voice, lp: Loop, out_frame: u64) -> u64 {
+        let straight = self.raw_pos_at(v, out_frame) - v.loop_base as f64;
+        if straight < lp.start as f64 {
+            return 0;
+        }
+        let mut k = ((straight - lp.start as f64) / lp.length).floor().max(0.0) as u64;
+        while k > 0 && self.jump_frame(v, lp, k) > out_frame {
+            k -= 1;
+        }
+        while self.jump_frame(v, lp, k + 1) <= out_frame {
+            k += 1;
+        }
+        k
+    }
+
+    fn heard_pos_at(&self, v: &Voice, heard: u64) -> f64 {
+        if (heard as i64) < v.origin {
+            v.start_pos as f64
+        } else {
+            let off = self.history.offset_at(heard);
+            self.raw_pos_at(v, heard) - off as f64
+        }
     }
 
     fn start_voice(&mut self, at: u64, state: State) {
@@ -268,16 +475,24 @@ impl ReferenceDeck {
         {
             return;
         }
+        let start_pos = (self.position + 0.5).floor() as i64;
         self.active = Some(Voice {
             slot,
             file_rate: loaded.track.rate(),
-            start_pos: self.position.round() as i64,
+            start_pos,
             origin: (at + self.s_frames()) as i64,
             rise_start: at,
             fall_start: None,
             hole_fall: None,
             in_hole: false,
+            offset: 0,
+            loop_base: 0,
+            lap: 0,
+            blend: None,
+            pending_exit: None,
         });
+        self.history.clear();
+        self.history.push(0, 0);
         self.state = state;
     }
 
@@ -285,9 +500,44 @@ impl ReferenceDeck {
         if let Some(mut v) = self.active.take()
             && at > v.rise_start
         {
+            // Rule 35: an ongoing blend finishes during the stop, and no new blend starts.
+            v.pending_exit = None;
             v.fall_start = Some(at);
             if let Some(dst) = self.falls.iter_mut().find(|f| f.is_none()) {
                 *dst = Some(v);
+            }
+        }
+    }
+
+    fn check_cue_keeps_loop(&mut self) {
+        if let Some(lp) = self.looping
+            && self.cue as f64 >= lp.end()
+        {
+            self.looping = None;
+            self.mark = None;
+        }
+    }
+
+    fn clamp_loop_to_len(&mut self, len: u64, file_rate: u32) {
+        if let Some((w, _)) = self.mark
+            && w >= len
+        {
+            self.mark = None;
+        }
+        if let Some(mut lp) = self.looping {
+            if lp.start >= len {
+                self.looping = None;
+                self.mark = None;
+                return;
+            }
+            if lp.end() > len as f64 {
+                lp.length = len as f64 - lp.start as f64;
+                if lp.length < 0.010 * f64::from(file_rate) {
+                    self.looping = None;
+                    self.mark = None;
+                } else {
+                    self.looping = Some(lp);
+                }
             }
         }
     }
@@ -311,15 +561,18 @@ impl ReferenceDeck {
                     self.state = State::Paused;
                     self.position = 0.0;
                     self.cue = 0;
+                    self.mark = None;
+                    self.looping = None;
                 } else {
                     self.push_return(loaded);
                 }
                 self.gc_slots();
             }
             Press::Quantize(on) => self.quantize = on,
-            Press::LoopIn | Press::LoopOut | Press::LoopExit => todo!("step 2"),
-            Press::Play | Press::CueDown | Press::CueUp => {
-                if let Some(cut) = self.ignore_before_heard {
+            Press::Play | Press::CueDown | Press::CueUp | Press::LoopIn | Press::LoopOut | Press::LoopExit => {
+                if !matches!(stamped.press, Press::CueUp)
+                    && let Some(cut) = self.ignore_before_heard
+                {
                     if heard < cut {
                         return;
                     }
@@ -329,6 +582,9 @@ impl ReferenceDeck {
                     Press::Play => self.handle_play(at, heard),
                     Press::CueDown => self.handle_cue_down(at),
                     Press::CueUp => self.handle_cue_up(at),
+                    Press::LoopIn => self.handle_loop_in(heard),
+                    Press::LoopOut => self.handle_loop_out(heard),
+                    Press::LoopExit => self.handle_loop_exit(at, heard),
                     _ => {}
                 }
             }
@@ -340,19 +596,15 @@ impl ReferenceDeck {
             State::Empty => {}
             State::Previewing => self.state = State::Playing,
             State::Playing => {
-                let paused_pos = if let Some(v) = self.active {
-                    let p = if (heard as i64) < v.origin {
-                        v.start_pos as f64
-                    } else {
-                        self.voice_pos_at(&v, heard).round()
-                    };
-                    let max_p = self.track_len(v.slot).map_or(f64::INFINITY, |l| l as f64);
-                    p.clamp(0.0, max_p)
+                let paused_u64 = if let Some(v) = self.active {
+                    let raw = self.heard_pos_at(&v, heard);
+                    round_pause_pos(raw, self.track_len(v.slot))
                 } else {
-                    self.position
+                    round_pause_pos(self.position, self.current_slot.and_then(|s| self.track_len(s)))
                 };
+                let wrapped = self.looping.map_or(paused_u64, |lp| wrap_paused_pos(paused_u64, lp));
                 self.stop_active(at);
-                self.position = paused_pos;
+                self.position = wrapped as f64;
                 self.state = State::Paused;
             }
             State::Paused => self.start_voice(at, State::Playing),
@@ -370,10 +622,12 @@ impl ReferenceDeck {
                 self.stop_active(at);
                 self.position = self.cue as f64;
                 self.state = State::Paused;
+                self.check_cue_keeps_loop();
             }
             State::Paused => {
                 if len.is_some_and(|l| self.position >= l as f64) {
                     self.position = self.cue as f64;
+                    self.check_cue_keeps_loop();
                 } else if (self.position - self.cue as f64).abs() < 0.5 {
                     self.position = self.cue as f64;
                     self.start_voice(at, State::Previewing);
@@ -382,12 +636,13 @@ impl ReferenceDeck {
                         && let Some(loaded) = &self.slots[slot]
                         && let Some(b) = loaded.beats.nearest(self.position, len)
                     {
-                        b.round() as u64
+                        round_pause_pos(b, len)
                     } else {
-                        self.position.round().max(0.0) as u64
+                        round_pause_pos(self.position, len)
                     };
                     self.cue = target;
                     self.position = target as f64;
+                    self.check_cue_keeps_loop();
                 }
             }
         }
@@ -398,18 +653,184 @@ impl ReferenceDeck {
             self.stop_active(at);
             self.position = self.cue as f64;
             self.state = State::Paused;
+            self.check_cue_keeps_loop();
         }
     }
 
-    fn sample_voice(&mut self, v: &Voice, out_frame: u64) -> Frame {
+    fn handle_loop_in(&mut self, heard: u64) {
+        let Some(slot) = self.current_slot else {
+            return;
+        };
+        if self.looping.is_some() {
+            return;
+        }
+        let len = self.track_len(slot);
+        if self.state == State::Paused && len.is_some_and(|l| self.position >= l as f64) {
+            return;
+        }
+        if len == Some(0) {
+            return;
+        }
+        let place_whole = match self.state {
+            State::Playing | State::Previewing => {
+                if let Some(v) = self.active {
+                    round_pause_pos(self.heard_pos_at(&v, heard), len)
+                } else {
+                    round_pause_pos(self.position, len)
+                }
+            }
+            State::Paused => round_pause_pos(self.position, len),
+            State::Empty => return,
+        };
+        let (mark_whole, mark_exact) = if self.quantize
+            && let Some(loaded) = &self.slots[slot]
+            && let Some(b) = loaded.beats.nearest(place_whole as f64, len)
+        {
+            (round_pause_pos(b, len), b)
+        } else {
+            (place_whole, place_whole as f64)
+        };
+        self.mark = Some((mark_whole, mark_exact));
+        self.cue = mark_whole;
+        if self.state == State::Paused {
+            self.position = mark_whole as f64;
+        }
+    }
+
+    fn handle_loop_out(&mut self, heard: u64) {
+        let Some(slot) = self.current_slot else {
+            return;
+        };
+        if self.looping.is_some() {
+            return;
+        }
+        let Some((start_whole, start_exact)) = self.mark else {
+            return;
+        };
+        let len = self.track_len(slot);
+        let file_rate = self.slots[slot].as_ref().map_or(self.rate, |l| l.track.rate());
+        let place = match self.state {
+            State::Playing | State::Previewing => {
+                if let Some(v) = self.active {
+                    round_pause_pos(self.heard_pos_at(&v, heard), len) as f64
+                } else {
+                    self.position
+                }
+            }
+            State::Paused => self.position,
+            State::Empty => return,
+        };
+        let end_exact = if self.quantize
+            && let Some(loaded) = &self.slots[slot]
+            && let Some(b) = nearest_loop_end(&loaded.beats, place, len)
+        {
+            b
+        } else {
+            place
+        };
+        let mut length = end_exact - start_exact;
+        if self.quantize
+            && let Some(loaded) = &self.slots[slot]
+            && let Some(gap) = min_beat_gap(&loaded.beats, start_exact, len)
+            && length < gap
+        {
+            length = gap;
+        }
+        if let Some(l) = len
+            && start_whole as f64 + length > l as f64
+        {
+            length = l as f64 - start_whole as f64;
+        }
+        if length < 0.010 * f64::from(file_rate) {
+            return;
+        }
+        let lp = Loop { start: start_whole, length };
+        self.looping = Some(lp);
+        self.mark = None;
+        if let Some(v) = &mut self.active {
+            v.loop_base = v.blend.map_or(v.offset, |b| b.new_offset);
+            v.lap = 0;
+            v.pending_exit = None;
+        } else if self.state == State::Paused {
+            let pos_u64 = (self.position + 0.5).floor().max(0.0) as u64;
+            self.position = wrap_paused_pos(pos_u64, lp) as f64;
+        }
+    }
+
+    fn handle_loop_exit(&mut self, at: u64, heard: u64) {
+        self.mark = None;
+        let Some(lp) = self.looping.take() else {
+            return;
+        };
+        let Some(v) = &mut self.active else {
+            return;
+        };
+        let target_offset = v.blend.map_or(v.offset, |b| b.new_offset);
+        let heard_offset = if (heard as i64) < v.origin { 0 } else { self.history.offset_at(heard) };
+        if heard_offset < target_offset {
+            let blen = blend_frames(lp, v.file_rate, self.rate);
+            if v.blend.is_some() {
+                v.pending_exit = Some((heard_offset, blen));
+            } else {
+                v.blend = Some(Blend::new(at, blen, v.offset, heard_offset));
+                self.history.push(at, heard_offset);
+            }
+        }
+    }
+
+    fn update_active_loop(&mut self, v: &mut Voice, out_frame: u64) {
+        if let Some(b) = v.blend
+            && out_frame >= b.start + b.len
+        {
+            v.offset = b.new_offset;
+            v.blend = None;
+        }
+        if v.blend.is_none() {
+            if let Some((target_offset, blen)) = v.pending_exit.take() {
+                v.blend = Some(Blend::new(out_frame, blen, v.offset, target_offset));
+                self.history.push(out_frame, target_offset);
+            } else if let Some(lp) = self.looping {
+                let blen = blend_frames(lp, v.file_rate, self.rate);
+                let next_j = self.jump_frame(v, lp, v.lap + 1);
+                if out_frame >= next_j.saturating_sub(blen) {
+                    let begun = self.last_begun_lap(v, lp, out_frame);
+                    let new_lap = begun.max(v.lap + 1);
+                    let new_offset = v.loop_base + lp.behind(new_lap);
+                    v.blend = Some(Blend::new(out_frame, blen, v.offset, new_offset));
+                    v.lap = new_lap;
+                    let switch_at = self.jump_frame(v, lp, new_lap).max(out_frame);
+                    self.history.push(switch_at, new_offset);
+                }
+            }
+        }
+    }
+
+    fn voice_display_pos(&self, v: &Voice, next_frame: u64) -> f64 {
+        if (next_frame as i64) < v.origin {
+            return v.start_pos as f64;
+        }
+        let offset = if let Some(b) = v.blend {
+            if next_frame >= b.start + b.len {
+                if let Some((target_offset, _)) = v.pending_exit { target_offset } else { b.new_offset }
+            } else {
+                let new_pos = self.raw_pos_at(v, next_frame) - b.new_offset as f64;
+                if self.looping.is_some_and(|lp| new_pos < lp.start as f64) { b.old_offset } else { b.new_offset }
+            }
+        } else {
+            v.offset
+        };
+        self.raw_pos_at(v, next_frame) - offset as f64
+    }
+
+    fn sample_raw(&mut self, v: &Voice, offset: u64, out_frame: u64) -> Frame {
         let Some(loaded) = &self.slots[v.slot] else {
             return SILENCE;
         };
         let track = &loaded.track;
         let dt = out_frame as i128 - v.origin as i128;
 
-        let frame = if v.file_rate == self.rate {
-            let idx = v.start_pos as i128 + dt;
+        if v.file_rate == self.rate {
+            let idx = v.start_pos as i128 + dt - offset as i128;
             if idx < i64::MIN as i128 || idx > i64::MAX as i128 {
                 SILENCE
             } else {
@@ -422,7 +843,7 @@ impl ReferenceDeck {
             let den = i128::from(self.rate);
             let q = num.div_euclid(den);
             let r = num.rem_euclid(den);
-            let int_pos = v.start_pos + q as i64;
+            let int_pos = v.start_pos + q as i64 - offset as i64;
             let frac = r as f64 / den as f64;
             if self.linear_resample {
                 let mut pair = [SILENCE; 2];
@@ -434,6 +855,24 @@ impl ReferenceDeck {
             } else {
                 SILENCE
             }
+        }
+    }
+
+    fn sample_voice(&mut self, v: &mut Voice, out_frame: u64) -> Frame {
+        if let Some(b) = v.blend
+            && out_frame >= b.start + b.len
+        {
+            v.offset = b.new_offset;
+            v.blend = None;
+        }
+        let frame = if let Some(mut b) = v.blend {
+            let old_s = self.sample_raw(v, b.old_offset, out_frame);
+            let new_s = self.sample_raw(v, b.new_offset, out_frame);
+            let w = b.weights_at(out_frame);
+            v.blend = Some(b);
+            [old_s[0] * w[0] + new_s[0] * w[1], old_s[1] * w[0] + new_s[1] * w[1]]
+        } else {
+            self.sample_raw(v, v.offset, out_frame)
         };
 
         let rise_k = out_frame.saturating_sub(v.rise_start) as usize;
@@ -486,16 +925,26 @@ impl Deck for ReferenceDeck {
             if let Some(mut v) = self.active {
                 let (decoded, len) =
                     self.slots[v.slot].as_ref().map_or((0, Some(0)), |l| (l.track.decoded(), l.track.len()));
+                if let Some(l) = len {
+                    self.clamp_loop_to_len(l, v.file_rate);
+                }
+                self.update_active_loop(&mut v, self.frame);
+
                 let radius = if v.file_rate == self.rate {
                     0_i64
                 } else {
                     self.tables.iter().find(|t| t.file_rate == v.file_rate).map_or(1, |t| t.radius as i64)
                 };
                 let ahead_50 = frames_in(50.0, v.file_rate) as f64;
-                let can_resume = |pos: f64| len.is_some() || pos + ahead_50 + radius as f64 <= decoded as f64;
+                let loop_limit = self.looping.map(|lp| lp.end());
+                let can_resume = |pos: f64| {
+                    len.is_some()
+                        || loop_limit.is_some_and(|end| end + radius as f64 <= decoded as f64)
+                        || pos + ahead_50 + radius as f64 <= decoded as f64
+                };
 
+                let pos_now = self.voice_display_pos(&v, self.frame);
                 if v.in_hole {
-                    let pos_now = self.voice_pos_at(&v, self.frame);
                     if can_resume(pos_now) {
                         v.in_hole = false;
                         v.rise_start = self.frame;
@@ -503,7 +952,9 @@ impl Deck for ReferenceDeck {
                         self.missing += 1;
                     }
                 } else if len.is_none() && v.hole_fall.is_none() {
-                    let end_pos = self.voice_pos_at(&v, self.frame + fall_len).ceil() as i64 + radius;
+                    let raw_end = self.raw_pos_at(&v, self.frame + fall_len) - v.offset as f64;
+                    let capped_end = loop_limit.map_or(raw_end, |end| raw_end.min(end));
+                    let end_pos = capped_end.ceil() as i64 + radius;
                     if end_pos >= decoded as i64 {
                         v.hole_fall = Some(self.frame);
                     }
@@ -513,7 +964,6 @@ impl Deck for ReferenceDeck {
                     && self.frame >= hf + fall_len
                 {
                     v.hole_fall = None;
-                    let pos_now = self.voice_pos_at(&v, self.frame);
                     if can_resume(pos_now) {
                         v.rise_start = self.frame;
                     } else {
@@ -523,7 +973,7 @@ impl Deck for ReferenceDeck {
                 }
 
                 if !v.in_hole {
-                    let mut s = self.sample_voice(&v, self.frame);
+                    let mut s = self.sample_voice(&mut v, self.frame);
                     if let Some(hf) = v.hole_fall {
                         let g = 1.0 - self.rise_f[(self.frame - hf) as usize];
                         s[0] *= g;
@@ -533,29 +983,30 @@ impl Deck for ReferenceDeck {
                     mix[1] += s[1];
                 }
 
-                let next_pos = self.voice_pos_at(&v, self.frame + 1);
-                if len.is_some_and(|l| next_pos >= l as f64) {
+                let next_pos = self.voice_display_pos(&v, self.frame + 1);
+                // Rule 36: a loop ending on the last frame jumps instead of pausing at track end.
+                let reached_end = len.is_some_and(|l| {
+                    next_pos >= l as f64 && !self.looping.is_some_and(|lp| self.jump_frame(&v, lp, v.lap + 1) <= self.frame + 1)
+                });
+                if reached_end {
                     self.active = None;
                     self.position = len.unwrap_or(0) as f64;
                     self.state = State::Paused;
                 } else {
                     self.active = Some(v);
-                    if (self.frame as i64 + 1) < v.origin {
-                        self.position = v.start_pos as f64;
-                    } else {
-                        self.position = next_pos;
-                    }
+                    self.position = next_pos;
                 }
             }
             for i in 0..MAX_FALLS {
-                if let Some(v) = self.falls[i] {
+                if let Some(mut v) = self.falls[i] {
                     if let Some(fall_at) = v.fall_start
                         && self.frame >= fall_at + fall_len
                     {
                         self.falls[i] = None;
                         continue;
                     }
-                    let s = self.sample_voice(&v, self.frame);
+                    let s = self.sample_voice(&mut v, self.frame);
+                    self.falls[i] = Some(v);
                     mix[0] += s[0];
                     mix[1] += s[1];
                 }
@@ -575,8 +1026,9 @@ impl Deck for ReferenceDeck {
             position: self.position,
             cue: self.cue,
             quantize: self.quantize,
+            mark: if self.looping.is_none() { self.mark.map(|(w, _)| w) } else { None },
+            looping: self.looping,
             missing: self.missing,
-            ..Status::default()
         }
     }
 
@@ -607,6 +1059,9 @@ impl Deck for ReferenceDeck {
         self.scratch = vec![SILENCE; max_taps].into_boxed_slice();
         if matches!(self.state, State::Playing | State::Previewing) {
             let state = self.state;
+            let len = self.current_slot.and_then(|s| self.track_len(s));
+            let rounded = round_pause_pos(self.position, len);
+            self.position = self.looping.map_or(rounded, |lp| wrap_paused_pos(rounded, lp)) as f64;
             self.start_voice(self.frame, state);
         }
         self.gc_slots();
