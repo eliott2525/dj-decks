@@ -1,0 +1,145 @@
+//! Mac entry point and winit `ApplicationHandler` wrapper for immediate key delivery.
+
+mod audio;
+mod clock;
+mod ui;
+
+use crate::mac::audio::AudioOutput;
+use crate::mac::ui::{DeckController, TestWindowApp};
+use deck_app::buttons::Key;
+use deck_app::helpers::parse_args;
+use deck_core::Engine;
+use eframe::{EframeWinitApplication, NativeOptions, UserEvent, egui};
+use std::cell::RefCell;
+use std::rc::Rc;
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, Modifiers, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::window::WindowId;
+
+pub fn run() -> Result<(), String> {
+    let args = parse_args(std::env::args().skip(1))?;
+
+    let initial_rate = audio::initial_sample_rate();
+    let (remote, player) = deck_live::connect(Engine::new(initial_rate), initial_rate);
+    let (audio, initial_note) = AudioOutput::start(player);
+
+    let controller = Rc::new(RefCell::new(DeckController::new(remote)));
+    let controller_for_app = Rc::clone(&controller);
+    let smoke_exit_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let smoke_exit_for_app = Rc::clone(&smoke_exit_error);
+
+    let mut native_options = NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("dj-decks")
+            .with_inner_size([920.0, 480.0])
+            .with_min_inner_size([720.0, 420.0]),
+        persist_window: false,
+        ..Default::default()
+    };
+    // Do not wait for display vsync: drawing must never hold back keyboard events.
+    native_options.glow_options.vsync = false;
+
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .map_err(|err| format!("Could not create window event loop: {err}"))?;
+
+    let inner = eframe::create_native(
+        "dj-decks",
+        native_options,
+        Box::new(move |cc| {
+            Ok(Box::new(TestWindowApp::new(cc, controller_for_app, audio, initial_note, args, smoke_exit_for_app)))
+        }),
+        &event_loop,
+    );
+
+    let mut wrapper = DeckEventWrapper { inner, controller, modifiers: Modifiers::default() };
+    event_loop.run_app(&mut wrapper).map_err(|err| format!("Window loop error: {err}"))?;
+
+    if let Some(err) = smoke_exit_error.borrow_mut().take() {
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Wraps `EframeWinitApplication` to intercept Space, C, Q and focus loss the instant winit delivers them.
+struct DeckEventWrapper<'a> {
+    inner: EframeWinitApplication<'a>,
+    controller: Rc<RefCell<DeckController>>,
+    modifiers: Modifiers,
+}
+
+impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.resumed(event_loop);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        match &event {
+            WindowEvent::ModifiersChanged(new_mods) => {
+                self.modifiers = *new_mods;
+            }
+            WindowEvent::Focused(false) => {
+                self.controller.borrow_mut().handle_focus_lost(clock::now_nanos());
+            }
+            WindowEvent::KeyboardInput { event: key_event, is_synthetic, .. } => {
+                let state = self.modifiers.state();
+                let shortcut_mod = state.super_key() || state.control_key() || state.alt_key();
+                let editing = self.controller.borrow().is_editing_text();
+                if !shortcut_mod
+                    && !editing
+                    && let Some(deck_key) = map_deck_key(key_event)
+                {
+                    let now = clock::now_nanos();
+                    let is_down = key_event.state == ElementState::Pressed;
+                    let when = if *is_synthetic { now } else { clock::key_event_nanos(is_down, now) };
+                    self.controller.borrow_mut().handle_key_event(deck_key, is_down, when);
+                    // Do not forward Space/C/Q to egui while playing so focused buttons never double-fire.
+                    return;
+                }
+            }
+            _ => {}
+        }
+
+        self.inner.window_event(event_loop, window_id, event);
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.inner.new_events(event_loop, cause);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.inner.user_event(event_loop, event);
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, device_id: DeviceId, event: DeviceEvent) {
+        self.inner.device_event(event_loop, device_id, event);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.about_to_wait(event_loop);
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.suspended(event_loop);
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.exiting(event_loop);
+    }
+
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.memory_warning(event_loop);
+    }
+}
+
+/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C and Q only.
+fn map_deck_key(event: &KeyEvent) -> Option<Key> {
+    match &event.logical_key {
+        WinitKey::Named(NamedKey::Space) => Some(Key::Space),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("c") => Some(Key::C),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("q") => Some(Key::Q),
+        _ => None,
+    }
+}
