@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            mixxx xvfb xdotool imagemagick pulseaudio pulseaudio-utils libasound2-plugins \
+            mixxx xvfb openbox xdotool imagemagick pulseaudio pulseaudio-utils libasound2-plugins \
             alsa-utils python3-rtmidi python3-numpy ffmpeg
 
       - name: Check audio and MIDI environment
@@ -78,9 +78,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libvulkan-dev libwayland-dev libxkbcommon-dev \
+            libasound2-dev libvulkan-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
             librubberband-dev libsdl2-dev pkg-config build-essential \
-            mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool imagemagick \
+            mesa-vulkan-drivers libgl1-mesa-dri xvfb openbox xdotool imagemagick \
             pulseaudio pulseaudio-utils libasound2-plugins python3-numpy ffmpeg
 
       - name: Checkout OpenDeck at 38a68a0

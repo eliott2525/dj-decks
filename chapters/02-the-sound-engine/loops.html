@@ -4,28 +4,36 @@
 .loops-blind *{box-sizing:border-box}
 .loops-blind button,.loops-blind input{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 .loops-blind :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
-.loops-blind .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;margin-bottom:14px}
+.loops-blind .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;margin-bottom:10px}
 .loops-blind .head h3{margin:0;font-size:1.2rem;line-height:1.25}
-.loops-blind .sub{margin:0 0 16px;color:#4d575c;font-size:.94rem;max-width:44em}
+.loops-blind .sub{margin:0 0 16px;color:#4d575c;font-size:.94rem;max-width:46em}
+.loops-blind .groups{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.loops-blind .group-btn{border:2px solid #8b9498;border-radius:12px;background:#eef0f0;padding:10px 12px;min-height:48px;text-align:left;cursor:pointer;display:grid;gap:2px}
+.loops-blind .group-btn b{font-size:.96rem}
+.loops-blind .group-btn span{font-size:.8rem;color:#4d575c}
+.loops-blind .group-btn[aria-selected=true]{background:#23292c;border-color:#23292c;color:#fff}
+.loops-blind .group-btn[aria-selected=true] span{color:#d5d9da}
 .loops-blind .tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
-.loops-blind .tab{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 14px;min-height:44px;font-size:.92rem;font-weight:700;cursor:pointer}
-.loops-blind .tab[aria-selected=true]{background:#23292c;border-color:#23292c;color:#fff}
+.loops-blind .tab{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:8px 14px;min-height:44px;font-size:.9rem;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.loops-blind .tab .dot{width:9px;height:9px;border-radius:50%;background:#a9b1b4}
+.loops-blind .tab.done .dot{background:#12934c}
+.loops-blind .tab[aria-selected=true]{background:#f3ab17;border-color:#a87200;color:#23292c}
 .loops-blind .piece{background:#d5d9da;border:1px solid #a9b1b4;border-radius:14px;padding:clamp(12px,2.4vw,20px);display:grid;gap:16px}
 .loops-blind .piece-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 14px}
 .loops-blind .piece-title{font-weight:700;font-size:1.06rem}
 .loops-blind .piece-note{color:#4d575c;font-size:.86rem}
 .loops-blind .status{margin:0;font-size:.92rem;font-weight:700;min-height:1.5em}
-.loops-blind .meter{position:relative;height:28px;background:#23292c;border-radius:8px;overflow:hidden;display:grid;grid-template-columns:repeat(4,1fr)}
+.loops-blind .meter{position:relative;height:30px;background:#23292c;border-radius:8px;overflow:hidden;display:grid}
 .loops-blind .meter span{border-right:1px solid #ffffff33;display:grid;place-items:center;font-size:.76rem;color:#d5d9da;font-variant-numeric:tabular-nums;z-index:1}
 .loops-blind .meter span:last-child{border-right:0}
-.loops-blind .meter .join{position:absolute;left:0;top:0;bottom:0;width:4px;background:#f3ab17;z-index:2}
+.loops-blind .meter .join{position:absolute;top:0;bottom:0;width:4px;background:#f3ab17;z-index:2}
 .loops-blind .meter .bar{position:absolute;left:0;top:0;bottom:0;width:3px;background:#fff;transform:translateX(0);z-index:3;will-change:transform}
 .loops-blind .pads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.loops-blind .pad{border:3px solid #8b9498;border-radius:14px;background:#eef0f0;min-height:66px;padding:10px 14px;cursor:pointer;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;text-align:left}
+.loops-blind .pad{border:3px solid #8b9498;border-radius:14px;background:#eef0f0;min-height:66px;padding:10px 12px;cursor:pointer;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;text-align:left}
 .loops-blind .pad:active{transform:scale(.99)}
 .loops-blind .pad .letter{width:38px;height:38px;border-radius:50%;background:#d5d9da;border:2px solid #8b9498;display:grid;place-items:center;font-weight:700;font-size:1.05rem}
 .loops-blind .pad .meta{display:grid;gap:2px;min-width:0}
-.loops-blind .pad .label{font-weight:700;font-size:.96rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.loops-blind .pad .label{font-weight:700;font-size:.94rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .loops-blind .pad .state{font-size:.82rem;color:#4d575c}
 .loops-blind .pad .lamp{width:12px;height:12px;border-radius:50%;background:#a9b1b4}
 .loops-blind .pad[aria-pressed=true]{border-color:#12934c;background:#fff;box-shadow:0 0 0 3px #12934c33}
@@ -57,10 +65,10 @@
 .loops-blind .primary:disabled{background:#8b9498;cursor:default}
 .loops-blind .secondary{border:2px solid #8b9498;border-radius:99px;background:#eef0f0;padding:9px 16px;min-height:44px;font-weight:700;cursor:pointer}
 .loops-blind .secondary:disabled{opacity:.5;cursor:default}
-.loops-blind .reveal-table{width:100%;border-collapse:separate;border-spacing:0;background:#eef0f0;border:1px solid #a9b1b4;border-radius:10px;overflow:hidden;font-size:.92rem}
+.loops-blind .reveal-table{width:100%;border-collapse:separate;border-spacing:0;background:#eef0f0;border:1px solid #a9b1b4;border-radius:10px;overflow:hidden;font-size:.9rem}
 .loops-blind .reveal-table th,.loops-blind .reveal-table td{text-align:left;padding:9px 12px;border-top:1px solid #a9b1b4}
 .loops-blind .reveal-table tr:first-child th{border-top:0;background:#d5d9da}
-.loops-blind .copy-box{width:100%;min-height:110px;padding:10px;border:1px solid #a9b1b4;border-radius:10px;background:#fff;font:400 .86rem/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+.loops-blind .copy-box{width:100%;min-height:130px;padding:10px;border:1px solid #a9b1b4;border-radius:10px;background:#fff;font:400 .84rem/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
 .loops-blind .err{background:#fff;border:2px solid #a87200;border-radius:12px;padding:14px;font-size:.94rem}
 @media (min-width:720px){
   .loops-blind .pads{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
@@ -70,25 +78,28 @@
   <h3>Blind test: compare the loops</h3>
   <button class="secondary" type="button" data-reset>New random order</button>
 </div>
-<p class="sub">Tap a letter to play. Tap another letter to switch at the same place in the loop. Every clip is at the same volume. Your answers are saved in this browser before the names are shown. Nothing is sent anywhere.</p>
+<p class="sub">Tap a letter to play. Tap another letter to switch at the same place in the loop. Every clip is at the same volume, and one hidden clip has no jump at all. Your answers are saved in this browser before the names are shown. Nothing is sent anywhere.</p>
+<div class="groups" role="tablist" aria-label="Loop part to judge" data-groups hidden></div>
 <div class="tabs" role="tablist" aria-label="Pieces of music" data-tabs hidden></div>
 <div data-body><p class="status">Loading clips...</p></div>
 <script type="module">
 const root = document.getElementById('loops-blind')
+const groupsEl = root.querySelector('[data-groups]')
 const tabsEl = root.querySelector('[data-tabs]')
 const bodyEl = root.querySelector('[data-body]')
 const resetBtn = root.querySelector('[data-reset]')
-const STORAGE_KEY = 'dj-decks-loops-blind-v1'
+const STORAGE_KEY = 'dj-decks-loops-blind-v2'
 const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
 
 let manifest = null
-let activePieceIndex = 0
+let activeGroup = 'laps'
+let activePieceId = null
 let state = loadState()
 
-// Audio playback state (Web Audio API: all clips of the active piece run in sync).
+// All clips in the active piece play in parallel on one Web Audio clock so switching never drifts.
 let ctx = null
 const bufferCache = new Map()
-let playing = null // { pieceId, clipIdx, sources, gains, startedAt, loopDur, rafId }
+let playing = null // { pieceId, clipIdx, sources, gains, startedAt, loopDur, meterDur, rafId }
 
 function loadState() {
   try {
@@ -118,13 +129,13 @@ function shuffleOrder(n) {
 function ensurePieceState(piece) {
   const n = piece.clips.length
   const existing = state.pieces[piece.id]
-  const validOrder =
+  const valid =
     existing &&
     Array.isArray(existing.order) &&
     existing.order.length === n &&
     new Set(existing.order).size === n &&
     existing.order.every((i) => Number.isInteger(i) && i >= 0 && i < n)
-  if (validOrder) return existing
+  if (valid) return existing
 
   const fresh = {
     order: shuffleOrder(n),
@@ -138,6 +149,19 @@ function ensurePieceState(piece) {
   state.pieces[piece.id] = fresh
   saveState()
   return fresh
+}
+
+function pieceGroup(piece) {
+  return piece.group === 'first' ? 'first' : 'laps'
+}
+
+function piecesInGroup(group) {
+  return (manifest?.pieces || []).filter((p) => pieceGroup(p) === group)
+}
+
+function currentPiece() {
+  const list = piecesInGroup(activeGroup)
+  return list.find((p) => p.id === activePieceId) || list[0] || manifest?.pieces[0] || null
 }
 
 function clipUrl(clip) {
@@ -154,7 +178,7 @@ async function ensureContext() {
 async function loadBuffers(piece) {
   const ac = await ensureContext()
   const urls = piece.clips.map(clipUrl)
-  const list = await Promise.all(
+  return Promise.all(
     urls.map(async (url) => {
       if (bufferCache.has(url)) return bufferCache.get(url)
       const res = await fetch(url)
@@ -165,7 +189,6 @@ async function loadBuffers(piece) {
       return buf
     })
   )
-  return list
 }
 
 function stopAudio() {
@@ -189,29 +212,7 @@ function stopAudio() {
   updatePlayUI()
 }
 
-async function selectLetter(piece, letterIndex) {
-  const pState = ensurePieceState(piece)
-  const targetClipIdx = pState.order[letterIndex]
-
-  if (playing && playing.pieceId === piece.id && playing.clipIdx === targetClipIdx) {
-    stopAudio()
-    return
-  }
-
-  // Fast switch inside the same piece: crossfade gains at the exact same loop position.
-  if (playing && playing.pieceId === piece.id) {
-    const now = ctx.currentTime
-    const fade = 0.008
-    playing.gains.forEach((g, i) => {
-      g.gain.cancelScheduledValues(now)
-      g.gain.setValueAtTime(g.gain.value, now)
-      g.gain.linearRampToValueAtTime(i === targetClipIdx ? 1 : 0, now + fade)
-    })
-    playing.clipIdx = targetClipIdx
-    updatePlayUI()
-    return
-  }
-
+async function startPlayback(piece, targetClipIdx) {
   stopAudio()
   const statusEl = bodyEl.querySelector('[data-status]')
   if (statusEl) statusEl.textContent = 'Loading sound...'
@@ -219,7 +220,6 @@ async function selectLetter(piece, letterIndex) {
   try {
     const buffers = await loadBuffers(piece)
     const ac = await ensureContext()
-    // Keep every clip locked to one shared loop length so rapid switching never drifts.
     const loopDur = Math.min(...buffers.map((b) => b.duration))
     const startAt = ac.currentTime + 0.03
     const sources = []
@@ -243,7 +243,9 @@ async function selectLetter(piece, letterIndex) {
       gains.push(gain)
     })
 
-    const barDur = piece.bpm && piece.loopBeats ? (60 / piece.bpm) * piece.loopBeats : loopDur
+    const isFirst = pieceGroup(piece) === 'first'
+    const barDur =
+      !isFirst && piece.bpm && piece.loopBeats ? (60 / piece.bpm) * piece.loopBeats : loopDur
     playing = {
       pieceId: piece.id,
       clipIdx: targetClipIdx,
@@ -251,7 +253,7 @@ async function selectLetter(piece, letterIndex) {
       gains,
       startedAt: startAt,
       loopDur,
-      barDur,
+      meterDur: isFirst ? loopDur : barDur,
       rafId: 0,
     }
     updatePlayUI()
@@ -261,20 +263,46 @@ async function selectLetter(piece, letterIndex) {
   }
 }
 
+async function selectLetter(piece, letterIndex) {
+  const pState = ensurePieceState(piece)
+  const targetClipIdx = pState.order[letterIndex]
+
+  if (playing && playing.pieceId === piece.id && playing.clipIdx === targetClipIdx) {
+    stopAudio()
+    return
+  }
+
+  // Same piece already playing: switch gains smoothly at the exact same moment in the loop.
+  if (playing && playing.pieceId === piece.id) {
+    const now = ctx.currentTime
+    const fade = 0.008
+    playing.gains.forEach((g, i) => {
+      g.gain.cancelScheduledValues(now)
+      g.gain.setValueAtTime(g.gain.value, now)
+      g.gain.linearRampToValueAtTime(i === targetClipIdx ? 1 : 0, now + fade)
+    })
+    playing.clipIdx = targetClipIdx
+    updatePlayUI()
+    return
+  }
+
+  await startPlayback(piece, targetClipIdx)
+}
+
 function tickMeter() {
   if (!playing || !ctx) return
   const meter = bodyEl.querySelector('[data-meter]')
   const bar = bodyEl.querySelector('[data-bar]')
   if (meter && bar) {
     const elapsed = Math.max(0, ctx.currentTime - playing.startedAt)
-    const frac = (elapsed % playing.barDur) / playing.barDur
+    const frac = (elapsed % playing.meterDur) / playing.meterDur
     bar.style.transform = `translateX(${(frac * meter.clientWidth).toFixed(1)}px)`
   }
   playing.rafId = requestAnimationFrame(tickMeter)
 }
 
 function updatePlayUI() {
-  const piece = manifest?.pieces[activePieceIndex]
+  const piece = currentPiece()
   if (!piece) return
   const pState = ensurePieceState(piece)
   const pads = bodyEl.querySelectorAll('[data-pad]')
@@ -290,10 +318,12 @@ function updatePlayUI() {
   })
   const stopBtn = bodyEl.querySelector('[data-stop]')
   if (stopBtn) stopBtn.disabled = !playing
+  const replayBtn = bodyEl.querySelector('[data-replay]')
+  if (replayBtn) replayBtn.disabled = !playing
   const statusEl = bodyEl.querySelector('[data-status]')
   if (statusEl) {
     statusEl.textContent = activeLetter
-      ? `Playing ${activeLetter}. Tap another letter to compare at the same beat.`
+      ? `Playing ${activeLetter}. Tap another letter to compare at the same place.`
       : 'Stopped. Tap any letter to start.'
   }
   if (!playing) {
@@ -311,71 +341,117 @@ function allRated(piece, pState) {
 
 function buildReportText() {
   const lines = ['Loop blind test results', '']
-  for (const piece of manifest.pieces) {
-    const pState = ensurePieceState(piece)
-    lines.push(`${piece.title}`)
-    if (pState.savedAt) lines.push(`Saved: ${pState.savedAt}`)
-    pState.order.forEach((clipIdx, li) => {
-      const letter = LETTERS[li]
-      const clip = piece.clips[clipIdx]
-      const score = pState.ratings[letter] ?? '-'
-      const name = pState.revealed ? clip.name : '(hidden)'
-      lines.push(`  ${letter}: ${score}/5 | ${name}`)
-    })
-    const smoothLabel = pState.smoothest
-      ? pState.revealed && LETTERS.includes(pState.smoothest)
-        ? `${pState.smoothest} (${piece.clips[pState.order[LETTERS.indexOf(pState.smoothest)]].name})`
-        : pState.smoothest
-      : 'none'
-    const botherLabels = pState.bothers.length
-      ? pState.bothers
-          .map((b) =>
-            pState.revealed && LETTERS.includes(b)
-              ? `${b} (${piece.clips[pState.order[LETTERS.indexOf(b)]].name})`
-              : b
-          )
-          .join(', ')
-      : 'none'
-    lines.push(`  Smoothest: ${smoothLabel}`)
-    lines.push(`  Bothers me: ${botherLabels}`)
-    if (pState.note.trim()) lines.push(`  Note: ${pState.note.trim()}`)
-    lines.push('')
+  const groups = [
+    ['laps', 'Later laps (on the beat)'],
+    ['first', 'First jump (60 ms late)'],
+  ]
+  for (const [gKey, gTitle] of groups) {
+    const list = piecesInGroup(gKey)
+    if (!list.length) continue
+    lines.push(`== ${gTitle} ==`)
+    for (const piece of list) {
+      const pState = ensurePieceState(piece)
+      const hasAny = Object.keys(pState.ratings).length > 0 || pState.smoothest || pState.note.trim() || pState.revealed
+      if (!hasAny) continue
+      lines.push(piece.title)
+      if (pState.savedAt) lines.push(`Saved: ${pState.savedAt}`)
+      pState.order.forEach((clipIdx, li) => {
+        const letter = LETTERS[li]
+        const clip = piece.clips[clipIdx]
+        const score = pState.ratings[letter] ?? '-'
+        const name = pState.revealed ? clip.name : '(hidden)'
+        lines.push(`  ${letter}: ${score}/5 | ${name}`)
+      })
+      const nameFor = (opt) => {
+        if (!pState.revealed || !LETTERS.includes(opt)) return opt
+        const clip = piece.clips[pState.order[LETTERS.indexOf(opt)]]
+        return clip ? `${opt} (${clip.name})` : opt
+      }
+      lines.push(`  Smoothest: ${pState.smoothest ? nameFor(pState.smoothest) : 'none'}`)
+      lines.push(`  Bothers me: ${pState.bothers.length ? pState.bothers.map(nameFor).join(', ') : 'none'}`)
+      if (pState.note.trim()) lines.push(`  Note: ${pState.note.trim()}`)
+      lines.push('')
+    }
   }
   return lines.join('\n').trimEnd()
 }
 
+function renderGroups() {
+  const hasLaps = piecesInGroup('laps').length > 0
+  const hasFirst = piecesInGroup('first').length > 0
+  if (!hasLaps || !hasFirst) {
+    groupsEl.hidden = true
+    return
+  }
+  groupsEl.hidden = false
+  groupsEl.innerHTML = ''
+  const defs = [
+    ['laps', 'Later laps', 'Every planned return on the beat'],
+    ['first', 'First jump', 'Loop out pressed 60 ms late'],
+  ]
+  for (const [key, title, desc] of defs) {
+    const list = piecesInGroup(key)
+    const done = list.filter((p) => ensurePieceState(p).revealed).length
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'group-btn'
+    btn.role = 'tab'
+    btn.setAttribute('aria-selected', String(activeGroup === key))
+    btn.innerHTML = `<b>${title} (${done}/${list.length})</b><span>${desc}</span>`
+    btn.onclick = () => {
+      if (activeGroup === key) return
+      stopAudio()
+      activeGroup = key
+      activePieceId = piecesInGroup(key)[0]?.id || null
+      render()
+    }
+    groupsEl.appendChild(btn)
+  }
+}
+
 function renderTabs() {
-  if (!manifest || manifest.pieces.length <= 1) {
+  const list = piecesInGroup(activeGroup)
+  if (list.length <= 1) {
     tabsEl.hidden = true
     return
   }
   tabsEl.hidden = false
   tabsEl.innerHTML = ''
-  manifest.pieces.forEach((piece, idx) => {
+  const active = currentPiece()
+  for (const piece of list) {
+    const pState = ensurePieceState(piece)
     const btn = document.createElement('button')
     btn.type = 'button'
-    btn.className = 'tab'
+    btn.className = 'tab' + (pState.revealed ? ' done' : '')
     btn.role = 'tab'
-    btn.textContent = piece.title
-    btn.setAttribute('aria-selected', String(idx === activePieceIndex))
+    btn.innerHTML = `<span class="dot" aria-hidden="true"></span><span></span>`
+    btn.querySelector('span:last-child').textContent = piece.shortTitle || piece.title
+    btn.setAttribute('aria-selected', String(piece.id === active?.id))
     btn.onclick = () => {
-      if (idx === activePieceIndex) return
+      if (piece.id === active?.id) return
       stopAudio()
-      activePieceIndex = idx
+      activePieceId = piece.id
       render()
     }
     tabsEl.appendChild(btn)
-  })
+  }
 }
 
 function render() {
   if (!manifest || !manifest.pieces?.length) return
+  renderGroups()
   renderTabs()
-  const piece = manifest.pieces[activePieceIndex]
+  const piece = currentPiece()
+  if (!piece) return
+  activePieceId = piece.id
+
   const pState = ensurePieceState(piece)
   const locked = pState.revealed
   const readyToReveal = allRated(piece, pState) && Boolean(pState.smoothest)
   const letters = piece.clips.map((_, i) => LETTERS[i])
+  const isFirst = pieceGroup(piece) === 'first'
+  const beats = isFirst ? 6 : piece.loopBeats || 4
+  const joinPct = typeof piece.joinAtFraction === 'number' ? piece.joinAtFraction * 100 : 0
 
   bodyEl.innerHTML = `
     <div class="piece">
@@ -384,15 +460,16 @@ function render() {
         <span class="piece-note"></span>
       </div>
       <p class="status" aria-live="polite" data-status>Stopped. Tap any letter to start.</p>
-      <div class="meter" data-meter aria-hidden="true">
-        <div class="join" title="Loop join"></div>
-        <div class="bar" data-bar></div>
-        <span>1</span><span>2</span><span>3</span><span>4</span>
-      </div>
+      <div class="meter" data-meter aria-hidden="true"></div>
       <div class="pads" data-pads></div>
       <div class="transport">
         <button class="stop" type="button" data-stop disabled>Stop</button>
-        <span class="hint">The amber line marks where the loop jumps back.</span>
+        ${isFirst ? '<button class="stop" type="button" data-replay disabled>Replay from start</button>' : ''}
+        <span class="hint">${
+          isFirst
+            ? 'The amber line marks the first late jump. Listen for that jump first.'
+            : 'The amber line marks where each lap jumps back.'
+        }</span>
       </div>
 
       <div class="block">
@@ -429,7 +506,23 @@ function render() {
   bodyEl.querySelector('.piece-title').textContent = piece.title
   bodyEl.querySelector('.piece-note').textContent = piece.note || ''
 
-  // Render A/B/C/D play pads.
+  // Build beat meter with amber join mark.
+  const meterEl = bodyEl.querySelector('[data-meter]')
+  meterEl.style.gridTemplateColumns = `repeat(${beats}, 1fr)`
+  const joinMark = document.createElement('div')
+  joinMark.className = 'join'
+  joinMark.style.left = `${joinPct}%`
+  const playBar = document.createElement('div')
+  playBar.className = 'bar'
+  playBar.dataset.bar = ''
+  meterEl.append(joinMark, playBar)
+  for (let b = 1; b <= beats; b++) {
+    const cell = document.createElement('span')
+    cell.textContent = String(b)
+    meterEl.appendChild(cell)
+  }
+
+  // Render A, B, C, D... play pads.
   const padsEl = bodyEl.querySelector('[data-pads]')
   letters.forEach((letter, li) => {
     const clip = piece.clips[pState.order[li]]
@@ -445,6 +538,14 @@ function render() {
   })
 
   bodyEl.querySelector('[data-stop]').onclick = stopAudio
+  const replayBtn = bodyEl.querySelector('[data-replay]')
+  if (replayBtn) {
+    replayBtn.onclick = () => {
+      if (playing && playing.pieceId === piece.id) {
+        startPlayback(piece, playing.clipIdx)
+      }
+    }
+  }
 
   // Render 1-5 rating rows.
   const ratesEl = bodyEl.querySelector('[data-rates]')
@@ -493,7 +594,7 @@ function render() {
     smoothEl.appendChild(b)
   })
 
-  // Render "Which one bothers you?" (multi select, or None).
+  // Render "Which one bothers you?" (multi select or None).
   const botherEl = bodyEl.querySelector('[data-bother]')
   ;[...letters, 'None'].forEach((opt) => {
     const b = document.createElement('button')
@@ -501,7 +602,7 @@ function render() {
     b.className = 'pick'
     b.textContent = opt
     b.disabled = locked
-    const active = opt === 'None' ? pState.bothers.includes('None') : pState.bothers.includes(opt)
+    const active = pState.bothers.includes(opt)
     b.setAttribute('aria-pressed', String(active))
     b.onclick = () => {
       if (locked) return
@@ -526,7 +627,7 @@ function render() {
     saveState()
   }
 
-  // Reveal & Copy controls.
+  // Reveal and Copy controls.
   const revealBtn = bodyEl.querySelector('[data-reveal]')
   const copyBtn = bodyEl.querySelector('[data-copy]')
   const saveHint = bodyEl.querySelector('[data-save-hint]')
@@ -551,14 +652,15 @@ function render() {
     render()
   }
 
-  copyBtn.textContent = 'Copy answers'
-  copyBtn.disabled = !locked
+  const anyRevealed = manifest.pieces.some((p) => ensurePieceState(p).revealed)
+  copyBtn.textContent = 'Copy all answers'
+  copyBtn.disabled = !anyRevealed
   copyBtn.onclick = async () => {
     const report = buildReportText()
     try {
       await navigator.clipboard.writeText(report)
       copyBtn.textContent = 'Copied'
-      setTimeout(() => { copyBtn.textContent = 'Copy answers' }, 2000)
+      setTimeout(() => { copyBtn.textContent = 'Copy all answers' }, 2000)
     } catch {
       const box = bodyEl.querySelector('[data-copy-box]')
       if (box) {
@@ -569,7 +671,6 @@ function render() {
     }
   }
 
-  // Revealed names table + plain-text copy box.
   const revArea = bodyEl.querySelector('[data-revealed-area]')
   if (locked) {
     revArea.hidden = false
@@ -577,13 +678,13 @@ function render() {
       .map((letter, li) => {
         const clip = piece.clips[pState.order[li]]
         const score = pState.ratings[letter]
-        const vol = typeof clip.rmsDb === 'number' ? `${clip.rmsDb.toFixed(1)} dB` : ''
+        const vol = typeof clip.lufs === 'number' ? `${clip.lufs.toFixed(1)} LUFS` : ''
         return `<tr><td><b>${letter}</b></td><td></td><td>${score} / 5</td><td>${vol}</td></tr>`
       })
       .join('')
     revArea.innerHTML = `
       <table class="reveal-table">
-        <tr><th>Clip</th><th>Engine</th><th>Score</th><th>Volume</th></tr>
+        <tr><th>Clip</th><th>Version</th><th>Score</th><th>Loudness</th></tr>
         ${rows}
       </table>
       <textarea class="copy-box" data-copy-box readonly hidden aria-label="Text summary of your answers"></textarea>
@@ -616,6 +717,8 @@ async function init() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     manifest = await res.json()
     if (!manifest.pieces || !manifest.pieces.length) throw new Error('No pieces listed in clips.json')
+    activeGroup = piecesInGroup('laps').length ? 'laps' : 'first'
+    activePieceId = piecesInGroup(activeGroup)[0]?.id || manifest.pieces[0].id
     render()
   } catch (err) {
     bodyEl.innerHTML = `<div class="err"><b>Could not load the clip list (${url}).</b><br>Open this page from a web server, not as a local file. (${err.message})</div>`

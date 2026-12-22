@@ -103,6 +103,11 @@ def main() -> None:
         if args.shots:
             args.shots.mkdir(parents=True, exist_ok=True)
 
+        wm = None
+        if shutil.which("openbox"):
+            wm = subprocess.Popen(["openbox"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.5)
+
         # Start recording PulseAudio virtual sink monitor before starting OpenDeck.
         rec_wav = work / "opendeck_capture.wav"
         parec = subprocess.Popen(
@@ -240,6 +245,8 @@ def main() -> None:
             print("ERROR: OpenDeck PulseAudio capture is empty.", file=sys.stderr)
             sys.exit(1)
     finally:
+        if "wm" in locals() and wm is not None:
+            wm.terminate()
         shutil.rmtree(work, ignore_errors=True)
 
 

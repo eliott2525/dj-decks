@@ -74,79 +74,81 @@ def write_mixxx_config(
     controller_section: str | None = None,
     preset_file: str | None = None,
 ) -> None:
-    """Write minimal Mixxx settings: no dialogs, ReplayGain off, WAV recording, quantize on, keylock off."""
+    """Write minimal Mixxx settings in Mixxx's space-separated config format."""
     settings_dir.mkdir(parents=True, exist_ok=True)
     rec_dir.mkdir(parents=True, exist_ok=True)
 
+    # Mixxx mixxx.cfg uses `Key Value` (space-separated), not `Key=Value`.
     cfg_lines = [
         "[Config]",
-        "Version=2.4.0",
+        "Version 2.4.0",
+        "Path /usr/share/mixxx/",
+        "Skin LateNight",
         "",
         "[Library]",
-        f"Directory={music_dir}",
-        "RescanOnStartup=0",
+        f"Directory {music_dir}",
+        "RescanOnStartup 0",
         "",
         "[Keyboard]",
-        "Enabled=1",
+        "Enabled 1",
         "",
         "[ReplayGain]",
-        "ReplayGainEnabled=0",
-        "InitialReplayGainBoost=0",
-        "InitialDefaultBoost=0",
-        "ReplayGainAnalyserEnabled=0",
+        "ReplayGainEnabled 0",
+        "InitialReplayGainBoost 0",
+        "InitialDefaultBoost 0",
+        "ReplayGainAnalyserEnabled 0",
         "",
         "[Recording]",
-        f"Directory={rec_dir}",
-        "Encoding=WAV",
-        "CueEnabled=0",
-        "FileSize=4 GB",
+        f"Directory {rec_dir}",
+        "Encoding WAV",
+        "CueEnabled 0",
+        "FileSize 4 GB",
         "",
         "[Controls]",
-        "quantize=1",
-        "keylock=0",
-        "CueDefault=0",
-        "AutoHotcueColors=0",
+        "quantize 1",
+        "keylock 0",
+        "CueDefault 0",
+        "AutoHotcueColors 0",
         "",
         "[Channel1]",
-        "quantize=1",
-        "keylock=0",
-        "pregain=1",
-        "volume=1",
-        "rate=0",
+        "quantize 1",
+        "keylock 0",
+        "pregain 1",
+        "volume 1",
+        "rate 0",
         "",
         "[Master]",
-        "gain=1.0",
-        "balance=0.0",
-        "crossfader=0.0",
-        "mono_mixdown=0",
+        "gain 1.0",
+        "balance 0.0",
+        "crossfader 0.0",
+        "mono_mixdown 0",
         "",
         "[Mixer Profile]",
-        "EnableEqs=0",
-        "HiEQFrequency=2484",
-        "LoEQFrequency=246",
+        "EnableEqs 0",
+        "HiEQFrequency 2484",
+        "LoEQFrequency 246",
         "",
         "[BPM]",
-        "BPMDetectionEnabled=1",
-        "ReanalyzeWhenSettingsChange=0",
+        "BPMDetectionEnabled 1",
+        "ReanalyzeWhenSettingsChange 0",
         "",
         "[Soundcard]",
-        f"Samplerate={rate}",
+        f"Samplerate {rate}",
         "",
     ]
 
     if controller_section and preset_file:
         cfg_lines += [
             "[Controller]",
-            f"{controller_section}=1",
+            f"{controller_section} 1",
             "",
             "[ControllerPreset]",
-            f"{controller_section}={preset_file}",
+            f"{controller_section} {preset_file}",
             "",
         ]
 
     (settings_dir / "mixxx.cfg").write_text("\n".join(cfg_lines) + "\n")
 
-    # Configure ALSA default output at the track's native sample rate.
     sound_xml = f"""<?xml version="1.0" encoding="utf-8"?>
 <SoundManagerConfig samplerate="{rate}" api="ALSA" audio_buffer_size="1024" sync_buffers="2" force_network_clock="0">
  <SoundDevice name="default">
@@ -158,25 +160,21 @@ def write_mixxx_config(
 
 
 def install_keyboard_mapping(settings_dir: Path) -> None:
-    """Write Custom.kbd.cfg using Mixxx's installed keyboard config format."""
-    # Check system keyboard file format so our custom keys match Mixxx's exact syntax.
-    sys_kbd = Path("/usr/share/mixxx/keyboard/en_US.kbd.cfg")
-    if sys_kbd.exists():
-        sample = sys_kbd.read_text(errors="replace").splitlines()[:25]
-        print("System en_US.kbd.cfg header:", sample[:8], flush=True)
-
-    # Standard Mixxx keyboard format is `[Group] control key`.
+    """Write Custom.kbd.cfg in Mixxx's section + space-separated format."""
     kbd_text = "\n".join(
         [
-            "[Channel1] play d",
-            "[Channel1] cue_gotoandstop f",
-            "[Channel1] loop_in 1",
-            "[Channel1] loop_out 2",
-            "[Channel1] reloop_toggle 4",
-            "[Channel1] beatloop_4_activate q",
-            "[Channel1] quantize u",
-            "[Channel1] keylock k",
-            "[Recording] toggle_recording r",
+            "[Channel1]",
+            "play d",
+            "cue_gotoandstop f",
+            "loop_in 1",
+            "loop_out 2",
+            "reloop_toggle 4",
+            "beatloop_4_activate q",
+            "quantize u",
+            "keylock k",
+            "",
+            "[Recording]",
+            "toggle_recording r",
             "",
         ]
     )
@@ -337,6 +335,15 @@ def main() -> None:
         if args.shots:
             args.shots.mkdir(parents=True, exist_ok=True)
 
+        # Start a minimal window manager so Qt focus, dialogs, and xdotool work cleanly under Xvfb.
+        wm = None
+        if shutil.which("openbox"):
+            wm = subprocess.Popen(["openbox"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.5)
+
+        # Ensure ~/Music exists in case Mixxx still prompts for a default library folder.
+        (Path.home() / "Music").mkdir(parents=True, exist_ok=True)
+
         dev_name = None
         if use_midi:
             write_mixxx_config(settings_dir, music_dir, rec_dir, rate)
@@ -437,31 +444,59 @@ def main() -> None:
                 time.sleep(0.1)
         else:
             # Keyboard-driven mode (works with zero /dev/snd kernel modules).
-            wid = find_mixxx_window(mixxx_proc.pid, env, timeout=20.0)
-            print(f"Mixxx window id: {wid!r}, alive={mixxx_proc.poll() is None}", flush=True)
+            # Dismiss any first-run modal dialog (e.g. library directory prompt) until the main deck window appears.
+            wid = None
+            deadline = time.monotonic() + 25.0
+            while time.monotonic() < deadline and mixxx_proc.poll() is None:
+                cand = find_mixxx_window(mixxx_proc.pid, env, timeout=2.0)
+                if cand:
+                    geom = subprocess.run(
+                        ["xdotool", "getwindowgeometry", "--shell", cand],
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                    ).stdout
+                    name = subprocess.run(
+                        ["xdotool", "getwindowname", cand],
+                        env=env,
+                        text=True,
+                        capture_output=True,
+                    ).stdout.strip()
+                    mw = re.search(r"WIDTH=(\d+)", geom)
+                    width = int(mw.group(1)) if mw else 0
+                    print(f"Visible Mixxx window: id={cand} width={width} name={name!r}", flush=True)
+                    if width >= 900 or "Mixxx 2" in name:
+                        wid = cand
+                        break
+                    # Small dialog (e.g. Choose Music Directory): focus and press Escape to dismiss.
+                    subprocess.run(["xdotool", "windowactivate", "--sync", cand], env=env, check=False)
+                    send_key(cand, "Escape", env)
+                    time.sleep(0.8)
+                else:
+                    time.sleep(0.3)
+
+            print(f"Mixxx main window id: {wid!r}, alive={mixxx_proc.poll() is None}", flush=True)
             if wid:
                 subprocess.run(["xdotool", "windowactivate", "--sync", wid], env=env, check=False)
                 subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env, check=False)
 
             # Wait for track load + BPM analysis to finish.
-            loaded_event.wait(timeout=8.0)
-            time.sleep(4.0)
+            loaded_event.wait(timeout=10.0)
+            time.sleep(3.5)
 
             if args.shots:
                 take_screenshot(args.shots / "01_loaded.png", env)
 
             if mixxx_proc.poll() is None:
-                # Re-focus main window in case a popup stole focus; dismiss any first-run dialog if present.
-                wid = find_mixxx_window(mixxx_proc.pid, env, timeout=3.0) or wid
                 if wid:
                     subprocess.run(["xdotool", "windowactivate", "--sync", wid], env=env, check=False)
 
-                # Start Mixxx built-in lossless WAV recording ('r' via Custom.kbd.cfg, plus Ctrl+r fallback).
+                # Start Mixxx built-in lossless WAV recording ('r' via Custom.kbd.cfg).
                 print("Starting Mixxx recording ('r')...", flush=True)
                 send_key(wid, "r", env)
                 time.sleep(0.5)
 
-                # Start playback on Deck 1 ('d' is Play in both standard and Custom.kbd.cfg).
+                # Start playback on Deck 1 ('d').
                 t_play = time.monotonic()
                 print("Starting playback ('d')...", flush=True)
                 send_key(wid, "d", env)
@@ -525,6 +560,8 @@ def main() -> None:
             print("ERROR: Neither Mixxx recording nor PulseAudio capture produced audio.", file=sys.stderr)
             sys.exit(1)
     finally:
+        if "wm" in locals() and wm is not None:
+            wm.terminate()
         if midi_out is not None:
             try:
                 midi_out.close_port()
