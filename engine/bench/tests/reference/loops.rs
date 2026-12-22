@@ -302,10 +302,14 @@ impl Reference {
         if self.has(Planted::LateOnStart) && path.straight(n) >= begins(number) {
             offset = path.straight(n) as u64 - on.shape.start;
         }
-        // Rule 31: a blend that begins too late for `B` frames still ends at `J`, unless `J` is very near or past.
+        // Rule 31: a blend that begins too late for `B` frames still ends at `J`, or a little later if `J` is very near.
+        // At `J` or after it, there is nothing left to end at.
         let jump = (n..n + frames).find(|m| not_before(*m, begins(lap.number + 1))).unwrap_or(n + frames);
         let short = self.shortest_blend();
-        let mut until = if jump >= n + short && !self.has(Planted::NeverShort) { jump } else { n + frames };
+        let mut until = match jump {
+            _ if self.has(Planted::NeverShort) || jump == n => n + frames,
+            _ => jump.max(n + short).min(n + frames),
+        };
         if until < n + frames {
             self.note(Event::BlendCutShort);
         } else if jump < n + short {

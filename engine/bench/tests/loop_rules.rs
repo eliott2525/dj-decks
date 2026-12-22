@@ -756,7 +756,7 @@ fn rule_31_a_blend_that_begins_late_still_ends_at_the_jump_if_that_is_5_ms_away(
             .press(at, Press::Quantize(true))
             .press(at, Press::LoopOut);
         let sound = play(make, &script).sound;
-        let lasts = if left < short() { frames } else { left.min(frames) };
+        let lasts = left.max(short()).min(frames);
         let begin = at.max(jump - frames);
         plays_exactly(&sound, S, &track, 0, begin - S);
         blends(&sound, begin, lasts, &track, begin - S, begin as i64 - S as i64 - LENGTH as i64);
