@@ -1,40 +1,48 @@
-use crate::loops::{ActiveBlend, BLEND_CHUNK};
+use crate::loops::{ActiveBlend, BLEND_CHUNK, Fade};
 use crate::place::Line;
 use crate::ring::RingQueue;
 use crate::sinc::{SincScratch, SincTable};
-use crate::{Frame, Loaded, SILENCE, blend_at};
+use crate::{Frame, Loaded, SILENCE};
 
 /// Falls calculated block by block. More of them at once are calculated whole, into the ring.
 const FALLS: usize = 8;
 
-/// Optional blend weight multiplier when a sound stops mid-transition between key lock reading modes.
+/// One side of a blend, as a volume for a sound that falls.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum BlendWeight {
-    /// Multiplies by `blend_at(frame - start, len)[1]` (the rising side of a transition).
-    FadeIn { start: u64, len: usize },
-    /// Multiplies by `blend_at(frame - start, len)[0]` (the falling side of a transition).
-    FadeOut { start: u64, len: usize },
+    /// The new sound of the blend.
+    New(Fade),
+    /// The old sound of the blend.
+    Old(Fade),
 }
 
 impl BlendWeight {
     #[inline]
-    pub fn gain_at(self, frame: u64) -> f32 {
+    fn gain_at(self, frame: u64) -> f32 {
         match self {
-            BlendWeight::FadeIn { start, len } => {
-                if len == 0 {
-                    return 1.0;
-                }
-                let i = usize::try_from(frame.saturating_sub(start)).unwrap_or(usize::MAX);
-                blend_at(i, len)[1]
-            }
-            BlendWeight::FadeOut { start, len } => {
-                if len == 0 {
-                    return 0.0;
-                }
-                let i = usize::try_from(frame.saturating_sub(start)).unwrap_or(usize::MAX);
-                blend_at(i, len)[0]
-            }
+            BlendWeight::New(fade) => fade.weights_at(frame)[1],
+            BlendWeight::Old(fade) => fade.weights_at(frame)[0],
         }
+    }
+}
+
+/// The volumes that one sound has on top of its rise and its stop, all multiplied. There are at most four: two when key
+/// lock goes from one way of reading to another during a jump, one when it is switched off meanwhile, and one when the
+/// track ends in a blend.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Weights([Option<BlendWeight>; 4]);
+
+impl Weights {
+    pub fn with(mut self, weight: BlendWeight) -> Weights {
+        if let Some(free) = self.0.iter_mut().find(|w| w.is_none()) {
+            *free = Some(weight);
+        }
+        self
+    }
+
+    #[inline]
+    pub fn gain_at(&self, frame: u64) -> f32 {
+        self.0.iter().flatten().fold(1.0, |gain, w| gain * w.gain_at(frame))
     }
 }
 
@@ -47,13 +55,10 @@ pub(crate) struct Fall {
     pub behind: u64,
     /// A loop or exit blend that had begun before the stop goes on during the fall (rule 35).
     pub blend: Option<ActiveBlend>,
-    /// Extra blend curve when stopped mid-transition between key lock modes (keeps the stop click-free).
-    pub weight: Option<BlendWeight>,
-    /// When `Some((start_frame, len))`, the voice falls with `blend_at(frame - start_frame, len)[0]` instead of the
-    /// 10 ms stop curve (rule 29 when a way back lands past the end of the track).
-    pub blend_fall: Option<(u64, usize)>,
+    pub weights: Weights,
     pub rise_at: u64,
     pub underrun_fall: Option<u64>,
+    /// Where the 10 ms of a stop began. `None` when the weights alone end the sound.
     pub stop_at: Option<u64>,
     /// The first output frame without sound.
     pub end: u64,
@@ -324,9 +329,8 @@ impl Falls {
                         new_buf,
                         ctx.read_scratch,
                     );
-                    let idx0 = usize::try_from(frame_chunk.saturating_sub(b.start_frame)).unwrap_or(usize::MAX);
                     for (i, (old, new)) in dst.iter_mut().zip(new_buf.iter()).enumerate() {
-                        let [g_old, g_new] = blend_at(idx0.saturating_add(i), b.len);
+                        let [g_old, g_new] = b.fade.weights_at(frame_chunk.saturating_add(i as u64));
                         old[0] = old[0] * g_old + new[0] * g_new;
                         old[1] = old[1] * g_old + new[1] * g_new;
                     }
@@ -339,7 +343,7 @@ impl Falls {
                 ctx.sinc.read_line(
                     &loaded.track,
                     &fall.line,
-                    b.new_behind,
+                    b.dest_behind(),
                     ctx.frame.saturating_add(blend_rem as u64),
                     ctx.start_frames,
                     ctx.rate,
@@ -369,18 +373,9 @@ impl Falls {
             if let Some(stop_at) = fall.stop_at {
                 gain *= 1.0 - at(ctx.rise_stop, stop_at, i);
             }
-            if let Some((bf_start, bf_len)) = fall.blend_fall {
-                let f = ctx.frame.saturating_add(i as u64);
-                if f >= bf_start {
-                    let idx = usize::try_from(f - bf_start).unwrap_or(usize::MAX);
-                    gain *= blend_at(idx, bf_len)[0];
-                }
-            }
+            gain *= fall.weights.gain_at(ctx.frame.saturating_add(i as u64));
             if let Some(fall_start) = fall.underrun_fall {
                 gain *= 1.0 - at(ctx.rise_stop, fall_start, i);
-            }
-            if let Some(w) = fall.weight {
-                gain *= w.gain_at(ctx.frame.saturating_add(i as u64));
             }
             sample[0] *= gain;
             sample[1] *= gain;

@@ -35,6 +35,8 @@ pub(crate) struct BlockEntry {
     pub end_track: u64,
     /// Active loop when the same loop stayed on across the whole block.
     pub looping: Option<Loop>,
+    /// True when the two ends of this block form one straight forward line of uninterrupted play.
+    pub straight: bool,
 }
 
 /// Wait-free single-writer seqlock holding the newest report fields.
@@ -228,7 +230,7 @@ impl HistoryRing {
         slot.end_pos.store(entry.end_pos.to_bits(), Ordering::Relaxed);
         slot.start_track.store(entry.start_track, Ordering::Relaxed);
         slot.end_track.store(entry.end_track, Ordering::Relaxed);
-        slot.states.store(pack_states(entry.start_state, entry.end_state), Ordering::Relaxed);
+        slot.states.store(pack_states(entry.start_state, entry.end_state, entry.straight), Ordering::Relaxed);
         let (loop_start, loop_length) = entry.looping.map_or((NO_PLACE, 0.0), |on| (on.start, on.length));
         slot.loop_start.store(loop_start, Ordering::Relaxed);
         slot.loop_length.store(loop_length.to_bits(), Ordering::Relaxed);
@@ -267,7 +269,7 @@ impl HistoryRing {
             fence(Ordering::Acquire);
             let s2 = slot.seq.load(Ordering::Acquire);
             if s1 == s2 {
-                let (start_state, end_state) = unpack_states(states);
+                let (start_state, end_state, straight) = unpack_states(states);
                 let looping = (loop_start != NO_PLACE).then_some(Loop { start: loop_start, length: loop_length });
                 return Some(BlockEntry {
                     leaves_start,
@@ -279,6 +281,7 @@ impl HistoryRing {
                     end_pos,
                     end_track,
                     looping,
+                    straight,
                 });
             }
         }
@@ -312,10 +315,10 @@ fn unpack_status_flags(flags: u64) -> (State, bool, bool) {
     (decode_state(flags), (flags >> 8) & 1 != 0, (flags >> 9) & 1 != 0)
 }
 
-fn pack_states(start: State, end: State) -> u64 {
-    encode_state(start) | (encode_state(end) << 8)
+fn pack_states(start: State, end: State, straight: bool) -> u64 {
+    encode_state(start) | (encode_state(end) << 8) | (u64::from(straight) << 17)
 }
 
-fn unpack_states(packed: u64) -> (State, State) {
-    (decode_state(packed), decode_state(packed >> 8))
+fn unpack_states(packed: u64) -> (State, State, bool) {
+    (decode_state(packed), decode_state(packed >> 8), (packed >> 17) & 1 != 0)
 }

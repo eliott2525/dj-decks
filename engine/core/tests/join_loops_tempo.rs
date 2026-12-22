@@ -1,0 +1,520 @@
+//! Where the rules of loops meet those of tempo and key lock: rules 28, 29, 31, 34 and 37 at any speed, on every way of
+//! reading, and in falls.
+
+use deck_core::{
+    Beats, CHUNK, Deck, Engine, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, SILENCE, Stamped, State, Status,
+    Stretch, TEMPO_MAX, Track, TrackWriter, blend_at, frames_in, rise,
+};
+use std::sync::Arc;
+
+const R: u32 = 44_100;
+/// 2 ms at that rate: the rise of a start.
+const S: u64 = 88;
+/// The blend of a jump and the shortest one, in output frames.
+const B: usize = (LOOP_MS * R as f64 / 1000.0) as usize;
+const SHORT: usize = (LOOP_SHORT_MS * R as f64 / 1000.0) as usize;
+
+const TEMPOS: [f64; 5] = [-TEMPO_MAX, -0.03, 0.0, 0.08, TEMPO_MAX];
+
+/// A grain machine that gives back its material along the line. The sounds here change slowly, so a perfect one would
+/// give the same.
+struct Follow {
+    before: Frame,
+}
+
+const HOP: usize = 64;
+const REACH: usize = 1024;
+
+impl Stretch for Follow {
+    fn hop(&self) -> usize {
+        HOP
+    }
+    fn reach(&self) -> usize {
+        REACH
+    }
+    fn behind(&self) -> usize {
+        HOP
+    }
+    fn lead(&self) -> usize {
+        1
+    }
+    fn begin(&mut self) {
+        self.before = SILENCE;
+    }
+    fn grain(&mut self, material: &[Frame], _moved: usize, out: &mut [Frame]) {
+        let now = material[REACH];
+        for (i, frame) in out.iter_mut().enumerate() {
+            let part = i as f32 / HOP as f32;
+            *frame = [0, 1].map(|side| self.before[side] * (1.0 - part) + now[side] * part);
+        }
+        self.before = now;
+    }
+}
+
+fn follow(_rate: u32) -> Box<dyn Stretch> {
+    Box::new(Follow { before: SILENCE })
+}
+
+fn press(deck: &mut Engine, at: u64, heard: u64, press: Press) {
+    assert!(deck.press(Stamped { press, at, heard }).is_ok(), "the deck refused a press");
+}
+
+/// Renders up to output frame `end`.
+fn render_to(deck: &mut Engine, end: u64, block: usize) -> Vec<Frame> {
+    let frames = end - deck.status().frame;
+    render_more(deck, frames, block)
+}
+
+fn render_more(deck: &mut Engine, frames: u64, block: usize) -> Vec<Frame> {
+    let mut out = vec![[f32::NAN; 2]; frames as usize];
+    for part in out.chunks_mut(block) {
+        deck.render(part);
+    }
+    out
+}
+
+/// A deck that plays `track` from output frame 0.
+fn start(track: Arc<Track>, beats: Beats, tempo: f64, key_lock: bool) -> Engine {
+    let mut deck = Engine::with_key_lock(R, Some(follow));
+    press(&mut deck, 0, 0, Press::Load(Loaded { track, beats: Arc::new(beats) }));
+    press(&mut deck, 0, 0, Press::Tempo(tempo));
+    press(&mut deck, 0, 0, Press::KeyLock(key_lock));
+    press(&mut deck, 0, 0, Press::Play);
+    deck
+}
+
+/// The steepest step between two frames, and where it is.
+fn steepest(sound: &[Frame]) -> (usize, f32) {
+    let step = |two: &[Frame]| (two[1][0] - two[0][0]).abs().max((two[1][1] - two[0][1]).abs());
+    sound.windows(2).map(step).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap()
+}
+
+/// The same moment, apart from the button of key lock.
+fn same_status(a: Status, b: Status) -> bool {
+    Status { key_lock: b.key_lock, ..a } == b
+}
+
+const START: u64 = 20_000;
+const END: u64 = 40_000;
+
+/// The loop goes from `START` to `END`. The first half of it is on the right side, and so is what comes before. The rest
+/// is on the left. So during a jump the left side is the volume of the old lap, and the right side that of the new one.
+fn two_halves(file: u32, len: u64) -> Arc<Track> {
+    let frames: Vec<Frame> = (0..len).map(|p| if p < 30_000 { [0.0, 1.0] } else { [1.0, 0.0] }).collect();
+    Track::from_frames(file, &frames)
+}
+
+/// One way to a way back of rule 29.
+#[derive(Debug, Clone, Copy)]
+struct Case {
+    file: u32,
+    len: u64,
+    tempo: f64,
+    key_lock: bool,
+    /// Loop out comes this long after the end of the loop. `None`: well before it.
+    late: Option<u64>,
+    /// Exit comes this long after the first blend began.
+    exit: u64,
+    /// Tempo moves, counted from the beginning of the first blend.
+    moves: &'static [(u64, f64)],
+}
+
+impl Case {
+    fn deck(&self) -> Engine {
+        let beats = Beats::new([START as f64, END as f64]);
+        let mut deck = start(two_halves(self.file, self.len), beats, self.tempo, self.key_lock);
+        press(&mut deck, 0, 0, Press::Quantize(true));
+        deck
+    }
+
+    /// The first output frame at a place, on the straight line.
+    fn when(&self, place: u64) -> u64 {
+        let step = f64::from(self.file) / f64::from(R) * (1.0 + self.tempo);
+        S + (place as f64 / step - 1e-6).ceil() as u64
+    }
+
+    /// The frame where the first blend begins.
+    fn first(&self) -> u64 {
+        let end = self.when(END);
+        self.late.map_or(end - B as u64, |late| end + late)
+    }
+
+    /// The deck with every press on it, and the frame of the Exit.
+    fn pressed(&self) -> (Engine, u64) {
+        let mut deck = self.deck();
+        let (first, at) = (self.first(), self.first() + self.exit);
+        let marked = self.when(START);
+        press(&mut deck, marked, marked, Press::LoopIn);
+        let out = if self.late.is_some() { first } else { self.when(35_000) };
+        press(&mut deck, out, out, Press::LoopOut);
+        let mut exited = false;
+        for &(after, tempo) in self.moves {
+            if after >= self.exit && !exited {
+                press(&mut deck, at, first - 1, Press::LoopExit);
+                exited = true;
+            }
+            press(&mut deck, first + after, first + after, Press::Tempo(tempo));
+        }
+        if !exited {
+            press(&mut deck, at, first - 1, Press::LoopExit);
+        }
+        (deck, at)
+    }
+
+    /// The volume of the new lap at output frame `n`, as rule 29 says it, and the frame where the way back is over.
+    fn new_lap(&self, n: u64) -> (f32, u64) {
+        let (first, at) = (self.first(), self.first() + self.exit);
+        let since = |from: u64| n.saturating_sub(from) as usize;
+        let n1 = if n < first { 0.0 } else { blend_at(since(first), B)[1] };
+        let len = if self.exit < B as u64 { (B - self.exit as usize).max(SHORT) } else { B };
+        let n2 = if n < at { 0.0 } else { blend_at(since(at), len)[1] };
+        (n1 * (1.0 - n2), at + len as u64)
+    }
+}
+
+/// Checks the volumes of both laps, from before the first blend to well after the way back. `exact` is off when the
+/// first blend is in the material of the machine, where it goes at the speed of the track.
+fn check_way_back(case: Case, exact: bool) {
+    let (mut deck, at) = case.pressed();
+    let from = case.first() - 100;
+    render_to(&mut deck, from, 256);
+    let (_, end) = case.new_lap(at);
+    let sound = render_to(&mut deck, end + 9000, 256);
+    for (n, &[old, new]) in (from..).zip(&sound) {
+        assert!((old + new - 1.0).abs() < 4e-3, "{case:?}: at {n} both laps together are at {}", old + new);
+        let wanted = case.new_lap(n).0;
+        if exact || n >= end {
+            assert!((new - wanted).abs() < 4e-3, "{case:?}: at {n} the new lap is at {new}, not {wanted}");
+        }
+    }
+    let (i, step) = steepest(&sound);
+    assert!(step < 0.02, "{case:?}: a step of {step} at {}", from + i as u64);
+    // The deck goes on from the lap that was heard.
+    let status = deck.status();
+    assert_eq!((status.state, status.looping), (State::Playing, None), "{case:?}");
+    assert!(status.position > END as f64 + 5000.0, "{case:?}: at {}", status.position);
+}
+
+const PLAIN: Case = Case { file: R, len: 90_000, tempo: 0.0, key_lock: false, late: None, exit: 0, moves: &[] };
+
+/// Rule 29 at every speed. Exit comes early in the blend, late in it, less than 5 ms before its end, and after it.
+#[test]
+fn the_way_back_has_the_same_volumes_at_every_tempo() {
+    for file in [R, 48_000] {
+        for tempo in TEMPOS {
+            for exit in [1, 400, B as u64 - 100, B as u64 + 300] {
+                for late in [None, Some(700)] {
+                    let case = Case { file, tempo, exit, late, ..PLAIN };
+                    check_way_back(case, true);
+                    let natural_or_late = tempo == 0.0 || late.is_some();
+                    check_way_back(Case { key_lock: true, ..case }, natural_or_late);
+                }
+            }
+        }
+    }
+}
+
+/// Rule 46: a blend that has begun keeps its length in output frames, also the second one, whatever the tempo does.
+#[test]
+fn tempo_moves_do_not_change_the_length_of_the_way_back() {
+    const BEFORE: &[(u64, f64)] = &[(300, 0.16)];
+    const DURING: &[(u64, f64)] = &[(600, -0.16)];
+    const MANY: &[(u64, f64)] = &[(200, 0.1), (450, -0.12), (500, 0.16), (501, -0.05), (900, 0.0), (1500, 0.07)];
+    for tempo in [-0.1, 0.0, 0.1] {
+        for moves in [BEFORE, DURING, MANY] {
+            for late in [None, Some(700)] {
+                let case = Case { tempo, late, exit: 500, moves, ..PLAIN };
+                check_way_back(case, true);
+                let natural_or_late = tempo == 0.0 || late.is_some();
+                check_way_back(Case { key_lock: true, ..case }, natural_or_late);
+            }
+        }
+    }
+}
+
+/// Rules 5 and 35: a stop during the way back multiplies both laps, and the way back goes on under it.
+#[test]
+fn a_stop_during_the_way_back_falls_with_both_blends() {
+    let fall = rise(frames_in(10.0, R) as usize);
+    for tempo in TEMPOS {
+        for (late, key_lock) in [(None, false), (Some(700), false), (Some(700), true)] {
+            let case = Case { tempo, late, key_lock, exit: 500, ..PLAIN };
+            let (mut deck, at) = case.pressed();
+            let stop = at + 300;
+            press(&mut deck, stop, stop, Press::Play);
+            render_to(&mut deck, stop, 256);
+            let sound = render_to(&mut deck, stop + 600, 77);
+            for (k, &[old, new]) in sound.iter().enumerate() {
+                let volume = 1.0 - fall.get(k).copied().unwrap_or(1.0);
+                let wanted = case.new_lap(stop + k as u64).0;
+                assert!((new - wanted * volume).abs() < 4e-3, "{case:?}: {k} after the stop the new lap is at {new}");
+                assert!((old + new - volume).abs() < 4e-3, "{case:?}: {k} after the stop, {} in all", old + new);
+            }
+        }
+    }
+}
+
+/// Rule 29: the lap that was heard reaches the end of the track during the way back. The deck pauses there, and the new
+/// lap still falls as in the two blends.
+#[test]
+fn the_track_ends_during_the_way_back() {
+    for tempo in TEMPOS {
+        for (late, exit, after, key_lock) in [
+            (None, B as u64 - 100, 60, false),
+            (None, B as u64 - 100, 60, true),
+            (Some(10), 200, 400, false),
+            (Some(10), 200, 400, true),
+        ] {
+            let case = Case { tempo, late, exit, key_lock, len: END + after, ..PLAIN };
+            let (mut deck, at) = case.pressed();
+            render_to(&mut deck, at, 256);
+            let end = case.new_lap(at).1;
+            let sound = render_to(&mut deck, end + 600, 256);
+            let status = deck.status();
+            assert_eq!((status.state, status.position), (State::Paused, case.len as f64), "{case:?}");
+            let right: Vec<Frame> = sound.iter().map(|f| [0.0, f[1]]).collect();
+            let (i, step) = steepest(&right);
+            assert!(step < 0.02, "{case:?}: the new lap has a step of {step}, {i} after Exit");
+            assert!(right[(end - at) as usize..].iter().all(|f| f[1].abs() < 1e-3), "{case:?}: it still sounds");
+            if !key_lock || tempo == 0.0 || late.is_some() {
+                for (n, f) in (at..end).zip(&right) {
+                    let wanted = case.new_lap(n).0;
+                    assert!((f[1] - wanted).abs() < 4e-3, "{case:?}: at {n} the new lap is at {}, not {wanted}", f[1]);
+                }
+            }
+        }
+    }
+}
+
+/// Plays a constant sound of 0.5 of which only the first [`CHUNK`] is decoded.
+fn half_decoded(tempo: f64, key_lock: bool) -> (Engine, TrackWriter) {
+    let (mut writer, track) = Track::new(R, None);
+    writer.push(&vec![[0.5; 2]; CHUNK]).unwrap();
+    (start(track, Beats::default(), tempo, key_lock), writer)
+}
+
+/// Rule 31: a late blend ends where the old lap runs out of decoded file. A faster track needs more numbers after each
+/// place, and a machine reads ahead, so for them that comes earlier. Both laps have the same sound, so nothing may show.
+#[test]
+fn a_late_loop_out_near_the_decoded_edge_makes_no_hole_at_any_tempo() {
+    for tempo in TEMPOS {
+        for key_lock in [false, true] {
+            let speed = 1.0 + tempo;
+            let ahead = if key_lock { REACH as f64 + HOP as f64 * speed.max(1.0) + 20.0 } else { 0.0 };
+            // The fall of rule 24 must not have begun: it needs its 10 ms, and what the filter reads after a place.
+            for spare in [0.0, 150.0, 400.0, 900.0] {
+                let place = CHUNK as f64 - 441.0 * speed - 160.0 - ahead - spare;
+                let when = |p: f64| S + (p / speed) as u64;
+                let (mut deck, _writer) = half_decoded(tempo, key_lock);
+                press(&mut deck, when(5000.0), when(5000.0), Press::LoopIn);
+                press(&mut deck, when(place), when(place - 100.0), Press::LoopOut);
+                let sound = render_to(&mut deck, 40_000, 256);
+                let status = deck.status();
+                let name = format!("tempo {tempo}, key lock {key_lock}, {spare} to spare");
+                assert!(status.looping.is_some(), "{name}: no loop");
+                assert_eq!(status.missing, 0, "{name}");
+                // Between two numbers, the hard beginning of the file still rings for a moment.
+                for (n, f) in sound.iter().enumerate().skip(S as usize + 100) {
+                    assert!((f[0] - 0.5).abs() < 2e-3, "{name}: {} at {n}", f[0]);
+                }
+            }
+        }
+    }
+}
+
+/// Rule 37: a Loop out in a hole brings the sound back once, on the lap that has begun by then. With key lock the machine
+/// begins again, and the laps are the same.
+#[test]
+fn a_loop_out_in_a_hole_comes_back_once_with_key_lock() {
+    for tempo in TEMPOS {
+        let play = |key_lock: bool| {
+            let (mut deck, _writer) = half_decoded(tempo, key_lock);
+            let when = |p: f64| S + (p / (1.0 + tempo)) as u64;
+            press(&mut deck, when(3000.0), when(3000.0), Press::LoopIn);
+            let out = when(17_300.0);
+            press(&mut deck, out, when(15_000.0), Press::LoopOut);
+            let before = render_to(&mut deck, out, 128);
+            assert_eq!(before.last(), Some(&SILENCE), "tempo {tempo}: no hole");
+            let mut sound = Vec::new();
+            let mut statuses = Vec::new();
+            for _ in 0..500 {
+                sound.extend(render_more(&mut deck, 128, 128));
+                statuses.push(deck.status());
+            }
+            (sound, statuses)
+        };
+        let (direct, wanted) = play(false);
+        let (locked, statuses) = play(true);
+        for (a, b) in statuses.iter().zip(&wanted) {
+            assert!(same_status(Status { missing: b.missing, ..*a }, *b), "tempo {tempo}: {a:?} is not {b:?}");
+        }
+        for sound in [&direct, &locked] {
+            let up = sound.iter().position(|f| f[0] > 0.499).unwrap();
+            assert!(sound[..up].windows(2).all(|two| two[1][0] >= two[0][0]), "tempo {tempo}: not one rise");
+            assert!(up <= S as usize + 1, "tempo {tempo}: the sound came back after {up}");
+            assert!(sound[up..].iter().all(|f| (f[0] - 0.5).abs() < 2e-3), "tempo {tempo}: it fell again");
+        }
+        if tempo == 0.0 {
+            assert_eq!(direct, locked);
+        }
+    }
+}
+
+/// Rule 37: a loop can end one frame after the track, because a beat is rarely on a whole frame. The deck goes round, and
+/// never stops at the end.
+#[test]
+fn a_loop_that_ends_one_frame_after_the_track_goes_round_at_every_tempo() {
+    const LEN: u64 = 30_000;
+    let track = Track::from_frames(R, &vec![[0.5; 2]; LEN as usize]);
+    // The start is rounded up by half a frame, and so is the length.
+    let beats = || Beats::new([10_001.0, 20_000.5, LEN as f64]);
+    for tempo in TEMPOS {
+        let mut decks = [false, true].map(|key_lock| {
+            let mut deck = start(track.clone(), beats(), tempo, key_lock);
+            let when = |p: f64| S + (p / (1.0 + tempo)) as u64;
+            press(&mut deck, 0, 0, Press::Quantize(true));
+            press(&mut deck, when(20_100.0), when(20_100.0), Press::LoopIn);
+            press(&mut deck, when(29_000.0), when(29_000.0), Press::LoopOut);
+            render_to(&mut deck, when(29_500.0), 256);
+            deck
+        });
+        let on = Loop { start: 20_001, length: 9_999.5 };
+        assert_eq!(on.start + on.behind(1), LEN + 1);
+        for _ in 0..1500 {
+            let [direct, locked] = &mut decks;
+            let end = direct.status().frame + 61;
+            for deck in [&mut *direct, &mut *locked] {
+                for f in render_to(deck, end, 61) {
+                    // The frame after the end is silent, at a volume of 0 as good as.
+                    assert!((f[0] - 0.5).abs() < 4e-3, "tempo {tempo}: {} before {end}", f[0]);
+                }
+            }
+            let (a, b) = (direct.status(), locked.status());
+            assert!(same_status(b, a), "tempo {tempo}: {b:?} is not {a:?}");
+            assert_eq!((a.state, a.looping), (State::Playing, Some(on)));
+        }
+        // Without the loop, the track ends at its last frame on both.
+        for deck in &mut decks {
+            let now = deck.status().frame;
+            press(deck, now, now, Press::LoopExit);
+            render_to(deck, now + 13_000, 61);
+        }
+        let [a, b] = decks.map(|deck| deck.status());
+        assert!(same_status(b, a), "tempo {tempo}: {b:?} is not {a:?}");
+        assert_eq!((a.state, a.position), (State::Paused, LEN as f64));
+    }
+}
+
+/// The same numbers on every machine.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    fn tempo(&mut self) -> f64 {
+        TEMPOS[self.below(5) as usize]
+    }
+}
+
+/// Hands the same presses to a deck without key lock, to one with it, and to one where it is switched all the time.
+/// Checks that they are at the same moment all along (rule 48), and that the blocks don't matter. Gives the sounds.
+fn three_decks(track: &Arc<Track>, presses: &[(u64, u64, Press)], end: u64, seed: u64) -> [Vec<Frame>; 3] {
+    let play = |key_lock: bool, switched: bool, block: usize| {
+        let mut deck = start(track.clone(), Beats::default(), 0.0, key_lock);
+        let mut sound = Vec::new();
+        let mut statuses = Vec::new();
+        let mut next = presses.iter().peekable();
+        let mut dice = Dice(seed);
+        let mut on = key_lock;
+        while deck.status().frame < end {
+            // Presses go in block by block: a deck keeps only 64 of them.
+            let until = deck.status().frame + 1000;
+            while let Some((at, heard, what)) = next.next_if(|(at, _, _)| *at < until) {
+                press(&mut deck, *at, *heard, what.clone());
+                if switched && dice.below(3) == 0 {
+                    on = !on;
+                    press(&mut deck, *at + dice.below(290), *heard, Press::KeyLock(on));
+                }
+            }
+            for _ in 0..10 {
+                sound.extend(render_more(&mut deck, 100, block));
+                statuses.push(deck.status());
+            }
+        }
+        (sound, statuses)
+    };
+    let (direct, wanted) = play(false, false, 100);
+    let locked = play(true, false, 100);
+    let mixed = play(true, true, 100);
+    for (name, one) in [("key lock", &locked), ("switched", &mixed)] {
+        for (a, b) in one.1.iter().zip(&wanted) {
+            assert!(same_status(*a, *b), "seed {seed}, {name}: {a:?} is not {b:?}");
+        }
+    }
+    assert!(play(true, false, 7).0 == locked.0, "seed {seed}: the blocks matter");
+    assert!(play(true, true, 33).0 == mixed.0, "seed {seed}: the blocks matter when it is switched");
+    [direct, locked.0, mixed.0]
+}
+
+/// Every lap has the same sound, so no blend may show, whatever comes during it: the volumes always add up to 1.
+#[test]
+fn loops_exits_and_moves_never_make_a_hole_or_a_click() {
+    let track = Track::repeating(R, &vec![[0.5; 2]; CHUNK], 30);
+    for seed in 1..=24 {
+        let mut dice = Dice(seed * 7919);
+        let mut presses = Vec::new();
+        let mut at = 8000;
+        while at < 90_000 {
+            at += 500 + dice.below(2500);
+            let what = match dice.below(8) {
+                0 | 1 => Press::LoopIn,
+                2..=4 => Press::LoopOut,
+                5 | 6 => Press::LoopExit,
+                _ => Press::Tempo(dice.tempo()),
+            };
+            presses.push((at, at - dice.below(3000), what));
+        }
+        for (i, sound) in three_decks(&track, &presses, 100_000, seed).iter().enumerate() {
+            for (n, f) in sound.iter().enumerate().skip(S as usize + 1) {
+                assert!((f[0] - 0.5).abs() < 2e-3, "seed {seed}, deck {i}: {} at {n}", f[0]);
+            }
+        }
+    }
+}
+
+/// The same with stops, starts and the end of the track. The track begins and ends silent, so no step may be steeper than
+/// a start and the falls that can go on under it.
+#[test]
+fn stops_and_the_end_of_the_track_never_click() {
+    const LEN: usize = 40_000;
+    let level = |p: usize| 0.5 * (p.min(LEN - 1 - p) as f32 / 4000.0).min(1.0);
+    let frames: Vec<Frame> = (0..LEN).map(|p| [level(p); 2]).collect();
+    let track = Track::from_frames(R, &frames);
+    for seed in 1..=24 {
+        let mut dice = Dice(seed * 104_729);
+        let mut presses = Vec::new();
+        let mut at = 3000;
+        while at < 110_000 {
+            at += 300 + dice.below(4000);
+            let what = match dice.below(12) {
+                0 | 1 => Press::LoopIn,
+                2..=4 => Press::LoopOut,
+                5 | 6 => Press::LoopExit,
+                7 | 8 => Press::Play,
+                9 => Press::CueDown,
+                10 => Press::CueUp,
+                _ => Press::Tempo(dice.tempo()),
+            };
+            presses.push((at, at - dice.below(2500), what));
+        }
+        for (i, sound) in three_decks(&track, &presses, 120_000, seed).iter().enumerate() {
+            let (n, step) = steepest(sound);
+            assert!(step < 0.02, "seed {seed}, deck {i}: a step of {step} at {n}");
+        }
+    }
+}
