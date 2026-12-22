@@ -157,9 +157,10 @@ impl Line {
         let main = &row[..=BEFORE as usize];
         let quiet = main.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0))).map_or(0, |x| x.0);
         let top = row[quiet..].iter().fold(0.0_f32, |a, b| a.max(*b));
-        // When the rise has done this part of its way.
+        // When the rise has done this part of its way. In a loud mix, where the kick adds only a little, the bass goes up
+        // and down by a few percent too. That is no start.
         let when = |part: f32| {
-            let line = row[quiet] + part * (top - row[quiet]);
+            let line = row[quiet] + (part * (top - row[quiet])).max(0.05 * top);
             let above = (quiet + 1..row.len()).find(|&i| row[i] > line)?;
             Some(above as f64 - 1.0 + f64::from((line - row[above - 1]) / (row[above] - row[above - 1])))
         };
