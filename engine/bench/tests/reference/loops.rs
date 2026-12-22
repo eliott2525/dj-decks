@@ -735,7 +735,12 @@ impl Reference {
         let jumping = self.blend_at(&path, now).is_some_and(|b| b.until > now && b.start.is_some() && b.old < b.new);
         if going.lap.number > 0 || (jumping && heard >= on.on_at) {
             // What was heard before the loop was on was lap 0.
-            let heard_lap = if heard < on.on_at { going.lap.base } else { self.offset_at(&path, heard) };
+            let heard_lap = match heard {
+                _ if heard < on.on_at => going.lap.base,
+                // Rules 10, 11 and 32: during a start it is the starting point, also when a lap begins in those 2 ms.
+                _ if heard < path.full => 0,
+                _ => self.offset_at(&path, heard),
+            };
             let back = if self.has(Planted::ExitStays) {
                 false
             } else {

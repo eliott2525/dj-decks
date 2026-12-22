@@ -43,6 +43,7 @@
 //! - **Rule 32, the first frame of a blend.** The position that belongs to it already follows the blend, also in the
 //!   status just before it. So after a late Exit the position never shows the start of the loop for one frame.
 //! - **Rules 11 and 32, a blend during a start.** For 2 ms the position is the starting point, whatever the laps do.
+//!   An Exit heard then goes back to the lap of that point.
 //! - **Rules 27 and 28, a track that has just ended while the owner still heard it.** The deck is paused at the end. Loop
 //!   in does nothing. Loop out ends the loop at the end of the track, and the deck waits at the start of the loop.
 //! - **Rule 28, beats past the end of the track.** They don't exist, as in rule 18: not for the end of the loop, not for
@@ -118,6 +119,7 @@ on_both_decks! {
     rule_28_what_was_heard_before_a_cancelled_way_back_counts_on_the_old_lap,
     rule_29_what_was_heard_since_the_jump_counts_on_the_lap_the_exit_goes_back_to,
     rule_29_what_was_heard_before_a_way_back_that_waits_counts_on_that_lap_too,
+    rule_29_an_exit_heard_during_a_start_goes_back_to_the_lap_of_the_starting_point,
     rule_30_every_lap_begins_on_the_start_and_the_fraction_is_carried,
     rule_30_half_a_frame_goes_to_the_higher_one,
     rule_31_the_blend_length_can_be_changed,
@@ -948,6 +950,27 @@ fn rule_28_what_was_heard_before_a_cancelled_way_back_counts_on_the_old_lap(make
     for (heard, place) in [(900, 10_900.0), (1000, 11_000.0), (1300, 11_300.0), (1700, 11_200.0), (2300, 10_300.0)] {
         let played = play(make, &script.clone().press_heard(zero + 2400, zero + heard, Press::Play));
         stands(&played, zero + 2401, State::Paused, place);
+    }
+}
+
+fn rule_29_an_exit_heard_during_a_start_goes_back_to_the_lap_of_the_starting_point(make: Make) {
+    // The loop goes from 6000 to 17,600, and the card changes at track frame 16,402. Only then the length becomes known. The
+    // loop ends at 16,385 now, so the next lap begins at output frame 16,561, before the start is over at 16,578.
+    let steps = [(0, CHUNK), (16_490, CHUNK + 1)];
+    let script = Script::new(18_000)
+        .press(0, Press::Quantize(true))
+        .press(0, Press::Play)
+        .press(5000, Press::LoopIn)
+        .press(14_900, Press::LoopOut)
+        .rate(16_490, R);
+    let track = soft_low_notes(R, CHUNK + 1, 0);
+    let beats = [200.0, 6000.0, 11_800.0, 17_600.0];
+    for heard in [16_560, 16_561, 16_577, 16_578] {
+        let script = script.clone().press_heard(17_400, heard, Press::LoopExit);
+        let played = play_fed(make, &track, &beats, &steps, true, script);
+        // The lap of the starting point is past the end of the track by then. The next one is at 6839.
+        let (state, place) = if heard < 16_578 { (State::Paused, 16_385.0) } else { (State::Playing, 6839.0 + 100.0) };
+        stands(&played, 17_500, state, place);
     }
 }
 
