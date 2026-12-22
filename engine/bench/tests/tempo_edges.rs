@@ -256,6 +256,27 @@ fn after_a_hole_in_a_loop_a_slower_track_comes_back_at_the_same_moment_with_all_
     assert!(back[0].is_some() && back.iter().all(|n| *n == back[0]), "with blocks of 1, 64, 127 and 512: {back:?}");
 }
 
+/// Rules 28 and 29: a new loop cancels a way back that still waits. The places that were heard before it stay on the old lap.
+#[test]
+fn a_new_loop_that_cancels_a_way_back_keeps_the_places_that_were_heard() {
+    let script = Script::new(1000)
+        .press(0, load(8000, &places(4000)))
+        .press(0, Press::Tempo(0.16))
+        .press(0, Press::LoopIn)
+        .press(0, Press::CueDown)
+        .press(174, Press::Play)
+        .press_heard(348, 86, Press::LoopOut)
+        .press_heard(569, 218, Press::LoopExit)
+        .press_heard(569, 411, Press::LoopIn)
+        .press_heard(569, 560, Press::LoopOut)
+        .press_heard(584, 348, Press::Play);
+    for size in [1, 64, 512] {
+        let status = run(&mut *engine(8000), &script, &Blocks::Same(size)).blocks.last().map(|block| block.status);
+        // The start stands still for 16 frames, and then the track goes 1.16 frames for each frame of the card.
+        assert_eq!(status.map(|s| s.position), Some((332.0_f64 * 1.16).round()), "with blocks of {size}");
+    }
+}
+
 /// "Blocks of 1, 64, 127, 256 and 512 give the same sound" (`engine/SPEC.md`), to the last digit.
 #[test]
 fn blocks_change_nothing_at_any_rate_or_tempo() {

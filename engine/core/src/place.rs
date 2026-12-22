@@ -705,10 +705,15 @@ impl Playhead {
     }
 
     /// The frame where the position goes over from the old lap of a loop jump to the new one, if that is still ahead of
-    /// `now` (rule 32).
+    /// `now` (rule 32). With a slower tempo it can come after the end of the blend.
     pub fn next_position_jump(&self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> Option<u64> {
-        let b = self.blend.filter(|b| b.fade.back.is_none())?;
-        let begin = b.guard_start?.saturating_add(b.new_behind).saturating_sub(self.base_behind);
+        let (start, behind) = match self.blend {
+            Some(b) if b.fade.back.is_some() => return None,
+            Some(b) => (b.guard_start?, b.new_behind),
+            None if self.loop_id != 0 && self.lap > 0 => (self.loop_spec.start, self.behind),
+            None => return None,
+        };
+        let begin = start.saturating_add(behind).saturating_sub(self.base_behind);
         let jump = self.first_frame_for_straight(begin as f64, start_frames, file_rate, card_rate);
         (jump > now).then_some(jump)
     }
