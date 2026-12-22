@@ -1,5 +1,10 @@
 //! Measures any deck against the targets of `engine/SPEC.md`.
 
+pub mod baseline;
+pub mod real;
+#[cfg(test)]
+mod reference;
+
 use crate::measure;
 use crate::pretend::{Fault, Pretend};
 use crate::run::{Blocks, Script, run, slowest};
@@ -7,6 +12,12 @@ use crate::tracks;
 use deck_core::{Deck, Frame, Loaded, Stamped, State, Status, Track};
 use std::f64::consts::{PI, TAU};
 use std::sync::{Arc, OnceLock};
+
+pub use baseline::{Baseline, Comparison, cpu_name};
+pub use real::{
+    MEMORY_LIMIT_MB, OPEN_READY_LIMIT_SECS, PRESS_SPREAD_LIMIT_MS, PRESS_TARGET_TOL_MS, RealMeasurement,
+    SPEED_LIMIT_PCT, measure_open_file, measure_real_deck,
+};
 
 pub const RATE: u32 = 44_100;
 const BLOCK: usize = 256;
@@ -89,7 +100,7 @@ fn fixtures() -> &'static Fixtures {
 
 /// Fades the start of a track from 0 to 1 over `fade_len` frames with a `sin^6` cumulative curve,
 /// whose first five derivatives vanish at both ends so there is no edge at frame 0 or at `fade_len`.
-fn soft_start(frames: &mut [Frame], fade_len: usize) {
+pub(crate) fn soft_start(frames: &mut [Frame], fade_len: usize) {
     let len = fade_len.min(frames.len());
     if len == 0 {
         return;
