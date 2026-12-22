@@ -3,7 +3,9 @@
 
 #![allow(clippy::disallowed_macros)]
 
-use deck_core::{Beats, Deck, Frame, HAND_ROOM, Hand, Loaded, Press, SILENCE, Stamped, State, Status, Track, Wheel};
+use deck_core::{
+    Beats, Deck, Frame, HAND_ROOM, Hand, Loaded, Nudge, Press, SILENCE, Stamped, State, Status, Track, Wheel,
+};
 use deck_live::connect;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -70,6 +72,7 @@ struct NoAllocDeck {
     hand_on: bool,
     hand_pending: usize,
     max_hands: usize,
+    nudge_pending: usize,
     wheel: Wheel,
     current: Option<Loaded>,
     returns: VecDeque<Loaded>,
@@ -86,6 +89,7 @@ impl NoAllocDeck {
             hand_on: false,
             hand_pending: 0,
             max_hands: 64,
+            nudge_pending: 0,
             wheel: Wheel::TRACKPAD,
             current: None,
             returns: VecDeque::with_capacity(max_returns),
@@ -130,6 +134,14 @@ impl Deck for NoAllocDeck {
         Ok(())
     }
 
+    fn nudge(&mut self, nudge: Nudge) -> Result<(), Nudge> {
+        if self.nudge_pending >= self.max_hands {
+            return Err(nudge);
+        }
+        self.nudge_pending += 1;
+        Ok(())
+    }
+
     fn set_wheel(&mut self, wheel: Wheel) {
         self.wheel = wheel;
     }
@@ -137,6 +149,7 @@ impl Deck for NoAllocDeck {
     fn render(&mut self, out: &mut [Frame]) {
         out.fill(SILENCE);
         self.hand_pending = 0;
+        self.nudge_pending = 0;
         if self.state == State::Playing {
             self.position += out.len() as f64;
         }
@@ -231,26 +244,28 @@ fn player_fill_never_allocates_or_frees_in_any_scenario() {
         now += block_dur;
     }
 
-    // 5b. Hand reports (including overflowing HAND_ROOM, deck refusal, set_wheel, and release).
+    // 5b. Hand reports and nudges (including overflowing HAND_ROOM, deck refusal, set_wheel, and release).
     remote.set_wheel(Wheel::JOG);
     for i in 0..(HAND_ROOM + 200) {
         remote.hand(1, i as f64 * 0.001, true, now);
+        remote.nudge(i as f64 * 0.001, now);
     }
     remote.hand(1, 2.0, false, now);
     for _ in 0..30 {
         let _ = remote.report(now);
-        assert_no_alloc("fill while delivering and retrying hand reports", || {
+        assert_no_alloc("fill while delivering and retrying reports", || {
             player.fill(&mut out, Some(now + card_delay), || now);
         });
         now += block_dur;
     }
 
-    // 6. Program ending: Remote is dropped while Player::fill still runs with queued loads and hands!
+    // 6. Program ending: Remote is dropped while Player::fill still runs with queued loads, hands and nudges!
     for _ in 0..20 {
         remote.press(Press::Load(loaded_track(44_100)), now);
     }
     for i in 0..50 {
         remote.hand(2, i as f64 * 0.01, i < 49, now);
+        remote.nudge(i as f64 * 0.01, now);
     }
     drop(remote);
     for _ in 0..20 {

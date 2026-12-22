@@ -9,6 +9,14 @@ pub(crate) const HISTORY_RING_CAP: usize = 8192;
 /// No track is this long.
 const NO_PLACE: u64 = u64::MAX;
 
+// The flags next to the state, which takes the first bits.
+const QUANTIZE: u64 = 1 << 8;
+const KEY_LOCK: u64 = 1 << 9;
+const HAND: u64 = 1 << 10;
+const SLIP: u64 = 1 << 11;
+const HAS_LOOP_BEATS: u64 = 1 << 12;
+const HAS_GHOST: u64 = 1 << 13;
+
 const LATEST_READ_TRIES: usize = 16;
 const SLOT_READ_TRIES: usize = 4;
 
@@ -98,6 +106,10 @@ pub(crate) struct LatestSlot {
     /// [`NO_PLACE`] when no loop is on.
     loop_start: AtomicU64,
     loop_length: AtomicU64,
+    /// Only counts with [`HAS_LOOP_BEATS`].
+    loop_beats: AtomicU64,
+    /// Only counts with [`HAS_GHOST`].
+    ghost: AtomicU64,
     tempo: AtomicU64,
     speed: AtomicU64,
     missing: AtomicU64,
@@ -120,6 +132,8 @@ impl LatestSlot {
             mark: AtomicU64::new(NO_PLACE),
             loop_start: AtomicU64::new(NO_PLACE),
             loop_length: AtomicU64::new(0),
+            loop_beats: AtomicU64::new(0),
+            ghost: AtomicU64::new(0),
             tempo: AtomicU64::new(0),
             speed: AtomicU64::new(0),
             missing: AtomicU64::new(0),
@@ -147,6 +161,8 @@ impl LatestSlot {
         let (start, length) = data.status.looping.map_or((NO_PLACE, 0.0), |on| (on.start, on.length));
         self.loop_start.store(start, Ordering::Relaxed);
         self.loop_length.store(length.to_bits(), Ordering::Relaxed);
+        self.loop_beats.store(data.status.loop_beats.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+        self.ghost.store(data.status.ghost.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
         self.tempo.store(data.status.tempo.to_bits(), Ordering::Relaxed);
         self.speed.store(data.status.speed.to_bits(), Ordering::Relaxed);
         self.missing.store(data.status.missing, Ordering::Relaxed);
@@ -176,6 +192,8 @@ impl LatestSlot {
             let mark = self.mark.load(Ordering::Relaxed);
             let start = self.loop_start.load(Ordering::Relaxed);
             let length = f64::from_bits(self.loop_length.load(Ordering::Relaxed));
+            let loop_beats = f64::from_bits(self.loop_beats.load(Ordering::Relaxed));
+            let ghost = f64::from_bits(self.ghost.load(Ordering::Relaxed));
             let tempo = f64::from_bits(self.tempo.load(Ordering::Relaxed));
             let speed = f64::from_bits(self.speed.load(Ordering::Relaxed));
             let missing = self.missing.load(Ordering::Relaxed);
@@ -188,21 +206,23 @@ impl LatestSlot {
             fence(Ordering::Acquire);
             let s2 = self.seq.load(Ordering::Acquire);
             if s1 == s2 {
-                let (state, quantize, key_lock, hand) = unpack_status_flags(flags);
                 let data = LatestData {
                     status: Status {
                         frame,
-                        state,
+                        state: decode_state(flags),
                         track,
                         position,
                         cue,
-                        quantize,
+                        quantize: flags & QUANTIZE != 0,
                         tempo,
                         speed,
-                        key_lock,
-                        hand,
+                        key_lock: flags & KEY_LOCK != 0,
+                        hand: flags & HAND != 0,
                         mark: (mark != NO_PLACE).then_some(mark),
                         looping: (start != NO_PLACE).then_some(Loop { start, length }),
+                        loop_beats: (flags & HAS_LOOP_BEATS != 0).then_some(loop_beats),
+                        slip: flags & SLIP != 0,
+                        ghost: (flags & HAS_GHOST != 0).then_some(ghost),
                         missing,
                     },
                     late_blocks,
@@ -359,14 +379,16 @@ fn decode_state(bits: u64) -> State {
 }
 
 fn pack_status_flags(status: &Status) -> u64 {
-    encode_state(status.state)
-        | (u64::from(status.quantize) << 8)
-        | (u64::from(status.key_lock) << 9)
-        | (u64::from(status.hand) << 10)
-}
-
-fn unpack_status_flags(flags: u64) -> (State, bool, bool, bool) {
-    (decode_state(flags), (flags >> 8) & 1 != 0, (flags >> 9) & 1 != 0, (flags >> 10) & 1 != 0)
+    [
+        (QUANTIZE, status.quantize),
+        (KEY_LOCK, status.key_lock),
+        (HAND, status.hand),
+        (SLIP, status.slip),
+        (HAS_LOOP_BEATS, status.loop_beats.is_some()),
+        (HAS_GHOST, status.ghost.is_some()),
+    ]
+    .into_iter()
+    .fold(encode_state(status.state), |flags, (flag, on)| if on { flags | flag } else { flags })
 }
 
 fn pack_states(start: State, end: State, hand: bool) -> u64 {

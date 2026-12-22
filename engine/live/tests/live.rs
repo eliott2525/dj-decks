@@ -75,6 +75,7 @@ fn kind_of(p: &Press) -> PressKind {
         Press::LoopExit => PressKind::LoopExit,
         Press::Tempo(to) => PressKind::Tempo(to.to_bits()),
         Press::KeyLock(on) => PressKind::KeyLock(*on),
+        other => unreachable!("no test here presses {other:?}"),
     }
 }
 
@@ -151,7 +152,7 @@ impl MockDeck {
                 }
             }
             Press::Quantize(on) => self.quantize = on,
-            Press::LoopIn | Press::LoopOut | Press::LoopExit | Press::Tempo(_) | Press::KeyLock(_) => {}
+            _ => {}
         }
     }
 }
