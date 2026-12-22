@@ -6,7 +6,15 @@ pub mod buttons;
 pub mod helpers;
 pub mod shape;
 
-use deck_core::Frame;
+use deck_core::{Engine, Frame, MakeStretch};
+
+/// The grain machine used for key lock. `None` until the step 3 contest picks a winner.
+pub const KEY_LOCK_STRETCH: Option<MakeStretch> = None;
+
+/// Builds the real deck with the chosen key-lock grain machine.
+pub fn make_engine(rate: u32) -> Engine {
+    Engine::with_key_lock(rate, KEY_LOCK_STRETCH)
+}
 
 /// The last thing before the sound card: nothing louder than full volume, and nothing that isn't a number. Everything
 /// else goes through bit for bit.
