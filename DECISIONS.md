@@ -55,6 +55,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | With quantize on, a loop always lasts whole beats | The second attack looped an intro from the first frame of the file, which was not on a beat. The end went to a beat, so the loop lasted 4.6 beats and left the other deck. Now the length is counted in beats, wherever the start is |
 | 2026-12-22 | The way back after a late Exit lasts 5 ms, whatever length is set for the loop. The rest of a fraction is dropped when a loop ends | The kick after the loop may already have begun, and every millisecond of a blend takes something from it. The rest is at most 0.01 ms for each loop: after 2,000 loops in one track without a stop, an attack measured 15 ms. Nobody makes that many |
 | 2026-12-22 | More than 2 Opus 5.6 agents may work on a step of the engine | The owner said so while steps 2 to 4 were being built at the same time. The other limits stay |
+| 2026-12-22 | While working, agents run [`engine/quick-test.sh`](engine/quick-test.sh), which leaves out the two slow groups that check our own test tools. Every test still runs before a merge and on GitHub | One full run took 24 minutes on the shared server, and the two files that hold these groups took almost half of it |
 
 ## Still open
 
