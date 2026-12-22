@@ -15,7 +15,7 @@ This is the plan for the "We do" part of [chapter 2](../chapters/02-the-sound-en
 | 4 | Scratching | A first feel, with a trackpad | Tests pass. The real feel is judged in chapter 7, with a wheel |
 | 5 | Making it faster and lighter | 30 minutes of playing | The test of [chapter 2](../ROADMAP.md) passes: no late block in 30 minutes |
 
-The steps go in order. A step starts only when the one before it is merged and the owner has checked it.
+The steps go in order. Each one has its own pull request, on top of the one before, and none is merged before the owner has tried it. On 2026-12-22 the owner asked for steps 2, 3 and 4 before trying step 1, so they are built in a row.
 
 ## What it does
 
@@ -37,8 +37,9 @@ We follow the CDJ, because the owner already knows it.
 | Loop out | Marks the end and starts looping. With quantize on, the end goes to the nearest beat, and the loop is at least one beat long |
 | Loop out, pressed late | The engine goes back by whole loop lengths. Pressed 60 ms after the end, it lands 60 ms after the start |
 | Loop out, pressed early | The track plays on to the chosen end, then loops |
-| Loop out with no start marked | Does nothing |
-| Exit loop | The track plays on past the end of the loop, without a jump |
+| Loop in, during a loop | Does nothing |
+| Loop out with no start marked, or during a loop | Does nothing |
+| Exit loop | The track plays on past the end of the loop, without a jump. It also forgets the start |
 | Tempo | From -16% to +16%. Changing it never moves the position |
 | Key lock | Keeps the pitch when the tempo changes. Off while a hand is on the wheel |
 | Hand on the wheel | The sound follows the hand, forwards and backwards. A still hand is silent |
@@ -94,6 +95,38 @@ The table above says what the owner feels. These rules say exactly what the engi
 24. A track can play before it is fully decoded. When the decoded part is about to run out, the engine falls to silence over its last 10 ms. At another rate, the engine also needs some numbers after each place to calculate it, so the fall is over that much earlier. The position goes on. The sound comes back with a rise of 2 ms, during which the position goes on too: every frame sounds where it would have without the hole, so the beat stays in time. It comes back as soon as 50 ms are decoded ahead of the position, or the whole rest of the track. A fall that has begun is always finished first. A start is different: it waits for the same 50 ms with the position at the starting point, so the first kick is never lost. The deck already says that it plays, and Pause during the wait goes back to the starting point. Each output frame that is silent because of this rule is counted as missing, and stays counted. What is decoded is looked at once in each block, so this rule is the one place where the sound depends on the blocks. When the real length becomes known, a position past it becomes the end of the track, and a cue point at the end or past it becomes 0: there is nothing left to play from there.
 25. When the file and the sound card have different rates, the engine reads the file in steps of file rate / card rate. The places are exact: after 3 hours they are still less than one frame off.
 26. When the sound card changes, or its rate, everything stays where it was. A new card with the same rate counts too. Presses still waiting take effect first, in order and without sound. Then a track that is playing, or held by Cue, goes on from its position with a new start (rule 4), to the nearest whole frame as in rule 10, and falls that were going on are dropped, because the old card is already silent. The few milliseconds that the old card hadn't played yet are skipped.
+
+### Exact rules: loops
+
+*Start* is where a loop begins, a whole track frame. *Length* can have a fraction, because beats rarely fall on a whole frame. *End* is start plus length. The *straight place* is where the track would be if the loop had never jumped.
+
+**Pressing**
+
+27. **Loop in** marks the start at the place that was heard: when the track sounds, the position of rule 10, and when it is paused, the position. With quantize on, the start is the beat of rule 18. If there is none, it is the place itself. The cue point goes to the same whole frame, and when paused, the position too. The sound doesn't change. A second Loop in replaces the first. It does nothing while a loop is on, without a track, or paused at the end of the track.
+28. **Loop out** turns the loop on. It does nothing without a marked start, or while a loop is on.
+    - The end is the place that was heard, found as in rule 27. With quantize on it is the nearest beat, and here a beat on the very end of the track counts too.
+    - The length is the end minus the start. A start or an end that came from a beat counts with its fraction, also when the cue point was rounded.
+    - With quantize on and at least two beats in the list, the length is never less than one beat: the gap between the last beat at or before the start and the next one. Before the first beat it is the first gap, after the last one the last gap.
+    - When the length of the track is known, the end is never after it.
+    - If less than 10 ms is left after all that, nothing happens, and the start stays marked.
+    - It works on a paused deck too, without a sound.
+29. **Exit** turns the loop off and forgets the start, so a Loop out by mistake, two minutes later, can't throw the track back. The track plays on past the end. If a jump had begun before the press took effect, and the lap that was heard at `heard` was an earlier one, the engine goes back to that lap, with a blend as in rule 31, as soon as the current blend is over. So the track goes on from what the owner was hearing. Without a loop, Exit only forgets the start.
+
+**Playing**
+
+30. **Laps.** Lap 0 is what plays when the loop is turned on. Lap `k` plays the straight place minus `O(k)`, the whole number of track frames nearest to `k × length` (the higher one when it is exactly between two). It begins when the straight place reaches `start + O(k)`. So every lap begins exactly on the start, two laps differ by one frame at most, and the loop never drifts.
+31. **The jump** is a blend: the old lap goes on and falls, the new one rises, with the two volumes of `core::blend`. It lasts `LOOP_MS`, or half the loop if that is shorter, rounded down to whole output frames. It ends at the jump. In numbers: with `J` the first output frame where the next lap begins, and `B` the output frames of the blend, both sound from `J - B` to `J - 1`, and from `J` on only the new one. So the first kick of the loop is whole. When `J - B` is already past (Loop out took effect late), or another blend is still going on, the blend starts at the first frame it can, and lasts as long. The new lap is the last one that has begun at that frame, and at least the one after the old lap. So a Loop out pressed 60 ms after the end lands 60 ms after the start, plus the wait of the press.
+32. **Position.** During a blend, the position is the one of the new lap, unless that is still before the start of the loop. Then it is the one of the old lap. So in a loop, the position goes from the end to the start at the frame `J`.
+33. **Pause** follows rule 10, and the loop stays on. If the position is at the end of the loop or after it, it goes back to the last lap that has begun there: minus the biggest `O(k)` that doesn't take it before the start. Loop out on a paused deck does the same. Play then goes on in the loop, and its laps count from 0 again, from the new starting point.
+34. **Cue** follows its own rules. Each time the position goes to the cue point, the loop stays on if the cue point is before the end of the loop. If not, the loop is off and its start is forgotten. A cue point before the start plays into the loop.
+35. **Starts and stops.** The 2 ms of a start and the 10 ms of a stop multiply whatever sounds, both laps of a blend included. A blend that has begun goes on during a stop, and no new one begins.
+
+**Edges**
+
+36. The end of the track doesn't pause the deck when the loop ends there: it jumps. Before frame 0 there is silence, also for a blend.
+37. In a loop, only what will be played has to be decoded (rule 24): when the end of the loop is decoded, with the few numbers that the rate converter needs after it, nothing runs out. While the sound is away because of rule 24, laps go on at the same moments. When the real length becomes known, a loop that ends after it ends there, and is off if less than 10 ms is left. A marked start at the end or past it is forgotten.
+38. When the sound card changes (rule 26), the loop stays on, its laps count from 0 again, and a blend that was going on is dropped.
+39. A new track forgets the loop and the marked start. Rule 22 holds for Loop in, Loop out and Exit too. Switching quantize never moves a loop that is on.
 
 ## How it is built
 

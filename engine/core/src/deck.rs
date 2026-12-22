@@ -60,6 +60,32 @@ pub struct Status {
     /// The cue point, in track frames.
     pub cue: u64,
     pub quantize: bool,
+    /// The start that Loop in marked, as long as no loop is on.
+    pub mark: Option<u64>,
+    /// The loop that is on.
+    pub looping: Option<Loop>,
     /// Output frames that needed a part of the track that wasn't decoded yet. Counted since the deck was made.
     pub missing: u64,
+}
+
+/// A loop that is on, in track frames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loop {
+    /// The first frame of each lap.
+    pub start: u64,
+    /// Can have a fraction, because beats rarely fall on a whole frame. Each lap is a whole number of frames, and the
+    /// fraction is carried into the next one (rule 30).
+    pub length: f64,
+}
+
+impl Loop {
+    /// Where the next lap would begin.
+    pub fn end(&self) -> f64 {
+        self.start as f64 + self.length
+    }
+
+    /// `O(k)` of rule 30: how many track frames lap `k` lies behind the straight place.
+    pub fn behind(&self, lap: u64) -> u64 {
+        (lap as f64 * self.length + 0.5).floor() as u64
+    }
 }

@@ -29,9 +29,9 @@ mod sinc;
 mod track;
 
 pub use beats::Beats;
-pub use deck::{Deck, ROOM, State, Status};
+pub use deck::{Deck, Loop, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
-pub use fade::rise;
+pub use fade::{LOOP_MS, blend, rise};
 pub use press::{HEARD_MAX, Loaded, Press, Stamped};
 pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};
 

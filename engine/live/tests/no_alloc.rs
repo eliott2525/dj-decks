@@ -109,7 +109,7 @@ impl Deck for NoAllocDeck {
                 }
                 Ok(())
             }
-            Press::CueDown | Press::CueUp | Press::Quantize(_) => Ok(()),
+            _ => Ok(()),
         }
     }
 
@@ -127,9 +127,7 @@ impl Deck for NoAllocDeck {
             state: self.state,
             track: self.track_id,
             position: self.position,
-            cue: 0,
-            quantize: false,
-            missing: 0,
+            ..Status::default()
         }
     }
 

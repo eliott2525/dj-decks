@@ -18,6 +18,7 @@ enum Kind {
     CueDown,
     CueUp,
     Quantize(bool),
+    Loop,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +41,7 @@ impl Deck for SpyDeck {
             Press::CueDown => Kind::CueDown,
             Press::CueUp => Kind::CueUp,
             Press::Quantize(on) => Kind::Quantize(on),
+            Press::LoopIn | Press::LoopOut | Press::LoopExit => Kind::Loop,
         };
         let _ = self.tx.push(Recorded { kind, heard: stamp.heard, at: stamp.at });
         Ok(())

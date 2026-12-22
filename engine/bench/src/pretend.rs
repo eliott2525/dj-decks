@@ -293,7 +293,7 @@ impl Deck for Pretend {
             Some(len) if raw_position >= len as f64 => (len as f64, State::Paused),
             _ => (raw_position.max(0.0), State::Playing),
         };
-        Status { frame: self.frame, state, track: 0, position, cue: 0, quantize: false, missing: self.missing }
+        Status { frame: self.frame, state, position, missing: self.missing, ..Status::default() }
     }
 
     fn take_back(&mut self) -> Option<Loaded> {

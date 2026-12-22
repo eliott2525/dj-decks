@@ -54,6 +54,9 @@ enum PressKind {
     CueDown,
     CueUp,
     Quantize(bool),
+    LoopIn,
+    LoopOut,
+    LoopExit,
 }
 
 fn kind_of(p: &Press) -> PressKind {
@@ -63,6 +66,9 @@ fn kind_of(p: &Press) -> PressKind {
         Press::CueDown => PressKind::CueDown,
         Press::CueUp => PressKind::CueUp,
         Press::Quantize(b) => PressKind::Quantize(*b),
+        Press::LoopIn => PressKind::LoopIn,
+        Press::LoopOut => PressKind::LoopOut,
+        Press::LoopExit => PressKind::LoopExit,
     }
 }
 
@@ -139,6 +145,7 @@ impl MockDeck {
                 }
             }
             Press::Quantize(on) => self.quantize = on,
+            Press::LoopIn | Press::LoopOut | Press::LoopExit => {}
         }
     }
 }
@@ -198,6 +205,7 @@ impl Deck for MockDeck {
             cue: self.cue,
             quantize: self.quantize,
             missing: self.missing,
+            ..Status::default()
         }
     }
 

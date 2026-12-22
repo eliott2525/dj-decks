@@ -20,3 +20,12 @@ pub fn rise(frames: usize) -> Box<[f32]> {
         })
         .collect()
 }
+
+/// How long the blend at the jump of a loop lasts, in milliseconds.
+pub const LOOP_MS: f64 = 10.0;
+
+/// The volumes of the old lap and of the new one, for each of the `frames` frames of a blend. After them, the old one is
+/// at 0 and the new one at 1.
+pub fn blend(frames: usize) -> Box<[[f32; 2]]> {
+    rise(frames).iter().map(|new| [1.0 - new, *new]).collect()
+}

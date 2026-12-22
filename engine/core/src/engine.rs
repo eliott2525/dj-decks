@@ -795,6 +795,7 @@ impl Engine {
                 }
                 _ => {}
             },
+            Press::LoopIn | Press::LoopOut | Press::LoopExit => {}
         }
     }
 
@@ -1109,6 +1110,8 @@ impl Deck for Engine {
             position: self.current_position(),
             cue: self.cue,
             quantize: self.quantize,
+            mark: None,
+            looping: None,
             missing: self.missing,
         }
     }

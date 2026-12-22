@@ -41,6 +41,10 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | Eight stops within one block must keep the time target only on a card of 44.1 or 48 kHz | On a 192 kHz card a block lasts 1.3 ms, and no hand stops a track eight times in that |
 | 2026-12-22 | When the start of an MP3 is damaged, everything after it moves by one packet (about 24 ms), and we leave it so | Our own app finds the beats with the same decoder, so both move together. It would only matter with beats from another program |
 | 2026-12-22 | We count late blocks with the times of the sound card too, and show the Mac's own count next to ours | A block can be made fast and still come too late, when the computer wakes the engine up late. Then the time it took says nothing |
+| 2026-12-22 | Steps 2, 3 and 4 of the engine are built before the owner has tried step 1. Each has its own pull request on top of the one before, and none is merged before their try | The owner can't test right now, and asked us to go on. A fault found later in step 1 costs a little more to repair, and nothing untried reaches `main` |
+| 2026-12-22 | What loops do is written down as [13 more exact rules](engine/SPEC.md#exact-rules-loops) | Same reason as for Play and Cue: builders and test writers never see each other's work |
+| 2026-12-22 | Loop out and Exit are two presses for the engine, and Exit forgets the start of the loop | A contact that bounces would turn the loop on and off again. A Loop out by mistake, minutes later, would throw the track back |
+| 2026-12-22 | If Exit comes just before the end of the loop and the engine has already jumped, it jumps forward again | What the owner heard is the reference: they pressed before the end, so the track goes on past it |
 
 ## Still open
 

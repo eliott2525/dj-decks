@@ -411,6 +411,7 @@ impl Reference {
             Press::Play | Press::CueDown => {}
             Press::CueUp => self.cue_up(),
             Press::Quantize(on) => self.quantize = on,
+            Press::LoopIn | Press::LoopOut | Press::LoopExit => todo!("step 2"),
         }
     }
 
@@ -541,6 +542,7 @@ impl Deck for Reference {
             cue: self.cue,
             quantize: self.quantize,
             missing: self.missing,
+            ..Status::default()
         }
     }
 

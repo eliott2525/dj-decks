@@ -317,6 +317,7 @@ impl ReferenceDeck {
                 self.gc_slots();
             }
             Press::Quantize(on) => self.quantize = on,
+            Press::LoopIn | Press::LoopOut | Press::LoopExit => todo!("step 2"),
             Press::Play | Press::CueDown | Press::CueUp => {
                 if let Some(cut) = self.ignore_before_heard {
                     if heard < cut {
@@ -575,6 +576,7 @@ impl Deck for ReferenceDeck {
             cue: self.cue,
             quantize: self.quantize,
             missing: self.missing,
+            ..Status::default()
         }
     }
 
