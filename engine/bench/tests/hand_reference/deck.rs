@@ -1300,6 +1300,9 @@ impl Deck for HandDeck {
             key_lock: self.key_lock,
             mark: None,
             looping: None,
+            loop_beats: None,
+            slip: false,
+            ghost: None,
             missing: self.missing,
         }
     }

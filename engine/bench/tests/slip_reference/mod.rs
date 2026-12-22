@@ -2,7 +2,8 @@
 //! be obviously right, one output frame at a time, and it is slow. The number of each rule is next to its code.
 //!
 //! The main idea: the ghost is a whole [`Runner`](deck::Runner), the same thing that moves the deck itself. An action makes
-//! a copy of it, and a return puts it back. So the ghost can't move in another way than a deck that simply plays.
+//! a copy of it, and a return puts it back. So the ghost can't move in another way than a deck that simply plays. A loop that
+//! was turned on in slip has a second place, which moves by the same steps and goes round.
 //!
 //! It knows every press, the hand and the nudges. It has no decoder and no sound of key lock. The tests for those have
 //! their values worked out by hand.

@@ -8,24 +8,18 @@
 //!
 //! Taken here, and in the reference deck:
 //!
-//! - **Nudges, rules 85 and 88.** While the deck is paused or under a hand, a nudge counts for nothing for the deck, but the
-//!   ghost takes it. Otherwise the track would be out of time with the other deck after the return.
-//! - **The start of Play after a pause, rules 42, 85 and 90.** The deck takes the line of the ghost from `at` on. So a move
-//!   of the tempo or a nudge counts during those 2 ms too, and nothing has to be known in advance.
-//! - **What the deck was about to do, rule 88.** A tempo move, a glide or a start that has begun goes on in the ghost.
-//! - **`Status::ghost` in a loop, rule 89.** In a loop that was on before, it goes round. For a loop that was turned on in
-//!   slip, it is the place where Exit returns to.
-//! - **After the return of a hand, rules 69, 70 and 91.** The track no longer follows the hand: `Status::hand` is false,
-//!   and the loop, the tempo and the nudges count at once.
-//! - **Laps, rules 77 and 89.** The count of the ghost goes on after a return, so the laps are those of a deck that no hand
-//!   ever touched.
-//! - **A paused deck that a hand lets go, rules 69 and 91.** As long as there is a ghost, the loop stays on here too.
+//! - **A beat jump of a ghost that is near the start, rule 89.** It never comes before frame 0, so a longer way back ends
+//!   on frame 0. The deck itself still jumps the whole way.
+//! - **A beat jump in a loop from before, rules 79 and 89.** The ghost goes round that loop, so it moves with the loop.
+//! - **The rest of a loop that is turned on inside another action, rules 77 and 89.** The place in the loop begins at the
+//!   ghost, so it takes the rest of the ghost too.
 
 mod slip_reference;
 
 use deck_bench::run::Script;
-use deck_core::{Press, State, Wheel, hand_volume};
+use deck_core::{Beats, Press, State, Wheel, hand_volume};
 use slip_reference::tools::*;
+use slip_reference::{Mistake, SlipDeck};
 
 on_both_slip_decks! {
     slip_alone_changes_nothing,
@@ -73,6 +67,12 @@ on_both_slip_decks! {
     a_press_just_after_exit_counts_from_the_ghost,
     a_loop_that_is_made_under_a_slip_hand_is_a_slip_loop,
     without_a_track_only_the_switch_moves,
+    a_return_just_before_the_next_lap_goes_straight_to_it,
+    the_ghost_jumps_by_its_own_beats,
+    a_pause_just_after_play_stops_at_its_starting_point,
+    a_pause_just_after_a_release_counts_from_the_hand,
+    after_double_the_hand_returns_to_the_part_that_was_playing,
+    after_double_play_returns_to_the_part_that_was_playing,
 }
 
 // Rule 87.
@@ -755,4 +755,131 @@ fn without_a_track_only_the_switch_moves(play: Play) {
     no_ghost(&played, 1, 20_001);
     ghost_is(&played, 25_000, 14_904.0);
     is_the_file(&played.sound, 25_000 + S, 30_000, &sound, 15_000);
+}
+
+// Rules 72, 73, 76, 78 and 89, as they were made clear after the first version of these tests.
+
+/// The next lap begins at 38800, 100 frames after the release. So the new sound is that lap from the release on, and the
+/// first note of the loop doesn't wait for another blend.
+fn a_return_just_before_the_next_lap_goes_straight_to_it(play: Play) {
+    let (sound, track) = notes(100_000);
+    let in_slip = looped(slipping(track.clone(), 60_000));
+    let from_before = looped(playing(track, 60_000)).press(19_700, Press::Slip(true));
+    for script in [in_slip, from_before] {
+        let played = play(R, &still_hand(script, 1, 30_000, 38_700));
+        // Rule 32: the position is still in the old lap.
+        place_is(&played, 38_701, 19_405.0);
+        place_is(&played, 38_900, 10_004.0);
+        for k in 0..SHORT {
+            // The old sound is silent, because the hand stands still.
+            let new = sound[9_804 + k as usize].map(|side| f64::from(side) * shares(k)[1]);
+            close(played.sound[38_700 + k as usize], new, 38_700 + k);
+        }
+        // The next blend begins at 46480.
+        is_the_file(&played.sound, 38_700 + SHORT, 46_000, &sound, 9_804 + SHORT);
+    }
+}
+
+/// Up to track frame 24000 a beat is 4000 frames long, and after it 5000.
+fn uneven() -> (Vec<deck_core::Frame>, Press) {
+    let sound = soft_low_notes(R, 150_000);
+    let beats = (0..6).map(|beat| beat * 4_000).chain((0..25).map(|beat| 24_000 + beat * 5_000));
+    let track = load_with(R, &sound, Beats::new(beats.map(f64::from)));
+    (sound, track)
+}
+
+fn the_ghost_jumps_by_its_own_beats(play: Play) {
+    let (sound, track) = uneven();
+    // The paused deck stands at 10000, and the ghost comes to 31000.
+    let script = slipping(track.clone(), 60_000)
+        .press(10_096, Press::Play)
+        .press(31_096, Press::Jump(1.0))
+        .press(40_000, Press::Play);
+    let played = play(R, &script);
+    place_is(&played, 32_000, 14_000.0);
+    ghost_is(&played, 31_097, 36_001.0);
+    is_the_file(&played.sound, 40_000 + S, 60_000, &sound, 45_000);
+    // The loop goes from 10000 to 14000. At 31096 five laps and 1000 frames have gone.
+    let script = slipping(track, 60_000)
+        .press(10_096, Press::LoopBeats(1.0))
+        .press(31_096, Press::Jump(1.0))
+        .press(52_000, Press::LoopExit);
+    let played = play(R, &script);
+    assert_eq!(before(&played, 31_097).looping.map(|on| on.start), Some(14_000));
+    place_is(&played, 31_097, 15_001.0);
+    ghost_is(&played, 31_097, 36_001.0);
+    // No blend of the loop is going on at 52000: the next lap begins at 54096.
+    is_the_file(&played.sound, 52_000 + SHORT, 60_000, &sound, 51_904 + 5_000 + SHORT);
+}
+
+/// The sound leaves the speaker 1000 frames after it was made. Play counts from 40000, and its starting point sounds at
+/// 40096.
+fn a_pause_just_after_play_stops_at_its_starting_point(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = slipping(track, 50_000).press(20_000, Press::Play).press_heard(40_000, 39_000, Press::Play);
+    for (heard, place) in [(39_100, 40_000.0), (39_900, 40_000.0), (40_500, 40_404.0)] {
+        let played = play(R, &script.clone().press_heard(heard + 1_000, heard, Press::Play));
+        place_is(&played, 42_000, place);
+        ghost_is(&played, 42_000, line(42_000));
+    }
+}
+
+/// The release comes at 40000. What was heard before it was the hand, which stood at 30144.
+fn a_pause_just_after_a_release_counts_from_the_hand(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = still_hand(slipping(track, 50_000), 1, 30_000, 40_000);
+    for (heard, place) in [(39_500, 30_144.0), (40_200, 40_104.0)] {
+        let played = play(R, &script.clone().press_heard(heard + 1_000, heard, Press::Play));
+        place_is(&played, 42_000, place);
+        ghost_is(&played, 42_000, line(42_000));
+    }
+}
+
+/// The loop goes from 9904 to 14704. At 17000 it is in its second lap, at 12104, and gets twice as long. Without the hand,
+/// the deck would have played 23000 more frames of it at 40000: two laps of 9600, and it would be 6000 after the start. The
+/// ghost minus whole laps would be 1200 after the start.
+fn after_double_the_hand_returns_to_the_part_that_was_playing(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = slipping(track, 60_000)
+        .press(10_000, Press::LoopBeats(1.0))
+        .press(17_000, Press::LoopDouble)
+        .press(50_000, Press::LoopExit);
+    let played = play(R, &still_hand(script, 1, 20_000, 40_000));
+    place_is(&played, 17_001, 12_105.0);
+    ghost_is(&played, 40_000, line(40_000));
+    place_is(&played, 40_001, 15_905.0);
+    is_the_file(&played.sound, 40_000 + SHORT, 41_600, &sound, 15_904 + SHORT);
+    // Exit still goes to the ghost.
+    is_the_file(&played.sound, 50_000 + SHORT, 60_000, &sound, 49_904 + SHORT);
+}
+
+/// The same loop, and the new size comes during the pause.
+fn after_double_play_returns_to_the_part_that_was_playing(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = slipping(track, 60_000)
+        .press(10_000, Press::LoopBeats(1.0))
+        .press(16_500, Press::Play)
+        .press(17_000, Press::LoopDouble)
+        .press(40_000, Press::Play);
+    let played = play(R, &script);
+    ghost_is(&played, 40_000, line(40_000));
+    place_is(&played, 41_000, 16_904.0);
+    is_the_file(&played.sound, 40_000 + S, 41_600, &sound, 16_000);
+}
+
+/// The tests above catch the mistakes that they are about.
+#[test]
+fn the_new_rules_catch_their_mistakes() {
+    let two_blends: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::TwoBlends)).play(script);
+    let from_ghost: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::LoopFromGhost)).play(script);
+    let like_deck: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::GhostJumpsLikeDeck)).play(script);
+    let cases: [(fn(Play), Play); 4] = [
+        (a_return_just_before_the_next_lap_goes_straight_to_it, two_blends),
+        (after_double_the_hand_returns_to_the_part_that_was_playing, from_ghost),
+        (after_double_play_returns_to_the_part_that_was_playing, from_ghost),
+        (the_ghost_jumps_by_its_own_beats, like_deck),
+    ];
+    for (i, (test, wrong)) in cases.into_iter().enumerate() {
+        assert!(std::panic::catch_unwind(|| test(wrong)).is_err(), "nobody notices the mistake of case {i}");
+    }
 }

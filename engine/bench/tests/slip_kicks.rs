@@ -149,6 +149,8 @@ fn the_first_kick_is_in_time_when_the_tempo_moved_in_secret(play: Play) {
 }
 
 /// The time target with key lock is 1 ms, also for a kick that comes 10 ms after the return, when the sound is natural.
+///
+/// Only on the real deck: the reference has no sound of key lock, so no deck has confirmed this test yet.
 #[test]
 fn with_key_lock_the_first_kick_is_within_a_millisecond() {
     let mut worst = 0.0_f64;
@@ -242,6 +244,7 @@ fn no_return_clicks(play: Play) {
     clicks(play, -80.0);
 }
 
+/// Only on the real deck: the reference has no sound of key lock, so no deck has confirmed this test yet.
 #[test]
 fn no_return_clicks_with_key_lock() {
     let play = |rate: u32, script: &Script| {
@@ -284,21 +287,30 @@ fn the_measures_hear_the_mistakes() {
     assert!((off - 2.0).abs() < 0.05, "a start that is 2 ms late is measured at {off:.2} ms");
 }
 
-/// Shows what is left of the first kick of a loop when the hand lets go just before it. No limit: the rules leave it so.
+/// Shows what is left of the first kick of a loop after a return just before the loop begins again. After the end of the
+/// loop there is no kick, so a blend that comes too late is heard. No limit: rule 72 says nothing about a return that is 5 to
+/// 10 ms early, and nothing about Play.
 #[test]
 #[ignore = "only shows numbers"]
 fn a_return_just_before_the_loop_begins_again() {
-    let kicks: Vec<f64> = (0..40).map(|beat| f64::from(beat) * 24_000.0 + 9_600.0).collect();
+    let beats: Vec<f64> = (0..16).map(|beat| f64::from(beat) * 24_000.0 + 9_600.0).collect();
+    let kicks: Vec<f64> = beats.iter().copied().filter(|kick| *kick != 105_600.0).collect();
     let sound = tracks::kicks(R, 400_000, &kicks);
-    let track = load_with(R, &sound, Beats::new(kicks));
+    let track = load_with(R, &sound, Beats::new(beats));
     // The loop: 9600 to 105600. It begins again at output frame 105696.
-    let common = playing(track, 130_000).press(9_800, Press::LoopBeats(4.0)).press(20_000, Press::Slip(true));
+    let common = playing(track, 130_000)
+        .press(9_800, Press::Quantize(true))
+        .press(9_800, Press::LoopBeats(4.0))
+        .press(20_000, Press::Slip(true));
     for (name, play) in [("reference", reference as Play), ("real", engine)] {
-        for early in [480, 300, 240, 200, 100, 48, 1] {
+        for early in [1_920, 600, 480, 470, 400, 300, 240, 200, 100, 48, 1] {
             let hand = still_hand(Script::new(0), 1, 80_000, 105_696 - early);
-            let played = play(R, &together(&common, hand)).sound;
-            let found = measure::kicks(&played[105_696 - 480..], R, 1.0);
-            println!("{name}, {early} frames before: {:?}", found.first());
+            let pause = Script::new(0).press(80_000, Press::Play).press(105_696 - early, Press::Play);
+            for (what, actions) in [("hand", hand), ("Play", pause)] {
+                let played = play(R, &together(&common, actions)).sound;
+                let found = measure::kicks(&played[105_696 - 480..], R, 1.0);
+                println!("{name}, {what} {early} frames before: {:?}", found.first());
+            }
         }
     }
 }

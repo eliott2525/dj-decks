@@ -1,7 +1,7 @@
 //! The edge cases of slip: the row "Slip" of `engine/SPEC.md`, and the places where two things happen at once.
 //!
-//! Most of them run on the reference deck too. The ones with a decoder, a card or block sizes run on the real deck only,
-//! and their values were worked out by hand.
+//! Most of them run on the reference deck too. It has no decoder, no blocks and no late reports, so those tests first look
+//! at what it can show: the same script without the hole, or with the release where it counts.
 
 mod slip_reference;
 
@@ -193,7 +193,8 @@ fn a_return_to_the_last_frames_of_the_track(play: Play) {
     }
 }
 
-/// Rules 63, 80 and 92: the real place of the ghost counts, not the one that `Status` shows.
+/// Rules 63, 80, 89 and 92: past the end, the real place of the ghost counts, not the one that `Status` shows. Before the
+/// first frame there is no such place: a jump takes the ghost at most to frame 0.
 fn a_ghost_moved_out_of_the_track_and_back(play: Play) {
     let (sound, track) = notes(100_000);
     let script = slipping(track.clone(), 160_000)
@@ -204,7 +205,7 @@ fn a_ghost_moved_out_of_the_track_and_back(play: Play) {
     ghost_is(&played, 120_000, 100_000.0);
     ghost_is(&played, 120_001, line(120_001) - 48_000.0);
     is_the_file(&played.sound, 130_000 + S, 148_000, &sound, 82_000);
-    // The hand leaves the paused deck far ahead of the ghost, so a jump back takes the ghost to before the first frame.
+    // The hand leaves the paused deck far ahead of the ghost, so the ghost can't jump as far back as the deck.
     let mut script = slipping(track, 60_000).press(5_000, Press::Play);
     for k in 0..=25 {
         script = script.hand(6_000 + 384 * k, 1, 0.04 * k as f64);
@@ -212,10 +213,8 @@ fn a_ghost_moved_out_of_the_track_and_back(play: Play) {
     let script = script.release(18_000, 1, 1.0).press(25_000, Press::Jump(-6.0)).press(26_000, Press::Play);
     let played = play(R, &script);
     ghost_is(&played, 25_000, line(25_000));
-    ghost_is(&played, 25_001, 0.0);
-    // 25904 - 28800: the track begins 2896 frames after 26000.
-    silent(&played.sound, 26_000, 28_896);
-    is_the_file(&played.sound, 28_896, 60_000, &sound, 0);
+    ghost_is(&played, 25_001, 1.0);
+    is_the_file(&played.sound, 26_000 + S, 60_000, &sound, 1_000 + S);
 }
 
 fn a_short_loop_goes_back_to_the_ghost(play: Play) {
@@ -264,9 +263,9 @@ fn a_new_card_during_a_slip_pause(play: Play) {
     assert!((back - ghost - 2_500.0).abs() < PLACE, "the ghost was at {ghost}, and the deck is at {back}");
 }
 
-// From here on only the real deck.
-
 /// Under a hand, the ghost must not be lost when the card changes. The release still comes back to it.
+///
+/// Only on the real deck: the reference can't change the card under a hand, so no deck has confirmed these values yet.
 #[test]
 fn a_new_card_under_a_slip_hand() {
     let (_, track) = notes(150_000);
@@ -353,6 +352,17 @@ fn returns_into_a_hole(back: u64, actions: Script) {
     let mut writer = Some(writer);
     assert!(writer.as_mut().is_some_and(|writer| writer.push(&sound[..3 * CHUNK]).is_ok()));
     let loaded = Loaded { track, beats: Arc::new(Beats::default()) };
+    let places = |played: &Recording| {
+        ghost_is(played, back, line(back));
+        state_is(played, back + 200, State::Playing);
+        for n in [back + 200, 75_000, 90_000, 110_000] {
+            place_is(played, n, line(n));
+        }
+        is_the_file(&played.sound, 80_000 + S + 1, 110_000, &sound, 80_001);
+    };
+    // The reference, with the whole track there. Only the silence and the count of `missing` are not confirmed by it.
+    let whole = slipping(load(R, &sound), 110_000);
+    places(&reference(R, &together(&whole, actions.clone())));
     let script = together(&slipping(Press::Load(loaded), 110_000), actions);
     // The first 49152 frames are there. The rest comes at output frame 80000.
     let mut rest = |frame: u64| {
@@ -363,16 +373,11 @@ fn returns_into_a_hole(back: u64, actions: Script) {
         }
     };
     let played = run_with(&mut Engine::new(R), &script, &Blocks::Same(1), &mut rest);
-    ghost_is(&played, back, line(back));
-    state_is(&played, back + 200, State::Playing);
-    for n in [back + 200, 75_000, 90_000, 110_000] {
-        place_is(&played, n, line(n));
-    }
+    places(&played);
     // The old sound falls in its blend, or in its stop.
     silent(&played.sound, back + F, 80_000);
     let missing = before(&played, 80_000).missing;
     assert!((80_000 - back - F..=80_000 - back).contains(&missing), "{missing} frames are counted as missing");
-    is_the_file(&played.sound, 80_000 + S + 1, 110_000, &sound, 80_001);
     assert!(before(&played, 110_000).missing <= missing + 1);
 }
 
@@ -392,6 +397,7 @@ fn play_returns_into_a_part_that_is_not_decoded() {
     returns_into_a_hole(60_000, Script::new(0).press(20_000, Press::Play).press(60_000, Press::Play));
 }
 
+/// The reference only confirms that the script does what it should: it has no blocks and no key lock.
 #[test]
 fn the_size_of_the_blocks_changes_nothing() {
     let (_, track) = notes(150_000);
@@ -407,14 +413,22 @@ fn the_size_of_the_blocks_changes_nothing() {
     let mut script = scratch(script, R, 1, 22_000, 35_000, 0.03, 4.0);
     script = scratch(script, R, 2, 65_000, 75_000, 0.03, 4.0);
     script.presses.sort_by_key(|press| press.at);
+    let does_what_it_should = |played: &Recording| {
+        slip_is(played, 1_000, true);
+        ghost_is(played, 24_000, line(24_000));
+        for n in [30_000, 55_000, 70_000] {
+            assert!(before(played, n).ghost.is_some(), "no ghost just before output frame {n}");
+        }
+        no_ghost(played, 80_001, 90_000);
+    };
+    does_what_it_should(&reference(R, &script));
     for locks in [false, true] {
         let mut script = script.clone();
         script.presses.insert(1, script.presses[0].clone());
         script.presses[1].press = Press::KeyLock(locks);
         let play = |block: usize| if locks { locked(R, &script, block) } else { by(R, &script, block) };
         let one = play(1);
-        slip_is(&one, 1_000, true);
-        ghost_is(&one, 24_000, line(24_000));
+        does_what_it_should(&one);
         for block in [64, 127, 256, 512] {
             let other = play(block);
             let differs = measure::first_difference(&one.sound, &other.sound, 0.0);
@@ -427,17 +441,23 @@ fn by(rate: u32, script: &Script, block: usize) -> Recording {
     run(&mut Engine::new(rate), script, &Blocks::Same(block))
 }
 
+fn in_big_blocks(rate: u32, script: &Script) -> Recording {
+    by(rate, script, 512)
+}
+
 /// The row "Slip, hour": less than one number after an hour of loops, scratches, pauses, tempo moves and nudges. The card
 /// and the file are slow, so that the time is over soon.
 ///
-/// The normal run plays 10 minutes, and allows a sixth of a number. `DECK_MINUTES=60` plays the whole hour.
+/// The normal run plays 10 minutes, and allows a sixth of a number. `DECK_MINUTES=60` plays the whole hour. The reference
+/// is slow, and confirms the script with its first minute.
 #[test]
 fn an_hour_of_slip() {
     let minutes = std::env::var("DECK_MINUTES").ok().and_then(|minutes| minutes.parse().ok()).unwrap_or(10);
-    slip_for(minutes, minutes as f64 / 60.0);
+    slip_for(reference, 1, 1.0 / 60.0);
+    slip_for(in_big_blocks, minutes, minutes as f64 / 60.0);
 }
 
-fn slip_for(minutes: u64, limit: f64) {
+fn slip_for(play: Play, minutes: u64, limit: f64) {
     const SLOW: u32 = 8_000;
     let second = u64::from(SLOW);
     let piece = soft_low_notes(SLOW, 64 * CHUNK);
@@ -468,7 +488,7 @@ fn slip_for(minutes: u64, limit: f64) {
     slipped.presses.sort_by_key(|press| press.at);
     let both = together(&common, slipped);
     let [plain, acted] = std::thread::scope(|scope| {
-        let decks = [&common, &both].map(|script| scope.spawn(move || by(SLOW, script, 512)));
+        let decks = [&common, &both].map(|script| scope.spawn(move || play(SLOW, script)));
         decks.map(|deck| deck.join().expect("the deck plays to the end"))
     });
     let mut ghosts = 0;
@@ -494,6 +514,10 @@ fn slip_for(minutes: u64, limit: f64) {
 #[test]
 fn a_release_that_comes_late() {
     let (sound, track) = notes(100_000);
+    // The reference has no late reports. There, the hand lets go at the frame where the late release counts.
+    let there = reference(R, &slipping(track.clone(), 40_000).hand(20_000, 1, 0.0).release(30_000, 1, 0.0));
+    ghost_is(&there, 30_000, line(30_000));
+    is_the_file(&there.sound, 30_000 + SHORT, 40_000, &sound, 29_904 + SHORT);
     let mut deck = Engine::new(R);
     let script = slipping(track, 1);
     for press in script.presses {

@@ -5,6 +5,8 @@
 //! - It must give every old track back once. `run` checks that nothing is reserved or freed while it plays, and that the
 //!   deck keeps no other way to reach a track.
 //!
+//! No deck but the reference has played these scripts yet, so a first fault can be on either side.
+//!
 //! A script is skipped when the rules leave its answer open, or when it hangs on the last digit of a fraction. The test
 //! counts them.
 //!
@@ -84,7 +86,10 @@ fn random_plan(seed: u64) -> Plan {
         if begins == ends {
             hands.push(Hand { touch, at: ends, gone: 0.0, on: true });
         }
-        hands.push(Hand { touch, at: ends, gone: gone(ends), on: false });
+        // Sometimes the release is lost, and the next touch ends this one (rule 60).
+        if !dice.chance(8) {
+            hands.push(Hand { touch, at: ends, gone: gone(ends), on: false });
+        }
         at = ends + ms(if dice.chance(30) { dice.between(0.2, 15.0) } else { dice.between(20.0, 500.0) }).max(1);
     }
 
@@ -115,6 +120,11 @@ fn random_plan(seed: u64) -> Plan {
     }
     if old_loop || dice.chance(92) {
         presses.push(first(What::Play));
+    }
+    if !old_loop && dice.chance(8) {
+        // An action while the first start still rises.
+        let (what, at) = (dice.pick(&[What::Play, What::LoopBeats(1.0)]), dice.below(ms(2.0)));
+        presses.push(PressPlan { what, at, heard: at });
     }
     if old_loop {
         let size = dice.pick(&[1.0, 2.0, 4.0]);
@@ -179,9 +189,10 @@ fn random_plan(seed: u64) -> Plan {
         held = what == What::CueDown || (held && what != What::CueUp);
         presses.push(PressPlan { what, at, heard: at.saturating_sub(delay) });
         // Sometimes the owner is quick after a start or a return: inside its 2 ms, or before it came out of the speaker.
-        if matches!(what, What::Play | What::LoopExit) && dice.chance(25) {
+        // And sometimes inside the 10 ms of a move of the tempo.
+        if matches!(what, What::Play | What::LoopExit | What::Tempo(_)) && dice.chance(30) {
             let what = dice.pick(&[What::Play, What::Play, What::LoopBeats(0.5), What::LoopIn]);
-            let longest = dice.pick(&[2.0, 20.0]);
+            let longest = dice.pick(&[2.0, 8.0, 20.0]);
             let at = at + dice.below(ms(longest));
             presses.push(PressPlan { what, at, heard: at.saturating_sub(delay) });
         }
@@ -197,7 +208,10 @@ fn random_track(dice: &mut Dice, card: u32) -> TrackPlan {
     let frames = (dice.pick(&[0.8, 1.5, 5.0, 8.0]) * f64::from(rate)) as usize + 11;
     // Whole frames for each size down to a quarter.
     let gap = 4 * dice.pick(&[150, 200, 250]) * u64::from(rate) / 8_000;
-    let beats = (0..frames as u64 / gap).map(|beat| (beat * gap + 16) as f64).collect();
+    // Sometimes live drums: no two beats next to each other are the same length.
+    let drift = if dice.chance(35) { gap / 20 * 4 } else { 0 };
+    let place = |beat: u64| beat * gap + beat % 3 * drift + 16;
+    let beats = (0..frames as u64 / gap).map(|beat| place(beat) as f64).collect();
     TrackPlan { rate, frames, beats }
 }
 
@@ -352,11 +366,12 @@ fn the_scripts_reach_every_difficult_place() {
 }
 
 /// A deck with a mistake must be told apart from a right one by its state, its place or its ghost. The mistakes that one
-/// only hears are for `slip_kicks.rs`.
+/// only hears are for `slip_kicks.rs` and `slip_rules.rs`.
 #[test]
 fn every_planted_mistake_is_caught() {
     let mut missed = Vec::new();
-    for mistake in Mistake::ALL.into_iter().filter(|mistake| *mistake != Mistake::HardCut) {
+    let only_heard = [Mistake::HardCut, Mistake::TwoBlends];
+    for mistake in Mistake::ALL.into_iter().filter(|mistake| !only_heard.contains(mistake)) {
         let caught = (0..SCRIPTS).find(|seed| {
             let plan = random_plan(*seed);
             let script = script(&plan);
