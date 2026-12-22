@@ -37,6 +37,7 @@
 //! - **Rules 28 and 29, a new loop before the way back has begun, set with what was heard since the jump.** The loop is
 //!   where rule 29 puts it, on the lap of the Exit. But the way back is cancelled, so the lap that plays first goes on
 //!   from the old start to the new loop. It takes an Exit two laps late and both presses during one blend.
+//!   What was heard before still counts on the lap of the Exit.
 //! - **Rule 34, inside the loop.** From the start to the frame before the next lap. A deck that is paused before the start
 //!   follows the ordinary rule, also when the nearest beat is the end.
 //! - **Rule 32, the first frame of a blend.** The position that belongs to it already follows the blend, also in the
@@ -114,6 +115,7 @@ on_both_decks! {
     rule_29_what_a_kick_after_the_loop_loses,
     rule_29_a_way_back_begins_before_a_pause_at_the_same_frame,
     rule_29_a_new_loop_cancels_a_way_back_that_has_not_begun,
+    rule_28_what_was_heard_before_a_cancelled_way_back_counts_on_the_old_lap,
     rule_29_what_was_heard_since_the_jump_counts_on_the_lap_the_exit_goes_back_to,
     rule_29_what_was_heard_before_a_way_back_that_waits_counts_on_that_lap_too,
     rule_30_every_lap_begins_on_the_start_and_the_fraction_is_carried,
@@ -935,6 +937,18 @@ fn rule_29_a_new_loop_cancels_a_way_back_that_has_not_begun(make: Make) {
     plays_exactly(&played.sound, zero + 2000, &track, 10_000, 1600 - second);
     blends(&played.sound, zero + 3600 - second, second, &track, 11_600 - second, 11_100 - second as i64);
     plays_exactly(&played.sound, zero + 3600, &track, 11_100, 500 - second);
+}
+
+fn rule_28_what_was_heard_before_a_cancelled_way_back_counts_on_the_old_lap(make: Make) {
+    // As above, and then a pause. Lap 0 would be at 11,300 after 1300 frames. What was heard after the new loop was set
+    // counts on the lap that plays. That is lap 2 from `zero + 2000` on.
+    let (script, zero, at, _) = exit_two_laps_late(5000);
+    let script =
+        script.press_heard(at + 1, zero + 1100, Press::LoopIn).press_heard(at + 2, zero + 1600, Press::LoopOut);
+    for (heard, place) in [(900, 10_900.0), (1000, 11_000.0), (1300, 11_300.0), (1700, 11_200.0), (2300, 10_300.0)] {
+        let played = play(make, &script.clone().press_heard(zero + 2400, zero + heard, Press::Play));
+        stands(&played, zero + 2401, State::Paused, place);
+    }
 }
 
 fn rule_30_every_lap_begins_on_the_start_and_the_fraction_is_carried(make: Make) {
