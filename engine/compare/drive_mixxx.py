@@ -412,21 +412,24 @@ def main() -> None:
         log_lines: list[str] = []
         done_event = threading.Event()
         init_seen = threading.Event()
-        loaded_event = threading.Event()
+        audio_ready_event = threading.Event()
+        bpm_ready_event = threading.Event()
 
         def reader():
             assert mixxx_proc.stdout is not None
             for raw in mixxx_proc.stdout:
                 line = raw.rstrip()
                 log_lines.append(line)
-                if any(k in line for k in ("COMPARE_", "SoundDevice", "Track", "Analyser", "BPM", "Recording", "Error", "Warning")):
+                if any(k in line for k in ("COMPARE_", "SoundDevice", "Track", "Analyser", "Analyzer", "BPM", "Bpm", "Recording", "Error", "Warning")):
                     print("  [mixxx]", line, flush=True)
                 if "COMPARE_INIT" in line:
                     init_seen.set()
                 if "COMPARE_DONE" in line:
                     done_event.set()
-                if "AnalyserQueue" in line or "Successfully loaded track" in line or "BpmDetector" in line:
-                    loaded_event.set()
+                if "SoundDevicePortAudio::open()" in line:
+                    audio_ready_event.set()
+                if "AnalyzerBeats" in line or "Predominant BPM" in line:
+                    bpm_ready_event.set()
 
         t = threading.Thread(target=reader, daemon=True)
         t.start()
@@ -444,9 +447,10 @@ def main() -> None:
                 time.sleep(0.1)
         else:
             # Keyboard-driven mode (works with zero /dev/snd kernel modules).
-            # Dismiss any first-run modal dialog (e.g. "Choose music library directory") until only the main Mixxx deck remains.
+            # Dismiss any first-run modal dialog (e.g. "Choose music library directory") while waiting
+            # for Mixxx to open the audio device and analyze the track BPM.
             wid = None
-            deadline = time.monotonic() + 25.0
+            deadline = time.monotonic() + 30.0
             while time.monotonic() < deadline and mixxx_proc.poll() is None:
                 res = subprocess.run(
                     ["xdotool", "search", "--onlyvisible", "--pid", str(mixxx_proc.pid)],
@@ -455,8 +459,6 @@ def main() -> None:
                     capture_output=True,
                 )
                 wids = [w.strip() for w in res.stdout.splitlines() if w.strip()]
-                dialog_wid = None
-                main_wid = None
                 for w in wids:
                     name = subprocess.run(
                         ["xdotool", "getwindowname", w],
@@ -464,52 +466,27 @@ def main() -> None:
                         text=True,
                         capture_output=True,
                     ).stdout.strip()
-                    if "Choose" in name or "Directory" in name or "Preferences" in name or "Sound" in name or "First" in name:
-                        dialog_wid = (w, name)
-                    elif "Mixxx" in name:
-                        main_wid = w
-                if dialog_wid:
-                    dw, dname = dialog_wid
-                    print(f"Dismissing Mixxx dialog: id={dw} name={dname!r}", flush=True)
-                    subprocess.run(["xdotool", "windowactivate", "--sync", dw], env=env, check=False)
-                    time.sleep(0.2)
-                    # Press Alt+c (Choose) on the music directory dialog, else Escape.
-                    if "Choose" in dname or "Directory" in dname:
-                        send_key(dw, "alt+c", env)
-                        time.sleep(0.3)
-                        send_key(dw, "Escape", env)
-                    else:
-                        send_key(dw, "Escape", env)
-                    time.sleep(0.8)
-                    continue
-                if main_wid and len(wids) == 1:
-                    wid = main_wid
+                    if any(k in name for k in ("Choose", "Directory", "Preferences", "Sound", "First")):
+                        print(f"Dismissing Mixxx dialog: id={w} name={name!r}", flush=True)
+                        subprocess.run(["xdotool", "windowactivate", "--sync", w], env=env, check=False)
+                        time.sleep(0.2)
+                        send_key(w, "Escape", env)
+                        time.sleep(0.6)
+                    elif name == "Mixxx":
+                        wid = w
+                if audio_ready_event.is_set() and bpm_ready_event.is_set() and wid:
                     break
-                time.sleep(0.4)
+                time.sleep(0.3)
 
-            print(f"Mixxx main window id: {wid!r}, alive={mixxx_proc.poll() is None}", flush=True)
+            print(
+                f"Mixxx ready: main_wid={wid!r}, audio={audio_ready_event.is_set()}, "
+                f"bpm={bpm_ready_event.is_set()}, alive={mixxx_proc.poll() is None}",
+                flush=True,
+            )
+            time.sleep(1.5)
             if wid:
                 subprocess.run(["xdotool", "windowactivate", "--sync", wid], env=env, check=False)
                 subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env, check=False)
-
-            # Wait for track load + BPM analysis to finish.
-            loaded_event.wait(timeout=12.0)
-            time.sleep(4.0)
-
-            # Check once more for any late dialog (e.g. sound hardware warning) before playing.
-            res = subprocess.run(
-                ["xdotool", "search", "--onlyvisible", "--pid", str(mixxx_proc.pid)],
-                env=env,
-                text=True,
-                capture_output=True,
-            )
-            for w in [x.strip() for x in res.stdout.splitlines() if x.strip()]:
-                name = subprocess.run(["xdotool", "getwindowname", w], env=env, text=True, capture_output=True).stdout.strip()
-                if w != wid and name and name != "Mixxx":
-                    print(f"Dismissing late dialog: id={w} name={name!r}", flush=True)
-                    subprocess.run(["xdotool", "windowactivate", "--sync", w], env=env, check=False)
-                    send_key(w, "Escape", env)
-                    time.sleep(0.5)
 
             if args.shots:
                 take_screenshot(args.shots / "01_loaded.png", env)

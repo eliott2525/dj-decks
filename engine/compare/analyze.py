@@ -455,38 +455,51 @@ def find_jump_frame(
 
     jump_rec = rec_lo + best_idx
 
-    # Estimate blend span: frames around jump where residual against BOTH laps exceeds noise floor.
-    # Measure noise floor from clean margins of this window.
+    # Estimate blend span using mixing fraction alpha(t) = (rec - old) / (new - old)
+    # where |new - old| is clearly above the noise floor. A hard cut transitions in 0-1 frames.
     margin = min(441, len(err_old) // 6)
     floor_old = math.sqrt(sum(e * e for e in err_old[:margin]) / max(1, margin))
     floor_new = math.sqrt(sum(e * e for e in err_new[-margin:]) / max(1, margin))
-    thresh = max(floor_old, floor_new) * 4.0 + 1e-4
+    thresh = max(floor_old, floor_new) * 2.5 + 1e-4
 
-    # Measure last frame matching old lap cleanly and first frame matching new lap cleanly.
+    # Walk outward from best_idx while BOTH err_old > thresh AND err_new > thresh
+    # in a tight 0.5 ms window (22 frames).
+    half_w = 11
     blend_start = jump_rec
     for i in range(best_idx, -1, -1):
-        # Local 1 ms RMS of err_old
-        a = max(0, i - 22)
-        b = min(len(err_old), i + 22)
-        e = math.sqrt(sum(x * x for x in err_old[a:b]) / max(1, b - a))
-        if e < thresh:
+        a = max(0, i - half_w)
+        b = min(len(err_old), i + half_w)
+        eo = math.sqrt(sum(x * x for x in err_old[a:b]) / max(1, b - a))
+        en = math.sqrt(sum(x * x for x in err_new[a:b]) / max(1, b - a))
+        if eo <= thresh or en <= thresh:
             blend_start = rec_lo + i
             break
 
     blend_end = jump_rec
     for i in range(best_idx, len(err_new)):
-        a = max(0, i - 22)
-        b = min(len(err_new), i + 22)
-        e = math.sqrt(sum(x * x for x in err_new[a:b]) / max(1, b - a))
-        if e < thresh:
+        a = max(0, i - half_w)
+        b = min(len(err_new), i + half_w)
+        eo = math.sqrt(sum(x * x for x in err_old[a:b]) / max(1, b - a))
+        en = math.sqrt(sum(x * x for x in err_new[a:b]) / max(1, b - a))
+        if eo <= thresh or en <= thresh:
             blend_end = rec_lo + i
             break
+
+    # If the jump is a 0-sample hard cut, both sides drop below thresh within half_w frames.
+    blend_frames = max(0, blend_end - blend_start)
+    if blend_frames <= half_w * 2 + 2:
+        # Check exact 1-sample transition right at best_idx.
+        mixed = 0
+        for i in range(max(0, best_idx - half_w), min(len(err_old), best_idx + half_w)):
+            if err_old[i] > thresh and err_new[i] > thresh:
+                mixed += 1
+        blend_frames = mixed
 
     return {
         "jump_rec_frame": jump_rec,
         "blend_start_rec_frame": blend_start,
         "blend_end_rec_frame": blend_end,
-        "blend_frames": max(0, blend_end - blend_start),
+        "blend_frames": blend_frames,
         "loop_end_track_frame": jump_rec - old_offset,
         "loop_start_track_frame": jump_rec - new_offset,
     }
@@ -599,11 +612,12 @@ def analyze(
             }
         )
 
-    # Measure gain, stereo balance, and null residual on the first run (straight play or first lap).
-    first_run = refined_runs[0]
-    off0 = first_run["offset_int"]
-    clean_a = first_run["rec_start"] + int(0.15 * o_rate)
-    clean_b = min(first_run["rec_end"] - int(0.15 * o_rate), clean_a + int(1.5 * o_rate))
+    # Measure gain, stereo balance, and null residual on a clean steady interior run
+    # (prefer the middle run so any startup/cue transition is excluded).
+    probe_run = refined_runs[len(refined_runs) // 2] if len(refined_runs) >= 3 else refined_runs[0]
+    off0 = probe_run["offset_int"]
+    clean_a = probe_run["rec_start"] + int(0.15 * o_rate)
+    clean_b = min(probe_run["rec_end"] - int(0.15 * o_rate), clean_a + int(1.5 * o_rate))
     clean_a = max(clean_a, max(0, off0))
     clean_b = min(clean_b, min(len(rec_mono), len(orig_mono) + off0))
 
@@ -687,9 +701,19 @@ def analyze(
                 }
             )
 
+    # Filter out non-loop cue resets (negative start or far from steady lap length) for summary & clip export.
+    valid_jumps = [j for j in jumps if j["loop_start_track_frame"] >= 0]
+    steady_jumps = valid_jumps
+    if len(valid_jumps) >= 3:
+        sorted_lens = sorted(j["loop_length_frames"] for j in valid_jumps)
+        med_len = sorted_lens[len(sorted_lens) // 2]
+        cand = [j for j in valid_jumps if abs(j["loop_length_frames"] - med_len) <= max(200.0, 0.05 * med_len)]
+        if len(cand) >= 2:
+            steady_jumps = cand
+
     report = {
         "name": name,
-        "ok": len(jumps) >= 2,
+        "ok": len(steady_jumps) >= 2,
         "track_rate": o_rate,
         "recording_rate": r_rate,
         "rate_converted": rate_converted,
@@ -702,22 +726,22 @@ def analyze(
         "channels_swapped": channels_swapped,
         "straight_residual_db": residual_db,
         "runs_found": len(refined_runs),
-        "jumps_found": len(jumps),
-        "jumps": jumps,
+        "jumps_found": len(steady_jumps),
+        "jumps": steady_jumps,
     }
 
-    if jumps:
-        lengths = [j["loop_length_frames"] for j in jumps]
-        starts = [j["loop_start_track_frame"] for j in jumps]
-        ends = [j["loop_end_track_frame"] for j in jumps]
-        blends = [j["blend_ms"] for j in jumps]
+    if steady_jumps:
+        lengths = [j["loop_length_frames"] for j in steady_jumps]
+        starts = [j["loop_start_track_frame"] for j in steady_jumps]
+        ends = [j["loop_end_track_frame"] for j in steady_jumps]
+        blends = [j["blend_ms"] for j in steady_jumps]
         report["summary"] = {
             "mean_loop_start_frame": sum(starts) / len(starts),
             "mean_loop_end_frame": sum(ends) / len(ends),
             "mean_loop_length_frames": sum(lengths) / len(lengths),
             "loop_length_spread_frames": max(lengths) - min(lengths),
             "mean_blend_ms": sum(blends) / len(blends),
-            "max_hp_3khz_excess_db": max(j["hp_3khz_excess_db"] for j in jumps),
+            "max_hp_3khz_excess_db": max(j["hp_3khz_excess_db"] for j in steady_jumps),
         }
         if meta:
             report["summary"]["target_start_frame"] = meta["loop_start_frame"]
@@ -730,20 +754,23 @@ def analyze(
                 (report["summary"]["mean_loop_length_frames"] - meta["loop_length_frames"]) / o_rate * 1000.0
             )
 
-    # Export loudness-matched, phase-aligned clip starting right at the first lap jump
-    # so every engine's clip starts at the exact same beat and contains `clip_laps` full laps.
-    if out_clip and len(jumps) >= clip_laps:
-        # Start 1 beat before lap 2's jump so the listener hears the first jump quickly (~0.5 s in)
-        # and then hears `clip_laps` full laps aligned identically across engines.
-        start_rec = jumps[0]["jump_rec_frame"]
-        end_rec = jumps[min(len(jumps) - 1, clip_laps)]["jump_rec_frame"]
-        if len(jumps) == clip_laps:
-            # Estimate end of last lap by adding mean loop length.
-            mean_len = int(round(report["summary"]["mean_loop_length_frames"]))
-            end_rec = min(len(r_l_cmp), jumps[-1]["jump_rec_frame"] + mean_len)
+    # Export loudness-matched, phase-aligned clip starting right at the target loop start beat
+    # across `clip_laps` steady laps, so every engine starts on the exact same sample of beat 8.
+    if out_clip and len(steady_jumps) >= clip_laps:
+        mean_len = report["summary"]["mean_loop_length_frames"]
+        # Align clip start to target loop_start_frame if metadata is provided (compensates for
+        # small beat-grid offset like -4.6 ms so switching A/B/C/D stays sample-locked to the kick!).
+        j0 = steady_jumps[0]
+        rec_start = j0["jump_rec_frame"]
+        if meta:
+            grid_shift = int(round(meta["loop_start_frame"] - j0["loop_start_track_frame"]))
+            if abs(grid_shift) < int(0.050 * o_rate):
+                rec_start = max(0, rec_start + grid_shift)
+        total_clip_frames = int(round(clip_laps * (meta["loop_length_frames"] if meta else mean_len)))
+        end_rec = min(len(r_l_cmp), rec_start + total_clip_frames)
 
-        clip_l = r_l_cmp[start_rec:end_rec]
-        clip_r = r_r_cmp[start_rec:end_rec]
+        clip_l = r_l_cmp[rec_start:end_rec]
+        clip_r = r_r_cmp[rec_start:end_rec]
         cur_lufs = k_weighted_lufs(clip_l, clip_r, o_rate)
         scale = 10.0 ** ((target_rms_db - cur_lufs) / 20.0)
         # Check peak safety.

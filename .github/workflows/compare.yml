@@ -83,25 +83,22 @@ jobs:
             mesa-vulkan-drivers libgl1-mesa-dri xvfb openbox xdotool imagemagick \
             pulseaudio pulseaudio-utils libasound2-plugins python3-numpy ffmpeg
 
-      - name: Checkout OpenDeck at 38a68a0
-        run: |
-          git clone --filter=blob:none https://github.com/audiodestrukt/freedj-3000.git /tmp/opendeck
-          git -C /tmp/opendeck checkout 38a68a0
-
-      - name: Cache OpenDeck cargo build
+      - name: Cache OpenDeck binary
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            /tmp/opendeck/target
-          key: opendeck-38a68a0-${{ runner.os }}-v1
+          path: /tmp/opendeck-bin
+          key: opendeck-bin-38a68a0-${{ runner.os }}-v1
 
       - name: Build OpenDeck
         run: |
-          cd /tmp/opendeck
-          cargo build --release -p opendeck-app
+          if [ ! -x /tmp/opendeck-bin/opendeck ]; then
+            git clone --filter=blob:none https://github.com/audiodestrukt/freedj-3000.git /tmp/opendeck
+            git -C /tmp/opendeck checkout 38a68a0
+            cd /tmp/opendeck
+            cargo build --release -p opendeck-app
+            mkdir -p /tmp/opendeck-bin
+            cp target/release/opendeck /tmp/opendeck-bin/opendeck
+          fi
 
       - name: Generate test track
         run: |
@@ -112,7 +109,7 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" \
             python3 engine/compare/drive_opendeck.py \
-              --bin /tmp/opendeck/target/release/opendeck \
+              --bin /tmp/opendeck-bin/opendeck \
               --track out/opendeck/track.wav \
               --meta out/opendeck/track.json \
               --out out/opendeck/recording.wav \
