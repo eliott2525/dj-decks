@@ -26,6 +26,7 @@ use deck_core::{Deck, Frame, HEARD_MAX, Loaded, Press, Stamped, State, Status, f
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Capacity of the press queue from window to audio thread.
 const PRESS_QUEUE_CAP: usize = 256;
@@ -98,6 +99,8 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
     let (late_tx, late_rx) = RingBuffer::new(LATE_EVENT_CAP);
     let latest_slot = Arc::new(LatestSlot::new(initial_latest));
     let history_ring = Arc::new(HistoryRing::new());
+    // Not a number until the window sets it, so the deck keeps what it has.
+    let loop_blend = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
 
     let remote = Remote {
         press_tx,
@@ -106,6 +109,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         pending: VecDeque::new(),
         latest_slot: Arc::clone(&latest_slot),
         history_ring: Arc::clone(&history_ring),
+        loop_blend: Arc::clone(&loop_blend),
         last_latest_seq: 0,
         last_history_id: 0,
         latest: initial_latest,
@@ -120,6 +124,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         late_tx,
         latest_slot,
         history_ring,
+        loop_blend,
         clock_model: ClockModel::new(rate),
         delay_tracker: DelayTracker::new(rate),
         held: None,
@@ -148,6 +153,8 @@ pub struct Player<D> {
     late_tx: Producer<LateEvent>,
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
+    /// The bits of an `f64`, in milliseconds.
+    loop_blend: Arc<AtomicU64>,
     clock_model: ClockModel,
     delay_tracker: DelayTracker,
     held: Option<HeldPress>,
@@ -173,6 +180,7 @@ pub struct Remote {
     pending: VecDeque<TimedPress>,
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
+    loop_blend: Arc<AtomicU64>,
     last_latest_seq: u64,
     last_history_id: u64,
     latest: LatestData,
@@ -229,6 +237,7 @@ impl<D: Deck> Player<D> {
     pub fn fill(&mut self, out: &mut [Frame], leaves: Option<Nanos>, clock: impl Fn() -> Nanos) {
         let start = clock();
         self.drain_returns();
+        self.deck.set_loop_blend(f64::from_bits(self.loop_blend.load(Ordering::Relaxed)));
 
         if out.is_empty() {
             if self.clock_model.is_initialized() {
@@ -490,6 +499,12 @@ impl Remote {
         } else {
             self.pending.push_back(item);
         }
+    }
+
+    /// How long the blend at the jump of a loop lasts at most, as in [`Deck::set_loop_blend`]. It counts from the next
+    /// block. When it is set twice before that, only the last one counts.
+    pub fn set_loop_blend(&self, ms: f64) {
+        self.loop_blend.store(ms.to_bits(), Ordering::Relaxed);
     }
 
     /// The newest report, for what is heard at the moment `now`. Also sends the presses that wait and frees the tracks

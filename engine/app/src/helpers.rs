@@ -645,6 +645,11 @@ impl<P: Copy + Eq> DeckInput<P> {
         self.keys.tempo_tenths()
     }
 
+    /// See [`Buttons::loop_blend`].
+    pub fn loop_blend(&self) -> u32 {
+        self.keys.loop_blend()
+    }
+
     /// Processes a physical keyboard event immediately. Returns `(consumed, Option<Press>)`.
     pub fn handle_key(
         &mut self,
@@ -791,6 +796,10 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
 
     pub fn reset_tempo(&mut self) -> Press {
         self.buttons.reset_tempo()
+    }
+
+    pub fn loop_blend(&self) -> u32 {
+        self.buttons.loop_blend()
     }
 
     /// Processes a physical key event without OS repeat metadata (equivalent to `is_repeat = false`).

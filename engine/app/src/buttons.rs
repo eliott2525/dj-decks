@@ -43,6 +43,8 @@ pub enum Key {
     TempoUpBig,
     /// Tempo down by 1.0% (Shift + Down).
     TempoDownBig,
+    /// The next length of the blend at the jump of a loop.
+    B,
 }
 
 impl Key {
@@ -51,6 +53,9 @@ impl Key {
         matches!(self, Key::TempoUp | Key::TempoDown | Key::TempoUpBig | Key::TempoDownBig)
     }
 }
+
+/// The lengths that B goes round, in milliseconds. The first is the one of a new deck.
+pub const LOOP_BLENDS: [u32; 5] = [40, 20, 15, 10, 5];
 
 /// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from `report.status.looping`.
 ///
@@ -80,6 +85,9 @@ pub struct Buttons {
     o_down: bool,
     k_down: bool,
     r_down: bool,
+    b_down: bool,
+    /// The place in [`LOOP_BLENDS`].
+    blend: usize,
     quantize: bool,
     key_lock: bool,
     tempo_tenths: i32,
@@ -156,6 +164,14 @@ impl Buttons {
             Key::TempoDown => Some(self.step_tempo(-TEMPO_STEP_SMALL)),
             Key::TempoUpBig => Some(self.step_tempo(TEMPO_STEP_BIG)),
             Key::TempoDownBig => Some(self.step_tempo(-TEMPO_STEP_BIG)),
+            // Not a press for the deck: the window reads [`Buttons::loop_blend`].
+            Key::B => {
+                if !self.b_down {
+                    self.b_down = true;
+                    self.blend = (self.blend + 1) % LOOP_BLENDS.len();
+                }
+                None
+            }
         }
     }
 
@@ -221,6 +237,10 @@ impl Buttons {
                 None
             }
             Key::TempoUp | Key::TempoDown | Key::TempoUpBig | Key::TempoDownBig => None,
+            Key::B => {
+                self.b_down = false;
+                None
+            }
         }
     }
 
@@ -233,12 +253,18 @@ impl Buttons {
         self.o_down = false;
         self.k_down = false;
         self.r_down = false;
+        self.b_down = false;
         if self.c_down {
             self.c_down = false;
             Some(Press::CueUp)
         } else {
             None
         }
+    }
+
+    /// How long the blend at the jump of a loop lasts at most, in milliseconds.
+    pub fn loop_blend(&self) -> u32 {
+        LOOP_BLENDS[self.blend]
     }
 
     /// Whether quantize is on.
@@ -333,6 +359,25 @@ mod tests {
         assert!(b.quantize());
         assert!(matches!(b.down(Key::Space), Some(Press::Play)));
         assert!(matches!(b.down(Key::C), Some(Press::CueDown)));
+    }
+
+    #[test]
+    fn b_goes_round_the_lengths_and_presses_nothing() {
+        let mut b = Buttons::new();
+        assert_eq!(f64::from(b.loop_blend()), deck_core::LOOP_MS);
+        for want in [20, 15, 10, 5, 40] {
+            assert!(b.down(Key::B).is_none());
+            assert_eq!(b.loop_blend(), want);
+            // A computer repeats a key that is held.
+            assert!(b.down(Key::B).is_none());
+            assert_eq!(b.loop_blend(), want);
+            assert!(b.up(Key::B).is_none());
+        }
+        b.down(Key::B);
+        assert!(b.focus_lost().is_none());
+        assert_eq!(b.loop_blend(), 20);
+        b.down(Key::B);
+        assert_eq!(b.loop_blend(), 15);
     }
 
     #[test]

@@ -11,8 +11,8 @@ use crate::place::{Line, Playhead, fall_before_underrun_speed, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
 use crate::sinc::{SincScratch, SincTable};
 use crate::{
-    Deck, Frame, HEARD_MAX, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loaded, Loop, MAX_FRAMES, MakeStretch, Press, ROOM,
-    SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, rise,
+    Deck, Frame, HEARD_MAX, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, MAX_FRAMES,
+    MakeStretch, Press, ROOM, SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, rise,
 };
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
@@ -108,6 +108,8 @@ pub struct Engine {
     mark: Option<Mark>,
     looping: Option<Loop>,
     loop_seq: u32,
+    /// Longest blend at a jump, in milliseconds (rule 31).
+    loop_ms: f64,
     missing: u64,
 
     playback: Playback,
@@ -182,6 +184,7 @@ impl Engine {
             mark: None,
             looping: None,
             loop_seq: 0,
+            loop_ms: LOOP_MS,
             missing: 0,
             playback: Playback::None,
             voice: VoiceMode::Direct,
@@ -284,7 +287,7 @@ impl Engine {
         }
         if let (Some(slot), Some(pool)) = (free, &mut self.stretch_pool) {
             if let Some(s) = pool.slots.get_mut(slot) {
-                s.start_session(since, self.key_lock_ready_frames, looping, base_behind);
+                s.start_session(since, self.key_lock_ready_frames, looping, base_behind, self.loop_ms);
             }
             self.preparing = Some(slot);
         }
@@ -476,7 +479,7 @@ impl Engine {
     ) {
         if let Some(lp) = self.looping {
             let new_base = head.future_base_behind();
-            let b_full = blend_frames(lp, file_rate, self.rate);
+            let b_full = blend_frames(self.loop_ms, lp, file_rate, self.rate);
             let target_1 = lp.start.saturating_add(lp.behind(1)) as f64;
             let m_blend_1 =
                 first_mat_for_straight(target_1, new_base, file_rate, self.rate).saturating_sub(b_full as i64);
@@ -510,7 +513,7 @@ impl Engine {
                         || late_for_head
                         || s.session.last_center.saturating_add(s.reach as i64) > m_blend_1);
                 if stale {
-                    s.start_session(self.frame, self.key_lock_ready_frames, Some(lp), new_base);
+                    s.start_session(self.frame, self.key_lock_ready_frames, Some(lp), new_base, self.loop_ms);
                 } else {
                     s.session.looping = Some(lp);
                     s.session.base_behind = new_base;
@@ -526,7 +529,7 @@ impl Engine {
         }
         let new_base = head.target_behind();
         let old_m_blend = old_loop.map_or(i64::MIN, |olp| {
-            let b_old = blend_frames(olp, file_rate, self.rate) as i64;
+            let b_old = blend_frames(self.loop_ms, olp, file_rate, self.rate) as i64;
             let target_1 = olp.start.saturating_add(olp.behind(1)) as f64;
             first_mat_for_straight(target_1, old_base_behind, file_rate, self.rate).saturating_sub(b_old)
         });
@@ -556,7 +559,7 @@ impl Engine {
                 && (s.session.base_behind != new_base
                     || s.session.last_center.saturating_add(s.reach as i64) > old_m_blend);
             if stale {
-                s.start_session(self.frame, self.key_lock_ready_frames, None, new_base);
+                s.start_session(self.frame, self.key_lock_ready_frames, None, new_base, self.loop_ms);
             } else {
                 s.session.looping = None;
                 s.session.base_behind = new_base;
@@ -1106,15 +1109,14 @@ impl Engine {
             if self.looping.is_none()
                 && let Some(s) = self.preparing.and_then(|slot| pool.slots.get_mut(slot))
             {
-                s.start_session(self.frame, self.key_lock_ready_frames, None, head.base_behind);
+                s.start_session(self.frame, self.key_lock_ready_frames, None, head.base_behind, self.loop_ms);
             }
             return;
         };
-        let joined = self.looping.is_some()
-            && pool
-                .slots
-                .get(slot)
-                .is_some_and(|s| s.session.looping == self.looping && s.session.base_behind == head.base_behind);
+        let joined = pool.slots.get(slot).is_some_and(|s| {
+            // The blend has another length when the setting changed after the machine had read the jump.
+            s.has_loop(self.looping, head.base_behind) && s.session.blend_ms_of(head.target_lap()) == self.loop_ms
+        });
         if joined {
             return;
         }
@@ -1153,7 +1155,7 @@ impl Engine {
         if self.stretch_pool.is_none() {
             return;
         }
-        let b_full = blend_frames(lp, file_rate, self.rate);
+        let b_full = blend_frames(self.loop_ms, lp, file_rate, self.rate);
         let b_mat = b_full as i64;
         let target_1 = lp.start.saturating_add(lp.behind(1)) as f64;
         let m_blend_1 = first_mat_for_straight(target_1, head.base_behind, file_rate, self.rate).saturating_sub(b_mat);
@@ -1184,11 +1186,44 @@ impl Engine {
             if s.session.grains_done > 0
                 && (late_for_head || s.session.last_center.saturating_add(s.reach as i64) > m_blend_1)
             {
-                s.start_session(self.frame, self.key_lock_ready_frames, Some(lp), head.base_behind);
+                s.start_session(self.frame, self.key_lock_ready_frames, Some(lp), head.base_behind, self.loop_ms);
             } else {
                 s.session.looping = Some(lp);
                 s.session.base_behind = head.base_behind;
                 s.invalidate_from(m_blend_1);
+            }
+        }
+    }
+
+    /// Tells the grain machines about a new length of the blend. A blend that has begun keeps its length (rule 31). A
+    /// machine that has already read the next jump goes on as it is, and `follow_jump` takes over when the jump begins.
+    fn on_loop_blend_key_lock(&mut self) {
+        let Playback::Sounding { head, underrun_fall: None, .. } = self.playback else {
+            return;
+        };
+        let (Some(lp), Some(loaded), Some(pool)) = (self.looping, &self.track, &mut self.stretch_pool) else {
+            return;
+        };
+        let file_rate = loaded.track.rate();
+        let base = head.future_base_behind();
+        let begun = if base == head.base_behind { head.target_lap() } else { 0 };
+        let next = lp.start.saturating_add(lp.behind(begun.saturating_add(1))) as f64;
+        let jump = first_mat_for_straight(next, base, file_rate, self.rate);
+        for (slot, heard) in [(self.voice.main_slot(), true), (self.preparing, false)] {
+            let Some(s) = slot.and_then(|slot| pool.slots.get_mut(slot)) else {
+                continue;
+            };
+            if !s.has_loop(self.looping, base) {
+                continue;
+            }
+            // From here on the material of the next jump is another one.
+            let [old, new] = [s.session.blend_ms_of(begun.saturating_add(1)), self.loop_ms]
+                .map(|ms| blend_frames(ms, lp, file_rate, self.rate));
+            let from_mat = if old == new { i64::MAX } else { jump.saturating_sub(old.max(new) as i64) };
+            if !s.has_read(from_mat) {
+                s.set_blend(self.loop_ms, begun, from_mat);
+            } else if !heard {
+                s.start_session(self.frame, self.key_lock_ready_frames, self.looping, base, self.loop_ms);
             }
         }
     }
@@ -1266,7 +1301,7 @@ impl Engine {
         let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) else {
             return;
         };
-        let b_len = blend_frames(lp, file_rate, self.rate);
+        let b_len = blend_frames(self.loop_ms, lp, file_rate, self.rate);
         let start_frames = self.start_frames;
         let card_rate = self.rate;
         let now = self.frame;
@@ -1306,7 +1341,7 @@ impl Engine {
                     jumped = true;
                 } else {
                     let target_behind = head.base_behind.saturating_add(lp.behind(heard_lap));
-                    let pe = PendingExit { target_behind, blend_len: if silent_hole { 0 } else { b_len } };
+                    let pe = PendingExit { target_behind, blend_len: if silent_hole { 0 } else { b_len }, left: lp };
                     if head.blend.is_some() {
                         head.pending_exit = Some(pe);
                     } else {
@@ -1387,7 +1422,7 @@ impl Engine {
             file_rate,
             self.rate,
         )
-        .saturating_sub(blend_frames(lp, file_rate, self.rate) as i64);
+        .saturating_sub(blend_frames(self.loop_ms, lp, file_rate, self.rate) as i64);
         let new_base = head.target_behind();
         let mut reentered = false;
         if let Some(slot) = self.voice.main_slot()
@@ -1407,7 +1442,7 @@ impl Engine {
             && let Some(s) = self.stretch_pool.as_mut().and_then(|p| p.slots.get_mut(prep_slot))
         {
             if s.session.grains_done > 0 && s.session.last_center.saturating_add(s.reach as i64) > m_cancelled {
-                s.start_session(self.frame, self.key_lock_ready_frames, None, new_base);
+                s.start_session(self.frame, self.key_lock_ready_frames, None, new_base, self.loop_ms);
             } else {
                 s.session.looping = None;
                 s.session.base_behind = new_base;
@@ -1760,7 +1795,7 @@ impl Engine {
             let next_lap = head.lap.saturating_add(1);
             let target_pos = (lp.start.saturating_add(lp.behind(next_lap))) as f64;
             let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
-            let b_full = blend_frames(lp, file_rate, self.rate);
+            let b_full = blend_frames(self.loop_ms, lp, file_rate, self.rate);
             let trigger = j.saturating_sub(b_full as u64);
             if now >= trigger {
                 let straight_now = head.straight_place_at(now, self.start_frames, file_rate, self.rate);
@@ -2599,13 +2634,32 @@ impl Deck for Engine {
             self.begin_start(pos, snap);
         }
     }
+
+    fn set_loop_blend(&mut self, ms: f64) {
+        if ms.is_nan() {
+            return;
+        }
+        let ms = ms.clamp(LOOP_SHORT_MS, LOOP_MS);
+        // The program for the Mac says it before each block.
+        if ms == self.loop_ms {
+            return;
+        }
+        self.loop_ms = ms;
+        let file_rate = self.track.as_ref().map_or(self.rate, |loaded| loaded.track.rate());
+        if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback
+            && let Some(back) = &mut head.pending_exit
+        {
+            back.blend_len = blend_frames(self.loop_ms, back.left, file_rate, self.rate);
+        }
+        self.on_loop_blend_key_lock();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sinc::track_pos;
-    use crate::{Beats, LOOP_MS, LOOP_SHORT_MS, Track, blend_at};
+    use crate::{Beats, Track, blend_at};
     use std::sync::Arc;
 
     fn loaded_frames(rate: u32, frames: &[Frame], beats: Beats) -> Loaded {
@@ -4274,7 +4328,7 @@ mod tests {
         let data = vec![[0.5, -0.5]; track_len];
         // Include two beats strictly before track end so LoopIn quantizes to 4000 (rule 18) and LoopOut to 12_000.
         let beats = Beats::new([2000.0, 4000.0, 12_000.0]);
-        let b_len = blend_frames(Loop { start: 4000, length: 8000.0 }, rate, rate);
+        let b_len = blend_frames(LOOP_MS, Loop { start: 4000, length: 8000.0 }, rate, rate);
         // At +8% from frame 0, straight place reaches 12_000 at `s + ceil(12_000 / 1.08) = 96 + 11_112 = 11_208`.
         let jump = s + (12_000.0 / 1.08_f64).ceil() as u64;
 

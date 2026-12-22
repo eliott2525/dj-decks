@@ -54,11 +54,13 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | An Exit during the blend turns back at once, and doesn't wait for its end | Pressed 40 ms before the beat, the old way made the kick on that beat 15 dB softer. DJs press right on the beat, so this happens often |
 | 2026-12-22 | With Quantize on, a loop that has no room for a whole beat before the end of the track isn't made | It would be shorter than a beat, so the deck would leave the beat of the other one |
 | 2026-12-22 | With key lock, an Exit during the blend of a jump keeps the grain machine that already plays the lap to go back to | A new natural sound would also be right, but it means two more blends between ways of reading, and here none is needed |
+| 2026-12-22 | 40 ms is no longer final. The length of the blend becomes a setting, and the owner chooses it by ear between 5 and 40 ms | In a blind test on a track of 124 BPM, the owner gave the 10 ms of the drawing 5 out of 5, no jump 4 and our 40 ms 2. 40 ms is a third of a sixteenth note there, and it blurs the rhythm. Our score had said the opposite, so it no longer decides |
 
 ## Still open
 
 | Question | Decided in chapter |
 |---|---|
+| How long is the blend at the jump of a loop? | 2, by ear |
 | Which light beat finder runs on the player? | 3 |
 | Which screen, and what size? | 4 and 5 |
 | Which sound card? | 5 |

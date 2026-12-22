@@ -23,9 +23,9 @@
 //!   such files of less than 2000 frames. There a right filter can give many answers.
 //!
 //! A script is skipped when its answer hangs on the last digit of a fraction, such as a pause exactly between two track
-//! frames, on a stop or a jump just before the decoded part runs out, or on a place where the rules can be read in two
-//! ways (see `loop_rules.rs`). Such a script must still give a sound without bad values, a possible status and the same
-//! result at every block size. The test counts them, and stops when they are more than one in eight.
+//! frames, or when a press leaves less room than its fall needs before the decoded part runs out (rule 24). Such a script
+//! must still give a sound without bad values, a possible status and the same result at every block size. The test counts
+//! them, and stops when they are more than one in eight.
 //!
 //! When a script fails, the test makes it shorter as long as it still fails, and prints the number and what is left.
 //!
@@ -139,6 +139,19 @@ enum Guess {
     },
 }
 
+/// The first track of a script, when it is made for one difficult place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum First {
+    Usual,
+    /// It starts with one [`CHUNK`] ready, and has long beats.
+    PastDecoded,
+    /// It has `frames` frames, and `last` is its last beat with a beat's room after it, or nearly.
+    AtTheEnd {
+        frames: usize,
+        last: f64,
+    },
+}
+
 fn random_plan(seed: u64, family: Family) -> Plan {
     let mut dice = Dice(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) ^ family as u64);
     let rate = match family {
@@ -155,20 +168,33 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     let mut held = false;
     let mut guess = Guess::Nothing;
     let mut sounds = false;
-    let mut past_decoded = false;
+    let mut first = First::Usual;
     if !dice.chance(5) {
         presses.push(PressPlan { what: What::Load(0), at, heard: at });
         loads = 1;
         // Only with quantize, the end of a loop can be past what is decoded: here by less than a beat of the first track.
-        past_decoded = family == Family::Growing && dice.chance(25);
-        if past_decoded {
+        if family == Family::Growing && dice.chance(25) {
+            first = First::PastDecoded;
             let decoded = at + CHUNK as u64;
             let start = at + dice.below(12_000);
             let end = decoded - 1500 + dice.below(1200);
-            let first = [(What::Quantize(true), at), (What::Play, at), (What::LoopIn, start), (What::LoopOut, end)];
-            presses.extend(first.map(|(what, at)| PressPlan { what, at, heard: at }));
+            let set = [(What::Quantize(true), at), (What::Play, at), (What::LoopIn, start), (What::LoopOut, end)];
+            presses.extend(set.map(|(what, at)| PressPlan { what, at, heard: at }));
             at = end;
             guess = Guess::On { jump: decoded + 1300, length: LONG_BEAT as u64 };
+            sounds = true;
+        }
+        // A loop from the last beat, that ends with the track, up to one frame after it, or too far.
+        if family == Family::Same && dice.chance(10) {
+            let frames = dice.pick(&[2000, 9000]);
+            let last = frames as f64 - LAST_BEAT + dice.pick(&[0.0, 0.25, 0.5, 1.0, 1.25, 2.0, 300.0]);
+            first = First::AtTheEnd { frames, last };
+            let start = at + ms(2) + last as u64 + dice.below(500);
+            let end = start + dice.below(500);
+            let set = [(What::Quantize(true), at), (What::Play, at), (What::LoopIn, start), (What::LoopOut, end)];
+            presses.extend(set.map(|(what, at)| PressPlan { what, at, heard: at }));
+            guess = Guess::On { jump: at + ms(2) + frames as u64, length: LAST_BEAT as u64 };
+            at = end;
             sounds = true;
         }
     }
@@ -282,8 +308,9 @@ fn random_plan(seed: u64, family: Family) -> Plan {
     }
 
     let end = at + ms(30) + 1100 + dice.below(longest);
-    let tracks =
-        (0..loads.max(1)).map(|i| random_track(&mut dice, family, rate, end, past_decoded && i == 0)).collect();
+    let tracks = (0..loads.max(1))
+        .map(|i| random_track(&mut dice, family, rate, end, if i == 0 { first } else { First::Usual }))
+        .collect();
     let mut rates = Vec::new();
     if family == Family::Rates || dice.chance(10) {
         for _ in 0..dice.below(4) {
@@ -300,11 +327,14 @@ fn random_plan(seed: u64, family: Family) -> Plan {
 /// The length of a long beat, in track frames. The fourth one is a little after the first [`CHUNK`].
 const LONG_BEAT: f64 = 5800.2371;
 
-/// With `past_decoded`, the track starts with one [`CHUNK`] ready, and has long beats.
-fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64, past_decoded: bool) -> TrackPlan {
+/// The length of a beat at the end of a track, in track frames. At least 10 ms at every rate.
+const LAST_BEAT: f64 = 1400.25;
+
+fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64, first: First) -> TrackPlan {
     let rate = if family == Family::Rates { dice.pick(&[44_100, 48_000, 96_000]) } else { card };
     let mut grows = None;
     let frames = match family {
+        _ if let First::AtTheEnd { frames, .. } = first => frames,
         Family::Same if dice.chance(30) => dice.pick(&[0, 1, 2, 20, 88, 89, 441, 500]),
         Family::Same => dice.pick(&[2000, 9000, 20_000, 60_000]),
         // No round numbers, or many tracks would end exactly on an output frame.
@@ -313,7 +343,7 @@ fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64, past_decod
         Family::Growing => {
             let mut frames = dice.pick(&[0, 300, 3000, CHUNK, CHUNK + 1, 25_000, 2 * CHUNK, 60_000]);
             let mut steps = vec![(0, dice.pick(&[0, 0, CHUNK, CHUNK, 2 * CHUNK]))];
-            if past_decoded {
+            if first == First::PastDecoded {
                 (frames, steps[0].1) = (frames.max(CHUNK + 1), CHUNK);
             }
             let mut at = 0_u64;
@@ -332,7 +362,11 @@ fn random_track(dice: &mut Dice, family: Family, card: u32, end: u64, past_decod
         }
     };
     let beats = match dice.below(5) {
-        _ if past_decoded => (0..12).map(|i| 210.3 + f64::from(i) * LONG_BEAT).collect(),
+        _ if first == First::PastDecoded => (0..12).map(|i| 210.3 + f64::from(i) * LONG_BEAT).collect(),
+        // The ones after the end of the track don't count.
+        _ if let First::AtTheEnd { last, .. } = first => {
+            (-2..3).map(|i| last + f64::from(i) * LAST_BEAT).filter(|beat| *beat >= 0.0).collect()
+        }
         0 => Vec::new(),
         1 => vec![dice.below(3000) as f64],
         2 => (0..90).map(|i| 210.3 + f64::from(i) * 700.2371).collect(),
@@ -470,7 +504,7 @@ fn check_alone(plan: &Plan, played: &Played) -> Result<(), String> {
         }
         if !plan.growing()
             && let (Some(on), Some(len)) = (status.looping, len)
-            && (on.end() > len as f64 + 1e-6 || on.length <= 0.0 || status.mark.is_some())
+            && (on.end() > len as f64 + 1.0 + 1e-6 || on.length <= 0.0 || status.mark.is_some())
         {
             return Err(format!("a loop that can't be: {status:?}"));
         }
@@ -815,7 +849,7 @@ fn no_random_script_clicks(make: Make) {
                 }
             }
         }
-        // The rules don't say yet what to do when a press needs sound that isn't decoded.
+        // A press that leaves less room than its fall needs may click (rule 24).
         let mut right = Reference::new(plan.rate);
         play(&mut right, &plan, &Blocks::Same(256));
         if plan.growing() && right.unsure().is_some() {
@@ -958,12 +992,13 @@ fn random_scripts_find_each_mistake_with_loops_and_make_it_short() {
     fn deck(rate: u32, mistake: Planted) -> Box<dyn Deck> {
         Box::new(Reference::with(rate, mistake))
     }
-    let decks: [(Planted, Make); 9] = [
+    let decks: [(Planted, Make); 10] = [
         (Planted::OneEarly, |rate| deck(rate, Planted::OneEarly)),
         (Planted::Drift, |rate| deck(rate, Planted::Drift)),
         (Planted::LateOnStart, |rate| deck(rate, Planted::LateOnStart)),
         (Planted::ExitJumps, |rate| deck(rate, Planted::ExitJumps)),
         (Planted::ExitStays, |rate| deck(rate, Planted::ExitStays)),
+        (Planted::ExitWaits, |rate| deck(rate, Planted::ExitWaits)),
         (Planted::BlendAfter, |rate| deck(rate, Planted::BlendAfter)),
         (Planted::NeverShort, |rate| deck(rate, Planted::NeverShort)),
         (Planted::LoadKeepsLoop, |rate| deck(rate, Planted::LoadKeepsLoop)),
