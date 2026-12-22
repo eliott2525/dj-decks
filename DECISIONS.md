@@ -71,6 +71,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | Held pads count 10% in [the exam for key lock](engine/notes/03-key-lock-measures.md#the-second-exam) | A repair for kicks put long chords out of tune, and the exam didn't ask about them. Close drums, notes under drums, rolls and voice gave the points |
 | 2026-12-22 | A repair of our key lock must keep every limit for held pads that the machine keeps today, whatever its total is | The repair that bent long chords still had a better total than the machine without it |
 | 2026-12-22 | Our key lock lets a kick in a very dense mix be a bit soft, and keeps basses and chords in tune | The repair for such kicks took a held bass for a kick, and put it up to 71 cents out of tune. Two better detectors were tried, and each one bent other notes. [The numbers](engine/notes/03-key-lock-measures.md#with-held-pads-and-without-the-kick-repair) |
+| 2026-12-22 | We build and test the Mac app only on Apple Silicon | Building a second copy for Intel took time on every release and we only need the Apple Silicon version |
 
 ## Still open
 
