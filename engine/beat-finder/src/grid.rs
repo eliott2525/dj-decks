@@ -8,7 +8,7 @@ const RISE: usize = 8;
 /// has two loud moments, 12.5 ms apart.
 const HOLD: usize = 14;
 /// A drum starts where its rise has done this part of its way.
-const START: f32 = 0.15;
+const START: f32 = 0.1;
 
 /// Where drums start, and how strongly.
 pub struct Starts {
@@ -118,20 +118,6 @@ impl Drums {
     pub fn places(&self, gap: f64) -> Vec<f64> {
         self.main.places(gap)
     }
-
-    pub fn profile_text(&self, line: Line, steps: usize) -> String {
-        let mut text = String::new();
-        for s in [&self.main, &self.high] {
-            let count = ((steps as f64 - 40.0 - line.first) / line.gap) as usize;
-            let row: Vec<f32> = (-30..=20)
-                .map(|j| middle((1..count).map(|n| s.held_at(line.at(n) + f64::from(j))).collect()))
-                .collect();
-            let top = row.iter().fold(1e-9_f32, |a, b| a.max(*b));
-            let row: Vec<String> = row.iter().map(|x| format!("{:.0}", 100.0 * x / top)).collect();
-            text += &format!("\n   {} [0] {}", row[..30].join(" "), row[30..].join(" "));
-        }
-        text
-    }
 }
 
 fn middle(mut list: Vec<f32>) -> f32 {
@@ -193,6 +179,8 @@ pub struct Fit {
 const REACH: [f64; 2] = [25.0, 12.0];
 /// A drum this close to the line is on it.
 const ON: f64 = 4.0;
+/// The part of all drums that would be on the line if they came at any time.
+const CHANCE: f64 = ON / REACH[0];
 
 impl Fit {
     /// Moves a grid with about this gap and this first beat until as many drums as possible are on it.
@@ -224,11 +212,24 @@ impl Fit {
         Some(Fit { line, full, score: full.sqrt() * share / 2.0, on, near })
     }
 
-    /// The part of all clear drums that is on the line, for each of `parts` equal pieces of the track.
-    pub fn shares(&self, parts: usize, on: f64) -> Vec<f64> {
-        let piece = self.near.len().div_ceil(parts).max(1);
-        let on = |(n, hit): &&(usize, Hit)| (hit.at - self.line.at(*n)).abs() <= on;
-        self.near.chunks(piece).map(|c| c.iter().filter(on).count() as f64 / c.len() as f64).collect()
+    /// How far the number of drums on the line is above what chance gives, in standard deviations.
+    pub fn sharp(&self) -> f64 {
+        let (on, near) = (self.on.len() as f64, self.near.len().max(1) as f64);
+        (on / near - CHANCE) * (near / (CHANCE * (1.0 - CHANCE))).sqrt()
+    }
+
+    /// Cuts the drums into 8 equal parts, and counts the parts that fit the line much worse than the best four.
+    pub fn weak_parts(&self) -> usize {
+        let on = |(n, hit): &&(usize, Hit)| (hit.at - self.line.at(*n)).abs() <= ON;
+        let piece = self.near.len().div_ceil(8).max(1);
+        let mut above: Vec<f64> = self
+            .near
+            .chunks(piece)
+            .map(|part| part.iter().filter(on).count() as f64 / part.len() as f64 - CHANCE)
+            .collect();
+        above.sort_by(|a, b| b.total_cmp(a));
+        let best = above.iter().take(4).sum::<f64>() / 4.0;
+        above.iter().filter(|x| **x < 0.35 * best).count()
     }
 
     /// Whether this is another grid, and not the same one found a second time.

@@ -17,14 +17,11 @@ fn main() {
         let Ok(decoding) = deck_decode::open(&file) else { continue };
         let (track, _) = decoding.wait();
         let start = Instant::now();
-        let (found, text) = beat_finder::look(&track);
+        let found = beat_finder::find(&track);
         let took = start.elapsed().as_secs_f64();
         let found = found.map_or("no steady tempo".into(), |f| {
             format!("{:.4} BPM, a beat at {:.4} s, sure {:.2}", f.bpm, f.first, f.sure)
         });
-        println!("{name}: {found}, in {took:.2} s{text}");
-        if let (Some(_), Some(found)) = (std::env::var_os("PROFILE"), beat_finder::find(&track)) {
-            println!("{}", beat_finder::profile(&track, found));
-        }
+        println!("{name}: {found}, in {took:.2} s");
     }
 }
