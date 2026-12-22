@@ -81,11 +81,13 @@ impl ActiveBlend {
 pub(crate) struct PendingExit {
     pub target_behind: u64,
     pub blend_len: usize,
+    /// The loop that was left, because its length still limits the blend if the setting changes before it begins.
+    pub left: Loop,
 }
 
-/// Blend length for `lp` in whole output frames: `LOOP_MS` or half the loop, rounded down (rule 31).
-pub(crate) fn blend_frames(lp: Loop, file_rate: u32, card_rate: u32) -> usize {
-    let cap = LOOP_MS * f64::from(card_rate) / 1000.0;
+/// Blend length for `lp` in whole output frames: `ms` or half the loop, rounded down (rule 31).
+pub(crate) fn blend_frames(ms: f64, lp: Loop, file_rate: u32, card_rate: u32) -> usize {
+    let cap = ms * f64::from(card_rate) / 1000.0;
     let half_loop = 0.5 * lp.length * f64::from(card_rate) / f64::from(file_rate.max(1));
     cap.min(half_loop).floor().max(0.0) as usize
 }
