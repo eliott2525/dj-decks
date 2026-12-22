@@ -21,11 +21,18 @@ pub fn rise(frames: usize) -> Box<[f32]> {
         .collect()
 }
 
-/// How long the blend at the jump of a loop lasts, in milliseconds.
-pub const LOOP_MS: f64 = 10.0;
+/// Ends at the jump so the first kick stays whole. See notes/02-loop-blend.md.
+pub const LOOP_MS: f64 = 40.0;
 
-/// The volumes of the old lap and of the new one, for each of the `frames` frames of a blend. After them, the old one is
-/// at 0 and the new one at 1.
+/// Old and new lap volumes. They add up to one so identical bars keep their level.
+/// The slope and its rate of change are zero at both ends, even for a short loop.
+/// The first frame after the blend has only the new lap.
 pub fn blend(frames: usize) -> Box<[[f32; 2]]> {
-    rise(frames).iter().map(|new| [1.0 - new, *new]).collect()
+    (0..frames)
+        .map(|i| {
+            let t = i as f64 / frames as f64;
+            let new = t * t * t * (10.0 + t * (6.0 * t - 15.0));
+            [(1.0 - new) as f32, new as f32]
+        })
+        .collect()
 }
