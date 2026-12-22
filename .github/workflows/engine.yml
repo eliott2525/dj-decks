@@ -18,6 +18,7 @@ jobs:
       matrix:
         # The Raspberry Pi 5 has the same kind of processor as Linux ARM. This proves the results, not the speed.
         # Macs are scarce at GitHub, so work in progress does without, and one Mac does all three parts.
+        # It is an Intel Mac, because one with an M chip is almost never free. Linux ARM covers that kind of processor.
         name: ${{ fromJSON(startsWith(github.ref, 'refs/heads/check/') && '["Linux", "Linux ARM"]' || '["Linux", "Linux ARM", "Mac"]') }}
         part: [engine, test tools, report]
         exclude:
@@ -26,8 +27,8 @@ jobs:
         include:
           - { name: Linux, on: ubuntu-24.04 }
           - { name: Linux ARM, on: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.on || 'macos-latest' }}
-    timeout-minutes: 20
+    runs-on: ${{ matrix.on || 'macos-15-intel' }}
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: engine
