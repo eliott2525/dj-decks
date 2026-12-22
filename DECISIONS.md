@@ -35,6 +35,11 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | Every press waits the same time: the card's delay, one block, and 3 ms. Pausing goes back to what you were hearing when you pressed | The hand gets used to a delay that is always the same. One that changes makes tight cueing impossible |
 | 2026-12-22 | A new track stops at its very beginning, not at its first sound | It is the simplest honest place to start. A CDJ can jump to the first sound (Auto Cue): we look at it again when the player reads prepared tracks |
 | 2026-12-22 | The engine in real time is a part of its own, `live`, between the window and the sound card | It can be tested with a pretend card and a pretend clock, without a Mac. The final player will use the same part |
+| 2026-12-22 | After a change of sound card, a playing track goes on from the nearest whole number of its list | Between two numbers, every number after it would be calculated instead of copied, and the highest notes lost half a decibel until the next pause |
+| 2026-12-22 | Numbers in a track below -400 dB become 0 | Nobody can hear them, and a processor needs up to 40 times longer for them. The end of a fade-out made our engine late |
+| 2026-12-22 | "No false note" counts up to 20 kHz, and notes up to 20 kHz keep their loudness within 0.1 dB | The highest note that a young ear hears is about 20 kHz. Being perfect above it would double the work for nothing |
+| 2026-12-22 | Eight stops within one block must keep the time target only on a card of 44.1 or 48 kHz | On a 192 kHz card a block lasts 1.3 ms, and no hand stops a track eight times in that |
+| 2026-12-22 | When the start of an MP3 is damaged, everything after it moves by one packet (about 24 ms), and we leave it so | Our own app finds the beats with the same decoder, so both move together. It would only matter with beats from another program |
 
 ## Still open
 

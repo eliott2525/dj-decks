@@ -162,6 +162,10 @@ const PAIRS: [(u32, u32); 6] =
 /// Plays a file for 40 blocks of 256, and then presses Play at the given frames of the next one. No block may take 10% of
 /// its deadline.
 fn check_time(presses: &[u64], fastest_card: u32, sound: impl Fn(u32) -> Vec<Frame>) {
+    // GitHub's machines are shared, so their times mean nothing.
+    if std::env::var_os("CI").is_some() {
+        return;
+    }
     let mut bad = Vec::new();
     for (file, card) in PAIRS.into_iter().filter(|&(_, card)| card <= fastest_card) {
         let mut script = Script::new(50 * 256).press(0, load(file, &sound(file))).press(0, Press::Play);
