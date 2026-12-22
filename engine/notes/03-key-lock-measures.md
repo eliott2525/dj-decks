@@ -84,6 +84,7 @@ Later that day we also took the first kick repair out. It took the waves of a he
 - **What we lose:** on one of the owner's songs, one kick rises too little from 120 to 300 Hz again, at 8%. The test for it is in the repo and marked as a known weakness.
 - **Two more tries failed.** The best detector made the kicks whole (4.1 to 1.2 points), but put the notes under drums out of tune (38.5 to 42.3). Notes in tune come first.
 - **Pads still break their limit of 5 cents** on two of the six seeds, with 5.9 to 8.1 cents up to 8%.
+- **Fast cards, repaired after this table:** at 96 and 192 kHz the machine looked back only 16 ms for a drum. That is less than one wave of a bass below 62 Hz, so some basses were off by the whole tempo. Now it looks back 32 ms on every card, and only notes from 32 to 36 Hz are still off, by 5 to 15 cents. A longer window would repair those too, for about twice the work. At 44.1 and 48 kHz nothing changed, to the last number.
 
 ### The other two machines
 
