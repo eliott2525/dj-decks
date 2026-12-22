@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// The checks that need an engine that knows the presses of step 5 (rules 71 to 94). Without it they are only written
 /// down as not checked yet.
-const SMOKE_CHECK_STEP_5: bool = false;
+const SMOKE_CHECK_STEP_5: bool = true;
 
 /// How many checks [`Step5::take_checks`] gives.
 pub const STEP_5_CHECKS: usize = 5 + if SMOKE_CHECK_STEP_5 { 9 } else { 0 };
