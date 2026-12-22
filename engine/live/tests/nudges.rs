@@ -224,7 +224,7 @@ fn a_nudge_that_is_no_number_is_refused_at_the_door() {
 #[test]
 fn the_window_is_told_about_the_loop_size_slip_and_the_ghost() {
     fn status(frame: u64) -> Status {
-        let on = frame % (2 * BLOCK) == 0;
+        let on = frame.is_multiple_of(2 * BLOCK);
         Status {
             looping: Some(Loop { start: 100, length: 0.5 }),
             loop_beats: on.then_some(0.03125),

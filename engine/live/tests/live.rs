@@ -1677,6 +1677,7 @@ fn heard_interpolates_backwards_inside_block_under_the_hand_even_when_paused() {
     let h_end = remote.report(leaves + block_dur).heard;
     assert_eq!(h0.state, State::Paused);
     assert!((h0.position - 95_040.0).abs() < 1e-6);
-    assert!((h_mid.position - 94_560.0).abs() < 1e-6, "got {}", h_mid.position);
+    // The block is cut at the frame of the touch, and the time of that frame is a whole number of nanoseconds.
+    assert!((h_mid.position - 94_560.0).abs() < 1e-3, "got {}", h_mid.position);
     assert!((h_end.position - 94_080.0).abs() < 1e-6);
 }
