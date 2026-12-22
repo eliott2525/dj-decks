@@ -8,18 +8,19 @@ const FILTER: f64 = 64.0;
 const TAPS: usize = 640;
 
 /// One frame of a track at any place, in 64-bit numbers.
-pub fn read(track: &Track, file: u32, card: u32, place: f64) -> [f64; 2] {
+/// `step` is how many track frames one output frame is (rule 47). `exact` places are whole, and give the file itself.
+pub fn read(track: &Track, exact: bool, step: f64, place: f64) -> [f64; 2] {
     // Rule 8: silence before the first frame and after the last one.
     if place < 0.0 || track.len().is_some_and(|len| place >= len as f64) {
         return [0.0; 2];
     }
-    if file == card {
+    if exact {
         let mut one = [SILENCE];
         track.read(place as i64, &mut one);
         return one[0].map(f64::from);
     }
-    // When the card is slower than the file, notes that the card can't play must go, or they come out as false ones.
-    let cutoff = (f64::from(card) / f64::from(file)).min(1.0);
+    // When the file is read faster than the card plays, notes that the card can't play must go, or they come out as false ones.
+    let cutoff = (1.0 / step).min(1.0);
     let half = (FILTER / cutoff).min(TAPS as f64 / 2.0);
     let first = (place - half).ceil();
     let mut taps = [SILENCE; TAPS];
