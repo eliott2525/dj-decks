@@ -4,7 +4,7 @@
 //! `cargo run --release -p deck-bench --example stretch_lab -- [options]`
 //!
 //! - `--fast`: 48 kHz and five tempos only, for a first look;
-//! - `--only NAME`: one candidate (`own`, `bungee`, `signalsmith`), next to the reference sounds;
+//! - `--only NAME`: one candidate (`own`), next to the reference sounds;
 //! - `--all`: every single number too, with its tempo and rate;
 //! - `--hour`: also plays an hour, to see whether the kicks are still in place at its end;
 //! - `--exam SEED`: the same measures and the same score, on other sounds and tempos that this whole number chooses;
@@ -25,7 +25,6 @@ mod tasks;
 
 use deck_bench::measure::stretch::Windows;
 use deck_core::Stretch;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -47,23 +46,12 @@ pub enum Way {
     Record,
 }
 
-const PLAYERS: [Player; 6] = [
+const PLAYERS: [Player; 4] = [
     Player { name: "own", way: Way::Machine(stretch_own::make), candidate: true },
-    Player { name: "bungee", way: Way::Machine(stretch_bungee::make), candidate: true },
-    Player { name: "signalsmith", way: Way::Machine(stretch_signalsmith::make), candidate: true },
     Player { name: "simple", way: Way::Machine(|rate| Box::new(Windows::new(rate))), candidate: false },
     Player { name: "no key lock", way: Way::Record, candidate: false },
     Player { name: "perfect", way: Way::Perfect, candidate: false },
 ];
-
-/// Whether its code is there. A candidate that nobody has written yet stops with `todo!`, and is left out.
-fn written(player: &Player) -> bool {
-    let Way::Machine(make) = player.way else { return true };
-    let Err(problem) = catch_unwind(AssertUnwindSafe(|| drop(make(48_000)))) else { return true };
-    let text = problem.downcast_ref::<String>().cloned().unwrap_or_default();
-    println!("{} is left out: {}", player.name, if text.is_empty() { "it stopped" } else { &text });
-    false
-}
 
 fn main() -> ExitCode {
     let mut options = tasks::Options::default();
@@ -101,7 +89,6 @@ fn main() -> ExitCode {
         .filter(|p| !p.candidate || only.as_deref().is_none_or(|only| only == p.name))
         // An exam of one candidate must be short, and `perfect` is enough to see that it is fair.
         .filter(|p| !short || p.candidate || matches!(p.way, Way::Perfect))
-        .filter(written)
         .collect();
 
     if let Some(folder) = folder {

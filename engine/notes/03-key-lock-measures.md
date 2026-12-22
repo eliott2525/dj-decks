@@ -16,6 +16,10 @@ Every test sound is a formula, so we can write it **directly at the new tempo**:
 
 `cargo run --release -p deck-bench --example key_lock_exam -- --seed N` (add `--only NAME`, `--small`, `--skip-time`, `--at-most N`, `--cases NAME` or `--check`)
 
+GitHub runs a small version of it on every change of the engine, and fails when our machine gets worse than 9 points: `--seed 11 --small --only own --skip-time --at-most 9`. It had 6.9 when we added this. A small score isn't on the same scale as a full one.
+
+**To add a machine,** make a crate that implements `deck_core::Stretch`, and name it in `bench/Cargo.toml`. Then add one line to `PLAYERS` in `bench/examples/key_lock_exam.rs`.
+
 It asks what the first exam doesn't hear. A seed chooses all songs, tempos and sounds, and each perfect version is drawn directly at the new tempo, also while the tempo moves. The limits, and why a DJ hears what is above them, are in `second/lines.rs`.
 
 | Part | Counts | What it plays | What it measures |
@@ -59,7 +63,12 @@ Three seeds that nobody had used: 9205, 6167 and 7011. Our machine is the one wi
 - **Bungee is also faster** on normal cards: 12% of a block of 64 frames against 17%. On fast cards it needs up to 221%, and ours 21%.
 - **Signalsmith is a bit better** in loud mixes, and equal to ours with drums that come close together.
 - **No machine passes** the pitch of notes under drums, or the highest peak: 3 to 5 dB above the track.
-- **One line is weak.** On seed 6167 a perfect sound broke the limit for one single kick in a dense mix (6.9 dB, limit 5). So don't judge a machine by that line alone. Without the whole part, our machine still leads by 6.1 to 8.3 points.
+- **One measure is weak: "one kick rises less or more".** It takes the worst single kick of a dense mix. On seed 6167 even a perfect sound broke its limit of 5 dB, with 5.3 dB in stereo and 6.9 dB in mono. So don't judge a machine by that line alone. Without the whole part, our machine still leads by 6.1 to 8.3 points.
+
+The two other machines are no longer in the repo. These are the versions that took the exam, each with a layer of our own code around it:
+
+- Bungee [v2.4.43](https://github.com/bungee-audio-stretch/bungee), commit `f52feaf` (MPL-2.0), with [Eigen](https://gitlab.com/libeigen/eigen) 3.4.90, commit `c29c800126982c561e8d0b9255dc65474cd98de3`, and [its PFFFT](https://github.com/bungee-audio-stretch/pffft), commit `02fe7715a5bf8bfd914681c53429600f94e0f536`.
+- Signalsmith Stretch [1.4.0](https://github.com/Signalsmith-Audio/signalsmith-stretch), commit `a670068d9aeb64913331d5cc29337b19a457a7df` (MIT), with [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear) 0.6.6, commit `7bb1c8f36794d6980080ce817c91f8da8fe56a66`.
 
 ## The lines
 

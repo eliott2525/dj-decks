@@ -1,10 +1,10 @@
-//! The second exam for key lock. Our machine, the two others and "no key lock" play the same songs, which a seed chooses,
-//! and one table says what a DJ would hear.
+//! The second exam for key lock. Our machine and "no key lock" play the same songs, which a seed chooses, and one table
+//! says what a DJ would hear. To add a machine, see [`PLAYERS`].
 //!
 //! `cargo run --release -p deck-bench --example key_lock_exam -- [options]`
 //!
 //! - `--seed N`: another whole number gives other songs and tempos (1 if it is left out);
-//! - `--only NAME`: one machine (`own`, `bungee`, `signalsmith`), next to `perfect`;
+//! - `--only NAME`: one player (`own` or `"no key lock"`), next to `perfect`;
 //! - `--small`: a few of the songs, for a pull request;
 //! - `--skip-time`: no times, because they mean nothing on a shared machine;
 //! - `--at-most N`: fails when the score of a machine is above this number;
@@ -30,40 +30,67 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-#[derive(Clone, Copy)]
-pub struct Player {
-    pub name: &'static str,
-    pub way: Way,
-}
-
-#[derive(Clone, Copy)]
-pub enum Way {
-    Machine(MakeStretch),
-    /// Like a record: the pitch follows the tempo.
-    Record,
-    /// Drawn directly on the ride, with other turns and another noise. Nobody hears that.
-    Perfect,
-}
-
-const PLAYERS: [Player; 5] = [
-    Player { name: "own", way: Way::Machine(stretch_own::make) },
-    Player { name: "bungee", way: Way::Machine(stretch_bungee::make) },
-    Player { name: "signalsmith", way: Way::Machine(stretch_signalsmith::make) },
-    Player { name: "no key lock", way: Way::Record },
-    Player { name: "perfect", way: Way::Perfect },
-];
-
-impl Player {
-    fn play(&self, prepared: &Prepared) -> Vec<Frame> {
-        match self.way {
-            Way::Machine(make) => {
-                play(make(prepared.case.rate).as_mut(), &prepared.track, &prepared.ride, prepared.frames)
-            }
-            Way::Record => without_key_lock(&prepared.track, &prepared.ride, prepared.frames),
-            Way::Perfect => prepared.perfect(&prepared.song, prepared.case.which % 2 == 1),
-        }
+/// Something that takes the exam.
+pub trait Player: Sync {
+    fn name(&self) -> &'static str;
+    /// The whole song on its ride, from the first frame.
+    fn play(&self, prepared: &Prepared) -> Vec<Frame>;
+    /// What a deck needs to play with it, for the time and the memory.
+    fn machine(&self) -> Option<MakeStretch> {
+        None
+    }
+    /// Whether the notes keep their pitch. If not, they are expected where the tempo puts them.
+    fn keeps_pitch(&self) -> bool {
+        true
     }
 }
+
+/// Everything that takes the exam. Another machine needs one line here, and its crate in `bench/Cargo.toml`.
+const PLAYERS: [&dyn Player; 3] = [&Machine("own", stretch_own::make), &Record, &Perfect];
+
+/// A grain machine: its name, and what makes it.
+struct Machine(&'static str, MakeStretch);
+
+impl Player for Machine {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn play(&self, prepared: &Prepared) -> Vec<Frame> {
+        play(self.1(prepared.case.rate).as_mut(), &prepared.track, &prepared.ride, prepared.frames)
+    }
+    fn machine(&self) -> Option<MakeStretch> {
+        Some(self.1)
+    }
+}
+
+/// No key lock, like a record: the pitch follows the tempo.
+struct Record;
+
+impl Player for Record {
+    fn name(&self) -> &'static str {
+        "no key lock"
+    }
+    fn play(&self, prepared: &Prepared) -> Vec<Frame> {
+        without_key_lock(&prepared.track, &prepared.ride, prepared.frames)
+    }
+    fn keeps_pitch(&self) -> bool {
+        false
+    }
+}
+
+/// Drawn directly on the ride, with other turns and another noise. Nobody hears that, so it shows that the exam is fair.
+struct Perfect;
+
+impl Player for Perfect {
+    fn name(&self) -> &'static str {
+        PERFECT
+    }
+    fn play(&self, prepared: &Prepared) -> Vec<Frame> {
+        prepared.perfect(&prepared.song, prepared.case.which % 2 == 1)
+    }
+}
+
+const PERFECT: &str = "perfect";
 
 /// Does `work` for each case, a few at a time, and keeps their order.
 fn each<T: Send>(cases: &[Case], work: impl Fn(&Prepared) -> T + Sync) -> Vec<T> {
@@ -188,14 +215,19 @@ fn main() -> ExitCode {
         println!("\n{:.0} s.", begun.elapsed().as_secs_f64());
         return if right { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
-    let players: Vec<Player> = PLAYERS
+    let players: Vec<&dyn Player> = PLAYERS
         .into_iter()
-        .filter(|p| only.as_deref().is_none_or(|only| only == p.name || matches!(p.way, Way::Perfect)))
+        .filter(|p| only.as_deref().is_none_or(|only| only == p.name() || p.name() == PERFECT))
         .collect();
+    // Otherwise a wrong name would pass every limit.
+    if let Some(name) = only.filter(|only| players.iter().all(|p| p.name() != only)) {
+        eprintln!("no player is called {name}. They are in PLAYERS, in key_lock_exam.rs");
+        return ExitCode::FAILURE;
+    }
     let cases = cases(seed, small);
     let heard = each(&cases, |prepared| {
-        let listen = |player: &Player| {
-            let found = prepared.listen(&player.play(prepared), matches!(player.way, Way::Record));
+        let listen = |player: &&dyn Player| {
+            let found = prepared.listen(&player.play(prepared), !player.keeps_pitch());
             found.into_iter().map(|observation| (prepared.case, observation)).collect::<Vec<_>>()
         };
         players.iter().map(listen).collect::<Vec<_>>()
@@ -205,23 +237,23 @@ fn main() -> ExitCode {
         let found: Vec<(Case, Observation)> = heard.iter().flat_map(|case| case[i].clone()).collect();
         let mut all: Vec<Observation> = found.iter().map(|(_, observation)| observation.clone()).collect();
         if !skip_time {
-            all.extend(time::measure(player));
+            all.extend(time::measure(*player));
         }
-        if listed.as_deref() == Some(player.name) {
-            print::cases(player.name, &found, &seen(&all));
+        if listed.as_deref() == Some(player.name()) {
+            print::cases(player.name(), &found, &seen(&all));
         }
         results.push(seen(&all));
     }
     print::table(&players, &results);
     let count: usize = results.iter().flatten().map(|seen| seen.count).sum();
     println!("\nSeed {seed}: {count} numbers in {:.0} s.", begun.elapsed().as_secs_f64());
-    let perfect = players.iter().zip(&results).filter(|(p, _)| matches!(p.way, Way::Perfect));
+    let perfect = players.iter().zip(&results).filter(|(p, _)| p.name() == PERFECT);
     let mut fair = true;
     for wrong in perfect.flat_map(|(_, seen)| seen).filter(|seen| !seen.passes()) {
         println!("NOT FAIR: a perfect sound fails at \"{}\"", LINES[wrong.line].name);
         fair = false;
     }
-    let machines = players.iter().zip(&results).filter(|(p, _)| matches!(p.way, Way::Machine(_)));
+    let machines = players.iter().zip(&results).filter(|(p, _)| p.machine().is_some());
     let too_high = machines.filter(|(_, seen)| at_most.is_some_and(|most| score(seen).1 > most)).count();
     if fair && too_high == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

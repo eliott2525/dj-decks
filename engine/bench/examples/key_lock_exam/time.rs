@@ -1,6 +1,6 @@
 //! How long the slowest block takes in a deck, and what memory a machine asks for.
 
-use crate::{Player, Way, memory};
+use crate::{PERFECT, Player, memory};
 use deck_bench::measure::stretch::second::{Case, LINES, Observation, Part, Zone, line};
 use deck_bench::measure::stretch::{Driver, Ride};
 use deck_bench::run::{Script, slowest};
@@ -32,12 +32,12 @@ fn blocks(make: Option<MakeStretch>, track: &[Frame], card: u32, block: usize) -
     slowest(&|| Box::new(Engine::with_key_lock(card, make)), &script, block, card, 5).share * 100.0
 }
 
-pub fn measure(player: &Player) -> Vec<Observation> {
-    let make = match player.way {
-        Way::Machine(make) => Some(make),
-        Way::Record => None,
-        Way::Perfect => return Vec::new(),
-    };
+pub fn measure(player: &dyn Player) -> Vec<Observation> {
+    // It is drawn, so no deck plays it.
+    if player.name() == PERFECT {
+        return Vec::new();
+    }
+    let make = player.machine();
     let track = track();
     let mut found = Vec::new();
     for card in [44_100, 48_000, 96_000, 192_000] {
@@ -52,7 +52,7 @@ pub fn measure(player: &Player) -> Vec<Observation> {
     }
     // The table shows only the slowest one.
     let times = found.iter().filter(|o| LINES[o.line].unit == "%").map(|o| format!("{}: {:.1}%", o.what, o.value));
-    println!("{}: {}", player.name, times.collect::<Vec<_>>().join(", "));
+    println!("{}: {}", player.name(), times.collect::<Vec<_>>().join(", "));
     found
 }
 

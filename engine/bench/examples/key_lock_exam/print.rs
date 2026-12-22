@@ -1,6 +1,6 @@
 //! Prints what was found.
 
-use crate::{Player, Way};
+use crate::Player;
 use deck_bench::measure::stretch::second::{Case, LINES, Observation, PARTS, Seen, Zone, score};
 
 pub fn number(value: f64) -> String {
@@ -12,8 +12,8 @@ pub fn number(value: f64) -> String {
     }
 }
 
-pub fn table(players: &[Player], results: &[Vec<Seen>]) {
-    let head: String = players.iter().map(|p| format!("{:>13}", p.name)).collect();
+pub fn table(players: &[&dyn Player], results: &[Vec<Seen>]) {
+    let head: String = players.iter().map(|p| format!("{:>13}", p.name())).collect();
     println!("{:44} {:7} {:>12}{head}", "", "tempo", "limit");
     for (part, (name, weight)) in PARTS.iter().enumerate() {
         println!("\n{name} ({weight}%)");
@@ -53,12 +53,12 @@ pub fn table(players: &[Player], results: &[Vec<Seen>]) {
     let all: String = results.iter().map(|seen| format!("{:>12} ", failed(seen))).collect();
     println!("{:63}{all}", format!("Limits broken, of {}", results.iter().map(Vec::len).max().unwrap_or(0)));
 
-    let machines = || players.iter().zip(&scores).filter(|(p, _)| matches!(p.way, Way::Machine(_)));
+    let machines = || players.iter().zip(&scores).filter(|(p, _)| p.machine().is_some());
     if machines().count() > 1 {
         println!("\nBest machine of each part");
         for (part, (name, _)) in PARTS.iter().enumerate() {
             let mut order: Vec<(f64, &str)> =
-                machines().filter_map(|(player, (parts, _))| Some((parts[part]?, player.name))).collect();
+                machines().filter_map(|(player, (parts, _))| Some((parts[part]?, player.name()))).collect();
             order.sort_by(|a, b| a.0.total_cmp(&b.0));
             // Less than 2 points is a matter of the seed.
             let best: Vec<&str> = order.iter().filter(|o| o.0 <= order[0].0 + 2.0).map(|o| o.1).collect();
