@@ -143,7 +143,7 @@ fn exact_sample_scaling_16_24_and_float() {
     assert_eq!(outcome, Outcome::default());
     let frames16 = read_all(&track16);
     assert_eq!(frames16.len(), 4);
-    for (i, pair) in s16_samples.chunks_exact(2).enumerate() {
+    for (i, pair) in s16_samples.as_chunks::<2>().0.iter().enumerate() {
         assert_eq!(frames16[i][0].to_bits(), (f32::from(pair[0]) / 32_768.0).to_bits());
         assert_eq!(frames16[i][1].to_bits(), (f32::from(pair[1]) / 32_768.0).to_bits());
     }
@@ -160,7 +160,7 @@ fn exact_sample_scaling_16_24_and_float() {
     assert_eq!(outcome, Outcome::default());
     let frames24 = read_all(&track24);
     assert_eq!(frames24.len(), 3);
-    for (i, pair) in s24_samples.chunks_exact(2).enumerate() {
+    for (i, pair) in s24_samples.as_chunks::<2>().0.iter().enumerate() {
         assert_eq!(frames24[i][0].to_bits(), (pair[0] as f32 / 8_388_608.0).to_bits());
         assert_eq!(frames24[i][1].to_bits(), (pair[1] as f32 / 8_388_608.0).to_bits());
     }
@@ -176,7 +176,7 @@ fn exact_sample_scaling_16_24_and_float() {
     assert_eq!(outcome, Outcome::default());
     let framesf = read_all(&trackf);
     assert_eq!(framesf.len(), 3);
-    for (i, pair) in f32_samples.chunks_exact(2).enumerate() {
+    for (i, pair) in f32_samples.as_chunks::<2>().0.iter().enumerate() {
         assert_eq!(framesf[i][0].to_bits(), pair[0].to_bits());
         assert_eq!(framesf[i][1].to_bits(), pair[1].to_bits());
     }

@@ -63,6 +63,7 @@ impl Drop for PlayerBox {
     }
 }
 
+#[allow(clippy::large_enum_variant, reason = "There is only ever one, and it moves only when the card changes")]
 enum ActiveStream {
     Real { stream: Stream, return_rx: mpsc::Receiver<Player<Engine>>, reconnect: Arc<AtomicBool> },
     Pretend { stop: Arc<AtomicBool>, join: JoinHandle<Player<Engine>> },
@@ -208,6 +209,7 @@ pub fn initial_sample_rate() -> u32 {
         .unwrap_or(PRETEND_RATE)
 }
 
+#[allow(clippy::result_large_err, reason = "The player comes back with the error, to try again with it")]
 fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInfo), (Player<Engine>, String)> {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
@@ -284,6 +286,7 @@ fn open_real_stream(mut player: Player<Engine>) -> Result<(ActiveStream, CardInf
     }
 }
 
+#[allow(clippy::result_large_err, reason = "The player comes back with the error, to try again with it")]
 fn build_cpal_stream(
     device: &cpal::Device,
     config: StreamConfig,
