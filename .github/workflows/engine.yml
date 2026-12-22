@@ -1,8 +1,8 @@
 name: Engine
 on:
   push:
-    branches: [main]
-    paths: [engine/**, .github/workflows/engine.yml]
+    # `engine/github-test.sh` pushes work in progress to a branch check/...
+    branches: [main, "check/**"]
   pull_request:
     paths: [engine/**, .github/workflows/engine.yml]
 permissions:
@@ -16,12 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The Raspberry Pi 5 has the same kind of processor as Linux ARM. This proves the results, not the speed.
+        # Macs are scarce at GitHub, so work in progress does without.
+        name: ${{ fromJSON(startsWith(github.ref, 'refs/heads/check/') && '["Linux", "Linux ARM"]' || '["Linux", "Linux ARM", "Mac"]') }}
         include:
           - { name: Linux, on: ubuntu-24.04 }
-          # The Raspberry Pi 5 has the same kind of processor. This proves the results, not the speed.
           - { name: Linux ARM, on: ubuntu-24.04-arm }
-          - { name: Mac, on: macos-latest }
-    runs-on: ${{ matrix.on }}
+    runs-on: ${{ matrix.on || 'macos-latest' }}
     timeout-minutes: 20
     defaults:
       run:
