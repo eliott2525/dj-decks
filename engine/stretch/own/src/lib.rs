@@ -46,6 +46,7 @@ struct Grains {
     straight: bool,
     offset: isize,
     hold: usize,
+    skip: usize,
 }
 
 impl Grains {
@@ -74,6 +75,7 @@ impl Grains {
             straight: true,
             offset: 0,
             hold: 0,
+            skip: 0,
         }
     }
 }
@@ -96,6 +98,7 @@ impl Stretch for Grains {
         self.after = 0;
         self.straight = true;
         self.hold = 0;
+        self.skip = 0;
         self.offset = 0;
     }
 
@@ -125,12 +128,15 @@ impl Grains {
         }
         let x = &self.input;
         let mut end = h;
-        let attack = onset(x, h, self.age == 1);
+        self.skip = self.skip.saturating_sub(moved);
+        let attack = onset(x, h, self.age == 1, self.skip);
         let mut direct = self.straight;
         let mut offset = 0;
         // The deck moves by `moved`, while a direct copy advances by
         // one hop. Carry their difference until the attack has passed.
-        if self.hold > 0 {
+        // A second attack can claim its own time once there is room
+        // for the two copies to crossfade between their leading edges.
+        if self.hold > 0 && attack.is_none_or(|t| t > r + h / 3) {
             self.hold -= 1;
             offset = self.offset + delta;
             direct = true;
@@ -151,6 +157,7 @@ impl Grains {
                 end = (h as isize + distance - offset.max(self.offset + delta) - (h / 16) as isize)
                     .clamp((h / 4) as isize, h as isize) as usize;
                 self.hold = 2;
+                self.skip = at + h;
                 // A kick can cover the bass for about a tenth of a
                 // second, longer than the part we play directly.
                 self.after = 10;
@@ -204,9 +211,10 @@ fn power([l, r]: Frame) -> f32 {
 // A bass wave can rise as fast as a kick. It has already done so
 // once in the last 30 ms. Look for an increase in the largest rise,
 // also in the differences between samples for a click over a bass.
-fn onset(x: &[Frame], h: usize, starting: bool) -> Option<usize> {
+fn onset(x: &[Frame], h: usize, starting: bool, skip: usize) -> Option<usize> {
     let n = h / 16;
     let mut peak = [1e-21_f32; 3];
+    let mut recent = [[0.; 3]; 16];
     let mut prev = x[0];
     let mut last_delta = [0.; 2];
     for (i, block) in x.chunks_exact(n).enumerate() {
@@ -223,14 +231,42 @@ fn onset(x: &[Frame], h: usize, starting: bool) -> Option<usize> {
         // a larger jump in power for these slow changes than for a
         // sharp edge. At a cue the first audible hop can start early.
         let first = if starting { 44 } else { 48 };
-        if i >= first
+        if i >= first.max(skip.div_ceil(n))
             && (now[0] > 6. * peak[0]
                 || now[1] > 6. * peak[1].max(0.0004 * peak[0])
                 || now[2] > 4. * peak[2].max(0.00001 * peak[0]))
         {
             return Some(i * n);
         }
+        // In a roll the previous hit can still own the largest peak
+        // of the window. Compare two milliseconds of highs with the
+        // ten just before. A single loud noise sample is not enough.
+        if i >= first + 2 && (i - 2) * n >= skip {
+            let mut high = now[2];
+            let mut floor = 0.;
+            let mut body = 0_f32;
+            for j in 1..=16 {
+                let v = recent[(i - j) % 16];
+                if j <= 2 {
+                    high += v[2];
+                } else {
+                    floor += v[2];
+                    body = body.max(v[0]);
+                }
+            }
+            // After a hit, look for a fresh click above its tail.
+            // A vowel can rise by as much as a roll, but has far less
+            // energy in the second difference than a burst of noise.
+            let click = skip > 0 && high > 5. * floor;
+            if (skip > 0 && now[0] > 8. * body.max(1e-21))
+                || (high > 0.53 * floor.max(0.00015 * peak[0]) && (click || now[2] > 0.8 * now[1]))
+            {
+                let edge = (1..=2).rev().find(|&j| recent[(i - j) % 16][2] > 0.14 * floor).unwrap_or(0);
+                return Some((i - edge) * n);
+            }
+        }
         // The first difference at the edge of the material is unknown.
+        recent[i % 16] = now;
         if i > 0 {
             for j in 0..3 {
                 peak[j] = peak[j].max(now[j]);

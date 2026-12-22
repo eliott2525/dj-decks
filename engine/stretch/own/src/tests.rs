@@ -442,7 +442,7 @@ fn gradual_rise_before_a_click_does_not_move_it() {
         })
         .collect();
     x[at] = [3.; 2];
-    let start = onset(&x, h, false).unwrap();
+    let start = onset(&x, h, false, 0).unwrap();
     assert!((start..start + h / 16).contains(&at));
 }
 
@@ -473,6 +473,26 @@ fn bass_keeps_its_phase_after_the_kick() {
             for &beat in &p.beats[..2] {
                 let turn = phase(beat + RATE / 5) - phase(beat - RATE / 8);
                 assert!(turn.cos() > 0.7, "{tempo}% {hz}Hz, beat {beat}: {} degrees", turn.cos().acos().to_degrees());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_attack_gets_its_own_time() {
+    for gap in [15, 20, 26, 45, 70] {
+        let mut track = vec![SILENCE; RATE];
+        let first = BEAT - gap * RATE / 1000;
+        track[first] = [0.7; 2];
+        track[BEAT] = [1.; 2];
+        for tempo in [-8., 8.] {
+            let p = play(&track, tempo);
+            let clicks: Vec<_> = p.audio.iter().enumerate().filter(|(_, s)| s[0] > 0.5).map(|(i, _)| i).collect();
+            assert_eq!(clicks.len(), 2, "{gap} ms, {tempo}%: {clicks:?}");
+            let reach = make(RATE as u32).reach();
+            for (at, heard) in [first, BEAT].into_iter().zip(clicks) {
+                let wanted = ((at - reach) as f64 / (1. + tempo / 100.)).round() as usize;
+                assert!(heard.abs_diff(wanted) <= RATE / 1000, "{gap} ms, {tempo}%: {heard} vs {wanted}");
             }
         }
     }
