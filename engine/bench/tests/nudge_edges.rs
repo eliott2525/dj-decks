@@ -7,8 +7,8 @@
 mod jump_reference;
 
 use deck_bench::run::{Blocks, Script, run};
-use deck_core::{Press, State, Wheel, frames_in};
-use jump_reference::compare::{Plan, PressPlan, TrackPlan, What, same};
+use deck_core::{Nudge, Press, State, Wheel, frames_in};
+use jump_reference::compare::{Plan, PressPlan, Sounds, TrackPlan, What, same, wanted};
 use jump_reference::tools::*;
 
 on_both_jump_decks! {
@@ -27,6 +27,7 @@ on_both_jump_decks! {
     a_key_held_on_another_card,
     a_key_at_the_frame_of_everything_else,
     a_nudge_over_the_end_of_the_track,
+    a_start_and_a_pause_during_a_steady_turn,
 }
 
 /// A deck that plays low notes, with a beat every half second.
@@ -224,6 +225,7 @@ fn a_key_at_the_frame_of_everything_else(make: Make) {
                 let plan = Plan {
                     rate: 8000,
                     wheel: Wheel::JOG,
+                    blend: None,
                     tracks: vec![TrackPlan { rate: 8000, frames: 30_000, skip: 0, beats: steady(4000.0, 30_000) }],
                     presses,
                     nudges: Vec::new(),
@@ -244,4 +246,30 @@ fn a_nudge_over_the_end_of_the_track(make: Make) {
     let end = f64::from(R) * 6.0;
     assert_eq!((last.state, last.position), (State::Paused, end));
     assert!(recording.blocks.iter().all(|block| (0.0..=end).contains(&block.status.position)));
+}
+
+/// Rule 85. The edge turns at one speed all the time. The way before the end of a start is lost, and a sound that falls keeps
+/// the speed it had with the nudge.
+fn a_start_and_a_pause_during_a_steady_turn(make: Make) {
+    let press = |at, what| PressPlan { what, at, heard: at };
+    for speed in [0.2, -0.1] {
+        let plan = Plan {
+            rate: 8000,
+            wheel: Wheel::JOG,
+            blend: None,
+            tracks: vec![TrackPlan { rate: 8000, frames: 30_000, skip: 0, beats: steady(4000.0, 30_000) }],
+            presses: vec![
+                press(0, What::Load(0)),
+                press(4000, What::Play),
+                press(6000, What::Play),
+                press(8000, What::Play),
+            ],
+            nudges: (0..1500).map(|ms| Nudge { at: ms * 8, gone: speed * ms as f64 / 1000.0 }).collect(),
+            rates: Vec::new(),
+            frames: 11_000,
+        };
+        let open = wanted(&plan, &Sounds::of(&plan)).deck.open_parts().to_vec();
+        assert!(open.is_empty(), "the reference deck says nothing about {open:?}");
+        assert!(same(&plan, &make, 64, &format!("a turn at {speed}")), "the rules give no answer for {speed}");
+    }
 }
