@@ -1,7 +1,6 @@
 //! Measures step-3 tempo and key lock on a real [`Deck`] (rules 40 to 54 of `engine/SPEC.md`).
 //!
-//! Detailed sound-quality measures for candidate grain machines live in `measure/stretch.rs` and will be joined here
-//! once the step-3 contest finishes.
+//! How good the stretched sound itself is, `measure/stretch.rs` and the lab `stretch_lab` measure.
 
 use super::rates::{Complex, Window, tone_gain_and_phase_error, worst_false_note_up_to_20k};
 use super::real::{
@@ -34,7 +33,7 @@ const FFT_LEN: usize = 16_384;
 const KAISER_BETA: f64 = 14.0;
 const STEREO_PHASE_TOL_RAD: f64 = 0.02;
 
-/// The grain machine the report uses for key lock. Change this one line when the step-3 contest picks a winner.
+/// A plain grain machine, with which the report tests itself. The real deck is measured with the machine of the app.
 pub const KEY_LOCK_STRETCH: MakeStretch = make_simple_stretch;
 
 /// Builds a lightweight Hann overlap-add grain machine with zero timing offset and no allocations in `grain`.
