@@ -1,7 +1,6 @@
-//! The last checks of the step 1 report and the cost of a track change.
+//! The last checks of the step 1 report. The cost of a track change is in `time_target.rs`.
 use deck_bench::measure;
 use deck_bench::report::{RealMeasurement, measure_real_deck};
-use deck_bench::run::{Script, slowest};
 use deck_bench::tracks;
 use deck_core::{Beats, CHUNK, Deck, Engine, Frame, Loaded, Press, SILENCE, Stamped, State, Status, Track};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,43 +10,6 @@ static ALONE: Mutex<()> = Mutex::new(());
 
 fn load(track: Arc<Track>) -> Press {
     Press::Load(Loaded { track, beats: Arc::new(Beats::default()) })
-}
-
-/// Rules 5, 6 and 21. Loading the next song stops the first one. Finishing the
-/// whole old fall in the block of the load must leave enough time for the card.
-#[test]
-fn replacing_a_playing_track_finishes_on_time() {
-    if std::env::var_os("CI").is_some() {
-        return;
-    }
-    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut bad = Vec::new();
-    for (file, card) in [
-        (22_050, 192_000),
-        (11_025, 192_000),
-        (384_000, 192_000),
-        (384_000, 48_000),
-        (384_000, 44_100),
-        (192_000, 22_050),
-    ] {
-        let sound = Track::from_frames(file, &tracks::note(file, file as usize * 2, 440.0, 0.9));
-        let next = Track::from_frames(card, &[[0.25; 2]; 512]);
-        for block in [256, 64] {
-            // A load near the end of the block leaves the most work for one callback.
-            let at = (u64::from(card) / 8).div_ceil(block) * block - 1;
-            let script = Script::new(at + 1 + block)
-                .press(0, load(sound.clone()))
-                .press(0, Press::Play)
-                .press(at, load(next.clone()));
-            let worst = slowest(&|| Box::new(Engine::new(card)), &script, block as usize, card, 9);
-            eprintln!("{file} -> {card} {block}: {} us {:.1}%", worst.nanos / 1000, worst.share * 100.0);
-            let limit = if block == 256 { 0.10 } else { 1.0 };
-            if worst.share >= limit {
-                bad.push(format!("{file} -> {card} {block}: {} us {:.1}%", worst.nanos / 1000, worst.share * 100.0));
-            }
-        }
-    }
-    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// Rule 24 and the click target apply when a low note runs out of decoded data.

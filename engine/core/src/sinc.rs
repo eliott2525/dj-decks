@@ -286,6 +286,11 @@ impl SincTable {
         self.exact = build_exact_banks(card_rate, &kaiser_f64);
     }
 
+    /// How many track frames after a place are needed to calculate its sound.
+    pub fn reach(file_rate: u32, card_rate: u32) -> u64 {
+        if file_rate == card_rate { 0 } else { filter_spec(file_rate, card_rate).half_taps as u64 }
+    }
+
     /// Reads `out.len()` frames from `track`, where output `i` is at offset `k0 + i` from a start at `start_pos`
     /// with `start_frames` rise frames. Positions are always calculated from `start_pos`, never accumulated.
     /// Output frames whose position in the track is below 0 are exact silence (rule 8).

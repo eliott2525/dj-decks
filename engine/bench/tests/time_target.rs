@@ -48,8 +48,8 @@ fn tiny(rate: u32) -> Vec<Frame> {
     (0..rate).map(|i| [1e-39 * (i % 7 + 1) as f32; 2]).collect()
 }
 
-/// Rule 6: "a block in which 8 of them start still keeps the time target, on a card of 44.1 or 48 kHz". The target is 10% of the deadline for a block
-/// of 256. Every stop calculates its whole fall of 10 ms inside the block where it is pressed.
+/// Rule 6: "a block in which 8 of them start still keeps the time target, on a card of 44.1 or 48 kHz". The target is 10%
+/// of the deadline for a block of 256.
 #[test]
 fn eight_falls_in_one_block_keep_the_time_target() {
     let presses: Vec<u64> = (0..16).map(|i| i * 16).collect();
@@ -73,4 +73,40 @@ fn a_nearly_silent_track_keeps_the_time_target_while_it_plays() {
 #[test]
 fn one_pause_on_a_nearly_silent_track_keeps_the_time_target() {
     check_time(&[5], 192_000, tiny);
+}
+
+/// Rules 5, 6 and 21. Loading the next song stops the first one. Finishing the
+/// whole old fall in the block of the load must leave enough time for the card.
+#[test]
+fn replacing_a_playing_track_finishes_on_time() {
+    if std::env::var_os("CI").is_some() {
+        return;
+    }
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut bad = Vec::new();
+    for (file, card) in [
+        (22_050, 192_000),
+        (11_025, 192_000),
+        (384_000, 192_000),
+        (384_000, 48_000),
+        (384_000, 44_100),
+        (192_000, 22_050),
+    ] {
+        let sound = Track::from_frames(file, &tracks::note(file, file as usize * 2, 440.0, 0.9));
+        let next = Track::from_frames(card, &[[0.25; 2]; 512]);
+        for block in [256, 64] {
+            // A load near the end of the block leaves the most work for one callback.
+            let at = (u64::from(card) / 8).div_ceil(block) * block - 1;
+            let script = Script::new(at + 1 + block)
+                .press(0, Press::Load(Loaded { track: sound.clone(), beats: Arc::default() }))
+                .press(0, Press::Play)
+                .press(at, Press::Load(Loaded { track: next.clone(), beats: Arc::default() }));
+            let worst = slowest(&|| Box::new(Engine::new(card)), &script, block as usize, card, 9);
+            let limit = if block == 256 { 0.10 } else { 1.0 };
+            if worst.share >= limit {
+                bad.push(format!("{file} -> {card} {block}: {} us {:.1}%", worst.nanos / 1000, worst.share * 100.0));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
