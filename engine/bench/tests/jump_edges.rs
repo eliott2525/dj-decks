@@ -242,10 +242,12 @@ fn doubling_up_to_the_end_of_the_track(make: Make) {
     let recording = play(make, &script.press(74_000, Press::LoopDouble));
     loop_is(&recording, 73_001, 72_000, 72_000.0, Some(3.0));
     loop_is(&recording, 74_001, 72_000, 72_000.0, Some(3.0));
-    // One frame less, and the loop of 3 beats doesn't fit.
-    let sheet = Sheet::with(143_999, &steady(BEAT as f64, 143_999));
-    let script = sheet.quantized(80_000).press(72_196, Press::LoopBeats(1.5)).press(73_000, Press::LoopDouble);
-    loop_is(&play(make, &script), 73_001, 72_000, 36_000.0, Some(1.5));
+    // Rule 76: Double may put the end one frame after the track, but not two.
+    for (frames, length, beats) in [(143_999, 72_000.0, 3.0), (143_998, 36_000.0, 1.5)] {
+        let sheet = Sheet::with(frames, &steady(BEAT as f64, frames));
+        let script = sheet.quantized(80_000).press(72_196, Press::LoopBeats(1.5)).press(73_000, Press::LoopDouble);
+        loop_is(&play(make, &script), 73_001, 72_000, length, Some(beats));
+    }
 }
 
 /// A loop of 2 beats blends to its next lap, which begins at output frame 48,096.
