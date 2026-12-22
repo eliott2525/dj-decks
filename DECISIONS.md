@@ -48,6 +48,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | A move of the tempo takes 10 ms, in a straight line | At once, a jump over the whole slider clicks at -43 dB. Over 10 ms it is -97 dB, calculated on a pure note. Nobody feels 10 ms on a slider |
 | 2026-12-22 | With key lock, each start plays the track itself first, and the stretched sound takes over within 70 ms | The first kick is untouched, and Play stays as quick as without key lock. The price is a place that is up to 3 ms off at +6%, for that moment only |
 | 2026-12-22 | Three key lock machines are built and compared before we choose: Bungee, Signalsmith and our own | On paper each has one weak point, and only a measure on the same music can tell which one matters |
+| 2026-12-22 | The jump of a loop is a blend of 40 ms that ends on the beat | On ten pieces of music it scores 3.62 against 5.39 for the 10 ms of the drawing (lower is smoother), and the kick on the beat stays whole. The score is our own guess of what the ear hears, so a blind test still decides |
 
 ## Still open
 
