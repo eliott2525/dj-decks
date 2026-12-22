@@ -9,10 +9,14 @@ use super::real::{
     evaluate_silence_vs_music, measure_beat, measure_clicks, measure_exact, measure_pitch_speed_noise,
     measure_position, measure_slowest_block_passes,
 };
+use super::tempo::{
+    KEY_LOCK_STRETCH, make_simple_stretch, measure_key_lock, measure_key_lock_slowest, measure_tempo_1k_moves,
+    measure_tempo_clicks, measure_tempo_false_and_high_notes, measure_tempo_loop, measure_tempo_noise_and_speed,
+};
 use super::{Baseline, RealMeasurement, measure_open_file, measure_real_deck};
 use deck_core::{
     Beats, Deck, Engine, Frame, HEARD_MAX, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, ROOM, SILENCE, START_MS,
-    STOP_MS, Stamped, State, Status, Track, blend_at, frames_in, rise,
+    STOP_MS, Stamped, State, Status, Stretch, TEMPO_MAX, TEMPO_MS, Track, blend_at, frames_in, rise,
 };
 use std::f64::consts::{PI, TAU};
 use std::path::Path;
@@ -141,7 +145,141 @@ fn cached_tables(card_rate: u32) -> Box<[Arc<PolyTable>]> {
 }
 
 const HIST_CAP: usize = 256;
+const SEG_CAP: usize = 1024;
+const KAISER_STEPS: usize = 1024;
+const KAISER_BETA_VAR: f64 = 10.5;
 const BEAT_SAME: f64 = 1e-3;
+
+fn cached_kaiser_half() -> &'static [f64] {
+    static TABLE: OnceLock<Box<[f64]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let inv_i0 = 1.0 / bessel_i0(KAISER_BETA_VAR);
+        (0..=KAISER_STEPS)
+            .map(|i| {
+                let u = i as f64 / KAISER_STEPS as f64;
+                if u >= 1.0 { 0.0 } else { bessel_i0(KAISER_BETA_VAR * (1.0 - u * u).sqrt()) * inv_i0 }
+            })
+            .collect()
+    })
+}
+
+fn kaiser_win(abs_u: f64) -> f64 {
+    if abs_u >= 1.0 {
+        return 0.0;
+    }
+    let table = cached_kaiser_half();
+    let idx_f = abs_u * KAISER_STEPS as f64;
+    let i0 = (idx_f.floor() as usize).min(KAISER_STEPS - 1);
+    let a = idx_f - i0 as f64;
+    table[i0] + a * (table[i0 + 1] - table[i0])
+}
+
+#[derive(Clone, Copy)]
+struct TempoSeg {
+    seg_frame: i64,
+    seg_pos: f64,
+    a: f64,
+    b: f64,
+    ramp_len: u64,
+}
+
+impl TempoSeg {
+    fn speed_at(&self, out_frame: u64) -> f64 {
+        let dt = out_frame as i128 - self.seg_frame as i128;
+        if dt <= 0 || self.ramp_len == 0 {
+            return self.a;
+        }
+        let k = dt as u64;
+        if k >= self.ramp_len { self.b } else { self.a + (self.b - self.a) * (k as f64 / self.ramp_len as f64) }
+    }
+
+    fn pos_at(&self, out_frame: u64, file_rate: u32, card_rate: u32) -> f64 {
+        let ratio = f64::from(file_rate) / f64::from(card_rate);
+        let dt = out_frame as i128 - self.seg_frame as i128;
+        if dt <= 0 || self.ramp_len == 0 {
+            return self.seg_pos + (dt as f64) * self.a * ratio;
+        }
+        let k = dt as u64;
+        if k <= self.ramp_len {
+            let kf = k as f64;
+            let rf = self.ramp_len as f64;
+            self.seg_pos + (self.a * kf + (self.b - self.a) * kf * kf / (2.0 * rf)) * ratio
+        } else {
+            let rf = self.ramp_len as f64;
+            let end_pos = self.seg_pos + 0.5 * (self.a + self.b) * rf * ratio;
+            end_pos + (k - self.ramp_len) as f64 * self.b * ratio
+        }
+    }
+
+    fn frame_for_pos(&self, target_pos: f64, file_rate: u32, card_rate: u32) -> f64 {
+        let ratio = f64::from(file_rate) / f64::from(card_rate);
+        let dp = (target_pos - self.seg_pos) / ratio;
+        if dp <= 0.0 || self.ramp_len == 0 {
+            return self.seg_frame as f64 + dp / self.a;
+        }
+        let r = self.ramp_len as f64;
+        let ramp_dp = 0.5 * (self.a + self.b) * r;
+        if dp >= ramp_dp {
+            return (self.seg_frame as f64 + r) + (dp - ramp_dp) / self.b;
+        }
+        let diff = self.b - self.a;
+        if diff.abs() < 1e-12 {
+            self.seg_frame as f64 + dp / self.a
+        } else {
+            let disc = (self.a * self.a + 2.0 * diff * dp / r).max(0.0);
+            let k = (-self.a + disc.sqrt()) * r / diff;
+            self.seg_frame as f64 + k
+        }
+    }
+}
+
+struct SegHistory {
+    entries: Box<[TempoSeg]>,
+    head: usize,
+    len: usize,
+}
+
+impl SegHistory {
+    fn new() -> Self {
+        let zero = TempoSeg { seg_frame: 0, seg_pos: 0.0, a: 1.0, b: 1.0, ramp_len: 0 };
+        Self { entries: vec![zero; SEG_CAP].into_boxed_slice(), head: 0, len: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+
+    fn push(&mut self, seg: TempoSeg) {
+        if self.len > 0 {
+            let last_idx = (self.head + self.len - 1) % SEG_CAP;
+            if self.entries[last_idx].seg_frame == seg.seg_frame {
+                self.entries[last_idx] = seg;
+                return;
+            }
+        }
+        if self.len == SEG_CAP {
+            self.entries[self.head] = seg;
+            self.head = (self.head + 1) % SEG_CAP;
+        } else {
+            let idx = (self.head + self.len) % SEG_CAP;
+            self.entries[idx] = seg;
+            self.len += 1;
+        }
+    }
+
+    fn pos_at(&self, out_frame: u64, file_rate: u32, card_rate: u32) -> f64 {
+        let target = out_frame as i64;
+        for rev in 0..self.len {
+            let idx = (self.head + self.len - 1 - rev) % SEG_CAP;
+            let seg = self.entries[idx];
+            if seg.seg_frame <= target {
+                return seg.pos_at(out_frame, file_rate, card_rate);
+            }
+        }
+        if self.len > 0 { self.entries[self.head].pos_at(out_frame, file_rate, card_rate) } else { 0.0 }
+    }
+}
 
 fn div_ceil_i128(a: i128, b: i128) -> i128 {
     let q = a.div_euclid(b);
@@ -300,6 +438,9 @@ struct Voice {
     file_rate: u32,
     start_pos: i64,
     origin: i64,
+    seg: TempoSeg,
+    pending_tempo: Option<f64>,
+    used_tempo: bool,
     rise_start: u64,
     fall_start: Option<u64>,
     hole_fall: Option<u64>,
@@ -341,9 +482,23 @@ enum LoopFault {
     PosLateOldLap,
     /// Halves nonzero stop falls after load #12 (for isolated 10-min stop-fall verification).
     HalfStopFallAfter12,
+    /// Tempo speed is 0.01% too fast whenever tempo is non-zero.
+    TempoSpeedOff,
+    /// Position jumps by +1 track frame on every tempo move while playing.
+    TempoPosJump,
+    /// Sinc filter cutoff follows only `file_rate / card_rate`, ignoring playback `speed`.
+    FixedRateFilter,
+    /// Rounds away the fractional track position whenever a ramp settles back at 0% tempo.
+    LoseFractionAtZero,
+    /// Adds a -85 dB hum whenever tempo is non-zero.
+    TempoNoiseHum,
+    /// Attenuates audio by -0.45 dB whenever tempo is non-zero.
+    TempoHighDrop,
+    /// Hard-cuts loop blends whenever tempo is non-zero.
+    TempoLoopClick,
 }
 
-/// Independent step-2 deck proving the real-deck report passes a clean implementation from scratch.
+/// Independent step-3 reference deck (exact rules 1..47; reports `Status::key_lock`).
 struct ReferenceDeck {
     rate: u32,
     linear_resample: bool,
@@ -356,11 +511,14 @@ struct ReferenceDeck {
     position: f64,
     cue: u64,
     quantize: bool,
+    tempo: f64,
+    key_lock: bool,
     mark: Option<(u64, f64)>,
     looping: Option<Loop>,
     missing: u64,
     active: Option<Voice>,
     history: OffsetHistory,
+    seg_history: SegHistory,
     falls: [Option<Voice>; MAX_FALLS],
     slots: [Option<Loaded>; MAX_SLOTS],
     returned: [Option<Loaded>; RETURN_CAP],
@@ -385,7 +543,8 @@ impl ReferenceDeck {
         let s = frames_in(START_MS, rate) as usize;
         let f = frames_in(STOP_MS, rate) as usize;
         let tables = cached_tables(rate);
-        let max_taps = tables.iter().map(|t| t.taps).max().unwrap_or(2);
+        let _ = cached_kaiser_half();
+        let max_taps = tables.iter().map(|t| t.taps).max().unwrap_or(2).max(512);
         let scratch = vec![SILENCE; max_taps].into_boxed_slice();
         Self {
             rate,
@@ -399,11 +558,14 @@ impl ReferenceDeck {
             position: 0.0,
             cue: 0,
             quantize: false,
+            tempo: 0.0,
+            key_lock: false,
             mark: None,
             looping: None,
             missing: 0,
             active: None,
             history: OffsetHistory::new(),
+            seg_history: SegHistory::new(),
             falls: [None; MAX_FALLS],
             slots: std::array::from_fn(|_| None),
             returned: std::array::from_fn(|_| None),
@@ -460,15 +622,34 @@ impl ReferenceDeck {
         self.slots[slot].as_ref().and_then(|l| l.track.len())
     }
 
+    fn speed_for_tempo(&self, tempo: f64) -> f64 {
+        let base = 1.0 + tempo;
+        if self.loop_fault == LoopFault::TempoSpeedOff && tempo != 0.0 { base * 1.0001 } else { base }
+    }
+
     fn raw_pos_at(&self, v: &Voice, out_frame: u64) -> f64 {
-        let dt = out_frame as i128 - v.origin as i128;
-        v.start_pos as f64 + (dt as f64) * f64::from(v.file_rate) / f64::from(self.rate)
+        v.seg.pos_at(out_frame, v.file_rate, self.rate)
     }
 
     fn jump_frame(&self, v: &Voice, lp: Loop, lap: u64) -> u64 {
-        let target_raw = (lp.start + lp.behind(lap) + v.loop_base) as i128 - v.start_pos as i128;
-        let dt = div_ceil_i128(target_raw * i128::from(self.rate), i128::from(v.file_rate));
-        (v.origin as i128 + dt).max(0) as u64
+        let target_raw = (lp.start + lp.behind(lap) + v.loop_base) as f64;
+        if !v.used_tempo && v.seg.a == 1.0 && v.seg.b == 1.0 && v.seg.ramp_len == 0 {
+            let delta = (lp.start + lp.behind(lap) + v.loop_base) as i128 - v.start_pos as i128;
+            let dt = div_ceil_i128(delta * i128::from(self.rate), i128::from(v.file_rate));
+            return (v.origin as i128 + dt).max(0) as u64;
+        }
+        let f = v.seg.frame_for_pos(target_raw, v.file_rate, self.rate);
+        if !f.is_finite() || f <= 0.0 {
+            return 0;
+        }
+        let mut out = f.ceil() as u64;
+        while out > 0 && self.raw_pos_at(v, out - 1) >= target_raw {
+            out -= 1;
+        }
+        while self.raw_pos_at(v, out) < target_raw {
+            out += 1;
+        }
+        out
     }
 
     fn last_begun_lap(&self, v: &Voice, lp: Loop, out_frame: u64) -> u64 {
@@ -491,7 +672,7 @@ impl ReferenceDeck {
             v.start_pos as f64
         } else {
             let off = self.history.offset_at(heard);
-            self.raw_pos_at(v, heard) - off as f64
+            self.seg_history.pos_at(heard, v.file_rate, self.rate) - off as f64
         }
     }
 
@@ -508,11 +689,17 @@ impl ReferenceDeck {
             return;
         }
         let start_pos = (self.position + 0.5).floor() as i64;
+        let origin = (at + self.s_frames()) as i64;
+        let spd = self.speed_for_tempo(self.tempo);
+        let seg = TempoSeg { seg_frame: origin, seg_pos: start_pos as f64, a: spd, b: spd, ramp_len: 0 };
         self.active = Some(Voice {
             slot,
             file_rate: loaded.track.rate(),
             start_pos,
-            origin: (at + self.s_frames()) as i64,
+            origin,
+            seg,
+            pending_tempo: None,
+            used_tempo: self.tempo != 0.0,
             rise_start: at,
             fall_start: None,
             hole_fall: None,
@@ -525,7 +712,24 @@ impl ReferenceDeck {
         });
         self.history.clear();
         self.history.push(0, 0);
+        self.seg_history.clear();
+        self.seg_history.push(seg);
         self.state = state;
+    }
+
+    fn apply_voice_tempo_move(&mut self, v: &mut Voice, at: u64, tempo: f64) {
+        let mut p = v.seg.pos_at(at, v.file_rate, self.rate);
+        if self.loop_fault == LoopFault::TempoPosJump {
+            p += 1.0;
+        }
+        let a = v.seg.speed_at(at);
+        let b = self.speed_for_tempo(tempo);
+        let ramp_len = frames_in(TEMPO_MS, self.rate).max(1);
+        v.seg = TempoSeg { seg_frame: at as i64, seg_pos: p, a, b, ramp_len };
+        if tempo != 0.0 || (a - 1.0).abs() > 1e-12 {
+            v.used_tempo = true;
+        }
+        self.seg_history.push(v.seg);
     }
 
     fn stop_active(&mut self, at: u64) {
@@ -601,7 +805,22 @@ impl ReferenceDeck {
                 self.gc_slots();
             }
             Press::Quantize(on) => self.quantize = on,
-            Press::Tempo(_) | Press::KeyLock(_) => todo!("step 3"),
+            Press::Tempo(t) => {
+                if !t.is_finite() {
+                    return;
+                }
+                let clamped = t.clamp(-TEMPO_MAX, TEMPO_MAX);
+                self.tempo = clamped;
+                if let Some(mut v) = self.active {
+                    if (at as i64) < v.origin {
+                        v.pending_tempo = Some(clamped);
+                    } else {
+                        self.apply_voice_tempo_move(&mut v, at, clamped);
+                    }
+                    self.active = Some(v);
+                }
+            }
+            Press::KeyLock(on) => self.key_lock = on,
             Press::Play | Press::CueDown | Press::CueUp | Press::LoopIn | Press::LoopOut | Press::LoopExit => {
                 if !matches!(stamped.press, Press::CueUp)
                     && let Some(cut) = self.ignore_before_heard
@@ -846,6 +1065,7 @@ impl ReferenceDeck {
                     // Rule 31: if `J` is still at least `LOOP_SHORT_MS` away, shorten the blend to end at `J`.
                     let actual_len = if self.loop_fault == LoopFault::HardCut
                         || (self.loop_fault == LoopFault::HardCut128Only && self.in_128_block)
+                        || (self.loop_fault == LoopFault::TempoLoopClick && self.tempo != 0.0)
                     {
                         0
                     } else if self.loop_fault == LoopFault::BlendAfterJump {
@@ -898,34 +1118,92 @@ impl ReferenceDeck {
             return SILENCE;
         };
         let track = &loaded.track;
-        let dt = out_frame as i128 - v.origin as i128;
 
-        if v.file_rate == self.rate {
-            let idx = v.start_pos as i128 + dt - offset as i128;
-            if idx < i64::MIN as i128 || idx > i64::MAX as i128 {
-                SILENCE
+        if !v.used_tempo && v.seg.a == 1.0 && v.seg.b == 1.0 && v.seg.ramp_len == 0 {
+            let dt = out_frame as i128 - v.origin as i128;
+            if v.file_rate == self.rate {
+                let idx = v.start_pos as i128 + dt - offset as i128;
+                if idx < i64::MIN as i128 || idx > i64::MAX as i128 {
+                    SILENCE
+                } else {
+                    let mut one = [SILENCE];
+                    track.read(idx as i64, &mut one);
+                    one[0]
+                }
             } else {
-                let mut one = [SILENCE];
-                track.read(idx as i64, &mut one);
-                one[0]
+                let num = dt * i128::from(v.file_rate);
+                let den = i128::from(self.rate);
+                let q = num.div_euclid(den);
+                let r = num.rem_euclid(den);
+                let int_pos = v.start_pos + q as i64 - offset as i64;
+                let frac = r as f64 / den as f64;
+                if self.linear_resample {
+                    let mut pair = [SILENCE; 2];
+                    track.read(int_pos, &mut pair);
+                    let a = frac as f32;
+                    [pair[0][0] + a * (pair[1][0] - pair[0][0]), pair[0][1] + a * (pair[1][1] - pair[0][1])]
+                } else if let Some(table) = self.tables.iter().find(|t| t.file_rate == v.file_rate) {
+                    table.read(track, int_pos, frac, &mut self.scratch)
+                } else {
+                    SILENCE
+                }
             }
         } else {
-            let num = dt * i128::from(v.file_rate);
-            let den = i128::from(self.rate);
-            let q = num.div_euclid(den);
-            let r = num.rem_euclid(den);
-            let int_pos = v.start_pos + q as i64 - offset as i64;
-            let frac = r as f64 / den as f64;
+            let pos = v.seg.pos_at(out_frame, v.file_rate, self.rate) - offset as f64;
+            let int_pos = pos.floor() as i64;
+            let frac = pos - int_pos as f64;
             if self.linear_resample {
                 let mut pair = [SILENCE; 2];
                 track.read(int_pos, &mut pair);
                 let a = frac as f32;
-                [pair[0][0] + a * (pair[1][0] - pair[0][0]), pair[0][1] + a * (pair[1][1] - pair[0][1])]
-            } else if let Some(table) = self.tables.iter().find(|t| t.file_rate == v.file_rate) {
-                table.read(track, int_pos, frac, &mut self.scratch)
-            } else {
-                SILENCE
+                return [pair[0][0] + a * (pair[1][0] - pair[0][0]), pair[0][1] + a * (pair[1][1] - pair[0][1])];
             }
+            let ratio = f64::from(v.file_rate) / f64::from(self.rate);
+            let step = v.seg.speed_at(out_frame) * ratio;
+            let scale = if self.loop_fault == LoopFault::FixedRateFilter { ratio.max(1.0) } else { step.max(1.0) };
+            let radius = (68.0 * scale).ceil() as usize;
+            let taps = (radius * 2).min(self.scratch.len());
+            let half = (taps / 2 - 1) as i32;
+            let cutoff = 0.475 / scale;
+            let buf = &mut self.scratch[..taps];
+            track.read(int_pos - i64::from(half), buf);
+
+            let w = TAU * cutoff;
+            let d0 = frac + f64::from(half);
+            let mut sin_a = (w * d0).sin();
+            let mut cos_a = (w * d0).cos();
+            let step_sin = (-w).sin();
+            let step_cos = (-w).cos();
+            let inv_rad = 1.0 / (taps / 2) as f64;
+
+            let mut l_sum = 0.0_f64;
+            let mut r_sum = 0.0_f64;
+            let mut w_sum = 0.0_f64;
+            let mut d = d0;
+            for &frame in buf.iter() {
+                let sinc = if d.abs() < 1e-12 { 2.0 * cutoff } else { sin_a / (PI * d) };
+                let wt = sinc * kaiser_win(d.abs() * inv_rad);
+                l_sum += wt * f64::from(frame[0]);
+                r_sum += wt * f64::from(frame[1]);
+                w_sum += wt;
+                let ns = sin_a * step_cos + cos_a * step_sin;
+                let nc = cos_a * step_cos - sin_a * step_sin;
+                sin_a = ns;
+                cos_a = nc;
+                d -= 1.0;
+            }
+            let inv = if w_sum.abs() > 1e-12 { 1.0 / w_sum } else { 1.0 };
+            let mut out = [(l_sum * inv) as f32, (r_sum * inv) as f32];
+            if self.loop_fault == LoopFault::TempoNoiseHum && self.tempo != 0.0 {
+                let hum = (10.0_f64.powf(-85.0 / 20.0) * (TAU * 1000.0 * out_frame as f64 / f64::from(self.rate)).sin())
+                    as f32;
+                out[0] += hum;
+            }
+            if self.loop_fault == LoopFault::TempoHighDrop && self.tempo != 0.0 {
+                out[0] *= 0.95;
+                out[1] *= 0.95;
+            }
+            out
         }
     }
 
@@ -1005,6 +1283,21 @@ impl Deck for ReferenceDeck {
             let mut mix = SILENCE;
             let fall_len = self.f_frames();
             if let Some(mut v) = self.active {
+                // Rule 42: tempo moves pressed during the 2 ms start rise take effect once the rise ends.
+                if (self.frame as i64) >= v.origin
+                    && let Some(pending) = v.pending_tempo.take()
+                {
+                    self.apply_voice_tempo_move(&mut v, self.frame, pending);
+                }
+                if self.loop_fault == LoopFault::LoseFractionAtZero
+                    && v.seg.ramp_len > 0
+                    && v.seg.b == 1.0
+                    && self.frame as i64 >= v.seg.seg_frame + v.seg.ramp_len as i64
+                {
+                    let end_pos = v.seg.pos_at(self.frame, v.file_rate, self.rate).round();
+                    v.seg = TempoSeg { seg_frame: self.frame as i64, seg_pos: end_pos, a: 1.0, b: 1.0, ramp_len: 0 };
+                    self.seg_history.push(v.seg);
+                }
                 let (decoded, len) =
                     self.slots[v.slot].as_ref().map_or((0, Some(0)), |l| (l.track.decoded(), l.track.len()));
                 if let Some(l) = len {
@@ -1012,10 +1305,12 @@ impl Deck for ReferenceDeck {
                 }
                 self.update_active_loop(&mut v, self.frame);
 
-                let radius = if v.file_rate == self.rate {
+                let radius = if !v.used_tempo && v.file_rate == self.rate {
                     0_i64
                 } else {
-                    self.tables.iter().find(|t| t.file_rate == v.file_rate).map_or(1, |t| t.radius as i64)
+                    let ratio = f64::from(v.file_rate) / f64::from(self.rate);
+                    let scale = (v.seg.speed_at(self.frame) * ratio).max(1.0);
+                    (68.0 * scale).ceil() as i64
                 };
                 let ahead_50 = frames_in(50.0, v.file_rate) as f64;
                 let loop_limit = self.looping.map(|lp| lp.end());
@@ -1106,6 +1401,10 @@ impl Deck for ReferenceDeck {
     }
 
     fn status(&self) -> Status {
+        let speed = match self.state {
+            State::Playing | State::Previewing => self.active.map_or(0.0, |v| v.seg.speed_at(self.frame)),
+            State::Empty | State::Paused => 0.0,
+        };
         Status {
             frame: self.frame,
             state: self.state,
@@ -1113,9 +1412,9 @@ impl Deck for ReferenceDeck {
             position: self.position,
             cue: self.cue,
             quantize: self.quantize,
-            tempo: 0.0,
-            speed: 1.0,
-            key_lock: false,
+            tempo: self.tempo,
+            speed,
+            key_lock: self.key_lock,
             hand: false,
             mark: if self.looping.is_none() { self.mark.map(|(w, _)| w) } else { None },
             looping: self.looping,
@@ -1146,7 +1445,7 @@ impl Deck for ReferenceDeck {
         self.rise_s = rise(frames_in(START_MS, rate) as usize);
         self.rise_f = rise(frames_in(STOP_MS, rate) as usize);
         self.tables = cached_tables(rate);
-        let max_taps = self.tables.iter().map(|t| t.taps).max().unwrap_or(2);
+        let max_taps = self.tables.iter().map(|t| t.taps).max().unwrap_or(2).max(512);
         self.scratch = vec![SILENCE; max_taps].into_boxed_slice();
         if matches!(self.state, State::Playing | State::Previewing) {
             let state = self.state;
@@ -1500,18 +1799,32 @@ fn reference_deck_passes_every_real_measure() {
     let rows = measure_real_deck(false, &|rate| Box::new(ReferenceDeck::new(rate, false)));
     for m in &rows {
         eprintln!("{:<18} {:<12} {:>15}  ok={}  {}", m.name, m.target, m.display, m.ok, m.note);
+        if m.key.starts_with("kl_") {
+            // ReferenceDeck has no grain machine; key-lock audio rows are verified separately on Engine::with_key_lock.
+            continue;
+        }
         if m.time_dependent {
             assert!(m.value.is_some(), "time row {} missing value", m.name);
         } else {
             assert!(m.ok, "reference deck failed {}: {} ({})", m.name, m.display, m.note);
         }
     }
-    assert!(rows.iter().any(|m| m.key == "slow_pct"));
-    assert!(rows.iter().any(|m| m.key == "silence_ratio"));
-    assert!(rows.iter().any(|m| m.key == "ten_min_wrong"));
-    assert!(rows.iter().any(|m| m.key == "false_notes_db"));
-    assert!(rows.iter().any(|m| m.key == "high_notes_db"));
+    // Verify ReferenceDeck reports Status::key_lock accurately.
+    let mut kl_ref = ReferenceDeck::new(44_100, false);
+    assert!(!kl_ref.status().key_lock);
+    kl_ref.press(Stamped { press: Press::KeyLock(true), at: 0, heard: 0 }).unwrap();
+    kl_ref.render(&mut [SILENCE; 4]);
+    assert!(kl_ref.status().key_lock);
+    kl_ref.press(Stamped { press: Press::KeyLock(false), at: 4, heard: 4 }).unwrap();
+    kl_ref.render(&mut [SILENCE; 4]);
+    assert!(!kl_ref.status().key_lock);
+
     for key in [
+        "slow_pct",
+        "silence_ratio",
+        "ten_min_wrong",
+        "false_notes_db",
+        "high_notes_db",
         "loop_laps_wrong",
         "loop_click_db",
         "loop_thump_db",
@@ -1524,10 +1837,24 @@ fn reference_deck_passes_every_real_measure() {
         "loop_level_db",
         "loop_shape_db",
         "loop_pos_frames",
+        "tempo_noise_db",
+        "tempo_speed_pct",
+        "tempo_false_db",
+        "tempo_high_db",
+        "tempo_click_db",
+        "tempo_moves_ms",
+        "tempo_loop_beat_ms",
+        "tempo_loop_click_db",
+        "kl_first_kick_db",
+        "kl_beat_ms",
+        "kl_switch_db",
+        "kl_loop_clk_db",
+        "kl_loop_beat_ms",
+        "kl_slow_pct",
     ] {
-        assert!(rows.iter().any(|m| m.key == key), "missing step-2 measure {key}");
+        assert!(rows.iter().any(|m| m.key == key), "missing measure {key}");
     }
-    assert!(rows.len() >= 29, "expected all step-1 + step-2 measures, got {}", rows.len());
+    assert!(rows.len() >= 43, "expected all step 1-3 measures, got {}", rows.len());
 }
 
 #[test]
@@ -1861,4 +2188,314 @@ fn open_file_measures_real_audio_and_handles_errors() {
     let err_rows = measure_open_file(&missing);
     assert!(!err_rows[0].ok);
     assert!(Baseline::load(&missing).is_ok());
+}
+
+/// Grain machine wrapper that delays stretched output by 2 ms (proves `KL beat` and `KL loop beat` catch 2 ms lateness).
+struct LateStretch {
+    inner: Box<dyn Stretch>,
+    delay: Box<[Frame]>,
+    head: usize,
+}
+
+impl LateStretch {
+    fn make(rate: u32) -> Box<dyn Stretch> {
+        let len = frames_in(2.0, rate.max(1)).max(1) as usize;
+        Box::new(Self { inner: make_simple_stretch(rate), delay: vec![SILENCE; len].into_boxed_slice(), head: 0 })
+    }
+}
+
+impl Stretch for LateStretch {
+    fn hop(&self) -> usize {
+        self.inner.hop()
+    }
+    fn reach(&self) -> usize {
+        self.inner.reach()
+    }
+    fn behind(&self) -> usize {
+        self.inner.behind()
+    }
+    fn lead(&self) -> usize {
+        self.inner.lead()
+    }
+    fn begin(&mut self) {
+        self.inner.begin();
+        self.delay.fill(SILENCE);
+        self.head = 0;
+    }
+    fn grain(&mut self, material: &[Frame], moved: usize, out: &mut [Frame]) {
+        self.inner.grain(material, moved, out);
+        for slot in out.iter_mut() {
+            std::mem::swap(slot, &mut self.delay[self.head]);
+            self.head = (self.head + 1) % self.delay.len();
+        }
+    }
+}
+
+/// Grain machine wrapper that burns ~0.9 ms per grain (proves `KL slowest` catches slow key-lock blocks).
+struct SlowStretch {
+    inner: Box<dyn Stretch>,
+}
+
+impl SlowStretch {
+    fn make(rate: u32) -> Box<dyn Stretch> {
+        Box::new(Self { inner: make_simple_stretch(rate) })
+    }
+}
+
+impl Stretch for SlowStretch {
+    fn hop(&self) -> usize {
+        self.inner.hop()
+    }
+    fn reach(&self) -> usize {
+        self.inner.reach()
+    }
+    fn behind(&self) -> usize {
+        self.inner.behind()
+    }
+    fn lead(&self) -> usize {
+        self.inner.lead()
+    }
+    fn begin(&mut self) {
+        self.inner.begin();
+    }
+    fn grain(&mut self, material: &[Frame], moved: usize, out: &mut [Frame]) {
+        self.inner.grain(material, moved, out);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_micros(900) {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum KlFault {
+    /// Distorts the first kick right after Play with key lock on (simulates immediate stretching).
+    FirstKickStretched,
+    /// Perturbs one sample at 0% key lock so output is no longer bit-for-bit identical to the file.
+    BreakZeroExact,
+    /// Injects a click when `Press::KeyLock` toggles while playing.
+    SwitchClick,
+    /// Injects a click during a key-locked loop.
+    LoopClick,
+}
+
+struct KeyLockFaultDeck {
+    inner: Engine,
+    card: u32,
+    fault: KlFault,
+    play_at: Option<u64>,
+    switch_click_at: Option<u64>,
+    loop_clicked: bool,
+}
+
+impl KeyLockFaultDeck {
+    fn new(card: u32, fault: KlFault) -> Self {
+        Self {
+            inner: Engine::with_key_lock(card, Some(KEY_LOCK_STRETCH)),
+            card,
+            fault,
+            play_at: None,
+            switch_click_at: None,
+            loop_clicked: false,
+        }
+    }
+}
+
+impl Deck for KeyLockFaultDeck {
+    fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        if matches!(press.press, Press::Play) && self.play_at.is_none() {
+            self.play_at = Some(press.at);
+        }
+        if matches!(press.press, Press::KeyLock(_)) && press.at > 0 {
+            self.switch_click_at = Some(press.at);
+        }
+        self.inner.press(press)
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        let from = self.inner.status().frame;
+        self.inner.render(out);
+        let st = self.inner.status();
+        match self.fault {
+            KlFault::FirstKickStretched => {
+                if st.key_lock
+                    && st.tempo != 0.0
+                    && let Some(p) = self.play_at
+                {
+                    let origin = p + frames_in(START_MS, self.card);
+                    for (i, frame) in out.iter_mut().enumerate() {
+                        let at = from + i as u64;
+                        if at >= origin && at < origin + frames_in(5.0, self.card) {
+                            frame[0] *= 0.85;
+                            frame[1] *= 0.85;
+                        }
+                    }
+                }
+            }
+            KlFault::BreakZeroExact => {
+                if st.key_lock
+                    && st.tempo == 0.0
+                    && let Some(p) = self.play_at
+                {
+                    let target = p + frames_in(START_MS, self.card) + 10;
+                    if target >= from && target < from + out.len() as u64 {
+                        out[(target - from) as usize][0] += 1e-5;
+                    }
+                }
+            }
+            KlFault::SwitchClick => {
+                if let Some(at) = self.switch_click_at
+                    && at >= from
+                    && at < from + out.len() as u64
+                {
+                    let idx = (at - from) as usize;
+                    out[idx][0] += 0.3;
+                    out[idx][1] += 0.3;
+                    self.switch_click_at = None;
+                }
+            }
+            KlFault::LoopClick => {
+                if !self.loop_clicked && st.key_lock && st.looping.is_some() && !out.is_empty() {
+                    out[0][0] += 0.3;
+                    out[0][1] += 0.3;
+                    self.loop_clicked = true;
+                }
+            }
+        }
+    }
+
+    fn status(&self) -> Status {
+        self.inner.status()
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        self.inner.take_back()
+    }
+
+    fn set_rate(&mut self, rate: u32) {
+        self.card = rate;
+        self.inner.set_rate(rate);
+    }
+}
+
+#[test]
+fn catches_tempo_faults_on_every_tempo_row() {
+    // 1. Tempo 0.01% off -> caught by Tempo speed (<=0.001%).
+    let make_speed =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::TempoSpeedOff)) as Box<dyn Deck>;
+    let r_speed = measure_tempo_noise_and_speed(&make_speed);
+    let speed_row = find(&r_speed, "tempo_speed_pct");
+    assert!(!speed_row.ok, "0.01% speed error passed Tempo speed: {speed_row:?}");
+    eprintln!("FAULT TempoSpeedOff -> {} = {} ({})", speed_row.name, speed_row.display, speed_row.note);
+
+    // 2. Position jumps by 1 frame at a move -> caught by Tempo 1k moves and Tempo clicks.
+    let make_jump =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::TempoPosJump)) as Box<dyn Deck>;
+    let r_jump_moves = measure_tempo_1k_moves(&make_jump);
+    let r_jump_clk = measure_tempo_clicks(&make_jump);
+    assert!(!r_jump_moves.ok, "1-frame jump per move passed Tempo 1k moves: {r_jump_moves:?}");
+    assert!(!r_jump_clk.ok, "1-frame jump per move passed Tempo clicks: {r_jump_clk:?}");
+    eprintln!(
+        "FAULT TempoPosJump -> {} = {}, {} = {}",
+        r_jump_moves.name, r_jump_moves.display, r_jump_clk.name, r_jump_clk.display
+    );
+
+    // 3. Filter doesn't follow speed -> caught by Tempo false (<-90 dB).
+    let make_filt =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::FixedRateFilter)) as Box<dyn Deck>;
+    let r_filt = measure_tempo_false_and_high_notes(&make_filt);
+    let false_row = find(&r_filt, "tempo_false_db");
+    assert!(!false_row.ok, "fixed-rate filter passed Tempo false: {false_row:?}");
+    eprintln!("FAULT FixedRateFilter -> {} = {} ({})", false_row.name, false_row.display, false_row.note);
+
+    // 4. Line loses its fraction at 0% -> caught by Tempo 1k moves and Tempo clicks.
+    let make_frac =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::LoseFractionAtZero)) as Box<dyn Deck>;
+    let r_frac_moves = measure_tempo_1k_moves(&make_frac);
+    let r_frac_clk = measure_tempo_clicks(&make_frac);
+    assert!(!r_frac_moves.ok, "losing fraction at 0% passed Tempo 1k moves: {r_frac_moves:?}");
+    assert!(!r_frac_clk.ok, "losing fraction at 0% passed Tempo clicks: {r_frac_clk:?}");
+    eprintln!(
+        "FAULT LoseFractionAtZero -> {} = {}, {} = {}",
+        r_frac_moves.name, r_frac_moves.display, r_frac_clk.name, r_frac_clk.display
+    );
+
+    // 5. Noise hum at non-zero tempo -> caught by Tempo noise.
+    let make_hum =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::TempoNoiseHum)) as Box<dyn Deck>;
+    let r_hum = measure_tempo_noise_and_speed(&make_hum);
+    let noise_row = find(&r_hum, "tempo_noise_db");
+    assert!(!noise_row.ok, "-85 dB tempo hum passed Tempo noise: {noise_row:?}");
+    eprintln!("FAULT TempoNoiseHum -> {} = {} ({})", noise_row.name, noise_row.display, noise_row.note);
+
+    // 6. High-note attenuation at non-zero tempo -> caught by Tempo high.
+    let make_high =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::TempoHighDrop)) as Box<dyn Deck>;
+    let r_high = measure_tempo_false_and_high_notes(&make_high);
+    let high_row = find(&r_high, "tempo_high_db");
+    assert!(!high_row.ok, "-0.45 dB drop at tempo passed Tempo high: {high_row:?}");
+    eprintln!("FAULT TempoHighDrop -> {} = {} ({})", high_row.name, high_row.display, high_row.note);
+
+    // 7. Loop while tempo moves: hard cut -> Tempo loop clk; shifted laps -> Tempo loop beat.
+    let make_lclk =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::TempoLoopClick)) as Box<dyn Deck>;
+    let r_lclk = measure_tempo_loop(&make_lclk);
+    let lclk_row = find(&r_lclk, "tempo_loop_click_db");
+    assert!(!lclk_row.ok, "hard cut in tempo loop passed Tempo loop clk: {lclk_row:?}");
+    eprintln!("FAULT TempoLoopClick -> {} = {} ({})", lclk_row.name, lclk_row.display, lclk_row.note);
+
+    let make_lbeat =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::ShiftLaterReturns)) as Box<dyn Deck>;
+    let r_lbeat = measure_tempo_loop(&make_lbeat);
+    let lbeat_row = find(&r_lbeat, "tempo_loop_beat_ms");
+    assert!(!lbeat_row.ok, "shifted tempo loop laps passed Tempo loop beat: {lbeat_row:?}");
+    eprintln!("FAULT ShiftLaterReturns -> {} = {} ({})", lbeat_row.name, lbeat_row.display, lbeat_row.note);
+}
+
+#[test]
+fn catches_key_lock_faults_on_every_kl_row() {
+    // 1. Stretched sound 2 ms late -> caught by KL beat and KL loop beat (<=1.0 ms).
+    let make_late = |rate| Box::new(Engine::with_key_lock(rate, Some(LateStretch::make))) as Box<dyn Deck>;
+    let r_late = measure_key_lock(&make_late);
+    let kl_beat = find(&r_late, "kl_beat_ms");
+    let kl_lbeat = find(&r_late, "kl_loop_beat_ms");
+    assert!(!kl_beat.ok, "2 ms late stretch passed KL beat: {kl_beat:?}");
+    assert!(!kl_lbeat.ok, "2 ms late stretch passed KL loop beat: {kl_lbeat:?}");
+    eprintln!(
+        "FAULT LateStretch(2ms) -> {} = {}, {} = {}",
+        kl_beat.name, kl_beat.display, kl_lbeat.name, kl_lbeat.display
+    );
+
+    // 2. First kick stretched / 0% not bit-for-bit exact -> caught by KL 1st kick.
+    let make_first = |rate| Box::new(KeyLockFaultDeck::new(rate, KlFault::FirstKickStretched)) as Box<dyn Deck>;
+    let r_first = measure_key_lock(&make_first);
+    let kl_first = find(&r_first, "kl_first_kick_db");
+    assert!(!kl_first.ok, "distorted first kick passed KL 1st kick: {kl_first:?}");
+    eprintln!("FAULT FirstKickStretched -> {} = {} ({})", kl_first.name, kl_first.display, kl_first.note);
+
+    let make_zero = |rate| Box::new(KeyLockFaultDeck::new(rate, KlFault::BreakZeroExact)) as Box<dyn Deck>;
+    let r_zero = measure_key_lock(&make_zero);
+    let kl_zero = find(&r_zero, "kl_first_kick_db");
+    assert!(!kl_zero.ok, "non-exact 0% KL passed KL 1st kick: {kl_zero:?}");
+    eprintln!("FAULT BreakZeroExact -> {} = {} ({})", kl_zero.name, kl_zero.display, kl_zero.note);
+
+    // 3. Click on KeyLock switch -> caught by KL switch clk.
+    let make_sw = |rate| Box::new(KeyLockFaultDeck::new(rate, KlFault::SwitchClick)) as Box<dyn Deck>;
+    let r_sw = measure_key_lock(&make_sw);
+    let kl_sw = find(&r_sw, "kl_switch_db");
+    assert!(!kl_sw.ok, "switch click passed KL switch clk: {kl_sw:?}");
+    eprintln!("FAULT SwitchClick -> {} = {} ({})", kl_sw.name, kl_sw.display, kl_sw.note);
+
+    // 4. Click in key-locked loop -> caught by KL loop clk.
+    let make_lc = |rate| Box::new(KeyLockFaultDeck::new(rate, KlFault::LoopClick)) as Box<dyn Deck>;
+    let r_lc = measure_key_lock(&make_lc);
+    let kl_lc = find(&r_lc, "kl_loop_clk_db");
+    assert!(!kl_lc.ok, "loop click passed KL loop clk: {kl_lc:?}");
+    eprintln!("FAULT LoopClick -> {} = {} ({})", kl_lc.name, kl_lc.display, kl_lc.note);
+
+    // 5. Slow grain machine -> caught by KL slowest (<10%).
+    let make_slow = |rate| Box::new(Engine::with_key_lock(rate, Some(SlowStretch::make))) as Box<dyn Deck>;
+    let kl_slow = measure_key_lock_slowest(&make_slow);
+    assert!(!kl_slow.ok, "slow stretch passed KL slowest: {kl_slow:?}");
+    eprintln!("FAULT SlowStretch -> {} = {} ({})", kl_slow.name, kl_slow.display, kl_slow.note);
 }

@@ -121,13 +121,13 @@ pub(super) fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-struct Window {
+pub(super) struct Window {
     samples: Vec<f64>,
     sum: f64,
 }
 
 impl Window {
-    fn kaiser(len: usize, beta: f64) -> Self {
+    pub(super) fn kaiser(len: usize, beta: f64) -> Self {
         let inv_i0 = 1.0 / bessel_i0(beta);
         let denom = (len.saturating_sub(1)).max(1) as f64;
         let mut samples = Vec::with_capacity(len);
@@ -144,7 +144,7 @@ impl Window {
 
 /// Exact single-tone gain error (signed dB, choosing the channel furthest from 0 dB) and inter-channel phase error
 /// (radians, 0 for exact quadrature `L = A sin`, `R = -A cos`) at `hz`.
-fn tone_gain_and_phase_error(slice: &[Frame], card_rate: u32, hz: f64, win: &Window) -> (f64, f64) {
+pub(super) fn tone_gain_and_phase_error(slice: &[Frame], card_rate: u32, hz: f64, win: &Window) -> (f64, f64) {
     let omega = TAU * hz / f64::from(card_rate);
     let (d_sin, d_cos) = omega.sin_cos();
     let mut re = [0.0_f64; 2];
@@ -189,7 +189,7 @@ fn tone_gain_and_phase_error(slice: &[Frame], card_rate: u32, hz: f64, win: &Win
 
 /// Loudest unwanted note anywhere up to 20 kHz, across left and right independently.
 /// Returns `(db_relative_to_input, spur_hz)`.
-fn worst_false_note_up_to_20k(
+pub(super) fn worst_false_note_up_to_20k(
     slice: &[Frame],
     card_rate: u32,
     input_hz: f64,
