@@ -668,6 +668,11 @@ impl PendingBeats {
         if ready { self.waiting_load.take().map(|(_, beats)| beats) } else { None }
     }
 
+    /// The newest beats that the deck doesn't use yet.
+    pub fn newest(&self) -> Option<&Beats> {
+        self.waiting_pause.as_ref().or(self.waiting_load.as_ref().map(|(_, beats)| beats)).map(Arc::as_ref)
+    }
+
     /// Takes the newest saved beats when audio rebinds paused at 00:00.000.
     pub fn take_latest(&mut self) -> Option<Arc<Beats>> {
         let paused = self.waiting_pause.take();
