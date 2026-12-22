@@ -582,160 +582,146 @@ pub(super) fn measure_wheel_false_notes(make: &dyn Fn(u32) -> Box<dyn Deck>) -> 
     }
 }
 
-/// Measures `Wheel clicks` (<-80 dB): clicks at touch, release, turns 8 times a second, trembling hand,
-/// and touch during a key-locked loop blend.
+/// The time that the test hand for clicks takes to start, to turn around or to stop, in milliseconds. A real hand has
+/// weight.
+const HAND_TURN_MS: f64 = 12.0;
+
+/// Reports of a hand from `from` on that goes at each of the `speeds` for its time in milliseconds, without letting go.
+/// It changes its speed evenly over `turn_ms` at the start of each of them. Returns when it is over and how far it went.
+fn add_moves(
+    mut script: Script,
+    touch: u64,
+    from: u64,
+    (card_rate, report_ms, turn_ms): (u32, f64, f64),
+    speeds: &[(f64, f64)],
+) -> (Script, u64, f64) {
+    let step = frames_in(report_ms, card_rate).max(1);
+    let (mut t, mut gone, mut before) = (from, 0.0, 0.0);
+    script = script.hand(t, touch, gone);
+    for &(time_ms, speed) in speeds {
+        let len = frames_in(time_ms, card_rate);
+        let turn = frames_in(turn_ms, card_rate).min(len);
+        let gone_at = |k: u64| {
+            let turned = k.min(turn) as f64;
+            let turning = if turn > 0 { turned * turned / (2.0 * turn as f64) } else { 0.0 };
+            let way = before * turned + (speed - before) * turning + speed * (k - k.min(turn)) as f64;
+            gone + way / f64::from(card_rate)
+        };
+        for k in (step..len).step_by(step as usize) {
+            script = script.hand(t + k, touch, gone_at(k));
+        }
+        gone = gone_at(len);
+        script = script.hand(t + len, touch, gone);
+        t += len;
+        before = speed;
+    }
+    (script, t, gone)
+}
+
+/// The loudest click of `deck` during `script`, if it is louder than `worst`.
+fn keep_worst_click(mut deck: Box<dyn Deck>, script: &Script, label: &str, worst: &mut (f64, String)) {
+    let c = measure::click(&run(deck.as_mut(), script, &Blocks::Same(BLOCK)).sound, RATE);
+    if c.db.is_nan() || (!worst.0.is_nan() && c.db > worst.0) || worst.1.is_empty() {
+        *worst = (c.db, label.to_string());
+    }
+}
+
+/// Measures `Wheel clicks` (<-80 dB): a hand that touches, taps, moves, turns, trembles and lets go, also with key lock
+/// and a loop. It takes `HAND_TURN_MS` to turn. The note also gives the worst of the scenes with a moving hand on a deck
+/// that plays or pauses, when it turns in no time at all. That number has no limit.
 pub(super) fn measure_wheel_clicks(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
-    let mut worst_db = f64::NEG_INFINITY;
-    let mut worst_where = String::new();
+    let mut worst = (f64::NEG_INFINITY, String::new());
+    let mut worst_at_once = (f64::NEG_INFINITY, String::new());
+    let ms = |t: f64| frames_in(t, RATE);
+    let play_at = ms(20.0);
+    let origin = play_at + frames_in(START_MS, RATE);
 
-    for (file_rate, card_rate) in [(44_100_u32, 44_100_u32), (48_000, 44_100)] {
-        let r_card = f64::from(card_rate);
-        let s = frames_in(START_MS, card_rate);
-        let f = frames_in(STOP_MS, card_rate);
-        let ms = |t: f64| frames_in(t, card_rate);
-        let tag = pair_label(file_rate, card_rate);
-
+    for file_rate in [44_100_u32, 48_000] {
+        let tag = rate_label(file_rate);
         let mut low = tracks::low_notes(file_rate, file_rate as usize * 6);
         soft_start(&mut low, (file_rate / 10) as usize);
         let track = Track::from_frames(file_rate, &low);
+        let beats = Beats::steady(127.0, 0.5, file_rate, low.len() as u64);
 
-        // 1. Touch & release (while playing still, playing moving, and paused moving), both wheels.
-        for (w_lbl, wheel, rep_ms) in [("pad", Wheel::TRACKPAD, 10.0), ("jog", Wheel::JOG, 1.0)] {
-            let step = ms(rep_ms).max(1);
-            let mut script = Script::new(0)
-                .on_wheel(wheel)
-                .press(0, Press::Load(loaded_track(track.clone())))
-                .press(ms(20.0), Press::Play);
-            let mut t = ms(20.0) + s + ms(250.0);
-            // Touch still and release.
-            script = script.hand(t, 1, 0.0);
-            t += ms(120.0);
-            script = script.release(t, 1, 0.0);
-            t += ms(200.0);
-            // Touch, move forward/back, release while moving.
-            script = script.hand(t, 2, 0.0);
-            (script, t) = add_ramp(script, 2, t, ms(100.0), step, (0.0, 0.12));
-            (script, t) = add_ramp(script, 2, t, ms(80.0), step, (0.12, 0.02));
-            script = script.release(t, 2, 0.02);
-            t += ms(200.0);
-            // Pause, touch & move while paused, release.
-            script = script.press(t, Press::Play);
-            t += f + ms(40.0);
-            script = script.hand(t, 3, 0.0);
-            (script, t) = add_ramp(script, 3, t, ms(100.0), step, (0.0, 0.15));
-            (script, t) = add_ramp(script, 3, t, ms(100.0), step, (0.15, 0.05));
-            script = script.release(t, 3, 0.05);
-            script.frames = t + ms(80.0);
+        for (wheel_label, wheel, report_ms) in [("pad", Wheel::TRACKPAD, 10.0), ("jog", Wheel::JOG, 1.0)] {
+            let playing = || {
+                let load = Press::Load(loaded_with_beats(track.clone(), beats.clone()));
+                Script::new(0).on_wheel(wheel).press(0, load).press(play_at, Press::Play)
+            };
+            let label = |scene: &str| format!("{tag} {wheel_label} {scene}");
 
-            let mut deck = make(card_rate);
-            let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
-            let c = measure::click(&rec.sound, card_rate);
-            if c.db.is_nan() || (!worst_db.is_nan() && c.db > worst_db) || worst_where.is_empty() {
-                worst_db = c.db;
-                worst_where = format!("{tag} {w_lbl} touch @{:.2}s", c.frame as f64 / r_card);
+            // A touch that doesn't move, long and short, with and without key lock.
+            for (scene, key_lock, hold_ms) in
+                [("touch", false, 120.0), ("tap", false, 4.0), ("KL touch", true, 120.0), ("KL tap", true, 4.0)]
+            {
+                let at = origin + ms(250.0);
+                let mut script = playing()
+                    .press(0, Press::KeyLock(key_lock))
+                    .press(0, Press::Tempo(if key_lock { 0.06 } else { 0.0 }))
+                    .hand(at, 1, 0.0)
+                    .release(at + ms(hold_ms), 1, 0.0);
+                script.frames = at + ms(hold_ms + 200.0);
+                keep_worst_click(make(RATE), &script, &label(scene), &mut worst);
             }
-        }
 
-        // 2. Turns 8 times a second (4 full cycles/s, 8 direction reversals/s) on both wheels.
-        for (w_lbl, wheel, rep_ms) in [("pad", Wheel::TRACKPAD, 10.0), ("jog", Wheel::JOG, 1.0)] {
-            let step = ms(rep_ms).max(1);
-            let mut script = Script::new(0)
-                .on_wheel(wheel)
-                .press(0, Press::Load(loaded_track(track.clone())))
-                .press(ms(20.0), Press::Play);
-            let mut t = ms(20.0) + s + ms(350.0);
-            let osc_start = t;
-            let osc_dur = ms(1_500.0);
-            script = script.hand(t, 1, 0.0);
-            let mut dt = step;
-            while dt <= osc_dur {
-                // 4 Hz sinusoid: 8 direction turns/s, peak speed ~1.0x (193 Hz * 1.0 << 3 kHz).
-                let g = 0.040 * (1.0 - (TAU * 4.0 * (dt as f64 / r_card)).cos());
-                script = script.hand(osc_start + dt, 1, g);
-                dt += step;
+            // Forwards, back, and let go while it still moves: on a deck that plays, and on a paused one.
+            for (turn_ms, kept) in [(HAND_TURN_MS, &mut worst), (0.0, &mut worst_at_once)] {
+                let hand = (RATE, report_ms, turn_ms);
+                let at = origin + ms(250.0);
+                let (script, t, gone) = add_moves(playing(), 1, at, hand, &[(100.0, 1.2), (80.0, -1.25)]);
+                let mut script = script.release(t, 1, gone);
+                script.frames = t + ms(200.0);
+                keep_worst_click(make(RATE), &script, &label("move"), kept);
+
+                let paused = playing().press(at, Press::Play);
+                let at = at + ms(STOP_MS + 40.0);
+                let (script, t, gone) = add_moves(paused, 1, at, hand, &[(100.0, 1.5), (100.0, -1.0)]);
+                let mut script = script.release(t, 1, gone);
+                script.frames = t + ms(80.0);
+                keep_worst_click(make(RATE), &script, &label("paused"), kept);
             }
-            t = osc_start + osc_dur;
-            script = script.release(t + ms(10.0), 1, 0.0);
-            script.frames = t + ms(120.0);
 
-            let mut deck = make(card_rate);
-            let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
-            let c = measure::click(&rec.sound, card_rate);
-            if c.db.is_nan() || (!worst_db.is_nan() && c.db > worst_db) || worst_where.is_empty() {
-                worst_db = c.db;
-                worst_where = format!("{tag} {w_lbl} 8t/s @{:.2}s", c.frame as f64 / r_card);
+            // Turns 8 times a second, and a hand that trembles on the spot (10 and 17 times a second).
+            type Path = fn(f64) -> f64;
+            let turns: Path = |sec| 0.040 * (1.0 - (TAU * 4.0 * sec).cos());
+            let trembles: Path =
+                |sec| 0.004 * (1.0 - (TAU * 10.0 * sec).cos()) + 0.0015 * (1.0 - (TAU * 17.0 * sec).cos());
+            for (scene, path, time_ms) in [("8t/s", turns, 1_500.0), ("trem", trembles, 1_000.0)] {
+                let at = origin + ms(350.0);
+                let mut script = playing().hand(at, 1, 0.0);
+                let mut gone = 0.0;
+                for k in (ms(report_ms)..=ms(time_ms)).step_by(ms(report_ms) as usize) {
+                    gone = path(k as f64 / f64::from(RATE));
+                    script = script.hand(at + k, 1, gone);
+                }
+                let t = at + ms(time_ms);
+                let mut script = script.release(t + ms(10.0), 1, gone);
+                script.frames = t + ms(120.0);
+                keep_worst_click(make(RATE), &script, &label(scene), &mut worst);
             }
-        }
 
-        // 3. Trembling hand (10 Hz + 17 Hz tremor constantly crossing speed 0) on both wheels.
-        for (w_lbl, wheel, rep_ms) in [("pad", Wheel::TRACKPAD, 10.0), ("jog", Wheel::JOG, 1.0)] {
-            let step = ms(rep_ms).max(1);
-            let mut script = Script::new(0)
-                .on_wheel(wheel)
-                .press(0, Press::Load(loaded_track(track.clone())))
-                .press(ms(20.0), Press::Play);
-            let mut t = ms(20.0) + s + ms(350.0);
-            let trem_start = t;
-            let trem_dur = ms(1_000.0);
-            script = script.hand(t, 1, 0.0);
-            let mut dt = step;
-            let mut last_g = 0.0_f64;
-            while dt <= trem_dur {
-                let sec = dt as f64 / r_card;
-                // Two incommensurate tremor frequencies (10 Hz + 17 Hz), peak speed ~0.41x across standstill.
-                last_g = 0.004 * (1.0 - (TAU * 10.0 * sec).cos()) + 0.0015 * (1.0 - (TAU * 17.0 * sec).cos());
-                script = script.hand(trem_start + dt, 1, last_g);
-                dt += step;
-            }
-            t = trem_start + trem_dur;
-            script = script.release(t + ms(10.0), 1, last_g);
-            script.frames = t + ms(120.0);
-
-            let mut deck = make(card_rate);
-            let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
-            let c = measure::click(&rec.sound, card_rate);
-            if c.db.is_nan() || (!worst_db.is_nan() && c.db > worst_db) || worst_where.is_empty() {
-                worst_db = c.db;
-                worst_where = format!("{tag} {w_lbl} trem @{:.2}s", c.frame as f64 / r_card);
-            }
-        }
-
-        // 4. Touch during a key-locked track and during a loop blend (rules 69-70).
-        {
-            let beats = Beats::steady(127.0, 0.5, file_rate, low.len() as u64);
-            let play_at = ms(20.0);
-            let origin = play_at + s;
-            let in_at = origin + ms(500.0);
-            let out_at = origin + ms(1_320.0);
-            // Touch right inside lap 1's 40 ms loop blend (~1.425 s), pull back, then release.
-            let touch_at = origin + ms(1_425.0);
-            let step = ms(1.0).max(1);
-            let mut script = Script::new(0)
-                .on_wheel(Wheel::JOG)
-                .press(0, Press::Load(loaded_with_beats(track, beats)))
-                .press(0, Press::Quantize(true))
-                .press(0, Press::KeyLock(true))
-                .press(0, Press::Tempo(0.06))
-                .press(play_at, Press::Play)
-                .press(in_at, Press::LoopIn)
-                .press(out_at, Press::LoopOut)
-                .hand(touch_at, 1, 0.0);
-            let mut t = touch_at;
-            (script, t) = add_ramp(script, 1, t, ms(80.0), step, (0.0, -0.06));
-            (script, t) = add_ramp(script, 1, t, ms(80.0), step, (-0.06, 0.02));
-            script = script.release(t + ms(10.0), 1, 0.02);
-            script.frames = t + ms(300.0);
-
-            let mut deck = make(card_rate);
-            let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
-            let c = measure::click(&rec.sound, card_rate);
-            if c.db.is_nan() || (!worst_db.is_nan() && c.db > worst_db) || worst_where.is_empty() {
-                worst_db = c.db;
-                worst_where = format!("{tag} KL+lp @{:.2}s", c.frame as f64 / r_card);
+            // Pulled back, pushed forwards, held and let go, with key lock. With a loop, the hand comes during the blend
+            // of its first jump (rules 69 and 70).
+            for (scene, with_loop) in [("KL", false), ("KL+lp", true)] {
+                let mut script = playing()
+                    .press(0, Press::Quantize(true))
+                    .press(0, Press::KeyLock(true))
+                    .press(0, Press::Tempo(0.06));
+                if with_loop {
+                    script =
+                        script.press(origin + ms(500.0), Press::LoopIn).press(origin + ms(1_320.0), Press::LoopOut);
+                }
+                let at = origin + ms(1_425.0);
+                let hand = (RATE, report_ms, HAND_TURN_MS);
+                let (script, t, gone) = add_moves(script, 1, at, hand, &[(80.0, -0.75), (80.0, 1.0), (20.0, 0.0)]);
+                let mut script = script.release(t, 1, gone);
+                script.frames = t + ms(300.0);
+                keep_worst_click(make(RATE), &script, &label(scene), &mut worst);
             }
         }
     }
 
+    let (worst_db, worst_where) = worst;
     let ok = !worst_db.is_nan() && worst_db < CLICK_LIMIT_DB;
     RealMeasurement {
         key: "wheel_click_db",
@@ -746,7 +732,7 @@ pub(super) fn measure_wheel_clicks(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealM
         ok,
         info: false,
         time_dependent: false,
-        note: worst_where,
+        note: format!("0ms {:.1}, {worst_where}", worst_at_once.0),
         baseline_values: if !worst_db.is_nan() { vec![("wheel_click_db", worst_db)] } else { Vec::new() },
     }
 }
