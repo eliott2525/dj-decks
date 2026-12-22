@@ -26,6 +26,7 @@ use deck_core::{Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, Loaded, Press, Stamped,
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Capacity of the press queue from window to audio thread.
 const PRESS_QUEUE_CAP: usize = 256;
@@ -121,6 +122,8 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
     let latest_slot = Arc::new(LatestSlot::new(initial_latest));
     let history_ring = Arc::new(HistoryRing::new());
     let wheel_slot = Arc::new(WheelSlot::new());
+    // Not a number until the window sets it, so the deck keeps what it has.
+    let loop_blend = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
 
     let remote = Remote {
         press_tx,
@@ -132,6 +135,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         latest_slot: Arc::clone(&latest_slot),
         history_ring: Arc::clone(&history_ring),
         wheel_slot: Arc::clone(&wheel_slot),
+        loop_blend: Arc::clone(&loop_blend),
         last_latest_seq: 0,
         last_history_id: 0,
         latest: initial_latest,
@@ -149,6 +153,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         history_ring,
         wheel_slot,
         last_wheel_seq: 0,
+        loop_blend,
         clock_model: ClockModel::new(rate),
         delay_tracker: DelayTracker::new(rate),
         held: None,
@@ -189,6 +194,8 @@ pub struct Player<D> {
     history_ring: Arc<HistoryRing>,
     wheel_slot: Arc<WheelSlot>,
     last_wheel_seq: u64,
+    /// The bits of an `f64`, in milliseconds.
+    loop_blend: Arc<AtomicU64>,
     clock_model: ClockModel,
     delay_tracker: DelayTracker,
     held: Option<HeldPress>,
@@ -230,6 +237,7 @@ pub struct Remote {
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
     wheel_slot: Arc<WheelSlot>,
+    loop_blend: Arc<AtomicU64>,
     last_latest_seq: u64,
     last_history_id: u64,
     latest: LatestData,
@@ -256,11 +264,15 @@ pub struct Report {
     pub late_hands: u64,
     /// The time from a press to its effect in the speaker, in seconds, as it is now.
     pub delay: f64,
+    /// The moment on the computer's clock that this report was asked for.
+    pub now: Nanos,
 }
 
 /// What the owner hears, for the screen only: the deck itself knows the exact place for each press. Exact while the track
-/// plays on or stands still. In a block in which a press takes effect, a start rises or the track ends, it can be off by
-/// that block and the 2 ms of a start, because the deck says where it stands once for each block.
+/// runs straight or stands still, and within one block around a jump (a press, a loop wrap, a start rise, the end of the
+/// track, or a clock jump), because the deck says where it stands once for each block. When the two ends of a block are
+/// not one straight line, it shows the end nearer in time rather than a place between. If the window asks after a very long
+/// burst of tiny blocks that outran the history ring, it falls back to the newest block.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Heard {
     pub state: State,
@@ -288,6 +300,7 @@ impl<D: Deck> Player<D> {
             self.last_wheel_seq = seq;
             self.deck.set_wheel(wheel);
         }
+        self.deck.set_loop_blend(f64::from_bits(self.loop_blend.load(Ordering::Relaxed)));
 
         if out.is_empty() {
             if self.clock_model.is_initialized() {
@@ -369,7 +382,14 @@ impl<D: Deck> Player<D> {
             });
         }
 
-        let looping = if status_before.looping == status_after.looping { status_before.looping } else { None };
+        let same_looping = status_before.looping == status_after.looping;
+        let looping = if same_looping { status_before.looping } else { None };
+        let straight = same_looping
+            && status_before.track == status_after.track
+            && status_before.state == status_after.state
+            && matches!(status_before.state, State::Playing | State::Previewing)
+            && status_after.position >= status_before.position
+            && (status_after.position - status_before.position) <= len as f64 * 12.0;
         let hand = status_before.hand && status_after.hand;
         self.history_ring.push(BlockEntry {
             leaves_start: step.leaves_start,
@@ -382,6 +402,7 @@ impl<D: Deck> Player<D> {
             end_track: status_after.track,
             looping,
             hand,
+            straight,
         });
         self.publish_latest(status_after);
     }
@@ -749,6 +770,12 @@ impl Remote {
         self.wheel_slot.store(wheel);
     }
 
+    /// How long the blend at the jump of a loop lasts at most, as in [`Deck::set_loop_blend`]. It counts from the next
+    /// block. When it is set twice before that, only the last one counts.
+    pub fn set_loop_blend(&self, ms: f64) {
+        self.loop_blend.store(ms.to_bits(), Ordering::Relaxed);
+    }
+
     /// The newest report, for what is heard at the moment `now`. Also sends the presses and hand reports that wait and
     /// frees the tracks that came back, so the window calls it each time it draws.
     pub fn report(&mut self, now: Nanos) -> Report {
@@ -765,6 +792,7 @@ impl Remote {
             late_presses: self.latest.late_presses,
             late_hands: self.latest.late_hands,
             delay: self.latest.delay,
+            now,
         }
     }
 
@@ -897,13 +925,8 @@ impl Remote {
             return Heard { state: entry.start_state, position, track: entry.start_track };
         }
 
-        let playing = matches!(entry.start_state, State::Playing | State::Previewing);
-        if !playing || now == entry.leaves_start {
-            return Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track };
-        }
-
-        // Advance smoothly inside the block when the same track kept moving forward.
-        if entry.end_track == entry.start_track && entry.end_pos >= entry.start_pos {
+        // Advance smoothly inside the block when the two ends form one straight forward line of play.
+        if entry.straight {
             let position = entry.start_pos + frac * (entry.end_pos - entry.start_pos);
             return Heard { state: entry.start_state, position, track: entry.start_track };
         }
@@ -912,6 +935,8 @@ impl Remote {
         // never slides backwards through the loop.
         if entry.end_track == entry.start_track
             && entry.end_state == entry.start_state
+            && matches!(entry.start_state, State::Playing | State::Previewing)
+            && entry.end_pos < entry.start_pos
             && let Some(on) = entry.looping
             && on.length > 0.0
         {
@@ -937,7 +962,12 @@ impl Remote {
             }
         }
 
-        Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
+        // When the two ends of a block are not one straight line, show the end nearer in time rather than a place between.
+        if now.saturating_sub(entry.leaves_start) <= entry.leaves_end.saturating_sub(now) {
+            Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
+        } else {
+            Heard { state: entry.end_state, position: entry.end_pos, track: entry.end_track }
+        }
     }
 }
 

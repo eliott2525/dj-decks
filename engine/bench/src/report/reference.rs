@@ -1,8 +1,8 @@
 //! Small step-1 reference deck and fault-injection wrappers used only in tests to verify the real-deck report.
 
 use super::loops::{
-    measure_loop_bass, measure_loop_beat, measure_loop_clicks_and_thump, measure_loop_laps, measure_loop_position,
-    measure_loop_smooth,
+    measure_loop_bass, measure_loop_beat, measure_loop_clicks_and_thump, measure_loop_hold, measure_loop_laps,
+    measure_loop_position, measure_loop_smooth,
 };
 use super::rates::measure_false_and_high_notes;
 use super::real::{
@@ -10,8 +10,9 @@ use super::real::{
     measure_position, measure_slowest_block_passes,
 };
 use super::tempo::{
-    KEY_LOCK_STRETCH, make_simple_stretch, measure_key_lock, measure_key_lock_slowest, measure_tempo_1k_moves,
-    measure_tempo_clicks, measure_tempo_false_and_high_notes, measure_tempo_loop, measure_tempo_noise_and_speed,
+    KEY_LOCK_STRETCH, kl_slowest_plan, make_simple_stretch, measure_key_lock, measure_key_lock_slowest,
+    measure_tempo_1k_moves, measure_tempo_clicks, measure_tempo_false_and_high_notes, measure_tempo_loop,
+    measure_tempo_noise_and_speed,
 };
 use super::wheel::{
     measure_wheel_100_touches, measure_wheel_clicks, measure_wheel_delay, measure_wheel_false_notes,
@@ -19,9 +20,9 @@ use super::wheel::{
 };
 use super::{Baseline, RealMeasurement, measure_open_file, measure_real_deck};
 use deck_core::{
-    Beats, Deck, Engine, Frame, HEARD_MAX, Hand, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, ROOM, SILENCE, START_MS,
-    STOP_MS, Stamped, State, Status, Stretch, TEMPO_MAX, TEMPO_MS, Track, Wheel, blend_at, frames_in, hand_volume,
-    rise,
+    Beats, Deck, Engine, Frame, HEARD_MAX, Hand, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, ROOM,
+    SILENCE, START_MS, STOP_MS, Stamped, State, Status, Stretch, TEMPO_MAX, TEMPO_MS, Track, Wheel, blend_at,
+    frames_in, hand_volume, rise,
 };
 use std::f64::consts::{PI, TAU};
 use std::path::Path;
@@ -319,8 +320,8 @@ fn wrap_paused_pos(pos: u64, lp: Loop) -> u64 {
     pos - lp.behind(k)
 }
 
-fn blend_frames(lp: Loop, file_rate: u32, card_rate: u32) -> u64 {
-    let full = LOOP_MS * f64::from(card_rate) / 1000.0;
+fn blend_frames(lp: Loop, blend_ms: f64, file_rate: u32, card_rate: u32) -> u64 {
+    let full = blend_ms * f64::from(card_rate) / 1000.0;
     let half_loop = 0.5 * lp.length * f64::from(card_rate) / f64::from(file_rate.max(1));
     full.min(half_loop).floor().max(1.0) as u64
 }
@@ -377,16 +378,37 @@ struct Blend {
     len: u64,
     old_offset: u64,
     new_offset: u64,
+    /// Rule 29 immediate way-back blend `(start2, len2)` multiplying the first blend.
+    second: Option<(u64, u64)>,
 }
 
 impl Blend {
     fn new(start: u64, len: u64, old_offset: u64, new_offset: u64) -> Self {
-        Self { start, len, old_offset, new_offset }
+        Self { start, len, old_offset, new_offset, second: None }
+    }
+
+    fn end(&self) -> u64 {
+        match self.second {
+            Some((s2, l2)) => (self.start + self.len).max(s2 + l2),
+            None => self.start + self.len,
+        }
+    }
+
+    fn final_offset(&self) -> u64 {
+        if self.second.is_some() { self.old_offset } else { self.new_offset }
     }
 
     fn weights_at(&self, out_frame: u64) -> [f32; 2] {
-        let k = out_frame.saturating_sub(self.start) as usize;
-        blend_at(k, self.len as usize)
+        let k1 = out_frame.saturating_sub(self.start) as usize;
+        let [_, n1] = blend_at(k1, self.len as usize);
+        if let Some((s2, l2)) = self.second {
+            let k2 = out_frame.saturating_sub(s2) as usize;
+            let [_, n2] = blend_at(k2, l2 as usize);
+            let new_w = n1 * (1.0 - n2);
+            [1.0 - new_w, new_w]
+        } else {
+            [1.0 - n1, n1]
+        }
     }
 }
 
@@ -501,14 +523,20 @@ enum LoopFault {
     TempoHighDrop,
     /// Hard-cuts loop blends whenever tempo is non-zero.
     TempoLoopClick,
+    /// Dips smoothly to silence over 10 ms after every LoopExit (caught only by Loop hold).
+    ExitDip,
+    /// Dips smoothly by -0.2 dB over 10 ms after every LoopExit (proves Loop hold catches small dips).
+    SubtleExitDip,
 }
 
 /// Independent step-3 reference deck (exact rules 1..47; reports `Status::key_lock`).
 struct ReferenceDeck {
     rate: u32,
+    blend_ms: f64,
     linear_resample: bool,
     loop_fault: LoopFault,
     in_128_block: bool,
+    exit_dip_at: Option<u64>,
     frame: u64,
     state: State,
     track_count: u64,
@@ -553,9 +581,11 @@ impl ReferenceDeck {
         let scratch = vec![SILENCE; max_taps].into_boxed_slice();
         Self {
             rate,
+            blend_ms: LOOP_MS,
             linear_resample,
             loop_fault,
             in_128_block: false,
+            exit_dip_at: None,
             frame: 0,
             state: State::Empty,
             track_count: 0,
@@ -1018,6 +1048,9 @@ impl ReferenceDeck {
     }
 
     fn handle_loop_exit(&mut self, at: u64, heard: u64) {
+        if matches!(self.loop_fault, LoopFault::ExitDip | LoopFault::SubtleExitDip) {
+            self.exit_dip_at = Some(at);
+        }
         self.mark = None;
         let Some(lp) = self.looping.take() else {
             return;
@@ -1025,12 +1058,21 @@ impl ReferenceDeck {
         let Some(v) = &mut self.active else {
             return;
         };
-        let target_offset = v.blend.map_or(v.offset, |b| b.new_offset);
+        let target_offset = v.blend.map_or(v.offset, |b| b.final_offset());
         let heard_offset = if (heard as i64) < v.origin { 0 } else { self.history.offset_at(heard) };
         if heard_offset < target_offset {
-            let blen = blend_frames(lp, v.file_rate, self.rate);
-            if v.blend.is_some() {
-                v.pending_exit = Some((heard_offset, blen));
+            let blen = blend_frames(lp, self.blend_ms, v.file_rate, self.rate);
+            if let Some(mut b) = v.blend {
+                // Rule 29: if the active blend is leaving the heard lap, start a second blend immediately.
+                if b.second.is_none() && b.old_offset == heard_offset {
+                    let short_min = short_blend_min(self.rate);
+                    let rem = (b.start + b.len).saturating_sub(at).max(short_min);
+                    b.second = Some((at, rem));
+                    v.blend = Some(b);
+                    self.history.push(at, heard_offset);
+                } else {
+                    v.pending_exit = Some((heard_offset, blen));
+                }
             } else {
                 v.blend = Some(Blend::new(at, blen, v.offset, heard_offset));
                 self.history.push(at, heard_offset);
@@ -1040,9 +1082,9 @@ impl ReferenceDeck {
 
     fn update_active_loop(&mut self, v: &mut Voice, out_frame: u64) {
         if let Some(b) = v.blend
-            && out_frame >= b.start + b.len
+            && out_frame >= b.end()
         {
-            v.offset = b.new_offset;
+            v.offset = b.final_offset();
             v.blend = None;
         }
         if v.blend.is_none() {
@@ -1050,7 +1092,7 @@ impl ReferenceDeck {
                 v.blend = Some(Blend::new(out_frame, blen, v.offset, target_offset));
                 self.history.push(out_frame, target_offset);
             } else if let Some(lp) = self.looping {
-                let blen = blend_frames(lp, v.file_rate, self.rate);
+                let blen = blend_frames(lp, self.blend_ms, v.file_rate, self.rate);
                 let next_j = self.jump_frame(v, lp, v.lap + 1);
                 let trigger =
                     if self.loop_fault == LoopFault::BlendAfterJump { next_j } else { next_j.saturating_sub(blen) };
@@ -1067,7 +1109,7 @@ impl ReferenceDeck {
                         new_offset = new_offset.saturating_add(20);
                     }
                     let short_min = short_blend_min(self.rate);
-                    // Rule 31: if `J` is still at least `LOOP_SHORT_MS` away, shorten the blend to end at `J`.
+                    // Rule 31: before `J`, the blend ends at `J`, but lasts at least `LOOP_SHORT_MS`.
                     let actual_len = if self.loop_fault == LoopFault::HardCut
                         || (self.loop_fault == LoopFault::HardCut128Only && self.in_128_block)
                         || (self.loop_fault == LoopFault::TempoLoopClick && self.tempo != 0.0)
@@ -1075,8 +1117,8 @@ impl ReferenceDeck {
                         0
                     } else if self.loop_fault == LoopFault::BlendAfterJump {
                         blen
-                    } else if out_frame < next_j && next_j - out_frame >= short_min {
-                        next_j - out_frame
+                    } else if out_frame < next_j {
+                        (next_j - out_frame).max(short_min).min(blen)
                     } else {
                         blen
                     };
@@ -1098,8 +1140,10 @@ impl ReferenceDeck {
             return v.start_pos as f64;
         }
         let offset = if let Some(b) = v.blend {
-            if next_frame >= b.start + b.len {
-                if let Some((target_offset, _)) = v.pending_exit { target_offset } else { b.new_offset }
+            if next_frame >= b.end() {
+                if let Some((target_offset, _)) = v.pending_exit { target_offset } else { b.final_offset() }
+            } else if b.second.is_some() {
+                b.old_offset
             } else {
                 let new_pos = self.raw_pos_at(v, next_frame) - b.new_offset as f64;
                 if self.loop_fault == LoopFault::PosEarlySwitch {
@@ -1214,9 +1258,9 @@ impl ReferenceDeck {
 
     fn sample_voice(&mut self, v: &mut Voice, out_frame: u64) -> Frame {
         if let Some(b) = v.blend
-            && out_frame >= b.start + b.len
+            && out_frame >= b.end()
         {
-            v.offset = b.new_offset;
+            v.offset = b.final_offset();
             v.blend = None;
         }
         let frame = if let Some(b) = v.blend {
@@ -1235,6 +1279,14 @@ impl ReferenceDeck {
 
         let rise_k = out_frame.saturating_sub(v.rise_start) as usize;
         let mut gain = if rise_k < self.rise_s.len() { self.rise_s[rise_k] } else { 1.0 };
+        if let Some(dip_at) = self.exit_dip_at {
+            let len = frames_in(10.0, self.rate).max(1);
+            if (dip_at..dip_at + len).contains(&out_frame) {
+                let t = (out_frame - dip_at) as f64 / len as f64;
+                let depth = if self.loop_fault == LoopFault::SubtleExitDip { 0.023 } else { 1.0 };
+                gain *= (1.0 - depth * (PI * t).sin().powi(4)) as f32;
+            }
+        }
         if self.loop_fault == LoopFault::QuietFirstReturn && v.lap == 1 && v.blend.is_none() {
             gain *= 0.5;
         }
@@ -1460,6 +1512,12 @@ impl Deck for ReferenceDeck {
             self.start_voice(self.frame, state);
         }
         self.gc_slots();
+    }
+
+    fn set_loop_blend(&mut self, ms: f64) {
+        if ms.is_finite() {
+            self.blend_ms = ms.clamp(LOOP_SHORT_MS, LOOP_LONG_MS);
+        }
     }
 }
 
@@ -1833,6 +1891,7 @@ fn reference_deck_passes_every_real_measure() {
         "loop_laps_wrong",
         "loop_click_db",
         "loop_thump_db",
+        "loop_hold_db",
         "loop_bass_db",
         "loop_smooth",
         "loop_first_beat_ms",
@@ -1853,6 +1912,7 @@ fn reference_deck_passes_every_real_measure() {
         "kl_first_kick_db",
         "kl_beat_ms",
         "kl_switch_db",
+        "kl_pitch_cents",
         "kl_loop_clk_db",
         "kl_loop_beat_ms",
         "kl_slow_pct",
@@ -1867,7 +1927,7 @@ fn reference_deck_passes_every_real_measure() {
     ] {
         assert!(rows.iter().any(|m| m.key == key), "missing measure {key}");
     }
-    assert!(rows.len() >= 51, "expected all step 1-4 measures, got {}", rows.len());
+    assert!(rows.len() >= 52, "expected all step 1-4 measures, got {}", rows.len());
 }
 
 #[test]
@@ -2290,6 +2350,8 @@ enum KlFault {
     SwitchClick,
     /// Injects a click during a key-locked loop.
     LoopClick,
+    /// Ignores `Press::KeyLock` while playing (dead button during playback).
+    DeadKeyLockButton,
 }
 
 struct KeyLockFaultDeck {
@@ -2303,8 +2365,12 @@ struct KeyLockFaultDeck {
 
 impl KeyLockFaultDeck {
     fn new(card: u32, fault: KlFault) -> Self {
+        let stretch = match fault {
+            KlFault::DeadKeyLockButton => stretch_own::make,
+            _ => KEY_LOCK_STRETCH,
+        };
         Self {
-            inner: Engine::with_key_lock(card, Some(KEY_LOCK_STRETCH)),
+            inner: Engine::with_key_lock(card, Some(stretch)),
             card,
             fault,
             play_at: None,
@@ -2316,6 +2382,12 @@ impl KeyLockFaultDeck {
 
 impl Deck for KeyLockFaultDeck {
     fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        if matches!(self.fault, KlFault::DeadKeyLockButton)
+            && self.inner.status().state == State::Playing
+            && matches!(press.press, Press::KeyLock(_))
+        {
+            return Ok(());
+        }
         if matches!(press.press, Press::Play) && self.play_at.is_none() {
             self.play_at = Some(press.at);
         }
@@ -2374,6 +2446,7 @@ impl Deck for KeyLockFaultDeck {
                     self.loop_clicked = true;
                 }
             }
+            KlFault::DeadKeyLockButton => {}
         }
     }
 
@@ -2506,7 +2579,14 @@ fn catches_key_lock_faults_on_every_kl_row() {
     assert!(!kl_lc.ok, "loop click passed KL loop clk: {kl_lc:?}");
     eprintln!("FAULT LoopClick -> {} = {} ({})", kl_lc.name, kl_lc.display, kl_lc.note);
 
-    // 5. Slow grain machine -> caught by KL slowest (<10%).
+    // 5. Dead KeyLock button while playing -> caught by KL switch pitch (<=1 cent).
+    let make_dead = |rate| Box::new(KeyLockFaultDeck::new(rate, KlFault::DeadKeyLockButton)) as Box<dyn Deck>;
+    let r_dead = measure_key_lock(&make_dead);
+    let kl_pitch = find(&r_dead, "kl_pitch_cents");
+    assert!(!kl_pitch.ok, "dead KeyLock button passed KL switch pitch: {kl_pitch:?}");
+    eprintln!("FAULT DeadKeyLockButton -> {} = {} ({})", kl_pitch.name, kl_pitch.display, kl_pitch.note);
+
+    // 6. Slow grain machine -> caught by KL slowest (<10%).
     let make_slow = |rate| Box::new(Engine::with_key_lock(rate, Some(SlowStretch::make))) as Box<dyn Deck>;
     let kl_slow = measure_key_lock_slowest(&make_slow);
     assert!(!kl_slow.ok, "slow stretch passed KL slowest: {kl_slow:?}");
@@ -2853,5 +2933,91 @@ fn catches_wheel_faults_on_every_wheel_row() {
         first_place.note,
         first_touch.display,
         first_touch.note,
+    );
+}
+
+#[test]
+fn catches_exit_dip_only_in_loop_hold() {
+    let t0 = Instant::now();
+    let real_hold = measure_loop_hold(&|rate| Box::new(Engine::new(rate)));
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "REAL Engine Loop hold = {} ({}) ok={} in {:.1} ms",
+        real_hold.display, real_hold.note, real_hold.ok, elapsed_ms
+    );
+
+    // Smooth 10 ms dip to silence after LoopExit: Loop hold catches it, and no other row does. This deck has no key lock
+    // and no wheel, so those rows don't count.
+    let rows =
+        measure_real_deck(true, &|rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::ExitDip)));
+    let failed = rows.iter().filter(|m| !m.info && !m.ok && !m.key.starts_with("kl_") && !m.key.starts_with("wheel_"));
+    let failed: Vec<_> = failed.map(|m| m.key).collect();
+    let hold = find(&rows, "loop_hold_db");
+    eprintln!("FAULT ExitDip -> {} = {} ({}), failed={failed:?}", hold.name, hold.display, hold.note);
+    assert_eq!(failed, vec!["loop_hold_db"], "expected only loop_hold_db to fail on ExitDip, got {failed:?}");
+
+    // Even a small -0.2 dB smooth dip after Exit fails Loop hold (<=0.01 dB).
+    let make_subtle =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::SubtleExitDip)) as Box<dyn Deck>;
+    let subtle = measure_loop_hold(&make_subtle);
+    eprintln!("FAULT SubtleExitDip -> {} = {} ({})", subtle.name, subtle.display, subtle.note);
+    assert!(!subtle.ok, "subtle -0.2 dB Exit dip passed Loop hold: {subtle:?}");
+
+    // Equal-power blend (+3.01 dB swell at midpoint) also fails Loop hold.
+    let make_ep =
+        |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::EqualPowerBlend)) as Box<dyn Deck>;
+    let ep = measure_loop_hold(&make_ep);
+    eprintln!("FAULT EqualPowerBlend -> {} = {} ({})", ep.name, ep.display, ep.note);
+    assert!(!ep.ok, "equal-power blend passed Loop hold: {ep:?}");
+}
+
+#[test]
+fn kl_slowest_all_eight_stops_fall_inside_loop_blend() {
+    let card_rate = 44_100_u32;
+    let file_rate = 96_000_u32;
+    let plan = kl_slowest_plan(card_rate);
+    assert_eq!(plan.blen, frames_in(LOOP_MS, card_rate));
+    assert!(plan.burst.is_multiple_of(256));
+    assert!(plan.burst >= plan.blend_start && plan.burst + 256 <= plan.j2);
+    for &st in &plan.stops {
+        assert!(st >= plan.blend_start && st < plan.j2, "stop {st} outside [{}, {})", plan.blend_start, plan.j2);
+    }
+
+    // Two-level probe track: 0.2 in the loop body (old lap) and 0.8 before loop start (new lap).
+    let speed = 1.0 + TEMPO_MAX;
+    let ratio = f64::from(file_rate) / f64::from(card_rate);
+    let lp_start_approx = ((plan.in_at - plan.origin) as f64 * speed * ratio).round() as usize;
+    let mut frames = vec![[0.2_f32, 0.2_f32]; file_rate as usize * 2];
+    frames[..lp_start_approx].fill([0.8_f32, 0.8_f32]);
+    let track = Track::from_frames(file_rate, &frames);
+    let mut deck = Engine::with_key_lock(card_rate, Some(stretch_own::make));
+    for p in [
+        Stamped { press: Press::Load(Loaded { track, beats: Arc::new(Beats::default()) }), at: 0, heard: 0 },
+        Stamped { press: Press::KeyLock(true), at: 0, heard: 0 },
+        Stamped { press: Press::Tempo(TEMPO_MAX), at: 0, heard: 0 },
+        Stamped { press: Press::Play, at: plan.play_at, heard: plan.play_at },
+        Stamped { press: Press::LoopIn, at: plan.in_at, heard: plan.in_at },
+        Stamped { press: Press::LoopOut, at: plan.out_at, heard: plan.out_at },
+    ] {
+        deck.press(p).unwrap();
+    }
+    let mut buf = [SILENCE; 256];
+    let burst_blocks = (plan.burst / 256) as usize;
+    for _ in 0..burst_blocks {
+        deck.render(&mut buf);
+    }
+    let lp = deck.status().looping.expect("loop must be active at burst block");
+    let actual_j2 = plan.origin + ((lp.start as f64 + lp.behind(2) as f64) / (speed * ratio)).ceil() as u64;
+    let actual_start = actual_j2 - plan.blen;
+    for &st in &plan.stops {
+        assert!(st >= actual_start && st < actual_j2, "stop {st} outside actual blend [{actual_start}, {actual_j2})");
+    }
+    // Render the burst block without stopping to verify audio rises through the blend from 0.2 toward 0.8.
+    deck.render(&mut buf);
+    assert!(
+        buf.iter().any(|f| f[0] > 0.30 && f[0] < 0.70),
+        "expected blended samples between 0.2 and 0.8 at burst, got {:.3}..{:.3}",
+        buf[0][0],
+        buf[255][0]
     );
 }

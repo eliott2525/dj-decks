@@ -1,17 +1,12 @@
-use crate::engine::{EndedInfo, Engine, Playback, TrackSnap, frames_in};
-use crate::falls::{BlendWeight, Fall, FallCtx, Loudness};
+use crate::engine::{Engine, Playback, TrackSnap, frames_in};
+use crate::falls::{Curve, Fall, Loudness};
 use crate::history::HeardFrame;
-use crate::key_lock::{BaseVoice, OutgoingVoice, VoiceMode};
-use crate::loops::{
-    ActiveBlend, BLEND_CHUNK, Mark, min_loop_frames, nearest_beat_inclusive, one_beat_gap, wrap_paused_pos,
-};
+use crate::loops::{ActiveBlend, BLEND_CHUNK, Fade, wrap_paused_pos};
 use crate::path::{Bends, Path, Step};
 use crate::place::{ExactPos, Line, Playhead, SpeedRamp, round_pause_pos};
 use crate::sinc::{HAND_FILTER, ReadPoint};
-use crate::{
-    Frame, HAND_ROOM, HAND_SILENT, Loop, MAX_FRAMES, Press, SILENCE, STOP_MS, State, TEMPO_MAX, blend_at, hand_volume,
-    soft,
-};
+use crate::voice::{BlendWeight, Reader, Source, Voice};
+use crate::{Frame, HAND_ROOM, HAND_SILENT, MAX_FRAMES, Press, SILENCE, STOP_MS, State, TEMPO_MAX, hand_volume, soft};
 
 /// Chunk size matching `sinc::SUB_BLOCK` for stack-allocated read-point buffers.
 const HAND_CHUNK: usize = 256;
@@ -20,13 +15,13 @@ const HAND_CHUNK: usize = 256;
 /// processor calculates those very slowly.
 const LOWEST_GAIN: f32 = 1e-12;
 
-/// Outgoing key-lock voice fading into direct hand reading over `KEY_LOCK_BLEND_MS` (rule 70).
+/// What sounded before a touch (`Engine::voice`) goes over to direct reading under the hand over `KEY_LOCK_BLEND_MS`
+/// (rule 70).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HandFadeOut {
-    pub from: OutgoingVoice,
+    /// The line of the deck, without what the hand does.
     pub line: Line,
-    pub start_frame: u64,
-    pub len: usize,
+    pub fade: Fade,
 }
 
 /// The volume that the decoder allows became another one at once: more of the track arrived, or a hand came while the sound
@@ -51,7 +46,7 @@ impl Arrival {
 pub(crate) struct Moved {
     /// Place of the averaged path, in seconds of music.
     pub hand: f64,
-    /// What the steps in `Engine::own` add to `HandMode::deck_line`, in output frames.
+    /// What the steps in `Engine::own` add to the line of `HandMode::head`, in output frames.
     pub own: f64,
     /// Speed of the path and of those steps together.
     pub speed: f64,
@@ -60,27 +55,19 @@ pub(crate) struct Moved {
 /// Active hand-on-the-wheel state while a hand is touching or finishing its post-release tail (rules 55 to 70).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HandMode {
-    /// Deck's own trajectory, without the steps of touch and release that are still in `Engine::own` (rule 59).
-    /// Anchored with `ExactPos` so 3 hours with a touch every second stays within 1 frame of the exact sum (rule 58).
-    pub deck_line: Line,
+    /// Where the deck itself is, with its loop and a jump that had begun before the touch (rule 69). Its line leaves out the
+    /// steps of touch and release that are still in `Engine::own` (rule 59). It is anchored with `ExactPos`, so 3 hours
+    /// with a touch every second stay within 1 frame of the exact sum (rule 58).
+    ///
+    /// `start_heard_at` is 2 ms after the last start: before it, the starting point is what was heard (rule 10). That holds
+    /// also when the hand came earlier, and when the deck was paused under it. It is 0 without such a start.
+    pub head: Playhead,
     /// Speed of the deck itself once all steps in `Engine::own` are over.
     pub own_to: f64,
     /// `path.peek().place` when `HandMode` started, so `(path_place - path_origin) * file_rate` is the hand delta.
     pub path_origin: f64,
-    /// Loop and blend state carried across the touch (rule 69).
-    pub base_behind: u64,
-    pub lap: u64,
-    pub behind: u64,
-    pub loop_id: u32,
-    pub blend: Option<ActiveBlend>,
     /// Preserves an already-running 2 ms start rise.
     pub rise_at: Option<u64>,
-    /// Preserves the last actual start (`start_at`, `start_pos`) across hand mode for rule 10 `pause_position_at`.
-    pub orig_start_at: Option<u64>,
-    pub orig_start_pos: f64,
-    /// Before this output frame, 2 ms after the last start, the starting point is what was heard (rule 10). That holds also
-    /// when the hand came earlier, and when the deck was paused under it. 0 without such a start.
-    pub start_heard_at: u64,
     /// True while silent in an undecoded hole.
     pub in_hole: bool,
     /// What the decoder had ready at the last output frame, and the last time that this changed the volume (rule 64).
@@ -91,7 +78,6 @@ pub(crate) struct HandMode {
     pub decoded: f32,
     /// The volume at the last output frame, without the rise of a start. `None` before the first one.
     pub loud: Option<f64>,
-    /// 10 ms fade from stretched/natural reading into direct hand reading on touch (rule 70).
     pub fade_out: Option<HandFadeOut>,
     /// Tracks `path.is_on()` at the previous frame to detect exact touch and release frames.
     pub touch_on: bool,
@@ -104,7 +90,7 @@ impl HandMode {
     #[inline]
     pub fn raw_place_exact(&self, frame: u64, moved: Moved, file_rate: u32, card_rate: u32) -> ExactPos {
         let own = moved.own * f64::from(file_rate) / f64::from(card_rate.max(1));
-        let deck = self.deck_line.pos_exact_at(frame, file_rate, card_rate).add(ExactPos::from_f64(own));
+        let deck = self.head.line.pos_exact_at(frame, file_rate, card_rate).add(ExactPos::from_f64(own));
         let delta_sec = ExactPos::from_f64(moved.hand).sub(ExactPos::from_f64(self.path_origin));
         let hand_frames = delta_sec.mul(ExactPos::from_f64(f64::from(file_rate)));
         deck.add(hand_frames)
@@ -118,7 +104,7 @@ impl HandMode {
 
     #[inline]
     pub fn speed_at(&self, frame: u64, moved: Moved) -> f64 {
-        self.deck_line.speed_at(frame) + moved.speed
+        self.head.line.speed_at(frame) + moved.speed
     }
 
     /// The volume at `frame` because of what the decoder has ready, with the place `lead` as the most forward one, and
@@ -152,34 +138,17 @@ impl HandMode {
 
     /// The most forward place that sounds.
     fn lead(&self, frame: u64, moved: Moved, file_rate: u32, card_rate: u32) -> f64 {
-        let behind = match self.blend {
-            Some(b) if frame < b.end_frame() => b.old_behind.min(b.new_behind),
-            _ => self.target_behind(),
+        let behind = match self.blend_at(frame) {
+            Some(b) => b.old_behind.min(b.new_behind),
+            None => self.head.target_behind(),
         };
         self.place_minus(behind, frame, moved, file_rate, card_rate)
     }
 
+    /// The jump that had begun before the touch, when it still goes on at `frame`.
     #[inline]
-    pub fn target_behind(&self) -> u64 {
-        match self.blend {
-            Some(b) => b.new_behind,
-            None => self.behind,
-        }
-    }
-
-    pub fn finish_blend_if_done(&mut self, frame: u64) {
-        if let Some(b) = self.blend
-            && frame >= b.end_frame()
-        {
-            self.behind = b.new_behind;
-            if b.rebase_on_end {
-                self.base_behind = b.new_behind;
-                self.lap = 0;
-            } else if b.loop_id != 0 && b.loop_id == self.loop_id {
-                self.lap = b.new_lap;
-            }
-            self.blend = None;
-        }
+    fn blend_at(&self, frame: u64) -> Option<ActiveBlend> {
+        self.head.blend.filter(|b| frame < b.end_frame())
     }
 
     /// True once the hand is off, the path rests, touch and release are over, and any touch fade-out ended.
@@ -192,7 +161,7 @@ impl HandMode {
     /// inside such a fall, or after an arrival in it, stays here until its volume is 1 or 0.
     #[inline]
     fn is_finished(&self, path: &Path, own: &Bends, frame: u64, rise: &[f32]) -> bool {
-        self.rests(path, own) && (self.deck_line.speed == 0.0 || self.is_settled(frame, rise.len() as u64))
+        self.rests(path, own) && (self.head.line.speed == 0.0 || self.is_settled(frame, rise.len() as u64))
     }
 
     fn is_settled(&self, frame: u64, rise_frames: u64) -> bool {
@@ -203,17 +172,13 @@ impl HandMode {
 
     /// Clamped track position belonging to `frame` for `Status::position` and `HistoryRing` (rules 32 and 63).
     pub fn position_at(&self, frame: u64, moved: Moved, file_rate: u32, card_rate: u32, len: Option<u64>) -> f64 {
-        let raw = if let Some(b) = self.blend
-            && frame < b.end_frame()
-        {
-            let new_pos = self.place_minus(b.new_behind, frame, moved, file_rate, card_rate);
-            if b.guard_start.is_some_and(|start| new_pos < start as f64) {
-                self.place_minus(b.old_behind, frame, moved, file_rate, card_rate)
-            } else {
-                new_pos
+        let place = |behind: u64| self.place_minus(behind, frame, moved, file_rate, card_rate);
+        let raw = match self.blend_at(frame) {
+            Some(b) => {
+                let new = place(b.dest_behind());
+                if b.guard_start.is_some_and(|start| new < start as f64) { place(b.old_behind) } else { new }
             }
-        } else {
-            self.place_minus(self.behind, frame, moved, file_rate, card_rate)
+            None => place(self.head.behind),
         };
         clamp_track_pos(raw, len)
     }
@@ -317,8 +282,8 @@ impl Engine {
     fn step_own_speed(&mut self, hm: &mut HandMode, to: f64, file_rate: u32) {
         if self.own.is_empty() {
             // During a move of the tempo, the speed reached counts.
-            let reached = hm.deck_line.speed_at(self.frame);
-            hm.deck_line.move_to(self.frame, reached, 0, file_rate, self.rate);
+            let reached = hm.head.line.speed_at(self.frame);
+            hm.head.line.move_to(self.frame, reached, 0, file_rate, self.rate);
             hm.own_to = reached;
         }
         if to != hm.own_to {
@@ -341,7 +306,7 @@ impl Engine {
                 .mul(ExactPos::from_f64(now as f64 - t - 0.5 * self.own.span()))
                 .mul(ExactPos::from_f64(f64::from(file_rate)))
                 .div(ExactPos::from_f64(f64::from(self.rate.max(1))));
-            let line = &mut hm.deck_line;
+            let line = &mut hm.head.line;
             line.anchor_pos = line.pos_exact_at(now, file_rate, self.rate).add(gone);
             line.anchor_frame = now;
             line.speed = if self.own.is_empty() { hm.own_to } else { line.speed + size };
@@ -351,9 +316,9 @@ impl Engine {
             && !hm.touch_on
             && !self.path.is_on()
             && matches!(self.state, State::Playing | State::Previewing)
-            && hm.deck_line.target_speed() != speed
+            && hm.head.line.target_speed() != speed
         {
-            hm.deck_line.move_to(now, speed, self.tempo_frames, file_rate, self.rate);
+            hm.head.line.move_to(now, speed, self.tempo_frames, file_rate, self.rate);
         }
     }
 
@@ -397,16 +362,17 @@ impl Engine {
     /// 1. During the 2 ms of a start: carry on from the sound's exact place at `frame`, keep the remaining
     ///    `rise_start` curve so the waveform never jumps, clear any pending start tempo, bring the speed to 0 (rule 59).
     /// 2. During the wait for the decoder (`StartWaiting`): enter at `start_pos` with speed 0; rule 64 handles undecoded audio.
-    /// 3. During a fall (`self.falls` / `self.stretched_fall`): prior stop falls are untouched and keep adding to output.
+    /// 3. During a fall (`self.falls`): prior stop falls are untouched and keep adding to output.
     ///    An active underrun fall gives way to rule 64's position-based fade so pulling backward into decoded audio sounds.
-    /// 4. During a blend of a loop (`head.blend`): keep `blend` running; both laps follow the hand until `b.end_frame()`.
+    /// 4. During a blend of a loop (`head.blend`): it goes on, and both laps follow the hand until its end. Without its old
+    ///    lap (rule 37), it is over at once.
     /// 5. During a move of the tempo (`head.line.ramp`): take the speed reached at `frame` and bring it to 0.
     /// 6. During a grain machine that gets ready (`self.preparing`): cancel and release the preparing slot immediately.
-    /// 7. During a stretched voice or mode blend (`Stretched`, `ToStretched`, `ToDirect`, `ReenterNatural`, or `Natural`
-    ///    when drifted from `head.line`): fade the outgoing voice to direct hand reading over `KEY_LOCK_BLEND_MS` (10 ms)
-    ///    from the exact same place (rule 70).
-    /// 8. During the way back of a late Exit: an Exit-return blend already in `head.blend` keeps going under the hand;
-    ///    a queued `pending_exit` is dropped because no new blend starts under the hand (rule 69).
+    /// 7. During any sound that isn't direct reading of the same laps: a grain machine, a natural sound, or a blend with
+    ///    them. All of `self.voice` goes over to direct reading under the hand in 10 ms (rule 70).
+    /// 8. During the way back of a late Exit: it goes on under the hand. One that still waits for another blend doesn't
+    ///    begin, because no blend begins under the hand (rule 69). The track stays on the lap that the hand took, and what
+    ///    was heard counts as it was.
     /// 9. During the last release: already inside `HandMode`; the release goes on, and the step of the touch adds to it.
     fn enter_hand_mode(&mut self, snap: TrackSnap) {
         let Some(file_rate) = self.track.as_ref().map(|l| l.track.rate()) else {
@@ -422,221 +388,41 @@ impl Engine {
         // What the volume of rule 64 is now, with its change, for a sound that isn't at full volume or is silent.
         let mut old = None;
 
-        let (
-            deck_line,
-            base_behind,
-            lap,
-            behind,
-            loop_id,
-            blend,
-            rise_at,
-            orig_start_at,
-            orig_start_pos,
-            start_heard_at,
-            fade_out,
-        ) = match self.state {
-            State::Empty => return,
-            State::Paused => {
-                self.release_voice_slot();
-                let line = Line {
-                    start_at: now,
-                    start_pos: self.position,
-                    anchor_frame: now,
-                    anchor_pos: ExactPos::from_f64(self.position),
-                    speed: 0.0,
-                    ramp: None,
-                    exact_zero: false,
-                };
-                (line, 0, 0, 0, 0, None, None, None, self.position, 0, None)
+        let mut rise_at = None;
+        let mut fade_out = None;
+        let mut head = match (self.state, self.playback) {
+            (State::Empty, _) => return,
+            (State::Paused, _) | (_, Playback::None) => Playhead::standing(now, self.position),
+            // Case 2: the speed is 0 at the starting point, which is what was heard until now.
+            (_, Playback::StartWaiting { start_pos }) => {
+                old = Some((0.0, 0.0));
+                Playhead { start_heard_at: now, ..Playhead::standing(now, start_pos) }
             }
-            State::Playing | State::Previewing => match self.playback {
-                Playback::None => {
-                    self.release_voice_slot();
-                    let line = Line {
-                        start_at: now,
-                        start_pos: self.position,
-                        anchor_frame: now,
-                        anchor_pos: ExactPos::from_f64(self.position),
-                        speed: 0.0,
-                        ramp: None,
-                        exact_zero: false,
-                    };
-                    (line, 0, 0, 0, 0, None, None, None, self.position, 0, None)
-                }
-                Playback::StartWaiting { start_pos } => {
-                    // Case 2: waiting for decoder -> speed is 0 at `start_pos`.
-                    self.release_voice_slot();
-                    let line = Line {
-                        start_at: now,
-                        start_pos,
-                        anchor_frame: now,
-                        anchor_pos: ExactPos::from_f64(start_pos),
-                        speed: 0.0,
-                        ramp: None,
-                        exact_zero: false,
-                    };
-                    old = Some((0.0, 0.0));
-                    (line, 0, 0, 0, 0, None, None, Some(now), start_pos, now, None)
-                }
-                Playback::UnderrunSilent { mut head } => {
-                    head.finish_blend_if_done(now);
-                    self.release_voice_slot();
-                    old = Some((0.0, 0.0));
-                    let cur_pos = head.line.pos_exact_at(now, file_rate, self.rate);
-                    let cur_speed = head.line.speed_at(now);
-                    let line = Line {
-                        start_at: now,
-                        start_pos: cur_pos.to_f64(),
-                        anchor_frame: now,
-                        anchor_pos: cur_pos,
-                        speed: cur_speed,
-                        ramp: None,
-                        exact_zero: false,
-                    };
-                    let active_blend = head.blend.filter(|b| now < b.end_frame());
-                    let orig_at = (head.start_heard_at > 0).then_some(head.line.start_at);
-                    (
-                        line,
-                        head.base_behind,
-                        head.lap,
-                        head.behind,
-                        head.loop_id,
-                        active_blend,
-                        None,
-                        orig_at,
-                        head.line.start_pos,
-                        head.start_heard_at,
-                        None,
-                    )
-                }
-                Playback::Sounding { mut head, rise_at, underrun_fall, underrun_line } => {
-                    head.finish_blend_if_done(now);
-                    old = Some(self.underrun_volume(underrun_fall));
-                    let src_line = underrun_line.unwrap_or(head.line);
-                    let cur_pos = src_line.pos_exact_at(now, file_rate, self.rate);
-                    let cur_speed = src_line.speed_at(now);
-                    let deck_line = Line {
-                        start_at: now,
-                        start_pos: cur_pos.to_f64(),
-                        anchor_frame: now,
-                        anchor_pos: cur_pos,
-                        speed: cur_speed,
-                        ramp: None,
-                        exact_zero: false,
-                    };
-
-                    // Case 7: rule 70 10 ms fade from stretched/natural to direct on the same place. The voice that goes
-                    // slows down along the same curve as the deck itself.
-                    let mut line = deck_line;
-                    line.bend_to(now, 0.0, self.touch_frames, file_rate, self.rate);
-                    let voice = self.voice;
-                    self.voice = VoiceMode::Direct;
-                    let b_len = self.key_lock_blend_frames;
-                    let fade_out = match voice {
-                        VoiceMode::Direct => None,
-                        VoiceMode::Natural { line: nat } if src_line.exact_zero && nat.exact_zero => None,
-                        VoiceMode::Natural { line: nat } => (b_len > 0).then_some(HandFadeOut {
-                            from: OutgoingVoice::Natural { line: nat },
-                            line,
-                            start_frame: now,
-                            len: b_len,
-                        }),
-                        VoiceMode::Stretched { slot } => {
-                            if b_len == 0 {
-                                if let Some(pool) = &mut self.stretch_pool {
-                                    pool.release(slot);
-                                }
-                                None
-                            } else {
-                                Some(HandFadeOut {
-                                    from: OutgoingVoice::Stretched { slot },
-                                    line,
-                                    start_frame: now,
-                                    len: b_len,
-                                })
-                            }
-                        }
-                        VoiceMode::ToStretched { from, slot, start_frame, len } => {
-                            if b_len == 0 {
-                                if let Some(pool) = &mut self.stretch_pool {
-                                    pool.release(slot);
-                                }
-                                None
-                            } else {
-                                Some(HandFadeOut {
-                                    from: OutgoingVoice::ToStretched { from, slot, start_frame, len },
-                                    line,
-                                    start_frame: now,
-                                    len: b_len,
-                                })
-                            }
-                        }
-                        VoiceMode::ToDirect { from, start_frame, len } => {
-                            if now >= start_frame.saturating_add(len as u64) {
-                                if let Some(slot) = from.active_slot()
-                                    && let Some(pool) = &mut self.stretch_pool
-                                {
-                                    pool.release(slot);
-                                }
-                                None
-                            } else {
-                                Some(HandFadeOut { from, line, start_frame, len })
-                            }
-                        }
-                        VoiceMode::ReenterNatural { old_slot, natural_line, start_frame, len } => {
-                            if b_len == 0 {
-                                if let Some(pool) = &mut self.stretch_pool {
-                                    pool.release(old_slot);
-                                }
-                                None
-                            } else {
-                                Some(HandFadeOut {
-                                    from: OutgoingVoice::ReenterNatural { old_slot, natural_line, start_frame, len },
-                                    line,
-                                    start_frame: now,
-                                    len: b_len,
-                                })
-                            }
-                        }
-                    };
-
-                    // Case 1: keep `rise_at` only if we are still inside the 2 ms rise.
-                    let kept_rise = (now < rise_at.saturating_add(self.start_frames)).then_some(rise_at);
-                    // Cases 4 & 8: keep an already-running blend; drop any queued `pending_exit`.
-                    let active_blend = head.blend.filter(|b| now < b.end_frame());
-                    let orig_at = (head.start_heard_at > 0).then_some(head.line.start_at);
-                    (
-                        deck_line,
-                        head.base_behind,
-                        head.lap,
-                        head.behind,
-                        head.loop_id,
-                        active_blend,
-                        kept_rise,
-                        orig_at,
-                        head.line.start_pos,
-                        head.start_heard_at,
-                        fade_out,
-                    )
-                }
-            },
+            (_, Playback::UnderrunSilent { mut head }) => {
+                old = Some((0.0, 0.0));
+                self.settle_laps_for_hand(&mut head);
+                head.line = line_under_hand(head.line, head.line, now, file_rate, self.rate);
+                head
+            }
+            (_, Playback::Sounding { head, rise_at: rose_at, underrun_fall, underrun_line }) => {
+                old = Some(self.underrun_volume(underrun_fall));
+                // Case 1: only a start that still rises counts.
+                rise_at = (now < rose_at.saturating_add(self.start_frames)).then_some(rose_at);
+                self.touch_a_sound(head, underrun_line, &mut fade_out, file_rate)
+            }
         };
+        head.pending_start_tempo = None;
+        if fade_out.is_none() {
+            self.clear_voice();
+        }
 
         let is_on = self.path.is_on();
         self.playback = Playback::None;
         let mut hm = HandMode {
-            deck_line,
-            own_to: deck_line.speed,
+            head,
+            own_to: head.line.speed,
             path_origin,
-            base_behind,
-            lap,
-            behind,
-            loop_id,
-            blend,
             rise_at,
-            orig_start_at,
-            orig_start_pos,
-            start_heard_at,
             in_hole: false,
             seen: snap,
             arrival: None,
@@ -649,7 +435,7 @@ impl Engine {
         };
         let moved = Moved { hand: path_origin, own: 0.0, speed: 0.0 };
         let edge = Edge::new(file_rate, self.rate);
-        let part = edge.volume(hm.lead(now, moved, file_rate, self.rate), deck_line.speed_at(now), snap).0;
+        let part = edge.volume(hm.lead(now, moved, file_rate, self.rate), head.line.speed_at(now), snap).0;
         hm.part = part;
         hm.in_hole = snap.len.is_none() && part == 0.0;
         if let Some((volume, change)) = old
@@ -669,6 +455,56 @@ impl Engine {
                 self.exit_hand_mode(snap);
             }
         }
+    }
+
+    /// The laps when a hand comes (cases 4 and 8). Gives whether a way back begins at this very frame.
+    fn settle_laps_for_hand(&mut self, head: &mut Playhead) -> bool {
+        head.finish_blend_if_done(self.frame);
+        let waiting = head.pending_exit.take();
+        let begins = head.blend.is_none() && waiting.is_some();
+        match waiting {
+            Some(exit) if begins => head.begin_way_back(self.frame, exit),
+            Some(_) => {
+                self.history.drop_last_shift();
+                head.end_loop();
+            }
+            None => {}
+        }
+        head.finish_blend_if_alone(self.frame);
+        begins
+    }
+
+    /// A hand comes while the deck sounds (cases 4, 5, 7 and 8). Gives where the deck is from now on, and sets `fade_out`
+    /// when something else than direct reading sounded.
+    fn touch_a_sound(
+        &mut self,
+        mut head: Playhead,
+        underrun_line: Option<Line>,
+        fade_out: &mut Option<HandFadeOut>,
+        file_rate: u32,
+    ) -> Playhead {
+        let now = self.frame;
+        let source = underrun_line.unwrap_or(head.line);
+        self.tidy_voice();
+        if self.settle_laps_for_hand(&mut head) {
+            self.follow_jump(head, file_rate);
+            self.cancel_preparing();
+        } else if let (Some(lp), None) = (self.looping, head.blend) {
+            // There are no laps under a hand, so the machine that goes away must not jump either.
+            self.on_no_loop_key_lock(lp, head, head.target_lap(), head.target_behind(), file_rate);
+        }
+        head.line = line_under_hand(head.line, source, now, file_rate, self.rate);
+        if source.exact_zero {
+            self.voice.rename(|behind| Source::Direct { behind });
+        }
+        let (behind, jump) = laps(&head, now);
+        if self.key_lock_blend_frames > 0 && !self.voice.is_same_as_direct(behind, jump) {
+            // What goes away slows down along the same curve as the deck itself.
+            let mut line = head.line;
+            line.bend_to(now, 0.0, self.touch_frames, file_rate, self.rate);
+            *fade_out = Some(HandFadeOut { line, fade: self.key_lock_fade() });
+        }
+        head
     }
 
     /// The volume of a sound that may fall because the decoder is late (rule 24), and its change since the last frame.
@@ -698,16 +534,10 @@ impl Engine {
             return;
         };
 
-        hm.finish_blend_if_done(now);
-        if let Some(fo) = hm.fade_out
-            && now >= fo.start_frame.saturating_add(fo.len as u64)
-        {
-            if let Some(slot) = fo.from.active_slot()
-                && let Some(pool) = &mut self.stretch_pool
-            {
-                pool.release(slot);
-            }
+        hm.head.finish_blend_if_done(now);
+        if hm.fade_out.is_some_and(|fo| now >= fo.fade.end_frame()) {
             hm.fade_out = None;
+            self.clear_voice();
         }
 
         self.hand_mode = Some(hm);
@@ -746,21 +576,15 @@ impl Engine {
             return;
         };
         let moved = Moved { hand: self.path.hand_place(), ..self.moved(Step::default()) };
-        let release_place = hm.place_minus(hm.target_behind(), now, moved, file_rate, self.rate);
+        let release_place = hm.place_minus(hm.head.target_behind(), now, moved, file_rate, self.rate);
         if let Some(lp) = self.looping {
             if release_place >= lp.end() {
                 self.looping = None;
                 self.mark = None;
-                hm.loop_id = 0;
+                hm.head.end_loop();
             } else {
-                // Keep the loop and recount laps from 0 from the current voice.
-                let target = hm.target_behind();
-                hm.base_behind = target;
-                hm.lap = 0;
-                if hm.blend.is_none() {
-                    hm.behind = target;
-                }
-                hm.loop_id = self.next_loop_id();
+                // The loop stays on, and its laps count from 0 again.
+                hm.head.start_loop(self.next_loop_id(), lp);
             }
         }
         self.hand_mode = Some(hm);
@@ -771,12 +595,7 @@ impl Engine {
         let Some(hm) = self.hand_mode.take() else {
             return;
         };
-        if let Some(fo) = hm.fade_out
-            && let Some(slot) = fo.from.active_slot()
-            && let Some(pool) = &mut self.stretch_pool
-        {
-            pool.release(slot);
-        }
+        self.clear_voice();
         let Some(file_rate) = self.track.as_ref().map(|l| l.track.rate()) else {
             self.state = State::Empty;
             self.playback = Playback::None;
@@ -785,11 +604,6 @@ impl Engine {
         let now = self.frame;
         let moved = self.moved(self.path.peek());
         let raw_exact = hm.raw_place_exact(now, moved, file_rate, self.rate);
-        let target_behind = hm.target_behind();
-        let voice_exact =
-            if target_behind == 0 { raw_exact } else { raw_exact.sub(ExactPos::from_f64(target_behind as f64)) };
-        let voice_pos = voice_exact.to_f64();
-
         match self.state {
             State::Empty => {
                 self.playback = Playback::None;
@@ -806,88 +620,62 @@ impl Engine {
                     round_pause_pos(paused_raw, snap.len)
                 };
                 if let Some(lp) = self.looping {
-                    pos = wrap_paused_pos(pos, lp);
+                    pos = wrap_paused_pos(pos, lp, snap.len);
                 }
                 self.position = pos as f64;
                 self.playback = Playback::None;
             }
             State::Playing | State::Previewing => {
-                let line = Line {
-                    start_at: hm.orig_start_at.unwrap_or_else(|| now.saturating_sub(self.start_frames)),
-                    start_pos: if hm.orig_start_at.is_some() { hm.orig_start_pos } else { voice_pos },
+                let mut head = hm.head;
+                let started = head.start_heard_at > 0;
+                let behind = ExactPos::from_f64(head.target_behind() as f64);
+                head.line = Line {
+                    start_at: if started { head.start_at() } else { now.saturating_sub(self.start_frames) },
+                    start_pos: if started { head.start_pos() } else { raw_exact.sub(behind).to_f64() },
                     anchor_frame: now,
                     anchor_pos: raw_exact,
-                    speed: hm.deck_line.speed_at(now),
-                    ramp: ramp_left(hm.deck_line, now, 1.0),
+                    speed: head.line.speed_at(now),
+                    ramp: ramp_left(head.line, now, 1.0),
                     exact_zero: false,
                 };
-                let loop_id = if self.looping.is_some() {
-                    if hm.loop_id != 0 { hm.loop_id } else { self.next_loop_id() }
-                } else {
-                    0
-                };
-                // `voice_since = now` keeps future rule 13 binary searches strictly after any non-monotonic hand movement.
-                let head = Playhead {
-                    line,
-                    pending_start_tempo: None,
-                    base_behind: hm.base_behind,
-                    lap: hm.lap,
-                    behind: hm.behind,
-                    voice_since: now,
-                    start_heard_at: hm.start_heard_at,
-                    loop_id,
-                    blend: hm.blend,
-                    pending_exit: None,
-                };
+                // Rule 13 looks for the end of the track only from here on, because a hand moves back and forth.
+                head.voice_since = now;
+                match self.looping {
+                    Some(lp) if head.loop_id == 0 => head.start_loop(self.next_loop_id(), lp),
+                    Some(_) => {}
+                    None => head.end_loop(),
+                }
                 let rise_at =
                     hm.arrival.map(|a| a.at).or(hm.rise_at).unwrap_or_else(|| now.saturating_sub(self.start_frames));
-
-                // Rule 63, 29, 12 & 13: playing deck at or past the end finishes any active blend fall and pauses at `l`.
-                if let Some(l) = snap.len
-                    && self.looping.is_none()
-                    && voice_pos >= l as f64
-                {
-                    if let Some(b) = hm.blend
-                        && now < b.end_frame()
-                    {
-                        self.voice = VoiceMode::Direct;
-                        if b.guard_start.is_none() {
-                            self.begin_blend_fall(head, b.old_behind, b.start_frame, b.len, rise_at, None, None, l);
-                        } else {
-                            self.begin_chained_blend_fall(head, b, rise_at, None, None, l);
-                        }
-                    }
-                    let was_previewing = self.state == State::Previewing;
-                    let ended = (self.state == State::Playing)
-                        .then_some(EndedInfo { end_frame: hm.crossed_end_frame.unwrap_or(now), head });
-                    self.state = State::Paused;
-                    self.position = l as f64;
-                    self.playback = Playback::None;
-                    self.cue_held_at_end = was_previewing;
-                    self.ended_while_playing = ended;
-                    return;
-                }
 
                 // Rule 24 & 64: if still in a hole of the decoder, hand off as silent so recovery waits and rises cleanly.
                 let lead = hm.lead(now, moved, file_rate, self.rate);
                 let volume = Edge::new(file_rate, self.rate).volume(lead, hm.speed_at(now, moved), snap).0;
-                let still_in_hole = snap.len.is_none() && (hm.in_hole || volume == 0.0);
-                if still_in_hole {
+                if snap.len.is_none() && (hm.in_hole || volume == 0.0) {
                     self.playback = Playback::UnderrunSilent { head };
-                    self.voice = VoiceMode::Direct;
                     return;
                 }
 
                 // Hand off seamlessly to `Playback::Sounding` with exact `ExactPos` continuity (rule 58).
                 self.playback = Playback::Sounding { head, rise_at, underrun_fall: None, underrun_line: None };
+                let (behind, jump) = laps(&head, now);
+                self.voice = Voice::direct(behind, jump);
+
+                // Rules 12 and 63: at the end or past it, the deck pauses. The other lap of a blend still falls (rule 29).
+                if let Some(l) = snap.len
+                    && self.looping.is_none()
+                    && head.place_at(now, self.start_frames, file_rate, self.rate) >= l as f64
+                {
+                    self.finish_at_end(l, true, Some(hm.crossed_end_frame.unwrap_or(now)));
+                    return;
+                }
 
                 // Rule 70: after release, read directly while a grain machine gets ready, then blend (rule 50).
-                self.voice = VoiceMode::Direct;
                 if self.key_lock && self.stretch_pool.is_some() {
-                    if self.tempo == 0.0 && line.ramp.is_none() {
-                        self.voice = VoiceMode::Natural { line: head.line };
+                    if self.tempo == 0.0 && head.line.ramp.is_none() {
+                        self.voice.rename(|behind| Source::Natural { line: head.line, behind });
                     } else {
-                        self.start_preparing(self.looping, head.base_behind);
+                        self.start_preparing(now, self.looping, head.future_base_behind());
                     }
                 }
             }
@@ -902,22 +690,12 @@ impl Engine {
         let moved = self.moved(self.path.peek());
         self.own.clear();
         let Some(file_rate) = self.track.as_ref().map(|l| l.track.rate()) else {
-            if let Some(fo) = hm.fade_out
-                && let Some(slot) = fo.from.active_slot()
-                && let Some(pool) = &mut self.stretch_pool
-            {
-                pool.release(slot);
-            }
+            self.clear_voice();
             return;
         };
         let now = self.frame;
         let speed_now = hm.speed_at(now, moved);
         let raw_exact = hm.raw_place_exact(now, moved, file_rate, self.rate);
-        let active_blend = hm.blend.filter(|b| now < b.end_frame());
-        let behind = match active_blend {
-            Some(b) => b.new_behind,
-            None => hm.behind,
-        };
         // Rule 64: a sound that is silent in an undecoded hole has 0 volume and must not start a fall.
         let lead = hm.lead(now, moved, file_rate, self.rate);
         let edge = Edge::new(file_rate, self.rate);
@@ -926,10 +704,13 @@ impl Engine {
         // The volume goes on from here, with the change that it has now.
         let change = hm.loud.map_or(0.0, |last| vol_now - last);
         let gain = Loudness::new(now, vol_now, change, self.stop_frames as f64);
-        let rise_at_u64 = hm.rise_at.unwrap_or_else(|| now.saturating_sub(self.start_frames));
-        let stop_at_rise = hm.rise_at == Some(now);
-        let fall_line = Line {
-            start_at: rise_at_u64,
+        // The sound can also be about to begin at this very frame.
+        if vol_now == 0.0 || hm.rise_at == Some(now) {
+            self.clear_voice();
+            return;
+        }
+        let line = Line {
+            start_at: hm.rise_at.unwrap_or_else(|| now.saturating_sub(self.start_frames)),
             start_pos: raw_exact.to_f64(),
             anchor_frame: now,
             anchor_pos: raw_exact,
@@ -937,97 +718,30 @@ impl Engine {
             ramp: None,
             exact_zero: false,
         };
-
-        let in_fade = hm.fade_out.filter(|fo| now < fo.start_frame.saturating_add(fo.len as u64));
-        if let Some(fo) = hm.fade_out
-            && in_fade.is_none()
-            && let Some(slot) = fo.from.active_slot()
-            && let Some(pool) = &mut self.stretch_pool
-        {
-            pool.release(slot);
-        }
-
-        if stop_at_rise {
-            // The sound would only begin at this frame, so there is nothing that could fall.
-            if let Some(slot) = in_fade.and_then(|fo| fo.from.active_slot())
-                && let Some(pool) = &mut self.stretch_pool
-            {
-                pool.release(slot);
-            }
-            return;
-        }
-
-        // During the blend of a touch, all voices fall from the volume of the hand (rules 61 and 70).
-        let direct = Fall {
-            line: fall_line,
-            behind,
-            blend: active_blend,
-            weight: None,
-            fade: in_fade.map(|fo| BlendWeight::FadeIn { start: fo.start_frame, len: fo.len }),
+        // During the blend of a touch, all sounds fall from the volume of the hand (rules 61 and 70).
+        let in_fade = hm.fade_out.filter(|fo| now < fo.fade.end_frame());
+        let (behind, jump) = laps(&hm.head, now);
+        let fall = Fall {
+            voice: Voice::of_hand(behind, jump),
+            line,
+            fade: in_fade.map(|fo| BlendWeight::New(fo.fade)),
             gain,
-            hand: true,
-            blend_fall: None,
             rise_at: hm.rise_at,
             underrun_fall: None,
-            stop_at: Some(now),
+            curve: Curve::Stop(now),
             end: now.saturating_add(self.stop_frames as u64),
             leaving: false,
         };
-        let mut falls = [Some(direct), None];
-        if let Some(fo) = in_fade {
-            let fade = Some(BlendWeight::FadeOut { start: fo.start_frame, len: fo.len });
-            // The voice that goes can itself be a blend of two (rule 50): a direct one and a stretched one.
-            let (other, stretched) = match fo.from {
-                OutgoingVoice::Natural { line } => (Some((line, None)), None),
-                OutgoingVoice::Stretched { slot } => (None, Some((slot, None))),
-                OutgoingVoice::ToStretched { from, slot, start_frame: start, len } => {
-                    let line = match from {
-                        BaseVoice::Direct => fo.line,
-                        BaseVoice::Natural { line } => line,
-                    };
-                    let goes = Some(BlendWeight::FadeOut { start, len });
-                    (Some((line, goes)), Some((slot, Some(BlendWeight::FadeIn { start, len }))))
-                }
-                OutgoingVoice::ReenterNatural { old_slot, natural_line, start_frame: start, len } => {
-                    let comes = Some(BlendWeight::FadeIn { start, len });
-                    (Some((natural_line, comes)), Some((old_slot, Some(BlendWeight::FadeOut { start, len }))))
-                }
-            };
-            if let Some((line, weight)) = other {
-                // It goes on straight ahead, so it can come to the end of the track (rule 8).
-                let last = active_blend.map_or(behind, |b| b.old_behind.max(b.new_behind));
-                let frames = snap.len.map_or(self.stop_frames, |len| {
-                    line.frames_until_end(last, now, self.start_frames, file_rate, self.rate, len, self.stop_frames)
-                });
-                let end = now.saturating_add(frames as u64);
-                falls[1] = (frames > 0).then_some(Fall { line, weight, fade, hand: false, end, ..direct });
-            }
-            if let Some((slot, weight)) = stretched {
-                let frames = self.stop_frames;
-                self.push_stretched_fall(slot, fo.line, weight, None, Some(now), rise_at_u64, None, frames);
-                if let Some(fall) = &mut self.stretched_fall {
-                    fall.gain = gain;
-                    fall.fade = fade;
-                }
-            }
-        }
-        if vol_now == 0.0 {
+        self.add_fall(fall);
+        let Some(fo) = in_fade else {
+            self.clear_voice();
             return;
-        }
-        for fall in falls.into_iter().flatten() {
-            let mut ctx = FallCtx {
-                frame: now,
-                rate: self.rate,
-                start_frames: self.start_frames,
-                rise_start: &self.rise_start,
-                rise_stop: &self.rise_stop,
-                track: self.track.as_ref(),
-                sinc: &self.sinc,
-                read_scratch: &mut self.read_scratch,
-                blend_scratch: &mut self.blend_scratch,
-            };
-            self.falls.push(fall, &mut ctx);
-        }
+        };
+        // What goes away reads straight ahead, so it can come to the end of the track (rule 8).
+        let voice = std::mem::take(&mut self.voice);
+        let left = self.frames_left_in_track(&voice, &fo.line, file_rate, snap.len, self.stop_frames);
+        let (fade, end) = (Some(BlendWeight::Old(fo.fade)), now.saturating_add(left as u64));
+        self.add_fall(Fall { voice, line: fo.line, fade, end, ..fall });
     }
 
     /// Forgets the hand on `Press::Load` (rule 68).
@@ -1035,12 +749,8 @@ impl Engine {
         if self.hand_mode.is_some() {
             if with_fall {
                 self.begin_hand_fall(snap);
-            } else if let Some(hm) = self.hand_mode.take()
-                && let Some(fo) = hm.fade_out
-                && let Some(slot) = fo.from.active_slot()
-                && let Some(pool) = &mut self.stretch_pool
-            {
-                pool.release(slot);
+            } else {
+                self.drop_hand_mode_silent();
             }
         }
         self.path.forget();
@@ -1065,9 +775,9 @@ impl Engine {
         let on = self.path.is_on();
         let heard_pos_raw = || -> f64 {
             if let Some(hm) = self.hand_mode
-                && heard < hm.start_heard_at
+                && heard < hm.head.start_heard_at
             {
-                return hm.orig_start_pos;
+                return hm.head.start_pos();
             }
             if heard == self.frame { self.hand_position().unwrap_or(0.0) } else { self.history.get(heard).pos }
         };
@@ -1103,7 +813,7 @@ impl Engine {
                             }
                             self.path.forget();
                             let wrapped = match self.looping {
-                                Some(lp) => crate::loops::wrap_paused_pos(new_pos, lp),
+                                Some(lp) => wrap_paused_pos(new_pos, lp, snap.len),
                                 None => new_pos,
                             };
                             self.state = State::Paused;
@@ -1227,66 +937,24 @@ impl Engine {
                 if heard < self.ignore_before || self.looping.is_some() || paused_at_end || snap.len == Some(0) {
                     return true;
                 }
-                let Some(loaded) = &self.track else {
-                    return true;
-                };
                 // Rule 67: uses the place that was heard and never moves the track under the hand.
-                let place = round_pause_pos(heard_pos_raw(), snap.len);
-                let (start, exact) = if self.quantize
-                    && let Some(beat) = loaded.beats.nearest(place as f64, snap.len)
-                {
-                    let mut whole = beat.round().clamp(0.0, (MAX_FRAMES - 1) as f64) as u64;
-                    if let Some(l) = snap.len
-                        && l > 0
-                    {
-                        whole = whole.min(l - 1);
-                    }
-                    (whole, beat)
-                } else {
-                    (place, place as f64)
-                };
-                self.mark = Some(Mark { start, exact });
-                self.cue = start;
+                self.mark_loop_start(round_pause_pos(heard_pos_raw(), snap.len), snap);
                 true
             }
             Press::LoopOut => {
                 if heard < self.ignore_before || self.looping.is_some() {
                     return true;
                 }
-                let (Some(mark), Some(loaded)) = (self.mark, &self.track) else {
+                let Some(lp) = self.loop_until(round_pause_pos(heard_pos_raw(), snap.len) as f64, snap) else {
                     return true;
                 };
-                let file_rate = loaded.track.rate();
-                let place = round_pause_pos(heard_pos_raw(), snap.len) as f64;
-                let end_exact = if self.quantize {
-                    nearest_beat_inclusive(&loaded.beats, place, snap.len).unwrap_or(place)
-                } else {
-                    place
-                };
-                let mut length = end_exact - mark.exact;
-                if self.quantize
-                    && let Some(gap) = one_beat_gap(&loaded.beats, mark.exact, snap.len)
-                {
-                    length = length.max(gap);
-                }
-                let max_end = snap.len.unwrap_or(MAX_FRAMES) as f64;
-                length = length.min(max_end - mark.start as f64);
-                if !length.is_finite() || length < min_loop_frames(file_rate) {
-                    return true;
-                }
-                // Rule 67 & 69: turn loop on without moving the track under the hand.
-                self.looping = Some(Loop { start: mark.start, length });
+                // Rules 67 and 69: the loop is on, and the track stays where the hand has it.
+                self.looping = Some(lp);
                 self.mark = None;
                 if !on {
                     let id = self.next_loop_id();
                     if let Some(hm) = &mut self.hand_mode {
-                        let target = hm.target_behind();
-                        hm.base_behind = target;
-                        hm.lap = 0;
-                        if hm.blend.is_none() {
-                            hm.behind = target;
-                        }
-                        hm.loop_id = id;
+                        hm.head.start_loop(id, lp);
                     }
                 }
                 true
@@ -1299,7 +967,7 @@ impl Engine {
                 self.mark = None;
                 self.looping = None;
                 if let Some(hm) = &mut self.hand_mode {
-                    hm.loop_id = 0;
+                    hm.head.end_loop();
                 }
                 true
             }
@@ -1323,13 +991,8 @@ impl Engine {
 
     fn drop_hand_mode_silent(&mut self) {
         self.own.clear();
-        if let Some(hm) = self.hand_mode.take()
-            && let Some(fo) = hm.fade_out
-            && let Some(slot) = fo.from.active_slot()
-            && let Some(pool) = &mut self.stretch_pool
-        {
-            pool.release(slot);
-        }
+        self.hand_mode = None;
+        self.clear_voice();
     }
 
     /// Converts `Path` and `HandMode` across a sound card rate change (rules 26 and 68).
@@ -1345,7 +1008,7 @@ impl Engine {
         let now = self.frame;
 
         if let Some(mut hm) = self.hand_mode {
-            // Convert `deck_line` to the new card rate around `now`, drop blends and fade-outs (rules 26 and 38).
+            // Convert the line of the deck to the new card rate around `now`, drop blends and fade-outs (rules 26 and 38).
             // Touch and release go on, each as far on its way as it was. Their time is a whole number of frames on both
             // cards, so what they have gone by now can differ a little. The line takes the difference: no jump.
             let track_frames = |own: &Bends, rate: u32| {
@@ -1359,13 +1022,14 @@ impl Engine {
                 own_room(self.touch_frames),
             );
             let pos_now = hm
-                .deck_line
+                .head
+                .line
                 .pos_exact_at(now, file_rate, old_rate)
                 .add(own_before)
                 .sub(track_frames(&self.own, new_rate));
-            let speed_now = hm.deck_line.speed_at(now);
-            let new_ramp = ramp_left(hm.deck_line, now, f64::from(new_rate) / f64::from(old_rate));
-            hm.deck_line = Line {
+            let speed_now = hm.head.line.speed_at(now);
+            let new_ramp = ramp_left(hm.head.line, now, f64::from(new_rate) / f64::from(old_rate));
+            let line = Line {
                 start_at: now.saturating_sub(self.start_frames),
                 start_pos: pos_now.to_f64(),
                 anchor_frame: now,
@@ -1374,16 +1038,22 @@ impl Engine {
                 ramp: new_ramp,
                 exact_zero: false,
             };
-            hm.behind = hm.target_behind();
-            hm.base_behind = hm.behind;
-            hm.lap = 0;
-            hm.blend = None;
+            let behind = hm.head.target_behind();
+            // `start_heard_at` is 0: no start counts any more.
+            hm.head = Playhead {
+                line,
+                base_behind: behind,
+                lap: 0,
+                behind,
+                start_heard_at: 0,
+                blend: None,
+                pending_exit: None,
+                ..hm.head
+            };
             hm.fade_out = None;
             hm.rise_at = None;
             hm.arrival = None;
             hm.loud = None;
-            hm.orig_start_at = None;
-            hm.start_heard_at = 0;
             self.hand_mode = Some(hm);
             self.handle_hand_transitions(snap);
             return self.hand_mode.is_some();
@@ -1397,8 +1067,8 @@ impl Engine {
     #[inline]
     fn needs_transition(&self, f: u64) -> bool {
         self.hand_mode.is_none_or(|cur| {
-            cur.blend.is_some_and(|b| f >= b.end_frame())
-                || cur.fade_out.is_some_and(|fo| f >= fo.start_frame.saturating_add(fo.len as u64))
+            cur.head.blend.is_some_and(|b| f >= b.end_frame())
+                || cur.fade_out.is_some_and(|fo| f >= fo.fade.end_frame())
                 || cur.is_finished(&self.path, &self.own, self.frame, &self.rise_start)
         })
     }
@@ -1440,7 +1110,7 @@ impl Engine {
             let Some(hm0) = self.hand_mode else {
                 break;
             };
-            let active_blend = hm0.blend;
+            let active_blend = hm0.head.blend;
             let active_fade = hm0.fade_out;
             let rate_ratio = f64::from(file_rate) / f64::from(self.rate.max(1));
             let edge = Edge::new(file_rate, self.rate);
@@ -1474,12 +1144,10 @@ impl Engine {
                         break;
                     }
                     // If blend or fade changed at `i == 0`, restart the chunk with the updated snapshot.
-                    let cur = self.hand_mode;
-                    let blend_changed = cur.and_then(|c| c.blend).map(|b| (b.start_frame, b.len))
-                        != active_blend.map(|b| (b.start_frame, b.len));
-                    let fade_changed = cur.and_then(|c| c.fade_out).map(|fo| (fo.start_frame, fo.len))
-                        != active_fade.map(|fo| (fo.start_frame, fo.len));
-                    if blend_changed || fade_changed {
+                    let blend_of = |hm: &HandMode| hm.head.blend.map(|b| b.fade);
+                    let fade_of = |hm: &HandMode| hm.fade_out.map(|fo| fo.fade);
+                    let same = |hm: &HandMode| blend_of(hm) == blend_of(&hm0) && fade_of(hm) == fade_of(&hm0);
+                    if !self.hand_mode.as_ref().is_some_and(same) {
                         break;
                     }
                 }
@@ -1529,7 +1197,7 @@ impl Engine {
                         }
                     }
                 } else {
-                    let pos = cur.place_minus(cur.behind, f, moved, file_rate, self.rate);
+                    let pos = cur.place_minus(cur.head.behind, f, moved, file_rate, self.rate);
                     let in_bounds = in_track_bounds(pos, snap.len);
                     frame_gain = self.hand_loudness(f, pos, speed, snap, edge);
                     if frame_gain > 0.0
@@ -1570,11 +1238,10 @@ impl Engine {
                         self.sinc.read_hand(&loaded.track, pa, self.rate, dst, &mut self.read_scratch);
                         if let (Some(pb), Some(new_buf)) = (pts_b.get(..count), self.blend_scratch.get_mut(..count)) {
                             self.sinc.read_hand(&loaded.track, pb, self.rate, new_buf, &mut self.read_scratch);
-                            let idx0 = usize::try_from(chunk_start.saturating_sub(b.start_frame)).unwrap_or(usize::MAX);
                             for (i, ((old, new), &g)) in
                                 dst.iter_mut().zip(new_buf.iter()).zip(g_slice.iter()).enumerate()
                             {
-                                let [g_old, g_new] = blend_at(idx0.saturating_add(i), b.len);
+                                let [g_old, g_new] = b.fade.weights_at(chunk_start.saturating_add(i as u64));
                                 old[0] = (old[0] * g_old + new[0] * g_new) * g;
                                 old[1] = (old[1] * g_old + new[1] * g_new) * g;
                             }
@@ -1590,58 +1257,22 @@ impl Engine {
                     dst.fill(SILENCE);
                 }
 
-                // Rule 70: blend outgoing stretched/natural voice into direct hand reading over 10 ms.
-                if let Some(fo) = active_fade {
+                // Rule 70: what sounded before the touch goes over into direct reading under the hand.
+                if let (Some(fo), Some(loaded)) = (active_fade, &self.track) {
                     let mut out_buf = [SILENCE; BLEND_CHUNK];
-                    if let Some(fo_slice) = out_buf.get_mut(..count) {
-                        let fake_head = Playhead {
-                            line: fo.line,
-                            pending_start_tempo: None,
-                            base_behind: hm0.base_behind,
-                            lap: hm0.lap,
-                            behind: hm0.behind,
-                            voice_since: chunk_start,
-                            start_heard_at: 0,
-                            loop_id: hm0.loop_id,
-                            blend: active_blend,
-                            pending_exit: None,
+                    if let Some(before) = out_buf.get_mut(..count) {
+                        let mut reader = Reader {
+                            rate: self.rate,
+                            start_frames: self.start_frames,
+                            sinc: &self.sinc,
+                            read_scratch: &mut self.read_scratch,
+                            blend_scratch: &mut self.blend_scratch,
+                            pool: self.stretch_pool.as_mut(),
                         };
-                        match fo.from {
-                            OutgoingVoice::Natural { line } => {
-                                self.render_direct_raw(fake_head, line, chunk_start, fo_slice);
-                            }
-                            OutgoingVoice::Stretched { slot } => {
-                                self.render_slot_raw(slot, fo.line, chunk_start, fo_slice);
-                            }
-                            OutgoingVoice::ToStretched { from, slot, start_frame, len } => {
-                                self.render_to_stretched_raw(
-                                    fake_head,
-                                    fo.line,
-                                    from,
-                                    slot,
-                                    start_frame,
-                                    len,
-                                    chunk_start,
-                                    fo_slice,
-                                );
-                            }
-                            OutgoingVoice::ReenterNatural { old_slot, natural_line, start_frame, len } => {
-                                self.render_reenter_natural_raw(
-                                    fake_head,
-                                    fo.line,
-                                    old_slot,
-                                    natural_line,
-                                    start_frame,
-                                    len,
-                                    chunk_start,
-                                    fo_slice,
-                                );
-                            }
-                        }
-                        let idx0 = usize::try_from(chunk_start.saturating_sub(fo.start_frame)).unwrap_or(usize::MAX);
+                        reader.read(&loaded.track, &self.voice, &fo.line, chunk_start, before);
                         // Both sounds are on the same place, so both have the volume of the hand there.
-                        for (i, ((dir, old), &g)) in dst.iter_mut().zip(fo_slice.iter()).zip(g_slice).enumerate() {
-                            let [g_old, g_new] = blend_at(idx0.saturating_add(i), fo.len);
+                        for (i, ((dir, old), &g)) in dst.iter_mut().zip(before.iter()).zip(g_slice).enumerate() {
+                            let [g_old, g_new] = fo.fade.weights_at(chunk_start.saturating_add(i as u64));
                             dir[0] = old[0] * g_old * g + dir[0] * g_new;
                             dir[1] = old[1] * g_old * g + dir[1] * g_new;
                         }
@@ -1658,6 +1289,28 @@ impl Engine {
             self.handle_hand_transitions(snap);
         }
         done
+    }
+}
+
+/// The lap that sounds at `now`, and with a jump that goes on, its blend and the lap that it goes to.
+fn laps(head: &Playhead, now: u64) -> (u64, Option<(Fade, u64)>) {
+    match head.blend.filter(|b| now < b.end_frame()) {
+        Some(b) => (b.old_behind, Some((b.fade, b.new_behind))),
+        None => (head.target_behind(), None),
+    }
+}
+
+/// The line of the deck from `now` on, when a hand comes: from the place and speed that `sounds` has. The start stays the
+/// one of `deck`, because a press can still mean it (rule 10).
+fn line_under_hand(deck: Line, sounds: Line, now: u64, file_rate: u32, card_rate: u32) -> Line {
+    Line {
+        start_at: deck.start_at,
+        start_pos: deck.start_pos,
+        anchor_frame: now,
+        anchor_pos: sounds.pos_exact_at(now, file_rate, card_rate),
+        speed: sounds.speed_at(now),
+        ramp: None,
+        exact_zero: false,
     }
 }
 
@@ -1694,8 +1347,8 @@ fn in_track_bounds(pos: f64, len: Option<u64>) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        Beats, Deck, Hand, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, Loaded, Press, RELEASE_MS, Stamped, Stretch, TOUCH_MS,
-        Track, Wheel, soft,
+        Beats, Deck, Hand, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_LONG_MS, Loaded, Loop, Press, RELEASE_MS,
+        Stamped, Stretch, TOUCH_MS, Track, Wheel, soft,
     };
     use std::f64::consts::TAU;
     use std::sync::Arc;
@@ -1989,18 +1642,10 @@ mod tests {
             deck.frame += free;
 
             let mut hm = HandMode {
-                deck_line: line(deck.frame, exact_pos),
+                head: Playhead { line: line(deck.frame, exact_pos), ..Playhead::standing(deck.frame, 0.0) },
                 own_to: 1.0,
                 path_origin: 0.0,
-                base_behind: 0,
-                lap: 0,
-                behind: 0,
-                loop_id: 0,
-                blend: None,
                 rise_at: None,
-                orig_start_at: None,
-                orig_start_pos: 0.0,
-                start_heard_at: 0,
                 in_hole: false,
                 seen: TrackSnap { len: None, decoded: 0 },
                 part: 1.0,
@@ -2025,7 +1670,7 @@ mod tests {
             }
             assert!(deck.own.is_empty());
             let hm = deck.hand_mode.unwrap();
-            assert_eq!(hm.deck_line.speed, 1.0);
+            assert_eq!(hm.head.line.speed, 1.0);
             let hand = if i % 2 == 0 { 0.05 } else { -0.05 };
             let moved = deck.moved(Step { place: hand, speed: 0.0 });
             exact_pos = hm.raw_place_exact(deck.frame, moved, file_rate, rate);
@@ -2209,7 +1854,7 @@ mod tests {
             deck.hand(Hand { touch: 1, at: touch_at, gone: 0.0, on: true }).unwrap();
             let mut out = vec![SILENCE; touch_at as usize];
             deck.render(&mut out);
-            assert!(matches!(deck.voice, VoiceMode::Stretched { .. }), "{rate}");
+            assert!(deck.voice.main_slot().is_some(), "{rate}");
             let mut compared = 0;
             for _ in 0..ms(TOUCH_MS) {
                 deck.render(&mut [SILENCE]);
@@ -2238,7 +1883,7 @@ mod tests {
         }
         deck.hand(Hand { touch: 1, at: 10_000, gone: 0.0, on: true }).unwrap();
         deck.render(&mut vec![SILENCE; 10_000]);
-        assert!(matches!(deck.voice, VoiceMode::Stretched { .. }));
+        assert!(deck.voice.main_slot().is_some());
         let mut quietest = 1.0_f32;
         for frame in 0..frames_in(crate::KEY_LOCK_BLEND_MS, rate) {
             let volume = crate::hand_volume(deck.status().speed) as f32;
@@ -2377,6 +2022,7 @@ mod tests {
         let rate = 44_100u32;
         let data = low_notes_track(rate, 1.0); // 44,100 frames
         let mut deck = Engine::new(rate);
+        deck.set_loop_blend(LOOP_LONG_MS);
         deck.set_wheel(Wheel::JOG);
         deck.press(stamp(0, 0, Press::Load(loaded_frames(rate, &data, Beats::default())))).unwrap();
         deck.press(stamp(0, 0, Press::Play)).unwrap();
@@ -2421,6 +2067,7 @@ mod tests {
         assert_eq!(track2.decoded(), 49_152);
         let beats_list: Vec<f64> = (0..=6u64).map(|b| 10_000.0 + b as f64 * 6_650.0).collect(); // beat 6 = 49,900
         let mut d2 = Engine::new(rate);
+        d2.set_loop_blend(LOOP_LONG_MS);
         d2.set_wheel(Wheel::JOG);
         d2.press(stamp(0, 0, Press::Load(Loaded { track: track2.another(), beats: Arc::new(Beats::new(beats_list)) })))
             .unwrap();
@@ -2432,7 +2079,7 @@ mod tests {
         let mut w1 = vec![SILENCE; (s + 48_500) as usize];
         d2.render(&mut w1);
         assert_eq!(d2.status().looping, Some(Loop { start: 10_000, length: 39_900.0 }));
-        // Touch mid-blend, then finish track at 49_152 so rule 37 cuts the loop and sets `hm.blend.rebase_on_end = true`.
+        // Touch mid-blend, then finish track at 49_152 so rule 37 cuts the loop and sets `rebase_on_end`.
         let t2 = d2.status().frame;
         d2.hand(Hand { touch: 1, at: t2, gone: 0.0, on: true }).unwrap();
         let mut w1b = vec![SILENCE; 100];
@@ -2454,6 +2101,7 @@ mod tests {
         writer3.push(&audio3).unwrap();
         let beats3 = Beats::new(vec![10_000.0, 50_000.0]);
         let mut d3 = Engine::new(rate);
+        d3.set_loop_blend(LOOP_LONG_MS);
         d3.set_wheel(Wheel::JOG);
         d3.press(stamp(0, 0, Press::Load(Loaded { track: track3.another(), beats: Arc::new(beats3) }))).unwrap();
         d3.press(stamp(0, 0, Press::Quantize(true))).unwrap();

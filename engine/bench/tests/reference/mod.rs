@@ -13,10 +13,10 @@ mod filter;
 pub mod loops;
 pub mod tools;
 
-use deck_core::{Deck, Frame, HEARD_MAX, Loaded, Press, ROOM, START_MS, STOP_MS};
+use deck_core::{Deck, Frame, HEARD_MAX, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Press, ROOM, START_MS, STOP_MS};
 use deck_core::{Stamped, State, Status, frames_in, rise};
 use filter::{edges, read};
-use loops::{Blend, Event, Lap, Laps, Looping, Mark, Path, Planted};
+use loops::{Blend, Event, Lap, Laps, Looping, Mark, Path, Planted, SAME, nearest};
 use std::cell::Cell;
 use std::collections::VecDeque;
 
@@ -132,9 +132,11 @@ pub struct Reference {
     /// The start that Loop in marked, and the loop that is on (rules 27 and 28).
     mark: Option<Mark>,
     looping: Option<Looping>,
+    /// The length of the blend at a jump, in milliseconds (rule 31).
+    loop_blend: f64,
     unsure: Cell<Option<&'static str>>,
     /// One bit for each [`Event`].
-    seen: Cell<u32>,
+    seen: Cell<u64>,
     planted: Option<Planted>,
 }
 
@@ -167,6 +169,7 @@ impl Reference {
             missing: 0,
             mark: None,
             looping: None,
+            loop_blend: LOOP_MS,
             unsure: Cell::new(None),
             seen: Cell::new(0),
             planted: None,
@@ -217,7 +220,12 @@ impl Reference {
             {
                 // Rule 35: a start or a stop multiplies both laps of a blend.
                 for (offset, share) in self.sounding(path, n) {
-                    let frame = read(&loaded.track, path.file, path.card, path.straight(n) - offset as f64);
+                    let place = path.straight(n) - offset as f64;
+                    // Rule 24: a press that leaves less room than its fall needs. The rules leave open how it sounds.
+                    if loaded.track.len().is_none() && place >= loaded.track.decoded() as f64 {
+                        self.doubt("a fall is cut short, because the decoded part runs out");
+                    }
+                    let frame = read(&loaded.track, path.file, path.card, place);
                     sum[0] += volume * share * frame[0];
                     sum[1] += volume * share * frame[1];
                 }
@@ -338,8 +346,9 @@ impl Reference {
             cut = blend.until;
             // An Exit during a blend: the way back comes after it, and only then the lap that played falls.
             if self.lap_place(&self.paths[index], cut) < len as f64 {
-                let (offset, frames) = going.lap.back.unwrap_or((blend.old, blend.until - blend.at));
-                self.blends.push(Blend { at: cut, until: cut + frames, old: blend.new, new: offset, start: None });
+                let back = going.lap.back.map(|(offset, left)| (offset, self.way_back_frames(&left)));
+                let (offset, frames) = back.unwrap_or((blend.old, blend.until - blend.at));
+                self.blends.push(Blend::new(cut, cut + frames, blend.new, offset, None));
                 self.paths[index].last = self.blends.len();
                 cut += frames;
             }
@@ -407,6 +416,7 @@ impl Reference {
             if self.ready(self.position_at(going, now)) {
                 // The position went on, so the sound comes back where it would have been without the hole.
                 going.sounding = Some(self.start(index));
+                self.back_alone(index);
             } else {
                 going.sounding = None;
                 self.missing += 1;
@@ -458,16 +468,10 @@ impl Reference {
     /// Rule 5: what plays now begins to fall, and the deck stands at `position`.
     fn stop(&mut self, position: f64) {
         if let Some(going) = self.going
-            && let (Some(index), Some(sounding)) = (going.path, going.sounding)
+            && let Some(sounding) = going.sounding
         {
-            let now = self.frame;
             // The fall reads on, also past the end of a loop (rule 35: no jump begins any more).
-            let after = self.paths[index].straight(now + 2 * self.fall()) - going.lap.offset as f64;
-            let start = &mut self.history[sounding];
-            if self.len.is_none() && start.runs_out.is_none() && after >= self.decoded as f64 {
-                self.unsure.set(Some("a stop just before the decoded part runs out"));
-            }
-            start.stop = Some(now);
+            self.history[sounding].stop = Some(self.frame);
         }
         self.going = None;
         self.ended = None;
@@ -479,6 +483,14 @@ impl Reference {
     fn heard_place(&mut self, going: Going, heard: u64) -> f64 {
         // What is heard at the next output frame is what the status says of it.
         let mut place = if heard < self.frame { self.position_at(going, heard) } else { self.place_now() };
+        // Rule 29: after an Exit that goes back, every press means the lap that it went back to.
+        if let Some(path) = going.path.map(|index| self.paths[index]).filter(|path| heard >= path.full)
+            && let Some(offset) = self.went_back(&going, &path, heard)
+            && !self.has(Planted::HeardInLeftLap)
+        {
+            self.note(Event::PressAfterWayBack);
+            place = path.straight(heard) - offset as f64;
+        }
         if self.has(Planted::PauseInNewestLap)
             && let Some(path) = going.path.map(|index| &self.paths[index])
             && heard >= path.full
@@ -577,11 +589,31 @@ impl Reference {
                 let beat = beats.and_then(|beats| beats.nearest(self.position, self.len));
                 let last = self.len.map_or(u64::MAX, |len| len.saturating_sub(1));
                 self.cue = (beat.unwrap_or(self.position).round() as u64).min(last);
+                // Rule 34: inside a loop, the beat that ends it is its start.
+                if let Some(on) = self.looping.filter(|on| on.has(self.position))
+                    && !self.has(Planted::CueTakesTheEnd)
+                {
+                    let track_end = self.nearest_is_the_track_end();
+                    if track_end || (beat.is_some() && !on.keeps(self.cue)) {
+                        self.note(if track_end { Event::CueOnTheTrackEnd } else { Event::CueOnTheEnd });
+                        self.cue = on.shape.start;
+                    }
+                }
                 self.position = self.go_to_cue();
             }
         }
         // A new press takes the place of an older one that was still held.
         self.held = false;
+    }
+
+    /// Rule 34: whether the nearest beat is one at the end of the track, up to one frame after it. Rule 18 doesn't count
+    /// that one.
+    fn nearest_is_the_track_end(&self) -> bool {
+        let (Some(loaded), Some(len), true) = (self.track(), self.len, self.quantize) else { return false };
+        let all = loaded.beats.places();
+        let beats = &all[..all.partition_point(|beat| *beat <= len as f64 + 1.0)];
+        // A beat less than a thousandth of a frame before the end is at the end.
+        nearest(beats, self.position).is_some_and(|beat| beat > len as f64 - SAME)
     }
 
     /// Rules 16 and 20.
@@ -684,6 +716,13 @@ impl Deck for Reference {
         None
     }
 
+    /// Rule 31.
+    fn set_loop_blend(&mut self, ms: f64) {
+        if !ms.is_nan() && !self.has(Planted::BlendStays) {
+            self.loop_blend = ms.clamp(LOOP_SHORT_MS, LOOP_LONG_MS);
+        }
+    }
+
     /// Rule 26.
     fn set_rate(&mut self, rate: u32) {
         // Presses still waiting take effect first. A start becomes a sound only when a frame is made, so they make none.
@@ -691,8 +730,17 @@ impl Deck for Reference {
             self.take_effect(next);
         }
         self.last_at = self.last_at.min(self.frame);
+        // Rule 38: from the lap that a way back leads to, also when it still waits.
+        let back = self.going.and_then(|going| {
+            let path = going.path.map(|index| self.paths[index]).filter(|path| self.frame >= path.full)?;
+            Some(path.straight(self.frame) - going.lap.back?.0 as f64)
+        });
+        if back.is_some() {
+            self.note(Event::CardDuringWayBack);
+        }
+        let back = back.filter(|_| !self.has(Planted::CardForgetsWayBack));
         // To the nearest whole frame, and never past the last one.
-        let position = self.position_now().round();
+        let position = back.unwrap_or(self.position_now()).round();
         let position = self.len.map_or(position, |len| position.min(len.saturating_sub(1) as f64));
         // Rule 38: the laps count from 0 again, from a place inside the loop.
         let position = self.folded(position);

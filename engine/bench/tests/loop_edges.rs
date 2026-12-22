@@ -45,6 +45,7 @@ on_both_decks! {
     a_held_cue_released_at_every_place_around_the_jump,
     nothing_clicks_around_the_jump,
     late_loop_outs_never_click,
+    late_loop_outs_where_the_decoded_part_ends_never_click,
     a_loop_that_ends_where_the_decoded_part_ends,
     a_loop_that_ends_one_frame_after_the_decoded_part,
     a_new_track_during_a_blend,
@@ -296,7 +297,8 @@ fn a_loop_that_ends_on_the_last_frame(make: Make) {
 }
 
 fn a_beat_longer_than_what_is_left_of_the_track(make: Make) {
-    // A beat is 9000 frames, and the track ends 5000 frames after the last one.
+    // A beat is 9000 frames, and the track ends 5000 frames after the last one. A loop of half a beat would leave the
+    // beat, so nothing happens (rule 28).
     let track = places(23_000);
     let script = Script::new(40_000)
         .press(0, load_with_beats(R, &track, &[0.0, 9000.0, 18_000.0]))
@@ -305,8 +307,9 @@ fn a_beat_longer_than_what_is_left_of_the_track(make: Make) {
         .press(18_100, Press::LoopIn)
         .press(18_500, Press::LoopOut);
     let played = play(make, &script);
-    loop_is(&played, 18_501, 18_000, 5000.0);
-    laps_are(&played.sound, 18_088, &track, 18_000, &[5000, 10_000, 15_000, 20_000], blend_frames(R, 5000.0));
+    no_loop(&played, 18_501, Some(18_000));
+    plays_exactly(&played.sound, S, &track, 0, 23_000);
+    stands(&played, 40_000, State::Paused, 23_000.0);
 }
 
 /// Sets a loop of one beat and compares lap number `laps` with the beat it should be on.
@@ -390,16 +393,22 @@ fn exit_around_the_jump(make: Make, wait: u64) {
             plays_exactly(&sound, jump - 600, &track, 1000, 2000);
             continue;
         }
-        blends(&sound, jump - frames, frames, &track, 1600 - frames, 1000 - frames as i64);
+        let laps = (1600 - frames as i64, 1000 - frames as i64);
+        if at < jump {
+            // The old lap was heard. It comes back at once, and is whole at the jump if that is 5 ms away.
+            let until = turns_back(&sound, (jump - frames, frames), at, &track, laps, |_| 1.0);
+            plays_exactly(&sound, until, &track, 1600 + until - jump, 1000);
+            continue;
+        }
+        blends(&sound, jump - frames, frames, &track, 1600 - frames, laps.1);
         if at - wait >= jump {
             // The new lap was heard, and goes on.
             plays_exactly(&sound, jump, &track, 1000, 1800);
         } else {
-            // The old lap was heard, and comes back as soon as the blend is over.
-            let back = at.max(jump);
-            plays_exactly(&sound, jump, &track, 1000, back - jump);
-            blends(&sound, back, frames, &track, 1000 + back - jump, (1600 + back - jump) as i64);
-            plays_exactly(&sound, back + frames, &track, 1600 + back - jump + frames, 1000);
+            // The old lap was heard, and the blend is over. So it comes back with a new one.
+            plays_exactly(&sound, jump, &track, 1000, at - jump);
+            blends(&sound, at, short(), &track, 1000 + at - jump, (1600 + at - jump) as i64);
+            plays_exactly(&sound, at + short(), &track, 1600 + at - jump + short(), 1000);
         }
     }
 }
@@ -476,7 +485,9 @@ fn nothing_clicks_around_the_jump(make: Make) {
     let (script, zero) = loop_playing(start, end, load(R, &track), 20_000);
     let jump = zero + end - start;
     let frames = blend_frames(R, (end - start) as f64);
-    for at in (jump - frames - 40..jump + frames).step_by(211) {
+    // Also at the first frame of the blend, and where the way back after an Exit is the shortest.
+    let limits = [jump - frames + 1, jump - short() - 1, jump - short(), jump - short() + 1, jump - 1];
+    for at in (jump - frames - 40..jump + frames).step_by(211).chain(limits) {
         for wait in [0, 400] {
             for press in [Press::Play, Press::CueDown, Press::LoopExit] {
                 let script = script.clone().press_heard(at, at - wait, press.clone()).press(at + 300, Press::Play);
@@ -501,6 +512,22 @@ fn late_loop_outs_never_click(make: Make) {
             let sound = run(&mut *make(R), &script, &Blocks::Same(512)).sound;
             no_click(&sound, &format!("a loop of {length} frames, {wait} frames late"));
         }
+    }
+}
+
+fn late_loop_outs_where_the_decoded_part_ends_never_click(make: Make) {
+    let track = soft_low_notes(R, 60_000, 0);
+    let over = CHUNK as u64 + S;
+    // Before the last decoded frame, on it, and in the hole.
+    let lefts = [3000, 1765, 1764, 1000, F + 1, F, F - 1, short() + 1, short(), short() - 1, 100, 1, 0];
+    for at in lefts.map(|left| over - left).into_iter().chain([over + 1, over + 700]) {
+        let script = Script::new(at + 9000).press(0, Press::Play).press(2088, Press::LoopIn).press_heard(
+            at,
+            12_088,
+            Press::LoopOut,
+        );
+        let sound = play_fed(make, &track, &[], &[(0, CHUNK)], false, script).sound;
+        no_click(&sound, &format!("a Loop out at {at}, and the decoded part is over at {over}"));
     }
 }
 

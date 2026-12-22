@@ -1,7 +1,7 @@
 //! Turns keys into presses.
 
 use deck_core::{Press, TEMPO_MAX};
-use deck_live::Report;
+use deck_live::{Nanos, Report};
 
 /// Maximum tempo magnitude in whole tenths of a percent (`160` = 16.0%).
 pub const MAX_TEMPO_TENTHS: i32 = (TEMPO_MAX * 1000.0 + 0.5) as i32;
@@ -45,6 +45,8 @@ pub enum Key {
     TempoDownBig,
     /// Switch wheel drag feel (Waveform 1:1 vs fixed CDJ turn).
     W,
+    /// The next length of the blend at the jump of a loop.
+    B,
 }
 
 impl Key {
@@ -54,13 +56,14 @@ impl Key {
     }
 }
 
-/// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from the newest `Report`.
+/// The lengths that B goes round, in milliseconds. The first is the one of a new deck.
+pub const LOOP_BLENDS: [u32; 5] = [10, 5, 40, 20, 15];
+
+/// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from `report.status.looping`.
 ///
-/// Why pressing O twice within the wait of a press cannot turn a loop on and off again:
-/// while the first press is still waiting to take effect in the engine, `report.status.looping` has not changed yet.
-/// Both presses therefore see the same state and emit the same `Press`: two `LoopOut`s when no loop is on, or two
-/// `LoopExit`s when a loop is on. Rule 28 ignores the second `LoopOut` once the loop is on, and rule 29 ignores the
-/// second `LoopExit` once it is off.
+/// Use [`Buttons::loop_out_or_exit_for`] (or [`crate::helpers::DeckInput`]) for live presses: it keeps the first
+/// decision until that press is heard (`report.now + report.delay`) so two taps during the wait cannot turn a loop on
+/// and off again even when the sound card has already rendered the first press ahead of the speaker.
 pub fn loop_out_or_exit(report: &Report) -> Press {
     if report.status.looping.is_some() { Press::LoopExit } else { Press::LoopOut }
 }
@@ -108,6 +111,15 @@ impl WheelMode {
     }
 }
 
+/// First O / Loop out decision held until that press is heard at the speaker.
+#[derive(Debug, Clone, Copy)]
+struct LockedLoopDecision {
+    exit: bool,
+    since: Nanos,
+    until: Nanos,
+    track: u64,
+}
+
 /// Which keys are down, quantize, key lock, wheel drag mode, and tempo in whole tenths of a percent.
 #[derive(Debug, Default)]
 pub struct Buttons {
@@ -119,14 +131,18 @@ pub struct Buttons {
     k_down: bool,
     r_down: bool,
     w_down: bool,
+    b_down: bool,
+    /// The place in [`LOOP_BLENDS`].
+    blend: usize,
     quantize: bool,
-    key_lock: bool,
+    key_lock_off: bool,
     wheel_mode: WheelMode,
     tempo_tenths: i32,
+    locked_o: Option<LockedLoopDecision>,
 }
 
 impl Buttons {
-    /// Nothing is down. Quantize starts off, as in a new deck.
+    /// Nothing is down. Key lock starts on and quantize starts off.
     pub fn new() -> Buttons {
         Buttons::default()
     }
@@ -174,15 +190,14 @@ impl Buttons {
                     return None;
                 }
                 self.o_down = true;
-                Some(loop_out_or_exit(report))
+                Some(self.loop_out_or_exit_for(report))
             }
             Key::K => {
                 if self.k_down {
                     return None;
                 }
                 self.k_down = true;
-                self.key_lock = !self.key_lock;
-                Some(Press::KeyLock(self.key_lock))
+                Some(self.toggle_key_lock())
             }
             Key::R => {
                 if self.r_down {
@@ -203,7 +218,41 @@ impl Buttons {
                 self.wheel_mode = self.wheel_mode.toggle();
                 None
             }
+            // Not a press for the deck: the window reads [`Buttons::loop_blend`].
+            Key::B => {
+                if !self.b_down {
+                    self.b_down = true;
+                    self.blend = (self.blend + 1) % LOOP_BLENDS.len();
+                }
+                None
+            }
         }
+    }
+
+    /// Decides between Loop out and Exit for key `O` or the on-screen button, keeping the first decision until that
+    /// press is heard at the speaker (`report.now + report.delay`) so two taps during the wait cannot toggle a loop on
+    /// and off again.
+    pub fn loop_out_or_exit_for(&mut self, report: &Report) -> Press {
+        if let Some(lock) = self.locked_o
+            && lock.track == report.status.track
+            && report.now >= lock.since
+            && report.now < lock.until
+        {
+            return if lock.exit { Press::LoopExit } else { Press::LoopOut };
+        }
+        let exit = report.status.looping.is_some();
+        let delay_ns = if report.delay.is_finite() && report.delay > 0.0 {
+            (report.delay.min(10.0) * 1_000_000_000.0).round() as u64
+        } else {
+            0
+        };
+        self.locked_o = (delay_ns > 0).then_some(LockedLoopDecision {
+            exit,
+            since: report.now,
+            until: report.now.saturating_add(delay_ns),
+            track: report.status.track,
+        });
+        if exit { Press::LoopExit } else { Press::LoopOut }
     }
 
     /// A key came up. Only Cue does something then. `None` when it wasn't down.
@@ -246,6 +295,10 @@ impl Buttons {
                 None
             }
             Key::TempoUp | Key::TempoDown | Key::TempoUpBig | Key::TempoDownBig => None,
+            Key::B => {
+                self.b_down = false;
+                None
+            }
         }
     }
 
@@ -259,12 +312,18 @@ impl Buttons {
         self.k_down = false;
         self.r_down = false;
         self.w_down = false;
+        self.b_down = false;
         if self.c_down {
             self.c_down = false;
             Some(Press::CueUp)
         } else {
             None
         }
+    }
+
+    /// How long the blend at the jump of a loop lasts at most, in milliseconds.
+    pub fn loop_blend(&self) -> u32 {
+        LOOP_BLENDS[self.blend]
     }
 
     /// Whether quantize is on.
@@ -280,13 +339,13 @@ impl Buttons {
 
     /// Whether key lock is on.
     pub fn key_lock(&self) -> bool {
-        self.key_lock
+        !self.key_lock_off
     }
 
     /// Flips key lock from an on-screen button so keyboard and mouse stay in sync.
     pub fn toggle_key_lock(&mut self) -> Press {
-        self.key_lock = !self.key_lock;
-        Press::KeyLock(self.key_lock)
+        self.key_lock_off = !self.key_lock_off;
+        Press::KeyLock(self.key_lock())
     }
 
     /// Current tempo in whole tenths of a percent (`-160..=160`).
@@ -370,6 +429,25 @@ mod tests {
         assert!(b.quantize());
         assert!(matches!(b.down(Key::Space), Some(Press::Play)));
         assert!(matches!(b.down(Key::C), Some(Press::CueDown)));
+    }
+
+    #[test]
+    fn b_goes_round_the_lengths_and_presses_nothing() {
+        let mut b = Buttons::new();
+        assert_eq!(f64::from(b.loop_blend()), deck_core::LOOP_MS);
+        for want in [5, 40, 20, 15, 10] {
+            assert!(b.down(Key::B).is_none());
+            assert_eq!(b.loop_blend(), want);
+            // A computer repeats a key that is held.
+            assert!(b.down(Key::B).is_none());
+            assert_eq!(b.loop_blend(), want);
+            assert!(b.up(Key::B).is_none());
+        }
+        b.down(Key::B);
+        assert!(b.focus_lost().is_none());
+        assert_eq!(b.loop_blend(), 5);
+        b.down(Key::B);
+        assert_eq!(b.loop_blend(), 40);
     }
 
     #[test]
