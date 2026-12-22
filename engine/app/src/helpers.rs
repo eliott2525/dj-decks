@@ -395,6 +395,34 @@ impl Rect2 {
     }
 }
 
+/// Which kind of OS pointer event caused a cursor-move callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerMoveKind {
+    /// A real pointer move or left-button drag (`MouseMoved` or `LeftMouseDragged`).
+    DragOrMove,
+    /// A left-button release (`LeftMouseUp`) that `winit` precedes with a synthetic `CursorMoved`.
+    LeftRelease,
+    /// Any other event (scroll, right click, gesture, etc.) that `winit` precedes with `CursorMoved`.
+    Other,
+}
+
+/// Platform-independent pointer and focus events for [`WheelDrag::handle_event`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WheelPointerEvent {
+    /// Left mouse button went down on the large waveform at `x` with waveform width `width` and `mode`.
+    Down { x: f64, width: f64, mode: WheelMode, when: Nanos },
+    /// Cursor moved to `x`, tagged with the OS event kind and that event's timestamp.
+    Moved { x: f64, kind: PointerMoveKind, when: Nanos },
+    /// Left mouse button went up (carrying the release's final `x`, if known) at its own event timestamp `when`.
+    Up { x: Option<f64>, when: Nanos },
+    /// Pointer left the window bounds while the button remained down.
+    LeftWindow,
+    /// Window lost focus at `when`.
+    FocusLost { when: Nanos },
+    /// Window is closing at `when`.
+    WindowClosed { when: Nanos },
+}
+
 /// One hand-on-wheel report emitted by [`WheelDrag`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HandSample {
@@ -414,7 +442,8 @@ struct ActiveDrag {
 /// Turns a left-mouse drag on the large waveform into hand reports (totals in seconds of music).
 ///
 /// Dragging left (`dx < 0`) moves the track forward (`gone > 0`) so the waveform moves under the finger.
-/// Preserves fractional points (`f64`). Releases cleanly once on mouse up, cursor leave, focus loss, or close.
+/// Preserves fractional points (`f64`). Stays active if the pointer leaves the window while the button is still down,
+/// and releases cleanly once on mouse up, focus loss, or window close.
 #[derive(Debug, Default)]
 pub struct WheelDrag {
     next_touch: u64,
@@ -456,6 +485,31 @@ impl WheelDrag {
     /// Releases the active touch once, carrying its final total. Further calls return `None`.
     pub fn release(&mut self) -> Option<HandSample> {
         self.active.take().map(|drag| HandSample { touch: drag.touch, gone: drag.last_gone, on: false })
+    }
+
+    /// Platform-independent pointer and focus decision for the wheel drag:
+    /// - Only real `DragOrMove` cursor events emit a movement report (with that event's timestamp).
+    /// - Synthetic `CursorMoved` events from `LeftMouseUp`, scrolls, right clicks, or gestures never emit a movement.
+    /// - `Up` updates the final position and releases with the release event's own timestamp.
+    /// - `LeftWindow` keeps an active drag going until `Up`, `FocusLost`, or `WindowClosed`.
+    pub fn handle_event(&mut self, event: WheelPointerEvent) -> Option<(HandSample, Nanos)> {
+        match event {
+            WheelPointerEvent::Down { x, width, mode, when } => Some((self.start(x, width, mode), when)),
+            WheelPointerEvent::Moved { x, kind: PointerMoveKind::DragOrMove, when } => {
+                self.move_to(x).map(|sample| (sample, when))
+            }
+            WheelPointerEvent::Moved { kind: PointerMoveKind::LeftRelease | PointerMoveKind::Other, .. } => None,
+            WheelPointerEvent::Up { x, when } => {
+                if let Some(x) = x {
+                    let _ = self.move_to(x);
+                }
+                self.release().map(|sample| (sample, when))
+            }
+            WheelPointerEvent::LeftWindow => None,
+            WheelPointerEvent::FocusLost { when } | WheelPointerEvent::WindowClosed { when } => {
+                self.release().map(|sample| (sample, when))
+            }
+        }
     }
 }
 

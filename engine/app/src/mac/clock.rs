@@ -1,6 +1,6 @@
 //! Monotonic clock (`mach_absolute_time`), macOS `NSEvent` timestamps, Mac model name, and clipboard copy.
 
-use deck_app::helpers::clamp_event_timestamp;
+use deck_app::helpers::{PointerMoveKind, clamp_event_timestamp};
 use deck_live::Nanos;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
@@ -59,10 +59,27 @@ pub fn mouse_event_nanos(is_down: bool, fallback_now: Nanos) -> Nanos {
     current_event_nanos(expected, fallback_now)
 }
 
-/// Reads the current AppKit mouse drag event's timestamp (`NSEvent.timestamp`, on `mach_absolute_time`),
-/// matching the exact clock used for presses.
-pub fn mouse_drag_event_nanos(fallback_now: Nanos) -> Nanos {
-    current_event_nanos_any(&[NSEventType::LeftMouseDragged, NSEventType::MouseMoved], fallback_now)
+/// Classifies the current AppKit event that triggered `CursorMoved` and reads its `NSEvent.timestamp` on
+/// `mach_absolute_time` when it is a genuine drag/move (`LeftMouseDragged` or `MouseMoved`) or left-mouse release.
+/// Scroll, right-click, gesture, and synthetic events return `PointerMoveKind::Other` so they never send a movement.
+pub fn pointer_move_event(fallback_now: Nanos) -> (PointerMoveKind, Nanos) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return (PointerMoveKind::Other, fallback_now);
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(event) = app.currentEvent() else {
+        return (PointerMoveKind::Other, fallback_now);
+    };
+    let kind = match event.r#type() {
+        NSEventType::LeftMouseDragged | NSEventType::MouseMoved => PointerMoveKind::DragOrMove,
+        NSEventType::LeftMouseUp => PointerMoveKind::LeftRelease,
+        _ => PointerMoveKind::Other,
+    };
+    if kind == PointerMoveKind::Other {
+        return (kind, fallback_now);
+    }
+    let when = event_timestamp_nanos(&event, fallback_now);
+    (kind, when)
 }
 
 /// Disables macOS mouse coalescing so every drag sample reaches the hand on the wheel.
@@ -142,6 +159,10 @@ fn current_event_nanos_any(expected: &[NSEventType], fallback_now: Nanos) -> Nan
     if !expected.contains(&event.r#type()) {
         return fallback_now;
     }
+    event_timestamp_nanos(&event, fallback_now)
+}
+
+fn event_timestamp_nanos(event: &NSEvent, fallback_now: Nanos) -> Nanos {
     let secs = event.timestamp();
     if !secs.is_finite() || secs <= 0.0 {
         return fallback_now;
