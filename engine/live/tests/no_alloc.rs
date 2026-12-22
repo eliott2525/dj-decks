@@ -1,0 +1,224 @@
+//! Verifies rule 1 of `engine/SPEC.md`: `Player::fill` never reserves or frees memory,
+//! including when queues are full, tracks are returned, or `Remote` is dropped.
+
+#![allow(clippy::disallowed_macros)]
+
+use deck_core::{Beats, Deck, Frame, Loaded, Press, SILENCE, Stamped, State, Status, Track};
+use deck_live::connect;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+struct CountingAlloc;
+
+#[global_allocator]
+static ALLOC: CountingAlloc = CountingAlloc;
+
+thread_local! {
+    static COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+// SAFETY: Delegates directly to `System` and updates a `const`-initialized thread-local counter.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTS.try_with(|c| {
+            let (a, f) = c.get();
+            c.set((a + 1, f));
+        });
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNTS.try_with(|c| {
+            let (a, f) = c.get();
+            c.set((a + 1, f));
+        });
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _ = COUNTS.try_with(|c| {
+            let (a, f) = c.get();
+            c.set((a, f + 1));
+        });
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = COUNTS.try_with(|c| {
+            let (a, f) = c.get();
+            c.set((a + 1, f + 1));
+        });
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+fn assert_no_alloc(label: &str, f: impl FnOnce()) {
+    let (a0, f0) = COUNTS.with(Cell::get);
+    f();
+    let (a1, f1) = COUNTS.with(Cell::get);
+    assert_eq!((a1 - a0, f1 - f0), (0, 0), "{label}: allocated {}, freed {}", a1 - a0, f1 - f0);
+}
+
+/// Zero-allocation deck for verifying `Player::fill` obeys rule 1 strictly.
+struct NoAllocDeck {
+    frame: u64,
+    track_id: u64,
+    state: State,
+    position: f64,
+    current: Option<Loaded>,
+    returns: VecDeque<Loaded>,
+    max_returns: usize,
+}
+
+impl NoAllocDeck {
+    fn new(max_returns: usize) -> Self {
+        Self {
+            frame: 0,
+            track_id: 0,
+            state: State::Empty,
+            position: 0.0,
+            current: None,
+            returns: VecDeque::with_capacity(max_returns),
+            max_returns,
+        }
+    }
+}
+
+impl Deck for NoAllocDeck {
+    fn press(&mut self, stamped: Stamped) -> Result<(), Stamped> {
+        match stamped.press {
+            Press::Load(loaded) => {
+                if self.current.is_some() && self.returns.len() >= self.max_returns {
+                    return Err(Stamped { press: Press::Load(loaded), at: stamped.at, heard: stamped.heard });
+                }
+                if let Some(old) = self.current.replace(loaded) {
+                    self.returns.push_back(old);
+                }
+                self.track_id += 1;
+                self.state = State::Paused;
+                self.position = 0.0;
+                Ok(())
+            }
+            Press::Play => {
+                if self.state == State::Paused {
+                    self.state = State::Playing;
+                } else if self.state == State::Playing {
+                    self.state = State::Paused;
+                }
+                Ok(())
+            }
+            Press::CueDown | Press::CueUp | Press::Quantize(_) => Ok(()),
+        }
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        out.fill(SILENCE);
+        if self.state == State::Playing {
+            self.position += out.len() as f64;
+        }
+        self.frame += out.len() as u64;
+    }
+
+    fn status(&self) -> Status {
+        Status {
+            frame: self.frame,
+            state: self.state,
+            track: self.track_id,
+            position: self.position,
+            cue: 0,
+            quantize: false,
+            missing: 0,
+        }
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        self.returns.pop_front()
+    }
+
+    fn set_rate(&mut self, _rate: u32) {}
+}
+
+fn loaded_track(rate: u32) -> Loaded {
+    Loaded { track: Track::from_frames(rate, &[SILENCE; 64]), beats: Arc::new(Beats::default()) }
+}
+
+#[test]
+fn player_fill_never_allocates_or_frees_in_any_scenario() {
+    let rate = 48_000;
+    let (mut remote, mut player) = connect(NoAllocDeck::new(8), rate);
+    let mut out = [SILENCE; 240];
+    let block_dur = 5_000_000u64;
+    let card_delay = 10_000_000u64;
+    let mut now = 0u64;
+
+    // 1. Steady blocks + empty block.
+    for _ in 0..10 {
+        assert_no_alloc("steady fill", || {
+            player.fill(&mut out, Some(now + card_delay), || now);
+        });
+        now += block_dur;
+    }
+    assert_no_alloc("empty block", || {
+        player.fill(&mut [], Some(now + card_delay), || now);
+    });
+
+    // 2. Load 80 tracks (overflows deck returns AND return queue) without calling remote.report().
+    for _ in 0..80 {
+        remote.press(Press::Load(loaded_track(rate)), now);
+    }
+    for _ in 0..20 {
+        assert_no_alloc("fill while return queue fills and deck refuses", || {
+            player.fill(&mut out, Some(now + card_delay), || now);
+        });
+        now += block_dur;
+    }
+
+    // 3. Window frees returned tracks, then fill drains more tracks without allocating or freeing.
+    let _ = remote.report(now);
+    for _ in 0..10 {
+        assert_no_alloc("fill after window freed returns", || {
+            player.fill(&mut out, Some(now + card_delay), || now);
+        });
+        now += block_dur;
+    }
+
+    // 4. Clock jump / sleep (4 agreeing blocks) + bad leaves + None leaves.
+    now += 10_000_000_000;
+    for _ in 0..5 {
+        assert_no_alloc("fill during sleep recovery", || {
+            player.fill(&mut out, Some(now + card_delay), || now);
+        });
+        now += block_dur;
+    }
+    assert_no_alloc("fill with bad leaves", || {
+        player.fill(&mut out, Some(now - 10), || now);
+    });
+    now += block_dur;
+    assert_no_alloc("fill with None leaves", || {
+        player.fill(&mut out, None, || now);
+    });
+    now += block_dur;
+
+    // 5. set_rate followed by fill (set_rate is outside fill; subsequent fills must not alloc/free).
+    player.set_rate(44_100);
+    for _ in 0..5 {
+        assert_no_alloc("fill after set_rate", || {
+            player.fill(&mut out, Some(now + card_delay), || now);
+        });
+        now += block_dur;
+    }
+
+    // 6. Program ending: Remote is dropped while Player::fill still runs with queued loads!
+    for _ in 0..20 {
+        remote.press(Press::Load(loaded_track(44_100)), now);
+    }
+    drop(remote);
+    for _ in 0..20 {
+        assert_no_alloc("fill after Remote dropped", || {
+            player.fill(&mut out, Some(now + card_delay), || now);
+        });
+        now += block_dur;
+    }
+}
