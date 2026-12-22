@@ -1,3 +1,4 @@
+use crate::place::Line;
 use crate::{Frame, MAX_FRAMES, SILENCE, Track};
 use std::f64::consts::PI;
 
@@ -7,11 +8,11 @@ const MIN_WINGS: usize = 20;
 /// Zero-crossings on each side at R = 44.1 kHz (35 passes 20 kHz and stops >= 24.1 kHz).
 const MID_WINGS: usize = 35;
 
-/// Zero-crossings on each side for low sample rates (R < 44.1 kHz), where every false note is audible.
+/// Zero-crossings on each side for low sample rates (R < 42 kHz), where every false note is audible.
 /// With cutoff at 0.9535 * R / 2, 70 wings pass 0.90 * R / 2 within 0.01 dB and reject >= R / 2 by > 100 dB.
 const LOW_RATE_WINGS: usize = 70;
 
-/// Cutoff fraction of R / 2 when R < 44.1 kHz (midpoint between 0.907 and 1.000).
+/// Cutoff fraction of R / 2 when R < 42 kHz (midpoint between 0.907 and 1.000).
 const LOW_RATE_CUTOFF: f64 = 0.9535;
 
 /// Kaiser beta for ~102 dB stopband attenuation.
@@ -21,8 +22,8 @@ const KAISER_BETA: f64 = 10.2;
 /// 512 keeps linear interpolation error below -115 dB.
 const OVERSAMPLE: usize = 512;
 
-/// Phase rows for the 70-wing low-rate upsampling bank.
-/// 256 keeps linear interpolation error below -104 dB while holding memory to 156 KB.
+/// Phase rows for the 70-wing upsampling banks.
+/// 256 keeps linear interpolation error below -104 dB while holding memory to ~150 KB each.
 const LOW_UP_PHASES: usize = 256;
 
 /// Entries in the normalized Kaiser window lookup table for `r in [0, 1]`.
@@ -32,7 +33,7 @@ const KAISER_TABLE_STEPS: usize = 1024;
 /// 4096 keeps window error below 1e-7 (-140 dB) and avoids repeated Bessel evaluations.
 const KAISER_BUILD_STEPS: usize = 4096;
 
-/// Fractional bits for fixed-point table traversal in the 1D fallback loop.
+/// Fractional bits for fixed-point table traversal in the fallback loop.
 const PHASE_FRAC_BITS: u32 = 16;
 const PHASE_SCALE: f64 = (1u32 << PHASE_FRAC_BITS) as f64;
 const PHASE_MASK: u32 = (1u32 << PHASE_FRAC_BITS) - 1;
@@ -43,7 +44,6 @@ const INV_PHASE_SCALE: f32 = 1.0 / ((1u32 << PHASE_FRAC_BITS) as f32);
 const MAX_HALF_TAPS: usize = 2048;
 
 /// Standard high file rates for which exact contiguous polyphase banks are precomputed at `new` and `set_rate`.
-/// Low file rates (< 44.1 kHz) on standard cards all share the single `LowRateUpsampleBank`.
 const STANDARD_FILE_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
 
 /// Upper limit on phases in one exact polyphase bank so non-standard card rates keep memory small.
@@ -52,6 +52,12 @@ const MAX_EXACT_PHASES: usize = 640;
 /// Maximum total weight entries across all exact polyphase banks (~1 MB cap).
 const MAX_EXACT_TOTAL_WEIGHTS: usize = 262_144;
 
+/// Maximum total weight entries across the variable-speed downsampling ladder (~5.5 MB cap).
+const MAX_DOWN_TOTAL_WEIGHTS: usize = 1_450_000;
+
+/// Maximum downsampling step covered by the precomputed SIMD ladder (covers 192->44.1 at +16% and 5x scratch).
+const DOWN_LADDER_MAX_STEP: f64 = 5.6;
+
 /// Output frames rendered per `Track::read` batch. 256 lets a whole audio block read and deinterleave once.
 const SUB_BLOCK: usize = 256;
 
@@ -59,7 +65,17 @@ const SUB_BLOCK: usize = 256;
 /// Holds `2 * MAX_HALF_TAPS + 16` (4112) with room for multi-frame batches even on 192 kHz -> 8 kHz.
 const SCRATCH_LEN: usize = 6144;
 
-/// Filter geometry derived from `R = min(file_rate, card_rate)` and `file_rate`.
+/// One output frame's read request for the variable-speed resampler.
+/// Supports any position, forward or backward motion, speed through 0, and speeds up to 8x+ (step 4).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReadPoint {
+    /// Track frame to read at. Positions `< 0.0` yield exact silence (rules 8 and 36).
+    pub pos: f64,
+    /// Instantaneous speed `|d(pos)/d(out_frame)|` (`|speed| * file_rate / card_rate`), used to pick filter width.
+    pub step: f64,
+}
+
+/// Filter geometry derived from effective input rate and card rate.
 #[derive(Debug, Clone, Copy)]
 struct FilterSpec {
     /// Cutoff in input-sample Nyquist units (`2 * f_c / file_rate`), in `(0, 1]`.
@@ -85,9 +101,42 @@ fn filter_spec(file_rate: u32, card_rate: u32) -> FilterSpec {
         (scale, LOW_RATE_WINGS)
     };
 
+    spec_from(scale, target_wings)
+}
+
+/// Filter geometry for variable-speed reading at `step = |speed| * file_rate / card_rate`.
+fn variable_filter_spec(card_rate: u32, step: f64) -> FilterSpec {
+    let card_f = f64::from(card_rate.max(1));
+    let step = if step.is_finite() && step > 0.0 { step } else { 0.0 };
+    let f_eff = step * card_f;
+    let r_eff = f_eff.min(card_f);
+
+    let (scale, target_wings) = if step <= 1.0 {
+        if r_eff >= 48_000.0 {
+            (1.0, MIN_WINGS)
+        } else if r_eff >= 44_100.0 {
+            (1.0, MID_WINGS)
+        } else if r_eff >= 42_000.0 {
+            (1.0, LOW_RATE_WINGS)
+        } else {
+            (LOW_RATE_CUTOFF, LOW_RATE_WINGS)
+        }
+    } else if card_rate >= 44_100 {
+        let scale = (1.0 / step).clamp(1e-6, 1.0);
+        let wings = ((3.25 * card_f) / (card_f - 40_000.0)).ceil() as usize;
+        (scale, wings.clamp(MIN_WINGS, LOW_RATE_WINGS))
+    } else {
+        let scale = (LOW_RATE_CUTOFF / step).clamp(1e-6, 1.0);
+        (scale, LOW_RATE_WINGS)
+    };
+
+    spec_from(scale, target_wings)
+}
+
+fn spec_from(scale: f64, target_wings: usize) -> FilterSpec {
     let raw_half_taps = (target_wings as f64 / scale).ceil();
     let half_taps = if raw_half_taps >= MAX_HALF_TAPS as f64 { MAX_HALF_TAPS } else { (raw_half_taps as usize).max(1) };
-    // Match the window width to `half_taps` so extreme rate ratios taper smoothly instead of truncating.
+    // Match the window width to `half_taps` so extreme ratios taper smoothly instead of truncating.
     let wings = (target_wings as f64).min(half_taps as f64 * scale);
     FilterSpec { scale, wings, half_taps }
 }
@@ -224,16 +273,92 @@ impl InterpBank {
     }
 }
 
-/// Precomputed windowed sinc tables for reading between track frames.
-/// Uses exact contiguous polyphase banks for standard high-rate pairs, three fixed contiguous
-/// interpolated banks for all upsampling regimes (`R >= 48k`, `R = 44.1k`, `R < 44.1k`), and
-/// separate sinc + Kaiser tables for any remaining arbitrary downsampling pair.
+/// Geometric ladder of precomputed downsampling banks for one `card_rate`.
+/// Because `phases ~ scale` and `taps ~ 1 / scale`, every bank has constant memory (~50-95 KB) and constant
+/// linear-interpolation accuracy (< -104 dB) regardless of downsampling ratio.
+struct DownLadder {
+    /// Step ratio between adjacent banks (`> 1.0`).
+    ratio: f64,
+    inv_ln_ratio: f64,
+    /// Maximum `step` covered by the last bank (`ratio^(banks.len())`).
+    max_step: f64,
+    banks: Box<[InterpBank]>,
+}
+
+impl DownLadder {
+    fn build(card_rate: u32, kaiser_f64: &[f64]) -> DownLadder {
+        let (wings, base_cutoff, ratio): (usize, f64, f64) = if card_rate >= 48_000 {
+            // At 48 kHz: transition margin is +/-16.7%; 24 wings need +/-13.6%, leaving +/-3% (ratio 1.06).
+            (24usize, 1.0, 1.06)
+        } else if card_rate >= 44_100 {
+            // At 44.1 kHz: transition margin is +/-9.3%; 44 wings need +/-7.44%, leaving +/-1.8% (ratio 1.035).
+            (44usize, 1.0, 1.035)
+        } else {
+            // Below 44.1 kHz: pass 0.90 and stop 1.00; 76 wings leave +/-0.9% (ratio 1.018).
+            (76usize, LOW_RATE_CUTOFF, 1.018)
+        };
+
+        let mut banks = Vec::new();
+        let mut total_weights = 0usize;
+        let sqrt_r = ratio.sqrt();
+        let mut step_lo = 1.0_f64;
+
+        // Bounded by 256 banks max.
+        for _ in 0..256 {
+            if step_lo >= DOWN_LADDER_MAX_STEP {
+                break;
+            }
+            // Center of bin `[step_lo, step_lo * ratio]` in log-step space.
+            let step_mid = step_lo * sqrt_r;
+            let scale = (base_cutoff / step_mid).clamp(1e-4, 1.0);
+            let spec = spec_from(scale, wings);
+            // Scale phase count with `scale` so linear-interpolation error stays below -104 dB at every bin.
+            let phases = ((256.0 * scale).ceil() as usize).clamp(32, 256);
+            let taps = 2 * spec.half_taps;
+            let stride = taps.next_multiple_of(8);
+            let cost = (phases + 1) * stride;
+            if total_weights + cost > MAX_DOWN_TOTAL_WEIGHTS {
+                break;
+            }
+            banks.push(InterpBank::new(spec, phases, kaiser_f64));
+            total_weights += cost;
+            step_lo *= ratio;
+        }
+
+        let max_step = step_lo;
+        DownLadder { ratio, inv_ln_ratio: 1.0 / ratio.ln(), max_step, banks: banks.into_boxed_slice() }
+    }
+
+    #[inline]
+    fn index_of(&self, step: f64) -> Option<usize> {
+        if self.banks.is_empty() || step <= 1.0 || step > self.max_step {
+            return None;
+        }
+        let idx = (step.ln() * self.inv_ln_ratio).floor().max(0.0) as usize;
+        Some(idx.min(self.banks.len() - 1))
+    }
+}
+
+/// Identifies which precomputed bank (or fallback) a read point uses, for fast uniform-bank chunks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BankChoice {
+    UpHigh,
+    Up44k,
+    Up42k,
+    UpLow,
+    Down(usize),
+    Fallback,
+}
+
+/// Precomputed windowed sinc tables for reading between track frames at both fixed and variable speeds.
 pub struct SincTable {
     card_rate: u32,
     exact: Box<[PolyBank]>,
     upsample_high: InterpBank,
     upsample_44k: InterpBank,
+    upsample_42k: InterpBank,
     upsample_low: InterpBank,
+    downsample: DownLadder,
     sinc_tbl: Box<[(f32, f32)]>,
     kaiser_tbl: Box<[(f32, f32)]>,
 }
@@ -243,7 +368,8 @@ impl std::fmt::Debug for SincTable {
         f.debug_struct("SincTable")
             .field("card_rate", &self.card_rate)
             .field("exact_banks", &self.exact.len())
-            .field("sinc_len", &self.sinc_tbl.len())
+            .field("down_banks", &self.downsample.banks.len())
+            .field("down_ratio", &self.downsample.ratio)
             .finish()
     }
 }
@@ -266,14 +392,30 @@ impl SincTable {
             OVERSAMPLE,
             &kaiser_f64,
         );
+        let upsample_42k = InterpBank::new(
+            FilterSpec { scale: 1.0, wings: LOW_RATE_WINGS as f64, half_taps: LOW_RATE_WINGS },
+            LOW_UP_PHASES,
+            &kaiser_f64,
+        );
         let low_spec = filter_spec(32_000, 44_100);
         let upsample_low = InterpBank::new(low_spec, LOW_UP_PHASES, &kaiser_f64);
         let exact = build_exact_banks(card_rate, &kaiser_f64);
+        let downsample = DownLadder::build(card_rate, &kaiser_f64);
 
-        SincTable { card_rate, exact, upsample_high, upsample_44k, upsample_low, sinc_tbl, kaiser_tbl }
+        SincTable {
+            card_rate,
+            exact,
+            upsample_high,
+            upsample_44k,
+            upsample_42k,
+            upsample_low,
+            downsample,
+            sinc_tbl,
+            kaiser_tbl,
+        }
     }
 
-    /// Rebuilds the exact polyphase banks when the sound card changes sample rate.
+    /// Rebuilds the card-rate-dependent banks when the sound card changes sample rate.
     pub fn set_rate(&mut self, card_rate: u32) {
         let card_rate = card_rate.max(1);
         if card_rate == self.card_rate {
@@ -281,14 +423,354 @@ impl SincTable {
         }
         // Release old banks first so peak memory does not hold both sets at once.
         self.exact = Box::new([]);
+        self.downsample.banks = Box::new([]);
         self.card_rate = card_rate;
         let kaiser_f64 = build_kaiser_f64();
         self.exact = build_exact_banks(card_rate, &kaiser_f64);
+        self.downsample = DownLadder::build(card_rate, &kaiser_f64);
     }
 
-    /// How many track frames after a place are needed to calculate its sound.
+    /// How many track frames after a place are needed at normal speed with a whole-frame start.
     pub fn reach(file_rate: u32, card_rate: u32) -> u64 {
         if file_rate == card_rate { 0 } else { filter_spec(file_rate, card_rate).half_taps as u64 }
+    }
+
+    /// How many track frames after a place are needed at `abs_speed` (rule 24 with tempo).
+    pub fn reach_for_speed(&self, file_rate: u32, card_rate: u32, abs_speed: f64, exact_zero: bool) -> u64 {
+        if exact_zero {
+            return SincTable::reach(file_rate, card_rate);
+        }
+        let step = abs_speed.abs() * f64::from(file_rate) / f64::from(card_rate.max(1));
+        self.half_taps_for_step(card_rate, step) as u64
+    }
+
+    #[inline]
+    fn choose_bank(&self, card_rate: u32, step: f64) -> BankChoice {
+        let step = if step.is_finite() && step >= 0.0 { step } else { 0.0 };
+        if step <= 1.0 {
+            let f_eff = step * f64::from(card_rate);
+            if f_eff >= 48_000.0 && card_rate >= 48_000 {
+                BankChoice::UpHigh
+            } else if f_eff >= 44_100.0 && card_rate >= 44_100 {
+                BankChoice::Up44k
+            } else if f_eff >= 42_000.0 && card_rate >= 42_000 {
+                BankChoice::Up42k
+            } else {
+                BankChoice::UpLow
+            }
+        } else if card_rate == self.card_rate
+            && let Some(idx) = self.downsample.index_of(step)
+        {
+            BankChoice::Down(idx)
+        } else {
+            BankChoice::Fallback
+        }
+    }
+
+    #[inline]
+    fn bank_for_choice(&self, choice: BankChoice) -> Option<&InterpBank> {
+        match choice {
+            BankChoice::UpHigh => Some(&self.upsample_high),
+            BankChoice::Up44k => Some(&self.upsample_44k),
+            BankChoice::Up42k => Some(&self.upsample_42k),
+            BankChoice::UpLow => Some(&self.upsample_low),
+            BankChoice::Down(idx) => self.downsample.banks.get(idx),
+            BankChoice::Fallback => None,
+        }
+    }
+
+    #[inline]
+    fn half_taps_for_step(&self, card_rate: u32, step: f64) -> usize {
+        match self.choose_bank(card_rate, step) {
+            BankChoice::Fallback => variable_filter_spec(card_rate, step).half_taps,
+            choice => self.bank_for_choice(choice).map_or(LOW_RATE_WINGS, |b| b.half_taps),
+        }
+    }
+
+    /// Reads `out.len()` frames along `line` shifted back by `behind` whole track frames, starting at output frame `frame0`.
+    /// When `line.exact_zero`, uses the exact 0%-tempo path so output is bit-for-bit identical to step 1 and 2.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_line(
+        &self,
+        track: &Track,
+        line: &Line,
+        behind: u64,
+        frame0: u64,
+        start_frames: u64,
+        card_rate: u32,
+        out: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) {
+        if out.is_empty() {
+            return;
+        }
+        if line.exact_zero {
+            let k0 = frame0.saturating_sub(line.start_at);
+            self.read_span(track, line.start_pos, behind, k0, start_frames, card_rate, out, scratch);
+            return;
+        }
+
+        let file_rate = track.rate();
+        let rate_ratio = f64::from(file_rate) / f64::from(card_rate.max(1));
+        let mut points = [ReadPoint { pos: 0.0, step: 0.0 }; SUB_BLOCK];
+        let mut done = 0usize;
+        // Bounded by `out.len()` because `chunk >= 1`.
+        while done < out.len() {
+            let chunk = (out.len() - done).min(SUB_BLOCK);
+            if let (Some(pts), Some(dst)) = (points.get_mut(..chunk), out.get_mut(done..done + chunk)) {
+                for (i, pt) in pts.iter_mut().enumerate() {
+                    let n = frame0.saturating_add((done + i) as u64);
+                    pt.pos = line.pos_minus(behind, n, start_frames, file_rate, card_rate);
+                    pt.step = line.speed_at(n).abs() * rate_ratio;
+                }
+                self.read_points(track, pts, card_rate, dst, scratch);
+            }
+            done += chunk;
+        }
+    }
+
+    /// General variable-speed reader: renders each output frame from its `(pos, step)` pair.
+    /// Works for forward, backward, stopped (`step == 0`), ramping, and up to 8x+ scratching trajectories.
+    pub fn read_points(
+        &self,
+        track: &Track,
+        points: &[ReadPoint],
+        card_rate: u32,
+        out: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) {
+        let count = points.len().min(out.len());
+        if count == 0 {
+            return;
+        }
+        let mut done = 0usize;
+        // Bounded by `count` because `chunk >= 1`.
+        while done < count {
+            let chunk = (count - done).min(SUB_BLOCK);
+            if let (Some(pts), Some(dst)) = (points.get(done..done + chunk), out.get_mut(done..done + chunk)) {
+                self.read_points_chunk(track, pts, card_rate, dst, scratch);
+            }
+            done += chunk;
+        }
+    }
+
+    fn read_points_chunk(
+        &self,
+        track: &Track,
+        pts: &[ReadPoint],
+        card_rate: u32,
+        dst: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) {
+        let mut any_valid = false;
+        let mut min_center = i64::MAX;
+        let mut max_center = i64::MIN;
+        let mut max_half_taps = 1usize;
+        let mut max_stride = 8usize;
+        let mut first_choice: Option<BankChoice> = None;
+        let mut uniform_bank = true;
+
+        for pt in pts {
+            let choice = self.choose_bank(card_rate, pt.step);
+            match first_choice {
+                None => first_choice = Some(choice),
+                Some(fc) if fc != choice => uniform_bank = false,
+                _ => {}
+            }
+            let (ht, st) = match self.bank_for_choice(choice) {
+                Some(b) => (b.half_taps, b.stride),
+                None => {
+                    let ht = variable_filter_spec(card_rate, pt.step).half_taps;
+                    (ht, (2 * ht).next_multiple_of(8))
+                }
+            };
+            max_half_taps = max_half_taps.max(ht);
+            max_stride = max_stride.max(st);
+
+            let max_bound = MAX_FRAMES as f64 + ht as f64 + 2.0;
+            if pt.pos.is_finite() && pt.pos >= 0.0 && pt.pos <= max_bound {
+                let c = pt.pos.floor() as i64;
+                min_center = min_center.min(c);
+                max_center = max_center.max(c);
+                any_valid = true;
+            }
+        }
+
+        if !any_valid {
+            dst.fill(SILENCE);
+            return;
+        }
+
+        let src_first = min_center.saturating_sub(max_half_taps as i64 - 1);
+        let span_end = max_center.saturating_sub(max_half_taps as i64 - 1).saturating_add(max_stride as i64);
+        let span = usize::try_from(span_end.saturating_sub(src_first)).unwrap_or(usize::MAX);
+
+        if span <= scratch.frames.len() {
+            if let Some(buf) = scratch.frames.get_mut(..span) {
+                let _ = track.read(src_first, buf);
+            }
+            if uniform_bank
+                && let Some(choice) = first_choice
+                && let Some(bank) = self.bank_for_choice(choice)
+            {
+                scratch.deinterleave(span);
+                render_uniform_bank(bank, src_first, pts, dst, scratch);
+                return;
+            }
+            // Mixed banks or fallback: deinterleave once if any point uses a SIMD bank.
+            let uses_simd = pts.iter().any(|pt| !matches!(self.choose_bank(card_rate, pt.step), BankChoice::Fallback));
+            if uses_simd {
+                scratch.deinterleave(span);
+            }
+            let raw_buf = scratch.frames.get(..span).unwrap_or(&[]);
+            for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
+                *slot = self.eval_point_in_buf(pt, card_rate, src_first, raw_buf, &scratch.left, &scratch.right);
+            }
+            return;
+        }
+
+        // Span exceeds scratch (e.g. huge jump or extreme downsampling): process one frame at a time.
+        for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
+            *slot = self.eval_point_single(track, pt, card_rate, scratch);
+        }
+    }
+
+    fn eval_point_in_buf(
+        &self,
+        pt: &ReadPoint,
+        card_rate: u32,
+        src_first: i64,
+        raw_buf: &[Frame],
+        left: &[f32],
+        right: &[f32],
+    ) -> Frame {
+        if !pt.pos.is_finite() || pt.pos < 0.0 {
+            return SILENCE;
+        }
+        let choice = self.choose_bank(card_rate, pt.step);
+        if let Some(bank) = self.bank_for_choice(choice) {
+            let max_bound = MAX_FRAMES as f64 + bank.half_taps as f64 + 2.0;
+            if pt.pos > max_bound {
+                return SILENCE;
+            }
+            let center = pt.pos.floor();
+            let frac = pt.pos - center;
+            let tap_first = (center as i64).saturating_sub(bank.half_taps as i64 - 1);
+            let Ok(off) = usize::try_from(tap_first.saturating_sub(src_first)) else {
+                return SILENCE;
+            };
+            let phases_f = bank.phases as f64;
+            let last_phase = bank.phases.saturating_sub(1);
+            let scaled = frac * phases_f;
+            let p = (scaled.floor() as usize).min(last_phase);
+            let alpha = (scaled - p as f64) as f32;
+            if let (Some(l), Some(r), Some(wa), Some(wb)) =
+                (left.get(off..off + bank.stride), right.get(off..off + bank.stride), bank.row(p), bank.row(p + 1))
+            {
+                dot_stereo_interp_8(l, r, wa, wb, alpha)
+            } else {
+                SILENCE
+            }
+        } else {
+            let spec = variable_filter_spec(card_rate, pt.step);
+            let max_bound = MAX_FRAMES as f64 + spec.half_taps as f64 + 2.0;
+            if pt.pos > max_bound {
+                return SILENCE;
+            }
+            let dt_sinc = spec.scale * OVERSAMPLE as f64;
+            let dt_kaiser = if spec.wings > 0.0 { spec.scale * KAISER_TABLE_STEPS as f64 / spec.wings } else { 0.0 };
+            self.sample_fallback(pt.pos, src_first, raw_buf, spec.half_taps, dt_sinc, dt_kaiser)
+        }
+    }
+
+    fn eval_point_single(&self, track: &Track, pt: &ReadPoint, card_rate: u32, scratch: &mut SincScratch) -> Frame {
+        if !pt.pos.is_finite() || pt.pos < 0.0 {
+            return SILENCE;
+        }
+        let choice = self.choose_bank(card_rate, pt.step);
+        if let Some(bank) = self.bank_for_choice(choice) {
+            let max_bound = MAX_FRAMES as f64 + bank.half_taps as f64 + 2.0;
+            if pt.pos > max_bound {
+                return SILENCE;
+            }
+            let center = pt.pos.floor() as i64;
+            let src_first = center.saturating_sub(bank.half_taps as i64 - 1);
+            let span = bank.stride;
+            if let Some(buf) = scratch.frames.get_mut(..span) {
+                let _ = track.read(src_first, buf);
+            } else {
+                return SILENCE;
+            }
+            scratch.deinterleave(span);
+            let raw_buf = scratch.frames.get(..span).unwrap_or(&[]);
+            self.eval_point_in_buf(pt, card_rate, src_first, raw_buf, &scratch.left, &scratch.right)
+        } else {
+            let spec = variable_filter_spec(card_rate, pt.step);
+            let max_bound = MAX_FRAMES as f64 + spec.half_taps as f64 + 2.0;
+            if pt.pos > max_bound {
+                return SILENCE;
+            }
+            let center = pt.pos.floor() as i64;
+            let src_first = center.saturating_sub(spec.half_taps as i64 - 1);
+            let span = 2 * spec.half_taps;
+            if let Some(buf) = scratch.frames.get_mut(..span) {
+                let _ = track.read(src_first, buf);
+                let dt_sinc = spec.scale * OVERSAMPLE as f64;
+                let dt_kaiser =
+                    if spec.wings > 0.0 { spec.scale * KAISER_TABLE_STEPS as f64 / spec.wings } else { 0.0 };
+                self.sample_fallback(pt.pos, src_first, buf, spec.half_taps, dt_sinc, dt_kaiser)
+            } else {
+                SILENCE
+            }
+        }
+    }
+
+    /// Reads `out.len()` material frames at normal pitch and `card_rate`, starting at signed material index `m0`,
+    /// where material frame `m` is track frame `m * file_rate / card_rate - behind`.
+    #[allow(dead_code)]
+    pub fn read_material(
+        &self,
+        track: &Track,
+        behind: u64,
+        m0: i64,
+        card_rate: u32,
+        out: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) {
+        if out.is_empty() {
+            return;
+        }
+        let file_rate = track.rate();
+        let rel_first = i128::from(m0);
+        if file_rate == card_rate {
+            let first = (rel_first - i128::from(behind)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+            let _ = track.read(first, out);
+            return;
+        }
+        if card_rate == self.card_rate
+            && let Some(bank) = self.find_exact_bank(file_rate)
+        {
+            read_exact_poly_rel(track, bank, 0, behind, rel_first, out, scratch);
+            return;
+        }
+        let step = f64::from(file_rate) / f64::from(card_rate.max(1));
+        let mut points = [ReadPoint { pos: 0.0, step }; SUB_BLOCK];
+        let mut done = 0usize;
+        while done < out.len() {
+            let chunk = (out.len() - done).min(SUB_BLOCK);
+            if let (Some(pts), Some(dst)) = (points.get_mut(..chunk), out.get_mut(done..done + chunk)) {
+                for (i, pt) in pts.iter_mut().enumerate() {
+                    let m = rel_first + (done + i) as i128;
+                    let num = m * i128::from(file_rate);
+                    let den = i128::from(card_rate.max(1));
+                    let q = num.div_euclid(den) - i128::from(behind);
+                    let r = num.rem_euclid(den);
+                    pt.pos = q as f64 + (r as f64) / (den as f64);
+                }
+                self.read_points(track, pts, card_rate, dst, scratch);
+            }
+            done += chunk;
+        }
     }
 
     /// Reads `out.len()` frames from `track`, where output `i` is at offset `k0 + i` from a start at `start_pos`,
@@ -323,7 +805,8 @@ impl SincTable {
             && card_rate == self.card_rate
             && let Some(bank) = self.find_exact_bank(file_rate)
         {
-            read_exact_poly(track, bank, start_pos as i64, behind, k0, start_frames, out, scratch);
+            let rel_first = i128::from(k0) - i128::from(start_frames);
+            read_exact_poly_rel(track, bank, start_pos as i64, behind, rel_first, out, scratch);
             return;
         }
 
@@ -534,6 +1017,40 @@ impl SincTable {
     }
 }
 
+/// Fast SIMD loop when every point in a chunk shares one `InterpBank`.
+fn render_uniform_bank(bank: &InterpBank, src_first: i64, pts: &[ReadPoint], dst: &mut [Frame], scratch: &SincScratch) {
+    let half_taps = bank.half_taps;
+    let stride = bank.stride;
+    let max_bound = MAX_FRAMES as f64 + half_taps as f64 + 2.0;
+    let phases_f = bank.phases as f64;
+    let last_phase = bank.phases.saturating_sub(1);
+    let tap_bias = half_taps as i64 - 1;
+
+    for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
+        if !pt.pos.is_finite() || pt.pos < 0.0 || pt.pos > max_bound {
+            *slot = SILENCE;
+            continue;
+        }
+        let center = pt.pos.floor();
+        let frac = pt.pos - center;
+        let tap_first = (center as i64).saturating_sub(tap_bias);
+        let scaled = frac * phases_f;
+        let p = (scaled.floor() as usize).min(last_phase);
+        let alpha = (scaled - p as f64) as f32;
+        *slot = if let Ok(off) = usize::try_from(tap_first.saturating_sub(src_first))
+            && let (Some(l), Some(r), Some(wa), Some(wb)) = (
+                scratch.left.get(off..off + stride),
+                scratch.right.get(off..off + stride),
+                bank.row(p),
+                bank.row(p + 1),
+            ) {
+            dot_stereo_interp_8(l, r, wa, wb, alpha)
+        } else {
+            SILENCE
+        };
+    }
+}
+
 /// Stereo dot product of `left[..n]` and `right[..n]` with `weights[..n]`, where `n` is a multiple of 8.
 /// Two 4-wide lanes per channel let LLVM emit SIMD multiply-add on both x86_64 and ARM64 without unsafe code.
 #[inline]
@@ -633,17 +1150,14 @@ fn dot_stereo_interp_8(left: &[f32], right: &[f32], w_a: &[f32], w_b: &[f32], al
     [sl, sr]
 }
 
-/// Renders `out` using an exact rational polyphase bank.
-/// Phase indices are computed with exact integer arithmetic from `k0` so long plays never drift
-/// and output never depends on block boundaries.
-#[allow(clippy::too_many_arguments)]
-fn read_exact_poly(
+/// Renders `out` using an exact rational polyphase bank starting at signed offset `rel_base`.
+/// Phase indices are computed with exact integer arithmetic so long plays never drift and blocks stay identical.
+fn read_exact_poly_rel(
     track: &Track,
     bank: &PolyBank,
     start_pos: i64,
     behind: u64,
-    k0: u64,
-    start_frames: u64,
+    rel_base: i128,
     out: &mut [Frame],
     scratch: &mut SincScratch,
 ) {
@@ -664,8 +1178,7 @@ fn read_exact_poly(
     // Bounded by `out.len()` because `chunk >= 1` on every iteration.
     while done < out.len() {
         let chunk = (out.len() - done).min(max_chunk);
-        let k_first = k0.saturating_add(done as u64);
-        let rel_first = i128::from(k_first) - i128::from(start_frames);
+        let rel_first = rel_base + done as i128;
         let num_first = rel_first * step_num;
         let q_first = num_first.div_euclid(den) - i128::from(behind);
         let r_first = num_first.rem_euclid(den) as usize;
@@ -1045,4 +1558,109 @@ fn bessel_i0(x: f64) -> f64 {
         }
     }
     sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    fn sine_track(rate: u32, len: usize, freq: f64) -> std::sync::Arc<Track> {
+        let frames: Vec<Frame> = (0..len)
+            .map(|i| {
+                let s = (TAU * freq * i as f64 / f64::from(rate)).sin() as f32;
+                [s, -s]
+            })
+            .collect();
+        Track::from_frames(rate, &frames)
+    }
+
+    #[test]
+    fn variable_reader_handles_reverse_zero_and_8x_speed() {
+        let rate = 44_100u32;
+        let track = sine_track(rate, 100_000, 440.0);
+        let sinc = SincTable::new(rate);
+        let mut scratch = SincScratch::new();
+
+        // Sweep backwards at -8x, slow through 0, then accelerate to +8x.
+        let mut points = Vec::with_capacity(512);
+        let mut pos = 50_000.0_f64;
+        for i in 0..512 {
+            let speed = -8.0 + 16.0 * (i as f64 / 511.0);
+            points.push(ReadPoint { pos, step: speed.abs() });
+            pos += speed;
+        }
+        let mut out = vec![SILENCE; 512];
+        sinc.read_points(&track, &points, rate, &mut out, &mut scratch);
+        assert!(out.iter().all(|f| f[0].is_finite() && f[1].is_finite()));
+        // Check a point near speed 0 matches the exact sine value closely.
+        let mid_pos = points[256].pos;
+        let expected = (TAU * 440.0 * mid_pos / f64::from(rate)).sin() as f32;
+        assert!((out[256][0] - expected).abs() < 1e-3, "got {}, want {expected}", out[256][0]);
+    }
+
+    #[test]
+    fn variable_reader_noise_and_alias_below_90db_across_rates_and_tempos() {
+        let rates = [44_100u32, 48_000, 96_000];
+        let tempos = [-0.16_f64, -0.05, 0.04, 0.16];
+        let mut scratch = SincScratch::new();
+
+        for card_rate in rates {
+            let sinc = SincTable::new(card_rate);
+            for file_rate in rates {
+                // Pure 1 kHz tone: measure residual noise against exact sine.
+                let track = sine_track(file_rate, file_rate as usize / 2, 1000.0);
+                for tempo in tempos {
+                    let speed = 1.0 + tempo;
+                    let step = speed * f64::from(file_rate) / f64::from(card_rate);
+                    let n = 4096usize;
+                    let start = 2000.0_f64;
+                    let pts: Vec<ReadPoint> =
+                        (0..n).map(|i| ReadPoint { pos: start + i as f64 * step, step }).collect();
+                    let mut out = vec![SILENCE; n];
+                    sinc.read_points(&track, &pts, card_rate, &mut out, &mut scratch);
+
+                    let mut err_sq = 0.0_f64;
+                    let mut sig_sq = 0.0_f64;
+                    for (i, f) in out.iter().enumerate() {
+                        let p = start + i as f64 * step;
+                        let want = (TAU * 1000.0 * p / f64::from(file_rate)).sin();
+                        let diff = f64::from(f[0]) - want;
+                        err_sq += diff * diff;
+                        sig_sq += want * want;
+                    }
+                    let db = 10.0 * (err_sq / sig_sq.max(1e-30)).log10();
+                    assert!(
+                        db < -90.0,
+                        "noise {db:.1} dB for {file_rate}->{card_rate} at tempo {tempo:+.2} (step {step:.3})"
+                    );
+                }
+
+                // Alias test: a tone that folds below 20 kHz when downsampled must be rejected below -90 dB.
+                let speed = 1.16_f64;
+                let step = speed * f64::from(file_rate) / f64::from(card_rate);
+                if step > 1.0 {
+                    // Output frequency = card_rate - 15 kHz -> folds to 15 kHz if unfiltered.
+                    let alias_out = f64::from(card_rate) - 15_000.0;
+                    let alias_in = alias_out / speed;
+                    if alias_in < f64::from(file_rate) * 0.49 {
+                        let hi_track = sine_track(file_rate, file_rate as usize / 2, alias_in);
+                        let n = 4096usize;
+                        let start = 2000.0_f64;
+                        let pts: Vec<ReadPoint> =
+                            (0..n).map(|i| ReadPoint { pos: start + i as f64 * step, step }).collect();
+                        let mut out = vec![SILENCE; n];
+                        sinc.read_points(&hi_track, &pts, card_rate, &mut out, &mut scratch);
+                        let rms =
+                            (out.iter().map(|f| f64::from(f[0]) * f64::from(f[0])).sum::<f64>() / n as f64).sqrt();
+                        let db = 20.0 * (rms * std::f64::consts::SQRT_2).max(1e-12).log10();
+                        assert!(
+                            db < -90.0,
+                            "alias {db:.1} dB for {file_rate}->{card_rate} at +16% (in {alias_in:.0} Hz)"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

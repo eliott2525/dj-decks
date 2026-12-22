@@ -1,4 +1,5 @@
 use crate::loops::{ActiveBlend, BLEND_CHUNK};
+use crate::place::Line;
 use crate::ring::RingQueue;
 use crate::sinc::{SincScratch, SincTable};
 use crate::{Frame, Loaded, SILENCE, blend_at};
@@ -6,12 +7,12 @@ use crate::{Frame, Loaded, SILENCE, blend_at};
 /// Falls calculated block by block. More of them at once are calculated whole, into the ring.
 const FALLS: usize = 8;
 
-/// A sound that was stopped and still falls (rules 5 and 35). It is calculated block by block: a whole fall at once
+/// A sound that was stopped and still falls (rules 5, 35 and 43). It is calculated block by block: a whole fall at once
 /// would make the block of the press slow.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Fall {
-    pub start_at: u64,
-    pub start_pos: f64,
+    /// Trajectory frozen when the fall began; later tempo moves do not touch it (rule 43).
+    pub line: Line,
     pub behind: u64,
     /// A loop or exit blend that had begun before the stop goes on during the fall (rule 35).
     pub blend: Option<ActiveBlend>,
@@ -233,7 +234,6 @@ impl Falls {
         let (Some(loaded), Some(buf)) = (track, self.scratch.get_mut(..n)) else {
             return;
         };
-        let k0 = ctx.frame.saturating_sub(fall.start_at);
         if let Some(b) = fall.blend
             && ctx.frame < b.end_frame()
         {
@@ -243,26 +243,25 @@ impl Falls {
             // Bounded by `blend_rem <= n <= stop_frames`.
             while done < blend_rem {
                 let chunk = (blend_rem - done).min(max_chunk);
-                let k_chunk = k0.saturating_add(done as u64);
                 let frame_chunk = ctx.frame.saturating_add(done as u64);
                 if let (Some(dst), Some(new_buf)) =
                     (buf.get_mut(done..done + chunk), ctx.blend_scratch.get_mut(..chunk))
                 {
-                    ctx.sinc.read_span(
+                    ctx.sinc.read_line(
                         &loaded.track,
-                        fall.start_pos,
+                        &fall.line,
                         b.old_behind,
-                        k_chunk,
+                        frame_chunk,
                         ctx.start_frames,
                         ctx.rate,
                         dst,
                         ctx.read_scratch,
                     );
-                    ctx.sinc.read_span(
+                    ctx.sinc.read_line(
                         &loaded.track,
-                        fall.start_pos,
+                        &fall.line,
                         b.new_behind,
-                        k_chunk,
+                        frame_chunk,
                         ctx.start_frames,
                         ctx.rate,
                         new_buf,
@@ -280,11 +279,11 @@ impl Falls {
             if blend_rem < n
                 && let Some(tail) = buf.get_mut(blend_rem..n)
             {
-                ctx.sinc.read_span(
+                ctx.sinc.read_line(
                     &loaded.track,
-                    fall.start_pos,
+                    &fall.line,
                     b.new_behind,
-                    k0.saturating_add(blend_rem as u64),
+                    ctx.frame.saturating_add(blend_rem as u64),
                     ctx.start_frames,
                     ctx.rate,
                     tail,
@@ -292,11 +291,11 @@ impl Falls {
                 );
             }
         } else {
-            ctx.sinc.read_span(
+            ctx.sinc.read_line(
                 &loaded.track,
-                fall.start_pos,
+                &fall.line,
                 fall.behind,
-                k0,
+                ctx.frame,
                 ctx.start_frames,
                 ctx.rate,
                 buf,
