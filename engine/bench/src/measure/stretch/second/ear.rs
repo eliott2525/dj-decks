@@ -393,6 +393,19 @@ pub fn fit(
     Some(Found { cents, louder: db(most) - db(holds(&cut(right), 0.0)) })
 }
 
+/// A partial that should keep one pitch, on one side: the sound turned back by that pitch, for `size` seconds.
+pub(super) fn partial(sound: &Slow, side: usize, hz: f64, from: f64, size: f64) -> Complex {
+    let first = (from * sound.rate) as usize;
+    let count = (size * sound.rate) as usize;
+    let mut sum = Complex::default();
+    for (i, value) in sound.sides[side].iter().skip(first).take(count).enumerate() {
+        let (sin, cos) = (TAU * ((first + i) as f64 * hz / sound.rate).fract()).sin_cos();
+        let value = 2.0 * window(i, count) / count as f64 * value;
+        sum = sum.add(Complex::new(value * cos, -value * sin));
+    }
+    sum
+}
+
 /// How one overtone of a note is on each side: a wave that is turned back by the turns that it should have made, and
 /// added up under a window.
 pub(super) fn turned_back(sound: &[Frame], turns: &[f64], overtone: f64) -> [Complex; 2] {

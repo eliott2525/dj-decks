@@ -28,7 +28,8 @@ pub fn table(players: &[&dyn Player], results: &[Vec<Seen>]) {
                     Zone::Near => "to 8%",
                     Zone::Far => "to 16%",
                 };
-                let tempo = if part < 6 || part == 7 { tempo } else { "" };
+                // The tempo moves in one part, and the last one has no tempo.
+                let tempo = if part != 6 && part + 1 < PARTS.len() { tempo } else { "" };
                 let cell = |seen: &Option<Seen>| match seen {
                     Some(seen) => format!("{:>12}{}", number(seen.value), if seen.passes() { " " } else { "!" }),
                     None => format!("{:>12} ", "-"),

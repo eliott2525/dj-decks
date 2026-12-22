@@ -6,8 +6,8 @@ use super::loops::{
 };
 use super::rates::measure_false_and_high_notes;
 use super::real::{
-    evaluate_silence_vs_music, measure_beat, measure_clicks, measure_exact, measure_pitch_speed_noise,
-    measure_position, measure_slowest_block_passes,
+    evaluate_silence_vs_music, measure_beat, measure_clicks, measure_exact, measure_memory, measure_pitch_speed_noise,
+    measure_position, measure_press_to_sound, measure_slowest_block_passes,
 };
 use super::tempo::{
     KEY_LOCK_STRETCH, kl_slowest_plan, make_simple_stretch, measure_key_lock, measure_key_lock_slowest,
@@ -1847,9 +1847,51 @@ fn find<'a>(rows: &'a [RealMeasurement], key: &str) -> &'a RealMeasurement {
     rows.iter().find(|m| m.key == key).unwrap_or_else(|| panic!("missing measure {key}"))
 }
 
-fn run_engine_fault(skip_time: bool, fault: EngineFault) -> Vec<RealMeasurement> {
-    measure_real_deck(skip_time, &move |rate| Box::new(FaultyEngine::new(rate, fault)))
+type Make<'a> = &'a (dyn Fn(u32) -> Box<dyn Deck> + Sync);
+type Measure = fn(Make) -> Vec<RealMeasurement>;
+
+/// Runs only the measures that a test looks at, side by side. The whole report takes many times longer.
+fn measure_some(make: Make, measures: &[Measure]) -> Vec<RealMeasurement> {
+    std::thread::scope(|scope| {
+        let all: Vec<_> = measures.iter().map(|measure| scope.spawn(move || measure(make))).collect();
+        all.into_iter().flat_map(|one| one.join().expect("a measure panicked")).collect()
+    })
 }
+
+fn run_engine_fault(fault: EngineFault, measures: &[Measure]) -> Vec<RealMeasurement> {
+    measure_some(&move |rate| Box::new(FaultyEngine::new(rate, fault)), measures)
+}
+
+const EXACT: Measure = |make| vec![measure_exact(make)];
+const POSITION: Measure = |make| vec![measure_position(make)];
+const CLICKS: Measure = |make| vec![measure_clicks(make)];
+const BEAT: Measure = |make| measure_beat(make);
+const NOISE: Measure = |make| measure_pitch_speed_noise(make);
+const FALSE_AND_HIGH: Measure = measure_false_and_high_notes;
+const PRESS: Measure = |make| vec![measure_press_to_sound(make)];
+const MEMORY: Measure = |make| vec![measure_memory(make)];
+/// All sound measures without key lock.
+const WITHOUT_KEY_LOCK: [Measure; 19] = [
+    EXACT,
+    POSITION,
+    CLICKS,
+    BEAT,
+    NOISE,
+    FALSE_AND_HIGH,
+    PRESS,
+    MEMORY,
+    |make| vec![measure_loop_laps(make)],
+    |make| vec![measure_loop_position(make)],
+    |make| vec![measure_loop_bass(make)],
+    |make| vec![measure_loop_smooth(make)],
+    |make| vec![measure_loop_hold(make)],
+    |make| measure_loop_clicks_and_thump(make),
+    |make| measure_loop_beat(make),
+    |make| measure_tempo_noise_and_speed(make),
+    |make| measure_tempo_false_and_high_notes(make),
+    |make| vec![measure_tempo_clicks(make), measure_tempo_1k_moves(make)],
+    |make| measure_tempo_loop(make),
+];
 
 #[test]
 fn reference_deck_passes_every_real_measure() {
@@ -1943,8 +1985,9 @@ fn panicking_deck_fails_each_measure_and_continues() {
 
 #[test]
 fn catches_core_faults_bundle_a() {
-    // One shared report run verifies 9 distinct rows at once without slowing down unit tests.
-    let rows = run_engine_fault(true, EngineFault::BundleA);
+    // One run verifies 8 rows at once.
+    let rows =
+        run_engine_fault(EngineFault::BundleA, &[EXACT, POSITION, CLICKS, BEAT, NOISE, FALSE_AND_HIGH, PRESS, MEMORY]);
     assert!(!find(&rows, "exact_wrong").ok, "2nd middle start off by 1 frame was missed");
     assert!(!find(&rows, "pos_frames").ok, "clock + position off by 1 was missed");
     assert!(!find(&rows, "click_db").ok, "hard cut from 10th Cue press was missed");
@@ -1957,7 +2000,7 @@ fn catches_core_faults_bundle_a() {
 
 #[test]
 fn catches_blend_cue_attack_and_swap_bundle_b() {
-    let rows = run_engine_fault(true, EngineFault::BundleB);
+    let rows = run_engine_fault(EngineFault::BundleB, &[EXACT, POSITION, CLICKS, BEAT, NOISE]);
     assert!(!find(&rows, "exact_wrong").ok, "silent 2 ms rise was missed");
     assert!(!find(&rows, "pos_frames").ok, "position shifting during 2 ms rise was missed");
     assert!(!find(&rows, "click_db").ok, "cross-rate hard-cut stop / silent rise was missed");
@@ -1967,7 +2010,7 @@ fn catches_blend_cue_attack_and_swap_bundle_b() {
 
 #[test]
 fn catches_cross_rate_late_start_and_position_bundle_c() {
-    let rows = run_engine_fault(true, EngineFault::BundleC);
+    let rows = run_engine_fault(EngineFault::BundleC, &[BEAT, PRESS, POSITION]);
     assert!(!find(&rows, "beat_ms").ok, "5 ms late 48->44.1 start was missed by Beat");
     assert!(!find(&rows, "press_max_ms").ok, "cross-rate 5 ms late start was missed by Press to sound");
     assert!(!find(&rows, "pos_frames").ok, "cross-rate +50 frame position error was missed by Position");
@@ -2024,7 +2067,9 @@ fn catches_ignored_live_set_rate() {
 #[test]
 fn catches_ten_minute_stop_and_first_use_late_block() {
     FIRST_PLAY_DONE.store(false, Ordering::Relaxed);
-    let combined = run_engine_fault(false, EngineFault::TenMinStopAndLateFirst);
+    // Two runs: the second one is on time, and that must not hide the first.
+    let combined =
+        run_engine_fault(EngineFault::TenMinStopAndLateFirst, &[|make| measure_slowest_block_passes(make, 2)]);
     assert!(!find(&combined, "ten_min_wrong").ok, "silence/ticks after 10 s missed by 10-min sound");
     let slow = find(&combined, "slow_pct");
     assert!(!slow.ok, "12 ms first-use late block passed Slowest block");
@@ -2590,9 +2635,9 @@ fn catches_exit_dip_only_in_loop_hold() {
     );
 
     // Smooth 10 ms dip to silence after LoopExit: Loop hold catches it, and no other row without key lock does.
-    let rows =
-        measure_real_deck(true, &|rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::ExitDip)));
-    let failed = rows.iter().filter(|m| !m.info && !m.ok && !m.key.starts_with("kl_"));
+    let make_dip = |rate| Box::new(ReferenceDeck::with_loop_fault(rate, false, LoopFault::ExitDip)) as Box<dyn Deck>;
+    let rows = measure_some(&make_dip, &WITHOUT_KEY_LOCK);
+    let failed = rows.iter().filter(|m| !m.info && !m.ok);
     let failed: Vec<_> = failed.map(|m| m.key).collect();
     let hold = find(&rows, "loop_hold_db");
     eprintln!("FAULT ExitDip -> {} = {} ({}), failed={failed:?}", hold.name, hold.display, hold.note);
