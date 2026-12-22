@@ -449,6 +449,10 @@ impl Reference {
     /// Rule 13: the output frame where the position reached the end. When the length becomes known only after a hole, that
     /// was before this one.
     fn end_reached(&self, going: &Going, len: f64) -> u64 {
+        // A pause in a hole can be past the end, and so is the next start. Then nothing of it was heard before the end.
+        if going.from >= len {
+            return 0;
+        }
         let Some(path) = going.path.map(|index| self.paths[index]) else { return self.frame };
         let mut first = self.frame;
         while first > path.full && self.position_at(*going, first - 1) >= len {
