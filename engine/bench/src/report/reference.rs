@@ -318,6 +318,7 @@ impl ReferenceDeck {
             }
             Press::Quantize(on) => self.quantize = on,
             Press::LoopIn | Press::LoopOut | Press::LoopExit => todo!("step 2"),
+            Press::Tempo(_) | Press::KeyLock(_) => todo!("step 3"),
             Press::Play | Press::CueDown | Press::CueUp => {
                 if let Some(cut) = self.ignore_before_heard {
                     if heard < cut {

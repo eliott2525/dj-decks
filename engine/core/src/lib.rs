@@ -38,8 +38,8 @@ pub use beats::Beats;
 pub use deck::{Deck, Loop, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
 pub use fade::{LOOP_MS, LOOP_SHORT_MS, blend, blend_at, rise};
-pub use press::{HEARD_MAX, Loaded, Press, Stamped};
-pub use stretch::Stretch;
+pub use press::{HEARD_MAX, Loaded, Press, Stamped, TEMPO_MAX, TEMPO_MS};
+pub use stretch::{KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, MakeStretch, Stretch};
 pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};
 
 /// One number for the left speaker, one for the right. Full volume is 1.0.

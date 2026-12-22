@@ -57,6 +57,8 @@ enum PressKind {
     LoopIn,
     LoopOut,
     LoopExit,
+    Tempo(u64),
+    KeyLock(bool),
 }
 
 fn kind_of(p: &Press) -> PressKind {
@@ -69,6 +71,8 @@ fn kind_of(p: &Press) -> PressKind {
         Press::LoopIn => PressKind::LoopIn,
         Press::LoopOut => PressKind::LoopOut,
         Press::LoopExit => PressKind::LoopExit,
+        Press::Tempo(to) => PressKind::Tempo(to.to_bits()),
+        Press::KeyLock(on) => PressKind::KeyLock(*on),
     }
 }
 
@@ -145,7 +149,7 @@ impl MockDeck {
                 }
             }
             Press::Quantize(on) => self.quantize = on,
-            Press::LoopIn | Press::LoopOut | Press::LoopExit => {}
+            Press::LoopIn | Press::LoopOut | Press::LoopExit | Press::Tempo(_) | Press::KeyLock(_) => {}
         }
     }
 }

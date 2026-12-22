@@ -412,6 +412,7 @@ impl Reference {
             Press::CueUp => self.cue_up(),
             Press::Quantize(on) => self.quantize = on,
             Press::LoopIn | Press::LoopOut | Press::LoopExit => todo!("step 2"),
+            Press::Tempo(_) | Press::KeyLock(_) => todo!("step 3"),
         }
     }
 

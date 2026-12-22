@@ -60,6 +60,13 @@ pub struct Status {
     /// The cue point, in track frames.
     pub cue: u64,
     pub quantize: bool,
+    /// Where the tempo slider stands: 0.04 is 4% faster.
+    pub tempo: f64,
+    /// How fast the track moves at `frame`: 1 at normal speed, 0 when it stands still. It differs from `1 + tempo` only
+    /// while the speed is on its way to a new tempo.
+    pub speed: f64,
+    /// The pitch stays the same when the tempo changes.
+    pub key_lock: bool,
     /// The start that Loop in marked, as long as no loop is on.
     pub mark: Option<u64>,
     /// The loop that is on.

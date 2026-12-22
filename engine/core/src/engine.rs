@@ -110,6 +110,11 @@ pub struct Engine {
 impl Engine {
     /// A deck without a track. `rate` is the sound card's rate. Everything the deck will ever need is reserved here.
     pub fn new(rate: u32) -> Engine {
+        Engine::with_key_lock(rate, None)
+    }
+
+    /// A deck with a grain machine for key lock. Without one, the deck reads directly, also when key lock is on.
+    pub fn with_key_lock(rate: u32, _make: Option<crate::MakeStretch>) -> Engine {
         let rate = rate.clamp(1, MAX_RATE);
         let start_frames = frames_in(START_MS, rate);
         let stop_frames = frames_in(STOP_MS, rate) as usize;
@@ -743,6 +748,8 @@ impl Engine {
                 }
                 self.apply_loop_out(heard, *snap);
             }
+            // Step 3.
+            Press::Tempo(_) | Press::KeyLock(_) => {}
             Press::LoopExit => {
                 if heard < self.ignore_before {
                     return;
@@ -1213,6 +1220,9 @@ impl Deck for Engine {
             quantize: self.quantize,
             mark: self.mark.map(|m| m.start),
             looping: self.looping,
+            tempo: 0.0,
+            speed: 1.0,
+            key_lock: false,
             missing: self.missing,
         }
     }
