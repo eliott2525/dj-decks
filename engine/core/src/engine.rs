@@ -666,7 +666,7 @@ impl Engine {
             (from_mat, before.blend.is_some() || s.has_read(from_mat))
         };
         if let Some(s) = self.voice.main_slot().and_then(|slot| pool.slots.get_mut(slot))
-            && s.plays(Some(lp), before.laps.from_zero())
+            && s.plays(Some(lp), before.laps.in_lap_0())
         {
             match read(s) {
                 (_, true) => s.session.cancelled = Some(next),
@@ -787,6 +787,10 @@ impl Engine {
 
     /// Starts playback from `start_pos` at `self.frame`, waiting for 50 ms if still decoding (rules 4, 24, 37, 42).
     pub(crate) fn begin_start(&mut self, start_pos: f64, snap: TrackSnap) {
+        self.begin_start_at_speed(start_pos, self.wanted_speed(), snap);
+    }
+
+    pub(crate) fn begin_start_at_speed(&mut self, start_pos: f64, start_speed: f64, snap: TrackSnap) {
         let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) else {
             return;
         };
@@ -797,7 +801,6 @@ impl Engine {
             self.finish_at_end(l, false, None);
             return;
         }
-        let start_speed = self.wanted_speed();
         let exact_zero = start_speed == 1.0 && start_pos.fract() == 0.0;
         let ready_ahead = self.ready_ahead_frames(file_rate, [start_speed; 2], exact_zero);
         if snap.len.is_some()
@@ -1037,7 +1040,7 @@ impl Engine {
             None => (head.sound, Fade::new(self.frame, 0), self.frame),
         };
         let machine = self.voice.slots().next().and_then(|slot| self.stretch_pool.as_ref()?.slots.get(slot));
-        if machine.is_some_and(|s| !s.plays(self.loop_on(), head.laps.from_zero())) {
+        if machine.is_some_and(|s| !s.plays(self.loop_on(), head.laps.in_lap_0())) {
             // The next machine takes over this long after it begins to get ready (rule 82). The jumps of a loop are on their
             // line where the blend ends (rule 51).
             let ready = until.saturating_add(self.key_lock_ready_frames);

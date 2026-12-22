@@ -171,7 +171,11 @@ impl Engine {
             Playback::Sounding { head, rise_at, .. } if *rise_at == self.frame => {
                 let head = *head;
                 if head.start_at() == self.frame && head.start_heard_at <= head.free_at {
-                    self.begin_start(head.point, snap);
+                    // A move of the tempo since the start still waits (rule 42).
+                    self.begin_start_at_speed(head.point, head.line.own_speed_at(self.frame), snap);
+                    if let Playback::Sounding { head: new, .. } = &mut self.playback {
+                        new.pending_start_tempo = head.pending_start_tempo;
+                    }
                     self.line_of_ghost_moved((head.point - head.line.start_pos).round() as i64);
                 } else if let Some(loaded) = &self.track {
                     let file_rate = loaded.track.rate();

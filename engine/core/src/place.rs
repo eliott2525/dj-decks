@@ -599,7 +599,7 @@ impl Playhead {
         if self.is_rebased() {
             laps.count_again(self.loop_spec.length);
         }
-        laps.from_zero()
+        laps.in_lap_0()
     }
 
     fn is_rebased(&self) -> bool {

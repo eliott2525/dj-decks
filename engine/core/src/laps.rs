@@ -67,7 +67,7 @@ impl Laps {
     }
 
     /// The same laps, seen from lap 0.
-    pub fn from_zero(self) -> Laps {
+    pub fn in_lap_0(self) -> Laps {
         Laps { lap: 0, ..self }
     }
 
