@@ -38,6 +38,44 @@ impl BlendWeight {
     }
 }
 
+/// The volume of a sound that falls, besides its rises and falls. Under a hand it was changing at the moment of the stop.
+/// It goes on from there, and the change itself goes to 0, so that the volume has no corner (rules 5, 61 and 68).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Loudness {
+    since: u64,
+    from: f64,
+    /// How much it changed from one output frame to the next.
+    change: f64,
+    /// Over how many output frames that goes to 0.
+    over: f64,
+}
+
+impl Loudness {
+    pub const FULL: Loudness = Loudness { since: 0, from: 1.0, change: 0.0, over: 0.0 };
+
+    /// `over` gets shorter where the volume would pass 0 or 1: it comes to rest there.
+    pub fn new(since: u64, from: f64, change: f64, over: f64) -> Loudness {
+        let room = if change < 0.0 { from } else { 1.0 - from };
+        let over = if change == 0.0 { 0.0 } else { over.min(2.0 * room / change.abs()).max(0.0) };
+        Loudness { since, from, change, over }
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.from == 0.0 && self.over == 0.0
+    }
+
+    #[inline]
+    pub fn at(&self, frame: u64) -> f32 {
+        if self.over == 0.0 {
+            return self.from as f32;
+        }
+        let x = (frame.saturating_sub(self.since) as f64 / self.over).min(1.0);
+        // The change is multiplied by `1 - 3 x² + 2 x³`, and this is its sum.
+        let gone = x * (1.0 + x * x * (0.5 * x - 1.0));
+        (self.from + self.change * self.over * gone).clamp(0.0, 1.0) as f32
+    }
+}
+
 /// A sound that was stopped and still falls (rules 5, 29, 35 and 43). It is calculated block by block: a whole fall at
 /// once would make the block of the press slow.
 #[derive(Debug, Clone, Copy)]
@@ -49,8 +87,12 @@ pub(crate) struct Fall {
     pub blend: Option<ActiveBlend>,
     /// Extra blend curve when stopped mid-transition between key lock modes (keeps the stop click-free).
     pub weight: Option<BlendWeight>,
-    /// Starting volume multiplier (1.0 normally, or `hand_volume(speed)` when a track is replaced under a hand).
-    pub gain: f32,
+    /// The blend of a touch, on top of `weight`: this voice was coming or going under a hand (rule 70).
+    pub fade: Option<BlendWeight>,
+    /// `Loudness::FULL`, but after a stop under a hand the volume that it had there.
+    pub gain: Loudness,
+    /// It was under a hand, so it can be as fast as a hand, and its filter is chosen in the same way.
+    pub hand: bool,
     /// When `Some((start_frame, len))`, the voice falls with `blend_at(frame - start_frame, len)[0]` instead of the
     /// 10 ms stop curve (rule 29 when a way back lands past the end of the track).
     pub blend_fall: Option<(u64, usize)>,
@@ -306,7 +348,8 @@ impl Falls {
                 if let (Some(dst), Some(new_buf)) =
                     (buf.get_mut(done..done + chunk), ctx.blend_scratch.get_mut(..chunk))
                 {
-                    ctx.sinc.read_line(
+                    ctx.sinc.read_fall(
+                        fall.hand,
                         &loaded.track,
                         &fall.line,
                         b.old_behind,
@@ -316,7 +359,8 @@ impl Falls {
                         dst,
                         ctx.read_scratch,
                     );
-                    ctx.sinc.read_line(
+                    ctx.sinc.read_fall(
+                        fall.hand,
                         &loaded.track,
                         &fall.line,
                         b.new_behind,
@@ -338,7 +382,8 @@ impl Falls {
             if blend_rem < n
                 && let Some(tail) = buf.get_mut(blend_rem..n)
             {
-                ctx.sinc.read_line(
+                ctx.sinc.read_fall(
+                    fall.hand,
                     &loaded.track,
                     &fall.line,
                     b.new_behind,
@@ -350,7 +395,8 @@ impl Falls {
                 );
             }
         } else {
-            ctx.sinc.read_line(
+            ctx.sinc.read_fall(
+                fall.hand,
                 &loaded.track,
                 &fall.line,
                 fall.behind,
@@ -367,7 +413,7 @@ impl Falls {
             curve.get(from.saturating_add(i)).copied().unwrap_or(1.0)
         };
         for (i, sample) in buf.iter_mut().enumerate() {
-            let mut gain = fall.gain;
+            let mut gain = fall.gain.at(ctx.frame.saturating_add(i as u64));
             if let Some(rise_at) = fall.rise_at {
                 gain *= at(ctx.rise_start, rise_at, i);
             }
@@ -384,11 +430,34 @@ impl Falls {
             if let Some(fall_start) = fall.underrun_fall {
                 gain *= 1.0 - at(ctx.rise_stop, fall_start, i);
             }
-            if let Some(w) = fall.weight {
+            for w in [fall.weight, fall.fade].into_iter().flatten() {
                 gain *= w.gain_at(ctx.frame.saturating_add(i as u64));
             }
             sample[0] *= gain;
             sample[1] *= gain;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_volume_that_changes_goes_on_and_comes_to_rest() {
+        assert_eq!(Loudness::FULL.at(123), 1.0);
+        for (from, change, end) in
+            [(0.5, 0.0, 0.5), (0.5, -0.01, 0.0), (0.5, 0.01, 1.0), (0.5, 0.001, 0.74), (0.0, -0.01, 0.0)]
+        {
+            let loud = Loudness::new(100, from, change, 480.0);
+            let all: Vec<f64> = (100..700).map(|n| f64::from(loud.at(n))).collect();
+            assert!((all[0] - from).abs() < 1e-6 && (all[599] - end).abs() < 1e-6, "{loud:?} ends at {}", all[599]);
+            if from > 0.0 {
+                assert!((all[1] - all[0] - change).abs() < 1e-5, "{loud:?}");
+            }
+            // No corner: the change itself changes slowly.
+            let corner = all.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f64::max);
+            assert!(corner < 3e-4, "{loud:?} {corner}");
         }
     }
 }

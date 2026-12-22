@@ -1,4 +1,4 @@
-use crate::falls::BlendWeight;
+use crate::falls::{BlendWeight, Loudness};
 use crate::loops::{BLEND_CHUNK, blend_frames, lap_at_place};
 use crate::place::{ExactPos, Line};
 use crate::sinc::{SincScratch, SincTable};
@@ -87,8 +87,10 @@ pub(crate) struct StretchedFall {
     pub line: Line,
     /// Optional blend weight if stopped mid-transition between key-lock modes.
     pub weight: Option<BlendWeight>,
-    /// The volume that a hand had given it (rule 61).
-    pub gain: f32,
+    /// The blend of a touch, on top of `weight` (rule 70).
+    pub fade: Option<BlendWeight>,
+    /// `Loudness::FULL`, but after a stop under a hand the volume that it had there (rule 61).
+    pub gain: Loudness,
     /// When `Some((start_frame, len))`, the voice falls with `blend_at(frame - start_frame, len)[0]` instead of the
     /// 10 ms stop curve (rule 29 when a way back lands past the end of the track).
     pub blend_fall: Option<(u64, usize)>,
