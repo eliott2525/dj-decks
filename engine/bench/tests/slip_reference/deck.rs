@@ -1326,16 +1326,17 @@ impl SlipDeck {
         if place + distance < 0.0 || place + distance >= self.len() {
             return;
         }
-        // Rule 89: the ghost jumps by its own beats, also past the end of the track. In a loop from before, it goes with it.
+        // Rule 89: the ghost jumps by its own beats, also past the end of the track, where they go on with the last gap
+        // (rule 71). In a loop from before, it goes with it.
         let mut way = distance;
-        if let (Some(ghost), Some((beats, _))) = (&self.ghost, self.beats()) {
+        if let (Some(ghost), Some((beats, len))) = (&self.ghost, self.beats()) {
             if on.as_ref().is_none_or(|on| on.second.is_some()) && !self.has(Mistake::GhostJumpsLikeDeck) {
                 let ends = beats
-                    .jump_number(ghost.place, size.abs(), None)
-                    .and_then(|number| Some((beats.place(number, None)?, beats.place(number + size, None)?)));
+                    .jump_number(ghost.place, size.abs(), len)
+                    .and_then(|number| Some((beats.place(number, len)?, beats.place(number + size, len)?)));
                 way = ends.map_or(0.0, |(from, to)| whole(to) - whole(from));
             }
-            way = way.max((-ghost.place).min(0.0));
+            way = way.max(-ghost.place.max(0.0).floor());
             if self.has(Mistake::JumpLeavesGhost) {
                 way = 0.0;
             }
