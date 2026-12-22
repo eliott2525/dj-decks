@@ -21,14 +21,19 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::todo)
 )]
 
+mod auto_loop;
+mod beat_jump;
 mod beats;
 mod deck;
+mod edge;
 mod engine;
 mod fade;
 mod falls;
+mod ghost;
 mod hand;
 mod history;
 mod key_lock;
+mod laps;
 mod loops;
 mod path;
 mod place;
@@ -36,6 +41,7 @@ mod press;
 mod ring;
 mod scratch;
 mod sinc;
+mod sizes;
 mod stretch;
 mod track;
 
