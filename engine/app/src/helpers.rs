@@ -4,9 +4,10 @@ use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
 use crate::buttons::{Buttons, Key};
 use deck_core::{Beats, Frame, MAX_FRAMES, Press, START_MS, Track};
 use deck_decode::{Outcome, Problem};
-use deck_live::{Nanos, Report};
+use deck_live::{LateEvent, LateKind, Nanos, Report};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Target block size requested from the sound card, in frames.
 pub const TARGET_BLOCK_FRAMES: u32 = 128;
@@ -625,12 +626,118 @@ pub fn smoke_track(rate: u32) -> (Arc<Track>, BeatsFile) {
     (Track::from_frames(rate, &frames), beats)
 }
 
+/// Maximum overload timestamps kept for the startup timeline.
+pub const OVERLOAD_LOG_CAP: usize = 256;
+
+/// Lock-free record of macOS audio overload (`Xrun`) timestamps, safe to write from the audio error callback.
+#[derive(Debug)]
+pub struct OverloadLog {
+    count: AtomicU64,
+    times: [AtomicU64; OVERLOAD_LOG_CAP],
+}
+
+impl Default for OverloadLog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OverloadLog {
+    pub fn new() -> Self {
+        Self { count: AtomicU64::new(0), times: [const { AtomicU64::new(0) }; OVERLOAD_LOG_CAP] }
+    }
+
+    /// Records one overload at `when` without locking or allocating.
+    pub fn record(&self, when: Nanos) {
+        let idx = self.count.fetch_add(1, Ordering::Relaxed) as usize;
+        if let Some(slot) = self.times.get(idx) {
+            slot.store(when, Ordering::Release);
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
+    }
+
+    /// Reads the recorded overload timestamps on the main thread.
+    pub fn timestamps(&self) -> Vec<Nanos> {
+        let n = (self.count.load(Ordering::Acquire) as usize).min(OVERLOAD_LOG_CAP);
+        let mut out = Vec::with_capacity(n);
+        for slot in &self.times[..n] {
+            let t = slot.load(Ordering::Acquire);
+            if t > 0 {
+                out.push(t);
+            }
+        }
+        out
+    }
+}
+
+/// Records program milestones and late-block events to compare them against Mac overloads.
+#[derive(Debug, Clone)]
+pub struct Timeline {
+    origin: Nanos,
+    marks: Vec<(Nanos, String)>,
+    late_events: Vec<LateEvent>,
+}
+
+impl Timeline {
+    pub fn new(origin: Nanos) -> Self {
+        Self { origin, marks: vec![(origin, "program start".into())], late_events: Vec::new() }
+    }
+
+    pub fn mark(&mut self, when: Nanos, label: impl Into<String>) {
+        self.marks.push((when, label.into()));
+    }
+
+    pub fn extend_late(&mut self, events: &[LateEvent]) {
+        self.late_events.extend_from_slice(events);
+    }
+
+    /// Formats milestones, late blocks, and overloads in chronological order, in ms from `origin`.
+    pub fn format(&self, overloads: &[Nanos]) -> String {
+        let mut entries: Vec<(Nanos, u8, String)> = Vec::new();
+        for (when, label) in &self.marks {
+            entries.push((*when, 0, label.clone()));
+        }
+        for ev in &self.late_events {
+            let kind = match ev.kind {
+                LateKind::TookTooLong => "took-too-long",
+                LateKind::ReadyTooLate => "ready-too-late",
+                LateKind::LeftOut => "left-out",
+            };
+            let took_ms = ev.took_ns as f64 / 1_000_000.0;
+            entries.push((
+                ev.when,
+                1,
+                format!("LATE {kind} x{} (took {took_ms:.2} ms, {} frames)", ev.count, ev.frames),
+            ));
+        }
+        for (idx, &when) in overloads.iter().enumerate() {
+            entries.push((when, 2, format!("MAC OVERLOAD #{}", idx + 1)));
+        }
+        entries.sort_by_key(|(when, order, _)| (*when, *order));
+
+        let mut lines = Vec::with_capacity(entries.len() + 1);
+        lines.push("timeline (ms from program start):".to_string());
+        for (when, _, text) in entries {
+            let rel_ms = (i128::from(when) - i128::from(self.origin)) as f64 / 1_000_000.0;
+            lines.push(format!("  {rel_ms:+8.1} ms  {text}"));
+        }
+        lines.join("\n")
+    }
+}
+
 /// Command-line arguments for the test window.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct StartupArgs {
     pub initial_track: Option<PathBuf>,
     pub smoke_dir: Option<PathBuf>,
     pub clock_check: bool,
+    pub probe_silence_secs: Option<f64>,
+    pub probe_audio_secs: Option<f64>,
+    pub start_audio_after_draw: bool,
+    pub skip_clock_probe: bool,
 }
 
 /// Parses command-line arguments after the program name.
@@ -652,6 +759,18 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<StartupArgs,
             out.smoke_dir = Some(PathBuf::from(folder));
         } else if arg == "--clock-check" {
             out.clock_check = true;
+        } else if arg == "--probe-silence" {
+            let raw = iter.next().ok_or_else(|| "missing seconds after --probe-silence".to_string())?;
+            let secs = parse_probe_secs(&raw, "--probe-silence")?;
+            out.probe_silence_secs = Some(secs);
+        } else if arg == "--probe-audio" {
+            let raw = iter.next().ok_or_else(|| "missing seconds after --probe-audio".to_string())?;
+            let secs = parse_probe_secs(&raw, "--probe-audio")?;
+            out.probe_audio_secs = Some(secs);
+        } else if arg == "--start-audio-after-draw" {
+            out.start_audio_after_draw = true;
+        } else if arg == "--skip-clock-probe" {
+            out.skip_clock_probe = true;
         } else if arg.starts_with('-') {
             return Err(format!("unknown option '{arg}'"));
         } else if out.initial_track.is_none() {
@@ -661,6 +780,14 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<StartupArgs,
         }
     }
     Ok(out)
+}
+
+fn parse_probe_secs(raw: &str, flag: &str) -> Result<f64, String> {
+    let secs: f64 = raw.parse().map_err(|_| format!("invalid seconds '{raw}' after {flag}"))?;
+    if !secs.is_finite() || secs <= 0.0 || secs > 600.0 {
+        return Err(format!("seconds after {flag} must be between 0 and 600"));
+    }
+    Ok(secs)
 }
 
 #[cfg(test)]
@@ -920,19 +1047,42 @@ mod tests {
     fn parse_args_handles_track_smoke_and_clock_check() {
         assert_eq!(
             parse_args(["/tmp/song.mp3".into()]).unwrap(),
-            StartupArgs { initial_track: Some(PathBuf::from("/tmp/song.mp3")), smoke_dir: None, clock_check: false }
+            StartupArgs { initial_track: Some(PathBuf::from("/tmp/song.mp3")), ..StartupArgs::default() }
         );
         assert_eq!(
             parse_args(["--smoke".into(), "/tmp/out".into()]).unwrap(),
-            StartupArgs { initial_track: None, smoke_dir: Some(PathBuf::from("/tmp/out")), clock_check: false }
+            StartupArgs { smoke_dir: Some(PathBuf::from("/tmp/out")), ..StartupArgs::default() }
         );
         assert_eq!(
             parse_args(["--clock-check".into()]).unwrap(),
-            StartupArgs { initial_track: None, smoke_dir: None, clock_check: true }
+            StartupArgs { clock_check: true, ..StartupArgs::default() }
         );
         assert_eq!(
             parse_args(["-psn_0_12345".into(), "--smoke=/tmp/out".into()]).unwrap(),
-            StartupArgs { initial_track: None, smoke_dir: Some(PathBuf::from("/tmp/out")), clock_check: false }
+            StartupArgs { smoke_dir: Some(PathBuf::from("/tmp/out")), ..StartupArgs::default() }
+        );
+        assert_eq!(
+            parse_args([
+                "--smoke".into(),
+                "/tmp/out".into(),
+                "--start-audio-after-draw".into(),
+                "--skip-clock-probe".into(),
+            ])
+            .unwrap(),
+            StartupArgs {
+                smoke_dir: Some(PathBuf::from("/tmp/out")),
+                start_audio_after_draw: true,
+                skip_clock_probe: true,
+                ..StartupArgs::default()
+            }
+        );
+        assert_eq!(
+            parse_args(["--probe-silence".into(), "5".into()]).unwrap(),
+            StartupArgs { probe_silence_secs: Some(5.0), ..StartupArgs::default() }
+        );
+        assert_eq!(
+            parse_args(["--probe-audio".into(), "5".into()]).unwrap(),
+            StartupArgs { probe_audio_secs: Some(5.0), ..StartupArgs::default() }
         );
         assert!(parse_args(["--smoke".into()]).is_err());
         assert!(parse_args(["--bogus".into()]).is_err());

@@ -7,7 +7,7 @@ mod ui;
 use crate::mac::audio::AudioOutput;
 use crate::mac::ui::{DeckController, TestWindowApp};
 use deck_app::buttons::Key;
-use deck_app::helpers::{format_clock_probe_lines, parse_args};
+use deck_app::helpers::{Timeline, format_clock_probe_lines, parse_args};
 use deck_core::Engine;
 use eframe::{EframeWinitApplication, NativeOptions, UserEvent, egui};
 use std::cell::RefCell;
@@ -19,9 +19,29 @@ use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::WindowId;
 
 pub fn run() -> Result<(), String> {
+    let origin = clock::now_nanos();
     let args = parse_args(std::env::args().skip(1))?;
 
-    let clock_probe = audio::probe_coreaudio_clock();
+    if let Some(secs) = args.probe_silence_secs {
+        let out = audio::run_silence_probe(secs, args.skip_clock_probe, origin)?;
+        print!("{out}");
+        return Ok(());
+    }
+    if let Some(secs) = args.probe_audio_secs {
+        let out = audio::run_audio_only_probe(secs, args.skip_clock_probe, origin)?;
+        print!("{out}");
+        return Ok(());
+    }
+
+    let mut timeline = Timeline::new(origin);
+    let clock_probe = if args.skip_clock_probe {
+        deck_app::helpers::ClockProbe::default()
+    } else {
+        timeline.mark(clock::now_nanos(), "clock probe started");
+        let probe = audio::probe_coreaudio_clock();
+        timeline.mark(clock::now_nanos(), "clock probe done");
+        probe
+    };
     if args.clock_check {
         println!("{}", format_clock_probe_lines(&clock_probe));
         return Ok(());
@@ -29,7 +49,13 @@ pub fn run() -> Result<(), String> {
 
     let initial_rate = audio::initial_sample_rate();
     let (remote, player) = deck_live::connect(Engine::new(initial_rate), initial_rate);
-    let (audio, initial_note) = AudioOutput::start(player);
+    let (audio, pending_player, initial_note) = if args.start_audio_after_draw {
+        (None, Some(player), None)
+    } else {
+        timeline.mark(clock::now_nanos(), "sound started");
+        let (audio, note) = AudioOutput::start(player);
+        (Some(audio), None, note)
+    };
 
     let controller = Rc::new(RefCell::new(DeckController::new(remote)));
     let controller_for_app = Rc::clone(&controller);
@@ -55,12 +81,16 @@ pub fn run() -> Result<(), String> {
         "dj-decks",
         native_options,
         Box::new(move |cc| {
+            timeline.mark(clock::now_nanos(), "window made");
             Ok(Box::new(TestWindowApp::new(
                 cc,
                 controller_for_app,
                 audio,
+                pending_player,
+                initial_rate,
                 clock_probe,
                 initial_note,
+                timeline,
                 args,
                 smoke_exit_for_app,
             )))

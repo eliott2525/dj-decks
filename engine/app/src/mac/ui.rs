@@ -5,14 +5,14 @@ use crate::mac::clock;
 use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::Key;
 use deck_app::helpers::{
-    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, Rect2, StartupArgs, describe_decode_outcome,
-    describe_open_problem, format_clock_probe_lines, format_diagnostics, format_time, parse_beats_inputs, smoke_track,
-    steady_beats_for_track,
+    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, Rect2, StartupArgs, TARGET_BLOCK_FRAMES,
+    Timeline, describe_decode_outcome, describe_open_problem, format_clock_probe_lines, format_diagnostics,
+    format_time, parse_beats_inputs, smoke_track, steady_beats_for_track,
 };
 use deck_app::shape::Shape;
 use deck_core::{Beats, Engine, Loaded, Press, State, Track};
 use deck_decode::{Decoding, Problem};
-use deck_live::{Nanos, Remote, Report};
+use deck_live::{LateEvent, Nanos, Player, Remote, Report};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -165,6 +165,10 @@ impl DeckController {
     pub fn report(&mut self, now: Nanos) -> Report {
         self.remote.report(now)
     }
+
+    pub fn take_late_events(&mut self, out: &mut Vec<LateEvent>) {
+        self.remote.take_late_events(out);
+    }
 }
 
 struct LoadedTrack {
@@ -225,7 +229,7 @@ struct SmokeRunner {
     folder: PathBuf,
     started_at: Instant,
     stage: SmokeStage,
-    shot_done: Option<mpsc::Receiver<Result<(), String>>>,
+    shot_done: Option<(String, mpsc::Receiver<Result<Nanos, String>>)>,
     checks: Vec<(String, bool, String)>,
     failed: Option<String>,
 }
@@ -250,7 +254,7 @@ impl SmokeRunner {
         self.failed.is_none() && self.checks.len() >= 8 && self.checks.iter().all(|(_, ok, _)| *ok)
     }
 
-    fn format_report(&self, diag_line: &str, probe: &ClockProbe) -> String {
+    fn format_report(&self, diag_line: &str, probe: &ClockProbe, timeline_text: &str) -> String {
         let mut lines = Vec::new();
         lines.push(diag_line.to_string());
         for (name, ok, detail) in &self.checks {
@@ -262,6 +266,7 @@ impl SmokeRunner {
             }
         }
         lines.push(format_clock_probe_lines(probe));
+        lines.push(timeline_text.to_string());
         lines.join("\n") + "\n"
     }
 }
@@ -269,7 +274,12 @@ impl SmokeRunner {
 /// The eframe application for the Mac test window.
 pub struct TestWindowApp {
     controller: Rc<RefCell<DeckController>>,
-    audio: AudioOutput,
+    audio: Option<AudioOutput>,
+    pending_player: Option<Player<Engine>>,
+    initial_rate: u32,
+    frames_drawn: u64,
+    first_block_marked: bool,
+    timeline: Timeline,
     clock_probe: ClockProbe,
     mac_kind: String,
     track: Option<LoadedTrack>,
@@ -290,12 +300,16 @@ pub struct TestWindowApp {
 }
 
 impl TestWindowApp {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         controller: Rc<RefCell<DeckController>>,
-        audio: AudioOutput,
+        audio: Option<AudioOutput>,
+        pending_player: Option<Player<Engine>>,
+        initial_rate: u32,
         clock_probe: ClockProbe,
         initial_note: Option<String>,
+        timeline: Timeline,
         args: StartupArgs,
         smoke_exit_error: Rc<RefCell<Option<String>>>,
     ) -> Self {
@@ -304,6 +318,11 @@ impl TestWindowApp {
         let mut app = Self {
             controller,
             audio,
+            pending_player,
+            initial_rate,
+            frames_drawn: 0,
+            first_block_marked: false,
+            timeline,
             clock_probe,
             mac_kind: clock::mac_kind(),
             track: None,
@@ -337,8 +356,16 @@ impl TestWindowApp {
         app
     }
 
+    fn audio_rate(&self) -> u32 {
+        self.audio.as_ref().map_or(self.initial_rate, |a| a.info().rate).max(1)
+    }
+
+    fn audio_is_running(&self) -> bool {
+        self.audio.as_ref().is_some_and(AudioOutput::is_running)
+    }
+
     fn load_smoke_track(&mut self) {
-        let rate = self.audio.info().rate.max(1);
+        let rate = self.audio_rate();
         let (track, bf) = smoke_track(rate);
         let beats = steady_beats_for_track(bf, &track);
         self.bpm_text = format!("{}", bf.bpm);
@@ -402,7 +429,9 @@ impl TestWindowApp {
     ) {
         let loaded = Loaded { track: track.another(), beats: Arc::clone(&beats) };
         self.expected_track_id += 1;
-        self.controller.borrow_mut().send_press(Press::Load(loaded), clock::now_nanos());
+        let now = clock::now_nanos();
+        self.controller.borrow_mut().send_press(Press::Load(loaded), now);
+        self.timeline.mark(now, format!("track loaded: {name}"));
         self.track =
             Some(LoadedTrack { name, path, track, decoding, outcome_reported: false, beats, shape: Shape::new() });
     }
@@ -412,7 +441,7 @@ impl TestWindowApp {
     fn rebind_audio(&mut self, reason: String) {
         self.offsets.carry_over(&self.last_raw_report);
         self.last_raw_report = Report::default();
-        let overloads = self.audio.overloads_counter();
+        let overloads = self.audio.as_ref().map_or_else(|| Arc::new(OverloadLog::new()), AudioOutput::overloads_log);
         let quantize_was_on = self.controller.borrow().quantize();
 
         let rate = crate::mac::audio::initial_sample_rate();
@@ -421,7 +450,7 @@ impl TestWindowApp {
         self.expected_track_id = 0;
 
         let (new_audio, note) = AudioOutput::start_with_overloads(player, overloads);
-        self.audio = new_audio;
+        self.audio = Some(new_audio);
 
         let now = clock::now_nanos();
         if quantize_was_on {
@@ -492,29 +521,35 @@ impl TestWindowApp {
     }
 
     fn diag_info(&self, report: &Report) -> DiagInfo {
-        let card = self.audio.info();
-        let mut info = DiagInfo::from_report(
-            report,
-            card.name.clone(),
-            card.rate,
-            card.block_size(),
-            self.mac_kind.clone(),
-            APP_VERSION.to_string(),
-        );
-        info.mac_overloads = self.audio.mac_overloads();
+        let (card_name, card_rate, card_block, mac_overloads) = match &self.audio {
+            Some(audio) => {
+                let card = audio.info();
+                (card.name.clone(), card.rate, card.block_size(), audio.mac_overloads())
+            }
+            None => ("starting...".into(), self.initial_rate, TARGET_BLOCK_FRAMES, 0),
+        };
+        let mut info =
+            DiagInfo::from_report(report, card_name, card_rate, card_block, self.mac_kind.clone(), APP_VERSION.into());
+        info.mac_overloads = mac_overloads;
         info.old_key_events = clock::old_key_events();
         info.clock_probe = Some(self.clock_probe.clone());
         info
     }
 
+    fn format_timeline(&self) -> String {
+        let overloads = self.audio.as_ref().map_or_else(Vec::new, AudioOutput::overload_timestamps);
+        self.timeline.format(&overloads)
+    }
+
     fn step_smoke(&mut self, ctx: &egui::Context, now: Nanos, report: &Report) {
         let diag_line = format_diagnostics(&self.diag_info(report));
+        let timeline_text = self.format_timeline();
         let track_info = self.track.as_ref().map(|t| {
             let ready = !t.shape.columns().is_empty() && t.shape.columns().len() >= 100;
             (ready, t.track.rate(), t.track.len(), Arc::clone(&t.beats))
         });
         let probe = self.clock_probe.clone();
-        let audio_running = self.audio.is_running();
+        let audio_running = self.audio_is_running();
         let rects = self.controller.borrow().button_rects();
 
         let Some(smoke) = self.smoke.as_mut() else {
@@ -523,7 +558,7 @@ impl TestWindowApp {
 
         if smoke.started_at.elapsed() >= SMOKE_TIMEOUT {
             smoke.record("check timeout", false, format!("timed out in stage {:?}", smoke.stage));
-            let text = smoke.format_report(&diag_line, &probe);
+            let text = smoke.format_report(&diag_line, &probe, &timeline_text);
             print!("{text}");
             let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
             *self.smoke_exit_error.borrow_mut() = Some("smoke test timed out before finishing".into());
@@ -532,15 +567,17 @@ impl TestWindowApp {
         }
 
         // Check in-flight screenshot completion.
-        if let Some(rx) = &smoke.shot_done {
+        if let Some((shot_name, rx)) = &smoke.shot_done {
             match rx.try_recv() {
-                Ok(Ok(())) => {
+                Ok(Ok(saved_at)) => {
+                    let label = format!("picture saved: {shot_name}");
                     smoke.shot_done = None;
+                    self.timeline.mark(saved_at, label);
                 }
                 Ok(Err(err)) => {
                     smoke.shot_done = None;
                     smoke.failed = Some(err.clone());
-                    let text = smoke.format_report(&diag_line, &probe);
+                    let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
                     let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
                     *self.smoke_exit_error.borrow_mut() = Some(err);
@@ -552,7 +589,7 @@ impl TestWindowApp {
                     smoke.shot_done = None;
                     let err = "screenshot callback did not run".to_string();
                     smoke.failed = Some(err.clone());
-                    let text = smoke.format_report(&diag_line, &probe);
+                    let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
                     let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
                     *self.smoke_exit_error.borrow_mut() = Some(err);
@@ -628,7 +665,8 @@ impl TestWindowApp {
                         format!("moved {moved_ms:.1} ms in {elapsed_ms:.1} ms, diff {diff_ms:.1} ms"),
                     );
                     let path = smoke.folder.join("playing.png");
-                    smoke.shot_done = Some(request_png_screenshot(ctx, path));
+                    self.timeline.mark(clock::now_nanos(), "picture requested: playing.png");
+                    smoke.shot_done = Some(("playing.png".into(), request_png_screenshot(ctx, path)));
                     smoke.stage = SmokeStage::WaitShot1;
                 }
             }
@@ -806,12 +844,13 @@ impl TestWindowApp {
                         ),
                     );
                     let path = smoke.folder.join("after-cue.png");
-                    smoke.shot_done = Some(request_png_screenshot(ctx, path));
+                    self.timeline.mark(clock::now_nanos(), "picture requested: after-cue.png");
+                    smoke.shot_done = Some(("after-cue.png".into(), request_png_screenshot(ctx, path)));
                     smoke.stage = SmokeStage::WaitShot2;
                 }
             }
             SmokeStage::WaitShot2 => {
-                let text = smoke.format_report(&diag_line, &probe);
+                let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                 print!("{text}");
                 if let Err(err) = std::fs::write(smoke.folder.join("numbers.txt"), text) {
                     *self.smoke_exit_error.borrow_mut() = Some(format!("Could not write numbers.txt: {err}"));
@@ -845,7 +884,28 @@ impl eframe::App for TestWindowApp {
         // Pace repaints at ~60 Hz by timer so vsync never blocks key delivery.
         ctx.request_repaint_after(FRAME_INTERVAL);
 
-        match self.audio.poll_device() {
+        if self.frames_drawn == 1 {
+            // Frame 0 finished presenting to the GPU before this second UI pass began.
+            self.timeline.mark(clock::now_nanos(), "first picture drawn");
+            if let Some(player) = self.pending_player.take() {
+                self.timeline.mark(clock::now_nanos(), "sound started (after first picture)");
+                let (audio, note) = AudioOutput::start(player);
+                self.audio = Some(audio);
+                if let Some(note) = note {
+                    self.notice_message = Some(note);
+                }
+            }
+        }
+
+        if !self.first_block_marked
+            && let Some(t) = self.audio.as_ref().and_then(AudioOutput::first_block_ns)
+        {
+            self.first_block_marked = true;
+            self.timeline.mark(t, "first audio block");
+        }
+
+        let poll = self.audio.as_mut().map_or(DevicePoll::Unchanged, AudioOutput::poll_device);
+        match poll {
             DevicePoll::Unchanged => {}
             DevicePoll::Notice(msg) => self.notice_message = Some(msg),
             DevicePoll::NeedsRebind(reason) => self.rebind_audio(reason),
@@ -872,7 +932,16 @@ impl eframe::App for TestWindowApp {
         }
 
         let now = clock::now_nanos();
-        let raw_report = self.controller.borrow_mut().report(now);
+        let (raw_report, late_events) = {
+            let mut ctrl = self.controller.borrow_mut();
+            let rep = ctrl.report(now);
+            let mut events = Vec::new();
+            ctrl.take_late_events(&mut events);
+            (rep, events)
+        };
+        if !late_events.is_empty() {
+            self.timeline.extend_late(&late_events);
+        }
         self.last_raw_report = raw_report;
         let mut report = self.offsets.apply(raw_report);
         // While a newly loaded track has not reached the audio thread yet, avoid flashing the old track's position.
@@ -884,7 +953,7 @@ impl eframe::App for TestWindowApp {
             report.status.cue = 0;
         }
         // Never show Playing or Previewing while no audio card is calling Player::fill.
-        let audio_running = self.audio.is_running();
+        let audio_running = self.audio_is_running();
         if !audio_running {
             report.heard.state = if self.track.is_some() { State::Paused } else { State::Empty };
             report.status.state = report.heard.state;
@@ -958,7 +1027,7 @@ impl eframe::App for TestWindowApp {
             });
 
             // Error or status banner.
-            if let Some(reason) = self.audio.unavailable_reason() {
+            if let Some(reason) = self.audio.as_ref().and_then(AudioOutput::unavailable_reason) {
                 ui.label(
                     egui::RichText::new(format!("No sound ({reason}). Trying to reconnect..."))
                         .size(14.0)
@@ -1114,10 +1183,16 @@ impl eframe::App for TestWindowApp {
                 }
             });
         });
+        if self.frames_drawn == 0 {
+            self.timeline.mark(clock::now_nanos(), "first ui pass done");
+        }
+        self.frames_drawn = self.frames_drawn.saturating_add(1);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.audio.shutdown();
+        if let Some(audio) = self.audio.as_mut() {
+            audio.shutdown();
+        }
     }
 }
 
@@ -1338,7 +1413,7 @@ fn load_sidecar_beats(track_path: &Path, track: &Track) -> (Arc<Beats>, Option<B
     }
 }
 
-fn request_png_screenshot(ctx: &egui::Context, path: PathBuf) -> mpsc::Receiver<Result<(), String>> {
+fn request_png_screenshot(ctx: &egui::Context, path: PathBuf) -> mpsc::Receiver<Result<Nanos, String>> {
     let (tx, rx) = mpsc::sync_channel(1);
     let ctx_clone = ctx.clone();
     ctx.request_screenshot(move |image: Arc<egui::ColorImage>| {
@@ -1352,6 +1427,7 @@ fn request_png_screenshot(ctx: &egui::Context, path: PathBuf) -> mpsc::Receiver<
             image::ColorType::Rgba8,
             image::ImageFormat::Png,
         )
+        .map(|()| clock::now_nanos())
         .map_err(|err| format!("Could not save screenshot {}: {err}", path.display()));
         let _ = tx.send(res);
         ctx_clone.request_repaint();

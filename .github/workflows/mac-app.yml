@@ -2,6 +2,7 @@ name: Mac app
 on:
   push:
     tags: ['try-*']
+    branches: ['mac/**']
   pull_request:
     paths: ['engine/app/**', '.github/workflows/mac-app.yml']
 permissions:

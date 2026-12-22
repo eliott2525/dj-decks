@@ -33,6 +33,35 @@ const PRESS_QUEUE_CAP: usize = 256;
 /// Capacity of the queue that returns old tracks from audio thread to window for freeing.
 const RETURN_QUEUE_CAP: usize = 64;
 
+/// Capacity of the late-block event ring from audio thread to window.
+const LATE_EVENT_CAP: usize = 512;
+
+/// Why a block, or a group of skipped blocks, was counted as late.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateKind {
+    /// Making the block took at least as long as the block lasts.
+    TookTooLong,
+    /// The block was ready after the moment it had to leave the speaker.
+    ReadyTooLate,
+    /// The sound card jumped ahead because nothing was ready.
+    LeftOut,
+}
+
+/// One late-block event recorded inside [`Player::fill`], for logging outside the callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LateEvent {
+    /// Moment on the computer's clock. For [`LateKind::LeftOut`], when the first block after the hole woke up.
+    pub when: Nanos,
+    /// How many late blocks this event added to [`Report::late_blocks`].
+    pub count: u64,
+    /// What made it late.
+    pub kind: LateKind,
+    /// How long making the block took, in nanoseconds.
+    pub took_ns: u64,
+    /// Block size in frames.
+    pub frames: u64,
+}
+
 /// How far back `Remote` keeps block history, in nanoseconds (covers cards with up to 0.5 s delay with margin).
 const REMOTE_HISTORY_NS: u64 = 1_000_000_000;
 
@@ -66,12 +95,14 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
 
     let (press_tx, press_rx) = RingBuffer::new(PRESS_QUEUE_CAP);
     let (returns_tx, returns_rx) = RingBuffer::new(RETURN_QUEUE_CAP);
+    let (late_tx, late_rx) = RingBuffer::new(LATE_EVENT_CAP);
     let latest_slot = Arc::new(LatestSlot::new(initial_latest));
     let history_ring = Arc::new(HistoryRing::new());
 
     let remote = Remote {
         press_tx,
         returns_rx,
+        late_rx,
         pending: VecDeque::new(),
         latest_slot: Arc::clone(&latest_slot),
         history_ring: Arc::clone(&history_ring),
@@ -86,6 +117,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         rate,
         press_rx,
         returns_tx,
+        late_tx,
         latest_slot,
         history_ring,
         clock_model: ClockModel::new(rate),
@@ -113,6 +145,7 @@ pub struct Player<D> {
     rate: u32,
     press_rx: Consumer<TimedPress>,
     returns_tx: Producer<Loaded>,
+    late_tx: Producer<LateEvent>,
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
     clock_model: ClockModel,
@@ -136,6 +169,7 @@ pub struct Player<D> {
 pub struct Remote {
     press_tx: Producer<TimedPress>,
     returns_rx: Consumer<Loaded>,
+    late_rx: Consumer<LateEvent>,
     pending: VecDeque<TimedPress>,
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
@@ -245,6 +279,20 @@ impl<D: Deck> Player<D> {
         let added = u64::from(block_late).saturating_add(seen.left_out);
         self.late_blocks = self.late_blocks.saturating_add(added);
         self.last_block_late = block_late;
+
+        if block_late {
+            let kind = if took_too_long { LateKind::TookTooLong } else { LateKind::ReadyTooLate };
+            let _ = self.late_tx.push(LateEvent { when: start, count: 1, kind, took_ns, frames: len });
+        }
+        if seen.left_out > 0 {
+            let _ = self.late_tx.push(LateEvent {
+                when: seen.hole_at.unwrap_or(start),
+                count: seen.left_out,
+                kind: LateKind::LeftOut,
+                took_ns,
+                frames: len,
+            });
+        }
 
         self.history_ring.push(BlockEntry {
             leaves_start: step.leaves_start,
@@ -444,6 +492,13 @@ impl Remote {
             slowest: self.latest.slowest,
             late_presses: self.latest.late_presses,
             delay: self.latest.delay,
+        }
+    }
+
+    /// Drains recorded late-block events into `out`, in the order they were recorded.
+    pub fn take_late_events(&mut self, out: &mut Vec<LateEvent>) {
+        while let Ok(event) = self.late_rx.pop() {
+            out.push(event);
         }
     }
 
