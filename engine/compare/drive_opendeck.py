@@ -178,23 +178,31 @@ def main() -> None:
             subprocess.run(["xdotool", "windowactivate", "--sync", wid], env=env, check=False)
             subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env, check=False)
 
-        # Give analysis a few seconds to settle before playing.
+        # Give analysis a moment to finish before driving the deck.
         ready_event.wait(timeout=6.0)
-        time.sleep(2.5)
-
-        if args.shots:
-            take_screenshot(args.shots / "01_loaded.png", env)
+        time.sleep(1.5)
 
         if proc.poll() is not None:
             print(f"ERROR: OpenDeck exited early with code {proc.returncode}", file=sys.stderr)
         else:
-            # Press Space to start playback from frame 0.
+            # OpenDeck starts playing automatically with Master Tempo (key lock) ON and Quantize ON.
+            # Turn Master Tempo OFF ('k'), then CUE ('Return') to return to 00:00.000 paused.
+            print("Turning Master Tempo OFF ('k') and resetting to cue ('Return')...", flush=True)
+            send_key(wid, "k", env)
+            time.sleep(0.3)
+            send_key(wid, "Return", env)
+            time.sleep(0.8)
+
+            if args.shots:
+                take_screenshot(args.shots / "01_loaded.png", env)
+
+            # Start clean playback from 00:00.000.
             t_play = time.monotonic()
             print("Pressing Space (Play)...", flush=True)
             send_key(wid, "space", env)
 
             # Wait until beat 8 (loop start) and press '1' (LOOP IN).
-            # Quantize is on by default in CDJ mode; pressing right at beat 8 snaps to beat 8.
+            # Quantize is on by default; pressing right at beat 8 snaps to beat 8.
             wait_in = max(0.0, loop_start_sec - (time.monotonic() - t_play))
             time.sleep(wait_in)
             print(f"Pressing '1' (Loop In) at +{time.monotonic() - t_play:.3f}s (target {loop_start_sec:.3f}s)...", flush=True)

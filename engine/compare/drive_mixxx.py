@@ -444,36 +444,48 @@ def main() -> None:
                 time.sleep(0.1)
         else:
             # Keyboard-driven mode (works with zero /dev/snd kernel modules).
-            # Dismiss any first-run modal dialog (e.g. library directory prompt) until the main deck window appears.
+            # Dismiss any first-run modal dialog (e.g. "Choose music library directory") until only the main Mixxx deck remains.
             wid = None
             deadline = time.monotonic() + 25.0
             while time.monotonic() < deadline and mixxx_proc.poll() is None:
-                cand = find_mixxx_window(mixxx_proc.pid, env, timeout=2.0)
-                if cand:
-                    geom = subprocess.run(
-                        ["xdotool", "getwindowgeometry", "--shell", cand],
-                        env=env,
-                        text=True,
-                        capture_output=True,
-                    ).stdout
+                res = subprocess.run(
+                    ["xdotool", "search", "--onlyvisible", "--pid", str(mixxx_proc.pid)],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                )
+                wids = [w.strip() for w in res.stdout.splitlines() if w.strip()]
+                dialog_wid = None
+                main_wid = None
+                for w in wids:
                     name = subprocess.run(
-                        ["xdotool", "getwindowname", cand],
+                        ["xdotool", "getwindowname", w],
                         env=env,
                         text=True,
                         capture_output=True,
                     ).stdout.strip()
-                    mw = re.search(r"WIDTH=(\d+)", geom)
-                    width = int(mw.group(1)) if mw else 0
-                    print(f"Visible Mixxx window: id={cand} width={width} name={name!r}", flush=True)
-                    if width >= 900 or "Mixxx 2" in name:
-                        wid = cand
-                        break
-                    # Small dialog (e.g. Choose Music Directory): focus and press Escape to dismiss.
-                    subprocess.run(["xdotool", "windowactivate", "--sync", cand], env=env, check=False)
-                    send_key(cand, "Escape", env)
+                    if "Choose" in name or "Directory" in name or "Preferences" in name or "Sound" in name or "First" in name:
+                        dialog_wid = (w, name)
+                    elif "Mixxx" in name:
+                        main_wid = w
+                if dialog_wid:
+                    dw, dname = dialog_wid
+                    print(f"Dismissing Mixxx dialog: id={dw} name={dname!r}", flush=True)
+                    subprocess.run(["xdotool", "windowactivate", "--sync", dw], env=env, check=False)
+                    time.sleep(0.2)
+                    # Press Alt+c (Choose) on the music directory dialog, else Escape.
+                    if "Choose" in dname or "Directory" in dname:
+                        send_key(dw, "alt+c", env)
+                        time.sleep(0.3)
+                        send_key(dw, "Escape", env)
+                    else:
+                        send_key(dw, "Escape", env)
                     time.sleep(0.8)
-                else:
-                    time.sleep(0.3)
+                    continue
+                if main_wid and len(wids) == 1:
+                    wid = main_wid
+                    break
+                time.sleep(0.4)
 
             print(f"Mixxx main window id: {wid!r}, alive={mixxx_proc.poll() is None}", flush=True)
             if wid:
@@ -481,8 +493,23 @@ def main() -> None:
                 subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env, check=False)
 
             # Wait for track load + BPM analysis to finish.
-            loaded_event.wait(timeout=10.0)
-            time.sleep(3.5)
+            loaded_event.wait(timeout=12.0)
+            time.sleep(4.0)
+
+            # Check once more for any late dialog (e.g. sound hardware warning) before playing.
+            res = subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--pid", str(mixxx_proc.pid)],
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+            for w in [x.strip() for x in res.stdout.splitlines() if x.strip()]:
+                name = subprocess.run(["xdotool", "getwindowname", w], env=env, text=True, capture_output=True).stdout.strip()
+                if w != wid and name and name != "Mixxx":
+                    print(f"Dismissing late dialog: id={w} name={name!r}", flush=True)
+                    subprocess.run(["xdotool", "windowactivate", "--sync", w], env=env, check=False)
+                    send_key(w, "Escape", env)
+                    time.sleep(0.5)
 
             if args.shots:
                 take_screenshot(args.shots / "01_loaded.png", env)
