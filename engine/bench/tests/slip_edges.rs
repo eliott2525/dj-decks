@@ -7,7 +7,10 @@ mod slip_reference;
 
 use deck_bench::measure;
 use deck_bench::run::{Blocks, Recording, Script, run, run_with};
-use deck_core::{Beats, CHUNK, Deck, Engine, Frame, Loaded, Press, SILENCE, State, Track, Wheel};
+use deck_core::{
+    Beats, CHUNK, Deck, Engine, Frame, LOOP_LONG_MS, Loaded, Press, SILENCE, State, Track, Wheel, blend_at,
+};
+use slip_reference::SlipDeck;
 use slip_reference::plan::{difference, wanted};
 use slip_reference::tools::*;
 use std::sync::Arc;
@@ -147,6 +150,52 @@ fn a_return_during_the_blend_of_a_loop(play: Play) {
         place_is(&played, back + 1, line(back + 1));
         is_the_file(&played.sound, 29_200 + SHORT, 60_000, &sound, 29_104 + SHORT);
     }
+}
+
+/// Rules 31 and 72: the length that is set counts for the jumps of a loop, and a return always takes 5 ms.
+fn returns_at_each_length_of_the_blend(play: impl Fn(f64, &Script) -> Recording) {
+    let (sound, track) = notes(100_000);
+    for ms in [5.0, 10.0, LOOP_LONG_MS] {
+        let frames = (ms * f64::from(R) / 1000.0) as u64;
+        let common = looped(slipping(track.clone(), 60_000));
+        // The jumps are at 29200 and 38800. A hand comes back long before the second one.
+        let script = still_hand(common.clone(), 1, 30_000, 33_000).press(45_000, Press::LoopExit);
+        let played = play(ms, &script);
+        is_the_file(&played.sound, 33_000 + SHORT, 38_800 - frames, &sound, 13_704 + SHORT);
+        for k in [1, frames / 4, frames / 2, frames - 1] {
+            let n = 38_800 - frames + k;
+            let [old, new] = blend_at(k as usize, frames as usize).map(f64::from);
+            let places = [19_504 - frames + k, 9_904 - frames + k].map(|place| sound[place as usize]);
+            let wanted = [0, 1].map(|side| old * f64::from(places[0][side]) + new * f64::from(places[1][side]));
+            close(played.sound[n as usize], wanted, n);
+        }
+        is_the_file(&played.sound, 38_800, 45_000, &sound, 9_904);
+        is_the_file(&played.sound, 45_000 + SHORT, 60_000, &sound, 44_904 + SHORT);
+        // Exit in the blend: it goes on to the jump, and the return comes after it.
+        for back in [29_200 - frames + 10, 29_200 - frames / 2, 29_199] {
+            let played = play(ms, &common.clone().press(back, Press::LoopExit));
+            place_is(&played, back + 1, line(back + 1));
+            is_the_file(&played.sound, 29_200 + SHORT, 60_000, &sound, 29_104 + SHORT);
+        }
+    }
+}
+
+#[test]
+fn returns_at_each_length_of_the_blend_on_the_reference() {
+    returns_at_each_length_of_the_blend(|ms, script| {
+        let mut deck = SlipDeck::new(R, None);
+        deck.loop_blend = ms;
+        deck.play(script)
+    });
+}
+
+#[test]
+fn returns_at_each_length_of_the_blend_on_the_real_deck() {
+    returns_at_each_length_of_the_blend(|ms, script| {
+        let mut deck = Engine::new(R);
+        deck.set_loop_blend(ms);
+        run(&mut deck, script, &Blocks::Same(256))
+    });
 }
 
 fn slip_switched_fifty_times_in_a_loop(play: Play) {
