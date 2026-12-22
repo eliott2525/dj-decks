@@ -20,7 +20,8 @@ p { margin: 0 0 1rem; }
 header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; padding: 20px clamp(18px, 4vw, 56px); }
 header a { text-decoration: none; }
 header a:hover { text-decoration: underline; }
-header nav { display: flex; gap: 22px; }
+header nav { display: flex; flex-wrap: wrap; gap: 4px 22px; }
+header nav a { white-space: nowrap; }
 header [aria-current] { text-decoration: underline; text-decoration-thickness: 3px; text-decoration-color: var(--amber); }
 header .home { font-weight: 700; }
 

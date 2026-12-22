@@ -2,7 +2,7 @@
 
 **We build one program that plays one track, as well as a CDJ or better, from Play to scratching. It is built in six steps. Each step ends with something the owner can try and numbers that prove it works.**
 
-This is the plan for the "We do" part of [chapter 2](../chapters/02-the-sound-engine/README.md). The lesson explains the ideas. [DECISIONS.md](../DECISIONS.md) says what was chosen and why. Where the engine stands today is in [STATE.md](../STATE.md).
+This is the plan for the "We do" part of [chapter 2](../chapters/02-the-sound-engine/README.md). The lesson explains the ideas. [DECISIONS.md](../DECISIONS.md) says what was chosen and why. Where the engine stands today is in [STATE.md](../STATE.md). [Inside the engine](tour/README.md) shows how all of it works, with drawings you can play with.
 
 ## The steps
 

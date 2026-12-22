@@ -19,6 +19,7 @@ function link(href: string) {
   const chapter = path.match(/(\d\d)-[^/]+\/README\.md$/)
   if (chapter) return `chapter-${Number(chapter[1])}.html${end}`
   if (path.endsWith('ROADMAP.md') || path.endsWith('STATE.md')) return `index.html${end}`
+  if (path.endsWith('tour/README.md')) return `inside-the-engine.html${end}`
   if (path.endsWith('SPEC.md')) return `engine.html${end}`
   if (path.endsWith('DECISIONS.md')) return `decisions.html${end}`
   return `${repo}/blob/main/${path.replace(/^(\.\.\/)+/, '')}${end}`
@@ -49,17 +50,18 @@ function markdown(text: string, folder = '') {
     .replaceAll('<td>Later</td>', '<td class="later">Later</td>')
 }
 
-const page = (title: string, body: string, current: string) => `<!doctype html>
+const page = (title: string, body: string, current: string, head = '') => `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 <link rel="icon" href="icon.svg">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css">${head}
 <header><a class="home" href="index.html">DJ decks</a><nav>
 <a href="index.html"${current === 'home' ? ' aria-current="page"' : ''}>Roadmap</a>
 <a href="decisions.html"${current === 'decisions' ? ' aria-current="page"' : ''}>Decisions</a>
-<a href="engine.html"${current.includes('plan') ? ' aria-current="page"' : ''}>Engine</a>
+<a href="engine.html"${current.includes('plan') ? ' aria-current="page"' : ''}>Engine plan</a>
+<a href="inside-the-engine.html"${current === 'tour' ? ' aria-current="page"' : ''}>Inside the engine</a>
 <a href="${repo}">GitHub</a></nav></header>
 <main class="${current}">${body}</main>
 </html>`
@@ -102,6 +104,10 @@ cpSync(join(root, 'site/icon.svg'), join(dist, 'icon.svg'))
 writeFileSync(join(dist, 'index.html'), page('DJ decks', home, 'home'))
 writeFileSync(join(dist, 'decisions.html'), page('Decisions, DJ decks', markdown(read('DECISIONS.md')), 'decisions'))
 writeFileSync(join(dist, 'engine.html'), page('Building the sound engine, DJ decks', markdown(read('engine/SPEC.md'), 'engine'), 'lesson plan'))
+// The page that explains the engine, with the engine itself in it.
+cpSync(join(root, 'engine/tour'), join(dist, 'tour'), { recursive: true, filter: (f) => !/\.(html|md|rs|toml)$/.test(f) })
+writeFileSync(join(dist, 'inside-the-engine.html'), page('The sound engine, from top to bottom', read('engine/tour/page.html'), 'tour',
+  '<link rel="stylesheet" href="tour/tour.css"><script type="module" src="tour/main.js"></script>'))
 for (const c of all) {
   if (!c.folder) continue
   const folder = `chapters/${c.folder}`

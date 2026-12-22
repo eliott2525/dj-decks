@@ -12,6 +12,7 @@ Step 1 of [the engine plan](engine/SPEC.md): loading a track, Play, Pause and Cu
 
 ## Last things done
 
+- Made a page that explains the whole engine from top to bottom, with the engine itself in it: [Inside the engine](engine/tour/README.md).
 - Finished step 0 of the engine: the interface, the test bench and the test tracks. The bench catches eight decks that are wrong on purpose.
 - Read how Mixxx and OpenDeck are built and tested: [the note](engine/notes/00-testing-and-design.md).
 - Wrote the plan for building the engine.

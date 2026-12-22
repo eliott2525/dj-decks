@@ -1,0 +1,319 @@
+<nav class="rail" aria-label="Parts of this page">
+  <div class="slot" aria-hidden="true"><i class="cap"></i></div>
+  <ol>
+    <li class="group">The whole</li>
+    <li><a href="#deck" data-scale="a whole track">The deck</a></li>
+    <li><a href="#parts" data-scale="a whole track">Six parts</a></li>
+    <li class="group">Inside</li>
+    <li><a href="#block" data-scale="5.8 ms">One block</a></li>
+    <li><a href="#place" data-scale="a few beats">One idea</a></li>
+    <li class="group">Up close</li>
+    <li><a href="#press" data-scale="20 ms">A press</a></li>
+    <li><a href="#start" data-scale="2 ms">A start</a></li>
+    <li><a href="#between" data-scale="0.02 ms">Between two numbers</a></li>
+    <li><a href="#loop" data-scale="10 ms">A loop</a></li>
+    <li><a href="#lock" data-scale="93 ms">Key lock</a></li>
+    <li><a href="#hand" data-scale="24 ms">The hand</a></li>
+    <li><a href="#slip" data-scale="a few beats">Slip</a></li>
+    <li class="group">Our choices</li>
+    <li><a href="#tradeoffs">Trade-offs</a></li>
+    <li><a href="#faults">The worst faults</a></li>
+    <li><a href="#proof">How we check</a></li>
+    <li><a href="#others">From others</a></li>
+    <li><a href="#now">Where it stands</a></li>
+  </ol>
+</nav>
+
+<section id="deck" class="open">
+  <h1>The sound engine, from top to bottom</h1>
+  <p class="lead">One program plays one track. It takes what your hands do, and gives the sound card a small block of numbers every 5.8 ms. Play it first. Then we open it, one level at a time.</p>
+
+  <figure class="deck" tabindex="-1" aria-label="A deck you can play">
+    <div class="screen">
+      <canvas id="wave" aria-hidden="true"></canvas>
+      <canvas id="overview" aria-label="The whole track"></canvas>
+      <p class="readout"><span id="r-state">Press Play</span><span id="r-bar"></span><span id="r-tempo">0.0%</span></p>
+    </div>
+    <div class="controls">
+      <button id="platter" class="platter" aria-label="The wheel. Drag it, or use the left and right arrow keys"><i></i></button>
+      <div class="keys">
+        <button id="b-in" class="key">Loop in</button>
+        <button id="b-out" class="key">Loop out</button>
+        <button id="b-lock" class="key lamp" aria-pressed="true">Key lock</button>
+      </div>
+      <div class="rounds">
+        <button id="b-cue" class="round cue">Cue</button>
+        <button id="b-play" class="round play" aria-pressed="false">Play</button>
+      </div>
+      <label class="tempo">
+        <span>Slower</span>
+        <input id="tempo" type="range" min="-16" max="16" step="0.1" value="0" aria-label="Tempo in percent">
+        <span>Faster</span>
+        <button id="b-zero" class="tiny">Back to 0</button>
+      </label>
+    </div>
+    <figcaption>This is the engine itself: the same Rust code that makes the sound on the Mac, translated for the browser. We calculated the music. Drag the wheel to scratch. Hold Cue to listen from the cue point. <span id="sound-note"></span></figcaption>
+  </figure>
+</section>
+
+<section id="parts">
+  <h2>Six parts, and one line that nobody waits at</h2>
+  <p>The sound card never waits. If a block comes late, you hear a hole. So the program is cut in two. Above the line, work may take its time. Below it, every block has a deadline.</p>
+  <div class="split">
+    <figure class="plan">
+      <svg id="plan" viewBox="0 0 560 800" role="group" aria-label="The parts of the engine. Choose one to read about it"></svg>
+    </figure>
+    <div class="beside">
+      <div class="journeys" role="group" aria-label="Follow something through the engine">
+        <button class="key" data-journey="press">Follow a press</button>
+        <button class="key" data-journey="track">Follow a new track</button>
+        <button class="key" data-journey="old">Follow an old track</button>
+      </div>
+      <div id="part-text" class="panel" aria-live="polite"></div>
+      <p class="aside">The deck is connected to this drawing. Each time you press something, a dot goes through here.</p>
+    </div>
+  </div>
+  <p>One part never plays for you. The <b>bench</b> takes the place of your hands and of the sound card. It presses buttons from a script and measures every number that comes out. Of about 90,000 lines of code, 51,000 are the bench and its tests.</p>
+</section>
+
+<section id="block">
+  <h2>What happens in one block</h2>
+  <p>The card asks for 256 numbers for each speaker. They last 5.8 ms. In that time the engine does six things, always in this order.</p>
+  <figure class="plate">
+    <ol class="work" id="work"></ol>
+    <div class="deadline" aria-label="The slowest block we measured took 8% of its time. The limit is 10%">
+      <div class="used"></div><div class="cap10"></div>
+      <span class="u">Slowest block: 8%</span><span class="l">Our limit: 10%</span><span class="e">5.8 ms, the next block</span>
+    </div>
+    <figcaption>Measured on our server, with tempo and key lock on. The empty space is on purpose. A Raspberry Pi is slower than the server, and we haven’t measured one yet.</figcaption>
+  </figure>
+  <h3>What is forbidden in there</h3>
+  <p>Fast on average isn’t enough. One slow moment is one hole. So everything that can take an unknown time is forbidden, and has a replacement.</p>
+  <dl class="rules">
+    <div><dt>Reserving or freeing memory</dt><dd>All memory is reserved before the first sound. An old track is handed back and freed above the line. A test build stops with an error if this rule is broken.</dd></div>
+    <div><dt>Waiting for another part</dt><dd>Presses come through a queue that never waits. If it is full, the sender keeps the press and tries again.</dd></div>
+    <div><dt>Files and the system</dt><dd>The track is already in memory.</dd></div>
+    <div><dt>Crashing on a bad number</dt><dd>Bad values are limited at the entrance.</dd></div>
+    <div><dt>Work without a fixed end</dt><dd>Every loop in the code has a maximum length.</dd></div>
+  </dl>
+  <p>One more rule helps us test: <b>the block size never changes the sound</b>. Blocks of 1 or 512 numbers must give the same result, to the last number.</p>
+</section>
+
+<section id="place">
+  <h2>One idea: which number comes next?</h2>
+  <p>For each number that goes out, the engine knows a <b>place</b> in the track. Draw that place over time and you get a line. Every control only bends this line.</p>
+  <figure class="plate dark">
+    <div class="tabs" role="group" aria-label="Choose what happens" id="place-tabs"></div>
+    <canvas id="place-chart" class="tall" role="img" aria-label="The place in the track over time"></canvas>
+    <p class="say" id="place-say" aria-live="polite"></p>
+    <figcaption>These lines aren’t drawn by hand. The engine in this page gets the presses, and says where it is every 10 ms.</figcaption>
+  </figure>
+  <p>That is the whole design. The rest of this page is about the places where the line jumps, starts or bends. Each of them can click, and each of them can lose the beat.</p>
+</section>
+
+<section id="press">
+  <h2>A press happens in the past</h2>
+  <p>The sound you hear left the engine a few milliseconds ago. So when you press Pause on a kick, the engine is already past it.</p>
+  <figure class="plate">
+    <canvas id="press-chart" class="mid" role="img" aria-label="The engine is ahead of what you hear"></canvas>
+    <div class="dial"><label for="card-delay">The sound card needs</label><input id="card-delay" type="range" min="3" max="60" value="12"><output id="card-out"></output></div>
+    <p class="say" id="press-say" aria-live="polite"></p>
+  </figure>
+  <div class="way">
+    <div><h4>The easy way</h4><p>Use the place where the engine is now. Every Pause and Cue lands late, by the delay of the card.</p></div>
+    <div><h4>Ours</h4><p>Each press carries its time. The engine looks up what was leaving the speaker at that time, and goes back to it.</p></div>
+    <div><h4>The price</h4><p>Every press waits the longest time that a press can need, even when it could be faster. In return, the wait is the same each time, and your hand can learn it.</p></div>
+  </div>
+</section>
+
+<section id="start">
+  <h2>A start begins before the kick</h2>
+  <p>A sound that starts at full volume clicks. The volume has to rise. But if it rises during the kick, it eats the attack, the part you feel.</p>
+  <figure class="plate dark">
+    <div class="tabs" role="group" aria-label="Three ways to start" id="start-tabs"></div>
+    <canvas id="start-chart" class="mid" role="img" aria-label="The first milliseconds of a kick"></canvas>
+    <p class="say" id="start-say" aria-live="polite"></p>
+  </figure>
+  <div class="way">
+    <div><h4>The easy way</h4><p>Raise the volume from the cue point on. There is no click, and the kick is softer.</p></div>
+    <div><h4>Ours</h4><p>Start 2 ms earlier in the track and rise there. At the cue point the volume is already full. A stop falls to silence in 10 ms.</p></div>
+    <div><h4>The price</h4><p>2 ms of waiting at each start.</p></div>
+  </div>
+</section>
+
+<section id="between">
+  <h2>Between two numbers</h2>
+  <p>At +4% the engine steps 1.04 numbers at a time. It almost never lands on a number, so it has to calculate what lies in between. The same happens when the file and the sound card count at different speeds.</p>
+  <figure class="plate dark">
+    <div class="tabs" role="group" aria-label="Two ways to calculate" id="between-tabs"></div>
+    <canvas id="between-chart" class="mid" role="img" aria-label="A high note, the numbers in the file, and the calculated value"></canvas>
+    <div class="dial"><label for="between-at">Move the place</label><input id="between-at" type="range" min="0" max="1000" value="455"><output id="between-out"></output></div>
+    <figcaption>A note of 15 kHz, as high as a cymbal. The dots are the numbers in the file. The thin line is the true sound.</figcaption>
+  </figure>
+  <div class="way">
+    <div><h4>The easy way</h4><p>Draw a straight line between the two nearest numbers. High notes get softer, and false notes appear that aren’t in the music.</p></div>
+    <div><h4>Ours</h4><p>Weigh about 70 numbers around the place. When the track plays faster, the calculation also removes the notes that got too high for the card.</p></div>
+    <div><h4>The price</h4><p>About 35 times more work for each number. We prepared the weights in advance, which made it 5 to 8 times faster.</p></div>
+  </div>
+  <p>Our first version let some very high notes come back as wrong ones, at −15 dB. We measure loudness in dB: 0 is full volume, and each 20 dB lower is ten times smaller. So −15 dB is easy to hear. Now the strongest wrong note is at −102 dB, which nobody hears.</p>
+</section>
+
+<section id="loop">
+  <h2>The jump of a loop</h2>
+  <p>The end of a loop and its start don’t fit together. A cut clicks. So for a short time the engine reads both places, lowers one and raises the other. That is a <b>blend</b>. The question is how long.</p>
+  <figure class="plate dark">
+    <canvas id="loop-chart" class="tall" role="img" aria-label="The old lap falls while the new lap rises"></canvas>
+    <div class="dial"><label for="blend">Length of the blend</label><input id="blend" type="range" min="0" max="5" step="1" value="2" list="blend-marks"><output id="blend-out"></output></div>
+    <p class="say" id="loop-say" aria-live="polite"></p>
+    <button class="key" id="loop-listen" aria-pressed="false">Listen to this loop</button>
+  </figure>
+  <div class="way">
+    <div><h4>The easy way</h4><p>Cut, as OpenDeck does. Or blend for as long as the last read happened to be, as Mixxx does: 0 to 40 numbers, different at each lap.</p></div>
+    <div><h4>Ours</h4><p>Always 10 ms, and it ends exactly on the beat. So the first kick of each lap is whole.</p></div>
+    <div><h4>The price</h4><p>When the bass at the end points the other way than the bass at the start, both cancel in the middle of the blend. The bass can drop by 13 dB for a moment. No volume curve can repair that.</p></div>
+  </div>
+  <h3>Three things around it are harder than the blend</h3>
+  <dl class="rules">
+    <div><dt>Every Loop out is late</dt><dd>A press counts a few milliseconds after you made it, so even a perfect press comes after the end. The engine works out where the track would be if the loop had been on from the start, and blends to that place.</dd></div>
+    <div><dt>Exit just before the jump</dt><dd>The engine may already have jumped. You pressed before the end, so it jumps forward again. In our first version this made the next kick 15 dB softer.</dd></div>
+    <div><dt>A beat isn’t a whole number</dt><dd>At 127 BPM one beat is 20,834.65 numbers. Round it, and after 100 laps the loop is 35 numbers off. So each lap is a whole number, and the rest is carried into the next lap.</dd></div>
+  </dl>
+</section>
+
+<section id="lock">
+  <h2>Key lock changes the speed and leaves the notes</h2>
+  <p>This is the hardest part. The engine takes short pieces of the track, called <b>grains</b>, and lays them closer together or further apart. Each grain is read at normal speed, so the notes stay in tune.</p>
+  <figure class="plate dark">
+    <canvas id="grain-chart" class="tall" role="img" aria-label="Pieces of the track and where they go in the sound"></canvas>
+    <div class="dial"><label for="grain-tempo">Tempo</label><input id="grain-tempo" type="range" min="-16" max="16" step="1" value="8"><output id="grain-out"></output></div>
+    <div class="tabs" role="group" aria-label="Hear it on the deck">
+      <button class="key" id="hear-lock">Hear it with key lock</button>
+      <button class="key" id="hear-free">Hear it without</button>
+    </div>
+    <figcaption>A drawing, with fewer grains than in reality. The two buttons play the real deck at this tempo.</figcaption>
+  </figure>
+  <p>Music has two kinds of sound, and they need opposite things.</p>
+  <div class="two">
+    <div><h4>A held note</h4><p>It must go on without a seam. The engine splits a piece of 93 ms into its separate notes, and turns each one so that it continues the wave before it.</p></div>
+    <div><h4>A kick</h4><p>It must stay sharp and come once. If two grains both contain it, you hear it twice, or soft. So the engine looks for the sudden rise of a drum and copies the attack as it is.</p></div>
+  </div>
+  <div class="way">
+    <div><h4>The easy way</h4><p>Use a finished library. We tried two good ones, Bungee and Signalsmith Stretch.</p></div>
+    <div><h4>Ours</h4><p>We built a third and gave all three the same exam, on sounds that no builder had seen. Ours won, so the libraries left the project.</p></div>
+    <div><h4>The price</h4><p>We have to repair it ourselves. Kicks in a very full mix still come out a bit soft, and there both libraries are better.</p></div>
+  </div>
+  <figure class="plate">
+    <div class="exam" id="exam"></div>
+    <figcaption>The exam counts faults, so shorter is better. You rated five songs without knowing the names. That was a tie, so the exam decided.</figcaption>
+  </figure>
+  <p><b>Play stays quick.</b> The grains need up to 60 ms to get ready. So after Play you first hear the track itself, and the stretched sound takes over within 70 ms. For that moment, at +6%, the sound is up to 3 ms off its place.</p>
+</section>
+
+<section id="hand">
+  <h2>The hand on the wheel</h2>
+  <p>A trackpad says where your finger is only every 8 to 16 ms. The sound needs a place for every number, more than 40,000 times per second. What happens in between?</p>
+  <figure class="plate dark">
+    <canvas id="hand-chart" class="tall draw" role="img" aria-label="Reports of a hand, and two ways to follow them"></canvas>
+    <p class="legend"><span class="k-dot">Report of the hand</span><span class="k-chase">Running after the last report</span><span class="k-ours">Ours</span></p>
+    <div id="strip" class="strip" role="img" aria-label="The edge of a wheel. Drag it left and right"></div>
+    <figcaption>Drag the ridged strip left and right. The upper lines show the place, the lower lines the speed, which is the pitch you hear.</figcaption>
+  </figure>
+  <div class="way">
+    <div><h4>The easy way</h4><p>Run after the last report. The sound speeds up at each report and slows down until the next. On a trackpad the pitch wobbles by more than an octave.</p></div>
+    <div><h4>Ours</h4><p>Each report carries its time. The engine draws a line through them and follows the average of the last 14 ms of that line. The wobble is 8 hundredths of a semitone.</p></div>
+    <div><h4>The price</h4><p>The sound comes 24 ms after your finger, always. A real wheel that reports every 1 ms brings that below 5 ms. So the wheel of chapter 7 must send the time of each report.</p></div>
+  </div>
+  <p>The hand sends its total way since the touch, and never a difference. If one report is lost, the next one puts everything right.</p>
+</section>
+
+<section id="slip">
+  <h2>Slip keeps a second place</h2>
+  <p>With slip on, you can loop or scratch, and the track runs on without a sound. When you let go, you are where the track would have been. So the engine needs a second line.</p>
+  <figure class="plate dark">
+    <canvas id="slip-chart" class="mid" role="img" aria-label="The place you hear, and the silent place that runs on"></canvas>
+    <button class="key" id="slip-again">Show it again</button>
+    <figcaption>A drawing. The rules and 170 tests for slip are written, and the engine for it is being built.</figcaption>
+  </figure>
+  <p>The hard part is a tempo that moves meanwhile. Mixxx keeps the old speed. We calculated that a move of 1% during four beats then brings the track back 19 ms off. Ours follows the tempo and the nudges all the time.</p>
+</section>
+
+<section id="tradeoffs">
+  <h2>The trade-offs</h2>
+  <p>Each fader sits between two good things. The green mark is where we put it. Move a fader to see what we would win and lose.</p>
+  <div class="faders" id="faders"></div>
+</section>
+
+<section id="faults">
+  <h2>The worst faults we found</h2>
+  <p>After each step, some agents get one job: break it. These are clicks and wrong notes that the simple way or our first try gave, and what is left of them now.</p>
+  <figure class="plate"><div class="db" id="db"></div>
+    <figcaption>Shorter is quieter. A click must stay below −80 dB.</figcaption>
+  </figure>
+  <h3>Faults without a click are worse</h3>
+  <p>These sound clean, and still ruin a mix.</p>
+  <ul class="cases" id="cases"></ul>
+</section>
+
+<section id="proof">
+  <h2>How we know that it works</h2>
+  <p>A builder who tests their own work repeats their own mistakes. So the rules come first: 94 exact ones, in plain words. Then two agents work from them, and never see each other’s code.</p>
+  <figure class="plate">
+    <div class="duo">
+      <p class="top"><b>94 rules</b> in plain words</p>
+      <p class="a"><b>The engine</b> Fast, and careful with time. Written by one agent.</p>
+      <p class="b"><b>A second deck</b> Slow and simple. Written from the rules only, by another agent with another model.</p>
+      <p class="end"><b>60,000 random scripts</b> Every number that comes out is compared. This found two mistakes that no other test had seen: a beat 2 ms late after a hole, and a release of Cue that got lost.</p>
+    </div>
+  </figure>
+  <p>One of these tests runs here. Your browser plays the same random presses twice, once in blocks of 512 numbers and once in blocks of random sizes. By the rules, both must give the same sound.</p>
+  <figure class="plate dark">
+    <canvas id="proof-chart" class="mid" role="img" aria-label="The sound of two runs, and the difference between them"></canvas>
+    <button class="key" id="proof-go">Run a random test</button>
+    <p class="say" id="proof-say" aria-live="polite">Nothing has run yet.</p>
+  </figure>
+  <h3>Who checks the checker?</h3>
+  <p>We gave the bench decks that are wrong on purpose: one side silent, a kick half a millisecond late, a quiet hum. At first it said “ok” to a deck with no sound on the right. Each wrong deck that got through became a new test.</p>
+  <h3>Your ears have the last word</h3>
+  <p>For the loop, our own score said that 40 ms was the smoothest blend. In a blind test you heard the opposite. A blend of 40 ms is a third of a sixteenth note at 124 BPM, and it blurs the rhythm. Our score didn’t know what a rhythm is.</p>
+  <figure class="plate"><div class="ears" id="ears"></div>
+    <figcaption>Your points for the same loop with different blends, on a song you know. We chose 10 ms.</figcaption>
+  </figure>
+</section>
+
+<section id="others">
+  <h2>What came from others</h2>
+  <p>Before each step, agents read how two open source players solve the same problem: <a href="https://github.com/mixxxdj/mixxx">Mixxx</a> and <a href="https://github.com/audiodestrukt/freedj-3000">OpenDeck</a>. Choose a name to see what we took.</p>
+  <div class="split wide-left">
+    <figure class="plan bay"><svg id="bay" viewBox="0 0 560 640" role="group" aria-label="Sources on the left, our parts on the right"></svg></figure>
+    <div class="beside"><div id="bay-text" class="panel" aria-live="polite"></div>
+      <p class="legend"><span class="k-idea">Idea</span><span class="k-lib">Library inside</span><span class="k-left">Tried, then left out</span></p></div>
+  </div>
+  <p><b>We took ideas from Mixxx and OpenDeck, and no code.</b> Their licence, the GPL, would then count for our whole program. Ours is MIT, so anyone can reuse it.</p>
+</section>
+
+<section id="now">
+  <h2>Where it stands</h2>
+  <p>On 22 December 2026. Nothing after step 0 is merged before you have tried it.</p>
+  <ol class="steps" id="steps"></ol>
+  <h3>What we know is still weak</h3>
+  <ul class="plain">
+    <li>With key lock, a kick in a very full mix is a bit soft. One repair helped the kicks and put held chords out of tune, so we took it out again.</li>
+    <li>With key lock, no machine in the exam kept every note under drums in tune. Ours came closest.</li>
+    <li>Loading a new track while the wheel spins at 14 times normal speed takes 14% of a block. The limit is 10%.</li>
+    <li>Nothing has run on a Raspberry Pi yet.</li>
+  </ul>
+  <h3>What only you can tell</h3>
+  <ul class="plain">
+    <li>Does it play 30 minutes on your Mac with no late block? The command is in <a href="https://github.com/eliott2525/dj-decks/pull/7">pull request 7</a>.</li>
+    <li>Does the wheel feel right under a hand?</li>
+    <li>On a CDJ with a loop on, pull the first kick back. Do you hear what is before the loop, or its end?</li>
+  </ul>
+  <p class="aside">The exact rules and all measures are in <a href="https://github.com/eliott2525/dj-decks/blob/t3/engine-tempo/engine/SPEC.md">the engine plan</a>. The engine in this page is step 4, with the key lock of step 3 and your 10 ms blend.</p>
+</section>
+
+<div class="mini" id="mini" hidden>
+  <button class="round cue" id="m-cue">Cue</button>
+  <button class="round play" id="m-play" aria-pressed="false">Play</button>
+  <canvas id="m-wave" aria-hidden="true"></canvas>
+  <span id="m-text"></span>
+</div>

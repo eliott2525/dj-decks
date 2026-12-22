@@ -15,7 +15,7 @@
 | Tempo | Takes bigger or smaller steps |
 | Wheel, to scratch | Takes the steps your hand makes, forwards or backwards |
 
-One position and one step size: that is most of a player.
+One position and one step size: that is most of a player. [Inside the engine](../../engine/tour/README.md) goes through the engine we built, from the whole down to single numbers.
 
 ## What the numbers are
 
