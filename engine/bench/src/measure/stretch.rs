@@ -4,6 +4,8 @@
 //!
 //! Places are in material frames, moments in output frames.
 
+pub mod exam;
+
 use super::fft::{Complex, fft_in_place};
 use crate::tracks::{KICK_DURATION, kick_sample};
 use deck_core::{Frame, LOOP_MS, SILENCE, Stretch, blend, frames_in};
@@ -380,6 +382,14 @@ pub enum Piece {
     Pad,
     /// A held bass under a kick that pushes it down (side-chain).
     BassUnderKick,
+    /// Three held notes above the kick, which hides nothing of them.
+    UnderKick,
+    /// One bass note that runs through every kick, at the same level.
+    ThroughKicks,
+    /// Short chords that start and stop sharply, with silence between them.
+    Stabs,
+    /// A sound that is chosen by a seed.
+    Exam(exam::Sound),
 }
 
 /// Two sounds that differ in a way that nobody hears. Both are perfect, so a measure must accept both.
@@ -391,8 +401,9 @@ pub struct Taste {
     pub turn: f64,
     /// How far the partials of held notes are turned against each other. The ear hears next to nothing of it.
     pub apart: f64,
+    /// Another noise of the same kind.
+    pub noise: u64,
 }
-
 /// One moment of a sound that is being written.
 struct Now {
     /// The place in the track, in seconds.
@@ -424,12 +435,19 @@ struct Partial {
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Steady,
-    /// A filter that opens and closes once in 4 seconds.
-    Filter,
-    /// The pitch trembles 5.5 times a second, by 35 hundredths of a semitone.
-    Vibrato,
+    /// A filter that opens by some octaves and closes again, once in `every` seconds.
+    Filter {
+        every: f64,
+        low: f64,
+        octaves: f64,
+    },
+    /// The pitch trembles some times a second, by some hundredths of a semitone.
+    Vibrato {
+        hz: f64,
+        cents: f64,
+    },
     /// The kick pushes them down.
-    Ducked,
+    Ducked(Groove),
 }
 
 /// Notes that never stop.
@@ -453,12 +471,16 @@ impl Held {
 
 impl Part for Held {
     fn next(&mut self, now: &Now) -> [f64; 2] {
-        let all = if self.shape == Shape::Ducked { 1.0 - 0.9 * pushed(now.track) } else { 1.0 };
-        let (mut open, mut faster) = (1.0, 1.0);
+        let (mut all, mut open, mut faster) = (1.0, None, None);
         match self.shape {
-            Shape::Filter => open = 300.0 * 4.0_f64.powf(0.5 - 0.5 * (TAU * 0.25 * now.track).cos()),
-            Shape::Vibrato => faster = 2.0_f64.powf(35.0 / 1200.0 * (TAU * 5.5 * now.track).sin()),
-            _ => {}
+            Shape::Steady => {}
+            Shape::Filter { every, low, octaves } => {
+                open = Some(low * 2.0_f64.powf(octaves * (0.5 - 0.5 * (TAU * now.track / every).cos())));
+            }
+            Shape::Vibrato { hz, cents } => {
+                faster = Some(2.0_f64.powf(cents / 1200.0 * (TAU * hz * now.track).sin()));
+            }
+            Shape::Ducked(groove) => all = 1.0 - 0.9 * groove.pushed(now.track),
         }
         let mut sum = [0.0; 2];
         for (i, partial) in self.partials.iter_mut().enumerate() {
@@ -468,24 +490,63 @@ impl Part for Held {
                 let own = now.taste.turn + now.taste.apart * (0.618 * (i + 1) as f64).fract();
                 (turn(hz * now.sound + own), turn(hz * now.step))
             });
-            let volume = match self.shape {
-                Shape::Filter => all * partial.level / (1.0 + (hz / open).powi(4)).sqrt(),
-                _ => all * partial.level,
-            };
+            let volume = all * partial.level / open.map_or(1.0, |open| (1.0 + (hz / open).powi(4)).sqrt());
             for (sum, side) in sum.iter_mut().zip(partial.sides) {
                 *sum += volume * wave.mul(side).im;
             }
-            let step = if self.shape == Shape::Vibrato { turn(hz * now.step * faster) } else { *step };
+            let step = faster.map_or(*step, |faster| turn(hz * now.step * faster));
             *wave = wave.mul(step);
         }
         sum
     }
 }
 
-/// How far the kick pushes the others down at this moment of the track: 0 not at all, 1 as far as it can.
-fn pushed(track: f64) -> f64 {
-    let since_kick = (track - FIRST).rem_euclid(BEAT);
-    smooth(since_kick / 0.003) * (1.0 - smooth(since_kick / 0.25))
+/// When the kicks of a track come.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Groove {
+    /// The first one, in seconds.
+    pub first: f64,
+    /// Seconds from one beat to the next.
+    pub beat: f64,
+    /// After this many beats, the kicks come again in the same way.
+    bar: f64,
+    /// The kicks of one bar, in beats after its start. The first one is 0.
+    kicks: &'static [f64],
+}
+
+impl Groove {
+    const PLAIN: Self = Self { first: FIRST, beat: BEAT, bar: 1.0, kicks: &[0.0] };
+
+    /// Seconds since the last kick at this moment of the track.
+    fn since_kick(self, track: f64) -> f64 {
+        let place = ((track - self.first) / self.beat).rem_euclid(self.bar);
+        let last = self.kicks.iter().rev().find(|&&kick| kick <= place).copied().unwrap_or(0.0);
+        (place - last) * self.beat
+    }
+
+    /// How far the kick pushes the others down: 0 not at all, 1 as far as it can.
+    fn pushed(self, track: f64) -> f64 {
+        let since_kick = self.since_kick(track);
+        smooth(since_kick / 0.003) * (1.0 - smooth(since_kick / 0.25))
+    }
+
+    /// The shortest time from one kick to the next, in seconds.
+    fn room(self) -> f64 {
+        let next = self.kicks.iter().skip(1).copied().chain([self.bar]);
+        self.kicks.iter().zip(next).map(|(kick, next)| next - kick).fold(f64::INFINITY, f64::min) * self.beat
+    }
+
+    /// Something that starts `at` beats after the start of a bar, again after each `bar` beats.
+    fn clock(self, at: f64, bar: f64) -> Clock {
+        Clock::new(self.first + at * self.beat, bar * self.beat)
+    }
+
+    /// The places of the kicks in the first `frames` frames.
+    pub fn starts(self, rate: u32, frames: usize) -> Vec<f64> {
+        let place = move |kick: f64| (self.first + kick * self.beat) * f64::from(rate);
+        let bars = (0..).flat_map(|bar| self.kicks.iter().map(move |kick| f64::from(bar) * self.bar + kick));
+        bars.map(place).take_while(|&place| place < frames as f64).collect()
+    }
 }
 
 fn held(common: f64, partials: &[(f64, f64)], level: f64) -> Box<dyn Part> {
@@ -610,14 +671,35 @@ struct Notes {
     overtones: Vec<f64>,
     /// How far right is turned from left.
     wide: f64,
-    /// How much the pitch trembles and slides up at the start, in hundredths of a semitone.
-    tremble: f64,
+    /// How often a second the pitch trembles, and how far, in hundredths of a semitone.
+    tremble: (f64, f64),
+    /// How far the pitch slides up at the start.
     slide: f64,
     /// How much the kick pushes it down: 0 not at all, 1 to silence.
     duck: f64,
+    groove: Groove,
     level: f64,
     /// Seconds of sound since the start, stretched where the pitch is higher.
     turns: f64,
+}
+
+impl Notes {
+    fn new(clock: Clock, groove: Groove) -> Self {
+        Self {
+            clock,
+            length: 0.0,
+            edge: 0.0,
+            hz: Vec::new(),
+            overtones: Vec::new(),
+            wide: 0.0,
+            tremble: (0.0, 0.0),
+            slide: 0.0,
+            duck: 0.0,
+            groove,
+            level: 0.0,
+            turns: 0.0,
+        }
+    }
 }
 
 /// A smooth way from 0 to 1.
@@ -629,7 +711,8 @@ impl Part for Notes {
     fn next(&mut self, now: &Now) -> [f64; 2] {
         let new = self.clock.next(now);
         let t = self.clock.track;
-        let cents = self.tremble * (TAU * 5.5 * t).sin() * smooth(t / 0.3) - self.slide * (1.0 - smooth(t / 0.12));
+        let (often, far) = self.tremble;
+        let cents = far * (TAU * often * t).sin() * smooth(t / 0.3) - self.slide * (1.0 - smooth(t / 0.12));
         let faster = 2.0_f64.powf(cents / 1200.0);
         self.turns = if new { self.clock.sound * faster } else { self.turns + now.step * faster };
         if self.clock.count < 0 || t >= self.length {
@@ -638,7 +721,7 @@ impl Part for Notes {
         let volume = self.level
             * smooth(t / self.edge)
             * smooth((self.length - t) / self.edge)
-            * (1.0 - self.duck * pushed(now.track));
+            * (1.0 - self.duck * self.groove.pushed(now.track));
         let mut sum = [0.0; 2];
         for hz in &self.hz[self.clock.count as usize % self.hz.len()] {
             for (i, overtone) in self.overtones.iter().enumerate() {
@@ -682,6 +765,13 @@ struct Hiss {
     cut: bool,
 }
 
+impl Hiss {
+    /// `seed` has 40 bits at most.
+    fn new(seed: u64, shared: f64, level: f64, cut: bool) -> Self {
+        Self { count: seed, shared, level, low: [0.0; 2], cut }
+    }
+}
+
 /// A number between -1 and 1 that depends only on `n`.
 fn scatter(n: u64) -> f64 {
     let mut z = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -692,8 +782,9 @@ fn scatter(n: u64) -> f64 {
 
 impl Part for Hiss {
     fn next(&mut self, now: &Now) -> [f64; 2] {
-        let both = scatter(3 * self.count + 1);
-        let mut sides = [scatter(3 * self.count + 2), scatter(3 * self.count + 3)];
+        let count = 3 * (self.count + (now.taste.noise << 42));
+        let both = scatter(count + 1);
+        let mut sides = [scatter(count + 2), scatter(count + 3)];
         self.count += 1;
         for (side, low) in sides.iter_mut().zip(&mut self.low) {
             *side = self.level * (self.shared.sqrt() * both + (1.0 - self.shared).sqrt() * *side);
@@ -708,8 +799,7 @@ impl Part for Hiss {
 
 impl Piece {
     fn parts(self) -> Vec<Box<dyn Part>> {
-        let hiss =
-            |shared, level, cut| -> Box<dyn Part> { Box::new(Hiss { count: 0, shared, level, low: [0.0; 2], cut }) };
+        let hiss = |shared, level, cut| -> Box<dyn Part> { Box::new(Hiss::new(0, shared, level, cut)) };
         let voice = |level, duck| -> Box<dyn Part> {
             // The overtones are loud where a sung "ah" has them: around 700, 1200 and 2600 Hz.
             let sung = |hz: f64| {
@@ -720,17 +810,15 @@ impl Piece {
                     + 0.05
             };
             Box::new(Notes {
-                clock: Clock::new(FIRST + 0.5 * BEAT, 4.0 * BEAT),
                 length: 3.2 * BEAT,
                 edge: 0.05,
                 hz: vec![vec![220.0], vec![261.6]],
                 overtones: (1..=14).map(|i| sung(230.0 * f64::from(i))).collect(),
-                wide: 0.0,
-                tremble: 35.0,
+                tremble: (5.5, 35.0),
                 slide: 200.0,
                 duck,
                 level,
-                turns: 0.0,
+                ..Notes::new(Clock::new(FIRST + 0.5 * BEAT, 4.0 * BEAT), Groove::PLAIN)
             })
         };
         match self {
@@ -756,38 +844,31 @@ impl Piece {
             Self::Mix => vec![
                 Kicks::boxed(0.5),
                 Box::new(Notes {
-                    clock: Clock::new(FIRST + 0.5 * BEAT, 0.5 * BEAT),
                     length: 0.45 * BEAT,
                     edge: 0.006,
                     hz: vec![vec![55.0], vec![55.0], vec![65.4], vec![49.0]],
                     overtones: vec![1.0, 0.6, 0.45, 0.3, 0.2, 0.12, 0.08, 0.05],
-                    wide: 0.0,
-                    tremble: 0.0,
-                    slide: 0.0,
                     duck: 0.9,
                     level: 0.12,
-                    turns: 0.0,
+                    ..Notes::new(Clock::new(FIRST + 0.5 * BEAT, 0.5 * BEAT), Groove::PLAIN)
                 }),
                 Box::new(Notes {
-                    clock: Clock::new(FIRST, 4.0 * BEAT),
                     length: 4.0 * BEAT,
                     edge: 0.02,
                     hz: vec![vec![220.0, 329.6, 523.3], vec![174.6, 261.6, 440.0]],
                     overtones: vec![1.0, 0.0, 0.25],
                     wide: 0.12,
-                    tremble: 0.0,
-                    slide: 0.0,
                     duck: 0.8,
                     level: 0.045,
-                    turns: 0.0,
+                    ..Notes::new(Clock::new(FIRST, 4.0 * BEAT), Groove::PLAIN)
                 }),
                 Box::new(Hats(Clock::new(FIRST + 0.5 * BEAT, BEAT))),
                 voice(0.07, 0.3),
             ],
             Self::Low => {
                 let notes = [(53.0, 61.0), (89.0, 103.0), (137.0, 149.0), (181.0, 193.0)];
-                let left = notes.iter().map(|&(hz, _)| (hz, [0.24, 0.0]));
-                let right = notes.iter().map(|&(_, hz)| (hz, [0.0, 0.24]));
+                let left = notes.iter().map(|&(hz, _)| (hz, [0.24, 0.0], 0.0));
+                let right = notes.iter().map(|&(_, hz)| (hz, [0.0, 0.24], 0.0));
                 vec![Box::new(Sides(left.chain(right).collect()))]
             }
             Self::NoisyMix => {
@@ -797,7 +878,7 @@ impl Piece {
             }
             Self::FilterBass => {
                 let saw: Vec<f64> = (1..=24).map(|i| 1.0 / f64::from(i)).collect();
-                vec![shaped(&[(55.0, 0.3)], &saw, Shape::Filter)]
+                vec![shaped(&[(55.0, 0.3)], &saw, Shape::Filter { every: 4.0, low: 300.0, octaves: 2.0 })]
             }
             Self::BassAndChord(quieter) => {
                 let level = 0.4 * 10.0_f64.powf(quieter / 20.0);
@@ -811,16 +892,66 @@ impl Piece {
                 let notes = [(46.2, 0.25), (185.0, 0.12), (622.3, 0.1), (2093.0, 0.05)];
                 vec![shaped(&notes, &[1.0], Shape::Steady)]
             }
-            Self::Vibrato => vec![shaped(&[(220.0, 0.3)], &[1.0, 0.5, 0.3, 0.2, 0.1], Shape::Vibrato)],
+            Self::Vibrato => {
+                vec![shaped(&[(220.0, 0.3)], &[1.0, 0.5, 0.3, 0.2, 0.1], Shape::Vibrato { hz: 5.5, cents: 35.0 })]
+            }
             Self::Pad => {
                 // They beat 2, 2.5 and 3 times a second.
                 let voices = [(330.0, 0.1), (332.0, 0.06), (495.0, 0.1), (497.5, 0.06), (742.5, 0.1), (745.5, 0.06)];
                 vec![shaped(&voices, &[1.0], Shape::Steady)]
             }
             Self::BassUnderKick => {
-                vec![Kicks::boxed(0.6), shaped(&[(55.0, 0.25)], &[1.0, 0.5, 0.3, 0.2, 0.1], Shape::Ducked)]
+                vec![
+                    Kicks::boxed(0.6),
+                    shaped(&[(55.0, 0.25)], &[1.0, 0.5, 0.3, 0.2, 0.1], Shape::Ducked(Groove::PLAIN)),
+                ]
             }
+            Self::UnderKick => {
+                let notes: Vec<_> = self.followed().into_iter().zip([0.15, 0.12, 0.1]).collect();
+                vec![Kicks::boxed(0.6), shaped(&notes, &[1.0], Shape::Steady)]
+            }
+            Self::ThroughKicks => {
+                vec![Kicks::boxed(0.6), shaped(&[(self.followed()[0], 0.22)], &[1.0, 0.4, 0.25, 0.1], Shape::Steady)]
+            }
+            Self::Stabs => {
+                let (first, every, length) = self.stabs();
+                vec![Box::new(Notes {
+                    length,
+                    edge: 0.003,
+                    hz: vec![vec![220.0, 277.2, 329.6]],
+                    overtones: vec![1.0, 0.4, 0.2],
+                    level: 0.1,
+                    ..Notes::new(Clock::new(first, every), Groove::PLAIN)
+                })]
+            }
+            Self::Exam(sound) => sound.parts(),
         }
+    }
+
+    /// When the kicks come, for a piece that has them.
+    pub fn groove(self) -> Groove {
+        if let Self::Exam(sound) = self { sound.groove() } else { Groove::PLAIN }
+    }
+
+    /// The notes to follow in [`Piece::UnderKick`], and the one in [`Piece::ThroughKicks`].
+    pub fn followed(self) -> Vec<f64> {
+        match self {
+            Self::Exam(sound) => sound.followed(),
+            Self::ThroughKicks => vec![49.0],
+            _ => vec![554.4, 830.6, 1244.5],
+        }
+    }
+
+    /// When the kick is over, in seconds of the track after its start, also when it keeps its length while the tempo goes
+    /// up.
+    fn kick_over(self) -> f64 {
+        if let Self::Exam(sound) = self { sound.kick_over() } else { 0.235 }
+    }
+
+    /// The first chord of [`Piece::Stabs`], the time from one to the next, and how long each lasts, in seconds of the
+    /// track.
+    fn stabs(self) -> (f64, f64, f64) {
+        if let Self::Exam(sound) = self { sound.stabs() } else { (FIRST, BEAT, 0.4 * BEAT) }
     }
 
     /// The sound as a perfect key lock gives it on this ride. In a loop, it jumps back without a blend.
@@ -855,25 +986,25 @@ impl Piece {
     }
 }
 
-/// Held notes with a level for each side.
-struct Sides(Vec<(f64, [f64; 2])>);
+/// Held notes with a level for each side, and how far right is turned from left.
+struct Sides(Vec<(f64, [f64; 2], f64)>);
+
+impl Sides {
+    fn turned(partials: Vec<(f64, [f64; 2], f64)>) -> Self {
+        Self(partials)
+    }
+}
 
 impl Part for Sides {
     fn next(&mut self, now: &Now) -> [f64; 2] {
         let mut sum = [0.0; 2];
-        for (i, &(hz, levels)) in self.0.iter().enumerate() {
-            let wave = (TAU * (hz * now.sound + 0.23 * i as f64 + now.taste.turn)).sin();
-            sum[0] += levels[0] * wave;
-            sum[1] += levels[1] * wave;
+        for (i, &(hz, levels, wide)) in self.0.iter().enumerate() {
+            let turns = hz * now.sound + 0.23 * i as f64 + now.taste.turn;
+            sum[0] += levels[0] * (TAU * turns).sin();
+            sum[1] += levels[1] * (TAU * (turns + wide)).sin();
         }
         sum
     }
-}
-
-/// The places of the kicks in the first `frames` frames of [`Piece::Kicks`] and of every piece that has them.
-pub fn beats(rate: u32, frames: usize) -> Vec<f64> {
-    let rate = f64::from(rate);
-    (0..).map(|i| (FIRST + f64::from(i) * BEAT) * rate).take_while(|&place| place < frames as f64).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1210,15 +1341,18 @@ impl Model {
     pub fn new(piece: Piece, rate: u32, ride: &Ride, frames: usize) -> Self {
         let tastes = [
             Taste::default(),
-            Taste { whole_drums: true, turn: 0.31, apart: 1.0 },
-            Taste { whole_drums: false, turn: 0.77, apart: 2.7 },
+            Taste { whole_drums: true, turn: 0.31, apart: 1.0, noise: 1 },
+            Taste { whole_drums: false, turn: 0.77, apart: 2.7, noise: 2 },
         ];
         let sounds = tastes.map(|taste| piece.direct(rate, ride, frames, None, taste));
-        let kicks = piece == Piece::BassUnderKick;
-        // The kick lasts 0.2 s, and up to 0.235 s in the track when it gets longer or shorter. After that the bass is
-        // alone until the next kick.
-        let (from, to) = (0.235, BEAT - 0.010);
-        let since_kick = |n: i64| (ride.place(n) / f64::from(rate) - FIRST).rem_euclid(BEAT);
+        let (kicks, beats) = match piece {
+            Piece::Exam(sound) => (sound.has_side_chain(), sound.beats_by_itself()),
+            _ => (piece == Piece::BassUnderKick, piece == Piece::Pad),
+        };
+        // After the kick the bass is alone until the next one.
+        let groove = piece.groove();
+        let (from, to) = (piece.kick_over(), groove.beat - 0.010);
+        let since_kick = |n: i64| groove.since_kick(ride.place(n) / f64::from(rate));
         let gate =
             (0..frames as i64)
                 .map(|n| {
@@ -1233,7 +1367,7 @@ impl Model {
             rate,
             levels: Vec::new(),
             clean: Vec::new(),
-            beats: piece == Piece::Pad,
+            beats,
             own_moves: 0.0,
             lines: Vec::new(),
             rough: Vec::new(),
@@ -1266,7 +1400,8 @@ impl Model {
             };
             let most = |old: &mut Vec<f64>, now: Vec<f64>| {
                 old.resize(now.len(), 0.0);
-                old.iter_mut().zip(now).for_each(|(old, now)| *old = old.max(now));
+                // A kick and a bass on the same frequency add up in many ways, so there each version adds some room.
+                old.iter_mut().zip(now).for_each(|(old, now)| *old = if kicks { *old + now } else { old.max(now) });
             };
             let cells = |bins: &[f64], per: f64| -> Vec<f64> {
                 let mut cells = vec![0.0_f64; (bins.len() as f64 * per) as usize + 1];
@@ -1433,6 +1568,122 @@ fn spectrum_lines(sound: &[Frame], rate: u32) -> (Vec<f64>, f64) {
     let [left, right] = &spectrum.sides;
     let powers = left.iter().zip(right).map(|(l, r)| l.norm_sq() + r.norm_sq()).collect();
     (powers, spectrum.rate / spectrum.size as f64)
+}
+
+/// What became of notes that are held while kicks come.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Followed {
+    /// How far the level of one note moves on one side, from the quietest to the loudest moment, in dB.
+    pub moves: f64,
+    /// For [`under_kicks`]: how far left and right are turned against each other, compared with the original, in degrees.
+    /// For [`through_kicks`]: how far a kick turns the note itself.
+    pub turns: f64,
+}
+
+/// One note on each side over `window` frames from `first` on, without the wave itself: its size is the level.
+fn one_note(sound: &[Frame], rate: u32, hz: f64, first: usize, window: usize) -> [Complex; 2] {
+    let mut sum = [Complex::default(); 2];
+    let step = turn(-hz / f64::from(rate));
+    // The turn is counted from the first frame of the sound, so a note that just goes on always gives the same number.
+    let mut wave = turn(-(hz / f64::from(rate) * first as f64).fract());
+    for (i, frame) in sound[first..first + window].iter().enumerate() {
+        let weight = (0.5 - 0.5 * (TAU * (i as f64 + 0.5) / window as f64).cos()) * 2.0 / window as f64;
+        for (sum, side) in sum.iter_mut().zip(frame) {
+            *sum = sum.add(Complex::new(weight * f64::from(*side) * wave.re, weight * f64::from(*side) * wave.im));
+        }
+        wave = wave.mul(step);
+    }
+    sum
+}
+
+/// The turn from `b` to `a`.
+fn between(a: Complex, b: Complex) -> Complex {
+    a.mul(Complex::new(b.re, -b.im))
+}
+
+fn degrees(a: Complex) -> f64 {
+    a.im.atan2(a.re).to_degrees()
+}
+
+/// Listens to [`Piece::UnderKick`]: do its notes go on as they are while a kick sounds? Each is followed in pieces of 30
+/// ms. A note that stops, dips, gets another colour or moves to one side at a kick is caught.
+pub fn under_kicks(sound: &[Frame], wanted: &[Frame], rate: u32, notes: &[f64]) -> Followed {
+    let (window, every) = (rate as usize * 30 / 1000, rate as usize / 400);
+    let mut worst = Followed { moves: 0.0, turns: 0.0 };
+    for &hz in notes {
+        let mut ranges = [(f64::MAX, f64::MIN); 2];
+        for first in (0..sound.len().min(wanted.len()) - window).step_by(every) {
+            let [now, wanted] = [sound, wanted].map(|sound| one_note(sound, rate, hz, first, window));
+            let off = [0, 1].map(|side| db(now[side].norm_sq()) - db(wanted[side].norm_sq()));
+            for (range, off) in ranges.iter_mut().zip(off) {
+                *range = (range.0.min(off), range.1.max(off));
+            }
+            // What is almost gone has no side any more, and its level says enough.
+            if off.iter().all(|off| *off > -12.0) {
+                let apart = between(between(now[1], now[0]), between(wanted[1], wanted[0]));
+                worst.turns = worst.turns.max(degrees(apart).abs());
+            }
+        }
+        worst.moves = ranges.iter().map(|(low, high)| high - low).fold(worst.moves, f64::max);
+    }
+    worst
+}
+
+/// Listens to [`Piece::ThroughKicks`]: is the bass after each kick still the same wave as before it? The kick hides the
+/// bass itself, so it is compared in the middle of each piece between two kicks. A note that starts anew at each kick is
+/// caught.
+pub fn through_kicks(sound: &[Frame], wanted: &[Frame], rate: u32, piece: Piece, ride: &Ride) -> Followed {
+    let window = rate as usize * 120 / 1000;
+    let groove = piece.groove();
+    let frames = sound.len().min(wanted.len());
+    let middle = 0.5 * (piece.kick_over() + groove.beat) * f64::from(rate);
+    let starts = groove.starts(rate, 2 * frames).into_iter();
+    let gaps: Vec<usize> = starts
+        .filter_map(|kick| ride.when(kick + middle, frames))
+        .filter_map(|n| (n as usize).checked_sub(window / 2))
+        .filter(|first| first + window <= frames)
+        .collect();
+    let mut worst = Followed { moves: 0.0, turns: 0.0 };
+    for hz in piece.followed().into_iter().flat_map(|hz| [hz, 2.0 * hz]) {
+        let notes: Vec<_> =
+            gaps.iter().map(|&first| [sound, wanted].map(|sound| one_note(sound, rate, hz, first, window))).collect();
+        for side in 0..2 {
+            let off = notes.iter().map(|[now, wanted]| db(now[side].norm_sq()) - db(wanted[side].norm_sq()));
+            let (low, high) = off.fold((f64::MAX, f64::MIN), |(low, high), off| (low.min(off), high.max(off)));
+            worst.moves = worst.moves.max(high - low);
+            for pair in notes.windows(2) {
+                let [now, wanted] = [0, 1].map(|which| between(pair[1][which][side], pair[0][which][side]));
+                worst.turns = worst.turns.max(degrees(between(now, wanted)).abs());
+            }
+        }
+    }
+    worst
+}
+
+/// Listens to [`Piece::Stabs`]: what is heard from 4 to 30 ms before each chord, and from 10 to 50 ms after it, in dB
+/// against the chord. The original has silence there.
+pub fn beside_stabs(sound: &[Frame], rate: u32, piece: Piece, ride: &Ride) -> [f64; 2] {
+    let (first, every, length) = piece.stabs();
+    let ms = f64::from(rate) / 1000.0;
+    let loud = |from: f64, to: f64| {
+        let part = &sound[from as usize..to as usize];
+        power(part, 0) + power(part, 1)
+    };
+    let mut worst = [f64::MIN; 2];
+    for i in 0.. {
+        let place = |seconds: f64| ride.when(seconds * f64::from(rate), sound.len());
+        let start = first + f64::from(i) * every;
+        let (Some(start), Some(stop)) = (place(start), place(start + length)) else { break };
+        if stop + 50.0 * ms >= sound.len() as f64 {
+            break;
+        }
+        let chord = loud(start + 10.0 * ms, stop - 5.0 * ms);
+        let beside = [loud(start - 30.0 * ms, start - 4.0 * ms), loud(stop + 10.0 * ms, stop + 50.0 * ms)];
+        for (worst, beside) in worst.iter_mut().zip(beside) {
+            *worst = worst.max(db(beside / chord));
+        }
+    }
+    worst
 }
 
 /// The largest difference in level between a held sound and the material at the same place, in dB. For loops, where the
@@ -1734,7 +1985,12 @@ mod tests {
         let material = piece.material(RATE, (frames as f64 * 1.2) as usize + 9000);
         let sound = play(machine, &material, &ride, frames);
         let wanted = piece.direct(RATE, &ride, frames, None, Taste::default());
-        let at = beats(RATE, material.len()).into_iter().filter_map(|b| ride.when(b, frames - 24_000)).collect();
+        let at = piece
+            .groove()
+            .starts(RATE, material.len())
+            .into_iter()
+            .filter_map(|b| ride.when(b, frames - 24_000))
+            .collect();
         (sound, wanted, at)
     }
 

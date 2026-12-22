@@ -3,8 +3,8 @@
 //! size, and accept the sound without it.
 
 use deck_bench::measure::stretch::{
-    Hit, Model, Piece, Ride, Taste, Windows, beats, distance, hits, hollow, leak, louder, louder_band, louder_highs,
-    loudness, play, rest, sides_apart, without_key_lock,
+    Hit, Model, Piece, Ride, Taste, Windows, distance, hits, hollow, leak, louder, louder_band, louder_highs, loudness,
+    play, rest, sides_apart, without_key_lock,
 };
 use deck_bench::measure::{cents, click, noise, pitch};
 use deck_core::Frame;
@@ -12,7 +12,7 @@ use std::f64::consts::TAU;
 
 const RATES: [u32; 2] = [44_100, 48_000];
 /// Different from the reference in ways that nobody hears.
-const OTHER: Taste = Taste { whole_drums: true, turn: 0.15, apart: 1.7 };
+const OTHER: Taste = Taste { whole_drums: true, turn: 0.15, apart: 1.7, noise: 3 };
 
 struct Case {
     rate: u32,
@@ -50,7 +50,12 @@ impl Case {
 
     fn at(&self) -> Vec<f64> {
         let last = self.frames - self.rate as usize / 2;
-        beats(self.rate, 2 * self.frames).into_iter().filter_map(|beat| self.ride.when(beat, last)).collect()
+        Piece::Kicks
+            .groove()
+            .starts(self.rate, 2 * self.frames)
+            .into_iter()
+            .filter_map(|beat| self.ride.when(beat, last))
+            .collect()
     }
 
     fn hits(&self, sound: &[Frame], piece: Piece) -> Vec<Hit> {
@@ -245,8 +250,10 @@ fn held_sounds(case: &Case, pieces: &[Piece]) {
         // may do: two notes at -26 dB beside each note, and a roughness of -20 dB. Notes that are far from each other or
         // that beat fast by themselves give a bit more or less.
         let fast = model.compare(&moving(&sound, |t| 1.0 + 0.1 * (TAU * 187.5 * t).sin(), case.rate));
-        assert!(fast.added > -31.0 && fast.added < -22.0, "{}", why(fast));
-        assert!(fast.rough > -30.0 && fast.rough < -12.0, "{}", why(fast));
+        // Between kicks the model leaves more room for what a perfect sound may have, and that hides a part of the fault.
+        let hidden = if piece == Piece::BassUnderKick { 6.0 } else { 0.0 };
+        assert!(fast.added > -31.0 - hidden && fast.added < -22.0, "{}", why(fast));
+        assert!(fast.rough > -30.0 - hidden && fast.rough < -12.0, "{}", why(fast));
 
         // Plain windows put wrong notes beside the right ones. Where only one wrong note is left in the place of each
         // right one, the sound is out of tune and not rough.

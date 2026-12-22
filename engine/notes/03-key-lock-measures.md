@@ -2,11 +2,15 @@
 
 This note says what each line of `stretch_lab` means for the ear, and how far to trust it. Run it in `engine/`:
 
-`cargo run --release -p deck-bench --example stretch_lab` (add `--fast`, `--all`, `--hour`, `--only NAME` or `--clips FOLDER`)
+`cargo run --release -p deck-bench --example stretch_lab` (add `--exam SEED`, `--fast`, `--all`, `--hour`, `--only NAME` or `--clips FOLDER`)
 
 ## The idea
 
 Every test sound is a formula, so we can write it **directly at the new tempo**: the notes keep their pitch, and beats, fades and vibrato follow the tempo. That is what a perfect key lock gives, and each candidate is compared with it. Three more columns show what the numbers mean: `simple` (plain windows that overlap), `no key lock` (a record) and `perfect` (written directly, but with notes turned and drums that keep their length, which nobody hears).
+
+## The exam
+
+`--exam SEED` uses the same measures and limits on other sounds: other notes, keys, bass lines, kicks, drum patterns, voices, tempos and loops. The whole number after it chooses all of them, so a seed that nobody has used gives sounds that nobody has heard. With `--only NAME` it takes about a minute. A mix may keep the length of its drums or not, and the nearer one counts. The scores of two seeds differ a bit, so compare candidates on the same seed. An exam score is not on the same scale as the fixed set.
 
 ## The lines
 
@@ -20,6 +24,9 @@ Every test sound is a formula, so we can write it **directly at the new tempo**:
 | held sounds: level moves by | Slow wobble, in each critical band by itself. The ear is most sensitive to about 4 movements a second | [4] |
 | held sounds: added between notes | Wrong notes and buzz: what lies further than 4 Hz from where a perfect sound has something | |
 | held sounds: roughness | Gurgle: a level that goes up and down 15 to 300 times a second, as a fault that comes back with every grain does. -20 dB is a tenth of the level each way. The ear hears it most at about 70 a second. Left out without key lock: there the notes themselves beat at another speed | [4] |
+| notes under a kick | A held note that stops, dips, gets another colour or moves to one side while a kick sounds. Each of three notes is followed on each side, 30 ms at a time | |
+| bass through kicks | A bass that starts anew at each kick. Its level and its wave are compared before and after the kick | |
+| short chords | What is heard before a chord starts and after it stops. The ear forgives more after a sound than before it | [3] |
 | distance to perfect | How different the music sounds: the difference in level in each critical band and each 3 ms, on average. Loud parts count more, and what a louder neighbour hides counts little | [5], idea from [6] |
 | mono sum louder by | A wide sound gets hollow on one speaker, when the two sides are turned differently | [2] |
 | noise and full mix: louder by | Grains with unrelated phases don't add up fully, so noise gets quieter than notes. "Highs" is above 3 kHz, where hats and noise are | |
@@ -41,8 +48,7 @@ Every test sound is a formula, so we can write it **directly at the new tempo**:
 - **Most:** where kicks land, missing kicks, pitch, level, memory. The tests put a known fault in a perfect sound, and the measure gives back its size.
 - **Least: the distance to perfect.** One number stands for everything that music can do. It doesn't know that a small fault at the wrong moment can be worse than a larger steady one. Even a network trained on thousands of people's answers agrees with them only in part (correlation 0.87, [6]). Differences below 0.3 dB mean nothing.
 - **"What differs from the track" at 0%** is not a fault by itself: a machine may turn notes at normal speed without anybody hearing it. The distance beside it says what is heard.
-- **Not measured:** real voices, reverb, live drums, and a kick that is hidden under a loud bass. For those, use `--clips`: it also takes the tracks in `DECK_TRACKS`.
-- When the first two are close, the blind test decides.
+- **Not measured:** real voices, reverb, live drums, and a kick that is hidden under a loud bass. For those, use `--clips`: it also takes the tracks in `DECK_TRACKS`. When the first two are close, the blind test decides.
 
 ## Sources
 

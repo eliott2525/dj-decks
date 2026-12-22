@@ -7,6 +7,7 @@
 //! - `--only NAME`: one candidate (`own`, `bungee`, `signalsmith`), next to the reference sounds;
 //! - `--all`: every single number too, with its tempo and rate;
 //! - `--hour`: also plays an hour, to see whether the kicks are still in place at its end;
+//! - `--exam SEED`: the same measures and the same score, on other sounds and tempos that this whole number chooses;
 //! - `--clips FOLDER`: writes sounds for a blind test instead of measuring.
 //!
 //! What each line means for the ear: `engine/notes/03-key-lock-measures.md`.
@@ -74,20 +75,32 @@ fn main() -> ExitCode {
         match argument.as_str() {
             "--fast" => options.fast = true,
             "--hour" => options.hour = true,
+            "--exam" => {
+                let Some(seed) = arguments.next().and_then(|seed| seed.parse().ok()) else {
+                    eprintln!("--exam needs a whole number after it");
+                    return ExitCode::FAILURE;
+                };
+                options.exam = Some(seed);
+            }
             "--all" => all = true,
             "--only" => only = arguments.next(),
             "--clips" => folder = arguments.next().map(PathBuf::from),
             other => {
-                eprintln!("unknown option {other}. Try --fast, --hour, --all, --only NAME or --clips FOLDER");
+                eprintln!(
+                    "unknown option {other}. Try --fast, --exam SEED, --hour, --all, --only NAME or --clips FOLDER"
+                );
                 return ExitCode::FAILURE;
             }
         }
     }
     // A panic is reported in the table, so its own message would only be in the way.
     std::panic::set_hook(Box::new(|_| {}));
+    let short = options.exam.is_some() && PLAYERS.iter().any(|p| p.candidate && only.as_deref() == Some(p.name));
     let players: Vec<Player> = PLAYERS
         .into_iter()
         .filter(|p| !p.candidate || only.as_deref().is_none_or(|only| only == p.name))
+        // An exam of one candidate must be short, and `perfect` is enough to see that it is fair.
+        .filter(|p| !short || p.candidate || matches!(p.way, Way::Perfect))
         .filter(written)
         .collect();
 
