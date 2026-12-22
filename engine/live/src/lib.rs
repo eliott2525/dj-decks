@@ -14,6 +14,7 @@
 mod clock;
 mod delay;
 mod holes;
+mod moments;
 mod shared;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ mod tests;
 use crate::clock::ClockModel;
 use crate::delay::DelayTracker;
 use crate::holes::Holes;
+use crate::moments::Moments;
 use crate::shared::{BlockEntry, HISTORY_RING_CAP, HistoryRing, LatestData, LatestSlot, WheelSlot};
 use deck_core::{
     Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, Loaded, Nudge, Press, Stamped, State, Status, Wheel, frames_in,
@@ -77,8 +79,12 @@ pub struct LateEvent {
 /// How far back `Remote` keeps block history, in nanoseconds (covers cards with up to 0.5 s delay with margin).
 const REMOTE_HISTORY_NS: u64 = 1_000_000_000;
 
+/// A block is cut at most at this many moments, so its work stays small. More presses than that in one block only make the
+/// screen less exact, until the next block.
+const CUTS: usize = 8;
+
 /// No track moves faster than this by playing, in track frames per second: 192 kHz at twice the normal speed. What goes
-/// further inside one block has jumped (rule 72).
+/// further inside one piece of a block has jumped without a press of its own at that frame.
 const FASTEST: f64 = 400_000.0;
 
 /// Upper bound on blocks kept in `Remote`'s local history (protects against pathological 1-frame blocks).
@@ -228,6 +234,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         active_hand_at: 0,
         last_hand_touch: 0,
         last_hand_on: false,
+        moments: Moments::new(),
         holes: Holes::new(rate),
         late_blocks: 0,
         last_block_late: false,
@@ -274,6 +281,7 @@ pub struct Player<D> {
     last_hand_touch: u64,
     /// Whether `last_hand_touch` is still held on (false after release or track change).
     last_hand_on: bool,
+    moments: Moments,
     holes: Holes,
     late_blocks: u64,
     last_block_late: bool,
@@ -327,8 +335,9 @@ pub struct Report {
 }
 
 /// What the owner hears, for the screen only: the deck itself knows the exact place for each press. Exact while the track
-/// plays on or stands still. In a block in which a press takes effect, a start rises or the track ends, it can be off by
-/// that block and the 2 ms of a start, because the deck says where it stands once for each block.
+/// plays on or stands still, and at the output frame where a press or a release takes effect: a jump shows no place between
+/// the two. In a block in which a start rises, the track ends, or a way back had to wait for a blend, it can be off by that
+/// block and the 2 ms of a start, because the deck says where it stands once for each piece of a block.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Heard {
     pub state: State,
@@ -397,9 +406,7 @@ impl<D: Deck> Player<D> {
         );
 
         self.deliver_events(start, cur, step.hold_presses, status_before.hand);
-        self.deck.render(out);
-
-        let status_after = self.deck.status();
+        let status_after = self.render_pieces(out, status_before, step.leaves_start, step.leaves_end);
         if status_after.track != status_before.track && !status_after.hand && self.active_hand_at < status_after.frame {
             self.clear_active_hand();
         }
@@ -437,21 +444,69 @@ impl<D: Deck> Player<D> {
             });
         }
 
-        let looping = if status_before.looping == status_after.looping { status_before.looping } else { None };
-        let hand = status_before.hand && status_after.hand;
-        self.history_ring.push(BlockEntry {
-            leaves_start: step.leaves_start,
-            leaves_end: step.leaves_end,
-            start_state: status_before.state,
-            start_pos: status_before.position,
-            start_track: status_before.track,
-            end_state: status_after.state,
-            end_pos: status_after.position,
-            end_track: status_after.track,
-            looping,
-            hand,
-        });
         self.publish_latest(status_after);
+    }
+
+    /// Makes the block, and writes down for the screen where the deck was. The deck says where it stands only between two
+    /// calls, and it can jump at the frame of a press. So the block is cut there: one piece up to the press, then the
+    /// frame of the press alone, then the rest. The sound is the same, because it doesn't depend on the size of blocks.
+    fn render_pieces(&mut self, out: &mut [Frame], before: Status, leaves_start: Nanos, leaves_end: Nanos) -> Status {
+        let first = before.frame;
+        let len = out.len() as u64;
+        let end = first.saturating_add(len);
+        let span = leaves_end.saturating_sub(leaves_start);
+        let leaves = |frame: u64| {
+            let part = u128::from(span) * u128::from(frame.saturating_sub(first)) / u128::from(len.max(1));
+            leaves_start.saturating_add(u64::try_from(part).unwrap_or(span))
+        };
+
+        let mut rest = out;
+        let mut from = first;
+        let mut status = before;
+        for _ in 0..CUTS {
+            let Some(at) = self.moments.first_in(from, end) else {
+                break;
+            };
+            if at > from {
+                let (piece, after) = split(rest, at - from);
+                rest = after;
+                self.render_piece(piece, status, leaves(from), leaves(at));
+            }
+            let (one, after) = split(rest, 1);
+            rest = after;
+            self.deck.render(one);
+            status = self.deck.status();
+            // Both ends are the new place, so nothing before it is shown from this frame on.
+            self.remember(status, status, leaves(at), leaves(at + 1));
+            from = at + 1;
+        }
+        if !rest.is_empty() {
+            status = self.render_piece(rest, status, leaves(from), leaves_end);
+        }
+        self.moments.forget_before(end);
+        status
+    }
+
+    fn render_piece(&mut self, out: &mut [Frame], before: Status, leaves_start: Nanos, leaves_end: Nanos) -> Status {
+        self.deck.render(out);
+        let after = self.deck.status();
+        self.remember(before, after, leaves_start, leaves_end);
+        after
+    }
+
+    fn remember(&self, before: Status, after: Status, leaves_start: Nanos, leaves_end: Nanos) {
+        self.history_ring.push(BlockEntry {
+            leaves_start,
+            leaves_end,
+            start_state: before.state,
+            start_pos: before.position,
+            start_track: before.track,
+            end_state: after.state,
+            end_pos: after.position,
+            end_track: after.track,
+            looping: if before.looping == after.looping { before.looping } else { None },
+            hand: before.hand && after.hand,
+        });
     }
 
     /// The sound card changed, or its rate. Never called during a block. Presses the deck still holds take effect
@@ -460,6 +515,7 @@ impl<D: Deck> Player<D> {
         let status_before = self.deck.status();
         self.rate = rate.max(1);
         self.deck.set_rate(self.rate);
+        self.moments = Moments::new();
         let status_after = self.deck.status();
         if status_after.track != status_before.track || !status_after.hand {
             self.clear_active_hand();
@@ -761,6 +817,7 @@ impl<D: Deck> Player<D> {
         }
         self.last_stamped_at = Some(at);
         let effective = at.max(cur);
+        self.moments.add(effective);
         self.waiting_until_frame = Some(self.waiting_until_frame.map_or(effective, |prev| prev.max(effective)));
         self.waiting_until_time = Some(self.waiting_until_time.map_or(render_time, |prev| prev.max(render_time)));
     }
@@ -775,6 +832,9 @@ impl<D: Deck> Player<D> {
             Some(self.hand_waiting_until_frame.map_or(effective, |prev| prev.max(effective)));
         self.hand_waiting_until_time =
             Some(self.hand_waiting_until_time.map_or(render_time, |prev| prev.max(render_time)));
+        if !on || touch != self.last_hand_touch {
+            self.moments.add(effective);
+        }
         self.last_hand_touch = touch;
         self.last_hand_on = on;
         if on {
@@ -1022,8 +1082,7 @@ impl Remote {
             return Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track };
         }
 
-        // Advance smoothly inside the block when the same track kept moving forward. A beat jump or a return of slip isn't
-        // that: halfway there, nothing is heard.
+        // Advance smoothly inside the piece when the same track kept moving forward.
         let furthest = entry.start_pos + span as f64 * FASTEST / 1e9 + 1.0;
         if entry.end_track == entry.start_track && (entry.start_pos..=furthest).contains(&entry.end_pos) {
             let position = entry.start_pos + frac * (entry.end_pos - entry.start_pos);
@@ -1061,6 +1120,12 @@ impl Remote {
 
         Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
     }
+}
+
+/// The first `at` frames, and the rest. All of them when there are fewer.
+fn split(out: &mut [Frame], at: u64) -> (&mut [Frame], &mut [Frame]) {
+    let at = usize::try_from(at).unwrap_or(usize::MAX).min(out.len());
+    out.split_at_mut(at)
 }
 
 fn clamp_frame(raw: f64, min_frame: u64) -> u64 {

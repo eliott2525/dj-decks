@@ -2,7 +2,7 @@
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
 use crate::buttons::{Buttons, Key, TEMPO_STEP_BIG, TEMPO_STEP_SMALL, WheelMode, loop_out_or_exit};
-use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, TEMPO_MAX, Track};
+use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, State, Status, TEMPO_MAX, Track};
 use deck_decode::{Outcome, Problem};
 use deck_live::{LateEvent, LateKind, Nanos, Report};
 use std::path::{Path, PathBuf};
@@ -459,11 +459,17 @@ impl WheelDrag {
         self.active.is_some()
     }
 
+    /// The number of a new touch. Two fingers on a paused deck are a hand too and take theirs here, because a touch counts
+    /// only with a higher number than the one before it (rule 60).
+    pub fn next_touch(&mut self) -> u64 {
+        self.next_touch = self.next_touch.saturating_add(1);
+        self.next_touch
+    }
+
     /// Starts a new touch at horizontal coordinate `x`, locking `mode` and `waveform_width` for this touch so
     /// switching mode or resizing mid-drag cannot jump `gone`.
     pub fn start(&mut self, x: f64, waveform_width: f64, mode: WheelMode) -> HandSample {
-        self.next_touch = self.next_touch.saturating_add(1);
-        let touch = self.next_touch;
+        let touch = self.next_touch();
         let anchor_x = if x.is_finite() { x } else { 0.0 };
         let secs_per_point = mode.seconds_per_point(waveform_width);
         self.active = Some(ActiveDrag { touch, anchor_x, secs_per_point, last_gone: 0.0 });
@@ -567,7 +573,11 @@ pub fn format_tempo_percent(tempo: f64) -> String {
     if !tempo.is_finite() {
         return "0.0%".into();
     }
-    let tenths = (tempo.clamp(-TEMPO_MAX, TEMPO_MAX) * 1000.0).round() as i32;
+    format_percent(tempo.clamp(-TEMPO_MAX, TEMPO_MAX))
+}
+
+fn format_percent(change: f64) -> String {
+    let tenths = (change * 1000.0).round() as i32;
     if tenths == 0 {
         "0.0%".into()
     } else if tenths > 0 {
@@ -576,6 +586,44 @@ pub fn format_tempo_percent(tempo: f64) -> String {
         let abs = tenths.unsigned_abs();
         format!("-{}.{}%", abs / 10, abs % 10)
     }
+}
+
+/// A number of beats as DJs write it: `1/8`, `1`, `16`. Other numbers keep up to two decimals.
+pub fn format_size(beats: f64) -> String {
+    let parts = 1.0 / beats;
+    if beats < 1.0 && parts.fract() == 0.0 {
+        format!("1/{parts}")
+    } else {
+        let text = format!("{beats:.2}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// The size of the loop that is on: in beats, or in milliseconds when it has no number of beats. Without a loop, the size
+/// that the next automatic loop gets.
+pub fn format_loop_size(status: &Status, next: f64, rate: u32) -> String {
+    match (status.looping, status.loop_beats) {
+        (Some(on), None) => format!("{:.0} ms", on.length * 1000.0 / f64::from(rate.max(1))),
+        (Some(_), Some(beats)) => format_size(beats),
+        (None, _) => format_size(next),
+    }
+}
+
+/// Whether slip is on, and whether it is in use: then the track runs on in secret.
+pub fn slip_label(status: &Status) -> &'static str {
+    match (status.slip, status.ghost) {
+        (_, Some(_)) => "Slip: in use",
+        (true, None) => "Slip: On",
+        (false, None) => "Slip: Off",
+    }
+}
+
+/// How much a nudge changes the speed now, apart from the tempo. Only while the owner nudges: after a step of the tempo,
+/// the speed is on its way for a moment too.
+pub fn format_nudge(status: &Status, nudging: bool) -> String {
+    let moves = matches!(status.state, State::Playing | State::Previewing) && !status.hand;
+    let change = if nudging && moves { status.speed - 1.0 - status.tempo } else { 0.0 };
+    format!("Nudge: {}", format_percent(if change.is_finite() { change } else { 0.0 }))
 }
 
 /// Computes the resulting BPM at `position` given the track rate, tempo, and beat list.
@@ -631,7 +679,12 @@ pub enum MouseTarget {
     TempoUp,
     TempoUpBig,
     WheelMode,
+    /// A button that does the same as this key.
+    Key(Key),
 }
+
+/// How many buttons of [`MouseTarget::Key`] the window has.
+pub const KEY_BUTTONS: usize = 10;
 
 /// Screen bounds of the transport buttons and large waveform from the last draw pass.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -649,9 +702,22 @@ pub struct ButtonRects {
     pub tempo_up_big: Option<Rect2>,
     pub wheel_mode: Option<Rect2>,
     pub detail_waveform: Option<Rect2>,
+    pub keys: [Option<(Key, Rect2)>; KEY_BUTTONS],
 }
 
 impl ButtonRects {
+    /// Adds a button that does the same as `key`.
+    pub fn add(&mut self, key: Key, rect: Rect2) {
+        if let Some(free) = self.keys.iter_mut().find(|slot| slot.is_none()) {
+            *free = Some((key, rect));
+        }
+    }
+
+    /// Where the button of this key is.
+    pub fn of_key(&self, key: Key) -> Option<Rect2> {
+        self.keys.iter().flatten().find(|(of, _)| *of == key).map(|(_, rect)| *rect)
+    }
+
     pub fn hit_test(&self, x: f32, y: f32) -> Option<MouseTarget> {
         if self.play.is_some_and(|r| r.contains(x, y)) {
             Some(MouseTarget::Play)
@@ -678,7 +744,7 @@ impl ButtonRects {
         } else if self.wheel_mode.is_some_and(|r| r.contains(x, y)) {
             Some(MouseTarget::WheelMode)
         } else {
-            None
+            self.keys.iter().flatten().find(|(_, r)| r.contains(x, y)).map(|(key, _)| MouseTarget::Key(*key))
         }
     }
 }
@@ -689,7 +755,7 @@ impl ButtonRects {
 /// - Key releases are matched by physical key regardless of modifiers or layout changes.
 /// - Mouse Play, Cue, and Quantize act immediately on mouse down with the event's own timestamp.
 /// - Cue release (`Press::CueUp`) is emitted only when both the C key and the mouse Cue button are up.
-/// - `focus_lost` lets go of Cue. The mouse button's own release that comes later does nothing. If it never comes, the
+/// - `let_go` lets go of Cue and of the nudge. The mouse button's own release that comes later does nothing. If it never comes, the
 ///   next mouse down still counts: the system only sends one for a new press.
 #[derive(Debug)]
 pub struct DeckInput<P> {
@@ -727,6 +793,15 @@ impl<P: Copy + Eq> DeckInput<P> {
 
     pub fn wheel_mode(&self) -> WheelMode {
         self.keys.wheel_mode()
+    }
+
+    /// The sizes, the nudge and all else that a button changes.
+    pub fn buttons(&self) -> &Buttons {
+        &self.keys.buttons
+    }
+
+    pub fn buttons_mut(&mut self) -> &mut Buttons {
+        &mut self.keys.buttons
     }
 
     /// Processes a physical keyboard event immediately. Returns `(consumed, Option<Press>)`.
@@ -810,12 +885,29 @@ impl<P: Copy + Eq> DeckInput<P> {
                     let _ = self.keys.toggle_wheel_mode();
                     None
                 }
+                Some(MouseTarget::Key(key @ (Key::N | Key::M))) => self.buttons_mut().set_mouse_nudge(Some(key)),
+                Some(MouseTarget::Key(key)) => self.buttons_mut().act(key, report),
                 None => None,
             }
         } else {
             let was_held = std::mem::take(&mut self.mouse_cue_down);
-            (was_held && !self.key_cue_down).then_some(Press::CueUp)
+            // One button of the mouse holds one button on the screen: Cue or a nudge.
+            let nudge = self.buttons_mut().set_mouse_nudge(None);
+            (was_held && !self.key_cue_down).then_some(Press::CueUp).or(nudge)
         }
+    }
+
+    /// The window lost the keyboard or closes: what has to be sent so that nothing stays held. The end of the nudge is
+    /// always part of it.
+    pub fn let_go(&mut self) -> Vec<Press> {
+        let cue = self.focus_lost();
+        cue.into_iter().chain([self.buttons_mut().stop_bend()]).collect()
+    }
+
+    /// The owner types in a text field: the keys don't belong to the deck any more, but the mouse does.
+    pub fn let_go_keys(&mut self) -> Vec<Press> {
+        let cue = self.keyboard_focus_lost();
+        cue.into_iter().chain(self.buttons_mut().bend_change()).collect()
     }
 
     /// Releases any held keyboard or mouse Cue on focus loss.
@@ -1359,6 +1451,7 @@ mod tests {
             tempo_up_big: Some(Rect2 { min_x: 400.0, min_y: 70.0, max_x: 450.0, max_y: 106.0 }),
             wheel_mode: Some(Rect2 { min_x: 460.0, min_y: 70.0, max_x: 560.0, max_y: 106.0 }),
             detail_waveform: Some(Rect2 { min_x: 10.0, min_y: 120.0, max_x: 810.0, max_y: 280.0 }),
+            ..ButtonRects::default()
         };
         assert_eq!(rects.hit_test(60.0, 38.0), Some(MouseTarget::Play));
         assert_eq!(rects.hit_test(170.0, 38.0), Some(MouseTarget::Cue));

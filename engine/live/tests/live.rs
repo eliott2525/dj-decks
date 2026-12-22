@@ -1243,7 +1243,7 @@ fn candidate_streak_resets_when_fourth_block_disagrees_or_returns_to_old_timelin
 }
 
 #[test]
-fn heard_never_interpolates_backwards_on_mid_block_cue_jump() {
+fn heard_goes_back_to_the_cue_point_at_the_frame_of_the_press() {
     let rate = 48_000;
     let block = 480; // 10 ms
     let block_dur = 10 * NS_PER_MS;
@@ -1277,9 +1277,12 @@ fn heard_never_interpolates_backwards_on_mid_block_cue_jump() {
         now += block_dur;
     }
     let (jump_l, start_pos) = jump_leaves.expect("cue jumped back to 0");
-    // Inside the jump block, heard stays at `start_pos` rather than interpolating backwards toward 0.
-    let h_mid = remote.report(jump_l + block_dur / 2).heard;
-    assert_eq!(h_mid.position, start_pos);
+    // The press came at the beginning of a block, and waits for the card, one block and 1 ms: 48 frames into the block.
+    let h_before = remote.report(jump_l + NS_PER_MS / 2).heard;
+    assert_eq!(h_before.state, State::Playing);
+    assert!((h_before.position - (start_pos + 24.0)).abs() < 0.01, "{}", h_before.position);
+    let h_after = remote.report(jump_l + NS_PER_MS).heard;
+    assert_eq!((h_after.state, h_after.position), (State::Paused, 0.0));
     // At the next block, heard is cleanly paused at 0.
     let h_next = remote.report(jump_l + block_dur).heard;
     assert_eq!(h_next.state, State::Paused);

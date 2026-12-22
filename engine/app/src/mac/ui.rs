@@ -2,13 +2,16 @@
 
 use crate::mac::audio::{AudioOutput, DevicePoll};
 use crate::mac::clock;
+use crate::mac::step5::{Next, STEP_5_CHECKS, Step5};
 use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::{Key, WheelMode};
+use deck_app::fingers::{FingerEvent, FingerReport, Fingers};
 use deck_app::helpers::{
-    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, PointerMoveKind, Rect2, StartupArgs,
-    TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent, describe_decode_outcome, describe_open_problem,
-    effective_bpm_at, format_clock_probe_lines, format_diagnostics, format_loop_info, format_tempo_info,
-    format_tempo_percent, format_time, parse_beats_inputs, smoke_track, steady_beats_for_track,
+    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, HandSample, OverloadLog, PointerMoveKind, Rect2,
+    StartupArgs, TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent, describe_decode_outcome,
+    describe_open_problem, effective_bpm_at, format_clock_probe_lines, format_diagnostics, format_loop_info,
+    format_loop_size, format_nudge, format_size, format_tempo_info, format_tempo_percent, format_time,
+    parse_beats_inputs, slip_label, smoke_track, steady_beats_for_track,
 };
 use deck_app::shape::Shape;
 use deck_core::{Beats, Engine, Loaded, Loop, Press, State, Track, Wheel};
@@ -39,7 +42,7 @@ const SMOKE_CHECK_TEMPO: bool = true;
 const SMOKE_CHECK_SCRATCH: bool = true;
 
 /// Hard watchdog limit for `--smoke` so CI never hangs.
-const SMOKE_TIMEOUT: Duration = if SMOKE_CHECK_TEMPO { Duration::from_secs(26) } else { Duration::from_secs(18) };
+const SMOKE_TIMEOUT: Duration = if SMOKE_CHECK_TEMPO { Duration::from_secs(30) } else { Duration::from_secs(22) };
 
 /// Window background fill (dark theme regardless of macOS light/dark mode).
 const BG_PANEL: Color32 = Color32::from_rgb(20, 22, 26);
@@ -58,7 +61,9 @@ pub struct DeckController {
     remote: Remote,
     input: DeckInput<PhysicalKey>,
     wheel_drag: WheelDrag,
+    fingers: Fingers,
     hand_reports_sent: u64,
+    nudge_reports_sent: u64,
     editing_text: bool,
     button_rects: ButtonRects,
     cursor_pos: Option<(f64, f64)>,
@@ -73,7 +78,9 @@ impl DeckController {
             remote,
             input: DeckInput::new(),
             wheel_drag: WheelDrag::new(),
+            fingers: Fingers::new(),
             hand_reports_sent: 0,
+            nudge_reports_sent: 0,
             editing_text: false,
             button_rects: ButtonRects::default(),
             cursor_pos: None,
@@ -110,6 +117,79 @@ impl DeckController {
         self.hand_reports_sent
     }
 
+    pub fn nudge_reports_sent(&self) -> u64 {
+        self.nudge_reports_sent
+    }
+
+    /// The size of the next automatic loop, in beats.
+    pub fn loop_size(&self) -> f64 {
+        self.input.buttons().loop_size()
+    }
+
+    /// The size of a beat jump, in beats.
+    pub fn jump_size(&self) -> f64 {
+        self.input.buttons().jump_size()
+    }
+
+    /// The nudge of the keys, as a change of speed.
+    pub fn bend(&self) -> f64 {
+        self.input.buttons().bend()
+    }
+
+    pub fn is_nudging(&self) -> bool {
+        self.bend() != 0.0 || self.fingers.on_edge()
+    }
+
+    fn send_hand(&mut self, (sample, when): (HandSample, Nanos)) {
+        self.remote.hand(sample.touch, sample.gone, sample.on, when);
+        self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+    }
+
+    fn send_fingers(&mut self, reports: impl IntoIterator<Item = FingerReport>) {
+        for report in reports {
+            match report {
+                FingerReport::Hand(sample, when) => self.send_hand((sample, when)),
+                FingerReport::Nudge(gone, when) => {
+                    self.remote.nudge(gone, when);
+                    self.nudge_reports_sent = self.nudge_reports_sent.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// Two fingers on the trackpad, or a mouse wheel (also used by `--smoke`).
+    pub fn handle_fingers(&mut self, event: FingerEvent) {
+        let plays = matches!(self.remote.report(event.when).status.state, State::Playing | State::Previewing);
+        let reports = self.fingers.handle(event, plays, &mut self.wheel_drag);
+        self.send_fingers(reports);
+    }
+
+    /// Shift went down or came up: a nudge that is held follows it.
+    pub fn handle_shift(&mut self, shift: bool, when: Nanos) {
+        if let Some(press) = self.input.buttons_mut().set_shift(shift) {
+            self.remote.press(press, when);
+        }
+    }
+
+    /// Once for each picture: a mouse wheel that has stopped lets go, and the size on the screen follows the loop.
+    pub fn tick(&mut self, now: Nanos, report: &Report) {
+        let over = self.fingers.tick(now);
+        self.send_fingers(over);
+        self.input.buttons_mut().follow(report);
+    }
+
+    /// Nothing stays held: no hand, no Cue and no nudge.
+    fn let_go(&mut self, drag_event: WheelPointerEvent, when: Nanos) {
+        if let Some(sample) = self.wheel_drag.handle_event(drag_event) {
+            self.send_hand(sample);
+        }
+        let stopped = self.fingers.stop(when);
+        self.send_fingers(stopped);
+        for press in self.input.let_go() {
+            self.remote.press(press, when);
+        }
+    }
+
     pub fn start_mouse_probe_log(&mut self) {
         self.mouse_probe_log = Some(Vec::with_capacity(256));
     }
@@ -120,8 +200,9 @@ impl DeckController {
 
     pub fn replace_remote(&mut self, remote: Remote) {
         self.remote = remote;
-        let _ = self.input.focus_lost();
+        let _ = self.input.let_go();
         let _ = self.wheel_drag.release();
+        self.fingers.new_deck();
     }
 
     pub fn is_editing_text(&self) -> bool {
@@ -131,7 +212,7 @@ impl DeckController {
     pub fn set_editing_text(&mut self, editing: bool) {
         if editing && !self.editing_text {
             // Release any held keyboard keys cleanly when the owner clicks into a number field.
-            if let Some(press) = self.input.keyboard_focus_lost() {
+            for press in self.input.let_go_keys() {
                 self.remote.press(press, clock::now_nanos());
             }
         }
@@ -198,18 +279,17 @@ impl DeckController {
                 && let Some(wave) = self.button_rects.detail_waveform
                 && wave.contains_f64(x, y)
             {
+                // One hand at a time: the fingers let go before the drag begins.
+                let stopped = self.fingers.stop(when);
+                self.send_fingers(stopped);
                 let event = WheelPointerEvent::Down { x, width: wave.width_f64(), mode: self.input.wheel_mode(), when };
-                if let Some((sample, at_when)) = self.wheel_drag.handle_event(event) {
-                    self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-                    self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+                if let Some(sample) = self.wheel_drag.handle_event(event) {
+                    self.send_hand(sample);
                 }
                 return;
             }
-        } else if let Some((sample, at_when)) =
-            self.wheel_drag.handle_event(WheelPointerEvent::Up { x: pos.map(|p| p.0), when })
-        {
-            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-            self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+        } else if let Some(sample) = self.wheel_drag.handle_event(WheelPointerEvent::Up { x: pos.map(|p| p.0), when }) {
+            self.send_hand(sample);
         }
 
         let report = self.remote.report(when);
@@ -226,10 +306,8 @@ impl DeckController {
         {
             log.push((pos.0, when));
         }
-        if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::Moved { x: pos.0, kind, when })
-        {
-            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-            self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+        if let Some(sample) = self.wheel_drag.handle_event(WheelPointerEvent::Moved { x: pos.0, kind, when }) {
+            self.send_hand(sample);
         }
     }
 
@@ -241,24 +319,15 @@ impl DeckController {
         }
     }
 
-    /// Releases held keys, mouse Cue, and any active hand when the window loses focus.
+    /// Releases held keys, mouse buttons, and any active hand when the window loses focus.
     pub fn handle_focus_lost(&mut self, when: Nanos) {
-        if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::FocusLost { when }) {
-            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-            self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
-        }
-        if let Some(press) = self.input.focus_lost() {
-            self.remote.press(press, when);
-        }
+        self.let_go(WheelPointerEvent::FocusLost { when }, when);
     }
 
-    /// Releases any active hand when the window closes (rule 60).
+    /// Releases the same when the window closes (rules 60 and 83).
     pub fn handle_window_close(&mut self, when: Nanos) {
-        if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::WindowClosed { when }) {
-            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
-            self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
-            let _ = self.remote.report(when);
-        }
+        self.let_go(WheelPointerEvent::WindowClosed { when }, when);
+        let _ = self.remote.report(when);
     }
 
     pub fn set_wheel(&mut self, wheel: Wheel) {
@@ -380,6 +449,8 @@ enum SmokeStage {
         sent_count: u64,
         since: Instant,
     },
+    /// Loop sizes, beat jump, nudge and slip, in `step5.rs`.
+    Step5,
     Done,
 }
 
@@ -390,6 +461,7 @@ struct SmokeRunner {
     shot_done: Option<(String, mpsc::Receiver<Result<Nanos, String>>)>,
     checks: Vec<(String, bool, String)>,
     failed: Option<String>,
+    step5: Step5,
 }
 
 impl SmokeRunner {
@@ -401,6 +473,7 @@ impl SmokeRunner {
             shot_done: None,
             checks: Vec::new(),
             failed: None,
+            step5: Step5::new(),
         }
     }
 
@@ -409,7 +482,7 @@ impl SmokeRunner {
     }
 
     fn all_passed(&self) -> bool {
-        let required = 13 + usize::from(SMOKE_CHECK_TEMPO) * 2;
+        let required = 13 + usize::from(SMOKE_CHECK_TEMPO) * 2 + STEP_5_CHECKS;
         self.failed.is_none() && self.checks.len() >= required && self.checks.iter().all(|(_, ok, _)| *ok)
     }
 
@@ -424,6 +497,7 @@ impl SmokeRunner {
                 lines.push(format!("{name}: {status} ({detail})"));
             }
         }
+        lines.extend(self.step5.not_checked().iter().map(|line| format!("not checked yet: {line}")));
         lines.push(format_clock_probe_lines(probe));
         lines.push(timeline_text.to_string());
         lines.join("\n") + "\n"
@@ -1380,6 +1454,19 @@ impl TestWindowApp {
                             report.late_hands
                         ),
                     );
+                    smoke.stage = SmokeStage::Step5;
+                }
+            }
+            SmokeStage::Step5 => match smoke.step5.step(&mut self.controller.borrow_mut(), report, &rects, rate_f) {
+                Next::Wait => {}
+                Next::Picture => {
+                    let path = smoke.folder.join("slip.png");
+                    self.timeline.mark(clock::now_nanos(), "picture requested: slip.png");
+                    smoke.shot_done = Some(("slip.png".into(), request_png_screenshot(ctx, path)));
+                }
+                Next::Done => {
+                    let done = smoke.step5.take_checks();
+                    smoke.checks.extend(done);
                     let timeline_text = self.timeline.format(&overloads);
                     let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
@@ -1394,7 +1481,7 @@ impl TestWindowApp {
                     smoke.stage = SmokeStage::Done;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-            }
+            },
             SmokeStage::Done => {}
         }
     }
@@ -1485,6 +1572,8 @@ impl eframe::App for TestWindowApp {
             report.status.cue = 0;
             report.status.mark = None;
             report.status.looping = None;
+            report.status.loop_beats = None;
+            report.status.ghost = None;
         }
         // Never show Playing or Previewing while no audio card is calling Player::fill.
         let audio_running = self.audio_is_running();
@@ -1493,6 +1582,7 @@ impl eframe::App for TestWindowApp {
             report.status.state = report.heard.state;
         }
 
+        self.controller.borrow_mut().tick(now, &report);
         self.flush_pending_beats(&report);
         self.step_smoke(&ctx, now, &report);
         self.step_mouse_probe(&ctx);
@@ -1524,6 +1614,8 @@ impl eframe::App for TestWindowApp {
                         Color32::from_rgb(180, 186, 198)
                     };
                     ui.label(egui::RichText::new(q_text).size(15.0).color(q_color));
+                    ui.separator();
+                    ui.label(egui::RichText::new(slip_label(&report.status)).size(15.0).color(slip_color(&report)));
                     ui.separator();
                     let (state_label, state_color) = if audio_running {
                         state_badge(report.heard.state)
@@ -1597,6 +1689,13 @@ impl eframe::App for TestWindowApp {
                     Color32::from_rgb(195, 202, 212)
                 };
                 ui.label(egui::RichText::new(tempo_line).size(14.0).monospace().color(tempo_color));
+
+                ui.separator();
+                let nudging = self.controller.borrow().is_nudging();
+                let nudge_color =
+                    if nudging { Color32::from_rgb(250, 200, 120) } else { Color32::from_rgb(155, 162, 174) };
+                let nudge_line = format_nudge(&report.status, nudging);
+                ui.label(egui::RichText::new(nudge_line).size(14.0).monospace().color(nudge_color));
             });
 
             // Error or status banner.
@@ -1702,6 +1801,41 @@ impl eframe::App for TestWindowApp {
                 let w_btn =
                     egui::Button::new(egui::RichText::new(w_label).size(14.0)).min_size(Vec2::new(150.0, 32.0));
                 rects.wheel_mode = Some(rect_to_rect2(ui.add(w_btn).rect));
+            });
+
+            // Loop size and beat jump, then nudge and slip. The two sizes are part of the buttons that use them.
+            let (loop_size, jump_size, bend) = {
+                let ctrl = self.controller.borrow();
+                (ctrl.loop_size(), format_size(ctrl.jump_size()), ctrl.bend())
+            };
+            let track_rate = self.track.as_ref().map_or(self.initial_rate, |loaded| loaded.track.rate());
+            let loop_size = format_loop_size(&report.status, loop_size, track_rate);
+            let loop_fill = report.status.looping.is_some().then_some(Color32::from_rgb(34, 86, 64));
+            let nudge_fill = Color32::from_rgb(92, 66, 26);
+            let slip_fill = if report.status.ghost.is_some() {
+                Some(Color32::from_rgb(112, 62, 158))
+            } else {
+                report.status.slip.then_some(Color32::from_rgb(62, 44, 86))
+            };
+            ui.horizontal(|ui| {
+                key_button(ui, &mut rects, Key::L, format!("Loop {loop_size} (L)"), 118.0, loop_fill);
+                key_button(ui, &mut rects, Key::H, "Half (H)".into(), 76.0, None);
+                key_button(ui, &mut rects, Key::D, "Double (D)".into(), 90.0, None);
+                ui.separator();
+                key_button(ui, &mut rects, Key::JumpBack, format!("< Jump {jump_size} (Left)"), 128.0, None);
+                key_button(ui, &mut rects, Key::JumpForward, format!("Jump {jump_size} > (Right)"), 134.0, None);
+            });
+            ui.horizontal(|ui| {
+                key_button(ui, &mut rects, Key::JumpHalve, "Jump / 2 (Shift+Left)".into(), 150.0, None);
+                key_button(ui, &mut rects, Key::JumpDouble, "Jump x 2 (Shift+Right)".into(), 156.0, None);
+                ui.separator();
+                let slower = (bend < 0.0).then_some(nudge_fill);
+                key_button(ui, &mut rects, Key::N, "Slower (N)".into(), 90.0, slower);
+                let faster = (bend > 0.0).then_some(nudge_fill);
+                key_button(ui, &mut rects, Key::M, "Faster (M)".into(), 90.0, faster);
+                ui.separator();
+                let slip = format!("{} (S)", slip_label(&report.status));
+                key_button(ui, &mut rects, Key::S, slip, 118.0, slip_fill);
             });
             self.controller.borrow_mut().set_button_rects(rects);
 
@@ -1889,6 +2023,22 @@ fn print_mouse_probe_summary(label: &str, events: &[(f64, Nanos)]) {
     );
 }
 
+/// Draws a button that does the same as a key. The mouse is handled in `mac/mod.rs`, like that of the other buttons.
+fn key_button(ui: &mut egui::Ui, rects: &mut ButtonRects, key: Key, label: String, width: f32, fill: Option<Color32>) {
+    let mut button = egui::Button::new(egui::RichText::new(label).size(14.0)).min_size(Vec2::new(width, 32.0));
+    if let Some(fill) = fill {
+        button = button.fill(fill);
+    }
+    rects.add(key, rect_to_rect2(ui.add(button).rect));
+}
+
+/// The colour of everything that belongs to slip.
+const SLIP_COLOR: Color32 = Color32::from_rgb(200, 140, 255);
+
+fn slip_color(report: &Report) -> Color32 {
+    if report.status.slip || report.status.ghost.is_some() { SLIP_COLOR } else { Color32::from_rgb(180, 186, 198) }
+}
+
 fn rect_to_rect2(r: Rect) -> Rect2 {
     Rect2 { min_x: r.min.x, min_y: r.min.y, max_x: r.max.x, max_y: r.max.y }
 }
@@ -2074,6 +2224,21 @@ fn draw_detail_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report:
         );
     }
 
+    // Where the track runs on in secret. Thinner than the line of the sound, which stays the main one.
+    if let Some(ghost) = report.status.ghost
+        && (view_start..=view_end).contains(&ghost)
+    {
+        let x = rect.left() + ((ghost - view_start) / span) as f32 * width;
+        painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.5, SLIP_COLOR));
+        painter.text(
+            Pos2::new(x + 4.0, rect.top() + 18.0),
+            Align2::LEFT_TOP,
+            "SLIP",
+            FontId::proportional(11.0),
+            SLIP_COLOR,
+        );
+    }
+
     // Heard playhead at the center.
     let playhead_x = rect.center().x;
     painter.line_segment(
@@ -2163,6 +2328,12 @@ fn draw_overview_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, repor
         [Pos2::new(cue_x, rect.top()), Pos2::new(cue_x, rect.bottom())],
         Stroke::new(2.0, Color32::from_rgb(245, 185, 80)),
     );
+
+    // Where the track runs on in secret.
+    if let Some(ghost) = report.status.ghost {
+        let x = rect.left() + ((ghost / total).clamp(0.0, 1.0) as f32) * width;
+        painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.5, SLIP_COLOR));
+    }
 
     // Heard position marker.
     let pos_x = rect.left() + ((report.heard.position / total).clamp(0.0, 1.0) as f32) * width;

@@ -3,6 +3,7 @@
 
 pub mod beats_file;
 pub mod buttons;
+pub mod fingers;
 pub mod helpers;
 pub mod shape;
 

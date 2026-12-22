@@ -1,5 +1,6 @@
 //! Monotonic clock (`mach_absolute_time`), macOS `NSEvent` timestamps, Mac model name, and clipboard copy.
 
+use deck_app::fingers::{FingerEvent, FingerPhase, STEP_POINTS};
 use deck_app::helpers::{PointerMoveKind, clamp_event_timestamp};
 use deck_live::Nanos;
 use objc2::MainThreadMarker;
@@ -57,6 +58,28 @@ pub fn key_event_nanos(is_down: bool, fallback_now: Nanos) -> Nanos {
 pub fn mouse_event_nanos(is_down: bool, fallback_now: Nanos) -> Nanos {
     let expected = if is_down { NSEventType::LeftMouseDown } else { NSEventType::LeftMouseUp };
     current_event_nanos(expected, fallback_now)
+}
+
+/// Reads the time at which Shift or another such key went down or came up. The Mac tells it with an event of its own, or
+/// with the next key.
+pub fn modifier_event_nanos(fallback_now: Nanos) -> Nanos {
+    current_event_nanos_any(&[NSEventType::FlagsChanged, NSEventType::KeyDown, NSEventType::KeyUp], fallback_now)
+}
+
+/// Reads the current AppKit scroll event: two fingers on the trackpad, or a mouse wheel.
+pub fn finger_event(fallback_now: Nanos) -> Option<FingerEvent> {
+    let event = NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?;
+    if event.r#type() != NSEventType::ScrollWheel {
+        return None;
+    }
+    let scale = if event.hasPreciseScrollingDeltas() { 1.0 } else { STEP_POINTS };
+    // The Mac says which way the content goes. With natural scrolling that is the way of the fingers, else the other one.
+    let sign = if event.isDirectionInvertedFromDevice() { 1.0 } else { -1.0 };
+    Some(FingerEvent {
+        phase: FingerPhase::from_mac(event.phase().0, event.momentumPhase().0),
+        points: event.scrollingDeltaX() * scale * sign,
+        when: event_timestamp_nanos(&event, fallback_now),
+    })
 }
 
 /// Classifies the current AppKit event that triggered `CursorMoved` and reads its `NSEvent.timestamp` on
