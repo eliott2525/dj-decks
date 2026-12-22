@@ -59,24 +59,32 @@ impl Starts {
         Some(Hit { at: above as f64 + part, strength })
     }
 
-    /// The four best places for the first beat of a grid with this gap, half a beat and quarters of a beat apart.
-    pub fn places(&self, gap: f64) -> [f64; 4] {
+    /// The best places for the first beat of a grid with this gap. The kicks aren't always the first of them: a bass
+    /// between the kicks also comes once in each beat.
+    pub fn places(&self, gap: f64) -> Vec<f64> {
         const BIN: usize = 10;
+        const COUNT: usize = 6;
+        const APART: f64 = 30.0;
         // The loudest of a few steps, because the gap isn't exact yet.
         let coarse: Vec<f32> = self.rise.chunks(BIN).map(|c| c.iter().fold(0.0_f32, |a, b| a.max(*b))).collect();
-        let sum = |first: f64| {
+        let sum = |first: f64| -> f64 {
             let count = ((self.rise.len() as f64 - first) / gap).max(0.0) as usize;
             (0..count).filter_map(|n| coarse.get((first + n as f64 * gap) as usize / BIN)).map(|x| f64::from(*x)).sum()
         };
-        let mut best = (0.0, 0.0);
-        for i in 0..(gap / 5.0) as usize {
-            let first = 5.0 * i as f64;
-            let sum: f64 = sum(first);
-            if sum > best.0 {
-                best = (sum, first);
+        let mut all: Vec<(f64, f64)> =
+            (0..(gap / 5.0) as usize).map(|i| 5.0 * i as f64).map(|first| (sum(first), first)).collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut best: Vec<f64> = Vec::new();
+        for (_, first) in all {
+            let apart = |other: &f64| {
+                let off = (first - other).abs();
+                off.min(gap - off) >= APART
+            };
+            if best.len() < COUNT && best.iter().all(apart) {
+                best.push(first);
             }
         }
-        [0.0, 0.25, 0.5, 0.75].map(|part| (best.1 + RISE as f64 / 2.0 + part * gap).rem_euclid(gap))
+        best.into_iter().map(|first| (first + RISE as f64 / 2.0) % gap).collect()
     }
 
     /// The sum of all starts in the track, each one counted once.
