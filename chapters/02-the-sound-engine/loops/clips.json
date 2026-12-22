@@ -1,0 +1,518 @@
+{
+  "version": 1,
+  "folder": "loops",
+  "loudnessLufs": -23.7,
+  "pieces": [
+    {
+      "id": "track124-laps",
+      "group": "laps",
+      "shortTitle": "124 BPM track (4 beats)",
+      "title": "124 BPM kick, bass and pad (4-beat loop)",
+      "note": "Later laps on the beat. Compares our blends, other players and a hidden no-jump clip.",
+      "bpm": 124,
+      "loopBeats": 4,
+      "joinAtFraction": 0.0,
+      "clips": [
+        {
+          "id": "winner",
+          "name": "Our engine (40 ms blend)",
+          "file": "track124-laps-winner.flac",
+          "lufs": -23.7,
+          "bytes": 232107
+        },
+        {
+          "id": "drawing",
+          "name": "Chapter 2 drawing (10 ms blend)",
+          "file": "track124-laps-drawing.flac",
+          "lufs": -23.7,
+          "bytes": 232129
+        },
+        {
+          "id": "straight",
+          "name": "No jump (check)",
+          "file": "track124-laps-straight.flac",
+          "lufs": -23.7,
+          "bytes": 233900
+        },
+        {
+          "id": "mixxx",
+          "name": "Mixxx 2.4",
+          "file": "track124-laps-mixxx.flac",
+          "lufs": -23.7,
+          "bytes": 234930
+        },
+        {
+          "id": "opendeck",
+          "name": "OpenDeck",
+          "file": "track124-laps-opendeck.flac",
+          "lufs": -23.7,
+          "bytes": 232536
+        }
+      ]
+    },
+    {
+      "id": "drawing-lap",
+      "group": "laps",
+      "shortTitle": "Drawing track",
+      "title": "Chapter 2 drawing track (1-beat loop)",
+      "note": "Later laps on the beat, with a hidden no-jump clip.",
+      "bpm": 124.0,
+      "loopBeats": 6,
+      "joinMarks": [
+        {
+          "at": 0.1881,
+          "primary": true
+        },
+        {
+          "at": 0.3441,
+          "primary": true
+        },
+        {
+          "at": 0.5,
+          "primary": true
+        },
+        {
+          "at": 0.6559,
+          "primary": true
+        },
+        {
+          "at": 0.8119,
+          "primary": true
+        },
+        {
+          "at": 0.9678,
+          "primary": true
+        }
+      ],
+      "clips": [
+        {
+          "id": "winner",
+          "name": "Our engine (40 ms blend)",
+          "file": "drawing-lap-winner.flac",
+          "lufs": -23.7,
+          "bytes": 83558
+        },
+        {
+          "id": "drawing",
+          "name": "Chapter 2 drawing (10 ms blend)",
+          "file": "drawing-lap-drawing.flac",
+          "lufs": -23.7,
+          "bytes": 83673
+        },
+        {
+          "id": "straight",
+          "name": "No jump (check)",
+          "file": "drawing-lap-straight.flac",
+          "lufs": -23.7,
+          "bytes": 102832
+        }
+      ]
+    },
+    {
+      "id": "drawing-late",
+      "group": "first",
+      "shortTitle": "Drawing track",
+      "title": "Chapter 2 drawing track (1-beat loop)",
+      "note": "Only the first jump is 60 ms late. Listen for that first jump.",
+      "bpm": 124.0,
+      "loopBeats": 6,
+      "joinMarks": [
+        {
+          "at": 0.2075,
+          "primary": true
+        },
+        {
+          "at": 0.3441,
+          "primary": false
+        },
+        {
+          "at": 0.5,
+          "primary": false
+        },
+        {
+          "at": 0.6559,
+          "primary": false
+        },
+        {
+          "at": 0.8119,
+          "primary": false
+        },
+        {
+          "at": 0.9678,
+          "primary": false
+        }
+      ],
+      "clips": [
+        {
+          "id": "winner",
+          "name": "Our engine (40 ms blend)",
+          "file": "drawing-late-winner.flac",
+          "lufs": -23.7,
+          "bytes": 90089
+        },
+        {
+          "id": "drawing",
+          "name": "Chapter 2 drawing (10 ms blend)",
+          "file": "drawing-late-drawing.flac",
+          "lufs": -23.7,
+          "bytes": 89210
+        },
+        {
+          "id": "straight",
+          "name": "No jump (check)",
+          "file": "drawing-late-straight.flac",
+          "lufs": -23.7,
+          "bytes": 102832
+        }
+      ]
+    },
+    {
+      "id": "mix-lap",
+      "group": "laps",
+      "shortTitle": "Full mix",
+      "title": "Full mix: kick, bass, pad and voice (1-beat loop)",
+      "note": "Later laps on the beat, with a hidden no-jump clip.",
+      "bpm": 120.0,
+      "loopBeats": 6,
+      "joinMarks": [
+        {
+          "at": 0.1875,
+          "primary": true
+        },
+        {
+          "at": 0.3438,
+          "primary": true
+        },
+        {
+          "at": 0.5,
+          "primary": true
+        },
+        {
+          "at": 0.6562,
+          "primary": true
+        },
+        {
+          "at": 0.8125,
+          "primary": true
+        },
+        {
+          "at": 0.9688,
+          "primary": true
+        }
+      ],
+      "clips": [
+        {
+          "id": "winner",
+          "name": "Our engine (40 ms blend)",
+          "file": "mix-lap-winner.flac",
+          "lufs": -23.7,
+          "bytes": 103229
+        },
+        {
+          "id": "drawing",
+          "name": "Chapter 2 drawing (10 ms blend)",
+          "file": "mix-lap-drawing.flac",
+          "lufs": -23.7,
+          "bytes": 103044
+        },
+        {
+          "id": "straight",
+          "name": "No jump (check)",
+          "file": "mix-lap-straight.flac",
+          "lufs": -23.7,
+          "bytes": 102685
+        }
+      ]
+    },
+    {
+      "id": "mix-late",
+      "group": "first",
+      "shortTitle": "Full mix",
+      "title": "Full mix: kick, bass, pad and voice (1-beat loop)",
+      "note": "Only the first jump is 60 ms late. Listen for that first jump.",
+      "bpm": 120.0,
+      "loopBeats": 6,
+      "joinMarks": [
+        {
+          "at": 0.2062,
+          "primary": true
+        },
+        {
+          "at": 0.3438,
+          "primary": false
+        },
+        {
+          "at": 0.5,
+          "primary": false
+        },
+        {
+          "at": 0.6562,
+          "primary": false
+        },
+        {
+          "at": 0.8125,
+          "primary": false
+        },
+        {
+          "at": 0.9688,
+          "primary": false
+        }
+      ],
+      "clips": [
+        {
+          "id": "winner",
+          "name": "Our engine (40 ms blend)",
+          "file": "mix-late-winner.flac",
+          "lufs": -23.7,
+          "bytes": 103150
+        },
+        {
+          "id": "drawing",
+          "name": "Chapter 2 drawing (10 ms blend)",
+          "file": "mix-late-drawing.flac",
+          "lufs": -23.7,
+          "bytes": 103036
+        },
+        {
+          "id": "straight",
+          "name": "No jump (check)",
+          "file": "mix-late-straight.flac",
+          "lufs": -23.7,
+          "bytes": 102685
+        }
+      ]
+    },
+    {
+      "id": "bass-lap",
+      "group": "laps",
+      "shortTitle": "55 Hz bass",
+      "title": "Low bass note (1-beat loop)",
+      "note": "Later laps on the beat, with a hidden no-jump clip.",
+      "bpm": 120.0,
+      "loopBeats": 6,
+      "joinMarks": [
+        {
+          "at": 0.1875,
+          "primary": true
+        },
+        {
+          "at": 0.3438,
+          "primary": true
+        },
+        {
+          "at": 0.5,
+          "primary": true
+        },
+        {
+          "at": 0.6562,
+          "primary": true
+        },
+        {
+          "at": 0.8125,
+          "primary": true
+        },
+        {
+          "at": 0.9688,
+          "primary": true
+        }
+      ],
+      "clips": [
+        {
+          "id": "winner",
+          "name": "Our engine (40 ms blend)",
+          "file": "bass-lap-winner.flac",
+          "lufs": -23.7,
+          "bytes": 45230
+        },
+        {
+          "id": "drawing",
+          "name": "Chapter 2 drawing (10 ms blend)",
+          "file": "bass-lap-drawing.flac",
+          "lufs": -23.7,
+          "bytes": 45426
+        },
+        {
+          "id": "straight",
+          "name": "No jump (check)",
+          "file": "bass-lap-straight.flac",
+          "lufs": -23.7,
+          "bytes": 45200
+        }
+      ]
+    },
+    {
+      "id": "bass-late",
+      "group": "first",
+      "shortTitle": "55 Hz bass",
+      "title": "Low bass note (1-beat loop)",
+      "note": "Only the first jump is 60 ms late. Listen for that first jump.",
+      "bpm": 120.0,
+      "loopBeats": 6,
+      "joinMarks": [
+        {
+          "at": 0.2062,
+          "primary": true
+        },
+        {
+          "at": 0.3438,
+          "primary": false
+        },
+        {
+          "at": 0.5,
+          "primary": false
+        },
+        {
+          "at": 0.6562,
+          "primary": false
+        },
+        {
+          "at": 0.8125,
+          "primary": false
+        },
+        {
+          "at": 0.9688,
+          "primary": false
+        }
+      ],
+      "clips": [
+        {
+          "id": "winner",
+          "name": "Our engine (40 ms blend)",
+          "file": "bass-late-winner.flac",
+          "lufs": -23.7,
+          "bytes": 45230
+        },
+        {
+          "id": "drawing",
+          "name": "Chapter 2 drawing (10 ms blend)",
+          "file": "bass-late-drawing.flac",
+          "lufs": -23.7,
+          "bytes": 45347
+        },
+        {
+          "id": "straight",
+          "name": "No jump (check)",
+          "file": "bass-late-straight.flac",
+          "lufs": -23.7,
+          "bytes": 45200
+        }
+      ]
+    },
+    {
+      "id": "pad-lap",
+      "group": "laps",
+      "shortTitle": "Pad chord",
+      "title": "Sustained pad chord (1-beat loop)",
+      "note": "Later laps on the beat, with a hidden no-jump clip.",
+      "bpm": 120.0,
+      "loopBeats": 6,
+      "joinMarks": [
+        {
+          "at": 0.1875,
+          "primary": true
+        },
+        {
+          "at": 0.3438,
+          "primary": true
+        },
+        {
+          "at": 0.5,
+          "primary": true
+        },
+        {
+          "at": 0.6562,
+          "primary": true
+        },
+        {
+          "at": 0.8125,
+          "primary": true
+        },
+        {
+          "at": 0.9688,
+          "primary": true
+        }
+      ],
+      "clips": [
+        {
+          "id": "winner",
+          "name": "Our engine (40 ms blend)",
+          "file": "pad-lap-winner.flac",
+          "lufs": -23.7,
+          "bytes": 46789
+        },
+        {
+          "id": "drawing",
+          "name": "Chapter 2 drawing (10 ms blend)",
+          "file": "pad-lap-drawing.flac",
+          "lufs": -23.7,
+          "bytes": 46755
+        },
+        {
+          "id": "straight",
+          "name": "No jump (check)",
+          "file": "pad-lap-straight.flac",
+          "lufs": -23.7,
+          "bytes": 46748
+        }
+      ]
+    },
+    {
+      "id": "pad-late",
+      "group": "first",
+      "shortTitle": "Pad chord",
+      "title": "Sustained pad chord (1-beat loop)",
+      "note": "Only the first jump is 60 ms late. Listen for that first jump.",
+      "bpm": 120.0,
+      "loopBeats": 6,
+      "joinMarks": [
+        {
+          "at": 0.2062,
+          "primary": true
+        },
+        {
+          "at": 0.3438,
+          "primary": false
+        },
+        {
+          "at": 0.5,
+          "primary": false
+        },
+        {
+          "at": 0.6562,
+          "primary": false
+        },
+        {
+          "at": 0.8125,
+          "primary": false
+        },
+        {
+          "at": 0.9688,
+          "primary": false
+        }
+      ],
+      "clips": [
+        {
+          "id": "winner",
+          "name": "Our engine (40 ms blend)",
+          "file": "pad-late-winner.flac",
+          "lufs": -23.7,
+          "bytes": 46894
+        },
+        {
+          "id": "drawing",
+          "name": "Chapter 2 drawing (10 ms blend)",
+          "file": "pad-late-drawing.flac",
+          "lufs": -23.7,
+          "bytes": 46762
+        },
+        {
+          "id": "straight",
+          "name": "No jump (check)",
+          "file": "pad-late-straight.flac",
+          "lufs": -23.7,
+          "bytes": 46748
+        }
+      ]
+    }
+  ]
+}
