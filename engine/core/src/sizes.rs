@@ -29,9 +29,9 @@ impl Grid<'_> {
         Some(self.beats.place(self.beats.number(exact, self.end)? + count, self.end)? - exact)
     }
 
-    /// Whether a loop ends in the track.
-    fn fits(&self, exact: f64, length: f64) -> bool {
-        exact + length <= self.end_place() + SAME
+    /// Whether a loop ends in the track, or up to one frame after it: only its start was rounded (rules 28 and 75).
+    fn fits(&self, start: u64, length: f64) -> bool {
+        Loop { start, length }.end() <= self.end_place() + 1.0
     }
 
     /// The limits of rule 76: 10 ms, and 1/32 of the beat that the start lies in. Without beats, the 10 ms alone.
@@ -46,16 +46,16 @@ impl Grid<'_> {
         Some(self.beats.place(number + 1.0, self.end)? - self.beats.place(number, self.end)?)
     }
 
-    /// The biggest of `count`, `count / 2`, `count / 4` and so on that fits in the track from `exact` on, and its length
-    /// (rule 75). `None` when none fits, or when `count` isn't a size.
-    fn fitting(&self, exact: f64, count: f64) -> Option<(f64, f64)> {
+    /// The biggest of `count`, `count / 2`, `count / 4` and so on that fits in the track, and its length (rule 75). The loop
+    /// begins at `exact`, which is `start` as a whole frame. `None` when none fits, or when `count` isn't a size.
+    fn fitting(&self, start: u64, exact: f64, count: f64) -> Option<(f64, f64)> {
         if !(BEATS_MIN..=BEATS_MAX).contains(&count) {
             return None;
         }
         let mut count = count;
         for _ in 0..HALVINGS {
             let length = self.length(exact, count)?;
-            if self.fits(exact, length) {
+            if self.fits(start, length) {
                 return self.is_long_enough(exact, length).then_some((count, length));
             }
             count /= 2.0;
@@ -77,7 +77,7 @@ pub(crate) struct SizedLoop {
 impl SizedLoop {
     /// A new loop of `count` beats, or of the biggest half of it that fits (rule 75).
     pub fn of_beats(grid: &Grid<'_>, start: u64, exact: f64, count: f64) -> Option<SizedLoop> {
-        let (count, length) = grid.fitting(exact, count)?;
+        let (count, length) = grid.fitting(start, exact, count)?;
         Some(SizedLoop { lp: Loop { start, length }, exact, beats: Some(count) })
     }
 
@@ -97,7 +97,7 @@ impl SizedLoop {
 
     /// Double (rule 76). `None` when the press does nothing.
     pub fn doubled(&self, grid: &Grid<'_>) -> Option<SizedLoop> {
-        self.scaled(grid, 2.0).filter(|new| grid.fits(new.exact, new.lp.length))
+        self.scaled(grid, 2.0).filter(|new| grid.fits(new.lp.start, new.lp.length))
     }
 
     fn scaled(&self, grid: &Grid<'_>, by: f64) -> Option<SizedLoop> {
@@ -121,7 +121,7 @@ impl SizedLoop {
         };
         // Beats that go on without end can fall together where numbers get rough. A lap is a frame at least.
         let new = SizedLoop { lp: Loop { start, length }, exact, beats: self.beats };
-        (length >= 1.0 && grid.fits(exact, length)).then_some(new)
+        (length >= 1.0 && grid.fits(start, length)).then_some(new)
     }
 }
 

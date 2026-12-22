@@ -526,6 +526,9 @@ pub(crate) struct Playhead {
     pub voice_since: u64,
     /// Output frame when the last start's starting point was heard (`start_at + start_frames`, or `0` after a hand start).
     pub start_heard_at: u64,
+    /// Output frame from which moves of the tempo and nudges count (rules 42 and 85): the end of the last start. After a return
+    /// by Play it is earlier than `start_heard_at`, because the deck moves with the ghost from `at` on (rule 90).
+    pub free_at: u64,
     /// Unique id of the current loop playback session (`0` when no loop is on).
     pub loop_id: u32,
     /// Loop geometry that produced the laps recorded under `loop_id`, for rule 29 history corrections.
@@ -537,7 +540,12 @@ pub(crate) struct Playhead {
     pub before: Option<LapBefore>,
     /// The loop got another size since it was turned on. What was heard before that is no lap to go back to (rule 76).
     pub resized: bool,
+    /// The sound of a hand still goes on alone after a return. The deck comes in during this blend (rules 72 and 91).
+    pub enters: Option<Fade>,
 }
+
+/// What `Playhead::loop_spec` is without a loop.
+pub(crate) const NO_LOOP: Loop = Loop { start: 0, length: 0.0 };
 
 impl Playhead {
     pub fn new(
@@ -556,20 +564,21 @@ impl Playhead {
             point: start_pos,
             voice_since: start_at,
             start_heard_at: start_at.saturating_add(start_frames),
+            free_at: start_at.saturating_add(start_frames),
             loop_id,
             loop_spec,
             blend: None,
             pending_exit: None,
             before: None,
             resized: false,
+            enters: None,
         }
     }
 
     /// A deck that stands at `pos` when a hand comes. Nothing was started, so there is no starting point to go back to.
     pub fn standing(now: u64, pos: f64) -> Playhead {
         let line = Line { speed: 0.0, ..Line::steady_one(now, pos) };
-        let no_loop = Loop { start: 0, length: 0.0 };
-        Playhead { line, start_heard_at: 0, ..Playhead::new(now, 0, pos, 0.0, 0, no_loop) }
+        Playhead { line, start_heard_at: 0, free_at: 0, ..Playhead::new(now, 0, pos, 0.0, 0, NO_LOOP) }
     }
 
     #[inline]
@@ -598,7 +607,7 @@ impl Playhead {
     }
 
     /// The laps count from 0 again, from the newest one, and what is left of it is carried on (rule 77).
-    fn count_again(&mut self) {
+    pub fn count_again(&mut self) {
         self.laps.count_again(self.loop_spec.length);
         if let Some(before) = &mut self.before {
             before.loop_id = 0;
@@ -728,7 +737,7 @@ impl Playhead {
 
     /// The deck makes no sound, or not yet: so there is nothing to blend.
     pub fn be_there(&mut self) {
-        self.blend = None;
+        (self.blend, self.enters) = (None, None);
         self.sound = self.behind();
     }
 
@@ -741,7 +750,7 @@ impl Playhead {
         file_rate: u32,
         card_rate: u32,
     ) -> Option<u64> {
-        if frame >= self.start_heard_at
+        if frame >= self.free_at
             && let Some((target_speed, pressed_at)) = self.pending_start_tempo.take()
         {
             self.line.move_to(frame, target_speed, tempo_frames, file_rate, card_rate);
@@ -901,7 +910,39 @@ impl Playhead {
         len: u64,
         limit: usize,
     ) -> usize {
-        self.line.frames_until_end(behind, n0, start_frames, file_rate, card_rate, len, limit)
+        if self.start_heard_at <= self.free_at {
+            return self.line.frames_until_end(behind, n0, start_frames, file_rate, card_rate, len, limit);
+        }
+        // The line moves already, but the position still stands at the starting point (rule 90).
+        let rest = usize::try_from(self.start_heard_at.saturating_sub(n0)).unwrap_or(usize::MAX);
+        if rest >= limit {
+            return limit;
+        }
+        let from = n0.saturating_add(rest as u64);
+        rest + self.line.frames_until(behind, from, start_frames, file_rate, card_rate, len as f64, limit - rest)
+    }
+
+    /// The laps of the lap that the position is on, for a ghost that begins here (rule 88).
+    pub fn laps_of_position(&self) -> Laps {
+        if let Some(exit) = self.pending_exit {
+            return exit.to;
+        }
+        let mut laps = self.laps;
+        if let Some(before) = self.before.filter(|before| before.loop_id != 0 && before.loop_id == self.loop_id) {
+            laps.lap = before.lap;
+        }
+        if self.is_rebased() {
+            laps.count_again(self.loop_spec.length);
+        }
+        laps
+    }
+
+    /// Output frames from `now` until moves of the tempo count, if one waits for that.
+    pub fn frames_until_free(&self, now: u64) -> usize {
+        match self.pending_start_tempo {
+            Some(_) => usize::try_from(self.free_at.saturating_sub(now)).unwrap_or(usize::MAX),
+            None => usize::MAX,
+        }
     }
 
     /// Number of frames in `0..=limit` from `n0` until the voice at `behind` has only one fall left in the decoded part.

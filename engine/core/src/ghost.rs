@@ -1,6 +1,5 @@
 //! Where the track runs in secret while slip is on: the ghost, and its place in a loop (rules 88 and 89 of
 //! `engine/SPEC.md`).
-#![cfg_attr(not(test), expect(dead_code, reason = "the engine begins to use it when steps 3 and 4 are joined"))]
 
 use crate::Loop;
 use crate::beat_jump::distance_from;
@@ -60,9 +59,9 @@ impl Ghost {
     }
 
     /// A beat jump by `count` beats (rule 89). With the loop `on`, its start has moved by `distance` frames. The ghost goes
-    /// the same way in a loop from before, and else by its own beats. It never goes before frame 0.
-    pub fn jump(&mut self, grid: &Grid<'_>, straight: f64, count: f64, on: Option<&Loop>, distance: i64) {
-        let place = self.own_place(straight, on);
+    /// the same way in a loop from before, and else by its own beats. It never goes before frame 0. Gives how far it went.
+    pub fn jump(&mut self, grid: &Grid<'_>, straight: f64, count: f64, on: Option<&Loop>, distance: i64) -> i64 {
+        let place = self.place(straight, on);
         let way = match (&mut self.inside, on) {
             (None, Some(_)) => distance,
             (inside, _) => {
@@ -73,7 +72,17 @@ impl Ghost {
             }
         };
         // Whole frames, so that a deck at normal speed plays the exact numbers of the file again.
-        self.own.jump(way.max((-place).ceil().min(0.0) as i64));
+        let way = way.max((-place).ceil().min(0.0) as i64);
+        self.own.jump(way);
+        way
+    }
+
+    /// The straight place is another one from now on, `by` frames further. The ghost stays where it is.
+    pub fn line_moved(&mut self, by: i64) {
+        self.own.jump(-by);
+        if let Some(inside) = &mut self.inside {
+            inside.jump(-by);
+        }
     }
 
     /// Goes to the lap that has begun by now, in the loop that it goes round. The loop is `on`.
@@ -98,13 +107,9 @@ impl Ghost {
         !action && self.inside.is_none()
     }
 
-    /// The place for `Status::ghost`, where Exit goes. It is cut to the track. The loop is `on`.
-    pub fn place(&self, straight: f64, on: Option<&Loop>, grid: &Grid<'_>) -> f64 {
-        self.own_place(straight, on).clamp(0.0, grid.end_place())
-    }
 
     /// Where the ghost is. It can be past the end of the track (rule 92).
-    fn own_place(&self, straight: f64, on: Option<&Loop>) -> f64 {
+    pub fn place(&self, straight: f64, on: Option<&Loop>) -> f64 {
         // Outside its own loop it is in lap 0, which has no length.
         let length = if self.inside.is_none() { on.map_or(0.0, |lp| lp.length) } else { 0.0 };
         straight - self.own.behind(length) as f64
@@ -146,7 +151,7 @@ mod tests {
         for i in 0..500 {
             let straight = 107_000.0 + f64::from(i) * 997.0;
             ghost.turn(straight, Some(&lp));
-            assert_eq!(ghost.place(straight, Some(&lp), &grid), straight - 5000.0);
+            assert_eq!(ghost.place(straight, Some(&lp)), straight - 5000.0);
             assert_eq!(back(&ghost, straight, &lp), 100_000.0 + (straight - 105_000.0).rem_euclid(22_050.0));
         }
         // Exit goes to the ghost.
@@ -170,7 +175,7 @@ mod tests {
         let beats = beats();
         let grid = grid(&beats);
         let (lp, half) = (looping(0, 44_100.0), looping(0, 22_050.0));
-        let place = |ghost: &Ghost, straight: f64, on: Option<&Loop>| ghost.place(straight, on, &grid);
+        let place = |ghost: &Ghost, straight: f64, on: Option<&Loop>| ghost.place(straight, on);
         let mut ghost = Ghost::begin(Laps { base: 0, lap: 1, rest: 0.0 });
         ghost.turn(100_000.0, Some(&lp));
         assert_eq!(place(&ghost, 100_000.0, Some(&lp)), 11_800.0);
@@ -219,7 +224,7 @@ mod tests {
         // The start goes from beat 0 to beat 1, and the ghost from beat 2 to beat 3.
         ghost.jump(&grid, 43_000.0, 1.0, Some(&lp), 20_000);
         assert_eq!(back(&ghost, 43_000.0, &lp), 23_000.0);
-        assert_eq!(ghost.place(43_000.0, Some(&lp), &grid), 62_000.0);
+        assert_eq!(ghost.place(43_000.0, Some(&lp)), 62_000.0);
     }
 
     #[test]
@@ -228,9 +233,9 @@ mod tests {
         let grid = grid(&beats);
         let lp = looping(44_100, 22_050.0);
         let mut ghost = Ghost::begin(Laps { base: 0, lap: 2, rest: 0.0 });
-        let before = ghost.place(90_000.0, Some(&lp), &grid);
+        let before = ghost.place(90_000.0, Some(&lp));
         ghost.jump(&grid, 90_000.0, 1.0, Some(&lp), 22_050);
-        assert_eq!(ghost.place(90_000.0, Some(&lp), &grid), before + 22_050.0);
+        assert_eq!(ghost.place(90_000.0, Some(&lp)), before + 22_050.0);
     }
 
     #[test]
@@ -239,13 +244,13 @@ mod tests {
         let grid = Grid { end: Some(100_000), ..grid(&beats) };
         let mut ghost = Ghost::begin(Laps::default());
         ghost.jump(&grid, 10_000.0, -4.0, None, 0);
-        assert_eq!(ghost.place(10_000.0, None, &grid), 0.0);
+        assert_eq!(ghost.place(10_000.0, None), 0.0);
         assert_eq!(ghost.back().base, 10_000);
-        // Past the end, the status stops there and the ghost goes on.
+        // Past the end, the ghost goes on.
         let mut ghost = Ghost::begin(Laps::default());
-        assert_eq!(ghost.place(120_000.0, None, &grid), 100_000.0);
+        assert_eq!(ghost.place(120_000.0, None), 120_000.0);
         ghost.jump(&grid, 120_000.0, -2.0, None, 0);
-        assert_eq!(ghost.place(120_000.0, None, &grid), 75_900.0);
+        assert_eq!(ghost.place(120_000.0, None), 75_900.0);
     }
 
     /// Rule 77: the ghost keeps the rest of the deck, also in the loop.

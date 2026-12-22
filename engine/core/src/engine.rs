@@ -969,13 +969,10 @@ impl Engine {
         Fade::new(self.frame, self.key_lock_blend_frames)
     }
 
-    /// Rule 51: natural reading takes over from a grain machine during `fade`, on the lap `behind`. The other machine gets
-    /// ready from `until` on.
-    fn leave_machine(&mut self, head: Playhead, behind: i64, fade: Fade, until: u64, file_rate: u32) {
-        // The next machine takes over this long after it begins to get ready (rule 82).
-        let ready = until.saturating_add(self.key_lock_ready_frames);
-        let line =
-            self.natural_line(head, self.meeting_frame(head, behind, fade.start_frame, ready, file_rate), file_rate);
+    /// Rule 51: natural reading takes over from a grain machine during `fade`, on the lap `behind`. It is on its line at the
+    /// frame `meets`. The other machine gets ready from `until` on.
+    fn leave_machine(&mut self, head: Playhead, behind: i64, fade: Fade, meets: u64, until: u64, file_rate: u32) {
+        let line = self.natural_line(head, meets, file_rate);
         // Key lock can be off already, while the machine still falls.
         let source = if self.key_lock { Source::Natural { line, behind } } else { Source::Direct { behind } };
         self.voice.cross_to(fade, source);
@@ -1014,7 +1011,14 @@ impl Engine {
         };
         let machine = self.voice.slots().next().and_then(|slot| self.stretch_pool.as_ref()?.slots.get(slot));
         if machine.is_some_and(|s| !s.plays(self.loop_on(), head.laps.from_zero())) {
-            self.leave_machine(head, behind, fade, until, file_rate);
+            // The next machine takes over this long after it begins to get ready (rule 82). The jumps of a loop are on their
+            // line where the blend ends (rule 51).
+            let ready = until.saturating_add(self.key_lock_ready_frames);
+            let meets = match unforeseen {
+                true => self.meeting_frame(head, behind, fade.start_frame, ready, file_rate),
+                false => fade.end_frame(),
+            };
+            self.leave_machine(head, behind, fade, meets, until, file_rate);
         } else {
             self.refresh_preparing(head);
             let slots = self.stretch_pool.as_ref().map(|pool| &pool.slots);
@@ -1049,7 +1053,7 @@ impl Engine {
             return rem.min(left);
         }
         let fade = Fade::new(now, jump_blend_len(now, j, blend, short_blend_frames(self.rate)));
-        self.leave_machine(head, head.behind(), fade, fade.end_frame(), file_rate);
+        self.leave_machine(head, head.behind(), fade, fade.end_frame(), fade.end_frame(), file_rate);
         self.tidy_voice();
         rem
     }
