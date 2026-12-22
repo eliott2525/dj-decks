@@ -705,8 +705,7 @@ fn a_scratch_with_slow_reports_stays_near_the_hand(make: Make) {
     assert!(furthest < 48.0, "{:.2} ms of music from the hand", furthest / 48.0);
 }
 
-/// The hand gets faster in 12 ms, and runs into the part that isn't decoded. That may not click more than the same hand on a
-/// track that is there, because so quick a hand can make a sound of its own.
+/// The hand gets faster in 12 ms, and runs into the part that isn't decoded.
 fn a_fast_scratch_into_what_is_not_decoded_makes_no_click(make: Make) {
     let frames = soft_low_notes(R, 60_000, 0);
     for (wheel, every) in [(Wheel::TRACKPAD, 384), (Wheel::JOG, 48)] {
@@ -718,24 +717,20 @@ fn a_fast_scratch_into_what_is_not_decoded_makes_no_click(make: Make) {
                 let more = 576.0 * (2.5 * x.powi(4) - 3.0 * x.powi(5) + x.powi(6)) + (after - 576.0).max(0.0);
                 seconds(k as f64 + (speed - 1.0) * more)
             };
-            // The hand is at the hole then, and it is heard up to 24 ms later. The end of the track comes long after that.
+            let (mut writer, track) = Track::new(R, Some(60_000));
+            assert!(writer.push(&frames[..CHUNK]).is_ok());
+            let begin = standing(1000, load_track(track, deck_core::Beats::default()), 20_000).on_wheel(wheel);
+            let script = (0..16_000).step_by(every).fold(begin, |script, k| script.hand(3000 + k, 1, gone(k)));
+            let sound = play(make, &script).sound;
+            // The hand is at the hole then, and it is heard up to 24 ms later. So the piece that is measured ends in
+            // silence, as it must with notes this high. It begins while the hand moves at normal speed.
             let hole = (0..16_000).find(|k| gone(*k) >= seconds((CHUNK - 1000) as f64)).unwrap_or(16_000);
-            let ends = 3000 + hole as usize + 2000;
-            let clicks = [CHUNK, 60_000].map(|decoded| {
-                let (mut writer, track) = Track::new(R, Some(60_000));
-                assert!(writer.push(&frames[..CHUNK]).is_ok());
-                if decoded > CHUNK {
-                    assert!(writer.push(&frames[CHUNK..]).is_ok());
-                }
-                let begin = standing(1000, load_track(track, deck_core::Beats::default()), 20_000).on_wheel(wheel);
-                let script = (0..16_000).step_by(every).fold(begin, |script, k| script.hand(3000 + k, 1, gone(k)));
-                let sound = play(make, &script).sound;
-                drop(writer);
-                measure::click(&sound[2500..ends], R).db
-            });
-            let [cut, whole] = clicks;
-            println!("{speed} times, a report every {every} frames: {cut:.1} dB, and {whole:.1} dB without a hole");
-            assert!(cut < f64::max(-80.0, whole + 1.0), "{speed} times: {cut:.1} dB, and {whole:.1} without a hole");
+            let ends = 3000 + hole + 2000;
+            silent(&sound, ends - 800, ends);
+            let click = measure::click(&sound[5400..ends as usize], R);
+            println!("{speed} times, a report every {every} frames: {:.1} dB", click.db);
+            assert!(click.db < -80.0, "{speed} times, a report every {every} frames: {:.1} dB", click.db);
+            drop(writer);
         }
     }
 }

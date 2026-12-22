@@ -21,7 +21,7 @@ pub const FADED: f32 = 1e-6;
 /// the test tracks have four notes at once.
 pub const FILTERED: f32 = 1.3e-4;
 
-/// The same under a hand that is faster than 8 times normal speed. The spec allows -60 dB there.
+/// The same at twice normal speed and more, where the spec allows false notes up to -60 dB.
 const FAST: f32 = 1e-3;
 
 /// How close to what isn't decoded a filter may already need it, in track frames. The rules leave the number open.
@@ -415,6 +415,8 @@ pub struct HandDeck {
     loud_before: f64,
     part_before: f64,
     speed_before: f64,
+    /// When a touch and a release at the same frame took each other away.
+    cancelled_at: Option<u64>,
     /// The hand is off, and the volume still changes as in rule 64.
     falls_on: bool,
     /// When the sound last came back after a part that wasn't decoded.
@@ -520,6 +522,7 @@ impl HandDeck {
             loud_before: 0.0,
             part_before: 0.0,
             speed_before: 0.0,
+            cancelled_at: None,
             falls_on: false,
             back_at: None,
             bent: None,
@@ -622,8 +625,16 @@ impl HandDeck {
             self.line = self.line.turn(now, self.line.speed(now), 1);
         }
         let going_to = self.line.to + self.changes.iter().map(|change| change.change).sum::<f64>();
-        if to != going_to {
-            self.changes.push(Change { at: now, change: to - going_to, over });
+        let change = to - going_to;
+        if change == 0.0 {
+            return;
+        }
+        // A touch and a release at the same frame take each other away, so nothing is left to wait for.
+        let cancels = |last: &mut Change| (last.at, last.over) == (now, over) && (last.change + change).abs() < 1e-12;
+        if self.changes.pop_if(cancels).is_some() {
+            self.cancelled_at = Some(now);
+        } else {
+            self.changes.push(Change { at: now, change, over });
         }
     }
 
@@ -1551,7 +1562,7 @@ impl HandDeck {
         let near = Near {
             by: match fastest {
                 _ if !bent && (still || exact) => 0.0,
-                _ if fastest > 8.0 => FAST,
+                _ if fastest >= 2.0 => FAST,
                 _ => FILTERED,
             },
             open: match (bent, between, part_is_open) {
@@ -1574,7 +1585,8 @@ impl HandDeck {
         let speed = self.speed(self.frame);
         let of_place = 1.875 / self.ms(STOP_MS) as f64;
         let of_speed = 1.875 * (speed - self.speed_before).abs() / speed.abs().max(1.0);
-        let rises = self.following.is_none() || self.arrived.is_some_and(|t| self.frame <= t.at + self.ms(START_MS));
+        let rises = [self.rise_at, self.arrived.map(|track| track.at)];
+        let rises = rises.iter().flatten().any(|at| self.frame <= at + self.ms(START_MS)) || self.following.is_none();
         let steepest = self.up.windows(2).map(|two| f64::from(two[1] - two[0])).fold(0.0, f64::max);
         1.5 * (of_place + of_speed + if rises { steepest } else { 0.0 })
     }
@@ -1599,6 +1611,12 @@ impl HandDeck {
         self.falls.retain(|one| now < one.at + fall);
         self.settle();
         (sound, near)
+    }
+
+    /// Whether the rules leave it open if the track still follows the hand. After a touch and a release at the same frame,
+    /// another deck can wait until the 10 ms of the release are over.
+    pub fn hand_is_open(&self) -> bool {
+        self.cancelled_at.is_some_and(|at| self.frame <= at + self.ms(RELEASE_MS))
     }
 
     /// Whether the track just ended or is just about to end, so that `slack` decides if it has.

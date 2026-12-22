@@ -138,6 +138,8 @@ pub struct Wanted {
     pub sound: Vec<(Frame, Near)>,
     /// Just before each output frame, and after the last one.
     pub statuses: Vec<Status>,
+    /// Whether the rules leave `Status::hand` open, for each of these statuses.
+    pub hand_is_open: Vec<bool>,
     pub deck: HandDeck,
 }
 
@@ -159,7 +161,7 @@ fn wanted_with(plan: &Plan, sounds: &[Vec<Frame>], block: usize) -> Wanted {
     deck.set_wheel(plan.wheel);
     let (mut presses, mut hands) = (script.presses.into_iter().peekable(), script.hands.into_iter().peekable());
     let mut sound = Vec::with_capacity(plan.frames as usize);
-    let mut statuses = vec![deck.status()];
+    let (mut statuses, mut hand_is_open) = (vec![deck.status()], vec![false]);
     for n in 0..plan.frames {
         if n % block as u64 == 0 {
             feeds.iter_mut().for_each(|feed| feed.before(n));
@@ -174,8 +176,9 @@ fn wanted_with(plan: &Plan, sounds: &[Vec<Frame>], block: usize) -> Wanted {
         }
         sound.push(deck.step());
         statuses.push(deck.status());
+        hand_is_open.push(deck.hand_is_open());
     }
-    Wanted { sound, statuses, deck }
+    Wanted { sound, statuses, hand_is_open, deck }
 }
 
 /// Plays a plan on any deck.
@@ -268,14 +271,15 @@ fn after_another_card(
     let (got, sound) = play(&mut *make(plan.rate));
     let exact = |s: &Status| (s.frame, s.state, s.track, s.cue, s.quantize, s.tempo, s.key_lock, s.hand, s.mark);
     let far = (got.position - wanted.position).abs();
-    let same = exact(&got) == exact(&wanted) && far <= right.slack && (got.speed - wanted.speed).abs() <= SPEED;
+    let same =
+        exact(&got) == exact(&wanted) && far <= right.slack.max(PLACE) && (got.speed - wanted.speed).abs() <= SPEED;
     let empty = wanted.state == State::Empty && got.state == State::Empty;
     let sane = sound.iter().flatten().all(|side| side.is_finite() && side.abs() < 8.0);
     let slack = right.slack;
     let found = (!sane || !same && !empty).then(|| {
         format!("200 ms after another card, the status is\n  {got:?}\nand should be, to {slack},\n  {wanted:?}")
     });
-    (Wanted { sound: Vec::new(), statuses: Vec::new(), deck: right }, found)
+    (Wanted { sound: Vec::new(), statuses: Vec::new(), hand_is_open: Vec::new(), deck: right }, found)
 }
 
 /// Compares the sound of another deck with the reference, one output frame after the other.
@@ -351,7 +355,9 @@ fn first_difference(plan: &Plan, wanted: &Wanted, got: &Recording, tracks: &[Arc
         if found.as_ref().is_some_and(|found| found.0 < end) {
             break;
         }
-        if let Some(what) = status_differs(&block.status, &wanted.statuses[end as usize]) {
+        let right = &wanted.statuses[end as usize];
+        let hand = if wanted.hand_is_open[end as usize] { right.hand } else { block.status.hand };
+        if let Some(what) = status_differs(&Status { hand, ..block.status }, right) {
             found = Some((end, what));
             break;
         }

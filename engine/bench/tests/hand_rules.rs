@@ -32,6 +32,8 @@
 //!   while the last movement still sounds: Cue goes back to the cue point, and Pause to the place that was heard. What
 //!   sounds then falls as in rule 5, at the speed it had. Only Play on a paused deck has nothing to start: the deck's own
 //!   speed goes to the tempo as at a release.
+//! - **Rule 59, a touch and a release at the same frame.** Their changes of the speed take each other away. Open: whether
+//!   `Status::hand` still waits for the 10 ms of the release.
 //! - **Rule 59, a touch without a movement on a paused deck.** It lets go of the track at the release itself.
 //! - **Rules 59 and 61, a touch during the 2 ms of a start.** The rise that has begun goes on, and the two volumes are
 //!   multiplied. The place goes on from the one that sounds, not from the starting point.
@@ -140,6 +142,7 @@ on_both_hand_decks! {
     rule_65_pause_does_not_move_the_position,
     rule_65_tempo_counts_from_the_release,
     rule_65_a_tempo_move_during_the_release_waits_until_it_is_over,
+    rule_65_the_same_tempo_again_starts_a_new_line,
     rule_66_what_was_heard_in_the_2_ms_of_a_start_is_the_starting_point,
     rule_66_cue_sets_the_cue_point_at_the_place_that_was_heard,
     rule_66_cue_with_quantize_takes_the_nearest_beat,
@@ -1195,6 +1198,27 @@ fn rule_65_a_tempo_move_during_the_release_waits_until_it_is_over(make: Make) {
     speed_is(&played, 12_960, 0.95);
     place_is(&played, 12_960, 10_384.0 + 468.0);
     place_is(&played, 18_960, 10_852.0 + 5700.0);
+}
+
+/// Red on the real deck until its repair: in the glide after a release, it ignores the second press.
+fn rule_65_the_same_tempo_again_starts_a_new_line(make: Make) {
+    let track = soft_low_notes(R, 60_000, 0);
+    // The release is over at 9960, and the movement of the hand is heard until 11,256.
+    for glides in [false, true] {
+        let mut script = playing(load(R, &track), 12_000);
+        if glides {
+            script = script.hand(9000, 1, 0.0).release(9480, 1, 0.01);
+        }
+        let without = play(make, &script);
+        let twice = script.press(10_000, Press::Tempo(-0.16)).press(10_100, Press::Tempo(-0.16));
+        let played = play(make, &twice);
+        // Rule 41: after 100 of its 480 frames, a new line starts from the speed reached.
+        let reached = 1.0 - 0.16 * 100.0 / 480.0;
+        for k in [1, 50, 240, 479] {
+            let line = reached + (0.84 - reached) * k as f64 / 480.0;
+            speed_is(&played, 10_100 + k, before(&without, 10_100 + k).speed - 1.0 + line);
+        }
+    }
 }
 
 fn rule_66_what_was_heard_in_the_2_ms_of_a_start_is_the_starting_point(make: Make) {
