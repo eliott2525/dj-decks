@@ -56,12 +56,20 @@ pub struct Pretend {
 
 impl Pretend {
     /// `jumps` are pairs: at this output frame, go on from that track frame. They are in order and at least 50 ms apart.
+    /// Panics if a jump target is less than 10 ms after the start of the track, because the blend would start before the
+    /// file.
     /// A right deck blends the old place into the new one during the 10 ms that end at the jump, with a curve that
     /// adds nothing above 3 kHz. From the jump on, the sound is exactly the track.
     /// Output frame 0 is track frame 0. `rate` is the output rate, and the same as the track's.
     pub fn new(track: Arc<Track>, rate: u32, jumps: &[(u64, u64)], fault: Fault) -> Pretend {
         let rate = rate.max(1);
         let blend_len = ((f64::from(rate) * 0.010).round() as usize).max(1);
+        for &(_, jump_target) in jumps {
+            assert!(
+                jump_target >= blend_len as u64,
+                "jump target {jump_target} is less than 10 ms ({blend_len} frames) after the start of the track",
+            );
+        }
         let blend = build_blend_curve(blend_len);
 
         let mut segments = Vec::with_capacity(jumps.len() + 1);
@@ -278,18 +286,21 @@ impl Deck for Pretend {
 
     fn status(&self) -> Status {
         let seg = self.segments[self.current_segment(self.frame)];
-        let mut position = self.pos_in_segment(seg, self.frame).max(0.0);
-        if let Some(len) = self.track.len() {
-            position = position.min(len as f64);
-        }
-        Status { frame: self.frame, state: State::Playing, position, cue: 0, quantize: false, missing: self.missing }
+        let raw_position = self.pos_in_segment(seg, self.frame);
+        let (position, state) = match self.track.len() {
+            Some(len) if raw_position >= len as f64 => (len as f64, State::Paused),
+            _ => (raw_position.max(0.0), State::Playing),
+        };
+        Status { frame: self.frame, state, position, cue: 0, quantize: false, missing: self.missing }
     }
 
     fn take_back(&mut self) -> Option<Loaded> {
         self.unwanted.take()
     }
 
-    fn set_rate(&mut self, _: u32) {}
+    fn set_rate(&mut self, rate: u32) {
+        assert_eq!(rate, self.rate, "pretend deck only supports its own rate ({}), got {rate}", self.rate);
+    }
 }
 
 #[cfg(test)]

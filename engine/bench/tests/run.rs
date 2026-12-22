@@ -306,7 +306,11 @@ fn the_tracks_that_come_back_are_kept_in_order() {
     let mut deck = Diary::new();
     // Three are ready together, and one in the very last block.
     let ready = [300, 300, 300, 2000];
-    deck.old = ready.into_iter().zip(tracks.iter().cloned()).rev().collect();
+    deck.old = ready
+        .into_iter()
+        .zip(tracks.iter().map(|l| Loaded { track: Arc::new((*l.track).clone()), beats: Arc::new((*l.beats).clone()) }))
+        .rev()
+        .collect();
     let recording = run(&mut deck, &Script::new(2048), &Blocks::Same(256));
     assert_eq!(recording.returned.len(), 4);
     for (back, track) in recording.returned.iter().zip(&tracks) {

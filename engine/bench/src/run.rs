@@ -1,25 +1,27 @@
 //! Plays a script on a deck and keeps everything that came out.
 
 use crate::guard;
-use deck_core::{Deck, Frame, Loaded, Press, SILENCE, Stamped, Status};
+use deck_core::{Beats, Deck, Frame, Loaded, Press, Stamped, Status, Track};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Presses at known moments.
+/// Presses and sample-rate changes at known moments.
 #[derive(Debug, Clone, Default)]
 pub struct Script {
     /// In the order the owner did them.
     pub presses: Vec<Stamped>,
+    /// Sample-rate changes: `(at, rate)` calls [`Deck::set_rate`] just before output frame `at`.
+    pub rates: Vec<(u64, u32)>,
     /// How long to play, in output frames.
     pub frames: u64,
 }
 
 impl Script {
     pub fn new(frames: u64) -> Script {
-        Script { presses: Vec::new(), frames }
+        Script { presses: Vec::new(), rates: Vec::new(), frames }
     }
 
     /// Adds a press that takes effect at output frame `at`, made while the owner was hearing that same frame.
@@ -30,6 +32,12 @@ impl Script {
     /// Adds a press that takes effect at `at`, made while the owner was hearing the older output frame `heard`.
     pub fn press_heard(mut self, at: u64, heard: u64, press: Press) -> Script {
         self.presses.push(Stamped { press, at, heard });
+        self
+    }
+
+    /// Calls [`Deck::set_rate`] with `rate` just before output frame `at`.
+    pub fn rate(mut self, at: u64, rate: u32) -> Script {
+        self.rates.push((at, rate));
         self
     }
 }
@@ -58,19 +66,49 @@ pub struct Recording {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Block {
     pub frames: usize,
-    /// How long the deck took, in nanoseconds: the presses, the sound and the status.
+    /// How long the deck took, in nanoseconds: the presses, the sound, the status and taking back old tracks.
     pub nanos: u64,
     pub status: Status,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PressKind {
+    Load { track: *const Track, beats: *const Beats },
+    Play,
+    CueDown,
+    CueUp,
+    Quantize(bool),
+}
+
+impl PressKind {
+    fn of(press: &Press) -> PressKind {
+        match press {
+            Press::Load(loaded) => {
+                PressKind::Load { track: Arc::as_ptr(&loaded.track), beats: Arc::as_ptr(&loaded.beats) }
+            }
+            Press::Play => PressKind::Play,
+            Press::CueDown => PressKind::CueDown,
+            Press::CueUp => PressKind::CueUp,
+            Press::Quantize(on) => PressKind::Quantize(*on),
+        }
+    }
+}
+
 /// Plays `script` on `deck`.
 ///
+/// Output frames are counted since the deck was made, starting from `deck.status().frame`.
 /// Each press is handed over just before the block that contains its `at`, the way a sound card's callback would do it.
-/// A press that the deck gives back is offered again before the next block, and the presses after it wait their turn.
-/// Memory reserved or freed by the deck stops the run with an error, as [`crate::guard::forbid`] does. That includes a
-/// track the deck drops instead of giving it back: the deck gets its own copy of the beats, and the same track.
+/// A press that the deck gives back must be unchanged; it is offered again before the next block, and the presses
+/// after it wait their turn.
+/// Memory reserved or freed by the deck stops the run with an error, as [`crate::guard::forbid`] does. Each `Load`
+/// gives the deck its own track handle and beats copy, and both must be the sole reference when returned.
 /// Panics if the deck still refuses a press at the end of the script, because a press was lost.
 pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
+    run_with(deck, script, blocks, &mut |_| {})
+}
+
+/// Like [`run`], and calls `between` before each block with its first output frame, outside the memory guard and clock.
+pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: &mut dyn FnMut(u64)) -> Recording {
     match blocks {
         Blocks::Same(size) => assert!(*size > 0, "block size must be at least 1"),
         Blocks::Cycle(sizes) => {
@@ -78,8 +116,10 @@ pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
         }
     }
 
+    let origin = guard::forbid(|| deck.status()).frame;
     let total = usize::try_from(script.frames).expect("script frames exceed addressable memory");
-    let mut sound = vec![SILENCE; total];
+    // Fill with NaN so a deck that skips writing or adds onto old output cannot look clean.
+    let mut sound = vec![[f32::NAN; 2]; total];
     let mut recorded_blocks = match blocks {
         Blocks::Same(size) => Vec::with_capacity(total.div_ceil(*size)),
         Blocks::Cycle(_) => Vec::new(),
@@ -87,11 +127,20 @@ pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
     let mut returned = Vec::new();
     // Hold owned copies up front so handing a press over and putting it back on refusal never allocates.
     let mut queue: Vec<Option<Stamped>> = script.presses.iter().map(|s| Some(sole_owner(s))).collect();
+    let mut rates = script.rates.clone();
+    rates.sort_by_key(|&(at, _)| at);
     let mut next_press = 0usize;
+    let mut next_rate = 0usize;
     let mut pos = 0usize;
     let mut cycle_index = 0usize;
 
     while pos < total {
+        let out_frame = origin + pos as u64;
+        while next_rate < rates.len() && rates[next_rate].0 <= out_frame {
+            deck.set_rate(rates[next_rate].1);
+            next_rate += 1;
+        }
+
         let requested = match blocks {
             Blocks::Same(size) => *size,
             Blocks::Cycle(sizes) => {
@@ -100,21 +149,37 @@ pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
                 size
             }
         };
-        let len = requested.min(total - pos);
-        let block_end = (pos + len) as u64;
+        let mut len = requested.min(total - pos);
+        if let Some(&(rate_at, _)) = rates.get(next_rate)
+            && rate_at > out_frame
+            && rate_at < out_frame + len as u64
+        {
+            len = (rate_at - out_frame) as usize;
+        }
+
+        between(out_frame);
+
+        let block_end = out_frame + len as u64;
         let out = &mut sound[pos..pos + len];
 
-        let (status, nanos) = guard::forbid(|| {
+        let (status, first_back, mut nanos, mutated_refusal) = guard::forbid(|| {
             let start = Instant::now();
+            let mut mutated = false;
             while next_press < queue.len() {
                 let due = queue[next_press].as_ref().is_some_and(|s| s.at < block_end);
                 if !due {
                     break;
                 }
                 if let Some(stamped) = queue[next_press].take() {
+                    let expected_at = stamped.at;
+                    let expected_heard = stamped.heard;
+                    let expected_kind = PressKind::of(&stamped.press);
                     match deck.press(stamped) {
                         Ok(()) => next_press += 1,
                         Err(back) => {
+                            mutated = back.at != expected_at
+                                || back.heard != expected_heard
+                                || PressKind::of(&back.press) != expected_kind;
                             queue[next_press] = Some(back);
                             break;
                         }
@@ -123,40 +188,57 @@ pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
             }
             deck.render(out);
             let status = deck.status();
+            let first_back = deck.take_back();
             let nanos = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-            (status, nanos)
+            (status, first_back, nanos, mutated)
         });
 
-        recorded_blocks.push(Block { frames: len, nanos, status });
+        assert!(!mutated_refusal, "deck changed a refused press before giving it back");
 
-        loop {
-            let back = guard::forbid(|| deck.take_back());
-            match back {
-                Some(loaded) => returned.push(loaded),
-                None => break,
-            }
+        let mut back = first_back;
+        while let Some(loaded) = back {
+            check_sole_owner(&loaded);
+            returned.push(loaded);
+            let (next_back, tb_nanos) = guard::forbid(|| {
+                let start = Instant::now();
+                let next_back = deck.take_back();
+                let nanos = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                (next_back, nanos)
+            });
+            nanos = nanos.saturating_add(tb_nanos);
+            back = next_back;
         }
 
+        recorded_blocks.push(Block { frames: len, nanos, status });
         pos += len;
     }
 
+    let script_end = origin + script.frames;
     if let Some(Some(lost)) = queue.get(next_press)
-        && lost.at < script.frames
+        && lost.at < script_end
     {
-        panic!("deck still refused press at frame {} when the script ended at {}", lost.at, script.frames);
+        panic!("deck still refused press at frame {} when the script ended at {script_end}", lost.at);
     }
 
     Recording { sound, blocks: recorded_blocks, returned }
 }
 
-/// The script keeps its tracks, so a deck that drops one instead of giving it back would free nothing and go unnoticed.
-/// With its own copy of the beats, the deck holds the last one, and dropping it is caught.
+/// Gives the deck its own handle to the track (copying no sound) and its own copy of the beats,
+/// so dropping either one frees memory inside `guard::forbid` and keeping a clone shows up on return.
 fn sole_owner(stamped: &Stamped) -> Stamped {
     let mut stamped = stamped.clone();
     if let Press::Load(loaded) = &mut stamped.press {
+        loaded.track = Arc::new((*loaded.track).clone());
         loaded.beats = Arc::new((*loaded.beats).clone());
     }
     stamped
+}
+
+fn check_sole_owner(loaded: &Loaded) {
+    let track_refs = Arc::strong_count(&loaded.track);
+    assert!(track_refs == 1, "deck kept another reference to a returned track (strong_count = {track_refs})");
+    let beats_refs = Arc::strong_count(&loaded.beats);
+    assert!(beats_refs == 1, "deck kept another reference to returned beats (strong_count = {beats_refs})");
 }
 
 /// The slowest block of a script.
@@ -167,11 +249,19 @@ pub struct Slowest {
     pub nanos: u64,
     /// `nanos` against the time the sound card gives for a block of that size. 1.0 is late.
     pub share: f64,
+    /// The largest share in the very first run, where work done only at first use shows up.
+    pub first: f64,
+}
+
+fn block_share(frames: usize, nanos: u64, rate: u32) -> f64 {
+    let deadline_nanos = frames as f64 * 1_000_000_000.0 / f64::from(rate);
+    nanos as f64 / deadline_nanos
 }
 
 /// Plays the same script `times` times, each time on a new deck from `make`, and keeps the fastest time of each block.
 /// A deck always does the same work in the same block, so what the rest of the computer did at that moment goes away and
-/// what the deck itself needs stays. Then takes the slowest block. `rate` is the output rate.
+/// what the deck itself needs stays. Then takes the block with the largest share of its own deadline.
+/// `rate` is the output rate.
 pub fn slowest(make: &dyn Fn() -> Box<dyn Deck>, script: &Script, block: usize, rate: u32, times: usize) -> Slowest {
     assert!(block > 0, "block size must be at least 1");
     assert!(rate > 0, "sample rate must be at least 1");
@@ -179,10 +269,12 @@ pub fn slowest(make: &dyn Fn() -> Box<dyn Deck>, script: &Script, block: usize, 
 
     let blocks = Blocks::Same(block);
     let mut best: Vec<(usize, u64)> = Vec::new();
-    for _ in 0..times {
+    let mut first = 0.0_f64;
+    for run_index in 0..times {
         let mut deck = make();
         let rec = run(deck.as_mut(), script, &blocks);
-        if best.is_empty() {
+        if run_index == 0 {
+            first = rec.blocks.iter().map(|b| block_share(b.frames, b.nanos, rate)).fold(0.0_f64, f64::max);
             best = rec.blocks.iter().map(|b| (b.frames, b.nanos)).collect();
         } else {
             for (slot, b) in best.iter_mut().zip(&rec.blocks) {
@@ -191,11 +283,14 @@ pub fn slowest(make: &dyn Fn() -> Box<dyn Deck>, script: &Script, block: usize, 
         }
     }
 
-    let Some((index, &(frames, nanos))) = best.iter().enumerate().max_by_key(|(_, (_, ns))| *ns) else {
-        return Slowest { block: 0, nanos: 0, share: 0.0 };
-    };
-    let deadline_nanos = frames as f64 * 1_000_000_000.0 / f64::from(rate);
-    Slowest { block: index, nanos, share: nanos as f64 / deadline_nanos }
+    let mut worst: Option<Slowest> = None;
+    for (index, &(frames, nanos)) in best.iter().enumerate() {
+        let share = block_share(frames, nanos, rate);
+        if worst.is_none_or(|w| share > w.share) {
+            worst = Some(Slowest { block: index, nanos, share, first });
+        }
+    }
+    worst.unwrap_or(Slowest { block: 0, nanos: 0, share: 0.0, first })
 }
 
 /// Saves a recording to listen to it: a WAV file with 32-bit floats, bit for bit what the deck made.
@@ -239,7 +334,7 @@ pub fn save(sound: &[Frame], rate: u32, path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deck_core::{Beats, State, Track};
+    use deck_core::{Beats, SILENCE, State, Track};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -249,6 +344,7 @@ mod tests {
         refuse_left: usize,
         seen_at: Vec<u64>,
         seen_block_start: Vec<u64>,
+        seen_rates: Vec<(u64, u32)>,
         returned: [Option<Loaded>; 2],
         alloc_on_render: bool,
         slow_block: Option<usize>,
@@ -262,6 +358,7 @@ mod tests {
                 refuse_left: 0,
                 seen_at: Vec::with_capacity(capacity),
                 seen_block_start: Vec::with_capacity(capacity),
+                seen_rates: Vec::new(),
                 returned: [None, None],
                 alloc_on_render: false,
                 slow_block: None,
@@ -321,7 +418,10 @@ mod tests {
             None
         }
 
-        fn set_rate(&mut self, _: u32) {}
+        fn set_rate(&mut self, rate: u32) {
+            // set_rate may reserve memory.
+            self.seen_rates.push((self.frame, rate));
+        }
     }
 
     #[test]
@@ -373,6 +473,33 @@ mod tests {
     }
 
     #[test]
+    fn script_rate_cuts_block_and_calls_set_rate_outside_guard() {
+        let mut deck = TestDeck::new(4);
+        let script = Script::new(100).rate(25, 48_000).press(25, Press::Play).rate(60, 96_000);
+        let rec = run(&mut deck, &script, &Blocks::Same(20));
+        assert_eq!(deck.seen_rates, vec![(25, 48_000), (60, 96_000)]);
+        assert_eq!(deck.seen_block_start, vec![25]);
+        assert_eq!(rec.blocks.iter().map(|b| b.frames).collect::<Vec<_>>(), vec![20, 5, 20, 15, 20, 20]);
+    }
+
+    #[test]
+    fn run_with_calls_between_outside_guard_with_first_output_frame() {
+        let mut deck = TestDeck::new(0);
+        let mut seen = Vec::new();
+        run_with(&mut deck, &Script::new(30), &Blocks::Same(10), &mut |frame| {
+            // Pushing to `seen` allocates, proving `between` is outside `guard::forbid`.
+            seen.push(frame);
+        });
+        assert_eq!(seen, vec![0, 10, 20]);
+
+        let mut seen2 = Vec::new();
+        run_with(&mut deck, &Script::new(20), &Blocks::Same(10), &mut |frame| {
+            seen2.push(frame);
+        });
+        assert_eq!(seen2, vec![30, 40]);
+    }
+
+    #[test]
     fn slowest_finds_slow_block() {
         let script = Script::new(256 * 4);
         let result = slowest(
@@ -390,6 +517,7 @@ mod tests {
         assert!(result.nanos >= 1_500_000, "got {} ns", result.nanos);
         let deadline_ns = 256.0 * 1e9 / 44_100.0;
         assert!((result.share - result.nanos as f64 / deadline_ns).abs() < 1e-9);
+        assert!(result.first >= result.share);
     }
 
     #[test]

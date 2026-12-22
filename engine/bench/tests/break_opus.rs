@@ -3,12 +3,13 @@
 mod sounds;
 
 use deck_bench::guard;
-use deck_bench::measure::{cents, click, kicks, noise, pitch};
+use deck_bench::measure::{click, kicks, noise};
 use deck_bench::pretend::{Fault, Pretend};
+use deck_bench::report;
 use deck_bench::run::{Blocks, Script, run, slowest};
 use deck_bench::tracks;
 use deck_core::{Beats, Deck, Frame, Loaded, Press, SILENCE, Stamped, State, Status, Track};
-use sounds::{CLICK, LATE, NOISE, PITCH, RATES, ms, panic_of};
+use sounds::{CLICK, LATE, NOISE, RATES, ms, panic_of};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -312,28 +313,13 @@ impl Deck for Wrong {
     fn set_rate(&mut self, _: u32) {}
 }
 
-/// Whether the report says "ok" for click, beat and pitch.
+/// Whether the report says "ok" for every measure.
 fn the_report_says_ok(sound: fn(u64, Frame) -> Frame, ahead: f64) -> bool {
-    let second = u64::from(RATE);
-    let play = |track: &[Frame], jumps: &[(u64, u64)], seconds: u64| {
-        let right = Pretend::new(Track::from_frames(RATE, track), RATE, jumps, Fault::None);
-        run(&mut Wrong { right, sound, ahead }, &Script::new(second * seconds), &Blocks::Same(256)).sound
-    };
-
-    let low = tracks::low_notes(RATE, 4 * RATE as usize);
-    let jumps = [(second, second - 16_393), (second * 2, second * 2 - 52_781)];
-    let found = click(&play(&low, &jumps, 3)[441..], RATE).db;
-    let click_ok = found < CLICK && found <= click(&low, RATE).db + 6.0;
-
-    let half = f64::from(RATE) / 2.0;
-    let track = tracks::kicks(RATE, 5 * RATE as usize, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|i| i * half));
-    let found = kicks(&play(&track, &[(second * 9 / 4, second * 3 / 4)], 5), RATE, 1.0);
-    let in_time = |(i, at): (usize, f64)| (at - (i + 1) as f64 * half).abs() * 1000.0 / f64::from(RATE) <= LATE;
-    let beat_ok = found.len() == 9 && found.iter().map(|k| k.at).enumerate().all(in_time);
-
-    let note = play(&tracks::note(RATE, 3 * RATE as usize, 440.0, 1.0), &[], 2);
-    let pitch_ok = pitch(&note, RATE).is_some_and(|hz| cents(hz, 440.0).abs() <= PITCH);
-    click_ok && beat_ok && pitch_ok
+    let results = report::measure_deck(true, |track, rate, jumps| {
+        let right = Pretend::new(track, rate, jumps, Fault::None);
+        Box::new(Wrong { right, sound, ahead })
+    });
+    results.iter().all(|m| m.ok)
 }
 
 #[test]
