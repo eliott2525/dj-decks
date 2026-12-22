@@ -37,6 +37,26 @@ const FILE_RATES: [u32; 5] = [44_100, 48_000, 88_200, 96_000, 192_000];
 const CROSS_RATES: [(u32, u32); 2] = [(48_000, 44_100), (44_100, 48_000)];
 /// Tolerance for fade frames (`track * rise`), where `f32` vs `f64` rounding differs by at most ~1e-6.
 const FADE_TOL: f32 = 1e-5;
+/// Tolerance for steady resampled `low_notes` in the 10-minute check (real converter stays under 8e-6).
+const RESAMPLE_SOUND_TOL: f64 = 1e-4;
+/// Allowed stereo phase error on `tracks::note` (~1.1 deg), catching polarity flips, swaps, mono and channel delays.
+const STEREO_PHASE_TOL_RAD: f64 = 0.02;
+/// Remaining rate pairs checked in `measure_beat` so every pair used anywhere in the report has both sides judged.
+const EXTRA_BEAT_PAIRS: [(u32, u32); 13] = [
+    (96_000, 96_000),
+    (88_200, 44_100),
+    (88_200, 48_000),
+    (88_200, 96_000),
+    (96_000, 44_100),
+    (96_000, 48_000),
+    (192_000, 44_100),
+    (192_000, 48_000),
+    (192_000, 96_000),
+    (44_100, 96_000),
+    (48_000, 96_000),
+    (32_000, 44_100),
+    (22_050, 44_100),
+];
 
 /// One row of the real-deck report.
 #[derive(Debug, Clone)]
@@ -394,9 +414,91 @@ fn near_frame(got: Frame, expected: Frame, tol: f32) -> bool {
         && (got[1] - expected[1]).abs() <= tol
 }
 
+/// Runs `script` while reusing a single output buffer across blocks without clearing it, so every block sees
+/// finite non-zero sound from the block before (and block 0 sees finite non-zero garbage instead of `NaN`).
+fn run_reused_buffer(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Vec<Frame> {
+    let origin = guard::forbid(|| deck.status()).frame;
+    let total = usize::try_from(script.frames).expect("script frames fit in memory");
+    let max_block = match blocks {
+        Blocks::Same(size) => *size,
+        Blocks::Cycle(sizes) => sizes.iter().copied().max().unwrap_or(1),
+    }
+    .max(1);
+
+    let mut sound = vec![SILENCE; total];
+    let mut reuse_buf = vec![[0.75_f32, -0.85_f32]; max_block];
+    let mut queue: Vec<Option<Stamped>> = script.presses.iter().map(|s| Some(sole_owner(s))).collect();
+    let mut rates = script.rates.clone();
+    rates.sort_by_key(|&(at, _)| at);
+    let mut next_press = 0_usize;
+    let mut next_rate = 0_usize;
+    let mut pos = 0_usize;
+    let mut cycle_index = 0_usize;
+    let mut returned = Vec::new();
+
+    while pos < total {
+        let out_frame = origin + pos as u64;
+        while next_rate < rates.len() && rates[next_rate].0 <= out_frame {
+            deck.set_rate(rates[next_rate].1);
+            next_rate += 1;
+        }
+        let requested = match blocks {
+            Blocks::Same(size) => *size,
+            Blocks::Cycle(sizes) => {
+                let size = sizes[cycle_index];
+                cycle_index = (cycle_index + 1) % sizes.len();
+                size
+            }
+        };
+        let mut len = requested.min(total - pos);
+        if let Some(&(rate_at, _)) = rates.get(next_rate)
+            && rate_at > out_frame
+            && rate_at < out_frame + len as u64
+        {
+            len = (rate_at - out_frame) as usize;
+        }
+
+        let block_end = out_frame + len as u64;
+        let out = &mut reuse_buf[..len];
+        let first_back = guard::forbid(|| {
+            while next_press < queue.len() {
+                let due = queue[next_press].as_ref().is_some_and(|s| s.at < block_end);
+                if !due {
+                    break;
+                }
+                if let Some(stamped) = queue[next_press].take() {
+                    match deck.press(stamped) {
+                        Ok(()) => next_press += 1,
+                        Err(back) => {
+                            queue[next_press] = Some(back);
+                            break;
+                        }
+                    }
+                }
+            }
+            deck.render(out);
+            deck.take_back()
+        });
+
+        let mut back = first_back;
+        while let Some(loaded) = back {
+            check_sole_owner(&loaded);
+            returned.push(loaded);
+            back = guard::forbid(|| deck.take_back());
+        }
+        sound[pos..pos + len].copy_from_slice(out);
+        pos += len;
+    }
+    sound
+}
+
+fn count_bit_diffs(a: &[Frame], b: &[Frame]) -> u64 {
+    a.iter().zip(b).filter(|(x, y)| x[0].to_bits() != y[0].to_bits() || x[1].to_bits() != y[1].to_bits()).count() as u64
+}
+
 /// Measure 1 (which number is read): every steady frame from `at + S` on is bit-for-bit exact, every rise/fall frame
-/// follows `core::rise`, every silent frame is exact 0, and block sizes agree bit for bit.
-fn measure_exact(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
+/// follows `core::rise`, every silent frame is exact 0, and block sizes plus reused output buffers agree bit for bit.
+pub(super) fn measure_exact(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let plan = build_exact_plan(RATE);
     let s = frames_in(START_MS, plan.rate);
     let f = frames_in(STOP_MS, plan.rate);
@@ -412,12 +514,35 @@ fn measure_exact(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let mut wrong_steady = 0_u64;
     let mut wrong_fade = 0_u64;
     let mut wrong_silence = 0_u64;
-    let mut block_diffs = 0_u64;
+    let block_diffs = count_bit_diffs(&rec_same.sound, &rec_var.sound);
 
-    for (a, b) in rec_same.sound.iter().zip(&rec_var.sound) {
-        if a[0].to_bits() != b[0].to_bits() || a[1].to_bits() != b[1].to_bits() {
-            block_diffs += 1;
-        }
+    // Check reused output buffers (containing finite non-zero sound from the previous block) across block sizes.
+    let mut reuse_diffs = 0_u64;
+    for blocks in [
+        Blocks::Same(1),
+        Blocks::Same(64),
+        Blocks::Same(127),
+        Blocks::Same(256),
+        Blocks::Same(512),
+        Blocks::Cycle(vec![1, 64, 127, 256, 512]),
+    ] {
+        let mut d = make(plan.rate);
+        let reused = run_reused_buffer(d.as_mut(), &plan.script, &blocks);
+        reuse_diffs += count_bit_diffs(&rec_same.sound, &reused);
+    }
+
+    // Also verify reused output buffers on a resampled path (48 kHz file on 44.1 kHz card).
+    let low48 = Track::from_frames(48_000, &tracks::low_notes(48_000, 24_000));
+    let cross_script = Script::new(14_000)
+        .press(0, Press::Load(loaded_track(low48)))
+        .press(128, Press::Play)
+        .press(8_000, Press::Play);
+    let mut d_cross_nan = make(44_100);
+    let cross_nan = run(d_cross_nan.as_mut(), &cross_script, &Blocks::Same(256)).sound;
+    for blocks in [Blocks::Same(64), Blocks::Same(127), Blocks::Same(256)] {
+        let mut d = make(44_100);
+        let cross_reused = run_reused_buffer(d.as_mut(), &cross_script, &blocks);
+        reuse_diffs += count_bit_diffs(&cross_nan, &cross_reused);
     }
 
     let check_recording = |sound: &[Frame], steady: &mut u64, fade: &mut u64, silent: &mut u64| {
@@ -466,9 +591,11 @@ fn measure_exact(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
 
     check_recording(&rec_same.sound, &mut wrong_steady, &mut wrong_fade, &mut wrong_silence);
 
-    let total_wrong = wrong_steady + wrong_fade + wrong_silence + block_diffs;
+    let total_wrong = wrong_steady + wrong_fade + wrong_silence + block_diffs + reuse_diffs;
     let note = if total_wrong == 0 {
-        "4 starts + fades + blocks".to_string()
+        "4 starts + fades + reused".to_string()
+    } else if reuse_diffs > 0 {
+        format!("reused buf diff:{reuse_diffs}")
     } else if block_diffs > 0 {
         format!("block diff:{block_diffs} wrong:{wrong_steady}")
     } else if wrong_fade > 0 {
@@ -972,7 +1099,7 @@ fn stereo_residual_db(got: &[Frame], expected: &[Frame]) -> f64 {
 }
 
 /// Measure 3 (beat): kicks after multiple starts and a kick on the cue point, at 44.1, 48, 48->44.1 and 44.1->48 kHz.
-fn measure_beat(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
+pub(super) fn measure_beat(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
     let mut worst_beat_ms = 0.0_f64;
     let mut worst_level_db = 0.0_f64;
     let mut worst_shape_db = f64::NEG_INFINITY;
@@ -1141,6 +1268,47 @@ fn measure_beat(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
         }
     }
 
+    // Check every remaining rate pair used anywhere in the report so inter-channel skew or inversion cannot hide.
+    for (file_rate, card_rate) in EXTRA_BEAT_PAIRS {
+        let r_file_f = f64::from(file_rate);
+        let r_card_f = f64::from(card_rate);
+        let s = frames_in(START_MS, card_rate);
+        let tag = pair_label(file_rate, card_rate);
+
+        let kick_at_file = [0.3 * r_file_f, 0.8 * r_file_f];
+        let kick_frames = tracks::kicks(file_rate, (1.2 * r_file_f).ceil() as usize, &kick_at_file);
+        let track = Track::from_frames(file_rate, &kick_frames);
+
+        let t1 = 100_u64;
+        let total = t1 + s + (1.1 * r_card_f).ceil() as u64;
+        let script = Script::new(total).press(0, Press::Load(loaded_track(track))).press(t1, Press::Play);
+        let mut deck = make(card_rate);
+        let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
+
+        let expected = [(t1 + s) as f64 + 0.3 * r_card_f, (t1 + s) as f64 + 0.8 * r_card_f];
+        let found = measure::kicks(&rec.sound, card_rate, 1.0);
+        if found.len() != expected.len() {
+            missed = true;
+            beat_note = format!("{tag} found {}/{}", found.len(), expected.len());
+        } else {
+            for (k, &exp) in found.iter().zip(&expected) {
+                let err_ms = ((k.at - exp).abs() + k.apart / 2.0) / r_card_f * 1000.0;
+                if err_ms >= worst_beat_ms {
+                    worst_beat_ms = err_ms;
+                    beat_note = format!("{tag} kicks");
+                }
+                if k.db.abs() >= worst_level_db {
+                    worst_level_db = k.db.abs();
+                    level_note = format!("{tag} both sides");
+                }
+                if k.rest >= worst_shape_db {
+                    worst_shape_db = k.rest;
+                    shape_note = format!("{tag} kicks");
+                }
+            }
+        }
+    }
+
     let beat_ok = !missed && worst_beat_ms.is_finite() && worst_beat_ms <= BEAT_LIMIT_MS;
     let level_ok = !missed && worst_level_db.is_finite() && worst_level_db <= LEVEL_LIMIT_DB;
     let shape_ok = !missed && !worst_shape_db.is_nan() && worst_shape_db < SHAPE_LIMIT_DB;
@@ -1220,30 +1388,41 @@ fn measure_beat(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
     ]
 }
 
-/// Checks stereo level balance and 90-degree quadrature of `tracks::note` (`L = A sin`, `R = -A cos`),
-/// so channel drops, mono mixes, and L/R swaps cannot slip past pure-tone noise fitting.
-fn stereo_tone_integrity_ok(slice: &[Frame], expected_peak: f64) -> bool {
+/// Checks stereo level balance and exact 90-degree quadrature of `tracks::note` (`L = A sin`, `R = -A cos`),
+/// catching channel drops, mono mixes, polarity flips, swaps and inter-channel delays.
+fn stereo_tone_integrity_ok(slice: &[Frame], card_rate: u32, hz: f64, expected_peak: f64) -> bool {
     if slice.len() < 16 {
         return false;
     }
+    let omega = std::f64::consts::TAU * hz / f64::from(card_rate);
+    let (d_sin, d_cos) = omega.sin_cos();
+    let mut sin_t = 0.0_f64;
+    let mut cos_t = 1.0_f64;
+    let mut re = [0.0_f64; 2];
+    let mut im = [0.0_f64; 2];
     let mut sum_ll = 0.0_f64;
     let mut sum_rr = 0.0_f64;
-    let mut sum_lr = 0.0_f64;
-    let mut cross = 0.0_f64;
-    for i in 0..slice.len() {
-        let [l, r] = slice[i];
+
+    for (i, &[l, r]) in slice.iter().enumerate() {
         if !l.is_finite() || !r.is_finite() {
             return false;
+        }
+        if i.is_multiple_of(2048) {
+            (sin_t, cos_t) = (omega * i as f64).sin_cos();
         }
         let lf = f64::from(l);
         let rf = f64::from(r);
         sum_ll += lf * lf;
         sum_rr += rf * rf;
-        sum_lr += lf * rf;
-        if i > 0 && i + 1 < slice.len() {
-            let dr = f64::from(slice[i + 1][1]) - f64::from(slice[i - 1][1]);
-            cross += lf * dr;
-        }
+        re[0] += lf * cos_t;
+        im[0] += lf * sin_t;
+        re[1] += rf * cos_t;
+        im[1] += rf * sin_t;
+
+        let next_s = sin_t * d_cos + cos_t * d_sin;
+        let next_c = cos_t * d_cos - sin_t * d_sin;
+        sin_t = next_s;
+        cos_t = next_c;
     }
     let n = slice.len() as f64;
     let rms_l = (sum_ll / n).sqrt();
@@ -1257,14 +1436,20 @@ fn stereo_tone_integrity_ok(slice: &[Frame], expected_peak: f64) -> bool {
     if db_l > 0.5 || db_r > 0.5 {
         return false;
     }
-    let corr = sum_lr / (sum_ll * sum_rr).sqrt();
-    corr.abs() < 0.05 && cross > 0.0
+    let dot = re[0] * re[1] + im[0] * im[1];
+    let cross = re[0] * im[1] - im[0] * re[1];
+    if dot == 0.0 && cross == 0.0 {
+        return false;
+    }
+    dot.atan2(cross).abs() <= STEREO_PHASE_TOL_RAD
 }
 
-/// Measure 4 (pitch, speed and noise): all 15 `(file_rate, card_rate)` pairs with 440 Hz and 5 kHz pure notes.
-fn measure_pitch_speed_noise(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
+/// Measure 4 (pitch, speed and noise): all 15 `(file_rate, card_rate)` pairs with 440 Hz and 4993 Hz pure notes,
+/// plus live `set_rate` changes (`44.1k -> 48k -> 96k`) while playing.
+pub(super) fn measure_pitch_speed_noise(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
     const LEVEL: f64 = 0.9;
-    let tones: [(f64, f64, &str); 2] = [(440.0, 1.0, "440Hz"), (5_000.0, 0.6, "5kHz")];
+    // 4993 Hz is prime, so no integer-millisecond inter-channel delay lands on an exact whole number of cycles.
+    let tones: [(f64, f64, &str); 2] = [(440.0, 1.0, "440Hz"), (4_993.0, 0.6, "4993Hz")];
 
     let mut worst_pitch_cents = 0.0_f64;
     let mut worst_speed_pct = 0.0_f64;
@@ -1274,6 +1459,53 @@ fn measure_pitch_speed_noise(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMea
     let mut pitch_where = String::new();
     let mut speed_where = String::new();
     let mut noise_where = String::new();
+
+    let mut judge_slice = |slice: &[Frame], card_rate: u32, hz: f64, pair: &str| {
+        if !stereo_tone_integrity_ok(slice, card_rate, hz, LEVEL) {
+            noise_missing = false;
+            worst_noise_db = worst_noise_db.max(0.0);
+            noise_where = format!("{pair} L/R bad");
+        }
+
+        // Evaluate left and right independently so one clean side can never hide a noisy or detuned side.
+        let left_only: Vec<Frame> = slice.iter().map(|&[l, _]| [l, l]).collect();
+        let right_only: Vec<Frame> = slice.iter().map(|&[_, r]| [r, r]).collect();
+
+        for view in [slice, &left_only, &right_only] {
+            match measure::pitch(view, card_rate) {
+                Some(got_hz) => {
+                    let c = measure::cents(got_hz, hz).abs();
+                    let spd = ((got_hz - hz).abs() / hz) * 100.0;
+                    if c >= worst_pitch_cents || pitch_where.is_empty() {
+                        worst_pitch_cents = c;
+                        pitch_where = pair.to_string();
+                    }
+                    if spd >= worst_speed_pct || speed_where.is_empty() {
+                        worst_speed_pct = spd;
+                        speed_where = pair.to_string();
+                    }
+                }
+                None => {
+                    pitch_missing = true;
+                    pitch_where = format!("no tone {pair}");
+                    speed_where = format!("no tone {pair}");
+                }
+            }
+
+            match measure::noise(view, card_rate) {
+                Some(db) => {
+                    if db.is_nan() || (!worst_noise_db.is_nan() && db >= worst_noise_db) || noise_where.is_empty() {
+                        worst_noise_db = db;
+                        noise_where = pair.to_string();
+                    }
+                }
+                None => {
+                    noise_missing = true;
+                    noise_where = format!("no tone {pair}");
+                }
+            }
+        }
+    };
 
     for file_rate in FILE_RATES {
         for (hz, steady_secs, hz_tag) in tones {
@@ -1296,56 +1528,34 @@ fn measure_pitch_speed_noise(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMea
                 let from = (play_at + s + settle) as usize;
                 let slice = &rec.sound[from..from + steady_len as usize];
                 let pair = format!("{}->{} {hz_tag}", rate_label(file_rate), rate_label(card_rate));
-
-                if !stereo_tone_integrity_ok(slice, LEVEL) {
-                    noise_missing = false;
-                    worst_noise_db = worst_noise_db.max(0.0);
-                    noise_where = format!("{}->{} L/R bad", rate_label(file_rate), rate_label(card_rate));
-                }
-
-                // Evaluate left and right independently so one clean side can never hide a noisy or detuned side.
-                let left_only: Vec<Frame> = slice.iter().map(|&[l, _]| [l, l]).collect();
-                let right_only: Vec<Frame> = slice.iter().map(|&[_, r]| [r, r]).collect();
-
-                for view in [slice, &left_only, &right_only] {
-                    match measure::pitch(view, card_rate) {
-                        Some(got_hz) => {
-                            let c = measure::cents(got_hz, hz).abs();
-                            let spd = ((got_hz - hz).abs() / hz) * 100.0;
-                            if c >= worst_pitch_cents || pitch_where.is_empty() {
-                                worst_pitch_cents = c;
-                                pitch_where = pair.clone();
-                            }
-                            if spd >= worst_speed_pct || speed_where.is_empty() {
-                                worst_speed_pct = spd;
-                                speed_where = pair.clone();
-                            }
-                        }
-                        None => {
-                            pitch_missing = true;
-                            pitch_where = format!("no tone {pair}");
-                            speed_where = format!("no tone {pair}");
-                        }
-                    }
-
-                    match measure::noise(view, card_rate) {
-                        Some(db) => {
-                            if db.is_nan()
-                                || (!worst_noise_db.is_nan() && db >= worst_noise_db)
-                                || noise_where.is_empty()
-                            {
-                                worst_noise_db = db;
-                                noise_where = pair.clone();
-                            }
-                        }
-                        None => {
-                            noise_missing = true;
-                            noise_where = format!("no tone {pair}");
-                        }
-                    }
-                }
+                judge_slice(slice, card_rate, hz, &pair);
             }
         }
+    }
+
+    // Rule 26: switching the card rate while playing must keep exact pitch, speed, noise and stereo phase.
+    {
+        let note_44k = Track::from_frames(44_100, &tracks::note(44_100, 44_100 * 3, 440.0, LEVEL));
+        let switch_48 = 100 + frames_in(START_MS, 44_100) + frames_in(200.0, 44_100);
+        let settle_48 = frames_in(START_MS, 48_000) + frames_in(60.0, 48_000);
+        let len_48 = frames_in(600.0, 48_000);
+        let switch_96 = switch_48 + settle_48 + len_48 + frames_in(10.0, 48_000);
+        let settle_96 = frames_in(START_MS, 96_000) + frames_in(60.0, 96_000);
+        let len_96 = frames_in(600.0, 96_000);
+        let total = switch_96 + settle_96 + len_96 + frames_in(10.0, 96_000);
+
+        let script = Script::new(total)
+            .press(0, Press::Load(loaded_track(note_44k)))
+            .press(100, Press::Play)
+            .rate(switch_48, 48_000)
+            .rate(switch_96, 96_000);
+        let mut deck = make(44_100);
+        let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
+
+        let s48 = &rec.sound[(switch_48 + settle_48) as usize..(switch_48 + settle_48 + len_48) as usize];
+        judge_slice(s48, 48_000, 440.0, "set_rate 48k");
+        let s96 = &rec.sound[(switch_96 + settle_96) as usize..(switch_96 + settle_96 + len_96) as usize];
+        judge_slice(s96, 96_000, 440.0, "set_rate 96k");
     }
 
     let pitch_ok = !pitch_missing && worst_pitch_cents.is_finite() && worst_pitch_cents <= PITCH_LIMIT_CENTS;
@@ -1676,8 +1886,10 @@ struct LabeledPress {
 }
 
 struct SteadyExpectation {
-    /// Output frame where the steady play started (`play_at + S`) for `Music44` or `Music96`.
+    /// Output frame where the steady play/preview started (`play_or_cue_at + S`).
     origin_out: u64,
+    /// Track frame at `origin_out` (0 for play from start, or `cue` for a Cue preview).
+    start_pos: u64,
 }
 
 struct TimedScript {
@@ -1717,41 +1929,59 @@ fn build_ten_minute_script() -> TimedScript {
     let mut push = |at: u64, heard: u64, press: Press, label: &'static str| {
         presses.push(LabeledPress { stamped: Stamped { press, at, heard }, label });
     };
-    let mut mark_range = |from_s: u64, to_s: u64, kind: Section, origin_out: Option<u64>| {
-        let b0 = ((from_s + 1) * r / BLOCK as u64) as usize;
-        let b1 = (to_s.saturating_sub(1) * r / BLOCK as u64).min(total_blocks as u64) as usize;
-        for b in b0..b1 {
+    let mut mark_blocks = |b0: usize, b1: usize, kind: Section, exp: Option<SteadyExpectation>| {
+        let end = b1.min(total_blocks);
+        for b in b0..end {
             sections[b] = kind;
-            origins[b] = origin_out.map(|o| SteadyExpectation { origin_out: o });
+            origins[b] = exp.as_ref().map(|e| SteadyExpectation { origin_out: e.origin_out, start_pos: e.start_pos });
         }
+    };
+    let sec_blocks = |from_s: u64, to_s: u64| {
+        (((from_s + 1) * r / BLOCK as u64) as usize, (to_s.saturating_sub(1) * r / BLOCK as u64) as usize)
     };
 
     // 0:00 - 1:30: steady 44.1 kHz music.
     push(0, 0, Press::Load(loaded_track(track_44k.clone())), "load 44.1k");
     push(100, 100, Press::Play, "play 44.1k");
-    mark_range(0, 90, Section::Music44, Some(100 + s));
+    let (b0, b1) = sec_blocks(0, 90);
+    mark_blocks(b0, b1, Section::Music44, Some(SteadyExpectation { origin_out: 100 + s, start_pos: 0 }));
 
     // 1:30 - 2:30: paused silence after a 44.1 kHz fade-out.
     let p_pause1 = 90 * r;
     push(p_pause1, p_pause1 - 256, Press::Play, "pause 44.1k");
-    mark_range(90, 150, Section::PausedSilence, None);
+    let (b0, b1) = sec_blocks(90, 150);
+    mark_blocks(b0, b1, Section::PausedSilence, None);
 
     // 2:30 - 3:15: playing a 44.1 kHz silent track.
     let t_s44 = 150 * r;
     push(t_s44, t_s44, Press::Load(loaded_track(silence_44k)), "load 44.1k sil");
     push(t_s44 + 64, t_s44 + 64, Press::Play, "play 44.1k sil");
-    mark_range(150, 195, Section::Silence44, None);
+    let (b0, b1) = sec_blocks(150, 195);
+    mark_blocks(b0, b1, Section::Silence44, None);
 
-    // 3:15 - 4:00: hard 44.1 kHz burst (20 Cue/s, 8 starts in 1 block, several loads).
+    // 3:15 - 4:00: reloaded 44.1 kHz Cue preview (checked for exact sound) + hard burst (20 Cue/s, 8 starts, loads).
     let mut t = 195 * r;
     push(t, t, Press::Load(loaded_track(track_44k.clone())), "load 44.1k");
     push(t + 64, t + 64, Press::Play, "play 44.1k");
-    let pause_mid = t + 64 + s + ms(500.0);
-    push(pause_mid, pause_mid - 200, Press::Play, "pause 44.1k");
+    let cue_pos_44 = ms(500.0);
+    let pause_mid_heard = t + 64 + s + cue_pos_44;
+    let pause_mid = pause_mid_heard + 200;
+    push(pause_mid, pause_mid_heard, Press::Play, "pause 44.1k");
     let cue_set = pause_mid + f + ms(20.0);
     push(cue_set, cue_set, Press::CueDown, "set cue 44.1k");
     push(cue_set + 10, cue_set + 10, Press::CueUp, "set cue 44.1k");
-    t = cue_set + ms(30.0);
+    // Hold Cue for 2 seconds after reloading so preview sound is checked frame-by-frame.
+    let prev44_down = cue_set + ms(30.0);
+    let prev44_up = prev44_down + s + 2 * r;
+    push(prev44_down, prev44_down, Press::CueDown, "preview 44.1k");
+    push(prev44_up, prev44_up, Press::CueUp, "preview 44.1k");
+    mark_blocks(
+        (prev44_down + s + ms(40.0)).div_ceil(BLOCK as u64) as usize,
+        (prev44_up.saturating_sub(ms(10.0)) / BLOCK as u64) as usize,
+        Section::Music44,
+        Some(SteadyExpectation { origin_out: prev44_down + s, start_pos: cue_pos_44 }),
+    );
+    t = prev44_up + f + ms(30.0);
     for _ in 0..20 {
         push(t, t, Press::CueDown, "20 cue/s 44.1k");
         push(t + ms(42.0), t + ms(42.0), Press::CueUp, "20 cue/s 44.1k");
@@ -1772,17 +2002,32 @@ fn build_ten_minute_script() -> TimedScript {
 
     // 4:00 - 6:00: steady 96 kHz file on 44.1 kHz card.
     let t_96 = 240 * r;
+    let origin_96 = t_96 + 64 + s;
     push(t_96, t_96, Press::Load(loaded_track(track_96k.clone())), "load 96k");
     push(t_96 + 64, t_96 + 64, Press::Play, "play 96k");
-    mark_range(240, 360, Section::Music96, Some(t_96 + 64 + s));
+    let (b0, b1) = sec_blocks(240, 359);
+    mark_blocks(b0, b1, Section::Music96, Some(SteadyExpectation { origin_out: origin_96, start_pos: 0 }));
 
-    // 6:00 - 6:45: hard 96 kHz burst (20 Cue/s, 8 starts in 1 block, several loads).
-    t = 360 * r;
-    push(t, t - 200, Press::Play, "pause 96k");
-    let cue_set96 = t + f + ms(20.0);
+    // 6:00 - 6:45: 96 kHz Cue preview (checked within 0.0001) + hard burst (20 Cue/s, 8 starts, loads).
+    // 119 s is an exact integer number of frames at both 44.1 kHz and 96 kHz (`119 * 96_000`), avoiding rounding ties.
+    let cue_pos_96 = 119 * 96_000_u64;
+    let pause96_heard = origin_96 + 119 * r;
+    let pause96_at = pause96_heard + 256;
+    push(pause96_at, pause96_heard, Press::Play, "pause 96k");
+    let cue_set96 = pause96_at + f + ms(20.0);
     push(cue_set96, cue_set96, Press::CueDown, "set cue 96k");
     push(cue_set96 + 10, cue_set96 + 10, Press::CueUp, "set cue 96k");
-    t = cue_set96 + ms(30.0);
+    let prev96_down = cue_set96 + ms(30.0);
+    let prev96_up = prev96_down + s + 2 * r;
+    push(prev96_down, prev96_down, Press::CueDown, "preview 96k");
+    push(prev96_up, prev96_up, Press::CueUp, "preview 96k");
+    mark_blocks(
+        (prev96_down + s + ms(40.0)).div_ceil(BLOCK as u64) as usize,
+        (prev96_up.saturating_sub(ms(10.0)) / BLOCK as u64) as usize,
+        Section::Music96,
+        Some(SteadyExpectation { origin_out: prev96_down + s, start_pos: cue_pos_96 }),
+    );
+    t = prev96_up + f + ms(30.0);
     for _ in 0..20 {
         push(t, t, Press::CueDown, "20 cue/s 96k");
         push(t + ms(42.0), t + ms(42.0), Press::CueUp, "20 cue/s 96k");
@@ -1806,21 +2051,33 @@ fn build_ten_minute_script() -> TimedScript {
     // 6:45 - 7:30: paused silence after 96 kHz playback.
     let p_pause96 = 405 * r;
     push(p_pause96, p_pause96 - 256, Press::Play, "pause 96k");
-    mark_range(405, 450, Section::PausedSilence, None);
+    let (b0, b1) = sec_blocks(405, 450);
+    mark_blocks(b0, b1, Section::PausedSilence, None);
 
     // 7:30 - 8:15: playing a 96 kHz silent track.
     let t_s96 = 450 * r;
     push(t_s96, t_s96, Press::Load(loaded_track(silence_96k)), "load 96k sil");
     push(t_s96 + 64, t_s96 + 64, Press::Play, "play 96k sil");
-    mark_range(450, 495, Section::Silence96, None);
+    let (b0, b1) = sec_blocks(450, 495);
+    mark_blocks(b0, b1, Section::Silence96, None);
 
     // 8:15 - 10:00: steady 44.1 kHz music to complete 10 minutes.
     let t_end_music = 495 * r;
     push(t_end_music, t_end_music, Press::Load(loaded_track(track_44k.clone())), "load 44.1k");
     push(t_end_music + 64, t_end_music + 64, Press::Play, "play 44.1k");
-    mark_range(495, 600, Section::Music44, Some(t_end_music + 64 + s));
+    let (b0, b1) = sec_blocks(495, 600);
+    mark_blocks(b0, b1, Section::Music44, Some(SteadyExpectation { origin_out: t_end_music + 64 + s, start_pos: 0 }));
 
     TimedScript { blocks: total_blocks, presses, sections, origins, track_44k, track_96k, piece_len }
+}
+
+/// 4-point Lagrange cubic interpolation at `u in [0, 1)` on `y[-1..=2]`, exact to < 1e-7 on `low_notes` at 96 kHz.
+fn cubic4(y: [f64; 4], u: f64) -> f64 {
+    let w0 = -u * (u - 1.0) * (u - 2.0) / 6.0;
+    let w1 = (u + 1.0) * (u - 1.0) * (u - 2.0) / 2.0;
+    let w2 = -(u + 1.0) * u * (u - 2.0) / 2.0;
+    let w3 = (u + 1.0) * u * (u - 1.0) / 6.0;
+    w0 * y[0] + w1 * y[1] + w2 * y[2] + w3 * y[3]
 }
 
 /// Checks one steady block of the 10-minute script against the source file, returning `(wrong_frames, first_bad_out)`.
@@ -1849,7 +2106,7 @@ fn check_steady_block(
             let Some(exp) = origin else {
                 return (0, None);
             };
-            let track_start = out_frame.saturating_sub(exp.origin_out) as i64;
+            let track_start = (exp.start_pos + out_frame.saturating_sub(exp.origin_out)) as i64;
             script.track_44k.read(track_start, expected_44k);
             let mut wrong = 0_u64;
             let mut first = None;
@@ -1865,28 +2122,28 @@ fn check_steady_block(
             let Some(exp) = origin else {
                 return (0, None);
             };
-            // On `low_notes` (<= 193 Hz at 96 kHz), linear interpolation between adjacent file samples is accurate to
-            // ~2e-5 away from a repeating-chunk seam, so any drift, silence or glitch shows up immediately.
+            // On `low_notes` (<= 193 Hz at 96 kHz), 4-point cubic interpolation is exact to < 1e-7 away from a
+            // repeating-chunk seam, so a 0.0001 tolerance catches quiet ticks, muted channels and drift.
             let mut wrong = 0_u64;
             let mut first = None;
-            let mut pair = [SILENCE; 2];
+            let mut quad = [SILENCE; 4];
             for (i, &got) in buf.iter().enumerate() {
                 let dt = u128::from((out_frame + i as u64).saturating_sub(exp.origin_out));
                 let num = dt * 96_000;
                 let den = u128::from(RATE);
-                let int_pos = (num / den) as u64;
+                let int_pos = exp.start_pos + (num / den) as u64;
                 let frac = (num % den) as f64 / den as f64;
                 let in_piece = int_pos % script.piece_len;
-                if in_piece < 64 || in_piece + 64 >= script.piece_len {
+                if in_piece < 256 || in_piece + 256 >= script.piece_len {
                     continue;
                 }
-                script.track_96k.read(int_pos as i64, &mut pair);
-                let want_l = f64::from(pair[0][0]) + frac * (f64::from(pair[1][0]) - f64::from(pair[0][0]));
-                let want_r = f64::from(pair[0][1]) + frac * (f64::from(pair[1][1]) - f64::from(pair[0][1]));
+                script.track_96k.read(int_pos as i64 - 1, &mut quad);
+                let want_l = cubic4(quad.map(|f| f64::from(f[0])), frac);
+                let want_r = cubic4(quad.map(|f| f64::from(f[1])), frac);
                 let ok = got[0].is_finite()
                     && got[1].is_finite()
-                    && (f64::from(got[0]) - want_l).abs() <= 0.01
-                    && (f64::from(got[1]) - want_r).abs() <= 0.01;
+                    && (f64::from(got[0]) - want_l).abs() <= RESAMPLE_SOUND_TOL
+                    && (f64::from(got[1]) - want_r).abs() <= RESAMPLE_SOUND_TOL;
                 if !ok {
                     wrong += 1;
                     first.get_or_insert(out_frame + i as u64);
@@ -1981,7 +2238,7 @@ fn block_location(script: &TimedScript, block_idx: usize) -> String {
 /// 10 minutes of music in 256-frame blocks, with quiet and hard parts.
 /// Reuses a single 256-frame buffer, checks steady sound outside the timer on pass 0, and catches any block that is
 /// late even once on the very first run (`first_worst_ns >= deadline_ns`).
-fn measure_slowest_block(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
+pub(super) fn measure_slowest_block(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
     let script = build_ten_minute_script();
     let deadline_ns = BLOCK as f64 * 1_000_000_000.0 / f64::from(RATE);
 
@@ -2008,7 +2265,10 @@ fn measure_slowest_block(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasure
         for (b_idx, best_slot) in best_nanos.iter_mut().enumerate() {
             let out_frame = b_idx as u64 * BLOCK as u64;
             let block_end = out_frame + BLOCK as u64;
-            buf.fill([f32::NAN; 2]);
+            // Alternate NaN and the sound left by the previous block so reused buffers are exercised throughout.
+            if b_idx % 2 == 0 {
+                buf.fill([f32::NAN; 2]);
+            }
 
             let (status, first_back, mut nanos) = guard::forbid(|| {
                 let start = Instant::now();

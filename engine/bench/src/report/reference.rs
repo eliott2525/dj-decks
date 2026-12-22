@@ -1,14 +1,18 @@
-//! Small step-1 reference deck and faulty variants used only in tests to verify the real-deck report.
+//! Small step-1 reference deck and fault-injection wrappers used only in tests to verify the real-deck report.
 
-use super::real::evaluate_silence_vs_music;
+use super::rates::measure_false_and_high_notes;
+use super::real::{
+    evaluate_silence_vs_music, measure_beat, measure_exact, measure_pitch_speed_noise, measure_slowest_block,
+};
 use super::{Baseline, RealMeasurement, measure_open_file, measure_real_deck};
 use deck_core::{
-    Deck, Frame, HEARD_MAX, Loaded, Press, ROOM, SILENCE, START_MS, STOP_MS, Stamped, State, Status, Track, frames_in,
-    rise,
+    Deck, Engine, Frame, HEARD_MAX, Loaded, Press, ROOM, SILENCE, START_MS, STOP_MS, Stamped, State, Status, Track,
+    frames_in, rise,
 };
 use std::f64::consts::{PI, TAU};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const PHASES: usize = 128;
@@ -16,32 +20,7 @@ const MAX_FALLS: usize = 16;
 const MAX_SLOTS: usize = 24;
 const RETURN_CAP: usize = 64;
 const REF_FILE_RATES: [u32; 7] = [22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000];
-
-#[derive(Clone, Copy, Debug)]
-enum RefFault {
-    None,
-    PanicInNew,
-    PanicOn96k,
-    SecondStartOffByOne,
-    SilentRise,
-    FadeAtCue,
-    ClockOffByOne,
-    MovePosInRise,
-    HardCutLateCue,
-    RightKickLateMs(f64),
-    LeftHumOnResample,
-    SwapResampleChannels,
-    SnapPlayToBlock,
-    ExtraMemoryMb(usize),
-    OtherRateCutStop,
-    OtherRateLateStartMs(f64),
-    OtherRatePosShift,
-    StopSoundAfter10s,
-    LateOnFirstPlay,
-    LinearResample,
-    QuietHigh22k,
-    SpurAt7kOn48to44,
-}
+const REF_CARD_RATES: [u32; 3] = [44_100, 48_000, 96_000];
 
 fn bessel_i0(x: f64) -> f64 {
     let mut sum = 1.0;
@@ -60,6 +39,7 @@ fn bessel_i0(x: f64) -> f64 {
 
 struct PolyTable {
     file_rate: u32,
+    card_rate: u32,
     radius: usize,
     taps: usize,
     /// `(PHASES + 1)` rows of `taps` weights for linear interpolation across fractional phase.
@@ -69,10 +49,8 @@ struct PolyTable {
 impl PolyTable {
     fn new(file_rate: u32, card_rate: u32) -> Self {
         let ratio = f64::from(file_rate) / f64::from(card_rate);
-        // Cutoff at 95% of the lower Nyquist with Kaiser beta = 10 keeps 0..90% flat within 0.01 dB and
-        // pushes stopband (>= 100% Nyquist) below -95 dB.
         let scale_len = ratio.max(1.0);
-        let radius = (80.0 * scale_len).ceil() as usize;
+        let radius = (68.0 * scale_len).ceil() as usize;
         let taps = radius * 2;
         let cutoff = 0.475 / scale_len;
         let beta = 10.0;
@@ -101,7 +79,7 @@ impl PolyTable {
                 *dst = (v * scale) as f32;
             }
         }
-        Self { file_rate, radius, taps, weights: weights.into_boxed_slice() }
+        Self { file_rate, card_rate, radius, taps, weights: weights.into_boxed_slice() }
     }
 
     fn read(&self, track: &Track, int_pos: i64, frac: f64, scratch: &mut [Frame]) -> Frame {
@@ -113,15 +91,39 @@ impl PolyTable {
         let alpha = (p_f - p0 as f64) as f32;
         let r0 = &self.weights[p0 * self.taps..(p0 + 1) * self.taps];
         let r1 = &self.weights[(p0 + 1) * self.taps..(p0 + 2) * self.taps];
-        let mut l = 0.0_f32;
-        let mut r = 0.0_f32;
-        for j in 0..self.taps {
-            let w = r0[j] + alpha * (r1[j] - r0[j]);
-            l += w * buf[j][0];
-            r += w * buf[j][1];
+        let mut l0 = 0.0_f32;
+        let mut r_acc0 = 0.0_f32;
+        let mut l1 = 0.0_f32;
+        let mut r_acc1 = 0.0_f32;
+        for ((&frame, &w0), &w1) in buf.iter().zip(r0).zip(r1) {
+            l0 += w0 * frame[0];
+            r_acc0 += w0 * frame[1];
+            l1 += w1 * frame[0];
+            r_acc1 += w1 * frame[1];
         }
-        [l, r]
+        [l0 + alpha * (l1 - l0), r_acc0 + alpha * (r_acc1 - r_acc0)]
     }
+}
+
+/// Shared read-only tables keep unit test runtime low without changing any audio math.
+fn cached_tables(card_rate: u32) -> Box<[Arc<PolyTable>]> {
+    static ALL: OnceLock<Vec<Arc<PolyTable>>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let mut pairs = Vec::new();
+        for cr in REF_CARD_RATES {
+            for fr in REF_FILE_RATES {
+                if fr != cr {
+                    pairs.push((fr, cr));
+                }
+            }
+        }
+        std::thread::scope(|s| {
+            let handles: Vec<_> =
+                pairs.into_iter().map(|(fr, cr)| s.spawn(move || Arc::new(PolyTable::new(fr, cr)))).collect();
+            handles.into_iter().map(|h| h.join().expect("table init panicked")).collect()
+        })
+    });
+    all.iter().filter(|t| t.card_rate == card_rate).cloned().collect()
 }
 
 #[derive(Clone, Copy)]
@@ -134,11 +136,10 @@ struct Voice {
     fall_start: Option<u64>,
 }
 
-static FIRST_PLAY_DONE: AtomicBool = AtomicBool::new(false);
-
+/// Independent step-1 deck proving the real-deck report passes a clean implementation from scratch.
 struct ReferenceDeck {
     rate: u32,
-    fault: RefFault,
+    linear_resample: bool,
     frame: u64,
     state: State,
     track_count: u64,
@@ -156,36 +157,23 @@ struct ReferenceDeck {
     queue_len: usize,
     rise_s: Box<[f32]>,
     rise_f: Box<[f32]>,
-    tables: Box<[PolyTable]>,
+    tables: Box<[Arc<PolyTable>]>,
     scratch: Box<[Frame]>,
     last_at: u64,
     ignore_before_heard: Option<u64>,
-    starts_seen: u64,
-    cue_presses_seen: u64,
-    _ballast: Vec<u8>,
 }
 
 impl ReferenceDeck {
-    fn build_tables(card_rate: u32) -> (Box<[PolyTable]>, Box<[Frame]>) {
-        let tables: Box<[PolyTable]> =
-            REF_FILE_RATES.into_iter().filter(|&fr| fr != card_rate).map(|fr| PolyTable::new(fr, card_rate)).collect();
-        let max_taps = tables.iter().map(|t| t.taps).max().unwrap_or(2);
-        let scratch = vec![SILENCE; max_taps].into_boxed_slice();
-        (tables, scratch)
-    }
-
-    fn new(rate: u32, fault: RefFault) -> Self {
+    fn new(rate: u32, linear_resample: bool) -> Self {
         let rate = rate.max(1);
         let s = frames_in(START_MS, rate) as usize;
         let f = frames_in(STOP_MS, rate) as usize;
-        let (tables, scratch) = Self::build_tables(rate);
-        let ballast = match fault {
-            RefFault::ExtraMemoryMb(mb) => vec![1u8; mb * 1_000_000],
-            _ => Vec::new(),
-        };
+        let tables = cached_tables(rate);
+        let max_taps = tables.iter().map(|t| t.taps).max().unwrap_or(2);
+        let scratch = vec![SILENCE; max_taps].into_boxed_slice();
         Self {
             rate,
-            fault,
+            linear_resample,
             frame: 0,
             state: State::Empty,
             track_count: 0,
@@ -207,9 +195,6 @@ impl ReferenceDeck {
             scratch,
             last_at: 0,
             ignore_before_heard: None,
-            starts_seen: 0,
-            cue_presses_seen: 0,
-            _ballast: ballast,
         }
     }
 
@@ -219,10 +204,6 @@ impl ReferenceDeck {
 
     fn f_frames(&self) -> u64 {
         self.rise_f.len() as u64
-    }
-
-    fn current_is_other_rate(&self) -> bool {
-        self.current_slot.and_then(|i| self.slots[i].as_ref()).is_some_and(|l| l.track.rate() != self.rate)
     }
 
     fn free_slot(&self) -> Option<usize> {
@@ -270,31 +251,29 @@ impl ReferenceDeck {
         let Some(loaded) = &self.slots[slot] else {
             return;
         };
-        let len = loaded.track.len();
-        if let Some(l) = len
+        if let Some(l) = loaded.track.len()
             && self.position >= l as f64
         {
             return;
         }
-        self.starts_seen += 1;
-        let mut start_pos = self.position.round() as i64;
-        if matches!(self.fault, RefFault::SecondStartOffByOne) && self.starts_seen == 2 {
-            start_pos += 1;
-        }
-        let origin = if matches!(self.fault, RefFault::FadeAtCue) { at as i64 } else { (at + self.s_frames()) as i64 };
-        self.active =
-            Some(Voice { slot, file_rate: loaded.track.rate(), start_pos, origin, rise_start: at, fall_start: None });
+        self.active = Some(Voice {
+            slot,
+            file_rate: loaded.track.rate(),
+            start_pos: self.position.round() as i64,
+            origin: (at + self.s_frames()) as i64,
+            rise_start: at,
+            fall_start: None,
+        });
         self.state = state;
     }
 
-    fn stop_active(&mut self, at: u64, hard_cut: bool) {
-        if let Some(mut v) = self.active.take() {
-            let cut = hard_cut || (matches!(self.fault, RefFault::OtherRateCutStop) && v.file_rate != self.rate);
-            if at > v.rise_start && !cut {
-                v.fall_start = Some(at);
-                if let Some(dst) = self.falls.iter_mut().find(|f| f.is_none()) {
-                    *dst = Some(v);
-                }
+    fn stop_active(&mut self, at: u64) {
+        if let Some(mut v) = self.active.take()
+            && at > v.rise_start
+        {
+            v.fall_start = Some(at);
+            if let Some(dst) = self.falls.iter_mut().find(|f| f.is_none()) {
+                *dst = Some(v);
             }
         }
     }
@@ -310,7 +289,7 @@ impl ReferenceDeck {
                 if was_sounding && self.ignore_before_heard.is_none() {
                     self.ignore_before_heard = Some(at);
                 }
-                self.stop_active(at, false);
+                self.stop_active(at);
                 if let Some(idx) = self.free_slot() {
                     self.slots[idx] = Some(loaded);
                     self.current_slot = Some(idx);
@@ -323,9 +302,7 @@ impl ReferenceDeck {
                 }
                 self.gc_slots();
             }
-            Press::Quantize(on) => {
-                self.quantize = on;
-            }
+            Press::Quantize(on) => self.quantize = on,
             Press::Play | Press::CueDown | Press::CueUp => {
                 if let Some(cut) = self.ignore_before_heard {
                     if heard < cut {
@@ -346,9 +323,7 @@ impl ReferenceDeck {
     fn handle_play(&mut self, at: u64, heard: u64) {
         match self.state {
             State::Empty => {}
-            State::Previewing => {
-                self.state = State::Playing;
-            }
+            State::Previewing => self.state = State::Playing,
             State::Playing => {
                 let paused_pos = if let Some(v) = self.active {
                     let p = if (heard as i64) < v.origin {
@@ -361,19 +336,15 @@ impl ReferenceDeck {
                 } else {
                     self.position
                 };
-                self.stop_active(at, false);
+                self.stop_active(at);
                 self.position = paused_pos;
                 self.state = State::Paused;
             }
-            State::Paused => {
-                self.start_voice(at, State::Playing);
-            }
+            State::Paused => self.start_voice(at, State::Playing),
         }
     }
 
     fn handle_cue_down(&mut self, at: u64) {
-        self.cue_presses_seen += 1;
-        let hard_cut = matches!(self.fault, RefFault::HardCutLateCue) && self.cue_presses_seen >= 10;
         let Some(slot) = self.current_slot else {
             return;
         };
@@ -381,7 +352,7 @@ impl ReferenceDeck {
         match self.state {
             State::Empty | State::Previewing => {}
             State::Playing => {
-                self.stop_active(at, hard_cut);
+                self.stop_active(at);
                 self.position = self.cue as f64;
                 self.state = State::Paused;
             }
@@ -408,9 +379,8 @@ impl ReferenceDeck {
     }
 
     fn handle_cue_up(&mut self, at: u64) {
-        let hard_cut = matches!(self.fault, RefFault::HardCutLateCue) && self.cue_presses_seen >= 10;
         if self.state == State::Previewing {
-            self.stop_active(at, hard_cut);
+            self.stop_active(at);
             self.position = self.cue as f64;
             self.state = State::Paused;
         }
@@ -423,7 +393,7 @@ impl ReferenceDeck {
         let track = &loaded.track;
         let dt = out_frame as i128 - v.origin as i128;
 
-        let mut frame = if v.file_rate == self.rate {
+        let frame = if v.file_rate == self.rate {
             let idx = v.start_pos as i128 + dt;
             if idx < i64::MIN as i128 || idx > i64::MAX as i128 {
                 SILENCE
@@ -439,7 +409,7 @@ impl ReferenceDeck {
             let r = num.rem_euclid(den);
             let int_pos = v.start_pos + q as i64;
             let frac = r as f64 / den as f64;
-            let mut s = if matches!(self.fault, RefFault::LinearResample) {
+            if self.linear_resample {
                 let mut pair = [SILENCE; 2];
                 track.read(int_pos, &mut pair);
                 let a = frac as f32;
@@ -448,44 +418,11 @@ impl ReferenceDeck {
                 table.read(track, int_pos, frac, &mut self.scratch)
             } else {
                 SILENCE
-            };
-            if matches!(self.fault, RefFault::LeftHumOnResample) && v.file_rate == 96_000 && self.rate == 44_100 {
-                let hum = (10.0_f64.powf(-88.0 / 20.0) * (TAU * 1000.0 * out_frame as f64 / f64::from(self.rate)).sin())
-                    as f32;
-                s[0] += hum;
             }
-            if matches!(self.fault, RefFault::SwapResampleChannels) && v.file_rate == 48_000 && self.rate == 44_100 {
-                s = [s[1], s[0]];
-            }
-            if matches!(self.fault, RefFault::QuietHigh22k) && v.file_rate == 22_050 && self.rate == 44_100 {
-                s = [s[0] * 0.95, s[1] * 0.95];
-            }
-            if matches!(self.fault, RefFault::SpurAt7kOn48to44) && v.file_rate == 48_000 && self.rate == 44_100 {
-                // Non-mirrored false tone at 7 kHz (-80 dB) on right channel only.
-                let spur = (10.0_f64.powf(-80.0 / 20.0)
-                    * 0.9
-                    * (TAU * 7000.0 * out_frame as f64 / f64::from(self.rate)).sin()) as f32;
-                s[1] += spur;
-            }
-            s
         };
-
-        if let RefFault::RightKickLateMs(delay_ms) = self.fault
-            && v.file_rate == self.rate
-        {
-            let shift = (delay_ms * f64::from(self.rate) / 1000.0).round() as i64;
-            let idx = (v.start_pos as i128 + dt) as i64 - shift;
-            let mut one = [SILENCE];
-            track.read(idx, &mut one);
-            frame[1] = one[0][1];
-        }
 
         let rise_k = out_frame.saturating_sub(v.rise_start) as usize;
-        let mut gain = if rise_k < self.rise_s.len() {
-            if matches!(self.fault, RefFault::SilentRise) { 0.0 } else { self.rise_s[rise_k] }
-        } else {
-            1.0
-        };
+        let mut gain = if rise_k < self.rise_s.len() { self.rise_s[rise_k] } else { 1.0 };
         if let Some(fall_at) = v.fall_start {
             let fall_k = out_frame.saturating_sub(fall_at) as usize;
             if fall_k >= self.rise_f.len() {
@@ -504,16 +441,6 @@ impl Deck for ReferenceDeck {
         }
         if matches!(press.press, Press::Load(_)) && (self.free_slot().is_none() || !self.return_slot_available()) {
             return Err(press);
-        }
-        if matches!(self.fault, RefFault::SnapPlayToBlock) && matches!(press.press, Press::Play | Press::CueDown) {
-            press.at = press.at.div_ceil(256) * 256;
-        }
-        if let RefFault::OtherRateLateStartMs(delay_ms) = self.fault
-            && self.current_is_other_rate()
-            && self.state != State::Playing
-            && matches!(press.press, Press::Play | Press::CueDown)
-        {
-            press.at += frames_in(delay_ms, self.rate);
         }
         if press.at < self.last_at {
             press.at = self.last_at;
@@ -551,11 +478,7 @@ impl Deck for ReferenceDeck {
                         self.position = len as f64;
                         self.state = State::Paused;
                     } else if (self.frame as i64 + 1) < v.origin {
-                        self.position = if matches!(self.fault, RefFault::MovePosInRise) {
-                            next_pos.max(0.0)
-                        } else {
-                            v.start_pos as f64
-                        };
+                        self.position = v.start_pos as f64;
                     } else {
                         self.position = next_pos;
                     }
@@ -577,44 +500,18 @@ impl Deck for ReferenceDeck {
                 }
             }
 
-            if matches!(self.fault, RefFault::StopSoundAfter10s) && self.frame >= 10 * u64::from(self.rate) {
-                mix = if self.frame.is_multiple_of(u64::from(self.rate)) { [1.0, 1.0] } else { SILENCE };
-            }
-
             *slot = mix;
             self.frame += 1;
-        }
-
-        if matches!(self.fault, RefFault::LateOnFirstPlay)
-            && self.state == State::Playing
-            && !FIRST_PLAY_DONE.swap(true, Ordering::Relaxed)
-        {
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(12) {
-                std::hint::spin_loop();
-            }
         }
         self.gc_slots();
     }
 
     fn status(&self) -> Status {
-        let mut frame = self.frame;
-        let mut position = self.position;
-        if matches!(self.fault, RefFault::ClockOffByOne) {
-            frame += 1;
-            position += 1.0;
-        }
-        if matches!(self.fault, RefFault::OtherRatePosShift)
-            && self.current_is_other_rate()
-            && self.state == State::Playing
-        {
-            position += 50.0;
-        }
         Status {
-            frame,
+            frame: self.frame,
             state: self.state,
             track: self.track_count,
-            position,
+            position: self.position,
             cue: self.cue,
             quantize: self.quantize,
             missing: self.missing,
@@ -632,12 +529,308 @@ impl Deck for ReferenceDeck {
 
     fn set_rate(&mut self, rate: u32) {
         let rate = rate.max(1);
+        while self.queue_len > 0 {
+            if let Some(stamped) = self.queue[self.queue_head].take() {
+                self.queue_head = (self.queue_head + 1) % ROOM;
+                self.queue_len -= 1;
+                self.apply_press(stamped);
+            }
+        }
+        self.falls = [None; MAX_FALLS];
         self.rate = rate;
         self.rise_s = rise(frames_in(START_MS, rate) as usize);
         self.rise_f = rise(frames_in(STOP_MS, rate) as usize);
-        let (tables, scratch) = Self::build_tables(rate);
-        self.tables = tables;
-        self.scratch = scratch;
+        self.tables = cached_tables(rate);
+        let max_taps = self.tables.iter().map(|t| t.taps).max().unwrap_or(2);
+        self.scratch = vec![SILENCE; max_taps].into_boxed_slice();
+        if matches!(self.state, State::Playing | State::Previewing) {
+            let state = self.state;
+            self.start_voice(self.frame, state);
+        }
+        self.gc_slots();
+    }
+}
+
+/// Fault wrapper around the real [`Engine`] so each fault-detection test runs fast and tests the real bench paths.
+#[derive(Clone, Copy, Debug)]
+enum EngineFault {
+    /// Bundle 1: orthogonal faults that each break a distinct row.
+    BundleA,
+    /// Bundle 2: second set of orthogonal faults covering rises, cue attack, swaps, and cross-rate cuts.
+    BundleB,
+    /// Bundle 3: cross-rate late start and cross-rate position drift.
+    BundleC,
+    /// Isolated fault: only 22.05->44.1 passband attenuation (verifies High notes fails while False notes stays ok).
+    QuietHigh22kOnly,
+    /// Isolated fault: 25 ms right-channel delay on 96->48 (verifies Beat and Noise catch inter-channel skew).
+    RightDelayed25msOn96To48,
+    /// Isolated fault: inverted right channel on <44.1 kHz files (verifies High notes and Kick level catch polarity).
+    InvertedLowRateOnly,
+    /// Isolated fault: leaks finite previous buffer sound only on 64-frame blocks (verifies reused buffer check).
+    LeakReusedBuffer64,
+    /// Isolated fault: ignored `set_rate` while playing (verifies Pitch/Speed catch live card-rate switches).
+    IgnoreSetRateOnly,
+    /// Isolated fault: muted right side during reloaded Cue preview (verifies 10-min preview check).
+    TenMinMutedReloadedPreview,
+    /// Isolated fault: +0.0005 ticks on reloaded 96 kHz music (verifies 10-min cross-rate 0.0001 tolerance).
+    TenMinCrossRateTicks,
+    /// 10-minute bundle: 12 ms first-use late block + silence/ticks after 10 s.
+    TenMinStopAndLateFirst,
+}
+
+static FIRST_PLAY_DONE: AtomicBool = AtomicBool::new(false);
+
+struct FaultyEngine {
+    inner: Engine,
+    card: u32,
+    file: u32,
+    fault: EngineFault,
+    starts_seen: u64,
+    cue_presses: u64,
+    last_start_at: Option<u64>,
+    right_delay: [f32; 1200],
+    right_head: usize,
+    _ballast: Vec<u8>,
+}
+
+impl FaultyEngine {
+    fn new(card: u32, fault: EngineFault) -> Self {
+        let ballast = match fault {
+            EngineFault::BundleA => vec![1u8; 22_000_000],
+            _ => Vec::new(),
+        };
+        Self {
+            inner: Engine::new(card),
+            card,
+            file: 0,
+            fault,
+            starts_seen: 0,
+            cue_presses: 0,
+            last_start_at: None,
+            right_delay: [0.0; 1200],
+            right_head: 0,
+            _ballast: ballast,
+        }
+    }
+}
+
+impl Deck for FaultyEngine {
+    fn press(&mut self, mut press: Stamped) -> Result<(), Stamped> {
+        if let Press::Load(loaded) = &press.press {
+            self.file = loaded.track.rate();
+        }
+        let given = press.at;
+        let starting =
+            self.inner.status().state == State::Paused && matches!(press.press, Press::Play | Press::CueDown);
+        if starting {
+            self.starts_seen += 1;
+            self.last_start_at = Some(press.at);
+        }
+        if matches!(press.press, Press::CueDown) {
+            self.cue_presses += 1;
+        }
+        match self.fault {
+            EngineFault::BundleA => {
+                // Shift only the 2nd start on same-rate playback by 1 frame (hits Exact) and snap plays on 96k (hits Press).
+                if starting && self.card == 44_100 && self.file == 44_100 && self.starts_seen == 2 {
+                    press.at += 1;
+                }
+                if starting && self.card == 96_000 {
+                    press.at = press.at.div_ceil(256) * 256;
+                }
+            }
+            EngineFault::BundleB => {
+                // Start the 2 ms rise at the cue point (2 ms late) on 48->48 Cue starts (hits Cue attack).
+                if starting && self.card == 48_000 && self.file == 48_000 && matches!(press.press, Press::CueDown) {
+                    press.at += frames_in(START_MS, self.card);
+                }
+            }
+            EngineFault::BundleC => {
+                // Start 5 ms late on 48->44.1 (hits cross-rate Beat and Press to sound).
+                if starting && self.file == 48_000 && self.card == 44_100 {
+                    press.at += frames_in(5.0, self.card);
+                }
+            }
+            _ => {}
+        }
+        self.inner.press(press).map_err(|back| Stamped { at: given, ..back })
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        let leaked_old = if matches!(self.fault, EngineFault::LeakReusedBuffer64) && out.len() == 64 {
+            out.first().map(|f| f[1]).filter(|v| v.is_finite())
+        } else {
+            None
+        };
+
+        let from = self.inner.status().frame;
+        if matches!(self.fault, EngineFault::BundleA) && self.cue_presses >= 10 && self.card == 44_100 {
+            for slot in out.chunks_mut(1) {
+                self.inner.render(slot);
+                if self.inner.status().state == State::Paused {
+                    slot[0] = SILENCE;
+                }
+            }
+        } else if matches!(self.fault, EngineFault::BundleB) && self.file == 44_100 && self.card == 48_000 {
+            // Hard-cut stops on cross-rate 44.1->48 (hits Clicks).
+            for slot in out.chunks_mut(1) {
+                self.inner.render(slot);
+                if self.inner.status().state == State::Paused {
+                    slot[0] = SILENCE;
+                }
+            }
+        } else {
+            self.inner.render(out);
+        }
+
+        let status = self.inner.status();
+        match self.fault {
+            EngineFault::BundleA => {
+                if self.file == 96_000 && self.card == 44_100 {
+                    // -88 dB hum on left channel only (hits Noise).
+                    for (i, frame) in out.iter_mut().enumerate() {
+                        let hum = (10.0_f64.powf(-88.0 / 20.0)
+                            * (TAU * 1000.0 * (from + i as u64) as f64 / f64::from(self.card)).sin())
+                            as f32;
+                        frame[0] += hum;
+                    }
+                }
+                if self.file == 48_000 && self.card == 44_100 {
+                    // Non-mirrored -80 dB false note at 7 kHz on right channel only (hits False notes).
+                    for (i, frame) in out.iter_mut().enumerate() {
+                        let spur = (10.0_f64.powf(-80.0 / 20.0)
+                            * 0.9
+                            * (TAU * 7000.0 * (from + i as u64) as f64 / f64::from(self.card)).sin())
+                            as f32;
+                        frame[1] += spur;
+                    }
+                }
+                if self.file == 44_100 && self.card == 44_100 {
+                    // One-sided 0.15 ms delay (~7 frames) on right channel only (hits Beat).
+                    for frame in out.iter_mut() {
+                        std::mem::swap(&mut frame[1], &mut self.right_delay[self.right_head]);
+                        self.right_head = (self.right_head + 1) % 7;
+                    }
+                }
+            }
+            EngineFault::BundleB => {
+                // Zero out the 2 ms rise on 44.1->44.1 (hits Exact + Clicks).
+                if self.file == 44_100
+                    && self.card == 44_100
+                    && let Some(start_at) = self.last_start_at
+                {
+                    let rise_end = start_at + frames_in(START_MS, self.card);
+                    for (i, frame) in out.iter_mut().enumerate() {
+                        let at = from + i as u64;
+                        if at >= start_at && at < rise_end {
+                            *frame = SILENCE;
+                        }
+                    }
+                }
+                // Swap L and R on 48->44.1 (hits Noise).
+                if self.file == 48_000 && self.card == 44_100 {
+                    for frame in out.iter_mut() {
+                        *frame = [frame[1], frame[0]];
+                    }
+                }
+            }
+            EngineFault::RightDelayed25msOn96To48 => {
+                // Hold back right channel by 25 ms (1200 frames) on 96->48 (hits Beat + Noise).
+                if self.file == 96_000 && self.card == 48_000 {
+                    for frame in out.iter_mut() {
+                        std::mem::swap(&mut frame[1], &mut self.right_delay[self.right_head]);
+                        self.right_head = (self.right_head + 1) % self.right_delay.len();
+                    }
+                }
+            }
+            EngineFault::QuietHigh22kOnly => {
+                if self.file == 22_050 && self.card == 44_100 {
+                    for frame in out.iter_mut() {
+                        frame[0] *= 0.95;
+                        frame[1] *= 0.95;
+                    }
+                }
+            }
+            EngineFault::InvertedLowRateOnly => {
+                if self.file > 0 && self.file < 44_100 {
+                    for frame in out.iter_mut() {
+                        frame[1] = -frame[1];
+                    }
+                }
+            }
+            EngineFault::TenMinStopAndLateFirst => {
+                let sec = u64::from(self.card);
+                for (i, frame) in out.iter_mut().enumerate() {
+                    let at = from + i as u64;
+                    if at >= 10 * sec {
+                        *frame = if at.is_multiple_of(sec) { [1.0, 1.0] } else { SILENCE };
+                    }
+                }
+                if status.state == State::Playing && !FIRST_PLAY_DONE.swap(true, Ordering::Relaxed) {
+                    let start = Instant::now();
+                    while start.elapsed() < Duration::from_millis(12) {
+                        std::hint::spin_loop();
+                    }
+                }
+            }
+            EngineFault::TenMinMutedReloadedPreview => {
+                if status.track >= 3 && status.state == State::Previewing {
+                    for frame in out.iter_mut() {
+                        frame[1] = 0.0;
+                    }
+                }
+            }
+            EngineFault::TenMinCrossRateTicks => {
+                if status.track >= 3 && self.file > self.card && status.state == State::Playing {
+                    for frame in out.iter_mut().step_by(32) {
+                        if frame[1] != 0.0 {
+                            frame[1] += 0.0005;
+                        }
+                    }
+                }
+            }
+            EngineFault::BundleC | EngineFault::LeakReusedBuffer64 | EngineFault::IgnoreSetRateOnly => {}
+        }
+
+        if let Some(old) = leaked_old {
+            out[0][1] += old;
+        }
+    }
+
+    fn status(&self) -> Status {
+        let mut s = self.inner.status();
+        match self.fault {
+            EngineFault::BundleA => {
+                s.frame += 1;
+                s.position += 1.0;
+            }
+            EngineFault::BundleB => {
+                // Report a shifted position during the 2 ms start rise.
+                if let Some(start_at) = self.last_start_at
+                    && s.frame > start_at
+                    && s.frame < start_at + frames_in(START_MS, self.card)
+                {
+                    s.position += 5.0;
+                }
+            }
+            EngineFault::BundleC if self.file == 44_100 && self.card == 48_000 && s.state == State::Playing => {
+                s.position += 50.0;
+            }
+            _ => {}
+        }
+        s
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        self.inner.take_back()
+    }
+
+    fn set_rate(&mut self, rate: u32) {
+        if matches!(self.fault, EngineFault::IgnoreSetRateOnly) {
+            return;
+        }
+        self.card = rate;
+        self.inner.set_rate(rate);
     }
 }
 
@@ -645,21 +838,16 @@ fn find<'a>(rows: &'a [RealMeasurement], key: &str) -> &'a RealMeasurement {
     rows.iter().find(|m| m.key == key).unwrap_or_else(|| panic!("missing measure {key}"))
 }
 
-fn run_with_fault(skip_time: bool, fault: RefFault) -> Vec<RealMeasurement> {
-    measure_real_deck(skip_time, &move |rate| match fault {
-        RefFault::PanicInNew => panic!("boom in new"),
-        RefFault::PanicOn96k if rate == 96_000 => panic!("boom at 96k"),
-        _ => Box::new(ReferenceDeck::new(rate, fault)),
-    })
+fn run_engine_fault(skip_time: bool, fault: EngineFault) -> Vec<RealMeasurement> {
+    measure_real_deck(skip_time, &move |rate| Box::new(FaultyEngine::new(rate, fault)))
 }
 
 #[test]
 fn reference_deck_passes_every_real_measure() {
-    let rows = run_with_fault(false, RefFault::None);
+    let rows = measure_real_deck(false, &|rate| Box::new(ReferenceDeck::new(rate, false)));
     for m in &rows {
         eprintln!("{:<18} {:<12} {:>15}  ok={}  {}", m.name, m.target, m.display, m.ok, m.note);
         if m.time_dependent {
-            // Never judge machine speed inside `cargo test`; check only that the timing rows exist with a number.
             assert!(m.value.is_some(), "time row {} missing value", m.name);
         } else {
             assert!(m.ok, "reference deck failed {}: {} ({})", m.name, m.display, m.note);
@@ -675,18 +863,22 @@ fn reference_deck_passes_every_real_measure() {
 
 #[test]
 fn panicking_deck_fails_each_measure_and_continues() {
-    let all_panic = run_with_fault(true, RefFault::PanicInNew);
+    let all_panic = measure_real_deck(true, &|_| panic!("boom in new"));
     assert!(all_panic.len() >= 14);
     for m in &all_panic {
         assert!(!m.ok, "{} should have failed on panic", m.name);
         assert!(m.note.contains("panicked"), "{}: unexpected note '{}'", m.name, m.note);
     }
 
-    // Panicking only on 96 kHz cards fails measures that use 96 kHz while 44.1/48 kHz measures still pass.
-    let partial = run_with_fault(true, RefFault::PanicOn96k);
+    let partial = measure_real_deck(true, &|rate| {
+        if rate == 96_000 {
+            panic!("boom at 96k");
+        }
+        Box::new(Engine::new(rate))
+    });
     assert!(find(&partial, "exact_wrong").ok);
     assert!(find(&partial, "pos_frames").ok);
-    assert!(find(&partial, "beat_ms").ok);
+    assert!(!find(&partial, "beat_ms").ok);
     assert!(!find(&partial, "click_db").ok);
     assert!(!find(&partial, "noise_db").ok);
     assert!(!find(&partial, "false_notes_db").ok);
@@ -695,92 +887,107 @@ fn panicking_deck_fails_each_measure_and_continues() {
 }
 
 #[test]
-fn catches_second_start_bug_and_blend_hole() {
-    let second = run_with_fault(true, RefFault::SecondStartOffByOne);
-    assert!(!find(&second, "exact_wrong").ok, "second middle start off by 1 frame was missed");
-
-    let hole = run_with_fault(true, RefFault::SilentRise);
-    assert!(!find(&hole, "exact_wrong").ok, "silence during 2 ms rise missed by Exact");
-    assert!(!find(&hole, "click_db").ok, "silence during 2 ms rise missed by Clicks");
+fn catches_core_faults_bundle_a() {
+    // One shared report run verifies 9 distinct rows at once without slowing down unit tests.
+    let rows = run_engine_fault(true, EngineFault::BundleA);
+    assert!(!find(&rows, "exact_wrong").ok, "2nd middle start off by 1 frame was missed");
+    assert!(!find(&rows, "pos_frames").ok, "clock + position off by 1 was missed");
+    assert!(!find(&rows, "click_db").ok, "hard cut from 10th Cue press was missed");
+    assert!(!find(&rows, "beat_ms").ok, "one-sided 0.15 ms right kick delay was missed");
+    assert!(!find(&rows, "noise_db").ok, "one-sided -88 dB hum on 96k->44.1k was missed");
+    assert!(!find(&rows, "false_notes_db").ok, "non-mirrored -80 dB spur at 7 kHz was missed");
+    assert!(!find(&rows, "press_max_ms").ok, "block-snapped press delay was missed");
+    assert!(!find(&rows, "memory_mb").ok, "22 MB engine allocation was missed");
 }
 
 #[test]
-fn catches_cue_attack_damage_and_late_cue_cut() {
-    let fade_cue = run_with_fault(true, RefFault::FadeAtCue);
-    assert!(!find(&fade_cue, "cue_attack_db").ok, "fade starting at cue point missed by Cue attack");
-    assert!(!find(&fade_cue, "press_max_ms").ok, "fade starting at cue point missed by Press to sound");
-
-    let late_cut = run_with_fault(true, RefFault::HardCutLateCue);
-    assert!(!find(&late_cut, "click_db").ok, "hard cut starting at 10th Cue press was missed");
+fn catches_blend_cue_attack_and_swap_bundle_b() {
+    let rows = run_engine_fault(true, EngineFault::BundleB);
+    assert!(!find(&rows, "exact_wrong").ok, "silent 2 ms rise was missed");
+    assert!(!find(&rows, "pos_frames").ok, "position shifting during 2 ms rise was missed");
+    assert!(!find(&rows, "click_db").ok, "cross-rate hard-cut stop / silent rise was missed");
+    assert!(!find(&rows, "cue_attack_db").ok, "fade starting at cue point was missed");
+    assert!(!find(&rows, "noise_db").ok, "swapped L/R on 48k->44.1k was missed");
 }
 
 #[test]
-fn catches_clock_drift_and_position_during_rise() {
-    let bad_clock = run_with_fault(true, RefFault::ClockOffByOne);
-    assert!(!find(&bad_clock, "pos_frames").ok, "clock + position both off by 1 was missed");
-
-    let rise_pos = run_with_fault(true, RefFault::MovePosInRise);
-    assert!(!find(&rise_pos, "pos_frames").ok, "position moving during 2 ms rise was missed");
+fn catches_cross_rate_late_start_and_position_bundle_c() {
+    let rows = run_engine_fault(true, EngineFault::BundleC);
+    assert!(!find(&rows, "beat_ms").ok, "5 ms late 48->44.1 start was missed by Beat");
+    assert!(!find(&rows, "press_max_ms").ok, "cross-rate 5 ms late start was missed by Press to sound");
+    assert!(!find(&rows, "pos_frames").ok, "cross-rate +50 frame position error was missed by Position");
 }
 
 #[test]
-fn catches_one_sided_kick_noise_and_channel_swap() {
-    let right_late = run_with_fault(true, RefFault::RightKickLateMs(0.15));
-    assert!(!find(&right_late, "beat_ms").ok, "one-sided 0.15 ms late kick was missed");
-
-    let left_hum = run_with_fault(true, RefFault::LeftHumOnResample);
-    assert!(!find(&left_hum, "noise_db").ok, "one-sided -88 dB hum on 96k->44.1k was missed");
-
-    let swapped = run_with_fault(true, RefFault::SwapResampleChannels);
-    assert!(!find(&swapped, "noise_db").ok, "swapped L/R on 48k->44.1k was missed");
+fn catches_right_delayed_25ms_on_96_to_48() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::RightDelayed25msOn96To48)) as Box<dyn Deck>;
+    let beat = measure_beat(&make);
+    assert!(!find(&beat, "beat_ms").ok, "25 ms right delay on 96->48 was missed by Beat");
+    let tone = measure_pitch_speed_noise(&make);
+    assert!(!find(&tone, "noise_db").ok, "25 ms right delay on 96->48 was missed by Noise");
 }
 
 #[test]
-fn catches_block_snapped_press_and_excess_memory() {
-    let snapped = run_with_fault(true, RefFault::SnapPlayToBlock);
-    assert!(!find(&snapped, "press_max_ms").ok, "block-snapped press delay was missed");
-
-    let mem = run_with_fault(true, RefFault::ExtraMemoryMb(22));
-    assert!(!find(&mem, "memory_mb").ok, "22 MB engine allocation was missed");
+fn catches_quiet_high_notes_on_22k() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::QuietHigh22kOnly)) as Box<dyn Deck>;
+    let quiet = measure_false_and_high_notes(&make);
+    assert!(!find(&quiet, "high_notes_db").ok, "-0.45 dB drop on 22.05->44.1k was missed");
+    assert!(find(&quiet, "false_notes_db").ok, "pure scaling should not create false notes");
 }
 
 #[test]
-fn catches_cross_rate_click_beat_position_and_press() {
-    let cut = run_with_fault(true, RefFault::OtherRateCutStop);
-    assert!(!find(&cut, "click_db").ok, "cross-rate hard-cut stop was missed by Clicks");
-
-    let late = run_with_fault(true, RefFault::OtherRateLateStartMs(5.0));
-    assert!(!find(&late, "beat_ms").ok, "cross-rate 5 ms late start was missed by Beat");
-    assert!(!find(&late, "press_max_ms").ok, "cross-rate 5 ms late start was missed by Press to sound");
-
-    let pos = run_with_fault(true, RefFault::OtherRatePosShift);
-    assert!(!find(&pos, "pos_frames").ok, "cross-rate +50 frame position error was missed by Position");
+fn catches_inverted_right_channel_on_low_rate() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::InvertedLowRateOnly)) as Box<dyn Deck>;
+    let rates = measure_false_and_high_notes(&make);
+    assert!(!find(&rates, "high_notes_db").ok, "inverted right channel on <44.1k missed by High notes");
+    let beat = measure_beat(&make);
+    assert!(!find(&beat, "level_db").ok, "inverted right channel on <44.1k missed by Kick level");
 }
 
 #[test]
-fn catches_false_notes_and_high_notes_faults() {
-    let linear = run_with_fault(true, RefFault::LinearResample);
-    assert!(!find(&linear, "false_notes_db").ok, "linear interpolation aliasing was missed by False notes");
-    assert!(!find(&linear, "high_notes_db").ok, "linear interpolation roll-off was missed by High notes");
-
-    let quiet_high = run_with_fault(true, RefFault::QuietHigh22k);
-    assert!(!find(&quiet_high, "high_notes_db").ok, "-0.45 dB passband drop on 22.05->44.1k was missed");
-    assert!(find(&quiet_high, "false_notes_db").ok, "pure scaling should not create false notes");
-
-    let spur = run_with_fault(true, RefFault::SpurAt7kOn48to44);
-    assert!(!find(&spur, "false_notes_db").ok, "non-mirrored -80 dB false note at 7 kHz was missed");
+fn catches_leaked_reused_output_buffer() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::LeakReusedBuffer64)) as Box<dyn Deck>;
+    let exact = measure_exact(&make);
+    assert!(!exact.ok, "finite residual leak on 64-frame reused buffer was missed");
 }
 
 #[test]
-fn catches_ten_minute_drop_and_first_use_late_block() {
-    let dropped = run_with_fault(false, RefFault::StopSoundAfter10s);
-    assert!(!find(&dropped, "ten_min_wrong").ok, "silence/ticks after 10 s missed by 10-min sound");
+fn catches_linear_resampling_aliasing_and_rolloff() {
+    let make = |rate| Box::new(ReferenceDeck::new(rate, true)) as Box<dyn Deck>;
+    let linear = measure_false_and_high_notes(&make);
+    assert!(!find(&linear, "false_notes_db").ok, "linear interpolation aliasing missed by False notes");
+    assert!(!find(&linear, "high_notes_db").ok, "linear interpolation roll-off missed by High notes");
+}
 
+#[test]
+fn catches_ignored_live_set_rate() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::IgnoreSetRateOnly)) as Box<dyn Deck>;
+    let bad_rate = measure_pitch_speed_noise(&make);
+    assert!(!find(&bad_rate, "pitch_cents").ok, "ignored set_rate while playing missed by Pitch");
+}
+
+#[test]
+fn catches_ten_minute_stop_and_first_use_late_block() {
     FIRST_PLAY_DONE.store(false, Ordering::Relaxed);
-    let late_first = run_with_fault(false, RefFault::LateOnFirstPlay);
-    let slow = find(&late_first, "slow_pct");
+    let combined = run_engine_fault(false, EngineFault::TenMinStopAndLateFirst);
+    assert!(!find(&combined, "ten_min_wrong").ok, "silence/ticks after 10 s missed by 10-min sound");
+    let slow = find(&combined, "slow_pct");
     assert!(!slow.ok, "12 ms first-use late block passed Slowest block");
     assert!(slow.value.is_some_and(|pct| pct > 100.0), "expected >100%, got {:?}", slow.value);
+}
+
+#[test]
+fn catches_muted_reloaded_cue_preview() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::TenMinMutedReloadedPreview)) as Box<dyn Deck>;
+    let muted = measure_slowest_block(&make);
+    assert!(!find(&muted, "ten_min_wrong").ok, "muted right side during reloaded Cue preview was missed");
+}
+
+#[test]
+fn catches_small_ticks_on_reloaded_cross_rate() {
+    let make = |rate| Box::new(FaultyEngine::new(rate, EngineFault::TenMinCrossRateTicks)) as Box<dyn Deck>;
+    let ticks = measure_slowest_block(&make);
+    assert!(!find(&ticks, "ten_min_wrong").ok, "+0.0005 ticks on reloaded 96 kHz music were missed");
 }
 
 #[test]

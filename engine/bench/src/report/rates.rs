@@ -12,7 +12,9 @@ pub const FALSE_NOTES_LIMIT_DB: f64 = -90.0;
 /// Target from `engine/SPEC.md`: loudness of high notes within 0.1 dB.
 pub const HIGH_NOTES_LIMIT_DB: f64 = 0.1;
 
-/// Audible ceiling from `engine/SPEC.md` ("up to 20 kHz, the highest a young ear hears").
+/// Allowed phase difference between left and right on `tracks::note` (~1.1 deg), catching polarity flips,
+/// channel swaps, mono mixes and inter-channel delays.
+const STEREO_PHASE_TOL_RAD: f64 = 0.02;
 const AUDIBLE_MAX_HZ: f64 = 20_000.0;
 const BLOCK: usize = 256;
 const LEVEL: f64 = 0.9;
@@ -127,8 +129,9 @@ impl Window {
     }
 }
 
-/// Exact single-tone gain error (signed dB, choosing the channel furthest from 0 dB) at `hz`.
-fn tone_gain_error_db(slice: &[Frame], card_rate: u32, hz: f64, win: &Window) -> f64 {
+/// Exact single-tone gain error (signed dB, choosing the channel furthest from 0 dB) and inter-channel phase error
+/// (radians, 0 for exact quadrature `L = A sin`, `R = -A cos`) at `hz`.
+fn tone_gain_and_phase_error(slice: &[Frame], card_rate: u32, hz: f64, win: &Window) -> (f64, f64) {
     let omega = TAU * hz / f64::from(card_rate);
     let (d_sin, d_cos) = omega.sin_cos();
     let mut re = [0.0_f64; 2];
@@ -138,7 +141,7 @@ fn tone_gain_error_db(slice: &[Frame], card_rate: u32, hz: f64, win: &Window) ->
 
     for (i, (&frame, &w)) in slice.iter().zip(&win.samples).enumerate() {
         if !frame[0].is_finite() || !frame[1].is_finite() {
-            return f64::INFINITY;
+            return (f64::INFINITY, f64::INFINITY);
         }
         if i.is_multiple_of(2048) {
             (sin_t, cos_t) = (omega * i as f64).sin_cos();
@@ -164,7 +167,11 @@ fn tone_gain_error_db(slice: &[Frame], card_rate: u32, hz: f64, win: &Window) ->
             worst_signed = db;
         }
     }
-    worst_signed
+
+    let dot = re[0] * re[1] + im[0] * im[1];
+    let cross = re[0] * im[1] - im[0] * re[1];
+    let phase_err = if dot == 0.0 && cross == 0.0 { f64::INFINITY } else { dot.atan2(cross).abs() };
+    (worst_signed, phase_err)
 }
 
 /// Loudest unwanted note anywhere up to 20 kHz, across left and right independently.
@@ -230,8 +237,8 @@ fn test_frequencies(file_rate: u32, card_rate: u32) -> (Vec<f64>, Vec<f64>) {
     let low_nyq = file_nyq.min(card_nyq);
     let pass_max = AUDIBLE_MAX_HZ.min(0.9 * low_nyq);
 
-    // High notes: pure tones up to min(20 kHz, 90% of half the lower rate).
-    let high_freqs = vec![0.50 * pass_max, 0.75 * pass_max, 0.90 * pass_max, pass_max];
+    // High notes: pure tones from 1 kHz up to min(20 kHz, 90% of half the lower rate).
+    let high_freqs = vec![1_000.0, 0.50 * pass_max, 0.75 * pass_max, 0.90 * pass_max, pass_max];
 
     // False notes: tones on both sides of the limit (below low_nyq, near file_nyq, and above card_nyq).
     let mut false_freqs = Vec::new();
@@ -305,6 +312,7 @@ pub fn measure_false_and_high_notes(make: &(dyn Fn(u32) -> Box<dyn Deck> + Sync)
     let mut worst_false_note = String::new();
     let mut worst_high_abs = 0.0_f64;
     let mut worst_high_note = String::new();
+    let mut bad_stereo_note: Option<String> = None;
 
     for (file_rate, card_rate) in RATE_PAIRS {
         let (high_freqs, false_freqs) = test_frequencies(file_rate, card_rate);
@@ -327,8 +335,12 @@ pub fn measure_false_and_high_notes(make: &(dyn Fn(u32) -> Box<dyn Deck> + Sync)
             let slice = render_tone_slice(make, file_rate, card_rate, hz);
 
             if check_high {
-                let signed_db = tone_gain_error_db(&slice, card_rate, hz, &win);
+                let (signed_db, phase_err) = tone_gain_and_phase_error(&slice, card_rate, hz, &win);
                 let abs_db = signed_db.abs();
+                if phase_err > STEREO_PHASE_TOL_RAD && bad_stereo_note.is_none() {
+                    let deg = phase_err.to_degrees();
+                    bad_stereo_note = Some(format!("{pair} L/R {deg:.0}deg"));
+                }
                 let worse = abs_db.is_nan() || (!worst_high_abs.is_nan() && abs_db >= worst_high_abs);
                 if worse || worst_high_note.is_empty() {
                     worst_high_abs = abs_db;
@@ -353,7 +365,10 @@ pub fn measure_false_and_high_notes(make: &(dyn Fn(u32) -> Box<dyn Deck> + Sync)
     }
 
     let false_ok = !worst_false_db.is_nan() && worst_false_db < FALSE_NOTES_LIMIT_DB;
-    let high_ok = worst_high_abs.is_finite() && worst_high_abs <= HIGH_NOTES_LIMIT_DB;
+    let high_ok = bad_stereo_note.is_none() && worst_high_abs.is_finite() && worst_high_abs <= HIGH_NOTES_LIMIT_DB;
+    if let Some(stereo_err) = bad_stereo_note {
+        worst_high_note = stereo_err;
+    }
 
     vec![
         RealMeasurement {
