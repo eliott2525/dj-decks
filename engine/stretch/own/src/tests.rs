@@ -135,13 +135,13 @@ fn kicks(p: &Played) -> (usize, usize, usize) {
     let mut lost = 0;
     let mut peaks = 0;
     for (i, s) in p.audio.iter().enumerate().skip(1) {
-        if s[0] > 0.7 && p.audio[i - 1][0] < 0.45 {
+        if s[0] - p.audio[i - 1][0] > 0.7 {
             peaks += 1;
         }
     }
     for &b in &p.beats {
         if let Some(nearest) = (b.saturating_sub(1500).max(1)..(b + 1500).min(p.audio.len()))
-            .filter(|&i| p.audio[i][0] > 0.7 && p.audio[i - 1][0] < 0.45)
+            .filter(|&i| p.audio[i][0] - p.audio[i - 1][0] > 0.7)
             .map(|i| i.abs_diff(b))
             .min()
         {
@@ -260,15 +260,25 @@ fn kicks_and_noise_at_every_speed() {
     let mix = music("mix", 0., 2);
     let noise = music("noise", 0., 2);
     for speed in TEMPOS {
-        for track in [&kicks_only, &mix] {
+        for (track, alone) in [(&kicks_only, true), (&mix, false)] {
             let p = play(track, speed);
             let (worst, missed, extra) = kicks(&p);
-            assert_eq!((missed, extra), (0, 0));
+            assert_eq!((missed, extra), (0, 0), "speed {speed}, alone {alone}");
             assert!(worst <= 48);
             for (i, &b) in p.beats.iter().enumerate() {
-                let peak = (b - 48..=b + 48).find(|&i| p.audio[i][0] > 0.7).unwrap();
+                let peak = (b - 48..=b + 48).find(|&i| p.audio[i][0] - p.audio[i - 1][0] > 0.7).unwrap();
                 let source = (i + 1) * BEAT;
-                assert_eq!(&p.audio[peak..peak + 480], &track[source..source + 480]);
+                if alone {
+                    assert_eq!(&p.audio[peak..peak + 480], &track[source..source + 480]);
+                } else {
+                    // The held part can be at a different phase. Compare
+                    // the jump at the click itself on each side.
+                    for c in 0..2 {
+                        let jump = p.audio[peak][c] - p.audio[peak - 1][c];
+                        let wanted = track[source][c] - track[source - 1][c];
+                        assert!((jump - wanted).abs() < 0.04, "{speed}%: {jump} vs {wanted}");
+                    }
+                }
             }
         }
         let p = play(&noise, speed);
@@ -368,6 +378,102 @@ fn separate_notes_stay_in_tune_together() {
             let signal: Vec<_> = p.audio.iter().map(|s| [s[side]; 2]).collect();
             let error = residual(&signal, hz);
             assert!(error < -65., "{hz} Hz, {tempo}%: {error} dB");
+        }
+    }
+}
+
+#[test]
+fn notes_continue_across_attacks() {
+    // At a join the notes can cancel even if the click is exactly on time.
+    let mut track = music("kick", 0., 2);
+    let notes = [485.6, 733.2, 1026.5];
+    for (i, frame) in track.iter_mut().enumerate() {
+        for hz in notes {
+            let phase = TAU * hz * i as f64 / RATE as f64;
+            frame[0] += 0.1 * phase.sin() as f32;
+            frame[1] += 0.1 * (phase + 0.7).sin() as f32;
+        }
+    }
+    for tempo in [-16., -5., 5., 16., f64::NAN] {
+        let p = play(&track, tempo);
+        for hz in notes {
+            for &beat in &p.beats {
+                for center in (beat - 1680..beat + 1680).step_by(240) {
+                    let mut sum = [0., 0.];
+                    for (i, frame) in p.audio[center - 720..center + 720].iter().enumerate() {
+                        let (s, c) = (TAU * hz * i as f64 / RATE as f64).sin_cos();
+                        let w = 1. - (TAU * i as f64 / 1440.).cos();
+                        sum[0] += w * s * frame[0] as f64;
+                        sum[1] += w * c * frame[0] as f64;
+                    }
+                    let level = db((sum[0].powi(2) + sum[1].powi(2)) / 72_f64.powi(2));
+                    assert!(level.abs() < 2., "{tempo}% {hz}Hz, {center} near {beat}: {level} dB");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn first_click_uses_the_speed_after_the_cue() {
+    let mut track = vec![SILENCE; RATE / 4];
+    let reach = make(RATE as u32).reach();
+    for distance in [0, 96, 330, 530] {
+        track[reach + distance] = [1.; 2];
+        for tempo in [-16., -5., 5., 16.] {
+            let p = play(&track, tempo);
+            let clicks: Vec<_> = p.audio.iter().enumerate().filter(|(_, s)| s[0] > 0.5).map(|(i, _)| i).collect();
+            let wanted = (distance as f64 / (1. + tempo / 100.)).round() as usize;
+            assert_eq!(clicks.len(), 1, "{tempo}%, {distance}");
+            assert!(clicks[0].abs_diff(wanted) <= 6, "{tempo}%, {distance}: {clicks:?}, wanted {wanted}");
+        }
+        track[reach + distance] = SILENCE;
+    }
+}
+
+#[test]
+fn gradual_rise_before_a_click_does_not_move_it() {
+    let h = 512;
+    let at = 4 * h + 79;
+    let mut x: Vec<_> = (0..8 * h)
+        .map(|i| {
+            let gain = 1. + 0.8 * ((i as f64 - 3. * h as f64) / 300.).clamp(0., 1.);
+            [(gain * (TAU * i as f64 / 192.).sin()) as f32; 2]
+        })
+        .collect();
+    x[at] = [3.; 2];
+    let start = onset(&x, h, false).unwrap();
+    assert!((start..start + h / 16).contains(&at));
+}
+
+#[test]
+fn bass_keeps_its_phase_after_the_kick() {
+    let mut track = music("kick", 0., 2);
+    for (i, frame) in track.iter_mut().enumerate() {
+        let phase = TAU * 60. * i as f64 / RATE as f64;
+        let bass = 0.22 * phase.sin() + 0.09 * (2. * phase).sin();
+        let age = (i % BEAT) as f32 / RATE as f32;
+        let gain = ((0.12 - age) / 0.06).clamp(0., 1.);
+        *frame = [gain * frame[0] + bass as f32; 2];
+    }
+    for tempo in [-16., -6., 6., 16.] {
+        let p = play(&track, tempo);
+        for hz in [60., 120.] {
+            // Compare 100 ms of quiet bass on each side of the kick.
+            // At these two pitches each contains whole periods of both.
+            let phase = |at: usize| {
+                let (mut a, mut b) = (0., 0.);
+                for (i, frame) in p.audio.iter().enumerate().skip(at).take(RATE / 10) {
+                    let (s, c) = (TAU * hz * i as f64 / RATE as f64).sin_cos();
+                    a += s * frame[0] as f64;
+                    b += c * frame[0] as f64;
+                }
+                b.atan2(a)
+            };
+            for &beat in &p.beats[..2] {
+                let turn = phase(beat + RATE / 5) - phase(beat - RATE / 8);
+                assert!(turn.cos() > 0.7, "{tempo}% {hz}Hz, beat {beat}: {} degrees", turn.cos().acos().to_degrees());
+            }
         }
     }
 }

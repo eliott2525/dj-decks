@@ -5,7 +5,8 @@
 //! one good join for every note. Now the pitches share a long window,
 //! but each peak in it gets its own phase (Laroche and Dolson, 1999).
 //! Only the middle quarter plays. That keeps the overlap short, so we
-//! can finish a blend before a kick and play through the attack unchanged.
+//! can finish a blend before a kick. Across that join we keep turning
+//! the notes already present, and copy the new sound at normal speed.
 #![forbid(unsafe_code)]
 
 use deck_core::{Frame, LOUDEST, QUIETEST, SILENCE, Stretch};
@@ -28,7 +29,8 @@ struct Grains {
     tail: Vec<Frame>,
     next: Vec<Frame>,
     spectrum: Spectrum,
-    first: bool,
+    age: usize,
+    after: usize,
     straight: bool,
     offset: isize,
     hold: usize,
@@ -48,7 +50,8 @@ impl Grains {
             tail: vec![SILENCE; hop],
             next: vec![SILENCE; hop * 2],
             spectrum: Spectrum::new(n),
-            first: true,
+            age: 0,
+            after: 0,
             straight: true,
             offset: 0,
             hold: 0,
@@ -70,7 +73,8 @@ impl Stretch for Grains {
         1
     }
     fn begin(&mut self) {
-        self.first = true;
+        self.age = 0;
+        self.after = 0;
         self.straight = true;
         self.hold = 0;
         self.offset = 0;
@@ -84,7 +88,7 @@ impl Stretch for Grains {
             self.begin();
             return;
         }
-        let moved = if self.first { h } else { moved.min(2 * h) };
+        let moved = if self.age == 0 { h } else { moved.min(2 * h) };
         let delta = h as isize - moved as isize;
         self.straight &= delta == 0;
         for (dst, src) in self.input.iter_mut().zip(material) {
@@ -92,7 +96,7 @@ impl Stretch for Grains {
         }
         let x = &self.input;
         let mut end = h;
-        let attack = onset(x, h);
+        let attack = onset(x, h, self.age == 1);
         let mut direct = self.straight;
         let mut offset = 0;
         // The deck moves by `moved`, while a direct copy advances by
@@ -104,31 +108,48 @@ impl Stretch for Grains {
         } else if let Some(at) = attack.filter(|&t| t <= r + 2 * h) {
             let distance = at as isize - r as isize;
             let shift = -(distance as f64 * delta as f64 / moved.max(1) as f64).round() as isize;
-            offset = shift.clamp(-(h as isize) / 2, h as isize / 2);
+            // The detector locates a short block. If the cue lies inside
+            // it, keep the first sample, even at a slower tempo.
+            offset = if self.age == 1 && (distance + moved as isize).unsigned_abs() <= h / 16 {
+                delta
+            } else {
+                shift.clamp(-(h as isize) / 2, h as isize / 2)
+            };
             // Predict the offset two hops ahead, then fix it near the
             // attack where the actual speed is known. A very short
             // change can click, so keep at least a quarter hop.
-            if distance <= (h / 4) as isize {
+            if self.age > 0 && distance <= (h / 4) as isize {
                 end = (h as isize + distance - offset.max(self.offset + delta) - (h / 16) as isize)
                     .clamp((h / 4) as isize, h as isize) as usize;
                 self.hold = 2;
+                // A kick can cover the bass for about a tenth of a
+                // second, longer than the part we play directly.
+                self.after = 10;
             }
             direct = true;
         }
-        // Keep analysing during a direct copy. The first notes after
-        // the kick start with its phase and time offset.
-        self.spectrum.render(x, moved, direct, self.offset, attack.unwrap_or(x.len()), &mut self.next);
-        if direct {
-            let start = (r - h).saturating_add_signed(offset);
-            self.next.copy_from_slice(&x[start..start + 2 * h]);
-        }
-        if self.first || self.straight {
+        // The spectrum follows the shifted audio, so it must measure
+        // the distance between the two shifted positions too.
+        self.spectrum.render(
+            x,
+            spectrum::Mode {
+                moved: moved.saturating_add_signed(offset - self.offset),
+                offset,
+                reset: self.straight,
+                direct,
+                cut: attack.unwrap_or(x.len()),
+                after: self.after,
+            },
+            &mut self.next,
+        );
+        self.after = self.after.saturating_sub(1);
+        if self.straight || (self.age == 1 && direct) {
             out.copy_from_slice(&self.next[..h]);
         } else {
             blend(out, &self.tail, &self.next[..h], &self.fade, end);
         }
         self.tail.copy_from_slice(&self.next[h..]);
-        self.first = false;
+        self.age = self.age.saturating_add(1);
         self.offset = offset;
     }
 }
@@ -147,7 +168,7 @@ fn power([l, r]: Frame) -> f32 {
 // A bass wave can rise as fast as a kick. It has already done so
 // once in the last 30 ms. Look for an increase in the largest rise,
 // also in the differences between samples for a click over a bass.
-fn onset(x: &[Frame], h: usize) -> Option<usize> {
+fn onset(x: &[Frame], h: usize, starting: bool) -> Option<usize> {
     let n = h / 16;
     let mut peak = [1e-21_f32; 3];
     let mut prev = x[0];
@@ -162,10 +183,14 @@ fn onset(x: &[Frame], h: usize) -> Option<usize> {
             prev = s;
             last_delta = delta;
         }
-        if i >= 48
-            && (now[0] > 3. * peak[0]
-                || now[1] > 2.5 * peak[1].max(0.0004 * peak[0])
-                || now[2] > 3. * peak[2].max(0.00001 * peak[0]))
+        // Several notes can line up to give a steep slope. Require
+        // a larger jump in power for these slow changes than for a
+        // sharp edge. At a cue the first audible hop can start early.
+        let first = if starting { 44 } else { 48 };
+        if i >= first
+            && (now[0] > 6. * peak[0]
+                || now[1] > 6. * peak[1].max(0.0004 * peak[0])
+                || now[2] > 4. * peak[2].max(0.00001 * peak[0]))
         {
             return Some(i * n);
         }

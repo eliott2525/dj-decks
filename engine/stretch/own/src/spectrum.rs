@@ -64,12 +64,24 @@ impl Transform {
     }
 }
 
+pub(super) struct Mode {
+    pub moved: usize,
+    pub reset: bool,
+    pub direct: bool,
+    pub offset: isize,
+    pub cut: usize,
+    // Hops left while the attack can still hide a pitch.
+    pub after: usize,
+}
+
 pub(super) struct Spectrum {
     fft: Transform,
     window: Vec<f32>,
     bins: Vec<Frame>,
     last: Vec<Frame>,
     phase: Vec<f64>,
+    // Frequency in bins, or zero when there is no clear note to follow.
+    pitch: Vec<f32>,
     power: Vec<f32>,
 }
 
@@ -87,13 +99,14 @@ impl Spectrum {
             bins: vec![SILENCE; n],
             last: vec![SILENCE; n],
             phase: vec![0.; n / 2 + 1],
+            pitch: vec![0.; n / 2 + 1],
             power: vec![0.; n / 2 + 1],
         }
     }
 
     // Estimate the turn per sample from the same frequency in the previous
     // window. The bin number tells us how many whole turns to include.
-    fn advance(&self, k: usize, moved: usize, hop: usize, offset: isize) -> (f64, f64) {
+    fn advance(&self, k: usize, moved: usize, hop: usize) -> (f64, f64) {
         let n = self.bins.len();
         let dot = |i: usize| product(self.bins[i], conjugate(self.last[i]));
         let a = dot(k);
@@ -121,23 +134,27 @@ impl Spectrum {
                 w = frequency((1. - v * v) * im, (1. + v * v) * re - 2. * v * cross);
             }
         }
-        let phase = (self.phase[k] + w * (hop as f64 - moved as f64 + offset as f64)) % TAU;
+        let phase = (self.phase[k] + w * (hop as f64 - moved as f64)) % TAU;
         (phase, ((w - nominal) * n as f64 / TAU).clamp(-0.5, 0.5))
     }
 
     // Identity phase locking (Laroche and Dolson, 1999). Each peak and its
     // neighbours turn together. Opposite turns at negative frequencies keep
     // the phase difference between left and right intact.
-    fn lock(&mut self, hop: usize, moved: usize, offset: isize) -> f32 {
+    fn lock(&mut self, hop: usize, moved: usize, direct: bool, after: bool) -> f32 {
         let n = self.bins.len();
-        for k in 1..n / 2 {
-            let [a, b] = self.bins[k];
-            let [c, d] = self.bins[n - k];
-            let current = a * a + b * b + c * c + d * d;
-            // Smooth across the beat between close notes. Changes
-            // in level must not make two peaks look like one.
-            let smoothed = self.power[k] + 0.45 * (current - self.power[k]);
-            self.power[k] = if smoothed > 1e-30 { smoothed } else { 0. };
+        if !direct {
+            for k in 1..n / 2 {
+                let [a, b] = self.bins[k];
+                let [c, d] = self.bins[n - k];
+                let current = a * a + b * b + c * c + d * d;
+                // Smooth across the beat between close notes. Changes
+                // in level must not make two peaks look like one. Give
+                // the drum much less say until the low part dies away.
+                let weight = if after { 0.025 } else { 0.45 };
+                let smoothed = self.power[k] + weight * (current - self.power[k]);
+                self.power[k] = if smoothed > 1e-30 { smoothed } else { 0. };
+            }
         }
         // Many occupied frequencies give less coherent overlap.
         let mut sum = 0.;
@@ -156,23 +173,73 @@ impl Spectrum {
             if k + 1 < n / 2 && (self.power[k] > self.power[k - 1] || self.power[k] >= self.power[k + 1]) {
                 continue;
             }
-            let (phase, fraction) = self.advance(peak, moved, hop, offset);
+            // The drum can hide the pitch of a continuing note. Use
+            // its last clean measurement until the attack has passed.
+            let pitch = self.pitch[peak] as f64;
+            let (phase, fraction) = if (direct || after) && pitch > 0. {
+                let w = TAU * pitch / n as f64;
+                let phase = (self.phase[peak] + w * (hop as f64 - moved as f64)) % TAU;
+                (phase, pitch - peak as f64)
+            } else if direct {
+                (0., 0.)
+            } else {
+                self.advance(peak, moved, hop)
+            };
+            let keep = direct && pitch > 0. && self.similar_power(peak);
+            if !direct && !after {
+                self.pitch[start..=k].fill(0.);
+                if self.held(peak, total) {
+                    self.pitch[peak] = (peak as f64 + fraction) as f32;
+                }
+            }
             let (sin, cos) = phase.sin_cos();
             let rot = [cos as f32, sin as f32];
             for j in start..=k {
                 self.phase[j] = phase;
                 self.last[j] = self.bins[j];
                 self.last[n - j] = self.bins[n - j];
-                self.bins[j] = product(self.bins[j], rot);
-                self.bins[n - j] = product(self.bins[n - j], conjugate(rot));
+                // In a direct copy the original sound is added back
+                // after the inverse transform. Return only the change
+                // to the narrow band around each continuing note.
+                let r = if !direct {
+                    rot
+                } else if keep && j.abs_diff(peak) <= 4 {
+                    [rot[0] - 1., rot[1]]
+                } else {
+                    SILENCE
+                };
+                self.bins[j] = product(self.bins[j], r);
+                self.bins[n - j] = product(self.bins[n - j], conjugate(r));
             }
-            if start == 1 && peak <= 32 {
+            if !direct && start == 1 && peak <= 32 {
                 self.low_edge(peak, fraction as f32, rot, k);
             }
             start = k + 1;
             peak = start;
         }
+        if direct {
+            self.bins[0] = SILENCE;
+            self.bins[n / 2] = SILENCE;
+        }
         spread
+    }
+
+    // A held note has a narrow peak above the background, at about
+    // the same level as in earlier grains. Ignore faint side lobes.
+    fn held(&self, k: usize, total: f32) -> bool {
+        let p = self.power[k];
+        if p < 0.003 * total || k < 2 || k + 2 >= self.power.len() || self.power[k - 2] + self.power[k + 2] > 0.3 * p {
+            return false;
+        }
+        self.similar_power(k)
+    }
+
+    fn similar_power(&self, k: usize) -> bool {
+        let p = self.power[k];
+        let [a, b] = self.bins[k];
+        let [c, d] = self.bins[self.bins.len() - k];
+        let now = a * a + b * b + c * c + d * d;
+        now > 0.16 * p && now < 6. * p
     }
 
     // The two halves of a low note overlap across zero frequency.
@@ -214,25 +281,38 @@ impl Spectrum {
         }
     }
 
-    pub fn render(&mut self, x: &[Frame], moved: usize, reset: bool, offset: isize, cut: usize, out: &mut [Frame]) {
+    pub fn render(&mut self, x: &[Frame], mode: Mode, out: &mut [Frame]) {
         // Scaling by a power of two keeps products of quiet bins out of
         // the slow subnormal range. Undo it alongside the inverse FFT.
         const SCALE: f32 = 1_048_576.;
         let n = x.len();
         let h = out.len() / 2;
-        for (i, ((z, &s), &w)) in self.bins.iter_mut().zip(x).zip(&self.window).enumerate() {
-            // A future attack must not spread into the note before it.
-            let taper = if cut < n { (cut.saturating_sub(i) as f32 / (h / 2) as f32).min(1.0) } else { 1.0 };
+        let Mode { reset, direct, moved, offset, cut, after } = mode;
+        for (i, (z, &w)) in self.bins.iter_mut().zip(&self.window).enumerate() {
+            let at = i.wrapping_add_signed(offset);
+            let s = x.get(at).copied().unwrap_or(SILENCE);
+            let taper = if direct {
+                1.
+            } else {
+                // In the first two grains back, the previous click
+                // could spread into the tail. Exclude it on the left,
+                // just as we exclude upcoming attacks on the right.
+                let left = if after >= 6 { i.saturating_sub(2 * h).min(h) as f32 / h as f32 } else { 1. };
+                let right = if cut < n { (cut.saturating_sub(i) as f32 / (h / 2) as f32).min(1.0) } else { 1.0 };
+                left * right
+            };
             *z = s.map(|v| v * w * taper * SCALE);
         }
         self.fft.run(&mut self.bins);
         let spread = if reset {
             self.last.copy_from_slice(&self.bins);
             self.phase.fill(0.);
+            self.pitch.fill(0.);
             self.power.fill(0.);
+            self.bins.fill(SILENCE);
             0.
         } else {
-            self.lock(h, moved, offset)
+            self.lock(h, moved, direct, after > 0)
         };
         for s in &mut self.bins {
             s[1] = -s[1];
@@ -242,6 +322,14 @@ impl Spectrum {
         for (i, dst) in out.iter_mut().enumerate() {
             let gain = 1.0 / (self.window[start + i] * n as f32 * SCALE);
             *dst = conjugate(self.bins[start + i]).map(|v| v * gain);
+        }
+        if direct {
+            let from = start.saturating_add_signed(offset);
+            for (dst, s) in out.iter_mut().zip(&x[from..]) {
+                dst[0] += s[0];
+                dst[1] += s[1];
+            }
+            return;
         }
         let mut original = 1e-18;
         let mut made = 1e-18;
