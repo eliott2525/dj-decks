@@ -71,6 +71,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | A nudge with the edge of the wheel is a distance. A quarter turn moves the track by 22 ms, fast or slow | DJs compare two wheels by turning both by the same angle. In Mixxx the result changes with the sound card's blocks, and in OpenDeck a slower push moves the track more. The 22 ms are a first value for the owner's hand |
 | 2026-12-22 | With slip on, the engine always calculates where the track would be, with the tempo and the nudges | Mixxx keeps the old speed: a move of 1% during four beats brings the track back 19 ms off (calculated) |
 | 2026-12-22 | Slip works for loops, scratches and Pause, and a new track switches it off | As the CDJ-3000 does |
+| 2026-12-22 | While working, agents run [`engine/quick-test.sh`](engine/quick-test.sh), which leaves out the two slow groups that check our own test tools. Every test still runs before a merge and on GitHub | One full run took 24 minutes on the shared server, and the two files that hold these groups took almost half of it |
 
 ## Still open
 
