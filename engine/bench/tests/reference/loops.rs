@@ -69,6 +69,8 @@ pub struct Looping {
     pub shape: Loop,
     /// Whether both ends are simple fractions, so that no last digit can be wrong.
     pub simple: bool,
+    /// Rule 74: how many beats it is long, when its start and its end both came from the list.
+    pub beats: Option<f64>,
     /// The output frame where Loop out took effect.
     pub on_at: u64,
 }
@@ -98,6 +100,8 @@ pub struct Lap {
 pub struct Mark {
     pub start: u64,
     pub exact: f64,
+    /// Whether it came from the list of beats.
+    pub from_list: bool,
 }
 
 /// What happened in a script. The random scripts count these, to know that they reach the difficult places.
@@ -388,11 +392,12 @@ impl Reference {
         }
         let Some(place) = self.place_meant(heard) else { return };
         let beats = self.track().filter(|_| self.quantize).map(|loaded| &loaded.beats);
-        let exact = beats.and_then(|beats| beats.nearest(place, self.len)).unwrap_or(place);
+        let beat = beats.and_then(|beats| beats.nearest(place, self.len));
+        let exact = beat.unwrap_or(place);
         // Rule 18: rounded to a whole frame, and never past the last one.
         let last = self.len.map_or(u64::MAX, |len| len.saturating_sub(1));
         let start = (exact.round() as u64).min(last);
-        self.mark = Some(Mark { start, exact });
+        self.mark = Some(Mark { start, exact, from_list: beat.is_some() });
         self.cue = start;
         if paused {
             self.position = start as f64;
@@ -406,6 +411,7 @@ impl Reference {
         let Some(place) = self.place_meant(heard) else { return };
         let mut end = place;
         let mut length = end - mark.exact;
+        let mut count = None;
         if self.quantize
             && let Some(loaded) = self.track()
         {
@@ -413,14 +419,29 @@ impl Reference {
             let all = loaded.beats.places();
             let inside = self.len.map_or(all.len(), |len| all.partition_point(|beat| *beat <= len as f64 + SAME));
             let beats = &all[..inside];
-            end = nearest(beats, place).unwrap_or(place);
+            let beat = nearest(beats, place);
+            end = beat.unwrap_or(place);
             length = end - mark.exact;
-            if let Some(gap) = gap_at(beats, mark.exact) {
-                length = length.max(gap);
+            let number = |place: f64| beats.iter().position(|beat| *beat == place).map(|number| number as f64);
+            count = beat.and_then(number).zip(number(mark.exact)).map(|(to, from)| to - from);
+            if let Some(gap) = gap_at(beats, mark.exact)
+                && length < gap
+            {
+                // Rule 28: at least one beat, and then the end is the next beat of the list.
+                length = gap;
+                count = Some(1.0);
             }
         }
-        if let Some(len) = self.len {
-            length = length.min(len as f64 - mark.start as f64);
+        // Rule 74: any other loop has only a length.
+        count = count.filter(|_| mark.from_list);
+        if let Some(len) = self.len
+            && mark.start as f64 + length > len as f64
+        {
+            if count.is_some() && mark.start as f64 + length < len as f64 + 1.0 {
+                self.doubt("a loop of beats that is cut by less than a frame");
+            }
+            length = len as f64 - mark.start as f64;
+            count = None;
         }
         if length / f64::from(self.file()) < SHORTEST {
             self.note(Event::OutWithoutRoom);
@@ -428,7 +449,7 @@ impl Reference {
         }
         let simple = [mark.exact, length].iter().all(|n| (n * 1024.0).fract() == 0.0);
         let now = self.frame;
-        self.looping = Some(Looping { shape: Loop { start: mark.start, length }, simple, on_at: now });
+        self.looping = Some(Looping { shape: Loop { start: mark.start, length }, simple, beats: count, on_at: now });
         self.mark = None;
         if let Some(going) = &mut self.going {
             // Rule 30: lap 0 is what plays now. An Exit that still had to go back is forgotten.
@@ -499,6 +520,7 @@ impl Reference {
             going.lap = Lap { base, number: 0, ..going.lap };
         }
         on.shape.length = len as f64 - on.shape.start as f64;
+        on.beats = None;
         let long_enough = on.shape.length / f64::from(self.file()) >= SHORTEST;
         self.looping = long_enough.then_some(on);
     }
