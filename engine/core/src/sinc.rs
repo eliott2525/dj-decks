@@ -15,8 +15,11 @@ const LOW_RATE_WINGS: usize = 70;
 /// Cutoff fraction of R / 2 when R < 42 kHz (midpoint between 0.907 and 1.000).
 const LOW_RATE_CUTOFF: f64 = 0.9535;
 
-/// Kaiser beta for ~102 dB stopband attenuation.
+/// Kaiser beta for ~102 dB stopband attenuation (exact and upsampling banks).
 const KAISER_BETA: f64 = 10.2;
+
+/// Kaiser beta for the downsampling ladder (~98 dB stopband attenuation, 8 dB better than the -90 dB target).
+const DOWN_KAISER_BETA: f64 = 9.8;
 
 /// Table entries per zero-crossing for the fallback sinc table and 20/35-wing upsampling banks.
 /// 512 keeps linear interpolation error below -115 dB.
@@ -52,11 +55,22 @@ const MAX_EXACT_PHASES: usize = 640;
 /// Maximum total weight entries across all exact polyphase banks (~1 MB cap).
 const MAX_EXACT_TOTAL_WEIGHTS: usize = 262_144;
 
-/// Maximum total weight entries across the variable-speed downsampling ladder (~5.5 MB cap).
-const MAX_DOWN_TOTAL_WEIGHTS: usize = 1_450_000;
+/// Maximum total weight entries across the variable-speed downsampling ladder (~4 MB cap).
+const MAX_DOWN_TOTAL_WEIGHTS: usize = 1_050_000;
 
-/// Maximum downsampling step covered by the precomputed SIMD ladder (covers 192->44.1 at +16% and 5x scratch).
-const DOWN_LADDER_MAX_STEP: f64 = 5.6;
+/// Maximum downsampling step covered by the precomputed SIMD ladder before 2x half-band pre-decimation.
+const DOWN_LADDER_MAX_STEP: f64 = 3.0;
+
+/// Half-band 2x pre-decimator: 63-tap symmetric Kaiser-windowed filter (`M = 16` odd pairs, `half = 31`).
+/// For `step >= 2.45` and `f_eff >= 102 kHz`, passes up to 20.1 kHz within 0.001 dB and rejects all folded aliases
+/// below 20 kHz by > 98 dB, halving filter taps for 96/176.4/192 kHz files on 44.1/48 kHz cards.
+const HB_PAIRS: usize = 16;
+const HB_HALF: usize = 2 * HB_PAIRS - 1;
+const HB_MIN_STEP: f64 = 2.45;
+const HB_MIN_FEFF: f64 = 102_000.0;
+
+/// Size of the per-deck decimation scratch buffer (holds > 256 * 2.6 / 2 + 200 frames).
+const DEC_SCRATCH_LEN: usize = 3072;
 
 /// Output frames rendered per `Track::read` batch. 256 lets a whole audio block read and deinterleave once.
 const SUB_BLOCK: usize = 256;
@@ -141,11 +155,17 @@ fn spec_from(scale: f64, target_wings: usize) -> FilterSpec {
     FilterSpec { scale, wings, half_taps }
 }
 
-/// Preallocated per-deck scratch buffers for source reads and deinterleaved SIMD dot products.
+/// Preallocated per-deck scratch buffers for source reads, 2x half-band decimation, and deinterleaved SIMD dot products.
 pub struct SincScratch {
     frames: Box<[Frame]>,
     left: Box<[f32]>,
     right: Box<[f32]>,
+    even_l: Box<[f32]>,
+    even_r: Box<[f32]>,
+    odd_l: Box<[f32]>,
+    odd_r: Box<[f32]>,
+    dec_l: Box<[f32]>,
+    dec_r: Box<[f32]>,
 }
 
 impl std::fmt::Debug for SincScratch {
@@ -156,10 +176,38 @@ impl std::fmt::Debug for SincScratch {
 
 impl SincScratch {
     pub fn new() -> SincScratch {
+        let half = SCRATCH_LEN / 2 + 1;
         SincScratch {
             frames: vec![SILENCE; SCRATCH_LEN].into_boxed_slice(),
             left: vec![0.0; SCRATCH_LEN].into_boxed_slice(),
             right: vec![0.0; SCRATCH_LEN].into_boxed_slice(),
+            even_l: vec![0.0; half].into_boxed_slice(),
+            even_r: vec![0.0; half].into_boxed_slice(),
+            odd_l: vec![0.0; half].into_boxed_slice(),
+            odd_r: vec![0.0; half].into_boxed_slice(),
+            dec_l: vec![0.0; DEC_SCRATCH_LEN].into_boxed_slice(),
+            dec_r: vec![0.0; DEC_SCRATCH_LEN].into_boxed_slice(),
+        }
+    }
+
+    /// Deinterleaves `frames[..2*pairs]` into even (`2*k`) and odd (`2*k+1`) channel arrays for SIMD half-band filtering.
+    fn deinterleave_even_odd(&mut self, pairs: usize) {
+        if let (Some(src), Some(el), Some(er), Some(ol), Some(or)) = (
+            self.frames.get(..pairs * 2),
+            self.even_l.get_mut(..pairs),
+            self.even_r.get_mut(..pairs),
+            self.odd_l.get_mut(..pairs),
+            self.odd_r.get_mut(..pairs),
+        ) {
+            let (chunks, _) = src.as_chunks::<2>();
+            for ((((&[[e_l, e_r], [o_l, o_r]], del), der), dol), dor) in
+                chunks.iter().zip(el.iter_mut()).zip(er.iter_mut()).zip(ol.iter_mut()).zip(or.iter_mut())
+            {
+                *del = e_l;
+                *der = e_r;
+                *dol = o_l;
+                *dor = o_r;
+            }
         }
     }
 
@@ -288,14 +336,14 @@ struct DownLadder {
 impl DownLadder {
     fn build(card_rate: u32, kaiser_f64: &[f64]) -> DownLadder {
         let (wings, base_cutoff, ratio): (usize, f64, f64) = if card_rate >= 48_000 {
-            // At 48 kHz: transition margin is +/-16.7%; 24 wings need +/-13.6%, leaving +/-3% (ratio 1.06).
-            (24usize, 1.0, 1.06)
+            // At 48 kHz: transition margin is +/-16.7%; 22 wings at beta 9.8 need +/-14.2%, leaving +/-2.5% (ratio 1.05).
+            (22usize, 1.0, 1.05)
         } else if card_rate >= 44_100 {
-            // At 44.1 kHz: transition margin is +/-9.3%; 44 wings need +/-7.44%, leaving +/-1.8% (ratio 1.035).
-            (44usize, 1.0, 1.035)
+            // At 44.1 kHz: transition margin is +/-9.3%; 39 wings at beta 9.8 need +/-8.0%, leaving +/-1.3% (ratio 1.026).
+            (39usize, 1.0, 1.026)
         } else {
-            // Below 44.1 kHz: pass 0.90 and stop 1.00; 76 wings leave +/-0.9% (ratio 1.018).
-            (76usize, LOW_RATE_CUTOFF, 1.018)
+            // Below 44.1 kHz: pass 0.90 and stop 1.00; 72 wings leave +/-0.9% (ratio 1.018).
+            (72usize, LOW_RATE_CUTOFF, 1.018)
         };
 
         let mut banks = Vec::new();
@@ -312,8 +360,8 @@ impl DownLadder {
             let step_mid = step_lo * sqrt_r;
             let scale = (base_cutoff / step_mid).clamp(1e-4, 1.0);
             let spec = spec_from(scale, wings);
-            // Scale phase count with `scale` so linear-interpolation error stays below -104 dB at every bin.
-            let phases = ((256.0 * scale).ceil() as usize).clamp(32, 256);
+            // Scale phase count with `scale` so linear-interpolation error stays below -100 dB while staying cache-warm.
+            let phases = ((160.0 * scale).ceil() as usize).clamp(32, 160);
             let taps = 2 * spec.half_taps;
             let stride = taps.next_multiple_of(8);
             let cost = (phases + 1) * stride;
@@ -359,6 +407,8 @@ pub struct SincTable {
     upsample_42k: InterpBank,
     upsample_low: InterpBank,
     downsample: DownLadder,
+    /// Full 32-element symmetric odd-tap weights `[w15, ..., w0, w0, ..., w15]` for 4-iteration SIMD `dot_stereo_8`.
+    hb_full: [f32; 2 * HB_PAIRS],
     sinc_tbl: Box<[(f32, f32)]>,
     kaiser_tbl: Box<[(f32, f32)]>,
 }
@@ -400,7 +450,9 @@ impl SincTable {
         let low_spec = filter_spec(32_000, 44_100);
         let upsample_low = InterpBank::new(low_spec, LOW_UP_PHASES, &kaiser_f64);
         let exact = build_exact_banks(card_rate, &kaiser_f64);
-        let downsample = DownLadder::build(card_rate, &kaiser_f64);
+        let down_kaiser = build_kaiser_f64_beta(DOWN_KAISER_BETA);
+        let downsample = DownLadder::build(card_rate, &down_kaiser);
+        let hb_full = build_halfband_full(&kaiser_f64);
 
         SincTable {
             card_rate,
@@ -410,6 +462,7 @@ impl SincTable {
             upsample_42k,
             upsample_low,
             downsample,
+            hb_full,
             sinc_tbl,
             kaiser_tbl,
         }
@@ -427,7 +480,8 @@ impl SincTable {
         self.card_rate = card_rate;
         let kaiser_f64 = build_kaiser_f64();
         self.exact = build_exact_banks(card_rate, &kaiser_f64);
-        self.downsample = DownLadder::build(card_rate, &kaiser_f64);
+        let down_kaiser = build_kaiser_f64_beta(DOWN_KAISER_BETA);
+        self.downsample = DownLadder::build(card_rate, &down_kaiser);
     }
 
     /// How many track frames after a place are needed at normal speed with a whole-frame start.
@@ -441,7 +495,21 @@ impl SincTable {
             return SincTable::reach(file_rate, card_rate);
         }
         let step = abs_speed.abs() * f64::from(file_rate) / f64::from(card_rate.max(1));
+        if self.use_halfband(card_rate, step) {
+            let dec_ht = self.half_taps_for_step(card_rate, step * 0.5);
+            return (dec_ht * 2 + HB_HALF + 2) as u64;
+        }
         self.half_taps_for_step(card_rate, step) as u64
+    }
+
+    #[inline]
+    fn use_halfband(&self, card_rate: u32, step: f64) -> bool {
+        card_rate == self.card_rate
+            && card_rate >= 44_100
+            && step.is_finite()
+            && step >= HB_MIN_STEP
+            && step * f64::from(card_rate) >= HB_MIN_FEFF
+            && self.downsample.index_of(step * 0.5).is_some()
     }
 
     #[inline]
@@ -514,14 +582,48 @@ impl SincTable {
         let rate_ratio = f64::from(file_rate) / f64::from(card_rate.max(1));
         let mut points = [ReadPoint { pos: 0.0, step: 0.0 }; SUB_BLOCK];
         let mut done = 0usize;
+        // Fast path when no speed ramp is active across this span: anchor at `ramp_end` or `anchor_frame`
+        // (never at the block boundary `f0`), so every frame's `pos` is bit-for-bit independent of block size
+        // while avoiding per-frame double-double divisions.
+        let ramp_end = match line.ramp {
+            Some(r) if r.len > 0 => line.anchor_frame.saturating_add(r.len),
+            _ => line.anchor_frame,
+        };
+        let ratio_dd = crate::place::ExactPos::from_f64(f64::from(file_rate))
+            .div(crate::place::ExactPos::from_f64(f64::from(card_rate.max(1))));
+        let behind_dd = crate::place::ExactPos::from_f64(behind as f64);
         // Bounded by `out.len()` because `chunk >= 1`.
         while done < out.len() {
             let chunk = (out.len() - done).min(SUB_BLOCK);
+            let f0 = frame0.saturating_add(done as u64);
+            let f_last = f0.saturating_add((chunk - 1) as u64);
             if let (Some(pts), Some(dst)) = (points.get_mut(..chunk), out.get_mut(done..done + chunk)) {
-                for (i, pt) in pts.iter_mut().enumerate() {
-                    let n = frame0.saturating_add((done + i) as u64);
-                    pt.pos = line.pos_minus(behind, n, start_frames, file_rate, card_rate);
-                    pt.step = line.speed_at(n).abs() * rate_ratio;
+                if f0 >= ramp_end {
+                    let speed = line.target_speed();
+                    let base = line.pos_exact_at(ramp_end, file_rate, card_rate).sub(behind_dd);
+                    let step_dd = crate::place::ExactPos::from_f64(speed).mul(ratio_dd);
+                    let abs_step = (speed * rate_ratio).abs();
+                    for (i, pt) in pts.iter_mut().enumerate() {
+                        let k = f0.saturating_add(i as u64) - ramp_end;
+                        pt.pos = base.add(step_dd.mul(crate::place::ExactPos::from_f64(k as f64))).to_f64();
+                        pt.step = abs_step;
+                    }
+                } else if f_last <= line.anchor_frame {
+                    let speed = line.speed;
+                    let base = line.anchor_pos.sub(behind_dd);
+                    let step_dd = crate::place::ExactPos::from_f64(speed).mul(ratio_dd);
+                    let abs_step = (speed * rate_ratio).abs();
+                    for (i, pt) in pts.iter_mut().enumerate() {
+                        let before = line.anchor_frame - f0.saturating_add(i as u64);
+                        pt.pos = base.sub(step_dd.mul(crate::place::ExactPos::from_f64(before as f64))).to_f64();
+                        pt.step = abs_step;
+                    }
+                } else {
+                    for (i, pt) in pts.iter_mut().enumerate() {
+                        let n = f0.saturating_add(i as u64);
+                        pt.pos = line.pos_minus(behind, n, start_frames, file_rate, card_rate);
+                        pt.step = line.speed_at(n).abs() * rate_ratio;
+                    }
                 }
                 self.read_points(track, pts, card_rate, dst, scratch);
             }
@@ -562,6 +664,18 @@ impl SincTable {
         dst: &mut [Frame],
         scratch: &mut SincScratch,
     ) {
+        // Fast 2x half-band pre-decimation when every point in the chunk is a high-rate downsampling step
+        // (e.g. 96 kHz -> 44.1 kHz at +16%), halving filter length and keeping banks in L1/L2 cache.
+        if let Some(first_pt) = pts.first()
+            && self.use_halfband(card_rate, first_pt.step)
+            && pts.iter().all(|pt| pt.step.to_bits() == first_pt.step.to_bits())
+            && let Some(idx) = self.downsample.index_of(first_pt.step * 0.5)
+            && let Some(bank) = self.downsample.banks.get(idx)
+            && self.read_points_halfband_2x(track, bank, pts, dst, scratch)
+        {
+            return;
+        }
+
         let mut any_valid = false;
         let mut min_center = i64::MAX;
         let mut max_center = i64::MIN;
@@ -570,20 +684,35 @@ impl SincTable {
         let mut first_choice: Option<BankChoice> = None;
         let mut uniform_bank = true;
 
+        let mut prev_step = f64::NAN;
+        let mut prev_choice = BankChoice::Fallback;
+        let mut prev_ht = 1usize;
+        let mut prev_st = 8usize;
+
         for pt in pts {
-            let choice = self.choose_bank(card_rate, pt.step);
+            // Avoid recomputing `ln()` when consecutive frames share the same step (steady tempo).
+            let (choice, ht, st) = if pt.step.to_bits() == prev_step.to_bits() {
+                (prev_choice, prev_ht, prev_st)
+            } else {
+                let c = self.choose_bank(card_rate, pt.step);
+                let (h, s) = match self.bank_for_choice(c) {
+                    Some(b) => (b.half_taps, b.stride),
+                    None => {
+                        let h = variable_filter_spec(card_rate, pt.step).half_taps;
+                        (h, (2 * h).next_multiple_of(8))
+                    }
+                };
+                prev_step = pt.step;
+                prev_choice = c;
+                prev_ht = h;
+                prev_st = s;
+                (c, h, s)
+            };
             match first_choice {
                 None => first_choice = Some(choice),
                 Some(fc) if fc != choice => uniform_bank = false,
                 _ => {}
             }
-            let (ht, st) = match self.bank_for_choice(choice) {
-                Some(b) => (b.half_taps, b.stride),
-                None => {
-                    let ht = variable_filter_spec(card_rate, pt.step).half_taps;
-                    (ht, (2 * ht).next_multiple_of(8))
-                }
-            };
             max_half_taps = max_half_taps.max(ht);
             max_stride = max_stride.max(st);
 
@@ -633,6 +762,111 @@ impl SincTable {
         for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
             *slot = self.eval_point_single(track, pt, card_rate, scratch);
         }
+    }
+
+    /// Pre-decimates the chunk's source span by 2x with the 63-tap symmetric half-band filter, then resamples
+    /// with `bank` at half the step. Returns `false` if the span exceeds scratch so the caller falls back cleanly.
+    fn read_points_halfband_2x(
+        &self,
+        track: &Track,
+        bank: &InterpBank,
+        pts: &[ReadPoint],
+        dst: &mut [Frame],
+        scratch: &mut SincScratch,
+    ) -> bool {
+        let half_taps = bank.half_taps;
+        let stride = bank.stride;
+        let max_bound = MAX_FRAMES as f64 + (half_taps * 2 + HB_HALF) as f64 + 2.0;
+
+        let mut any_valid = false;
+        let mut min_dec_c = i64::MAX;
+        let mut max_dec_c = i64::MIN;
+        for pt in pts {
+            if pt.pos.is_finite() && pt.pos >= 0.0 && pt.pos <= max_bound {
+                let c = (pt.pos * 0.5).floor() as i64;
+                min_dec_c = min_dec_c.min(c);
+                max_dec_c = max_dec_c.max(c);
+                any_valid = true;
+            }
+        }
+        if !any_valid {
+            dst.fill(SILENCE);
+            return true;
+        }
+
+        let dec_first = min_dec_c.saturating_sub(half_taps as i64 - 1);
+        let dec_end = max_dec_c.saturating_sub(half_taps as i64 - 1).saturating_add(stride as i64);
+        let Ok(dec_span) = usize::try_from(dec_end.saturating_sub(dec_first)) else {
+            return false;
+        };
+        if dec_span == 0 || dec_span > scratch.dec_l.len() {
+            return false;
+        }
+
+        let src_first = dec_first.saturating_mul(2).saturating_sub(HB_HALF as i64);
+        let pairs = dec_span.saturating_add(2 * HB_PAIRS);
+        let src_span = pairs.saturating_mul(2);
+        if src_span > scratch.frames.len() || pairs > scratch.even_l.len() {
+            return false;
+        }
+
+        if let Some(buf) = scratch.frames.get_mut(..src_span) {
+            let _ = track.read(src_first, buf);
+        }
+        scratch.deinterleave_even_odd(pairs);
+
+        // `odd[j + HB_PAIRS - 1]` is the center sample (`2 * j + HB_HALF`) and `even[j..j + 32]` are all 32 odd-offset
+        // neighbors in contiguous order, so each decimated sample is one 4-iteration SIMD `dot_stereo_8`.
+        const HB_TAPS: usize = 2 * HB_PAIRS;
+        let center_bias = HB_PAIRS - 1;
+        let w = &self.hb_full;
+        if let (Some(el), Some(er), Some(ol), Some(or), Some(dst_l), Some(dst_r)) = (
+            scratch.even_l.get(..pairs),
+            scratch.even_r.get(..pairs),
+            scratch.odd_l.get(center_bias..center_bias + dec_span),
+            scratch.odd_r.get(center_bias..center_bias + dec_span),
+            scratch.dec_l.get_mut(..dec_span),
+            scratch.dec_r.get_mut(..dec_span),
+        ) {
+            for ((((j, dl), dr), &cl), &cr) in
+                dst_l.iter_mut().enumerate().zip(dst_r.iter_mut()).zip(ol.iter()).zip(or.iter())
+            {
+                if let (Some(wl), Some(wr)) = (el.get(j..j + HB_TAPS), er.get(j..j + HB_TAPS)) {
+                    let [fl, fr] = dot_stereo_8(wl, wr, w);
+                    *dl = 0.5 * cl + fl;
+                    *dr = 0.5 * cr + fr;
+                }
+            }
+        }
+
+        let phases_f = bank.phases as f64;
+        let last_phase = bank.phases.saturating_sub(1);
+        let tap_bias = half_taps as i64 - 1;
+        for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
+            if !pt.pos.is_finite() || pt.pos < 0.0 || pt.pos > max_bound {
+                *slot = SILENCE;
+                continue;
+            }
+            let pos_d = pt.pos * 0.5;
+            let center = pos_d.floor();
+            let frac = pos_d - center;
+            let tap_first = (center as i64).saturating_sub(tap_bias);
+            let scaled = frac * phases_f;
+            let p = (scaled.floor() as usize).min(last_phase);
+            let alpha = (scaled - p as f64) as f32;
+            *slot = if let Ok(off) = usize::try_from(tap_first.saturating_sub(dec_first))
+                && let (Some(l), Some(r), Some(wa), Some(wb)) = (
+                    scratch.dec_l.get(off..off + stride),
+                    scratch.dec_r.get(off..off + stride),
+                    bank.row(p),
+                    bank.row(p + 1),
+                ) {
+                dot_stereo_interp_8(l, r, wa, wb, alpha)
+            } else {
+                SILENCE
+            };
+        }
+        true
     }
 
     fn eval_point_in_buf(
@@ -727,7 +961,6 @@ impl SincTable {
 
     /// Reads `out.len()` material frames at normal pitch and `card_rate`, starting at signed material index `m0`,
     /// where material frame `m` is track frame `m * file_rate / card_rate - behind`.
-    #[allow(dead_code)]
     pub fn read_material(
         &self,
         track: &Track,
@@ -1095,6 +1328,7 @@ fn dot_stereo_8(left: &[f32], right: &[f32], weights: &[f32]) -> Frame {
 }
 
 /// Stereo dot product with weights linearly interpolated between two adjacent polyphase rows in one pass.
+/// Uses 4 vector accumulators to avoid register spills on 16-register SSE2 targets.
 #[inline]
 fn dot_stereo_interp_8(left: &[f32], right: &[f32], w_a: &[f32], w_b: &[f32], alpha: f32) -> Frame {
     if alpha == 0.0 {
@@ -1418,14 +1652,49 @@ fn build_exact_banks(card_rate: u32, kaiser_f64: &[f64]) -> Box<[PolyBank]> {
     banks.into_boxed_slice()
 }
 
+/// Builds the 32 contiguous odd-tap weights `[w15, ..., w0, w0, ..., w15]` of the 63-tap symmetric
+/// Kaiser-windowed half-band filter (center = 0.5) for 4-iteration SIMD `dot_stereo_8`.
+fn build_halfband_full(kaiser_f64: &[f64]) -> [f32; 2 * HB_PAIRS] {
+    let mut raw = [0.0_f64; HB_PAIRS];
+    let mut sum = 0.5_f64;
+    let max_d = (HB_HALF + 1) as f64;
+    for (m, slot) in raw.iter_mut().enumerate() {
+        let d = (2 * m + 1) as f64;
+        let x = 0.5 * d;
+        let pi_x = PI * x;
+        let sinc = 0.5 * (pi_x.sin() / pi_x);
+        let r = d / max_d;
+        let w = sinc * lookup_kaiser(kaiser_f64, r);
+        *slot = w;
+        sum += 2.0 * w;
+    }
+    // Normalize odd taps so DC gain is exact 1.0 (`0.5 + 2 * sum(w) == 1.0`).
+    let scale = 0.5 / (sum - 0.5);
+    let mut out = [0.0_f32; 2 * HB_PAIRS];
+    for (m, &v) in raw.iter().enumerate() {
+        let val = (v * scale) as f32;
+        if let Some(left) = out.get_mut(HB_PAIRS - 1 - m) {
+            *left = val;
+        }
+        if let Some(right) = out.get_mut(HB_PAIRS + m) {
+            *right = val;
+        }
+    }
+    out
+}
+
 /// High-resolution `f64` Kaiser window table on `r in [0, 1]` used while constructing banks.
 fn build_kaiser_f64() -> Vec<f64> {
+    build_kaiser_f64_beta(KAISER_BETA)
+}
+
+fn build_kaiser_f64_beta(beta: f64) -> Vec<f64> {
     let len = KAISER_BUILD_STEPS + 1;
-    let inv_i0 = 1.0 / bessel_i0(KAISER_BETA);
+    let inv_i0 = 1.0 / bessel_i0(beta);
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         let r = i as f64 / KAISER_BUILD_STEPS as f64;
-        out.push(bessel_i0(KAISER_BETA * (1.0 - r * r).max(0.0).sqrt()) * inv_i0);
+        out.push(bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) * inv_i0);
     }
     out
 }

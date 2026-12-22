@@ -123,7 +123,6 @@ impl Line {
     }
 
     /// A steady speed-1.0 line passing through `pos` at `frame` (used for key lock natural reading).
-    #[allow(dead_code)]
     pub fn steady_one(frame: u64, pos: f64) -> Line {
         let whole = pos.fract() == 0.0 && pos >= 0.0 && pos <= MAX_FRAMES as f64;
         Line {
@@ -135,6 +134,18 @@ impl Line {
             ramp: None,
             exact_zero: whole,
         }
+    }
+
+    /// Exact raw straight track position at signed output frame `n` (may lie before `anchor_frame` or before 0).
+    /// Used when lead grains of a key lock machine look before the start of a sound.
+    pub fn pos_exact_at_signed(&self, n: i64, file_rate: u32, card_rate: u32) -> ExactPos {
+        if n >= 0 && (n as u64) >= self.anchor_frame {
+            return self.pos_exact_at(n as u64, file_rate, card_rate);
+        }
+        let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+        let before = (i128::from(self.anchor_frame) - i128::from(n)) as f64;
+        let delta = ExactPos::from_f64(before).mul(ExactPos::from_f64(self.speed)).mul(ratio);
+        self.anchor_pos.sub(delta)
     }
 
     /// Speed that this line reaches once any ongoing ramp finishes.
@@ -560,6 +571,7 @@ impl Playhead {
     }
 
     /// Number of frames in `0..=limit` from `n0` until the voice at `behind` has only one fall left in the decoded part.
+    /// `extra_reach` adds any key lock grain lookahead on top (rule 53).
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until_underrun(
         &self,
@@ -570,15 +582,16 @@ impl Playhead {
         file_rate: u32,
         card_rate: u32,
         sinc: &SincTable,
+        extra_reach: f64,
         decoded: u64,
         limit: usize,
     ) -> usize {
-        if self.line.exact_zero {
+        if self.line.exact_zero && extra_reach == 0.0 {
             let end = decoded as f64 - fall_before_underrun(stop_frames, file_rate, card_rate);
             return self.line.frames_until(behind, n0, start_frames, file_rate, card_rate, end, limit);
         }
         let max_speed = self.line.max_speed_from(n0);
-        let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, false) as f64;
+        let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, self.line.exact_zero) as f64 + extra_reach;
         let end = decoded as f64 - reach;
         // Check `pos(n0 + m + stop_frames) >= decoded - reach`.
         let future_n0 = n0.saturating_add(stop_frames as u64);

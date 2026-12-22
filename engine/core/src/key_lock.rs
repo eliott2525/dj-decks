@@ -1,0 +1,590 @@
+use crate::falls::BlendWeight;
+use crate::loops::{BLEND_CHUNK, blend_frames, lap_at_place};
+use crate::place::{ExactPos, Line};
+use crate::sinc::{SincScratch, SincTable};
+use crate::{Frame, Loop, MakeStretch, SILENCE, Stretch, Track, blend_at};
+
+/// Active reading mode for key lock (rules 49, 50 and 51).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum VoiceMode {
+    /// Reads directly along `head.line` (pitch follows speed). Needs no grain machine.
+    Direct,
+    /// Reads at normal pitch (speed 1.0) along `line`. Needs no grain machine.
+    Natural { line: Line },
+    /// Reads from active grain machine `slot`.
+    Stretched { slot: usize },
+    /// 10 ms blend from Direct or Natural into grain machine `slot` (rules 49 and 50).
+    ToStretched { from: BaseVoice, slot: usize, start_frame: u64, len: usize },
+    /// 10 ms blend from an outgoing key-lock voice to Direct (rule 50).
+    ToDirect { from: OutgoingVoice, start_frame: u64, len: usize },
+    /// Unknown-jump blend (late LoopOut or Exit return while stretched, rule 51):
+    /// blends from `old_slot` (old stretched sound) to a new natural sound while the other slot prepares.
+    ReenterNatural { old_slot: usize, natural_line: Line, start_frame: u64, len: usize },
+}
+
+/// Non-stretched voice participating in a transition.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BaseVoice {
+    Direct,
+    Natural { line: Line },
+}
+
+/// Voice fading out while blending into Direct reading (rule 50).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OutgoingVoice {
+    Natural { line: Line },
+    Stretched { slot: usize },
+    ToStretched { from: BaseVoice, slot: usize, start_frame: u64, len: usize },
+    ReenterNatural { old_slot: usize, natural_line: Line, start_frame: u64, len: usize },
+}
+
+impl VoiceMode {
+    /// Grain machine slot currently producing heard sound in this mode, if any.
+    pub fn active_slot(&self) -> Option<usize> {
+        match *self {
+            VoiceMode::Direct | VoiceMode::Natural { .. } => None,
+            VoiceMode::Stretched { slot }
+            | VoiceMode::ToStretched { slot, .. }
+            | VoiceMode::ReenterNatural { old_slot: slot, .. } => Some(slot),
+            VoiceMode::ToDirect { from, .. } => from.active_slot(),
+        }
+    }
+
+    /// Output frame where the current transition blend finishes, if any.
+    pub fn blend_end_frame(&self) -> Option<u64> {
+        match *self {
+            VoiceMode::ToStretched { start_frame, len, .. }
+            | VoiceMode::ToDirect { start_frame, len, .. }
+            | VoiceMode::ReenterNatural { start_frame, len, .. } => Some(start_frame.saturating_add(len as u64)),
+            VoiceMode::Direct | VoiceMode::Natural { .. } | VoiceMode::Stretched { .. } => None,
+        }
+    }
+
+    /// Whether a stretched voice is audible right now (rule 54: falls at track end too).
+    pub fn uses_stretched(&self) -> bool {
+        self.active_slot().is_some()
+    }
+}
+
+impl OutgoingVoice {
+    pub fn active_slot(&self) -> Option<usize> {
+        match *self {
+            OutgoingVoice::Natural { .. } => None,
+            OutgoingVoice::Stretched { slot }
+            | OutgoingVoice::ToStretched { slot, .. }
+            | OutgoingVoice::ReenterNatural { old_slot: slot, .. } => Some(slot),
+        }
+    }
+}
+
+/// A stopped stretched sound still falling for 10 ms (rules 5, 43 and 54).
+/// At most one stretched fall can exist at any time, because preparing a new machine takes `KEY_LOCK_READY_MS`
+/// (60 ms), which is longer than every stop fall (10 ms), key-lock blend (10 ms), and loop blend (40 ms).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StretchedFall {
+    pub slot: usize,
+    /// Trajectory frozen when the fall began (rule 43).
+    pub line: Line,
+    /// Optional blend weight if stopped mid-transition between key-lock modes.
+    pub weight: Option<BlendWeight>,
+    pub rise_at: u64,
+    pub underrun_fall: Option<u64>,
+    pub stop_at: u64,
+    pub end: u64,
+    /// True if this fall reads from `falls.leaving` rather than the current track.
+    pub leaving: bool,
+}
+
+/// Grain timing and loop context for one active or preparing grain machine session.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct GrainSession {
+    /// Output frame where preparation started (`F_prep`).
+    pub prep_at: u64,
+    /// Output frame where the first playable grain completes (`F_ready = F_prep + ready_frames`).
+    pub ready_at: u64,
+    /// Total grains executed since `begin` (`0..lead` are lead grains; `>= lead` are playable).
+    pub grains_done: u64,
+    /// Material frame center `M_{g-1}` of the most recently executed grain (valid when `grains_done > 0`).
+    pub last_center: i64,
+    /// First output frame covered by `grain_out` (valid when `grains_done > lead`).
+    pub buf_start_frame: u64,
+    /// Loop joined in the material stream of this session.
+    pub looping: Option<Loop>,
+    /// Straight-line `base_behind` offset of this session's material stream.
+    pub base_behind: u64,
+}
+
+/// One grain machine with its preallocated material and output buffers.
+pub(crate) struct StretchSlot {
+    machine: Box<dyn Stretch>,
+    /// Cached once in `with_key_lock` / `set_rate` so only `begin` and `grain` are called while playing.
+    pub hop: usize,
+    pub reach: usize,
+    pub behind: usize,
+    pub lead: usize,
+    /// Contiguous material window `[win_start, win_start + 2 * reach)` passed to `Stretch::grain`.
+    mat_buf: Box<[Frame]>,
+    win_start: i64,
+    /// End of valid cached frames inside `mat_buf` (`win_start <= valid_end <= win_start + 2 * reach`).
+    valid_end: i64,
+    /// Output frames completed by the most recent grain (`len == hop`).
+    grain_out: Box<[Frame]>,
+    pub busy: bool,
+    pub session: GrainSession,
+}
+
+impl std::fmt::Debug for StretchSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StretchSlot")
+            .field("hop", &self.hop)
+            .field("reach", &self.reach)
+            .field("behind", &self.behind)
+            .field("lead", &self.lead)
+            .field("busy", &self.busy)
+            .field("session", &self.session)
+            .finish()
+    }
+}
+
+impl StretchSlot {
+    fn new(machine: Box<dyn Stretch>) -> StretchSlot {
+        let hop = machine.hop().max(1);
+        let reach = machine.reach();
+        let behind = machine.behind();
+        let lead = machine.lead();
+        StretchSlot {
+            machine,
+            hop,
+            reach,
+            behind,
+            lead,
+            mat_buf: vec![SILENCE; reach.saturating_mul(2)].into_boxed_slice(),
+            win_start: 0,
+            valid_end: 0,
+            grain_out: vec![SILENCE; hop].into_boxed_slice(),
+            busy: false,
+            session: GrainSession::default(),
+        }
+    }
+
+    /// Starts a fresh preparation session at `prep_at`, finishing at `prep_at + ready_frames`.
+    pub fn start_session(&mut self, prep_at: u64, ready_frames: u64, looping: Option<Loop>, base_behind: u64) {
+        self.busy = true;
+        self.win_start = 0;
+        self.valid_end = 0;
+        let ready_at = prep_at.saturating_add(ready_frames);
+        self.session = GrainSession {
+            prep_at,
+            ready_at,
+            grains_done: 0,
+            last_center: 0,
+            buf_start_frame: ready_at,
+            looping,
+            base_behind,
+        };
+    }
+
+    pub fn release(&mut self) {
+        self.busy = false;
+        self.win_start = 0;
+        self.valid_end = 0;
+    }
+
+    /// Invalidates cached material from material frame `from_mat` onwards (used when a loop changes ahead).
+    pub fn invalidate_from(&mut self, from_mat: i64) {
+        if from_mat < self.valid_end {
+            self.valid_end = from_mat.max(self.win_start);
+        }
+    }
+
+    /// Output frame at which the next lead grain must execute, or `None` if all lead grains are done.
+    /// Spreads `lead` grains evenly across `(prep_at, ready_at)` independent of block size (rule 52).
+    pub fn next_lead_frame(&self) -> Option<u64> {
+        let g = self.session.grains_done;
+        if g >= self.lead as u64 {
+            return None;
+        }
+        let span = self.session.ready_at.saturating_sub(self.session.prep_at);
+        let offset = (u128::from(g + 1) * u128::from(span)) / u128::from(self.lead as u64 + 1);
+        Some(self.session.prep_at.saturating_add(offset as u64))
+    }
+
+    /// Runs any lead grains scheduled at or before `frame`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_prepare(
+        &mut self,
+        frame: u64,
+        track: &Track,
+        line: &Line,
+        card_rate: u32,
+        sinc: &SincTable,
+        read_scratch: &mut SincScratch,
+        blend_scratch: &mut [Frame],
+    ) {
+        // Bounded by `self.lead`.
+        for _ in 0..self.lead {
+            let Some(due) = self.next_lead_frame() else {
+                break;
+            };
+            if due > frame {
+                break;
+            }
+            self.run_next_grain(track, line, card_rate, sinc, read_scratch, blend_scratch);
+        }
+    }
+
+    /// Executes the next grain (`session.grains_done`), reusing overlapping cached material in `mat_buf`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_next_grain(
+        &mut self,
+        track: &Track,
+        line: &Line,
+        card_rate: u32,
+        sinc: &SincTable,
+        read_scratch: &mut SincScratch,
+        blend_scratch: &mut [Frame],
+    ) {
+        if self.session.grains_done == 0 {
+            self.machine.begin();
+        }
+        let file_rate = track.rate();
+        // First complete frame after `begin` is `n_0 - behind + lead * hop = ready_at`, so grain `g`'s middle
+        // belongs at `ready_at + behind + (g - lead) * hop`, which can be before the start itself.
+        let n_g_128 = i128::from(self.session.ready_at)
+            + i128::from(self.behind as u64)
+            + (i128::from(self.session.grains_done) - i128::from(self.lead as u64)) * i128::from(self.hop as u64);
+        let n_g = n_g_128.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+
+        let raw_track = line.pos_exact_at_signed(n_g, file_rate, card_rate);
+        let u_g = if file_rate == card_rate {
+            raw_track.to_f64()
+        } else {
+            let inv_ratio =
+                ExactPos::from_f64(f64::from(card_rate.max(1))).div(ExactPos::from_f64(f64::from(file_rate.max(1))));
+            raw_track.mul(inv_ratio).to_f64()
+        };
+        let target_m = if u_g.is_finite() { u_g.round().clamp(-1e15, 1e15) as i64 } else { 0 };
+
+        // Enforce the Stretch contract: `moved` is in `0..=2*hop` and always equals `m_center - last_center`.
+        let (m_center, moved) = if self.session.grains_done == 0 {
+            (target_m, self.hop)
+        } else {
+            let lo = self.session.last_center;
+            let hi = self.session.last_center.saturating_add((2 * self.hop) as i64);
+            let clamped = target_m.clamp(lo, hi);
+            let delta = usize::try_from(clamped - lo).unwrap_or(self.hop);
+            (clamped, delta)
+        };
+
+        // Update the rolling material window `[m_center - reach, m_center + reach)` keeping all still-valid frames.
+        let win_len = self.mat_buf.len();
+        if win_len > 0 {
+            let new_start = m_center.saturating_sub(self.reach as i64);
+            let new_end = new_start.saturating_add(win_len as i64);
+            let keep_start = self.win_start.max(new_start);
+            let keep_end = self.valid_end.min(new_end);
+
+            if keep_start < keep_end {
+                let src_off = usize::try_from(keep_start - self.win_start).unwrap_or(0);
+                let dst_off = usize::try_from(keep_start - new_start).unwrap_or(0);
+                let keep_len = usize::try_from(keep_end - keep_start).unwrap_or(0);
+                if src_off + keep_len <= win_len && dst_off + keep_len <= win_len {
+                    self.mat_buf.copy_within(src_off..src_off + keep_len, dst_off);
+                }
+                if dst_off > 0
+                    && let Some(prefix) = self.mat_buf.get_mut(..dst_off)
+                {
+                    fill_material(
+                        track,
+                        self.session.looping,
+                        self.session.base_behind,
+                        new_start,
+                        card_rate,
+                        sinc,
+                        read_scratch,
+                        blend_scratch,
+                        prefix,
+                    );
+                }
+                let suffix_off = dst_off + keep_len;
+                if suffix_off < win_len
+                    && let Some(suffix) = self.mat_buf.get_mut(suffix_off..win_len)
+                {
+                    fill_material(
+                        track,
+                        self.session.looping,
+                        self.session.base_behind,
+                        keep_end,
+                        card_rate,
+                        sinc,
+                        read_scratch,
+                        blend_scratch,
+                        suffix,
+                    );
+                }
+            } else {
+                fill_material(
+                    track,
+                    self.session.looping,
+                    self.session.base_behind,
+                    new_start,
+                    card_rate,
+                    sinc,
+                    read_scratch,
+                    blend_scratch,
+                    &mut self.mat_buf,
+                );
+            }
+            self.win_start = new_start;
+            self.valid_end = new_end;
+        }
+
+        self.machine.grain(&self.mat_buf, moved, &mut self.grain_out);
+        self.session.last_center = m_center;
+        if self.session.grains_done >= self.lead as u64 {
+            let q = self.session.grains_done - self.lead as u64;
+            self.session.buf_start_frame = self.session.ready_at.saturating_add(q.saturating_mul(self.hop as u64));
+        }
+        self.session.grains_done = self.session.grains_done.saturating_add(1);
+    }
+
+    /// Reads `dst.len()` output frames starting at `frame0` (`>= session.ready_at`), firing new grains as needed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_frames(
+        &mut self,
+        frame0: u64,
+        track: &Track,
+        line: &Line,
+        card_rate: u32,
+        sinc: &SincTable,
+        read_scratch: &mut SincScratch,
+        blend_scratch: &mut [Frame],
+        dst: &mut [Frame],
+    ) {
+        if dst.is_empty() {
+            return;
+        }
+        // Finish any remaining lead grains first (only needed if `ready_frames == 0`).
+        for _ in 0..self.lead {
+            if self.session.grains_done >= self.lead as u64 {
+                break;
+            }
+            self.run_next_grain(track, line, card_rate, sinc, read_scratch, blend_scratch);
+        }
+
+        let mut done = 0usize;
+        let total = dst.len();
+        // Fixed upper bound: at most one grain per frame plus initial catch-up.
+        let max_iters = total.saturating_add(4);
+        for _ in 0..max_iters {
+            if done >= total {
+                break;
+            }
+            let f = frame0.saturating_add(done as u64);
+            let need_grain = self.session.grains_done <= self.lead as u64
+                || f >= self.session.buf_start_frame.saturating_add(self.hop as u64);
+            if need_grain {
+                self.run_next_grain(track, line, card_rate, sinc, read_scratch, blend_scratch);
+                continue;
+            }
+            let off = usize::try_from(f.saturating_sub(self.session.buf_start_frame)).unwrap_or(self.hop);
+            if off >= self.hop {
+                self.run_next_grain(track, line, card_rate, sinc, read_scratch, blend_scratch);
+                continue;
+            }
+            let take = (self.hop - off).min(total - done);
+            if let (Some(src), Some(out)) = (self.grain_out.get(off..off + take), dst.get_mut(done..done + take)) {
+                out.copy_from_slice(src);
+            }
+            done += take;
+        }
+    }
+}
+
+/// Holds the deck's two grain machines and scratch buffers for mixing key-lock transitions.
+///
+/// Why two grain machines are always enough and a third can never be needed:
+/// - Natural and direct reading need no grain machine.
+/// - Preparing a grain machine takes `KEY_LOCK_READY_MS` (60 ms) before it can produce heard sound.
+/// - Every transition that retires a playing machine ends sooner than 60 ms: a stop fall lasts `STOP_MS` (10 ms),
+///   a switch to direct reading lasts `KEY_LOCK_BLEND_MS` (10 ms), and a late-loop or Exit re-entry blend lasts at
+///   most `LOOP_MS` (40 ms).
+/// - Stopping, switching key lock off, or loading during preparation discards the preparing machine immediately,
+///   because it has produced no heard sound yet.
+/// - Therefore at most one machine is ever playing or fading out, and at most one is ever preparing.
+#[derive(Debug)]
+pub(crate) struct StretchPool {
+    pub slots: [StretchSlot; 2],
+    /// Scratch buffer for mixing a stretched voice with a direct or natural voice.
+    pub mix_scratch: Box<[Frame]>,
+    /// Scratch buffer for rendering a stretched fall before multiplying by its stop curve.
+    pub fall_scratch: Box<[Frame]>,
+}
+
+impl StretchPool {
+    pub fn new(rate: u32, stop_frames: usize, make: MakeStretch) -> StretchPool {
+        let s0 = StretchSlot::new(make(rate));
+        let s1 = StretchSlot::new(make(rate));
+        StretchPool {
+            slots: [s0, s1],
+            mix_scratch: vec![SILENCE; BLEND_CHUNK].into_boxed_slice(),
+            fall_scratch: vec![SILENCE; stop_frames.max(1)].into_boxed_slice(),
+        }
+    }
+
+    /// Rebuilds both grain machines for a new sound card rate (never called during a block).
+    pub fn rebuild(&mut self, rate: u32, stop_frames: usize, make: MakeStretch) {
+        // Release scratch buffers first so peak memory stays low during reallocation.
+        self.mix_scratch = Box::new([]);
+        self.fall_scratch = Box::new([]);
+        self.slots = [StretchSlot::new(make(rate)), StretchSlot::new(make(rate))];
+        self.mix_scratch = vec![SILENCE; BLEND_CHUNK].into_boxed_slice();
+        self.fall_scratch = vec![SILENCE; stop_frames.max(1)].into_boxed_slice();
+    }
+
+    /// Picks a free slot (`0` or `1`). Always succeeds because two machines are always enough.
+    pub fn alloc_free(&self) -> Option<usize> {
+        if !self.slots[0].busy {
+            Some(0)
+        } else if !self.slots[1].busy {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    pub fn release(&mut self, slot: usize) {
+        if let Some(s) = self.slots.get_mut(slot) {
+            s.release();
+        }
+    }
+
+    /// Extra track frames ahead of the current position that the grain machine reads (rule 53).
+    pub fn extra_lookahead_frames(&self, file_rate: u32, card_rate: u32, max_speed: f64) -> f64 {
+        let ratio = f64::from(file_rate) / f64::from(card_rate.max(1));
+        let s = &self.slots[0];
+        let behind_track = s.behind as f64 * max_speed.max(1.0) * ratio;
+        let reach_track = s.reach as f64 * ratio;
+        behind_track + reach_track + SincTable::reach(file_rate, card_rate) as f64
+    }
+}
+
+/// Straight track position (relative to `base_behind`) of material frame `m` at normal pitch and `card_rate`.
+pub(crate) fn straight_at_mat(m: i64, base_behind: u64, file_rate: u32, card_rate: u32) -> f64 {
+    if file_rate == card_rate {
+        (i128::from(m) - i128::from(base_behind)) as f64
+    } else {
+        let num = i128::from(m) * i128::from(file_rate);
+        let den = i128::from(card_rate.max(1));
+        let q = num.div_euclid(den) - i128::from(base_behind);
+        let r = num.rem_euclid(den);
+        q as f64 + (r as f64) / (den as f64)
+    }
+}
+
+/// Smallest material frame `m` whose straight track position is at or after `target_straight`.
+pub(crate) fn first_mat_for_straight(target_straight: f64, base_behind: u64, file_rate: u32, card_rate: u32) -> i64 {
+    let raw_target = target_straight + base_behind as f64;
+    if file_rate == card_rate {
+        return raw_target.ceil().clamp(-1e15, 1e15) as i64;
+    }
+    let est = (raw_target * f64::from(card_rate.max(1)) / f64::from(file_rate.max(1))).ceil();
+    let mut m = est.clamp(-1e15, 1e15) as i64;
+    for _ in 0..8 {
+        if straight_at_mat(m, base_behind, file_rate, card_rate) < target_straight {
+            m = m.saturating_add(1);
+        } else if straight_at_mat(m.saturating_sub(1), base_behind, file_rate, card_rate) >= target_straight {
+            m = m.saturating_sub(1);
+        } else {
+            break;
+        }
+    }
+    m
+}
+
+/// Fills `dst` with material frames `[m_start, m_start + dst.len())` at normal pitch and `card_rate`,
+/// with loop laps already joined by exact `blend_at` curves (rule 51).
+#[allow(clippy::too_many_arguments)]
+fn fill_material(
+    track: &Track,
+    looping: Option<Loop>,
+    base_behind: u64,
+    m_start: i64,
+    card_rate: u32,
+    sinc: &SincTable,
+    read_scratch: &mut SincScratch,
+    blend_scratch: &mut [Frame],
+    dst: &mut [Frame],
+) {
+    if dst.is_empty() {
+        return;
+    }
+    let Some(lp) = looping else {
+        sinc.read_material(track, base_behind, m_start, card_rate, dst, read_scratch);
+        return;
+    };
+    let file_rate = track.rate();
+    let b_mat = blend_frames(lp, file_rate, card_rate) as i64;
+    let total = dst.len();
+    let end = m_start.saturating_add(total as i64);
+    let mut cur = m_start;
+    let mut done = 0usize;
+
+    // Bounded by `total` because each iteration advances `cur` by at least 1 frame.
+    for _ in 0..total {
+        if done >= total || cur >= end {
+            break;
+        }
+        let s_cur = straight_at_mat(cur, base_behind, file_rate, card_rate);
+        let k = lap_at_place(lp, s_cur);
+        let next_lap = k.saturating_add(1);
+        let target_next = lp.start.saturating_add(lp.behind(next_lap)) as f64;
+        let j_next = first_mat_for_straight(target_next, base_behind, file_rate, card_rate);
+        let blend_start = j_next.saturating_sub(b_mat);
+
+        if cur < blend_start {
+            let seg_end = end.min(blend_start).max(cur.saturating_add(1));
+            let seg_len = usize::try_from(seg_end - cur).unwrap_or(1).min(total - done);
+            let behind_k = base_behind.saturating_add(lp.behind(k));
+            if let Some(out_slice) = dst.get_mut(done..done + seg_len) {
+                sinc.read_material(track, behind_k, cur, card_rate, out_slice, read_scratch);
+            }
+            cur = cur.saturating_add(seg_len as i64);
+            done += seg_len;
+        } else {
+            let seg_end = end.min(j_next).max(cur.saturating_add(1));
+            let seg_len = usize::try_from(seg_end - cur).unwrap_or(1).min(total - done);
+            let old_behind = base_behind.saturating_add(lp.behind(k));
+            let new_behind = base_behind.saturating_add(lp.behind(next_lap));
+            if b_mat <= 0 {
+                if let Some(out_slice) = dst.get_mut(done..done + seg_len) {
+                    sinc.read_material(track, new_behind, cur, card_rate, out_slice, read_scratch);
+                }
+            } else {
+                let b_len = usize::try_from(b_mat).unwrap_or(1);
+                let max_chunk = blend_scratch.len().clamp(1, BLEND_CHUNK);
+                let mut b_done = 0usize;
+                // Bounded by `seg_len`.
+                while b_done < seg_len {
+                    let chunk = (seg_len - b_done).min(max_chunk);
+                    let m_chunk = cur.saturating_add(b_done as i64);
+                    if let (Some(out_chunk), Some(new_buf)) =
+                        (dst.get_mut(done + b_done..done + b_done + chunk), blend_scratch.get_mut(..chunk))
+                    {
+                        sinc.read_material(track, old_behind, m_chunk, card_rate, out_chunk, read_scratch);
+                        sinc.read_material(track, new_behind, m_chunk, card_rate, new_buf, read_scratch);
+                        let idx0 = usize::try_from(m_chunk.saturating_sub(blend_start)).unwrap_or(usize::MAX);
+                        for (i, (old, new)) in out_chunk.iter_mut().zip(new_buf.iter()).enumerate() {
+                            let [g_old, g_new] = blend_at(idx0.saturating_add(i), b_len);
+                            old[0] = old[0] * g_old + new[0] * g_new;
+                            old[1] = old[1] * g_old + new[1] * g_new;
+                        }
+                    }
+                    b_done += chunk;
+                }
+            }
+            cur = cur.saturating_add(seg_len as i64);
+            done += seg_len;
+        }
+    }
+}
