@@ -433,7 +433,10 @@ impl Reference {
             self.unknown_for(cut - self.frame + 1, How::Unknown);
         }
         self.finish_sound(going.sounding);
-        if let Some(start) = going.sounding.and_then(|i| self.history.get_mut(i)) {
+        let legs = going.path.map(|index| self.paths[index].last_leg);
+        // Rules 24 and 43: a fall before a hole is finished on its own line. A later move doesn't bring its end nearer.
+        let own_line = |start: &Start| start.runs_out.is_some() && start.last_leg != legs;
+        if let Some(start) = going.sounding.and_then(|i| self.history.get_mut(i)).filter(|start| !own_line(start)) {
             start.cut = Some(cut);
         }
         self.going = None;
