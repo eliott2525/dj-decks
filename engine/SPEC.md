@@ -194,6 +194,7 @@ The bench measures all of these on every change. The targets are a starting poin
 |---|---|---|
 | Which number is read | A track where each number encodes its own place | Exact at normal speed. Loops drift by less than 1 number after 100 repeats |
 | Clicks | A track of low notes only. What appears above 3 kHz around a jump was made by the engine | Below -80 dB. On real music, which has high sounds of its own: at most 6 dB above the same music with no jump |
+| Loop hold | A track with one constant value on both sides, through jumps, late Loop out, Exit during a blend, a waiting way back and two Exits, at 5, 10 and 40 ms | Within 0.01 dB |
 | Beat | A track of kicks. Where each one lands on each side, against where it should, how loud it is, and what is left when the right kick is taken away | 0.1 ms without key lock, 1 ms with it. Without key lock also: within 0.1 dB, and nothing left above -60 dB. In the blend of a loop whose length has a fraction, two laps are up to half a frame apart (rule 30), and there it is -45 dB, for files of 44.1 kHz and more |
 | Position | The place that the engine reports, against the place that is heard in the same frame | Less than 1 number |
 | Kick sharpness | How fast the kick rises with key lock, against the original | As good as the best engine we compare |
