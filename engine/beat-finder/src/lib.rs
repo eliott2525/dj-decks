@@ -33,6 +33,13 @@ pub struct Found {
 /// Below this part of all clear drums on the grid, a tempo isn't steady. By chance, about a quarter of them is on it.
 const STEADY: f64 = 0.5;
 
+/// With fewer drums than this, the tempo isn't known well enough.
+const FEWEST: usize = 16;
+
+/// When the second-best grid scores this much less than the best one, there is no doubt. Between a kick and a bass
+/// that plays between the kicks, it can be closer than that.
+const CLEAR: f64 = 0.4;
+
 /// Finds the steady tempo of a whole track, and where its beats are. `None` when there is none: a wrong grid is worse
 /// than no grid. A track that is still being decoded counts as far as it is ready.
 pub fn find(track: &Track) -> Option<Found> {
@@ -52,6 +59,12 @@ pub fn look(track: &Track) -> (Option<Found>, String) {
     let Some(best) = fits.first() else { return (None, "nothing".into()) };
     let other = fits.iter().find(|f| f.differs(best)).map_or(0.0, |f| f.score);
     let share = best.on.len() as f64 / best.near.len().max(1) as f64;
+    if share < STEADY || best.on.len() < FEWEST {
+        return (
+            None,
+            format!(" | share {share:.2} on {} raw {:.3}", best.on.len(), 60.0 / best.line.gap * sound.rate),
+        );
+    }
     let line = best.line.to_start(&drums, &best.on);
     let mut text = format!(
         " | share {share:.2} next {:.2} moved {:+.1} full {:.2} score {:.2}",
@@ -62,7 +75,11 @@ pub fn look(track: &Track) -> (Option<Found>, String) {
     );
     let round = best.rounded(line, sound.rate);
     text += &format!(" raw {:.4}", 60.0 / line.gap * sound.rate);
-    let found = Found { bpm: 60.0 / round.gap * sound.rate, first: round.at(best.on[0].0) / sound.rate, sure: share };
+    let found = Found {
+        bpm: 60.0 / round.gap * sound.rate,
+        first: round.at(best.on[0].0) / sound.rate,
+        sure: share * ((1.0 - other / best.score) / CLEAR).clamp(0.0, 1.0),
+    };
     (Some(found), text)
 }
 
