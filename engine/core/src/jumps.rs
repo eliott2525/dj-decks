@@ -153,14 +153,20 @@ impl Engine {
         self.after_jump(snap);
     }
 
-    /// The deck's place. In a glide it can be outside the track (rule 63).
+    /// The deck's place. A hand can leave it before the track, where the position is 0 (rule 63).
     fn free_place(&self) -> f64 {
-        match (&self.hand_mode, &self.track) {
-            (Some(hm), Some(loaded)) => {
+        let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) else {
+            return 0.0;
+        };
+        match (&self.hand_mode, &self.playback) {
+            (Some(hm), _) => {
                 let moved = self.moved(self.path.peek());
-                hm.place_minus(hm.head.behind(), self.frame, moved, loaded.track.rate(), self.rate)
+                hm.place_minus(hm.head.behind(), self.frame, moved, file_rate, self.rate)
             }
-            _ => self.current_position(),
+            (None, Playback::Sounding { head, .. } | Playback::UnderrunSilent { head }) => {
+                head.place_at(self.frame, self.start_frames, file_rate, self.rate)
+            }
+            (None, Playback::None | Playback::StartWaiting { .. }) => self.current_position(),
         }
     }
 

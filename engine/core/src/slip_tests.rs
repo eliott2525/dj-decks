@@ -23,7 +23,7 @@ fn on_beats(track: Arc<Track>) -> Press {
 fn play(
     track: &Arc<Track>,
     presses: &[(u64, Press)],
-    hands: &[(u64, u64, bool)],
+    hands: &[(u64, u64, f64, bool)],
     frames: usize,
 ) -> (Vec<Frame>, Vec<Status>) {
     let run = |size: usize| {
@@ -32,8 +32,8 @@ fn play(
         for (at, press) in all {
             deck.press(Stamped { press, at, heard: at }).unwrap();
         }
-        for &(at, touch, on) in hands {
-            deck.hand(Hand { touch, at, gone: 0.0, on }).unwrap();
+        for &(at, touch, gone, on) in hands {
+            deck.hand(Hand { touch, at, gone, on }).unwrap();
         }
         let (mut sound, mut status) = (vec![SILENCE; frames], vec![deck.status()]);
         for block in sound.chunks_mut(size) {
@@ -52,7 +52,7 @@ fn biggest_step(sound: &[Frame]) -> f32 {
 }
 
 /// A hand that touches at 10,000 and leaves at 12,000. The track follows it for a moment longer.
-const STILL_HAND: [(u64, u64, bool); 2] = [(10_000, 1, true), (12_000, 1, false)];
+const STILL_HAND: [(u64, u64, f64, bool); 2] = [(10_000, 1, 0.0, true), (12_000, 1, 0.0, false)];
 
 #[test]
 fn a_beat_jump_in_the_glide_after_a_hand_counts_at_once() {
@@ -69,6 +69,21 @@ fn a_beat_jump_in_the_glide_after_a_hand_counts_at_once() {
     // Under the hand itself it does nothing (rule 80).
     let (_, held) = play(&track, &[(11_999, Press::Jump(2.0))], &STILL_HAND, 20_000);
     assert_eq!(held[20_000].position, plain[20_000].position);
+}
+
+/// Rules 63 and 80: a hand can leave the deck before the track. A jump counts from there, and not from the first frame.
+#[test]
+fn a_beat_jump_from_before_the_track_counts_from_the_real_place() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    // Half a second back, so the track stands about 14,000 frames before its beginning.
+    let hands = [(10_000, 1, 0.0, true), (11_000, 1, -0.5, true), (14_000, 1, -0.5, false)];
+    let (_, plain) = play(&track, &[], &hands, 40_000);
+    assert!(!plain[17_000].hand && plain[17_000].position == 0.0 && plain[40_000].position > 9_000.0);
+    // Two beats are too few to come into the track.
+    let (_, early) = play(&track, &[(17_000, Press::Jump(2.0))], &hands, 40_000);
+    assert_eq!(early[40_000].position, plain[40_000].position);
+    let (_, later) = play(&track, &[(22_000, Press::Jump(2.0))], &hands, 40_000);
+    assert_eq!(later[40_000].position, plain[40_000].position + 2.0 * BEAT);
 }
 
 /// Rule 81: the old sound falls in its blend, and doesn't stop at once.
@@ -102,10 +117,10 @@ fn a_loop_can_be_halved_in_the_glide_after_a_hand() {
 #[test]
 fn quick_hands_in_slip_make_one_more_blend_at_most() {
     let track = Track::from_frames(RATE, &note(100_000));
-    let mut hands = vec![(20_000, 1, true), (30_000, 1, false)];
+    let mut hands = vec![(20_000, 1, 0.0, true), (30_000, 1, 0.0, false)];
     for touch in 2..12 {
         let at = 30_000 + 20 * (touch - 1);
-        hands.extend([(at, touch, true), (at + 10, touch, false)]);
+        hands.extend([(at, touch, 0.0, true), (at + 10, touch, 0.0, false)]);
     }
     let (sound, status) = play(&track, &[(100, Press::Slip(true))], &hands, 40_000);
     let (straight, _) = play(&track, &[], &[], 40_000);

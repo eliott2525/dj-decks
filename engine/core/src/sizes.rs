@@ -31,7 +31,7 @@ impl Grid<'_> {
 
     /// Whether a loop ends in the track, or up to one frame after it: only its start was rounded (rules 28 and 75).
     fn fits(&self, start: u64, length: f64) -> bool {
-        Loop { start, length }.end() <= self.end_place() + 1.0
+        Loop { start, length }.end() <= self.end_place() + 1.0 + SAME
     }
 
     /// The limits of rule 76: 10 ms, and 1/32 of the beat that the start lies in. Without beats, the 10 ms alone.
