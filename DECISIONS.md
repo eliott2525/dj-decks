@@ -45,6 +45,9 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | What loops do is written down as [13 more exact rules](engine/SPEC.md#exact-rules-loops) | Same reason as for Play and Cue: builders and test writers never see each other's work |
 | 2026-12-22 | Loop out and Exit are two presses for the engine, and Exit forgets the start of the loop | A contact that bounces would turn the loop on and off again. A Loop out by mistake, minutes later, would throw the track back |
 | 2026-12-22 | If Exit comes just before the end of the loop and the engine has already jumped, it jumps forward again | What the owner heard is the reference: they pressed before the end, so the track goes on past it |
+| 2026-12-22 | A move of the tempo takes 10 ms, in a straight line | At once, a jump over the whole slider clicks at -43 dB. Over 10 ms it is -97 dB, calculated on a pure note. Nobody feels 10 ms on a slider |
+| 2026-12-22 | With key lock, each start plays the track itself first, and the stretched sound takes over within 70 ms | The first kick is untouched, and Play stays as quick as without key lock. The price is a place that is up to 3 ms off at +6%, for that moment only |
+| 2026-12-22 | Three key lock machines are built and compared before we choose: Bungee, Signalsmith and our own | On paper each has one weak point, and only a measure on the same music can tell which one matters |
 
 ## Still open
 
