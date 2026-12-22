@@ -5,6 +5,7 @@ use deck_core::{
     NUDGE_MAX, Nudge, Press, RELEASE_MS, SILENCE, START_MS, STOP_MS, Stamped, State, Status, TEMPO_MAX, TEMPO_MS,
     TOUCH_MS, Track, Wheel, blend_at, frames_in, hand_volume, rise, soft,
 };
+use std::cell::Cell;
 use std::f64::consts::PI;
 
 /// Two places this close are the same place.
@@ -55,10 +56,20 @@ pub enum Mistake {
     LoopFromGhost,
     /// A return just before the next lap plays the lap that ends, and then blends once more (rule 72).
     TwoBlends,
+    /// Loop out ends on a beat of the list, also when the start isn't on one (rule 28).
+    EndsOnBeat,
+    /// Loop out cuts the loop at the end of the track, and doesn't take fewer beats (rule 28).
+    CutsAtTheEnd,
+    /// A deck stops at the end of the track, also when its loop ends a part of a frame later (rules 28 and 36).
+    StopsInTheLastFrame,
+    /// A sound that falls loses the nudge (rule 85).
+    FallsWithoutNudge,
+    /// Exit at the very frame of Play blends, and doesn't simply start at the ghost (rule 72).
+    BlendsAtTheStart,
 }
 
 impl Mistake {
-    pub const ALL: [Mistake; 19] = [
+    pub const ALL: [Mistake; 24] = [
         Mistake::KeepsSpeed,
         Mistake::NewGhost,
         Mistake::SlowReturn,
@@ -78,7 +89,15 @@ impl Mistake {
         Mistake::GhostJumpsLikeDeck,
         Mistake::LoopFromGhost,
         Mistake::TwoBlends,
+        Mistake::EndsOnBeat,
+        Mistake::CutsAtTheEnd,
+        Mistake::StopsInTheLastFrame,
+        Mistake::FallsWithoutNudge,
+        Mistake::BlendsAtTheStart,
     ];
+
+    /// The mistakes that change only the sound, and no status.
+    pub const ONLY_HEARD: [Mistake; 3] = [Mistake::HardCut, Mistake::TwoBlends, Mistake::FallsWithoutNudge];
 }
 
 /// The interesting places that a script came to.
@@ -118,10 +137,16 @@ pub enum Reached {
     CueWithGhost,
     LoadWithGhost,
     OffWithGhost,
+    /// The next four are about Loop out with quantize on, on a deck with slip on.
+    OutOffTheBeat,
+    OutWithFewerBeats,
+    OutWithoutRoom,
+    HalvedOffTheBeat,
+    CueOnTheEndOfTheLoop,
 }
 
 impl Reached {
-    pub const ALL: [Reached; 34] = [
+    pub const ALL: [Reached; 39] = [
         Reached::LoopFirst,
         Reached::HandFirst,
         Reached::PauseFirst,
@@ -156,6 +181,11 @@ impl Reached {
         Reached::CueWithGhost,
         Reached::LoadWithGhost,
         Reached::OffWithGhost,
+        Reached::OutOffTheBeat,
+        Reached::OutWithFewerBeats,
+        Reached::OutWithoutRoom,
+        Reached::HalvedOffTheBeat,
+        Reached::CueOnTheEndOfTheLoop,
     ];
 }
 
@@ -224,12 +254,14 @@ pub struct Runner {
     /// Rules 30 and 77.
     lap: u64,
     rest: f64,
+    /// Rule 85: the speed of the edge that a falling sound keeps.
+    nudge: f64,
 }
 
 impl Runner {
     fn still(place: f64) -> Runner {
         let ramp = Ramp::steady(0.0);
-        Runner { place, ramp, changes: Vec::new(), goal: 0.0, hand: None, full: 0, lap: 0, rest: 0.0 }
+        Runner { place, ramp, changes: Vec::new(), goal: 0.0, hand: None, full: 0, lap: 0, rest: 0.0, nudge: 0.0 }
     }
 
     /// Rule 4: it is at `from` when the start is over.
@@ -241,7 +273,7 @@ impl Runner {
     /// The speed at output frame `n`. 1 is normal speed.
     fn speed(&self, n: u64, rate: u32) -> f64 {
         let own = self.ramp.speed(n) + self.changes.iter().map(|change| change.speed(n)).sum::<f64>();
-        own + self.hand.as_ref().map_or(0.0, |hand| hand.path.speed(n) * f64::from(rate))
+        own + self.nudge + self.hand.as_ref().map_or(0.0, |hand| hand.path.speed(n) * f64::from(rate))
     }
 
     /// How far it goes from output frame `n` to the next one, in output frames at normal speed.
@@ -251,7 +283,7 @@ impl Runner {
         let changes: f64 = self.changes.iter().map(|change| change.gone(n + 1) - change.gone(n)).sum();
         // Rules 57 and 58.
         let hand = self.hand.as_ref().map_or(0.0, |hand| hand.path.heard(n + 1) - hand.path.heard(n));
-        line + changes + hand * f64::from(rate)
+        line + changes + self.nudge + hand * f64::from(rate)
     }
 
     /// Rule 59: its own speed goes to `goal` along the curve. What hasn't finished goes on.
@@ -320,6 +352,8 @@ struct Looping {
     beats: Option<f64>,
     /// The place in the loop (rule 89), if it was turned on in slip.
     second: Option<Inside>,
+    /// A lap was exactly between two frames, and the last digit decides which one it is.
+    unclear: Cell<bool>,
 }
 
 /// A place that goes round a loop, and rules 30 and 77 for it.
@@ -333,7 +367,10 @@ struct Inside {
 impl Looping {
     /// `O(k)` of rule 77.
     fn behind(&self, lap: u64, rest: f64) -> f64 {
-        (lap as f64 * self.length + rest + 0.5).floor()
+        let exact = lap as f64 * self.length + rest;
+        let sure = simple(self.length) && simple(rest);
+        self.unclear.set(self.unclear.get() || !sure && ((exact - exact.floor()) - 0.5).abs() < HAIR);
+        whole(exact)
     }
 
     /// How far the next lap of a runner is behind the one it is in.
@@ -378,7 +415,6 @@ impl Looping {
 struct Mark {
     exact: f64,
     start: u64,
-    on_beat: bool,
 }
 
 /// One place that sounds. Without a runner of its own it moves together with the deck.
@@ -454,6 +490,13 @@ pub struct SlipDeck {
     loose_until: u64,
     /// The same for the ghost.
     ghost_loose_until: u64,
+    /// Rule 31: how long the blend of a loop lasts, in milliseconds (`Deck::set_loop_blend`).
+    pub loop_blend: f64,
+    /// When the deck last came to another lap.
+    turned: Option<u64>,
+    /// When the tempo or the bend last moved, and whether that was before a start at the same frame (rule 40).
+    moved: Option<u64>,
+    moved_before_start: bool,
     /// For each status of the recording: whether the position is open, and whether the ghost is.
     pub open: Vec<(bool, bool)>,
     /// Why this script can't tell a right deck from a wrong one, if it can't.
@@ -471,6 +514,11 @@ pub struct SlipDeck {
 /// Rule 10: the later one when it is exactly between two.
 fn whole(place: f64) -> f64 {
     (place + 0.5).floor()
+}
+
+/// Whether a number is exact in the computer, so that no last digit can be wrong.
+fn simple(number: f64) -> bool {
+    (number * 1024.0).fract() == 0.0
 }
 
 /// A track between two of its frames. A whole frame comes out bit for bit.
@@ -540,6 +588,10 @@ impl SlipDeck {
             ghosts: Vec::new(),
             loose_until: 0,
             ghost_loose_until: 0,
+            loop_blend: LOOP_MS,
+            turned: None,
+            moved: None,
+            moved_before_start: false,
             open: Vec::new(),
             unsure: None,
             quiet: false,
@@ -707,8 +759,8 @@ impl SlipDeck {
                 line.own.get_or_insert_with(|| Box::new(left.clone()));
             }
         }
-        // Rule 92.
-        if runner.place >= self.len() {
+        // Rule 92. In a loop, the end of the track is no place to stop (rule 36).
+        if runner.place >= self.len() && self.looping.is_none() {
             self.note(Reached::ReturnPastEnd);
             let frames = self.short_blend();
             self.leave_voice(Some(frames));
@@ -723,12 +775,23 @@ impl SlipDeck {
             runner.change_to(to, self.frame, self.ms(RELEASE_MS));
         }
         (self.led, self.late_lap) = (false, false);
+        // Rule 72: at the frame of a start, the new place is simply the starting point.
+        let starts = self.voice.as_ref().is_some_and(|voice| voice.rise_at == Some(self.frame));
         self.deck = runner;
-        self.full = self.deck.full;
+        if starts && !self.has(Mistake::BlendsAtTheStart) {
+            self.from = self.deck.place + self.way_of_start(&self.deck);
+        } else {
+            self.full = self.deck.full;
+        }
         if self.has(Mistake::HardCut) {
             let line = Line { place: self.deck.place, own: None };
             self.voice = Some(Voice { line, blend: None, rise_at: None });
         }
+    }
+
+    /// How far a runner goes during the 2 ms of a start.
+    fn way_of_start(&self, runner: &Runner) -> f64 {
+        (0..self.ms(START_MS)).map(|k| runner.gains(self.frame + k, self.rate)).sum::<f64>() * self.per_frame()
     }
 
     /// Rule 72: how long the blend of a jump lasts.
@@ -754,6 +817,10 @@ impl SlipDeck {
             deck.ramp = Ramp::steady(deck.speed(now, self.rate));
             deck.changes.clear();
             deck.hand = None;
+        }
+        if self.plays() && deck.takes_nudges(now) && !self.has(Mistake::FallsWithoutNudge) {
+            // Rule 85.
+            deck.nudge = self.edge_speed();
         }
         for line in [Some(&mut voice.line), voice.blend.as_mut().map(|blend| &mut blend.0)].into_iter().flatten() {
             line.own.get_or_insert_with(|| Box::new(deck.clone()));
@@ -783,6 +850,14 @@ impl SlipDeck {
         }
     }
 
+    /// Rule 85: how much the edge changes the speed now.
+    fn edge_speed(&self) -> f64 {
+        match self.frame < self.edge_rests {
+            true => (self.edge.speed(self.frame) * f64::from(self.rate)).clamp(-NUDGE_MAX, NUDGE_MAX),
+            false => 0.0,
+        }
+    }
+
     /// Rule 4.
     fn start(&mut self, from: f64, state: State) {
         let rise = self.ms(START_MS);
@@ -797,6 +872,7 @@ impl SlipDeck {
         (self.led, self.late_lap) = (false, false);
         let line = Line { place: self.deck.place, own: None };
         self.voice = Some(Voice { line, blend: None, rise_at: Some(self.frame) });
+        self.moved_before_start = self.moved == Some(self.frame);
     }
 
     /// Rule 90: Play after a pause. The deck takes the line of the ghost from `at` on, so it is where the ghost would be at
@@ -810,17 +886,17 @@ impl SlipDeck {
             runner = Runner { place: self.deck.place, ..runner };
         }
         self.drop_ghost();
-        let ahead: f64 = (0..self.ms(START_MS)).map(|k| runner.gains(self.frame + k, self.rate)).sum();
-        let mut from = Inside { place: runner.place + ahead * self.per_frame(), ..runner.inside() };
+        let ahead = self.way_of_start(&runner);
+        let mut from = Inside { place: runner.place + ahead, ..runner.inside() };
         if let Some(on) = &self.looping {
             // The starting point is already in the next lap, when that begins during the start.
             while on.turn(&mut from) {}
         }
         let from = from.place;
         if self.has(Mistake::StartsLate) {
-            runner.place -= ahead * self.per_frame();
+            runner.place -= ahead;
         }
-        if from >= self.len() {
+        if from >= self.len() && self.looping.is_none() {
             self.note(Reached::ReturnPastEnd);
             self.stand(self.len());
             self.ended = Some(self.frame);
@@ -871,6 +947,13 @@ impl SlipDeck {
         place
     }
 
+    /// Rules 27, 28 and 75: the same for a loop. It is a whole frame, but a deck that has ended stands at the length.
+    fn heard_frame(&mut self, heard: u64) -> f64 {
+        let place = self.heard_place(heard);
+        let ended = !self.plays() && self.deck.hand.is_none() && place >= self.len();
+        if ended { self.len() } else { self.inside(place) }
+    }
+
     /// A whole frame inside the track (rules 9, 10 and 63).
     fn inside(&self, place: f64) -> f64 {
         whole(place).min(self.len() - 1.0).max(0.0)
@@ -909,11 +992,11 @@ impl SlipDeck {
             Press::Jump(beats) => self.jump(*beats, heard),
             Press::Tempo(to) if !to.is_nan() => {
                 self.tempo = to.clamp(-TEMPO_MAX, TEMPO_MAX);
-                self.note_ghost(Reached::TempoWithGhost);
+                self.speed_moves();
             }
             Press::Bend(to) if !to.is_nan() => {
                 self.bend = to.clamp(-BEND_MAX, BEND_MAX);
-                self.note_ghost(Reached::TempoWithGhost);
+                self.speed_moves();
             }
             Press::Tempo(_) | Press::Bend(_) => {}
             Press::Slip(on) => {
@@ -926,6 +1009,30 @@ impl SlipDeck {
                 }
                 self.slip = *on;
             }
+        }
+    }
+
+    /// Rules 40 and 41. Presses at the same frame count in their order.
+    fn speed_moves(&mut self) {
+        let (now, wanted) = (self.frame, self.wanted());
+        self.note_ghost(Reached::TempoWithGhost);
+        let again = |runner: &Runner| {
+            let ramp = &runner.ramp;
+            runner.goal == wanted && ramp.from != ramp.to && now < ramp.at + ramp.over
+        };
+        if self.plays() && again(&self.deck) || self.ghost.as_ref().is_some_and(again) {
+            self.doubt("a move to where the speed already goes");
+        }
+        let second = self.moved == Some(now);
+        self.moved = Some(now);
+        self.follow_tempo();
+        let starts = self.plays() && self.voice.as_ref().is_some_and(|voice| voice.rise_at == Some(now));
+        if second && starts && self.moved_before_start {
+            // Rule 40: a move, Play and another move at one frame are one move, the last, and it was there before Play.
+            if self.deck.ramp.from != self.deck.ramp.to || self.ghost.is_some() || self.looping.is_some() {
+                self.doubt("two moves of the tempo around a Play that is more than a start");
+            }
+            self.start(self.from, self.state);
         }
     }
 
@@ -1010,11 +1117,10 @@ impl SlipDeck {
 
     /// Rule 33.
     fn fold_paused(&mut self) {
-        if let Some(on) = &self.looping
-            && self.deck.place < self.len()
-        {
-            self.deck.place = on.folded(self.deck.place, 0.0).0;
-        }
+        let Some(on) = &self.looping else { return };
+        let place = on.folded(self.deck.place, 0.0).0;
+        // Two laps can differ by one frame, and a loop can end up to one frame after the track.
+        self.deck.place = if place >= on.end() || place >= self.len() { on.start as f64 } else { place };
     }
 
     fn cue_down(&mut self, heard: u64) {
@@ -1046,6 +1152,7 @@ impl SlipDeck {
         } else {
             // Rule 17.
             self.set_cue(self.deck.place);
+            self.cue_in_loop();
             self.go_to_cue();
         }
     }
@@ -1053,8 +1160,25 @@ impl SlipDeck {
     fn go_to_cue(&mut self) {
         self.stand(self.cue as f64);
         // Rule 34.
-        if self.looping.as_ref().is_some_and(|on| self.cue as f64 >= on.end()) {
+        if self.looping.as_ref().is_some_and(|on| self.cue as f64 + 1.0 >= on.end()) {
             (self.looping, self.mark) = (None, None);
+        }
+    }
+
+    /// Rule 34, on a deck that is paused in the loop: the beat at the end of the loop is its start.
+    fn cue_in_loop(&mut self) {
+        let (Some(on), Some((beats, _)), true) = (&self.looping, self.beats(), self.quantize) else { return };
+        let (place, len) = (self.deck.place, self.len());
+        if place < on.start as f64 || place >= on.end() {
+            return;
+        }
+        // A beat at the end of the track counts here too. Rule 18 doesn't know it.
+        let beats = Beats::new(beats.places().iter().copied().filter(|beat| *beat <= len + 1.0));
+        let start = on.start;
+        let ends = beats.nearest(place, None).is_some_and(|beat| beat > len - SAME || whole(beat) + 1.0 >= on.end());
+        if ends {
+            self.note(Reached::CueOnTheEndOfTheLoop);
+            self.cue = start;
         }
     }
 
@@ -1084,11 +1208,11 @@ impl SlipDeck {
         if self.state == State::Empty || self.looping.is_some() || stands && self.deck.place >= self.len() {
             return;
         }
-        let place = self.heard_place(heard);
+        let place = self.heard_frame(heard);
         let beat = self.beats().filter(|_| self.quantize).and_then(|(beats, len)| beats.nearest(place, len));
         let exact = beat.unwrap_or(place);
         let start = self.inside(exact);
-        self.mark = Some(Mark { exact, start: start as u64, on_beat: beat.is_some() });
+        self.mark = Some(Mark { exact, start: start as u64 });
         self.cue = start as u64;
         if stands {
             self.deck.place = start;
@@ -1098,30 +1222,73 @@ impl SlipDeck {
     /// Rule 28.
     fn loop_out(&mut self, heard: u64) {
         let (None, Some(mark)) = (&self.looping, self.mark) else { return };
-        let place = self.heard_place(heard);
+        let place = self.heard_frame(heard);
         let len = self.len();
-        let Some((beats, end_of_track)) = self.beats() else { return };
-        let (mut end, mut number) = (place, None);
-        let mut least = 0.0;
-        if self.quantize
-            && let Some(first) = beats.number(mark.exact, end_of_track)
-        {
-            // Here a beat on the very end of the track counts too.
-            let last = beats.place(beats.number(len, end_of_track).unwrap_or(0.0).floor(), end_of_track);
-            let near = beats.nearest(place, end_of_track).into_iter().chain(last.filter(|last| *last > len - SAME));
-            let near = near.min_by(|a, b| (a - place).abs().total_cmp(&(b - place).abs()));
-            end = near.unwrap_or(place);
-            let gap = beats.place(first.floor() + 1.0, end_of_track).zip(beats.place(first.floor(), end_of_track));
-            least = gap.map_or(0.0, |(next, before)| next - before);
-            if mark.on_beat && near.is_some() {
-                number = beats.number(end, end_of_track).map(|end| (end - first).max(1.0));
+        let (mut length, mut number) = (place - mark.exact, None);
+        let counts = self.quantize && self.beats().is_some_and(|(beats, end)| beats.number(0.0, end).is_some());
+        if counts {
+            let Some((first, count)) = self.whole_beats(&mark, place) else { return };
+            length = self.length_of(mark.exact, count).unwrap_or(length);
+            number = Some(count);
+            if first.fract() != 0.0 && self.has(Mistake::EndsOnBeat) {
+                length = self.length_of(mark.exact, (first + count).round() - first).unwrap_or(length);
             }
         }
-        let length = (end - mark.exact).max(least).min(len - mark.start as f64);
-        if length < SHORTEST * self.file() {
+        if mark.start as f64 + length > len + 1.0 {
+            length = len - mark.start as f64;
+            number = None;
+        }
+        if length.min(len - mark.start as f64) < SHORTEST * self.file() {
             return;
         }
-        self.turn_on(Looping { exact: mark.exact, start: mark.start, length, beats: number, second: None });
+        self.turn_on(Looping {
+            exact: mark.exact,
+            start: mark.start,
+            length,
+            beats: number,
+            second: None,
+            unclear: Cell::new(false),
+        });
+    }
+
+    /// Rule 28, with quantize on: the number of the start, and how many beats the loop gets. `None` if not one fits.
+    fn whole_beats(&mut self, mark: &Mark, place: f64) -> Option<(f64, f64)> {
+        let (beats, end) = self.beats()?;
+        let first = beats.number(mark.exact, end)?;
+        let ends = |count: f64| beats.place(first + count, end);
+        let mut count = 1.0;
+        let mut unclear = false;
+        // The nearest end. Exactly between two, to a thousandth of a frame, the smaller number of beats.
+        loop {
+            let nearer = (place - ends(count)?) - (ends(count + 1.0)? - place) - SAME;
+            unclear |= nearer.abs() < HAIR;
+            if nearer <= 0.0 {
+                break;
+            }
+            count += 1.0;
+        }
+        // The biggest number that fits.
+        let nearest = count;
+        while count > 0.0 {
+            let over = mark.start as f64 + ends(count)? - mark.exact - self.len() - 1.0;
+            unclear |= !simple(over) && over.abs() < HAIR;
+            if over <= 0.0 || self.has(Mistake::CutsAtTheEnd) {
+                break;
+            }
+            count -= 1.0;
+        }
+        if unclear {
+            self.doubt("Loop out, and the last digit decides the number of beats");
+        }
+        if self.slip {
+            if first.fract() != 0.0 {
+                self.note(Reached::OutOffTheBeat);
+            }
+            if count < nearest {
+                self.note(if count > 0.0 { Reached::OutWithFewerBeats } else { Reached::OutWithoutRoom });
+            }
+        }
+        (count > 0.0).then_some((first, count))
     }
 
     /// Rule 75.
@@ -1137,15 +1304,17 @@ impl SlipDeck {
         if stands && self.deck.place >= self.len() {
             return;
         }
-        let place = self.heard_place(heard);
+        let place = self.heard_frame(heard);
         let Some((beats, len)) = self.beats() else { return };
         let mut exact = place;
         if self.quantize && beats.nearest(place, len).is_some() {
-            exact = beats.nearest_number(place, size, len).and_then(|n| beats.place(n, len)).unwrap_or(place);
+            let point = beats.nearest_number(place, size, len).and_then(|n| beats.place(n, len));
+            // A point outside the track doesn't count.
+            exact = point.filter(|point| (0.0..self.len()).contains(point)).unwrap_or(place);
         }
         let Some((size, length)) = self.fitting(exact, size) else { return };
         let start = self.inside(exact) as u64;
-        self.turn_on(Looping { exact, start, length, beats: Some(size), second: None });
+        self.turn_on(Looping { exact, start, length, beats: Some(size), second: None, unclear: Cell::new(false) });
     }
 
     /// Rule 74: how long a loop of beats is.
@@ -1155,16 +1324,38 @@ impl SlipDeck {
     }
 
     /// Rules 75 and 76: the biggest half of `size` that fits.
-    fn fitting(&self, exact: f64, mut size: f64) -> Option<(f64, f64)> {
-        while exact + self.length_of(exact, size)? > self.len() + SAME {
+    fn fitting(&mut self, exact: f64, mut size: f64) -> Option<(f64, f64)> {
+        let mut length = self.length_of(exact, size)?;
+        while !self.fits(exact, length) {
             size /= 2.0;
             // Nothing fits when a hand holds the track behind its end.
             if size < BEATS_MIN {
                 return None;
             }
+            length = self.length_of(exact, size)?;
         }
-        let length = self.length_of(exact, size)?;
-        (size >= BEATS_MIN && length >= SHORTEST * self.file()).then_some((size, length))
+        self.big_enough(exact, length).then_some((size, length))
+    }
+
+    fn fits(&mut self, exact: f64, length: f64) -> bool {
+        let left = self.len() - exact - length;
+        if left.abs() < 1.0 && !(simple(length) && exact.fract() == 0.0) {
+            self.doubt("a loop that ends almost at the end of the track");
+        }
+        left >= -SAME
+    }
+
+    /// Rule 76: at least 10 ms, and at least 1/32 of the beat that the start lies in.
+    fn big_enough(&mut self, exact: f64, length: f64) -> bool {
+        let beat = self.beats().and_then(|(beats, end)| {
+            let first = beats.number(exact, end)?.floor();
+            Some(beats.place(first + 1.0, end)? - beats.place(first, end)?)
+        });
+        let left = length - beat.unwrap_or(0.0) * BEATS_MIN;
+        if !simple(length) && left.abs() < 2.0 * SAME {
+            self.doubt("a loop of almost 1/32 of a beat");
+        }
+        left >= -SAME && length >= SHORTEST * self.file() - HAIR
     }
 
     fn turn_on(&mut self, mut on: Looping) {
@@ -1222,7 +1413,8 @@ impl SlipDeck {
         let now = self.frame;
         let heard_now = (heard as usize..self.places.len())
             .all(|n| (self.deck.place - self.places[n] - (now - n as u64) as f64 * self.per_frame()).abs() < 1000.0);
-        if self.plays() && self.deck.hand.is_none() && (self.led || self.sound_is_behind() || !heard_now) {
+        let turned = self.turned.is_some_and(|turned| heard < turned);
+        if self.plays() && self.deck.hand.is_none() && (self.led || self.sound_is_behind() || !heard_now || turned) {
             self.doubt("the way back of rule 29");
         }
         if let Some(on) = self.looping.take() {
@@ -1235,7 +1427,7 @@ impl SlipDeck {
 
     /// Rule 76.
     fn resize(&mut self, times: f64) {
-        let Some(on) = &self.looping else { return };
+        let Some(on) = self.looping.clone() else { return };
         if self.deck.under_hand() {
             return;
         }
@@ -1246,21 +1438,26 @@ impl SlipDeck {
             }
             None => (None, on.length * times),
         };
-        let beat = self.length_of(on.exact, BEATS_MIN).unwrap_or(0.0);
-        let short = length < SHORTEST * self.file() - HAIR || length < beat - HAIR;
-        if short || times > 1.0 && on.start as f64 + length > self.len() + SAME {
+        if !self.big_enough(on.exact, length) || times > 1.0 && !self.fits(on.exact, length) {
             return;
+        }
+        let number = self.beats().and_then(|(beats, end)| beats.number(on.exact, end));
+        if self.ghost.is_some() && size.is_some() && number.is_some_and(|number| number.fract() != 0.0) {
+            self.note(Reached::HalvedOffTheBeat);
         }
         self.set_size(size, length);
     }
 
     /// Rule 75, with a loop on.
     fn new_size(&mut self, size: f64) {
-        let Some(on) = &self.looping else { return };
+        let Some(on) = self.looping.clone() else { return };
         if self.deck.under_hand() || on.beats == Some(size) {
             return;
         }
         let Some((size, length)) = self.fitting(on.exact, size) else { return };
+        if on.beats == Some(size) {
+            return;
+        }
         self.set_size(Some(size), length);
     }
 
@@ -1272,10 +1469,19 @@ impl SlipDeck {
             self.deck.place -= old.next(&self.deck.inside());
             self.deck.lap += 1;
             self.led = false;
-            self.loose_for(self.ms(2.0 * LOOP_MS));
+            self.loose_for(self.ms(2.0 * self.loop_blend));
         }
         if self.deck.hand.is_none() {
-            self.deck.put(old.resized(&on, self.deck.inside()));
+            // Rule 42: during a start, the deck is at its starting point.
+            let starts = self.plays() && self.frame < self.full;
+            let ahead = if starts { self.from - self.deck.place } else { 0.0 };
+            let mut at = self.deck.inside();
+            at.place += ahead;
+            at = old.resized(&on, at);
+            if starts {
+                self.from = at.place;
+            }
+            self.deck.put(Inside { place: at.place - ahead, ..at });
         }
         let there = self.plays() && self.deck.hand.is_none();
         // Rule 89: a place that makes no sound has no blends. It stays in the lap that it is in.
@@ -1286,7 +1492,11 @@ impl SlipDeck {
         {
             ghost.put(old.resized(&on, ghost.inside()));
         }
+        on.unclear.set(on.unclear.get() || old.unclear.get());
         self.looping = Some(Looping { second, ..on });
+        if !self.plays() && self.deck.hand.is_none() {
+            self.fold_paused();
+        }
     }
 
     /// Rules 78 to 80, and 89.
@@ -1298,9 +1508,9 @@ impl SlipDeck {
             self.doubt("a beat jump while the track still follows a hand");
         }
         let place = if self.plays() && self.frame < self.full { self.from } else { self.deck.place };
-        let Some((beats, len)) = self.beats() else { return };
         let mut on = self.looping.clone();
         let distance = if let Some(on) = &mut on {
+            let Some((beats, len)) = self.beats() else { return };
             let start = beats.number(on.exact, len).and_then(|number| beats.place(number + size, len));
             let Some(exact) = start else { return };
             let distance = whole(exact) - on.start as f64;
@@ -1308,7 +1518,7 @@ impl SlipDeck {
                 return;
             }
             let length = on.beats.map_or(Some(on.length), |beats| self.length_of(exact, beats)).unwrap_or(on.length);
-            if exact + length > self.len() + SAME {
+            if !self.fits(exact, length) {
                 return;
             }
             if (length - on.length).abs() > SAME {
@@ -1317,6 +1527,7 @@ impl SlipDeck {
             (on.exact, on.start) = (exact, whole(exact) as u64);
             distance
         } else {
+            let Some((beats, len)) = self.beats() else { return };
             let ends = beats
                 .jump_number(place, size.abs(), len)
                 .and_then(|number| Some((beats.place(number, len)?, beats.place(number + size, len)?)));
@@ -1436,7 +1647,7 @@ impl SlipDeck {
         let now = self.frame;
         self.over = true;
         if self.loose_until > now + self.ms(1000.0) {
-            self.loose_until = now + self.ms(LOOP_MS + LOOP_SHORT_MS);
+            self.loose_until = now + self.ms(self.loop_blend + LOOP_SHORT_MS);
         }
         if let Some(held) = &mut self.deck.hand {
             held.released = true;
@@ -1510,6 +1721,7 @@ impl SlipDeck {
                 laps += 1;
             }
             if laps > 0 {
+                self.turned = Some(now);
                 self.late_lap = !self.led || laps > 1;
                 self.led = false;
                 loose = self.late_lap || first && self.sound_is_behind();
@@ -1525,12 +1737,17 @@ impl SlipDeck {
             {
                 while fold(ghost) {}
             }
+            if shape.unclear.get() || self.looping.as_ref().is_some_and(|on| on.unclear.get()) {
+                self.doubt("a lap ends exactly between two frames");
+            }
         }
         if loose {
-            self.loose_for(self.ms(2.0 * LOOP_MS));
+            self.loose_for(self.ms(2.0 * self.loop_blend));
         }
-        // Rule 12. Rule 63: not under a hand.
-        if self.plays() && self.deck.hand.is_none() && now >= self.full && self.deck.place >= self.len() - HAIR {
+        // Rule 12. Rule 63: not under a hand. Rule 36: not in a loop, which can end up to one frame later.
+        let loops = self.looping.is_some() && !self.has(Mistake::StopsInTheLastFrame);
+        let at_end = now >= self.full && self.deck.place >= self.len() - HAIR;
+        if self.plays() && self.deck.hand.is_none() && at_end && !loops {
             self.leave_voice(None);
             self.stand(self.len());
             self.ended = Some(now);
@@ -1569,7 +1786,7 @@ impl SlipDeck {
     /// Rules 31, 35 and 72: which blend begins now.
     fn follow_sound(&mut self) {
         let now = self.frame;
-        let lap_blend = (LOOP_MS * f64::from(self.rate) / 1000.0).min(self.half_loop()).floor() as u64;
+        let lap_blend = (self.loop_blend * f64::from(self.rate) / 1000.0).min(self.half_loop()).floor() as u64;
         let short = self.short_blend();
         let Some(voice) = &mut self.voice else { return };
         if voice.blend.as_ref().is_some_and(|(_, at, frames)| now >= at + frames)
@@ -1580,6 +1797,7 @@ impl SlipDeck {
         if voice.blend.is_some() {
             return;
         }
+        let begins = voice.rise_at == Some(now) && self.mistake != Some(Mistake::BlendsAtTheStart);
         let next = self.looping.as_ref().map_or(0.0, |on| on.next(&self.deck.inside()));
         let target = if self.led { self.deck.place - next } else { self.deck.place };
         let rate = self.rate;
@@ -1588,6 +1806,10 @@ impl SlipDeck {
         let end = end.map(|on| on.start as f64 + next);
         let deck = &self.deck;
         let next_lap = |most: u64| deck.frames_to(end?, now, rate, step, most);
+        if begins && !self.late_lap {
+            // Rule 72: at the frame of a start there is no old sound yet.
+            voice.line = Line { place: target, own: None };
+        }
         if voice.line.own.is_some() || (voice.line.place - target).abs() > SAME {
             // Rule 72: straight to the next lap, if that begins before this blend is over or soon after it.
             let soon = short + frames_in(LOOP_SHORT_MS, rate);
@@ -1602,7 +1824,8 @@ impl SlipDeck {
         }
         self.late_lap = false;
         if let Some(left) = next_lap(lap_blend) {
-            let frames = if left >= short { left } else { lap_blend };
+            // Rule 31: it ends where the next lap begins, but isn't shorter than `LOOP_SHORT_MS`.
+            let frames = if left > 0 { left.max(frames_in(LOOP_SHORT_MS, rate)).min(lap_blend) } else { lap_blend };
             voice.blend = Some((Line { place: self.deck.place - next, own: None }, now, frames));
             self.led = true;
         }

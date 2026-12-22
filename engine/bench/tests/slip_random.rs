@@ -160,6 +160,27 @@ fn random_plan(seed: u64) -> Plan {
         }
     }
     moments.sort_unstable();
+    // Sometimes a loop whose start is not on a beat: it is marked before quantize is on. And sometimes near the end of the
+    // track, where not every number of beats fits (rule 28).
+    let short = dice.chance(12);
+    if short || dice.chance(20) {
+        let from = if short { ms(dice.between(430.0, 730.0)) } else { ms(20.0) + dice.below(end / 2) };
+        let to = if short { ms(dice.between(740.0, 795.0)) } else { from + ms(dice.between(20.0, 300.0)) };
+        moments.retain(|at| !(from..to + ms(5.0)).contains(at) && !(short && *at < from));
+        let mut add = |what, at| presses.push(PressPlan { what, at, heard: at });
+        add(What::Quantize(false), from);
+        add(What::LoopIn, from);
+        add(What::Quantize(true), from);
+        add(What::LoopOut, to);
+        if dice.chance(60) {
+            add(dice.pick(&[What::LoopHalve, What::LoopDouble, What::Jump(1.0)]), to + dice.below(ms(150.0)));
+        }
+        if short {
+            hands.retain(|hand| hand.at > to);
+            // A touch whose beginning is gone still counts.
+            nudges.retain(|nudge| nudge.at > to);
+        }
+    }
     let mut loads = 1;
     let mut held = false;
     let delay = if dice.chance(60) { 0 } else { dice.below(ms(25.0)) };
@@ -198,14 +219,15 @@ fn random_plan(seed: u64) -> Plan {
         }
     }
     presses.sort_by_key(|press| press.at);
-    let tracks = (0..loads).map(|_| random_track(&mut dice, rate)).collect();
+    let tracks = (0..loads).map(|i| random_track(&mut dice, rate, short && i == 0)).collect();
     Plan { rate, wheel, tracks, presses, hands, nudges, frames: end }
 }
 
-fn random_track(dice: &mut Dice, card: u32) -> TrackPlan {
+fn random_track(dice: &mut Dice, card: u32, short: bool) -> TrackPlan {
     let rate = if dice.chance(75) { card } else { dice.pick(&[8_000, 16_000]) };
     // Often the end comes while the ghost runs.
-    let frames = (dice.pick(&[0.8, 1.5, 5.0, 8.0]) * f64::from(rate)) as usize + 11;
+    let seconds = if short { 0.8 } else { dice.pick(&[0.8, 1.5, 5.0, 8.0]) };
+    let frames = (seconds * f64::from(rate)) as usize + 11;
     // Whole frames for each size down to a quarter.
     let gap = 4 * dice.pick(&[150, 200, 250]) * u64::from(rate) / 8_000;
     // Sometimes live drums: no two beats next to each other are the same length.
@@ -370,8 +392,7 @@ fn the_scripts_reach_every_difficult_place() {
 #[test]
 fn every_planted_mistake_is_caught() {
     let mut missed = Vec::new();
-    let only_heard = [Mistake::HardCut, Mistake::TwoBlends];
-    for mistake in Mistake::ALL.into_iter().filter(|mistake| !only_heard.contains(mistake)) {
+    for mistake in Mistake::ALL.into_iter().filter(|mistake| !Mistake::ONLY_HEARD.contains(mistake)) {
         let caught = (0..SCRIPTS).find(|seed| {
             let plan = random_plan(*seed);
             let script = script(&plan);

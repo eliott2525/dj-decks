@@ -9,17 +9,13 @@
 //! Taken here, and in the reference deck:
 //!
 //! - **A beat jump in a loop from before, rules 79 and 89.** The ghost goes round that loop, so it moves with the loop.
-//! - **A new size of a loop from before, rules 76 and 89.** The ghost makes no sound, so it has no blends, like the place in
-//!   the loop. The new size counts from the lap that the ghost is in.
-//! - **A new size while the deck itself plays in the loop, rules 76 and 89.** The place in the loop is where the deck is,
-//!   also when the deck counts from the next lap because that one already sounds.
 //! - **The rest of a loop that is turned on inside another action, rules 77 and 89.** The place in the loop begins at the
 //!   ghost, so it takes the rest of the ghost too.
 
 mod slip_reference;
 
 use deck_bench::run::Script;
-use deck_core::{Beats, Press, State, Wheel, hand_volume};
+use deck_core::{Beats, Press, State, Wheel, hand_volume, rise};
 use slip_reference::tools::*;
 use slip_reference::{Mistake, SlipDeck};
 
@@ -75,6 +71,14 @@ on_both_slip_decks! {
     a_pause_just_after_a_release_counts_from_the_hand,
     after_double_the_hand_returns_to_the_part_that_was_playing,
     after_double_play_returns_to_the_part_that_was_playing,
+    a_slip_loop_can_start_between_two_beats,
+    a_slip_loop_between_two_beats_follows_live_drums,
+    loop_out_near_the_end_takes_fewer_beats,
+    loop_out_without_room_for_one_beat_does_nothing,
+    a_slip_loop_goes_round_a_part_of_a_frame_after_the_track,
+    cue_near_the_end_of_a_slip_loop_goes_to_its_start,
+    a_pause_keeps_the_nudge_in_the_sound_that_falls,
+    exit_at_the_frame_of_play_starts_at_the_ghost,
 }
 
 // Rule 87.
@@ -872,13 +876,202 @@ fn after_double_play_returns_to_the_part_that_was_playing(play: Play) {
     }
 }
 
+// Rules 28, 34, 36, 72, 74 and 85, as they were made clear in steps 2 to 4.
+
+/// How many beats the loop has, and how long it is, just before output frame `n`.
+#[track_caller]
+fn loop_is(played: &deck_bench::run::Recording, n: u64, start: u64, length: f64, beats: f64) {
+    let status = before(played, n);
+    let on = status.looping.unwrap_or_else(|| panic!("no loop just before output frame {n}"));
+    assert_eq!(on.start, start, "the start just before output frame {n}");
+    assert!((on.length - length).abs() < 1e-6, "just before output frame {n} the loop is {} long", on.length);
+    let near = status.loop_beats.is_some_and(|got| (got - beats).abs() < 1e-6);
+    assert!(near, "just before output frame {n} the loop has {:?} beats, and should have {beats}", status.loop_beats);
+}
+
+/// The start was marked before quantize was on, at 10004. Loop out comes at 20004, and two beats after the start is 19604.
+fn a_slip_loop_can_start_between_two_beats(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = slipping(track, 60_000)
+        .press(10_100, Press::LoopIn)
+        .press(15_000, Press::Quantize(true))
+        .press(20_100, Press::LoopOut)
+        .press(30_000, Press::LoopHalve)
+        .press(33_000, Press::LoopHalve)
+        .press(45_000, Press::LoopExit);
+    let played = play(R, &still_hand(script, 1, 35_000, 40_000));
+    loop_is(&played, 20_101, 10_004, 9_600.0, 2.0);
+    place_is(&played, 21_000, 11_304.0);
+    // At 29904 it is two laps and 700 after the start. The first half is long enough for that.
+    loop_is(&played, 30_001, 10_004, 4_800.0, 1.0);
+    place_is(&played, 30_001, 10_705.0);
+    // 3700 after the start is behind the half beat: one lap, and 1300.
+    loop_is(&played, 33_001, 10_004, 2_400.0, 0.5);
+    place_is(&played, 33_001, 11_305.0);
+    is_the_file(&played.sound, 33_000 + SHORT, 34_100 - LAP, &sound, 11_304 + SHORT);
+    // The laps begin at 34100 and every 2400 after it, also under the hand.
+    place_is(&played, 40_001, 11_105.0);
+    for n in [20_101, 30_001, 33_001, 38_000, 45_000] {
+        ghost_is(&played, n, line(n));
+    }
+    no_ghost(&played, 45_001, 60_000);
+    is_the_file(&played.sound, 45_000 + SHORT, 60_000, &sound, 44_904 + SHORT);
+}
+
+/// The start is at 22000, in the middle of a beat of 4000. From 24000 on, a beat is 5000 frames long.
+fn a_slip_loop_between_two_beats_follows_live_drums(play: Play) {
+    let (sound, track) = uneven();
+    let script = slipping(track, 60_000)
+        .press(22_096, Press::LoopIn)
+        .press(22_096, Press::Quantize(true))
+        .press(26_696, Press::LoopOut)
+        .press(28_000, Press::LoopHalve)
+        .press(29_000, Press::LoopDouble)
+        .press(29_100, Press::LoopDouble)
+        .press(36_000, Press::LoopExit);
+    let played = play(R, &script);
+    loop_is(&played, 26_697, 22_000, 4_500.0, 1.0);
+    loop_is(&played, 28_001, 22_000, 2_000.0, 0.5);
+    place_is(&played, 28_001, 23_405.0);
+    loop_is(&played, 29_001, 22_000, 4_500.0, 1.0);
+    loop_is(&played, 29_101, 22_000, 9_500.0, 2.0);
+    // One lap of 4500 and one of 2000 have gone.
+    place_is(&played, 35_000, 28_404.0);
+    ghost_is(&played, 36_000, line(36_000));
+    is_the_file(&played.sound, 36_000 + SHORT, 60_000, &sound, 35_904 + SHORT);
+}
+
+/// The start is at 26000 and the track ends at 40000. At 39000, three beats would be nearest, but they end at 40400.
+fn loop_out_near_the_end_takes_fewer_beats(play: Play) {
+    let (sound, track) = notes(40_000);
+    let script = slipping(track, 70_000)
+        .press(26_096, Press::LoopIn)
+        .press(26_096, Press::Quantize(true))
+        .press(39_096, Press::LoopOut);
+    let played = play(R, &script.clone().press(60_000, Press::LoopExit));
+    loop_is(&played, 39_097, 26_000, 9_600.0, 2.0);
+    place_is(&played, 40_000, 30_304.0);
+    is_the_file(&played.sound, 45_296, 54_896 - LAP, &sound, 26_000);
+    // The ghost is past the end by then.
+    ghost_is(&played, 60_000, 40_000.0);
+    state_is(&played, 60_000, State::Playing);
+    state_is(&played, 60_001, State::Paused);
+    place_is(&played, 60_001, 40_000.0);
+    // A pause returns into the loop too. At 60000 it is three laps and 5104 after the start.
+    let played = play(R, &script.press(50_000, Press::Play).press(60_000, Press::Play));
+    place_is(&played, 61_000, 26_000.0 + 6_104.0);
+    is_the_file(&played.sound, 60_000 + S, 64_496 - LAP, &sound, 31_200);
+}
+
+/// One beat after 36000 is past the end of the track. The start stays marked, and nothing begins.
+fn loop_out_without_room_for_one_beat_does_nothing(play: Play) {
+    let (sound, track) = notes(40_000);
+    let script = slipping(track, 50_000)
+        .press(36_096, Press::LoopIn)
+        .press(36_096, Press::Quantize(true))
+        .press(39_096, Press::LoopOut);
+    let played = play(R, &script);
+    slip_is(&played, 39_097, true);
+    no_ghost(&played, 1, 50_000);
+    let status = before(&played, 39_097);
+    assert_eq!((status.looping, status.mark), (None, Some(36_000)));
+    is_the_file(&played.sound, S, 40_096, &sound, 0);
+    state_is(&played, 40_097, State::Paused);
+}
+
+/// The beats lie on three quarters of a frame, and the last one at 38400.75. The start is rounded to 28801, so the loop ends
+/// at 38401, one frame after the track. The deck goes round, and doesn't stop at the end (rule 36).
+fn a_slip_loop_goes_round_a_part_of_a_frame_after_the_track(play: Play) {
+    let sound = soft_low_notes(R, 38_400);
+    let track = load_with(R, &sound, Beats::new((0..9).map(|beat| f64::from(beat) * 4_800.0 + 0.75)));
+    let script = slipping(track, 60_000)
+        .press(1_000, Press::Quantize(true))
+        .press(28_996, Press::LoopIn)
+        .press(38_096, Press::LoopOut);
+    // In the first lap, the pause comes when one frame of silence is left.
+    let paused = script.clone().press(38_496, Press::Play);
+    let played = play(R, &script);
+    loop_is(&played, 38_097, 28_801, 9_600.0, 2.0);
+    place_is(&played, 38_496, 38_400.0);
+    place_is(&played, 38_497, 28_801.0);
+    is_the_file(&played.sound, 38_497, 48_097 - LAP, &sound, 28_801);
+    ghost_is(&played, 50_000, 38_400.0);
+    state_is(&played, 60_000, State::Playing);
+    // Rule 10: never past the last frame.
+    let played = play(R, &paused);
+    state_is(&played, 38_497, State::Paused);
+    place_is(&played, 38_497, 38_399.0);
+}
+
+/// The loop goes from 9600 to 19200. The pause is at 18500, so the nearest beat is the one at its end.
+fn cue_near_the_end_of_a_slip_loop_goes_to_its_start(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = slipping(track, 40_000)
+        .press(10_000, Press::Quantize(true))
+        .press(10_000, Press::LoopBeats(2.0))
+        .press(18_596, Press::Play)
+        .press(25_000, Press::CueDown);
+    let played = play(R, &script);
+    place_is(&played, 25_000, 18_500.0);
+    ghost_is(&played, 25_000, line(25_000));
+    no_ghost(&played, 25_001, 40_000);
+    assert_eq!(before(&played, 25_001).cue, 9_600);
+    place_is(&played, 25_001, 9_600.0);
+    loop_is(&played, 40_000, 9_600, 9_600.0, 2.0);
+}
+
+/// The edge pushes at a steady 10%. The sound of the pause goes on at 1.1 times the speed while it falls.
+fn a_pause_keeps_the_nudge_in_the_sound_that_falls(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = push(slipping(track, 60_000), R, 20_000, 24_000, 0.0, 0.05).press(30_000, Press::Play);
+    let played = play(R, &script);
+    let from = before(&played, 30_000).position;
+    assert!(from > line(30_000) + 500.0, "the edge moved nothing: {from}");
+    for k in 0..F {
+        let down = 1.0 - f64::from(rise(F as usize)[k as usize]);
+        let new = between(&sound, from + 1.1 * k as f64).map(|side| side * down);
+        close(played.sound[30_000 + k as usize], new, 30_000 + k);
+    }
+    // The ghost takes the rest of the push: 2400 frames in all.
+    ghost_is(&played, 55_000, line(55_000) + 2_400.0);
+}
+
+/// Rule 72: at the frame of a start there is no old sound, so nothing blends.
+fn exit_at_the_frame_of_play_starts_at_the_ghost(play: Play) {
+    let (sound, track) = notes(100_000);
+    let script = looped(slipping(track, 60_000))
+        .press(30_000, Press::Play)
+        .press(40_000, Press::Play)
+        .press(40_000, Press::LoopExit);
+    let played = play(R, &script);
+    no_ghost(&played, 40_001, 60_000);
+    for k in 0..S {
+        let wanted = sound[39_904 + k as usize].map(|side| f64::from(side) * up(k));
+        close(played.sound[40_000 + k as usize], wanted, 40_000 + k);
+    }
+    place_is(&played, 40_001, 40_000.0);
+    is_the_file(&played.sound, 40_000 + S, 60_000, &sound, 40_000);
+}
+
 /// The tests above catch the mistakes that they are about.
 #[test]
 fn the_new_rules_catch_their_mistakes() {
     let two_blends: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::TwoBlends)).play(script);
     let from_ghost: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::LoopFromGhost)).play(script);
     let like_deck: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::GhostJumpsLikeDeck)).play(script);
-    let cases: [(fn(Play), Play); 4] = [
+    let ends_on_beat: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::EndsOnBeat)).play(script);
+    let cuts: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::CutsAtTheEnd)).play(script);
+    let stops: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::StopsInTheLastFrame)).play(script);
+    let no_nudge: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::FallsWithoutNudge)).play(script);
+    let blends: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::BlendsAtTheStart)).play(script);
+    let cases: [(fn(Play), Play); 11] = [
+        (a_slip_loop_can_start_between_two_beats, ends_on_beat),
+        (a_slip_loop_between_two_beats_follows_live_drums, ends_on_beat),
+        (loop_out_near_the_end_takes_fewer_beats, cuts),
+        (loop_out_without_room_for_one_beat_does_nothing, cuts),
+        (a_slip_loop_goes_round_a_part_of_a_frame_after_the_track, stops),
+        (a_pause_keeps_the_nudge_in_the_sound_that_falls, no_nudge),
+        (exit_at_the_frame_of_play_starts_at_the_ghost, blends),
         (a_return_just_before_the_next_lap_goes_straight_to_it, two_blends),
         (after_double_the_hand_returns_to_the_part_that_was_playing, from_ghost),
         (after_double_play_returns_to_the_part_that_was_playing, from_ghost),
