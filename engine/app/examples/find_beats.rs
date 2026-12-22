@@ -23,8 +23,8 @@ fn main() {
             format!("{:.4} BPM, a beat at {:.4} s, sure {:.2}", f.bpm, f.first, f.sure)
         });
         println!("{name}: {found}, in {took:.2} s{text}");
-        if std::env::var_os("PROFILE").is_some() {
-            println!("{}", beat_finder::profile(&track, beat_finder::find(&track).unwrap()));
+        if let (Some(_), Some(found)) = (std::env::var_os("PROFILE"), beat_finder::find(&track)) {
+            println!("{}", beat_finder::profile(&track, found));
         }
     }
 }

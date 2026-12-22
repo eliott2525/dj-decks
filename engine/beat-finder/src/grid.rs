@@ -225,9 +225,9 @@ impl Fit {
     }
 
     /// The part of all clear drums that is on the line, for each of `parts` equal pieces of the track.
-    pub fn shares(&self, parts: usize) -> Vec<f64> {
+    pub fn shares(&self, parts: usize, on: f64) -> Vec<f64> {
         let piece = self.near.len().div_ceil(parts).max(1);
-        let on = |(n, hit): &&(usize, Hit)| (hit.at - self.line.at(*n)).abs() <= ON;
+        let on = |(n, hit): &&(usize, Hit)| (hit.at - self.line.at(*n)).abs() <= on;
         self.near.chunks(piece).map(|c| c.iter().filter(on).count() as f64 / c.len() as f64).collect()
     }
 
