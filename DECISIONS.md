@@ -63,6 +63,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | We accept small limits in rare loop cases | An Exit in the last 5 ms before a jump takes at most 1.5 dB from the next kick, because a faster way back would click. The time and beat limits hold for files of 44.1 to 192 kHz. If the end of a file becomes known in the middle of a loop, a blend that has begun goes on as planned |
 | 2026-12-22 | With quantize on, a loop always lasts whole beats | The second attack looped an intro from the first frame of the file, which was not on a beat. The end went to a beat, so the loop lasted 4.6 beats and left the other deck. Now the length is counted in beats, wherever the start is |
 | 2026-12-22 | More than 2 Opus 5.6 agents may work on a step of the engine | The owner said so while steps 2 to 4 were being built at the same time. The other limits stay |
+| 2026-12-22 | Our own key lock stays, and the two other candidates leave the repo | It won the harder exam too, on three sets of sounds that nobody had seen. 0 is perfect: ours 11.0, Bungee 17.2, Signalsmith 23.0. It is best on rolls and needs the least time. The others are better on kicks in a dense mix, so that gets one more round of repairs |
 
 ## Still open
 
