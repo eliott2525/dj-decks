@@ -156,7 +156,7 @@ fn round_for_key(key: &str, value: f64) -> f64 {
         | "tempo_loop_beat_ms"
         | "kl_beat_ms"
         | "kl_loop_beat_ms" => round_digits(value, 3),
-        "pitch_cents" => round_digits(value, 4),
+        "pitch_cents" | "loop_hold_db" => round_digits(value, 4),
         "speed_pct" | "tempo_speed_pct" => round_digits(value, 6),
         _ => round_digits(value, 4),
     }
@@ -209,6 +209,7 @@ pub fn is_worse(key: &str, accepted: f64, current: f64) -> bool {
         "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" | "tempo_high_db" => {
             current > accepted + 0.01
         }
+        "loop_hold_db" => current > accepted + 0.002,
         "pitch_cents" => current > accepted + 0.001,
         "speed_pct" | "tempo_speed_pct" => current > accepted + 0.0001,
         "press_max_ms" => current > accepted + 0.05,

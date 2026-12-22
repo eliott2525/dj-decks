@@ -59,6 +59,11 @@ impl<T> RingQueue<T> {
         self.slots.get(self.head).and_then(Option::as_ref)
     }
 
+    /// What waits, the first one first.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        (0..self.len).filter_map(|i| self.slots.get((self.head + i) % self.slots.len()).and_then(Option::as_ref))
+    }
+
     pub fn pop(&mut self) -> Option<T> {
         let cap = self.slots.len();
         if cap == 0 || self.len == 0 {

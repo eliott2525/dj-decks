@@ -79,6 +79,53 @@ pub fn play_at(make: Make, rate: u32, script: &Script) -> Recording {
     run(&mut *make(rate), script, &Blocks::Same(1))
 }
 
+/// The same, with a new length for the blend (rule 31) before each of these output frames.
+pub fn play_with_blends(make: Make, script: &Script, lengths: &[(u64, f64)]) -> Recording {
+    let mut deck = make(R);
+    run_with(&mut BlendLengths { deck: &mut *deck, lengths }, script, &Blocks::Same(1), &mut |_| {})
+}
+
+/// A deck whose blend gets a new length just before some output frames, in their order. Blocks are cut there.
+pub struct BlendLengths<'a> {
+    pub deck: &'a mut dyn Deck,
+    pub lengths: &'a [(u64, f64)],
+}
+
+impl Deck for BlendLengths<'_> {
+    fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        self.deck.press(press)
+    }
+
+    fn render(&mut self, mut out: &mut [Frame]) {
+        while let Some(((at, ms), rest)) = self.lengths.split_first() {
+            let before = at.saturating_sub(self.deck.status().frame);
+            if before >= out.len() as u64 {
+                break;
+            }
+            if before > 0 {
+                let (first, last) = out.split_at_mut(before as usize);
+                self.deck.render(first);
+                out = last;
+            }
+            self.deck.set_loop_blend(*ms);
+            self.lengths = rest;
+        }
+        self.deck.render(out);
+    }
+
+    fn status(&self) -> Status {
+        self.deck.status()
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        self.deck.take_back()
+    }
+
+    fn set_rate(&mut self, rate: u32) {
+        self.deck.set_rate(rate);
+    }
+}
+
 /// Where the deck stood just before output frame `n`, in a recording made one frame at a time.
 pub fn before(recording: &Recording, n: u64) -> Status {
     let status = recording.blocks[n as usize - 1].status;

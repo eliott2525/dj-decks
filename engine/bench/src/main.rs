@@ -172,6 +172,7 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" | "tempo_high_db" => {
                     format!("{acc:.3} dB")
                 }
+                "loop_hold_db" => format!("{acc:.4} dB"),
                 "pitch_cents" => format!("{acc:.4} c"),
                 "speed_pct" | "tempo_speed_pct" => format!("{acc:.5}%"),
                 "memory_mb" => format!("{acc:.2} MB"),

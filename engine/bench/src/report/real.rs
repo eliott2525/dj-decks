@@ -1,8 +1,8 @@
 //! Measures a real [`Deck`] (such as `deck_core::Engine`) on every step-1 target of `engine/SPEC.md`.
 
 use super::loops::{
-    measure_loop_bass, measure_loop_beat, measure_loop_clicks_and_thump, measure_loop_laps, measure_loop_position,
-    measure_loop_smooth,
+    measure_loop_bass, measure_loop_beat, measure_loop_clicks_and_thump, measure_loop_hold, measure_loop_laps,
+    measure_loop_position, measure_loop_smooth,
 };
 use super::rates::measure_false_and_high_notes;
 use super::tempo::{
@@ -252,7 +252,11 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
                 Ok(m) => m,
                 Err(msg) => RealMeasurement::failed("loop_smooth", "Loop smooth", "info", false, msg),
             };
-            (laps, lpos, bass, smooth)
+            let hold = match catch(|| measure_loop_hold(make)) {
+                Ok(m) => m,
+                Err(msg) => RealMeasurement::failed("loop_hold_db", "Loop hold", "<=0.01 dB", false, msg),
+            };
+            (laps, lpos, bass, smooth, hold)
         });
         let t_loop_b = scope.spawn(|| match catch(|| measure_loop_clicks_and_thump(make)) {
             Ok(rows) => rows,
@@ -369,7 +373,8 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
                 RealMeasurement::failed("loop_laps_wrong", "Loop laps", "0 wrong", false, msg.clone()),
                 RealMeasurement::failed("loop_pos_frames", "Loop position", "<1 frame", false, msg.clone()),
                 RealMeasurement::failed("loop_bass_db", "Loop bass", "info", false, msg.clone()),
-                RealMeasurement::failed("loop_smooth", "Loop smooth", "info", false, msg),
+                RealMeasurement::failed("loop_smooth", "Loop smooth", "info", false, msg.clone()),
+                RealMeasurement::failed("loop_hold_db", "Loop hold", "<=0.01 dB", false, msg),
             )
         });
         let loop_b = t_loop_b.join().unwrap_or_else(|e| {
@@ -422,8 +427,8 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
     });
 
     let (exact_row, pos_row, mem_row) = exact_pos_mem;
-    let (loop_laps_row, loop_pos_row, loop_bass_row, loop_smooth_row) = loop_a;
-    let mut out = Vec::with_capacity(42);
+    let (loop_laps_row, loop_pos_row, loop_bass_row, loop_smooth_row, loop_hold_row) = loop_a;
+    let mut out = Vec::with_capacity(43);
     out.push(exact_row);
     out.push(pos_row);
     out.push(clicks_row);
@@ -433,6 +438,7 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
     out.push(press_row);
     out.push(loop_laps_row);
     out.extend(loop_b);
+    out.push(loop_hold_row);
     out.push(loop_bass_row);
     out.push(loop_smooth_row);
     out.extend(loop_c);

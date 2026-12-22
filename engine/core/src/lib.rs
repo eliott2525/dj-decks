@@ -34,6 +34,7 @@ mod ring;
 mod sinc;
 mod stretch;
 mod track;
+mod voice;
 
 pub use beats::Beats;
 pub use deck::{Deck, Loop, ROOM, State, Status};

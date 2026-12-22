@@ -1,65 +1,32 @@
-use crate::loops::{ActiveBlend, BLEND_CHUNK, Fade};
 use crate::place::Line;
 use crate::ring::RingQueue;
-use crate::sinc::{SincScratch, SincTable};
+use crate::voice::{BlendWeight, Reader, Voice};
 use crate::{Frame, Loaded, SILENCE};
 
 /// Falls calculated block by block. More of them at once are calculated whole, into the ring.
 const FALLS: usize = 8;
 
-/// One side of a blend, as a volume for a sound that falls.
+/// The volume that all sounds of a fall share.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum BlendWeight {
-    /// The new sound of the blend.
-    New(Fade),
-    /// The old sound of the blend.
-    Old(Fade),
+pub(crate) enum Curve {
+    /// Each sound is in a blend that ends it.
+    Blends,
+    /// The 10 ms of a stop that began at this output frame.
+    Stop(u64),
+    /// The sounds go as in one more blend.
+    Blend(BlendWeight),
 }
 
-impl BlendWeight {
-    #[inline]
-    fn gain_at(self, frame: u64) -> f32 {
-        match self {
-            BlendWeight::New(fade) => fade.weights_at(frame)[1],
-            BlendWeight::Old(fade) => fade.weights_at(frame)[0],
-        }
-    }
-}
-
-/// The volumes that one sound has on top of its rise and its stop, all multiplied. There are at most four: two when key
-/// lock goes from one way of reading to another during a jump, one when it is switched off meanwhile, and one when the
-/// track ends in a blend.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Weights([Option<BlendWeight>; 4]);
-
-impl Weights {
-    pub fn with(mut self, weight: BlendWeight) -> Weights {
-        if let Some(free) = self.0.iter_mut().find(|w| w.is_none()) {
-            *free = Some(weight);
-        }
-        self
-    }
-
-    #[inline]
-    pub fn gain_at(&self, frame: u64) -> f32 {
-        self.0.iter().flatten().fold(1.0, |gain, w| gain * w.gain_at(frame))
-    }
-}
-
-/// A sound that was stopped and still falls (rules 5, 29, 35 and 43). It is calculated block by block: a whole fall at
-/// once would make the block of the press slow.
+/// Sounds that were stopped and still fall (rules 5, 29, 35, 43 and 54). A blend between them goes on. They are
+/// calculated block by block: a whole fall at once would make the block of the press slow.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Fall {
-    /// Trajectory frozen when the fall began; later tempo moves do not touch it (rule 43).
+    pub voice: Voice,
+    /// The line of the deck when the fall began; later tempo moves do not touch it (rule 43).
     pub line: Line,
-    pub behind: u64,
-    /// A loop or exit blend that had begun before the stop goes on during the fall (rule 35).
-    pub blend: Option<ActiveBlend>,
-    pub weights: Weights,
     pub rise_at: u64,
     pub underrun_fall: Option<u64>,
-    /// Where the 10 ms of a stop began. `None` when the weights alone end the sound.
-    pub stop_at: Option<u64>,
+    pub curve: Curve,
     /// The first output frame without sound.
     pub end: u64,
     /// It belongs to the track that is leaving, and not to the one on the deck.
@@ -150,14 +117,18 @@ impl FallRing {
 /// Shared read context needed to render falls.
 pub(crate) struct FallCtx<'a> {
     pub frame: u64,
-    pub rate: u32,
-    pub start_frames: u64,
     pub rise_start: &'a [f32],
     pub rise_stop: &'a [f32],
     pub track: Option<&'a Loaded>,
-    pub sinc: &'a SincTable,
-    pub read_scratch: &'a mut SincScratch,
-    pub blend_scratch: &'a mut [Frame],
+    pub reader: Reader<'a>,
+}
+
+impl FallCtx<'_> {
+    fn release(&mut self, voice: &Voice) {
+        if let Some(pool) = &mut self.reader.pool {
+            voice.slots().for_each(|slot| pool.release(slot));
+        }
+    }
 }
 
 /// Holds active stopped sounds (rules 5 and 6) and any track waiting for its last fall to end (rule 23).
@@ -185,19 +156,10 @@ impl Falls {
         self.leaving.is_some()
     }
 
-    pub fn leaving_track(&self) -> Option<&Loaded> {
-        self.leaving.as_ref()
-    }
-
-    /// Mixes pre-rendered frames (such as an early-finished stretched fall) into the fall ring at the current head.
-    pub fn add_to_ring(&mut self, samples: &[Frame]) {
-        self.ring.add_at_head(samples);
-    }
-
     /// Drops all active falls (rule 26), returns any leaving track, and resizes buffers for a new sample rate.
     pub fn reset(&mut self, stop_frames: usize, returned: &mut RingQueue<Loaded>) {
         self.slots = [None; FALLS];
-        self.give_back_leaving(false, returned);
+        self.give_back_leaving(returned);
         // Free old buffers before allocating new ones so peak memory does not hold both at once.
         self.ring = FallRing { frames: Box::new([]), head: 0, active: 0 };
         self.scratch = Box::new([]);
@@ -215,38 +177,33 @@ impl Falls {
 
     /// The track on the deck makes place for another. It is kept as long as one of its falls sounds: a whole fall at
     /// once would make the block of the load slow. Only one track can leave at a time, so a second load within 10 ms
-    /// finishes the first one early. `keep_leaving` is true when a stretched fall still uses the new leaving track.
-    pub fn send_away(
-        &mut self,
-        old: Loaded,
-        keep_leaving: bool,
-        ctx: &mut FallCtx<'_>,
-        returned: &mut RingQueue<Loaded>,
-    ) {
-        for i in 0..FALLS {
-            if let Some(fall) = self.slots.get(i).copied().flatten().filter(|fall| fall.leaving) {
-                self.finish_early(fall, ctx);
-                if let Some(slot) = self.slots.get_mut(i) {
-                    *slot = None;
-                }
-            }
-        }
-        self.give_back_leaving(false, returned);
+    /// finishes the first one early.
+    pub fn send_away(&mut self, old: Loaded, ctx: &mut FallCtx<'_>, returned: &mut RingQueue<Loaded>) {
+        self.finish_those(ctx, |fall| fall.leaving);
+        self.give_back_leaving(returned);
         for fall in self.slots.iter_mut().flatten() {
             fall.leaving = true;
         }
         self.leaving = Some(old);
-        self.give_back_leaving(keep_leaving, returned);
+        self.give_back_leaving(returned);
+    }
+
+    /// Finishes the falls that hold a grain machine early, so that it is free for another sound. Only a way back at the
+    /// end of the track can fall for longer than a machine takes to get ready.
+    pub fn free_machines(&mut self, ctx: &mut FallCtx<'_>) {
+        self.finish_those(ctx, |fall| fall.voice.slots().next().is_some());
+    }
+
+    fn finish_those(&mut self, ctx: &mut FallCtx<'_>, which: impl Fn(&Fall) -> bool) {
+        for i in 0..FALLS {
+            if let Some(fall) = self.slots.get_mut(i).and_then(|slot| slot.take_if(|fall| which(fall))) {
+                self.finish_early(fall, ctx);
+            }
+        }
     }
 
     /// Adds every fall to `out`, whose first frame is `ctx.frame`.
-    pub fn add_to(
-        &mut self,
-        out: &mut [Frame],
-        keep_leaving: bool,
-        ctx: &mut FallCtx<'_>,
-        returned: &mut RingQueue<Loaded>,
-    ) {
+    pub fn add_to(&mut self, out: &mut [Frame], ctx: &mut FallCtx<'_>, returned: &mut RingQueue<Loaded>) {
         self.ring.mix_into(out);
         for i in 0..FALLS {
             let Some(fall) = self.slots.get(i).copied().flatten() else {
@@ -265,15 +222,15 @@ impl Falls {
                 && let Some(slot) = self.slots.get_mut(i)
             {
                 *slot = None;
+                ctx.release(&fall.voice);
             }
         }
-        self.give_back_leaving(keep_leaving, returned);
+        self.give_back_leaving(returned);
     }
 
-    /// Gives the leaving track back once none of its falls (direct or stretched) sounds.
-    pub fn give_back_leaving(&mut self, keep_leaving: bool, returned: &mut RingQueue<Loaded>) {
-        if !keep_leaving
-            && !self.slots.iter().flatten().any(|fall| fall.leaving)
+    /// Gives the leaving track back once none of its falls sounds.
+    fn give_back_leaving(&mut self, returned: &mut RingQueue<Loaded>) {
+        if !self.slots.iter().flatten().any(|fall| fall.leaving)
             && let Some(old) = self.leaving.take()
         {
             // Rule 23 guaranteed a free slot when the Load was accepted.
@@ -288,6 +245,7 @@ impl Falls {
         if let Some(made) = self.scratch.get(..rest) {
             self.ring.add_at_head(made);
         }
+        ctx.release(&fall.voice);
     }
 
     /// Makes the next `n` frames of a fall in `self.scratch`. `n` is never more than a whole fall.
@@ -296,73 +254,7 @@ impl Falls {
         let (Some(loaded), Some(buf)) = (track, self.scratch.get_mut(..n)) else {
             return;
         };
-        if let Some(b) = fall.blend
-            && ctx.frame < b.end_frame()
-        {
-            let blend_rem = usize::try_from(b.end_frame().saturating_sub(ctx.frame)).unwrap_or(usize::MAX).min(n);
-            let mut done = 0usize;
-            let max_chunk = ctx.blend_scratch.len().clamp(1, BLEND_CHUNK);
-            // Bounded by `blend_rem <= n <= stop_frames`.
-            while done < blend_rem {
-                let chunk = (blend_rem - done).min(max_chunk);
-                let frame_chunk = ctx.frame.saturating_add(done as u64);
-                if let (Some(dst), Some(new_buf)) =
-                    (buf.get_mut(done..done + chunk), ctx.blend_scratch.get_mut(..chunk))
-                {
-                    ctx.sinc.read_line(
-                        &loaded.track,
-                        &fall.line,
-                        b.old_behind,
-                        frame_chunk,
-                        ctx.start_frames,
-                        ctx.rate,
-                        dst,
-                        ctx.read_scratch,
-                    );
-                    ctx.sinc.read_line(
-                        &loaded.track,
-                        &fall.line,
-                        b.new_behind,
-                        frame_chunk,
-                        ctx.start_frames,
-                        ctx.rate,
-                        new_buf,
-                        ctx.read_scratch,
-                    );
-                    for (i, (old, new)) in dst.iter_mut().zip(new_buf.iter()).enumerate() {
-                        let [g_old, g_new] = b.weights_at(frame_chunk.saturating_add(i as u64));
-                        old[0] = old[0] * g_old + new[0] * g_new;
-                        old[1] = old[1] * g_old + new[1] * g_new;
-                    }
-                }
-                done += chunk;
-            }
-            if blend_rem < n
-                && let Some(tail) = buf.get_mut(blend_rem..n)
-            {
-                ctx.sinc.read_line(
-                    &loaded.track,
-                    &fall.line,
-                    b.dest_behind(),
-                    ctx.frame.saturating_add(blend_rem as u64),
-                    ctx.start_frames,
-                    ctx.rate,
-                    tail,
-                    ctx.read_scratch,
-                );
-            }
-        } else {
-            ctx.sinc.read_line(
-                &loaded.track,
-                &fall.line,
-                fall.behind,
-                ctx.frame,
-                ctx.start_frames,
-                ctx.rate,
-                buf,
-                ctx.read_scratch,
-            );
-        }
+        ctx.reader.read(&loaded.track, &fall.voice, &fall.line, ctx.frame, buf);
 
         let at = |curve: &[f32], since: u64, i: usize| {
             let from = usize::try_from(ctx.frame.saturating_sub(since)).unwrap_or(usize::MAX);
@@ -370,10 +262,11 @@ impl Falls {
         };
         for (i, sample) in buf.iter_mut().enumerate() {
             let mut gain = at(ctx.rise_start, fall.rise_at, i);
-            if let Some(stop_at) = fall.stop_at {
-                gain *= 1.0 - at(ctx.rise_stop, stop_at, i);
+            match fall.curve {
+                Curve::Blends => {}
+                Curve::Stop(stop_at) => gain *= 1.0 - at(ctx.rise_stop, stop_at, i),
+                Curve::Blend(weight) => gain *= weight.gain_at(ctx.frame.saturating_add(i as u64)),
             }
-            gain *= fall.weights.gain_at(ctx.frame.saturating_add(i as u64));
             if let Some(fall_start) = fall.underrun_fall {
                 gain *= 1.0 - at(ctx.rise_stop, fall_start, i);
             }
