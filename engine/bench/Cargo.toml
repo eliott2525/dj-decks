@@ -12,5 +12,11 @@ deck-core.workspace = true
 deck-decode.workspace = true
 serde_json = "1.0"
 
+# The three candidates for key lock. Only `stretch_lab` and the tests named `stretch_*` use them.
+[dev-dependencies]
+stretch-bungee = { path = "../stretch/bungee" }
+stretch-own = { path = "../stretch/own" }
+stretch-signalsmith = { path = "../stretch/signalsmith" }
+
 [lints]
 workspace = true

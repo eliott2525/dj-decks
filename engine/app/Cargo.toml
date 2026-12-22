@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 deck-core.workspace = true
+stretch-own = { path = "../stretch/own" }
 deck-decode.workspace = true
 deck-live.workspace = true
 

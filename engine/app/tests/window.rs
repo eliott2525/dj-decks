@@ -529,8 +529,8 @@ fn effective_bpm_and_tempo_formatting_survive_steady_live_missing_and_frozen_bea
     assert_eq!(effective_bpm_at(10_000.0, 0, 0.0, &steady), None);
     assert_eq!(format_tempo_info(0.0, false, None), "Tempo: 0.0% | BPM: -- | Key lock: Off");
 
-    // Single choice point for key-lock grain machine starts as `None`.
-    assert!(KEY_LOCK_STRETCH.is_none());
+    // Key lock works in the window.
+    assert!(KEY_LOCK_STRETCH.is_some());
     let deck = make_engine(48_000);
     assert_eq!(deck.status().state, State::Empty);
 }

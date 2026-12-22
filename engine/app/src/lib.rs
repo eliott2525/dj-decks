@@ -8,8 +8,8 @@ pub mod shape;
 
 use deck_core::{Engine, Frame, MakeStretch};
 
-/// The grain machine used for key lock. `None` until the step 3 contest picks a winner.
-pub const KEY_LOCK_STRETCH: Option<MakeStretch> = None;
+/// The grain machine used for key lock: our own, which did best in `stretch_lab` on sounds that nobody had seen.
+pub const KEY_LOCK_STRETCH: Option<MakeStretch> = Some(stretch_own::make);
 
 /// Builds the real deck with the chosen key-lock grain machine.
 pub fn make_engine(rate: u32) -> Engine {
