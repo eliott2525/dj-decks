@@ -57,7 +57,7 @@ impl Playhead {
     /// The behind offset that will be active once any running blend finishes.
     pub fn target_behind(&self) -> u64 {
         match self.blend {
-            Some(b) => b.new_behind,
+            Some(b) => b.dest_behind(),
             None => self.behind,
         }
     }
@@ -75,15 +75,58 @@ impl Playhead {
         if let Some(b) = self.blend
             && frame >= b.end_frame()
         {
-            self.behind = b.new_behind;
+            let dest = b.dest_behind();
+            self.behind = dest;
             self.voice_since = b.end_frame();
             if b.rebase_on_end {
-                self.base_behind = b.new_behind;
+                self.base_behind = dest;
                 self.lap = 0;
             } else if b.loop_id != 0 && b.loop_id == self.loop_id {
                 self.lap = b.new_lap;
             }
             self.blend = None;
+        }
+    }
+
+    /// Drops any active blend when the deck goes silent after an underrun fall (rule 37).
+    /// Keeps the lap that has begun by `now` (and applies any waiting Exit) with no blend.
+    pub fn drop_blend_for_silence(&mut self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) {
+        if let Some(b) = self.blend.take() {
+            let on_new = if b.back.is_some() {
+                false
+            } else if let Some(start) = b.guard_start {
+                self.voice_place_at(b.new_behind, now, start_frames, file_rate, card_rate) >= start as f64
+            } else {
+                true
+            };
+            if on_new {
+                self.behind = b.new_behind;
+                self.voice_since = now;
+                if b.rebase_on_end {
+                    self.base_behind = b.new_behind;
+                    self.lap = 0;
+                } else if b.loop_id != 0 && b.loop_id == self.loop_id {
+                    self.lap = b.new_lap;
+                }
+            } else {
+                self.behind = b.old_behind;
+                if b.back.is_some() {
+                    self.base_behind = b.old_behind;
+                    self.lap = 0;
+                    self.voice_since = now;
+                } else if b.rebase_on_end {
+                    self.base_behind = b.old_behind;
+                    self.lap = 0;
+                } else if b.loop_id != 0 && b.loop_id == self.loop_id {
+                    self.lap = b.old_lap;
+                }
+            }
+        }
+        if let Some(pe) = self.pending_exit.take() {
+            self.behind = pe.target_behind;
+            self.base_behind = pe.target_behind;
+            self.voice_since = now;
+            self.lap = 0;
         }
     }
 
@@ -108,6 +151,10 @@ impl Playhead {
         if let Some(b) = self.blend
             && n < b.end_frame()
         {
+            if b.back.is_some() {
+                let old_pos = self.voice_place_at(b.old_behind, n, start_frames, file_rate, card_rate);
+                return HeardFrame { pos: old_pos, loop_id: self.loop_id, lap: 0 };
+            }
             let same_loop = b.loop_id != 0 && b.loop_id == self.loop_id;
             let new_pos = self.voice_place_at(b.new_behind, n, start_frames, file_rate, card_rate);
             if b.guard_start.is_some_and(|start| new_pos < start as f64) {
@@ -149,6 +196,9 @@ impl Playhead {
         if let Some(b) = self.blend
             && n < b.end_frame()
         {
+            if b.back.is_some() {
+                return b.old_behind;
+            }
             let new_pos = self.voice_place_at(b.new_behind, n, start_frames, file_rate, card_rate);
             if b.guard_start.is_some_and(|start| new_pos < start as f64) {
                 return b.old_behind;
@@ -168,9 +218,11 @@ impl Playhead {
             return self.behind;
         };
         let reach = SincTable::reach(file_rate, card_rate) as f64;
-        let k_end = b.end_frame().saturating_sub(self.start_at);
-        let old_at_end = track_pos_lap(self.start_pos, b.old_behind, k_end, start_frames, file_rate, card_rate);
-        if old_at_end > decoded as f64 - reach { b.old_behind.min(b.new_behind) } else { b.new_behind }
+        let out_behind = if b.back.is_some() { b.new_behind } else { b.old_behind };
+        let in_behind = b.dest_behind();
+        let k_last = b.end_frame().saturating_sub(1).saturating_sub(self.start_at);
+        let out_at_last = track_pos_lap(self.start_pos, out_behind, k_last, start_frames, file_rate, card_rate);
+        if out_at_last >= decoded as f64 - reach { out_behind.min(in_behind) } else { in_behind }
     }
 
     /// First output frame `>= self.start_at` where the loop's straight place reaches `target_pos` (rule 30).
@@ -240,6 +292,23 @@ impl Playhead {
         limit: usize,
     ) -> usize {
         let end = decoded as f64 - fall_before_underrun(stop_frames, file_rate, card_rate);
+        frames_until(self.start_pos, behind, k0, start_frames, file_rate, card_rate, end, limit)
+    }
+
+    /// Number of frames in `0..=limit` from `k0` until the voice at `behind` runs out of decoded audio (including
+    /// the frames after each place needed by the rate converter, rule 31).
+    #[allow(clippy::too_many_arguments)]
+    pub fn frames_until_decoded_end(
+        &self,
+        behind: u64,
+        k0: u64,
+        start_frames: u64,
+        file_rate: u32,
+        card_rate: u32,
+        decoded: u64,
+        limit: usize,
+    ) -> usize {
+        let end = decoded as f64 - SincTable::reach(file_rate, card_rate) as f64;
         frames_until(self.start_pos, behind, k0, start_frames, file_rate, card_rate, end, limit)
     }
 }
