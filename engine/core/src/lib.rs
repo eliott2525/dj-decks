@@ -29,6 +29,8 @@ mod falls;
 mod hand;
 mod history;
 mod loops;
+#[allow(dead_code)]
+mod path;
 mod place;
 mod press;
 mod ring;
