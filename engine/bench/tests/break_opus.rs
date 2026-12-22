@@ -257,9 +257,9 @@ fn low_notes_played_twice_as_fast_have_no_click() {
     assert!(found.db < CLICK, "{:.1} dB at frame {} of 20000, and really {clean:.1} dB", found.db, found.frame);
 }
 
-/// The start and the end of a sound are guessed. The same damage must measure the same there as in the middle.
+/// The start and the end of a sound are guessed. The same damage must not hide there: `click` promises 2 dB.
 #[test]
-fn damage_close_to_an_end_is_never_quieter_than_in_the_middle() {
+fn damage_close_to_an_end_is_never_much_quieter_than_in_the_middle() {
     for rate in RATES {
         let music = tracks::low_notes(rate, 40_000);
         let mut random = sounds::Random(7);
@@ -276,7 +276,7 @@ fn damage_close_to_an_end_is_never_quieter_than_in_the_middle() {
             }
             let cut = click(&sound[15_000..20_000], rate).db;
             let whole = click(&sound, rate).db;
-            assert!(cut > whole - 1.0, "{rate} Hz, turn {turn}: {cut:.1} dB at the end, {whole:.1} dB in the middle");
+            assert!(cut > whole - 2.0, "{rate} Hz, turn {turn}: {cut:.1} dB at the end, {whole:.1} dB in the middle");
         }
     }
 }

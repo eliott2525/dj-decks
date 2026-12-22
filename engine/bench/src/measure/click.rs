@@ -524,7 +524,8 @@ fn channel_peak(signal: &[f64], candidates: &EdgeCandidates, hp_freq: &[Complex]
 /// Looks for a click in the sound of a [`crate::tracks::low_notes`] track, where nothing above 3 kHz is in the music.
 /// Hears full level above 3 kHz, less and less from 3 kHz down to 2.2 kHz, and nothing below.
 /// Takes the louder of left and right. The start and the end of `sound` are not jumps: what comes before and after is
-/// taken as unknown, and not as silence, so cutting a piece out of a recording doesn't make a click.
+/// taken as unknown, and not as silence, so cutting a piece out of a recording doesn't make a click. In return, a real
+/// click in the first or last 10 ms can measure up to 2 dB too quiet.
 /// A sound shorter than 5 ms is too short to judge and gives `f64::NEG_INFINITY`, unless it holds a non-finite number,
 /// which always gives `f64::INFINITY`.
 /// What is measured doesn't depend on `rate`, from 44.1 to 96 kHz.

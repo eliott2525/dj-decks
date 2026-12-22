@@ -16,6 +16,8 @@ const TIMING_RUNS: usize = 5;
 pub const CLICK_LIMIT_DB: f64 = -80.0;
 pub const BEAT_LIMIT_MS: f64 = 0.1;
 pub const LEVEL_LIMIT_DB: f64 = 0.1;
+/// What is left of a kick when the right kick is taken away from it.
+pub const SHAPE_LIMIT_DB: f64 = -60.0;
 pub const PITCH_LIMIT_CENTS: f64 = 1.0;
 pub const NOISE_LIMIT_DB: f64 = -90.0;
 pub const POSITION_LIMIT_FRAMES: f64 = 1.0;
@@ -234,19 +236,21 @@ where
     let mut kick_deck = make(f.kick_track.clone(), RATE, &f.kick_jumps);
     let kick_rec = run(kick_deck.as_mut(), &f.kick_script, &blocks);
     let found_kicks = measure::kicks(&kick_rec.sound, RATE, 1.0);
-    let (beat_ms, level_db) = if found_kicks.len() == f.kick_expected.len() {
+    let (beat_ms, level_db, shape_db) = if found_kicks.len() == f.kick_expected.len() {
         let max_frames = found_kicks
             .iter()
             .zip(&f.kick_expected)
             .map(|(k, &expected)| (k.at - expected).abs())
             .fold(0.0_f64, f64::max);
         let max_db = found_kicks.iter().map(|k| k.db.abs()).fold(0.0_f64, f64::max);
-        (Some(max_frames / f64::from(RATE) * 1000.0), Some(max_db))
+        let max_rest = found_kicks.iter().map(|k| k.rest).fold(f64::NEG_INFINITY, f64::max);
+        (Some(max_frames / f64::from(RATE) * 1000.0), Some(max_db), Some(max_rest))
     } else {
-        (None, None)
+        (None, None, None)
     };
     let beat_ok = beat_ms.is_some_and(|ms| ms <= BEAT_LIMIT_MS);
     let level_ok = level_db.is_some_and(|db| db <= LEVEL_LIMIT_DB);
+    let shape_ok = shape_db.is_some_and(|db| db < SHAPE_LIMIT_DB);
 
     let mut note_deck = make(f.note_track.clone(), RATE, &[]);
     let note_rec = run(note_deck.as_mut(), &f.note_script, &blocks);
@@ -260,6 +264,7 @@ where
         Measurement { name: "Click", value: Some(click_db), unit: "dB", limit: "<-80 dB", ok: click_ok, info: false },
         Measurement { name: "Beat", value: beat_ms, unit: "ms", limit: "<=0.1 ms", ok: beat_ok, info: false },
         Measurement { name: "Level", value: level_db, unit: "dB", limit: "<=0.1 dB", ok: level_ok, info: false },
+        Measurement { name: "Shape", value: shape_db, unit: "dB", limit: "<-60 dB", ok: shape_ok, info: false },
         Measurement { name: "Pitch", value: pitch_cents, unit: "c", limit: "<=1 c", ok: pitch_ok, info: false },
         Measurement { name: "Noise", value: noise_db, unit: "dB", limit: "<-90 dB", ok: noise_ok, info: false },
         Measurement {
@@ -397,11 +402,11 @@ pub fn run_self_check(skip_time: bool) -> Vec<Row> {
         Case { name: "right", expected_failures: &[], make: make_none },
         Case { name: "click", expected_failures: &["Click"], make: make_click },
         Case { name: "0.5ms late", expected_failures: &["Exact", "Beat"], make: make_late },
-        Case { name: "3 cents", expected_failures: &["Exact", "Beat", "Pitch", "Pos"], make: make_pitch },
+        Case { name: "3 cents", expected_failures: &["Exact", "Beat", "Shape", "Pitch", "Pos"], make: make_pitch },
         Case { name: "slow", expected_failures: &["Slow"], make: make_slow },
-        Case { name: "swapped", expected_failures: &["Exact", "Level", "Pos"], make: make_swapped },
+        Case { name: "swapped", expected_failures: &["Exact", "Beat", "Level", "Shape", "Pos"], make: make_swapped },
         Case { name: "one side", expected_failures: &["Exact", "Level", "Pos"], make: make_one_side },
-        Case { name: "hum -60dB", expected_failures: &["Exact", "Noise", "Pos"], make: make_hum },
+        Case { name: "hum -60dB", expected_failures: &["Exact", "Shape", "Noise", "Pos"], make: make_hum },
         Case { name: "pos +75ms", expected_failures: &["Pos"], make: make_pos },
     ];
 

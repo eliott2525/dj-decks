@@ -5,23 +5,23 @@ use std::process::ExitCode;
 
 fn column_width(name: &str) -> usize {
     match name {
-        "Exact" | "Pitch" | "Slow" => 7,
-        "First" => 6,
-        _ => 8,
+        "Exact" | "Pitch" | "First" => 6,
+        "Beat" | "Level" => 8,
+        _ => 7,
     }
 }
 
 fn format_value(m: &Measurement) -> String {
     let raw = match (m.name, m.value) {
         (_, None) => {
-            if matches!(m.name, "Beat" | "Level") {
+            if matches!(m.name, "Beat" | "Level" | "Shape") {
                 "missed".to_string()
             } else {
                 "none".to_string()
             }
         }
         ("Exact", Some(v)) => format!("{}", v.round() as u64),
-        ("Click" | "Noise", Some(v)) => {
+        ("Click" | "Shape" | "Noise", Some(v)) => {
             if v.is_infinite() && v.is_sign_negative() {
                 "-inf".to_string()
             } else {
