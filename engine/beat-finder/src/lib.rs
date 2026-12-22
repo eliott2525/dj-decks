@@ -15,8 +15,8 @@ use deck_core::Track;
 use grid::{Drums, Fit};
 use loudness::Loudness;
 
-/// The answer is always from here up to twice as fast. Dance music lies there. The same beats also fit half and twice the
-/// tempo, so a track of 70 is reported as 140, and one of 190 as 95.
+/// The answer is always from here up to twice as fast. Dance music lies there. The same beats also fit half and twice
+/// the tempo, so a track of 70 is reported as 140, and one of 190 as 95.
 pub const SLOWEST: f64 = 90.0;
 
 /// A steady tempo.
@@ -37,7 +37,8 @@ const FEWEST: usize = 16;
 const SHARP: f64 = 6.0;
 /// From here on, there is no doubt.
 const VERY_SHARP: f64 = 12.0;
-/// The track is looked at in 8 parts. When the drums of more parts than this miss the grid, the tempo changes on the way.
+/// The track is looked at in 8 parts. When the drums of more parts than this miss the grid, the tempo changes on
+/// the way.
 const WEAK_PARTS: usize = 3;
 /// When the second-best grid scores this much less than the best one, there is no doubt. Between a kick and a bass
 /// that plays between the kicks, it can be closer than that.
@@ -55,7 +56,7 @@ pub fn find(track: &Track) -> Option<Found> {
     }
     fits.sort_by(|a, b| b.score.total_cmp(&a.score));
     let best = fits.first()?;
-    let (sharp, weak) = (best.sharp(), best.weak_parts());
+    let (sharp, weak) = (best.sharp(), best.weak_parts(&drums));
     if best.on.len() < FEWEST || sharp < SHARP || weak > WEAK_PARTS {
         return None;
     }

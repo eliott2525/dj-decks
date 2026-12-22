@@ -1,6 +1,7 @@
 //! Puts a grid exactly on the starts of the drums.
 
 use crate::loudness::Loudness;
+use std::ops::Range;
 
 /// A drum gets loud within this time. In steps of 1 ms.
 const RISE: usize = 8;
@@ -91,9 +92,11 @@ impl Starts {
         best.into_iter().map(|first| (first + RISE as f64 / 2.0) % gap).collect()
     }
 
-    /// How loud all starts of the track are together. Each one counts once, and loud ones count more.
-    fn total(&self) -> f64 {
-        self.rise.chunks(2 * RISE).map(|c| f64::from(c.iter().fold(0.0_f32, |a, b| a.max(*b))).powi(2)).sum()
+    /// How loud all starts in this part of the track are together. Each one counts once, and loud ones count more.
+    fn total(&self, steps: Range<usize>) -> f64 {
+        let steps = steps.start.min(self.rise.len())..steps.end.min(self.rise.len());
+        let one = |c: &[f32]| f64::from(c.iter().fold(0.0_f32, |a, b| a.max(*b))).powi(2);
+        self.rise[steps].chunks(2 * RISE).map(one).sum()
     }
 }
 
@@ -112,7 +115,7 @@ impl Drums {
         let high: Vec<f32> =
             sound.full.iter().zip(&sound.drums).map(|(f, d)| (f * f - d * d).max(0.0).sqrt()).collect();
         let (main, high) = (Starts::of(&sound.drums), Starts::of(&high));
-        Drums { main_total: main.total(), high_total: high.total(), main, high }
+        Drums { main_total: main.total(0..usize::MAX), high_total: high.total(0..usize::MAX), main, high }
     }
 
     pub fn places(&self, gap: f64) -> Vec<f64> {
@@ -222,21 +225,30 @@ impl Fit {
         (on / near - CHANCE) * (near / (CHANCE * (1.0 - CHANCE))).sqrt()
     }
 
-    /// Cuts the track into 8 equal parts, and counts the parts where the drums fit the line much worse than in the best
-    /// four. Parts with hardly any drums say nothing.
-    pub fn weak_parts(&self) -> usize {
+    /// Cuts the track into 8 equal parts, and counts the parts that fit the line much worse than the best four. In such
+    /// a part, the drums near the beats are beside the line, or there are loud drums but hardly any near a beat. Parts
+    /// without drums say nothing.
+    pub fn weak_parts(&self, drums: &Drums) -> usize {
+        const PARTS: usize = 8;
         let beats = self.near.last().map_or(1, |(n, _)| n + 1);
-        let mut parts = [(0_usize, 0_usize); 8];
-        for (n, hit) in &self.near {
-            let part = &mut parts[n * 8 / beats];
-            part.0 += 1;
-            part.1 += usize::from((hit.at - self.line.at(*n)).abs() <= ON);
-        }
-        let full = parts.iter().filter(|(all, _)| *all >= 4);
-        let mut above: Vec<f64> = full.map(|(all, on)| *on as f64 / *all as f64 - CHANCE).collect();
-        above.sort_by(|a, b| b.total_cmp(a));
-        let best = above.iter().take(4).sum::<f64>() / above.len().clamp(1, 4) as f64;
-        above.iter().filter(|x| **x < 0.35 * best).count()
+        let place = |part: usize| self.line.at(beats * part / PARTS) as usize;
+        let parts: Vec<[f64; 3]> = (0..PARTS)
+            .map(|part| {
+                let here = || self.near.iter().filter(|(n, _)| n * PARTS / beats == part);
+                let on = here().filter(|(n, h)| (h.at - self.line.at(*n)).abs() <= ON).count() as f64;
+                let near = here().count();
+                // With fewer than 4 drums, the share on the line is luck.
+                let share = if near < 4 { f64::NAN } else { on / near as f64 - CHANCE };
+                [share, on, drums.main.total(place(part)..place(part + 1))]
+            })
+            .collect();
+        let best = |i: usize| {
+            let mut list: Vec<f64> = parts.iter().map(|p| p[i]).filter(|x| !x.is_nan()).collect();
+            list.sort_by(|a, b| b.total_cmp(a));
+            list.iter().take(PARTS / 2).sum::<f64>() / list.len().clamp(1, PARTS / 2) as f64
+        };
+        let [share, on, loud] = [0, 1, 2].map(best);
+        parts.iter().filter(|p| p[0] < 0.35 * share || (p[1] < 0.25 * on && p[2] > 0.5 * loud)).count()
     }
 
     /// Whether this is another grid, and not the same one found a second time.

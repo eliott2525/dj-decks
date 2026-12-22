@@ -22,7 +22,8 @@ pub fn likely(sound: &Loudness, from: f64, to: f64, count: usize) -> Vec<f64> {
         let i = at.round() as usize;
         list.get(i).map_or(0.0, |[a, b]| a.hypot(*b))
     };
-    // A beat also has a rise on its half and on its quarters, so a tempo counts together with twice and four times itself.
+    // A beat also has a rise on its half and on its quarters, so a tempo counts together with twice and four times
+    // itself.
     let step = rate * 60.0 / size as f64;
     let fits = |i: usize| {
         let i = i as f64 / 4.0;
