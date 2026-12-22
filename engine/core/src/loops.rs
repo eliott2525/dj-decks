@@ -1,7 +1,7 @@
 use crate::{Beats, LOOP_LONG_MS, LOOP_SHORT_MS, Loop};
 
 /// Places closer than this, in frames, are the same place (matches `beats.rs`).
-const SAME: f64 = 1e-3;
+pub(crate) const SAME: f64 = 1e-3;
 
 /// Shortest allowed loop, in milliseconds of track time (rules 28 and 37).
 const MIN_LOOP_MS: f64 = 10.0;

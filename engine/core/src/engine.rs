@@ -1,7 +1,7 @@
 use crate::falls::{BlendFall, Fall, FallCtx, Falls};
 use crate::history::{ExitShift, HistoryRing};
 use crate::loops::{
-    ActiveBlend, BLEND_CHUNK, Mark, PendingExit, ReturnBlend, beats_inclusive, blend_frames, jump_blend_len,
+    ActiveBlend, BLEND_CHUNK, Mark, PendingExit, ReturnBlend, SAME, beats_inclusive, blend_frames, jump_blend_len,
     lap_at_place, max_blend_frames, min_loop_frames, short_blend_frames, whole_beat_length, wrap_paused_pos,
 };
 use crate::place::{Playhead, fall_before_underrun, round_pause_pos};
@@ -1065,10 +1065,11 @@ impl Engine {
                                     new_cue = beat.round().clamp(0.0, (MAX_FRAMES - 1) as f64) as u64;
                                     snapped_to_beat = true;
                                 }
-                                // Rule 34: a beat at the end of the track counts too when the deck is in a loop.
+                                // Rule 34: a beat at the end of the track, up to one frame after it, counts too when the
+                                // deck is in a loop. `nearest` leaves out a beat on its own limit, so that is a frame later.
                                 beat_at_track_end = snap.len.is_some_and(|l| {
-                                    let beat = loaded.beats.nearest(self.position, Some(l.saturating_add(1)));
-                                    beat.is_some_and(|beat| beat.round() >= l as f64)
+                                    let beat = loaded.beats.nearest(self.position, Some(l.saturating_add(2)));
+                                    beat.is_some_and(|beat| beat.round() >= l as f64 && beat - l as f64 <= 1.0 + SAME)
                                 });
                             }
                             if let Some(l) = snap.len
