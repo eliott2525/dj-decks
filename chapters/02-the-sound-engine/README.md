@@ -129,6 +129,34 @@ What the bench measured on the server:
 
 **How do we know the rules were understood?** One model wrote the engine from the [26 rules](../../engine/SPEC.md#exact-rules-play-pause-cue-and-loading). Another one, who never saw it, wrote a second deck from the same rules, as simple and slow as it liked. Then both decks got the same random presses, thousands of times, and every number had to agree. That showed two mistakes in the engine, and one rule that could be read in two ways. In one of the mistakes, you let go of Cue around the moment a new track loads, and the engine doesn't notice. The track then plays on, as if you still held the button.
 
+### Step 2: loops
+
+The drawing at the top of this page hides the click of a loop with a blend of 10 ms. The owner tried it and still found the loop "not really smooth". So step 2 had one question: what is wrong when nothing clicks?
+
+**A blend can be too short for the bass.** We calculated ten pieces of music through every jump and looked at each group of notes by itself. A bass note of 55 Hz takes 18 ms for one wave. A blend of 10 ms bends it within half a wave, and that makes a small thump. A held chord stops faster than it ever does in the music. Neither is a click, and both can be heard.
+
+**40 ms came out best, and it must end on the beat.** The old lap falls and the new one rises during the last 40 ms before the jump. So the first kick of the loop comes out whole. A blend that starts on the beat eats the attack.
+
+**One thing stays hard.** When the bass at the end of the loop points the other way than the bass at its start, both cancel in the middle of the blend. The bass drops by up to 13 dB for a few hundredths of a second. No volume curve can repair that. When both point the same way, nothing drops.
+
+We also recorded two free DJ programs on the same track, with the same loop of four beats:
+
+| | How it jumps | Length of the loop |
+|---|---|---|
+| Our engine | A blend of 40 ms, the same at each lap | Exact. The fraction of a number is carried into the next lap |
+| Mixxx 2.4 | A blend of 0 to 40 numbers, less than 1 ms, different at each lap | Exact |
+| OpenDeck | A cut | Rounded to a whole number |
+
+**Now your ears.** Our score is a guess of what an ear hears. Only a blind test can say if it is right.
+
+![A blind test: which loop is the smoothest?](loops.svg)
+
+**A late press goes back in time.** Every press takes effect a few milliseconds after you made it, so Loop out is always late, even when you are on the beat. The engine calculates where the track would be if the loop had been on from the start, and blends to that place. The beat goes on as if nothing had happened.
+
+**Exit has the same problem the other way round.** You press just before the end of the loop, and the engine has already jumped back. Then it blends forward again to what you were hearing.
+
+**No drift.** At 127 BPM, one beat is 20,834.65 numbers. Round it to 20,835, and after 100 laps the loop is 35 numbers late. So each lap is a whole number, and the fraction is kept for the next one. After 100 laps we measured less than half a number.
+
 ## This chapter is finished when
 
 You play for 30 minutes from the keyboard with no glitch. The engine counts every late block, and the count must be zero.

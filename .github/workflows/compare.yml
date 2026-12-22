@@ -1,0 +1,139 @@
+name: Compare loops
+on:
+  push:
+    branches: ['compare/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: compare-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mixxx:
+    name: Mixxx loop recording
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Mixxx and headless audio/MIDI tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mixxx xvfb openbox xdotool imagemagick pulseaudio pulseaudio-utils libasound2-plugins \
+            alsa-utils python3-rtmidi python3-numpy ffmpeg
+
+      - name: Check audio and MIDI environment
+        run: |
+          xvfb-run -a mixxx --version || true
+          ls -la /dev/snd || true
+          aconnect -l || true
+
+      - name: Generate test track
+        run: |
+          mkdir -p out/mixxx/shots
+          python3 engine/compare/make_track.py out/mixxx/track.wav --meta out/mixxx/track.json
+
+      - name: Record Mixxx loop
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            python3 engine/compare/drive_mixxx.py \
+              --track out/mixxx/track.wav \
+              --meta out/mixxx/track.json \
+              --out out/mixxx/recording.wav \
+              --log out/mixxx/mixxx.log \
+              --shots out/mixxx/shots \
+              --laps 6
+
+      - name: Analyze Mixxx recording
+        if: always()
+        run: |
+          if [ -f out/mixxx/recording.wav ]; then
+            python3 engine/compare/analyze.py \
+              --track out/mixxx/track.wav \
+              --recording out/mixxx/recording.wav \
+              --meta out/mixxx/track.json \
+              --name "Mixxx" \
+              --out-clip out/mixxx/mixxx_loop.flac \
+              --json out/mixxx/report.json
+          fi
+
+      - name: Upload Mixxx artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compare-mixxx
+          path: out/mixxx/
+          retention-days: 7
+
+  opendeck:
+    name: OpenDeck loop recording
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install OpenDeck build and headless run tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libvulkan-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            librubberband-dev libsdl2-dev pkg-config build-essential \
+            mesa-vulkan-drivers libgl1-mesa-dri xvfb openbox xdotool imagemagick \
+            pulseaudio pulseaudio-utils libasound2-plugins python3-numpy ffmpeg
+
+      - name: Cache OpenDeck binary
+        uses: actions/cache@v4
+        with:
+          path: /tmp/opendeck-bin
+          key: opendeck-bin-38a68a0-${{ runner.os }}-v1
+
+      - name: Build OpenDeck
+        run: |
+          if [ ! -x /tmp/opendeck-bin/opendeck ]; then
+            git clone --filter=blob:none https://github.com/audiodestrukt/freedj-3000.git /tmp/opendeck
+            git -C /tmp/opendeck checkout 38a68a0
+            cd /tmp/opendeck
+            cargo build --release -p opendeck-app
+            mkdir -p /tmp/opendeck-bin
+            cp target/release/opendeck /tmp/opendeck-bin/opendeck
+          fi
+
+      - name: Generate test track
+        run: |
+          mkdir -p out/opendeck/shots
+          python3 engine/compare/make_track.py out/opendeck/track.wav --meta out/opendeck/track.json
+
+      - name: Record OpenDeck loop
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            python3 engine/compare/drive_opendeck.py \
+              --bin /tmp/opendeck-bin/opendeck \
+              --track out/opendeck/track.wav \
+              --meta out/opendeck/track.json \
+              --out out/opendeck/recording.wav \
+              --log out/opendeck/opendeck.log \
+              --shots out/opendeck/shots \
+              --laps 6
+
+      - name: Analyze OpenDeck recording
+        if: always()
+        run: |
+          if [ -f out/opendeck/recording.wav ]; then
+            python3 engine/compare/analyze.py \
+              --track out/opendeck/track.wav \
+              --recording out/opendeck/recording.wav \
+              --meta out/opendeck/track.json \
+              --name "OpenDeck" \
+              --out-clip out/opendeck/opendeck_loop.flac \
+              --json out/opendeck/report.json
+          fi
+
+      - name: Upload OpenDeck artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compare-opendeck
+          path: out/opendeck/
+          retention-days: 7
