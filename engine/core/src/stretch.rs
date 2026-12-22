@@ -37,3 +37,13 @@ pub trait Stretch: Send {
     /// frames with any content, and gets the frames that are now complete.
     fn grain(&mut self, material: &[Frame], moved: usize, out: &mut [Frame]);
 }
+
+/// Makes a grain machine for a sound card's rate. The deck calls it when it is made and when the rate changes, never
+/// during a block.
+pub type MakeStretch = fn(rate: u32) -> Box<dyn Stretch>;
+
+/// The longest time that a grain machine may take to get ready after a start, in milliseconds (rule 49).
+pub const KEY_LOCK_READY_MS: f64 = 60.0;
+
+/// How long the sound takes to go from one way of reading to another, in milliseconds (rules 49 and 50).
+pub const KEY_LOCK_BLEND_MS: f64 = 10.0;

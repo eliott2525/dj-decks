@@ -33,6 +33,8 @@ pub(crate) struct BlockEntry {
     pub end_state: State,
     pub end_pos: f64,
     pub end_track: u64,
+    /// Active loop when the same loop stayed on across the whole block.
+    pub looping: Option<Loop>,
 }
 
 /// Wait-free single-writer seqlock holding the newest report fields.
@@ -49,6 +51,8 @@ pub(crate) struct LatestSlot {
     /// [`NO_PLACE`] when no loop is on.
     loop_start: AtomicU64,
     loop_length: AtomicU64,
+    tempo: AtomicU64,
+    speed: AtomicU64,
     missing: AtomicU64,
     flags: AtomicU64,
     late_blocks: AtomicU64,
@@ -68,6 +72,8 @@ impl LatestSlot {
             mark: AtomicU64::new(NO_PLACE),
             loop_start: AtomicU64::new(NO_PLACE),
             loop_length: AtomicU64::new(0),
+            tempo: AtomicU64::new(0),
+            speed: AtomicU64::new(0),
             missing: AtomicU64::new(0),
             flags: AtomicU64::new(0),
             late_blocks: AtomicU64::new(0),
@@ -92,8 +98,10 @@ impl LatestSlot {
         let (start, length) = data.status.looping.map_or((NO_PLACE, 0.0), |on| (on.start, on.length));
         self.loop_start.store(start, Ordering::Relaxed);
         self.loop_length.store(length.to_bits(), Ordering::Relaxed);
+        self.tempo.store(data.status.tempo.to_bits(), Ordering::Relaxed);
+        self.speed.store(data.status.speed.to_bits(), Ordering::Relaxed);
         self.missing.store(data.status.missing, Ordering::Relaxed);
-        self.flags.store(pack_status_flags(data.status.state, data.status.quantize), Ordering::Relaxed);
+        self.flags.store(pack_status_flags(&data.status), Ordering::Relaxed);
         self.late_blocks.store(data.late_blocks, Ordering::Relaxed);
         self.slowest.store(data.slowest.to_bits(), Ordering::Relaxed);
         self.late_presses.store(data.late_presses, Ordering::Relaxed);
@@ -118,6 +126,8 @@ impl LatestSlot {
             let mark = self.mark.load(Ordering::Relaxed);
             let start = self.loop_start.load(Ordering::Relaxed);
             let length = f64::from_bits(self.loop_length.load(Ordering::Relaxed));
+            let tempo = f64::from_bits(self.tempo.load(Ordering::Relaxed));
+            let speed = f64::from_bits(self.speed.load(Ordering::Relaxed));
             let missing = self.missing.load(Ordering::Relaxed);
             let flags = self.flags.load(Ordering::Relaxed);
             let late_blocks = self.late_blocks.load(Ordering::Relaxed);
@@ -127,7 +137,7 @@ impl LatestSlot {
             fence(Ordering::Acquire);
             let s2 = self.seq.load(Ordering::Acquire);
             if s1 == s2 {
-                let (state, quantize) = unpack_status_flags(flags);
+                let (state, quantize, key_lock) = unpack_status_flags(flags);
                 let data = LatestData {
                     status: Status {
                         frame,
@@ -136,6 +146,9 @@ impl LatestSlot {
                         position,
                         cue,
                         quantize,
+                        tempo,
+                        speed,
+                        key_lock,
                         mark: (mark != NO_PLACE).then_some(mark),
                         looping: (start != NO_PLACE).then_some(Loop { start, length }),
                         missing,
@@ -162,6 +175,8 @@ struct HistorySlot {
     start_track: AtomicU64,
     end_track: AtomicU64,
     states: AtomicU64,
+    loop_start: AtomicU64,
+    loop_length: AtomicU64,
 }
 
 impl HistorySlot {
@@ -175,6 +190,8 @@ impl HistorySlot {
             start_track: AtomicU64::new(0),
             end_track: AtomicU64::new(0),
             states: AtomicU64::new(0),
+            loop_start: AtomicU64::new(NO_PLACE),
+            loop_length: AtomicU64::new(0),
         }
     }
 }
@@ -212,6 +229,9 @@ impl HistoryRing {
         slot.start_track.store(entry.start_track, Ordering::Relaxed);
         slot.end_track.store(entry.end_track, Ordering::Relaxed);
         slot.states.store(pack_states(entry.start_state, entry.end_state), Ordering::Relaxed);
+        let (loop_start, loop_length) = entry.looping.map_or((NO_PLACE, 0.0), |on| (on.start, on.length));
+        slot.loop_start.store(loop_start, Ordering::Relaxed);
+        slot.loop_length.store(loop_length.to_bits(), Ordering::Relaxed);
         slot.seq.store(odd.wrapping_add(1), Ordering::Release);
         self.written.store(next_id, Ordering::Release);
     }
@@ -242,10 +262,13 @@ impl HistoryRing {
             let start_track = slot.start_track.load(Ordering::Relaxed);
             let end_track = slot.end_track.load(Ordering::Relaxed);
             let states = slot.states.load(Ordering::Relaxed);
+            let loop_start = slot.loop_start.load(Ordering::Relaxed);
+            let loop_length = f64::from_bits(slot.loop_length.load(Ordering::Relaxed));
             fence(Ordering::Acquire);
             let s2 = slot.seq.load(Ordering::Acquire);
             if s1 == s2 {
                 let (start_state, end_state) = unpack_states(states);
+                let looping = (loop_start != NO_PLACE).then_some(Loop { start: loop_start, length: loop_length });
                 return Some(BlockEntry {
                     leaves_start,
                     leaves_end,
@@ -255,6 +278,7 @@ impl HistoryRing {
                     end_state,
                     end_pos,
                     end_track,
+                    looping,
                 });
             }
         }
@@ -280,12 +304,12 @@ fn decode_state(bits: u64) -> State {
     }
 }
 
-fn pack_status_flags(state: State, quantize: bool) -> u64 {
-    encode_state(state) | (u64::from(quantize) << 8)
+fn pack_status_flags(status: &Status) -> u64 {
+    encode_state(status.state) | (u64::from(status.quantize) << 8) | (u64::from(status.key_lock) << 9)
 }
 
-fn unpack_status_flags(flags: u64) -> (State, bool) {
-    (decode_state(flags), (flags >> 8) & 1 != 0)
+fn unpack_status_flags(flags: u64) -> (State, bool, bool) {
+    (decode_state(flags), (flags >> 8) & 1 != 0, (flags >> 9) & 1 != 0)
 }
 
 fn pack_states(start: State, end: State) -> u64 {

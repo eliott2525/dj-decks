@@ -33,6 +33,8 @@ enum Action {
     LoopIn,
     LoopOut,
     LoopExit,
+    Tempo(f64),
+    KeyLock(bool),
     Load,
 }
 
@@ -65,6 +67,8 @@ impl Deck for Recorder {
             Press::LoopIn => Action::LoopIn,
             Press::LoopOut => Action::LoopOut,
             Press::LoopExit => Action::LoopExit,
+            Press::Tempo(to) => Action::Tempo(to),
+            Press::KeyLock(on) => Action::KeyLock(on),
             Press::Load(track) => {
                 self.returned = Some(track);
                 Action::Load

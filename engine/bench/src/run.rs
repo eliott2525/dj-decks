@@ -75,7 +75,10 @@ pub struct Block {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PressKind {
-    Load { track: *const Track, beats: *const Beats },
+    Load {
+        track: *const Track,
+        beats: *const Beats,
+    },
     Play,
     CueDown,
     CueUp,
@@ -83,6 +86,9 @@ enum PressKind {
     LoopIn,
     LoopOut,
     LoopExit,
+    /// Its bits, so that two values can be compared.
+    Tempo(u64),
+    KeyLock(bool),
 }
 
 impl PressKind {
@@ -98,6 +104,8 @@ impl PressKind {
             Press::LoopIn => PressKind::LoopIn,
             Press::LoopOut => PressKind::LoopOut,
             Press::LoopExit => PressKind::LoopExit,
+            Press::Tempo(to) => PressKind::Tempo(to.to_bits()),
+            Press::KeyLock(on) => PressKind::KeyLock(*on),
         }
     }
 }
