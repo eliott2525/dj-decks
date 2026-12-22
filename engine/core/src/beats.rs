@@ -43,20 +43,35 @@ impl Beats {
         &self.0
     }
 
-    /// The beat nearest to `place`, among those not after `end`. Exactly between two beats, to a
-    /// thousandth of a frame, the earlier one.
-    /// `None` when there is no such beat.
+    /// Where quantize puts a press made at `place`: on the nearest beat, if it is at most half a beat away and before
+    /// `end`, the length of the track. Exactly between two beats, to a thousandth of a frame, on the earlier one.
+    /// Outside the list, a beat is as long as the first or the last one. `None` when no beat is that close, or when
+    /// there are fewer than two.
     pub fn nearest(&self, place: f64, end: Option<u64>) -> Option<f64> {
-        let inside = match end {
-            Some(end) => self.0.get(..self.0.partition_point(|b| *b <= end as f64))?,
-            None => &self.0,
+        let at = |i: usize| self.0.get(i).copied();
+        let after = self.0.partition_point(|b| *b < place);
+        let found = match (after.checked_sub(1).and_then(at), at(after)) {
+            (Some(previous), Some(next)) => {
+                if (place - previous) - (next - place) <= SAME {
+                    previous
+                } else {
+                    next
+                }
+            }
+            (Some(last), None) => {
+                let gap = last - at(after.checked_sub(2)?)?;
+                if place - last > gap / 2.0 + SAME {
+                    return None;
+                }
+                last
+            }
+            (None, Some(first)) => {
+                let gap = at(1)? - first;
+                // Written so that a place that isn't a number has no beat.
+                if first - place <= gap / 2.0 + SAME { first } else { return None }
+            }
+            (None, None) => return None,
         };
-        let after = inside.partition_point(|b| *b < place);
-        let next = inside.get(after).copied();
-        let previous = after.checked_sub(1).and_then(|i| inside.get(i)).copied();
-        match (previous, next) {
-            (Some(p), Some(n)) => Some(if (place - p) - (n - place) <= SAME { p } else { n }),
-            (one, other) => one.or(other),
-        }
+        end.is_none_or(|end| found < end as f64).then_some(found)
     }
 }

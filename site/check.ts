@@ -36,7 +36,7 @@ const secret: [RegExp, string][] = [
   [/[\w-]+\.ts\.net\b/i, 'a private network address'],
   [/\b(sk|ghp|gho|xox[abp])[-_][\w-]{16,}/, 'something that looks like a key'],
 ]
-for (const file of files.filter((f) => !/\.(woff2?|png|jpg|pdf|wav|mp3)$|^bun\.lock$/.test(f)))
+for (const file of files.filter((f) => !/\.(woff2?|png|jpg|pdf|wav|mp3|aac|m4a|flac|aiff?)$|^bun\.lock$/.test(f)))
   for (const [pattern, what] of secret) {
     const hit = read(file).split('\n').findIndex((line) => pattern.test(line))
     need(hit < 0, `${file}:${hit + 1} contains ${what}.`)

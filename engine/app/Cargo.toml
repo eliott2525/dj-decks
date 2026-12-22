@@ -1,0 +1,24 @@
+[package]
+name = "deck-app"
+description = "A plain window to try the engine on a Mac"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "deck_app"
+
+[dependencies]
+deck-core.workspace = true
+deck-decode.workspace = true
+deck-live.workspace = true
+
+# The window and the sound card only exist on the Mac. The rest is tested everywhere.
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = "0.18.2"
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow"] }
+
+[lints]
+workspace = true

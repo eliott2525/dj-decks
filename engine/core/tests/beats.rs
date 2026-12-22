@@ -48,7 +48,7 @@ fn an_empty_list_has_no_nearest_beat() {
 fn the_nearest_beat_is_the_closest_one() {
     let beats = Beats::new([100.0, 200.0, 400.0]);
     for (place, nearest) in [
-        (0.0, 100.0),
+        (50.0, 100.0),
         (99.0, 100.0),
         (100.0, 100.0),
         (149.9, 100.0),
@@ -57,8 +57,7 @@ fn the_nearest_beat_is_the_closest_one() {
         (299.0, 200.0),
         (301.0, 400.0),
         (400.0, 400.0),
-        (1e12, 400.0),
-        (-1e12, 100.0),
+        (500.0, 400.0),
     ] {
         assert_eq!(beats.nearest(place, None), Some(nearest), "at {place}");
     }
@@ -73,24 +72,22 @@ fn exactly_between_two_beats_the_earlier_one_wins() {
 }
 
 #[test]
-fn a_beat_on_the_end_counts_and_a_beat_after_it_does_not() {
-    let beats = Beats::new([100.0, 200.0, 200.5, 400.0]);
-    assert_eq!(beats.nearest(390.0, Some(400)), Some(400.0));
-    assert_eq!(beats.nearest(390.0, Some(399)), Some(200.5));
-    assert_eq!(beats.nearest(390.0, Some(200)), Some(200.0));
-    assert_eq!(beats.nearest(390.0, Some(100)), Some(100.0));
-    assert_eq!(beats.nearest(100.0, Some(99)), None);
+fn a_beat_on_the_end_or_after_it_does_not_count() {
+    let beats = Beats::new([100.0, 200.0, 400.0]);
+    assert_eq!(beats.nearest(390.0, Some(401)), Some(400.0));
+    assert_eq!(beats.nearest(390.0, Some(400)), None);
+    assert_eq!(beats.nearest(290.0, Some(400)), Some(200.0));
     assert_eq!(beats.nearest(100.0, Some(0)), None);
     assert_eq!(beats.nearest(390.0, Some(u64::MAX)), Some(400.0));
 }
 
 #[test]
-fn places_at_the_limits_find_the_first_or_the_last_beat() {
-    let beats = Beats::new([100.0, 200.0]);
-    assert_eq!(beats.nearest(f64::INFINITY, None), Some(200.0));
-    assert_eq!(beats.nearest(f64::MAX, None), Some(200.0));
-    assert_eq!(beats.nearest(f64::NEG_INFINITY, None), Some(100.0));
-    assert_eq!(beats.nearest(f64::MIN, None), Some(100.0));
+fn a_place_more_than_half_a_beat_outside_the_list_has_no_beat() {
+    let beats = Beats::new([100.0, 200.0, 220.0]);
+    for place in [49.0, -1.0, 231.0, f64::INFINITY, f64::MAX, f64::NEG_INFINITY, f64::MIN] {
+        assert_eq!(beats.nearest(place, None), None, "at {place}");
+    }
+    assert_eq!(Beats::new([100.0]).nearest(100.0, None), None);
 }
 
 #[test]

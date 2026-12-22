@@ -282,7 +282,15 @@ impl Deck for Pretend {
         if let Some(len) = self.track.len() {
             position = position.min(len as f64);
         }
-        Status { frame: self.frame, state: State::Playing, position, cue: 0, quantize: false, missing: self.missing }
+        Status {
+            frame: self.frame,
+            state: State::Playing,
+            track: 0,
+            position,
+            cue: 0,
+            quantize: false,
+            missing: self.missing,
+        }
     }
 
     fn take_back(&mut self) -> Option<Loaded> {

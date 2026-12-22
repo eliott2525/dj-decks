@@ -26,7 +26,8 @@ pub trait Deck: Send {
     fn take_back(&mut self) -> Option<Loaded>;
 
     /// The sound card now runs at another rate. Never called during a block, so it may reserve memory.
-    /// The track, the position and the buttons stay as they were.
+    /// The track, the position and the buttons stay as they were, as in rule 26 of `engine/SPEC.md`. `frame` goes on
+    /// counting, and what was heard before the change counts as heard at the change.
     fn set_rate(&mut self, rate: u32);
 }
 
@@ -50,6 +51,8 @@ pub struct Status {
     /// The next output frame to be made.
     pub frame: u64,
     pub state: State,
+    /// How many tracks were put on the deck so far. 0 before the first.
+    pub track: u64,
     /// The track frame that belongs to `frame`. Between 0 and the length of the track.
     pub position: f64,
     /// The cue point, in track frames.
