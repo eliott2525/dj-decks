@@ -2,8 +2,8 @@ use crate::falls::{Curve, Fall, FallCtx, Falls};
 use crate::history::{ExitShift, HistoryRing};
 use crate::key_lock::{GrainSession, StretchPool, StretchSlot, first_mat_for_straight};
 use crate::loops::{
-    ActiveBlend, BLEND_CHUNK, Fade, Mark, PendingExit, beats_inclusive, blend_frames, jump_blend_len, lap_at_place,
-    max_blend_frames, min_loop_frames, short_blend_frames, whole_beat_length, wrap_paused_pos,
+    ActiveBlend, BLEND_CHUNK, Fade, Mark, PendingExit, SAME, beats_inclusive, blend_frames, jump_blend_len,
+    lap_at_place, max_blend_frames, min_loop_frames, short_blend_frames, whole_beat_length, wrap_paused_pos,
 };
 use crate::place::{Line, Playhead, fall_before_underrun_speed, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
@@ -579,9 +579,10 @@ impl Engine {
                         None => {
                             // After a hole at the end, the length can become known after the place passed it.
                             // Search recorded history (which includes all tempo moves in the last second) for the exact
-                            // crossing, never earlier than `head.voice_since`.
+                            // crossing, never earlier than `head.voice_since`. An Exit that waits doesn't count here: the
+                            // lap that plays is the one that ends.
                             let len_f = len as f64;
-                            if self.frame == 0 || self.history.get(self.frame - 1).pos < len_f {
+                            if self.frame == 0 || self.history.recorded(self.frame - 1).pos < len_f {
                                 self.frame
                             } else {
                                 let min_f = self
@@ -599,7 +600,7 @@ impl Engine {
                                         break;
                                     }
                                     let mid = lo + (hi - lo) / 2;
-                                    if self.history.get(mid).pos < len_f {
+                                    if self.history.recorded(mid).pos < len_f {
                                         lo = mid + 1;
                                     } else {
                                         hi = mid;
@@ -1045,7 +1046,7 @@ impl Engine {
         let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) else {
             return;
         };
-        let b_len = blend_frames(self.loop_ms, lp, file_rate, self.rate);
+        let b_len = blend_frames(LOOP_SHORT_MS, lp, file_rate, self.rate);
         let start_frames = self.start_frames;
         let card_rate = self.rate;
         let now = self.frame;
@@ -1103,7 +1104,7 @@ impl Engine {
                     jumped = true;
                 } else {
                     let target_behind = head.base_behind.saturating_add(counted.behind(heard_lap));
-                    let pe = PendingExit { target_behind, blend_len: b_len, left: lp };
+                    let pe = PendingExit { target_behind, blend_len: b_len };
                     if head.blend.is_some() {
                         head.pending_exit = Some(pe);
                         // For every later press, also while the way back still waits.
@@ -1291,12 +1292,20 @@ impl Engine {
                             let pos = self.position.round().clamp(0.0, (MAX_FRAMES - 1) as f64) as u64;
                             let mut new_cue = pos;
                             let mut snapped_to_beat = false;
+                            let mut beat_at_track_end = false;
                             if self.quantize
                                 && let Some(loaded) = &self.track
-                                && let Some(beat) = loaded.beats.nearest(self.position, snap.len)
                             {
-                                new_cue = beat.round().clamp(0.0, (MAX_FRAMES - 1) as f64) as u64;
-                                snapped_to_beat = true;
+                                if let Some(beat) = loaded.beats.nearest(self.position, snap.len) {
+                                    new_cue = beat.round().clamp(0.0, (MAX_FRAMES - 1) as f64) as u64;
+                                    snapped_to_beat = true;
+                                }
+                                // Rule 34: a beat at the end of the track, up to one frame after it, counts too when the
+                                // deck is in a loop. `nearest` leaves out a beat on its own limit, so that is a frame later.
+                                beat_at_track_end = snap.len.is_some_and(|l| {
+                                    let beat = loaded.beats.nearest(self.position, Some(l.saturating_add(2)));
+                                    beat.is_some_and(|beat| beat.round() >= l as f64 && beat - l as f64 <= 1.0 + SAME)
+                                });
                             }
                             if let Some(l) = snap.len
                                 && l > 0
@@ -1305,11 +1314,12 @@ impl Engine {
                             }
                             // Rule 34: Cue with quantize on, paused inside the loop, goes to the start when the
                             // nearest beat is the end of the loop or after it.
-                            if snapped_to_beat
-                                && let Some(lp) = self.looping
+                            if let Some(lp) = self.looping
                                 && pos >= lp.start
                                 && pos < lp.start.saturating_add(lp.behind(1))
-                                && new_cue.saturating_add(1) >= lp.start.saturating_add(lp.behind(1))
+                                && (beat_at_track_end
+                                    || snapped_to_beat
+                                        && new_cue.saturating_add(1) >= lp.start.saturating_add(lp.behind(1)))
                             {
                                 new_cue = lp.start;
                             }
@@ -2086,7 +2096,16 @@ impl Deck for Engine {
 
         // Rules 26 and 38: from a whole frame, keeping the loop with laps counted from 0 and dropping any blend.
         let resume_pos = matches!(self.state, State::Playing | State::Previewing).then(|| {
-            let mut pos = round_pause_pos(self.current_position(), snap.len);
+            let mut place = self.current_position();
+            // Rules 29 and 38: a way back that still waits has taken place.
+            if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &self.playback
+                && let Some(back) = head.pending_exit
+                && let Some(loaded) = &self.track
+            {
+                let file_rate = loaded.track.rate();
+                place = head.voice_place_at(back.target_behind, self.frame, self.start_frames, file_rate, self.rate);
+            }
+            let mut pos = round_pause_pos(place, snap.len);
             if let Some(lp) = self.looping {
                 pos = wrap_paused_pos(pos, lp, snap.len);
             }
@@ -2139,12 +2158,6 @@ impl Deck for Engine {
             return;
         }
         self.loop_ms = ms;
-        let file_rate = self.track.as_ref().map_or(self.rate, |loaded| loaded.track.rate());
-        if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback
-            && let Some(back) = &mut head.pending_exit
-        {
-            back.blend_len = blend_frames(self.loop_ms, back.left, file_rate, self.rate);
-        }
         self.on_loop_blend_key_lock();
     }
 }
@@ -3829,7 +3842,8 @@ mod tests {
         let data = vec![[0.5, -0.5]; track_len];
         // Include two beats strictly before track end so LoopIn quantizes to 4000 (rule 18) and LoopOut to 12_000.
         let beats = Beats::new([2000.0, 4000.0, 12_000.0]);
-        let b_len = blend_frames(LOOP_LONG_MS, Loop { start: 4000, length: 8000.0 }, rate, rate);
+        // Each way back here waits, or begins after the jump. So it is short, whatever length is set (rule 29).
+        let b_len = blend_frames(LOOP_SHORT_MS, Loop { start: 4000, length: 8000.0 }, rate, rate);
         // At +8% from frame 0, straight place reaches 12_000 at `s + ceil(12_000 / 1.08) = 96 + 11_112 = 11_208`.
         let jump = s + (12_000.0 / 1.08_f64).ceil() as u64;
 

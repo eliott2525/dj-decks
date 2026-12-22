@@ -118,14 +118,22 @@ struct Case {
     exit: u64,
     /// Tempo moves, counted from the beginning of the first blend.
     moves: &'static [(u64, f64)],
+    /// The length of a blend, in milliseconds.
+    ms: f64,
 }
 
 impl Case {
     fn deck(&self) -> Engine {
         let beats = Beats::new([START as f64, END as f64]);
         let mut deck = start(two_halves(self.file, self.len), beats, self.tempo, self.key_lock);
+        deck.set_loop_blend(self.ms);
         press(&mut deck, 0, 0, Press::Quantize(true));
         deck
+    }
+
+    /// The length of a whole blend, in output frames.
+    fn whole(&self) -> usize {
+        (self.ms * f64::from(R) / 1000.0) as usize
     }
 
     /// The first output frame at a place, on the straight line.
@@ -137,13 +145,13 @@ impl Case {
     /// The frame where the first blend begins.
     fn first(&self) -> u64 {
         let end = self.when(END);
-        self.late.map_or(end - B as u64, |late| end + late)
+        self.late.map_or(end - self.whole() as u64, |late| end + late)
     }
 
     /// How long the first blend lasts. A late one ends where the old lap runs out of track (rule 31).
     fn first_len(&self) -> usize {
         let left = self.when(self.len).saturating_sub(self.first()) as usize;
-        if self.late.is_some() && (SHORT..B).contains(&left) { left } else { B }
+        if self.late.is_some() && (SHORT..self.whole()).contains(&left) { left } else { self.whole() }
     }
 
     /// The deck with every press on it, and the frame of the Exit.
@@ -174,7 +182,7 @@ impl Case {
         let since = |from: u64| n.saturating_sub(from) as usize;
         let (first_len, exit) = (self.first_len(), self.exit as usize);
         let n1 = if n < first { 0.0 } else { blend_at(since(first), first_len)[1] };
-        let len = if exit < first_len { (first_len - exit).max(SHORT) } else { B };
+        let len = if exit < first_len { (first_len - exit).max(SHORT) } else { SHORT };
         let n2 = if n < at { 0.0 } else { blend_at(since(at), len)[1] };
         (n1 * (1.0 - n2), at + len as u64)
     }
@@ -203,7 +211,8 @@ fn check_way_back(case: Case, exact: bool) {
     assert!(status.position > END as f64 + 5000.0, "{case:?}: at {}", status.position);
 }
 
-const PLAIN: Case = Case { file: R, len: 90_000, tempo: 0.0, key_lock: false, late: None, exit: 0, moves: &[] };
+const PLAIN: Case =
+    Case { file: R, len: 90_000, tempo: 0.0, key_lock: false, late: None, exit: 0, moves: &[], ms: LOOP_LONG_MS };
 
 /// Rule 29 at every speed. Exit comes early in the blend, late in it, less than 5 ms before its end, and after it.
 #[test]
@@ -219,6 +228,34 @@ fn the_way_back_has_the_same_volumes_at_every_tempo() {
                 }
             }
         }
+    }
+}
+
+/// Rule 29: once the first blend is over, the way back takes 5 ms, whatever length is set.
+#[test]
+fn the_way_back_has_its_own_length_at_every_tempo() {
+    for tempo in TEMPOS {
+        for ms in [LOOP_SHORT_MS, 10.0, 25.0, LOOP_LONG_MS] {
+            for late in [None, Some(700)] {
+                let mut case = Case { tempo, late, ms, ..PLAIN };
+                for exit in [case.whole() / 2, case.whole() + 1, case.whole() + 150] {
+                    case.exit = exit as u64;
+                    check_way_back(case, true);
+                    let natural_or_late = tempo == 0.0 || late.is_some();
+                    check_way_back(Case { key_lock: true, ..case }, natural_or_late);
+                }
+            }
+        }
+    }
+}
+
+/// Rules 29 and 32: a slower tempo moves the jump to after its blend, and the Exit comes in between.
+#[test]
+fn an_exit_between_the_blend_and_a_delayed_jump_goes_back_in_5_ms() {
+    const SLOWER: &[(u64, f64)] = &[(300, -0.16)];
+    for key_lock in [false, true] {
+        let case = Case { exit: B as u64 + 50, moves: SLOWER, key_lock, ..PLAIN };
+        check_way_back(case, true);
     }
 }
 
@@ -666,5 +703,166 @@ fn the_machine_is_ready_60_ms_after_a_move_during_the_start() {
         // The sound goes from 0.5 to 2 in the 10 ms of the blend, so it says how far the blend is.
         let begins = first.saturating_sub((0..441).position(|i| blend_at(i, 441)[1] > 0.1 / 1.5).unwrap() as u64);
         assert_eq!(begins, moves.last().unwrap() + ready, "moves at {moves:?}");
+    }
+}
+
+/// The sound says where the track is.
+fn ramp() -> Arc<Track> {
+    let frames: Vec<Frame> = (0..100_000).map(|p| [p as f32 / 100_000.0; 2]).collect();
+    Track::from_frames(R, &frames)
+}
+
+/// A loop of 1764 frames (40 ms). Loop out comes late, so the first blend, of 20 ms, begins in lap 1. The Exit was heard
+/// before the loop, and it comes during the blend from lap 2 to lap 3. So its way back to lap 0 waits for the end of that
+/// blend. Gives the deck at the Exit.
+fn way_back_that_waits(tempo: f64, key_lock: bool) -> Engine {
+    let when = |place: f64| S + (place / (1.0 + tempo)).ceil() as u64;
+    let mut deck = start(ramp(), Beats::default(), tempo, key_lock);
+    press(&mut deck, when(10_000.0), when(10_000.0), Press::LoopIn);
+    let out = when(12_500.0);
+    press(&mut deck, out, when(11_764.0), Press::LoopOut);
+    let exit = when(10_000.0 + 3.0 * 1764.0 - 300.0);
+    press(&mut deck, exit, out - 1, Press::LoopExit);
+    render_to(&mut deck, exit + 1, 256);
+    assert!(deck.status().looping.is_none());
+    deck
+}
+
+/// Where the track is without the loop.
+fn straight(deck: &Engine, tempo: f64) -> f64 {
+    (deck.status().frame - S) as f64 * (1.0 + tempo)
+}
+
+/// Rule 29: a way back that waits begins when the blend is over and takes 5 ms, also when the length is changed while it
+/// waits.
+#[test]
+fn a_way_back_that_waits_takes_5_ms_at_every_tempo() {
+    for tempo in TEMPOS {
+        for key_lock in [false, true] {
+            for ms in [LOOP_SHORT_MS, LOOP_LONG_MS] {
+                let name = format!("tempo {tempo}, key lock {key_lock}, {ms} ms");
+                let mut deck = way_back_that_waits(tempo, key_lock);
+                assert!(straight(&deck, tempo) - deck.status().position > 1000.0, "{name}: nothing waits");
+                deck.set_loop_blend(ms);
+                let mut waited = 0;
+                while straight(&deck, tempo) - deck.status().position > 1.0 {
+                    render_more(&mut deck, 1, 1);
+                    waited += 1;
+                    assert!(waited < B, "{name}: the way back never begins");
+                }
+                // This frame is the first one of the blend. The sound comes from the straight lap alone after the last.
+                let away = |deck: &mut Engine| {
+                    let place = straight(deck, tempo);
+                    (f64::from(render_more(deck, 1, 1)[0][0]) * 100_000.0 - place).abs()
+                };
+                render_more(&mut deck, SHORT as u64 / 2, 64);
+                assert!(away(&mut deck) > 300.0, "{name}: the blend is too short");
+                render_more(&mut deck, SHORT as u64 / 2, 64);
+                let left = away(&mut deck);
+                assert!(left < 5.0, "{name}: {left} from the line after 5 ms");
+            }
+        }
+    }
+}
+
+/// Rule 38: another sound card while a way back waits. The track goes on from where it leads, at any speed.
+#[test]
+fn another_card_takes_the_way_back_that_waits_at_every_tempo() {
+    for tempo in TEMPOS {
+        for key_lock in [false, true] {
+            for rate in [R, 48_000] {
+                let mut deck = way_back_that_waits(tempo, key_lock);
+                let wanted = straight(&deck, tempo).round();
+                deck.set_rate(rate);
+                render_more(&mut deck, 1, 1);
+                let status = deck.status();
+                assert_eq!(status.position, wanted, "tempo {tempo}, key lock {key_lock}, card {rate}");
+                assert_eq!((status.state, status.tempo), (State::Playing, tempo));
+            }
+        }
+    }
+}
+
+/// Rule 33: at any speed and in any lap, Pause leaves the deck inside the loop, never on the first frame of the next lap.
+/// Laps of 5000.5 frames differ by one frame.
+#[test]
+fn a_pause_stays_inside_the_loop_at_every_tempo() {
+    let beats = [10_000.0, 15_000.5, 20_001.0];
+    for tempo in TEMPOS {
+        for key_lock in [false, true] {
+            for lap in 1..=4 {
+                let turn = S + ((10_000.0 + 5000.5 * f64::from(lap)) / (1.0 + tempo)) as u64;
+                for at in turn - 3..turn + 4 {
+                    // Heard at once, and heard while the lap before still sounded.
+                    for heard in [at, at - 3] {
+                        let mut deck = start(ramp(), Beats::new(beats), tempo, key_lock);
+                        press(&mut deck, 0, 0, Press::Quantize(true));
+                        let when = |place: f64| S + (place / (1.0 + tempo)).ceil() as u64;
+                        press(&mut deck, when(10_000.0), when(10_000.0), Press::LoopIn);
+                        press(&mut deck, when(14_000.0), when(14_000.0), Press::LoopOut);
+                        press(&mut deck, at, heard, Press::Play);
+                        render_to(&mut deck, at + 1, 256);
+                        let status = deck.status();
+                        let name = format!("tempo {tempo}, key lock {key_lock}, lap {lap}, {at} heard {heard}");
+                        assert_eq!(status.looping, Some(Loop { start: 10_000, length: 5000.5 }), "{name}");
+                        assert_eq!(status.state, State::Paused, "{name}");
+                        assert!((10_000.0..15_001.0).contains(&status.position), "{name}: at {}", status.position);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Rule 34: the last beat is the end of the track, or one frame after it. Cue on a deck that a pause at any speed left
+/// near it goes to the start of the loop, and the loop stays on.
+#[test]
+fn cue_near_the_end_of_the_track_goes_to_the_start_after_any_tempo() {
+    const LEN: u64 = 30_000;
+    for last in [LEN as f64, LEN as f64 + 1.0] {
+        for tempo in TEMPOS {
+            for key_lock in [false, true] {
+                let when = |place: f64| S + (place / (1.0 + tempo)).ceil() as u64;
+                let track = Track::from_frames(R, &vec![[0.5; 2]; LEN as usize]);
+                let mut deck = start(track, Beats::new([10_000.0, 20_000.0, last]), tempo, key_lock);
+                press(&mut deck, 0, 0, Press::Quantize(true));
+                press(&mut deck, when(10_000.0), when(10_000.0), Press::LoopIn);
+                press(&mut deck, when(28_000.0), when(28_000.0), Press::LoopOut);
+                press(&mut deck, when(29_000.0), when(29_000.0), Press::Play);
+                press(&mut deck, when(29_000.0) + 1, when(29_000.0) + 1, Press::CueDown);
+                render_to(&mut deck, when(29_000.0) + 2, 256);
+                let status = deck.status();
+                let name = format!("last beat {last}, tempo {tempo}, key lock {key_lock}");
+                assert!(status.looping.is_some(), "{name}: {status:?}");
+                assert_eq!((status.state, status.cue, status.position), (State::Paused, 10_000, 10_000.0), "{name}");
+            }
+        }
+    }
+}
+
+/// Rules 13 and 29: the lap that plays reaches the end of the track one frame before a way back that waits begins. The
+/// owner still heard the loop when they pressed, so they meant to pause, and what they heard counts on lap 0: the end.
+#[test]
+fn a_late_pause_after_an_end_just_before_the_way_back_counts() {
+    const LEN: u64 = 9000;
+    for tempo in TEMPOS {
+        for key_lock in [false, true] {
+            for block in [1, 64, 512] {
+                let when = |place: f64| S + (place / (1.0 + tempo)).ceil() as u64;
+                let track = Track::from_frames(R, &vec![[0.5; 2]; LEN as usize]);
+                let mut deck = start(track, Beats::new([4799.75, 6200.0, 7600.25, 9000.5, 10_400.75]), tempo, key_lock);
+                press(&mut deck, 0, 0, Press::Quantize(true));
+                press(&mut deck, when(7592.0), when(7592.0), Press::LoopIn);
+                press(&mut deck, when(8057.0), when(8057.0), Press::LoopOut);
+                // Two laps are 2801 frames. The lap before ends at 9000 of the track, one frame earlier.
+                let jump = when(7600.0 + 2801.0);
+                press(&mut deck, jump - 400, when(8422.0), Press::LoopExit);
+                press(&mut deck, jump, when(9218.0), Press::Play);
+                render_to(&mut deck, jump + 1000, block);
+                let status = deck.status();
+                let name = format!("tempo {tempo}, key lock {key_lock}, blocks of {block}");
+                assert_eq!((status.state, status.position), (State::Paused, (LEN - 1) as f64), "{name}");
+            }
+        }
     }
 }
