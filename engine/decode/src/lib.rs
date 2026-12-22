@@ -17,8 +17,8 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::{
     CODEC_ID_AAC, CODEC_ID_AC3, CODEC_ID_ADPCM_G722, CODEC_ID_ADPCM_G726, CODEC_ID_ADPCM_G726LE, CODEC_ID_ADPCM_IMA_QT,
-    CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS, CODEC_ID_DCA, CODEC_ID_EAC3, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_OPUS,
-    CODEC_ID_VORBIS, CODEC_ID_WMA,
+    CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS, CODEC_ID_DCA, CODEC_ID_EAC3, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3,
+    CODEC_ID_OPUS, CODEC_ID_VORBIS, CODEC_ID_WMA,
 };
 use symphonia::core::codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
@@ -75,6 +75,8 @@ pub enum Problem {
 /// - Numbers are what the file holds: 16 and 24-bit files are divided by 2^15 and 2^23, without any other change.
 /// - The silence that an MP3 or AAC encoder added at the start and at the end is removed, when the file says how much.
 /// - A damaged piece becomes silence of the same length, so every beat after it stays in place.
+/// - In an MP3, a damaged frame header loses one packet (1,152 frames, 24 ms at 48 kHz) and shifts later audio by that
+///   packet; beats prepared with this decoder shift by the same amount.
 pub fn open(path: &Path) -> Result<Decoding, Problem> {
     let file = File::open(path).map_err(|err| Problem::Unreadable(err.to_string()))?;
     let done = Arc::new((Mutex::new(None), Condvar::new()));
@@ -202,8 +204,12 @@ fn decode_file(
     let start_ts = selected.start_ts;
     let container_rate = selected.header_rate;
     let declared_frames = selected.declared_frames;
+    let declared_duration = selected.declared_duration;
+    let mp3_delay = selected.mp3_delay;
+    let mp3_padding = selected.mp3_padding;
     let exact_declared = selected.exact_declared;
-    let trusted_pts = matches!(format_id, FORMAT_ID_FLAC | FORMAT_ID_ISOMP4 | FORMAT_ID_WAVE | FORMAT_ID_AIFF);
+    // Only FLAC embeds per-frame sample numbers that allow detecting packets skipped by the demuxer.
+    let trusted_gap_pts = format_id == FORMAT_ID_FLAC;
 
     let mut state = StreamState {
         track: None,
@@ -222,9 +228,11 @@ fn decode_file(
     };
 
     let mut sent_ready = false;
+    let mut abandoned = false;
 
     loop {
         if sent_ready && state.writer.as_ref().is_some_and(|w| !w.wanted()) {
+            abandoned = true;
             break;
         }
 
@@ -266,7 +274,7 @@ fn decode_file(
         let (pkt_rate, decoded_frames, has_audio) = match decode_result {
             Ok(Ok(info)) => info,
             Ok(Err(Error::DecodeError(_) | Error::IoError(_))) => {
-                let est = estimate_packet_frames(&packet, time_base, state.rate, state.last_pkt_frames);
+                let est = estimate_packet_frames(&packet, codec_id, time_base, state.rate, state.last_pkt_frames);
                 state.pending_damaged = state.pending_damaged.saturating_add(est).min(MAX_TRUSTED_GAP_FRAMES);
                 state.pending_has_damage = true;
                 continue;
@@ -300,39 +308,61 @@ fn decode_file(
 
         if state.rate == 0 {
             state.rate = pkt_rate;
-            if trusted_pts {
+            if trusted_gap_pts {
                 state.raw_pos = ts_to_frames(start_ts, time_base, pkt_rate).unwrap_or(0);
             }
-            let mp4_trim = if format_id == FORMAT_ID_ISOMP4 {
-                itunsmpb.or_else(|| {
-                    mp4_edits.as_ref().and_then(|edits| edits.trim_for(track_id, pkt_rate, codec_id == CODEC_ID_AAC))
-                })
+
+            let stts_frames = if format_id == FORMAT_ID_ISOMP4 {
+                declared_frames.or_else(|| declared_duration.and_then(|dur| dur_to_frames(dur, time_base, pkt_rate)))
             } else {
                 None
             };
 
-            let expected = compute_expected_len(declared_frames, mp4_trim, format_id);
+            let mp4_trim = if format_id == FORMAT_ID_ISOMP4 {
+                itunsmpb
+                    .or_else(|| {
+                        mp4_edits
+                            .as_ref()
+                            .and_then(|edits| edits.trim_for(track_id, pkt_rate, codec_id == CODEC_ID_AAC, stts_frames))
+                    })
+                    .or_else(|| {
+                        (codec_id == CODEC_ID_AAC)
+                            .then(|| {
+                                stts_frames.map(|valid| mp4::Mp4Trim {
+                                    delay: 0,
+                                    valid_frames: Some(valid),
+                                    padding: 0,
+                                })
+                            })
+                            .flatten()
+                    })
+            } else {
+                None
+            };
+
             if let Some(trim) = mp4_trim {
                 state.trim = Trimmer::new(trim.delay, trim.valid_frames, trim.padding);
                 if trim.valid_frames.is_some() {
                     state.expected_end = trim.valid_frames;
-                    // iTunSMPB gives exact frame count; elst may be rounded to ms so allow a small margin.
-                    state.has_exact_end = itunsmpb.is_some();
                 }
+            } else if is_mpeg_audio(codec_id) && (mp3_delay.is_some() || mp3_padding.is_some()) {
+                // Trim MP3 delay and padding ourselves so stale or estimated counts never cut real audio.
+                state.trim = Trimmer::new(u64::from(mp3_delay.unwrap_or(0)), None, u64::from(mp3_padding.unwrap_or(0)));
             }
 
+            let expected = compute_expected_len(declared_frames, mp4_trim, format_id).filter(|&n| n > 0);
             let (writer, track) = Track::new(pkt_rate, expected.map(|n| n.min(MAX_FRAMES)));
             state.writer = Some(writer);
             state.track = Some(track);
         } else if pkt_rate != state.rate {
-            let est = estimate_packet_frames(&packet, time_base, state.rate, state.last_pkt_frames);
+            let est = mp4::scale_rounded(decoded_frames, state.rate, pkt_rate).min(MAX_DAMAGED_PACKET_FRAMES);
             state.pending_damaged = state.pending_damaged.saturating_add(est).min(MAX_TRUSTED_GAP_FRAMES);
             state.pending_has_damage = true;
             continue;
         }
 
-        // Convert packet timestamp to raw frame position when container timestamps are reliable.
-        let pkt_pts = if trusted_pts { ts_to_frames(packet.pts.get(), time_base, state.rate) } else { None };
+        // Convert packet timestamp to raw frame position when container timestamps can report skipped packets.
+        let pkt_pts = if trusted_gap_pts { ts_to_frames(packet.pts.get(), time_base, state.rate) } else { None };
 
         // Reconcile any pending damaged packets or timestamp gaps (including missing frames at the start).
         if state.pending_has_damage || pkt_pts.is_some() {
@@ -379,12 +409,17 @@ fn decode_file(
         }
 
         if !sent_ready
-            && let Some(track) = &state.track
-            && track.decoded() >= CHUNK as u64
+            && state.track.as_ref().is_some_and(|t| t.decoded() >= CHUNK as u64)
             && let Some(tx) = ready_tx.take()
         {
-            let _ = tx.send(Ok(track.clone()));
+            // Move the Track handle out so only outside callers and TrackWriter hold references.
             sent_ready = true;
+            if let Some(track) = state.track.take()
+                && tx.send(Ok(track)).is_err()
+            {
+                abandoned = true;
+                break;
+            }
         }
 
         if state.trim.finished() {
@@ -392,22 +427,29 @@ fn decode_file(
         }
     }
 
-    // Flush trailing damaged frames if the file ended right after a damaged packet.
-    if state.pending_has_damage && state.pending_damaged > 0 && state.writer.is_some() && !state.trim.finished() {
-        let gap = state.pending_damaged;
-        if !push_silence(&mut state, gap, outcome) {
+    if !abandoned {
+        // Flush trailing damaged frames if the file ended right after a damaged packet.
+        if state.pending_has_damage && state.pending_damaged > 0 && state.writer.is_some() && !state.trim.finished() {
+            let gap = state.pending_damaged;
+            if !push_silence(&mut state, gap, outcome) {
+                outcome.cut = true;
+            }
+        }
+
+        // Check if a file with an exact declared frame count stopped early.
+        if state.has_exact_end
+            && !outcome.cut
+            && state.writer.is_some()
+            && let Some(expected) = state.expected_end
+            && state.written < expected.min(MAX_FRAMES)
+        {
             outcome.cut = true;
         }
-    }
 
-    // Check if a file with an exact declared frame count stopped early.
-    if state.has_exact_end
-        && !outcome.cut
-        && state.writer.is_some()
-        && let Some(expected) = state.expected_end
-        && state.written < expected.min(MAX_FRAMES)
-    {
-        outcome.cut = true;
+        // If a stream with held-back end padding stopped early, those frames are real audio, not padding.
+        if outcome.cut && !state.trim.tail.is_empty() && state.writer.is_some() {
+            flush_tail(&mut state, outcome);
+        }
     }
 
     // Drop the writer now so any partial chunk is published and `track.len()` is sealed.
@@ -578,6 +620,16 @@ fn push_silence(state: &mut StreamState, mut count: u64, outcome: &mut Outcome) 
     true
 }
 
+fn flush_tail(state: &mut StreamState, outcome: &mut Outcome) {
+    let Some(writer) = state.writer.as_mut() else {
+        return;
+    };
+    let tail: Vec<Frame> = state.trim.tail.drain(..).collect();
+    if !tail.is_empty() {
+        let _ = write_to_track(writer, &tail, &mut state.written, outcome);
+    }
+}
+
 fn write_to_track(writer: &mut TrackWriter, frames: &[Frame], written: &mut u64, outcome: &mut Outcome) -> bool {
     let room = MAX_FRAMES.saturating_sub(*written);
     if room == 0 {
@@ -610,6 +662,9 @@ struct SelectedTrack {
     start_ts: i64,
     header_rate: Option<u32>,
     declared_frames: Option<u64>,
+    declared_duration: Option<u64>,
+    mp3_delay: Option<u32>,
+    mp3_padding: Option<u32>,
     exact_declared: bool,
     decoder: Box<dyn AudioDecoder>,
 }
@@ -647,11 +702,17 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
             continue;
         }
 
-        match symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()) {
+        // Disable Symphonia's built-in gapless trimming for MPEG audio because MpaReader trims against
+        // rough bitrate estimates (without Xing) and stale Info counts. We trim LAME delay/padding ourselves.
+        let dec_opts = AudioDecoderOptions::default().gapless(!is_mpeg_audio(params.codec));
+
+        match symphonia::default::get_codecs().make_audio_decoder(params, &dec_opts) {
             Ok(decoder) => {
-                // MP3 without Xing and ADTS only estimate num_frames from bitrate, so don't treat those as exact.
+                // MP3 without Xing and ADTS only estimate num_frames from bitrate. ISO/MP4 reports truncated
+                // media via UnexpectedEof, so an inflated stts table is not treated as a cut.
                 let exact_declared = match format_id {
-                    FORMAT_ID_WAVE | FORMAT_ID_AIFF | FORMAT_ID_FLAC | FORMAT_ID_ISOMP4 => track.num_frames.is_some(),
+                    FORMAT_ID_WAVE | FORMAT_ID_AIFF | FORMAT_ID_FLAC => track.num_frames.is_some(),
+                    FORMAT_ID_ISOMP4 => false,
                     _ => track.delay.is_some() && track.num_frames.is_some(),
                 };
                 return Ok(SelectedTrack {
@@ -661,6 +722,9 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
                     start_ts: track.start_ts.get(),
                     header_rate: params.sample_rate,
                     declared_frames: track.num_frames,
+                    declared_duration: track.duration.map(|d| d.get()),
+                    mp3_delay: track.delay,
+                    mp3_padding: track.padding,
                     exact_declared,
                     decoder,
                 });
@@ -711,7 +775,55 @@ fn compute_expected_len(declared: Option<u64>, mp4_trim: Option<mp4::Mp4Trim>, f
     declared
 }
 
-fn estimate_packet_frames(packet: &Packet, time_base: Option<TimeBase>, rate: u32, last_frames: Option<u64>) -> u64 {
+fn is_mpeg_audio(codec_id: AudioCodecId) -> bool {
+    matches!(codec_id, CODEC_ID_MP1 | CODEC_ID_MP2 | CODEC_ID_MP3)
+}
+
+/// Parses an MPEG audio 4-byte frame header into `(samples_per_frame, sample_rate)`.
+fn mpeg_packet_timing(data: &[u8]) -> Option<(u64, u32)> {
+    let word = u32::from_be_bytes(data.get(..4)?.try_into().ok()?);
+    if (word & 0xFFE0_0000) != 0xFFE0_0000 {
+        return None;
+    }
+    let version = (word >> 19) & 0x3;
+    let layer = (word >> 17) & 0x3;
+    let sr_idx = ((word >> 10) & 0x3) as usize;
+    let rates: [u32; 3] = match version {
+        0 => [11_025, 12_000, 8_000],
+        2 => [22_050, 24_000, 16_000],
+        3 => [44_100, 48_000, 32_000],
+        _ => return None,
+    };
+    let rate = *rates.get(sr_idx)?;
+    let samples = match layer {
+        1 => {
+            if version == 3 {
+                1152
+            } else {
+                576
+            }
+        }
+        2 => 1152,
+        3 => 384,
+        _ => return None,
+    };
+    Some((samples, rate))
+}
+
+fn estimate_packet_frames(
+    packet: &Packet,
+    codec_id: AudioCodecId,
+    time_base: Option<TimeBase>,
+    rate: u32,
+    last_frames: Option<u64>,
+) -> u64 {
+    if is_mpeg_audio(codec_id)
+        && rate > 0
+        && let Some((pkt_samples, pkt_rate)) = mpeg_packet_timing(&packet.data)
+    {
+        return mp4::scale_rounded(pkt_samples, rate, pkt_rate).min(MAX_DAMAGED_PACKET_FRAMES);
+    }
+
     // Symphonia's PacketBuilder::trimmed_dur leaves packet.dur untrimmed on MP3; subtract trim fields ourselves.
     let raw_dur = packet.dur.get().saturating_sub(packet.trim_start.get()).saturating_sub(packet.trim_end.get());
     let frames = if raw_dur > 0 {
@@ -771,4 +883,47 @@ fn identify_container(head: &[u8; 32]) -> Option<String> {
         return Some("Monkey's Audio".into());
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn stops_early_when_caller_drops_before_first_chunk_is_ready() {
+        // Build a 12-chunk mono 8-bit WAV so the decoder would have plenty of work left after chunk 1.
+        let data = vec![128u8; 12 * CHUNK];
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&data);
+
+        let path = std::env::temp_dir().join(format!("deck-decode-drop-early-{}.wav", std::process::id()));
+        std::fs::write(&path, &wav).expect("write wav");
+        let file = File::open(&path).expect("open wav");
+        let _ = std::fs::remove_file(&path);
+
+        let done = Arc::new((Mutex::new(None), Condvar::new()));
+        let (tx, rx) = mpsc::sync_channel::<Result<Arc<Track>, Problem>>(1);
+        // Drop the receiver before the first frame is even decoded.
+        drop(rx);
+
+        let t0 = Instant::now();
+        let mut ready_tx = Some(tx);
+        let mut outcome = Outcome::default();
+        decode_file(file, &mut ready_tx, &done, &mut outcome);
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        assert!(ready_tx.is_none(), "decoder attempted handoff and noticed caller was gone");
+        assert!(done.0.lock().unwrap().is_some());
+    }
 }

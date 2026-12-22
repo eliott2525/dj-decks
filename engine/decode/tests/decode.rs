@@ -353,6 +353,178 @@ fn dropping_decoding_keeps_working_while_track_is_held() {
 }
 
 #[test]
+fn dropping_track_immediately_stops_background_decoder() {
+    // 32 chunks of 8-bit mono WAV (~512 KB): dropping the track right after open must stop quickly.
+    let path = write_wav("drop_fast.wav", 1, 1, 48_000, 8, &vec![128u8; 32 * CHUNK]);
+    let mut job = open(&path).expect("open long wav");
+    let _ = fs::remove_file(&path);
+    job.track = Track::from_frames(48_000, &[]);
+    let t0 = Instant::now();
+    let _ = job.wait();
+    assert!(t0.elapsed() < Duration::from_millis(500), "decoder did not stop promptly");
+}
+
+#[test]
+fn mp3_info_count_larger_and_zero_neighbours() {
+    let mp3 = include_bytes!("made/clicks.mp3");
+    assert_eq!(&mp3[80..84], b"Info");
+
+    // 1. Info count larger than the 12 real packets: keeps all audio, marks cut, does not drop tail audio.
+    let mut larger = mp3.to_vec();
+    larger[88..92].copy_from_slice(&20u32.to_be_bytes());
+    let path = temp_file("info_larger.mp3");
+    fs::write(&path, &larger).expect("write");
+    let (track, outcome) = open(&path).expect("open larger").wait();
+    let _ = fs::remove_file(&path);
+    assert!(outcome.cut, "larger Info count must mark cut: {outcome:?}");
+    assert_eq!(outcome.damaged, 0);
+    assert_eq!(track.len(), Some(12 * 1152 - 1105));
+    let frames = read_all(&track);
+    assert_eq!(peak_side(&frames, 0), 2400);
+    assert_eq!(peak_side(&frames, 1), 9600);
+
+    // 2. Info count of 0: keeps all 12 packets and trims LAME delay + padding cleanly.
+    let mut zero = mp3.to_vec();
+    zero[88..92].copy_from_slice(&0u32.to_be_bytes());
+    let path = temp_file("info_zero.mp3");
+    fs::write(&path, &zero).expect("write");
+    let (track, outcome) = open(&path).expect("open zero").wait();
+    let _ = fs::remove_file(&path);
+    assert_eq!(outcome, Outcome::default());
+    assert_eq!(track.len(), Some(12_288));
+    let frames = read_all(&track);
+    assert_eq!(peak_side(&frames, 0), 2400);
+    assert_eq!(peak_side(&frames, 1), 9600);
+}
+
+#[test]
+fn mp3_with_id3v2_and_id3v1_and_no_xing_keeps_all_packets() {
+    let mp3 = include_bytes!("made/clicks.mp3");
+    // Keep the 44-byte ID3v2 header, drop the 768-byte Info frame, keep all 12 audio packets, add ID3v1.
+    let mut file = mp3[..44].to_vec();
+    file.extend_from_slice(&mp3[44 + 768..]);
+    file.extend_from_slice(b"TAG");
+    file.extend_from_slice(&[b' '; 125]);
+
+    let path = temp_file("id3v2_id3v1_noxing.mp3");
+    fs::write(&path, &file).expect("write");
+    let (track, outcome) = open(&path).expect("open noxing id3").wait();
+    let _ = fs::remove_file(&path);
+    assert_eq!(outcome, Outcome::default());
+    assert_eq!(track.rate(), 48_000);
+    assert_eq!(track.len(), Some(12 * 1152));
+    let frames = read_all(&track);
+    assert_eq!(peak_side(&frames, 0), 1105 + 2400);
+    assert_eq!(peak_side(&frames, 1), 1105 + 9600);
+}
+
+#[test]
+fn aac_table_announcing_more_than_packets_hold_keeps_all_real_frames() {
+    let m4a = include_bytes!("made/clicks.m4a");
+    let mut file = m4a.to_vec();
+    let field = |name: &[u8], offset| file.windows(4).position(|w| w == name).unwrap() + offset;
+    let mvhd_dur = field(b"mvhd", 20);
+    let elst_dur = field(b"elst", 12);
+    let mdhd_dur = field(b"mdhd", 20);
+    let stts_last = field(b"stts", 24);
+    // Announce 2048 frames for the last packet (more than the 1024 frames an AAC packet holds).
+    file[mvhd_dur..mvhd_dur + 4].copy_from_slice(&300u32.to_be_bytes());
+    file[elst_dur..elst_dur + 4].copy_from_slice(&300u32.to_be_bytes());
+    file[mdhd_dur..mdhd_dur + 4].copy_from_slice(&(12 * 1024 + 2048u32).to_be_bytes());
+    file[stts_last..stts_last + 4].copy_from_slice(&2048u32.to_be_bytes());
+
+    let path = temp_file("aac_overdeclared.m4a");
+    fs::write(&path, &file).expect("write");
+    let (track, outcome) = open(&path).expect("open overdeclared aac").wait();
+    let _ = fs::remove_file(&path);
+    assert_eq!(outcome, Outcome::default());
+    assert_eq!(track.len(), Some(13 * 1024 - 1024));
+    let frames = read_all(&track);
+    assert_eq!(peak_side(&frames, 0), 2400);
+    assert_eq!(peak_side(&frames, 1), 9600);
+}
+
+#[test]
+fn files_cut_in_the_middle_of_the_last_packet_keep_earlier_audio_and_mark_cut() {
+    // 1. MP3 with Info cut 200 bytes before the end (mid-last packet).
+    let mp3 = include_bytes!("made/clicks.mp3");
+    let cut_mp3 = temp_file("cut_last_pkt.mp3");
+    fs::write(&cut_mp3, &mp3[..mp3.len() - 200]).expect("write");
+    let (track, outcome) = open(&cut_mp3).expect("open cut mp3").wait();
+    let _ = fs::remove_file(&cut_mp3);
+    assert!(outcome.cut, "cut mp3 must report cut");
+    assert_eq!(track.len(), Some(11 * 1152 - 1105));
+    let frames = read_all(&track);
+    assert_eq!(peak_side(&frames, 0), 2400);
+    assert_eq!(peak_side(&frames, 1), 9600);
+
+    // 2. FLAC cut 5 bytes before the end (mid-last packet, since the silent tail compresses tiny).
+    let flac = include_bytes!("made/clicks.flac");
+    let cut_flac = temp_file("cut_last_pkt.flac");
+    fs::write(&cut_flac, &flac[..flac.len() - 5]).expect("write");
+    let (track, outcome) = open(&cut_flac).expect("open cut flac").wait();
+    let _ = fs::remove_file(&cut_flac);
+    assert!(outcome.cut, "cut flac must report cut");
+    assert_eq!(track.len(), Some(11 * 1024));
+    let frames = read_all(&track);
+    assert_eq!(peak_side(&frames, 0), 2400);
+    assert_eq!(peak_side(&frames, 1), 9600);
+
+    // 3. Faststart M4A (moov before mdat) cut 4 bytes before the end (mid-last 8-byte AAC packet).
+    let mut m4a = make_faststart_m4a(include_bytes!("made/clicks.m4a"));
+    // Mark mdat as extending to EOF (size = 0) so the container opens even when mdat is cut short.
+    let mdat_pos = m4a.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+    m4a[mdat_pos..mdat_pos + 4].copy_from_slice(&0u32.to_be_bytes());
+    let cut_m4a = temp_file("cut_last_pkt.m4a");
+    fs::write(&cut_m4a, &m4a[..m4a.len() - 4]).expect("write");
+    let (track, outcome) = open(&cut_m4a).expect("open cut m4a").wait();
+    let _ = fs::remove_file(&cut_m4a);
+    assert!(outcome.cut, "cut m4a must report cut");
+    assert_eq!(track.len(), Some(12 * 1024 - 1024));
+    let frames = read_all(&track);
+    assert_eq!(peak_side(&frames, 0), 2400);
+    assert_eq!(peak_side(&frames, 1), 9600);
+}
+
+fn peak_side(frames: &[Frame], side: usize) -> usize {
+    frames.iter().enumerate().max_by(|(_, a), (_, b)| a[side].abs().total_cmp(&b[side].abs())).unwrap().0
+}
+
+/// Moves `moov` before `mdat` in a simple M4A and shifts its `stco` chunk offsets accordingly.
+fn make_faststart_m4a(m4a: &[u8]) -> Vec<u8> {
+    let find_box = |kind: &[u8; 4]| {
+        let mut pos = 0;
+        while pos + 8 <= m4a.len() {
+            let size = u32::from_be_bytes(m4a[pos..pos + 4].try_into().unwrap()) as usize;
+            if &m4a[pos + 4..pos + 8] == kind {
+                return (pos, size);
+            }
+            pos += size;
+        }
+        panic!("box not found");
+    };
+    let (ftyp_pos, ftyp_sz) = find_box(b"ftyp");
+    let (mdat_pos, mdat_sz) = find_box(b"mdat");
+    let (moov_pos, moov_sz) = find_box(b"moov");
+    let mut moov = m4a[moov_pos..moov_pos + moov_sz].to_vec();
+    // New layout: ftyp, moov, mdat. Each chunk offset shifts by (ftyp_sz + moov_sz) - mdat_pos.
+    let shift = (ftyp_sz + moov_sz) as i64 - mdat_pos as i64;
+    let stco = moov.windows(4).position(|w| w == b"stco").unwrap();
+    let count = u32::from_be_bytes(moov[stco + 8..stco + 12].try_into().unwrap()) as usize;
+    for i in 0..count {
+        let off = stco + 12 + i * 4;
+        let old = u32::from_be_bytes(moov[off..off + 4].try_into().unwrap());
+        let new = (i64::from(old) + shift) as u32;
+        moov[off..off + 4].copy_from_slice(&new.to_be_bytes());
+    }
+    let mut out = Vec::with_capacity(ftyp_sz + moov_sz + mdat_sz);
+    out.extend_from_slice(&m4a[ftyp_pos..ftyp_pos + ftyp_sz]);
+    out.extend_from_slice(&moov);
+    out.extend_from_slice(&m4a[mdat_pos..mdat_pos + mdat_sz]);
+    out
+}
+
+#[test]
 #[ignore = "generates a 7-minute MP3 with ffmpeg and measures open + full decode time"]
 fn bench_seven_minute_mp3() {
     let mp3 = temp_file("seven_minutes.mp3");

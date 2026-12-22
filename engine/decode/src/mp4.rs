@@ -38,8 +38,15 @@ pub(crate) struct Mp4Edits {
 
 impl Mp4Edits {
     /// Computes delay and optional valid length for `track_id` at `sample_rate`.
-    /// When `trim_end` is false (lossless tracks with coarse movie timescale), end trimming is skipped.
-    pub(crate) fn trim_for(&self, track_id: u32, sample_rate: u32, trim_end: bool) -> Option<Mp4Trim> {
+    /// When `trim_end` is true (AAC), prefers `stts_frames - delay` over the coarser `elst` movie duration
+    /// whenever they agree within one `mvhd` tick, so frame-exact sample table durations are preserved.
+    pub(crate) fn trim_for(
+        &self,
+        track_id: u32,
+        sample_rate: u32,
+        trim_end: bool,
+        stts_frames: Option<u64>,
+    ) -> Option<Mp4Trim> {
         let edit = self.tracks.iter().find(|t| t.track_id == track_id)?;
         if edit.media_timescale == 0 || sample_rate == 0 {
             return None;
@@ -50,8 +57,17 @@ impl Mp4Edits {
             return None;
         }
 
-        let valid_frames = if trim_end && edit.segment_duration > 0 && self.movie_timescale > 0 {
-            Some(scale_rounded(edit.segment_duration, sample_rate, self.movie_timescale))
+        let valid_frames = if trim_end {
+            let stts_valid = stts_frames.map(|total| total.saturating_sub(delay));
+            let elst_valid = (edit.segment_duration > 0 && self.movie_timescale > 0)
+                .then(|| scale_rounded(edit.segment_duration, sample_rate, self.movie_timescale));
+            match (stts_valid, elst_valid) {
+                (Some(stts), Some(elst)) => {
+                    let tick_frames = u64::from(sample_rate).div_ceil(u64::from(self.movie_timescale));
+                    if stts.abs_diff(elst) <= tick_frames { Some(stts) } else { Some(stts.min(elst)) }
+                }
+                (stts, elst) => stts.or(elst),
+            }
         } else {
             None
         };
@@ -64,7 +80,7 @@ impl Mp4Edits {
     }
 }
 
-fn scale_rounded(value: u64, num: u32, den: u32) -> u64 {
+pub(crate) fn scale_rounded(value: u64, num: u32, den: u32) -> u64 {
     let den = u128::from(den);
     let scaled = (u128::from(value) * u128::from(num) + den / 2) / den;
     u64::try_from(scaled).unwrap_or(u64::MAX)
