@@ -4,16 +4,16 @@ use crate::lines::find;
 use crate::memory;
 use crate::{Player, Way};
 use deck_bench::measure::stretch::{
-    Again, COMMON_HZ, Driver, Hit, Laps, Loop, Material, Piece, Ride, Taste, added, beats, distance, grain_times, hits,
-    hollow, leak, level_off, louder, louder_band, play, rest, sides_apart, without_key_lock, wobble,
+    Again, COMMON_HZ, Driver, Hit, Laps, Loop, Material, Model, Piece, Ride, Taste, beats, distance, grain_times, hits,
+    hollow, leak, level_off, louder, louder_band, louder_highs, loudness, play, rest, sides_apart, without_key_lock,
 };
 use deck_bench::measure::{cents, click, noise, pitch};
 use deck_core::{Frame, Stretch};
 use std::any::Any;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 const PERCENTS: [f64; 11] = [-16.0, -8.0, -4.0, -1.0, -0.1, 0.0, 0.1, 1.0, 4.0, 8.0, 16.0];
@@ -21,6 +21,21 @@ const FEW: [f64; 5] = [-16.0, -4.0, 0.0, 4.0, 16.0];
 const RATES: [u32; 2] = [48_000, 44_100];
 /// Pure notes, the lowest and the highest that music has. None fits a whole number of times into a grain.
 const NOTES: [f64; 11] = [40.3, 55.0, 82.4, 110.0, 220.0, 440.0, 987.8, 2489.0, 5021.0, 9973.0, 15_013.0];
+/// From almost pure to music. The names are short, for a table with a column for each.
+const HELD: [(&str, Piece); 11] = [
+    ("bass", Piece::Bass),
+    ("fifth", Piece::Fifth),
+    ("chord", Piece::Chord),
+    ("filter", Piece::FilterBass),
+    ("chord-20", Piece::BassAndChord(-20.0)),
+    ("chord-40", Piece::BassAndChord(-40.0)),
+    ("2 notes", Piece::TwoNotes),
+    ("4 notes", Piece::FourNotes),
+    ("vibrato", Piece::Vibrato),
+    ("pad", Piece::Pad),
+    ("sidechn", Piece::BassUnderKick),
+];
+const HELD_SECONDS: f64 = 4.0;
 const BLOCK: usize = 256;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -36,6 +51,8 @@ pub struct Found {
     /// The tempo, for a line that is measured at each one.
     pub percent: Option<f64>,
     pub rate: u32,
+    /// The held sound, for a line that is measured with several.
+    pub piece: &'static str,
     pub value: f64,
 }
 
@@ -47,23 +64,16 @@ pub struct Tracks {
 
 impl Tracks {
     pub fn new(rate: u32) -> Self {
-        let pieces = [
-            Piece::Kicks,
-            Piece::KicksInMusic,
-            Piece::Bass,
-            Piece::Fifth,
-            Piece::Chord,
-            Piece::Noise,
-            Piece::Wide,
-            Piece::Voice,
-            Piece::Mix,
-        ];
+        let pieces =
+            [Piece::Kicks, Piece::KicksInMusic, Piece::Noise, Piece::Wide, Piece::Voice, Piece::Mix, Piece::NoisyMix];
         let made: Vec<(String, Vec<Frame>)> = std::thread::scope(|scope| {
             let making: Vec<_> = pieces
                 .into_iter()
                 .chain(NOTES.map(Piece::Note))
+                .chain(HELD.map(|(_, piece)| piece))
                 .map(|piece| {
-                    let seconds = if matches!(piece, Piece::Note(_)) { 3 } else { 10 };
+                    let held = HELD.iter().any(|(_, held)| *held == piece);
+                    let seconds = if held || matches!(piece, Piece::Note(_)) { 6 } else { 10 };
                     scope.spawn(move || (format!("{piece:?}"), piece.material(rate, seconds * rate as usize)))
                 })
                 .collect();
@@ -84,14 +94,20 @@ struct Turn<'a> {
     rate: u32,
     machine: Option<Box<dyn Stretch>>,
     percent: Option<f64>,
+    piece: &'static str,
     found: Vec<Found>,
 }
+
+/// What each held sound must be like: by rate, tempo in tenths of a percent, and number in [`HELD`].
+type Models = HashMap<(u32, i64, usize), OnceLock<Model>>;
 
 /// What a job plays: everything at one tempo, or the sounds that have their own way through the track.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Job {
     Kicks(f64),
     Notes(f64),
+    /// One of [`HELD`], by its number. All players share one model, so it is made only once.
+    Held(f64, usize),
     Music(f64),
     Sides(f64),
     Moving(usize),
@@ -122,9 +138,22 @@ pub fn run(players: &[Player], options: Options) -> (Vec<Found>, Vec<String>) {
     for &percent in percents {
         jobs.extend([Job::Kicks(percent), Job::Notes(percent), Job::Music(percent), Job::Sides(percent)]);
     }
+    for which in 0..HELD.len() {
+        jobs.extend(percents.iter().map(|&percent| Job::Held(percent, which)));
+    }
+    // The held sounds take the longest, so the second rate gets fewer tempos.
+    let left_out = |tracks: &Tracks, job: &Job| matches!(job, Job::Held(percent, _) if tracks.rate != RATES[0] && !FEW.contains(percent));
+    let models: Models = jobs
+        .iter()
+        .filter_map(|job| if let Job::Held(percent, which) = job { Some((*percent, *which)) } else { None })
+        .flat_map(|(percent, which)| rates.iter().map(move |&rate| (rate, (percent * 10.0) as i64, which)))
+        .map(|key| (key, OnceLock::new()))
+        .collect();
     let all: Vec<(Player, &Tracks, Job)> = jobs
         .iter()
-        .flat_map(|&job| tracks.iter().flat_map(move |t| players.iter().map(move |&p| (p, t, job))))
+        .flat_map(|&job| tracks.iter().map(move |t| (t, job)))
+        .filter(|(tracks, job)| !left_out(tracks, job))
+        .flat_map(|(tracks, job)| players.iter().map(move |&player| (player, tracks, job)))
         .collect();
 
     let next = AtomicUsize::new(0);
@@ -136,7 +165,7 @@ pub fn run(players: &[Player], options: Options) -> (Vec<Found>, Vec<String>) {
                 while let Some(&(player, tracks, job)) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         let mut turn = Turn::new(player, tracks);
-                        turn.listen(job);
+                        turn.listen(job, &models);
                         turn.found
                     }));
                     let mut done = done.lock().expect("no thread stops while it holds this");
@@ -177,14 +206,14 @@ impl<'a> Turn<'a> {
     fn new(player: Player, tracks: &'a Tracks) -> Self {
         let rate = tracks.rate;
         let machine = if let Way::Machine(make) = player.way { Some(make(rate)) } else { None };
-        Self { player, tracks, rate, machine, percent: None, found: Vec::new() }
+        Self { player, tracks, rate, machine, percent: None, piece: "", found: Vec::new() }
     }
 
     fn note(&mut self, line: &'static str, value: f64) {
         let (percent, player, rate) = (self.percent, self.player.name, self.rate);
         // A name with a mistake in it stops here, and can't get lost.
         let line = find(line).name;
-        self.found.push(Found { line, player, percent, rate, value });
+        self.found.push(Found { line, player, percent, rate, piece: self.piece, value });
     }
 
     fn frames(&self, seconds: f64) -> usize {
@@ -203,14 +232,15 @@ impl<'a> Turn<'a> {
         match (&mut self.machine, self.player.way) {
             (Some(machine), _) => play(machine.as_mut(), material, ride, frames),
             (None, Way::Record) => without_key_lock(material, ride, frames),
-            _ => piece.direct(self.rate, ride, frames, turns, Taste { whole_drums: true, turn: 0.15 }),
+            _ => piece.direct(self.rate, ride, frames, turns, Taste { whole_drums: true, turn: 0.15, apart: 1.7 }),
         }
     }
 
-    fn listen(&mut self, job: Job) {
+    fn listen(&mut self, job: Job, models: &Models) {
         match job {
             Job::Kicks(percent) => self.kicks(percent),
             Job::Notes(percent) => self.notes(percent),
+            Job::Held(percent, which) => self.held(percent, which, models),
             Job::Music(percent) => self.music(percent),
             Job::Sides(percent) => self.sides(percent),
             Job::Moving(which) => self.moving(which),
@@ -258,7 +288,16 @@ impl<'a> Turn<'a> {
                 for hit in &found {
                     let heard = |value: f64| if hit.missing() { f64::NAN } else { value };
                     self.note("kick: body lands", hit.body_late);
-                    self.note("kick: sound just before it", heard(hit.before));
+                    for (line, before) in [
+                        "kick: heard 1 to 5 ms before it",
+                        "kick: heard 5 to 20 ms before it",
+                        "kick: heard 20 to 40 ms before it",
+                    ]
+                    .into_iter()
+                    .zip(hit.early)
+                    {
+                        self.note(line, heard(before));
+                    }
                     self.note("kick: first 80 ms louder by", hit.level);
                     self.note("kick: loudest click elsewhere", heard(hit.echo));
                 }
@@ -298,12 +337,25 @@ impl<'a> Turn<'a> {
             let louder = louder(&sound, self.part(piece, &ride, frames));
             self.note("pure note: louder by", louder);
         }
-        let frames = self.frames(3.0);
-        for piece in [Piece::Bass, Piece::Fifth, Piece::Chord] {
-            let sound = self.sound(piece, self.tracks.of(piece), &ride, frames, None);
-            self.note("held sounds: level moves by", wobble(&sound, self.rate).db);
-            self.note("held sounds: added", added(&sound, self.rate));
+    }
+
+    fn held(&mut self, percent: f64, which: usize, models: &Models) {
+        self.percent = Some(percent);
+        let (name, piece) = HELD[which];
+        let ride = Ride::steady(0.25 * f64::from(self.rate), percent);
+        let frames = self.frames(HELD_SECONDS);
+        let key = (self.rate, (percent * 10.0) as i64, which);
+        let model = models[&key].get_or_init(|| Model::new(piece, self.rate, &ride, frames));
+        let sound = self.sound(piece, self.tracks.of(piece), &ride, frames, None);
+        let found = model.compare(&sound);
+        self.piece = name;
+        self.note("held sounds: level moves by", found.moves);
+        self.note("held sounds: added between notes", found.added);
+        // Without key lock, the notes beat faster or slower together with their pitch. That is no roughness.
+        if !matches!(self.player.way, Way::Record) {
+            self.note("held sounds: roughness", found.rough);
         }
+        self.piece = "";
     }
 
     fn music(&mut self, percent: f64) {
@@ -341,6 +393,10 @@ impl<'a> Turn<'a> {
                 self.note("noise: worst band louder by", louder_band(&sound, part, self.rate));
             }
         }
+        let sound = self.sound(Piece::NoisyMix, self.tracks.of(Piece::NoisyMix), &ride, frames, None);
+        let part = self.part(Piece::NoisyMix, &ride, frames);
+        self.note("full mix: louder by", loudness(&sound, self.rate) - loudness(part, self.rate));
+        self.note("full mix: highs louder by", louder_highs(&sound, part, self.rate));
         if matches!(self.player.way, Way::Perfect) {
             return;
         }

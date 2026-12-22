@@ -107,6 +107,7 @@ fn main() -> ExitCode {
     if all {
         table::everything(&players, &found);
     }
+    table::closer(&players, &found);
     table::print(&players, &found);
     for problem in &problems {
         println!("PROBLEM: {problem}");

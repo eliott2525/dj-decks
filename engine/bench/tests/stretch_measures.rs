@@ -3,8 +3,8 @@
 //! size, and accept the sound without it.
 
 use deck_bench::measure::stretch::{
-    Hit, Piece, Ride, Taste, Windows, added, beats, distance, hits, hollow, leak, louder, louder_band, play, rest,
-    sides_apart, without_key_lock, wobble,
+    Hit, Model, Piece, Ride, Taste, Windows, beats, distance, hits, hollow, leak, louder, louder_band, louder_highs,
+    loudness, play, rest, sides_apart, without_key_lock,
 };
 use deck_bench::measure::{cents, click, noise, pitch};
 use deck_core::Frame;
@@ -12,7 +12,7 @@ use std::f64::consts::TAU;
 
 const RATES: [u32; 2] = [44_100, 48_000];
 /// Different from the reference in ways that nobody hears.
-const OTHER: Taste = Taste { whole_drums: true, turn: 0.15 };
+const OTHER: Taste = Taste { whole_drums: true, turn: 0.15, apart: 1.7 };
 
 struct Case {
     rate: u32,
@@ -192,33 +192,113 @@ fn a_kick_heard_twice_is_found_from_6_ms_on() {
     }
 }
 
+/// Held sounds, from almost pure to music.
+const HELD: [Piece; 11] = [
+    Piece::Bass,
+    Piece::Fifth,
+    Piece::Chord,
+    Piece::FilterBass,
+    Piece::BassAndChord(-20.0),
+    Piece::BassAndChord(-40.0),
+    Piece::TwoNotes,
+    Piece::FourNotes,
+    Piece::Vibrato,
+    Piece::Pad,
+    Piece::BassUnderKick,
+];
+
+fn moving(sound: &[Frame], volume: impl Fn(f64) -> f64, rate: u32) -> Vec<Frame> {
+    let at = |n: usize| volume(n as f64 / f64::from(rate)) as f32;
+    sound.iter().enumerate().map(|(n, frame)| frame.map(|side| side * at(n))).collect()
+}
+
 #[test]
-fn held_sounds_are_steady_until_they_wobble() {
-    for case in Case::all(2.5) {
-        for piece in [Piece::Bass, Piece::Fifth, Piece::Chord] {
-            let sound = case.perfect(piece, OTHER);
-            let clean = wobble(&sound, case.rate);
-            assert!(clean.db < 0.1, "{piece:?}: {clean:?}");
-            assert!(added(&sound, case.rate) < -90.0, "{piece:?}: {}", added(&sound, case.rate));
-            // 2 dB from the quietest to the loudest moment, 4 times a second.
-            let moves = |n: usize| 10.0_f64.powf((TAU * 4.0 * n as f64 / f64::from(case.rate)).sin() / 20.0) as f32;
-            let moving: Vec<Frame> = sound.iter().enumerate().map(|(n, f)| f.map(|side| side * moves(n))).collect();
-            let found = wobble(&moving, case.rate);
-            // The window is long enough to hide a bit of it.
-            assert!(found.db > 1.3 && found.db < 2.2 && (found.hz - 4.0).abs() < 0.5, "{piece:?}: {found:?}");
+fn held_sounds_pass_when_perfect_and_each_fault_has_its_own_measure() {
+    let cases = [Case::new(48_000, -8.0, 4.0), Case::new(44_100, 16.0, 4.0)];
+    std::thread::scope(|scope| {
+        for case in &cases {
+            for pieces in HELD.chunks(4) {
+                scope.spawn(|| held_sounds(case, pieces));
+            }
+        }
+    });
+}
+
+fn held_sounds(case: &Case, pieces: &[Piece]) {
+    for &piece in pieces {
+        let model = Model::new(piece, case.rate, &case.ride, case.frames);
+        let sound = case.perfect(piece, OTHER);
+        let why = |found| format!("{piece:?} at {}%: {found:?}", case.percent);
+
+        let clean = model.compare(&sound);
+        assert!(clean.moves < 0.3 && clean.added < -100.0 && clean.rough < -100.0, "{}", why(clean));
+
+        // 2 dB from the quietest to the loudest moment, 4 times a second. The window hides a bit of it.
+        let slow = model.compare(&moving(&sound, |t| 10.0_f64.powf((TAU * 4.0 * t).sin() / 20.0), case.rate));
+        // The pad beats by itself, so only a larger move can be told from its own.
+        assert!(piece == Piece::Pad || (slow.moves > 1.3 && slow.moves < 2.2), "{}", why(slow));
+        let steady = !matches!(piece, Piece::Pad | Piece::BassUnderKick);
+        assert!(!steady || (slow.moves_hz - 4.0).abs() < 0.5, "{}", why(slow));
+        assert!(slow.rough < -45.0, "{}", why(slow));
+
+        // The level goes up and down by a tenth each way, 187.5 times a second, as a machine with grains of 256 frames
+        // may do: two notes at -26 dB beside each note, and a roughness of -20 dB. Notes that are far from each other or
+        // that beat fast by themselves give a bit more or less.
+        let fast = model.compare(&moving(&sound, |t| 1.0 + 0.1 * (TAU * 187.5 * t).sin(), case.rate));
+        assert!(fast.added > -31.0 && fast.added < -22.0, "{}", why(fast));
+        assert!(fast.rough > -30.0 && fast.rough < -12.0, "{}", why(fast));
+
+        // Plain windows put wrong notes beside the right ones. Where only one wrong note is left in the place of each
+        // right one, the sound is out of tune and not rough.
+        let windows = model.compare(&case.windows(piece));
+        assert!(windows.added > -20.0, "{}", why(windows));
+        let one_wrong_note = piece == Piece::TwoNotes || (piece == Piece::Pad && case.percent > 10.0);
+        assert!(one_wrong_note || windows.rough > -40.0, "{}", why(windows));
+    }
+}
+
+/// The question that decides between machines that turn the phases and machines that don't: what is heard before a kick?
+#[test]
+fn a_sound_before_a_kick_is_found_at_its_distance() {
+    for case in Case::all(2.0) {
+        let sound = case.perfect(Piece::Kicks, OTHER);
+        let model = case.perfect(Piece::Kicks, Taste::default());
+        let power = |part: &[Frame]| part.iter().flatten().map(|side| f64::from(*side).powi(2)).sum::<f64>();
+        for (which, early) in [3.0, 12.0, 30.0].into_iter().enumerate() {
+            let mut sound = sound.clone();
+            let mut wanted = Vec::new();
+            for kick in case.at() {
+                let kick = kick.round() as usize;
+                let whole = power(&model[kick..kick + case.ms(40.0)]);
+                // A piece of 2 ms of a low note around that moment.
+                let from = kick - case.ms(early + 1.0);
+                for (n, frame) in sound[from..from + case.ms(2.0)].iter_mut().enumerate() {
+                    *frame = [0.02 * (TAU * 200.0 * n as f64 / f64::from(case.rate)).cos() as f32; 2];
+                }
+                wanted.push(10.0 * (power(&sound[from..from + case.ms(2.0)]) / whole).log10());
+            }
+            for (hit, wanted) in case.hits(&sound, Piece::Kicks).iter().zip(wanted) {
+                for (i, found) in hit.early.into_iter().enumerate() {
+                    let right = if i == which { (found - wanted).abs() < 0.5 } else { found < -100.0 };
+                    assert!(right, "{early} ms before, {wanted} dB: {hit:?}");
+                }
+            }
         }
     }
 }
 
+/// Grains with unrelated phases get quieter: four overlapping windows add up to 1 when they fit, and only their squares
+/// add up when they don't. The measure must give the number that this theory gives.
 #[test]
-fn a_buzz_on_a_held_sound_is_measured_even_when_its_level_is_steady() {
-    let case = Case::new(48_000, 4.0, 3.0);
-    let sound = case.perfect(Piece::Chord, OTHER);
-    // The level goes up and down by 6% each way, 187 times a second: two notes at -30.5 dB beside each note.
-    let buzz = |n: usize| 1.0 + 0.06 * (TAU * 187.5 * n as f64 / 48_000.0).sin() as f32;
-    let buzzing: Vec<Frame> = sound.iter().enumerate().map(|(n, f)| f.map(|side| side * buzz(n))).collect();
-    let found = added(&buzzing, 48_000);
-    assert!((found + 27.4).abs() < 1.5, "{found}");
+fn grains_that_do_not_fit_are_quieter_by_the_right_amount() {
+    let squares: f64 = (0..4).map(|i| (0.25 - 0.25 * (TAU * (f64::from(i) + 0.5) / 4.0).cos()).powi(2)).sum();
+    let sum: f64 = (0..4).map(|i| 0.25 - 0.25 * (TAU * (f64::from(i) + 0.5) / 4.0).cos()).sum();
+    let wanted = 10.0 * (squares / sum.powi(2)).log10();
+    assert!((wanted + 4.26).abs() < 0.01);
+    for case in Case::all(3.0).filter(|case| case.percent.abs() > 5.0) {
+        let found = louder(&case.windows(Piece::Noise), &case.part(Piece::Noise));
+        assert!((found - wanted).abs() < 0.15, "{}%: {found} and {wanted}", case.percent);
+    }
 }
 
 #[test]
@@ -232,6 +312,15 @@ fn levels_are_measured_to_a_hundredth_of_a_db() {
             assert!((louder(&quiet, &part) + 0.5).abs() < 0.01);
             assert!((louder_band(&quiet, &part, case.rate) + 0.5).abs() < 0.01);
         }
+        // The two perfect ways to play a mix differ by less than what the ear notices.
+        let part = case.part(Piece::NoisyMix);
+        let now = case.perfect(Piece::NoisyMix, OTHER);
+        let whole = loudness(&now, case.rate) - loudness(&part, case.rate);
+        let highs = louder_highs(&now, &part, case.rate);
+        assert!(whole.abs() < 0.2 && highs.abs() < 0.2, "{}%: {whole} and {highs}", case.percent);
+        let quiet = louder_by(&part, -0.5);
+        assert!((loudness(&quiet, case.rate) - loudness(&part, case.rate) + 0.5).abs() < 0.01);
+        assert!((louder_highs(&quiet, &part, case.rate) + 0.5).abs() < 0.01);
         // One dull band: the whole level hardly moves, and the worst band shows it.
         let part = case.part(Piece::Noise);
         let mut last = [0.0_f32; 2];
@@ -311,7 +400,9 @@ fn plain_windows_are_good_at_normal_speed_only() {
         let bad = distance(&case.windows(Piece::Mix), &case.perfect(Piece::Mix, Taste::default()), rate);
         assert!(bad > clean + 1.5, "{percent}%: {bad} and {clean}");
         assert!(louder(&case.windows(Piece::Noise), &case.part(Piece::Noise)) < -1.0, "{percent}%");
-        assert!(added(&case.windows(Piece::Chord), rate) > -20.0, "{percent}%");
+        let model = Model::new(Piece::Chord, rate, &case.ride, case.frames);
+        let gurgle = model.compare(&case.windows(Piece::Chord));
+        assert!(gurgle.added > -20.0 && gurgle.rough > -25.0, "{percent}%: {gurgle:?}");
         let note = case.windows(Piece::Note(987.8));
         let tuned = pitch(&note, rate).is_some_and(|hz| cents(hz, 987.8).abs() < 1.0);
         assert!(!tuned || noise(&note, rate).is_none_or(|db| db > -30.0), "{percent}%");

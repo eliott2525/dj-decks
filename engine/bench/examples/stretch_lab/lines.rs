@@ -23,12 +23,14 @@ pub struct Line {
     pub same: f64,
     /// More than this misses what we asked for. It gets a `!` in the table.
     pub target: f64,
+    /// How much it counts in its group.
+    pub counts: f64,
     /// The number can be above or below 0, and 0 is best. If not, lower is better.
     pub around_zero: bool,
 }
 
 const fn line(name: &'static str, group: usize, unit: &'static str, fine: f64, bad: f64, same: f64) -> Line {
-    Line { name, group, unit, fine, bad, same, target: f64::INFINITY, around_zero: false }
+    Line { name, group, unit, fine, bad, same, target: f64::INFINITY, counts: 1.0, around_zero: false }
 }
 
 const fn off(name: &'static str, group: usize, unit: &'static str, fine: f64, bad: f64, same: f64) -> Line {
@@ -38,6 +40,10 @@ const fn off(name: &'static str, group: usize, unit: &'static str, fine: f64, ba
 impl Line {
     const fn target(self, target: f64) -> Self {
         Self { target, ..self }
+    }
+
+    const fn counts(self, counts: f64) -> Self {
+        Self { counts, ..self }
     }
 
     /// The number that is compared: lower is better.
@@ -61,7 +67,10 @@ pub const LINES: &[Line] = &[
     off("kick: click lands", 0, "ms", 0.3, 5.0, 0.1).target(1.0),
     off("kick: body lands", 0, "ms", 0.5, 8.0, 0.2).target(1.0),
     line("kick: click rises slower by", 0, "ms", 0.2, 4.0, 0.1),
-    line("kick: sound just before it", 0, "dB", -50.0, -15.0, 2.0),
+    // The ear forgives what comes a few ms before a loud sound, and less and less of what comes earlier.
+    line("kick: heard 1 to 5 ms before it", 0, "dB", -25.0, -5.0, 2.0).counts(0.7),
+    line("kick: heard 5 to 20 ms before it", 0, "dB", -40.0, -15.0, 2.0).counts(0.7),
+    line("kick: heard 20 to 40 ms before it", 0, "dB", -55.0, -25.0, 2.0).counts(0.7),
     off("kick: first 5 ms louder by", 0, "dB", 0.5, 6.0, 0.2),
     off("kick: first 80 ms louder by", 0, "dB", 0.8, 4.0, 0.2),
     line("kick: loudest click elsewhere", 0, "dB", -40.0, -10.0, 2.0),
@@ -85,8 +94,10 @@ pub const LINES: &[Line] = &[
     off("after minutes: click lands", 0, "ms", 0.3, 5.0, 0.1).target(1.0),
     off("pure note: out of tune by", 1, "cents", 1.0, 20.0, 0.2).target(1.0),
     line("pure note: added", 1, "dB", -70.0, -25.0, 2.0),
-    line("held sounds: level moves by", 1, "dB", 0.3, 4.0, 0.1),
-    line("held sounds: added", 1, "dB", -60.0, -20.0, 2.0),
+    // A machine can have a special way for a pure note, so these count more.
+    line("held sounds: level moves by", 1, "dB", 0.4, 4.0, 0.1).counts(3.0),
+    line("held sounds: added between notes", 1, "dB", -60.0, -20.0, 2.0).counts(3.0),
+    line("held sounds: roughness", 1, "dB", -40.0, -15.0, 2.0).counts(3.0),
     line("full mix: distance to perfect", 1, "dB", 0.5, 5.0, 0.3),
     line("voice alone: distance to perfect", 1, "dB", 0.5, 5.0, 0.3),
     line("tempo moves: clicks", 1, "dB", -80.0, -40.0, 2.0).target(-80.0),
@@ -99,6 +110,9 @@ pub const LINES: &[Line] = &[
     off("pure note: louder by", 3, "dB", 0.1, 3.0, 0.05).target(0.1),
     off("noise: louder by", 3, "dB", 0.1, 3.0, 0.05).target(0.1),
     off("noise: worst band louder by", 3, "dB", 0.5, 4.0, 0.1),
+    // Drums that keep their length change these two by up to 0.2 dB, and nobody hears that.
+    off("full mix: louder by", 3, "dB", 0.25, 3.0, 0.1),
+    off("full mix: highs louder by", 3, "dB", 0.25, 3.0, 0.1),
     line("0%: what differs from the track", 4, "dB", -80.0, -20.0, 2.0),
     line("0%: distance to the track", 4, "dB", 0.1, 3.0, 0.05),
     line("slowest grain, share of a block", 5, "%", 1.0, 12.0, 0.5).target(4.0),

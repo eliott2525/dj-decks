@@ -362,8 +362,24 @@ pub enum Piece {
     Voice,
     /// Kick, bass, chord, hi-hat and voice. The kick pushes the others down (side-chain).
     Mix,
+    /// The same mix with a steady noise over it, as shakers and cymbals give. Its level hardly depends on how long each
+    /// drum is, so it can be compared to a tenth of a dB.
+    NoisyMix,
     /// Low notes only. What appears above 3 kHz was made by the machine.
     Low,
+    /// A bass of 55 Hz with many overtones, and a filter that opens and closes slowly.
+    FilterBass,
+    /// A bass note with a chord over it that is this much quieter, in dB.
+    BassAndChord(f64),
+    /// Two and four notes at once, from different octaves.
+    TwoNotes,
+    FourNotes,
+    /// A note whose pitch trembles.
+    Vibrato,
+    /// A chord where each note is played twice, a little out of tune, so it beats slowly by itself.
+    Pad,
+    /// A held bass under a kick that pushes it down (side-chain).
+    BassUnderKick,
 }
 
 /// Two sounds that differ in a way that nobody hears. Both are perfect, so a measure must accept both.
@@ -373,6 +389,8 @@ pub struct Taste {
     pub whole_drums: bool,
     /// How far each held note is turned, in turns.
     pub turn: f64,
+    /// How far the partials of held notes are turned against each other. The ear hears next to nothing of it.
+    pub apart: f64,
 }
 
 /// One moment of a sound that is being written.
@@ -392,25 +410,101 @@ trait Part {
     fn next(&mut self, now: &Now) -> [f64; 2];
 }
 
-/// A note that never stops: frequency, level, and the turn of left and of right.
-struct Held(Vec<(f64, f64, [f64; 2])>);
+/// One partial of a note that never stops.
+struct Partial {
+    hz: f64,
+    level: f64,
+    /// The turn of left and of right, as a cosine and a sine.
+    sides: [Complex; 2],
+    /// Where its wave is now. It is turned a bit further for each frame, because calculating it each time is slow.
+    wave: Option<(Complex, Complex)>,
+}
+
+/// What happens to held notes over time.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Steady,
+    /// A filter that opens and closes once in 4 seconds.
+    Filter,
+    /// The pitch trembles 5.5 times a second, by 35 hundredths of a semitone.
+    Vibrato,
+    /// The kick pushes them down.
+    Ducked,
+}
+
+/// Notes that never stop.
+struct Held {
+    partials: Vec<Partial>,
+    shape: Shape,
+}
+
+/// A wave after this many turns.
+fn turn(turns: f64) -> Complex {
+    Complex::new((TAU * turns).cos(), (TAU * turns).sin())
+}
+
+impl Held {
+    fn new(partials: impl IntoIterator<Item = (f64, f64, [f64; 2])>, shape: Shape) -> Self {
+        let partial =
+            |(hz, level, turns): (f64, f64, [f64; 2])| Partial { hz, level, sides: turns.map(turn), wave: None };
+        Self { partials: partials.into_iter().map(partial).collect(), shape }
+    }
+}
 
 impl Part for Held {
     fn next(&mut self, now: &Now) -> [f64; 2] {
+        let all = if self.shape == Shape::Ducked { 1.0 - 0.9 * pushed(now.track) } else { 1.0 };
+        let (mut open, mut faster) = (1.0, 1.0);
+        match self.shape {
+            Shape::Filter => open = 300.0 * 4.0_f64.powf(0.5 - 0.5 * (TAU * 0.25 * now.track).cos()),
+            Shape::Vibrato => faster = 2.0_f64.powf(35.0 / 1200.0 * (TAU * 5.5 * now.track).sin()),
+            _ => {}
+        }
         let mut sum = [0.0; 2];
-        for &(hz, level, turns) in &self.0 {
-            for (sum, turn) in sum.iter_mut().zip(turns) {
-                *sum += level * (TAU * (hz * now.sound + turn + now.taste.turn)).sin();
+        for (i, partial) in self.partials.iter_mut().enumerate() {
+            let hz = partial.hz;
+            let (wave, step) = partial.wave.get_or_insert_with(|| {
+                // Numbers that don't fit together, so no two partials are turned alike.
+                let own = now.taste.turn + now.taste.apart * (0.618 * (i + 1) as f64).fract();
+                (turn(hz * now.sound + own), turn(hz * now.step))
+            });
+            let volume = match self.shape {
+                Shape::Filter => all * partial.level / (1.0 + (hz / open).powi(4)).sqrt(),
+                _ => all * partial.level,
+            };
+            for (sum, side) in sum.iter_mut().zip(partial.sides) {
+                *sum += volume * wave.mul(side).im;
             }
+            let step = if self.shape == Shape::Vibrato { turn(hz * now.step * faster) } else { *step };
+            *wave = wave.mul(step);
         }
         sum
     }
 }
 
+/// How far the kick pushes the others down at this moment of the track: 0 not at all, 1 as far as it can.
+fn pushed(track: f64) -> f64 {
+    let since_kick = (track - FIRST).rem_euclid(BEAT);
+    smooth(since_kick / 0.003) * (1.0 - smooth(since_kick / 0.25))
+}
+
 fn held(common: f64, partials: &[(f64, f64)], level: f64) -> Box<dyn Part> {
     // Different turns, so the peaks don't add up, and left and right differ.
     let turns = |i: usize| [0.13 + 0.381 * i as f64, 0.31 + 0.217 * i as f64];
-    Box::new(Held(partials.iter().enumerate().map(|(i, &(n, a))| (n * common, a * level, turns(i))).collect()))
+    let partials = partials.iter().enumerate().map(|(i, &(n, a))| (n * common, a * level, turns(i)));
+    Box::new(Held::new(partials, Shape::Steady))
+}
+
+/// Notes with their overtones, each a bit different in level: what lies between a pure note and music.
+fn shaped(notes: &[(f64, f64)], overtones: &[f64], shape: Shape) -> Box<dyn Part> {
+    let all = notes.iter().flat_map(|&(hz, level)| {
+        overtones.iter().enumerate().map(move |(i, overtone)| (hz * (i + 1) as f64, level * overtone))
+    });
+    let turned = |(i, (hz, level)): (usize, (f64, f64))| {
+        let start = 0.13 + 0.381 * i as f64;
+        (hz, level, [start, start + 0.08])
+    };
+    Box::new(Held::new(all.enumerate().map(turned), shape))
 }
 
 const BASS: [(f64, f64); 8] =
@@ -541,10 +635,10 @@ impl Part for Notes {
         if self.clock.count < 0 || t >= self.length {
             return [0.0; 2];
         }
-        let since_kick = (now.track - FIRST).rem_euclid(BEAT);
-        let pushed = smooth(since_kick / 0.003) * (1.0 - smooth(since_kick / 0.25));
-        let volume =
-            self.level * smooth(t / self.edge) * smooth((self.length - t) / self.edge) * (1.0 - self.duck * pushed);
+        let volume = self.level
+            * smooth(t / self.edge)
+            * smooth((self.length - t) / self.edge)
+            * (1.0 - self.duck * pushed(now.track));
         let mut sum = [0.0; 2];
         for hz in &self.hz[self.clock.count as usize % self.hz.len()] {
             for (i, overtone) in self.overtones.iter().enumerate() {
@@ -644,7 +738,7 @@ impl Piece {
             Self::KicksInMusic => {
                 vec![Kicks::boxed(0.6), held(COMMON_HZ, &BASS, 0.12), held(COMMON_HZ, &CHORD[..7], 0.04)]
             }
-            Self::Note(hz) => vec![Box::new(Held(vec![(hz, 0.5, [0.0, -0.25])]))],
+            Self::Note(hz) => vec![Box::new(Held::new([(hz, 0.5, [0.0, -0.25])], Shape::Steady))],
             Self::Bass => vec![held(COMMON_HZ, &BASS, 0.3)],
             Self::Fifth => vec![held(COMMON_HZ, &FIFTH, 0.3)],
             Self::Chord => vec![held(COMMON_HZ, &CHORD, 0.15)],
@@ -656,7 +750,7 @@ impl Piece {
                     let start = 0.37 * i as f64;
                     (hz, 0.1, [start, start + turn])
                 });
-                vec![Box::new(Held(notes.collect())), hiss(0.6, 0.25, true)]
+                vec![Box::new(Held::new(notes, Shape::Steady)), hiss(0.6, 0.25, true)]
             }
             Self::Voice => vec![voice(0.25, 0.0)],
             Self::Mix => vec![
@@ -695,6 +789,36 @@ impl Piece {
                 let left = notes.iter().map(|&(hz, _)| (hz, [0.24, 0.0]));
                 let right = notes.iter().map(|&(_, hz)| (hz, [0.0, 0.24]));
                 vec![Box::new(Sides(left.chain(right).collect()))]
+            }
+            Self::NoisyMix => {
+                let mut parts = Self::Mix.parts();
+                parts.push(hiss(0.3, 0.04, true));
+                parts
+            }
+            Self::FilterBass => {
+                let saw: Vec<f64> = (1..=24).map(|i| 1.0 / f64::from(i)).collect();
+                vec![shaped(&[(55.0, 0.3)], &saw, Shape::Filter)]
+            }
+            Self::BassAndChord(quieter) => {
+                let level = 0.4 * 10.0_f64.powf(quieter / 20.0);
+                vec![
+                    shaped(&[(55.0, 0.4)], &[1.0, 0.1], Shape::Steady),
+                    shaped(&[(220.0, level), (330.0, level), (440.0, level)], &[1.0], Shape::Steady),
+                ]
+            }
+            Self::TwoNotes => vec![shaped(&[(61.7, 0.3), (523.3, 0.15)], &[1.0], Shape::Steady)],
+            Self::FourNotes => {
+                let notes = [(46.2, 0.25), (185.0, 0.12), (622.3, 0.1), (2093.0, 0.05)];
+                vec![shaped(&notes, &[1.0], Shape::Steady)]
+            }
+            Self::Vibrato => vec![shaped(&[(220.0, 0.3)], &[1.0, 0.5, 0.3, 0.2, 0.1], Shape::Vibrato)],
+            Self::Pad => {
+                // They beat 2, 2.5 and 3 times a second.
+                let voices = [(330.0, 0.1), (332.0, 0.06), (495.0, 0.1), (497.5, 0.06), (742.5, 0.1), (745.5, 0.06)];
+                vec![shaped(&voices, &[1.0], Shape::Steady)]
+            }
+            Self::BassUnderKick => {
+                vec![Kicks::boxed(0.6), shaped(&[(55.0, 0.25)], &[1.0, 0.5, 0.3, 0.2, 0.1], Shape::Ducked)]
             }
         }
     }
@@ -840,8 +964,10 @@ pub struct Hit {
     pub body_late: f64,
     /// How much longer its click takes to rise.
     pub rise: f64,
-    /// The energy in the 40 ms before it, against the kick. The original has none: below -100.
+    /// The energy from 1 to 40 ms before it, against the kick. The original has none: below -100.
     pub before: f64,
+    /// The same in the pieces of [`Hit::EARLY_MS`]. The closer to the kick, the more the ear forgives.
+    pub early: [f64; 3],
     /// How much louder its first 5 ms are.
     pub attack: f64,
     /// How much louder its first 80 ms are.
@@ -856,6 +982,8 @@ impl Hit {
     /// A kick is missing when less than this is left of it, or of its click.
     pub const GONE: f64 = -12.0;
     pub const CLICK_GONE: f64 = -30.0;
+    /// From and to how long before the kick, in ms.
+    pub const EARLY_MS: [(f64, f64); 3] = [(1.0, 5.0), (5.0, 20.0), (20.0, 40.0)];
 
     pub fn missing(&self) -> bool {
         self.late.is_nan()
@@ -956,6 +1084,7 @@ pub fn hits(sound: &[Frame], wanted: &[Frame], rate: u32, at: &[f64], alone: boo
                 body_late: f64::NAN,
                 rise: f64::NAN,
                 before: -140.0,
+                early: [-140.0; 3],
                 attack: f64::NAN,
                 level: f64::NAN,
                 echo: -140.0,
@@ -972,7 +1101,8 @@ pub fn hits(sound: &[Frame], wanted: &[Frame], rate: u32, at: &[f64], alone: boo
             let loud = |frames: f64| {
                 db(whole.energy(start, start + frames) / whole_wanted.energy(kick, kick + frames).max(1e-30))
             };
-            let before = whole.energy(start - 40.0 * ms, start - ms) / whole_wanted.energy(kick, kick + 40.0 * ms);
+            let first = whole_wanted.energy(kick, kick + 40.0 * ms);
+            let before = |to: f64, from: f64| db(whole.energy(start - from * ms, start - to * ms) / first);
             let body_late = if alone {
                 let moment = |line: &Line| line.attack(kick, 30.0 * ms).map(|(half, ..)| half);
                 moment(&body).zip(moment(&body_wanted)).map_or(f64::NAN, |(now, wanted)| (now - wanted) / ms)
@@ -1006,22 +1136,14 @@ pub fn hits(sound: &[Frame], wanted: &[Frame], rate: u32, at: &[f64], alone: boo
                 late: late / ms,
                 body_late,
                 rise: (rise_now - rise) / ms,
-                before: db(before),
+                before: before(1.0, 40.0),
+                early: Hit::EARLY_MS.map(|(to, from)| before(to, from)),
                 attack: loud(5.0 * ms),
                 level: if alone { loud(80.0 * ms) } else { 0.0 },
                 echo: db((echo / peak_now).powi(2)),
             })
         })
         .collect()
-}
-
-/// How much the level of a held sound moves.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Wobble {
-    /// From the quietest to the loudest moment, in dB, in the critical band where it moves most.
-    pub db: f64,
-    /// How fast it goes up and down there, in times a second.
-    pub hz: f64,
 }
 
 /// The power of `line` over a smooth window of four periods of [`COMMON_HZ`], every `every` numbers. Every partial of
@@ -1037,46 +1159,269 @@ fn steady_level(power: &[f64], per_second: f64, every: usize) -> Vec<f64> {
         .collect()
 }
 
-/// Listens to [`Piece::Bass`], [`Piece::Fifth`], [`Piece::Chord`] or a note that is a multiple of [`COMMON_HZ`].
-/// Bands more than 25 dB below the loudest one don't count: the others hide them.
-pub fn wobble(sound: &[Frame], rate: u32) -> Wobble {
-    let spectrum = Spectrum::new(sound, rate);
-    let mut levels = Vec::new();
-    for i in 0..BANDS {
-        let (sides, step) = spectrum.critical(i, 64);
-        let per_second = f64::from(rate) / step as f64;
-        let every = (per_second / 200.0) as usize;
-        for side in &sides {
-            let power: Vec<f64> = side.iter().map(|v| v.norm_sq()).collect();
-            // The sound is cut at both ends, and a band hears that cut for a moment.
-            let cut = (0.1 * per_second) as usize;
-            let level = steady_level(&power[cut..power.len() - cut], per_second, every);
-            let mean = level.iter().sum::<f64>() / level.len() as f64;
-            levels.push((mean, level, per_second / every as f64));
-        }
-    }
-    let loudest = levels.iter().map(|(mean, ..)| *mean).fold(0.0, f64::max);
-    let mut worst = Wobble { db: 0.0, hz: 0.0 };
-    for (mean, level, per_second) in levels {
-        if mean < loudest * 10.0_f64.powf(-2.5) {
-            continue;
-        }
-        let level: Vec<f64> = level.into_iter().map(db).collect();
-        let range = level.iter().copied().fold(f64::MIN, f64::max) - level.iter().copied().fold(f64::MAX, f64::min);
-        if range > worst.db {
-            let middle = level.iter().sum::<f64>() / level.len() as f64;
-            let size = level.iter().map(|l| (l - middle).powi(2)).sum::<f64>();
-            let change = level.windows(2).map(|w| ((w[1] - w[0]) * per_second).powi(2)).sum::<f64>();
-            worst = Wobble { db: range, hz: (change / size.max(1e-30)).sqrt() / TAU };
-        }
-    }
-    worst
+/// How a held sound came out, against the same sound calculated directly. Levels are in dB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Steadiness {
+    /// How far the level moves that shouldn't, from the quietest to the loudest moment, in the critical band where it
+    /// moves most.
+    pub moves: f64,
+    /// How fast it goes up and down there, in times a second.
+    pub moves_hz: f64,
+    /// Everything between the notes, against the sound.
+    pub added: f64,
+    /// How rough it is, in the band where it is roughest: the depth of fast ups and downs that the sound itself doesn't
+    /// have. A level that moves by a tenth of itself gives -20.
+    pub rough: f64,
 }
 
-/// What was added to a held sound, in dB against it: everything further than 4 Hz from its partials, which are all
-/// multiples of [`COMMON_HZ`]. A buzz, a gurgle and wrong notes count. A level that moves slowly doesn't: see [`wobble`].
-pub fn added(sound: &[Frame], rate: u32) -> f64 {
-    // A smooth window over the whole sound, so its two ends add nothing. With 2 s of sound, a partial is 2 Hz wide.
+/// What a held sound must be like, so that machines can be compared with it. It is made once and used for all of them.
+///
+/// Two sounds whose partials are turned against each other are the same for the ear, so nothing here compares waves. It
+/// only takes from `sound` what no perfect sound has.
+pub struct Model {
+    rate: u32,
+    /// For each critical band and moment: the power, and how much is hidden by the other bands.
+    levels: Vec<Vec<(f64, f64)>>,
+    /// Whether the level of a moment counts, for a sound with kicks.
+    clean: Vec<bool>,
+    /// The sound beats by itself, and a perfect key lock may move its beats. So only how loud and how quiet it gets is
+    /// compared, and not when.
+    beats: bool,
+    /// How far the level moves between two perfect sounds, because their beats lie elsewhere.
+    own_moves: f64,
+    /// The most power that each 1 Hz may have.
+    lines: Vec<f64>,
+    /// For each wide band: the mean square of its power, and the most that each 0.5 Hz of its ups and downs may have.
+    rough: Vec<(f64, Vec<f64>)>,
+    /// How much each frame counts for roughness: nothing while a kick sounds.
+    gate: Vec<f64>,
+}
+
+/// Wide bands for roughness, in Hz. A critical band of low notes is too narrow to hold a fast up and down, so these are
+/// wider there.
+const WIDE: [(f64, f64); 5] = [(20.0, 450.0), (450.0, 1000.0), (1000.0, 2000.0), (2000.0, 4000.0), (4000.0, 9000.0)];
+/// How many ups and downs a second are heard as roughness. Below that, it is a level that moves.
+const ROUGH_HZ: (f64, f64) = (15.0, 300.0);
+/// Four times the power of what a perfect sound has near a frequency still passes, because two partials that are turned
+/// differently can add up to more.
+const PLAY: f64 = 4.0;
+
+impl Model {
+    pub fn new(piece: Piece, rate: u32, ride: &Ride, frames: usize) -> Self {
+        let tastes = [
+            Taste::default(),
+            Taste { whole_drums: true, turn: 0.31, apart: 1.0 },
+            Taste { whole_drums: false, turn: 0.77, apart: 2.7 },
+        ];
+        let sounds = tastes.map(|taste| piece.direct(rate, ride, frames, None, taste));
+        let kicks = piece == Piece::BassUnderKick;
+        // The kick lasts 0.2 s, and up to 0.235 s in the track when it gets longer or shorter. After that the bass is
+        // alone until the next kick.
+        let (from, to) = (0.235, BEAT - 0.010);
+        let since_kick = |n: i64| (ride.place(n) / f64::from(rate) - FIRST).rem_euclid(BEAT);
+        let gate =
+            (0..frames as i64)
+                .map(|n| {
+                    if kicks {
+                        smooth((since_kick(n) - from) / 0.03) * smooth((to - since_kick(n)) / 0.03)
+                    } else {
+                        1.0
+                    }
+                })
+                .collect();
+        let mut model = Self {
+            rate,
+            levels: Vec::new(),
+            clean: Vec::new(),
+            beats: piece == Piece::Pad,
+            own_moves: 0.0,
+            lines: Vec::new(),
+            rough: Vec::new(),
+            gate,
+        };
+        let half = 2.0 / COMMON_HZ;
+        let powers = model.levels(&Spectrum::new(&sounds[0], rate));
+        model.clean = (0..powers[0].len())
+            .map(|i| {
+                let middle = ((0.1 + i as f64 / 200.0 + half) * f64::from(rate)) as i64;
+                let edge = (half * f64::from(rate)) as i64;
+                !kicks
+                    || (since_kick(middle - edge) > from
+                        && since_kick(middle + edge) < to
+                        && since_kick(middle - edge) < since_kick(middle + edge))
+            })
+            .collect();
+        model.levels = hidden(powers);
+        if model.beats {
+            let others = sounds[1..].iter().map(|sound| model.moves(&model.levels(&Spectrum::new(sound, rate))).0);
+            model.own_moves = others.fold(0.0, f64::max);
+        }
+        for sound in &sounds {
+            let near = |now: Vec<f64>, reach: usize| -> Vec<f64> {
+                (0..now.len())
+                    .map(|i| {
+                        now[i.saturating_sub(reach)..(i + reach + 1).min(now.len())].iter().copied().fold(0.0, f64::max)
+                    })
+                    .collect()
+            };
+            let most = |old: &mut Vec<f64>, now: Vec<f64>| {
+                old.resize(now.len(), 0.0);
+                old.iter_mut().zip(now).for_each(|(old, now)| *old = old.max(now));
+            };
+            let cells = |bins: &[f64], per: f64| -> Vec<f64> {
+                let mut cells = vec![0.0_f64; (bins.len() as f64 * per) as usize + 1];
+                bins.iter()
+                    .enumerate()
+                    .for_each(|(k, v)| cells[(k as f64 * per) as usize] = v.max(cells[(k as f64 * per) as usize]));
+                cells
+            };
+            let (bins, bin) = spectrum_lines(sound, rate);
+            most(&mut model.lines, near(cells(&bins, bin), 4));
+            let spectrum = Spectrum::new(sound, rate);
+            for (i, band) in WIDE.into_iter().enumerate() {
+                let (power, bins, bin) = model.ups_and_downs(&spectrum, band);
+                if model.rough.len() == i {
+                    model.rough.push((power, Vec::new()));
+                }
+                most(&mut model.rough[i].1, near(cells(&bins, 2.0 * bin), 9));
+            }
+        }
+        model
+    }
+
+    /// The power of each critical band, 200 times a second.
+    fn levels(&self, spectrum: &Spectrum) -> Vec<Vec<f64>> {
+        let count = ((spectrum.frames as f64 / spectrum.rate - 0.25 - 4.0 / COMMON_HZ) * 200.0) as usize;
+        (0..BANDS)
+            .map(|i| {
+                let (sides, step) = spectrum.critical(i, 64);
+                let per_second = f64::from(self.rate) / step as f64;
+                let power: Vec<f64> = sides[0].iter().zip(&sides[1]).map(|(l, r)| l.norm_sq() + r.norm_sq()).collect();
+                // The sound is cut at both ends, and a band hears that cut for a moment.
+                let cut = (0.1 * per_second) as usize;
+                let size = (4.0 / COMMON_HZ * per_second) as usize + 1;
+
+                // Moments that don't depend on the band, so that bands can be compared.
+                (0..count)
+                    .map(|n| {
+                        let first = cut + (n as f64 / 200.0 * per_second).round() as usize;
+                        steady_level(&power[first..first + size], per_second, 1)[0]
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The mean square of the power of a wide band, and the spectrum of its ups and downs, with the Hz between two numbers.
+    /// The sum of that spectrum is the square of the depth, times that mean square.
+    fn ups_and_downs(&self, spectrum: &Spectrum, (low, high): (f64, f64)) -> (f64, Vec<f64>, f64) {
+        let weight = |hz: f64| smooth((hz - 0.85 * low) / (0.3 * low)) * smooth((1.15 * high - hz) / (0.3 * high));
+        let (sides, step) = spectrum.band(0.85 * low, 1.15 * high, 16, weight);
+        let count = sides[0].len();
+        let size = count.next_power_of_two();
+        let window = |i: usize| (0.5 - 0.5 * (TAU * (i as f64 + 0.5) / count as f64).cos()) * self.gate[i * step];
+        let (mut sum, mut weights, mut squares, mut power) = (0.0, 0.0, 0.0, 0.0);
+        let mut ups = vec![Complex::default(); size];
+        for (i, up) in ups.iter_mut().take(count).enumerate() {
+            up.re = window(i) * (sides[0][i].norm_sq() + sides[1][i].norm_sq());
+            sum += up.re;
+            weights += window(i);
+            squares += window(i).powi(2);
+            power += up.re.powi(2);
+        }
+        let mean = sum / weights;
+        for (i, up) in ups.iter_mut().take(count).enumerate() {
+            up.re -= window(i) * mean;
+        }
+        fft_in_place(&mut ups, false);
+        let bin = f64::from(self.rate) / step as f64 / size as f64;
+        // A level that moves by the part `m` of itself moves its power by `2 m`. The mean square of that is `2 m²`, and
+        // half of it lies in the bins above 0.
+        let scale = 1.0 / (squares * size as f64);
+        let last = ((ROUGH_HZ.1 / bin) as usize).min(size / 2);
+        (power / squares, ups[..last].iter().map(|v| scale * v.norm_sq()).collect(), bin)
+    }
+
+    pub fn compare(&self, sound: &[Frame]) -> Steadiness {
+        let spectrum = Spectrum::new(sound, self.rate);
+        let (moves, moves_hz) = self.moves(&self.levels(&spectrum));
+        let (bins, bin) = spectrum_lines(sound, self.rate);
+        let over = |bins: &[f64], per: f64, most: &[f64], from: usize| -> f64 {
+            let limit = |k: usize| most.get((k as f64 * per) as usize).copied().unwrap_or(0.0);
+            bins.iter().enumerate().skip(from).map(|(k, power)| (power - PLAY * limit(k)).max(0.0)).sum()
+        };
+        let added = db(over(&bins, bin, &self.lines, 0) / bins.iter().sum::<f64>().max(1e-30));
+
+        let all: f64 = self.rough.iter().map(|(square, _)| square.sqrt()).sum();
+        let rough = WIDE.into_iter().zip(&self.rough).filter(|(_, (square, _))| square.sqrt() > 1e-5 * all).map(
+            |(band, (square, most))| {
+                let (_, bins, bin) = self.ups_and_downs(&spectrum, band);
+                // Against the power that belongs there, with a floor of 45 dB below the whole sound.
+                let belongs = (square.sqrt() + 3e-5 * all).powi(2);
+                db(over(&bins, 2.0 * bin, most, (ROUGH_HZ.0 / bin) as usize) / belongs)
+            },
+        );
+        Steadiness { moves, moves_hz, added, rough: rough.fold(-140.0, f64::max) }
+    }
+
+    /// How far the level moves that shouldn't, and how often.
+    fn moves(&self, levels: &[Vec<f64>]) -> (f64, f64) {
+        let mut worst = (0.0, 0.0);
+        for (now, wanted) in levels.iter().zip(&self.levels) {
+            let counts = |i: &usize| self.clean[*i] && wanted[*i].0 > wanted[*i].1;
+            let moments: Vec<usize> = (0..now.len().min(wanted.len())).filter(counts).collect();
+            // A band that is hidden most of the time has nothing to say.
+            if moments.len() < 20 {
+                continue;
+            }
+            let level = |power: f64, i: usize| db(power + wanted[i].1);
+            let mut pairs: Vec<(f64, f64)> =
+                moments.iter().map(|&i| (level(now[i], i), level(wanted[i].0, i))).collect();
+            if self.beats {
+                let mut sides: (Vec<f64>, Vec<f64>) = pairs.into_iter().unzip();
+                sides.0.sort_by(f64::total_cmp);
+                sides.1.sort_by(f64::total_cmp);
+                // The deepest dips depend on luck, so the quietest quarter is left out.
+                pairs = sides.0.into_iter().zip(sides.1).skip(moments.len() / 4).collect();
+            }
+            let off: Vec<f64> = pairs.iter().map(|(now, wanted)| now - wanted).collect();
+            let range = off.iter().copied().fold(f64::MIN, f64::max) - off.iter().copied().fold(f64::MAX, f64::min);
+            if range > worst.0 {
+                let middle = off.iter().sum::<f64>() / off.len() as f64;
+                let size = off.iter().map(|l| (l - middle).powi(2)).sum::<f64>();
+                let change = off.windows(2).map(|w| ((w[1] - w[0]) * 200.0).powi(2)).sum::<f64>();
+                worst = (range, (change / size.max(1e-30)).sqrt() / TAU);
+            }
+        }
+        ((worst.0 - self.own_moves).max(0.0), worst.1)
+    }
+}
+
+/// Adds to each power how much of it the other bands hide. A sound hides more above it than below it: it falls by 10 dB
+/// for each band upwards and by 25 dB downwards. 65 dB below the whole sound, everything is hidden.
+fn hidden(powers: Vec<Vec<f64>>) -> Vec<Vec<(f64, f64)>> {
+    let moments = powers[0].len();
+    let all = powers.iter().flatten().sum::<f64>() / moments as f64;
+    let mut out: Vec<Vec<(f64, f64)>> =
+        powers.iter().map(|band| band.iter().map(|power| (*power, 10.0_f64.powf(-6.5) * all)).collect()).collect();
+    for n in 0..moments {
+        let mut up = 0.0;
+        for i in 0..powers.len() {
+            out[i][n].1 += up;
+            up = 0.1 * (up + powers[i][n]);
+        }
+        let mut down = 0.0;
+        for i in (0..powers.len()).rev() {
+            out[i][n].1 += down;
+            down = 10.0_f64.powf(-2.5) * (down + powers[i][n]);
+        }
+    }
+    out
+}
+
+/// The power at each frequency of a held sound, both sides together, and the Hz between two numbers.
+fn spectrum_lines(sound: &[Frame], rate: u32) -> (Vec<f64>, f64) {
+    // A smooth window over the whole sound, so its two ends add nothing. With 4 s of sound, a partial is 1 Hz wide.
     let size = sound.len() as f64;
     let mut faded = sound.to_vec();
     for (i, frame) in faded.iter_mut().enumerate() {
@@ -1085,19 +1430,9 @@ pub fn added(sound: &[Frame], rate: u32) -> f64 {
         *frame = frame.map(|side| (f64::from(side) * weight) as f32);
     }
     let spectrum = Spectrum::new(&faded, rate);
-    let bin = spectrum.rate / spectrum.size as f64;
-    let worst = spectrum.sides.iter().map(|side| {
-        let (mut all, mut wrong) = (0.0, 0.0);
-        for (k, value) in side.iter().enumerate() {
-            let hz = k as f64 * bin;
-            all += value.norm_sq();
-            if (hz - (hz / COMMON_HZ).round() * COMMON_HZ).abs() > 4.0 {
-                wrong += value.norm_sq();
-            }
-        }
-        db(wrong / all)
-    });
-    worst.fold(f64::MIN, f64::max)
+    let [left, right] = &spectrum.sides;
+    let powers = left.iter().zip(right).map(|(l, r)| l.norm_sq() + r.norm_sq()).collect();
+    (powers, spectrum.rate / spectrum.size as f64)
 }
 
 /// The largest difference in level between a held sound and the material at the same place, in dB. For loops, where the
@@ -1131,6 +1466,50 @@ fn power(sound: &[Frame], side: usize) -> f64 {
 pub fn louder(sound: &[Frame], original: &[Frame]) -> f64 {
     let sides = [0, 1].map(|side| db(power(sound, side)) - db(power(original, side)));
     if sides[0].abs() > sides[1].abs() { sides[0] } else { sides[1] }
+}
+
+/// How much louder everything above 3 kHz is. That is where drums and noise are.
+pub fn louder_highs(sound: &[Frame], original: &[Frame], rate: u32) -> f64 {
+    let highs = |sound: &[Frame]| {
+        let spectrum = Spectrum::new(sound, rate);
+        Line::level(&spectrum, [2800.0, 3200.0], [18_000.0, 20_000.0], 1).values.iter().map(|v| v * v).sum::<f64>()
+            / sound.len() as f64
+    };
+    db(highs(sound)) - db(highs(original))
+}
+
+/// How loud a sound is for the ear, in dB (ITU-R BS.1770, without the gate: use it for sounds without long
+/// silences).
+pub fn loudness(sound: &[Frame], rate: u32) -> f64 {
+    let turn = |hz: f64| (PI * hz / f64::from(rate)).tan();
+    // High sounds count a bit more, and very low ones hardly at all. The numbers give the filters of the standard at
+    // 48 kHz, and the same ones at other rates.
+    let (k, q, high) = (turn(1681.974450955533), 0.7071752369554196, 10.0_f64.powf(3.999843853973347 / 20.0));
+    let (middle, under) = (high.powf(0.4996667741545416), 1.0 + k / q + k * k);
+    let shelf = [
+        (high + middle * k / q + k * k) / under,
+        2.0 * (k * k - high) / under,
+        (high - middle * k / q + k * k) / under,
+        2.0 * (k * k - 1.0) / under,
+        (1.0 - k / q + k * k) / under,
+    ];
+    let (k, q) = (turn(38.13547087602444), 0.5003270373238773);
+    let under = 1.0 + k / q + k * k;
+    let low = [1.0, -2.0, 1.0, 2.0 * (k * k - 1.0) / under, (1.0 - k / q + k * k) / under];
+    let mut sum = 0.0;
+    for side in 0..2 {
+        let mut memory = [[0.0; 2]; 2];
+        for frame in sound {
+            let mut x = f64::from(frame[side]);
+            for ([b0, b1, b2, a1, a2], memory) in [shelf, low].into_iter().zip(&mut memory) {
+                let y = b0 * x + memory[0];
+                *memory = [b1 * x - a1 * y + memory[1], b2 * x - a2 * y];
+                x = y;
+            }
+            sum += x * x;
+        }
+    }
+    -0.691 + 10.0 * (sum / sound.len() as f64).max(1e-12).log10()
 }
 
 /// The same for the critical band where they differ most, from 300 Hz up. Below that, a few seconds of noise are too
@@ -1376,8 +1755,11 @@ mod tests {
 
             let chord = |size: usize, linked: bool| by(&mut Vocoder::new(size, linked), Piece::Chord, percent, 2.0).0;
             let (short, long) = (chord(512, true), chord(4096, true));
-            assert!(wobble(&short, RATE).db > 3.0 && wobble(&long, RATE).db < 0.5, "{percent}%");
-            assert!(added(&short, RATE) > added(&long, RATE) + 20.0, "{percent}%");
+            let model = Model::new(Piece::Chord, RATE, &Ride::steady(0.0, percent), short.len());
+            let (gurgles, holds) = (model.compare(&short), model.compare(&long));
+            let why = format!("{percent}%: {gurgles:?} and {holds:?}");
+            assert!(gurgles.moves > 3.0 && holds.moves < 0.5, "{why}");
+            assert!(gurgles.added > holds.added + 20.0 && gurgles.rough > holds.rough + 20.0, "{why}");
 
             let part = Piece::Chord.material(RATE, short.len());
             let (linked, apart) = (hollow(&long, &part, RATE), hollow(&chord(4096, false), &part, RATE));

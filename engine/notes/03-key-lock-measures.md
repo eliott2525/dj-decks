@@ -14,20 +14,24 @@ Every test sound is a formula, so we can write it **directly at the new tempo**:
 |---|---|---|
 | click lands, body lands | The beat is off. The click is above 1 kHz, the body below 300 Hz. Both are the moment of half height, so a turned wave doesn't count as late | [SPEC](../SPEC.md#how-we-measure): 1 ms |
 | click rises slower, first 5 ms louder | A soft kick without punch. This is the known weakness of the phase vocoder, called transient smearing | [1], [2] |
-| sound just before it | A "whoosh" before the kick. The ear hides only the last few ms before a loud sound, and at most about 20 | [3] |
+| heard 1 to 5, 5 to 20, 20 to 40 ms before it | A "whoosh" before the kick (pre-ringing). The ear hides only the last few ms before a loud sound, and at most about 20, so earlier sound counts more | [3] |
 | loudest click elsewhere, missing or heard twice | A flam. This is the known weakness of machines that cut and repeat pieces. "Twice" is a click above -12 dB, from about 6 ms away. Closer ones show as a softer first 5 ms | [1] |
 | out of tune, added to a pure note | A wrong pitch, or a buzz and false notes around the right one | |
-| level moves by | Slow wobble. The ear is most sensitive to about 4 movements a second | [4] |
-| added to held sounds | Everything further than 4 Hz from the notes. Fast movement is heard as roughness, most of all at about 70 a second | [4] |
+| held sounds: level moves by | Slow wobble, in each critical band by itself. The ear is most sensitive to about 4 movements a second | [4] |
+| held sounds: added between notes | Wrong notes and buzz: what lies further than 4 Hz from where a perfect sound has something | |
+| held sounds: roughness | Gurgle: a level that goes up and down 15 to 300 times a second, as a fault that comes back with every grain does. -20 dB is a tenth of the level each way. The ear hears it most at about 70 a second. Left out without key lock: there the notes themselves beat at another speed | [4] |
 | distance to perfect | How different the music sounds: the difference in level in each critical band and each 3 ms, on average. Loud parts count more, and what a louder neighbour hides counts little | [5], idea from [6] |
 | mono sum louder by | A wide sound gets hollow on one speaker, when the two sides are turned differently | [2] |
-| noise, worst band louder by | Hats and breath get dull or thin | |
+| noise and full mix: louder by | Grains with unrelated phases don't add up fully, so noise gets quieter than notes. "Highs" is above 3 kHz, where hats and noise are | |
+| worst band louder by | Hats and breath get dull or thin | |
 | level at the join, clicks at the join | The loop is heard at each lap | SPEC, rule 31 |
 | first kick | What a DJ hears after Cue, with exactly the lead that the machine asks for | |
 | slowest grain | The share of a block of 256, with as many grains as fit in a block. The fastest of 9 runs counts for each grain, then the slowest grain | Our limit is 4%, out of the 10% that SPEC gives to everything |
 
 ## Reading the table
 
+- The first part gives level and pre-ringing at each tempo, and each held sound by itself. A jump between 0% and 0.1% is a machine that treats normal speed in its own way.
+- The held sounds count three times as much as the pure notes, because a machine can have a special way for a pure note. They go from almost pure (a bass with a chord 40 dB below it) to a bass under a kick with side-chain.
 - `to 8%` is what DJs use, and counts three times as much as `16%`.
 - Two numbers that nobody can tell apart are equal. The limits are in `lines.rs`: `fine` is where the ear starts to hear it, `bad` is where anybody does. **Most of these limits are our own judgment.** They change the overall view, and never the numbers.
 - The overall view weighs the groups by importance: kicks 40%, notes and music 25%, left and right 12%, level 10%, normal speed 6%, time and memory 4%, reach and lead 3%. A missed target is listed by name, whatever the total says.

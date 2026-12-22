@@ -3,10 +3,9 @@
 
 use crate::tasks::Tracks;
 use crate::{Player, Way};
-use deck_bench::measure::stretch::{Piece, Ride, play, without_key_lock};
+use deck_bench::measure::stretch::{Piece, Ride, loudness, play, without_key_lock};
 use deck_bench::run::save;
 use deck_core::Frame;
-use std::f64::consts::PI;
 use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,39 +35,6 @@ fn pieces() -> Vec<(String, u32, Vec<Frame>)> {
         pieces.push((format!("track{}", i + 1), track.rate(), part));
     }
     pieces
-}
-
-/// How loud a sound is for the ear, in dB (ITU-R BS.1770, without the gate: the clips have no long silence).
-fn loudness(sound: &[Frame], rate: u32) -> f64 {
-    let turn = |hz: f64| (PI * hz / f64::from(rate)).tan();
-    // High sounds count a bit more, and very low ones hardly at all. The numbers give the filters of the standard at
-    // 48 kHz, and the same ones at other rates.
-    let (k, q, high) = (turn(1681.974450955533), 0.7071752369554196, 10.0_f64.powf(3.999843853973347 / 20.0));
-    let (middle, under) = (high.powf(0.4996667741545416), 1.0 + k / q + k * k);
-    let shelf = [
-        (high + middle * k / q + k * k) / under,
-        2.0 * (k * k - high) / under,
-        (high - middle * k / q + k * k) / under,
-        2.0 * (k * k - 1.0) / under,
-        (1.0 - k / q + k * k) / under,
-    ];
-    let (k, q) = (turn(38.13547087602444), 0.5003270373238773);
-    let under = 1.0 + k / q + k * k;
-    let low = [1.0, -2.0, 1.0, 2.0 * (k * k - 1.0) / under, (1.0 - k / q + k * k) / under];
-    let mut sum = 0.0;
-    for side in 0..2 {
-        let mut memory = [[0.0; 2]; 2];
-        for frame in sound {
-            let mut x = f64::from(frame[side]);
-            for ([b0, b1, b2, a1, a2], memory) in [shelf, low].into_iter().zip(&mut memory) {
-                let y = b0 * x + memory[0];
-                *memory = [b1 * x - a1 * y + memory[1], b2 * x - a2 * y];
-                x = y;
-            }
-            sum += x * x;
-        }
-    }
-    -0.691 + 10.0 * (sum / sound.len() as f64).max(1e-12).log10()
 }
 
 /// Puts a list in an order that nobody can guess.
