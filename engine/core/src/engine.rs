@@ -1232,7 +1232,12 @@ impl Engine {
                 } else {
                     self.history.get(heard)
                 };
-                if h.loop_id == current_id { u64::from(h.lap) } else { 0 }
+                match h.loop_id == current_id {
+                    true => u64::from(h.lap),
+                    // Heard before the loop was on, so on lap 0. Or before it got this size: then nothing goes back (rule 76).
+                    false if head.resized => target_lap,
+                    false => 0,
+                }
             };
             // The laps count as `loop_spec` says, also when the real length has just made the loop shorter.
             let length = head.loop_spec.length;

@@ -7,7 +7,7 @@ use crate::engine::{Engine, Playback, TrackSnap};
 use crate::falls::Curve;
 use crate::laps::Laps;
 use crate::loops::{Fade, blend_frames, short_blend_frames, wrap_paused_pos};
-use crate::place::Playhead;
+use crate::place::{Playhead, step_for};
 use crate::sizes::{Grid, SAME, SizedLoop};
 use crate::voice::BlendWeight;
 use crate::{LOOP_SHORT_MS, Loop, State};
@@ -178,19 +178,25 @@ impl Engine {
     }
 
     /// Rule 82: the output frame at which a new natural sound on lap `behind` is on the line of the deck. That is the first
-    /// beat that it meets between `from` and `until`, where the stretched sound takes over, or else halfway.
+    /// beat that it meets between `from` and the end of the blend that begins at `until`, where the stretched sound takes
+    /// over. Without one, it is halfway.
     pub(crate) fn meeting_frame(&self, head: Playhead, behind: i64, from: u64, until: u64, file_rate: u32) -> u64 {
         let half = from.saturating_add(until.saturating_sub(from) / 2);
         let Some(loaded) = &self.track else {
             return half;
         };
-        let place = head.line.pos_minus(behind, from, self.start_frames, file_rate, self.rate);
+        let place = |n: u64| head.line.pos_minus(behind, n, self.start_frames, file_rate, self.rate);
         let beats = loaded.beats.places();
-        let Some(beat) = beats.get(beats.partition_point(|beat| *beat < place - SAME)) else {
+        let here = place(from);
+        let Some(beat) = beats.get(beats.partition_point(|beat| *beat < here - SAME)) else {
             return half;
         };
         let at = head.line.first_frame_at_or_after(behind, *beat, self.start_frames, file_rate, self.rate).max(from);
-        if at <= until { at } else { half }
+        let over = until.saturating_add(self.key_lock_blend_frames as u64);
+        // At a slow tempo the natural sound runs ahead. From halfway it could come to a beat just before the stretched sound
+        // does, and that kick would sound twice.
+        let ahead = (*beat - place(half)) / step_for(file_rate, self.rate);
+        if at <= over || half as f64 + ahead < over as f64 { at } else { half }
     }
 
     /// The place where a loop would begin without quantize, if one can begin: the one that was heard (rules 27 and 94).

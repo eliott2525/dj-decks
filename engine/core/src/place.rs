@@ -535,6 +535,8 @@ pub(crate) struct Playhead {
     /// Return blend waiting for `blend` to end after a late Exit (rule 29).
     pub pending_exit: Option<PendingExit>,
     pub before: Option<LapBefore>,
+    /// The loop got another size since it was turned on. What was heard before that is no lap to go back to (rule 76).
+    pub resized: bool,
 }
 
 impl Playhead {
@@ -559,6 +561,7 @@ impl Playhead {
             blend: None,
             pending_exit: None,
             before: None,
+            resized: false,
         }
     }
 
@@ -612,6 +615,7 @@ impl Playhead {
     pub fn start_loop(&mut self, loop_id: u32, loop_spec: Loop) {
         self.shorten_loop(loop_id, loop_spec);
         self.leave_before();
+        self.resized = false;
     }
 
     /// The loop is off. The track goes on straight from the lap that has begun.
@@ -708,7 +712,7 @@ impl Playhead {
         self.count_again();
         // While the position is still on the lap before, the newest lap hasn't come to the start yet, so it stays.
         let back = self.laps.resize(straight, old, &new);
-        (self.loop_id, self.loop_spec) = (loop_id, new);
+        (self.loop_id, self.loop_spec, self.resized) = (loop_id, new, true);
         if let Some(b) = &mut self.blend {
             b.rebase_on_end = None;
         }
