@@ -33,7 +33,7 @@ pub use deck::{Deck, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
 pub use fade::rise;
 pub use press::{HEARD_MAX, Loaded, Press, Stamped};
-pub use track::{CHUNK, LOUDEST, MAX_FRAMES, TooLong, Track, TrackWriter};
+pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};
 
 /// One number for the left speaker, one for the right. Full volume is 1.0.
 pub type Frame = [f32; 2];

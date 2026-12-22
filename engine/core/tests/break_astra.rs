@@ -27,7 +27,7 @@ fn quantize_breaks_a_tie_on_a_fractional_grid() {
 #[test]
 fn a_reader_can_cross_a_false_end_before_and_after_finish() {
     let (mut writer, track) = Track::new(96_000, Some(1));
-    let frame = [f32::from_bits(1), -0.0];
+    let frame = [f32::MIN_POSITIVE.sqrt(), -0.5];
     writer.push(&vec![frame; CHUNK + 1]).unwrap();
     let mut out = [[1.0; 2]; 3];
     assert_eq!(track.read(CHUNK as i64 - 1, &mut out), 2);

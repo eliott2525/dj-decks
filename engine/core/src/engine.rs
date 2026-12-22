@@ -1165,8 +1165,9 @@ impl Deck for Engine {
         }
         self.last_press_at = self.frame;
 
-        let resume_pos =
-            if matches!(self.state, State::Playing | State::Previewing) { Some(self.current_position()) } else { None };
+        // Rule 26: from a whole frame, so a card with the file's own rate plays exactly the file again.
+        let resume_pos = matches!(self.state, State::Playing | State::Previewing)
+            .then(|| Self::round_pause_pos(self.current_position(), snap.len) as f64);
 
         let new_rate = rate.clamp(1, MAX_RATE);
         let start_frames = frames_in(START_MS, new_rate);

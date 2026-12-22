@@ -282,14 +282,15 @@ fn a_card_that_changes_its_rate_again_and_again(make: Make) {
     // Every 300 output frames, so 2 ms after each change the track goes on, for as long as the block lasts.
     let track = soft_low_notes(R, 40_000, 0);
     let mut script = Script::new(12_000).press(0, load(R, &track)).press(0, Press::Play);
-    let mut position = 212.0;
+    let mut position = 212.0_f64;
     let mut wanted = Vec::new();
     for i in 1..40_u64 {
         let rate = [48_000, 96_000, R][i as usize % 3];
         script = script.rate(300 * i, rate);
         wanted.push((300 * i, position));
         let rise = (f64::from(rate) * 0.002).round();
-        position += (300.0 - rise) * f64::from(R) / f64::from(rate);
+        // Rule 26: from the nearest whole frame.
+        position = position.round() + (300.0 - rise) * f64::from(R) / f64::from(rate);
     }
     let played = play(make, &script);
     for (at, position) in wanted {

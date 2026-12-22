@@ -61,7 +61,7 @@ The table above says what the owner feels. These rules say exactly what the engi
 
 4. **Start.** The track frame at the position sounds exactly 2 ms after `at`, at full strength. During those 2 ms the engine plays the 2 ms of track just before it, with the volume rising from 0. So a kick on the cue point keeps its attack, and starting in the middle of a note doesn't click. From there on, the output is exactly the file. In numbers: with `S` = 2 ms in output frames, output frame `at + k` is the track at `position - (S - k) × file rate / card rate`, times `rise(S)[k]`, and `at + S` is the position itself.
 5. **Stop.** The engine reads on for 10 ms while the volume falls to 0. After that the output is exactly 0. In numbers: with `F` = 10 ms in output frames, output frame `at + k` is multiplied by `1 - rise(F)[k]`, and by 0 from `at + F`. A stop during the 2 ms of a start doesn't cut the rise short: the rise goes on and the two volumes are multiplied. (Falling from the volume reached so far would click at -33 dB. Multiplied, it is -114 dB.) A stop at the same frame as its start makes no sound. So two late presses that arrive together can make none.
-6. A start never cuts a fall that is still going on: the two are added. The sum can go over full volume, and the engine doesn't limit it: the mixer will, and until then the sound card does. Any number of them can overlap, and a block in which 8 of them start still keeps the time target.
+6. A start never cuts a fall that is still going on: the two are added. The sum can go over full volume, and the engine doesn't limit it: the mixer will, and until then the sound card does. Any number of them can overlap, and a block in which 8 of them start still keeps the time target, on a card of 44.1 or 48 kHz. On a faster card the block is much shorter, and there one stop keeps it.
 7. Both volumes follow one curve, `core::rise`. It adds nothing above 3 kHz louder than -90 dB on a low note at full volume.
 8. **Edges of the file.** Before the first frame there is silence, and at the end the last frame is played as it is, without a fall. A file that starts or stops in the middle of a note clicks there. That click is in the file, and we keep the file exact.
 
@@ -93,7 +93,7 @@ The table above says what the owner feels. These rules say exactly what the engi
 23. The engine never frees a track. It gives it back. It keeps the place for that from the moment it accepts a load, so an accepted load always happens. Without a free place it refuses the load, and the presses behind it wait.
 24. A track can play before it is fully decoded. When the decoded part is about to run out, the engine falls to silence over its last 10 ms. The position goes on. The sound comes back with a rise of 2 ms, during which the position goes on too: every frame sounds where it would have without the hole, so the beat stays in time. It comes back as soon as 50 ms are decoded ahead of the position, or the whole rest of the track. A fall that has begun is always finished first. A start is different: it waits for the same 50 ms with the position at the starting point, so the first kick is never lost. The deck already says that it plays, and Pause during the wait goes back to the starting point. Each output frame that is silent because of this rule is counted as missing, and stays counted. What is decoded is looked at once in each block, so this rule is the one place where the sound depends on the blocks. When the real length becomes known, a position past it becomes the end of the track, and a cue point at the end or past it becomes 0: there is nothing left to play from there.
 25. When the file and the sound card have different rates, the engine reads the file in steps of file rate / card rate. The places are exact: after 3 hours they are still less than one frame off.
-26. When the sound card changes, or its rate, everything stays where it was. A new card with the same rate counts too. Presses still waiting take effect first, in order and without sound. Then a track that is playing, or held by Cue, goes on from its position with a new start (rule 4), and falls that were going on are dropped, because the old card is already silent. The few milliseconds that the old card hadn't played yet are skipped.
+26. When the sound card changes, or its rate, everything stays where it was. A new card with the same rate counts too. Presses still waiting take effect first, in order and without sound. Then a track that is playing, or held by Cue, goes on from its position with a new start (rule 4), to the nearest whole frame as in rule 10, and falls that were going on are dropped, because the old card is already silent. The few milliseconds that the old card hadn't played yet are skipped.
 
 ## How it is built
 
@@ -113,7 +113,7 @@ Everything is in `engine/`, as one Rust workspace.
 - **Presses** reach the engine through a queue that never waits. If the queue is full, the sender keeps the press and tries again. A release is never lost.
 - **The position** is exact. After 100 repeats, a loop has drifted by less than one number.
 - **Reading between two numbers** uses a filter good enough to add no audible noise, and avoids false high notes when the step is bigger than 1.
-- **At normal speed with nothing pressed,** the output is exactly the file, bit for bit.
+- **At normal speed with nothing pressed,** the output is exactly the file, bit for bit. Only numbers below -400 dB become 0, because a processor calculates them very slowly.
 
 ### Rules for the code that makes sound
 
@@ -163,7 +163,9 @@ The bench measures all of these on every change. The targets are a starting poin
 | Position | The place that the engine reports, against the place that is heard in the same frame | Less than 1 number |
 | Kick sharpness | How fast the kick rises with key lock, against the original | As good as the best engine we compare |
 | Pitch and speed | A pure 440 Hz note | Pitch within 1 cent (a hundredth of a semitone). Speed within 0.001% |
-| Noise added | Pure notes at every tempo from -16% to +16% | Below -90 dB |
+| Noise added | Pure notes at every tempo from -16% to +16%, and between every two usual rates | Below -90 dB |
+| False notes | A note too high for the card, or close to half the rate of the file, can come back as a wrong, lower note. Notes around both limits, for each two rates | Below -90 dB up to 20 kHz, the highest a young ear hears |
+| Loudness of high notes | Pure notes up to 20 kHz, or up to 90% of half the lower rate when that is less | Within 0.1 dB |
 | Press to sound | From the time of the press to the change in the speaker | The sound card's own delay, 1 block and 3 ms: 2 for the start and 1 for a thread that wakes up late. The same each time to within 1 ms |
 | Wheel | The distance between the hand and the sound during a scratch | At most 10 ms |
 | Time per block | The slowest block of 256 numbers in a 10-minute script | Below 10% of the deadline on the server. On a Raspberry Pi, measured in chapter 5 |

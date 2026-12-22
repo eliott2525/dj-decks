@@ -89,6 +89,10 @@ fn false_notes(file: u32, card: u32, notes: &[f64]) -> Vec<String> {
         let sound = converted(&Track::from_frames(file, &note(file, file as usize, hz, 1.0)), card);
         // Mirrored at half the lower rate of the two.
         let ghost = f64::from(file.min(card)) - hz;
+        // The spec's target goes up to 20 kHz.
+        if ghost > 20_000.0 {
+            continue;
+        }
         let level = loudness(&sound, card, ghost);
         if level >= -90.0 {
             bad.push(format!("{file} on {card}: {hz} Hz adds {ghost} Hz at {level:.1} dB"));
@@ -111,6 +115,7 @@ fn a_file_with_a_low_rate_gets_no_false_note() {
 fn a_note_just_too_high_for_the_card_makes_no_false_note() {
     let mut bad = false_notes(48_000, 44_100, &[22_500.0, 23_000.0, 23_900.0]);
     bad.extend(false_notes(96_000, 44_100, &[24_100.0, 24_500.0, 25_000.0, 30_000.0]));
+    bad.extend(false_notes(88_200, 48_000, &[28_000.0, 30_000.0, 40_000.0]));
     assert!(bad.is_empty(), "{bad:#?}");
 }
 

@@ -562,9 +562,9 @@ impl Deck for Reference {
             self.take_effect(next);
         }
         self.last_at = self.last_at.min(self.frame);
-        let position = self.position_now();
-        let exact = self.going.is_some_and(|going| going.whole && self.file() == self.rate);
-        let untouched = self.going.is_some_and(|going| going.whole && position == going.from);
+        // To the nearest whole frame, and never past the last one.
+        let position = self.position_now().round();
+        let position = self.len.map_or(position, |len| position.min(len.saturating_sub(1) as f64));
         for start in &mut self.history {
             start.cut = Some(start.cut.map_or(self.frame, |cut| cut.min(self.frame)));
         }
@@ -573,7 +573,7 @@ impl Deck for Reference {
         self.down = rise(frames_in(STOP_MS, self.rate) as usize);
         self.heard_from = self.frame;
         if self.going.is_some() {
-            self.going = Some(Going { from: position, whole: exact || untouched, since: None, sounding: None });
+            self.going = Some(Going { from: position, whole: true, since: None, sounding: None });
         }
     }
 }
