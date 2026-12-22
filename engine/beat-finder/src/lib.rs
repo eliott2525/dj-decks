@@ -33,6 +33,12 @@ pub struct Found {
 /// Below this part of all clear drums on the grid, a tempo isn't steady. By chance, about a quarter of them is on it.
 const STEADY: f64 = 0.5;
 
+/// The track is cut into this many parts, and nearly all of them must fit the grid. If not, the tempo changes on the way,
+/// or the beat moves.
+const PARTS: usize = 8;
+const STEADY_PART: f64 = 0.4;
+const MAY_FAIL: usize = 1;
+
 /// With fewer drums than this, the tempo isn't known well enough.
 const FEWEST: usize = 16;
 
@@ -67,7 +73,7 @@ pub fn look(track: &Track) -> (Option<Found>, String) {
     }
     let line = best.line.to_start(&drums, &best.on);
     let mut text = format!(
-        " | share {share:.2} next {:.2} moved {:+.1} full {:.2} score {:.2}",
+        " | {show} share {share:.2} next {:.2} moved {:+.1} full {:.2} score {:.2}",
         other / best.score,
         line.first - best.line.first,
         best.full,

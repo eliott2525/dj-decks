@@ -224,6 +224,13 @@ impl Fit {
         Some(Fit { line, full, score: full.sqrt() * share / 2.0, on, near })
     }
 
+    /// The part of all clear drums that is on the line, for each of `parts` equal pieces of the track.
+    pub fn shares(&self, parts: usize) -> Vec<f64> {
+        let piece = self.near.len().div_ceil(parts).max(1);
+        let on = |(n, hit): &&(usize, Hit)| (hit.at - self.line.at(*n)).abs() <= ON;
+        self.near.chunks(piece).map(|c| c.iter().filter(on).count() as f64 / c.len() as f64).collect()
+    }
+
     /// Whether this is another grid, and not the same one found a second time.
     pub fn differs(&self, other: &Fit) -> bool {
         let gap = other.line.gap;
@@ -299,5 +306,5 @@ fn straight(hits: &[(usize, Hit)], line: Line, on: f64) -> Option<Line> {
     let off = chosen.iter().map(|c| c.1).sum::<f64>() / count;
     let wide = chosen.iter().map(|c| (c.0 - n).powi(2)).sum::<f64>();
     let slope = chosen.iter().map(|c| (c.0 - n) * (c.1 - off)).sum::<f64>() / wide;
-    slope.is_finite().then(|| Line { first: line.first + off - slope * n, gap: line.gap + slope })
+    slope.is_finite().then_some(Line { first: line.first + off - slope * n, gap: line.gap + slope })
 }

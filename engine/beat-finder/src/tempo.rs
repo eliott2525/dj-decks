@@ -49,7 +49,9 @@ fn rises(sound: &Loudness) -> Vec<f64> {
     let mut out = vec![0.0; sound.full.len() / TOGETHER];
     for band in [&sound.low, &sound.full] {
         let power: Vec<f64> = band
-            .chunks_exact(TOGETHER)
+            .as_chunks::<TOGETHER>()
+            .0
+            .iter()
             .map(|c| c.iter().map(|x| f64::from(*x) * f64::from(*x)).sum::<f64>() / TOGETHER as f64)
             .collect();
         let usual = (power.iter().sum::<f64>() / power.len().max(1) as f64).sqrt().max(1e-12);
