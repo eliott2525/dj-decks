@@ -129,11 +129,11 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
                 // Keep full `f64` fractional points so fine trackpad movements reach the wheel unrounded.
                 let logical = (position.x / scale, position.y / scale);
                 let now = clock::now_nanos();
-                let when = clock::mouse_drag_event_nanos(now);
-                self.controller.borrow_mut().handle_cursor_moved(logical, when);
+                let (kind, when) = clock::pointer_move_event(now);
+                self.controller.borrow_mut().handle_cursor_moved(logical, kind, when);
             }
             WindowEvent::CursorLeft { .. } => {
-                self.controller.borrow_mut().handle_cursor_left(clock::now_nanos());
+                self.controller.borrow_mut().handle_cursor_left();
             }
             WindowEvent::Focused(false) => {
                 self.controller.borrow_mut().handle_focus_lost(clock::now_nanos());

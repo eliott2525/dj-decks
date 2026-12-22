@@ -1,8 +1,8 @@
 use deck_app::beats_file::{BeatsFile, parse, path_for, write};
 use deck_app::buttons::{Buttons, Key, MAX_TEMPO_TENTHS, WheelMode, loop_out_or_exit, tenths_to_tempo};
 use deck_app::helpers::{
-    DeckInput, MouseTarget, OverloadLog, Timeline, WheelDrag, effective_bpm_at, format_loop_info, format_tempo_info,
-    format_tempo_percent, loop_length_beats,
+    DeckInput, MouseTarget, OverloadLog, PointerMoveKind, Timeline, WheelDrag, WheelPointerEvent, effective_bpm_at,
+    format_loop_info, format_tempo_info, format_tempo_percent, loop_length_beats,
 };
 use deck_app::shape::{COLUMN, Shape};
 use deck_app::{KEY_LOCK_STRETCH, make_engine, protect};
@@ -586,4 +586,67 @@ fn wheel_drag_keeps_fractional_points_supports_both_modes_and_releases_once() {
     let _ = input.handle_key_with_report(13, Some(Key::W), false, false, true, &rep);
     assert!(input.handle_left_mouse_with_report(true, Some(MouseTarget::WheelMode), &rep).is_none());
     assert_eq!(input.wheel_mode(), WheelMode::Waveform);
+}
+
+#[test]
+fn wheel_pointer_events_ignore_non_drag_moves_keep_drag_outside_window_and_use_release_time() {
+    let mut drag = WheelDrag::new();
+    let ms = 1_000_000u64;
+
+    // Touch down at x = 400.0 on an 800-pt waveform (0.01 s/pt) at t = 100 ms.
+    let (down, down_t) = drag
+        .handle_event(WheelPointerEvent::Down { x: 400.0, width: 800.0, mode: WheelMode::Waveform, when: 100 * ms })
+        .unwrap();
+    assert_eq!((down.touch, down.gone, down.on, down_t), (1, 0.0, true, 100 * ms));
+
+    // Real drag move at t = 108 ms emits a movement with its own event timestamp.
+    let (m1, t1) = drag
+        .handle_event(WheelPointerEvent::Moved { x: 390.0, kind: PointerMoveKind::DragOrMove, when: 108 * ms })
+        .unwrap();
+    assert_eq!((m1.touch, m1.on, t1), (1, true, 108 * ms));
+    assert!((m1.gone - 0.1).abs() < 1e-12);
+
+    // Leaving the window while the button is still down must NOT release the drag.
+    assert!(drag.handle_event(WheelPointerEvent::LeftWindow).is_none());
+    assert!(drag.is_active());
+
+    // Drag continues outside the window at t = 116 ms.
+    let (m2, t2) = drag
+        .handle_event(WheelPointerEvent::Moved { x: -10.0, kind: PointerMoveKind::DragOrMove, when: 116 * ms })
+        .unwrap();
+    assert_eq!((m2.touch, m2.on, t2), (1, true, 116 * ms));
+    assert!((m2.gone - 4.1).abs() < 1e-12);
+
+    // Scroll, right click, or gesture CursorMoved mid-drag (with "now" = 130 ms) must emit nothing.
+    assert!(
+        drag.handle_event(WheelPointerEvent::Moved { x: -20.0, kind: PointerMoveKind::Other, when: 130 * ms })
+            .is_none()
+    );
+    assert!(drag.is_active());
+
+    // winit sends CursorMoved during LeftMouseUp BEFORE MouseInput(Released). It must NOT emit a movement
+    // (even if handler "now" is 135 ms), and then Up must release with the final x and LeftMouseUp's timestamp (120 ms).
+    assert!(
+        drag.handle_event(WheelPointerEvent::Moved { x: -15.5, kind: PointerMoveKind::LeftRelease, when: 135 * ms })
+            .is_none()
+    );
+    let (up, up_t) = drag.handle_event(WheelPointerEvent::Up { x: Some(-15.5), when: 120 * ms }).unwrap();
+    assert_eq!((up.touch, up.on, up_t), (1, false, 120 * ms));
+    assert!((up.gone - 4.155).abs() < 1e-12, "got {}", up.gone);
+    assert!(!drag.is_active());
+
+    // Focus loss and window close still release an active drag cleanly.
+    let _ = drag
+        .handle_event(WheelPointerEvent::Down { x: 200.0, width: 800.0, mode: WheelMode::Waveform, when: 200 * ms })
+        .unwrap();
+    let (rel_f, tf) = drag.handle_event(WheelPointerEvent::FocusLost { when: 210 * ms }).unwrap();
+    assert_eq!((rel_f.touch, rel_f.on, tf), (2, false, 210 * ms));
+    assert!(!drag.is_active());
+
+    let _ = drag
+        .handle_event(WheelPointerEvent::Down { x: 200.0, width: 800.0, mode: WheelMode::Waveform, when: 300 * ms })
+        .unwrap();
+    let (rel_c, tc) = drag.handle_event(WheelPointerEvent::WindowClosed { when: 310 * ms }).unwrap();
+    assert_eq!((rel_c.touch, rel_c.on, tc), (3, false, 310 * ms));
+    assert!(!drag.is_active());
 }

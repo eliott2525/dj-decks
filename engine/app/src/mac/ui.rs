@@ -5,10 +5,10 @@ use crate::mac::clock;
 use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::{Key, WheelMode};
 use deck_app::helpers::{
-    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, Rect2, StartupArgs, TARGET_BLOCK_FRAMES,
-    Timeline, WheelDrag, describe_decode_outcome, describe_open_problem, effective_bpm_at, format_clock_probe_lines,
-    format_diagnostics, format_loop_info, format_tempo_info, format_tempo_percent, format_time, parse_beats_inputs,
-    smoke_track, steady_beats_for_track,
+    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, PointerMoveKind, Rect2, StartupArgs,
+    TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent, describe_decode_outcome, describe_open_problem,
+    effective_bpm_at, format_clock_probe_lines, format_diagnostics, format_loop_info, format_tempo_info,
+    format_tempo_percent, format_time, parse_beats_inputs, smoke_track, steady_beats_for_track,
 };
 use deck_app::shape::Shape;
 use deck_core::{Beats, Engine, Loaded, Loop, Press, State, Track, Wheel};
@@ -198,13 +198,17 @@ impl DeckController {
                 && let Some(wave) = self.button_rects.detail_waveform
                 && wave.contains_f64(x, y)
             {
-                let sample = self.wheel_drag.start(x, wave.width_f64(), self.input.wheel_mode());
-                self.remote.hand(sample.touch, sample.gone, sample.on, when);
-                self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+                let event = WheelPointerEvent::Down { x, width: wave.width_f64(), mode: self.input.wheel_mode(), when };
+                if let Some((sample, at_when)) = self.wheel_drag.handle_event(event) {
+                    self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
+                    self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+                }
                 return;
             }
-        } else if let Some(sample) = self.wheel_drag.release() {
-            self.remote.hand(sample.touch, sample.gone, sample.on, when);
+        } else if let Some((sample, at_when)) =
+            self.wheel_drag.handle_event(WheelPointerEvent::Up { x: pos.map(|p| p.0), when })
+        {
+            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
             self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
         }
 
@@ -214,31 +218,33 @@ impl DeckController {
         }
     }
 
-    /// Handles fractional-point pointer motion; sends a hand report when dragging on the large waveform.
-    pub fn handle_cursor_moved(&mut self, pos: (f64, f64), when: Nanos) {
+    /// Handles fractional-point pointer motion; sends a hand report only for real drag/move events.
+    pub fn handle_cursor_moved(&mut self, pos: (f64, f64), kind: PointerMoveKind, when: Nanos) {
         self.cursor_pos = Some(pos);
-        if let Some(log) = self.mouse_probe_log.as_mut() {
+        if kind == PointerMoveKind::DragOrMove
+            && let Some(log) = self.mouse_probe_log.as_mut()
+        {
             log.push((pos.0, when));
         }
-        if let Some(sample) = self.wheel_drag.move_to(pos.0) {
-            self.remote.hand(sample.touch, sample.gone, sample.on, when);
+        if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::Moved { x: pos.0, kind, when })
+        {
+            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
             self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
         }
     }
 
-    /// Pointer left the window: clear cursor and release any active hand.
-    pub fn handle_cursor_left(&mut self, when: Nanos) {
-        self.cursor_pos = None;
-        if let Some(sample) = self.wheel_drag.release() {
-            self.remote.hand(sample.touch, sample.gone, sample.on, when);
-            self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+    /// Pointer left the window: an active drag keeps going until button up, focus loss, or close.
+    pub fn handle_cursor_left(&mut self) {
+        let _ = self.wheel_drag.handle_event(WheelPointerEvent::LeftWindow);
+        if !self.wheel_drag.is_active() {
+            self.cursor_pos = None;
         }
     }
 
     /// Releases held keys, mouse Cue, and any active hand when the window loses focus.
     pub fn handle_focus_lost(&mut self, when: Nanos) {
-        if let Some(sample) = self.wheel_drag.release() {
-            self.remote.hand(sample.touch, sample.gone, sample.on, when);
+        if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::FocusLost { when }) {
+            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
             self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
         }
         if let Some(press) = self.input.focus_lost() {
@@ -248,8 +254,8 @@ impl DeckController {
 
     /// Releases any active hand when the window closes (rule 60).
     pub fn handle_window_close(&mut self, when: Nanos) {
-        if let Some(sample) = self.wheel_drag.release() {
-            self.remote.hand(sample.touch, sample.gone, sample.on, when);
+        if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::WindowClosed { when }) {
+            self.remote.hand(sample.touch, sample.gone, sample.on, at_when);
             self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
             let _ = self.remote.report(when);
         }
@@ -1298,10 +1304,15 @@ impl TestWindowApp {
                 if last_step_at.elapsed() >= Duration::from_millis(12) {
                     step += 1;
                     last_step_at = Instant::now();
-                    // Drag right by 10 fractional steps (+3.25 pt each = pull track backwards), then release via leave.
+                    // Drag right by 10 fractional steps (+3.25 pt each = pull track backwards), verify leaving the
+                    // window keeps the drag alive, then release on mouse up.
                     if step <= 10 {
                         let x = start_x + (step as f64) * 3.25;
-                        self.controller.borrow_mut().handle_cursor_moved((x, y), clock::now_nanos());
+                        self.controller.borrow_mut().handle_cursor_moved(
+                            (x, y),
+                            PointerMoveKind::DragOrMove,
+                            clock::now_nanos(),
+                        );
                         smoke.stage = SmokeStage::HandDrag {
                             step,
                             start_x,
@@ -1315,18 +1326,23 @@ impl TestWindowApp {
                     } else {
                         let mut ctrl = self.controller.borrow_mut();
                         let still_active = ctrl.is_hand_active();
-                        ctrl.handle_cursor_left(clock::now_nanos());
+                        ctrl.handle_cursor_left();
+                        let kept_after_leave = ctrl.is_hand_active();
+                        let last_x = start_x + 10.0 * 3.25;
+                        ctrl.handle_left_mouse_at(false, Some((last_x, y)), clock::now_nanos());
                         let released = !ctrl.is_hand_active();
                         let sent_count = ctrl.hand_reports_sent().saturating_sub(sent_before);
-                        if !still_active || !released {
+                        if !still_active || !kept_after_leave || !released {
                             smoke.record(
                                 "check hand on wheel",
                                 false,
-                                format!("active_before_leave={still_active}, released={released}, sent={sent_count}"),
+                                format!(
+                                    "active_before_leave={still_active}, kept_after_leave={kept_after_leave}, released={released}, sent={sent_count}"
+                                ),
                             );
                         }
                         smoke.stage = SmokeStage::HandWaitRelease {
-                            saw_hand_on: saw_hand_on && still_active && released,
+                            saw_hand_on: saw_hand_on && still_active && kept_after_leave && released,
                             saw_moved_back,
                             sent_count,
                             since: Instant::now(),
