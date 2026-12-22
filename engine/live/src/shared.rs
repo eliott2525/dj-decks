@@ -33,6 +33,8 @@ pub(crate) struct BlockEntry {
     pub end_state: State,
     pub end_pos: f64,
     pub end_track: u64,
+    /// Active loop when the same loop stayed on across the whole block.
+    pub looping: Option<Loop>,
 }
 
 /// Wait-free single-writer seqlock holding the newest report fields.
@@ -162,6 +164,8 @@ struct HistorySlot {
     start_track: AtomicU64,
     end_track: AtomicU64,
     states: AtomicU64,
+    loop_start: AtomicU64,
+    loop_length: AtomicU64,
 }
 
 impl HistorySlot {
@@ -175,6 +179,8 @@ impl HistorySlot {
             start_track: AtomicU64::new(0),
             end_track: AtomicU64::new(0),
             states: AtomicU64::new(0),
+            loop_start: AtomicU64::new(NO_PLACE),
+            loop_length: AtomicU64::new(0),
         }
     }
 }
@@ -212,6 +218,9 @@ impl HistoryRing {
         slot.start_track.store(entry.start_track, Ordering::Relaxed);
         slot.end_track.store(entry.end_track, Ordering::Relaxed);
         slot.states.store(pack_states(entry.start_state, entry.end_state), Ordering::Relaxed);
+        let (loop_start, loop_length) = entry.looping.map_or((NO_PLACE, 0.0), |on| (on.start, on.length));
+        slot.loop_start.store(loop_start, Ordering::Relaxed);
+        slot.loop_length.store(loop_length.to_bits(), Ordering::Relaxed);
         slot.seq.store(odd.wrapping_add(1), Ordering::Release);
         self.written.store(next_id, Ordering::Release);
     }
@@ -242,10 +251,13 @@ impl HistoryRing {
             let start_track = slot.start_track.load(Ordering::Relaxed);
             let end_track = slot.end_track.load(Ordering::Relaxed);
             let states = slot.states.load(Ordering::Relaxed);
+            let loop_start = slot.loop_start.load(Ordering::Relaxed);
+            let loop_length = f64::from_bits(slot.loop_length.load(Ordering::Relaxed));
             fence(Ordering::Acquire);
             let s2 = slot.seq.load(Ordering::Acquire);
             if s1 == s2 {
                 let (start_state, end_state) = unpack_states(states);
+                let looping = (loop_start != NO_PLACE).then_some(Loop { start: loop_start, length: loop_length });
                 return Some(BlockEntry {
                     leaves_start,
                     leaves_end,
@@ -255,6 +267,7 @@ impl HistoryRing {
                     end_state,
                     end_pos,
                     end_track,
+                    looping,
                 });
             }
         }
