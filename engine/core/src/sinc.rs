@@ -291,14 +291,15 @@ impl SincTable {
         if file_rate == card_rate { 0 } else { filter_spec(file_rate, card_rate).half_taps as u64 }
     }
 
-    /// Reads `out.len()` frames from `track`, where output `i` is at offset `k0 + i` from a start at `start_pos`
-    /// with `start_frames` rise frames. Positions are always calculated from `start_pos`, never accumulated.
-    /// Output frames whose position in the track is below 0 are exact silence (rule 8).
+    /// Reads `out.len()` frames from `track`, where output `i` is at offset `k0 + i` from a start at `start_pos`,
+    /// shifted back by `behind` whole track frames (rule 30), with `start_frames` rise frames. Positions are always
+    /// calculated from `start_pos`, never accumulated. Output frames before track frame 0 are exact silence (rules 8, 36).
     #[allow(clippy::too_many_arguments)]
     pub fn read_span(
         &self,
         track: &Track,
         start_pos: f64,
+        behind: u64,
         k0: u64,
         start_frames: u64,
         card_rate: u32,
@@ -313,7 +314,7 @@ impl SincTable {
 
         // Exact bit-for-bit path when step is 1 and every position is a whole frame.
         if file_rate == card_rate && whole_start {
-            read_exact(track, start_pos as i64, k0, start_frames, out);
+            read_exact(track, start_pos as i64, behind, k0, start_frames, out);
             return;
         }
 
@@ -322,7 +323,7 @@ impl SincTable {
             && card_rate == self.card_rate
             && let Some(bank) = self.find_exact_bank(file_rate)
         {
-            read_exact_poly(track, bank, start_pos as i64, k0, start_frames, out, scratch);
+            read_exact_poly(track, bank, start_pos as i64, behind, k0, start_frames, out, scratch);
             return;
         }
 
@@ -339,13 +340,13 @@ impl SincTable {
                 None
             };
             if let Some(bank) = bank {
-                read_interp_poly(track, bank, start_pos, k0, start_frames, file_rate, card_rate, out, scratch);
+                read_interp_poly(track, bank, start_pos, behind, k0, start_frames, file_rate, card_rate, out, scratch);
                 return;
             }
         }
 
         // General fallback for non-standard downsampling ratios or fractional starts at step > 1.
-        self.read_fallback(track, spec, start_pos, k0, start_frames, file_rate, card_rate, out, scratch);
+        self.read_fallback(track, spec, start_pos, behind, k0, start_frames, file_rate, card_rate, out, scratch);
     }
 
     fn find_exact_bank(&self, file_rate: u32) -> Option<&PolyBank> {
@@ -358,6 +359,7 @@ impl SincTable {
         track: &Track,
         spec: FilterSpec,
         start_pos: f64,
+        behind: u64,
         k0: u64,
         start_frames: u64,
         file_rate: u32,
@@ -391,8 +393,8 @@ impl SincTable {
             let chunk = (out.len() - done).min(max_chunk);
             let k_first = k0.saturating_add(done as u64);
             let k_last = k_first.saturating_add((chunk - 1) as u64);
-            let pos_first = track_pos(start_pos, k_first, start_frames, file_rate, card_rate);
-            let pos_last = track_pos(start_pos, k_last, start_frames, file_rate, card_rate);
+            let pos_first = track_pos_lap(start_pos, behind, k_first, start_frames, file_rate, card_rate);
+            let pos_last = track_pos_lap(start_pos, behind, k_last, start_frames, file_rate, card_rate);
 
             // Rule 8: output frames before track frame 0 are exact silence.
             if pos_last < 0.0 || pos_first > max_bound {
@@ -414,7 +416,7 @@ impl SincTable {
                     let _ = track.read(src_first, buf);
                     for i in 0..chunk {
                         let k = k_first.saturating_add(i as u64);
-                        let pos = track_pos(start_pos, k, start_frames, file_rate, card_rate);
+                        let pos = track_pos_lap(start_pos, behind, k, start_frames, file_rate, card_rate);
                         let frame = if pos < 0.0 || pos > max_bound {
                             SILENCE
                         } else {
@@ -429,7 +431,7 @@ impl SincTable {
                 let single_span = 2 * half_taps;
                 for i in 0..chunk {
                     let k = k_first.saturating_add(i as u64);
-                    let pos = track_pos(start_pos, k, start_frames, file_rate, card_rate);
+                    let pos = track_pos_lap(start_pos, behind, k, start_frames, file_rate, card_rate);
                     let frame = if pos < 0.0 || pos > max_bound {
                         SILENCE
                     } else {
@@ -634,10 +636,12 @@ fn dot_stereo_interp_8(left: &[f32], right: &[f32], w_a: &[f32], w_b: &[f32], al
 /// Renders `out` using an exact rational polyphase bank.
 /// Phase indices are computed with exact integer arithmetic from `k0` so long plays never drift
 /// and output never depends on block boundaries.
+#[allow(clippy::too_many_arguments)]
 fn read_exact_poly(
     track: &Track,
     bank: &PolyBank,
     start_pos: i64,
+    behind: u64,
     k0: u64,
     start_frames: u64,
     out: &mut [Frame],
@@ -663,11 +667,11 @@ fn read_exact_poly(
         let k_first = k0.saturating_add(done as u64);
         let rel_first = i128::from(k_first) - i128::from(start_frames);
         let num_first = rel_first * step_num;
-        let q_first = num_first.div_euclid(den);
+        let q_first = num_first.div_euclid(den) - i128::from(behind);
         let r_first = num_first.rem_euclid(den) as usize;
 
         let rel_last = rel_first + (chunk - 1) as i128;
-        let q_last = (rel_last * step_num).div_euclid(den);
+        let q_last = (rel_last * step_num).div_euclid(den) - i128::from(behind);
 
         let Ok(c_first_off) = i64::try_from(q_first) else {
             if let Some(dst) = out.get_mut(done..done + chunk) {
@@ -767,6 +771,7 @@ fn read_interp_poly(
     track: &Track,
     bank: &InterpBank,
     start_pos: f64,
+    behind: u64,
     k0: u64,
     start_frames: u64,
     file_rate: u32,
@@ -786,8 +791,8 @@ fn read_interp_poly(
         let chunk = (out.len() - done).min(SUB_BLOCK);
         let k_first = k0.saturating_add(done as u64);
         let k_last = k_first.saturating_add((chunk - 1) as u64);
-        let pos_first = track_pos(start_pos, k_first, start_frames, file_rate, card_rate);
-        let pos_last = track_pos(start_pos, k_last, start_frames, file_rate, card_rate);
+        let pos_first = track_pos_lap(start_pos, behind, k_first, start_frames, file_rate, card_rate);
+        let pos_last = track_pos_lap(start_pos, behind, k_last, start_frames, file_rate, card_rate);
 
         if pos_last < 0.0 || pos_first > max_bound {
             if let Some(dst) = out.get_mut(done..done + chunk) {
@@ -812,7 +817,7 @@ fn read_interp_poly(
             if let Some(dst) = out.get_mut(done..done + chunk) {
                 for (i, slot) in dst.iter_mut().enumerate() {
                     let k = k_first.saturating_add(i as u64);
-                    let pos = track_pos(start_pos, k, start_frames, file_rate, card_rate);
+                    let pos = track_pos_lap(start_pos, behind, k, start_frames, file_rate, card_rate);
                     let frame = if pos < 0.0 || pos > max_bound {
                         SILENCE
                     } else {
@@ -859,14 +864,27 @@ pub fn track_pos(start_pos: f64, k: u64, start_frames: u64, file_rate: u32, card
     }
 }
 
-fn read_exact(track: &Track, start_pos: i64, k0: u64, start_frames: u64, out: &mut [Frame]) {
-    let first = if k0 < start_frames {
-        let before = i64::try_from(start_frames - k0).unwrap_or(i64::MAX);
-        start_pos.saturating_sub(before)
+/// Exact track position at offset `k` from a start at `start_pos`, moved back by `behind` whole track frames
+/// (rule 30). Always calculated from `start_pos`, never accumulated, so laps never touch the fraction.
+pub fn track_pos_lap(start_pos: f64, behind: u64, k: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
+    if behind == 0 {
+        return track_pos(start_pos, k, start_frames, file_rate, card_rate);
+    }
+    let rel = i128::from(k) - i128::from(start_frames);
+    if file_rate == card_rate {
+        start_pos + (rel - i128::from(behind)) as f64
     } else {
-        let after = i64::try_from(k0 - start_frames).unwrap_or(i64::MAX);
-        start_pos.saturating_add(after)
-    };
+        let num = rel * i128::from(file_rate);
+        let den = i128::from(card_rate);
+        let q = num.div_euclid(den) - i128::from(behind);
+        let r = num.rem_euclid(den);
+        start_pos + q as f64 + (r as f64) / (den as f64)
+    }
+}
+
+fn read_exact(track: &Track, start_pos: i64, behind: u64, k0: u64, start_frames: u64, out: &mut [Frame]) {
+    let rel = i128::from(k0) - i128::from(start_frames) - i128::from(behind);
+    let first = (i128::from(start_pos) + rel).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
     let _ = track.read(first, out);
 }
 

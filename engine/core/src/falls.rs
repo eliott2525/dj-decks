@@ -1,16 +1,20 @@
-use crate::place::Playhead;
+use crate::loops::{ActiveBlend, BLEND_CHUNK};
 use crate::ring::RingQueue;
 use crate::sinc::{SincScratch, SincTable};
-use crate::{Frame, Loaded, SILENCE};
+use crate::{Frame, Loaded, SILENCE, blend_at};
 
 /// Falls calculated block by block. More of them at once are calculated whole, into the ring.
 const FALLS: usize = 8;
 
-/// A sound that was stopped and still falls (rule 5). It is calculated block by block: a whole fall at once would make
-/// the block of the press slow.
+/// A sound that was stopped and still falls (rules 5 and 35). It is calculated block by block: a whole fall at once
+/// would make the block of the press slow.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Fall {
-    pub head: Playhead,
+    pub start_at: u64,
+    pub start_pos: f64,
+    pub behind: u64,
+    /// A loop or exit blend that had begun before the stop goes on during the fall (rule 35).
+    pub blend: Option<ActiveBlend>,
     pub rise_at: u64,
     pub underrun_fall: Option<u64>,
     pub stop_at: u64,
@@ -112,6 +116,7 @@ pub(crate) struct FallCtx<'a> {
     pub track: Option<&'a Loaded>,
     pub sinc: &'a SincTable,
     pub read_scratch: &'a mut SincScratch,
+    pub blend_scratch: &'a mut [Frame],
 }
 
 /// Holds active stopped sounds (rules 5 and 6) and any track waiting for its last fall to end (rule 23).
@@ -143,6 +148,9 @@ impl Falls {
     pub fn reset(&mut self, stop_frames: usize, returned: &mut RingQueue<Loaded>) {
         self.slots = [None; FALLS];
         self.give_back_leaving(returned);
+        // Free old buffers before allocating new ones so peak memory does not hold both at once.
+        self.ring = FallRing { frames: Box::new([]), head: 0, active: 0 };
+        self.scratch = Box::new([]);
         self.ring = FallRing::new(stop_frames);
         self.scratch = vec![SILENCE; stop_frames.max(1)].into_boxed_slice();
     }
@@ -225,8 +233,77 @@ impl Falls {
         let (Some(loaded), Some(buf)) = (track, self.scratch.get_mut(..n)) else {
             return;
         };
-        let k0 = ctx.frame.saturating_sub(fall.head.start_at);
-        ctx.sinc.read_span(&loaded.track, fall.head.start_pos, k0, ctx.start_frames, ctx.rate, buf, ctx.read_scratch);
+        let k0 = ctx.frame.saturating_sub(fall.start_at);
+        if let Some(b) = fall.blend
+            && ctx.frame < b.end_frame()
+        {
+            let blend_rem = usize::try_from(b.end_frame().saturating_sub(ctx.frame)).unwrap_or(usize::MAX).min(n);
+            let mut done = 0usize;
+            let max_chunk = ctx.blend_scratch.len().clamp(1, BLEND_CHUNK);
+            // Bounded by `blend_rem <= n <= stop_frames`.
+            while done < blend_rem {
+                let chunk = (blend_rem - done).min(max_chunk);
+                let k_chunk = k0.saturating_add(done as u64);
+                let frame_chunk = ctx.frame.saturating_add(done as u64);
+                if let (Some(dst), Some(new_buf)) =
+                    (buf.get_mut(done..done + chunk), ctx.blend_scratch.get_mut(..chunk))
+                {
+                    ctx.sinc.read_span(
+                        &loaded.track,
+                        fall.start_pos,
+                        b.old_behind,
+                        k_chunk,
+                        ctx.start_frames,
+                        ctx.rate,
+                        dst,
+                        ctx.read_scratch,
+                    );
+                    ctx.sinc.read_span(
+                        &loaded.track,
+                        fall.start_pos,
+                        b.new_behind,
+                        k_chunk,
+                        ctx.start_frames,
+                        ctx.rate,
+                        new_buf,
+                        ctx.read_scratch,
+                    );
+                    let idx0 = usize::try_from(frame_chunk.saturating_sub(b.start_frame)).unwrap_or(usize::MAX);
+                    for (i, (old, new)) in dst.iter_mut().zip(new_buf.iter()).enumerate() {
+                        let [g_old, g_new] = blend_at(idx0.saturating_add(i), b.len);
+                        old[0] = old[0] * g_old + new[0] * g_new;
+                        old[1] = old[1] * g_old + new[1] * g_new;
+                    }
+                }
+                done += chunk;
+            }
+            if blend_rem < n
+                && let Some(tail) = buf.get_mut(blend_rem..n)
+            {
+                ctx.sinc.read_span(
+                    &loaded.track,
+                    fall.start_pos,
+                    b.new_behind,
+                    k0.saturating_add(blend_rem as u64),
+                    ctx.start_frames,
+                    ctx.rate,
+                    tail,
+                    ctx.read_scratch,
+                );
+            }
+        } else {
+            ctx.sinc.read_span(
+                &loaded.track,
+                fall.start_pos,
+                fall.behind,
+                k0,
+                ctx.start_frames,
+                ctx.rate,
+                buf,
+                ctx.read_scratch,
+            );
+        }
+
         let at = |curve: &[f32], since: u64, i: usize| {
             let from = usize::try_from(ctx.frame.saturating_sub(since)).unwrap_or(usize::MAX);
             curve.get(from.saturating_add(i)).copied().unwrap_or(1.0)

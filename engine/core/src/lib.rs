@@ -26,6 +26,7 @@ mod engine;
 mod fade;
 mod falls;
 mod history;
+mod loops;
 mod place;
 mod press;
 mod ring;

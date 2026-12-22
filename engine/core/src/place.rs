@@ -1,7 +1,9 @@
-use crate::MAX_FRAMES;
-use crate::sinc::{SincTable, track_pos};
+use crate::history::HeardFrame;
+use crate::loops::{ActiveBlend, PendingExit};
+use crate::sinc::{SincTable, track_pos_lap};
+use crate::{Loop, MAX_FRAMES};
 
-/// Where the playhead reads from a straight line started at `start_at` and `start_pos`.
+/// Where the playhead reads: straight anchor, loop lap offset, and any running blend.
 /// Kept separate from volume envelopes so speed changes and jumps stay independent of loudness.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Playhead {
@@ -9,23 +11,180 @@ pub(crate) struct Playhead {
     /// up a rounding error.
     pub start_at: u64,
     pub start_pos: f64,
+    /// Whole track frames behind the original straight line when lap 0 of the current loop began (or after Exit).
+    pub base_behind: u64,
+    /// Current lap of the active loop (`0` when no loop is on).
+    pub lap: u64,
+    /// Active single-voice behind offset (`base_behind + O(lap)`).
+    pub behind: u64,
+    /// Unique id of the current loop playback session (`0` when no loop is on).
+    pub loop_id: u32,
+    /// Currently running two-voice blend, if any.
+    pub blend: Option<ActiveBlend>,
+    /// Return blend waiting for `blend` to end after a late Exit (rule 29).
+    pub pending_exit: Option<PendingExit>,
 }
 
 impl Playhead {
-    pub fn new(start_at: u64, start_pos: f64) -> Playhead {
-        Playhead { start_at, start_pos }
+    pub fn new(start_at: u64, start_pos: f64, loop_id: u32) -> Playhead {
+        Playhead { start_at, start_pos, base_behind: 0, lap: 0, behind: 0, loop_id, blend: None, pending_exit: None }
     }
 
-    /// Track frame belonging to output frame `n`. During the 2 ms of a start it is the starting point (rule 11).
-    pub fn place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
+    /// Starts counting laps from 0 on the currently targeted reading line (rules 30 and 37).
+    pub fn start_loop(&mut self, loop_id: u32) {
+        let target = self.target_behind();
+        self.base_behind = target;
+        self.lap = 0;
+        if self.blend.is_none() {
+            self.behind = target;
+        }
+        self.loop_id = loop_id;
+        self.pending_exit = None;
+    }
+
+    /// The behind offset that will be active once any running blend finishes.
+    pub fn target_behind(&self) -> u64 {
+        match self.blend {
+            Some(b) => b.new_behind,
+            None => self.behind,
+        }
+    }
+
+    /// The lap that has begun (the new lap if a loop blend for this loop is running, else the current lap).
+    pub fn target_lap(&self) -> u64 {
+        match self.blend {
+            Some(b) if b.loop_id != 0 && b.loop_id == self.loop_id => b.new_lap,
+            _ => self.lap,
+        }
+    }
+
+    /// Finishes `self.blend` if `frame` has reached its end.
+    pub fn finish_blend_if_done(&mut self, frame: u64) {
+        if let Some(b) = self.blend
+            && frame >= b.end_frame()
+        {
+            self.behind = b.new_behind;
+            if b.loop_id != 0 && b.loop_id == self.loop_id {
+                self.lap = b.new_lap;
+            }
+            self.blend = None;
+        }
+    }
+
+    /// Raw straight place of the current loop (relative to `base_behind`) at output frame `n`, not clamped at rise.
+    pub fn straight_place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
+        let k = n.saturating_sub(self.start_at);
+        track_pos_lap(self.start_pos, self.base_behind, k, start_frames, file_rate, card_rate)
+    }
+
+    /// Track frame for a specific `behind` offset at output frame `n`. During the 2 ms rise it stays at `start_pos`.
+    pub fn voice_place_at(&self, behind: u64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
         let k = n.saturating_sub(self.start_at).max(start_frames);
-        track_pos(self.start_pos, k, start_frames, file_rate, card_rate)
+        track_pos_lap(self.start_pos, behind, k, start_frames, file_rate, card_rate)
     }
 
-    /// Number of frames in `0..=limit` from `k0` until the end of the track is reached. During the 2 ms of a start the
-    /// track can't end, because the position doesn't move yet (rule 11).
+    /// Position and lap belonging to output frame `n` (rules 11 and 32).
+    pub fn heard_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> HeardFrame {
+        let clamp_lap = |l: u64| u32::try_from(l).unwrap_or(u32::MAX);
+        if n < self.start_at.saturating_add(start_frames) {
+            return HeardFrame { pos: self.start_pos, loop_id: self.loop_id, lap: clamp_lap(self.lap) };
+        }
+        if let Some(b) = self.blend
+            && n < b.end_frame()
+        {
+            let same_loop = b.loop_id != 0 && b.loop_id == self.loop_id;
+            let new_pos = self.voice_place_at(b.new_behind, n, start_frames, file_rate, card_rate);
+            if b.guard_start.is_some_and(|start| new_pos < start as f64) {
+                let old_pos = self.voice_place_at(b.old_behind, n, start_frames, file_rate, card_rate);
+                let lap = if same_loop { clamp_lap(b.old_lap) } else { 0 };
+                return HeardFrame { pos: old_pos, loop_id: self.loop_id, lap };
+            }
+            let lap = if same_loop { clamp_lap(b.new_lap) } else { 0 };
+            return HeardFrame { pos: new_pos, loop_id: self.loop_id, lap };
+        }
+        if let Some(pe) = self.pending_exit {
+            let pos = self.voice_place_at(pe.target_behind, n, start_frames, file_rate, card_rate);
+            return HeardFrame { pos, loop_id: 0, lap: 0 };
+        }
+        let pos = self.voice_place_at(self.behind, n, start_frames, file_rate, card_rate);
+        HeardFrame { pos, loop_id: self.loop_id, lap: clamp_lap(self.lap) }
+    }
+
+    /// Track position belonging to output frame `n` for `status()` (rules 11 and 32).
+    pub fn place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32, looping: Option<Loop>) -> f64 {
+        if n < self.start_at.saturating_add(start_frames) {
+            return self.start_pos;
+        }
+        // When blend length is 0 (e.g. 1 Hz card), wrap immediately at `J` so `status()` stays block-size invariant.
+        if self.blend.is_none()
+            && self.pending_exit.is_none()
+            && let Some(lp) = looping
+        {
+            let straight = self.straight_place_at(n, start_frames, file_rate, card_rate);
+            let k = crate::loops::lap_at_place(lp, straight).max(self.lap);
+            let eff_behind = self.base_behind.saturating_add(lp.behind(k));
+            return self.voice_place_at(eff_behind, n, start_frames, file_rate, card_rate);
+        }
+        self.heard_at(n, start_frames, file_rate, card_rate).pos
+    }
+
+    /// Behind offset of the voice that defines the position at output frame `n`.
+    pub fn position_behind_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> u64 {
+        if let Some(b) = self.blend
+            && n < b.end_frame()
+        {
+            let new_pos = self.voice_place_at(b.new_behind, n, start_frames, file_rate, card_rate);
+            if b.guard_start.is_some_and(|start| new_pos < start as f64) {
+                return b.old_behind;
+            }
+            return b.new_behind;
+        }
+        if let Some(pe) = self.pending_exit {
+            return pe.target_behind;
+        }
+        self.behind
+    }
+
+    /// Smallest behind offset among voices currently being read (the voice closest to the end of the decoded part).
+    pub fn leading_behind(&self) -> u64 {
+        match self.blend {
+            Some(b) => b.old_behind.min(b.new_behind),
+            None => self.behind,
+        }
+    }
+
+    /// First output frame `>= self.start_at` where the loop's straight place reaches `target_pos` (rule 30).
+    pub fn first_frame_for_straight(&self, target_pos: f64, start_frames: u64, file_rate: u32, card_rate: u32) -> u64 {
+        let first = track_pos_lap(self.start_pos, self.base_behind, 0, start_frames, file_rate, card_rate);
+        if first >= target_pos {
+            return self.start_at;
+        }
+        let max_k = u64::MAX - self.start_at;
+        let about = ((target_pos - first) / step_for(file_rate, card_rate)).ceil().max(0.0);
+        let mut k = if about >= max_k as f64 { max_k } else { about as u64 };
+        // Fixed 8-step refinement removes any floating-point estimate error.
+        for _ in 0..8 {
+            let p = track_pos_lap(self.start_pos, self.base_behind, k, start_frames, file_rate, card_rate);
+            if p < target_pos && k < max_k {
+                k += 1;
+            } else if k > 0
+                && track_pos_lap(self.start_pos, self.base_behind, k - 1, start_frames, file_rate, card_rate)
+                    >= target_pos
+            {
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        self.start_at.saturating_add(k)
+    }
+
+    /// Number of frames in `0..=limit` from `k0` until the voice at `behind` reaches `len`.
+    /// During the 2 ms of a start the track can't end, because the position doesn't move yet (rule 11).
+    #[allow(clippy::too_many_arguments)]
     pub fn frames_until_end(
         &self,
+        behind: u64,
         k0: u64,
         start_frames: u64,
         file_rate: u32,
@@ -35,22 +194,23 @@ impl Playhead {
     ) -> usize {
         let len = len as f64;
         if k0 >= start_frames {
-            return frames_until(self.start_pos, k0, start_frames, file_rate, card_rate, len, limit);
+            return frames_until(self.start_pos, behind, k0, start_frames, file_rate, card_rate, len, limit);
         }
-        if self.start_pos >= len {
+        if self.start_pos - behind as f64 >= len {
             return 0;
         }
         let rest = usize::try_from(start_frames - k0).unwrap_or(usize::MAX);
         if rest >= limit {
             return limit;
         }
-        rest + frames_until(self.start_pos, start_frames, start_frames, file_rate, card_rate, len, limit - rest)
+        rest + frames_until(self.start_pos, behind, start_frames, start_frames, file_rate, card_rate, len, limit - rest)
     }
 
-    /// Number of frames in `0..=limit` from `k0` until exactly one fall is left in the decoded part.
+    /// Number of frames in `0..=limit` from `k0` until the voice at `behind` has only one fall left in the decoded part.
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until_underrun(
         &self,
+        behind: u64,
         k0: u64,
         start_frames: u64,
         stop_frames: usize,
@@ -60,7 +220,7 @@ impl Playhead {
         limit: usize,
     ) -> usize {
         let end = decoded as f64 - fall_before_underrun(stop_frames, file_rate, card_rate);
-        frames_until(self.start_pos, k0, start_frames, file_rate, card_rate, end, limit)
+        frames_until(self.start_pos, behind, k0, start_frames, file_rate, card_rate, end, limit)
     }
 }
 
@@ -85,9 +245,11 @@ pub(crate) fn round_pause_pos(raw: f64, len: Option<u64>) -> u64 {
     }
 }
 
-/// Number of frames in `0..=limit` from `k0` until the place in the track is `end` or later.
+/// Number of frames in `0..=limit` from `k0` until the voice at `behind` is at `end` or later.
+#[allow(clippy::too_many_arguments)]
 fn frames_until(
     start_pos: f64,
+    behind: u64,
     k0: u64,
     start_frames: u64,
     file_rate: u32,
@@ -95,14 +257,15 @@ fn frames_until(
     end: f64,
     limit: usize,
 ) -> usize {
-    let place = |n: usize| track_pos(start_pos, k0.saturating_add(n as u64), start_frames, file_rate, card_rate);
+    let place =
+        |n: usize| track_pos_lap(start_pos, behind, k0.saturating_add(n as u64), start_frames, file_rate, card_rate);
     let first = place(0);
     if limit == 0 || first >= end {
         return 0;
     }
     let about = ((end - first) / step_for(file_rate, card_rate)).ceil().max(0.0);
     let mut n = if about >= limit as f64 { limit } else { about as usize };
-    // The estimate can be a frame off, because `track_pos` rounds in its own way. 8 is more than enough.
+    // The estimate can be a frame off, because `track_pos_lap` rounds in its own way. 8 is more than enough.
     for _ in 0..8 {
         if n < limit && place(n) < end {
             n += 1;
