@@ -1930,6 +1930,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 name = "stretch-bungee"
 version = "0.0.0"
 dependencies = [
+ "cc",
  "deck-core",
 ]
 
@@ -1944,6 +1945,7 @@ dependencies = [
 name = "stretch-signalsmith"
 version = "0.0.0"
 dependencies = [
+ "cc",
  "deck-core",
 ]
 
