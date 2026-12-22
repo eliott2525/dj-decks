@@ -1940,6 +1940,7 @@ dependencies = [
 name = "stretch-signalsmith"
 version = "0.0.0"
 dependencies = [
+ "cc",
  "deck-core",
 ]
 
