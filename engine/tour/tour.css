@@ -64,6 +64,15 @@
 .deck { padding: 18px; border-radius: 26px; background: linear-gradient(160deg, #eceeee, #cfd4d5); border: 1px solid #98a2a6; box-shadow: 0 1px 0 #fff inset, 0 18px 40px -22px #0007; }
 .deck .screen { background: var(--screen); border-radius: 14px; padding: 12px; box-shadow: inset 0 2px 6px #000b, 0 1px 0 #fff; }
 #wave { height: 150px; }
+#song-now { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 14px; align-items: baseline; width: 100%; min-height: 44px; padding: 6px 4px 10px; font: inherit; line-height: 1.35; text-align: left; color: #fff; background: none; border: 0; cursor: pointer; }
+#song-now b { font-size: 1.12rem; } #song-now span { color: #a5b1b6; } #song-now u { font-size: .92rem; color: #dfe6e8; text-underline-offset: 4px; }
+#song-now:hover u { color: #fff; text-decoration-thickness: 2px; }
+#song-list { list-style: none; margin: 0 0 12px; padding: 0; border-top: 1px solid #39444a; }
+#song-list button { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto; gap: 0 16px; align-items: baseline; width: 100%; min-height: 44px; padding: 10px 12px; font: inherit; font-size: .95rem; line-height: 1.35; text-align: left; color: #dfe6e8; background: none; border: 0; border-bottom: 1px solid #39444a; cursor: pointer; }
+#song-list b { font-weight: 400; } #song-list span, #song-list i { color: #a5b1b6; font-style: normal; font-variant-numeric: tabular-nums; }
+#song-list button:hover { background: #2b3438; } #song-list [aria-current] { background: #2558d6; } #song-list [aria-current] * { color: #fff; } #song-list [aria-current] b { font-weight: 700; }
+#song-note:empty { display: none; } #song-note { margin: 0 4px 10px; color: #ff9d8d; font-size: .92rem; }
+.screen button:focus-visible { outline: 3px solid #7b9df5; outline-offset: -2px; }
 #overview { height: 34px; margin-top: 10px; }
 .readout { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 10px 0 0; color: #dfe6e8; font-size: .92rem; font-variant-numeric: tabular-nums; }
 .readout #r-state { flex: 1; font-weight: 700; white-space: nowrap; }
@@ -228,6 +237,7 @@
   .rail.open ol { display: block; } .rail li { break-inside: avoid; } .rail .group { break-after: avoid; } .rail a { padding: 9px 0; font-size: .95rem; } .rail a[aria-current]::after { display: none; }
 }
 @media (max-width: 760px) {
+  #song-now { grid-template-columns: minmax(0, 1fr) auto; } #song-now span { grid-row: 2; } #song-list button { grid-template-columns: minmax(0, 1fr) auto; } #song-list span { grid-row: 2; }
   .split, .way, .two { grid-template-columns: minmax(0, 1fr); gap: 20px; } .beside { position: static; padding: 0; } .split { gap: 8px; } .panel { min-height: 0; }
   .plate { padding: 14px; border-radius: 16px; margin-left: -8px !important; margin-right: -8px !important; }
   .deck { padding: 10px; margin-left: -10px !important; margin-right: -10px !important; border-radius: 22px; } #wave { height: 118px; }

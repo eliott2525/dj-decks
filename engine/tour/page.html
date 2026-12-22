@@ -30,6 +30,11 @@
 
   <figure class="deck" tabindex="-1" aria-label="A deck you can play">
     <div class="screen">
+      <div class="songs" hidden>
+        <button id="song-now" aria-expanded="false" aria-controls="song-list"><b id="song-title"></b><span id="song-artist"></span><u id="song-more">Change song</u></button>
+        <ol id="song-list" hidden></ol>
+        <p id="song-note" role="status"></p>
+      </div>
       <canvas id="wave" aria-hidden="true"></canvas>
       <canvas id="overview" aria-label="The whole track"></canvas>
       <p class="readout"><span id="r-state">Press Play</span><span id="r-bar"></span><span id="r-tempo">0.0%</span></p>
@@ -52,7 +57,7 @@
         <button id="b-zero" class="tiny">Back to 0</button>
       </label>
     </div>
-    <figcaption>This is the engine itself: the same Rust code that makes the sound on the Mac, translated for the browser. We calculated the music. Drag the wheel to scratch. Hold Cue to listen from the cue point. <span id="sound-note"></span></figcaption>
+    <figcaption>This is the engine itself: the same Rust code that makes the sound on the Mac, translated for the browser. <span id="music-note">We calculated the music.</span> Drag the wheel to scratch. Hold Cue to listen from the cue point.</figcaption>
   </figure>
 </section>
 

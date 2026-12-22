@@ -31,16 +31,25 @@ if (globalThis.registerProcessor) registerProcessor('deck', class extends AudioW
     this.delay = Math.ceil(sampleRate * 0.004) + 128
     this.blocks = 0
     this.last = 0
+    this.touch = this.shift = 0
     this.port.onmessage = ({ data }) => {
+      if (data.stop) { this.over = true; return }
       const now = this.deck.status().frame
       // The same wait for every press. It goes back to the sound that was leaving the speaker.
       if (data.press) this.last = Math.max(this.last, now + this.delay)
       if (data.press) this.deck.press(data.press, data.value, this.last, Math.max(0, now - (data.behind || 0) * sampleRate))
-      // If the sound got behind, the hand still counts soon.
-      if (data.hand) this.deck.hand(data.hand.touch, Math.round(Math.min(Math.max(now, data.hand.at), now + sampleRate * 0.05)), data.hand.gone, data.hand.on)
+      if (data.hand) {
+        const { touch, at, gone, on } = data.hand
+        if (touch !== this.touch) { this.touch = touch; this.shift = 0 }
+        // Too late, or far too early because the sound got behind: move this report and all after it, so the distances stay right.
+        if (at + this.shift < now) this.shift = now - at
+        if (at + this.shift > now + sampleRate * 0.1) this.shift = now + sampleRate * 0.03 - at
+        this.deck.hand(touch, Math.round(at + this.shift), gone, on)
+      }
     }
   }
   process(_, [[left, right]]) {
+    if (this.over) return false
     const out = this.deck.render(left.length)
     for (let i = 0; i < left.length; i++) { left[i] = out[2 * i] * 0.8; if (right) right[i] = out[2 * i + 1] * 0.8 }
     if (this.blocks++ % 6 === 0) this.port.postMessage(this.deck.status())

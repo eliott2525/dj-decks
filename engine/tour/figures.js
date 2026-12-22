@@ -1,8 +1,8 @@
 // The drawings inside the lesson. Where it says so, the engine itself calculates the lines.
 import './deck.js'
 import { $, C, canvas, choose, clamp, dot, line, near, seen, soft, still, words } from './canvas.js'
-import { BEAT, makeTrack, RATE } from './music.js'
-import { deck, loaded, music, on, plain } from './sound.js'
+import { RATE } from './music.js'
+import { deck, loaded, on, plain, track } from './sound.js'
 import { running, setTempo } from './player.js'
 import * as F from './facts.js'
 
@@ -103,7 +103,7 @@ const easeOut = (x) => 1 - (1 - clamp(x, 0, 1)) ** 3
 }
 
 // ---------------------------------------------------------------- which number comes next: the engine draws
-const make = (() => { let small; return () => loaded.then(() => new globalThis.TourDeck(deck.module, RATE, small ??= makeTrack(8))) })()
+const make = () => loaded.then(() => new globalThis.TourDeck(deck.module, RATE, track))
 {
   const again = canvas($('#place-chart'), draw, () => made && at < 1)
   const T = [
@@ -123,7 +123,7 @@ const make = (() => { let small; return () => loaded.then(() => new globalThis.T
     made = cache[i]; at = 0; from = performance.now(); again()
   }
   async function simulate({ keys }) {
-    const d = await make(), step = 441, list = [], delay = 220
+    const d = await make(), beat = track.beat, step = 441, list = [], delay = 220
     d.press('keyLock', 0, 0, 0); d.press('quantize', 1, 0, 0)
     let k = 0, touching = null
     for (let n = 0; n < 480; n++) {
@@ -135,7 +135,7 @@ const make = (() => { let small; return () => loaded.then(() => new globalThis.T
       }
       if (touching !== null) d.hand(1, f + delay, way(t - touching), true)
       d.render(step)
-      list.push(d.status().position / BEAT)
+      list.push(d.status().position / beat)
     }
     return { list, keys: keys.filter((x) => x[3]) }
   }
@@ -261,12 +261,11 @@ const make = (() => { let small; return () => loaded.then(() => new globalThis.T
     'Short, and already without a click on most music. You gave it 5 points out of 5.',
     'Our choice. No click, and the end of the loop keeps its rhythm. You gave it 5 points out of 5.',
     'Also 5 points out of 5. It mixes a bit more of two places.',
-    'Now the last hat of the loop gets softer, and the start of the kick’s note comes in early. You gave it 3 points.',
+    'Now the end of the loop fades early, and the next kick already begins to sound under it. You gave it 3 points.',
     'Our own score liked this most. You heard that the rhythm gets blurred, and gave it 3 points.',
   ]
   const ms = () => sizes[input.value]
-  let track
-  const START = 8 * 4 * BEAT, LENGTH = 2 * BEAT
+  let START = 0, LENGTH = 0, size = 1
   const mix = (n, side) => track.samples[2 * Math.round(n) + side] || 0
   const mono = (n) => (mix(n, 0) + mix(n, 1)) / 2
   let shown = 10, goal = 10
@@ -277,11 +276,11 @@ const make = (() => { let small; return () => loaded.then(() => new globalThis.T
     const X = (t) => 12 + (t + 50) / 75 * (w - 24), rows = [h * .2, h * .5, h * .82], tall = h * .15, end = START + LENGTH
     const up = (t) => shown < .3 ? +(t >= 0) : soft((t + shown) / shown)
     c.fillStyle = 'rgba(255,255,255,.07)'; c.fillRect(X(-shown), 0, X(0) - X(-shown), h - 18)
-    const wave = (y, f, gain, color, width) => { const p = []; for (let x = 12; x < w - 12; x += .75) { const t = (x - 12) / (w - 24) * 75 - 50; p.push([x, y - f(t * RATE / 1000) * gain(t) * tall * 1.5]) } line(c, p, color, width) }
+    const wave = (y, f, gain, color, width) => { const p = []; for (let x = 12; x < w - 12; x += .75) { const t = (x - 12) / (w - 24) * 75 - 50; p.push([x, y - f(t * RATE / 1000) * gain(t) * tall * size]) } line(c, p, color, width) }
     wave(rows[0], (n) => mono(end + n), () => 1, '#475359', 1); wave(rows[1], (n) => mono(START + n), () => 1, '#475359', 1)
     wave(rows[0], (n) => mono(end + n), (t) => 1 - up(t), C.other, 1.8); wave(rows[1], (n) => mono(START + n), up, C.ours, 1.8)
     const p = []
-    for (let x = 12; x < w - 12; x += .75) { const t = (x - 12) / (w - 24) * 75 - 50, n = t * RATE / 1000; p.push([x, rows[2] - (mono(end + n) * (1 - up(t)) + mono(START + n) * up(t)) * tall * 1.5]) }
+    for (let x = 12; x < w - 12; x += .75) { const t = (x - 12) / (w - 24) * 75 - 50, n = t * RATE / 1000; p.push([x, rows[2] - (mono(end + n) * (1 - up(t)) + mono(START + n) * up(t)) * tall * size]) }
     line(c, p, '#eef2f3', 1.8)
     c.fillStyle = C.wait; c.fillRect(X(0) - 1, 0, 2, h - 18)
     words(c, 'End of this lap', 14, rows[0] - tall - 4, C.text, 'left', 12); words(c, 'Start of the next lap', 14, rows[1] - tall - 4, C.text, 'left', 12); words(c, 'What you hear', 14, rows[2] - tall - 4, C.text, 'left', 12)
@@ -309,7 +308,7 @@ const make = (() => { let small; return () => loaded.then(() => new globalThis.T
   new IntersectionObserver(([e]) => { if (!e.isIntersecting && source) stop() }).observe($('#loop-chart'))
   const show = () => { goal = ms(); $('#blend-out').textContent = goal ? `${goal} ms` : 'none'; html($('#loop-say'), says[input.value]); if (source) listen(); again() }
   input.oninput = show; show()
-  music.then((m) => { track = m; again() })
+  on('track', ({ beat, loop }) => { START = loop.start * beat; LENGTH = loop.beats * beat; size = 0; for (let t = -50; t < 25; t += .05) size = Math.max(size, Math.abs(mono(START + t * RATE / 1000)), Math.abs(mono(START + LENGTH + t * RATE / 1000))); size = .95 / (size || 1); if (source) stop(); again() })
 }
 
 // ---------------------------------------------------------------- key lock

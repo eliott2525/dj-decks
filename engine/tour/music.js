@@ -1,5 +1,6 @@
-// The music of the page: a house track that we calculate, so nobody else owns it.
-export const RATE = 44100, BPM = 124, BEAT = 60 / BPM * RATE
+// The music when there are no songs: a house track that we calculate, so nobody else owns it.
+export const RATE = 44100
+const BPM = 124, BEAT = 60 / BPM * RATE
 const tau = 2 * Math.PI
 
 export function makeTrack(bars) {
@@ -41,7 +42,7 @@ export function makeTrack(bars) {
   }
   // Loud parts bend softly, so nothing goes over full volume.
   for (let i = 0; i < out.length; i++) out[i] = Math.tanh(out[i] * 1.15)
-  return { samples: out, fileRate: RATE, bpm: BPM, first: 0 }
+  return { samples: out, fileRate: RATE, bpm: BPM, first: 0, beat: BEAT, loop: { start: 32, beats: 2 } }
 }
 
 // In a worker, the page doesn't freeze while the music is made.

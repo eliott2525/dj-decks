@@ -9,9 +9,14 @@ One page that explains the whole sound engine: first the parts, then one block o
 | `page.html` | The text |
 | `facts.js` | The words and numbers inside the drawings |
 | `figures.js`, `canvas.js` | The drawings |
-| `player.js`, `sound.js`, `music.js` | The deck you play, its sound, and the music, which is calculated |
+| `player.js`, `sound.js` | The deck you play, the way from your hand to the engine, and the songs |
+| `music.js` | The music when there are no songs. It is calculated |
 | `deck.js`, `deck.wasm` | The engine itself |
 | `web.rs` | The few functions between the page and the engine |
+
+## The songs
+
+Songs belong to other people, so this repo holds none. The page looks for `../private/dj-songs/songs.json` next to the website. Each song there has `file`, `title`, `artist`, `bpm`, `first` (the time of a beat, in seconds) and `loop` (the beat where the loop drawing starts). The file must begin on the first beat of a bar. Without that folder, the page plays the calculated track.
 
 ## The engine in the page
 

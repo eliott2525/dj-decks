@@ -1,14 +1,14 @@
 // The deck at the top, the small one at the bottom, and the fader at the side that shows how deep you are.
-import { BEAT, RATE } from './music.js'
+import { RATE } from './music.js'
 import { $, C, canvas, clamp } from './canvas.js'
-import { deck, hand, moving, music, on, position, press, touchDown, wake } from './sound.js'
+import { choose, chosen, deck, hand, moving, on, position, press, songs, touchDown, track, wake } from './sound.js'
 
 const HOP = 128
 let peaks
 const isPlaying = () => deck.status.state === 'playing'
 
 // Three layers, as on a club player: bass, middle, highs.
-music.then(({ samples }) => {
+on('track', ({ samples }) => {
   const n = Math.ceil(samples.length / 2 / HOP), low = new Float32Array(n), mid = new Float32Array(n), high = new Float32Array(n)
   let l = 0, m = 0
   for (let i = 0; i < samples.length / 2; i++) {
@@ -37,6 +37,7 @@ const waveAt = (seconds) => (c, w, h) => {
       if (v > .4) c.fillRect(i, y - v, 1.6, v * 2)
     }
   }
+  const BEAT = track?.beat ?? RATE / 2
   for (let b = Math.ceil((p - middle * perPixel) / BEAT); b * BEAT < p + (w - middle) * perPixel; b++) {
     if (b < 0) continue
     c.fillStyle = b % 4 ? 'rgba(255,255,255,.55)' : '#ff7d69'
@@ -72,11 +73,11 @@ function redraw() { drawWave(); drawMini(); drawOver(); if (!spinning) { spinnin
 
 const percent = (t) => `${t > 0 ? '+' : t < 0 ? '−' : ''}${Math.abs(t * 100).toFixed(1)}%`
 function show() {
-  const s = deck.status, beat = Math.floor(position() / BEAT + .02)
+  const s = deck.status, beat = Math.floor(position() / (track?.beat ?? RATE / 2) + .02)
   $('#r-state').textContent = deck.broken ? 'No sound yet: the engine isn’t in the page' : s.hand ? 'Your hand moves the track' : { playing: 'Playing', previewing: 'Listening from the cue', paused: deck.ready ? 'Paused' : 'Press Play', empty: 'Getting ready' }[s.state]
   if (deck.broken) $('.deck figcaption').textContent = 'The real engine will play here: the same Rust code that makes the sound on the Mac. It isn’t in the page yet, so these controls don’t do anything. Below, the drawing of “One idea”, the two key lock buttons and the random test wait for it too.'
   $('#r-bar').textContent = `Bar ${Math.max(0, beat >> 2) + 1}, beat ${(Math.max(0, beat) & 3) + 1}`
-  $('#r-tempo').textContent = percent(s.tempo)
+  $('#r-tempo').textContent = track ? `${(track.bpm * (1 + s.tempo)).toFixed(1)} BPM, ${percent(s.tempo)}` : percent(s.tempo)
   for (const id of ['#b-play', '#m-play']) $(id).setAttribute('aria-pressed', isPlaying())
   for (const id of ['#b-cue', '#m-cue']) $(id).classList.toggle('lit', !isPlaying())
   $('#b-lock').setAttribute('aria-pressed', s.keyLock)
@@ -86,7 +87,7 @@ function show() {
   $('#m-text').textContent = s.loop ? 'Loop' : percent(s.tempo)
   redraw()
 }
-on('status', show); show()
+on('status', show); on('track', show); show()
 
 // At the end of the track, Play starts again from the cue point.
 export async function play() {
@@ -116,27 +117,51 @@ $('#b-lock').onclick = () => press('keyLock', deck.status.keyLock ? 0 : 1)
 $('#tempo').oninput = (e) => { let v = +e.target.value; if (Math.abs(v) < .25) v = e.target.value = 0; press('tempo', v / 100) }
 $('#b-zero').onclick = () => setTempo(0)
 
-// The hand. It sends its whole way since the touch, with the time of each report.
+// The songs: the one on the deck, and a list to take another one.
 {
-  let held = false, gone = 0, last = 0, keys = 0, centre
+  const box = $('.songs'), now = $('#song-now'), list = $('#song-list'), note = $('#song-note')
+  const open = (yes) => { list.hidden = !yes; now.setAttribute('aria-expanded', yes); $('#song-more').textContent = yes ? 'Close' : 'Change song' }
+  now.onclick = () => open(list.hidden)
+  on('songs', (problem = '') => {
+    box.hidden = !songs.length
+    if (!songs.length) return
+    $('#music-note').textContent = 'The songs are yours, as official previews of 30 seconds.'
+    $('#song-title').textContent = songs[chosen].title; $('#song-artist').textContent = songs[chosen].artist; note.textContent = problem
+    if (!list.children.length) list.append(...songs.map((song, i) => {
+      const row = document.createElement('li'), b = document.createElement('button'), parts = [['b', song.title], ['span', song.artist], ['i', Math.round(song.bpm)]]
+      b.append(...parts.map(([tag, text]) => Object.assign(document.createElement(tag), { textContent: text })))
+      b.onclick = () => { open(false); now.focus({ preventScroll: true }); if (i !== chosen) choose(i) }
+      row.append(b)
+      return row
+    }))
+    ;[...list.children].forEach((row, i) => i === chosen ? row.firstChild.setAttribute('aria-current', 'true') : row.firstChild.removeAttribute('aria-current'))
+  })
+}
+
+// The hand. It sends its whole way since the touch, with the time of each report. No report means that it is still.
+{
+  let held = false, gone = 0, last = 0, keys = 0, then = 0, centre
   const angle = (e) => Math.atan2(e.clientY - centre[1], e.clientX - centre[0]) / 2 / Math.PI
-  const still = () => { if (!held) return; gone += keys * .016; hand(gone, true); requestAnimationFrame(still) }
-  const begin = () => { held = true; gone = 0; touchDown(); hand(0, true); requestAnimationFrame(still); platter.classList.add('held') }
+  const begin = () => { held = true; gone = 0; touchDown(); hand(0, true); platter.classList.add('held') }
   const end = (e) => { if (held) { held = false; keys = 0; hand(gone, false, e?.timeStamp); platter.classList.remove('held') } }
+  // A key turns the wheel evenly for as long as it is down.
+  const turn = (t) => { if (!held || !keys) return; gone += keys * Math.min(50, t - then) / 1000; then = t; hand(gone, true, t); requestAnimationFrame(turn) }
   platter.onpointerdown = (e) => {
     const r = platter.getBoundingClientRect()
-    centre = [r.x + r.width / 2, r.y + r.height / 2]; platter.setPointerCapture(e.pointerId); last = angle(e); begin()
+    centre = [r.x + r.width / 2, r.y + r.height / 2, r.width * .15]; platter.setPointerCapture(e.pointerId); last = angle(e); begin()
   }
   platter.onpointermove = (e) => {
     if (!held || keys) return
     for (const p of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) {
       let d = angle(p) - last; d -= Math.round(d)
-      last += d; gone += d * TURN
+      last += d
+      // Close to the middle, a tiny movement is a big angle. There it counts less.
+      gone += d * TURN * Math.min(1, Math.hypot(p.clientX - centre[0], p.clientY - centre[1]) / centre[2])
       hand(gone, true, p.timeStamp)
     }
   }
   platter.onpointerup = platter.onpointercancel = end
-  platter.onkeydown = (e) => { const d = { ArrowRight: 1.4, ArrowLeft: -1.4 }[e.key]; if (d) { e.preventDefault(); if (!held) begin(); keys = d } }
+  platter.onkeydown = (e) => { const d = { ArrowRight: 1.4, ArrowLeft: -1.4 }[e.key]; if (d) { e.preventDefault(); if (!held) begin(); if (!keys) { then = performance.now(); requestAnimationFrame(turn) } keys = d } }
   platter.onkeyup = platter.onblur = end
 }
 
