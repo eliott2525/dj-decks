@@ -162,7 +162,7 @@ fn random_plan(seed: u64) -> Plan {
     moments.sort_unstable();
     // Sometimes a loop whose start is not on a beat: it is marked before quantize is on. And sometimes near the end of the
     // track, where not every number of beats fits (rule 28).
-    let short = dice.chance(15);
+    let short = dice.chance(28);
     let mut tracks = vec![random_track(&mut dice, rate, short)];
     if short || dice.chance(20) {
         let long = tracks[0].frames as f64 * 1_000.0 / f64::from(tracks[0].rate);
@@ -175,7 +175,13 @@ fn random_plan(seed: u64) -> Plan {
         add(What::LoopIn, from);
         add(What::Quantize(true), from);
         add(What::LoopOut, to);
-        if dice.chance(60) {
+        if dice.chance(35) {
+            // Cue in a pause that comes somewhere in the loop (rule 34).
+            let pause = to + dice.below(ms(200.0));
+            add(What::Play, pause);
+            add(What::CueDown, pause + ms(10.0));
+            add(What::CueUp, pause + ms(20.0));
+        } else if dice.chance(60) {
             add(dice.pick(&[What::LoopHalve, What::LoopDouble, What::Jump(1.0)]), to + dice.below(ms(150.0)));
         }
         if short {
@@ -246,7 +252,7 @@ fn random_track(dice: &mut Dice, card: u32, short: bool) -> TrackPlan {
     let place = |beat: u64| beat * gap + beat % 3 * drift + 16;
     let mut beats: Vec<f64> = (0..frames as u64 / gap).map(|beat| place(beat) as f64).collect();
     let mut frames = frames;
-    if short && dice.chance(60) {
+    if short && dice.chance(45) {
         // The track ends in the middle of the frame of its last beat. A loop up to there ends one frame after it (rule 28).
         beats.iter_mut().for_each(|beat| *beat += 0.75);
         frames = beats.last().map_or(frames, |last| *last as usize);
