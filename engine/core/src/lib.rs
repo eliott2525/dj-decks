@@ -24,7 +24,12 @@ mod beats;
 mod deck;
 mod engine;
 mod fade;
+mod falls;
+mod history;
+mod loops;
+mod place;
 mod press;
+mod ring;
 mod sinc;
 mod track;
 
