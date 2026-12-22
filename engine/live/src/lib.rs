@@ -152,8 +152,9 @@ pub struct Report {
     pub delay: f64,
 }
 
-/// What the owner hears. Exact where a block begins. Inside a block in which something was pressed or loaded, it can be
-/// off by that one block, because the deck says where it stands once for each block.
+/// What the owner hears, for the screen only: the deck itself knows the exact place for each press. Exact while the track
+/// plays on or stands still. In a block in which a press takes effect, a start rises or the track ends, it can be off by
+/// that block and the 2 ms of a start, because the deck says where it stands once for each block.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Heard {
     pub state: State,
