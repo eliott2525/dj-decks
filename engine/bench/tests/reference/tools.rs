@@ -3,8 +3,8 @@
 use super::Reference;
 use deck_bench::run::{Blocks, Recording, Script, run, run_with};
 use deck_bench::tracks;
-use deck_core::{Beats, Deck, Engine, Frame, LOOP_MS, Loaded, Loop, Press, SILENCE, Stamped, State, Status, Track};
-use deck_core::{TrackWriter, blend, rise};
+use deck_core::{Beats, Deck, Engine, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, SILENCE, Stamped};
+use deck_core::{State, Status, Track, TrackWriter, blend, blend_at, rise};
 use std::sync::Arc;
 
 /// Makes a new deck for a sound card with this rate.
@@ -217,6 +217,11 @@ pub fn blend_frames(rate: u32, length: f64) -> u64 {
     (LOOP_MS * f64::from(rate) / 1000.0).min(length / 2.0).floor() as u64
 }
 
+/// Rules 29 and 31: the shortest blend, in output frames at the rate [`R`].
+pub fn short() -> u64 {
+    (LOOP_SHORT_MS * f64::from(R) / 1000.0).floor() as u64
+}
+
 /// A deck at the rate [`R`] that is paused at `start`, with a loop from `start` to `end` that is on. It is silent from
 /// output frame `end + 1000` on, and Play there makes `start` sound at `end + 1088`.
 ///
@@ -265,6 +270,33 @@ pub fn blends_with(
 #[track_caller]
 pub fn blends(sound: &[Frame], at: u64, frames: u64, track: &[Frame], old: u64, new: i64) {
     blends_with(sound, at, frames, track, old as i64, new, |_| 1.0);
+}
+
+/// Rule 29: from output frame `at`, the lap at track frame `old` blends into the one at `new`, for `frames` frames. At
+/// output frame `exit`, an Exit turns that back. All of it is multiplied by `volume`, which is given the output frame.
+/// Returns the first output frame where only the old lap sounds.
+#[track_caller]
+pub fn turns_back(
+    sound: &[Frame],
+    (at, frames): (u64, u64),
+    exit: u64,
+    track: &[Frame],
+    (old, new): (i64, i64),
+    volume: impl Fn(u64) -> f64,
+) -> u64 {
+    let until = (at + frames).max(exit + short());
+    for n in at..until {
+        let i = (n - at) as i64;
+        let rises = f64::from(blend_at(i as usize, frames as usize)[1]);
+        let stays = if n < exit { 1.0 } else { f64::from(blend_at((n - exit) as usize, (until - exit) as usize)[0]) };
+        let share = rises * stays;
+        let both = plus(
+            times(frame_of(track, old + i), (1.0 - share) * volume(n)),
+            times(frame_of(track, new + i), share * volume(n)),
+        );
+        close(sound[n as usize], both, 3e-6, n);
+    }
+    until
 }
 
 /// A loop from `start` that jumps in time. Lap 0 has `start` at output frame `zero`, and lap `k` begins `behind[k - 1]`

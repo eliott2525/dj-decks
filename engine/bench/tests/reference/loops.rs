@@ -58,6 +58,30 @@ pub struct Blend {
     pub new: u64,
     /// The start of the loop. `None` on the way back after a late Exit.
     pub start: Option<u64>,
+    /// Where the blend that this one multiplies begins and ends, like `at` and `until` (rule 29).
+    pub under: Option<(u64, u64)>,
+    /// From this output frame on, only the new lap sounds, because the old one was silent (rule 37).
+    pub alone: u64,
+}
+
+impl Blend {
+    pub(super) fn new(at: u64, until: u64, old: u64, new: u64, start: Option<u64>) -> Blend {
+        Blend { at, until, old, new, start, under: None, alone: u64::MAX }
+    }
+
+    /// The volumes of the old lap and of the new one at output frame `n`, which is not before `at`.
+    fn volumes(&self, n: u64) -> [f64; 2] {
+        if n >= self.alone {
+            return [0.0, 1.0];
+        }
+        let volumes = |at: u64, until: u64| blend_at((n - at) as usize, (until - at) as usize).map(f64::from);
+        let [old, new] = volumes(self.at, self.until);
+        // Rule 29: on the way back, the old lap is the one that was still rising. The other one has the rest.
+        self.under.map_or([old, new], |(at, until)| {
+            let old = volumes(at, until)[1] * old;
+            [old, 1.0 - old]
+        })
+    }
 }
 
 /// The laps that sound at an output frame, each with its offset and its volume.
@@ -109,9 +133,11 @@ pub enum Event {
     ShortBlend,
     BlendCutShort,
     BlendAfterBlend,
+    BlendEndsWithTheFile,
     FractionCarried,
     ExitDuringBlend,
     ExitGoesBack,
+    ExitTurnsBlendBack,
     PauseDuringBlend,
     PauseInEarlierLap,
     CueDuringBlend,
@@ -122,21 +148,26 @@ pub enum Event {
     CardDuringBlend,
     OutWhilePaused,
     OutWithoutRoom,
+    OutWithoutBeat,
+    EndAfterTrack,
     HoleInLoop,
+    BackAlone,
     LoopCutByLength,
 }
 
 /// Every event.
-pub const EVENTS: [Event; 21] = [
+pub const EVENTS: [Event; 26] = [
     Event::Blend,
     Event::LateOut,
     Event::SeveralLapsLate,
     Event::ShortBlend,
     Event::BlendCutShort,
     Event::BlendAfterBlend,
+    Event::BlendEndsWithTheFile,
     Event::FractionCarried,
     Event::ExitDuringBlend,
     Event::ExitGoesBack,
+    Event::ExitTurnsBlendBack,
     Event::PauseDuringBlend,
     Event::PauseInEarlierLap,
     Event::CueDuringBlend,
@@ -147,7 +178,10 @@ pub const EVENTS: [Event; 21] = [
     Event::CardDuringBlend,
     Event::OutWhilePaused,
     Event::OutWithoutRoom,
+    Event::OutWithoutBeat,
+    Event::EndAfterTrack,
     Event::HoleInLoop,
+    Event::BackAlone,
     Event::LoopCutByLength,
 ];
 
@@ -164,6 +198,8 @@ pub enum Planted {
     ExitJumps,
     /// Exit never goes back to the lap that was heard.
     ExitStays,
+    /// Exit waits for the end of a blend that leaves the lap that was heard.
+    ExitWaits,
     /// The blend begins at the jump instead of ending there.
     BlendAfter,
     /// A blend that begins late always lasts as long as any other, and runs into the first kick.
@@ -209,7 +245,7 @@ impl Reference {
     /// Rule 31: what sounds at output frame `n`.
     pub(super) fn laps_at(&self, path: &Path, n: u64) -> Laps {
         let Some(blend) = self.blend_at(path, n) else { return [(0, 0.0), (0, 1.0)] };
-        let [old, new] = blend_at((n - blend.at) as usize, (blend.until - blend.at) as usize).map(f64::from);
+        let [old, new] = blend.volumes(n);
         [(blend.old, old), (blend.new, new)]
     }
 
@@ -236,7 +272,7 @@ impl Reference {
         }
         // Rule 29.
         if let Some((offset, frames)) = lap.back {
-            let blend = Blend { at: n, until: n + frames, old: lap.offset, new: offset, start: None };
+            let blend = Blend::new(n, n + frames, lap.offset, offset, None);
             return Some((blend, Lap { offset, back: None, ..lap }));
         }
         let on = self.looping?;
@@ -268,13 +304,25 @@ impl Reference {
         }
         // Rule 31: a blend that begins too late for `B` frames still ends at `J`, unless `J` is very near or past.
         let jump = (n..n + frames).find(|m| not_before(*m, begins(lap.number + 1))).unwrap_or(n + frames);
-        let short = (LOOP_SHORT_MS * f64::from(self.rate) / 1000.0).floor() as u64;
-        let until = if jump >= n + short && !self.has(Planted::NeverShort) { jump } else { n + frames };
+        let short = self.shortest_blend();
+        let mut until = if jump >= n + short && !self.has(Planted::NeverShort) { jump } else { n + frames };
         if until < n + frames {
             self.note(Event::BlendCutShort);
+        } else if jump < n + short {
+            // Rule 31: a late blend ends where the old lap has no more file, if that leaves enough.
+            let over = (n..until).find(|m| not_before(*m, (self.decoded + lap.offset) as f64)).unwrap_or(until);
+            if over < until && over >= n + short {
+                self.note(Event::BlendEndsWithTheFile);
+                until = over;
+            }
         }
-        let blend = Blend { at: n, until, old: lap.offset, new: offset, start: Some(on.shape.start) };
+        let blend = Blend::new(n, until, lap.offset, offset, Some(on.shape.start));
         Some((blend, Lap { offset, number, ..lap }))
+    }
+
+    /// Rules 29 and 31: the output frames of `LOOP_SHORT_MS`.
+    fn shortest_blend(&self) -> u64 {
+        (LOOP_SHORT_MS * f64::from(self.rate) / 1000.0).floor() as u64
     }
 
     /// Rule 31: `B`, how many output frames a blend lasts.
@@ -335,15 +383,22 @@ impl Reference {
         if self.looping.is_some_and(|on| on.shape.length.fract() != 0.0) && lap.number > 1 {
             self.note(Event::FractionCarried);
         }
-        // The old lap reads on for the whole blend. When it began late, that is past the end of the loop.
-        let late = blend.start.is_none_or(|start| path.straight(blend.until - 1) >= (start + blend.new) as f64);
-        if late && self.len.is_none() && path.straight(blend.until) - blend.old as f64 >= self.decoded as f64 {
-            self.doubt("a late jump just before the decoded part runs out");
-        }
         self.blends.push(blend);
         self.paths[index].last = self.blends.len();
         going.lap = lap;
         self.going = Some(going);
+    }
+
+    /// Rule 37: the sound comes back at this output frame. An old lap that was silent takes no part in a blend. The next
+    /// blend still waits for the end of this one, because the laps go on at the same moments.
+    pub(super) fn back_alone(&mut self, index: usize) {
+        let (path, now) = (self.paths[index], self.frame);
+        if let Some(blend) = self.blends[path.first..path.last].last_mut()
+            && blend.until > now
+        {
+            blend.alone = now;
+            self.note(Event::BackAlone);
+        }
     }
 
     /// Rule 33: a deck that stands at the end of a loop, or after it, goes back by whole laps.
@@ -354,14 +409,17 @@ impl Reference {
         while start + self.behind(&on, lap + 1) as f64 <= position {
             lap += 1;
         }
-        position - self.behind(&on, lap) as f64
+        let place = position - self.behind(&on, lap) as f64;
+        // The loop may end one frame after the track (rules 28 and 37). A deck at the very end goes to the start then too.
+        if self.len.is_some_and(|len| place >= len as f64) { start } else { place }
     }
 
-    /// Rule 34: the position goes to the cue point. The loop only stays on when the cue point is before its end.
+    /// Rule 34: the position goes to the cue point. The loop only stays on when the cue point is more than a
+    /// frame before its end.
     pub(super) fn go_to_cue(&mut self) -> f64 {
         let cue = self.cue as f64;
         if let Some(on) = self.looping {
-            let stays = cue < on.next_lap();
+            let stays = cue + 1.0 < on.next_lap();
             self.note(if stays { Event::CueKeepsLoop } else { Event::CueEndsLoop });
             if !stays {
                 self.looping = None;
@@ -419,14 +477,23 @@ impl Reference {
                 length = length.max(gap);
             }
         }
+        let simple = [mark.exact, length].iter().all(|n| (n * 1024.0).fract() == 0.0);
         if let Some(len) = self.len {
-            length = length.min(len as f64 - mark.start as f64);
+            // Only the length of a whole beat can lead that far.
+            if self.too_far(mark.start as f64 + length, len, simple) {
+                self.note(Event::OutWithoutBeat);
+                return;
+            }
+            if mark.start as f64 + length > len as f64 {
+                self.note(Event::EndAfterTrack);
+            }
         }
-        if length / f64::from(self.file()) < SHORTEST {
+        if length.min(self.len.map_or(f64::MAX, |len| len as f64 - mark.start as f64)) / f64::from(self.file())
+            < SHORTEST
+        {
             self.note(Event::OutWithoutRoom);
             return;
         }
-        let simple = [mark.exact, length].iter().all(|n| (n * 1024.0).fract() == 0.0);
         let now = self.frame;
         self.looping = Some(Looping { shape: Loop { start: mark.start, length }, simple, on_at: now });
         self.mark = None;
@@ -472,15 +539,34 @@ impl Reference {
                 going.lap.back = Some((heard_lap.min(before), frames));
             }
         }
-        // Now what follows the loop must be decoded, and there may be too little time left for a whole fall.
-        let next = going.lap.back.map_or(going.lap.offset, |back| back.0);
-        let soon = now + 2 * frames + 2 * self.fall();
-        if self.len.is_none() && path.straight(soon) - next as f64 >= self.decoded as f64 {
-            self.doubt("an exit just before the decoded part runs out");
+        // One way back doesn't wait: when the blend that is going on leaves the lap that was heard.
+        if let Some((offset, _)) = going.lap.back
+            && let Some(index) = going.path
+            && let Some(first) = self.blend_at(&path, now).copied()
+            && first.until > now
+            && first.old == offset
+            && !self.has(Planted::ExitWaits)
+        {
+            self.note(Event::ExitTurnsBlendBack);
+            let mut blend = Blend::new(now, first.until.max(now + self.shortest_blend()), first.new, offset, None);
+            // When the new lap sounds alone already, there is nothing to multiply.
+            blend.under = (now < first.alone).then_some((first.at, first.until));
+            self.blends.push(blend);
+            self.paths[index].last = self.blends.len();
+            going.lap = Lap { offset, back: None, ..going.lap };
         }
         self.going = Some(going);
         // Presses take effect in order, also at the same output frame. So the way back begins before a stop there.
         self.follow_laps();
+    }
+
+    /// Rules 28 and 37: whether the end of a loop is more than one frame after the end of the track.
+    fn too_far(&self, end: f64, len: u64, simple: bool) -> bool {
+        let after = end - len as f64;
+        if !simple && (after - 1.0).abs() < HAIR {
+            self.doubt("a loop ends exactly one frame after the track");
+        }
+        after > 1.0
     }
 
     /// Rule 37, when the real length becomes known.
@@ -489,7 +575,7 @@ impl Reference {
             self.mark = None;
         }
         let Some(mut on) = self.looping else { return };
-        if on.shape.end() <= len as f64 {
+        if !self.too_far(on.shape.end(), len, on.simple) {
             return;
         }
         self.note(Event::LoopCutByLength);
