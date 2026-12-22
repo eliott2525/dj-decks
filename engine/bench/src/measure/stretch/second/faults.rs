@@ -2,6 +2,7 @@
 
 use super::song::{Off, Song};
 use super::{Part, Prepared};
+use crate::measure::stretch::scatter;
 use deck_core::Frame;
 
 pub enum How {
@@ -122,7 +123,7 @@ const QUIET: &str = "1 attack of 4 is 6 dB softer";
 const WOBBLE: &str = "the level goes up and down by 4 dB";
 
 pub const FAULTS: &[Fault] = &[
-    song(LATE, Part::Close, "close: attacks off their time", late),
+    song(LATE, Part::Close, "close: attacks off their time", late).also(&["close: attacks lost"]),
     song(SOFT, Part::Close, "close: attacks lost", soft).also(&["close: attacks louder or softer"]),
     song(GONE, Part::Close, "close: attacks lost", gone),
     song(QUIET, Part::Close, "close: attacks louder or softer", quiet).also(&["close: attacks lost"]),
@@ -168,17 +169,43 @@ pub const FAULTS: &[Fault] = &[
     song(WOBBLE, Part::Moving, "moving: note louder or softer", wobble),
 ];
 
-impl Fault {
-    /// The perfect sound of a case, with this fault in it.
+impl How {
+    /// The perfect sound of a case, with this change in it.
     pub fn plant(&self, prepared: &Prepared) -> Vec<Frame> {
         let mut song = prepared.song.clone();
-        if let How::Song(change) = self.how {
+        if let Self::Song(change) = self {
             change(&mut song);
         }
         let mut sound = prepared.perfect(&song, false);
-        if let How::Sound(change) = self.how {
+        if let Self::Sound(change) = self {
             change(&mut sound, prepared);
         }
         sound
     }
 }
+
+/// A noise far below the music.
+fn hiss(sound: &mut [Frame], _: &Prepared) {
+    let power = sound.iter().flatten().map(|side| f64::from(*side).powi(2)).sum::<f64>() / (2 * sound.len()) as f64;
+    // Numbers between -1 and 1 have a third of the power of a full square wave.
+    let level = (3.0 * power).sqrt() * 10.0_f64.powf(-45.0 / 20.0);
+    for (i, frame) in sound.iter_mut().enumerate() {
+        let i = 2 * i as u64;
+        *frame = [frame[0] + (level * scatter(i)) as f32, frame[1] + (level * scatter(i + 1)) as f32];
+    }
+}
+
+/// Changes that nobody hears. A perfect sound with one of them must pass every line too. If not, a line would ask for
+/// the same numbers and not for the same sound.
+pub const HARMLESS: &[(&str, How)] = &[
+    ("all drums are 0.3 ms late", How::Song(|song| drums(song, 1, |drum| drum.late = 0.0003))),
+    ("all kicks and snares are turned a bit", How::Song(|song| drums(song, 1, |drum| drum.turned = 0.08))),
+    ("notes start 6 ms softer", How::Song(|song| song.notes.iter_mut().for_each(|note| note.attack += 0.006))),
+    ("a noise 45 dB below the music", How::Sound(hiss)),
+    (
+        "everything is 0.7 dB softer",
+        How::Sound(|sound, _| {
+            sound.iter_mut().for_each(|frame| *frame = frame.map(|side| 0.92 * side));
+        }),
+    ),
+];

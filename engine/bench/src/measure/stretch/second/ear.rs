@@ -201,8 +201,10 @@ impl Slow {
 /// A note as [`fit`] looks for it.
 pub struct Tone<'a> {
     pub hz: f64,
-    /// Its overtones are looked for up to this one.
-    pub overtones: usize,
+    /// How loud each overtone is.
+    pub overtones: &'a [f64],
+    /// What lies below this many Hz is not used to find the pitch, because a kick is there.
+    pub lowest: f64,
     /// How loud it is at a moment in seconds.
     pub volume: &'a dyn Fn(f64) -> f64,
 }
@@ -220,8 +222,8 @@ fn take(from: &mut [f64], direction: &[f64], size: f64) {
 }
 
 impl Corner {
-    /// Adds what is new in a column.
-    fn add(&mut self, mut column: Vec<f64>, others: &Self) {
+    /// Adds what is new in a column, and says which part of its power that was.
+    fn add(&mut self, mut column: Vec<f64>, others: &Self) -> f64 {
         let size = dot(&column, &column);
         for direction in others.0.iter().chain(&self.0) {
             let along = dot(&column, direction);
@@ -234,6 +236,7 @@ impl Corner {
             column.iter_mut().for_each(|c| *c *= one);
             self.0.push(column);
         }
+        left / size.max(1e-30)
     }
 
     /// The power of a sound along all directions.
@@ -253,8 +256,17 @@ pub struct Found {
 
 pub const FAR: f64 = 130.0;
 
-/// Finds the pitch of `note`: the one with which it explains most of the sound, next to `others` and to what `drums` hold.
-pub fn fit(heard: &Slow, right: &Slow, drums: &[Slow], note: &Tone, others: &[Tone], from: f64, to: f64) -> Found {
+/// Finds the pitch of `note`: the one with which it explains most of the sound, next to `others` and to what `drums`
+/// hold. A note that shares most of its frequencies with others can't be told from them, and gives nothing.
+pub fn fit(
+    heard: &Slow,
+    right: &Slow,
+    drums: &[Slow],
+    note: &Tone,
+    others: &[Tone],
+    from: f64,
+    to: f64,
+) -> Option<Found> {
     let first = (from * heard.rate).ceil() as usize;
     let size = ((to * heard.rate) as usize).min(heard.sides[0].len()).saturating_sub(first);
     let time = |i: usize| (first + i) as f64 / heard.rate;
@@ -265,12 +277,13 @@ pub fn fit(heard: &Slow, right: &Slow, drums: &[Slow], note: &Tone, others: &[To
             if end < 1.0 { window((end * 500.0) as usize, 1000) } else { 1.0 }
         })
         .collect();
-    let columns = |tone: &Tone, faster: f64| -> Vec<Vec<f64>> {
+    let columns = |tone: &Tone, faster: f64, hz: std::ops::Range<f64>| -> Vec<(f64, Vec<f64>)> {
         let volume: Vec<f64> = (0..size).map(|i| weights[i] * (tone.volume)(time(i))).collect();
-        (1..=tone.overtones)
-            .map(|n| n as f64 * tone.hz * faster)
-            .filter(|hz| *hz < 1150.0)
-            .flat_map(|hz| {
+        (1..)
+            .zip(tone.overtones)
+            .filter(|(n, _)| hz.contains(&(f64::from(*n) * tone.hz)))
+            .flat_map(|(n, level)| {
+                let hz = f64::from(n) * tone.hz * faster;
                 let step = Complex::new((TAU * hz / heard.rate).cos(), (TAU * hz / heard.rate).sin());
                 let mut wave = Complex::new(1.0, 0.0);
                 let (mut cos, mut sin) = (Vec::with_capacity(size), Vec::with_capacity(size));
@@ -279,7 +292,7 @@ pub fn fit(heard: &Slow, right: &Slow, drums: &[Slow], note: &Tone, others: &[To
                     sin.push(volume * wave.im);
                     wave = wave.mul(step);
                 }
-                [cos, sin]
+                [(level * level, cos), (level * level, sin)]
             })
             .collect()
     };
@@ -291,7 +304,21 @@ pub fn fit(heard: &Slow, right: &Slow, drums: &[Slow], note: &Tone, others: &[To
         }
     }
     for other in others {
-        columns(other, 1.0).into_iter().for_each(|column| fixed.add(column, &nothing));
+        for (_, column) in columns(other, 1.0, 0.0..1150.0) {
+            fixed.add(column, &nothing);
+        }
+    }
+    for (_, column) in columns(note, 1.0, 0.0..note.lowest) {
+        fixed.add(column, &nothing);
+    }
+    let own = note.lowest..1150.0;
+    let (mut left, mut all, mut corner) = (0.0, 1e-30, Corner::default());
+    for (power, column) in columns(note, 1.0, own.clone()) {
+        left += power * corner.add(column, &fixed);
+        all += power;
+    }
+    if left < 0.5 * all {
+        return None;
     }
     let cut = |sound: &Slow| {
         [0, 1].map(|side| {
@@ -305,7 +332,7 @@ pub fn fit(heard: &Slow, right: &Slow, drums: &[Slow], note: &Tone, others: &[To
     };
     let holds = |sound: &[Vec<f64>; 2], cents: f64| {
         let mut corner = Corner::default();
-        for column in columns(note, 2.0_f64.powf(cents / 1200.0)) {
+        for (_, column) in columns(note, 2.0_f64.powf(cents / 1200.0), own.clone()) {
             corner.add(column, &fixed);
         }
         corner.holds(&sound[0]) + corner.holds(&sound[1])
@@ -332,7 +359,8 @@ pub fn fit(heard: &Slow, right: &Slow, drums: &[Slow], note: &Tone, others: &[To
             }
         }
     }
-    Found { cents, louder: db(most) - db(holds(&cut(right), 0.0)) }
+    let cents = cents.clamp(-FAR, FAR);
+    Some(Found { cents, louder: db(most) - db(holds(&cut(right), 0.0)) })
 }
 
 /// How one overtone of a note is on each side: a wave that is turned back by the turns that it should have made, and
