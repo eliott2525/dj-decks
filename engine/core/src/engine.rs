@@ -1,3 +1,4 @@
+use crate::edge::Edge;
 use crate::falls::{Curve, Fall, FallCtx, Falls, Loudness};
 use crate::history::{ExitShift, HistoryRing};
 use crate::key_lock::{GrainSession, StretchPool, StretchSlot, first_mat_for_straight};
@@ -15,8 +16,8 @@ use crate::sizes::SizedLoop;
 use crate::voice::{BlendWeight, Reader, SOUNDS, Source, Voice};
 use crate::{
     Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_LONG_MS, LOOP_MS,
-    LOOP_SHORT_MS, Loaded, Loop, MAX_FRAMES, MakeStretch, Press, ROOM, SILENCE, Stamped, State, Status, TEMPO_MAX,
-    TEMPO_MS, TOUCH_MS, Wheel, rise,
+    LOOP_SHORT_MS, Loaded, Loop, MAX_FRAMES, MakeStretch, Nudge, Press, ROOM, SILENCE, Stamped, State, Status,
+    TEMPO_MAX, TEMPO_MS, TOUCH_MS, Wheel, rise,
 };
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
@@ -98,6 +99,8 @@ pub struct Engine {
     pub(crate) cue: u64,
     pub(crate) quantize: bool,
     pub(crate) tempo: f64,
+    /// What a held key adds to the tempo (rule 83).
+    pub(crate) bend: f64,
     pub(crate) key_lock: bool,
     pub(crate) mark: Option<Mark>,
     pub(crate) looping: Option<SizedLoop>,
@@ -143,6 +146,8 @@ pub struct Engine {
     make_stretch: Option<MakeStretch>,
     pub(crate) stretch_pool: Option<StretchPool>,
     pub(crate) path: Path,
+    /// The edge of the wheel (rule 84).
+    edge: Edge,
     pub(crate) hand_mode: Option<HandMode>,
     /// Touches and releases whose 10 ms aren't over yet: steps of the deck's own speed (rule 59). They count only in
     /// `hand_mode`.
@@ -185,6 +190,7 @@ impl Engine {
             cue: 0,
             quantize: false,
             tempo: 0.0,
+            bend: 0.0,
             key_lock,
             mark: None,
             looping: None,
@@ -219,6 +225,7 @@ impl Engine {
             make_stretch: make,
             stretch_pool,
             path: Path::new(rate),
+            edge: Edge::new(rate),
             hand_mode: None,
             own: new_own(touch_frames),
         }
@@ -392,6 +399,38 @@ impl Engine {
             || place + self.ready_ahead_frames(file_rate, speeds, exact_zero) <= snap.decoded as f64
     }
 
+    /// The speed that the deck goes to when it plays: the tempo, and the bend as long as its key is held (rule 83).
+    #[inline]
+    pub(crate) fn wanted_speed(&self) -> f64 {
+        1.0 + (self.tempo + self.bend)
+    }
+
+    /// Puts the nudge of the edge at this frame into the line of the deck. During the 2 ms of a start it counts for
+    /// nothing (rule 85). Gives for how many of the next `rem` frames that holds.
+    fn follow_edge(&mut self, head: &mut Playhead, file_rate: u32, rem: usize) -> usize {
+        let (was_exact, still) = (head.line.exact_zero, self.edge.still_for());
+        let not_yet = head.start_heard_at.saturating_sub(self.frame);
+        let (speed, holds) = if still > 0 {
+            (0.0, still)
+        } else if not_yet > 0 {
+            (0.0, not_yet)
+        } else {
+            (self.edge.way() * f64::from(self.rate), 1)
+        };
+        head.line.push(self.frame, speed, file_rate, self.rate);
+        if was_exact && !head.line.exact_zero && matches!(self.playback, Playback::Sounding { underrun_fall: None, .. })
+        {
+            self.maybe_prepare_after_tempo_move(self.frame, *head);
+        }
+        rem.min(usize::try_from(holds).unwrap_or(usize::MAX))
+    }
+
+    /// `frames` output frames are done.
+    pub(crate) fn go_on(&mut self, frames: usize) {
+        self.frame = self.frame.saturating_add(frames as u64);
+        self.edge.go_on(frames as u64);
+    }
+
     /// Current playback speed at `self.frame` (`0.0` when standing still).
     fn current_speed(&self) -> f64 {
         if let Some(speed) = self.hand_speed() {
@@ -401,7 +440,10 @@ impl Engine {
             State::Empty | State::Paused => 0.0,
             State::Playing | State::Previewing => match self.playback {
                 Playback::None | Playback::StartWaiting { .. } => 0.0,
-                Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => head.line.speed_at(self.frame),
+                Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
+                    let nudge = if self.frame < head.start_heard_at { 0.0 } else { self.edge.speed() };
+                    head.line.own_speed_at(self.frame) + nudge
+                }
             },
         }
     }
@@ -735,8 +777,8 @@ impl Engine {
             self.finish_at_end(l, false, None);
             return;
         }
-        let start_speed = 1.0 + self.tempo;
-        let exact_zero = self.tempo == 0.0 && start_pos.fract() == 0.0;
+        let start_speed = self.wanted_speed();
+        let exact_zero = start_speed == 1.0 && start_pos.fract() == 0.0;
         let ready_ahead = self.ready_ahead_frames(file_rate, [start_speed; 2], exact_zero);
         if snap.len.is_some()
             || self.is_loop_decoded(file_rate, [start_speed; 2], exact_zero, snap)
@@ -824,11 +866,18 @@ impl Engine {
         }
         // Presses at one frame count in their order, so the blend of a jump begins before the stop does (rules 35 and 72).
         let mut head = head;
-        if let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate())
-            && self.begin_waiting_jump(&mut head, file_rate)
-        {
-            self.follow(head, true, file_rate);
-            self.cancel_preparing();
+        if let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) {
+            if self.begin_waiting_jump(&mut head, file_rate) {
+                self.follow(head, true, file_rate);
+                self.cancel_preparing();
+            }
+            // What falls keeps the speed of this moment, with the nudge (rule 85).
+            if self.frame >= head.start_heard_at {
+                head.line.push(self.frame, self.edge.speed(), file_rate, self.rate);
+            }
+            if let Playback::Sounding { head: now, .. } = &mut self.playback {
+                now.line = head.line;
+            }
         }
         self.tidy_voice();
         let mut voice = std::mem::take(&mut self.voice);
@@ -1491,18 +1540,15 @@ impl Engine {
                 }
                 self.apply_loop_out(heard, *snap);
             }
-            Press::Tempo(raw) => {
-                // Rule 40: NaN does nothing; out-of-range clamps to +/-TEMPO_MAX.
-                if raw.is_nan() {
+            Press::Tempo(_) | Press::Bend(_) => {
+                if !take_speed(&item.press, &mut self.tempo, &mut self.bend) {
                     return;
                 }
                 // Two moves at the same output frame are one, the last. So the first one goes there already.
-                let same_frame = self.queue.iter().take_while(|p| p.at <= self.frame);
-                let moves = same_frame.filter_map(|p| if let Press::Tempo(to) = p.press { Some(to) } else { None });
-                let raw = moves.filter(|to| !to.is_nan()).last().unwrap_or(raw);
-                let clamped = raw.clamp(-TEMPO_MAX, TEMPO_MAX);
-                self.tempo = if clamped == 0.0 { 0.0 } else { clamped };
-                let new_speed = 1.0 + self.tempo;
+                for later in self.queue.iter().take_while(|p| p.at <= self.frame) {
+                    take_speed(&later.press, &mut self.tempo, &mut self.bend);
+                }
+                let new_speed = self.wanted_speed();
                 let mut moved = None;
                 if matches!(self.state, State::Playing | State::Previewing)
                     && let Some(file_rate) = self.track.as_ref().map(|l| l.track.rate())
@@ -1538,8 +1584,8 @@ impl Engine {
             Press::LoopHalve => self.apply_new_size(*snap, SizedLoop::halved),
             Press::LoopDouble => self.apply_new_size(*snap, SizedLoop::doubled),
             Press::Jump(count) => self.apply_beat_jump(count, heard, *snap),
-            // Step 5 fills these in (rules 83 to 93).
-            Press::Bend(_) | Press::Slip(_) => {}
+            // Step 5 fills this in (rules 87 to 93).
+            Press::Slip(_) => {}
             Press::KeyLock(on) => {
                 self.key_lock = on;
                 if self.stretch_pool.is_none() || !matches!(self.state, State::Playing | State::Previewing) {
@@ -1743,7 +1789,7 @@ impl Engine {
                     }
                     let pos = if self.state == State::Paused { self.position } else { 0.0 };
                     self.history.fill_const(self.frame, rem, pos);
-                    self.frame = self.frame.saturating_add(rem as u64);
+                    self.go_on(rem);
                     break;
                 }
                 State::Playing | State::Previewing => {
@@ -1764,8 +1810,8 @@ impl Engine {
                                 self.finish_at_end(l, false, None);
                                 continue;
                             }
-                            let start_speed = 1.0 + self.tempo;
-                            let exact_zero = self.tempo == 0.0 && start_pos.fract() == 0.0;
+                            let start_speed = self.wanted_speed();
+                            let exact_zero = start_speed == 1.0 && start_pos.fract() == 0.0;
                             let loop_decoded = self.is_loop_decoded(file_rate, [start_speed; 2], exact_zero, snap);
                             let ready_ahead = self.ready_ahead_frames(file_rate, [start_speed; 2], exact_zero);
                             if snap.len.is_some() || loop_decoded || start_pos + ready_ahead <= snap.decoded as f64 {
@@ -1796,11 +1842,12 @@ impl Engine {
                             }
                             self.history.fill_const(self.frame, rem, start_pos);
                             self.missing = self.missing.saturating_add(rem as u64);
-                            self.frame = self.frame.saturating_add(rem as u64);
+                            self.go_on(rem);
                             break;
                         }
                         Playback::UnderrunSilent { mut head } => {
                             head.apply_pending_start_tempo(self.frame, self.tempo_frames, file_rate, self.rate);
+                            let rem = self.follow_edge(&mut head, file_rate, rem);
                             // Rule 37: laps and their blends go on at the same moments, without sound. Key lock has no
                             // sound that must follow a jump here.
                             let step = self.step_loop_state(&mut head, file_rate, snap, rem, &mut false);
@@ -1882,7 +1929,7 @@ impl Engine {
                                 self.history.set(f, head.heard_at(f, self.start_frames, file_rate, self.rate));
                             }
                             self.missing = self.missing.saturating_add(run_len as u64);
-                            self.frame = self.frame.saturating_add(run_len as u64);
+                            self.go_on(run_len);
                             done += run_len;
 
                             head.finish_blend_if_done(self.frame);
@@ -1906,6 +1953,7 @@ impl Engine {
                             {
                                 self.maybe_prepare_after_tempo_move(pressed_at, head);
                             }
+                            let rem = self.follow_edge(&mut head, file_rate, rem);
                             if head.blend.is_none()
                                 && let Some(pe) = head.pending_exit
                             {
@@ -2043,7 +2091,7 @@ impl Engine {
                                 self.history.set(f, head.heard_at(f, self.start_frames, file_rate, self.rate));
                             }
 
-                            self.frame = self.frame.saturating_add(run_len as u64);
+                            self.go_on(run_len);
                             done += run_len;
 
                             // Transition immediately after the final frame so `status()` never depends on block size.
@@ -2085,6 +2133,21 @@ impl Engine {
     }
 }
 
+/// Takes a move of the tempo or of the bend. One that isn't a number does nothing (rules 40 and 83).
+pub(crate) fn take_speed(press: &Press, tempo: &mut f64, bend: &mut f64) -> bool {
+    let (value, to) = match press {
+        Press::Tempo(value) => (*value, tempo),
+        Press::Bend(value) => (*value, bend),
+        _ => return false,
+    };
+    if value.is_nan() {
+        return false;
+    }
+    let value = value.clamp(-TEMPO_MAX, TEMPO_MAX);
+    *to = if value == 0.0 { 0.0 } else { value };
+    true
+}
+
 impl Deck for Engine {
     fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
         if self.queue.is_full() {
@@ -2117,8 +2180,13 @@ impl Deck for Engine {
         self.path.push(hand)
     }
 
+    fn nudge(&mut self, nudge: Nudge) -> Result<(), Nudge> {
+        self.edge.push(nudge)
+    }
+
     fn set_wheel(&mut self, wheel: Wheel) {
         self.path.set_wheel(wheel);
+        self.edge.set_wheel(wheel);
     }
 
     fn render(&mut self, out: &mut [Frame]) {
@@ -2286,6 +2354,7 @@ impl Deck for Engine {
         self.falls.reset(max_fall_frames, &mut self.returned);
         self.history.reset(max_heard_frames);
         self.sinc.set_rate(new_rate);
+        self.edge.set_rate(new_rate);
         if let (Some(pool), Some(make)) = (&mut self.stretch_pool, self.make_stretch) {
             *pool = StretchPool::new(new_rate, make);
         }

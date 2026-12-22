@@ -882,8 +882,8 @@ impl SincTable {
                         pt.step = abs_step;
                     }
                 } else if f0 < line.anchor_frame {
-                    let speed = line.speed;
-                    let base = line.anchor_pos.sub(behind_dd);
+                    let speed = line.speed_at(f0);
+                    let base = line.pos_exact_at(line.anchor_frame, file_rate, card_rate).sub(behind_dd);
                     let step_dd = crate::place::ExactPos::from_f64(speed).mul(ratio_dd);
                     let abs_step = (speed * rate_ratio).abs();
                     for (i, pt) in pts.iter_mut().enumerate() {

@@ -101,6 +101,14 @@ impl SpeedRamp {
     }
 }
 
+/// What the edge of the wheel adds to the speed of a line (rule 85). It goes on like this until it is set again.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Push {
+    speed: f64,
+    /// The output frame since when.
+    since: u64,
+}
+
 /// The straight-line trajectory of a sound in track frames as a function of output frame (rules 41 to 44).
 /// Has three parts: an anchor point, the speed there, and any ongoing ramp to a new speed.
 /// When nothing has moved since a whole-frame start at 0% tempo, `exact_zero` keeps the exact integer rational path.
@@ -116,6 +124,8 @@ pub(crate) struct Line {
     pub speed: f64,
     /// Ongoing change of the speed.
     pub ramp: Option<SpeedRamp>,
+    /// The nudge that goes on. Everything before it is in `anchor_pos` already.
+    pub push: Push,
     /// True only when started on a whole frame at 0% tempo and never moved since (rules 4 and 44).
     pub exact_zero: bool,
 }
@@ -131,6 +141,7 @@ impl Line {
             anchor_pos: ExactPos::from_f64(start_pos),
             speed: start_speed,
             ramp: None,
+            push: Push::default(),
             exact_zero: whole_start && start_speed == 1.0,
         }
     }
@@ -144,6 +155,7 @@ impl Line {
             anchor_pos: ExactPos::from_f64(pos),
             speed: 1.0,
             ramp: None,
+            push: Push::default(),
             exact_zero: false,
         }
     }
@@ -157,21 +169,53 @@ impl Line {
         let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
         let before = (i128::from(self.anchor_frame) - i128::from(n)) as f64;
         let delta = ExactPos::from_f64(before).mul(ExactPos::from_f64(self.speed)).mul(ratio);
-        self.anchor_pos.sub(delta)
+        self.pushed(self.anchor_pos.sub(delta), i128::from(n) - i128::from(self.push.since), ratio)
+    }
+
+    /// `pos` with the nudge that goes on, `frames` after it began.
+    #[inline]
+    fn pushed(&self, pos: ExactPos, frames: i128, ratio: ExactPos) -> ExactPos {
+        if self.push.speed == 0.0 {
+            return pos;
+        }
+        pos.add(ExactPos::from_f64(self.push.speed).mul(ExactPos::from_f64(frames as f64)).mul(ratio))
+    }
+
+    /// From output frame `at` on, the edge of the wheel adds `speed` to the speed of this line (rule 85).
+    pub fn push(&mut self, at: u64, speed: f64, file_rate: u32, card_rate: u32) {
+        if speed == 0.0 && self.push.speed == 0.0 {
+            return;
+        }
+        if self.exact_zero {
+            self.anchor_pos = self.pos_exact_at(at, file_rate, card_rate);
+            self.anchor_frame = at;
+            self.exact_zero = false;
+        } else {
+            let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+            self.anchor_pos = self.pushed(self.anchor_pos, i128::from(at) - i128::from(self.push.since), ratio);
+        }
+        self.push = Push { speed, since: at };
     }
 
     /// Speed that this line reaches once any ongoing ramp finishes.
     #[inline]
     pub fn target_speed(&self) -> f64 {
-        match self.ramp {
-            Some(r) => r.target,
-            None => self.speed,
-        }
+        self.push.speed
+            + match self.ramp {
+                Some(r) => r.target,
+                None => self.speed,
+            }
     }
 
     /// Playback speed at output frame `n`.
     #[inline]
     pub fn speed_at(&self, n: u64) -> f64 {
+        self.own_speed_at(n) + self.push.speed
+    }
+
+    /// The same without the nudge.
+    #[inline]
+    pub fn own_speed_at(&self, n: u64) -> f64 {
         if n <= self.anchor_frame {
             return self.speed;
         }
@@ -189,7 +233,11 @@ impl Line {
     /// are the same at each of its frames, and what follows from them can't depend on the blocks.
     #[inline]
     pub fn speeds_from(&self, n: u64) -> [f64; 2] {
-        if self.frames_left_of_ramp(n) > 0 { [self.speed, self.target_speed()] } else { [self.target_speed(); 2] }
+        if self.frames_left_of_ramp(n) > 0 {
+            [self.speed + self.push.speed, self.target_speed()]
+        } else {
+            [self.target_speed(); 2]
+        }
     }
 
     /// Output frames from `n` until the ramp is over, or 0 when none goes on.
@@ -199,15 +247,16 @@ impl Line {
         usize::try_from(end.saturating_sub(n)).unwrap_or(usize::MAX)
     }
 
-    /// Starts a new ramp from the speed reached at `at` to `new_speed` over `ramp_frames` (rule 41).
+    /// Starts a new ramp from the speed reached at `at` to `new_speed` over `ramp_frames` (rule 41). A nudge goes on.
     pub fn move_to(&mut self, at: u64, new_speed: f64, ramp_frames: u64, file_rate: u32, card_rate: u32) {
-        let cur_speed = self.speed_at(at);
+        let cur_speed = self.own_speed_at(at);
         if self.exact_zero && new_speed == 1.0 && cur_speed == 1.0 {
             return;
         }
         let new_pos = self.pos_exact_at(at, file_rate, card_rate);
         self.anchor_frame = at;
         self.anchor_pos = new_pos;
+        self.push.since = at;
         self.exact_zero = false;
         if ramp_frames == 0 || new_speed == cur_speed {
             self.speed = new_speed;
@@ -229,6 +278,11 @@ impl Line {
     /// Exact raw straight track position (before subtracting `behind`) at output frame `n`.
     pub fn pos_exact_at(&self, n: u64, file_rate: u32, card_rate: u32) -> ExactPos {
         let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+        self.pushed(self.own_pos_exact_at(n, ratio), i128::from(n) - i128::from(self.push.since), ratio)
+    }
+
+    /// The same without the nudge that goes on.
+    fn own_pos_exact_at(&self, n: u64, ratio: ExactPos) -> ExactPos {
         if n < self.anchor_frame {
             // Before the anchor (e.g. during the 2 ms start rise): linear at `self.speed` (rule 42).
             let before = ExactPos::from_f64((self.anchor_frame - n) as f64);
@@ -302,7 +356,7 @@ impl Line {
         // Piece 1: before `anchor_frame`, linear at `self.speed`.
         let p_anchor = place(self.anchor_frame);
         if target_pos <= p_anchor {
-            let step = (self.speed * rate_ratio).max(1e-12);
+            let step = ((self.speed + self.push.speed) * rate_ratio).max(1e-12);
             let before = ((p_anchor - target_pos) / step).floor().max(0.0);
             let mut n = self.anchor_frame.saturating_sub(before as u64).max(self.start_at);
             return refine_first(place, target_pos, self.start_at, self.anchor_frame, &mut n);

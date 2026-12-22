@@ -1,13 +1,13 @@
-use crate::engine::{Engine, Playback, TrackSnap, frames_in};
+use crate::engine::{Engine, Playback, TrackSnap, frames_in, take_speed};
 use crate::falls::{Curve, Fall, Loudness};
 use crate::history::HeardFrame;
 use crate::loops::{ActiveBlend, BLEND_CHUNK, Fade, wrap_paused_pos};
 use crate::path::{Bends, Path, Step};
-use crate::place::{ExactPos, Line, Playhead, SpeedRamp, round_pause_pos};
+use crate::place::{ExactPos, Line, Playhead, Push, SpeedRamp, round_pause_pos};
 use crate::sinc::{HAND_FILTER, ReadPoint};
 use crate::sizes::SizedLoop;
 use crate::voice::{BlendWeight, Reader, Source, Voice};
-use crate::{Frame, HAND_ROOM, HAND_SILENT, MAX_FRAMES, Press, SILENCE, STOP_MS, State, TEMPO_MAX, hand_volume, soft};
+use crate::{Frame, HAND_ROOM, HAND_SILENT, MAX_FRAMES, Press, SILENCE, STOP_MS, State, hand_volume, soft};
 
 /// Chunk size matching `sinc::SUB_BLOCK` for stack-allocated read-point buffers.
 const HAND_CHUNK: usize = 256;
@@ -300,7 +300,7 @@ impl Engine {
     /// the end of a release (rule 65).
     #[inline]
     fn settle_own(&mut self, file_rate: u32) {
-        let now = self.frame;
+        let (now, speed) = (self.frame, self.wanted_speed());
         let Some(hm) = &mut self.hand_mode else {
             return;
         };
@@ -315,7 +315,6 @@ impl Engine {
             line.anchor_frame = now;
             line.speed = if self.own.is_empty() { hm.own_to } else { line.speed + size };
         }
-        let speed = 1.0 + self.tempo;
         if self.own.is_empty()
             && !hm.touch_on
             && !self.path.is_on()
@@ -523,7 +522,7 @@ impl Engine {
 
     /// The speed that the deck itself goes to: 0 under a hand or paused, and else the tempo (rule 59).
     fn speed_under_hand(&self, is_on: bool) -> f64 {
-        if !is_on && matches!(self.state, State::Playing | State::Previewing) { 1.0 + self.tempo } else { 0.0 }
+        if !is_on && matches!(self.state, State::Playing | State::Previewing) { self.wanted_speed() } else { 0.0 }
     }
 
     /// Handles touch-release, retouch (case 9), fade-out end, and hand-mode exit at `self.frame`.
@@ -640,6 +639,7 @@ impl Engine {
                     anchor_pos: raw_exact,
                     speed: head.line.speed_at(now),
                     ramp: ramp_left(head.line, now, 1.0),
+                    push: Push::default(),
                     exact_zero: false,
                 };
                 // Rule 13 looks for the end of the track only from here on, because a hand moves back and forth.
@@ -676,7 +676,7 @@ impl Engine {
 
                 // Rule 70: after release, read directly while a grain machine gets ready, then blend (rule 50).
                 if self.key_lock && self.stretch_pool.is_some() {
-                    if self.tempo == 0.0 && head.line.ramp.is_none() {
+                    if self.wanted_speed() == 1.0 && head.line.ramp.is_none() {
                         self.voice.rename(|behind| Source::Natural { line: head.line, behind });
                     } else {
                         self.start_preparing(now, self.loop_on(), head.future_laps());
@@ -720,6 +720,7 @@ impl Engine {
             anchor_pos: raw_exact,
             speed: speed_now,
             ramp: None,
+            push: Push::default(),
             exact_zero: false,
         };
         // During the blend of a touch, all sounds fall from the volume of the hand (rules 61 and 70).
@@ -833,7 +834,7 @@ impl Engine {
                             if let (Some(mut hm), Some(file_rate)) =
                                 (self.hand_mode, self.track.as_ref().map(|l| l.track.rate()))
                             {
-                                self.step_own_speed(&mut hm, 1.0 + self.tempo, file_rate);
+                                self.step_own_speed(&mut hm, self.wanted_speed(), file_rate);
                                 self.hand_mode = Some(hm);
                             }
                         }
@@ -967,12 +968,11 @@ impl Engine {
                 }
                 true
             }
-            Press::Tempo(raw) => {
-                if raw.is_nan() {
+            Press::Tempo(_) | Press::Bend(_) => {
+                if !take_speed(press, &mut self.tempo, &mut self.bend) {
                     return true;
                 }
-                let clamped = raw.clamp(-TEMPO_MAX, TEMPO_MAX);
-                self.tempo = if clamped == 0.0 { 0.0 } else { clamped };
+                let speed = self.wanted_speed();
                 // Rule 65: counts from the release, and `settle_own` begins it once the release is over. After that, each
                 // press begins a new line, also one with the same tempo (rule 41).
                 if let (Some(hm), Some(loaded)) = (&mut self.hand_mode, &self.track)
@@ -982,7 +982,7 @@ impl Engine {
                     && matches!(self.state, State::Playing | State::Previewing)
                 {
                     let rate = loaded.track.rate();
-                    hm.head.line.move_to(self.frame, 1.0 + self.tempo, self.tempo_frames, rate, self.rate);
+                    hm.head.line.move_to(self.frame, speed, self.tempo_frames, rate, self.rate);
                 }
                 true
             }
@@ -1002,8 +1002,8 @@ impl Engine {
             }
             // Rules 76 and 80.
             Press::LoopHalve | Press::LoopDouble | Press::Jump(_) => true,
-            // Step 5 fills these in (rules 83 to 93).
-            Press::Bend(_) | Press::Slip(_) => false,
+            // Step 5 fills this in (rules 87 to 93).
+            Press::Slip(_) => false,
         }
     }
 
@@ -1066,6 +1066,7 @@ impl Engine {
                 anchor_pos: pos_now,
                 speed: speed_now,
                 ramp: new_ramp,
+                push: Push::default(),
                 exact_zero: false,
             };
             // `start_heard_at` is 0: no start counts any more.
@@ -1305,7 +1306,7 @@ impl Engine {
                 self.add_falls(dst);
             }
 
-            self.frame = chunk_start.saturating_add(count as u64);
+            self.go_on(count);
             done += count;
 
             // Check end-of-chunk transitions immediately so `status()` is block-size invariant.
@@ -1331,8 +1332,10 @@ fn line_under_hand(deck: Line, sounds: Line, now: u64, file_rate: u32, card_rate
         start_pos: deck.start_pos,
         anchor_frame: now,
         anchor_pos: sounds.pos_exact_at(now, file_rate, card_rate),
-        speed: sounds.speed_at(now),
+        // As long as the track follows a hand, a nudge counts for nothing (rule 85).
+        speed: sounds.own_speed_at(now),
         ramp: None,
+        push: Push::default(),
         exact_zero: false,
     }
 }
@@ -1659,6 +1662,7 @@ mod tests {
                 anchor_pos: pos,
                 speed: 1.0,
                 ramp: None,
+                push: Push::default(),
                 exact_zero: false,
             };
             exact_pos = line(deck.frame, exact_pos).pos_exact_at(deck.frame + free, file_rate, rate);

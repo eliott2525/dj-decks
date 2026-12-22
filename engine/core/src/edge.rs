@@ -1,5 +1,4 @@
 //! How far the edge of the wheel moves the track (rules 84 and 85 of `engine/SPEC.md`).
-#![cfg_attr(not(test), expect(dead_code, reason = "the engine begins to use it when steps 3 and 4 are joined"))]
 
 use crate::path::{Path, Step};
 use crate::{GONE_MAX, Hand, NUDGE_MAX, Nudge, Wheel};
@@ -20,13 +19,15 @@ pub(crate) struct Edge {
     total: f64,
     /// All the way that was more than the limit so far (rule 85).
     lost: f64,
+    /// The way of the next output frame, once somebody has asked for it. `path` is one frame further then.
+    ahead: Option<f64>,
 }
 
 impl Edge {
     /// All memory is reserved here.
     pub fn new(rate: u32) -> Edge {
         // `Path` keeps a rate in the same limits.
-        Edge { path: Path::new(rate), rate: rate.max(1), frame: 0, touch: 0, total: 0.0, lost: 0.0 }
+        Edge { path: Path::new(rate), rate: rate.max(1), frame: 0, touch: 0, total: 0.0, lost: 0.0, ahead: None }
     }
 
     /// Takes a report, or gives it back when 1,000 of them wait. One that isn't a number is ignored.
@@ -56,13 +57,49 @@ impl Edge {
         self.lost = self.path.peek().place - moved;
     }
 
-    /// How far the edge has moved the track by the next output frame, within the limit.
-    pub fn moved(&self) -> f64 {
+    /// How far the edge has moved the track so far, within the limit.
+    fn moved(&self) -> f64 {
         self.path.peek().place - self.lost
     }
 
+    /// The speed at the next output frame.
+    pub fn speed(&self) -> f64 {
+        self.path.peek().speed.clamp(-NUDGE_MAX, NUDGE_MAX)
+    }
+
+    /// How far the edge moves the track in the next output frame.
+    pub fn way(&mut self) -> f64 {
+        if let Some(way) = self.ahead {
+            return way;
+        }
+        let before = self.moved();
+        self.next();
+        let way = self.moved() - before;
+        self.ahead = Some(way);
+        way
+    }
+
+    /// Goes on by `frames`.
+    pub fn go_on(&mut self, frames: u64) {
+        let mut left = frames;
+        if left > 0 && self.ahead.take().is_some() {
+            left -= 1;
+        }
+        // Bounded by `frames`, and what is still goes by at once.
+        while left > 0 {
+            let still = self.still_for().min(left);
+            if still > 0 {
+                self.skip(still);
+                left -= still;
+            } else {
+                self.next();
+                left -= 1;
+            }
+        }
+    }
+
     /// The way and the speed at the next output frame, and goes on to the one after it.
-    pub fn next(&mut self) -> Step {
+    fn next(&mut self) -> Step {
         let now = self.path.next();
         self.frame = self.frame.saturating_add(1);
         let step = Step { place: now.place - self.lost, speed: now.speed.clamp(-NUDGE_MAX, NUDGE_MAX) };
@@ -76,40 +113,16 @@ impl Edge {
     /// For how many output frames from the next one on the edge surely doesn't move the track. A block without a turn of
     /// the edge costs nothing then.
     pub fn still_for(&self) -> u64 {
-        if !self.path.is_resting() {
+        if self.ahead.is_some() || !self.path.is_resting() {
             return 0;
         }
         self.path.next_report_at().map_or(u64::MAX, |at| at.saturating_sub(self.frame))
     }
 
     /// Goes on by `frames`, at most [`Edge::still_for`].
-    pub fn skip(&mut self, frames: u64) {
+    fn skip(&mut self, frames: u64) {
         self.path.advance_idle(frames);
         self.frame = self.frame.saturating_add(frames);
-    }
-}
-
-/// What the deck has taken of the way of the edge, or the ghost. Each counts only what the edge does while it may, and the
-/// rest is lost for it (rules 85 and 88).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct Taken {
-    /// From the times that are over, in seconds of music.
-    sum: f64,
-    /// Where the edge was when this time began. `None`: it doesn't count now.
-    from: Option<f64>,
-}
-
-impl Taken {
-    /// From now on the edge counts, or doesn't. `moved` is [`Edge::moved`] at this frame.
-    pub fn allow(&mut self, may: bool, moved: f64) {
-        if may != self.from.is_some() {
-            *self = Taken { sum: self.total(moved), from: may.then_some(moved) };
-        }
-    }
-
-    /// The whole way that counted, at a frame where the edge has moved by `moved`.
-    pub fn total(&self, moved: f64) -> f64 {
-        self.sum + self.from.map_or(0.0, |from| moved - from)
     }
 }
 
@@ -216,23 +229,24 @@ mod tests {
     }
 
     #[test]
-    fn each_takes_only_what_comes_while_it_may() {
-        let mut edge = turned(480.0, 3000, 7800);
-        run(&mut edge, 2000);
-        let (mut deck, mut ghost) = (Taken::default(), Taken::default());
-        ghost.allow(true, edge.moved());
-        let mut there = [0.0; 2];
-        for frame in 2000..12_000 {
-            // The deck stops in the middle of the turn, and starts again later.
-            deck.allow(!(5000..6000).contains(&frame), edge.moved());
-            if frame == 5000 || frame == 6000 {
-                there[(frame == 6000) as usize] = edge.moved();
+    fn the_way_of_each_frame_adds_up_to_the_whole_way() {
+        let (mut all, mut some) = (turned(480.0, 3000, 7800), turned(480.0, 3000, 7800));
+        let whole = run(&mut all, 12_000).0;
+        let (mut sum, mut frame) = (0.0, 0);
+        while frame < 12_000 {
+            let still = some.still_for().min(12_000 - frame);
+            if still == 0 {
+                sum += some.way();
+                assert_eq!((some.still_for(), some.way()), (0, some.way()), "asking twice changes nothing");
             }
-            edge.next();
+            some.go_on(still.max(1));
+            frame += still.max(1);
         }
-        let (deck, ghost) = (deck.total(edge.moved()), ghost.total(edge.moved()));
-        assert!((ghost - deck - (there[1] - there[0])).abs() < 1e-12);
-        assert!((ghost - deck) * f64::from(RATE) > 90.0);
+        assert!((sum * f64::from(RATE) - whole).abs() < 1e-9 && (whole - 480.0).abs() < 1e-6);
+        // Whoever doesn't ask loses it.
+        let mut other = turned(480.0, 3000, 7800);
+        other.go_on(12_000);
+        assert_eq!((other.moved(), other.way()), (all.moved(), 0.0));
     }
 
     #[test]
