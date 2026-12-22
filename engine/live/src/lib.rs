@@ -14,6 +14,8 @@
 mod clock;
 mod delay;
 mod shared;
+#[cfg(test)]
+mod tests;
 
 use crate::clock::ClockModel;
 use crate::delay::DelayTracker;
@@ -48,8 +50,8 @@ struct TimedPress {
 struct HeldPress {
     press: Press,
     when: Nanos,
-    /// Preserved `(at, heard)` while retrying after a deck refused the press. Cleared on `set_rate`.
-    stamped: Option<(u64, u64)>,
+    /// Preserved `(at, heard, render_time_of_at)` while retrying after a deck refused the press. Cleared on `set_rate`.
+    stamped: Option<(u64, u64, Nanos)>,
 }
 
 /// Puts a deck between the window and the sound card. The [`Remote`] stays with the window. The [`Player`] goes into the
@@ -90,7 +92,8 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         held_return: None,
         min_frame: initial_status.frame,
         last_stamped_at: None,
-        waiting_until: None,
+        waiting_until_frame: None,
+        waiting_until_time: None,
         late_blocks: 0,
         slowest: 0.0,
         late_presses: 0,
@@ -115,7 +118,8 @@ pub struct Player<D> {
     held_return: Option<Loaded>,
     min_frame: u64,
     last_stamped_at: Option<u64>,
-    waiting_until: Option<u64>,
+    waiting_until_frame: Option<u64>,
+    waiting_until_time: Option<Nanos>,
     late_blocks: u64,
     slowest: f64,
     late_presses: u64,
@@ -182,13 +186,12 @@ impl<D: Deck> Player<D> {
         if out.is_empty() {
             if self.clock_model.is_initialized() {
                 let cur = self.deck.status().frame;
-                if self.no_press_waiting(cur) {
-                    self.delay_tracker.adopt_target();
-                }
-                let pred_rel = self.clock_model.predicted_rel();
-                self.deliver_presses(start, cur, pred_rel);
+                self.deliver_presses(start, cur, self.clock_model.is_holding_presses());
                 self.deck.render(out);
                 self.drain_returns();
+                if self.no_press_waiting_at(cur, start) {
+                    self.delay_tracker.adopt_target();
+                }
             }
             let _end = clock();
             self.publish_latest(self.deck.status());
@@ -198,7 +201,7 @@ impl<D: Deck> Player<D> {
         let status_before = self.deck.status();
         let cur = status_before.frame;
         let len = out.len() as u64;
-        let step = self.clock_model.update(start, leaves, len);
+        let step = self.clock_model.update(start, leaves, cur, len);
 
         self.delay_tracker.update(
             start,
@@ -208,17 +211,14 @@ impl<D: Deck> Player<D> {
             step.trusted_reading,
             step.off_start_now,
         );
-        if self.no_press_waiting(cur) {
-            self.delay_tracker.adopt_target();
-        }
 
-        self.deliver_presses(start, cur, step.t_est_rel);
+        self.deliver_presses(start, cur, step.hold_presses);
         self.deck.render(out);
 
         let status_after = self.deck.status();
         self.drain_returns();
 
-        if self.no_press_waiting(status_after.frame) {
+        if self.no_press_waiting_at(status_after.frame, start) {
             self.delay_tracker.adopt_target();
         }
 
@@ -260,14 +260,17 @@ impl<D: Deck> Player<D> {
         let status = self.deck.status();
         self.min_frame = status.frame;
         self.last_stamped_at = None;
-        self.waiting_until = None;
+        self.waiting_until_frame = None;
+        self.waiting_until_time = None;
         self.clock_model = ClockModel::new(rate);
         self.delay_tracker = DelayTracker::new(rate);
         self.publish_latest(status);
     }
 
-    fn no_press_waiting(&self, cur: u64) -> bool {
-        self.held.is_none() && self.waiting_until.is_none_or(|until| until < cur)
+    fn no_press_waiting_at(&self, cur: u64, when: Nanos) -> bool {
+        self.held.is_none()
+            && self.waiting_until_frame.is_none_or(|until| until < cur)
+            && self.waiting_until_time.is_none_or(|until| when >= until)
     }
 
     fn drain_returns(&mut self) {
@@ -291,47 +294,72 @@ impl<D: Deck> Player<D> {
         }
     }
 
-    fn deliver_presses(&mut self, now: Nanos, cur: u64, t_est_rel: f64) {
+    fn deliver_presses(&mut self, now: Nanos, cur: u64, hold_presses: bool) {
         if let Some(held) = self.held.take() {
-            let (at, heard) = match held.stamped {
-                Some(pair) => pair,
-                None => self.stamp_when(held.when, now, cur, t_est_rel),
+            let (at, heard, render_time) = match held.stamped {
+                Some(triple) => triple,
+                None => {
+                    if hold_presses {
+                        self.held = Some(held);
+                        return;
+                    }
+                    self.stamp_when(held.when, now, cur)
+                }
             };
             match self.deck.press(Stamped { press: held.press, at, heard }) {
-                Ok(()) => self.record_accepted(at, cur),
+                Ok(()) => self.record_accepted(at, cur, render_time),
                 Err(stamped) => {
-                    self.held = Some(HeldPress { press: stamped.press, when: held.when, stamped: Some((at, heard)) });
+                    self.held = Some(HeldPress {
+                        press: stamped.press,
+                        when: held.when,
+                        stamped: Some((at, heard, render_time)),
+                    });
                     return;
                 }
             }
+        }
+
+        if hold_presses {
+            return;
         }
 
         for _ in 0..PRESS_QUEUE_CAP {
             let Ok(item) = self.press_rx.pop() else {
                 break;
             };
-            if self.no_press_waiting(cur) {
-                self.delay_tracker.adopt_target();
-            }
-            let (at, heard) = self.stamp_when(item.when, now, cur, t_est_rel);
+            let (at, heard, render_time) = self.stamp_when(item.when, now, cur);
             match self.deck.press(Stamped { press: item.press, at, heard }) {
-                Ok(()) => self.record_accepted(at, cur),
+                Ok(()) => self.record_accepted(at, cur, render_time),
                 Err(stamped) => {
-                    self.held = Some(HeldPress { press: stamped.press, when: item.when, stamped: Some((at, heard)) });
+                    self.held = Some(HeldPress {
+                        press: stamped.press,
+                        when: item.when,
+                        stamped: Some((at, heard, render_time)),
+                    });
                     break;
                 }
             }
         }
     }
 
-    fn stamp_when(&self, when: Nanos, now: Nanos, cur: u64, t_est_rel: f64) -> (u64, u64) {
+    fn stamp_when(&mut self, when: Nanos, now: Nanos, cur: u64) -> (u64, u64, Nanos) {
         // A press already in the queue cannot legitimately come from the future.
         let effective_when = when.min(now);
-        let raw_heard_f = self.clock_model.raw_frame_at(effective_when, cur, t_est_rel);
-        let delay_frames = self.delay_tracker.active_delay_frames();
-        let raw_at_f = raw_heard_f + delay_frames as f64;
 
-        let mut at = clamp_frame(raw_at_f, self.min_frame);
+        // Rule 2: a press waits from when it is made until its `at`, also while no block has seen it yet.
+        // Only adopt the delay in force at `effective_when` when no earlier press is waiting then.
+        if self.no_press_waiting_at(cur, effective_when) {
+            let delay_then = self.delay_tracker.delay_at(effective_when);
+            self.delay_tracker.set_active(delay_then);
+        }
+
+        let mapping = self.clock_model.map_when(effective_when, cur);
+        let delay_frames = self.delay_tracker.active_delay_frames();
+        let raw_at_f = mapping.raw_frame + delay_frames as f64;
+        // A press can never land further ahead than the fixed delay from `cur`, plus any already-waiting press.
+        let max_ahead = cur.saturating_add(delay_frames);
+
+        let mut at = clamp_frame(raw_at_f, self.min_frame).min(max_ahead);
         if let Some(prev_at) = self.last_stamped_at
             && at < prev_at
         {
@@ -339,18 +367,20 @@ impl<D: Deck> Player<D> {
         }
 
         let max_heard_gap = frames_in(HEARD_MAX * 1000.0, self.rate);
-        let heard_raw = clamp_frame(raw_heard_f, self.min_frame);
+        let heard_raw = clamp_frame(mapping.raw_frame, self.min_frame);
         let heard = heard_raw.max(at.saturating_sub(max_heard_gap)).min(at);
-        (at, heard)
+        let render_time = mapping.render_time_of_frame(at);
+        (at, heard, render_time)
     }
 
-    fn record_accepted(&mut self, at: u64, cur: u64) {
+    fn record_accepted(&mut self, at: u64, cur: u64, render_time: Nanos) {
         if at < cur {
             self.late_presses = self.late_presses.saturating_add(1);
         }
         self.last_stamped_at = Some(at);
         let effective = at.max(cur);
-        self.waiting_until = Some(self.waiting_until.map_or(effective, |prev| prev.max(effective)));
+        self.waiting_until_frame = Some(self.waiting_until_frame.map_or(effective, |prev| prev.max(effective)));
+        self.waiting_until_time = Some(self.waiting_until_time.map_or(render_time, |prev| prev.max(render_time)));
     }
 
     fn publish_latest(&self, status: Status) {

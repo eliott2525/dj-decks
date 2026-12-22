@@ -5,12 +5,25 @@ use deck_core::frames_in;
 const ONE_SECOND_NS: u64 = 1_000_000_000;
 const ONE_MS_NS: f64 = 1_000_000.0;
 
+/// Fixed-capacity history of delay changes so a press made between two changes gets the delay in force when it was made.
+const MAX_DELAY_CHANGES: usize = 16;
+
+#[derive(Debug, Clone, Copy)]
+struct DelayChange {
+    since: Nanos,
+    delay_frames: u64,
+}
+
+impl DelayChange {
+    const ZERO: Self = Self { since: 0, delay_frames: 0 };
+}
+
 /// Maintains the fixed press delay of rule 2 of `engine/SPEC.md`:
 /// card delay + usual biggest block + 1 ms.
 ///
 /// The block part grows when two bigger blocks arrive within a second and never shrinks until `set_rate`.
 /// The card delay is taken again only when off by more than 1 ms for a whole second.
-/// A new delay is held as `target` until no press is waiting, then adopted as `active`.
+/// Each delay change is stamped with the time it happened so presses pick the delay in force when they were made.
 #[derive(Debug)]
 pub(crate) struct DelayTracker {
     rate: u32,
@@ -22,6 +35,8 @@ pub(crate) struct DelayTracker {
     delay_off: Option<(Nanos, bool)>,
     target_delay_frames: u64,
     active_delay_frames: u64,
+    history: [DelayChange; MAX_DELAY_CHANGES],
+    history_len: usize,
 }
 
 impl DelayTracker {
@@ -36,6 +51,8 @@ impl DelayTracker {
             delay_off: None,
             target_delay_frames: 0,
             active_delay_frames: 0,
+            history: [DelayChange::ZERO; MAX_DELAY_CHANGES],
+            history_len: 0,
         }
     }
 
@@ -53,6 +70,26 @@ impl DelayTracker {
     /// Makes the latest target delay active. Call only when no press is waiting.
     pub(crate) fn adopt_target(&mut self) {
         self.active_delay_frames = self.target_delay_frames;
+    }
+
+    /// Sets the active delay explicitly (for a press that adopted the historical delay in force when it was made).
+    pub(crate) fn set_active(&mut self, delay_frames: u64) {
+        self.active_delay_frames = delay_frames;
+    }
+
+    /// Returns the delay that was in force at wall-clock moment `when`.
+    pub(crate) fn delay_at(&self, when: Nanos) -> u64 {
+        if self.history_len == 0 {
+            return self.target_delay_frames;
+        }
+        for idx in (0..self.history_len).rev() {
+            if let Some(entry) = self.history.get(idx)
+                && entry.since <= when
+            {
+                return entry.delay_frames;
+            }
+        }
+        self.history.first().map_or(self.target_delay_frames, |e| e.delay_frames)
     }
 
     pub(crate) fn update(
@@ -73,14 +110,21 @@ impl DelayTracker {
             self.usual_block_frames = block_len;
             self.recompute_target();
             self.active_delay_frames = self.target_delay_frames;
+            self.record_change(0, self.target_delay_frames);
             return;
         }
+
+        let prev_target = self.target_delay_frames;
 
         if !self.has_valid_card_delay && trusted_reading {
             self.has_valid_card_delay = true;
             self.card_delay_ns = est_clamped;
             self.delay_off = None;
             self.recompute_target();
+            // Replace the fallback initial delay so the first valid card reading becomes the baseline.
+            if let Some(first) = self.history.first_mut() {
+                first.delay_frames = self.target_delay_frames;
+            }
         }
 
         if block_len > self.usual_block_frames {
@@ -129,6 +173,31 @@ impl DelayTracker {
                 }
             } else {
                 self.delay_off = None;
+            }
+        }
+
+        if self.target_delay_frames != prev_target {
+            self.record_change(now, self.target_delay_frames);
+        }
+    }
+
+    fn record_change(&mut self, since: Nanos, delay_frames: u64) {
+        if let Some(last) = self.history_len.checked_sub(1).and_then(|i| self.history.get_mut(i))
+            && last.since == since
+        {
+            last.delay_frames = delay_frames;
+            return;
+        }
+        let change = DelayChange { since, delay_frames };
+        if self.history_len < MAX_DELAY_CHANGES {
+            if let Some(slot) = self.history.get_mut(self.history_len) {
+                *slot = change;
+                self.history_len += 1;
+            }
+        } else {
+            self.history.copy_within(1.., 0);
+            if let Some(slot) = self.history.get_mut(MAX_DELAY_CHANGES - 1) {
+                *slot = change;
             }
         }
     }
