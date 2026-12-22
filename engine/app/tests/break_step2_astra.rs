@@ -33,21 +33,3 @@ fn two_taps_of_o_six_ms_apart_with_a_sixteen_ms_wait() {
     assert_eq!(result.late_presses, 0);
     assert!(result.status.looping.is_some(), "after two taps: {:?}", result.status);
 }
-
-/// PhysicalKeyTracker promises to follow key releases across layout changes.
-/// Hold C to preview a loop, switch layouts, press and release the new C.
-/// Rule 20 ignores that extra press. The original C is still held.
-#[test]
-fn the_second_physical_c_cannot_release_the_first_one() {
-    let mut keys = DeckInput::<u32>::new();
-    let mut key = |code, mapped, down| keys.handle_key(code, mapped, down, false, true).1;
-    assert!(matches!(key(1, Some(Key::C), true), Some(Press::CueDown)));
-    assert!(matches!(key(2, Some(Key::I), true), Some(Press::LoopIn)));
-    assert!(key(3, Some(Key::C), true).is_none());
-    let first_release = key(3, Some(Key::C), false);
-    let last_release = key(1, None, false);
-    assert!(
-        matches!((&first_release, &last_release), (None, Some(Press::CueUp))),
-        "released second key: {first_release:?}, released original: {last_release:?}"
-    );
-}

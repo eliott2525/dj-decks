@@ -5,7 +5,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, Stream, StreamConfig, SupportedBufferSize};
 use deck_app::helpers::{
     BlockProbe, ClockProbe, OverloadLog, SleepWatch, TARGET_BLOCK_FRAMES, Timeline, choose_buffer_size,
-    frames_to_nanos, median_f64, mix_to_output, smoke_track, speaker_time, steady_beats_for_track,
+    frames_to_nanos, median_f64, mix_to_output, silence_probe_capacity, smoke_track, speaker_time,
+    steady_beats_for_track,
 };
 use deck_app::protect;
 use deck_core::{Deck, Engine, Frame, Loaded, Press, SILENCE, Stamped, State, Status};
@@ -843,6 +844,7 @@ struct SilenceSample {
 struct SilenceState {
     samples: Vec<SilenceSample>,
     count: usize,
+    dropped: u64,
 }
 
 struct SilenceReturn {
@@ -916,10 +918,12 @@ pub fn run_silence_probe(secs: f64, skip_clock_probe: bool, origin: Nanos) -> Re
         buffer_size: requested.map_or(BufferSize::Default, BufferSize::Fixed),
     };
 
-    let capacity = ((secs * f64::from(rate) / 32.0).ceil() as usize).clamp(4096, 65_536);
+    let capacity = silence_probe_capacity(secs, rate, requested);
     let (tx, rx) = mpsc::sync_channel::<SilenceState>(1);
-    let mut holder =
-        SilenceReturn { state: Some(SilenceState { samples: vec![SilenceSample::default(); capacity], count: 0 }), tx };
+    let mut holder = SilenceReturn {
+        state: Some(SilenceState { samples: vec![SilenceSample::default(); capacity], count: 0, dropped: 0 }),
+        tx,
+    };
     let overloads = Arc::new(OverloadLog::new());
     let overloads_err = Arc::clone(&overloads);
     let (numer, denom) = clock::timebase();
@@ -936,6 +940,8 @@ pub fn run_silence_probe(secs: f64, skip_clock_probe: bool, origin: Nanos) -> Re
                 let cb_ns = info.timestamp().callback.as_nanos().min(u128::from(u64::MAX)) as u64;
                 *slot = SilenceSample { start, end, cb_ns, frames: (out.len() / channels) as u32 };
                 state.count = idx + 1;
+            } else {
+                state.dropped = state.dropped.saturating_add(1);
             }
         }
     };
@@ -1005,7 +1011,17 @@ pub fn run_silence_probe(secs: f64, skip_clock_probe: bool, origin: Nanos) -> Re
         block_size,
         clock::mac_kind(),
     );
-    Ok(format!("{summary}\n{}\n", timeline.format(&overloads.timestamps())))
+    let mut out = format!("{summary}\n");
+    if state.dropped > 0 {
+        out.push_str(&format!(
+            "WARNING: silence probe buffer full ({} callbacks recorded, {} dropped at the end; late blocks after that were not checked)\n",
+            recorded.len(),
+            state.dropped,
+        ));
+    }
+    out.push_str(&timeline.format(&overloads.timestamps()));
+    out.push('\n');
+    Ok(out)
 }
 
 /// Runs our real sound engine and `deck-live` without opening any window for `secs` seconds.
