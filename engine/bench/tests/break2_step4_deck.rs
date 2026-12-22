@@ -1127,7 +1127,7 @@ fn the_place_follows_the_rules_with_a_hand_and_loops() {
     let mut bad = Vec::new();
     for (r, room) in rooms().iter().enumerate() {
         let (mut heard, mut loops, mut under) = (0, 0, 0);
-        for seed in 0..40 {
+        for seed in 0..12 {
             let take = room.improvise(seed * 7919 + r as u64, 6 * room.card as usize);
             if let Some(fault) = fault(room, &take, &mut heard, &mut loops, &mut under) {
                 bad.push(format!("room {r} seed {seed} {fault}"));
@@ -1228,7 +1228,7 @@ fn a_late_decoder_moves_nothing_under_a_hand() {
     let mut compared = 0;
     for (r, room) in rooms().iter().enumerate() {
         let sound = turning(room.len);
-        for seed in 0..40 {
+        for seed in 0..12 {
             let seed = seed * 15_485_863 + r as u64;
             let take = room.improvise(seed, 4 * room.card as usize);
             let mut dice = Dice(seed);

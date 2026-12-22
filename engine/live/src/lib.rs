@@ -383,7 +383,9 @@ impl<D: Deck> Player<D> {
         }
 
         let same_looping = status_before.looping == status_after.looping;
-        let looping = if same_looping { status_before.looping } else { None };
+        // Under a hand there are no laps (rule 69), also in the block in which the hand comes or goes.
+        let no_hand = !status_before.hand && !status_after.hand;
+        let looping = if same_looping && no_hand { status_before.looping } else { None };
         let straight = same_looping
             && status_before.track == status_after.track
             && status_before.state == status_after.state
