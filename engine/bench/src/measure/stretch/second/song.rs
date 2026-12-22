@@ -42,6 +42,8 @@ pub struct Drum {
     pub(super) seed: u64,
     /// Seconds until it is at full level.
     pub attack: f64,
+    /// How far its body is turned at the start, in turns.
+    pub turned: f64,
     /// A planted fault: it comes this many seconds of sound too late.
     pub late: f64,
 }
@@ -73,6 +75,7 @@ impl Drum {
             // `scatter` works with any number, and drums must not share a part of their noise.
             seed: (dice.from(0.0, 1e9) as u64) << 20,
             attack: 0.0004,
+            turned: 0.0,
             late: 0.0,
         };
         match kind {
@@ -125,7 +128,7 @@ impl Drum {
         let first = start.ceil() as usize;
         // From here on it is 80 dB down.
         let length = 9.2 * self.body[1].max(self.click[1]).max(self.noise[1]) + self.attack;
-        let mut turns = 0.0;
+        let mut turns = self.turned;
         let mut filter = Filter::band(self.band[0], self.band[1], rate);
         // The noise is as loud at any rate and through any filter.
         let noise = self.noise[0] * (0.5 * rate / (self.band[1] - self.band[0])).sqrt();

@@ -9,7 +9,8 @@
 //! - `--skip-time`: no times, because they mean nothing on a shared machine;
 //! - `--at-most N`: fails when the score of a machine is above this number;
 //! - `--cases NAME`: also lists where this machine fails, so that it can be heard again;
-//! - `--check`: plants a fault in the perfect sound on each line, and says whether the exam finds it.
+//! - `--check`: plants a fault in the perfect sound for each line, and says whether the exam finds it. Changes that nobody
+//!   hears must pass.
 //!
 //! What each line means: `engine/notes/03-key-lock-measures.md`.
 
@@ -20,7 +21,7 @@ mod print;
 #[path = "key_lock_exam/time.rs"]
 mod time;
 
-use deck_bench::measure::stretch::second::faults::FAULTS;
+use deck_bench::measure::stretch::second::faults::{FAULTS, HARMLESS};
 use deck_bench::measure::stretch::second::{Case, LINES, Observation, Prepared, Seen, Zone, cases, line, score};
 use deck_bench::measure::stretch::{play, without_key_lock};
 use deck_core::{Frame, MakeStretch};
@@ -103,9 +104,22 @@ fn check(seed: u64, small: bool) -> bool {
     println!("Perfect sounds with one fault each. The numbers are for tempos up to 8%, then for the others.\n");
     let parts = each(&cases, |prepared| {
         let part = FAULTS.iter().enumerate().filter(|(_, fault)| fault.part == prepared.case.part);
-        part.map(|(i, fault)| (i, prepared.listen(&fault.plant(prepared), false))).collect::<Vec<_>>()
+        part.map(|(i, fault)| (i, prepared.listen(&fault.how.plant(prepared), false))).collect::<Vec<_>>()
     });
     let mut right = true;
+    let harmless = each(&cases, |prepared| {
+        HARMLESS.iter().map(|(_, how)| prepared.listen(&how.plant(prepared), false)).collect::<Vec<_>>()
+    });
+    for (i, (what, _)) in HARMLESS.iter().enumerate() {
+        let all: Vec<Observation> = harmless.iter().flat_map(|case| case[i].clone()).collect();
+        let fails: Vec<String> = seen(&all)
+            .iter()
+            .filter(|seen| !seen.passes())
+            .map(|seen| format!("{} ({})", LINES[seen.line].name, print::number(seen.value)))
+            .collect();
+        println!("{:14} {what} {}", if fails.is_empty() { "passes" } else { "NOT FAIR" }, fails.join("; "));
+        right &= fails.is_empty();
+    }
     for (i, fault) in FAULTS.iter().enumerate() {
         let all: Vec<Observation> =
             parts.iter().flatten().filter(|(n, _)| *n == i).flat_map(|(_, found)| found.clone()).collect();

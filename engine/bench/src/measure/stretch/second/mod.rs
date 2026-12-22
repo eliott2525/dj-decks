@@ -99,6 +99,7 @@ pub struct Prepared {
     wanted: [Vec<Frame>; 2],
     edges: [Edges; 2],
     /// The right sound without its drums.
+    still: Vec<Frame>,
     quiet: Edges,
     slow: Slow,
     drums: [Slow; 2],
@@ -143,9 +144,11 @@ impl Case {
         };
         let wanted = [draw(&song, false), draw(&song, true)];
         let drums = song.only_drums();
+        let still = draw(&song.without_drums(), false);
         let mut prepared = Prepared {
             edges: [0, 1].map(|i| Edges::new(&wanted[i], self.rate)),
-            quiet: Edges::new(&draw(&song.without_drums(), false), self.rate),
+            quiet: Edges::new(&still, self.rate),
+            still,
             slow: Slow::new(&wanted[0], self.rate),
             drums: [false, true].map(|long| Slow::new(&draw(&drums, long), self.rate)),
             case: self,
@@ -256,9 +259,13 @@ impl Prepared {
             .iter()
             .map(|note| Box::new(move |at: f64| volume(note, at)) as Box<dyn Fn(f64) -> f64>)
             .collect();
+        // A kick ends near 50 Hz, right on a bass. Under one, a bass is known by its overtones.
+        let kicks = self.song.drums.iter().filter(|drum| drum.kind == song::Kind::Kick);
+        let mut kicks = kicks.filter_map(|kick| self.moment(kick.at));
+        let lowest = if kicks.any(|kick| kick < to && kick > from - 0.3) { 100.0 } else { 0.0 };
         let tone = |i: usize| {
             let note = &self.song.notes[i];
-            Tone { hz: note.hz, overtones: note.overtones.len(), volume: &*volumes[i] }
+            Tone { hz: note.hz, overtones: &note.overtones, lowest, volume: &*volumes[i] }
         };
         let place = |at: f64| self.ride.place((at * rate) as i64) / rate;
         let others: Vec<Tone> = (0..volumes.len())
@@ -269,7 +276,7 @@ impl Prepared {
             })
             .map(tone)
             .collect();
-        Some(fit(heard, &self.slow, &self.drums, &tone(which), &others, from, to))
+        fit(heard, &self.slow, &self.drums, &tone(which), &others, from, to)
     }
 
     fn describe(&self, note: &Note) -> String {
@@ -300,12 +307,16 @@ impl Prepared {
                 continue;
             }
             // The first moment from which on it stays in tune.
-            let right = |i: i32| {
+            let off = |i: i32| {
                 let from = f64::from(i) * 0.015;
-                self.tune(&heard, which, from, from + 0.060).is_some_and(|found| found.cents.abs() < 30.0)
+                self.tune(&heard, which, from, from + 0.060).map(|found| found.cents.abs() > 30.0)
             };
-            let wrong = (0..=12).rev().find(|&i| !right(i));
-            note("notes: in tune after", wrong.map_or(0.0, |i| f64::from(i + 1) * 15.0), what());
+            let all: Vec<Option<bool>> = (0..=12).map(off).collect();
+            if all.contains(&None) {
+                continue;
+            }
+            let wrong = all.iter().rposition(|off| *off == Some(true));
+            note("notes: in tune after", wrong.map_or(0.0, |i| (i + 1) as f64 * 15.0), what());
         }
     }
 
@@ -387,6 +398,13 @@ impl Prepared {
                         let leak = 10.0 * (there / wanted[1 - empty].norm_sq() + 1e-6).log10();
                         note("sides: heard on the other side", leak, what());
                     } else {
+                        // While a kick is loud at this pitch, it hides the sides of the note.
+                        let still = turned_back(&self.still[part.clone()], &right[from..], overtone as f64);
+                        let hidden =
+                            (0..2).any(|side| wanted[side].sub(still[side]).norm_sq() > 0.003 * still[side].norm_sq());
+                        if hidden {
+                            continue;
+                        }
                         let apart = |sides: [_; 2]| ear::between(sides[1], sides[0]);
                         let turned = apart(now) - apart(wanted);
                         note("sides: turned against each other", 360.0 * (turned - turned.round()), what());

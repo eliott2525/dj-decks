@@ -1,7 +1,7 @@
 //! Checks the second exam for key lock itself. It is only fair when a perfect sound passes every line, and only useful
 //! when each planted fault fails on its own line. `key_lock_exam --check` does the same with all songs of a seed.
 
-use deck_bench::measure::stretch::second::faults::FAULTS;
+use deck_bench::measure::stretch::second::faults::{FAULTS, HARMLESS};
 use deck_bench::measure::stretch::second::{LINES, Observation, PARTS, Prepared, Seen, Zone, cases, line, score};
 use std::sync::Mutex;
 
@@ -60,10 +60,23 @@ fn a_perfect_sound_passes_every_line() {
 }
 
 #[test]
+fn a_change_that_nobody_hears_passes_too() {
+    let found = listen(13, |prepared| {
+        let changed = HARMLESS.iter().map(|(_, how)| prepared.listen(&how.plant(prepared), false));
+        changed.enumerate().collect()
+    });
+    for (i, (what, _)) in HARMLESS.iter().enumerate() {
+        for seen in seen(&found, i) {
+            assert!(seen.passes(), "{what}: {} is {}", LINES[seen.line].name, seen.value);
+        }
+    }
+}
+
+#[test]
 fn each_planted_fault_fails_on_its_line() {
     let found = listen(12, |prepared| {
         let mine = FAULTS.iter().enumerate().filter(|(_, fault)| fault.part == prepared.case.part);
-        mine.map(|(i, fault)| (i, prepared.listen(&fault.plant(prepared), false))).collect()
+        mine.map(|(i, fault)| (i, prepared.listen(&fault.how.plant(prepared), false))).collect()
     });
     for (i, fault) in FAULTS.iter().enumerate() {
         let seen = seen(&found, i);
