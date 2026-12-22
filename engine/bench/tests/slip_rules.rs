@@ -8,9 +8,11 @@
 //!
 //! Taken here, and in the reference deck:
 //!
-//! - **A beat jump of a ghost that is near the start, rule 89.** It never comes before frame 0, so a longer way back ends
-//!   on frame 0. The deck itself still jumps the whole way.
 //! - **A beat jump in a loop from before, rules 79 and 89.** The ghost goes round that loop, so it moves with the loop.
+//! - **A new size of a loop from before, rules 76 and 89.** The ghost makes no sound, so it has no blends, like the place in
+//!   the loop. The new size counts from the lap that the ghost is in.
+//! - **A new size while the deck itself plays in the loop, rules 76 and 89.** The place in the loop is where the deck is,
+//!   also when the deck counts from the next lap because that one already sounds.
 //! - **The rest of a loop that is turned on inside another action, rules 77 and 89.** The place in the loop begins at the
 //!   ghost, so it takes the rest of the ghost too.
 
@@ -215,7 +217,7 @@ fn exit_returns_to_the_ghost_in_one_blend(play: Play) {
     is_the_file(&played.sound, 50_000 + SHORT, 70_000, &sound, 49_904 + SHORT);
 }
 
-/// The sound is already on the right place, so there is nothing to blend. The blend of the loop begins 40 ms before 29200.
+/// The sound is already on the right place, so there is nothing to blend. The first jump of the loop is at 38800.
 fn exit_in_the_first_lap_changes_nothing(play: Play) {
     let (sound, track) = notes(100_000);
     let script = slipping(track, 60_000).press(19_600, Press::LoopBeats(4.0)).press(30_000, Press::LoopExit);
@@ -357,9 +359,9 @@ fn the_ghost_goes_round_a_loop_from_before(play: Play) {
     place_is(&played, 40_001, 11_105.0);
     no_ghost(&played, 40_001, 70_000);
     assert!(before(&played, 41_000).looping.is_some());
-    // Until the blend at the next jump, 40 ms before output frame 48400.
-    is_the_file(&played.sound, 40_000 + SHORT, 46_480, &sound, 11_104 + SHORT);
-    is_the_file(&played.sound, 48_400, 56_080, &sound, 9_904);
+    // Until the blend before the next jump, which is at output frame 48400.
+    is_the_file(&played.sound, 40_000 + SHORT, 48_400 - LAP, &sound, 11_104 + SHORT);
+    is_the_file(&played.sound, 48_400, 58_000 - LAP, &sound, 9_904);
 }
 
 fn exit_under_a_hand_lets_the_ghost_out_of_an_old_loop(play: Play) {
@@ -488,9 +490,9 @@ fn play_returns_into_a_slip_loop(play: Play) {
     let played = play(R, &script);
     ghost_is(&played, 40_000, 39_904.0);
     ghost_is(&played, 41_000, 40_904.0);
-    is_the_file(&played.sound, 40_000 + S, 46_480, &sound, 11_104 + S);
+    is_the_file(&played.sound, 40_000 + S, 48_400 - LAP, &sound, 11_104 + S);
     // Rules 30 and 89: the next lap begins where it would have begun without the pause.
-    is_the_file(&played.sound, 48_400, 56_080, &sound, 9_904);
+    is_the_file(&played.sound, 48_400, 58_000 - LAP, &sound, 9_904);
 }
 
 // Rule 91: after a hand.
@@ -775,8 +777,8 @@ fn a_return_just_before_the_next_lap_goes_straight_to_it(play: Play) {
             let new = sound[9_804 + k as usize].map(|side| f64::from(side) * shares(k)[1]);
             close(played.sound[38_700 + k as usize], new, 38_700 + k);
         }
-        // The next blend begins at 46480.
-        is_the_file(&played.sound, 38_700 + SHORT, 46_000, &sound, 9_804 + SHORT);
+        // The lap after it begins at 48400.
+        is_the_file(&played.sound, 38_700 + SHORT, 48_400 - LAP, &sound, 9_804 + SHORT);
     }
 }
 
@@ -848,23 +850,26 @@ fn after_double_the_hand_returns_to_the_part_that_was_playing(play: Play) {
     place_is(&played, 17_001, 12_105.0);
     ghost_is(&played, 40_000, line(40_000));
     place_is(&played, 40_001, 15_905.0);
-    is_the_file(&played.sound, 40_000 + SHORT, 41_600, &sound, 15_904 + SHORT);
+    is_the_file(&played.sound, 40_000 + SHORT, 43_600 - LAP, &sound, 15_904 + SHORT);
     // Exit still goes to the ghost.
     is_the_file(&played.sound, 50_000 + SHORT, 60_000, &sound, 49_904 + SHORT);
 }
 
-/// The same loop, and the new size comes during the pause.
+/// The same loop, and the new size comes during the pause: in the middle of a lap, or 300 frames before its end. The place
+/// in the loop makes no sound, so it has no blend there and stays in its lap.
 fn after_double_play_returns_to_the_part_that_was_playing(play: Play) {
     let (sound, track) = notes(100_000);
-    let script = slipping(track, 60_000)
-        .press(10_000, Press::LoopBeats(1.0))
-        .press(16_500, Press::Play)
-        .press(17_000, Press::LoopDouble)
-        .press(40_000, Press::Play);
-    let played = play(R, &script);
-    ghost_is(&played, 40_000, line(40_000));
-    place_is(&played, 41_000, 16_904.0);
-    is_the_file(&played.sound, 40_000 + S, 41_600, &sound, 16_000);
+    for double in [17_000, 19_300] {
+        let script = slipping(track.clone(), 60_000)
+            .press(10_000, Press::LoopBeats(1.0))
+            .press(16_500, Press::Play)
+            .press(double, Press::LoopDouble)
+            .press(40_000, Press::Play);
+        let played = play(R, &script);
+        ghost_is(&played, 40_000, line(40_000));
+        place_is(&played, 41_000, 16_904.0);
+        is_the_file(&played.sound, 40_000 + S, 43_600 - LAP, &sound, 16_000);
+    }
 }
 
 /// The tests above catch the mistakes that they are about.

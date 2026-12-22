@@ -3,7 +3,10 @@
 use super::SlipDeck;
 use deck_bench::run::{Blocks, Recording, Script, run};
 use deck_bench::tracks;
-use deck_core::{Beats, Engine, Frame, Loaded, Press, SILENCE, State, Status, Track, Wheel, blend_at, rise};
+use deck_core::{
+    Beats, Engine, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Press, SILENCE, START_MS, STOP_MS, State, Status, Track,
+    Wheel, blend_at, rise,
+};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -38,12 +41,19 @@ macro_rules! on_both_slip_decks {
 
 /// Most tests use this rate for the file and the card.
 pub const R: u32 = 48_000;
+
+const fn frames(ms: f64) -> u64 {
+    (ms * R as f64 / 1000.0) as u64
+}
+
 /// 2 ms: a start.
-pub const S: u64 = 96;
+pub const S: u64 = frames(START_MS);
 /// 10 ms: a stop, a touch and a move of the tempo.
-pub const F: u64 = 480;
+pub const F: u64 = frames(STOP_MS);
 /// 5 ms: the blend of a return.
-pub const SHORT: u64 = 240;
+pub const SHORT: u64 = frames(LOOP_SHORT_MS);
+/// The blend of a loop, when half the loop isn't shorter.
+pub const LAP: u64 = frames(LOOP_MS);
 /// A beat of [`notes`]: 100 ms, so every size down to 1/32 is a whole number of frames.
 pub const BEAT: u64 = 4800;
 

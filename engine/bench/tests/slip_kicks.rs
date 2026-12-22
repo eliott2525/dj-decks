@@ -17,6 +17,7 @@ on_both_slip_decks! {
     the_first_kick_is_in_time_when_the_tempo_moved_in_secret,
     no_return_clicks,
     a_return_during_another_blend_does_not_click,
+    the_first_kick_of_the_loop_is_whole_after_a_return_just_before_it,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -258,8 +259,8 @@ fn no_return_clicks_with_key_lock() {
 
 fn a_return_during_another_blend_does_not_click(play: Play) {
     let (_, track) = notes(150_000);
-    // The jumps of the loop are at 24496, 29296 and so on, and their blends begin 1920 before.
-    for back in [27_300, 28_000, 29_100, 29_295, 29_296, 29_306] {
+    // The jumps of the loop are at 24496, 29296 and so on, and their blends come before them.
+    for back in [29_296 - LAP + 10, 29_296 - LAP / 2, 29_100, 29_295, 29_296, 29_306] {
         let looped = slipping(track.clone(), 60_000).press(19_696, Press::LoopBeats(1.0)).press(back, Press::LoopExit);
         // And a hand that comes and goes while the blend of that return goes on.
         for twice in [false, true] {
@@ -285,32 +286,68 @@ fn the_measures_hear_the_mistakes() {
     let (found, wanted) = kicks_after(deck(Mistake::StartsLate), &case, 40.0);
     let off = (found[0].at - wanted[0]) * 1000.0 / 44_100.0;
     assert!((off - 2.0).abs() < 0.05, "a start that is 2 ms late is measured at {off:.2} ms");
+    for back in BACK {
+        // The loop begins again just before the end of the blend or the start, and just after it.
+        for early in [back.whole - 1, back.whole + 1] {
+            let two = deck(Mistake::TwoBlends);
+            let late = std::panic::catch_unwind(|| first_kick_of_the_loop(two, back, early));
+            assert!(late.is_err(), "{back:?}, {early} frames before: nobody hears a blend that comes too late");
+        }
+    }
 }
 
-/// Shows what is left of the first kick of a loop after a return just before the loop begins again. After the end of the
-/// loop there is no kick, so a blend that comes too late is heard. No limit: rule 72 says nothing about a return that is 5 to
-/// 10 ms early, and nothing about Play.
-#[test]
-#[ignore = "only shows numbers"]
-fn a_return_just_before_the_loop_begins_again() {
-    let beats: Vec<f64> = (0..16).map(|beat| f64::from(beat) * 24_000.0 + 9_600.0).collect();
+/// A way back into a loop, and the frames after which its sound is whole: the blend of a hand, or the start of Play.
+#[derive(Debug, Clone, Copy)]
+struct Back {
+    by_play: bool,
+    whole: u64,
+}
+
+const BACK: [Back; 2] = [Back { by_play: false, whole: SHORT }, Back { by_play: true, whole: S }];
+
+/// Rule 72. The loop has a kick on its start and none after its end, so a blend that comes too late loses the kick.
+fn the_first_kick_of_the_loop_is_whole_after_a_return_just_before_it(play: Play) {
+    for back in BACK {
+        let whole = back.whole;
+        let before = [1, whole / 2, whole - 1, whole, whole + 1];
+        let after = [whole + SHORT / 2, whole + SHORT - 1, whole + SHORT, whole + 2 * SHORT, whole + LAP];
+        for early in before.into_iter().chain(after) {
+            first_kick_of_the_loop(play, back, early);
+        }
+    }
+}
+
+/// The return comes `early` frames before the loop begins again.
+fn first_kick_of_the_loop(play: impl Fn(u32, &Script) -> Recording, back: Back, early: u64) {
+    let beats: Vec<f64> = (0..8).map(|beat| f64::from(beat) * 24_000.0 + 9_600.0).collect();
     let kicks: Vec<f64> = beats.iter().copied().filter(|kick| *kick != 105_600.0).collect();
-    let sound = tracks::kicks(R, 400_000, &kicks);
+    let sound = tracks::kicks(R, 200_000, &kicks);
     let track = load_with(R, &sound, Beats::new(beats));
-    // The loop: 9600 to 105600. It begins again at output frame 105696.
-    let common = playing(track, 130_000)
-        .press(9_800, Press::Quantize(true))
-        .press(9_800, Press::LoopBeats(4.0))
-        .press(20_000, Press::Slip(true));
-    for (name, play) in [("reference", reference as Play), ("real", engine)] {
-        for early in [1_920, 600, 480, 470, 400, 300, 240, 200, 100, 48, 1] {
-            let hand = still_hand(Script::new(0), 1, 80_000, 105_696 - early);
-            let pause = Script::new(0).press(80_000, Press::Play).press(105_696 - early, Press::Play);
-            for (what, actions) in [("hand", hand), ("Play", pause)] {
-                let played = play(R, &together(&common, actions)).sound;
-                let found = measure::kicks(&played[105_696 - 480..], R, 1.0);
-                println!("{name}, {what} {early} frames before: {:?}", found.first());
-            }
+    // The loop goes from 9600 to 105600. It begins again at output frame 105696.
+    let next = 105_696;
+    let at = next - early;
+    let common = playing(track, 120_000).press(9_800, Press::Quantize(true));
+    let from_before = common.clone().press(9_800, Press::LoopBeats(4.0)).press(20_000, Press::Slip(true));
+    let in_slip = common.press(9_800, Press::Slip(true)).press(9_800, Press::LoopBeats(4.0));
+    for script in [from_before, in_slip] {
+        let script = if back.by_play {
+            script.press(80_000, Press::Play).press(at, Press::Play)
+        } else {
+            still_hand(script, 1, 80_000, at)
+        };
+        let played = play(R, &script);
+        // Rule 32: the position stays in the old lap until the next one begins. During a start it is the starting point.
+        let gone = if back.by_play { S } else { 1 };
+        let place = if early > gone { 105_600 - (early - gone) } else { 9_600 + (gone - early) };
+        place_is(&played, at + 1, place as f64);
+        let clean = next.max(at + back.whole);
+        is_the_file(&played.sound, clean, 120_000, &sound, 9_600 + clean - next);
+        if early >= back.whole {
+            let kicks = measure::kicks(&played.sound[next as usize - 480..], R, 1.0);
+            let kick = kicks.first().expect("the first kick of the loop");
+            let off = (kick.at - 480.0) * 1000.0 / f64::from(R);
+            assert!(off.abs() < 0.1, "{back:?}, {early} frames before: the kick is {off:.2} ms off");
+            assert!(kick.db.abs() < 0.1, "{back:?}, {early} frames before: the kick is at {:.2} dB", kick.db);
         }
     }
 }

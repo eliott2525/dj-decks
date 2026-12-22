@@ -216,7 +216,8 @@ fn a_ghost_in_a_loop_with_a_fraction(play: Play) {
         .press(0, Press::Quantize(true))
         .press(10_000, Press::LoopBeats(1.0))
         .press(22_000, Press::Slip(true));
-    // The loop begins at 9451.2. The jumps are 3150 or 3151 frames apart, and the blend before one lasts 1575.
+    // The loop begins at 9451.2. The jumps are 3150 or 3151 frames apart. Each return comes 600 frames
+    // after one, so far from the next blend.
     for lap in 5..12 {
         let back = (9_451.2 + 3_150.4 * f64::from(lap)) as u64 + 96 + 600;
         let hand = still_hand(Script::new(0), 1, 23_000, back);

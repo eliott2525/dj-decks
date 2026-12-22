@@ -53,7 +53,7 @@ pub enum Mistake {
     GhostJumpsLikeDeck,
     /// The hand and Play return to the ghost minus whole laps, whatever the sizes of the loop were (rule 89).
     LoopFromGhost,
-    /// A return just before the next lap blends to the lap that ends, and then once more (rule 72).
+    /// A return just before the next lap plays the lap that ends, and then blends once more (rule 72).
     TwoBlends,
 }
 
@@ -279,6 +279,23 @@ impl Runner {
     /// Rule 85.
     fn takes_nudges(&self, now: u64) -> bool {
         now >= self.full && self.hand.is_none()
+    }
+
+    /// Rule 46: on the line known now, in how many output frames does it come to `end`? `None` if that is more than `most`.
+    fn frames_to(&self, end: f64, now: u64, rate: u32, step: f64, most: u64) -> Option<u64> {
+        let ramp = &self.ramp;
+        let fastest = ramp.from.max(ramp.to) + self.changes.iter().map(|change| change.change.abs()).sum::<f64>();
+        let mut place = self.place;
+        if place + (most + 1) as f64 * fastest * step < end - 1.0 {
+            // Even at its fastest it doesn't come there in time. This saves nearly all of the counting.
+            return None;
+        }
+        let mut left = 0;
+        while left <= most && place < end - HAIR {
+            place += self.gains(now + left, rate) * step;
+            left += 1;
+        }
+        (left <= most).then_some(left)
     }
 
     fn inside(&self) -> Inside {
@@ -794,7 +811,12 @@ impl SlipDeck {
         }
         self.drop_ghost();
         let ahead: f64 = (0..self.ms(START_MS)).map(|k| runner.gains(self.frame + k, self.rate)).sum();
-        let from = runner.place + ahead * self.per_frame();
+        let mut from = Inside { place: runner.place + ahead * self.per_frame(), ..runner.inside() };
+        if let Some(on) = &self.looping {
+            // The starting point is already in the next lap, when that begins during the start.
+            while on.turn(&mut from) {}
+        }
+        let from = from.place;
         if self.has(Mistake::StartsLate) {
             runner.place -= ahead * self.per_frame();
         }
@@ -806,6 +828,19 @@ impl SlipDeck {
         }
         self.deck = runner;
         self.begin_voice(from, State::Playing);
+        // Rule 72: it rises in the next lap, if that begins during the start or soon after it.
+        let soon = self.ms(START_MS) + self.ms(LOOP_SHORT_MS);
+        if let (Some(on), Some(voice)) = (&self.looping, &mut self.voice)
+            && self.mistake != Some(Mistake::TwoBlends)
+        {
+            let next = on.next(&self.deck.inside());
+            let step = self.tracks.last().map_or(1.0, |loaded| f64::from(loaded.track.rate())) / f64::from(self.rate);
+            let left = self.deck.frames_to(on.start as f64 + next, self.frame, self.rate, step, soon);
+            if left.is_some_and(|left| left < soon) {
+                voice.line.place -= next;
+                self.led = true;
+            }
+        }
     }
 
     /// Rule 73, at Exit: from `heard` on, the places are those that the deck would have had, had it already jumped.
@@ -1232,8 +1267,6 @@ impl SlipDeck {
     fn set_size(&mut self, beats: Option<f64>, length: f64) {
         let Some(old) = self.looping.clone() else { return };
         let on = Looping { beats, length, ..old.clone() };
-        let last_blend = (LOOP_MS * f64::from(self.rate) / 1000.0).min(self.half_loop()) * self.per_frame() * 2.0;
-        let near_end = |at: &Inside| old.start as f64 + old.next(at) - at.place < last_blend;
         if self.plays() && self.led {
             // From the newest lap that sounds.
             self.deck.place -= old.next(&self.deck.inside());
@@ -1245,21 +1278,12 @@ impl SlipDeck {
             self.deck.put(old.resized(&on, self.deck.inside()));
         }
         let there = self.plays() && self.deck.hand.is_none();
-        // How far a deck goes in the frames of that blend, and a little more.
-        let speed = self.ghost.as_ref().map_or(1.0, |ghost| ghost.speed(self.frame, self.rate).abs());
-        let blend = last_blend / 2.0 * speed * 1.05 + 2.0;
-        if old.second.is_some_and(|second| !there && old.start as f64 + old.next(&second) - second.place < blend) {
-            // The deck would be in the blend to the next lap there, and rule 76 counts from the newest one that sounds.
-            self.doubt("a new size while the place in the loop is near its end");
-        }
+        // Rule 89: a place that makes no sound has no blends. It stays in the lap that it is in.
         let second = old.second.map(|second| if there { self.deck.inside() } else { old.resized(&on, second) });
         self.note_ghost(if old.second.is_some() { Reached::SlipLoopSize } else { Reached::OldLoopSizeWithGhost });
         if let Some(ghost) = &mut self.ghost
             && old.second.is_none()
         {
-            if near_end(&ghost.inside()) {
-                self.ghost_loose_until = self.frame + (3.0 * LOOP_MS * f64::from(self.rate) / 1000.0) as u64;
-            }
             ghost.put(old.resized(&on, ghost.inside()));
         }
         self.looping = Some(Looping { second, ..on });
@@ -1557,31 +1581,18 @@ impl SlipDeck {
         }
         let next = self.looping.as_ref().map_or(0.0, |on| on.next(&self.deck.inside()));
         let target = if self.led { self.deck.place - next } else { self.deck.place };
-        // Rule 46: on the line known now, in how many frames does the next lap begin? Only if that is at most `most`.
-        let step = self.tracks.last().map_or(1.0, |loaded| f64::from(loaded.track.rate())) / f64::from(self.rate);
-        let (deck, rate) = (&self.deck, self.rate);
-        let end = self.looping.as_ref().filter(|_| !self.led && deck.hand.is_none()).map(|on| on.start as f64 + next);
-        let next_lap = |most: u64| {
-            let end = end?;
-            let ramp = &deck.ramp;
-            let fastest = ramp.from.max(ramp.to) + deck.changes.iter().map(|change| change.change.abs()).sum::<f64>();
-            let mut place = deck.place;
-            if place + (most + 1) as f64 * fastest * step < end - 1.0 {
-                // Even at its fastest it doesn't come there in time. This saves nearly all of the counting.
-                return None;
-            }
-            let mut left = 0;
-            while left <= most && place < end - HAIR {
-                place += deck.gains(now + left, rate) * step;
-                left += 1;
-            }
-            (left <= most).then_some(left)
-        };
+        let rate = self.rate;
+        let step = self.tracks.last().map_or(1.0, |loaded| f64::from(loaded.track.rate())) / f64::from(rate);
+        let end = self.looping.as_ref().filter(|_| !self.led && self.deck.hand.is_none());
+        let end = end.map(|on| on.start as f64 + next);
+        let deck = &self.deck;
+        let next_lap = |most: u64| deck.frames_to(end?, now, rate, step, most);
         if voice.line.own.is_some() || (voice.line.place - target).abs() > SAME {
-            // Rule 72: straight to the next lap, if that begins before this blend is over.
+            // Rule 72: straight to the next lap, if that begins before this blend is over or soon after it.
+            let soon = short + frames_in(LOOP_SHORT_MS, rate);
             let straight = !self.late_lap
                 && self.mistake != Some(Mistake::TwoBlends)
-                && next_lap(short).is_some_and(|left| left < short);
+                && next_lap(soon).is_some_and(|left| left < soon);
             let frames = if self.late_lap { lap_blend } else { short };
             let place = if straight { self.deck.place - next } else { self.deck.place };
             voice.blend = Some((Line { place, own: None }, now, frames));
