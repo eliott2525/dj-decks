@@ -513,7 +513,8 @@ impl TestWindowApp {
         };
 
         let rate = crate::mac::audio::initial_sample_rate();
-        let (remote, player) = deck_live::connect(deck_app::make_engine(rate), rate);
+        let deck = Engine::with_key_lock_state(rate, deck_app::KEY_LOCK_STRETCH, key_lock_was_on);
+        let (remote, player) = deck_live::connect(deck, rate);
         self.controller.borrow_mut().replace_remote(remote);
         self.expected_track_id = 0;
 
@@ -523,9 +524,6 @@ impl TestWindowApp {
         let now = clock::now_nanos();
         if quantize_was_on {
             self.controller.borrow_mut().send_press(Press::Quantize(true), now);
-        }
-        if key_lock_was_on {
-            self.controller.borrow_mut().send_press(Press::KeyLock(true), now);
         }
         if tempo_tenths != 0 {
             self.controller.borrow_mut().send_press(Press::Tempo(tempo_was), now);
@@ -1074,11 +1072,9 @@ impl TestWindowApp {
                         ),
                     );
                     if SMOKE_CHECK_TEMPO {
-                        // Turn key lock on and step tempo to +4.0% (+1% four times).
+                        // Check the startup setting at +4.0% without pressing K.
                         let mut ctrl = self.controller.borrow_mut();
                         let t = clock::now_nanos();
-                        ctrl.handle_key_event(Key::K, true, t);
-                        ctrl.handle_key_event(Key::K, false, t + 10_000);
                         for step in 0..4u64 {
                             let at = t + (step + 1) * 100_000;
                             ctrl.handle_key_event(Key::TempoUpBig, true, at);
