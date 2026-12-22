@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-labelledby="t">
+<title id="t">Blind test of loops. Four unnamed clips A, B, C and D play at the same volume and switch at the same beat. You rate each clip from 1 to 5 before the engine names are shown.</title>
+<style>
+text{font:700 20px B612,Helvetica,Arial,sans-serif;fill:#23292c}
+.s{font-weight:400;font-size:15px;fill:#4d575c}
+.n{font-weight:700;font-size:26px;text-anchor:middle}
+.card{fill:#eef0f0;stroke:#8b9498;stroke-width:3}
+.on{fill:#fff;stroke:#12934c;stroke-width:4}
+.badge{fill:#d5d9da;stroke:#8b9498;stroke-width:2}
+.badge-on{fill:#12934c;stroke:#12934c;stroke-width:2}
+.inv{fill:#fff}
+</style>
+<rect width="960" height="360" rx="18" fill="#e6e9e9" stroke="#a9b1b4" stroke-width="2"/>
+<text x="36" y="54">Blind test: compare the loops</text>
+<text class="s" x="36" y="80">Same track, same loop, same volume. Rate A, B, C and D before the names are shown.</text>
+<rect x="36" y="106" width="888" height="36" rx="8" fill="#23292c"/>
+<rect x="36" y="106" width="6" height="36" rx="2" fill="#f3ab17"/>
+<line x1="258" y1="106" x2="258" y2="142" stroke="#ffffff44" stroke-width="1"/>
+<line x1="480" y1="106" x2="480" y2="142" stroke="#ffffff44" stroke-width="1"/>
+<line x1="702" y1="106" x2="702" y2="142" stroke="#ffffff44" stroke-width="1"/>
+<rect x="36" y="168" width="204" height="104" rx="14" class="on"/>
+<circle cx="84" cy="220" r="24" class="badge-on"/><text class="n inv" x="84" y="229">A</text>
+<text x="124" y="216">Clip A</text><text class="s" x="124" y="240">Playing</text>
+<rect x="264" y="168" width="204" height="104" rx="14" class="card"/>
+<circle cx="312" cy="220" r="24" class="badge"/><text class="n" x="312" y="229">B</text>
+<text x="352" y="216">Clip B</text><text class="s" x="352" y="240">Tap to play</text>
+<rect x="492" y="168" width="204" height="104" rx="14" class="card"/>
+<circle cx="540" cy="220" r="24" class="badge"/><text class="n" x="540" y="229">C</text>
+<text x="580" y="216">Clip C</text><text class="s" x="580" y="240">Tap to play</text>
+<rect x="720" y="168" width="204" height="104" rx="14" class="card"/>
+<circle cx="768" cy="220" r="24" class="badge"/><text class="n" x="768" y="229">D</text>
+<text x="808" y="216">Clip D</text><text class="s" x="808" y="240">Tap to play</text>
+<text class="s" x="36" y="318">Open the website version of this chapter to listen and score each clip.</text>
+</svg>

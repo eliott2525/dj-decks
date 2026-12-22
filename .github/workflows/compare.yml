@@ -21,18 +21,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            mixxx xvfb xdotool pulseaudio pulseaudio-utils libasound2-plugins \
+            mixxx xvfb xdotool imagemagick pulseaudio pulseaudio-utils libasound2-plugins \
             alsa-utils python3-rtmidi python3-numpy ffmpeg
 
       - name: Check audio and MIDI environment
         run: |
-          mixxx --version || true
+          xvfb-run -a mixxx --version || true
           ls -la /dev/snd || true
           aconnect -l || true
 
       - name: Generate test track
         run: |
-          mkdir -p out/mixxx
+          mkdir -p out/mixxx/shots
           python3 engine/compare/make_track.py out/mixxx/track.wav --meta out/mixxx/track.json
 
       - name: Record Mixxx loop
@@ -43,6 +43,7 @@ jobs:
               --meta out/mixxx/track.json \
               --out out/mixxx/recording.wav \
               --log out/mixxx/mixxx.log \
+              --shots out/mixxx/shots \
               --laps 6
 
       - name: Analyze Mixxx recording
