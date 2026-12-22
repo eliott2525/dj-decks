@@ -710,7 +710,7 @@ impl ThumpFilter {
     }
 }
 
-/// Measures `Loop clicks` (> 3 kHz, target < -80 dB) and `Loop thump` (300..3,000 Hz, info, against no jump)
+/// Measures `Loop clicks` (> 3 kHz, target < -80 dB, also with key lock) and `Loop thump` (300..3,000 Hz, info, against no jump)
 /// on the same rendered `low_notes` recordings across all 5 rate pairs and all press timings of point 2.
 pub(super) fn measure_loop_clicks_and_thump(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
     let mut worst_click_db = f64::NEG_INFINITY;
@@ -870,6 +870,29 @@ pub(super) fn measure_loop_clicks_and_thump(make: &dyn Fn(u32) -> Box<dyn Deck>)
                 .press(in_at, Press::LoopIn)
                 .press(out_at, Press::LoopOut);
             scenarios.push(("20ms loop", script, BLOCK, false));
+        }
+
+        // 6. Loop out long after Loop in, with key lock. The first two come shortly before the jump: the grain machine has
+        //    read past the end of the loop by then, so another sound takes over there (rule 51). The last one jumps at once.
+        {
+            let play_at = ms(20.0);
+            let origin = play_at + s;
+            let beats = Beats::steady(127.0, 0.5, file_rate, track_len as u64);
+            for (lbl, quantize, tempo, out_ms) in [
+                ("KL late +6%", true, 0.06, 1_320.0),
+                ("KL late -6%", true, -0.06, 1_496.0),
+                ("KL late no Q", false, 0.06, 1_320.0),
+            ] {
+                let script = Script::new(origin + ms(1_800.0))
+                    .press(0, Press::Load(loaded_with_beats(track.clone(), beats.clone())))
+                    .press(0, Press::Quantize(quantize))
+                    .press(0, Press::KeyLock(true))
+                    .press(0, Press::Tempo(tempo))
+                    .press(play_at, Press::Play)
+                    .press(origin + ms(500.0), Press::LoopIn)
+                    .press(origin + ms(out_ms), Press::LoopOut);
+                scenarios.push((lbl, script, BLOCK, false));
+            }
         }
 
         let start_margin = ms(170.0) as usize;
@@ -1859,12 +1882,13 @@ pub(super) fn measure_loop_smooth(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMe
     }
 }
 
-/// Measures `Loop hold` (<=0.01 dB): on a constant stereo track (`[0.5, 0.5]`), every blend's gains must sum to 1
+/// Measures `Loop hold` (<=0.01 dB): on a constant track, another constant on each side, every blend's gains must sum to 1
 /// (rules 29 and 31), holding the constant level across normal jumps, late Loop out (shortened and past J),
 /// Exit during a blend, Exit just after the jump, a waiting way back, and two Exits, at 44.1/48/96 kHz and
 /// blend lengths of 5, 10 and 40 ms.
 pub(super) fn measure_loop_hold(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
-    const CONST_VAL: f32 = 0.5;
+    // Two sides with another sign and size, so that a deck that mixes them is found.
+    const LEVELS: Frame = [0.5, -0.3];
     let mut worst_db = 0.0_f64;
     let mut worst_where = String::new();
 
@@ -1873,7 +1897,7 @@ pub(super) fn measure_loop_hold(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeas
         let f = frames_in(STOP_MS, card_rate);
         let ms = |t: f64| frames_in(t, card_rate);
         let track_len = (card_rate as usize * 6) / 5; // 1.2 s: well clear of frame 0 and EOF in all cases.
-        let track = Track::from_frames(card_rate, &vec![[CONST_VAL, CONST_VAL]; track_len]);
+        let track = Track::from_frames(card_rate, &vec![LEVELS; track_len]);
         // 300 BPM = 200 ms per beat (beats at 0.2, 0.4, 0.6, 0.8 s), so 40 ms blends stay at full length.
         let beats = Beats::steady(300.0, 0.2, card_rate, track_len as u64);
         // Reuse one deck per card rate so filter tables are only built once per rate.
@@ -1967,12 +1991,12 @@ pub(super) fn measure_loop_hold(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeas
 
                 let mut case_worst = 0.0_f64;
                 for &frame in &rec.sound[(origin - base_frame) as usize..] {
-                    for sample in frame {
-                        let x = f64::from(sample);
-                        let err_db = if !x.is_finite() || x <= 0.0 {
+                    for (sample, level) in frame.into_iter().zip(LEVELS) {
+                        let share = f64::from(sample) / f64::from(level);
+                        let err_db = if !share.is_finite() || share <= 0.0 {
                             f64::INFINITY
                         } else {
-                            (20.0 * (x / f64::from(CONST_VAL)).log10()).abs()
+                            (20.0 * share.log10()).abs()
                         };
                         if err_db.is_nan() || (!case_worst.is_nan() && err_db > case_worst) {
                             case_worst = err_db;

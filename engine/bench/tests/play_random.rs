@@ -279,8 +279,19 @@ fn random_plan(seed: u64, family: Family) -> Plan {
             let set = [(What::Quantize(true), at), (What::Play, at), (What::LoopIn, start), (What::LoopOut, end)];
             presses.extend(set.map(|(what, at)| PressPlan { what, at, heard: at }));
             guess = Guess::On { jump: at + ms(2) + frames as u64, length: LAST_BEAT as u64 };
+            // Often a pause in the second half of the last beat, and a Cue. This has its own numbers, so the other scripts
+            // stay the same.
+            let mut own = Dice(seed ^ 0x51f0_3a77);
+            let pause = end.max(at + ms(2) + last as u64 + 750 + own.below(600));
             at = end;
             sounds = true;
+            if own.chance(50) {
+                at = pause + own.below(ms(20));
+                for (what, at) in [(What::Play, pause), (What::CueDown, at)] {
+                    presses.push(PressPlan { what, at, heard: at });
+                }
+                (sounds, held) = (false, true);
+            }
         }
         // A pause two short beats after the start, or one frame beside it. The second lap of the loop is one frame longer
         // than the first, so that place minus one lap is still the first frame of the next lap.

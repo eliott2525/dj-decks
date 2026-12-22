@@ -8,14 +8,13 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 ## Waiting for the owner
 
-- Rate the key lock clips by ear. Which versions keep the notes in tune and sound clean enough to play out?
 - Try step 1 with two or three tracks they know by heart, one with a loop they like. The tracks stay on their Mac.
 - Play for 30 minutes. "late blocks" and "Mac overloads" in the window must both stay at 0.
 - On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?
 
 ## Last things done
 
-- Joined the loops of step 2 with tempo and key lock (step 3), and repaired nine faults that a second breaker found in the deck around the grain machine. Not tried on the Mac yet.
+- Joined the final loops of step 2 (after three rounds of attacks) with tempo and key lock (step 3), and repaired the faults that a second breaker found in the deck around the grain machine. Not tried on the Mac yet.
 - The owner chose the blend of a loop by ear, in two blind tests: [10 ms](engine/notes/02-loop-blend.md#what-the-owner-heard).
 - Built step 2: loops, with a blend that ends on the beat. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
 - Built step 1: the engine reads a track, plays, pauses and cues it, in a plain window for the Mac. Three rounds of attacks by two models from different companies. [What we built and measured](chapters/02-the-sound-engine/README.md#step-1-play-pause-and-cue).

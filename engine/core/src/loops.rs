@@ -1,7 +1,7 @@
 use crate::{Beats, LOOP_LONG_MS, LOOP_SHORT_MS, Loop, blend_at};
 
 /// Places closer than this, in frames, are the same place (matches `beats.rs`).
-const SAME: f64 = 1e-3;
+pub(crate) const SAME: f64 = 1e-3;
 
 /// Shortest allowed loop, in milliseconds of track time (rules 28 and 37).
 const MIN_LOOP_MS: f64 = 10.0;
@@ -91,8 +91,6 @@ impl ActiveBlend {
 pub(crate) struct PendingExit {
     pub target_behind: u64,
     pub blend_len: usize,
-    /// The loop that was left, because its length still limits the blend if the setting changes before it begins.
-    pub left: Loop,
 }
 
 /// Blend length for `lp` in whole output frames: `ms` or half the loop, rounded down (rule 31).
@@ -340,7 +338,9 @@ pub(crate) fn wrap_paused_pos(pos: u64, lp: Loop, len: Option<u64>) -> u64 {
     } else {
         pos.saturating_sub(lp.behind(lap_at_place(lp, pos as f64)))
     };
-    if len.is_some_and(|l| place >= l) { lp.start } else { place }
+    // Two laps can differ by one frame, so this can still be the first frame of the next one.
+    let next_lap = place >= lp.start.saturating_add(lp.behind(1));
+    if next_lap || len.is_some_and(|l| place >= l) { lp.start } else { place }
 }
 
 #[cfg(test)]

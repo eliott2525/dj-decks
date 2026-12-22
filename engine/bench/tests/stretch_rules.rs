@@ -1,5 +1,5 @@
 //! The rules that every grain machine must keep, from `core/src/stretch.rs`. They say nothing about how good it sounds:
-//! `stretch_lab` does that. A candidate that isn't written yet is left out.
+//! `stretch_lab` does that.
 
 #[path = "../examples/stretch_lab/memory.rs"]
 mod memory;
@@ -7,29 +7,15 @@ mod memory;
 use deck_bench::measure::stretch::{Piece, Ride, Windows, play};
 use deck_core::{Frame, SILENCE, Stretch};
 use std::hint::black_box;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 type Make = fn(u32) -> Box<dyn Stretch>;
 
-const MACHINES: [(&str, Make); 4] = [
-    ("simple", |rate| Box::new(Windows::new(rate))),
-    ("own", stretch_own::make),
-    ("bungee", stretch_bungee::make),
-    ("signalsmith", stretch_signalsmith::make),
-];
+const MACHINES: [(&str, Make); 2] = [("simple", |rate| Box::new(Windows::new(rate))), ("own", stretch_own::make)];
 
 /// Runs a check on every machine at the usual rates.
 fn each(check: impl Fn(&str, u32, Make)) {
     for (name, make) in MACHINES {
         for rate in [44_100, 48_000, 96_000] {
-            if let Err(problem) = catch_unwind(AssertUnwindSafe(|| drop(make(rate)))) {
-                let unwritten = problem.downcast_ref::<String>().is_some_and(|text| text.starts_with("not yet"));
-                if !unwritten {
-                    resume_unwind(problem);
-                }
-                eprintln!("{name} isn't written yet");
-                break;
-            }
             check(name, rate, make);
         }
     }
