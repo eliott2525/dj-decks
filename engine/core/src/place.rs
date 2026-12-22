@@ -21,6 +21,8 @@ pub(crate) struct Playhead {
     pub voice_since: u64,
     /// Unique id of the current loop playback session (`0` when no loop is on).
     pub loop_id: u32,
+    /// Loop geometry that produced the laps recorded under `loop_id`, for rule 29 history corrections.
+    pub loop_spec: Loop,
     /// Currently running two-voice blend, if any.
     pub blend: Option<ActiveBlend>,
     /// Return blend waiting for `blend` to end after a late Exit (rule 29).
@@ -28,7 +30,7 @@ pub(crate) struct Playhead {
 }
 
 impl Playhead {
-    pub fn new(start_at: u64, start_pos: f64, loop_id: u32) -> Playhead {
+    pub fn new(start_at: u64, start_pos: f64, loop_id: u32, loop_spec: Loop) -> Playhead {
         Playhead {
             start_at,
             start_pos,
@@ -37,13 +39,14 @@ impl Playhead {
             behind: 0,
             voice_since: start_at,
             loop_id,
+            loop_spec,
             blend: None,
             pending_exit: None,
         }
     }
 
     /// Starts counting laps from 0 on the currently targeted reading line (rules 30 and 37).
-    pub fn start_loop(&mut self, loop_id: u32) {
+    pub fn start_loop(&mut self, loop_id: u32, loop_spec: Loop) {
         let target = self.target_behind();
         self.base_behind = target;
         self.lap = 0;
@@ -51,6 +54,7 @@ impl Playhead {
             self.behind = target;
         }
         self.loop_id = loop_id;
+        self.loop_spec = loop_spec;
         self.pending_exit = None;
     }
 
@@ -78,9 +82,13 @@ impl Playhead {
             let dest = b.dest_behind();
             self.behind = dest;
             self.voice_since = b.end_frame();
-            if b.rebase_on_end {
+            if let Some((new_id, new_lp)) = b.rebase_on_end {
                 self.base_behind = dest;
                 self.lap = 0;
+                if self.loop_id != 0 {
+                    self.loop_id = new_id;
+                    self.loop_spec = new_lp;
+                }
             } else if b.loop_id != 0 && b.loop_id == self.loop_id {
                 self.lap = b.new_lap;
             }
@@ -120,15 +128,21 @@ impl Playhead {
                 let old_pos = self.voice_place_at(b.old_behind, n, start_frames, file_rate, card_rate);
                 return HeardFrame { pos: old_pos, loop_id: self.loop_id, lap: 0 };
             }
-            let same_loop = b.loop_id != 0 && b.loop_id == self.loop_id;
+            // Keep `b.loop_id` while a `pending_exit` waits for `b` to finish, so frames heard during `b`
+            // are corrected once that way back begins (rule 29).
+            let active_loop = if b.loop_id != 0 && (b.loop_id == self.loop_id || self.pending_exit.is_some()) {
+                b.loop_id
+            } else {
+                0
+            };
             let new_pos = self.voice_place_at(b.new_behind, n, start_frames, file_rate, card_rate);
             if b.guard_start.is_some_and(|start| new_pos < start as f64) {
                 let old_pos = self.voice_place_at(b.old_behind, n, start_frames, file_rate, card_rate);
-                let lap = if same_loop { clamp_lap(b.old_lap) } else { 0 };
-                return HeardFrame { pos: old_pos, loop_id: self.loop_id, lap };
+                let lap = if active_loop != 0 { clamp_lap(b.old_lap) } else { 0 };
+                return HeardFrame { pos: old_pos, loop_id: active_loop, lap };
             }
-            let lap = if same_loop { clamp_lap(b.new_lap) } else { 0 };
-            return HeardFrame { pos: new_pos, loop_id: self.loop_id, lap };
+            let lap = if active_loop != 0 { clamp_lap(b.new_lap) } else { 0 };
+            return HeardFrame { pos: new_pos, loop_id: active_loop, lap };
         }
         if let Some(pe) = self.pending_exit {
             let pos = self.voice_place_at(pe.target_behind, n, start_frames, file_rate, card_rate);

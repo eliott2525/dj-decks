@@ -54,9 +54,10 @@ fn exit_past_eof_then_in_then_cue_obey_press_order() {
     assert_eq!(run(0), run(1));
 }
 
-/// Rule 34 intends Cue on the beat ending the loop to turn it off,
-/// as in loop_rules.rs. Here the start rounds up, the end rounds down,
-/// and rounding their difference puts the lap boundary one frame later.
+/// Rule 34: Cue with quantize on, paused inside the loop, goes to the start
+/// when the nearest beat is the end of the loop or after it (even when the
+/// start rounds up and the end rounds down, putting the beat one frame before
+/// `start + O(1)`).
 #[test]
 fn cue_on_the_out_beat_works_when_the_beats_round_in_opposite_directions() {
     let track = Track::from_frames(RATE, &vec![[0.5; 2]; 96_000]);
@@ -67,8 +68,8 @@ fn cue_on_the_out_beat_works_when_the_beats_round_in_opposite_directions() {
     press(&mut deck, 50_000, Press::CueDown);
     deck.render(&mut vec![SILENCE; 51_000]);
     let s = deck.status();
-    assert_eq!((s.state, s.position, s.cue), (State::Paused, 48_000.0, 48_000));
-    assert_eq!(s.looping, None);
+    assert_eq!((s.state, s.position, s.cue), (State::Paused, 24_001.0, 24_001));
+    assert_eq!(s.looping, Some(deck_core::Loop { start: 24_001, length: 48_000.2 - 24_000.6 }));
 }
 
 /// Check every order of six controls with a held Cue, before, on and
