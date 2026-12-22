@@ -282,7 +282,8 @@ A block is **late** when making it took longer than it lasts, when it was ready 
 | C | Cue, held or tapped |
 | I, O | Loop in, Loop out. O exits a running loop |
 | Q, K | Quantize, key lock |
-| Up, Down | Tempo by 0.1%, with Shift by 1% |
+| Up, Down | Tempo by 0.1%, with Shift by 1%. Held, they repeat |
+| R | Tempo back to 0% |
 | Trackpad, dragging on the waveform | Hand on the wheel |
 
 GitHub builds the program for the Mac at each step. The owner gets one command to copy that downloads and starts it.
