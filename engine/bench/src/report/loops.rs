@@ -9,7 +9,7 @@ use crate::run::{Blocks, Script, run};
 use crate::tracks;
 use deck_core::{
     Beats, Deck, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, SILENCE, START_MS, STOP_MS, State, Track,
-    frames_in,
+    blend_at, frames_in,
 };
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -21,6 +21,10 @@ const LOOP_PAIRS: [(u32, u32); 5] =
     [(44_100, 44_100), (48_000, 48_000), (96_000, 96_000), (48_000, 44_100), (44_100, 48_000)];
 /// Cross-rate pairs checked for 100-lap exactness/drift and loop position.
 const CROSS_PAIRS: [(u32, u32); 2] = [(48_000, 44_100), (44_100, 48_000)];
+/// Rates checked frame by frame, with a file of the same rate.
+const EXACT_RATES: [u32; 2] = [44_100, 48_000];
+/// How far a frame inside a blend may be from the sum of rule 31. Two rounded products and their sum stay below it.
+const BLEND_SOUND_TOL: f64 = 1e-6;
 
 fn loaded_with_beats(track: Arc<Track>, beats: Beats) -> Loaded {
     Loaded { track, beats: Arc::new(beats) }
@@ -73,6 +77,7 @@ fn expected_low_note(track: &Track, int_pos: i64, frac: f64) -> [f64; 2] {
 
 struct PlacesLapCase {
     label: &'static str,
+    rate: u32,
     frames: Vec<Frame>,
     beats: Beats,
     quantize: bool,
@@ -82,8 +87,31 @@ struct PlacesLapCase {
     lp: Loop,
 }
 
+/// How many frames of `sound` in the blend `[from, to)` are not the sum of rule 31. `old` and `new` give the frame of
+/// `frames` that each lap plays at an output frame.
+fn wrong_in_blend(
+    sound: &[Frame],
+    frames: &[Frame],
+    (from, to): (u64, u64),
+    old: impl Fn(u64) -> i64,
+    new: impl Fn(u64) -> i64,
+) -> u64 {
+    let at = |place: i64| usize::try_from(place).ok().and_then(|i| frames.get(i)).copied().unwrap_or(SILENCE);
+    let len = (to - from) as usize;
+    let is_wrong = |out_idx: &u64| {
+        let [fall, rise] = blend_at((out_idx - from) as usize, len);
+        let (old, new, got) = (at(old(*out_idx)), at(new(*out_idx)), sound[*out_idx as usize]);
+        (0..2).any(|ch| {
+            let want = f64::from(old[ch]) * f64::from(fall) + f64::from(new[ch]) * f64::from(rise);
+            let off = (f64::from(got[ch]) - want).abs();
+            off.is_nan() || off > BLEND_SOUND_TOL
+        })
+    };
+    (from..to).filter(is_wrong).count() as u64
+}
+
 fn check_places_laps(make: &dyn Fn(u32) -> Box<dyn Deck>, case: &PlacesLapCase) -> (u64, f64, bool) {
-    let rate = RATE;
+    let rate = case.rate;
     let s = frames_in(START_MS, rate);
     let origin = case.play_at + s;
     let blen = blend_len(case.lp, rate, rate);
@@ -111,7 +139,7 @@ fn check_places_laps(make: &dyn Fn(u32) -> Box<dyn Deck>, case: &PlacesLapCase) 
     let rec = run(deck.as_mut(), &script, &Blocks::Same(BLOCK));
 
     let mut wrong = 0_u64;
-    // Check steady frames on lap 0 up to the first blend, then laps 1..=LAPS outside every blend.
+    // The steady frames of lap 0, then the first blend, then laps 1..=LAPS with the blend at the end of each.
     let j1 = lap_jump_frame(origin, 0, case.lp, 1, rate, rate);
     let (b1_start, b1_end) = first_blend_window(case.loop_out_at, j1, blen, rate);
     for out_idx in origin..b1_start {
@@ -121,11 +149,17 @@ fn check_places_laps(make: &dyn Fn(u32) -> Box<dyn Deck>, case: &PlacesLapCase) 
             wrong += 1;
         }
     }
+    // The place a lap that begins at `jump` has at `out_idx`, also before it begins.
+    let place = |jump: u64, out_idx: u64| case.lp.start as i64 + out_idx as i64 - jump as i64;
+    let first_blend = (b1_start, b1_end);
+    wrong += wrong_in_blend(&rec.sound, &case.frames, first_blend, |i| (i - origin) as i64, |i| place(j1, i));
     for lap in 1..=LAPS {
         let j = lap_jump_frame(origin, 0, case.lp, lap, rate, rate);
         let next_j = lap_jump_frame(origin, 0, case.lp, lap + 1, rate, rate);
         let steady_start = if lap == 1 { b1_end } else { j };
         let steady_end = next_j.saturating_sub(blen);
+        let next_blend = (steady_end, next_j);
+        wrong += wrong_in_blend(&rec.sound, &case.frames, next_blend, |i| place(j, i), |i| place(next_j, i));
         for out_idx in steady_start..steady_end {
             let track_idx = (case.lp.start + (out_idx - j)) as usize;
             let want = case.frames[track_idx];
@@ -401,101 +435,102 @@ fn check_cross_rate_edge_loops(make: &dyn Fn(u32) -> Box<dyn Deck>) -> (u64, &'s
     }
 }
 
-/// Measure 1 (Loop laps): 100 laps at 127 BPM (fractional length), 20 ms loop, frame-0 loop, and end-of-track loop
-/// on `tracks::places`, plus cross-rate 100-lap exactness and drift on `48->44.1` and `44.1->48`.
-pub(super) fn measure_loop_laps(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
-    let rate = RATE;
+/// The loops checked frame by frame on a card of `rate`: 127 BPM (a length with a fraction), 20 ms, one from frame 0 and
+/// one that ends on the end of the track.
+fn places_lap_cases(rate: u32) -> [PlacesLapCase; 4] {
     let s = frames_in(START_MS, rate);
-
-    let places_long = tracks::places(0, rate as usize * 3);
-    let beats_127 = Beats::steady(127.0, 0.503, rate, places_long.len() as u64);
-    let b1 = beats_127.places()[1];
-    let b2 = beats_127.places()[2];
+    let origin = 100 + s;
+    let long = tracks::places(0, rate as usize * 3);
+    let beats = Beats::steady(127.0, 0.503, rate, long.len() as u64);
+    let (b1, b2) = (beats.places()[1], beats.places()[2]);
     let lp_127 = Loop { start: (b1 + 0.5).floor() as u64, length: b2 - b1 };
-
-    let places_end = tracks::places(0, 16_000);
-    let beats_end = Beats::new([0.0, 8_000.0, 16_000.0]);
-    let lp_end = Loop { start: 8_000, length: 8_000.0 };
-
-    let cases = [
-        PlacesLapCase {
-            label: "127bpm",
-            frames: places_long.clone(),
-            beats: beats_127.clone(),
-            quantize: true,
-            play_at: 100,
-            loop_in_at: 100 + s + b1.round() as u64,
-            loop_out_at: 100 + s + lp_127.start + lp_127.behind(1) - frames_in(LOOP_MS + 40.0, rate),
-            lp: lp_127,
-        },
+    let (len_20ms, len_50ms) = (u64::from(rate / 50), u64::from(rate / 20));
+    let usual = PlacesLapCase {
+        label: "127bpm",
+        rate,
+        frames: long,
+        beats,
+        quantize: true,
+        play_at: 100,
+        loop_in_at: origin + b1.round() as u64,
+        loop_out_at: origin + lp_127.start + lp_127.behind(1) - frames_in(LOOP_MS + 40.0, rate),
+        lp: lp_127,
+    };
+    [
         PlacesLapCase {
             label: "20ms",
-            frames: places_long.clone(),
+            frames: usual.frames.clone(),
             beats: Beats::default(),
             quantize: false,
-            play_at: 100,
-            loop_in_at: 100 + s + 10_003,
-            loop_out_at: 100 + s + 10_003 + 882,
-            lp: Loop { start: 10_003, length: 882.0 },
+            loop_in_at: origin + 10_003,
+            loop_out_at: origin + 10_003 + len_20ms,
+            lp: Loop { start: 10_003, length: len_20ms as f64 },
+            ..usual
         },
         PlacesLapCase {
             label: "from 0",
-            frames: places_long.clone(),
+            frames: usual.frames.clone(),
             beats: Beats::default(),
             quantize: false,
-            play_at: 100,
             loop_in_at: 40,
-            loop_out_at: 100 + s + 2_205,
-            lp: Loop { start: 0, length: 2_205.0 },
+            loop_out_at: origin + len_50ms,
+            lp: Loop { start: 0, length: len_50ms as f64 },
+            ..usual
         },
         PlacesLapCase {
             label: "to end",
-            frames: places_end,
-            beats: beats_end,
-            quantize: true,
-            play_at: 100,
-            loop_in_at: 100 + s + 8_000,
-            loop_out_at: 100 + s + 13_000,
-            lp: lp_end,
+            frames: tracks::places(0, 16_000),
+            beats: Beats::new([0.0, 8_000.0, 16_000.0]),
+            loop_in_at: origin + 8_000,
+            loop_out_at: origin + 13_000,
+            lp: Loop { start: 8_000, length: 8_000.0 },
+            ..usual
         },
-    ];
+        usual,
+    ]
+}
 
+/// Measure 1 (Loop laps): 100 laps of each of [`places_lap_cases`] on `tracks::places` with file and card at 44.1 and at
+/// 48 kHz, every frame of the blends included, plus cross-rate 100-lap exactness and drift on `48->44.1` and `44.1->48`.
+pub(super) fn measure_loop_laps(make: &dyn Fn(u32) -> Box<dyn Deck>) -> RealMeasurement {
     let mut total_wrong = 0_u64;
     let mut worst_drift = 0.0_f64;
     let mut worst_where = String::new();
     let mut stopped_early = false;
 
-    for case in &cases {
+    let cases = EXACT_RATES.map(places_lap_cases);
+    for case in cases.iter().flatten() {
         let (wrong, drift, playing) = check_places_laps(make, case);
         total_wrong += wrong;
         if !playing {
             stopped_early = true;
             if worst_where.is_empty() {
-                worst_where = format!("{} stopped", case.label);
+                worst_where = format!("{} at {} stopped", case.label, case.rate);
             }
         }
         if wrong > 0 && worst_where.is_empty() {
-            worst_where = format!("{} wrong:{wrong}", case.label);
+            worst_where = format!("{} at {} wrong:{wrong}", case.label, case.rate);
         }
         if drift > worst_drift {
             worst_drift = drift;
             if drift >= 1.0 && worst_where.is_empty() {
-                worst_where = format!("{} drift:{drift:.2}fr", case.label);
+                worst_where = format!("{} at {} drift:{drift:.2}fr", case.label, case.rate);
             }
         }
     }
 
-    // Block-size invariance on 10 fractional laps at 127 BPM.
+    // The same sound with other blocks, over 10 laps at 127 BPM.
     {
-        let origin = 100 + s;
-        let total = lap_jump_frame(origin, 0, lp_127, 11, rate, rate);
-        let track = Track::from_frames(rate, &places_long);
-        let script = Script::new(total)
-            .press(0, Press::Load(loaded_with_beats(track, beats_127)))
+        let [.., case] = &cases[0];
+        let rate = case.rate;
+        let origin = case.play_at + frames_in(START_MS, rate);
+        let track = Track::from_frames(rate, &case.frames);
+        let script = Script::new(lap_jump_frame(origin, 0, case.lp, 11, rate, rate))
+            .press(0, Press::Load(loaded_with_beats(track, case.beats.clone())))
             .press(0, Press::Quantize(true))
-            .press(100, Press::Play)
-            .press(origin + b1.round() as u64, Press::LoopIn)
-            .press(origin + lp_127.start + lp_127.behind(1) - frames_in(LOOP_MS + 40.0, rate), Press::LoopOut);
+            .press(case.play_at, Press::Play)
+            .press(case.loop_in_at, Press::LoopIn)
+            .press(case.loop_out_at, Press::LoopOut);
         let mut d_a = make(rate);
         let mut d_b = make(rate);
         let rec_a = run(d_a.as_mut(), &script, &Blocks::Same(BLOCK));

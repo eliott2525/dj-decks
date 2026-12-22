@@ -1,8 +1,8 @@
 //! Platform-independent helpers for the test window, tested on Linux and macOS.
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
-use crate::buttons::{Buttons, Key, TEMPO_STEP_BIG, TEMPO_STEP_SMALL, loop_out_or_exit};
-use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, TEMPO_MAX, Track};
+use crate::buttons::{Buttons, Key, TEMPO_STEP_BIG, TEMPO_STEP_SMALL};
+use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, State, TEMPO_MAX, Track};
 use deck_decode::{Outcome, Problem};
 use deck_live::{LateEvent, LateKind, Nanos, Report};
 use std::path::{Path, PathBuf};
@@ -481,6 +481,66 @@ pub fn format_tempo_info(tempo: f64, key_lock: bool, bpm: Option<f64>) -> String
     format!("Tempo: {pct} | BPM: {bpm_str} | Key lock: {kl}")
 }
 
+/// Minimum pixel distance between loop start and end lines for `IN` and `OUT` labels to sit inside the loop.
+const LOOP_LABELS_MIN_GAP_PX: f32 = 48.0;
+
+/// Returns true when a loop is too narrow on screen for `IN` and `OUT` to sit inside, so `IN` must go left of its
+/// line and `OUT` right of its line.
+pub fn loop_labels_outside(x_start: f32, x_end: f32) -> bool {
+    (x_end - x_start) < LOOP_LABELS_MIN_GAP_PX
+}
+
+/// Capacity (in callback slots) reserved before `--probe-silence` starts so long runs do not drop late blocks.
+pub fn silence_probe_capacity(secs: f64, rate: u32, block_frames: Option<u32>) -> usize {
+    let secs = if secs.is_finite() && secs > 0.0 { secs } else { 1.0 };
+    let rate = f64::from(rate.max(1));
+    let block = f64::from(block_frames.unwrap_or(64).clamp(16, 128));
+    let expected = (secs * rate / block * 2.0).ceil();
+    let slots = if expected.is_finite() && expected >= 0.0 { expected as usize } else { 4096 };
+    slots.saturating_add(4096).clamp(4096, 16_777_216)
+}
+
+/// Keeps newly saved beats apart from the beats currently inside the engine until the deck stands still and loads them.
+#[derive(Debug, Default)]
+pub struct PendingBeats {
+    waiting_pause: Option<Arc<Beats>>,
+    waiting_load: Option<(u64, Arc<Beats>)>,
+}
+
+impl PendingBeats {
+    pub fn clear(&mut self) {
+        self.waiting_pause = None;
+        self.waiting_load = None;
+    }
+
+    pub fn queue_for_pause(&mut self, beats: Arc<Beats>) {
+        self.waiting_pause = Some(beats);
+    }
+
+    pub fn mark_sent(&mut self, target_track: u64, beats: Arc<Beats>) {
+        self.waiting_pause = None;
+        self.waiting_load = Some((target_track, beats));
+    }
+
+    /// Takes beats waiting for pause once the deck stands still.
+    pub fn take_ready_for_pause(&mut self, state: State) -> Option<Arc<Beats>> {
+        if state == State::Paused { self.waiting_pause.take() } else { None }
+    }
+
+    /// Takes beats already sent via `Press::Load` once the engine reports that track (or when audio is stopped).
+    pub fn take_loaded(&mut self, report_track: u64, audio_running: bool) -> Option<Arc<Beats>> {
+        let ready = self.waiting_load.as_ref().is_some_and(|(target, _)| !audio_running || report_track >= *target);
+        if ready { self.waiting_load.take().map(|(_, beats)| beats) } else { None }
+    }
+
+    /// Takes the newest saved beats when audio rebinds paused at 00:00.000.
+    pub fn take_latest(&mut self) -> Option<Arc<Beats>> {
+        let paused = self.waiting_pause.take();
+        let sent = self.waiting_load.take().map(|(_, b)| b);
+        paused.or(sent)
+    }
+}
+
 /// On-screen transport buttons that act immediately on mouse press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseTarget {
@@ -655,7 +715,7 @@ impl<P: Copy + Eq> DeckInput<P> {
                     if was_held { None } else { Some(Press::CueDown) }
                 }
                 Some(MouseTarget::LoopIn) => Some(Press::LoopIn),
-                Some(MouseTarget::LoopOut) => Some(loop_out_or_exit(report)),
+                Some(MouseTarget::LoopOut) => Some(self.keys.loop_out_or_exit(report)),
                 Some(MouseTarget::KeyLock) => Some(self.keys.toggle_key_lock()),
                 Some(MouseTarget::TempoDownBig) => Some(self.keys.step_tempo(-TEMPO_STEP_BIG)),
                 Some(MouseTarget::TempoDown) => Some(self.keys.step_tempo(-TEMPO_STEP_SMALL)),
@@ -821,6 +881,11 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
 
     pub fn toggle_quantize(&mut self) -> Press {
         self.buttons.toggle_quantize()
+    }
+
+    /// Resolves Loop out vs Exit for the on-screen button, sharing the same wait lock as key `O`.
+    pub fn loop_out_or_exit(&mut self, report: &Report) -> Press {
+        self.buttons.loop_out_or_exit_for(report)
     }
 }
 

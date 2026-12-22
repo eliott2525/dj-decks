@@ -16,6 +16,7 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 ## Last things done
 
+- Joined the loops of step 2 with tempo and key lock (step 3). Not tried on the Mac yet.
 - Built step 2: loops, with a blend of 40 ms that ends on the beat. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
 - Built step 1: the engine reads a track, plays, pauses and cues it, in a plain window for the Mac. Three rounds of attacks by two models from different companies. [What we built and measured](chapters/02-the-sound-engine/README.md#step-1-play-pause-and-cue).
 - Read how Mixxx and OpenDeck do it: [the note](engine/notes/01-play-and-cue.md).
@@ -29,4 +30,4 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 ## What exists
 
-The sound engine with Play, Pause, Cue and loops, its test bench, and a test window for the Mac, all in `engine/`. No tempo or wheel yet, and no parts bought. Buying starts in chapter 5.
+The sound engine with Play, Pause, Cue, loops, tempo and key lock, its test bench, and a test window for the Mac, all in `engine/`. No wheel yet, and no parts bought. Buying starts in chapter 5.

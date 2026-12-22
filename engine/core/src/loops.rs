@@ -1,4 +1,4 @@
-use crate::{Beats, LOOP_MS, LOOP_SHORT_MS, Loop};
+use crate::{Beats, LOOP_MS, LOOP_SHORT_MS, Loop, blend_at};
 
 /// Places closer than this, in frames, are the same place (matches `beats.rs`).
 const SAME: f64 = 1e-3;
@@ -18,6 +18,44 @@ pub(crate) struct Mark {
     pub exact: f64,
 }
 
+/// The volumes of a blend from an old sound to a new one, and of a way back that can multiply it (rules 29 and 31).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Fade {
+    pub start_frame: u64,
+    pub len: usize,
+    /// Start and length of the second blend, when an Exit turns back during this one.
+    pub back: Option<(u64, usize)>,
+}
+
+impl Fade {
+    pub fn new(start_frame: u64, len: usize) -> Fade {
+        Fade { start_frame, len, back: None }
+    }
+
+    pub fn end_frame(&self) -> u64 {
+        let end = self.start_frame.saturating_add(self.len as u64);
+        match self.back {
+            Some((start, len)) => end.max(start.saturating_add(len as u64)),
+            None => end,
+        }
+    }
+
+    /// Volumes `[old, new]` at output `frame`.
+    #[inline]
+    pub fn weights_at(&self, frame: u64) -> [f32; 2] {
+        let since = |start: u64| usize::try_from(frame.saturating_sub(start)).unwrap_or(usize::MAX);
+        let [g_old, n1] = blend_at(since(self.start_frame), self.len);
+        match self.back {
+            Some((start, len)) if frame >= start => {
+                let [keep_new, _] = blend_at(since(start), len);
+                let g_new = n1 * keep_new;
+                [1.0 - g_new, g_new]
+            }
+            _ => [g_old, n1],
+        }
+    }
+}
+
 /// An active two-voice blend between two laps (rules 29, 31 and 35).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ActiveBlend {
@@ -27,8 +65,7 @@ pub(crate) struct ActiveBlend {
     pub new_lap: u64,
     /// Loop session id that created this blend (`0` for an Exit-return blend).
     pub loop_id: u32,
-    pub start_frame: u64,
-    pub len: usize,
+    pub fade: Fade,
     /// Start of the loop for a loop jump (rule 32), or `None` for an Exit-return blend (rule 29).
     pub guard_start: Option<u64>,
     /// True when the loop was shortened mid-blend (rule 37), so lap counting rebases once this blend ends.
@@ -37,7 +74,12 @@ pub(crate) struct ActiveBlend {
 
 impl ActiveBlend {
     pub fn end_frame(&self) -> u64 {
-        self.start_frame.saturating_add(self.len as u64)
+        self.fade.end_frame()
+    }
+
+    /// The behind offset that stays active once this blend finishes.
+    pub fn dest_behind(&self) -> u64 {
+        if self.fade.back.is_some() { self.old_behind } else { self.new_behind }
     }
 }
 

@@ -197,11 +197,15 @@ pub struct Report {
     pub late_presses: u64,
     /// The time from a press to its effect in the speaker, in seconds, as it is now.
     pub delay: f64,
+    /// The moment on the computer's clock that this report was asked for.
+    pub now: Nanos,
 }
 
 /// What the owner hears, for the screen only: the deck itself knows the exact place for each press. Exact while the track
-/// plays on or stands still. In a block in which a press takes effect, a start rises or the track ends, it can be off by
-/// that block and the 2 ms of a start, because the deck says where it stands once for each block.
+/// runs straight or stands still, and within one block around a jump (a press, a loop wrap, a start rise, the end of the
+/// track, or a clock jump), because the deck says where it stands once for each block. When the two ends of a block are
+/// not one straight line, it shows the end nearer in time rather than a place between. If the window asks after a very long
+/// burst of tiny blocks that outran the history ring, it falls back to the newest block.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Heard {
     pub state: State,
@@ -294,7 +298,14 @@ impl<D: Deck> Player<D> {
             });
         }
 
-        let looping = if status_before.looping == status_after.looping { status_before.looping } else { None };
+        let same_looping = status_before.looping == status_after.looping;
+        let looping = if same_looping { status_before.looping } else { None };
+        let straight = same_looping
+            && status_before.track == status_after.track
+            && status_before.state == status_after.state
+            && matches!(status_before.state, State::Playing | State::Previewing)
+            && status_after.position >= status_before.position
+            && (status_after.position - status_before.position) <= len as f64 * 12.0;
         self.history_ring.push(BlockEntry {
             leaves_start: step.leaves_start,
             leaves_end: step.leaves_end,
@@ -305,6 +316,7 @@ impl<D: Deck> Player<D> {
             end_pos: status_after.position,
             end_track: status_after.track,
             looping,
+            straight,
         });
         self.publish_latest(status_after);
     }
@@ -494,6 +506,7 @@ impl Remote {
             slowest: self.latest.slowest,
             late_presses: self.latest.late_presses,
             delay: self.latest.delay,
+            now,
         }
     }
 
@@ -594,17 +607,12 @@ impl Remote {
             return Heard { state: entry.end_state, position: entry.end_pos, track: entry.end_track };
         }
 
-        let playing = matches!(entry.start_state, State::Playing | State::Previewing);
-        if !playing || now == entry.leaves_start {
-            return Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track };
-        }
-
         let span = entry.leaves_end.saturating_sub(entry.leaves_start);
         let frac =
             if span == 0 { 0.0 } else { (now.saturating_sub(entry.leaves_start) as f64 / span as f64).clamp(0.0, 1.0) };
 
-        // Advance smoothly inside the block when the same track kept moving forward.
-        if entry.end_track == entry.start_track && entry.end_pos >= entry.start_pos {
+        // Advance smoothly inside the block when the two ends form one straight forward line of play.
+        if entry.straight {
             let position = entry.start_pos + frac * (entry.end_pos - entry.start_pos);
             return Heard { state: entry.start_state, position, track: entry.start_track };
         }
@@ -613,6 +621,8 @@ impl Remote {
         // never slides backwards through the loop.
         if entry.end_track == entry.start_track
             && entry.end_state == entry.start_state
+            && matches!(entry.start_state, State::Playing | State::Previewing)
+            && entry.end_pos < entry.start_pos
             && let Some(on) = entry.looping
             && on.length > 0.0
         {
@@ -638,7 +648,12 @@ impl Remote {
             }
         }
 
-        Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
+        // When the two ends of a block are not one straight line, show the end nearer in time rather than a place between.
+        if now.saturating_sub(entry.leaves_start) <= entry.leaves_end.saturating_sub(now) {
+            Heard { state: entry.start_state, position: entry.start_pos, track: entry.start_track }
+        } else {
+            Heard { state: entry.end_state, position: entry.end_pos, track: entry.end_track }
+        }
     }
 }
 
