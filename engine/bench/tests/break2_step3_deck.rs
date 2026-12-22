@@ -427,7 +427,7 @@ impl Room {
         guard::forbid(|| {
             for (i, out) in sound.chunks_mut(block).enumerate() {
                 let from = i * block;
-                if from % 256 == 0 {
+                if from.is_multiple_of(256) {
                     let status = deck.status();
                     said.push((status.state, status.position));
                 }
