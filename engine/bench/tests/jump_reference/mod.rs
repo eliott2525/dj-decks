@@ -680,13 +680,6 @@ impl Reference {
         seconds >= SHORTEST && left >= -SAME
     }
 
-    fn fits(&mut self, exact: f64, length: f64) -> bool {
-        let left = self.len() - (exact + length);
-        let sure = simple(exact) && simple(length);
-        self.doubt_if(left.abs() < 1.0 && !(sure && exact.fract() == 0.0), "a loop that ends almost at the end");
-        left >= -SAME
-    }
-
     /// Rule 76: the loop that is on gets another size.
     fn resize(&mut self, new: On) {
         let Some(old) = self.on else { return };
@@ -803,7 +796,7 @@ impl Reference {
         self.turn_on(On { start: mark.start, exact: mark.exact, length, beats });
     }
 
-    /// Rule 28: more than one frame after the end of the track.
+    /// Rules 28, 75, 76 and 80: more than one frame after the end of the track, from the start as a whole frame.
     fn too_late(&mut self, end: f64) -> bool {
         let after = end - self.len();
         self.doubt_if(!simple(end) && (after - 1.0).abs() < HAIR, "a loop that ends one frame after the track");
@@ -863,10 +856,11 @@ impl Reference {
                 }
             }
         };
+        let start = self.on.map_or(whole(exact).min(self.last_frame()) as i64, |on| on.start);
         // The number is halved until the loop fits, and the loop is never cut.
         let mut size = beats;
         let mut length = self.length_of(exact, size).unwrap_or(0.0);
-        while !self.fits(exact, length) {
+        while self.too_late(start as f64 + length) {
             if self.has(Mistake::CutToFit) {
                 length = self.len() - exact;
                 break;
@@ -895,7 +889,6 @@ impl Reference {
             self.resize(On { length, beats: Some(size), ..on });
             return;
         }
-        let start = whole(exact).min(self.last_frame()) as i64;
         let place = self.ride.map_or(self.position, |ride| self.place(&ride, self.frame));
         self.note(Event::AutoLoop);
         self.note(if self.ride.is_none() { Event::AutoLoopPaused } else { Event::AutoLoop });
@@ -919,7 +912,7 @@ impl Reference {
             Some(beats) => self.length_of(on.exact, beats).unwrap_or(0.0),
             None => on.length * by,
         };
-        if !self.big_enough(on.exact, length) || (by > 1.0 && !self.fits(on.exact, length)) {
+        if !self.big_enough(on.exact, length) || (by > 1.0 && self.too_late(on.start as f64 + length)) {
             self.note(Event::SizeRefused);
             return;
         }
@@ -1057,7 +1050,7 @@ impl Reference {
         let place = self.place_now();
         let Some((distance, moved)) = self.distance(place, beats) else { return };
         let to = place + distance as f64;
-        let fits = moved.is_none_or(|on| on.start >= 0 && self.fits(on.exact, on.length));
+        let fits = moved.is_none_or(|on| on.start >= 0 && !self.too_late(on.start as f64 + on.length));
         let edge = self.ride.is_some() && (to.abs() < HAIR && to != 0.0 || (to - self.len()).abs() < HAIR);
         self.doubt_if(edge, "a jump almost exactly to an end of the track");
         if to < 0.0 || to >= self.len() || !fits {

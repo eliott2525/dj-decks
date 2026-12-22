@@ -235,6 +235,8 @@ fn cases(song: &Song, tempo: (f64, f64), lock: bool) -> Vec<Case> {
         (script.press(on, Press::LoopBeats(1.0)).press(n, Press::LoopDouble), parts, n)
     });
 
+    // This one isn't a jump of rule 72, so with key lock its first sound is on the line where the blend ends (rule 51), and
+    // not at the next kick (rule 82). That kick comes 150 ms later, when the sound is stretched and on its line again.
     // Heard just after beat 3, and it counts when half a beat is already over: back by half a beat at once.
     let at = song.between(3, 0.62);
     add("a late loop of half a beat", at, &|script, road| {

@@ -87,6 +87,8 @@ on_both_jump_decks! {
     a_cue_near_the_end_of_a_loop_that_jumped,
     the_length_of_the_blend_can_be_set,
     a_late_loop_blends_no_longer_than_the_track,
+    a_size_may_end_one_frame_after_the_track,
+    a_loop_may_jump_to_one_frame_after_the_track,
     double_can_go_above_64_beats,
     a_jump_can_make_a_loop_shorter_than_halving_can,
 }
@@ -968,5 +970,36 @@ fn a_late_loop_blends_no_longer_than_the_track(make: Make) {
         loop_is(&recording, 48_197, 24_000, 24_000.0, Some(1.0));
         sheet.blends(&recording.sound, 48_196, frames, 48_100, 24_100);
         sheet.plays(&recording.sound, 48_196 + frames, 24_100 + frames, 10_000);
+    }
+}
+
+/// Two beats from the last one at 24,001 end at 48,002.
+const NEAR_THE_END: [f64; 3] = [0.0, 12_000.5, 24_001.0];
+
+/// Rules 75 and 76. In the first track the end is one frame after it, and in the second one two frames.
+fn a_size_may_end_one_frame_after_the_track(make: Make) {
+    for (frames, length, beats) in [(48_001, 24_001.0, 2.0), (48_000, 12_000.5, 1.0)] {
+        let sheet = Sheet::with(frames, &NEAR_THE_END);
+        let given = play(make, &sheet.quantized(52_000).press(24_096, Press::LoopBeats(2.0)));
+        loop_is(&given, 24_097, 24_001, length, Some(beats));
+        let script = sheet.quantized(52_000).press(24_096, Press::LoopBeats(1.0)).press(25_000, Press::LoopDouble);
+        loop_is(&play(make, &script), 25_001, 24_001, length, Some(beats));
+        if beats == 2.0 {
+            // The deck doesn't stop at the end. There is one frame of silence in the old lap.
+            sheet.next_lap(&given.sound, 48_098, 48_002, 24_001);
+            stands(&given, 48_098, State::Playing, 24_001.0);
+            sheet.plays(&given.sound, 48_098, 24_001, 3000);
+        }
+    }
+}
+
+/// Rule 80, on the same two tracks.
+fn a_loop_may_jump_to_one_frame_after_the_track(make: Make) {
+    for (frames, start, place) in [(48_001, 24_001, 34_002.0), (48_000, 0, 10_001.0)] {
+        let sheet = Sheet::with(frames, &NEAR_THE_END);
+        let script = sheet.quantized(12_000).press(196, Press::LoopBeats(2.0)).press(10_096, Press::Jump(2.0));
+        let recording = play(make, &script);
+        loop_is(&recording, 10_097, start, 24_001.0, Some(2.0));
+        stands(&recording, 10_097, State::Playing, place);
     }
 }
