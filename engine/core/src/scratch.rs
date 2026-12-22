@@ -2785,8 +2785,11 @@ mod tests {
             // The rest of the track comes in one piece or in two.
             let rest = &low[2 * crate::CHUNK..];
             writer.push(&rest[..crate::CHUNK]).unwrap();
+            let mut writer = Some(writer);
             for i in 0..1000 {
-                if i == again {
+                if i == again
+                    && let Some(mut writer) = writer.take()
+                {
                     writer.push(&rest[crate::CHUNK..]).unwrap();
                     writer.finish();
                 }
