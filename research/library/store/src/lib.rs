@@ -1,10 +1,21 @@
 //! Keeps the library on a USB stick, and searches it. The rules are in `../SPEC.md`.
 #![forbid(unsafe_code)]
 
+mod bytes;
+mod copies;
 pub mod corrections;
+mod disk;
+mod fold;
 pub mod made_up;
+pub mod search;
+mod shelves;
+mod tables;
 
-use library_types::{Key, Library, Shown};
+pub use fold::words;
+pub use search::searches;
+pub use shelves::shelves;
+
+use library_types::{Key, Library};
 use std::path::Path;
 
 /// Why something didn't work. The text is for the owner, in plain English.
@@ -36,11 +47,6 @@ pub trait Shelf: Sync {
 
     /// Reads and checks everything. It never writes.
     fn read(&self, stick: &Path) -> Result<Read, Problem>;
-}
-
-/// All ways that we compare. The first one is the one that we would take.
-pub fn shelves() -> Vec<Box<dyn Shelf>> {
-    unimplemented!()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,17 +86,4 @@ pub struct Hits {
 pub trait Search {
     fn name(&self) -> &'static str;
     fn find(&self, ask: &Ask) -> Result<Hits, Problem>;
-}
-
-/// All ways that we compare, ready to search this library. `shown` has one for each song. The first one is the one that
-/// we would take. Those that need a file make it in `folder`.
-pub fn searches(library: &Library, shown: &[Shown], folder: &Path) -> Result<Vec<Box<dyn Search>>, Problem> {
-    let _ = (library, shown, folder);
-    unimplemented!()
-}
-
-/// The words of a text, as the search sees them.
-pub fn words(text: &str) -> Vec<String> {
-    let _ = text;
-    unimplemented!()
 }

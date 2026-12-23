@@ -9,6 +9,14 @@ publish.workspace = true
 
 [dependencies]
 library-types.workspace = true
+# The checksum over a whole file.
+blake3 = "1.8.9"
+# Finds a piece of text quickly.
+memchr = "2.8.4"
+# SQLite itself is built into it.
+rusqlite = { version = "0.44.0", features = ["bundled", "serialize"] }
+# Takes accents away.
+unicode-normalization = "0.1.26"
 
 [lints]
 workspace = true

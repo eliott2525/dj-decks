@@ -1,8 +1,22 @@
 //! The corrections that a player writes on the stick.
+//!
+//! Each device has three small files. Each one has all of its corrections, one after the other, with a checksum over the
+//! whole file and one for each correction. To add one, the device finds the newest good file and leaves it alone. It
+//! writes the whole of another file again, waits until it is safe, and then does the same with the third.
+//!
+//! Why not add to the end of one file? The new record would share a block of the disk with the ones before it, so a
+//! power cut in the middle of that block could take older corrections with it. And the length of the file is in the
+//! folder, so a record can be on the disk while the folder says that the file ends before it. Here a power cut can only
+//! hurt files that aren't needed yet. When `add` is done, each correction is on the stick twice, so one damaged file
+//! loses nothing. A stick that lies about what is safe can only spoil the two new files. The one from before is whole.
+//!
+//! A correction takes at most 55 bytes. With 1,000 of them, that is 55 KB for each file and each time.
 
-use crate::Problem;
+use crate::disk::{self, make_folder, stick_problem, write_over};
+use crate::{Problem, bytes};
 use library_types::{Correction, Device};
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 /// What was on the stick.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -15,19 +29,221 @@ pub struct Corrections {
 
 /// Adds one. When it returns `Ok`, the correction survives a power cut. A device only ever touches its own.
 pub fn add(stick: &Path, correction: &Correction) -> Result<(), Problem> {
-    let _ = (stick, correction);
-    unimplemented!()
+    let folder = make_folder(stick)?;
+    let device = correction.by;
+    let mut now = Now::read(&folder, device)?;
+    // The same one again, for example because the first try gave an error at the end: once is enough.
+    if !now.list.contains(correction) {
+        now.list.push(*correction);
+    }
+    now.write(&folder, device)
 }
 
 /// Reads those of all devices. It never writes. No corrections at all is not a problem.
 pub fn read(stick: &Path) -> Result<Corrections, Problem> {
-    let _ = stick;
-    unimplemented!()
+    let mut found = Corrections::default();
+    let Some(folder) = disk::folder(stick)? else { return Ok(found) };
+    let mut devices = BTreeSet::new();
+    for file in std::fs::read_dir(&folder).map_err(|err| stick_problem("read", err))? {
+        let name = file.map_err(|err| stick_problem("read", err))?.file_name();
+        devices.extend(name.to_str().and_then(device_of));
+    }
+    for device in devices {
+        let now = Now::read(&folder, device)?;
+        found.all.extend(now.list);
+        found.damaged += now.lost as usize;
+    }
+    Ok(found)
 }
 
 /// Takes away what the Mac has put into its library. Only the Mac does this, and only after [`crate::Shelf::publish`].
 /// Corrections that aren't in `known` stay.
 pub fn clear(stick: &Path, device: Device, known: &[Correction]) -> Result<(), Problem> {
-    let _ = (stick, device, known);
-    unimplemented!()
+    let Some(folder) = disk::folder(stick)? else { return Ok(()) };
+    let mut now = Now::read(&folder, device)?;
+    let before = now.list.len();
+    now.list.retain(|correction| !known.contains(correction));
+    if now.list.len() == before && now.lost == 0 {
+        return Ok(());
+    }
+    // The Mac has read this stick, so the owner was told about the damaged ones.
+    now.lost = 0;
+    now.write(&folder, device)
+}
+
+const MARK: [u8; 8] = *b"DJSAID01";
+/// `MARK`, the turn, how many corrections are lost, how many follow, the checksum of those, and one of all this.
+const HEAD: usize = 8 + 8 + 4 + 4 + 32 + SUM;
+/// A short checksum: the first 8 bytes of a long one.
+const SUM: usize = 8;
+const FILES: usize = 3;
+
+/// The files of a device. The names have 8 and 2 signs, for the reason in [`crate::copies`].
+fn files(folder: &Path, device: Device) -> [PathBuf; FILES] {
+    ["C1", "C2", "C3"].map(|ending| folder.join(format!("{:08X}.{ending}", device.0)))
+}
+
+/// The device that this file belongs to. Other programs leave files here too: macOS makes one named `._0000002A.C1`.
+fn device_of(name: &str) -> Option<Device> {
+    let name = name.to_ascii_uppercase();
+    let (number, ending) = name.split_once('.')?;
+    let ok = number.len() == 8 && number.bytes().all(|b| b.is_ascii_hexdigit()) && ["C1", "C2", "C3"].contains(&ending);
+    ok.then(|| u32::from_str_radix(number, 16).ok()).flatten().map(Device)
+}
+
+fn short_sum(bytes: &[u8]) -> [u8; SUM] {
+    *blake3::hash(bytes).as_bytes().first_chunk().unwrap_or(&[0; SUM])
+}
+
+/// The start of a file.
+#[derive(Clone, Copy)]
+struct Head {
+    /// Goes up by one with each change. The two new files have the same.
+    turn: u64,
+    /// How many corrections were lost, and are in no file any more.
+    lost: u32,
+    /// How many corrections follow.
+    count: u32,
+}
+
+/// One file, as far as it can be read.
+#[derive(Default)]
+struct Piece {
+    there: bool,
+    /// There is more in it than a start.
+    filled: bool,
+    /// `None` when the start is damaged.
+    head: Option<Head>,
+    /// All of it is good.
+    whole: bool,
+    /// Each correction in it that is good.
+    list: Vec<Correction>,
+}
+
+fn to_bytes(head: Head, list: &[Correction]) -> Vec<u8> {
+    let mut rest = Vec::new();
+    for correction in list {
+        let mut one = Vec::new();
+        bytes::put_correction(&mut one, correction);
+        // Its length first. A correction has less than 60 bytes.
+        rest.push(one.len() as u8);
+        rest.extend(short_sum(&one));
+        rest.extend(one);
+    }
+    let mut file = MARK.to_vec();
+    bytes::put_u64(&mut file, head.turn);
+    bytes::put_u32(&mut file, head.lost);
+    bytes::put_u32(&mut file, head.count);
+    file.extend(blake3::hash(&rest).as_bytes());
+    let sum = short_sum(&file);
+    file.extend(sum);
+    file.extend(rest);
+    file
+}
+
+fn from_bytes(file: &[u8]) -> Piece {
+    let mut piece = Piece { there: true, filled: file.len() > HEAD, ..Piece::default() };
+    let Some((head, mut rest)) = file.split_at_checked(HEAD) else { return piece };
+    if let Some((head, sum)) = read_head(head) {
+        piece.head = Some(head);
+        piece.whole = sum == *blake3::hash(rest).as_bytes();
+    }
+    // Where a length is damaged, the next correction is looked for one byte later, and so on.
+    while !rest.is_empty() {
+        if let Some((correction, length)) = record(rest) {
+            piece.list.push(correction);
+            rest = &rest[length..];
+        } else {
+            rest = &rest[1..];
+        }
+    }
+    piece
+}
+
+fn read_head(bytes: &[u8]) -> Option<(Head, [u8; 32])> {
+    let (start, sum) = bytes.split_last_chunk::<SUM>()?;
+    let mut from = bytes::From(start.strip_prefix(&MARK)?);
+    let head = Head { turn: from.u64()?, lost: from.u32()?, count: from.u32()? };
+    (*sum == short_sum(start)).then_some((head, from.array()?))
+}
+
+/// The correction at the start of these bytes, and how many bytes it takes.
+fn record(bytes: &[u8]) -> Option<(Correction, usize)> {
+    let (&length, rest) = bytes.split_first()?;
+    let (sum, rest) = rest.split_first_chunk::<SUM>()?;
+    let one = rest.get(..usize::from(length))?;
+    let mut from = bytes::From(one);
+    let correction = from.correction()?;
+    (from.0.is_empty() && *sum == short_sum(one)).then_some((correction, 1 + SUM + one.len()))
+}
+
+/// What a device has said, from all of its files.
+struct Now {
+    list: Vec<Correction>,
+    /// How many corrections were lost, now or earlier.
+    lost: u32,
+    turn: u64,
+    /// The file that must not be touched, because the others aren't as good.
+    keep: usize,
+    /// At least one of the files is there.
+    there: bool,
+}
+
+impl Now {
+    fn read(folder: &Path, device: Device) -> Result<Now, Problem> {
+        let mut pieces: [Piece; FILES] = Default::default();
+        for (piece, path) in pieces.iter_mut().zip(files(folder, device)) {
+            match std::fs::read(&path) {
+                Ok(file) => *piece = from_bytes(&file),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    // Only this file is damaged, or the whole stick is gone. Then its folder can't be read either.
+                    std::fs::read_dir(folder).map_err(|_| stick_problem("read", err))?;
+                    *piece = Piece { there: true, filled: true, ..Piece::default() };
+                }
+            }
+        }
+        let turn = |piece: &Piece| piece.head.map_or(0, |head| head.turn);
+        let there = pieces.iter().any(|piece| piece.there);
+        let last = pieces.iter().map(turn).max().unwrap_or(0);
+        // The newest whole one. Without a whole one, the one with the most good corrections.
+        let newest = (0..FILES).filter(|&i| pieces[i].whole).max_by_key(|&i| turn(&pieces[i]));
+        let keep = newest.or((0..FILES).max_by_key(|&i| pieces[i].list.len())).unwrap_or(0);
+        let mut list = pieces[keep].list.clone();
+        let mut lost = pieces[keep].head.map_or(0, |head| head.lost);
+
+        // Damaged files that can have something newer. One of them next to a whole file is an `add` that was never
+        // finished, or a file whose twin is good. Two of them, or no whole file, mean that something can be lost.
+        let from = newest.map(|i| turn(&pieces[i]));
+        let newer = |piece: &&Piece| piece.filled && !piece.whole && piece.head.is_none_or(|h| Some(h.turn) > from);
+        let newer: Vec<&Piece> = pieces.iter().filter(newer).collect();
+        if newer.len() > usize::from(newest.is_some()) {
+            // Take each correction that is still good in one of them.
+            for correction in newer.iter().flat_map(|piece| &piece.list) {
+                if !list.contains(correction) {
+                    list.push(*correction);
+                }
+            }
+            let head = newer.iter().filter_map(|piece| piece.head).max_by_key(|head| head.turn);
+            // Without any good start, nobody knows how many there were. Then it is at least one.
+            lost = head.map_or(lost + 1, |head| head.lost + head.count.saturating_sub(list.len() as u32));
+        }
+        Ok(Now { list, lost, turn: last, keep, there })
+    }
+
+    fn write(&self, folder: &Path, device: Device) -> Result<(), Problem> {
+        let problem = |err| stick_problem("written", err);
+        let files = files(folder, device);
+        if !self.there {
+            // An empty one first. So a power cut in the very first `add` leaves a file that says: nothing was here.
+            let empty = to_bytes(Head { turn: 0, lost: 0, count: 0 }, &[]);
+            write_over(&files[self.keep], &[&empty]).map_err(problem)?;
+        }
+        let head = Head { turn: self.turn + 1, lost: self.lost, count: self.list.len() as u32 };
+        let content = to_bytes(head, &self.list);
+        write_over(&files[(self.keep + 1) % FILES], &[&content]).map_err(problem)?;
+        // Now it is safe, whatever happens to the second one. The next `add` writes that one again if this fails.
+        let _ = write_over(&files[(self.keep + 2) % FILES], &[&content]);
+        Ok(())
+    }
 }
