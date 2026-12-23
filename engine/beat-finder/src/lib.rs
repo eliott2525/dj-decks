@@ -19,6 +19,18 @@ use loudness::Loudness;
 /// the tempo, so a track of 70 is reported as 140, and one of 190 as 95.
 pub const SLOWEST: f64 = 90.0;
 
+/// What a listener that knows music hears at each moment of a track. It knows which beat is the first one of a bar, but
+/// its times are only good to about 20 ms.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    /// Numbers per second in the lists.
+    pub rate: f64,
+    /// How sure it is that a beat is here. Above 0 is more likely than not.
+    pub beat: Vec<f32>,
+    /// The same for the first beat of a bar.
+    pub first: Vec<f32>,
+}
+
 /// A steady tempo.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Found {

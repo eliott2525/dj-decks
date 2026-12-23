@@ -1,0 +1,17 @@
+[package]
+name = "bar-finder"
+description = "Listens to a track with the Beat This! model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+beat-finder.workspace = true
+deck-core.workspace = true
+rustfft = "6.4.1"
+tract-onnx = "0.23.12"
+
+[lints]
+workspace = true
