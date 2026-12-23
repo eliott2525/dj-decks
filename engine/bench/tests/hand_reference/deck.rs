@@ -1086,12 +1086,9 @@ impl HandDeck {
             State::Paused if self.following.is_some() && self.paused_at_end() && !self.has(Mistake::PlaysAtEnd) => {}
             // That movement still sounds, so there is nothing to start. As at a release.
             State::Paused if self.following.is_some() => {
-                // Without a second part, each way to read the rules gives the same.
-                if self.path.speed_let_go(self.frame).0 != 0.0 {
-                    self.doubt("Play on a paused deck that still glides after the release");
-                }
                 self.state = State::Playing;
-                self.retarget();
+                // Rule 59: that counts as for a still hand.
+                self.retarget(true);
             }
             State::Paused if self.paused_at_end() => {
                 // Rule 13: the owner still heard the track, so they meant to pause.
@@ -1210,28 +1207,25 @@ impl HandDeck {
     }
 
     /// Rule 59: after the release, the deck's own speed goes to the tempo, or to 0 when it doesn't play. Under the hand
-    /// it stays 0.
-    fn retarget(&mut self) {
+    /// it stays 0. A `still` hand has no speed of its own.
+    fn retarget(&mut self, still: bool) {
         let Some(Following { released: Some(_) }) = self.following else { return };
         let over = if self.has(Mistake::ReleaseJumps) { 1 } else { self.ms(RELEASE_MS) };
         let (now, wanted) = (self.frame, self.wanted());
         let (hand, rest) = self.path.speed_let_go(now);
         let hand = hand * f64::from(self.rate);
         // `w`: how fast the hand still is, as a part of the deck's own speed, forwards or backwards.
-        let still = match self.mistake {
-            _ if wanted == 0.0 => 0.0,
+        let part = match self.mistake {
+            _ if still || wanted == 0.0 => 0.0,
             Some(Mistake::ReleaseAddsUp) => 0.0,
             Some(Mistake::MoreThanTheDeck) => hand.abs() / wanted,
             Some(Mistake::OnlyForwards) => (hand / wanted).clamp(0.0, 1.0),
             _ => (hand.abs() / wanted).min(1.0),
         };
-        self.change_to((1.0 - still) * wanted, over);
-        if still > 0.0 {
-            if self.path.glides_from_before(now) {
-                self.doubt("a release without a movement of its own, while an earlier one still glides");
-            }
+        self.change_to((1.0 - part) * wanted, over);
+        if part > 0.0 {
             let at = now as f64 + if self.has(Mistake::SecondPartAtOnce) { 0.0 } else { self.path.gap };
-            self.seconds.push(Second { at, change: still * wanted, over: rest, touched: None });
+            self.seconds.push(Second { at, change: part * wanted, over: rest, touched: None });
             self.note_release(hand, wanted);
         }
     }
@@ -1424,7 +1418,7 @@ impl HandDeck {
         }
         self.over = true;
         self.following = Some(Following { released: Some(self.frame) });
-        self.retarget();
+        self.retarget(false);
         if self.place(self.frame) < 0.0 {
             self.note(Place::ReleasedBeforeTheStart);
         }
