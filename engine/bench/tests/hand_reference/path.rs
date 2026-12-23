@@ -74,15 +74,9 @@ impl Path {
         };
         let earlier: f64 =
             self.let_go.iter().filter(|hand| hand.at < at).map(|hand| self.adds(hand, at - hand.at)).sum();
-        let moved = self.let_go.last().is_some_and(|hand| hand.at == at);
-        (average + earlier, if moved { self.rest } else { self.smooth })
-    }
-
-    /// Whether an earlier hand still moves the track `gap` after `at`, and none let go at `at` while it moved. Then the rules
-    /// don't say how long the speed takes to end.
-    pub fn glides_from_before(&self, at: u64) -> bool {
-        let at = at as f64;
-        self.let_go.iter().any(|hand| at < hand.at + self.rest) && self.let_go.iter().all(|hand| hand.at < at)
+        // This hand let go while it moved, or the glide of an earlier one still goes on.
+        let glides = self.let_go.iter().any(|hand| at < hand.at + self.rest);
+        (average + earlier, if glides { self.rest } else { self.smooth })
     }
 
     /// A mistake: only the way from the last report to the release counts.

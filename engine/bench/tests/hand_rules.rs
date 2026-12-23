@@ -33,12 +33,13 @@
 //! - **Rule 59, the speed `w`.** It is the speed of the whole averaged path, also with the end of an earlier movement in it.
 //!   With `smooth` 0 it is the speed just before the corner.
 //! - **Rules 57 and 59, how long the second part takes.** As long as the hand's speed takes to go: `REST_MS` after a hand
-//!   that let go while it moved. It is `smooth` for a release with only its place known, and for a hand that was still for
-//!   `gap` when the average still has a movement in it. That last case needs a `smooth` that is longer than `gap`.
+//!   that let go while it moved, and while the glide of an earlier one still goes on. Otherwise it is `smooth`: for a release
+//!   with only its place known, and for a hand that was still for `gap` when the average still has a movement in it. That last
+//!   case needs a `smooth` that is longer than `gap`.
 //! - **Rules 59, 65, 69 and 70, the end of a release.** It is over when both parts are. So a move of the tempo, a blend of a
 //!   loop and key lock wait for the second part too.
-//! - **Rules 59 and 65, Play on a paused deck that still glides.** Like a release at that moment, with both parts. Open: the
-//!   random scripts leave it out, and the test takes only what holds in each reading.
+//! - **Rule 69, the place where the hand let go.** It is the place of the hand itself. The track that is heard gets there
+//!   later, by `gap` and half of `smooth`.
 //! - **Rules 65 to 67, "under the hand".** It ends at the release. From then on the buttons do what they always do, also
 //!   while the last movement still sounds: Cue goes back to the cue point, and Pause to the place that was heard. What
 //!   sounds then falls as in rule 5, at the speed it had. Only Play on a paused deck has nothing to start: the deck's own
@@ -138,6 +139,8 @@ on_both_hand_decks! {
     rule_59_a_touch_during_the_second_part_multiplies_it,
     rule_59_each_release_has_its_own_two_parts,
     rule_59_a_release_with_only_its_place_known_has_two_parts_too,
+    rule_59_a_still_hand_in_the_glide_of_an_earlier_one_counts_with_20_ms,
+    rule_59_play_on_a_paused_deck_that_still_glides_counts_as_for_a_still_hand,
     rule_59_a_hand_that_moves_lets_go_without_a_click,
     rule_59_touch_and_release_make_no_click,
     rule_60_a_release_with_an_older_number_is_ignored,
@@ -161,6 +164,7 @@ on_both_hand_decks! {
     rule_65_tempo_counts_from_the_release,
     rule_65_a_tempo_move_during_the_release_waits_until_it_is_over,
     rule_65_a_tempo_move_waits_for_the_second_part_too,
+    rule_65_the_same_tempo_twice_after_a_hand_that_moved,
     rule_65_the_same_tempo_again_starts_a_new_line,
     rule_66_what_was_heard_in_the_2_ms_of_a_start_is_the_starting_point,
     rule_66_cue_sets_the_cue_point_at_the_place_that_was_heard,
@@ -987,6 +991,36 @@ fn rule_59_a_release_with_only_its_place_known_has_two_parts_too(make: Make) {
     }
 }
 
+fn rule_59_a_still_hand_in_the_glide_of_an_earlier_one_counts_with_20_ms(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    // The speed of the first hand goes from 26,872 to 27,832. The second one doesn't move and lets go at 27,280. At 27,352
+    // the track still has half of the first speed, so half of the deck's own speed comes from then on, over 960 frames.
+    let script = lets_go(&track, (Wheel::JOG, 48), 0.0, 1.0).hand(26_900, 2, 0.0).release(27_280, 2, 0.0);
+    let played = play(make, &script);
+    speed_is(&played, 27_832, 0.5 + 0.5 * 0.5);
+    speed_is(&played, 28_072, 0.5 + 0.5 * 0.896_484_375);
+    speed_is(&played, 28_312, 1.0);
+    hand_is(&played, 28_311, true);
+    hand_is(&played, 28_313, false);
+}
+
+fn rule_59_play_on_a_paused_deck_that_still_glides_counts_as_for_a_still_hand(make: Make) {
+    for (wheel, every, gap, smooth) in DEVICES {
+        let played =
+            pulled(make, wheel, every, 1.0, |s| s.release(46_800, 1, seconds(4800.0)).press(46_810, Press::Play));
+        let begins = 46_800 + gap;
+        let part = |n: u64, from: u64, over: f64| soft((n.saturating_sub(from) as f64 / over).min(1.0));
+        for n in (46_811..begins + REST_AFTER).step_by(7) {
+            speed_is(&played, n, 1.0 - part(n, begins, 960.0) + part(n, 46_810, 480.0));
+        }
+        hand_is(&played, begins + REST_AFTER - 1, true);
+        hand_is(&played, begins + REST_AFTER + 1, false);
+        // The end of the hand's way, what it glides further, and the deck without the 240 frames of its release.
+        let hand = 44_800.0 + (960 - smooth) as f64 / 2.0;
+        place_is(&played, 50_000, hand + 50_000.0 - 46_810.0 - 240.0);
+    }
+}
+
 fn rule_59_a_hand_that_moves_lets_go_without_a_click(make: Make) {
     let track = soft_low_notes(R, 100_000, 0);
     let (mut worst, mut backwards) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -1471,6 +1505,33 @@ fn rule_65_a_tempo_move_waits_for_the_second_part_too(make: Make) {
         speed_is(&played, 29_056, 1.1);
         let begins = 22_144.0 + 28_576.0 - 22_000.0 - DELAY as f64;
         place_is(&played, 31_056, begins + 504.0 + 2200.0);
+    }
+}
+
+fn rule_65_the_same_tempo_twice_after_a_hand_that_moved(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    // The hand goes at the speed of the deck, so all of that comes back in the second part, which is over 1032 frames after
+    // the release. Both moves wait until then, and the deck makes one line.
+    let script = lets_go(&track, (Wheel::JOG, 48), 0.0, 1.0);
+    let played = play(make, &script.press(27_300, Press::Tempo(0.1)).press(27_540, Press::Tempo(0.1)));
+    for n in 26_700..=27_832 {
+        speed_is(&played, n, 1.0);
+    }
+    speed_is(&played, 28_072, 1.05);
+    speed_is(&played, 28_312, 1.1);
+    // A deck that starts in the glide has all of its speed 480 frames later, while the hand still glides. So both moves
+    // count at once, and the second line starts from the speed reached.
+    let moved = |moves: bool| {
+        pulled(make, Wheel::JOG, 48, 1.0, |s| {
+            let s = s.release(46_800, 1, seconds(4800.0)).press(46_810, Press::Play);
+            if moves { s.press(47_300, Press::Tempo(0.1)).press(47_540, Press::Tempo(0.1)) } else { s }
+        })
+    };
+    let (without, played) = (moved(false), moved(true));
+    hand_is(&without, 47_831, true);
+    for n in 47_300..48_200_u64 {
+        let line = if n < 47_540 { (n - 47_300) as f64 / 4800.0 } else { 0.05 + (n - 47_540).min(480) as f64 / 9600.0 };
+        speed_is(&played, n, before(&without, n).speed + line);
     }
 }
 
@@ -2255,11 +2316,11 @@ fn rule_69_no_blend_begins_before_the_path_rests() {
 #[test]
 fn rule_69_no_blend_begins_before_both_parts_of_the_release_are_over() {
     let track = soft_low_notes(R, 100_000, 0);
-    // The hand moves at the speed of the deck and lets go at 25,000, at 14,088. The end of the loop comes 912 frames later,
-    // while the second part comes back, and the release is over at 26,776.
-    let script = steady(in_a_loop(&track, 40_000), 1, 20_000, 4800, 480, 0.0, 1.0).release(25_000, 1, seconds(5000.0));
-    let played = play(engine, &script);
-    for n in (24_000..26_776).step_by(8) {
+    // The hand moves at the speed of the deck and lets go at 24,700. It is at 14,844 then, so the loop stays on. The track
+    // gets to the end of the loop at 25,912, while the second part comes back, and the release is over at 26,476.
+    let script = steady(in_a_loop(&track, 40_000), 1, 20_000, 4320, 480, 0.0, 1.0);
+    let played = play(engine, &script.clone().release(24_700, 1, seconds(4700.0)));
+    for n in (24_000..26_476).step_by(8) {
         place_is(&played, n, 10_144.0 + (n - 20_000 - DELAY) as f64);
         speed_is(&played, n, 1.0);
         sounds(&played.sound, n, &track, 10_144.0 + (n - 20_000 - DELAY) as f64, 1.0);
@@ -2268,6 +2329,11 @@ fn rule_69_no_blend_begins_before_both_parts_of_the_release_are_over() {
     place_is(&played, 33_000, 10_144.0 + 13_000.0 - DELAY as f64 - 10_000.0);
     let click = measure::click(&played.sound[24_000..], R);
     assert!(click.db < -80.0, "{:.1} dB at output frame {}", click.db, 24_000 + click.frame);
+    // 160 frames later the hand is at 15,004, past the end. The track that is heard is still at 13,948.
+    let played = play(engine, &script.release(24_860, 1, seconds(4860.0)));
+    place_is(&played, 24_860, 13_948.0);
+    assert_eq!(before(&played, 24_862).looping, None);
+    place_is(&played, 33_000, 10_144.0 + 13_000.0 - DELAY as f64);
 }
 
 /// A grain machine that ignores its input and gives one quiet level, so the sound says who made it.

@@ -70,6 +70,53 @@ fn gone_soft(since: f64, span: f64) -> f64 {
     }
 }
 
+/// The second part of a release (rule 59): it goes from 0 to `change` along `core::soft`, from `at` on over `over`.
+struct Second {
+    at: f64,
+    change: f64,
+    over: f64,
+    /// From this frame on, another touch multiplies it down to 0.
+    touched: Option<f64>,
+}
+
+impl Second {
+    fn speed(&self, t: f64, ramp: f64) -> f64 {
+        let part = |since: f64, span: f64| if since < span { deck_core::soft(since.max(0.0) / span) } else { 1.0 };
+        let left = self.touched.map_or(1.0, |touch| 1.0 - part(t - touch, ramp));
+        self.change * part(t - self.at, self.over) * left
+    }
+
+    /// The sum of the speed up to `now`. The product of two such curves has the degree 10, and six points give that exactly.
+    fn gone(&self, now: f64, ramp: f64) -> f64 {
+        if now <= self.at {
+            return 0.0;
+        }
+        let touch = self.touched.unwrap_or(now);
+        let mut ends = [self.at, self.at + self.over, touch, touch + ramp, now].map(|t| t.clamp(self.at, now));
+        ends.sort_unstable_by(f64::total_cmp);
+        let points = [
+            (0.238_619_186_083_196_9, 0.467_913_934_572_691),
+            (0.661_209_386_466_264_5, 0.360_761_573_048_138_6),
+            (0.932_469_514_203_152, 0.171_324_492_379_170_35),
+        ];
+        let mut sum = 0.0;
+        for i in 1..ends.len() {
+            let (middle, half) = ((ends[i] + ends[i - 1]) / 2.0, (ends[i] - ends[i - 1]) / 2.0);
+            if half > 0.0 {
+                for (x, share) in points {
+                    let both = self.speed(middle - x * half, ramp) + self.speed(middle + x * half, ramp);
+                    sum += half * share * both;
+                }
+            }
+        }
+        sum
+    }
+
+    fn is_over(&self, n: u64, ramp: f64) -> bool {
+        n as f64 + 1e-6 >= self.touched.map_or(self.at + self.over, |touch| touch + ramp)
+    }
+}
+
 /// Rules 56, 57 and 60 as changes of speed: when, how much, and how long that change takes to be heard.
 /// Places are in seconds of music, and times in output frames.
 struct Way {
@@ -149,6 +196,22 @@ impl Way {
         self.changes.iter().all(|c| c.1.abs() < 1e-13 || n as f64 + 1e-6 >= c.0 + self.gap + c.2)
     }
 
+    /// Rule 59, for a hand that lets go at `n`: the speed that is heard `gap` later, and how long it takes to go.
+    fn let_go(&self, n: u64) -> (f64, f64) {
+        let t = n as f64;
+        let there = |c: &(f64, f64, f64)| match t - c.0 {
+            since if since <= 0.0 => 0.0,
+            since if since < c.2 => c.1 * deck_core::soft(since / c.2),
+            _ => c.1,
+        };
+        let speed = self.changes.iter().map(there).sum::<f64>();
+        // This hand or an earlier one let go while it moved, and that still goes on.
+        let glides = |c: &(f64, f64, f64)| c.2 == self.rest && c.1.abs() > 1e-13 && t < c.0 + c.2;
+        // A rounding error isn't a movement.
+        let speed = if speed.abs() < 1e-13 { 0.0 } else { speed * self.card };
+        (speed, if self.changes.iter().any(glides) { self.rest } else { self.smooth })
+    }
+
     fn stand(&mut self, n: u64) {
         self.settled = self.heard(n);
         self.total = self.settled;
@@ -156,14 +219,16 @@ impl Way {
         self.changes.clear();
     }
 
-    /// The reports of one frame.
-    fn reports(&mut self, all: &[Hand]) {
+    /// The reports of one frame. Says whether one of them counted.
+    fn reports(&mut self, all: &[Hand]) -> bool {
+        let mut counted = false;
         let held = self.on.then_some(self.touch);
         let mut line = None;
         for hand in all {
             if hand.touch < self.touch || hand.touch == self.touch && !self.on {
                 continue;
             }
+            counted = true;
             if hand.touch > self.touch && self.on {
                 self.base = self.total;
             }
@@ -193,6 +258,7 @@ impl Way {
             }
             (self.last, self.total) = (Some(t), to);
         }
+        counted
     }
 }
 
@@ -236,8 +302,11 @@ struct Model {
     /// The deck follows the hand: from the touch until everything rests.
     under: bool,
     origin: f64,
-    /// The steps of rule 59, and the speed after all of them.
+    /// The touches and the first parts of the releases (rule 59), and the speed after all of them.
     steps: Vec<(f64, f64)>,
+    seconds: Vec<Second>,
+    /// How many second parts a new touch took away.
+    taken: u32,
     own: f64,
     /// A jump that had begun before the touch: its end, the start of the loop, and how far the old lap is ahead.
     jump: Option<(u64, f64, f64)>,
@@ -279,6 +348,8 @@ impl Model {
             under: false,
             origin: 0.0,
             steps: Vec::new(),
+            seconds: Vec::new(),
+            taken: 0,
             own: 0.0,
             jump: None,
         }
@@ -298,7 +369,13 @@ impl Model {
     }
 
     fn own_steps(&self, n: u64) -> f64 {
-        self.steps.iter().map(|s| s.1 * gone_soft(n as f64 - s.0, self.ramp)).sum::<f64>() * self.ratio
+        let steps = self.steps.iter().map(|s| s.1 * gone_soft(n as f64 - s.0, self.ramp)).sum::<f64>();
+        (steps + self.seconds.iter().map(|s| s.gone(n as f64, self.ramp)).sum::<f64>()) * self.ratio
+    }
+
+    /// Whether no touch and no release is on its way.
+    fn is_steady(&self) -> bool {
+        self.steps.is_empty() && self.seconds.is_empty()
     }
 
     fn straight(&self, n: u64) -> f64 {
@@ -345,7 +422,7 @@ impl Model {
     }
 
     fn step(&mut self, n: u64, to: f64) {
-        if self.steps.is_empty() {
+        if self.is_steady() {
             self.turn(n, 0.0);
             self.b = self.a;
             self.own = self.a;
@@ -362,12 +439,21 @@ impl Model {
             self.jump = None;
         }
         if self.under {
-            if !self.steps.is_empty() && self.steps.iter().all(|s| n as f64 >= s.0 + self.ramp) {
+            if !self.is_steady()
+                && self.steps.iter().all(|s| n as f64 >= s.0 + self.ramp)
+                && self.seconds.iter().all(|s| s.is_over(n, self.ramp))
+            {
                 self.pos = self.line(n) + self.own_steps(n);
-                (self.at, self.a, self.b) = (n, self.own, self.own);
+                let seconds = self.seconds.iter().filter(|s| s.touched.is_none()).map(|s| s.change);
+                let speed = self.own + seconds.sum::<f64>();
+                // The two parts of 1 can add up to a little less in the last digit.
+                let whole = 1.0 + self.tempo;
+                let speed = if (speed - whole).abs() < 1e-12 { whole } else { speed };
+                (self.at, self.a, self.b) = (n, speed, speed);
                 self.steps.clear();
+                self.seconds.clear();
             }
-            if self.way.on || !self.steps.is_empty() {
+            if self.way.on || !self.is_steady() {
                 return;
             }
             if self.plays() && self.b != 1.0 + self.tempo {
@@ -477,6 +563,7 @@ impl Model {
     fn let_be(&mut self, n: u64) {
         self.under = false;
         self.steps.clear();
+        self.seconds.clear();
         self.jump = None;
         self.way.stand(n);
         self.way.last = None;
@@ -523,7 +610,7 @@ impl Model {
             Do::Quantize(on) => self.quantize = on,
             Do::Tempo(to) => {
                 self.tempo = to;
-                if !on && self.steps.is_empty() && self.plays() {
+                if !on && self.is_steady() && self.plays() {
                     self.turn(n, 1.0 + to);
                 }
             }
@@ -721,20 +808,32 @@ impl Model {
         if !self.under {
             self.origin = self.way.heard(n);
         }
-        self.way.reports(all);
+        let counted = self.way.reports(all);
         if !self.under {
             if !self.way.on && self.way.rests(n) {
                 return;
             }
             self.come(n);
-            self.step(n, if self.way.on || !self.plays() { 0.0 } else { 1.0 + self.tempo });
-        } else if was_on != self.way.on {
-            self.step(n, if self.way.on || !self.plays() { 0.0 } else { 1.0 + self.tempo });
-        } else {
+        } else if !counted || was_on && self.way.on {
             return;
         }
+        if !was_on {
+            // Rule 59: the touch multiplies the second part too. A release whose touch was lost is both at once.
+            for second in self.seconds.iter_mut().filter(|s| s.touched.is_none()) {
+                second.touched = Some(n as f64);
+                self.taken += 1;
+            }
+        }
         if self.way.on {
+            self.step(n, 0.0);
             return;
+        }
+        let (speed, over) = self.way.let_go(n);
+        let own = if self.plays() { 1.0 + self.tempo } else { 0.0 };
+        let still = if own == 0.0 { 0.0 } else { (speed.abs() / own).min(1.0) };
+        self.step(n, (1.0 - still) * own);
+        if still > 0.0 {
+            self.seconds.push(Second { at: n as f64 + self.way.gap, change: still * own, over, touched: None });
         }
         // Rule 69: the place where the hand let go.
         let real = self.line(n) + self.own_steps(n) + (self.way.hand_place(n) - self.origin) * self.file - self.base;
@@ -1352,8 +1451,9 @@ fn ten_minutes_with_hundreds_of_scratches() {
             assert!(error < 0.001, "off by {error} at {end} after {touch} touches: {status:?}");
         }
     }
-    println!("{touch} touches, {loops} blocks of them in a loop, at most {worst} frames off");
-    assert!(touch > 400 && loops > 1000, "{touch} touches, {loops} in a loop");
+    let taken = model.taken;
+    println!("{touch} touches, {loops} blocks of them in a loop, {taken} second parts cut, at most {worst} frames off");
+    assert!(touch > 400 && loops > 1000 && taken > 5, "{touch} touches, {loops} in a loop, {taken} second parts cut");
 }
 
 /// Rules 29 and 69. A late Exit in a very short loop: the way back waits for the blend of another jump, and a hand comes at
