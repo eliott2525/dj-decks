@@ -143,22 +143,24 @@ fn slowest_wheel_blocks() {
 }
 
 /// Rules 57 to 59. Each gesture moves exactly 3 ms after a stopped hand,
-/// or further after a release at 1x on the wheel. The difference is
-/// half the extra time the hand takes to come to rest in 20 ms.
+/// or another way after a release at 1x. The hand takes longer to come to rest, in 20 ms, so the track goes
+/// further by half of the extra time. And the deck's own speed comes back over those same 20 ms, `gap` later,
+/// instead of over 10 ms at once. So the deck is late by `gap` and half of the other 10 ms.
 #[test]
 fn hundred_scratches() {
     for wheel in [Wheel::JOG, Wheel::TRACKPAD] {
         let step = if wheel == Wheel::JOG { 48 } else { 384 };
-        let extra = ((20.0 - wheel.smooth) / 2.0 * 48.0) as usize;
+        let extra = ((20.0 - wheel.smooth) / 2.0 * 48.0 - (wheel.gap + 5.0) * 48.0) as isize;
         for gliding in [false, true] {
             let mut d = Engine::new(48_000);
             d.set_wheel(wheel);
             let mut track = vec![SILENCE; 240_000];
-            let after = 100 * (960 + 144 + if gliding { extra } else { 0 });
+            let after = 100 * (44 * 48 + 144 + if gliding { extra } else { 0 }) as usize;
             track[after + 4800] = [1.0; 2];
             load(&mut d, Track::from_frames(48_000, &track));
             press(&mut d, 0, Press::Play);
-            let mut block = vec![SILENCE; 144 * 48];
+            // The hand is there for 124 of the 168 ms. The rest is enough for all of a release.
+            let mut block = vec![SILENCE; 168 * 48];
             for i in 0..100u64 {
                 let t = i * block.len() as u64 + 960;
                 for k in (0..=124 * 48u64).step_by(step) {

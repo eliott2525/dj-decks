@@ -229,6 +229,28 @@ fn rule_49_a_tempo_that_leaves_0_percent_makes_a_machine_ready() {
     }
 }
 
+/// Rules 40 and 49: moves around a pause at the same output frame are one, before the pause. So the tempo has left 0%, and the
+/// fall is the track itself, because no machine is ready yet.
+#[test]
+fn rule_49_the_fall_is_natural_when_the_move_comes_at_the_frame_of_the_pause() {
+    let track = places(30_000);
+    let script = Script::new(4000)
+        .press(0, load(R, &track))
+        .press(0, Press::KeyLock(true))
+        .press(0, Press::Play)
+        .press(3000, Press::Tempo(0.0))
+        .press(3000, Press::Play)
+        .press(3000, Press::Tempo(-0.1));
+    for machine in MACHINES {
+        let sound = sound(machine, &script);
+        for k in 0..F {
+            let wanted = times(track[(3000 - S + k) as usize], down(k, F));
+            close(sound[(3000 + k) as usize], wanted, 1e-6, 3000 + k);
+        }
+        silent(&sound, 3000 + F, 4000);
+    }
+}
+
 #[test]
 fn rule_49_once_stretched_it_stays_so() {
     // The slider crosses 0% and then stops there. Each frame of the tiny machine is a frame of the track, so a blend would

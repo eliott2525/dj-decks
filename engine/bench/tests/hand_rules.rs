@@ -27,11 +27,22 @@
 //! - **Rule 57, a new touch while the last one still comes to rest.** What rests goes on, and the new way is added. A second
 //!   release less than `gap` after the first one ends that.
 //! - **Rule 57, a touch that ends without its own release.** Nobody says when it let go, so nothing changes.
-//! - **Rule 59, a new touch during a release.** It takes away the speed that the release is going to, so the sum ends at 0.
+//! - **Rule 59, a new touch during a release.** It takes away the speed that the first part is going to, so the sum ends at
+//!   0. The second part is multiplied by the curve of the touch, whether it has begun or not. Once is enough: a third touch
+//!   within 10 ms doesn't multiply it again.
+//! - **Rule 59, the speed `w`.** It is the speed of the whole averaged path, also with the end of an earlier movement in it.
+//!   With `smooth` 0 it is the speed just before the corner.
+//! - **Rules 57 and 59, how long the second part takes.** As long as the hand's speed takes to go: `REST_MS` after a hand
+//!   that let go while it moved. It is `smooth` for a release with only its place known, and for a hand that was still for
+//!   `gap` when the average still has a movement in it. That last case needs a `smooth` that is longer than `gap`.
+//! - **Rules 59, 65, 69 and 70, the end of a release.** It is over when both parts are. So a move of the tempo, a blend of a
+//!   loop and key lock wait for the second part too.
+//! - **Rules 59 and 65, Play on a paused deck that still glides.** Like a release at that moment, with both parts. Open: the
+//!   random scripts leave it out, and the test takes only what holds in each reading.
 //! - **Rules 65 to 67, "under the hand".** It ends at the release. From then on the buttons do what they always do, also
 //!   while the last movement still sounds: Cue goes back to the cue point, and Pause to the place that was heard. What
 //!   sounds then falls as in rule 5, at the speed it had. Only Play on a paused deck has nothing to start: the deck's own
-//!   speed goes to the tempo as at a release.
+//!   speed goes to the tempo.
 //! - **Rule 59, a touch and a release at the same frame.** Their changes of the speed take each other away. Open: whether
 //!   `Status::hand` still waits for the 10 ms of the release.
 //! - **Rule 59, a touch without a movement on a paused deck.** It lets go of the track at the release itself.
@@ -55,14 +66,12 @@
 //!   happens at the release, Cue takes the last frame, and Loop in does nothing.
 //! - **Rules 13, 19 and 27, a track without a single frame.** It is always at its end, wherever the hand is. So Play does
 //!   nothing, also under the hand: no hand can bring the track back.
-//! - **Rule 67, Loop in on a paused deck inside the track that still moves after the release.** Open: whether the track stops
-//!   there. The random scripts leave this out.
 //! - **Rules 26 and 68, what waits when the card changes.** All of it counts at the frame of the change.
 //! - **Rule 63, the end of the track after a release.** A playing deck is looked at when the path rests and the deck is at
 //!   its tempo, because until then the hand can still bring it back.
 //! - **Rules 57 and 59, `Status::hand`.** It ends when the path rests and the release is over. The path rests `gap` and
 //!   `smooth` after the last movement, which can be long before the release, or `gap` and 20 ms after a hand that let go
-//!   while it moved. A move of the tempo doesn't make it longer.
+//!   while it moved. The second part of the release is over at that moment too. A move of the tempo doesn't make it longer.
 //! - **Rule 66, a place outside the track.** It counts as the nearest frame inside, and then quantize looks for a beat.
 //!   After the release, a paused deck before the start is at frame 0. If the cue point is there, Cue plays (rule 16).
 //!   Past the end it is at the end, and Cue goes back to the cue point (rule 19).
@@ -121,6 +130,15 @@ on_both_hand_decks! {
     rule_59_a_new_touch_during_the_release_starts_from_the_speed_reached,
     rule_59_a_touch_during_a_tempo_move_starts_from_the_speed_reached,
     rule_59_a_paused_deck_stays_where_the_hand_leaves_it,
+    rule_59_a_hand_at_the_speed_of_the_deck_lets_go_without_any_change,
+    rule_59_a_hand_that_moves_gives_the_speed_back_in_two_parts,
+    rule_59_a_deck_that_was_paused_under_the_hand_has_no_speed_to_give_back,
+    rule_59_a_deck_that_was_started_under_the_hand_goes_on_without_any_change,
+    rule_59_a_touch_before_the_second_part_takes_it_away,
+    rule_59_a_touch_during_the_second_part_multiplies_it,
+    rule_59_each_release_has_its_own_two_parts,
+    rule_59_a_release_with_only_its_place_known_has_two_parts_too,
+    rule_59_a_hand_that_moves_lets_go_without_a_click,
     rule_59_touch_and_release_make_no_click,
     rule_60_a_release_with_an_older_number_is_ignored,
     rule_60_a_report_after_the_release_is_ignored,
@@ -142,6 +160,7 @@ on_both_hand_decks! {
     rule_65_pause_does_not_move_the_position,
     rule_65_tempo_counts_from_the_release,
     rule_65_a_tempo_move_during_the_release_waits_until_it_is_over,
+    rule_65_a_tempo_move_waits_for_the_second_part_too,
     rule_65_the_same_tempo_again_starts_a_new_line,
     rule_66_what_was_heard_in_the_2_ms_of_a_start_is_the_starting_point,
     rule_66_cue_sets_the_cue_point_at_the_place_that_was_heard,
@@ -154,6 +173,7 @@ on_both_hand_decks! {
     rule_66_letting_go_of_a_held_cue_leaves_the_track_under_the_hand,
     rule_67_buttons_past_the_end_of_a_paused_track,
     rule_67_buttons_on_a_track_without_a_frame,
+    rule_67_loop_in_on_a_paused_deck_that_glides_marks_the_place_and_the_glide_goes_on,
     rule_68_a_new_track_forgets_the_hand_until_the_next_touch,
     rule_68_presses_and_reports_that_wait_keep_their_order_when_the_card_changes,
     rule_68_the_old_sound_falls_at_the_speed_it_had,
@@ -169,6 +189,12 @@ fn seconds(frames: f64) -> f64 {
 /// The surface under `soft`, from 0 to `x`.
 fn surface(x: f64) -> f64 {
     2.5 * x.powi(4) - 3.0 * x.powi(5) + x.powi(6)
+}
+
+/// Rule 59: how much later a playing deck is because the part `w` of its speed comes back while the hand's speed goes. The
+/// first part comes back in the middle of 480 frames, and this one in the middle of `rest` frames that begin `gap` later.
+fn later(w: f64, gap: u64, rest: u64) -> f64 {
+    w * ((gap + rest / 2) as f64 - 240.0)
 }
 
 fn rule_55_a_thousand_reports_wait_next_to_the_presses(make: Make) {
@@ -417,14 +443,15 @@ fn rule_57_a_hand_that_lets_go_while_it_moves_rests_in_20_ms(make: Make) {
 
 fn rule_57_a_playing_deck_goes_further_after_a_hand_that_lets_go_while_it_moves(make: Make) {
     let track = soft_low_notes(R, 100_000, 0);
-    for (wheel, every, _, smooth) in DEVICES {
+    for (wheel, every, gap, smooth) in DEVICES {
         for speed in [-2.0, -1.0, 0.5, 1.5] {
             let script = playing(load(R, &track), 52_000).on_wheel(wheel);
             let script = steady(script, 1, 42_000, 4800 - every, every, 0.0, speed);
             let played = play(make, &script.release(46_800, 1, speed * seconds(4800.0)));
             // The deck itself is late by the 4800 frames that the hand was there.
             let further = speed * (960 - smooth) as f64 / 2.0;
-            let place = (50_000 - 96 - 4800) as f64 + speed * 4800.0 + further;
+            let late = later(speed.abs().min(1.0), gap, REST_AFTER);
+            let place = (50_000 - 96 - 4800) as f64 + speed * 4800.0 + further - late;
             place_is(&played, 50_000, place);
             speed_is(&played, 50_000, 1.0);
             sounds(&played.sound, 50_000, &track, place, 1.0);
@@ -438,12 +465,15 @@ fn rule_57_only_the_last_gap_counts_however_long_the_hand_was_still(make: Make) 
         // The hand holds the track still, and lets go half of `gap` further: half the normal speed.
         let way = gap as f64 / 2.0;
         let further = 0.5 * (960 - smooth) as f64 / 2.0;
+        // Rule 59: on a wheel, the hand is still for a part of the average.
+        let still = 0.5 * (1.0 - soft(1.0 - (gap as f64 / smooth as f64).min(1.0)));
         for wait in [1, gap - 1, gap, gap + 1, gap + 2000] {
             let script = playing(load(R, &track), 30_000).on_wheel(wheel).hand(10_000, 1, 0.0).hand(15_000, 1, 0.0);
             let played = play(make, &script.release(15_000 + wait, 1, seconds(way)));
             let late = (5000 + wait) as f64;
-            // The deck itself is at its tempo again, and half of the hand's speed is left.
-            speed_is(&played, 15_000 + wait + gap + 480, 1.25);
+            // Half of the hand's speed is left, and half of the second part of the deck's own speed is back.
+            speed_is(&played, 15_000 + wait + gap + 480, 1.25 - still / 2.0);
+            let further = further - later(still, gap, REST_AFTER);
             place_is(&played, 25_000, (25_000 - 96) as f64 - late + way + further);
             let rests = 15_000 + wait + gap + REST_AFTER;
             hand_is(&played, rests - 1, true);
@@ -456,7 +486,8 @@ fn rule_57_only_the_last_gap_counts_however_long_the_hand_was_still(make: Make) 
 /// go, `wait` frames later. The place at 25,000 is that of a hand that stood, and what comes on top of it.
 fn repeats(make: Make, (wheel, every): (Wheel, u64), speed: f64, wait: u64) -> (Recording, f64) {
     let track = soft_low_notes(R, 100_000, 0);
-    let gone = speed * seconds(4800.0);
+    // Written like the last report, so that it is the same number.
+    let gone = speed * 4800.0 / f64::from(R);
     let script = steady(playing(load(R, &track), 30_000).on_wheel(wheel), 1, 10_000, 4800, every, 0.0, speed);
     let played = play(make, &script.release(14_800 + wait, 1, gone));
     let stood = (25_000 - 96 - 4800 - wait) as f64 + speed * 4800.0;
@@ -471,10 +502,13 @@ fn rule_57_a_release_that_repeats_the_last_place_still_has_the_speed_of_the_hand
                 let (played, further) = repeats(make, (wheel, every), speed, wait);
                 // The line covers the way of `gap - wait` frames in `gap`.
                 let last = speed * (gap - wait) as f64 / gap as f64;
-                let wanted = last * (960 - smooth) as f64 / 2.0;
+                // Rule 59: the average before the release has the line in it, and on a wheel also what was before the line.
+                let line = 1.0 - soft(1.0 - (gap as f64 / smooth as f64).min(1.0));
+                let still = (last * line + speed * (1.0 - line)).abs().min(1.0);
+                let wanted = last * (960 - smooth) as f64 / 2.0 - later(still, gap, REST_AFTER);
                 assert!((further - wanted).abs() < 1e-4, "{further} further after {wait} frames, and not {wanted}");
-                // Half of the rest: half of that speed, and the deck's own speed is back.
-                speed_is(&played, 14_800 + wait + gap + 480, 1.0 + last / 2.0);
+                // Half of the rest: half of that speed, and half of the second part is back.
+                speed_is(&played, 14_800 + wait + gap + 480, 1.0 + last / 2.0 - still / 2.0);
                 hand_is(&played, 14_800 + wait + gap + REST_AFTER - 1, true);
                 hand_is(&played, 14_800 + wait + gap + REST_AFTER + 1, false);
             }
@@ -483,16 +517,18 @@ fn rule_57_a_release_that_repeats_the_last_place_still_has_the_speed_of_the_hand
 }
 
 fn rule_57_a_hand_that_was_still_for_a_gap_before_it_lets_go_stays_exact(make: Make) {
-    for (wheel, every, gap, _) in DEVICES {
+    for (wheel, every, gap, smooth) in DEVICES {
         for speed in [-1.0, 1.5] {
             for wait in [gap, gap + 1, gap + 500] {
                 let (_, further) = repeats(make, (wheel, every), speed, wait);
-                assert!(further.abs() < 1e-4, "{further} further after {wait} frames");
+                // Rule 59: on a wheel, the average can still have the movement in it. Its speed goes over `smooth`.
+                let moved = soft(1.0 - (wait as f64 / smooth as f64).min(1.0));
+                let wanted = -later((speed * moved).abs().min(1.0), gap, smooth);
+                assert!((further - wanted).abs() < 1e-4, "{further} further after {wait} frames, and not {wanted}");
             }
         }
         // The path itself ends as always. Half of `smooth` later, the speed is a half, and 5/64 of `smooth` is missing.
         let gone = seconds(4800.0);
-        let smooth = if wheel == Wheel::JOG { 288 } else { SMOOTH };
         let played = pulled(make, wheel, every, 1.0, |s| s.hand(46_800, 1, gone).release(46_800 + gap, 1, gone));
         speed_is(&played, 46_800 + gap + smooth / 2, 0.5);
         place_is(&played, 46_800 + gap + smooth / 2, 44_800.0 - smooth as f64 * 0.078_125);
@@ -519,8 +555,10 @@ fn rule_57_reports_in_the_last_gap_before_the_release_change_nothing(make: Make)
         assert_eq!(measure::first_difference(&plain.sound, &nervous.sound, 1e-6), None);
         // It lets go at -1 times the normal speed.
         let place = (25_000 - 96 - 4800 - gap) as f64 + 4800.0 - gap as f64 - (960 - smooth) as f64 / 2.0;
-        place_is(&nervous, 25_000, place);
-        speed_is(&nervous, 14_800 + 2 * gap + 480, 0.5);
+        // Rule 59: on a wheel, the average before the release also has the way forwards in it, before the line.
+        let still = 1.0 - 2.0 * soft(1.0 - (gap as f64 / smooth as f64).min(1.0));
+        place_is(&nervous, 25_000, place - later(still.abs(), gap, REST_AFTER));
+        speed_is(&nervous, 14_800 + 2 * gap + 480, 0.5 - still.abs() / 2.0);
     }
 }
 
@@ -530,16 +568,19 @@ fn rule_57_a_short_tap_that_moves_has_the_speed_of_the_last_gap(make: Make) {
         // On and off within a third of `gap`, and `gap` / 4 further.
         let script = playing(load(R, &track), 30_000).on_wheel(wheel).hand(10_000, 1, 0.0);
         let played = play(make, &script.release(10_000 + gap / 3, 1, seconds(gap as f64 / 4.0)));
-        let further = gap as f64 / 4.0 + 0.25 * (960 - smooth) as f64 / 2.0;
+        let still = 0.25 * (1.0 - soft(1.0 - (gap as f64 / smooth as f64).min(1.0)));
+        let further = gap as f64 / 4.0 + 0.25 * (960 - smooth) as f64 / 2.0 - later(still, gap, REST_AFTER);
         place_is(&played, 25_000, (25_000 - 96 - gap / 3) as f64 + further);
     }
 }
 
 fn rule_57_a_release_without_a_report_before_it_counts_with_its_place_only(make: Make) {
     let track = soft_low_notes(R, 100_000, 0);
-    for (wheel, _, _, _) in DEVICES {
+    for (wheel, _, gap, smooth) in DEVICES {
         let script = playing(load(R, &track), 30_000).on_wheel(wheel).release(10_000, 1, 0.01);
-        place_is(&play(make, &script), 25_000, 25_000.0 - 96.0 + 480.0);
+        // Rule 59: 480 frames in the last `gap`. That speed goes over `smooth`, because there is no line to let go of.
+        let still = 480.0 / gap as f64 * (1.0 - soft(1.0 - (gap as f64 / smooth as f64).min(1.0)));
+        place_is(&play(make, &script), 25_000, 25_000.0 - 96.0 + 480.0 - later(still, gap, smooth));
     }
 }
 
@@ -758,6 +799,222 @@ fn rule_59_a_paused_deck_stays_where_the_hand_leaves_it(make: Make) {
     silent(&played.sound, 15_000 + REST, 19_000);
 }
 
+/// A playing deck with this tempo, and a hand that moves at `speed` from 22,000 until it lets go at 26,800.
+fn lets_go(track: &[Frame], (wheel, every): (Wheel, u64), tempo: f64, speed: f64) -> Script {
+    let script = Script::new(32_000).press(0, load(R, track)).press(0, Press::Tempo(tempo)).press(0, Press::Play);
+    let script = steady(script.on_wheel(wheel), 1, 22_000, 4800 - every, every, 0.0, speed);
+    script.release(26_800, 1, speed * seconds(4800.0))
+}
+
+fn rule_59_a_hand_at_the_speed_of_the_deck_lets_go_without_any_change(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    for (wheel, every, gap, smooth) in DEVICES {
+        for tempo in [0.0, 0.1, -0.08] {
+            let speed = 1.0 + tempo;
+            let played = play(make, &lets_go(&track, (wheel, every), tempo, speed));
+            // 21_904 frames before the touch and 240 after it, and then the hand, which is heard later.
+            let late = (gap + smooth / 2) as f64;
+            for n in (26_000..32_000).step_by(20) {
+                let place = speed * (21_904.0 + 240.0 + n as f64 - 22_000.0 - late);
+                place_is(&played, n, place);
+                speed_is(&played, n, speed);
+                sounds(&played.sound, n, &track, place, 1.0);
+            }
+            hand_is(&played, 26_800 + gap + REST_AFTER - 1, true);
+            hand_is(&played, 26_800 + gap + REST_AFTER + 1, false);
+        }
+    }
+}
+
+fn rule_59_a_hand_that_moves_gives_the_speed_back_in_two_parts(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    // Half as fast, the hand is a half of the deck's speed. 100 frames before the second part, the first one is back.
+    let slow = play(make, &lets_go(&track, (EASY, 480), 0.0, 0.5));
+    for (n, speed) in [(26_800, 0.5), (27_040, 0.75), (27_280, 1.0), (27_516, 1.0), (28_096, 1.0), (29_000, 1.0)] {
+        speed_is(&slow, n, speed);
+    }
+    // Three times as fast, all of it comes back while the hand's speed goes: from 3 to 1 in 960 frames.
+    let fast = play(make, &lets_go(&track, (EASY, 480), 0.0, 3.0));
+    for (n, speed) in [(27_280, 3.0), (27_616, 3.0), (28_096, 2.0), (28_336, 1.207_031_25), (28_576, 1.0)] {
+        speed_is(&fast, n, speed);
+    }
+    // Backwards at that speed, from -1 to 1.
+    let back = play(make, &lets_go(&track, (EASY, 480), 0.0, -1.0));
+    for (n, speed) in [(27_280, -1.0), (27_616, -1.0), (27_856, -0.792_968_75), (28_096, 0.0), (28_576, 1.0)] {
+        speed_is(&back, n, speed);
+    }
+    for (wheel, every, gap, smooth) in DEVICES {
+        for tempo in [0.0, 0.16] {
+            for speed in [-4.0, -1.5, -0.7, -0.2, 0.1, 0.5, 0.9, 1.5, 4.0] {
+                let played = play(make, &lets_go(&track, (wheel, every), tempo, speed));
+                let own = 1.0 + tempo;
+                let still = (speed / own).abs().min(1.0);
+                let mut last = speed;
+                for n in 26_800..29_000 {
+                    let since = (n - 26_800) as f64;
+                    let (first, second) = (soft(since / 480.0), soft(((since - gap as f64) / 960.0).max(0.0)));
+                    speed_is(&played, n, speed * (1.0 - second) + own * ((1.0 - still) * first + still * second));
+                    // It goes from one to the other, never back and never past them.
+                    let now = before(&played, n).speed;
+                    assert!((now - last) * (own - speed) > -1e-9, "{speed} times: from {last} to {now} at {n}");
+                    last = now;
+                }
+                let further = speed * (960 - smooth) as f64 / 2.0;
+                let stood = own * (21_904.0 + 30_000.0 - 26_800.0) + speed * 4800.0;
+                place_is(&played, 30_000, stood + further - own * later(still, gap, REST_AFTER));
+            }
+        }
+    }
+}
+
+fn rule_59_a_deck_that_was_paused_under_the_hand_has_no_speed_to_give_back(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    for (wheel, every, gap, smooth) in DEVICES {
+        let played = play(make, &lets_go(&track, (wheel, every), 0.0, 1.0).press(25_000, Press::Play));
+        speed_is(&played, 26_800 + gap, 1.0);
+        speed_is(&played, 26_800 + gap + 480, 0.5);
+        stands(&played, 30_000, State::Paused, 22_144.0 + 4800.0 + (960 - smooth) as f64 / 2.0);
+    }
+}
+
+fn rule_59_a_deck_that_was_started_under_the_hand_goes_on_without_any_change(make: Make) {
+    for (wheel, every, gap, smooth) in DEVICES {
+        let played = pulled(make, wheel, every, 1.0, |script| {
+            script.press(45_000, Press::Play).release(46_800, 1, seconds(4800.0))
+        });
+        for n in (46_000..50_000).step_by(20) {
+            place_is(&played, n, 40_000.0 + (n - 42_000 - gap - smooth / 2) as f64);
+            speed_is(&played, n, 1.0);
+        }
+    }
+}
+
+/// The surface under a curve from `from` to `to`, by Simpson's rule.
+fn area(from: f64, to: f64, curve: impl Fn(f64) -> f64) -> f64 {
+    let step = (to - from) / 2000.0;
+    let weight = |i: u32| if i == 0 || i == 2000 { 1.0 } else { f64::from(2 + 2 * (i % 2)) };
+    (0..=2000).map(|i| weight(i) * curve(from + f64::from(i) * step)).sum::<f64>() * step / 3.0
+}
+
+fn rule_59_a_touch_before_the_second_part_takes_it_away(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    // The hand let go at half the speed, so each part is a half. It comes back 240 frames later, and stays.
+    let script = lets_go(&track, (EASY, 480), 0.0, 0.5).hand(27_040, 2, 0.0);
+    let played = play(make, &script);
+    speed_is(&played, 27_040, 0.5 + 0.25);
+    // The first part goes on, and the touch takes away what it gives. The path still moves at a half until 27_616.
+    speed_is(&played, 27_280, 0.5 + 0.5 - 0.25);
+    speed_is(&played, 27_520, 0.5);
+    // Nothing of the second part comes, and the path rests at 28_576.
+    speed_is(&played, 28_096, 0.25);
+    let place = 22_144.0 + 2400.0 + 120.0 + 0.5 * 240.0;
+    for n in [28_577, 30_000, 31_900] {
+        speed_is(&played, n, 0.0);
+        place_is(&played, n, place);
+        hand_is(&played, n, true);
+    }
+    // At the speed of the deck, all of it was still to come.
+    let played = play(make, &lets_go(&track, (EASY, 480), 0.0, 1.0).hand(27_040, 2, 0.0));
+    speed_is(&played, 27_600, 1.0);
+    speed_is(&played, 28_096, 0.5);
+    speed_is(&played, 29_000, 0.0);
+    place_is(&played, 29_000, 22_144.0 + 4800.0 + 240.0);
+}
+
+fn rule_59_a_touch_during_the_second_part_multiplies_it(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    // The hand comes back in the middle of the second part, which is over at 28_576, or later. Then that is over before the
+    // touch.
+    for touch in [28_096, 28_336, 28_500] {
+        for (speed, still) in [(0.5, 0.5), (1.0, 1.0), (-1.0, 1.0), (3.0, 1.0)] {
+            let played = play(make, &lets_go(&track, (EASY, 480), 0.0, speed).hand(touch, 2, 0.0));
+            let left = |n: f64| 1.0 - soft(((n - touch as f64) / 480.0).clamp(0.0, 1.0));
+            let part = |n: f64| soft(((n - 27_616.0) / 960.0).clamp(0.0, 1.0));
+            let own = |n: f64| ((1.0 - still) + still * part(n)) * left(n);
+            for n in (27_616..29_100).step_by(20) {
+                speed_is(&played, n, speed * (1.0 - part(n as f64)) + own(n as f64));
+            }
+            // The first part came back in the middle of the 480 frames after 26_800. The rest is the surface under the curve.
+            let end = touch as f64 + 480.0;
+            let corners = [27_616.0, touch as f64, 28_576.0, end];
+            let gone = (1.0 - still) * (27_616.0 - 27_040.0)
+                + corners
+                    .windows(2)
+                    .map(|two| if two[0] < two[1] { area(two[0], two[1], own) } else { 0.0 })
+                    .sum::<f64>();
+            place_is(&played, 30_000, 22_144.0 + speed * (4800.0 + 240.0) + gone);
+            speed_is(&played, 30_000, 0.0);
+            hand_is(&played, 30_000, true);
+        }
+    }
+}
+
+fn rule_59_each_release_has_its_own_two_parts(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    // The hand lets go at the speed of the deck, and then taps the wheel for 340 frames, without a movement. It lets go again
+    // 840 frames after the first time, so the first glide is still heard: `gap` later its speed is 1 - soft(840 / 960).
+    let script = lets_go(&track, (EASY, 480), 0.0, 1.0).hand(27_300, 2, 0.0).release(27_640, 2, 0.0);
+    let played = play(make, &script);
+    let still = 1.0 - soft(0.875);
+    let path = |n: f64| 1.0 - soft(((n - 27_616.0) / 960.0).max(0.0));
+    let own = |n: f64| {
+        // Nothing much came of the second part of the first release: it began at 27_616, and at 27_780 the touch is over.
+        let old = soft(((n - 27_616.0) / 960.0).max(0.0)) * (1.0 - soft(((n - 27_300.0) / 480.0).clamp(0.0, 1.0)));
+        old + (1.0 - still) * soft(((n - 27_640.0) / 480.0).clamp(0.0, 1.0))
+    };
+    // How long the second part of the second release takes is open here. It begins at 28_456.
+    for n in (27_300..28_456).step_by(4) {
+        speed_is(&played, n, path(n as f64) + own(n as f64));
+    }
+    speed_is(&played, 30_000, 1.0);
+    hand_is(&played, 30_000, false);
+}
+
+fn rule_59_a_release_with_only_its_place_known_has_two_parts_too(make: Make) {
+    let track = soft_low_notes(R, 48_000, 0);
+    // The way of 408 frames is heard in one `gap`, at half the normal speed. That speed comes over 480 frames and goes over
+    // 480. The deck loses a half and gets it back in the same frames, so nobody hears anything but the way itself.
+    for tap in [false, true] {
+        let script = playing(load(R, &track), 14_000);
+        let script = if tap { script.hand(10_000, 1, 0.0) } else { script };
+        let played = play(make, &script.release(10_000, 1, seconds(408.0)));
+        for n in (9900..13_000).step_by(20) {
+            speed_is(&played, n, 1.0);
+            place_is(&played, n, (n - 96) as f64);
+        }
+        hand_is(&played, 10_000 + REST - 1, true);
+        hand_is(&played, 10_000 + REST + 1, false);
+    }
+}
+
+fn rule_59_a_hand_that_moves_lets_go_without_a_click(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    let (mut worst, mut backwards) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (wheel, every) in [(Wheel::TRACKPAD, 480), (Wheel::JOG, 48)] {
+        for speed in [-2.0, -1.0, -0.5, 0.5, 1.0, 3.0] {
+            // Alone, and with a hand that comes back in the first part, between the two, and in the second one.
+            for back in [None, Some(200), Some(700), Some(1300), Some(1700)] {
+                let script = lets_go(&track, (wheel, every), 0.0, speed);
+                let script = match back {
+                    Some(after) => script.hand(26_800 + after, 2, 0.0).release(28_900 + after, 2, 0.0),
+                    None => script,
+                };
+                let sound = play(make, &script).sound;
+                let click = measure::click(&sound[26_000..], R);
+                *(if speed < -1.0 { &mut backwards } else { &mut worst }) =
+                    click.db.max(if speed < -1.0 { backwards } else { worst });
+                let at = 26_000 + click.frame;
+                // One of the rare cases: backwards faster than normal speed, the track turns round in the glide.
+                // Its limit is -70 dB. At 3 times backwards it is already -70.2 dB, and at 4 times -66.4 dB on the reference deck.
+                let limit = if speed < -1.0 { -70.0 } else { -80.0 };
+                assert!(click.db < limit, "{wheel:?}, {speed} times, back {back:?}: {:.1} dB at {at}", click.db);
+            }
+        }
+    }
+    println!("a release in full movement: {worst:.1} dB at most");
+    println!("backwards at twice the speed: {backwards:.1} dB at most");
+}
+
 fn rule_59_touch_and_release_make_no_click(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
     let mut script = playing(load(R, &track), 40_000);
@@ -818,7 +1075,8 @@ fn rule_60_a_release_whose_touch_was_lost_still_moves_the_track(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
     let played = play(make, &playing(load(R, &track), 14_000).release(10_000, 1, 0.01));
     speed_is(&played, 10_000, 1.0);
-    place_is(&played, 10_000 + REST, 9904.0 + REST as f64 + 480.0);
+    // Rule 59: 480 frames in 816. The deck gives up that part of its own speed for 816 frames, and that is 480 too.
+    place_is(&played, 10_000 + REST, 9904.0 + REST as f64 + 480.0 - 480.0);
     speed_is(&played, 13_000, 1.0);
 }
 
@@ -1200,16 +1458,37 @@ fn rule_65_a_tempo_move_during_the_release_waits_until_it_is_over(make: Make) {
     place_is(&played, 18_960, 10_852.0 + 5700.0);
 }
 
-/// In the glide after a release too.
+fn rule_65_a_tempo_move_waits_for_the_second_part_too(make: Make) {
+    let track = soft_low_notes(R, 100_000, 0);
+    // The first part is over at 27_280, the second one begins at 27_616, and is over at 28_576.
+    for at in [26_900, 27_400, 28_000] {
+        let played = play(make, &lets_go(&track, (EASY, 480), 0.0, 1.0).press(at, Press::Tempo(0.1)));
+        for n in [27_300, 27_900, 28_300, 28_575] {
+            speed_is(&played, n, 1.0);
+        }
+        assert_eq!(before(&played, 28_300).tempo, 0.1);
+        speed_is(&played, 28_816, 1.05);
+        speed_is(&played, 29_056, 1.1);
+        let begins = 22_144.0 + 28_576.0 - 22_000.0 - DELAY as f64;
+        place_is(&played, 31_056, begins + 504.0 + 2200.0);
+    }
+}
+
+/// While the track still follows the hand too.
 fn rule_65_the_same_tempo_again_starts_a_new_line(make: Make) {
     let track = soft_low_notes(R, 60_000, 0);
-    // The release is over at 9960, and the movement of the hand is heard until 11,256.
+    // The hand stands from 8684 on and lets go at 9500, so the release has one part, which is over at 9980. With a `smooth`
+    // of 17 ms too, the movement is heard until 10,316.
     for glides in [false, true] {
         let mut script = playing(load(R, &track), 12_000);
         if glides {
-            script = script.hand(9000, 1, 0.0).release(9480, 1, 0.01);
+            let wheel = Wheel { gap: 17.0, smooth: 17.0 };
+            script = script.on_wheel(wheel).hand(8000, 1, 0.0).hand(8684, 1, 0.01).release(9500, 1, 0.01);
         }
         let without = play(make, &script);
+        if glides {
+            hand_is(&without, 10_200, true);
+        }
         let twice = script.press(10_000, Press::Tempo(-0.16)).press(10_100, Press::Tempo(-0.16));
         let played = play(make, &twice);
         // Rule 41: after 100 of its 480 frames, a new line starts from the speed reached.
@@ -1358,8 +1637,12 @@ fn rule_65_after_the_release_play_does_what_it_always_does(make: Make) {
     let paused = standing(20_000, load(R, &track), 24_000);
     let played = play(make, &let_go_in_full_movement(paused).press(39_840, Press::Play));
     place_is(&played, 39_840, 28_784.0);
-    // The hand moved until it let go, so the track goes 240 frames further.
-    place_is(&played, 44_000, 29_600.0 + 240.0 + 4160.0 - 240.0);
+    // The hand moved until it let go, so the track goes 240 frames further. The deck's own speed is back after 480 frames, or
+    // part of it comes later, at the latest when the glide is over, `gap` and 20 ms after the press.
+    let at_once = 29_600.0 + 240.0 + 4160.0 - 240.0;
+    let place = before(&played, 44_000).position;
+    assert!((at_once - 1056.0 - 1e-4..=at_once + 1e-4).contains(&place), "{place}, and {at_once} at most");
+    speed_is(&played, 44_000, 1.0);
     let click = measure::click(&played.sound[36_000..], R);
     assert!(click.db < -80.0, "{:.1} dB at output frame {}", click.db, 36_000 + click.frame);
 }
@@ -1436,6 +1719,21 @@ fn rule_67_buttons_past_the_end_of_a_paused_track(make: Make) {
             let cue = after(let_go().press(at, Press::CueDown), n);
             assert_eq!(cue, (State::Paused, 0.0, 0, None), "Cue at {at}");
         }
+    }
+}
+
+fn rule_67_loop_in_on_a_paused_deck_that_glides_marks_the_place_and_the_glide_goes_on(make: Make) {
+    for (wheel, every, gap, smooth) in DEVICES {
+        let hands = |script: Script| script.release(46_800, 1, seconds(4800.0));
+        let without = pulled(make, wheel, every, 1.0, hands);
+        // Pressed in the glide, and made while the owner heard what was played 100 frames before.
+        let at = 46_800 + gap + 300;
+        let played = pulled(make, wheel, every, 1.0, |s| hands(s).press_heard(at, at - 100, Press::LoopIn));
+        let status = before(&played, at + 1);
+        let heard = before(&without, at - 100).position.round() as u64;
+        assert_eq!((status.state, status.mark, status.cue, status.hand), (State::Paused, Some(heard), heard, true));
+        assert!(played.sound == without.sound, "Loop in is heard");
+        stands(&played, 50_000, State::Paused, 44_800.0 + (960 - smooth) as f64 / 2.0);
     }
 }
 
@@ -1635,7 +1933,8 @@ fn stops() -> Vec<Stop> {
             before: |track| wheel_let_go(playing(track, 48_000), -1.0),
             press: cue,
             at: 32_672,
-            speed: |n| soft((n - 32_000.0) / 480.0) - 1.5 * (1.0 - soft((n - 32_072.0) / 960.0)),
+            // Faster than the deck, so all of its own speed comes back while the hand's speed goes.
+            speed: |n| 2.5 * soft((n - 32_072.0) / 960.0) - 1.5,
         },
         // On a trackpad, the glide begins 816 frames after the release.
         Stop {
@@ -1937,19 +2236,38 @@ fn rule_69_no_blend_begins_before_the_path_rests() {
     let played = play(engine, &script);
     // The hand still moves when it lets go, so its speed ends over 20 ms and not over `smooth` (rule 57).
     let (rests, further) = (28_000 + GAP + REST_AFTER, 4000.0 / GAP as f64 * (REST_AFTER - SMOOTH) as f64 / 2.0);
-    // The end of the loop is reached before that. The deck is then 1856 frames past it.
+    // It is faster than the deck, so all of the deck's own speed comes back in the last 960 frames (rule 59). The end of the
+    // loop is reached before that. The deck is then 801 frames past it.
     for n in 28_001..rests {
         let (place, last) = (before(&played, n).position, before(&played, n - 1).position);
         assert!(place >= last - 1e-6, "just before output frame {n}: {place} comes after {last}");
         assert_eq!(before(&played, n).looping, LOOP, "just before output frame {n}");
     }
-    place_is(&played, rests - 1, 14_144.0 + 1775.0 - 240.0 + further);
-    // Then a late blend, as for a Loop out that came late: 1856 frames after the start.
-    place_is(&played, 33_000, 14_144.0 + 5000.0 - 240.0 + further - 10_000.0);
+    place_is(&played, rests - 1, 14_144.0 + 479.0 + further);
+    // Then a late blend, as for a Loop out that came late: 801 frames after the start.
+    place_is(&played, 33_000, 14_144.0 + 5000.0 - 1296.0 + further - 10_000.0);
     // Only from the blend on: no hand gets to 7 times the normal speed as quickly as this one does before it.
     let begins = rests as usize - 10;
     let click = measure::click(&played.sound[begins..], R);
     assert!(click.db < -80.0, "{:.1} dB at output frame {}", click.db, begins + click.frame);
+}
+
+#[test]
+fn rule_69_no_blend_begins_before_both_parts_of_the_release_are_over() {
+    let track = soft_low_notes(R, 100_000, 0);
+    // The hand moves at the speed of the deck and lets go at 25,000, at 14,088. The end of the loop comes 912 frames later,
+    // while the second part comes back, and the release is over at 26,776.
+    let script = steady(in_a_loop(&track, 40_000), 1, 20_000, 4800, 480, 0.0, 1.0).release(25_000, 1, seconds(5000.0));
+    let played = play(engine, &script);
+    for n in (24_000..26_776).step_by(8) {
+        place_is(&played, n, 10_144.0 + (n - 20_000 - DELAY) as f64);
+        speed_is(&played, n, 1.0);
+        sounds(&played.sound, n, &track, 10_144.0 + (n - 20_000 - DELAY) as f64, 1.0);
+        assert_eq!(before(&played, n).looping, LOOP, "just before output frame {n}");
+    }
+    place_is(&played, 33_000, 10_144.0 + 13_000.0 - DELAY as f64 - 10_000.0);
+    let click = measure::click(&played.sound[24_000..], R);
+    assert!(click.db < -80.0, "{:.1} dB at output frame {}", click.db, 24_000 + click.frame);
 }
 
 /// A grain machine that ignores its input and gives one quiet level, so the sound says who made it.
@@ -1988,9 +2306,14 @@ fn rule_70_key_lock_is_off_under_the_hand_and_comes_back_after_it() {
         .press(0, Press::Tempo(0.1))
         .press(0, Press::KeyLock(true))
         .press(0, Press::Play);
-    // The hand moves at half the speed up to the release.
-    let script = steady(script, 1, 20_000, 9600, 480, 0.0, 0.5).release(29_600, 1, 0.1);
-    let played = play(with_marker, &script);
+    // The hand moves up to the release, at half the normal speed or as fast as the deck.
+    for speed in [0.5, 1.1] {
+        let script = steady(script.clone(), 1, 20_000, 9600, 480, 0.0, speed).release(29_600, 1, speed * 0.2);
+        direct_until_the_release_is_over(&play(with_marker, &script), speed);
+    }
+}
+
+fn direct_until_the_release_is_over(played: &Recording, speed: f64) {
     let mark = |n: usize| close(played.sound[n], MARK.map(f64::from), 1e-5, n as u64);
     mark(19_999);
     let (blend, ready) = (480, (KEY_LOCK_READY_MS * 48.0) as u64);
@@ -2003,12 +2326,13 @@ fn rule_70_key_lock_is_off_under_the_hand_and_comes_back_after_it() {
         close(played.sound[20_000 + k], wanted, 1e-4, 20_000 + k as u64);
     }
     for n in (22_000..29_000).step_by(100) {
-        volume_is(&played.sound, n, hand_volume(0.5));
+        volume_is(&played.sound, n, hand_volume(speed));
     }
     // It still moves when it lets go, so it is under the hand until 1776 frames later, and direct at least until then.
     let free = 29_600 + GAP + REST_AFTER;
-    hand_is(&played, free - 1, true);
-    hand_is(&played, free + 1, false);
+    hand_is(played, free - 1, true);
+    hand_is(played, free + 1, false);
+    speed_is(played, free - 1, 1.1);
     for n in [free - 700, free, free + 1] {
         volume_is(&played.sound, n, 1.0);
     }

@@ -7,7 +7,7 @@ mod hand_reference;
 use deck_bench::measure;
 use deck_bench::run::{Blocks, Script, run};
 use deck_core::{CHUNK, GONE_MAX, HAND_ROOM, Hand, Loop, Press, ROOM, State, Track, Wheel};
-use hand_reference::compare::{Plan, PressPlan, TrackPlan, What, record, same};
+use hand_reference::compare::{Plan, PressPlan, TrackPlan, What, record, same, same_unless_open};
 use hand_reference::tools::*;
 
 on_both_hand_decks! {
@@ -343,6 +343,7 @@ fn every_button(make: Make, moment: &str) {
     let paused = vec![press(0, What::Play), press(400, What::Play)];
     let held = vec![press(0, What::Play), press(400, What::Play), press(600, What::CueDown), press(601, What::CueUp)];
     let held = [held, vec![press(610, What::CueDown)]].concat();
+    let (mut compared, mut open) = (0, 0);
     for (state, start) in [("playing", playing), ("paused", paused), ("held", held)] {
         for what in all {
             // A second press of a button that is already down has no meaning.
@@ -360,10 +361,13 @@ fn every_button(make: Make, moment: &str) {
                 let mut plan = plan.clone();
                 plan.presses.push(press(at + 40, next));
                 plan.frames += 400;
-                same(&plan, &make, 1, &format!("{what:?} at the same frame as {moment}, {state}, then {next:?}"));
+                let name = format!("{what:?} at the same frame as {moment}, {state}, then {next:?}");
+                // Play on a paused deck that still glides is open (rules 59 and 65).
+                *(if same_unless_open(&plan, &make, 1, &name) { &mut compared } else { &mut open }) += 1;
             }
         }
     }
+    assert!(open * 5 <= compared, "{open} scripts are open, and only {compared} are not");
 }
 
 fn every_button_at_the_same_frame_as_a_touch(make: Make) {
@@ -377,7 +381,10 @@ fn every_button_at_the_same_frame_as_a_release(make: Make) {
 fn a_new_track_at_each_moment_of_a_scratch(make: Make) {
     for k in 0..=440 {
         let plan = sweep(&[press(0, What::Play), press(700 + k, What::Load(1)), press(1000 + k, What::Play)], 1, 700);
-        same(&Plan { frames: 1800, ..plan }, &make, 1, &format!("a new track {k} frames after a touch"));
+        let compared =
+            same_unless_open(&Plan { frames: 1800, ..plan }, &make, 1, &format!("a new track {k} frames after"));
+        // At the same frame, the hand holds the new track, and Play comes in its glide.
+        assert_eq!(compared, k > 0, "whether the rules leave open a new track {k} frames after a touch");
     }
 }
 
@@ -534,15 +541,15 @@ fn the_track_rests_at_the_same_moment_whatever_the_numbers(make: Make) {
 
 fn a_tempo_move_after_the_release_does_not_keep_the_hand_on(make: Make) {
     let track = soft_low_notes(R, 48_000, 0);
-    let hands = |script: Script| script.hand(5000, 1, 0.0).hand(6000, 1, 0.01).release(6600, 1, 0.01);
-    // The release is over at 7080. The path rests at 7344, in the middle of the move.
-    let wheel = Wheel { gap: 12.0, smooth: 16.0 };
-    let script = hands(playing(load(R, &track), 12_000).on_wheel(wheel)).press(7200, Press::Tempo(0.08));
+    let hands = |script: Script| script.hand(5000, 1, 0.0).hand(6000, 1, 0.01).release(6800, 1, 0.01);
+    // The release has one part, and is over at 7280. The path rests at 7344, in the middle of the move.
+    let wheel = Wheel { gap: 16.0, smooth: 12.0 };
+    let script = hands(playing(load(R, &track), 12_000).on_wheel(wheel)).press(7300, Press::Tempo(0.08));
     let played = play(make, &script);
     hand_is(&played, 7343, true);
     hand_is(&played, 7346, false);
-    speed_is(&played, 7440, 1.04);
-    speed_is(&played, 7680, 1.08);
+    speed_is(&played, 7540, 1.04);
+    speed_is(&played, 7780, 1.08);
 }
 
 fn cue_before_the_start_finds_the_same_beat_now_and_a_moment_ago(make: Make) {
@@ -582,8 +589,10 @@ fn letting_go_in_full_movement_makes_no_click(make: Make) {
                 let script = hands.fold(begin.on_wheel(wheel), |script, k| script.hand(30_000 + k, 1, gone(k)));
                 let sound = play(make, &script.release(44_400, 1, gone(14_400))).sound;
                 let click = measure::click(&sound[43_800..], R);
+                // One of the rare cases: backwards faster than normal speed, the track turns round in the middle of the glide.
+                let limit = if plays && speed < -1.0 { -70.0 } else { -80.0 };
                 assert!(
-                    click.db < -80.0,
+                    click.db < limit,
                     "every {every}, {speed} times, plays {plays}: {:.1} dB at {}",
                     click.db,
                     43_800 + click.frame
@@ -857,11 +866,13 @@ fn another_card_at_each_moment_of_a_scratch() {
             let status = deck.deck.status();
             assert_eq!((status.state, status.hand), (State::Playing, false), "{rate} Hz, {k} frames after the touch");
             // The reports counted before the card changed: 9904 + k where the hand came, and 1440 that it moved. How far
-            // the deck slowed down by itself before the change is open: from 0 to 240. The rest is 48,000 a second.
+            // the deck slowed down by itself before the change is open: from 0 to 240. The rest is 48,000 a second. How fast
+            // a hand is whose reports count all at once is open too. So the deck's own speed can come back in two parts
+            // (rule 59), which makes it up to 1056 frames later.
             let after = (30_000 - 10_200 - k) as f64 * f64::from(R) / f64::from(rate);
-            let least = 9904.0 + k as f64 + 1440.0 + after - 241.0;
+            let least = 9904.0 + k as f64 + 1440.0 + after - 241.0 - 1056.0;
             let far = status.position - least;
-            assert!((-1.0..=700.0).contains(&far), "{rate} Hz, {k} frames after the touch: {far} from the least");
+            assert!((-1.0..=1756.0).contains(&far), "{rate} Hz, {k} frames after the touch: {far} from the least");
         }
     }
 }

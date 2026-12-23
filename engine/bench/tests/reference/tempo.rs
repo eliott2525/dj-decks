@@ -172,6 +172,14 @@ impl Reference {
             self.paths[index].last_leg = self.legs.len();
             self.history[falls].last_leg = Some(self.legs.len());
         }
+        // Rules 49 and 52: with key lock it falls on a natural sound, or on grains that may not know the move.
+        if self.voice != Voice::Direct {
+            let start = &mut self.history[falls];
+            let keep = start.first_way + self.ways[start.first_way..].partition_point(|way| way.at < now);
+            self.ways.truncate(keep);
+            self.ways.push(Way { at: now, how: How::Unknown });
+            start.last_way = Some(self.ways.len());
+        }
     }
 
     /// Rule 41: begins the move that waits, once the start is over.

@@ -1,7 +1,7 @@
 //! Turns keys into presses.
 
 use deck_core::{Press, TEMPO_MAX};
-use deck_live::{Nanos, Report};
+use deck_live::{Nanos, Report, Weight};
 
 /// Maximum tempo magnitude in whole tenths of a percent (`160` = 16.0%).
 pub const MAX_TEMPO_TENTHS: i32 = (TEMPO_MAX * 1000.0 + 0.5) as i32;
@@ -47,6 +47,8 @@ pub enum Key {
     W,
     /// The next length of the blend at the jump of a loop.
     B,
+    /// The next weight of the disc that goes on turning after a push.
+    V,
 }
 
 impl Key {
@@ -58,6 +60,26 @@ impl Key {
 
 /// The lengths that B goes round, in milliseconds. The first is the one of a new deck.
 pub const LOOP_BLENDS: [u32; 5] = [10, 5, 40, 20, 15];
+
+/// The weight that V gives after this one. It goes round: off, light, middle, heavy.
+pub fn next_weight(weight: Weight) -> Weight {
+    match weight {
+        Weight::Off => Weight::Light,
+        Weight::Light => Weight::Middle,
+        Weight::Middle => Weight::Heavy,
+        Weight::Heavy => Weight::Off,
+    }
+}
+
+/// The weight on the screen.
+pub fn weight_label(weight: Weight) -> &'static str {
+    match weight {
+        Weight::Off => "off",
+        Weight::Light => "light",
+        Weight::Middle => "middle",
+        Weight::Heavy => "heavy",
+    }
+}
 
 /// Decides whether pressing O (key or on-screen button) means Loop out or Exit, from `report.status.looping`.
 ///
@@ -132,6 +154,8 @@ pub struct Buttons {
     r_down: bool,
     w_down: bool,
     b_down: bool,
+    v_down: bool,
+    disc_weight: Weight,
     /// The place in [`LOOP_BLENDS`].
     blend: usize,
     quantize: bool,
@@ -226,6 +250,14 @@ impl Buttons {
                 }
                 None
             }
+            // Not a press for the deck either: each push carries the weight.
+            Key::V => {
+                if !self.v_down {
+                    self.v_down = true;
+                    self.change_disc_weight();
+                }
+                None
+            }
         }
     }
 
@@ -299,6 +331,10 @@ impl Buttons {
                 self.b_down = false;
                 None
             }
+            Key::V => {
+                self.v_down = false;
+                None
+            }
         }
     }
 
@@ -313,6 +349,7 @@ impl Buttons {
         self.r_down = false;
         self.w_down = false;
         self.b_down = false;
+        self.v_down = false;
         if self.c_down {
             self.c_down = false;
             Some(Press::CueUp)
@@ -324,6 +361,16 @@ impl Buttons {
     /// How long the blend at the jump of a loop lasts at most, in milliseconds.
     pub fn loop_blend(&self) -> u32 {
         LOOP_BLENDS[self.blend]
+    }
+
+    /// The weight of the disc for the next push.
+    pub fn disc_weight(&self) -> Weight {
+        self.disc_weight
+    }
+
+    /// Goes on to the next weight. The on-screen button does the same as V.
+    pub fn change_disc_weight(&mut self) {
+        self.disc_weight = next_weight(self.disc_weight);
     }
 
     /// Whether quantize is on.
@@ -448,6 +495,22 @@ mod tests {
         assert_eq!(b.loop_blend(), 5);
         b.down(Key::B);
         assert_eq!(b.loop_blend(), 40);
+    }
+
+    #[test]
+    fn v_goes_round_the_weights_and_presses_nothing() {
+        let mut b = Buttons::new();
+        assert_eq!(b.disc_weight(), Weight::Middle);
+        for want in ["heavy", "off", "light", "middle"] {
+            assert!(b.down(Key::V).is_none());
+            assert!(b.down(Key::V).is_none());
+            assert_eq!(weight_label(b.disc_weight()), want);
+            assert!(b.up(Key::V).is_none());
+        }
+        b.down(Key::V);
+        assert!(b.focus_lost().is_none());
+        b.down(Key::V);
+        assert_eq!(b.disc_weight(), Weight::Off);
     }
 
     #[test]
