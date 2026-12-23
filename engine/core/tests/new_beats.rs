@@ -173,3 +173,43 @@ fn as_many_new_beats_as_presses_can_wait() {
     run(&mut deck, 1);
     assert_eq!(std::iter::from_fn(|| deck.take_back()).count(), ROOM);
 }
+
+/// Rules 23a, 87 and 90: slip goes on through new beats, whichever action hides it, and the deck returns to the same place.
+#[test]
+fn new_beats_in_an_action_of_slip_change_nothing() {
+    let track = Track::from_frames(RATE, &sound());
+    let hand = |deck: &mut Engine, on: bool| {
+        let at = deck.status().frame;
+        deck.hand(Hand { touch: 1, at, gone: if on { 0.0 } else { -0.05 }, on }).expect("there is room");
+    };
+    let play = |action: usize, with_new: bool| {
+        let mut deck = with_track(&track, &beats(0.0));
+        press(&mut deck, Press::Slip(true));
+        press(&mut deck, Press::Play);
+        let mut heard = run(&mut deck, 40_000);
+        match action {
+            0 => press(&mut deck, Press::Play),
+            1 => press(&mut deck, Press::LoopBeats(0.25)),
+            _ => hand(&mut deck, true),
+        }
+        heard.extend(run(&mut deck, 9_000));
+        assert!(deck.status().ghost.is_some());
+        if with_new {
+            press(&mut deck, Press::Beats(beats(5_000.0)));
+        }
+        heard.extend(run(&mut deck, 9_000));
+        let inside = deck.status();
+        match action {
+            0 => press(&mut deck, Press::Play),
+            1 => press(&mut deck, Press::LoopExit),
+            _ => hand(&mut deck, false),
+        }
+        heard.extend(run(&mut deck, 20_000));
+        (heard, inside, deck.status())
+    };
+    for action in 0..3 {
+        let (sound, inside, after) = play(action, true);
+        assert!((sound, inside, after) == play(action, false), "action {action}");
+        assert!(after.slip && after.ghost.is_none() && after.state == State::Playing);
+    }
+}
