@@ -54,6 +54,9 @@ const CLEAR: f64 = 0.5;
 const TRUST: i32 = 3;
 /// With a listener, its agreement decides whether the grid is the right one. From here on, there is no doubt.
 const AGREED: f64 = 0.85;
+/// When the listener agrees that much, softer drums are enough, also when some parts miss the grid. People who play
+/// without a click stay below 4.5 here, but there the listener agrees 0.75 at most.
+const SOFT: f64 = 3.0;
 
 /// Finds the steady tempo of a whole track, and where its beats are. `None` when there is none: a wrong grid is worse
 /// than no grid. A track that is still being decoded counts as far as it is ready.
@@ -78,11 +81,13 @@ pub fn find_with(track: &Track, heard: Option<&Heard>) -> Option<Found> {
     fits.sort_by(|a, b| b.score.total_cmp(&a.score));
     let best = fits.first()?;
     let (sharp, weak) = (best.sharp(), best.weak_parts(&drums));
-    if best.on.len() < FEWEST || sharp < SHARP || weak > WEAK_PARTS {
+    let agreed = agrees(best);
+    let steady = if agreed.is_some_and(|a| a >= AGREED) { sharp >= SOFT } else { sharp >= SHARP && weak <= WEAK_PARTS };
+    if best.on.len() < FEWEST || !steady {
         return None;
     }
     let other = fits.iter().find(|f| f.differs(best)).map_or(0.0, |f| f.score);
-    let right = agrees(best).map_or((1.0 - other / best.score) / CLEAR, |a| a / AGREED);
+    let right = agreed.map_or((1.0 - other / best.score) / CLEAR, |a| a / AGREED);
     let doubts = [sharp / VERY_SHARP, right, 1.0 - weak as f64 / (WEAK_PARTS + 1) as f64];
     let line = best.rounded(best.line.to_start(&drums, &best.on), sound.rate);
     let (bar, beat) = heard.map_or((Bar::Unknown, 0), |h| h.bar(Grid::of(line, sound.rate)));
