@@ -3,7 +3,7 @@
 
 use deck_bench::run::{Script, slowest};
 use deck_bench::tracks;
-use deck_core::{Beats, Engine, Frame, Loaded, Press, Track, Wheel};
+use deck_core::{Beats, Deck, Engine, Frame, Loaded, Press, Track, Wheel};
 use std::sync::{Arc, Mutex};
 
 static ALONE: Mutex<()> = Mutex::new(());
@@ -153,4 +153,18 @@ fn quick_hands_in_slip_keep_the_time_target() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The fastest card with key lock, also while the card changes: nothing big is there twice.
+#[test]
+fn the_deck_stays_below_its_memory_limit_on_the_fastest_card() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_deck, bytes) = deck_bench::guard::peak(|| {
+        let mut deck = Engine::with_key_lock(47_999, Some(stretch_own::make));
+        for card in [191_999, 192_000, 176_400, 192_000] {
+            deck.set_rate(card);
+        }
+        deck
+    });
+    assert!(bytes < 20_000_000, "{bytes}");
 }

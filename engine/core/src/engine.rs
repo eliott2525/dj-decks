@@ -2488,7 +2488,7 @@ impl Deck for Engine {
         self.max_heard_frames = max_heard_frames;
         self.rise_start = rise(start_frames as usize);
         self.rise_stop = rise(stop_frames);
-        self.falls.reset(max_fall_frames, new_rate, touch_frames, &mut self.returned);
+        self.falls.reset(max_fall_frames, &mut self.returned);
         self.history.reset(max_heard_frames);
         self.sinc.set_rate(new_rate);
         self.edge.set_rate(new_rate);
@@ -2499,14 +2499,13 @@ impl Deck for Engine {
         self.set_rate_of_ghost(ghost_straight);
 
         // Rule 68: the hand stays on.
-        if self.set_rate_hand(old_rate, new_rate, snap) {
-            return;
-        }
-
-        if let Some((pos, further)) = resume_pos {
+        if !self.set_rate_hand(old_rate, new_rate, snap)
+            && let Some((pos, further)) = resume_pos
+        {
             self.begin_start(pos, snap);
             self.line_of_ghost_moved(further);
         }
+        self.falls.reserve_hands(new_rate, touch_frames);
     }
 
     fn set_loop_blend(&mut self, ms: f64) {

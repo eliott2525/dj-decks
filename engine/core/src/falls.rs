@@ -195,7 +195,7 @@ impl FallCtx<'_> {
 pub(crate) struct Falls {
     slots: [Option<Fall>; FALLS],
     /// The sounds of hands that have left, oldest first. They have a path of their own, and sound through `ring`.
-    hands: [OldHand; HANDS],
+    hands: Vec<OldHand>,
     /// The track that was on the deck before, as long as one of its falls still sounds.
     leaving: Option<Loaded>,
     /// Falls that were calculated whole: they found no place in `slots`, or a second load came during the fall.
@@ -205,25 +205,31 @@ pub(crate) struct Falls {
 
 impl Falls {
     pub fn new(stop_frames: usize, rate: u32, touch_frames: u64) -> Falls {
-        Falls {
+        let mut falls = Falls {
             slots: [None; FALLS],
-            hands: std::array::from_fn(|_| OldHand::new(rate, touch_frames)),
+            hands: Vec::new(),
             leaving: None,
             ring: FallRing::new(stop_frames),
             scratch: vec![SILENCE; stop_frames.max(1)].into_boxed_slice(),
-        }
+        };
+        falls.reserve_hands(rate, touch_frames);
+        falls
+    }
+
+    /// The places for hands that leave.
+    pub fn reserve_hands(&mut self, rate: u32, touch_frames: u64) {
+        self.hands = (0..HANDS).map(|_| OldHand::new(rate, touch_frames)).collect();
     }
 
     pub fn has_leaving(&self) -> bool {
         self.leaving.is_some()
     }
 
-    /// Drops all active falls (rule 26), returns any leaving track, and resizes buffers for a new sample rate.
-    pub fn reset(&mut self, stop_frames: usize, rate: u32, touch_frames: u64, returned: &mut RingQueue<Loaded>) {
+    /// Drops all active falls (rule 26), returns any leaving track, and resizes buffers for a new sample rate. The places for
+    /// hands are free from here on: they are big, so `reserve_hands` comes last, once nothing else is there twice.
+    pub fn reset(&mut self, stop_frames: usize, returned: &mut RingQueue<Loaded>) {
         self.slots = [None; FALLS];
-        for hand in &mut self.hands {
-            *hand = OldHand::new(rate, touch_frames);
-        }
+        self.hands = Vec::new();
         self.give_back_leaving(returned);
         // Free old buffers before allocating new ones so peak memory does not hold both at once.
         self.ring = FallRing { frames: Box::new([]), head: 0, active: 0 };
