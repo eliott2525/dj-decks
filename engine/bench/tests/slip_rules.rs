@@ -17,7 +17,7 @@
 mod slip_reference;
 
 use deck_bench::run::Script;
-use deck_core::{Beats, Press, State, Wheel, hand_volume, rise};
+use deck_core::{Beats, Press, State, Wheel, hand_volume, rise, soft};
 use slip_reference::tools::*;
 use slip_reference::{Mistake, SlipDeck};
 
@@ -81,6 +81,12 @@ on_both_slip_decks! {
     cue_near_the_end_of_a_slip_loop_goes_to_its_start,
     a_pause_keeps_the_nudge_in_the_sound_that_falls,
     exit_at_the_frame_of_play_starts_at_the_ghost,
+    the_speed_comes_back_in_two_parts,
+    the_ghost_takes_both_parts_of_a_release_along,
+    a_touch_takes_both_parts_of_a_release_away,
+    a_quick_still_hand_lets_go_as_slowly_as_the_one_before,
+    a_move_of_the_tempo_waits_for_both_parts,
+    a_hand_that_still_moves_returns_at_full_speed,
 }
 
 // Rule 87.
@@ -1055,6 +1061,141 @@ fn exit_at_the_frame_of_play_starts_at_the_ghost(play: Play) {
     is_the_file(&played.sound, 40_000 + S, 60_000, &sound, 40_000);
 }
 
+// A hand that still moves when it lets go, rules 57, 59, 65, 88 and 91.
+
+/// `gap` and `smooth` of the trackpad, in output frames.
+const GAP: f64 = Wheel::TRACKPAD.gap * R as f64 / 1000.0;
+const SMOOTH: f64 = Wheel::TRACKPAD.smooth * R as f64 / 1000.0;
+/// Rule 57: the speed of a hand that let go while it moved ends over 20 ms.
+const REST: f64 = 0.020 * R as f64;
+/// From the release of the trackpad until both parts are there.
+const BOTH: u64 = (GAP + REST) as u64;
+/// The first hand of these tests comes and goes here.
+const COMES: u64 = 20_000;
+const GOES: u64 = 30_000;
+
+/// The place just before output frame `n`, for a hand that moved at `speed` from `COMES` to `GOES`, when both parts are
+/// there. `core::soft` has half its size on average.
+fn after_both(speed: f64, n: u64) -> f64 {
+    let part = speed.abs().min(1.0);
+    // Under the curve of a speed that ends over `REST` and not over `SMOOTH`, there is that much more.
+    let hand = speed * ((GOES - COMES) as f64 + (REST - SMOOTH) / 2.0);
+    let touch = F as f64 / 2.0;
+    let first = (1.0 - part) * ((n - GOES) as f64 - F as f64 / 2.0);
+    let second = part * ((n - GOES) as f64 - GAP - REST / 2.0);
+    line(COMES) + hand + touch + first + second
+}
+
+fn the_speed_comes_back_in_two_parts(play: Play) {
+    let (_, track) = notes(150_000);
+    for speed in [0.0, 0.25, 0.5, 1.0, 1.5, 3.0, -0.25, -1.0, -1.5] {
+        let played = play(R, &moved_hand(playing(track.clone(), 40_000), 1, COMES, GOES, speed));
+        for n in [GOES + BOTH, 35_000, 40_000] {
+            place_is(&played, n, after_both(speed, n));
+        }
+        // The track follows the hand until its speed is gone, but a still hand has none.
+        let free = GOES + if speed == 0.0 { F } else { BOTH };
+        assert!(before(&played, free - 1).hand && !before(&played, free).hand, "speed {speed}: the release ends wrong");
+        // The speed stays between the one of the hand and the one of the deck.
+        for n in GOES..40_000 {
+            let now = before(&played, n).speed;
+            let inside = now > speed.min(1.0) - 1e-6 && now < speed.max(1.0) + 1e-6;
+            assert!(inside, "speed {speed}: just before output frame {n} the track goes at {now}");
+        }
+    }
+}
+
+/// Rule 88. Slip comes on during the release, and the pause comes in the first part, between the two, and in the second.
+fn the_ghost_takes_both_parts_of_a_release_along(play: Play) {
+    let (_, track) = notes(150_000);
+    for speed in [0.5, 1.0, 2.5, -0.5] {
+        let common = moved_hand(playing(track.clone(), 40_000), 1, COMES, GOES, speed);
+        for at in [GOES + 100, GOES + 600, GOES + (GAP + REST / 2.0) as u64] {
+            let played = play(R, &common.clone().press(GOES + 10, Press::Slip(true)).press(at, Press::Play));
+            state_is(&played, at + 1, State::Paused);
+            for n in [GOES + BOTH, 40_000] {
+                ghost_is(&played, n, after_both(speed, n));
+            }
+        }
+    }
+}
+
+/// A second hand comes 300 output frames after the release, or in the middle of the second part, and stands still.
+fn a_touch_takes_both_parts_of_a_release_away(play: Play) {
+    let (_, track) = notes(150_000);
+    let speed = 0.5;
+    let hand = speed * ((GOES - COMES) as f64 + (REST - SMOOTH) / 2.0);
+    for after in [300, (GAP + REST / 2.0) as u64] {
+        let script =
+            moved_hand(playing(track.clone(), 40_000), 1, COMES, GOES, speed).press(GOES + 10, Press::Slip(true));
+        let played = play(R, &still_hand(script, 2, GOES + after, 38_000));
+        // The first part comes, and goes along the same curve `after` frames later.
+        let first = (1.0 - speed) * after as f64;
+        // The second part, multiplied by the touch. It has no corner, so the sum over the frames is its surface.
+        let there = |k: u64| soft((k as f64 - GAP) / REST) * (1.0 - soft((k as f64 - after as f64) / F as f64));
+        let second = speed * (0..after + F).map(there).sum::<f64>();
+        place_is(&played, 37_000, line(COMES) + hand + F as f64 / 2.0 + first + second);
+        assert!(before(&played, 37_000).speed.abs() < 1e-6, "the track moves under a still hand");
+        // Rule 88: the ghost has never felt this hand. Rule 91: the deck goes back to it.
+        ghost_is(&played, 37_000, after_both(speed, 37_000));
+        place_is(&played, 40_000, after_both(speed, 40_000));
+    }
+}
+
+/// Rule 59: a hand that lets go without having moved, while the glide of an earlier one goes on, counts with 20 ms too.
+fn a_quick_still_hand_lets_go_as_slowly_as_the_one_before(play: Play) {
+    let (_, track) = notes(150_000);
+    let (gap, smooth) = (Wheel::JOG.gap * R as f64 / 1000.0, Wheel::JOG.smooth * R as f64 / 1000.0);
+    let speed = 0.5;
+    let mut script = playing(track, 40_000).on_wheel(Wheel::JOG);
+    for n in (COMES..GOES).step_by(40) {
+        script = script.hand(n, 1, speed * (n - COMES) as f64 / f64::from(R));
+    }
+    script = script.release(GOES, 1, speed * (GOES - COMES) as f64 / f64::from(R));
+    // The second hand comes 100 output frames after the release, and stays for 200.
+    let played = play(R, &script.hand(GOES + 100, 2, 0.0).release(GOES + 300, 2, 0.0));
+    let hand = speed * ((GOES - COMES) as f64 + (REST - smooth) / 2.0);
+    let first = (1.0 - speed) * 100.0;
+    let there = |k: u64| soft((k as f64 - gap) / REST) * (1.0 - soft((k as f64 - 100.0) / F as f64));
+    let second = speed * (0..100 + F).map(there).sum::<f64>();
+    // `gap` after its release, the glide of the first hand is 300 of its 960 frames old.
+    let part = speed * (1.0 - soft(300.0 / REST));
+    let since = 40_000.0 - (GOES + 300) as f64;
+    let back = (1.0 - part) * (since - F as f64 / 2.0) + part * (since - gap - REST / 2.0);
+    place_is(&played, 40_000, line(COMES) + hand + F as f64 / 2.0 + first + second + back);
+}
+
+/// Rule 65: the last move counts, in the straight line of rule 41, and it begins when both parts are there. It is the same
+/// for the deck and for a ghost that begins in the second part.
+fn a_move_of_the_tempo_waits_for_both_parts(play: Play) {
+    let (_, track) = notes(150_000);
+    let from = GOES + BOTH;
+    for speed in [0.5, 2.0] {
+        let script = moved_hand(playing(track.clone(), 40_000), 1, COMES, GOES, speed)
+            .press(GOES + 900, Press::Tempo(0.16))
+            .press(GOES + 1_000, Press::Tempo(0.08));
+        let wanted = after_both(speed, from) + 1.04 * F as f64 + 1.08 * (40_000 - from - F) as f64;
+        let played = play(R, &script);
+        place_is(&played, from, after_both(speed, from));
+        place_is(&played, 40_000, wanted);
+        let paused = script.press(GOES + 1_100, Press::Slip(true)).press(GOES + 1_200, Press::Play);
+        ghost_is(&play(R, &paused), 40_000, wanted);
+    }
+}
+
+/// Rule 91: with a ghost, only the old sound keeps the speed of the hand.
+fn a_hand_that_still_moves_returns_at_full_speed(play: Play) {
+    let (_, track) = notes(150_000);
+    for speed in [0.5, 1.0, 2.5, -0.5] {
+        let played = play(R, &moved_hand(slipping(track.clone(), 40_000), 1, COMES, GOES, speed));
+        for n in [GOES + 1, GOES + 300, GOES + BOTH, 40_000] {
+            place_is(&played, n, line(n));
+            let status = before(&played, n);
+            assert!(!status.hand && (status.speed - 1.0).abs() < 1e-9, "just before output frame {n}: {status:?}");
+        }
+    }
+}
+
 /// The tests above catch the mistakes that they are about.
 #[test]
 fn the_new_rules_catch_their_mistakes() {
@@ -1066,7 +1207,15 @@ fn the_new_rules_catch_their_mistakes() {
     let stops: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::StopsInTheLastFrame)).play(script);
     let no_nudge: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::FallsWithoutNudge)).play(script);
     let blends: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::BlendsAtTheStart)).play(script);
-    let cases: [(fn(Play), Play); 11] = [
+    let one_part: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::ReturnsInOnePart)).play(script);
+    let early: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::SecondPartTooEarly)).play(script);
+    let forwards: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::OnlyForwards)).play(script);
+    let more: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::MoreThanAll)).play(script);
+    let under_hand: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::TouchForgetsSecondPart)).play(script);
+    let ghost_forgets: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::GhostForgetsSecondPart)).play(script);
+    let tempo_early: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::TempoAfterFirstPart)).play(script);
+    let slow_return: Play = |rate, script| SlipDeck::new(rate, Some(Mistake::SlipReturnsInTwoParts)).play(script);
+    let cases: [(fn(Play), Play); 19] = [
         (a_slip_loop_can_start_between_two_beats, ends_on_beat),
         (a_slip_loop_between_two_beats_follows_live_drums, ends_on_beat),
         (loop_out_near_the_end_takes_fewer_beats, cuts),
@@ -1078,6 +1227,14 @@ fn the_new_rules_catch_their_mistakes() {
         (after_double_the_hand_returns_to_the_part_that_was_playing, from_ghost),
         (after_double_play_returns_to_the_part_that_was_playing, from_ghost),
         (the_ghost_jumps_by_its_own_beats, like_deck),
+        (the_speed_comes_back_in_two_parts, one_part),
+        (the_speed_comes_back_in_two_parts, early),
+        (the_speed_comes_back_in_two_parts, forwards),
+        (the_speed_comes_back_in_two_parts, more),
+        (a_touch_takes_both_parts_of_a_release_away, under_hand),
+        (the_ghost_takes_both_parts_of_a_release_along, ghost_forgets),
+        (a_move_of_the_tempo_waits_for_both_parts, tempo_early),
+        (a_hand_that_still_moves_returns_at_full_speed, slow_return),
     ];
     for (i, (test, wrong)) in cases.into_iter().enumerate() {
         assert!(std::panic::catch_unwind(|| test(wrong)).is_err(), "nobody notices the mistake of case {i}");

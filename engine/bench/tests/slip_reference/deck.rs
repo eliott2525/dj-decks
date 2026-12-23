@@ -68,10 +68,26 @@ pub enum Mistake {
     FallsWithoutNudge,
     /// Exit at the very frame of Play blends, and doesn't simply start at the ghost (rule 72).
     BlendsAtTheStart,
+    /// After a hand that still moves, the whole own speed comes back in the time of a still one (rule 59).
+    ReturnsInOnePart,
+    /// The second part comes back from the release on, and not `gap` later (rule 59).
+    SecondPartTooEarly,
+    /// Only a hand that goes forwards has a second part (rule 59).
+    OnlyForwards,
+    /// The second part can be more than the whole own speed (rule 59).
+    MoreThanAll,
+    /// A touch leaves the second part alone, so it comes under the hand (rule 59).
+    TouchForgetsSecondPart,
+    /// The ghost begins without the second part of the release that is going on (rule 88).
+    GhostForgetsSecondPart,
+    /// A move of the tempo waits for the first part only (rule 65).
+    TempoAfterFirstPart,
+    /// The return after a hand that still moves has two parts too (rule 91).
+    SlipReturnsInTwoParts,
 }
 
 impl Mistake {
-    pub const ALL: [Mistake; 24] = [
+    pub const ALL: [Mistake; 32] = [
         Mistake::KeepsSpeed,
         Mistake::NewGhost,
         Mistake::SlowReturn,
@@ -96,6 +112,14 @@ impl Mistake {
         Mistake::StopsInTheLastFrame,
         Mistake::FallsWithoutNudge,
         Mistake::BlendsAtTheStart,
+        Mistake::ReturnsInOnePart,
+        Mistake::SecondPartTooEarly,
+        Mistake::OnlyForwards,
+        Mistake::MoreThanAll,
+        Mistake::TouchForgetsSecondPart,
+        Mistake::GhostForgetsSecondPart,
+        Mistake::TempoAfterFirstPart,
+        Mistake::SlipReturnsInTwoParts,
     ];
 
     /// The mistakes that change only the sound, and no status.
@@ -145,10 +169,17 @@ pub enum Reached {
     OutWithoutRoom,
     HalvedOffTheBeat,
     CueOnTheEndOfTheLoop,
+    /// The next six are about the two parts of a release, after a hand that still moves (rule 59).
+    ReleaseOfSlowHand,
+    ReleaseOfFastHand,
+    ReleaseBackwards,
+    TouchInSecondPart,
+    ActionInSecondPart,
+    TempoInSecondPart,
 }
 
 impl Reached {
-    pub const ALL: [Reached; 39] = [
+    pub const ALL: [Reached; 45] = [
         Reached::LoopFirst,
         Reached::HandFirst,
         Reached::PauseFirst,
@@ -188,6 +219,12 @@ impl Reached {
         Reached::OutWithoutRoom,
         Reached::HalvedOffTheBeat,
         Reached::CueOnTheEndOfTheLoop,
+        Reached::ReleaseOfSlowHand,
+        Reached::ReleaseOfFastHand,
+        Reached::ReleaseBackwards,
+        Reached::TouchInSecondPart,
+        Reached::ActionInSecondPart,
+        Reached::TempoInSecondPart,
     ];
 }
 
@@ -238,6 +275,60 @@ impl Change {
     }
 }
 
+/// The part of the deck's own speed that comes back while the hand's speed goes (rule 59): `change` along `core::soft`, from
+/// `at` on for `over` frames, both with their fraction.
+#[derive(Debug, Clone, Copy)]
+struct Second {
+    at: f64,
+    change: f64,
+    over: f64,
+    /// Another touch came at this frame, and takes this many to multiply it down to 0.
+    touched: Option<(u64, u64)>,
+}
+
+impl Second {
+    fn speed_at(&self, time: f64) -> f64 {
+        let since = time - self.at;
+        let there = match since {
+            _ if since < 0.0 => 0.0,
+            _ if since >= self.over => 1.0,
+            _ => soft(since / self.over),
+        };
+        let left =
+            self.touched.map_or(1.0, |(at, over)| 1.0 - soft(((time - at as f64) / over as f64).clamp(0.0, 1.0)));
+        self.change * there * left
+    }
+
+    fn speed(&self, n: u64) -> f64 {
+        self.speed_at(n as f64)
+    }
+
+    /// The surface under the speed. Between two corners it is a curve of at most the tenth degree, and six points give that
+    /// exactly (Gauss and Legendre).
+    fn gone(&self, n: u64) -> f64 {
+        const POINTS: [(f64, f64); 3] = [
+            (0.238_619_186_083_196_9, 0.467_913_934_572_691),
+            (0.661_209_386_466_264_5, 0.360_761_573_048_138_6),
+            (0.932_469_514_203_152, 0.171_324_492_379_170_35),
+        ];
+        let now = n as f64;
+        let touch = self.touched.map_or([now; 2], |(at, over)| [at as f64, (at + over) as f64]);
+        let mut corners =
+            [self.at, self.at + self.over, touch[0], touch[1], now].map(|time| time.max(self.at).min(now));
+        corners.sort_unstable_by(f64::total_cmp);
+        let piece = |two: &[f64]| {
+            let (middle, half) = ((two[0] + two[1]) / 2.0, (two[1] - two[0]) / 2.0);
+            let both = |away: f64| self.speed_at(middle - away * half) + self.speed_at(middle + away * half);
+            half * POINTS.iter().map(|(away, share)| share * both(*away)).sum::<f64>()
+        };
+        if now <= self.at { 0.0 } else { corners.windows(2).filter(|two| two[0] < two[1]).map(piece).sum() }
+    }
+
+    fn is_over(&self, n: u64) -> bool {
+        self.touched.map_or(n as f64 >= self.at + self.over, |(at, over)| n >= at + over)
+    }
+}
+
 /// A hand on the wheel, or a movement that the track still follows after the release.
 #[derive(Debug, Clone)]
 struct Held {
@@ -252,6 +343,8 @@ pub struct Runner {
     pub place: f64,
     ramp: Ramp,
     changes: Vec<Change>,
+    /// What comes back later, after a hand that still moved (rule 59).
+    seconds: Vec<Second>,
     /// The speed that it goes to by itself.
     goal: f64,
     hand: Option<Held>,
@@ -267,7 +360,18 @@ pub struct Runner {
 impl Runner {
     fn still(place: f64) -> Runner {
         let ramp = Ramp::steady(0.0);
-        Runner { place, ramp, changes: Vec::new(), goal: 0.0, hand: None, full: 0, lap: 0, rest: 0.0, nudge: 0.0 }
+        Runner {
+            place,
+            ramp,
+            changes: Vec::new(),
+            seconds: Vec::new(),
+            goal: 0.0,
+            hand: None,
+            full: 0,
+            lap: 0,
+            rest: 0.0,
+            nudge: 0.0,
+        }
     }
 
     /// Rule 4: it is at `from` when the start is over.
@@ -279,6 +383,7 @@ impl Runner {
     /// The speed at output frame `n`. 1 is normal speed.
     fn speed(&self, n: u64, rate: u32) -> f64 {
         let own = self.ramp.speed(n) + self.changes.iter().map(|change| change.speed(n)).sum::<f64>();
+        let own = own + self.seconds.iter().map(|second| second.speed(n)).sum::<f64>();
         own + self.nudge + self.hand.as_ref().map_or(0.0, |hand| hand.path.speed(n) * f64::from(rate))
     }
 
@@ -287,9 +392,10 @@ impl Runner {
         // A speed that goes in a straight line has its average in the middle.
         let line = (self.ramp.speed(n) + self.ramp.speed(n + 1)) / 2.0;
         let changes: f64 = self.changes.iter().map(|change| change.gone(n + 1) - change.gone(n)).sum();
+        let seconds: f64 = self.seconds.iter().map(|second| second.gone(n + 1) - second.gone(n)).sum();
         // Rules 57 and 58.
         let hand = self.hand.as_ref().map_or(0.0, |hand| hand.path.heard(n + 1) - hand.path.heard(n));
-        line + changes + self.nudge + hand * f64::from(rate)
+        line + changes + seconds + self.nudge + hand * f64::from(rate)
     }
 
     /// Rule 59: its own speed goes to `goal` along the curve. What hasn't finished goes on.
@@ -306,17 +412,57 @@ impl Runner {
         }
     }
 
-    /// Changes that are all over become a steady speed.
+    /// Whether no touch and no release goes on.
+    fn is_steady(&self) -> bool {
+        self.changes.is_empty() && self.seconds.is_empty()
+    }
+
+    /// Rule 59: the hand lets go at `now`. Gives the speed that it still has at `now + gap`, backwards below 0, and from when
+    /// on and for how long that speed goes.
+    fn hand_that_goes(&self, now: u64, rate: u32) -> (f64, f64, f64) {
+        self.hand.as_ref().map_or((0.0, now as f64, 0.0), |held| {
+            let (speed, over) = held.path.speed_let_go(now);
+            (speed * f64::from(rate), now as f64 + held.path.gap, over)
+        })
+    }
+
+    /// Rule 59: the deck's own speed comes back to `goal` in two parts. `part` of it comes while the hand's speed goes: from
+    /// `at` on, for `slow` frames.
+    fn come_back(&mut self, goal: f64, now: u64, over: u64, part: f64, (at, slow): (f64, f64)) {
+        self.change_to((1.0 - part) * goal, now, over);
+        self.goal = goal;
+        if part > 0.0 {
+            self.seconds.push(Second { at, change: part * goal, over: slow, touched: None });
+        }
+    }
+
+    /// Whether a second part is there, or still comes.
+    fn has_second(&self) -> bool {
+        self.seconds.iter().any(|second| second.touched.is_none())
+    }
+
+    /// Rule 59: a touch multiplies down what is there of a second part, and what still comes of it. One that an earlier touch
+    /// already takes away goes on as it was.
+    fn touch_seconds(&mut self, now: u64, over: u64) {
+        for second in self.seconds.iter_mut().filter(|second| second.touched.is_none()) {
+            second.touched = Some((now, over));
+        }
+    }
+
+    /// When every touch and both parts of every release are over, the speed is steady (rule 59).
     fn tidy(&mut self, now: u64) {
-        if self.changes.iter().all(|change| now >= change.at + change.over) && !self.changes.is_empty() {
+        let over = self.changes.iter().all(|change| now >= change.at + change.over)
+            && self.seconds.iter().all(|second| second.is_over(now));
+        if over && !self.is_steady() {
             self.changes.clear();
+            self.seconds.clear();
             self.ramp = Ramp::steady(self.goal);
         }
     }
 
     /// Rules 42 and 65: whether a move of the tempo counts now.
     fn is_free(&self, now: u64) -> bool {
-        now >= self.full && self.changes.is_empty() && self.hand.as_ref().is_none_or(|hand| hand.released)
+        now >= self.full && self.is_steady() && self.hand.as_ref().is_none_or(|hand| hand.released)
     }
 
     /// Rule 85.
@@ -328,7 +474,8 @@ impl Runner {
     /// `most`. The edge of the wheel counts as if it went on at the speed `edge`.
     fn frames_to(&self, end: f64, edge: f64, now: u64, rate: u32, step: f64, most: u64) -> Option<u64> {
         let ramp = &self.ramp;
-        let changes = self.changes.iter().map(|change| change.change.abs()).sum::<f64>();
+        let changes = self.changes.iter().map(|change| change.change.abs()).sum::<f64>()
+            + self.seconds.iter().map(|second| second.change.abs()).sum::<f64>();
         let fastest = ramp.from.max(ramp.to) + changes + edge.abs();
         let mut place = self.place;
         if place + (most + 1) as f64 * fastest * step < end - 1.0 {
@@ -749,6 +896,12 @@ impl SlipDeck {
             }
             // Rule 88. What the deck was about to do goes on in the ghost.
             self.ghost = Some(self.deck.clone());
+            if self.deck.has_second() {
+                self.note(Reached::ActionInSecondPart);
+            }
+            if let Some(ghost) = self.ghost.as_mut().filter(|_| self.mistake == Some(Mistake::GhostForgetsSecondPart)) {
+                ghost.seconds.clear();
+            }
         } else if self.ghost.is_some() && self.has(Mistake::NewGhost) {
             self.ghost = Some(Runner { hand: None, ..self.deck.clone() });
         }
@@ -801,7 +954,17 @@ impl SlipDeck {
             let to = runner.goal;
             (runner.ramp, runner.goal) = (Ramp::steady(0.0), 0.0);
             runner.changes.clear();
+            runner.seconds.clear();
             runner.change_to(to, self.frame, self.ms(RELEASE_MS));
+        }
+        if let Some(left) = left.as_ref().filter(|_| self.has(Mistake::SlipReturnsInTwoParts) && runner.is_steady()) {
+            let (speed, at, slow) = left.hand_that_goes(self.frame, self.rate);
+            let goal = runner.goal;
+            let part = (speed.abs() / goal).min(1.0);
+            runner.ramp = Ramp::steady((1.0 - part) * goal);
+            if part > 0.0 {
+                runner.seconds.push(Second { at, change: part * goal, over: slow, touched: None });
+            }
         }
         (self.led, self.late_lap) = (false, false);
         // Rule 72: at the frame of a start, the new place is simply the starting point.
@@ -846,6 +1009,7 @@ impl SlipDeck {
             change = if now > self.touched_at { loud - volume(now - 1) } else { 0.0 };
             deck.ramp = Ramp::steady(deck.speed(now, self.rate));
             deck.changes.clear();
+            deck.seconds.clear();
             deck.hand = None;
         }
         if self.plays() && deck.takes_nudges(now) && !self.has(Mistake::FallsWithoutNudge) {
@@ -972,6 +1136,13 @@ impl SlipDeck {
         }
     }
 
+    /// The last digit decides to which frame such a place goes (rule 10).
+    fn doubt_between_frames(&mut self, place: f64) {
+        if ((place - place.floor()) - 0.5).abs() < SAME {
+            self.doubt("a place exactly between two track frames");
+        }
+    }
+
     /// The place that was heard at output frame `heard` (rules 10 and 27).
     fn heard_place(&mut self, heard: u64) -> f64 {
         if !self.plays() && self.deck.hand.is_none() {
@@ -984,12 +1155,12 @@ impl SlipDeck {
             }
             // Rule 73: a jump counts from its own `heard` on.
             let jumps = self.jumps.iter().filter(|(since, _)| heard >= *since);
-            return self.from + jumps.map(|(_, distance)| distance).sum::<f64>();
+            let place = self.from + jumps.map(|(_, distance)| distance).sum::<f64>();
+            self.doubt_between_frames(place);
+            return place;
         }
         let place = if heard < self.frame { self.places[heard as usize] } else { self.deck.place };
-        if ((place - place.floor()) - 0.5).abs() < SAME {
-            self.doubt("a place exactly between two track frames");
-        }
+        self.doubt_between_frames(place);
         if self.frame < self.loose_until || self.open.get(heard as usize).is_some_and(|open| open.0) {
             self.doubt("what was heard while the lap was open");
         }
@@ -1065,6 +1236,9 @@ impl SlipDeck {
     fn speed_moves(&mut self) {
         let (now, wanted) = (self.frame, self.wanted());
         self.note_ghost(Reached::TempoWithGhost);
+        if self.deck.has_second() {
+            self.note(Reached::TempoInSecondPart);
+        }
         let again = |runner: &Runner| {
             let ramp = &runner.ramp;
             runner.goal == wanted && ramp.from != ramp.to && now < ramp.at + ramp.over
@@ -1722,7 +1896,14 @@ impl SlipDeck {
         self.ended = None;
         self.full = self.full.min(now);
         self.deck.full = self.deck.full.min(now);
-        self.deck.change_to(0.0, now, self.ms(TOUCH_MS));
+        let over = self.ms(TOUCH_MS);
+        if self.deck.has_second() {
+            self.note(Reached::TouchInSecondPart);
+        }
+        if !self.has(Mistake::TouchForgetsSecondPart) {
+            self.deck.touch_seconds(now, over);
+        }
+        self.deck.change_to(0.0, now, over);
     }
 
     fn let_go(&mut self) {
@@ -1752,7 +1933,7 @@ impl SlipDeck {
             return;
         }
         let goal = if self.plays() { self.wanted() } else { 0.0 };
-        self.deck.change_to(goal, now, self.ms(RELEASE_MS));
+        self.release_to(goal);
         if self.ghost.is_some() {
             // Rule 91. The loop stays on here too, because Play returns into it.
             self.note(Reached::ReleaseWhilePaused);
@@ -1777,13 +1958,34 @@ impl SlipDeck {
         }
     }
 
+    /// Rule 59: the deck's own speed comes back, to `goal`. A paused deck has none.
+    fn release_to(&mut self, goal: f64) {
+        let now = self.frame;
+        let (speed, at, slow) = self.deck.hand_that_goes(now, self.rate);
+        let mut part = if goal > 0.0 { speed.abs() / goal } else { 0.0 };
+        if goal > 0.0 && part > TINY {
+            self.note(if part < 1.0 { Reached::ReleaseOfSlowHand } else { Reached::ReleaseOfFastHand });
+            if speed < 0.0 {
+                self.note(Reached::ReleaseBackwards);
+            }
+        }
+        if !self.has(Mistake::MoreThanAll) {
+            part = part.min(1.0);
+        }
+        if self.has(Mistake::ReturnsInOnePart) || speed < 0.0 && self.has(Mistake::OnlyForwards) {
+            part = 0.0;
+        }
+        let at = if self.has(Mistake::SecondPartTooEarly) { now as f64 } else { at };
+        self.deck.come_back(goal, now, self.ms(RELEASE_MS), part, (at, slow));
+    }
+
     /// What happens by itself, before output frame `frame`.
     fn settle(&mut self) {
         let now = self.frame;
         self.deck.tidy(now);
         let rests = |runner: &Runner| {
             let hand = runner.hand.as_ref();
-            hand.is_some_and(|hand| hand.released && hand.path.rests(now)) && runner.changes.is_empty()
+            hand.is_some_and(|hand| hand.released && hand.path.rests(now)) && runner.is_steady()
         };
         if rests(&self.deck) {
             self.keep_report();
@@ -1869,7 +2071,14 @@ impl SlipDeck {
     /// Rules 41, 42, 65 and 88: a move of the tempo or the bend counts for each runner as soon as it can.
     fn follow_tempo(&mut self) {
         let (now, wanted, over) = (self.frame, self.wanted(), self.ms(TEMPO_MS));
+        let early = self.has(Mistake::TempoAfterFirstPart);
         let turn = |runner: &mut Runner| {
+            let first_is_over = runner.changes.iter().all(|change| now >= change.at + change.over);
+            if early && !runner.seconds.is_empty() && first_is_over && runner.goal != wanted {
+                let from = runner.ramp.speed(now);
+                runner.ramp = Ramp { at: now, from, to: runner.ramp.to + wanted - runner.goal, over };
+                runner.goal = wanted;
+            }
             if runner.is_free(now) && runner.goal != wanted {
                 runner.ramp = Ramp { at: now, from: runner.ramp.speed(now), to: wanted, over };
                 runner.goal = wanted;
