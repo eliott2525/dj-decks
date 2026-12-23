@@ -42,7 +42,8 @@ The settings for SQLite: version 3.55.0, which has the repair of the WAL fault i
 - **The content decides.** Each copy starts with a turn, which goes up by one each time, and a checksum over all of it. A half-written copy has a wrong checksum, in whatever order the disk wrote its parts.
 - **A small note, `LIBRARY.NR`, says which turn was finished last.** Without it, nobody would see that the newest copy is missing. It never decides which copy is read.
 - **Two flushes for each file.** The first is for the content and the length. The second is for the folder, because FAT32 and exFAT keep the name, the length and the start of a file there.
-- **On a Mac, `File::sync_all` is enough.** We read the source of Rust 1.100.1: it calls `F_FULLFSYNC`, which also empties the memory inside the disk. SQLite only does that with `fullfsync = ON`.
+- **On a Mac, `File::sync_all` is enough.** We read the source of Rust 1.100.1: it calls `F_FULLFSYNC`, which also empties the memory inside the disk. On GitHub's Macs, FAT32 and exFAT images accept that for folders too. SQLite only does that with `fullfsync = ON`.
+- **It works on real FAT32 and exFAT.** The tests of the stick pass on disk images of both, under Linux and under macOS 15.
 - **A full stick is no danger.** We filled FAT32 and exFAT images and went on writing. When there is no room, `publish` and `add` give an error, and everything that was safe before is still there.
 - **Short names in capital letters.** On FAT32 such a name takes one entry in the folder. A longer one takes several, and the power can go between them.
 
@@ -93,7 +94,6 @@ The calculated times are only for reading, and count nothing for each separate r
 ## Not known yet
 
 - How long a real stick takes, and what it does when it is pulled out. A stick that says "saved" too early can lose the newest version. The one before it stays whole.
-- FAT32 and exFAT on a Mac. The tests of the stick pass on both under Linux, on disk images. On macOS they haven't run yet.
 - When a correction is made during play, the list sorted by tempo has to be made again. The interface has no step for that yet. Making everything again takes 0.12 s.
 
 ## Do it again

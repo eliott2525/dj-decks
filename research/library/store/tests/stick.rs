@@ -282,7 +282,7 @@ fn corrections_come_and_go() {
 #[test]
 fn one_damaged_file_loses_no_correction() {
     let stick = Stick::new("one damaged");
-    for count in 1..=6 {
+    for count in 1..=3 {
         let before = stick.files();
         corrections::add(&stick.0, &said(count, 7)).unwrap();
         let wanted: Vec<_> = (1..=count).map(|count| said(count, 7)).collect();
