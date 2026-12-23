@@ -35,4 +35,4 @@ details { border-bottom: 1px solid var(--panel-line); max-width: 72ch; }
 summary { padding: 12px 0; font-weight: 700; cursor: pointer; }
 details ul { margin: 0 0 14px; padding-left: 1.2em; }
 summary:focus-visible, details a:focus-visible { outline: 3px solid var(--loop); outline-offset: 2px; }
-@media (max-width: 760px) { main { padding-top: 32px; } .direction { grid-template-columns: 1fr; gap: 20px; } table { min-width: 620px; } .moment legend { float: none; width: 100%; } }
+@media (max-width: 760px) { main { padding-top: 32px; } .direction { grid-template-columns: 1fr; gap: 20px; } table, tbody, tr, tbody th, td { display: block; width: auto; } thead { display: none; } tbody tr { padding: 14px 0; border-bottom: 1px solid var(--panel-line); } tbody th, td { padding: 2px 0; border: 0; } tbody th { color: inherit; font-weight: 700; } td::before { content: attr(data-n) ": "; color: var(--panel-quiet); } .moment legend { float: none; width: 100%; } }

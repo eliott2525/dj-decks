@@ -135,7 +135,7 @@ function mount(screen, { player }) {
     } else if (grid === 'checking') say('Still checking the first beat.', 2500)
     else if (grid === 'sure') say('First beat looks right.\nWrong? Hold this button on the right beat.')
     // A sentence that has only just appeared can't be the reason for this press.
-    else if (on && (s.known || at - s.asksFrom > 500)) put1(() => player.moveBars(on - 1))
+    else if (on && (s.known || at - s.asksFrom > 250)) put1(() => player.moveBars(on - 1))
     else if (!on) put1(() => player.putBars(s.bar.n, true))
   }
   function ask(v) {

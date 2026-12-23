@@ -7,12 +7,12 @@
 <link rel="stylesheet" href="index.css">
 <main>
   <h1>Three screens for one player</h1>
-  <p class="lead">Three different ways to find a track and get back to the waveform. You can play all three here. Nothing is decided: they prepare chapter 4.</p>
+  <p class="lead">Three different ways to find a track and get back to the waveform. Open them on a computer and play. Nothing is decided yet. At the end I ask you <a href="#questions">four questions</a>.</p>
 
   <fieldset class="moment">
     <legend>Show</legend>
     <label><input type="radio" name="moment" value="mix" checked> Mixing</label>
-    <label><input type="radio" name="moment" value="find"> Searching “Late Light”, with a loop on</label>
+    <label><input type="radio" name="moment" value="find"> Searching “Late Light” in a loop</label>
     <label><input type="radio" name="moment" value="doubt"> A track with a wrong first beat</label>
   </fieldset>
 
@@ -25,7 +25,7 @@
     <div>
       <h2>Strip</h2>
       <p>The waveform never leaves the screen. When you search, it gets lower and the list opens under it. The knob picks letters, and only letters that lead to a track are offered. One button makes the waveform big again.</p>
-      <p class="needs">Needs one knob that you can also push, and two buttons: Find and Waveform. No touch.</p>
+      <p class="needs">Needs one knob that you can also push, two buttons (Find and Waveform), and the loop buttons: in, out, half, double and 4 beats. No touch.</p>
       <a class="open" href="strip/">Open Strip</a>
     </div>
   </section>
@@ -39,7 +39,7 @@
     <div>
       <h2>Hold</h2>
       <p>The list is there only while you hold the Find button. Let go, and the waveform is back. While you hold it, the big wheel scrolls: the top goes track by track, the edge goes letter by letter.</p>
-      <p class="needs">Needs the wheel, one knob that you can also push, and two buttons: Find and First beat. No touch.</p>
+      <p class="needs">Needs the wheel, one knob that you can also push, two buttons (Find and First beat), and two loop buttons: in and out. No touch.</p>
       <a class="open" href="hold/">Open Hold</a>
     </div>
   </section>
@@ -52,15 +52,15 @@
     </a>
     <div>
       <h2>Column</h2>
-      <p>The waveform runs from top to bottom and never moves or changes size. You touch everything else: the list, a keyboard, the loop sizes. There is nothing to come back from.</p>
-      <p class="needs">Needs a touch screen. Play, Cue and the loop buttons stay real.</p>
+      <p>The waveform runs from top to bottom and always keeps its place and its size. You touch everything else: the list, a keyboard, the loop sizes.</p>
+      <p class="needs">Needs a touch screen, and two loop buttons: in and out. The page also has a knob, half and double, but you can do without them.</p>
       <a class="open" href="column/">Open Column</a>
     </div>
   </section>
 
   <section>
     <h2>Try the same four things in each</h2>
-    <p>Open them on a computer, with the sound on. The controls are under the screen, and each one shows its key. A line at the top tells you what to press.</p>
+    <p>Turn the sound on. The controls are under the screen, and each one shows its key. A line at the top tells you what to press.</p>
     <ol class="tasks">
       <li><b>Find a track.</b> While Tide 1 plays, look for “Late Light”. Go back to the waveform without loading it.</li>
       <li><b>Make a loop.</b> Set it with Loop in and Loop out. Make it half as long, then double, then leave it.</li>
@@ -72,30 +72,30 @@
 
   <section>
     <h2>How they compare</h2>
-    <!-- counts -->
     <div class="wide"><table>
-      <thead><tr><th></th><th>Strip</th><th>Hold</th><th>Column</th></tr></thead>
+      <thead><tr><td></td><th>Strip</th><th>Hold</th><th>Column</th></tr></thead>
       <tbody>
-        <tr><th>Find “Late Light” and go back</th><td>11 actions</td><td>4 to 30</td><td>7 actions</td></tr>
-        <tr><th>Go back to the waveform</th><td>Press Waveform</td><td>Let go of Find</td><td>It never left. One tap closes the list</td></tr>
-        <tr><th>Loop of 4 beats, then 2, 1, 2, leave</th><td>6 actions</td><td>6 actions</td><td>6 actions</td></tr>
-        <tr><th>Repair a wrong first beat</th><td>2 actions</td><td>1 action</td><td>3 actions</td></tr>
-        <tr><th>Best at</th><td>Searching without touch, with a wide waveform in view</td><td>Coming back, and the fewest controls</td><td>Typing a name, choosing a loop, comparing two players</td></tr>
-        <tr><th>Weak at</th><td>Letters are slower to turn to than to touch</td><td>Finding one name among thousands</td><td>You must look at the screen to use it</td></tr>
+        <tr><th>Find “Late Light” and go back</th><td data-n="Strip">9 to 11 actions</td><td data-n="Hold">4 to 30 actions: you must stop the wheel at the right place</td><td data-n="Column">5 to 7 actions</td></tr>
+        <tr><th>Load “The Crooked Station” while a track plays</th><td data-n="Strip">10 to 13 actions</td><td data-n="Hold">5 to 31 actions</td><td data-n="Column">7 actions</td></tr>
+        <tr><th>Go back to the waveform</th><td data-n="Strip">Press the Waveform button</td><td data-n="Hold">Let go of Find</td><td data-n="Column">It never left. One tap closes the list</td></tr>
+        <tr><th>Loop of 4 beats, then 2, 1, 2, leave</th><td data-n="Strip">6 actions</td><td data-n="Hold">6 actions</td><td data-n="Column">6 actions</td></tr>
+        <tr><th>Repair a wrong first beat</th><td data-n="Strip">2 actions</td><td data-n="Hold">1 action</td><td data-n="Column">3 actions</td></tr>
+        <tr><th>Best at</th><td data-n="Strip">Searching without touch, with a wide waveform in view</td><td data-n="Hold">Coming back, and the fewest controls</td><td data-n="Column">Typing a name, choosing a loop, comparing two players</td></tr>
+        <tr><th>Weak at</th><td data-n="Strip">Turning to a letter is slower than touching it</td><td data-n="Hold">Finding one name among thousands</td><td data-n="Column">You must look where you touch, and a wrong tap is easy</td></tr>
       </tbody>
     </table></div>
-    <p class="needs">An action is one press, one tap or one turn. The numbers come from AI testers who had not built the screens. They used a mouse and keys, so they say nothing about real hands.</p>
+    <p class="needs">An action is one press, one tap or one turn. The numbers come from three AI testers who hadn’t built the screens. They worked with a mouse and keys, so real hands will need another number. After their reports I repaired what they found, so a few numbers may be better now.</p>
   </section>
 
   <section>
     <h2>What I recommend</h2>
     <p><b>Take the waveform of Strip and the letters of Column.</b> The waveform stays wide and always visible. Find opens the list under it. You touch the letters when a hand is free, and the knob does the same without touch. One button brings the big waveform back.</p>
-    <p>This needs a touch screen, and that costs nothing extra: every panel we found with the right size is one. But no job would depend on touch.</p>
+    <p>This needs a touch screen. That costs nothing extra, because every panel we found is one. And everything would also work without touch.</p>
     <p>From Hold I would keep two things: one press repairs a wrong first beat, and the knob makes and leaves a loop when no list is open.</p>
   </section>
 
-  <section>
-    <h2>What I would like to know from you</h2>
+  <section id="questions">
+    <h2>Four questions for you</h2>
     <ol class="tasks">
       <li><b>Would you touch the screen while you mix?</b> Or must everything work with real controls?</li>
       <li><b>Waveform lying down or upright?</b> Compare Strip and Column with 2 players. Upright, the red lines of both players lie at the same height, so you see at once who is late. Lying down is what you know from the CDJ.</li>
@@ -138,6 +138,7 @@
         <li>The new tracks and the crates now show first what goes with the music of now.</li>
         <li>In Column the keyboard disappeared in the middle of a word. Now it stays until you move the list.</li>
         <li>In Hold, a second press spoiled a good repair. Now it undoes it.</li>
+        <li>In Strip, a hold that was too short opened the list, and the next hold replaced the track. Now the screen says “Too short”.</li>
       </ul>
     </details>
   </section>

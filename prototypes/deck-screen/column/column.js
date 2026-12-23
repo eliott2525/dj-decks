@@ -40,8 +40,8 @@ function mount(screen, { player }) {
   const loopWord = T('word'), loopSize = T('size'), loopNote = T('note'), leave = pad('leave', 'leave', T('', 'Leave'))
   const sizes = SIZES.map((n) => { const e = pad('loop', 'size', T('n', beatsText(n)), T('says')); e.dataset.arg = n; return e })
   const why = T('why'), offerWords = T('what'), offer = pad('offer', 'offer', offerWords, why)
-  const undo = pad('undo', 'undo', T('', 'Undo'))
-  const fix = $('fix', offer, pad('earlier', 'move', T('arrow', '↓'), T('', '1 beat earlier')), pad('later', 'move', T('arrow', '↑'), T('', '1 beat later')), pad('here', 'here', T('', 'This is beat 1')), undo, pad('keep', 'keep', T('', 'Keep')))
+  const undo = pad('undo', 'undo', T('', 'Undo')), keep = pad('keep', 'keep', T('', 'Keep'))
+  const fix = $('fix', offer, pad('earlier', 'move', T('arrow', '↓'), T('', '1 beat earlier')), pad('later', 'move', T('arrow', '↑'), T('', '1 beat later')), pad('here', 'here', T('', 'This is beat 1')), undo, keep)
   const loop = $('loop', $('state', $('reading', loopWord, loopSize, loopNote), leave, $('lap', el('i'))), $('sizes', sizes), fix)
   const deck = $('deck', $('facts', beats, $('fact', bpm, tempo), $('fact', key, lock)), loop)
 
@@ -66,7 +66,7 @@ function mount(screen, { player }) {
   const tape = new Tape(tapeCanvas, { vertical: true, seconds: 6, head: .27, flag: 5.4 }), whole = new Whole(wholeCanvas, { vertical: true }), rows = new Rows(rowsBox)
 
   // `pos` is the row at the top of the list, with a fraction. `at` is the chosen one.
-  const s = { open: false, face: 'letters', list: 'all', text: '', ids: [], at: 0, pos: 0, places: {}, stops: [], next: new Map(), begin: new Map(), glide: null, drag: null, hold: null, hint: 0, runs: 0, fix: null, shown: '' }
+  const s = { open: false, face: 'letters', list: 'all', text: '', ids: [], at: 0, pos: 0, places: {}, stops: [], next: new Map(), begin: new Map(), glide: null, drag: null, hold: null, hint: 0, armed: 0, runs: 0, fix: null, shown: '' }
   const size = { row: 1, n: 1, few: 1, mm: 4 }
 
   /** Rows have one height, whether the keyboard covers some of them or not. One more than fits is made, for the fraction. */
@@ -121,7 +121,7 @@ function mount(screen, { player }) {
     for (const e of keyboard.querySelectorAll('.delete')) e.toggleAttribute('data-dead', !s.text)
     keyboard.querySelector('.space').toggleAttribute('data-dead', !s.text || s.text.endsWith(' ') || s.ids.length < 2)
     root.classList.toggle('typing', s.text !== '')
-    put(typed, s.text ? s.text.toUpperCase().replace(/ $/, '_') : 'Type a name'); put(count, `${s.ids.fits ? `${s.ids.fits} fit, ` : ''}${many(s.ids.length, 'track')}${s.face && s.ids.length > size.few && s.ids.length <= size.n ? `, ${size.few} shown` : ''}`)
+    put(typed, s.text ? s.text.toUpperCase().replace(/ $/, '_') : 'Type a name'); put(count, s.face && s.ids.length > size.few && s.ids.length <= size.n ? `${size.few} of ${s.ids.length}` : `${s.ids.fits ? `${s.ids.fits} fit, ` : ''}${many(s.ids.length, 'track')}`)
     nothing.classList.toggle('on', !s.ids.length)
     if (!s.ids.length) put(nothing, s.list === 'all' ? 'No track with this name.' : `No track here. ${LISTS[s.list].name} is on. Tap it to look in all tracks.`)
     const fit = Math.max(2, Math.floor(rail.clientHeight / size.mm / 5)), each = Math.ceil(s.stops.length / fit), marks = s.stops.filter((_, i) => i % each === 0)
@@ -138,6 +138,8 @@ function mount(screen, { player }) {
   }
   function shut() {
     if (s.open) keepPlace()
+    // The loop pads come where the letters were. A finger that still types must not set a loop, so they wait a moment.
+    if (s.open) s.armed = performance.now() + 400
     s.open = false; s.hold = s.drag = s.glide = s.fix = null; s.hint = 0
     paint()
   }
@@ -214,6 +216,7 @@ function mount(screen, { player }) {
 
   // The pads
 
+  const change = (by) => { s.fix.steps.push({ shift: player.barShift, fixed: player.fixed }); by() }
   const does = {
     corner: (v) => s.open ? shut() : open(s.text && s.ids.length <= size.n ? null : 'letters', v),
     close: () => shut(),
@@ -233,19 +236,19 @@ function mount(screen, { player }) {
       if (v.would) player.press('loopOut')
       if (v.would?.beats !== n) player.press('loopBeats', n)
     },
-    beats: () => { s.fix = s.fix ? null : { shift: player.barShift, fixed: player.fixed } },
-    offer: () => { const on = player.changesFallOn(); if (on) player.moveBars(on === 4 ? -1 : on - 1) },
-    earlier: () => player.moveBars(-1),
-    later: () => player.moveBars(1),
-    here: (v, _, t) => player.barHere(t),
-    // First what was done since the pads are open, then what was kept before.
-    undo: () => { if (player.barShift !== s.fix.shift || player.fixed !== s.fix.fixed) player.putBars(s.fix.shift, s.fix.fixed); else player.putBars(player.analysed, false) },
+    beats: () => { s.fix = s.fix ? null : { steps: [] } },
+    offer: () => { const on = player.changesFallOn(); if (on) change(() => player.moveBars(on === 4 ? -1 : on - 1)) },
+    earlier: () => change(() => player.moveBars(-1)),
+    later: () => change(() => player.moveBars(1)),
+    here: (v, _, t) => change(() => player.barHere(t)),
+    // One step at a time, and then what was kept before.
+    undo: () => { const last = s.fix.steps.pop(); player.putBars(last ? last.shift : player.analysed, last?.fixed ?? false) },
     keep: () => { player.fixed = true; s.fix = null },
   }
   const pressed = new Map()
   root.addEventListener('pointerdown', (e) => {
     const p = e.target.closest('[data-do]')
-    if (!p || p.hasAttribute('data-dead')) return
+    if (!p || p.hasAttribute('data-dead') || p.dataset.do === 'loop' && performance.now() < s.armed) return
     pressed.set(e.pointerId, p); p.classList.add('down')
     does[p.dataset.do](player.view(), p.dataset.arg, e.timeStamp)
   })
@@ -294,7 +297,7 @@ function mount(screen, { player }) {
       }
       if (e.id !== 'knob') return false
       if (e.kind === 'turn') {
-        if (s.fix) { player.moveBars(e.steps); return true }
+        if (s.fix) { change(() => player.moveBars(e.steps)); return true }
         if (!s.open) { open(null, v); return true }
         if (s.hold?.by === 'knob') s.hold = null
         if (s.face) face(null)
@@ -347,6 +350,7 @@ function mount(screen, { player }) {
 
       put(loopWord, v.loop ? 'Loop' : v.would ? 'Out now' : s.fix ? 'Where does a bar begin?' : 'Loop off'); put(loopSize, length); put(loopNote, on ? unit : s.fix ? '' : 'Tap a number of beats')
       put(leave.firstChild, v.loop ? 'Leave' : 'Cancel')
+      root.classList.toggle('arming', t < s.armed)
       if (!s.fix) {
         sizes.forEach((e, i) => {
           const mine = SIZES[i] === beatsOn
@@ -357,6 +361,8 @@ function mount(screen, { player }) {
       }
       const falls = player.changesFallOn(), wrong = falls && falls !== 1, by = falls === 4 ? 1 : falls - 1
       offer.toggleAttribute('data-dead', !wrong); undo.toggleAttribute('data-dead', !player.fixed)
+      // While the lines look wrong, the proposal is the bright one.
+      keep.classList.toggle('doubted', v.grid !== 'sure' && v.grid !== 'set'); put(keep.firstChild, wrong ? 'Keep anyway' : 'Keep')
       put(offerWords, wrong ? `Move the red lines ${by} ${by === 1 ? 'beat' : 'beats'} ${falls === 4 ? 'earlier' : 'later'}` : falls ? 'The red lines are at the right place' : 'Listen for the first beat')
       put(why, wrong ? 'The parts of this track begin there' : falls ? 'The parts of this track begin on them' : 'Tap “This is beat 1” when you hear it')
     },

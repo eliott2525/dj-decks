@@ -32,7 +32,7 @@ function mount(screen, { player }) {
   const root = screen.firstChild, tape = new Tape(tapeCanvas, { seconds: 8 }), whole = new Whole(wholeCanvas), rows = new Rows(rowsBox, { rowMm: 9.6, lead: 2 })
 
   // What is lit: the list, the letters or the views
-  const s = { open: false, lit: 'list', view: 0, text: '', steps: [], at: 0, ids: VIEWS[0].list(), letters: [], letter: 0, places: {}, width: 3, fixing: null, pressed: 0, hinted: false, runs: 0, size: player.loopSize, sizeTill: 0 }
+  const s = { open: false, lit: 'list', view: 0, text: '', steps: [], at: 0, ids: VIEWS[0].list(), letters: [], letter: 0, places: {}, width: 3, fixing: null, pressed: 0, hinted: false, runs: 0, shortTill: 0, size: player.loopSize, sizeTill: 0 }
   const typed = () => s.text !== ''
   const sort = () => typed() ? 'artist' : VIEWS[s.view].sort
 
@@ -78,6 +78,8 @@ function mount(screen, { player }) {
     foot.classList.toggle('alarm', s.hinted && s.lit === 'list')
   }
 
+  /** Does the screen ask for the first beat? Then the knob is for that. */
+  const offers = (v) => v.grid === 'unsure' || v.grid === 'doubtful'
   function load() { player.load(s.ids[s.at]); s.text = ''; s.steps = []; shut() }
 
   return {
@@ -121,6 +123,8 @@ function mount(screen, { player }) {
       const was = s.pressed
       s.pressed = 0
       if (!was) return true
+      // A hold that was too short must not open the list: the next one would load a track.
+      if (!s.open && offers(v)) { s.shortTill = t + 3000; return true }
       if (!s.open) { open('list', v); return true }
       if (s.lit === 'letters') {
         const c = s.letters[s.letter]
@@ -165,7 +169,7 @@ function mount(screen, { player }) {
       put(playing, `${v.with.own ? '' : 'Other player  '}${v.with.bpm.toFixed(1)}  ${v.with.track.key}`)
 
       const on = player.changesFallOn()
-      const words = s.fixing ? '' : v.grid === 'checking' ? 'Checking the first beat' : v.grid === 'unsure' ? 'First beat not sure. Hold the knob to set it.' : v.grid === 'doubtful' ? `First beat looks wrong: this track changes on beat ${on}. Hold the knob to fix it.` : ''
+      const words = s.fixing ? '' : v.grid === 'checking' ? 'Checking the first beat' : !offers(v) ? '' : !s.open && t < s.shortTill ? 'Too short. Keep the knob pressed until the red lines move.' : `${v.grid === 'unsure' ? 'First beat not sure.' : `First beat looks wrong: this track changes on beat ${on}.`}${s.open ? '' : v.grid === 'unsure' ? ' Hold the knob to set it.' : ' Hold the knob to fix it.'}`
       put(warn, words); warn.classList.toggle('on', Boolean(words))
       if (s.fixing) put(fix.querySelector('.moved'), s.fixing.moved ? `${s.fixing.offered && !s.fixing.touched ? 'Proposed: ' : 'Moved '}${s.fixing.moved > 0 ? '+' : '−'}${Math.abs(s.fixing.moved)} ${Math.abs(s.fixing.moved) === 1 ? 'beat' : 'beats'}${on === 1 ? '. The changes of the track now fall on beat 1.' : ''}` : 'Not moved yet.')
       if (s.open) return
