@@ -10,6 +10,7 @@ measured, and what was thrown out)."""
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # A cache would hold the paths of this computer.
 # `-I` keeps Python from loading code out of the folder with the downloads. So we name our own folder here.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 

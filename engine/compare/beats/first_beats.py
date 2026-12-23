@@ -20,6 +20,7 @@ import numpy as np
 import onnxruntime
 import soundfile
 
+sys.dont_write_bytecode = True  # A cache would hold the paths of this computer.
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # `-I` leaves this folder out.
 import fetch  # noqa: E402
 
