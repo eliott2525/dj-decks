@@ -2,12 +2,13 @@
 //! the measuring depends on the computer.
 
 use crate::feeder::Feeder;
+use crate::hash::Hash;
 use crate::os;
 use crate::script::Script;
 use crate::sound::{Signs, Sound, deck, frames_to_nanos};
 use crate::times::{Times, ready_zeros};
-use crate::wav::Writer;
-use deck_core::{Frame, Loaded, SILENCE};
+use crate::wav::{Writer, not_saved};
+use deck_core::{Loaded, SILENCE};
 use deck_live::Nanos;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -39,6 +40,8 @@ pub struct Played {
     pub late: Vec<(Nanos, Nanos)>,
     /// Blocks that were late in at least one run.
     pub late_once: u64,
+    /// The longest time of any block in any run.
+    pub slowest: Nanos,
     pub late_presses: u64,
     pub late_hands: u64,
     pub missing: u64,
@@ -53,6 +56,8 @@ pub struct Played {
     pub same: bool,
     pub deck_bytes: usize,
     pub priority_got: u32,
+    /// Why the sound isn't in its file.
+    pub not_saved: Option<String>,
 }
 
 /// How many blocks one run has, or why that is too much.
@@ -78,6 +83,7 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         sections: plan.script.names.iter().map(|_| Times::new()).collect(),
         late: Vec::new(),
         late_once: 0,
+        slowest: 0,
         late_presses: 0,
         late_hands: 0,
         missing: 0,
@@ -90,6 +96,7 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         same: true,
         deck_bytes: 0,
         priority_got,
+        not_saved: None,
     };
 
     for run in 0..plan.runs {
@@ -103,9 +110,12 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         for (number, fastest) in fastest.iter_mut().enumerate() {
             let now = START + at(number as u64);
             feeder.feed(&mut remote, now);
+            // Also gives what had no room in the queue until now.
+            remote.report(now);
             let mut time = 0;
             // One block of sound is still in the card, so this one leaves after it.
             sound.make(&mut out, Some(START + at(number as u64 + 1)), || now, |_, took| time = took);
+            played.slowest = played.slowest.max(time);
 
             let was_late = (if time as f64 >= length { WAS_LATE } else { 0 }) | (*fastest & WAS_LATE);
             let time = u32::try_from(time).unwrap_or(u32::MAX).min(WAS_LATE - 1);
@@ -115,18 +125,20 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
             // The last block can go over the end. What is over isn't part of the sound.
             let counted = &out[..out.len().min(usize::try_from(left).unwrap_or(usize::MAX))];
             left -= counted.len() as u64;
-            hash.add(counted);
-            if run == 0
-                && let Some(file) = &mut save
+            hash.sound(counted);
+            if let Some(file) = &mut save
+                && let Err(err) = file.write(counted)
             {
-                file.write(counted).map_err(not_saved)?;
+                played.not_saved = Some(not_saved(&err));
+                save = None;
             }
             plan.signs.core.store(os::core(), Ordering::Relaxed);
             plan.signs.blocks.fetch_add(1, Ordering::Relaxed);
         }
 
-        if let Some(file) = save.take() {
-            file.finish().map_err(not_saved)?;
+        // Only the first run has a file.
+        if let Some(Err(err)) = save.take().map(Writer::finish) {
+            played.not_saved = Some(not_saved(&err));
         }
         let report = remote.report(START + at(count));
         played.late_presses = played.late_presses.max(report.late_presses);
@@ -138,8 +150,8 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         played.broken = played.broken.max(sound.broken);
         played.silent = sound.silent;
         played.deck_bytes = bytes;
-        played.same &= run == 0 || played.hash == hash.0;
-        played.hash = hash.0;
+        played.same &= run == 0 || played.hash == hash.whole();
+        played.hash = hash.whole();
     }
 
     for (number, time) in fastest.iter().enumerate() {
@@ -153,46 +165,4 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         }
     }
     Ok(played)
-}
-
-fn not_saved(err: std::io::Error) -> String {
-    format!("the sound couldn't be saved: {err}")
-}
-
-/// Changes when any bit of the sound changes. Not made to stop someone who wants to cheat.
-struct Hash(u64);
-
-impl Default for Hash {
-    fn default() -> Hash {
-        Hash(0xCBF2_9CE4_8422_2325)
-    }
-}
-
-impl Hash {
-    fn add(&mut self, sound: &[Frame]) {
-        for [left, right] in sound {
-            let bits = u64::from(left.to_bits()) << 32 | u64::from(right.to_bits());
-            self.0 = (self.0 ^ bits).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_hash_sees_each_bit_and_the_order() {
-        let of = |sound: &[Frame]| {
-            let mut hash = Hash::default();
-            hash.add(sound);
-            hash.0
-        };
-        let sounds: [&[Frame]; 6] =
-            [&[], &[[0.0, 0.0]], &[[-0.0, 0.0]], &[[0.0, -0.0]], &[[0.0, 0.0]; 2], &[[0.0, 0.0], [0.0, 1.0]]];
-        let mut all = sounds.map(of).to_vec();
-        all.sort_unstable();
-        all.dedup();
-        assert_eq!(all.len(), sounds.len());
-    }
 }

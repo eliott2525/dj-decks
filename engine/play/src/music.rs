@@ -1,10 +1,11 @@
 //! The track: a file, or one that the tool makes up. And where its beats are.
 
 use crate::beats_file::{self, BeatsFile};
+use crate::hash::Hash;
 use crate::options::Options;
 use crate::script::{number, short};
 use deck_bench::tracks;
-use deck_core::{Beats, Loaded, MAX_FRAMES, Track};
+use deck_core::{Beats, Loaded, MAX_FRAMES, SILENCE, Track};
 use deck_decode::Outcome;
 use std::ffi::OsStr;
 use std::path::Path;
@@ -43,10 +44,37 @@ impl Music {
             let (_, outcome) = decoding.wait();
             (millis(), outcome)
         });
-        while whole && !decoding.is_finished() {
+        let music = Music { track, made_up: false, first_sound_ms, decoding: Some(decoding) };
+        if whole {
+            music.wait();
+        }
+        Ok(music)
+    }
+
+    /// Until the whole file is decoded.
+    fn wait(&self) {
+        while self.decoding.as_ref().is_some_and(|thread| !thread.is_finished()) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        Ok(Music { track, made_up: false, first_sound_ms, decoding: Some(decoding) })
+    }
+
+    /// Four letters for the sound of the track and four for its beats, to notice another track or other beats. They need
+    /// the whole track, so this waits for it.
+    pub fn marks(&self, beats: &Beats) -> (String, String) {
+        self.wait();
+        let (mut sound, mut places) = (Hash::default(), Hash::default());
+        let frames = self.track.decoded();
+        let mut piece = vec![SILENCE; 1 << 16];
+        for first in (0..frames).step_by(piece.len()) {
+            let count = (frames - first).min(piece.len() as u64) as usize;
+            self.track.read(first as i64, &mut piece[..count]);
+            sound.sound(&piece[..count]);
+        }
+        // Steady beats go on after the end when they were made before anybody knew where it is.
+        for place in beats.places().iter().filter(|place| **place < frames as f64) {
+            places.bits(place.to_bits());
+        }
+        (sound.mark(), places.mark())
     }
 
     /// When the whole file was decoded, and how that went. `None` when it isn't yet, or for a made-up track.
@@ -155,6 +183,25 @@ mod tests {
         let loudest = long.as_flattened().iter().fold(0.0_f32, |most, x| most.max(x.abs()));
         assert!((0.5..1.0).contains(&loudest), "{loudest}");
         assert_eq!(make_up(0.000_001).len(), Some(1));
+    }
+
+    #[test]
+    fn marks_tell_tracks_and_beats_apart() {
+        let marks = |line: &str| {
+            let options = Options::read(false, line.split(' ').map(Into::into)).unwrap();
+            let music = Music::open(&options.track, true).unwrap();
+            music.marks(&music.with_beats(&options).unwrap().0.beats)
+        };
+        let (track, beats) = marks("made-up:3");
+        assert_eq!(marks("made-up:3 --bpm 120 --first 0"), (track.clone(), beats.clone()));
+        assert_ne!(marks("made-up:3.1").0, track);
+        for other in ["made-up:3 --bpm 121", "made-up:3 --bpm 120 --first 0.1"] {
+            let (same, others) = marks(other);
+            assert!(same == track && others != beats, "{other}");
+        }
+        // Beats that were made before the length was known.
+        let music = Music::open(OsStr::new("made-up:3"), true).unwrap();
+        assert_eq!(music.marks(&Beats::steady(120.0, 0.0, RATE, MAX_FRAMES)).1, beats);
     }
 
     #[test]

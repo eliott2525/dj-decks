@@ -180,6 +180,53 @@ mod terminal {
     use std::fs::File;
     use std::mem::zeroed;
     use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// The last signal that wanted to end the program.
+    static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn remember(signal: libc::c_int) {
+        SIGNAL.store(signal, Ordering::Relaxed);
+    }
+
+    /// From here on, a signal that would end the program only makes [`told_to_stop`] true.
+    pub fn catch_signals() {
+        for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM] {
+            // SAFETY: `remember` only writes a number that needs no lock, which a signal may do at any moment.
+            unsafe {
+                // Whoever started us can want that a signal does nothing, such as `nohup`.
+                if libc::signal(signal, remember as *const () as libc::sighandler_t) == libc::SIG_IGN {
+                    libc::signal(signal, libc::SIG_IGN);
+                }
+            }
+        }
+    }
+
+    pub fn told_to_stop() -> bool {
+        SIGNAL.load(Ordering::Relaxed) != 0
+    }
+
+    /// The same for two names of one ordinary file. `None` for anything else.
+    pub fn file_id(path: &Path) -> Option<(u64, u64)> {
+        let about = path.metadata().ok().filter(|about| about.is_file())?;
+        Some((about.dev(), about.ino()))
+    }
+
+    pub fn is_pipe(path: &Path) -> bool {
+        path.metadata().is_ok_and(|about| about.file_type().is_fifo())
+    }
+
+    /// Opens a file to write at its end, and makes it when there is none. A pipe that nobody reads is an error, instead of
+    /// a wait without end.
+    pub fn open_to_write(path: &Path) -> std::io::Result<File> {
+        let mut options = File::options();
+        options.create(true).append(true);
+        // Only this first way of opening doesn't wait. The second one has a reader by then.
+        let _reader = options.clone().custom_flags(libc::O_NONBLOCK).open(path)?;
+        options.open(path)
+    }
 
     /// The terminal gives each key at once and doesn't show it, until this is dropped.
     pub struct KeyByKey(libc::termios);
@@ -228,6 +275,27 @@ pub use terminal::*;
 
 #[cfg(not(unix))]
 mod no_terminal {
+    use std::fs::File;
+    use std::path::Path;
+
+    pub fn catch_signals() {}
+
+    pub fn told_to_stop() -> bool {
+        false
+    }
+
+    pub fn file_id(_path: &Path) -> Option<(u64, u64)> {
+        None
+    }
+
+    pub fn is_pipe(_path: &Path) -> bool {
+        false
+    }
+
+    pub fn open_to_write(path: &Path) -> std::io::Result<File> {
+        File::options().create(true).append(true).open(path)
+    }
+
     pub struct KeyByKey;
 
     impl KeyByKey {
@@ -236,7 +304,7 @@ mod no_terminal {
         }
     }
 
-    pub fn wait_for_keys(_terminal: bool, _keyboard: Option<&std::fs::File>, millis: u32) -> (bool, bool) {
+    pub fn wait_for_keys(_terminal: bool, _keyboard: Option<&File>, millis: u32) -> (bool, bool) {
         std::thread::sleep(std::time::Duration::from_millis(millis.into()));
         (false, false)
     }

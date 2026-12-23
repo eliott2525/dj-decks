@@ -134,6 +134,12 @@ impl Options {
             }
         }
 
+        if o.block * 4 > o.rate {
+            return Err(format!(
+                "a block of {} at {} Hz lasts longer than a quarter of a second. Use a smaller '--block'",
+                o.block, o.rate
+            ));
+        }
         o.track = track.ok_or("it needs a track: a music file, or 'made-up'")?;
         o.to = to.unwrap_or(match (keys, CARD) {
             (false, _) => To::Nowhere,
@@ -208,6 +214,7 @@ mod tests {
 
     #[test]
     fn values_with_and_without_an_equals_sign() {
+        assert!(read(false, "--block 2000 --rate 8000 made-up").is_ok());
         let o = read(false, "--rate=44100 --json - --script=- --seconds 0.5 -- --odd-name").unwrap();
         assert!(o.json_to_output());
         assert_eq!((o.rate, o.seconds, o.track.to_str()), (44_100, Some(0.5), Some("--odd-name")));
@@ -226,6 +233,7 @@ mod tests {
             "made-up --rate 1e4",
             "made-up --block 0",
             "made-up --block -1",
+            "made-up --block 2001 --rate 8000",
             "made-up --seconds nan",
             "made-up --seconds inf",
             "made-up --seconds 0",

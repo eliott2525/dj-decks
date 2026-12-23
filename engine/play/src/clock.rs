@@ -23,7 +23,9 @@ pub fn play(mut live: Live, start: Nanos, rate: u32, block: u32, total: u64) -> 
         // The block before has played to its end, and the card has nothing left. It goes on with the first block that
         // can still be in time, as a real card would after such a hole.
         if now >= moment(frame + block) {
-            frame += late / frames_to_nanos(block, rate).max(1) * block;
+            let next = frame + late / frames_to_nanos(block, rate).max(1) * block;
+            live.hole(next.min(total) - frame);
+            frame = next;
         }
         live.block(&mut out, moment(frame) - start, Some(moment(frame + block)), Some(late));
         frame += block;

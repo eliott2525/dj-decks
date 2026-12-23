@@ -378,6 +378,8 @@ impl Keyboard {
     pub fn open(options: &Options) -> Result<Keyboard, String> {
         use std::io::IsTerminal;
         let device = options.keyboard.as_deref().map(Device::open).transpose()?;
+        // Before the terminal changes, so that it always gets its old ways back.
+        os::catch_signals();
         let mut terminal = Terminal::open();
         if terminal.is_none() && device.is_none() {
             return Err("'keys' needs a terminal to read the keys from, or '--keyboard /dev/input/eventN'".into());
@@ -434,6 +436,9 @@ impl Keyboard {
         }
         if pressed && self.device.as_mut().is_some_and(|device| device.read(&mut self.events).is_err()) {
             gone = Some("The keyboard is gone, so it stopped.");
+        }
+        if os::told_to_stop() {
+            gone.get_or_insert("The system or another program stopped it.");
         }
 
         let report = remote.report(os::now());

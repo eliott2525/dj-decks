@@ -41,14 +41,16 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 | `--save FILE.wav` | Writes the sound as 32-bit floats | No file |
 | `--json FILE` | Writes the report as JSON. `-` writes it to the output, and the text to the error output | No file |
 
-`run` and `keys` end with 0 when nothing was late, missing or broken, and with 1 when something was: a late block, a late press, a frame that wasn't decoded in time, an error of the card, memory reserved while playing, a number in the sound that isn't one, runs that don't sound the same, or a saved file with a hole. They end with 2 when they couldn't run: a wrong option, no such file, no such card. A message says why.
+`run` and `keys` end with 0 when nothing was late, missing or broken, and with 1 when something was: a late block, a late press, time in which the sound stood still, a frame that wasn't decoded in time, an error of the card, memory reserved while playing, a number in the sound that isn't one, runs that don't sound the same, or a saved file with a hole. They end with 2 when they couldn't run, or couldn't write what you asked for: a wrong option, no such file, no such card, a full disk. A message says why.
 
 - `--runs` above 1 only goes with `--to nowhere`, and `--card` only with `--to card`. `keys` needs a terminal or `--keyboard`, and never goes `nowhere`.
 - A card that asks for nothing for 5 seconds, or that needs more than twice the time, ends the run early. That counts as an error of the card.
 - A track without beats plays. Loops of beats and beat jumps then do nothing, and a note says so. `--bpm` alone puts the first beat at the one of the beats file, or at 0. `--first` alone needs a tempo from the beats file.
 - A damaged file, or one that stops early, plays as far as it goes, with a note. The end code stays 0.
-- `--save` and `--json` never write over the track, its beats or the script.
-- Memory is kept in place (locked) only together with a priority. `run` can't be stopped halfway with a report: Ctrl-C just ends it.
+- `--save` and `--json` never write over the track, its beats, the script or each other, also when one file has two names. They write to an ordinary file, or `--json` to the output or a pipe that somebody reads.
+- When one of the two can't be written, the other one and the text still come, and it ends with 2.
+- A block lasts at most a quarter of a second, and a script at least 10 ms.
+- Memory is kept in place (locked) only together with a priority. `run` can't be stopped halfway with a report: Ctrl-C just ends it. `keys` always leaves the terminal as it was and gives its report, also when the terminal is closed or something else stops the program.
 
 ## Scripts
 
@@ -67,7 +69,7 @@ One action per line: a time in seconds since the start of the script, then the a
 | `edge SECONDS WIDTH TIMES` | The same with the edge of the wheel, a nudge |
 | `end` | The length of the script. Without it, the script ends 1 second after its last action has finished |
 
-Each time the script starts again, the switches and the tempo go back to how the deck starts and the track is loaded again, so every round is the same. A hand that is still on the wheel at the end of the script lets go 20 ms before it.
+Each time the script starts again, the switches and the tempo go back to how the deck starts and the track is loaded again, so every round plays the same. After a scratch, a round can differ from the one before in its last digits, below -140 dB. Nobody can hear that. A hand that is still on the wheel at the end of the script lets go 20 ms before it. Any number of actions can come at one moment: what doesn't fit in the queue of the deck is given with the next block.
 
 A mistake in a script ends the tool with 2 and names the line: a word that isn't an action, a number outside its limits, something after `end`, or two hands on the same part of the wheel.
 
@@ -97,10 +99,11 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
       "rate": 48000, "block": 256, "script": "everything", "script_hash": "...", "runs": 3, "busy": 0,
       "asked_seconds": 108.0,              // null for keys without --seconds
       "seconds": 108.0,                    // how much sound was made in one run
-      "track": {"seconds": 60.0, "rate": 44100, "made_up": true},   // never its name
+      "track": {"seconds": 60.0, "rate": 44100, "made_up": true,    // never its name
+                "mark": "a41f", "beats": "09c2"},
       "priority": {"asked": 0, "got": 0, "memory_locked": false},
       "late": {"blocks": 0, "took_too_long": 0, "ready_too_late": 0, "left_out": 0, "once": 0,
-               "presses": 0, "hands": 0, "events": []},
+               "once_max_us": 0, "stood_still_ms": 0, "presses": 0, "hands": 0, "events": []},
       "missing_frames": 0, "card_errors": {"xruns": 0, "other": 0},
       "time": {"deadline_us": 5333.3, "blocks": 17250, "mean_us": 0, "p50_us": 0, "p99_us": 0, "p999_us": 0,
                "max_us": 0, "max_percent": 0, "max_at": 0.0, "max_in": "key lock"},
@@ -116,7 +119,9 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
       "sound": {"frames": 0, "hash": "...", "broken": 0}       // hash only for nowhere
     }
 
-- **`late.blocks`** with `clock` and `card` is the count of `live`, the same as in the Mac window. With `nowhere` nothing can really be late: it counts blocks that took longer than they last in every run, and `once` those that did in at least one run. `events` lists the first 100: `{"at", "in", "kind", "blocks", "took_us"}`, where `kind` is `took_too_long`, `ready_too_late` or `left_out`.
+- **`late.blocks`** with `clock` and `card` is the count of `live`, the same as in the Mac window. With `nowhere` nothing can really be late: it counts blocks that took longer than they last in every run. `once` counts those that did in at least one run, and `once_max_us` is the slowest block of any run. The engine does the same work in each run, so such a block usually comes from the computer, but not always. The end code stays 0, and the text says it instead of "nothing was late". `events` lists the first 100: `{"at", "in", "kind", "blocks", "took_us"}`, where `kind` is `took_too_long`, `ready_too_late` or `left_out`.
+- **`stood_still_ms`** is time without any sound that isn't in `blocks`: a hole of more than 2 seconds, which `live` takes for a sleeping computer, or one at the very start or end. It must be 0. With `card` it needs more than a tenth of a second to count, because a card isn't that exact.
+- **`mark`** and **`beats`** are four letters calculated from the numbers of the track and from its beats. `compare` uses them to notice another track or other beats. They are too short to find out which song it is.
 - **`card_errors.xruns`** is how often the card itself said that it ran out of sound. It is counted apart from `late`, because one can happen without the other. `other` counts every other error of the card.
 - **`missing_frames`** is sound that wasn't decoded yet when it was needed ([rule 24](../SPEC.md)).
 - **`cpu`** is in percent of one core. `sound_percent` is the thread that makes the sound alone. Both are time of the processor for each second of sound, over all runs.
@@ -126,7 +131,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 - **`hash`** depends on every bit of the sound. The same version, track, script, rate and block give the same hash on the same kind of processor, each time. The size of the block doesn't change the sound of the engine, but presses reach it once per block, so another `--block` can give another hash.
 - **`max_at`** is in seconds since the start.
 
-`compare` prints the two values of each number and the change in percent, for the whole and for each section. It warns when the clock of the processor could change between them, which is so with every governor but `performance`. It says so when the two reports can't be compared: another machine, card, rate, block, script, track, length or place where the sound went. Then it ends with 2. It warns when something else differs that changes the numbers: busy threads, runs, priority, the cores it could use, the kind of build, Rust or the kernel. With `nowhere`, it also says whether the two sounds are the same. It ends with 0 otherwise, also when the second one is slower.
+`compare` prints the two values of each number and the change in percent, for the whole and for each section. It warns when the clock of the processor could change between them, which is so with every governor but `performance`. It says so when the two reports can't be compared: another machine, card, rate, block, script, track, beats, length or place where the sound went. Then it ends with 2. It warns when something else differs that changes the numbers: busy threads, runs, priority, the cores it could use, the kind of build, the processor features it was built for, Rust or the kernel. It shows `throttled` and the broken numbers in the sound of both. With `nowhere`, it also says whether the two sounds are the same. It ends with 0 otherwise, also when the second one is slower.
 
 `diff` says that two files are the same in every bit, or gives the biggest difference in dB of full volume, where it is, and how loud the whole difference is. It ends with 0 when they are the same, with 1 when they differ, and with 2 when they can't be compared (another length or rate).
 

@@ -4,6 +4,7 @@
 mod clock;
 mod compare;
 mod feeder;
+mod hash;
 mod keys;
 mod machine;
 mod music;

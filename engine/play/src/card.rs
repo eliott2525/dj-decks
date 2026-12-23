@@ -1,6 +1,7 @@
 //! A real sound card, through ALSA. Everything about cpal is in this file.
 
 use crate::os;
+use crate::play::{CARD_EXACT_MS, STOPPED};
 use crate::sound::Live;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
@@ -11,7 +12,7 @@ use deck_core::{Frame, SILENCE};
 use deck_live::Nanos;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
 /// The biggest block that the deck makes at once. A card that asks for more gets it in pieces.
@@ -111,7 +112,8 @@ pub struct Playing {
     back: Receiver<Box<Live>>,
 }
 
-/// Holds the sound inside the callback, and sends it back when the card lets go of the callback.
+/// Holds the sound inside the callback, and sends it back when the card lets go of the callback. After a panic it is
+/// worth nothing any more.
 struct Lent {
     live: Option<Box<Live>>,
     back: SyncSender<Box<Live>>,
@@ -120,8 +122,30 @@ struct Lent {
 impl Drop for Lent {
     fn drop(&mut self) {
         if let Some(live) = self.live.take() {
-            let _ = self.back.send(live);
+            if std::thread::panicking() {
+                live.stop();
+            } else {
+                let _ = self.back.send(live);
+            }
         }
+    }
+}
+
+/// The block before: when the card asked for it, when it left the speaker, and how long it lasts.
+#[derive(Debug, Clone, Copy)]
+struct Before {
+    asked: Nanos,
+    left: Nanos,
+    lasts: Nanos,
+}
+
+impl Before {
+    /// How long the card had nothing to play until this block. It must have asked too late, and also the sound must leave
+    /// too late: some cards ask late and then for several blocks at once, and some give a wrong time now and then.
+    fn hole(self, asked: Nanos, leaves: Nanos) -> Nanos {
+        let after = |now: Nanos, before: Nanos| now.saturating_sub(before + self.lasts);
+        let hole = after(asked, self.asked).min(after(leaves, self.left));
+        if hole as f64 > CARD_EXACT_MS * 1e6 { hole } else { 0 }
     }
 }
 
@@ -168,7 +192,10 @@ impl Playing {
         // Waits for the thread of the card.
         drop(self.stream);
         let back = self.back.recv_timeout(Duration::from_secs(5));
-        back.map(|live| *live).map_err(|_| "the thread of the sound card stopped".into())
+        back.map(|live| *live).map_err(|err| match err {
+            RecvTimeoutError::Disconnected => STOPPED.into(),
+            RecvTimeoutError::Timeout => "the sound card doesn't let go".into(),
+        })
     }
 }
 
@@ -183,6 +210,7 @@ fn stream<T: SizedSample + FromSample<f32>>(
     let rate = config.sample_rate;
     let mut sound = vec![SILENCE; ROOM];
     let mut calls = 0;
+    let mut before: Option<Before> = None;
 
     let make = move |out: &mut [T], info: &OutputCallbackInfo| {
         let now = os::now();
@@ -206,6 +234,11 @@ fn stream<T: SizedSample + FromSample<f32>>(
         let frames = out.len() / channels;
         let whole = crate::sound::frames_to_nanos(frames as u64, rate);
         let late = (waiting > 0).then(|| whole.saturating_sub(waiting));
+        let this = Before { asked: now, left: leaves.unwrap_or(now), lasts: whole };
+        if let Some(before) = before.replace(this) {
+            let hole = u128::from(before.hole(this.asked, this.left)) * u128::from(rate) / 1_000_000_000;
+            live.hole(hole as u64);
+        }
 
         for (number, piece) in out.chunks_mut(ROOM * channels).enumerate() {
             let before = crate::sound::frames_to_nanos((number * ROOM) as u64, rate);
@@ -236,5 +269,47 @@ fn to_card<T: SizedSample + FromSample<f32>>(sound: &[Frame], out: &mut [T], cha
             }
             [] => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::Script;
+    use crate::sound::{Signs, deck};
+
+    #[test]
+    fn a_hole_is_late_on_both_clocks() {
+        const MS: Nanos = 1_000_000;
+        let before = Before { asked: 1000 * MS, left: 1005 * MS, lasts: 5 * MS };
+        let hole = |asked: Nanos, leaves: Nanos| before.hole(asked * MS, leaves * MS) / MS;
+        assert_eq!(hole(1005, 1010), 0);
+        assert_eq!(hole(3505, 3510), 2500);
+        // After an xrun, the card doesn't say when the sound leaves.
+        assert_eq!(hole(3505, 3505), 2495);
+        // It asked late, but had enough. It gave a wrong time. It was a little late.
+        assert_eq!((hole(1200, 1010), hole(1005, 4000), hole(1100, 1105)), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_panic_ends_the_run_and_gives_nothing_back() {
+        let lend = |signs: &Arc<Signs>| {
+            let (_, player, _) = deck(48_000);
+            let script = Arc::new(Script::without_end("x"));
+            let live = Live::new(player, script, Arc::clone(signs), 48_000, 1, None, 0);
+            let (back, returned) = sync_channel(1);
+            (Lent { live: Some(Box::new(live)), back }, returned)
+        };
+        let signs = Arc::new(Signs::default());
+        let (lent, returned) = lend(&signs);
+        drop(lent);
+        assert!(returned.recv().is_ok() && !signs.done.load(Ordering::Relaxed));
+        let (lent, returned) = lend(&signs);
+        let thread = std::thread::spawn(move || {
+            let _lent = lent;
+            panic!("on purpose");
+        });
+        assert!(thread.join().is_err());
+        assert!(returned.recv().is_err() && signs.done.load(Ordering::Relaxed));
     }
 }

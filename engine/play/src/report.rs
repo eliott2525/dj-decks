@@ -6,12 +6,14 @@ use std::io::Write as _;
 
 /// Prints to the output, or to the error output. Nobody may be reading any more, and that is no mistake.
 pub fn say(to_errors: bool, text: &str) {
-    let _ = if to_errors {
-        std::io::stderr().write_all(text.as_bytes())
-    } else {
-        let mut out = std::io::stdout();
-        out.write_all(text.as_bytes()).and_then(|()| out.flush())
-    };
+    let _ = if to_errors { std::io::stderr().write_all(text.as_bytes()) } else { print(text) };
+}
+
+/// Prints to the output, and says if that worked.
+pub fn print(text: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout();
+    out.write_all(text.as_bytes())?;
+    out.flush()
 }
 
 fn count(report: &Value, place: &str) -> u64 {
@@ -40,7 +42,13 @@ pub fn problems(report: &Value) -> Vec<String> {
         ("/memory/allocations", "times, the thread of the sound reserved or freed memory"),
     ];
     let found = kinds.into_iter().map(|(place, what)| (count(report, place), what));
-    found.filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect()
+    let mut list: Vec<String> =
+        found.filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect();
+    let still = real(report, "/late/stood_still_ms");
+    if still > 0.0 {
+        list.push(format!("the sound stood still for {still} ms, and no late block above counts that"));
+    }
+    list
 }
 
 /// What makes the numbers worth less, or needs a word.
@@ -154,6 +162,10 @@ pub fn text(report: &Value, notes: &[String], problems: &[String]) -> String {
             count(report, "/late/left_out"),
         ));
         line(format_args!(
+            "Stood still:  {} ms more, in long holes and at the ends",
+            real(report, "/late/stood_still_ms")
+        ));
+        line(format_args!(
             "Woke up late: half of the time under {} µs, 99% under {} µs, at most {} µs",
             real(report, "/wake/p50_us"),
             real(report, "/wake/p99_us"),
@@ -161,9 +173,10 @@ pub fn text(report: &Value, notes: &[String], problems: &[String]) -> String {
         ));
     } else {
         line(format_args!(
-            "Late blocks:  {} took longer than they last in every run, {} in at least one",
+            "Late blocks:  {} took longer than they last in every run, {} in at least one (the slowest {} µs)",
             count(report, "/late/blocks"),
             count(report, "/late/once"),
+            real(report, "/late/once_max_us"),
         ));
     }
     line(format_args!(
@@ -223,7 +236,15 @@ pub fn text(report: &Value, notes: &[String], problems: &[String]) -> String {
     for note in warnings(report).iter().chain(notes) {
         line(format_args!("Note: {note}"));
     }
-    if problems.is_empty() {
+    let once = count(report, "/late/once");
+    if problems.is_empty() && once > 0 {
+        line(format_args!(
+            "Nothing was missing or broken, and no block was too slow in every run. But {once} took longer than they last in \
+             at least one run, the slowest {} µs of {}. That usually comes from the computer, but not always.",
+            real(report, "/late/once_max_us"),
+            real(report, "/time/deadline_us"),
+        ));
+    } else if problems.is_empty() {
         line(format_args!("Nothing was late, missing or broken."));
     }
     for problem in problems {
@@ -241,9 +262,13 @@ mod tests {
     fn once_is_no_problem_and_the_first_line_says_where() {
         let mut report = json!({"to": "nowhere", "real_time": false, "late": {"blocks": 0, "once": 3}});
         assert!(problems(&report).is_empty());
-        assert!(text(&report, &[], &[]).lines().next().unwrap().contains("nowhere"));
+        let words = text(&report, &[], &[]);
+        assert!(words.lines().next().unwrap().contains("nowhere"));
+        assert!(!words.contains("Nothing was late") && words.contains("But 3 took longer"), "{words}");
         report["late"]["blocks"] = json!(2);
         report["missing_frames"] = json!(1);
         assert_eq!(problems(&report).len(), 2);
+        report["late"]["stood_still_ms"] = json!(2496.0);
+        assert!(problems(&report)[2].contains("2496"));
     }
 }

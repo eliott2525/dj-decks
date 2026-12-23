@@ -15,7 +15,8 @@ use deck_live::{LateKind, Nanos};
 use rtrb::RingBuffer;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
@@ -30,6 +31,8 @@ const TURN: Nanos = 5_000_000;
 const STALLED: Nanos = 5_000_000_000;
 /// A card that needs twice as long as the sound lasts, and this much more, never keeps up.
 const SLOW: Nanos = 10_000_000_000;
+/// A card isn't exact, so a hole that `live` didn't count needs more than this.
+pub const CARD_EXACT_MS: f64 = 100.0;
 
 /// What a run gave, for the report.
 struct Facts {
@@ -57,6 +60,8 @@ struct Facts {
     notes: Vec<String>,
     /// What makes the run a bad one, besides the counts.
     problems: Vec<String>,
+    /// Why the sound isn't in its file.
+    not_saved: Option<String>,
 }
 
 struct Named {
@@ -75,11 +80,8 @@ fn read_script(name: &OsStr) -> Result<Named, String> {
         (name.to_string(), text.to_string())
     } else {
         let mut text = Vec::new();
-        let from: Result<Box<dyn Read>, _> = if name == "-" {
-            Ok(Box::new(std::io::stdin()))
-        } else {
-            std::fs::File::open(name).map(|file| Box::new(file) as _)
-        };
+        let from: Result<Box<dyn Read>, _> =
+            if name == "-" { Ok(Box::new(std::io::stdin())) } else { File::open(name).map(|file| Box::new(file) as _) };
         from.and_then(|from| from.take(MOST_BYTES + 1).read_to_end(&mut text)).map_err(|err| {
             format!("can't read the script '{shown}': {err}. The built-in ones are listed by 'deck-play scripts'")
         })?;
@@ -97,25 +99,41 @@ fn read_script(name: &OsStr) -> Result<Named, String> {
 }
 
 /// Checks that what we write doesn't replace what we read, and that it can be written, before anybody waits for a run.
-fn check_outputs(options: &Options) -> Result<(), String> {
+/// Returns the file for the JSON. It stays open, because who reads a pipe stops when it closes.
+fn check_outputs(options: &Options) -> Result<Option<File>, String> {
     let full = |path: &Path| path.canonicalize().or_else(|_| std::path::absolute(path)).ok();
+    // One file can have two names.
+    let same = |a: &Path, b: &Path| full(a) == full(b) || os::file_id(a).is_some_and(|id| os::file_id(b) == Some(id));
     let json = options.json.as_deref().filter(|_| !options.json_to_output());
+    let mut file = None;
     let mut taken = vec![Path::new(&options.track).to_path_buf(), beats_file::path_for(Path::new(&options.track))];
-    taken.extend(options.script.iter().map(Into::into));
+    taken.extend(options.script.iter().map(|name| if name == "-" { "/dev/stdin".into() } else { name.into() }));
     for (name, path) in [("--save", options.save.as_deref()), ("--json", json)] {
         let Some(path) = path else { continue };
-        if taken.iter().any(|other| full(other) == full(path)) {
+        if taken.iter().any(|other| same(other, path)) {
             return Err(format!("'{name}' would write over '{}', which this run also uses", path.display()));
+        }
+        let pipe = os::is_pipe(path);
+        if pipe && name == "--save" {
+            return Err(format!("'--save' needs an ordinary file, and '{}' is a pipe", path.display()));
         }
         taken.push(path.to_path_buf());
         // Leaves what is in the file until there is something new.
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|err| format!("can't write '{}': {err}", path.display()))?;
+        file = Some(os::open_to_write(path).map_err(|err| {
+            let why = if pipe { ", so perhaps nobody reads this pipe" } else { "" };
+            format!("can't write '{}': {err}{why}", path.display())
+        })?);
     }
-    Ok(())
+    Ok(file.filter(|_| json.is_some()))
+}
+
+/// Replaces what is in the file.
+fn write_report(file: &mut File, text: &str) -> std::io::Result<()> {
+    // Only an ordinary file has a length.
+    if file.metadata()?.is_file() {
+        file.set_len(0)?;
+    }
+    file.write_all(text.as_bytes())
 }
 
 /// Plays with a script, or with the keyboard. `Ok` says if nothing was late, missing or broken.
@@ -142,7 +160,8 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
 
     let mut music = Music::open(&options.track, options.to == To::Nowhere)?;
     let (loaded, no_beats) = music.with_beats(options)?;
-    check_outputs(options)?;
+    let beats = Arc::clone(&loaded.beats);
+    let mut json_file = check_outputs(options)?;
     let mut keyboard = if keys { Some(Keyboard::open(options)?) } else { None };
     let writer = options.save.as_deref().map(|path| Writer::create(path, options.rate)).transpose()?;
 
@@ -185,7 +204,16 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         );
     }
 
+    let memory = json!({
+        "track_mb": rounded(music.track.decoded() as f64 * 8.0 / 1e6),
+        "deck_mb": rounded(facts.deck_bytes as f64 / 1e6),
+        "peak_mb": machine::memory_mb("VmHWM"),
+        "end_mb": machine::memory_mb("VmRSS"),
+        "allocations": facts.allocations,
+        "page_faults": facts.page_faults,
+    });
     let machine = machine::describe();
+    let (mark, beats) = music.marks(&beats);
     let deadline = f64::from(facts.block) * 1e6 / f64::from(options.rate);
     let mut time = facts.all.json();
     time.insert("deadline_us".into(), json!(rounded(deadline)));
@@ -231,6 +259,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
             "seconds": rounded(track_seconds(&music)),
             "rate": music.track.rate(),
             "made_up": music.made_up,
+            "mark": mark, "beats": beats,
         },
         "priority": {"asked": options.priority, "got": facts.priority_got, "memory_locked": facts.memory_locked},
         "late": facts.late,
@@ -239,14 +268,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "time": time,
         "wake": wake,
         "sections": sections,
-        "memory": {
-            "track_mb": rounded(music.track.decoded() as f64 * 8.0 / 1e6),
-            "deck_mb": rounded(facts.deck_bytes as f64 / 1e6),
-            "peak_mb": machine::memory_mb("VmHWM"),
-            "end_mb": machine::memory_mb("VmRSS"),
-            "allocations": facts.allocations,
-            "page_faults": facts.page_faults,
-        },
+        "memory": memory,
         "cpu": {
             "sound_percent": percent_of_core(facts.cpu_ns, facts.seconds),
             "process_percent": percent_of_core(process_ns, facts.seconds),
@@ -271,15 +293,16 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     }
     facts.problems.extend(report::problems(&report));
     report::say(options.json_to_output(), &report::text(&report, &facts.notes, &facts.problems));
+    let mut failed: Vec<String> = facts.not_saved.into_iter().collect();
     if let Some(path) = &options.json {
         let text = format!("{report:#}\n");
-        if options.json_to_output() {
-            report::say(false, &text);
-        } else {
-            std::fs::write(path, text).map_err(|err| format!("can't write '{}': {err}", path.display()))?;
-        }
+        let written = match &mut json_file {
+            Some(file) => write_report(file, &text),
+            None => report::print(&text),
+        };
+        failed.extend(written.err().map(|err| format!("the JSON couldn't be written to '{}': {err}", path.display())));
     }
-    Ok(facts.problems.is_empty())
+    if failed.is_empty() { Ok(facts.problems.is_empty()) } else { Err(failed.join(". And ")) }
 }
 
 fn event(script: &Script, at: Nanos, kind: LateKind, blocks: u64, took: Nanos) -> Value {
@@ -294,7 +317,7 @@ fn event(script: &Script, at: Nanos, kind: LateKind, blocks: u64, took: Nanos) -
     })
 }
 
-const STOPPED: &str =
+pub const STOPPED: &str =
     "the thread that makes the sound stopped with an error, which is a mistake in the engine or in this tool";
 
 fn play_nowhere(
@@ -333,6 +356,7 @@ fn play_nowhere(
     Ok(Facts {
         late: json!({
             "blocks": blocks, "took_too_long": blocks, "ready_too_late": 0, "left_out": 0, "once": played.late_once,
+            "once_max_us": micros(played.slowest), "stood_still_ms": 0.0,
             "presses": played.late_presses, "hands": played.late_hands, "events": events,
         }),
         all: played.all,
@@ -356,6 +380,7 @@ fn play_nowhere(
         memory_locked,
         notes: Vec::new(),
         problems,
+        not_saved: played.not_saved,
     })
 }
 
@@ -450,6 +475,8 @@ fn play_live(
     loop {
         let now = os::now();
         feeder.feed(&mut remote, now);
+        // Also gives what had no room in the queue until now.
+        remote.report(now);
         remote.take_late_events(&mut events);
         for found in events.drain(..) {
             let place = match found.kind {
@@ -503,16 +530,25 @@ fn play_live(
     }
     let report = remote.report(os::now());
     let mut problems = Vec::new();
-    if live.not_saved > 0 {
-        problems.push(format!("the disk was too slow, so {} frames are missing in the saved sound", live.not_saved));
-    }
-    if let Some(saving) = saving {
-        let frames = live.frames;
-        let not_saved = live.not_saved;
-        if saving.finish()? + not_saved < frames {
+    let mut not_saved = None;
+    match saving.map(Tape::finish) {
+        Some(Err(err)) => not_saved = Some(err),
+        Some(Ok(_)) if live.not_saved > 0 => {
+            let frames = live.not_saved;
+            problems.push(format!("the disk was too slow, so {frames} frames are missing in the saved sound"));
+        }
+        Some(Ok(saved)) if saved < live.frames => {
             notes.push("The saved sound stops early, because a WAV file can't be longer.".into());
         }
+        _ => {}
     }
+    // What the ring for late moments had no room for counts as left out.
+    let left_out = report.late_blocks.saturating_sub(counts[0] + counts[1]);
+    let seen = match signs.block.load(Ordering::Relaxed) {
+        0 => block,
+        seen => seen,
+    };
+    let still = live.holes.saturating_sub(left_out * u64::from(seen)) as f64 * 1000.0 / f64::from(rate);
     #[cfg(all(feature = "card", target_os = "linux"))]
     let (xruns, other) = (errors.xruns.load(Ordering::Relaxed), errors.other.load(Ordering::Relaxed));
     #[cfg(not(all(feature = "card", target_os = "linux")))]
@@ -525,17 +561,15 @@ fn play_live(
     Ok(Facts {
         late: json!({
             "blocks": report.late_blocks, "took_too_long": counts[0], "ready_too_late": counts[1],
-            "left_out": counts[2], "once": 0,
+            "left_out": counts[2], "once": 0, "once_max_us": micros(live.all.max()),
+            "stood_still_ms": if options.to == To::Card && still <= CARD_EXACT_MS { 0.0 } else { rounded(still) },
             "presses": report.late_presses, "hands": report.late_hands, "events": late,
         }),
         missing: report.status.missing,
         xruns,
         other_errors: other + stalled,
         card: name,
-        block: match signs.block.load(Ordering::Relaxed) {
-            0 => block,
-            seen => seen,
-        },
+        block: seen,
         frames: live.frames,
         seconds: live.frames as f64 / f64::from(rate),
         cpu_ns: live.sound.cpu_ns,
@@ -552,5 +586,6 @@ fn play_live(
         wake: Some(live.wake),
         notes,
         problems,
+        not_saved,
     })
 }

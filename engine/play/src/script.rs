@@ -26,6 +26,8 @@ pub const LONGEST: f64 = 86_400.0;
 
 /// Each section keeps 40 kB of times.
 const MOST_SECTIONS: usize = 200;
+/// A shorter script would only load tracks.
+const SHORTEST: Nanos = 10_000_000;
 /// A hand that 'end' interrupts lets go this long before.
 const HANDS_OFF: Nanos = 20_000_000;
 
@@ -173,8 +175,12 @@ fn put_together(lines: Vec<(Nanos, usize, Line)>) -> Result<Script, String> {
         script.changes.push((0, 0));
     }
     script.length = end.unwrap_or(last + 1_000_000_000);
-    if script.length == 0 {
-        return Err("the script ends at 0 seconds, so there is nothing to play. Give 'end' a later time".into());
+    if script.length < SHORTEST {
+        return Err(format!(
+            "the script ends at {} s, and it must last at least {} s. Give 'end' a later time",
+            script.length as f64 / 1e9,
+            SHORTEST as f64 / 1e9
+        ));
     }
     // The track follows a hand for a moment after it lets go, and the next round must not begin with that.
     let hands_off = script.length.saturating_sub(HANDS_OFF);
@@ -372,7 +378,8 @@ mod tests {
             let err = Script::read(text).unwrap_err();
             assert!(err.starts_with(&format!("line {line}:")), "{text:?}: {err}");
         }
-        assert!(Script::read("0 end").is_err());
+        assert!(Script::read("0 end").is_err() && Script::read("0 play\n0.0099 end").is_err());
+        assert!(Script::read("0 play\n0.01 end").is_ok());
         assert!(Script::read(&format!("0 {}", "x".repeat(1_000_000))).unwrap_err().len() < 200);
     }
 

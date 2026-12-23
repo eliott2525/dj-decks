@@ -66,6 +66,10 @@ impl Writer {
     }
 }
 
+pub fn not_saved(err: &std::io::Error) -> String {
+    format!("the sound couldn't be saved: {err}")
+}
+
 /// Saves on a thread of its own, so that the thread of the sound never waits for the disk.
 pub struct Tape {
     thread: JoinHandle<std::io::Result<u64>>,
@@ -96,7 +100,7 @@ impl Tape {
     pub fn finish(self) -> Result<u64, String> {
         self.done.store(true, Ordering::Release);
         let result = self.thread.join().map_err(|_| "saving the sound stopped".to_string())?;
-        result.map_err(|err| format!("the sound couldn't be saved: {err}"))
+        result.map_err(|err| not_saved(&err))
     }
 }
 

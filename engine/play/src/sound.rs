@@ -148,6 +148,10 @@ pub struct Live {
     /// Takes the sound to the thread that saves it.
     tape: Option<Producer<Frame>>,
     pub not_saved: u64,
+    /// How many frames of time the card had nothing to play, without the blocks that were late themselves.
+    pub holes: u64,
+    /// The last block was late, so `live` counts it for the hole that it makes.
+    was_late: bool,
     /// Asked and got.
     pub priority: (u32, u32),
 }
@@ -174,6 +178,8 @@ impl Live {
             wake: Times::new(),
             tape,
             not_saved: 0,
+            holes: 0,
+            was_late: false,
             priority: (priority, 0),
         }
     }
@@ -185,12 +191,19 @@ impl Live {
         }
     }
 
+    /// The card had nothing to play for this many frames, before the block that comes now.
+    pub fn hole(&mut self, frames: u64) {
+        let counted = if self.was_late { self.signs.block.load(Ordering::Relaxed) } else { 0 };
+        self.holes += frames.saturating_sub(u64::from(counted));
+    }
+
     /// Makes one block, `at` nanoseconds after the start. `late` is how late the thread woke up, if that is known.
     pub fn block(&mut self, out: &mut [Frame], at: Nanos, leaves: Option<Nanos>, late: Option<Nanos>) {
         let length = out.len() as f64 * 1e9 / f64::from(self.rate);
         let counted = usize::try_from(self.total - self.frames).unwrap_or(usize::MAX).min(out.len());
-        let Live { sound, script, all, sections, wake, tape, not_saved, .. } = self;
+        let Live { sound, script, all, sections, wake, tape, not_saved, was_late, .. } = self;
         sound.make(out, leaves, os::now, |out, took| {
+            *was_late = took as f64 >= length || leaves.is_some_and(|leaves| os::now() > leaves);
             all.add(took, length, at);
             if let Some(section) = sections.get_mut(script.section_at(at)) {
                 section.add(took, length, at);
@@ -208,12 +221,17 @@ impl Live {
         self.signs.block.store(out.len() as u32, Ordering::Relaxed);
         self.signs.blocks.fetch_add(1, Ordering::Relaxed);
         if self.frames >= self.total {
-            self.signs.done.store(true, Ordering::Release);
+            self.stop();
         }
     }
 
     pub fn is_done(&self) -> bool {
         self.signs.done.load(Ordering::Acquire)
+    }
+
+    /// Nothing comes any more.
+    pub fn stop(&self) {
+        self.signs.done.store(true, Ordering::Release);
     }
 }
 

@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 /// What has to be the same, and how to call it.
-const SAME: [(&str, &str); 14] = [
+const SAME: [(&str, &str); 16] = [
     ("/to", "the place where the sound went"),
     ("/sound_card", "the sound card"),
     ("/machine/cpu", "the processor"),
@@ -21,6 +21,8 @@ const SAME: [(&str, &str); 14] = [
     ("/track/seconds", "the length of the track"),
     ("/track/rate", "the rate of the track"),
     ("/track/made_up", "the kind of track"),
+    ("/track/mark", "the track"),
+    ("/track/beats", "the beats"),
     ("/format", "the format of the report"),
 ];
 
@@ -28,13 +30,14 @@ const SAME: [(&str, &str); 14] = [
 const LOST: f64 = 0.01;
 
 /// What changes the numbers without making them useless.
-const BETTER_SAME: [(&str, &str); 8] = [
+const BETTER_SAME: [(&str, &str); 9] = [
     ("/machine/allowed_cores", "how many cores it could use"),
     ("/busy", "the number of busy threads"),
     ("/runs", "the number of runs"),
     ("/priority/got", "the real-time priority"),
     ("/priority/memory_locked", "whether the memory was kept in place"),
     ("/build/profile", "the kind of build"),
+    ("/build/cpu_features", "what the processor must be able to do"),
     ("/build/rust", "the version of Rust"),
     ("/machine/kernel", "the kernel"),
 ];
@@ -48,15 +51,18 @@ const TIMES: [(&str, &str); 6] = [
     ("/max_percent", "slowest, % of a block"),
 ];
 
-const REST: [(&str, &str); 25] = [
+const REST: [(&str, &str); 28] = [
     ("/late/blocks", "late blocks"),
     ("/late/took_too_long", "  took too long"),
     ("/late/ready_too_late", "  ready too late"),
     ("/late/left_out", "  left out"),
+    ("/late/stood_still_ms", "stood still besides, ms"),
     ("/late/once", "late in one run or more"),
+    ("/late/once_max_us", "  slowest of any run, µs"),
     ("/late/presses", "late presses"),
     ("/late/hands", "late hands"),
     ("/missing_frames", "missing frames"),
+    ("/sound/broken", "broken numbers in the sound"),
     ("/card_errors/xruns", "xruns of the card"),
     ("/card_errors/other", "other errors of the card"),
     ("/wake/p50_us", "woke late, half under, µs"),
@@ -161,6 +167,11 @@ fn both(before: &Value, after: &Value) -> Result<String, String> {
     let _ = writeln!(text, "The whole");
     rows(&mut text, &before["time"], &after["time"], &TIMES);
     rows(&mut text, before, after, &REST);
+    let throttled = [before, after].map(|report| report["throttled"].as_str());
+    if throttled != [None, None] {
+        let [x, y] = throttled.map(|said| said.unwrap_or("nothing"));
+        let _ = writeln!(text, "  the Raspberry Pi said: {x} before, {y} after");
+    }
 
     let sections = |report: &Value| report["sections"].as_array().cloned().unwrap_or_default();
     let (mine, others) = (sections(before), sections(after));
@@ -245,7 +256,8 @@ mod tests {
             "tool": "deck-play", "format": 1, "to": "nowhere", "version": "a", "rate": 48000, "block": 256,
             "machine": {"cpu": "x", "governor": "performance"}, "late": {"blocks": 0},
             "time": {"mean_us": 100.0, "max_us": 200.0},
-            "sections": [{"name": "play", "mean_us": 50.0}], "sound": {"hash": "1"},
+            "sections": [{"name": "play", "mean_us": 50.0}], "sound": {"hash": "1", "broken": 0},
+            "track": {"mark": "aaaa", "beats": "aaaa"}, "build": {"cpu_features": ["sse2"]},
         })
     }
 
@@ -281,15 +293,27 @@ mod tests {
 
     #[test]
     fn another_machine_or_block_is_refused_and_another_governor_warned_about() {
-        for (place, value) in [("/block", json!(128)), ("/machine/cpu", json!("y")), ("/to", json!("clock"))] {
+        for (place, value) in [
+            ("/block", json!(128)),
+            ("/machine/cpu", json!("y")),
+            ("/to", json!("clock")),
+            ("/track/mark", json!("bbbb")),
+            ("/track/beats", json!("bbbb")),
+        ] {
             let mut after = report();
             *after.pointer_mut(place).unwrap() = value;
             assert!(both(&report(), &after).is_err(), "{place}");
         }
         let mut after = report();
         after["machine"]["governor"] = json!("powersave");
-        after["sound"]["hash"] = json!("2");
+        after["sound"] = json!({"hash": "2", "broken": 900});
+        after["build"]["cpu_features"] = json!(["sse2", "avx2"]);
+        after["throttled"] = json!("throttled=0x50005");
         let text = both(&report(), &after).unwrap();
-        assert!(text.contains("Warning") && text.contains("not the same"));
+        for part in
+            ["'powersave' after", "are not the same", "900", "\"avx2\"] after", "nothing before, throttled=0x50005"]
+        {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
     }
 }

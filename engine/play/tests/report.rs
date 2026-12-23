@@ -278,7 +278,11 @@ fn on_the_clock_it_takes_as_long_as_the_music() {
     assert!((1.8..6.0).contains(&took), "2 s of sound took {took} s");
     assert_eq!((&report["to"], &report["real_time"]), (&"clock".into(), &true.into()));
     assert!(report["sound_card"].is_null());
-    assert!((number(&report["seconds"]) - 2.0).abs() < 0.1, "{}", report["seconds"]);
+    // A busy machine leaves blocks out. The sound that was made and what is counted as missing are still 2 s together.
+    let late = &report["late"];
+    let gone = count(&late["left_out"]) as f64 * 256.0 / 48_000.0 + number(&late["stood_still_ms"]) / 1000.0;
+    let made = number(&report["seconds"]);
+    assert!((made + gone - 2.0).abs() < 0.1, "{made} s made and {gone} s gone: {late}");
     let wake = ["p50_us", "p99_us", "max_us"].map(|name| number(&report["wake"][name]));
     assert!(wake[0] <= wake[1] && wake[1] <= wake[2], "{wake:?}");
     // The sound depends on the clock then, so there is nothing to compare.

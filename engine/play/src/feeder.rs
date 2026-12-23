@@ -49,7 +49,7 @@ pub struct Feeder {
     round: Option<Nanos>,
     start: Nanos,
     step: usize,
-    /// Play or Cue was pressed since the last load, so the deck may play.
+    /// Play, Cue or a hand came since the last load, so the deck may play.
     started: bool,
     touch: u64,
     hand: Option<Moving>,
@@ -137,10 +137,12 @@ impl Feeder {
                 remote.press(press.clone(), when);
             }
             Action::Scratch(turns) => {
+                self.started = true;
                 self.touch += 1;
                 self.hand = Some(Moving { from: when, turns: *turns, reports: 0 });
             }
             Action::Edge(turns) => {
+                self.started = true;
                 self.edge_before = self.edge_now;
                 self.edge = Some(Moving { from: when, turns: *turns, reports: 0 });
             }
@@ -155,6 +157,8 @@ impl Feeder {
             remote.press(Press::CueUp, when);
         }
         remote.press(Press::Load(self.loaded.clone()), when);
+        // A hand that stays moves the new track too.
+        self.started = self.hand.is_some() || self.edge.is_some();
     }
 
     /// Everything as at the start: hands off, the switches as in the window, and the track at its beginning.
@@ -203,6 +207,10 @@ mod tests {
             "0.3 edge 0.1 50 5",
             "0.3 edge 3 50 5",
             "0.49 scratch 3 200 4",
+            "0.3 load\n0.35 scratch 3 100 4",
+            "0.3 load\n0.35 edge 3 50 5",
+            "0.2 scratch 3 100 4\n0.3 load",
+            "0.2 edge 3 50 5\n0.3 load",
         ] {
             let script = Script::read(&format!("0 play\n{end}\n0.5 end")).unwrap();
             let (mut remote, mut player, _) = deck(48_000);

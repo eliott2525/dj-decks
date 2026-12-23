@@ -59,6 +59,10 @@ impl Times {
         self.count
     }
 
+    pub fn max(&self) -> Nanos {
+        self.max
+    }
+
     pub fn max_at(&self) -> Nanos {
         self.max_at
     }
