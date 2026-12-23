@@ -117,6 +117,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | With key lock on, loops with laps shorter than 50 ms (1/16, 1/32, and 1/8 above 150 BPM) may be off the beat, by 15 ms at most. After Double or Exit, the next kick is in time again | Such a short lap sounds more like a tone than a rhythm, and key lock keeps tones as they are. A shorter window would put basses out of tune |
 | 2026-12-23 | With key lock on, the engine lines up the sound of a loop with the beats, also when quantize is off | Without that, the kicks around a small loop were up to 6 ms off. The place on the deck stays the same, and no press moves to a beat |
 | 2026-12-23 | Step 6 (faster and lighter) gets its own branch, and the version before it stays as it is. Both are tried on a Raspberry Pi | The owner wants to compare them, and to have a way back if the faster one breaks something |
+| 2026-12-23 | Step 6 requires a [performance audit](engine/SPEC.md#performance-audit) | A faster rebuild saves development time. We need to measure playback and check the sound to know whether a change helps the deck |
 
 ## Still open
 

@@ -14,7 +14,7 @@ This is the plan for the "We do" part of [chapter 2](../chapters/02-the-sound-en
 | 3 | Tempo and key lock | Whether kicks stay sharp from -8% to +8% | Tests pass, and the owner accepts the sound |
 | 4 | Scratching | A first feel, with a trackpad | Tests pass. The real feel is judged in chapter 7, with a wheel |
 | 5 | Halving and doubling a loop, automatic loop, beat jump, nudge with the wheel, and slip as the last one | Loops that get shorter before a drop, and lining up two kicks by hand | Tests pass, and the owner accepts the feel |
-| 6 | Making it faster and lighter | 30 minutes of playing | The test of [chapter 2](../ROADMAP.md) passes: no late block in 30 minutes |
+| 6 | Making it faster and lighter | 30 minutes of playing | The [performance audit](#performance-audit) is recorded and the [chapter 2 test](../ROADMAP.md) passes with no late block in 30 minutes |
 
 The steps go in order. Each one has its own pull request, on top of the one before, and none is merged before the owner has tried it. On 2026-12-22 the owner asked for steps 2, 3 and 4 before trying step 1, and for step 5 right after, so they are built in a row.
 
@@ -372,6 +372,19 @@ The bench measures all of these on every change. The targets are a starting poin
 The [workflow summaries](../.github/workflows/timings.yml) show how long each job waited, built and tested. These times measure the checks themselves.
 
 Time and memory are measured on one quiet machine, never on GitHub's. The results of the last accepted version are kept in `engine/bench/baseline.json`. A change that makes a number worse says so, and says why it is worth it.
+
+### Performance audit
+
+**Step 6. Which part of the engine takes the most time when a block is close to being late?** Start with the version saved before step 6. Record its commit, the machine, the Rust version, the build settings and the command so we can repeat the test.
+
+1. **Time a small edit separately.** Build once for development and once for release. Change one line and time both rebuilds. Check that the development build reuses compiled work (incremental compilation). Undo the edit and use the release build for playback measurements.
+2. **Find the expensive work.** Measure where the processor spends its time during playback, key lock, short loops, jumps and scratching. Look for calculations repeated for every sample that could run once per block or once per track. Run the [memory check](#rules-for-the-code-that-makes-sound) through the same actions.
+3. **Check what Rust produces.** In the slowest parts, inspect the instructions for SIMD, where one instruction works on several samples at once. Check whether a library needs a feature enabled to use the processor. Try one compiler or library setting at a time against the ordinary release build.
+4. **Compare the sound and the time.** Repeat the same tracks and button scripts on the same quiet machine, with the same sample rate and block size. Turn off the profiling tools for timing. Record the slowest block, late blocks and memory use before and after each change. Run the [sound checks](#how-we-measure) on both versions. Keep a change only if its gain repeats and the sound still passes.
+
+Write the results and the choices in the [chapter 2 report](../chapters/02-the-sound-engine/README.md). If the original wins, record that too.
+
+**Chapter 5, on the Raspberry Pi 5.** Compare the version saved before step 6 with the one we kept, on the same board. Check for ARM's SIMD instructions (NEON) in the expensive parts. Repeat the bench and the 30-minute playback test on each version. Record both results in chapter 5, including any late blocks.
 
 ### Edge cases
 

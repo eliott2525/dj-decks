@@ -14,6 +14,7 @@ The owner tries steps 3 (tempo and key lock) and 4 (scratching) of [the engine p
 
 ## Last things done
 
+- Added the [performance audit](engine/SPEC.md#performance-audit) to the plan for step 6.
 - Built step 5: halve and double a loop, an automatic loop, beat jump, a nudge with the edge of the wheel, and slip. The first attack found nothing wrong in slip, and five faults in the rest, two of them clicks with key lock. They are repaired, except for a small click when Play is pressed in the middle of a nudge, which we accept. The second attack found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-5-loop-sizes-jumps-nudge-and-slip). 80,000 random scripts of jumps and 20,000 of slip follow the rules. Not tried by the owner yet.
 - The owner tried the Mac window, in an early version with steps 1 to 4: "really good". Steps 1 and 2 are merged.
 - The test window finds the tempo, the beats and the first beat of the bar by itself. The lines come first, and the strong ones when the AI model is done. The rest works without the model. Someone who didn't build it attacked it, and most of the faults are repaired. [How well it works, and where it fails](engine/notes/06-beat-finder.md). Beats that are found or corrected come onto the deck at once, also while it plays, and the place, the cue point and the loop stay ([rule 23a](engine/SPEC.md)). Not tried on the Mac yet.
