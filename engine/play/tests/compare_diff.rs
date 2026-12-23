@@ -74,15 +74,15 @@ fn slower_is_shown_in_percent_and_is_no_error() {
     times(&mut after, 137.0);
     // The point of comparing is another version.
     after["version"] = json!("abcdef0+changes");
-    let has = |done: &Done, wanted: f64| numbers(&done.out).iter().any(|n| (n - wanted).abs() < 0.6);
+    // Other numbers of a real report, such as its memory, can be near it by chance. They are the same in both texts.
+    let near = |done: &Done, wanted: f64| numbers(&done.out).iter().filter(|n| (*n - wanted).abs() < 0.6).count();
     let same = compare(&folder, &before, &before);
-    assert!(!has(&same, 37.0), "{}", same.out);
     let slower = compare(&folder, &before, &after);
     assert_eq!(slower.code, Some(0), "{}", slower.err);
-    assert!(has(&slower, 37.0), "37% more: {}", slower.out);
+    assert!(near(&slower, 37.0) > near(&same, 37.0), "37% more: {}", slower.out);
     let faster = compare(&folder, &after, &before);
     assert_eq!(faster.code, Some(0), "{}", faster.err);
-    assert!(has(&faster, 27.0), "27% less: {}", faster.out);
+    assert!(near(&faster, 27.0) > near(&same, 27.0), "27% less: {}", faster.out);
 }
 
 #[test]

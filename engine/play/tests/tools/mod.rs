@@ -88,11 +88,14 @@ pub enum Input {
     Silent,
 }
 
-/// Runs a program to its end. One that takes longer than `limit` is stopped, and gives `None`.
+/// Runs a program to its end. One that takes longer than `limit` is stopped with all that it started, and gives `None`.
 pub fn finish(command: &mut Command, input: Input, limit: Duration) -> Option<Done> {
     let start = Instant::now();
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.stdin(if matches!(input, Input::Closed) { Stdio::null() } else { Stdio::piped() });
+    // A group of its own, so that all of it can be stopped.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn().expect("the program starts");
     let mut stdin = child.stdin.take();
     if let Input::Text(text) = input {
@@ -104,6 +107,15 @@ pub fn finish(command: &mut Command, input: Input, limit: Duration) -> Option<Do
     let status = wait(&mut child, limit);
     drop(stdin);
     let took = start.elapsed();
+    // Something that it started can still hold the outputs, and they would never end.
+    while !(out.is_finished() && err.is_finished()) {
+        if status.is_none() || start.elapsed() > limit {
+            let group = format!("kill -KILL -{}", child.id());
+            let _ = Command::new("sh").args(["-c", &group]).stderr(Stdio::null()).status();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
     let (out, err) = (out.join().expect("the output"), err.join().expect("the error output"));
     status.map(|status| Done { code: status.code(), out, err, took })
 }
@@ -214,7 +226,10 @@ pub fn report(folder: &Folder, track: &str, options: &[&str]) -> (Done, Value) {
     if done.code == Some(0) {
         assert_eq!(late + broken, 0, "it ends with 0, so nothing was late, missing or broken");
     } else {
-        let more = count(&report["late"]["once"]) + count(&report["late"]["presses"]) + count(&report["late"]["hands"]);
+        let more = count(&report["late"]["presses"])
+            + count(&report["memory"]["allocations"])
+            + count(&report["sound"]["broken"])
+            + u64::from(report["late"]["stood_still_ms"].as_f64().expect("a time") > 0.0);
         assert!(late + broken + more > 0, "it ends with 1, but the report doesn't say why: {report}");
     }
     (done, report)

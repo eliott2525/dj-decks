@@ -5,7 +5,7 @@ mod tools;
 use deck_bench::tracks::{note, places};
 use deck_core::{Frame, SILENCE};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tools::*;
 
 #[test]
@@ -77,6 +77,12 @@ fn a_program_that_hangs_is_stopped() {
     assert!(finish(Command::new("sleep").arg("30"), Input::Closed, limit).is_none());
     // It waits for an end of its input that never comes.
     assert!(finish(&mut Command::new("cat"), Input::Silent, limit).is_none());
+    // What it started goes on, and holds the output: first with it, and then without it.
+    for line in ["sleep 30; true", "sleep 30 &"] {
+        let start = Instant::now();
+        assert!(finish(Command::new("sh").args(["-c", line]), Input::Closed, limit).is_none(), "{line}");
+        assert!(start.elapsed() < Duration::from_secs(20), "{line}");
+    }
 }
 
 #[cfg(unix)]
