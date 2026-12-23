@@ -15,12 +15,16 @@
 //! - Rule 76, an Exit after a new size and one more lap, made by somebody who still heard the time before the new size: it
 //!   goes back to no lap at all, and the one that sounds plays on.
 //! - Rule 80, a jump during the 2 ms of a start counts its distance from the starting point.
+//! - Rules 32 and 78, a jump at the frame where a late lap or a way back begins: the deck's place is the new one, as in the
+//!   status of that frame.
+//! - Rule 28 names no thousandth of a frame for its 10 ms, as rule 76 does. So a Loop out has none here.
 
 mod jump_reference;
 
 use deck_bench::run::{Blocks, Recording, Script, run};
 use deck_core::{Press, SILENCE, State, blend_at};
 use jump_reference::tools::*;
+use jump_reference::{Mistake, Reference};
 
 on_both_jump_decks! {
     a_jump_moves_the_place_at_once_and_the_sound_in_5_ms,
@@ -98,6 +102,41 @@ on_both_jump_decks! {
     a_loop_may_jump_to_one_frame_after_the_track,
     double_can_go_above_64_beats,
     a_jump_can_make_a_loop_shorter_than_halving_can,
+    a_way_back_that_takes_a_jump_along_begins_once,
+    a_thousandth_of_a_frame_is_left_for_rounding,
+    a_jump_at_the_frame_of_a_late_loop_counts_from_the_new_lap,
+    a_jump_back_and_an_exit_at_one_frame_turn_the_blend_back,
+    exit_goes_back_to_the_first_lap_of_a_new_size,
+}
+
+/// Each mistake of `Mistake::RARE` is put into the reference deck, and its test must fail then.
+#[test]
+fn rare_mistakes_are_found() {
+    let missed: Vec<Mistake> = Mistake::RARE
+        .into_iter()
+        .filter(|mistake| {
+            let (test, make): (fn(Make), Make) = match mistake {
+                Mistake::WayBackTwice => (a_way_back_that_takes_a_jump_along_begins_once, |rate| {
+                    Box::new(Reference::with(rate, Mistake::WayBackTwice))
+                }),
+                Mistake::NoRoomForRounding => (a_thousandth_of_a_frame_is_left_for_rounding, |rate| {
+                    Box::new(Reference::with(rate, Mistake::NoRoomForRounding))
+                }),
+                Mistake::JumpFromLeftLap => (a_jump_at_the_frame_of_a_late_loop_counts_from_the_new_lap, |rate| {
+                    Box::new(Reference::with(rate, Mistake::JumpFromLeftLap))
+                }),
+                Mistake::ExitWaitsForJump => (a_jump_back_and_an_exit_at_one_frame_turn_the_blend_back, |rate| {
+                    Box::new(Reference::with(rate, Mistake::ExitWaitsForJump))
+                }),
+                Mistake::NoWayBackAfterSize => (exit_goes_back_to_the_first_lap_of_a_new_size, |rate| {
+                    Box::new(Reference::with(rate, Mistake::NoWayBackAfterSize))
+                }),
+                other => panic!("{other:?} has no test here"),
+            };
+            std::panic::catch_unwind(|| test(make)).is_ok()
+        })
+        .collect();
+    assert!(missed.is_empty(), "these mistakes pass their test: {missed:?}");
 }
 
 /// Beats of a drummer: no two of them last the same.
@@ -1092,5 +1131,91 @@ fn a_loop_may_jump_to_one_frame_after_the_track(make: Make) {
         let recording = play(make, &script);
         loop_is(&recording, 10_097, start, 24_001.0, Some(2.0));
         stands(&recording, 10_097, State::Playing, place);
+    }
+}
+
+/// Rules 29 and 72. Lap 1 begins at output frame 96,096. The Exit comes in the blend of a beat jump, and still heard lap 0, so
+/// it waits. One more jump waits for the same blend, and one blend goes to where both lead.
+fn a_way_back_that_takes_a_jump_along_begins_once(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let script = four_beats(&sheet, 101_000)
+        .press(97_000, Press::Jump(1.0))
+        .press_heard(97_100, 95_000, Press::LoopExit)
+        .press(97_150, Press::Jump(1.0))
+        .press(97_500, Press::Jump(-1.0));
+    let recording = play(make, &script);
+    sheet.blends(&recording.sound, 97_000, SHORT, 904, 24_904);
+    sheet.blends(&recording.sound, 97_240, SHORT, 25_144, 145_144);
+    sheet.plays(&recording.sound, 97_480, 145_384, 20);
+    // No blend goes on any more, so the next jump begins at once.
+    sheet.blends(&recording.sound, 97_500, SHORT, 145_404, 121_404);
+    sheet.plays(&recording.sound, 97_740, 121_644, 3000);
+}
+
+/// Rules 75 and 76. 10 ms are 480 frames. 1/32 of the first beat is half a thousandth of a frame less, and of the second one
+/// two thousandths.
+fn a_thousandth_of_a_frame_is_left_for_rounding(make: Make) {
+    for (gap, fits) in [(15_359.984, true), (15_359.936, false)] {
+        let sheet = Sheet::with(240_000, &steady(gap, 240_000));
+        let recording = play(make, &sheet.quantized(1000).press(196, Press::LoopBeats(1.0 / 32.0)));
+        if fits {
+            loop_is(&recording, 197, 0, gap / 32.0, Some(1.0 / 32.0));
+        } else {
+            no_loop(&recording, 197);
+        }
+        let script = sheet.quantized(1000).press(196, Press::LoopBeats(1.0 / 16.0)).press(296, Press::LoopHalve);
+        let size = if fits { 1.0 / 32.0 } else { 1.0 / 16.0 };
+        loop_is(&play(make, &script), 297, 0, gap * size, Some(size));
+    }
+}
+
+/// Rules 3, 31, 32 and 80. The loop comes 12,000 frames after its end, so the deck is back in it before the jump at the same
+/// frame counts. The place that it has left would be past the end of the track after three beats.
+fn a_jump_at_the_frame_of_a_late_loop_counts_from_the_new_lap(make: Make) {
+    let sheet = Sheet::new(120_000);
+    let by_hand = sheet.quantized(64_000).press(196, Press::LoopIn).press_heard(60_096, 48_096, Press::LoopOut);
+    let automatic = sheet.quantized(64_000).press_heard(60_096, 24_096, Press::LoopBeats(1.0));
+    for (script, start, beats, place) in [(by_hand, 72_000, 2.0, 84_000), (automatic, 96_000, 1.0, 108_000)] {
+        let recording = play(make, &script.press(60_096, Press::Jump(3.0)));
+        loop_is(&recording, 60_097, start, beats * BEAT as f64, Some(beats));
+        stands(&recording, 60_097, State::Playing, (place + 1) as f64);
+        sheet.blends(&recording.sound, 60_096, SHORT, 60_000, place);
+        sheet.plays(&recording.sound, 60_096 + SHORT, place as u64 + SHORT, 3000);
+    }
+}
+
+/// Rule 29. The loop goes from 6,000 to 12,000, and lap 2 begins at output frame 18,096. In its blend, one frame has a jump
+/// back by the length of the loop and an Exit that heard lap 0. With the jump, lap 0 is where lap 1 was: at the sound that the
+/// blend leaves. So the way back doesn't wait.
+fn a_jump_back_and_an_exit_at_one_frame_turn_the_blend_back(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let script = sheet.quantized(22_000).press(6196, Press::LoopBeats(0.25)).press(18_000, Press::Jump(-0.25));
+    let recording = play(make, &script.press_heard(18_000, 12_000, Press::LoopExit));
+    stands(&recording, 18_000, State::Playing, 11_904.0);
+    stands(&recording, 18_001, State::Playing, 11_905.0);
+    let begun = 18_000 - (18_096 - B);
+    for k in 0..SHORT {
+        let first = if begun + k < B { f64::from(blend_at((begun + k) as usize, B as usize)[1]) } else { 1.0 };
+        let new = first * f64::from(blend_at(k as usize, SHORT as usize)[0]);
+        for side in 0..2 {
+            let at = |place: u64| f64::from(sheet.frames[(place + k) as usize][side]);
+            let (got, wanted) =
+                (f64::from(recording.sound[(18_000 + k) as usize][side]), at(5904) * new + at(11_904) * (1.0 - new));
+            assert!((got - wanted).abs() < 3e-6, "{k} frames after the Exit it is {got}, and should be {wanted}");
+        }
+    }
+    sheet.plays(&recording.sound, 18_000 + SHORT, 11_904 + SHORT, 3000);
+}
+
+/// Rule 76. The new size comes in the blend to lap 1, which is lap 0 of the new count then. The loop has 750 frames, so its
+/// next lap begins at output frame 24,846, and its blend has 375 frames. The Exit comes in that blend.
+fn exit_goes_back_to_the_first_lap_of_a_new_size(make: Make) {
+    let sheet = Sheet::new(240_000);
+    // The old lap was heard in both cases: before the new size, and after it.
+    for (heard, place) in [(23_650, 0), (23_800, 750)] {
+        let script =
+            sheet.quantized(29_000).press(196, Press::LoopBeats(1.0)).press(23_700, Press::LoopBeats(1.0 / 32.0));
+        let recording = play(make, &script.press_heard(24_600, heard, Press::LoopExit));
+        sheet.plays(&recording.sound, 24_846, place, 3000);
     }
 }
