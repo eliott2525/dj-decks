@@ -29,13 +29,13 @@ library-torture COMMAND name=value ...
   unread   some files can't be read for a while (needs no disk, and not root)
   write    does the series in a folder, without any cut
   check    says whether a folder is right after some steps of the series
-  replay   writes the disk image of one moment of a kept record
+  replay   does the series again, and writes the disk of one moment as a file
 
   way=own-copies|sqlite-copies|sqlite-journal|sqlite-wal|bad-one-copy|bad-no-flush|bad-rename|bad-one-flush
   format=fat32|exfat   songs=300   seed=1   moments=1500   series=usual|new-life   keep=FOLDER
   pulled: rounds=60   careful=yes (writes nothing more after an error)   repair=yes (before each use)   damage: rounds=300
   write and check: stick=FOLDER   check: done=STEPS doing=yes|no
-  replay: keep=FOLDER moment=NAME out=FILE";
+  replay: moment=NUMBER out=FILE, and the same words as for `cuts`";
 
 /// The words after the command.
 pub struct Options(Vec<(String, String)>);
