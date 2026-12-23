@@ -933,6 +933,51 @@ pub fn smoke_track(rate: u32) -> (Arc<Track>, BeatsFile) {
     (Track::from_frames(rate, &frames), beats)
 }
 
+/// How far the sound may be from its right place in the smoke test, in seconds.
+const SPEED_SLACK: f64 = 0.05;
+
+/// One end of a measurement of the play speed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeedPoint {
+    /// The computer's clock.
+    pub now: Nanos,
+    /// How many frames the sound card has asked for.
+    pub frame: u64,
+    /// How often the Mac has stopped its sound because it was too busy.
+    pub overloads: u64,
+    /// The place in the track that is heard, in seconds.
+    pub place: f64,
+}
+
+impl SpeedPoint {
+    /// Did the track move at `speed` from here to `end`? Also gives the numbers as text.
+    ///
+    /// The computer's clock decides. After an overload it can't, because the Mac asked for no sound for a while and the
+    /// track rightly stood still. Then the sound that the card did ask for decides, at `card_rate` frames per second.
+    pub fn speed_until(&self, end: &SpeedPoint, card_rate: u32, speed: f64) -> (bool, String) {
+        let passed = end.now.saturating_sub(self.now) as f64 / 1e9;
+        let asked = end.frame.saturating_sub(self.frame) as f64 / f64::from(card_rate.max(1));
+        let overloads = end.overloads.saturating_sub(self.overloads);
+        let by = if overloads == 0 { passed } else { asked };
+        let moved = end.place - self.place;
+        let diff = (moved - by * speed).abs();
+        // With less than half of the sound, nothing is measured.
+        let ok = diff <= SPEED_SLACK && asked >= passed / 2.0;
+        let ms = |seconds: f64| seconds * 1000.0;
+        let text = format!(
+            "moved {:.1} ms vs expected {:.1} ms, diff {:.1} ms, by the {} ({:.1} ms passed, {:.1} ms of sound asked for, \
+             {overloads} overloads)",
+            ms(moved),
+            ms(by * speed),
+            ms(diff),
+            if overloads == 0 { "clock" } else { "sound" },
+            ms(passed),
+            ms(asked),
+        );
+        (ok, text)
+    }
+}
+
 /// Maximum overload timestamps kept for the startup timeline.
 pub const OVERLOAD_LOG_CAP: usize = 256;
 
@@ -1098,6 +1143,29 @@ fn parse_probe_secs(raw: &str, flag: &str) -> Result<f64, String> {
 mod tests {
     use super::*;
     use deck_core::{CHUNK, SILENCE};
+
+    #[test]
+    fn the_play_speed_is_measured_by_the_clock_and_after_an_overload_by_the_sound() {
+        let start = SpeedPoint { now: 1_000_000_000, frame: 44_100, overloads: 3, place: 2.0 };
+        let after = |frames: u64, overloads: u64, moved: f64| SpeedPoint {
+            now: 6_000_000_000,
+            frame: 44_100 + frames,
+            overloads: 3 + overloads,
+            place: 2.0 + moved,
+        };
+        let ok = |end: &SpeedPoint, speed| start.speed_until(end, 44_100, speed).0;
+        assert!(ok(&after(220_500, 0, 5.0), 1.0));
+        assert!(ok(&after(220_500, 0, 5.2), 1.04));
+        assert!(!ok(&after(220_500, 0, 5.0), 1.04), "wrong speed");
+        // Without an overload, a track that stands still for 0.3 s is a fault, whatever the card asked for.
+        assert!(!ok(&after(207_270, 0, 4.7), 1.0));
+        assert!(ok(&after(207_270, 9, 4.7), 1.0), "the Mac asked for 4.7 s of sound");
+        assert!(!ok(&after(207_270, 9, 5.0), 1.04), "wrong speed, with overloads");
+        assert!(!ok(&after(207_270, 9, 4.6), 1.0), "0.1 s lost by ourselves, with overloads");
+        assert!(!ok(&after(44_100, 9, 1.0), 1.0), "too little sound to measure");
+        let text = start.speed_until(&after(207_270, 9, 4.7), 44_100, 1.0).1;
+        assert!(text.contains("by the sound") && text.contains("9 overloads"), "{text}");
+    }
 
     #[test]
     fn format_time_handles_normal_and_edge_cases() {

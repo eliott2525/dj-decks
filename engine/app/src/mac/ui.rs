@@ -5,8 +5,8 @@ use crate::mac::clock;
 use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::Key;
 use deck_app::helpers::{
-    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, PendingBeats, Rect2, StartupArgs,
-    TARGET_BLOCK_FRAMES, Timeline, describe_decode_outcome, describe_open_problem, effective_bpm_at,
+    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, PendingBeats, Rect2, SpeedPoint,
+    StartupArgs, TARGET_BLOCK_FRAMES, Timeline, describe_decode_outcome, describe_open_problem, effective_bpm_at,
     format_clock_probe_lines, format_diagnostics, format_loop_info, format_tempo_info, format_tempo_percent,
     format_time, loop_labels_outside, parse_beats_inputs, smoke_track, steady_beats_for_track,
 };
@@ -219,8 +219,7 @@ enum SmokeStage {
     WaitWaveform,
     WaitMousePlayStart(Instant),
     Playing {
-        t0: Nanos,
-        pos0_secs: f64,
+        start: SpeedPoint,
         since: Instant,
     },
     WaitShot1,
@@ -281,8 +280,7 @@ enum SmokeStage {
     },
     TempoWaitActive(Instant),
     TempoRun5s {
-        t0: Nanos,
-        pos0: f64,
+        start: SpeedPoint,
         since: Instant,
     },
     Done,
@@ -636,6 +634,8 @@ impl TestWindowApp {
         let audio_running = self.audio_is_running();
         let rects = self.controller.borrow().button_rects();
         let overloads = self.audio.as_ref().map_or_else(Vec::new, AudioOutput::overload_timestamps);
+        let overload_count = self.audio.as_ref().map_or(0, AudioOutput::mac_overloads);
+        let card_rate = self.audio.as_ref().map_or(self.initial_rate, |audio| audio.info().rate);
 
         let Some(smoke) = self.smoke.as_mut() else {
             return;
@@ -691,6 +691,12 @@ impl TestWindowApp {
             return;
         };
         let rate_f = f64::from(rate.max(1));
+        let speed_point = SpeedPoint {
+            now,
+            frame: report.status.frame,
+            overloads: overload_count,
+            place: report.heard.position / rate_f,
+        };
 
         match smoke.stage {
             SmokeStage::WaitWaveform => {
@@ -715,11 +721,7 @@ impl TestWindowApp {
                     );
                     smoke.record("check mouse play on down", true, "started before mouse release");
                     smoke.record("check playing state", true, "Playing");
-                    smoke.stage = SmokeStage::Playing {
-                        t0: now,
-                        pos0_secs: report.heard.position / rate_f,
-                        since: Instant::now(),
-                    };
+                    smoke.stage = SmokeStage::Playing { start: speed_point, since: Instant::now() };
                 } else if since.elapsed() >= Duration::from_secs(2) {
                     self.controller.borrow_mut().handle_left_mouse_at(
                         false,
@@ -728,14 +730,10 @@ impl TestWindowApp {
                     );
                     smoke.record("check mouse play on down", false, format!("state stayed {:?}", report.heard.state));
                     smoke.record("check playing state", false, format!("state stayed {:?}", report.heard.state));
-                    smoke.stage = SmokeStage::Playing {
-                        t0: now,
-                        pos0_secs: report.heard.position / rate_f,
-                        since: Instant::now(),
-                    };
+                    smoke.stage = SmokeStage::Playing { start: speed_point, since: Instant::now() };
                 }
             }
-            SmokeStage::Playing { t0, pos0_secs, since } => {
+            SmokeStage::Playing { start, since } => {
                 let pos_secs = report.heard.position / rate_f;
                 // Wait ~1.0 s and pause cleanly between two 0.5 s beats (e.g. 0.08..0.20 s after a beat).
                 let in_beat_frac = pos_secs % 0.5;
@@ -743,15 +741,8 @@ impl TestWindowApp {
                 if (since.elapsed() >= Duration::from_millis(850) && clearly_off_beat)
                     || since.elapsed() >= Duration::from_millis(1500)
                 {
-                    let elapsed_ms = now.saturating_sub(t0) as f64 / 1_000_000.0;
-                    let moved_ms = (pos_secs - pos0_secs) * 1000.0;
-                    let diff_ms = (moved_ms - elapsed_ms).abs();
-                    let speed_ok = report.heard.state == State::Playing && diff_ms <= 50.0;
-                    smoke.record(
-                        "check play speed",
-                        speed_ok,
-                        format!("moved {moved_ms:.1} ms in {elapsed_ms:.1} ms, diff {diff_ms:.1} ms"),
-                    );
+                    let (right, numbers) = start.speed_until(&speed_point, card_rate, 1.0);
+                    smoke.record("check play speed", right && report.heard.state == State::Playing, numbers);
                     let path = smoke.folder.join("playing.png");
                     self.timeline.mark(clock::now_nanos(), "picture requested: playing.png");
                     smoke.shot_done = Some(("playing.png".into(), request_png_screenshot(ctx, path)));
@@ -1111,30 +1102,17 @@ impl TestWindowApp {
                             report.status.tempo, report.status.speed, report.status.key_lock
                         ),
                     );
-                    smoke.stage =
-                        SmokeStage::TempoRun5s { t0: now, pos0: report.heard.position, since: Instant::now() };
+                    smoke.stage = SmokeStage::TempoRun5s { start: speed_point, since: Instant::now() };
                 }
             }
-            SmokeStage::TempoRun5s { t0, pos0, since } => {
-                if now.saturating_sub(t0) >= 5_000_000_000 || since.elapsed() >= Duration::from_secs(6) {
-                    let elapsed_s = now.saturating_sub(t0) as f64 / 1_000_000_000.0;
-                    let expected_s = elapsed_s * 1.04;
-                    let moved_s = (report.heard.position - pos0) / rate_f;
-                    let diff_ms = ((moved_s - expected_s) * 1000.0).abs();
-                    let ok = report.heard.state == State::Playing
+            SmokeStage::TempoRun5s { start, since } => {
+                if now.saturating_sub(start.now) >= 5_000_000_000 || since.elapsed() >= Duration::from_secs(6) {
+                    let (right, numbers) = start.speed_until(&speed_point, card_rate, 1.04);
+                    let ok = right
+                        && report.heard.state == State::Playing
                         && report.status.key_lock
-                        && (report.status.tempo - 0.04).abs() < 1e-6
-                        && diff_ms <= 50.0;
-                    smoke.record(
-                        "check tempo 5s position",
-                        ok,
-                        format!(
-                            "moved {:.1} ms vs expected {:.1} ms in {:.1} ms, diff {diff_ms:.1} ms",
-                            moved_s * 1000.0,
-                            expected_s * 1000.0,
-                            elapsed_s * 1000.0
-                        ),
-                    );
+                        && (report.status.tempo - 0.04).abs() < 1e-6;
+                    smoke.record("check tempo 5s position", ok, numbers);
                     let timeline_text = self.timeline.format(&overloads);
                     let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
