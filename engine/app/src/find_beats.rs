@@ -16,7 +16,7 @@ pub const GRID_STEP: f64 = 0.005;
 const SURE: f64 = 0.8;
 
 /// The file with the AI model that knows the first beat of the bar. It is looked for next to the program.
-pub const MODEL: &str = "beat_this_small.onnx";
+pub const MODEL: &str = "beat_this.onnx";
 
 /// Where the file of the model should be.
 pub fn model_file() -> PathBuf {

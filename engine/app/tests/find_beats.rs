@@ -18,7 +18,7 @@ fn drums() -> Vec<Frame> {
 }
 
 fn no_model() -> PathBuf {
-    std::env::temp_dir().join("no such folder").join("beat_this_small.onnx")
+    std::env::temp_dir().join("no such folder").join("beat_this.onnx")
 }
 
 /// Waits for the answer, with these texts in the fields.
@@ -43,10 +43,7 @@ fn finds_the_beats_of_a_finished_track() {
     let off = (beats.first + 0.25) % 0.5 - 0.25;
     assert!(off.abs() < 0.003, "{beats:?}");
     assert!(!beats.bar);
-    assert_eq!(
-        text,
-        "Found 120.00 BPM. To find the first beat of the bar, put beat_this_small.onnx next to the program."
-    );
+    assert_eq!(text, "Found 120.00 BPM. To find the first beat of the bar, put beat_this.onnx next to the program.");
 }
 
 #[test]
@@ -58,7 +55,7 @@ fn a_broken_model_file_is_named_and_the_beats_are_still_found() {
     std::fs::remove_file(&file).unwrap();
     let Answer::Use(beats, text) = answer else { panic!("nothing found") };
     assert_eq!((beats.bpm, beats.bar), (120.0, false));
-    assert!(text.starts_with("Found 120.00 BPM. beat_this_small.onnx can't be used"), "{text}");
+    assert!(text.starts_with("Found 120.00 BPM. beat_this.onnx can't be used"), "{text}");
 }
 
 #[test]

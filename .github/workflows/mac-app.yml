@@ -54,13 +54,13 @@ jobs:
       # The model that knows the first beat of the bar. It is not in git. A changed file stops the build.
       - name: Get the model
         run: |
-          curl -sSfL --retry 3 -o dist/beat_this_small.onnx https://github.com/danigb/beat-this-rs/raw/1ae768e78f1ad83b0ed3886241dc29ffde853c40/models/beat_this_small.onnx
-          echo "a5f8d39d989f31859454ba27afe61c5317ca95e4d9373e6853e5361b8937172f  dist/beat_this_small.onnx" | shasum -a 256 -c
+          curl -sSfL --retry 3 -o dist/beat_this.onnx https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
+          echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  dist/beat_this.onnx" | shasum -a 256 -c
           cp engine/bar-finder/beat_this-LICENSE.txt dist/
       - name: Test the model
         working-directory: engine
         run: |
-          cargo run --locked --release -p bar-finder --example exam -- random 0 1 --model ../dist/beat_this_small.onnx | tee exam.txt
+          cargo run --locked --release -p bar-finder --example exam -- random 0 1 --model ../dist/beat_this.onnx | tee exam.txt
           grep -q 'SUM first beat, with a good grid: sure 1 right' exam.txt
       # GitHub's shared Mac sometimes stops its own sound for a moment. macOS then reports an overload, and the check of
       # the play speed can't be fair. Only in that case we try again. Each try is printed.
@@ -92,7 +92,7 @@ jobs:
       - name: Pack dj-decks-mac.zip
         if: startsWith(github.ref, 'refs/tags/try-')
         run: |
-          (cd dist && zip -9 ../dj-decks-mac.zip dj-decks beat_this_small.onnx beat_this-LICENSE.txt)
+          (cd dist && zip -9 ../dj-decks-mac.zip dj-decks beat_this.onnx beat_this-LICENSE.txt)
       - name: Upload release zip
         if: startsWith(github.ref, 'refs/tags/try-')
         uses: actions/upload-artifact@v4
