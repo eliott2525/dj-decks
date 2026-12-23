@@ -271,6 +271,24 @@ impl Voice {
         }
     }
 
+    /// The line of the natural sound that stays on lap `behind`.
+    pub fn natural_line(&self, behind: i64) -> Option<Line> {
+        self.staying_on(behind)
+            .and_then(|source| if let Source::Natural { line, .. } = source { Some(line) } else { None })
+    }
+
+    /// The natural sounds of lap `behind` go over to `line`. All other sounds keep their volumes.
+    pub fn change_line(&mut self, fade: Fade, behind: i64, line: Line) {
+        let before = self.0;
+        for (i, sound) in before.into_iter().enumerate() {
+            if sound.is_some_and(|s| {
+                s.end_frame().is_none() && matches!(s.source, Source::Natural { behind: lap, .. } if lap == behind)
+            }) {
+                self.replace(i, fade, Source::Natural { line, behind });
+            }
+        }
+    }
+
     /// Sound `i` goes over to `source`, which gets the volume that it had.
     fn replace(&mut self, i: usize, fade: Fade, source: Source) {
         if let Some(Some(sound)) = self.0.get_mut(i) {

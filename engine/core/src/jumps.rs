@@ -7,7 +7,7 @@ use crate::engine::{Engine, Playback, TrackSnap};
 use crate::falls::Curve;
 use crate::laps::Laps;
 use crate::loops::{Fade, blend_frames, short_blend_frames, wrap_paused_pos};
-use crate::place::{Playhead, step_for};
+use crate::place::{Line, Playhead, step_for};
 use crate::sizes::{Grid, SAME, SizedLoop};
 use crate::voice::BlendWeight;
 use crate::{LOOP_SHORT_MS, Loop, State};
@@ -275,6 +275,42 @@ impl Engine {
         // kick would sound twice.
         let ahead = (*beat - place(otherwise)) / step_for(file_rate, self.rate);
         if at <= over || otherwise as f64 + ahead < over as f64 { at } else { otherwise }
+    }
+
+    /// Rule 82, when a press lets a natural sound stay for longer than it was made for: no lap puts it back on its line, and
+    /// the machine that gets ready may begin again. If it comes to a beat before the stretched sound takes over, it goes over
+    /// to a natural sound that is on its line there.
+    pub(crate) fn meet_next_beat(&mut self, head: Playhead, file_rate: u32) {
+        let (now, behind) = (self.frame, head.behind());
+        let ready =
+            self.preparing.and_then(|slot| self.stretch_pool.as_ref()?.slots.get(slot)).map(|s| s.session.ready_at);
+        let (Some(ready), Some(loaded), Some(line)) = (ready, &self.track, self.voice.natural_line(behind)) else {
+            return;
+        };
+        let places = [head.line, line].map(|line| line.pos_minus(behind, now, self.start_frames, file_rate, self.rate));
+        let beats = loaded.beats.places();
+        let first = places[0].min(places[1]) - SAME;
+        // When one of the two has passed the beat already, it is too late.
+        let Some(beat) =
+            beats.get(beats.partition_point(|b| *b < first)).filter(|b| places.iter().all(|p| *p <= **b + SAME))
+        else {
+            return;
+        };
+        let at = |line: Line| line.first_frame_at_or_after(behind, *beat, self.start_frames, file_rate, self.rate);
+        let (right, old) = (at(head.line), at(line));
+        let next_jump = self.loop_on().map(|lp| head.next_jump(lp, self.start_frames, file_rate, self.rate));
+        let over = ready.saturating_add(self.key_lock_blend_frames as u64);
+        if right.min(old) > over || right.abs_diff(old) <= 1 || next_jump.is_some_and(|jump| jump <= right) {
+            return;
+        }
+        // The kick comes after the blend. Shorter than the shortest blend would click.
+        let room = usize::try_from(right.min(old).saturating_sub(now)).unwrap_or(usize::MAX);
+        // Many quick presses don't pile up.
+        if room < short_blend_frames(self.rate) || self.voice.sounds().count() > 4 {
+            return;
+        }
+        let fade = Fade::new(now, room.min(self.key_lock_blend_frames));
+        self.voice.change_line(fade, behind, self.natural_line(head, right, file_rate));
     }
 
     /// The place where a loop would begin without quantize, if one can begin: the one that was heard (rules 27 and 94).
