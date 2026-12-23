@@ -123,9 +123,10 @@ impl Drums {
     }
 }
 
-fn middle(mut list: Vec<f32>) -> f32 {
+/// The number that this part of the list is below.
+fn above(part: f64, mut list: Vec<f32>) -> f32 {
     list.sort_by(f32::total_cmp);
-    list.get(list.len() / 2).copied().unwrap_or(0.0)
+    list.get((list.len() as f64 * part) as usize).copied().unwrap_or(0.0)
 }
 
 /// The loudest of the last `steps` steps, at each step.
@@ -146,13 +147,14 @@ impl Line {
     }
 
     /// Moves the line from the loudest rise of the drums to their very start, as a DJ would put it. Some drums begin
-    /// with a small click, 10 or 20 ms before their body. The middle of all beats is used, so that other sounds, which
-    /// come at other moments each time, don't count.
+    /// with a small click, 10 or 20 ms before their body. A sound counts when at least 6 of 10 beats have it. So notes,
+    /// which come at other moments each time, don't count, and neither does a snare that begins early on every second
+    /// beat.
     pub fn to_start(self, drums: &Drums, on: &[(usize, Hit)]) -> Line {
         const BEFORE: i32 = 30;
         const AFTER: i32 = 12;
         let row: Vec<f32> = (-BEFORE..=AFTER)
-            .map(|j| middle(on.iter().map(|(n, _)| drums.main.held_at(self.at(*n) + f64::from(j))).collect()))
+            .map(|j| above(0.4, on.iter().map(|(n, _)| drums.main.held_at(self.at(*n) + f64::from(j))).collect()))
             .collect();
         let main = &row[..=BEFORE as usize];
         let quiet = main.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0))).map_or(0, |x| x.0);
@@ -187,6 +189,8 @@ pub struct Fit {
 const REACH: [f64; 2] = [25.0, 12.0];
 /// A drum this close to the line is on it.
 const ON: f64 = 4.0;
+/// The track is looked at in this many parts. Another tempo in the first or last tenth fills at least one of them.
+pub const PARTS: usize = 16;
 /// The part of all drums that would be on the line if they came at any time.
 const CHANCE: f64 = ON / REACH[0];
 
@@ -226,16 +230,16 @@ impl Fit {
         (on / near - CHANCE) * (near / (CHANCE * (1.0 - CHANCE))).sqrt()
     }
 
-    /// Cuts the track into 8 equal parts, and counts the parts that fit the line much worse than the best four. In such
+    /// Cuts the whole track into [`PARTS`], and counts the parts that fit the line much worse than the best half. In such
     /// a part, the drums near the beats are beside the line, or there are loud drums but hardly any near a beat. Parts
     /// without drums say nothing.
     pub fn weak_parts(&self, drums: &Drums) -> usize {
-        const PARTS: usize = 8;
-        let beats = self.near.last().map_or(1, |(n, _)| n + 1);
+        // Up to the end, and not only to the last drum near a beat: after a cut, all drums can be between the beats.
+        let beats = ((drums.main.rise.len() as f64 - self.line.first) / self.line.gap).max(1.0) as usize;
         let place = |part: usize| self.line.at(beats * part / PARTS) as usize;
         let parts: Vec<[f64; 3]> = (0..PARTS)
             .map(|part| {
-                let here = || self.near.iter().filter(|(n, _)| n * PARTS / beats == part);
+                let here = || self.near.iter().filter(|(n, _)| (n * PARTS / beats).min(PARTS - 1) == part);
                 let on = here().filter(|(n, h)| (h.at - self.line.at(*n)).abs() <= ON).count() as f64;
                 let near = here().count();
                 // With fewer than 4 drums, the share on the line is luck.
