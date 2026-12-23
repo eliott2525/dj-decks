@@ -2,7 +2,7 @@
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
 use crate::buttons::{Buttons, Key, TEMPO_STEP_BIG, TEMPO_STEP_SMALL, WheelMode};
-use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, State, TEMPO_MAX, Track};
+use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, TEMPO_MAX, Track};
 use deck_decode::{Outcome, Problem};
 use deck_live::{LateEvent, LateKind, Nanos, Report, Weight};
 use std::collections::VecDeque;
