@@ -81,6 +81,8 @@ pub(crate) struct HandMode {
     pub fade_out: Option<HandFadeOut>,
     /// Tracks `path.is_on()` at the previous frame to detect exact touch and release frames.
     pub touch_on: bool,
+    /// How many releases of the path are in `Engine::own`.
+    pub releases: u64,
     /// First frame of the current excursion at or past `snap.len`, for rule 13 if release pauses at the end.
     pub crossed_end_frame: Option<u64>,
 }
@@ -278,13 +280,15 @@ impl Engine {
         Moved { hand: path.place, own: own.place, speed: path.speed + own.speed }
     }
 
-    /// A touch or a release at `self.frame` (rule 59).
-    fn touch_or_release(&mut self, hm: &mut HandMode, is_on: bool, file_rate: u32) {
+    /// After a release at `self.frame`: as much of the deck's own speed as the hand still has. It comes back while the
+    /// hand's speed goes (rule 59).
+    fn later_part(&self, is_on: bool) -> Later {
         let to = self.speed_under_hand(is_on);
-        let (speed, from, over) = if to == 0.0 { (0.0, 0.0, 0.0) } else { self.path.letting_go() };
-        // As much as the hand still has comes back only while the hand's speed goes.
-        let later = Later { size: speed.abs().min(to), from, over, touch: None };
-        self.step_own_speed(hm, to, later, file_rate);
+        if to == 0.0 {
+            return Later::default();
+        }
+        let (speed, from, over) = self.path.letting_go();
+        Later { size: speed.abs().min(to), from, over, touch: None }
     }
 
     /// Begins a step of the deck's own speed to `to` at `self.frame`. The part `later` of it waits.
@@ -295,10 +299,8 @@ impl Engine {
             hm.head.line.move_to(self.frame, reached, 0, file_rate, self.rate);
             hm.own_to = reached;
         }
-        if to != hm.own_to {
-            self.own.step(self.frame as f64, to - hm.own_to, later);
-            hm.own_to = to;
-        }
+        self.own.step(self.frame as f64, to - hm.own_to, later);
+        hm.own_to = to;
     }
 
     /// Puts the steps that are over at `self.frame` into the deck's line, and begins a move of the tempo that waited for
@@ -439,6 +441,7 @@ impl Engine {
             loud: None,
             fade_out,
             touch_on: is_on,
+            releases: self.path.releases(),
             crossed_end_frame: None,
         };
         let moved = Moved { hand: path_origin, own: 0.0, speed: 0.0 };
@@ -452,7 +455,7 @@ impl Engine {
             hm.arrival = Some(Arrival { at: now, old: Loudness::new(now, volume, change, edge.stop_frames) });
         }
         // If touch and release came at the very same frame, only the release counts.
-        self.touch_or_release(&mut hm, is_on, file_rate);
+        self.step_own_speed(&mut hm, self.speed_under_hand(is_on), self.later_part(is_on), file_rate);
         self.hand_mode = Some(hm);
 
         if !is_on {
@@ -559,21 +562,32 @@ impl Engine {
         }
     }
 
-    /// Begins a touch or a release if the hand came or went (rule 59).
+    /// Begins a touch or a release if the hand came or went (rule 59). Case 9 too: a touch during a release adds to it, so
+    /// the speed never has a corner.
     #[inline]
     fn follow_touch(&mut self, file_rate: u32) {
-        let is_on = self.path.is_on();
+        let (is_on, releases) = (self.path.is_on(), self.path.releases());
         let Some(mut hm) = self.hand_mode else {
             return;
         };
-        if hm.touch_on == is_on {
+        if hm.touch_on == is_on && hm.releases == releases {
             return;
         }
-        // Case 9 too: a touch during a release adds to it, so the speed never has a corner.
-        hm.touch_on = is_on;
-        self.touch_or_release(&mut hm, is_on, file_rate);
+        let was_on = std::mem::replace(&mut hm.touch_on, is_on);
+        let lets_go = was_on && !is_on;
+        // With a touch at the same frame, before it or after it, a release counts only when it has a second part.
+        let released = hm.releases != releases;
+        hm.releases = releases;
+        let later = if released { self.later_part(false) } else { Later::default() };
+        let has_later = released && (later.size != 0.0 || self.own.waits());
+        if lets_go || has_later {
+            self.step_own_speed(&mut hm, self.speed_under_hand(false), later, file_rate);
+        }
+        if is_on && (!was_on || has_later) {
+            self.step_own_speed(&mut hm, 0.0, Later::default(), file_rate);
+        }
         self.hand_mode = Some(hm);
-        if !is_on {
+        if lets_go {
             self.check_loop_at_hand_release(self.frame, file_rate);
         }
     }
@@ -1378,6 +1392,11 @@ impl OwnSpeed {
         self.later.clear();
     }
 
+    /// Whether a part of the last release still comes.
+    fn waits(&self) -> bool {
+        self.later.last().is_some_and(|last| last.touch.is_none())
+    }
+
     /// The speed changes by `size` from `now` on: a touch or a release. The part `later` of a release waits.
     fn step(&mut self, now: f64, size: f64, later: Later) {
         let mut at_once = size;
@@ -1451,7 +1470,8 @@ impl Later {
     /// How much of it is there at `now`, from 0 to 1. A touch takes `touch_span`.
     #[inline]
     fn part(&self, now: f64, touch_span: f64) -> f64 {
-        let back = soft((now - self.from) / self.over);
+        // `over` is 0 on a wheel without `smooth`, when only the place of the hand counts.
+        let back = if now >= self.from + self.over { 1.0 } else { soft((now - self.from) / self.over) };
         self.touch.map_or(back, |touch| back * (1.0 - soft((now - touch) / touch_span)))
     }
 
@@ -1808,6 +1828,7 @@ mod tests {
                 loud: None,
                 fade_out: None,
                 touch_on: false,
+                releases: 0,
                 crossed_end_frame: None,
             };
             let touch = deck.frame;
@@ -2007,8 +2028,8 @@ mod tests {
         for wheel in [Wheel::TRACKPAD, Wheel::JOG] {
             let gap = (wheel.gap * 48.0) as u64;
             for speed in [1.0, 0.5, -0.5, 3.0] {
-                // Before the second part begins, twice, and then early and late in it.
-                for touch in [20, gap / 2, gap + 300, gap + 700] {
+                // At the frame of the release, twice before the second part begins, and then early and late in it.
+                for touch in [0, 20, gap / 2, gap + 300, gap + 700] {
                     let hands = [touch, touch + gap + 84, touch + gap + 334, touch + gap + 3000];
                     let mut deck = push_along(wheel, speed, None, &[(0, Press::Play)]);
                     for (i, at) in hands.iter().enumerate() {
@@ -2019,6 +2040,43 @@ mod tests {
                     check_speeds(&all, wheel, speed, 1.0, &hands.map(|at| at as f64));
                     assert_eq!(all[all.len() - 1].speed, 1.0);
                 }
+            }
+        }
+    }
+
+    /// Rule 59: when the hand has no glide, the second part takes `smooth`, like the averaged path.
+    #[test]
+    fn without_a_glide_the_second_part_takes_smooth() {
+        let data = low_notes_track(48_000, 1.0);
+        // The hand goes along and stops 72 frames before the release, which is just a `gap`. Its average still moves. Or
+        // it is still or not there, and only the release of a second touch arrives: 36 frames further in a `gap`.
+        let cases =
+            [(288.0, false, false), (288.0, true, false), (0.0, true, false), (288.0, true, true), (0.0, true, true)];
+        for (smooth, only_place, no_touch) in cases {
+            let mut deck = Engine::new(48_000);
+            deck.set_wheel(Wheel { gap: 1.5, smooth: smooth / 48.0 });
+            for press in [Press::Load(loaded_frames(48_000, &data, Beats::default())), Press::Play] {
+                deck.press(stamp(0, 0, press)).unwrap();
+            }
+            // Without a touch before it, the deck is at its speed. It gives the part away and gets it back.
+            for at in (9000..=9928).step_by(58).take(if no_touch { 0 } else { 99 }) {
+                let gone = if only_place { 0.0 } else { (at - 9000) as f64 / 48_000.0 };
+                deck.hand(Hand { touch: 1, at, gone, on: true }).unwrap();
+            }
+            let (touch, further) = if only_place { (2, 36.0) } else { (1, 928.0) };
+            deck.hand(Hand { touch, at: 10_000, gone: further / 48_000.0, on: false }).unwrap();
+            deck.render(&mut vec![SILENCE; 10_001]);
+
+            let way = |n: f64| if n >= smooth { 1.0 } else { soft(n / smooth) };
+            let hand = |n: f64| if only_place { 0.5 * (way(n) - way(n - 72.0)) } else { 1.0 - way(n) };
+            // Without `smooth`, the speed just before counts.
+            let w = if smooth == 0.0 { 0.5 } else { hand(72.0) };
+            for n in 1..1000 {
+                let (got, n) = (deck.status().speed, f64::from(n));
+                let first = if no_touch { 1.0 - w * soft(n / 480.0) } else { (1.0 - w) * soft(n / 480.0) };
+                let wanted = hand(n) + first + w * way(n - 72.0);
+                assert!((got - wanted).abs() < 1e-9, "{smooth}, {only_place}: {got} for {wanted} at {n}");
+                deck.render(&mut [SILENCE]);
             }
         }
     }

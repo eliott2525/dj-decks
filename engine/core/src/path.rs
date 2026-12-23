@@ -192,6 +192,7 @@ pub(crate) struct Path {
     /// Touch state as applied up to `frame`.
     applied_touch: u64,
     applied_on: bool,
+    releases: u64,
     /// Compensated sum of finished touches, so 1,000 back-and-forth touches do not accumulate drift.
     touch_base: f64,
     touch_base_comp: f64,
@@ -241,6 +242,7 @@ impl Path {
             pushed_on: false,
             applied_touch: 0,
             applied_on: false,
+            releases: 0,
             touch_base: 0.0,
             touch_base_comp: 0.0,
             touch_last_gone: 0.0,
@@ -498,6 +500,11 @@ impl Path {
         self.applied_on
     }
 
+    /// How many releases have taken effect. After a touch at the same frame, nothing else tells that there was one.
+    pub fn releases(&self) -> u64 {
+        self.releases
+    }
+
     /// Whether the hand is on or the averaged path is still moving to rest (`Status::hand`).
     #[cfg(test)]
     pub fn hand(&self) -> bool {
@@ -514,8 +521,13 @@ impl Path {
     /// from when on the speed of the hand goes away, and how long that takes in output frames (rule 59).
     pub fn letting_go(&self) -> (f64, f64, f64) {
         let at = self.frame as f64;
-        // How much of the way a change at `t` will have gone by then, if it takes `span`.
-        let gone = |t: f64, span: f64| if at - t >= span { 1.0 } else { soft((at - t) / span) };
+        // How much of the way a change at `t` will have gone by then, if it takes `span`. The release itself is at the very
+        // beginning, also without a `smooth`.
+        let gone = |t: f64, span: f64| match at - t {
+            ..=0.0 => 0.0,
+            since if since < span => soft(since / span),
+            _ => 1.0,
+        };
         // Each line counts with the part of the window that it fills. The newest ones come first.
         let (mut speed, mut filled) = (0.0, 0.0);
         for line in self.knots.iter().rev().chain([&self.base]) {
@@ -528,10 +540,14 @@ impl Path {
         }
         // Hands that let go a short time ago have a longer way to 0 than the window. Some aren't in `rests` yet.
         let waiting = self.knots.range(self.entered.min(self.knots.len())..).map(|knot| (knot.t, knot.let_go));
+        let mut over = self.smooth_frames;
         for (t, let_go) in self.rests.steps.iter().map(|&(t, size)| (t, -size)).chain(waiting) {
             speed += let_go * (gone(t, self.smooth_frames) - gone(t, self.rests.span));
+            if let_go != 0.0 {
+                over = self.rests.span;
+            }
         }
-        (speed, at + self.gap_frames, self.rests.span)
+        (speed, at + self.gap_frames, over)
     }
 
     /// The place of the hand itself after the last report, in seconds of music. If it has just let go while it moved,
@@ -614,6 +630,7 @@ impl Path {
         self.applied_on = hand.on;
         self.touch_last_gone = hand.gone;
         if !hand.on {
+            self.releases = self.releases.wrapping_add(1);
             (self.touch_base, self.touch_base_comp, self.touch_last_gone) = (base, comp, 0.0);
         }
         true
