@@ -618,7 +618,8 @@ impl Engine {
     /// Tells the grain machines about a loop that is new, or that rule 37 made shorter. Its laps count as `laps`. A
     /// machine that has already read its first jump goes on as it is, and `follow_jump` takes over when the jump begins.
     fn on_new_loop_key_lock(&mut self, lp: Loop, head: Playhead, laps: Laps, file_rate: u32) {
-        let Some(pool) = &mut self.stretch_pool else {
+        // While a jump of rule 72 still waits, the machines are not where this loop is. They hear of it when the jump begins.
+        let Some(pool) = self.stretch_pool.as_mut().filter(|_| head.sound_is_there()) else {
             return;
         };
         let blend = blend_frames(self.loop_ms, lp, file_rate, self.rate);
@@ -656,7 +657,7 @@ impl Engine {
     ) {
         // A deck that jumps back takes other machines anyway (rule 82).
         let sounds = matches!(self.playback, Playback::Sounding { underrun_fall: None, .. });
-        if sounds && head.sound == before.sound && head.blend.map_or(head.sound, |b| b.new_behind) == head.behind() {
+        if sounds && head.sound == before.sound && head.sound_is_there() {
             self.on_no_loop_key_lock(old, before, before.laps.lap, head.behind(), file_rate);
             self.on_new_loop_key_lock(new, head, head.laps, file_rate);
         }
@@ -1397,8 +1398,8 @@ impl Engine {
             } else {
                 self.refresh_preparing(head);
             }
-        } else if underrun_fall.is_none() && head.pending_exit.is_none() {
-            // A way back that waits comes to `follow_jump` later.
+        } else if underrun_fall.is_none() && head.pending_exit.is_none() && head.sound_is_there() {
+            // A way back that waits comes to `follow_jump` later, and a jump that waits to `follow_unforeseen_jump`.
             self.on_no_loop_key_lock(lp, before, before.laps.lap, head.behind(), file_rate);
         }
     }

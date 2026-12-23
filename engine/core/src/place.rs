@@ -839,6 +839,11 @@ impl Playhead {
         }
     }
 
+    /// Whether what sounds is on the lap of the deck, or on its way there. If not, a jump of rule 72 still waits.
+    pub fn sound_is_there(&self) -> bool {
+        self.blend.map_or(self.sound, |b| b.new_behind) == self.behind()
+    }
+
     /// The sound comes back at this frame after a hole: an old lap that was silent takes no part in a blend (rule 37).
     pub fn come_back_alone(&mut self) {
         if let Some(b) = &mut self.blend {
