@@ -63,16 +63,16 @@ So the corrections of an MP3 can usually go to its WAV, but a program can't know
 
 ## A night of analysis
 
-One run of about a minute, on a shared home server (Intel Core i5-10505, load 2.4, 2026-12-23), release build. Four made-up tracks of 6 minutes: MP3, M4A, FLAC and WAV. For each track, unpacking (decoding) takes 0.37 s, the beats 0.17 s, the key 0.70 s and the waveform 0.31 s. The key finder wasn't finished yet, so its time can change.
+One run of about a minute, on a shared home server (Intel Core i5-10505, load 0.4, 2026-12-23), release build, with the finished key finder. Four made-up tracks of 6 minutes: MP3, M4A, FLAC and WAV. For each track, unpacking (decoding) takes 0.34 s, the beats 0.16 s, the key 0.64 s and the waveform 0.29 s.
 
 | Threads | One track | Most memory | 500 tracks, calculated | 5,000 tracks, calculated |
 |---|---|---|---|---|
-| 1 | 1.57 s | 150 MB | 13 min | 2 h 11 min |
-| 2 | 0.84 s | 290 MB | 7 min | 1 h 10 min |
-| 4 | 0.46 s | 534 MB | 4 min | 38 min |
+| 1 | 1.51 s | 150 MB | 13 min | 2 h 6 min |
+| 2 | 0.74 s | 323 MB | 6 min | 1 h 2 min |
+| 4 | 0.43 s | 534 MB | 4 min | 36 min |
 
 - **Space:** 231 KB for each track, so 1.2 GB for 5,000 (calculated). Nearly all of it is the waveform.
-- **Saving:** about 21 ms for a small answer or a correction and 33 ms for a waveform. Each one waits until the disk really has it.
+- **Saving:** about 16 ms for a small answer, 23 ms for a correction and 29 ms for a waveform. Each one waits until the disk really has it.
 - **With the AI model for the beats:** it takes [17.5 s for each track](../../../engine/notes/06-beat-finder.md) on GitHub's Mac M1. Calculated: 2.4 hours for 500 tracks and 24 hours for 5,000. That is three nights of 8 hours, and it works because a night can be stopped anywhere.
 
 What the tests show, each on real files:
@@ -95,6 +95,7 @@ SQLite is version 3.55.0, inside our program. We use its older and simpler journ
 - **`identify` uses two files of the engine directly**, so that both leave out the same silence. In chapter 3, `deck_decode` should offer this itself.
 - **A correction from a stick doesn't say which decoder it belongs to.** We write down our own number. If a player has an older decoder, that is wrong. The number should travel with the correction.
 - **A track that kills the whole program**, for example with too little memory, is tried again each night and blocks the rest. We haven't seen one.
+- **A cut or damaged song gets its answers without a word.** `deck_decode` says when a file ends too early or has damaged pieces, and `prepare` forgets it. If the disk fails for a moment in the middle of a song, answers for a part of it can stay for good. Chapter 3 should keep what the decoder says next to the answers, and show it.
 - **Each scan reads every file completely.** That is safe, and slow for a large library on a slow disk.
 - **Not tried:** a Mac, a real library, a power cut on a real disk.
 

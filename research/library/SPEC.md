@@ -21,7 +21,7 @@ The engine in `../../engine` is only read. The beats come from `beat_finder::fin
 
 1. `key::find` gives one of the 24 keys for the whole track, and how sure it is. It gives `None` when there are no notes: silence, only noise, only drums without a pitch, or a file of less than 2 seconds. A kick that falls to one low note has a pitch, so a key may come out.
 2. The answer is the same for the same sound at 44.1, 48 and 96 kHz, at half the volume, and with silence before it.
-3. A tuning that is up to 40 cents off changes nothing. (100 cents are one semitone.)
+3. A tuning that is up to 40 cents off changes nothing. (100 cents are one semitone.) *Our finder breaks this: [how often](notes/02-key.md#rules-2-3-and-4).*
 4. Music that goes up by one semitone gives a key that is one semitone higher, for at least 95 of 100 tracks.
 5. We compare with other programs on tracks where people wrote down the key. The tracks used to choose our settings and the ones used for the result are never the same. The score is the usual one of the [MIREX contest](https://www.music-ir.org/mirex/wiki/2021:Audio_Key_Detection): 1 for the right key, 0.5 for a fifth above or below, 0.3 for the relative key, 0.2 for the parallel key.
 
@@ -88,7 +88,7 @@ These rules are for the way that we would take, the first of `shelves()`. The ot
 |---|---|---|
 | Key | Score of rule 5 on real music, next to other programs | A number to choose with |
 | Waveform | Time for a track of 6 minutes, bytes for each track | At most 1 s, and at most 250 KB |
-| Search | 50,000 songs, questions typed letter by letter, on attbox | The slowest letter takes at most 10 ms. A Raspberry Pi 5 may be 4 times slower, and 40 ms still feels immediate |
+| Search | 50,000 songs, questions typed letter by letter, on one home server | The slowest letter takes at most 10 ms. A Raspberry Pi 5 may be 4 times slower, and 40 ms still feels immediate |
 | First search | From the start of reading to the first answer, and how many bytes come from the stick | At most 1 s of calculation |
 | Writing | Bytes and time for a first library, and for a normal day of changes | A number to choose with |
 | Power cuts | Every moment between two writes of the disk, on FAT32 and exFAT | No rule broken for the first of `shelves()` |
