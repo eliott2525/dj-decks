@@ -8,7 +8,7 @@ use deck_app::helpers::{
 use deck_app::shape::{COLUMN, Shape};
 use deck_app::{KEY_LOCK_STRETCH, make_engine, protect};
 use deck_core::{Beats, CHUNK, Deck, Frame, Loaded, Loop, Press, SILENCE, Stamped, State, Status, Track};
-use deck_live::{LateEvent, LateKind, Report, connect};
+use deck_live::{LateEvent, LateKind, Report, Weight, connect};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
@@ -753,4 +753,68 @@ fn mouse_and_key_o_keep_first_decision_until_press_is_heard() {
         input.handle_left_mouse_with_report(true, Some(MouseTarget::LoopOut), &rep4),
         Some(Press::LoopExit)
     ));
+}
+
+const MS: u64 = 1_000_000;
+
+/// A drag on a waveform of 800 points that shows 8 s, so 1 point is 0.01 s. `moves` are the times in ms and the places.
+fn drag_and_let_go(moves: &[(u64, f64)], end: WheelPointerEvent) -> (deck_app::helpers::HandSample, WheelDrag) {
+    let mut drag = WheelDrag::new();
+    drag.handle_event(WheelPointerEvent::Down { x: 400.0, width: 800.0, mode: WheelMode::Waveform, when: 100 * MS });
+    for &(ms, x) in moves {
+        drag.handle_event(WheelPointerEvent::Moved { x, kind: PointerMoveKind::DragOrMove, when: ms * MS });
+    }
+    let (sample, _) = drag.handle_event(end).unwrap();
+    assert!(!sample.on);
+    (sample, drag)
+}
+
+#[test]
+fn a_push_has_the_speed_of_the_last_40_ms() {
+    // Slowly to the right for 80 ms, then 5 points each 8 ms to the left: 6.25 times normal speed, forwards.
+    let mut moves: Vec<(u64, f64)> = (1..=10).map(|i| (100 + 8 * i, 400.0 + i as f64)).collect();
+    moves.extend((1..=6).map(|i| (180 + 8 * i, 410.0 - 5.0 * i as f64)));
+    for lifts in [1, 8, 15] {
+        let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::Up { x: None, when: (228 + lifts) * MS });
+        let push = sample.push.unwrap();
+        assert!((push.speed - 6.25).abs() < 1e-9, "{lifts}: {}", push.speed);
+        assert_eq!(push.last_report, 228 * MS);
+    }
+}
+
+#[test]
+fn a_hand_that_stands_still_a_tap_and_a_lost_focus_push_nothing() {
+    let speed = |sample: deck_app::helpers::HandSample| sample.push.map_or(0.0, |push| push.speed);
+    let moves: Vec<(u64, f64)> = (1..=10).map(|i| (100 + 8 * i, 400.0 - 5.0 * i as f64)).collect();
+    // Still for 60 ms, then the finger leaves.
+    let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::Up { x: None, when: 240 * MS });
+    assert_eq!(speed(sample), 0.0);
+    let (sample, _) = drag_and_let_go(&[], WheelPointerEvent::Up { x: None, when: 130 * MS });
+    assert_eq!(speed(sample), 0.0);
+    let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::FocusLost { when: 181 * MS });
+    assert!(sample.push.is_none());
+}
+
+#[test]
+fn the_window_keeps_the_smallest_step_of_all_drags() {
+    let moves = [(108, 398.0), (116, 397.75), (124, 397.75), (132, 390.0)];
+    let (_, mut drag) = drag_and_let_go(&moves, WheelPointerEvent::Up { x: None, when: 140 * MS });
+    assert_eq!(drag.smallest_step(), Some(0.25));
+    drag.handle_event(WheelPointerEvent::Down { x: 100.0, width: 800.0, mode: WheelMode::Waveform, when: 200 * MS });
+    drag.handle_event(WheelPointerEvent::Moved { x: 99.0, kind: PointerMoveKind::DragOrMove, when: 208 * MS });
+    assert_eq!(drag.smallest_step(), Some(0.25));
+    assert_eq!(WheelDrag::new().smallest_step(), None);
+}
+
+#[test]
+fn the_key_and_the_button_change_the_same_weight() {
+    let mut input = DeckInput::<u32>::new();
+    assert_eq!(input.disc_weight(), Weight::Middle);
+    assert!(input.handle_logical_key(Key::V, true).is_none());
+    assert_eq!(input.disc_weight(), Weight::Heavy);
+    assert!(input.handle_logical_key(Key::V, false).is_none());
+    assert!(input.handle_left_mouse(true, Some(MouseTarget::DiscWeight)).is_none());
+    assert_eq!(input.disc_weight(), Weight::Off);
+    assert!(input.handle_left_mouse(false, None).is_none());
+    assert_eq!(input.disc_weight(), Weight::Off);
 }
