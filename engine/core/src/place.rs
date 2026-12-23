@@ -1,7 +1,7 @@
 use crate::history::HeardFrame;
 use crate::laps::Laps;
 use crate::loops::{ActiveBlend, Fade, PendingExit};
-use crate::sinc::{SincTable, track_pos_lap};
+use crate::sinc::{SincTable, float, track_pos_lap};
 use crate::{Loop, MAX_FRAMES, soft};
 
 /// Double-double number (`hi + lo`, with `|lo| <= 0.5 ulp(hi)`).
@@ -192,7 +192,7 @@ impl Line {
         if self.push.speed == 0.0 {
             return pos;
         }
-        pos.add(ExactPos::from_f64(self.push.speed).mul(ExactPos::from_f64(frames as f64)).mul(ratio))
+        pos.add(ExactPos::from_f64(self.push.speed).mul(ExactPos::from_f64(float(frames))).mul(ratio))
     }
 
     /// From output frame `at` on, the edge of the wheel adds `speed` to the speed of this line (rule 85).

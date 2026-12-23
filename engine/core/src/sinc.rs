@@ -1650,11 +1650,8 @@ impl SincTable {
             if let (Some(pts), Some(dst)) = (points.get_mut(..chunk), out.get_mut(done..done + chunk)) {
                 for (i, pt) in pts.iter_mut().enumerate() {
                     let m = rel_first + (done + i) as i128;
-                    let num = m * i128::from(file_rate);
-                    let den = i128::from(card_rate.max(1));
-                    let q = num.div_euclid(den) - i128::from(behind);
-                    let r = num.rem_euclid(den);
-                    pt.pos = q as f64 + (r as f64) / (den as f64);
+                    let (whole, rest) = at_normal_speed(m, behind, file_rate, card_rate);
+                    pt.pos = whole + rest;
                 }
                 self.read_points(track, pts, card_rate, dst, scratch);
             }
@@ -2342,14 +2339,37 @@ pub fn track_pos_lap(start_pos: f64, behind: i64, k: u64, start_frames: u64, fil
     }
     let rel = i128::from(k) - i128::from(start_frames);
     if file_rate == card_rate {
-        start_pos + (rel - i128::from(behind)) as f64
+        start_pos + float(rel - i128::from(behind))
     } else {
-        let num = rel * i128::from(file_rate);
-        let den = i128::from(card_rate);
-        let q = num.div_euclid(den) - i128::from(behind);
-        let r = num.rem_euclid(den);
-        start_pos + q as f64 + (r as f64) / (den as f64)
+        let (whole, rest) = at_normal_speed(rel, behind, file_rate, card_rate);
+        start_pos + whole + rest
     }
+}
+
+/// `n` as the nearest `f64`. Almost every number here fits in 64 bits, and a processor converts those by itself.
+#[inline]
+pub(crate) fn float(n: i128) -> f64 {
+    match i64::try_from(n) {
+        Ok(n) => n as f64,
+        Err(_) => n as f64,
+    }
+}
+
+/// Where normal speed leads in `frames` output frames, moved back by `behind`: the whole track frames, and the part of one
+/// after them. Both are the exact numbers, rounded once.
+#[inline]
+pub(crate) fn at_normal_speed(frames: i128, behind: i64, file_rate: u32, card_rate: u32) -> (f64, f64) {
+    let card_rate = card_rate.max(1);
+    let parts = |rest: f64| rest / f64::from(card_rate);
+    // A division of 128 bits is many times slower, and only a deck that has played for years needs it.
+    if let Ok(frames) = i64::try_from(frames)
+        && let Some(num) = frames.checked_mul(i64::from(file_rate))
+        && let Some(whole) = num.div_euclid(i64::from(card_rate)).checked_sub(behind)
+    {
+        return (whole as f64, parts(num.rem_euclid(i64::from(card_rate)) as f64));
+    }
+    let (num, den) = (frames * i128::from(file_rate), i128::from(card_rate));
+    ((num.div_euclid(den) - i128::from(behind)) as f64, parts(num.rem_euclid(den) as f64))
 }
 
 fn read_exact(track: &Track, start_pos: i64, behind: i64, k0: u64, start_frames: u64, out: &mut [Frame]) {
@@ -2584,6 +2604,29 @@ fn bessel_i0(x: f64) -> f64 {
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    /// Every place of a track at normal speed hangs on it, so not even the last digit may differ from the wide numbers.
+    #[test]
+    fn a_place_at_normal_speed_is_the_same_with_64_and_with_128_bits() {
+        let behinds = [0, 1, -1, 44_100, -5_292_000, i64::MAX, i64::MIN];
+        let far = [0, 1 << 20, 1 << 40, 1 << 47, i128::from(i64::MAX), i128::from(i64::MIN), i128::from(u64::MAX)];
+        for (file, card) in [(44_100, 48_000), (48_000, 44_100), (96_000, 44_100), (22_050, 192_000), (1, 7), (7, 1)] {
+            for frames in far.into_iter().flat_map(|n| (-300..300).map(move |i| n + i * 7)) {
+                for behind in behinds {
+                    let (num, den) = (frames * i128::from(file), i128::from(card));
+                    let whole = (num.div_euclid(den) - i128::from(behind)) as f64;
+                    let rest = num.rem_euclid(den) as f64 / den as f64;
+                    let got = at_normal_speed(frames, behind, file, card);
+                    assert_eq!(
+                        (got.0.to_bits(), got.1.to_bits()),
+                        (whole.to_bits(), rest.to_bits()),
+                        "{frames} {behind}"
+                    );
+                }
+                assert_eq!(float(frames).to_bits(), (frames as f64).to_bits(), "{frames}");
+            }
+        }
+    }
 
     fn sine_track(rate: u32, len: usize, freq: f64) -> std::sync::Arc<Track> {
         let frames: Vec<Frame> = (0..len)
