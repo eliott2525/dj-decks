@@ -34,6 +34,16 @@ Whoever changes the finder looks at the `tuning` folders only. The `held` folder
 
 NC means that nobody may earn money with it. We use these files only for testing, and never pass them on.
 
+## Real music for the first beat only
+
+The sound of GTZAN is not public, but [pictures of it are](https://zenodo.org/records/13922116), in the form that the AI model reads (CC BY 4.0). [`first_beats.py`](first_beats.py) lets the model listen to these pictures of real music. The sound file next to them is made up: one kick on each beat that people marked. So the finder gets an easy grid, and the exam tests only the count.
+
+Of 999 pieces of 30 seconds, 472 have a steady tempo and four beats in each bar. Pieces with an even number are for tuning, the others are held out. People tap a few hundredths of a second beside a beat, so this set says nothing about kicks.
+
+## The model already knows some of these sets
+
+The AI model, Beat This!, was trained on recordings of `groove`, `rwc` and `candombe`. Its answers there can be better than on new music. [Its authors warn about this](https://github.com/CPJKU/beat_this). It was not trained on GTZAN. The finder without the model has no such problem, because nothing in it was trained.
+
 ## How it is split
 
 | Set | The same … is never on both sides |
@@ -79,7 +89,7 @@ A track was also taken out when a part of it was too far from its beats, when th
 
 - **Slakh2100**, the large version at 44.1 kHz: one archive of 104 GB with the files in random order, so there is no way to take a few songs.
 - **Salsa**: only short pieces of the songs are public.
-- **GTZAN and the other data of Beat This!**: only pictures of the sound are public, not the sound.
+- **The other data of Beat This!**: only pictures of the sound are public, and the model was trained on them.
 - **STAR Drums**: 181 GB.
 
 ## Running it
@@ -95,6 +105,13 @@ cargo build --release -p bar-finder --example exam
 target/release/examples/exam files WORK/rwc-tuning --threads 4
 ```
 
+For GTZAN, it also needs `onnxruntime` and the model that the bar finder uses:
+
+```sh
+WORK/venv/bin/python -I first_beats.py WORK beat_this.onnx
+target/release/examples/exam files WORK/gtzan-tuning --model beat_this.onnx --keep WORK/gtzan-tuning-heard
+```
+
 It downloads about 6.3 GB and needs 8 GB on the disk. The first time takes about half an hour, because Zenodo allows only a limited number of requests in a minute. After that, one set takes a few seconds to a minute and a half. `-I` keeps Python from loading code out of the folder with the downloads.
 
 | File | Job |
@@ -102,6 +119,7 @@ It downloads about 6.3 GB and needs 8 GB on the disk. The first time takes about
 | [`make.py`](make.py) | The command |
 | [`sets.py`](sets.py) | `groove`, `slakh`, `mshoxx`, `rwc`, `candombe` |
 | [`loops.py`](loops.py) | `machines`, `loops`, `giantsteps` |
+| [`first_beats.py`](first_beats.py) | GTZAN, for the first beat only |
 | [`measure.py`](measure.py) | Our own measurements |
 | [`fetch.py`](fetch.py) | Downloads single files, also out of a big archive, and checks their sums |
 | [`output.py`](output.py) | Writes the tracks, the truth files and the notes |

@@ -3,10 +3,11 @@
 #   engine/beat-exam.sh FOLDER "hard tuning" 0 40
 #   engine/beat-exam.sh FOLDER random 1600 1800
 #
-# FOLDER gets what the model heard, and two tables with the answers, without and with the model. With `--keep FOLDER/heard`, an exam here then needs
-# only seconds, also after a change of beat-finder. After a change of bar-finder, the model has to listen again.
+# FOLDER gets what the model heard, and two tables with the answers, without and with the model. With
+# `--keep FOLDER/heard`, an exam here then needs only seconds, also after a change of beat-finder. After a change of
+# bar-finder, the model has to listen again.
 # The commit is public while it runs, on a branch exam/... that is deleted afterwards.
-[ $# -eq 4 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 1; }
+[ $# -eq 4 ] || { sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 1; }
 mkdir -p "$1" && folder=$(cd "$1" && pwd) || exit 1
 cd "$(dirname "$0")/.." || exit 1
 [ -z "$(git status --porcelain)" ] || { echo "Commit your changes first: only a commit can be tested."; exit 1; }
