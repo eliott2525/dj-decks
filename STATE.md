@@ -14,6 +14,7 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 ## Last things done
 
+- Updated the [Mac checks](engine/SPEC.md#how-we-measure). Compare the first run with the next one to see how much time reusing compiled libraries saves.
 - Took a repair out of our key lock that put held basses and chords out of tune. [What it changed](engine/notes/03-key-lock-measures.md#with-held-pads-and-without-the-kick-repair).
 - Finished the tests of tempo and key lock (step 3): 20,000 random button scripts in each of four tests found no fault in the deck. [What key lock still does badly](engine/notes/03-key-lock-measures.md).
 - Joined the final loops of step 2 (after three rounds of attacks) with tempo and key lock (step 3), and repaired the faults that a second breaker found in the deck around the grain machine. Not tried on the Mac yet.
