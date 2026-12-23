@@ -36,7 +36,7 @@ The engine in `../../engine` is only read. The beats come from `beat_finder::fin
 
 ## Rules: who a song is
 
-12. The [`AudioId`](types/src/lib.rs) is calculated from the packed sound in the file. New tags, a new picture, a new name or another folder don't change it. One other piece of sound does.
+12. The [`AudioId`](types/src/lib.rs) is calculated from the packed sound in the file. New tags, a new picture, a new name or another folder don't change it. One other piece of sound does. So does another amount of silence to leave out at the start: MP3 and AAC files can say how much, and when that number changes, every beat moves.
 13. Two files with the same sound are one song. It is analysed once.
 
 ## Rules: analysing many tracks
@@ -57,10 +57,12 @@ The engine in `../../engine` is only read. The beats come from `beat_finder::fin
 24. Of two corrections of the same field, the one with the larger count wins, and with equal counts the larger device number ([`settle`](types/src/correction.rs)). It doesn't matter which one arrives first, or how often.
 25. A new file of the same music, for example a WAV in place of an MP3, is another song. `look_alikes` finds the old one. The program may offer to copy the corrections, and never does it alone: the two files can start at another moment.
 
+25a. Decoders don't agree on where some MP3 files start ([the note](notes/01-existing-software.md#3-the-identity-of-a-song)). So the master writes the number of our decoder next to each answer and each correction. The number goes up when the first frame of any file can move. Then all answers are made again. Corrections stay as they are, and `Master::from_another_decoder` lists the songs that have one. Moving a correction without a word would break rule 21.
+
 ## Rules: the library on the stick
 
 26. Everything is in one folder at the top of the stick, `DECKS`. The music itself is never touched.
-27. `publish` is all or nothing. After a crash, a power cut or a stick that is pulled out at any moment, `read` gives the library from before or the new one, complete. Once `publish` has said `Ok`, it is the new one.
+27. `publish` is all or nothing. After a crash, a power cut or a stick that is pulled out at any moment, `read` gives the library from before or the new one, complete. Once `publish` has said `Ok`, it is the new one. A stick can say that it has saved something when it hasn't. No program can prevent that: then only the first half holds.
 28. `read` never gives a wrong library. When any byte in any file has changed, or a file is cut or missing, it gives a library that was really published (`older` is true if it isn't the last one), or it says `Damaged`. It never panics.
 29. `read` works on a stick that can't be written to, and never writes.
 30. It works on FAT32 and exFAT. There, names don't tell small letters from capital letters, a file has at most 4 GB on FAT32, and there are no links.
