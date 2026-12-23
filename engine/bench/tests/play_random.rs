@@ -1219,9 +1219,10 @@ fn random_scripts_find_each_mistake_with_loops_and_tempo_and_make_it_short() {
     fn deck(rate: u32, mistake: Planted) -> Box<dyn Deck> {
         Box::new(Reference::with(rate, mistake))
     }
-    let decks: [(Planted, Make); 25] = [
+    let decks: [(Planted, Make); 26] = [
         (Planted::OneEarly, |rate, _| deck(rate, Planted::OneEarly)),
         (Planted::Drift, |rate, _| deck(rate, Planted::Drift)),
+        (Planted::RestDropped, |rate, _| deck(rate, Planted::RestDropped)),
         (Planted::LateOnStart, |rate, _| deck(rate, Planted::LateOnStart)),
         (Planted::ExitJumps, |rate, _| deck(rate, Planted::ExitJumps)),
         (Planted::ExitStays, |rate, _| deck(rate, Planted::ExitStays)),

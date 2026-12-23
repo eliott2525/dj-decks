@@ -111,6 +111,10 @@ pub struct Lap {
     /// The offset of lap 0 of the loop that is on, and the number of the newest lap.
     pub base: u64,
     pub number: u64,
+    /// Rule 77: the fraction that is carried on to the laps of this loop, or of the next one.
+    pub rest: f64,
+    /// While a way back waits: what `rest` is if a new loop cancels it.
+    pub rest_here: f64,
     /// Rule 29: the offset to go back to, and the loop that was left.
     pub back: Option<(u64, Looping)>,
 }
@@ -141,6 +145,7 @@ pub enum Event {
     BlendAfterBlend,
     BlendEndsWithTheFile,
     FractionCarried,
+    RestCarried,
     ExitDuringBlend,
     ExitGoesBack,
     ExitTurnsBlendBack,
@@ -189,7 +194,7 @@ pub enum Event {
 }
 
 /// Every event.
-pub const EVENTS: [Event; 52] = [
+pub const EVENTS: [Event; 53] = [
     Event::Blend,
     Event::LateOut,
     Event::SeveralLapsLate,
@@ -198,6 +203,7 @@ pub const EVENTS: [Event; 52] = [
     Event::BlendAfterBlend,
     Event::BlendEndsWithTheFile,
     Event::FractionCarried,
+    Event::RestCarried,
     Event::ExitDuringBlend,
     Event::ExitGoesBack,
     Event::ExitTurnsBlendBack,
@@ -251,6 +257,8 @@ pub enum Planted {
     OneEarly,
     /// The fraction of the length is lost at each lap.
     Drift,
+    /// What is left when a loop ends is dropped (rule 77).
+    RestDropped,
     /// A late Loop out lands on the start.
     LateOnStart,
     /// Exit jumps ahead by one lap, also when the lap that plays is the one that was heard.
@@ -316,16 +324,29 @@ impl Reference {
         self.planted == Some(mistake)
     }
 
-    /// Rule 30: `O(k)`, how many whole track frames lap `k` lies behind lap 0.
-    fn behind(&self, on: &Looping, lap: u64) -> u64 {
-        let exact = lap as f64 * on.shape.length;
-        if !on.simple && (exact.fract() - 0.5).abs() < HAIR {
+    /// Rules 30 and 77: `O(k)`, how many whole track frames lap `k` lies behind lap 0.
+    fn behind(&self, on: &Looping, rest: f64, lap: u64) -> u64 {
+        // The rest is half a frame at most, so lap 0 is always the lap that plays.
+        if lap == 0 {
+            return 0;
+        }
+        let exact = lap as f64 * on.shape.length + rest;
+        let simple = on.simple && (rest * 1024.0).fract() == 0.0;
+        if !simple && (exact.fract() - 0.5).abs() < HAIR {
             self.doubt("a lap ends exactly between two frames");
         }
         if self.has(Planted::Drift) {
             return lap * on.shape.length.round() as u64;
         }
-        on.shape.behind(lap)
+        (exact + 0.5).floor() as u64
+    }
+
+    /// Rule 77: what is left at lap `number` of the loop that is on.
+    fn left_at(&self, on: &Looping, lap: Lap, number: u64) -> f64 {
+        if self.has(Planted::RestDropped) || self.has(Planted::Drift) {
+            return 0.0;
+        }
+        number as f64 * on.shape.length + lap.rest - self.behind(on, lap.rest, number) as f64
     }
 
     /// The last blend of a path that has begun at output frame `n`.
@@ -379,7 +400,8 @@ impl Reference {
         let frames = self.blend_frames(path, &on, n);
         // Rule 30: the output frame `J` is the first one whose straight place is not before the start of the lap.
         let early = f64::from(u8::from(self.has(Planted::OneEarly)));
-        let begins = |lap_number: u64| (on.shape.start + lap.base + self.behind(&on, lap_number)) as f64 - early;
+        let begins =
+            |lap_number: u64| (on.shape.start + lap.base + self.behind(&on, lap.rest, lap_number)) as f64 - early;
         let not_before = |n: u64, begin: f64| {
             let place = self.straight(path, n);
             if (place - begin).abs() < HAIR && !self.exact_step(path) {
@@ -398,7 +420,7 @@ impl Reference {
             number += 1;
             self.note(Event::SeveralLapsLate);
         }
-        let mut offset = lap.base + self.behind(&on, number);
+        let mut offset = lap.base + self.behind(&on, lap.rest, number);
         if self.has(Planted::LateOnStart) && self.straight(path, n) >= begins(number) {
             offset = self.straight(path, n) as u64 - on.shape.start;
         }
@@ -442,7 +464,7 @@ impl Reference {
             return Some(from);
         }
         let on = self.looping?;
-        let begin = (on.shape.start + going.lap.base + self.behind(&on, going.lap.number + 1)) as f64;
+        let begin = (on.shape.start + going.lap.base + self.behind(&on, going.lap.rest, going.lap.number + 1)) as f64;
         let frames = self.blend_frames(path, &on, from);
         (from..from + most).find(|n| self.straight(path, n + frames) >= begin)
     }
@@ -570,10 +592,11 @@ impl Reference {
         let Some(on) = self.looping else { return position };
         let start = on.shape.start as f64;
         let mut lap = 0;
-        while start + self.behind(&on, lap + 1) as f64 <= position {
+        // Rule 77: without a rest, because the next start begins with that.
+        while start + self.behind(&on, 0.0, lap + 1) as f64 <= position {
             lap += 1;
         }
-        let place = position - self.behind(&on, lap) as f64;
+        let place = position - self.behind(&on, 0.0, lap) as f64;
         // Two laps can differ by one frame, so this can still be the first frame of the next lap.
         if place >= on.next_lap() && !self.has(Planted::FoldedOnce) {
             self.note(Event::FoldedOntoNextLap);
@@ -703,13 +726,18 @@ impl Reference {
         self.jump_changes();
         self.looping = Some(Looping { shape: Loop { start: mark.start, length }, simple, beats: counted, on_at: now });
         self.mark = None;
-        if let Some(going) = &mut self.going {
+        if let Some(mut going) = self.going {
             // Rule 30: lap 0 is what plays now. An Exit that still had to go back is forgotten.
             let base = going.lap.offset;
             if let (Some(path), Some((offset, _))) = (going.path, going.lap.back) {
                 self.cancelled.push(Cancelled { path, offset, at: now });
             }
-            going.lap = Lap { offset: base, base, number: 0, back: None };
+            let rest = if going.lap.back.is_some() { going.lap.rest_here } else { going.lap.rest };
+            if rest != 0.0 {
+                self.note(Event::RestCarried);
+            }
+            going.lap = Lap { offset: base, base, number: 0, rest, rest_here: rest, back: None };
+            self.going = Some(going);
             let straight = going.path.map(|index| self.straight(&self.paths[index], now));
             if straight.is_some_and(|place| place - base as f64 >= mark.start as f64 + length) {
                 self.note(Event::LateOut);
@@ -738,6 +766,9 @@ impl Reference {
         }
         // The real end can cut the loop during a jump (rule 37). The laps count from 0 again then, but the jump had begun.
         let jumping = self.blend_at(&path, now).is_some_and(|b| b.until > now && b.start.is_some() && b.old < b.new);
+        let lap = going.lap;
+        going.lap.rest_here = self.left_at(&on, lap, lap.number);
+        going.lap.rest = going.lap.rest_here;
         if going.lap.number > 0 || (jumping && heard >= on.on_at) {
             // What was heard before the loop was on was lap 0.
             let heard_lap = match heard {
@@ -753,8 +784,13 @@ impl Reference {
             };
             if back {
                 self.note(Event::ExitGoesBack);
-                let before = going.lap.number.checked_sub(1).map(|lap| going.lap.base + self.behind(&on, lap));
-                going.lap.back = Some((before.map_or(heard_lap, |before| heard_lap.min(before)), on));
+                let before =
+                    going.lap.number.checked_sub(1).map(|number| lap.base + self.behind(&on, lap.rest, number));
+                let to = before.map_or(heard_lap, |before| heard_lap.min(before));
+                going.lap.back = Some((to, on));
+                // Rule 77: the rest is the one of the lap that it goes back to.
+                let number = (0..lap.number).rev().find(|number| lap.base + self.behind(&on, lap.rest, *number) <= to);
+                going.lap.rest = self.left_at(&on, lap, number.unwrap_or(0));
             }
         }
         // One way back doesn't wait: when the blend that is going on leaves the lap that was heard.
@@ -801,9 +837,11 @@ impl Reference {
         }
         self.note(Event::LoopCutByLength);
         // The laps so far were as long as the loop was then. From here they count from 0 again.
-        if let Some(going) = &mut self.going {
+        if let Some(mut going) = self.going {
             let base = going.lap.offset;
-            going.lap = Lap { base, number: 0, ..going.lap };
+            let rest = self.left_at(&on, going.lap, going.lap.number);
+            going.lap = Lap { base, number: 0, rest, rest_here: rest, ..going.lap };
+            self.going = Some(going);
         }
         on.shape.length = len as f64 - on.shape.start as f64;
         on.beats = None;
