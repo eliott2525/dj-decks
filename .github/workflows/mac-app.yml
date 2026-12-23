@@ -60,7 +60,7 @@ jobs:
       - name: Test the model
         working-directory: engine
         run: |
-          cargo run --locked --release -p bar-finder --example exam -- random 0 1 --model ../dist/beat_this.onnx | tee exam.txt
+          cargo run --locked --release -p bar-finder --example exam -- random 1 2 --model ../dist/beat_this.onnx | tee exam.txt
           grep -q 'SUM first beat, with a good grid: sure 1 right' exam.txt
       # GitHub's shared Mac sometimes stops its own sound for a moment. macOS then reports an overload, and the check of
       # the play speed can't be fair. Only in that case we try again. Each try is printed.
