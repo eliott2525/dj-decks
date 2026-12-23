@@ -854,8 +854,7 @@ impl SincTable {
             Some(r) if r.len > 0 => line.anchor_frame.saturating_add(r.len),
             _ => line.anchor_frame,
         };
-        let ratio_dd = crate::place::ExactPos::from_f64(f64::from(file_rate))
-            .div(crate::place::ExactPos::from_f64(f64::from(card_rate.max(1))));
+        let ratio_dd = crate::place::ExactPos::ratio(file_rate, card_rate);
         let behind_dd = crate::place::ExactPos::from_f64(behind as f64);
         // Bounded by `out.len()` because `chunk >= 1`.
         while done < out.len() {

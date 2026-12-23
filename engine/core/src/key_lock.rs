@@ -238,9 +238,7 @@ impl StretchSlot {
         let u_g = if file_rate == card_rate {
             raw_track.to_f64()
         } else {
-            let inv_ratio =
-                ExactPos::from_f64(f64::from(card_rate.max(1))).div(ExactPos::from_f64(f64::from(file_rate.max(1))));
-            raw_track.mul(inv_ratio).to_f64()
+            raw_track.mul(ExactPos::ratio(card_rate.max(1), file_rate)).to_f64()
         };
         let target_m = if u_g.is_finite() { u_g.round().clamp(-1e15, 1e15) as i64 } else { 0 };
 

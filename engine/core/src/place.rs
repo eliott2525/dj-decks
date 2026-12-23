@@ -67,6 +67,20 @@ impl ExactPos {
         ExactPos { hi, lo }
     }
 
+    /// Track frames for each output frame at normal speed. This gives the same numbers as `div`, much faster: every place of
+    /// every frame needs it.
+    #[inline]
+    pub fn ratio(file_rate: u32, card_rate: u32) -> ExactPos {
+        let card_rate = card_rate.max(1);
+        if file_rate == card_rate {
+            return ExactPos::from_f64(1.0);
+        }
+        let (file, card) = (f64::from(file_rate), f64::from(card_rate));
+        let hi = file / card;
+        // What is left of a division is an exact number.
+        ExactPos { hi, lo: hi.mul_add(-card, file) / card }
+    }
+
     #[inline]
     pub fn div(self, rhs: ExactPos) -> ExactPos {
         if rhs.hi == 0.0 && rhs.lo == 0.0 {
@@ -166,7 +180,7 @@ impl Line {
         if n >= 0 && (n as u64) >= self.anchor_frame {
             return self.pos_exact_at(n as u64, file_rate, card_rate);
         }
-        let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+        let ratio = ExactPos::ratio(file_rate, card_rate);
         let before = (i128::from(self.anchor_frame) - i128::from(n)) as f64;
         let delta = ExactPos::from_f64(before).mul(ExactPos::from_f64(self.speed)).mul(ratio);
         self.pushed(self.anchor_pos.sub(delta), i128::from(n) - i128::from(self.push.since), ratio)
@@ -191,7 +205,7 @@ impl Line {
             self.anchor_frame = at;
             self.exact_zero = false;
         } else {
-            let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+            let ratio = ExactPos::ratio(file_rate, card_rate);
             self.anchor_pos = self.pushed(self.anchor_pos, i128::from(at) - i128::from(self.push.since), ratio);
         }
         self.push = Push { speed, since: at };
@@ -277,7 +291,7 @@ impl Line {
 
     /// Exact raw straight track position (before subtracting `behind`) at output frame `n`.
     pub fn pos_exact_at(&self, n: u64, file_rate: u32, card_rate: u32) -> ExactPos {
-        let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+        let ratio = ExactPos::ratio(file_rate, card_rate);
         self.pushed(self.own_pos_exact_at(n, ratio), i128::from(n) - i128::from(self.push.since), ratio)
     }
 
@@ -1067,6 +1081,20 @@ pub(crate) fn round_pause_pos(raw: f64, len: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All places of a track hang on it, so not even the last digit may differ.
+    #[test]
+    fn the_ratio_of_two_rates_is_the_exact_division() {
+        let cards = [1, 8_000, 11_025, 22_050, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 1_000_000];
+        for card in (0..50_000).map(|n| n * 7 + 1).chain(cards) {
+            for file in [1, 3, 8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+                let slow = ExactPos::from_f64(f64::from(file)).div(ExactPos::from_f64(f64::from(card)));
+                let fast = ExactPos::ratio(file, card);
+                let bits = |x: ExactPos| (x.hi.to_bits(), x.lo.to_bits());
+                assert_eq!(bits(fast), bits(slow), "{file} / {card}");
+            }
+        }
+    }
 
     /// Against the area under the speed, added up in small slices.
     #[test]
