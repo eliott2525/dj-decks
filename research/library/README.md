@@ -13,12 +13,12 @@ These are throwaway programs that prepare [chapter 3](../../ROADMAP.md). Chapter
 | Who a song is | A hash of the packed sound, without the tags | New tags from six programs, a new name and a new folder keep it | Sure for made-up files. Files from shops can hold surprises |
 | Corrections | What a program found and what the owner said are two separate lists | 1,379 stops without warning lost nothing | Very sure |
 | Library on the Mac | One SQLite file. The analysis runs at night and can be stopped at any moment | 500 tracks in 4 minutes on 4 threads (calculated from 4 tracks), without the AI model for the beats. With it, 2.4 hours | Sure, but not measured on a Mac |
-| Library on the stick | Three files, each a whole library with a checksum: the newest one and the ones before it. A new one goes over the worst, never over the newest good one | Power cuts at 7,888 moments on FAT32 and exFAT: nothing was lost, when the stick was repaired before the next write | Sure of the reason. **Nobody tried a real stick** |
+| Library on the stick | Three files, each a whole library with a checksum: the newest one and the ones before it. A new one goes over the worst, never over the newest good one | Power cuts at 7,886 moments on FAT32 and exFAT: nothing was lost, when the stick was repaired before the next write | Sure of the reason. **Nobody tried a real stick** |
 | Search on the player | A plain pass over all names in memory | 50,000 songs: the slowest of 11,556 typed letters took 1.8 ms. We wanted at most 10 | Very sure. Calculated for a Raspberry Pi 5: 7 ms |
 
 ## What a program can't do alone
 
-**After a power cut, or when a stick was pulled out, the stick must be repaired before anything is written to it.** FAT32 and exFAT can otherwise give the same part of the disk to two files. Without a repair, a later write spoiled the library or a correction after 139 of the 7,888 cuts. With the usual repair program first, it was 0. So the player and the Mac both have to do that before they write. Reading needs no repair.
+**After a power cut, or when a stick was pulled out, the stick must be repaired before anything is written to it.** FAT32 and exFAT can otherwise give the same part of the disk to two files. Without a repair, a later write spoiled the library or a correction after 129 of the 7,886 cuts. With the usual repair program first, it was 0. So the player and the Mac both have to do that before they write. On GitHub's Mac, macOS repaired three exFAT disks by itself, and mounted three FAT32 disks without a word (one try). When the repair fails, the player may read and play, and must not write. Reading needs no repair.
 
 A stick can also say "saved" when it hasn't saved yet. Then the newest library can be lost, and with a very bad stick all of them. The same holds for one damaged byte in the newest library: the player shows the one before it, and says so. The Mac has everything and can write the stick again. Only a correction that the Mac hasn't fetched yet would be lost, and each of those is on the stick twice.
 
@@ -30,7 +30,7 @@ A stick can also say "saved" when it hasn't saved yet. Then the newest library c
 |---|---|---|
 | A lock that protects a corrected grid | rekordbox, Serato, Traktor | A forgotten lock loses the work. Two lists need no lock |
 | One database on the stick that changes in place | Engine DJ | In a small library of 25 songs, one changed bit cost everything in 115 of 405 places that we tried. Nothing older was left to go back to. It writes much less on a normal day: 0.25 MB against 9.3 MB |
-| Write a new file, then rename it | Mixxx, for its waveforms | FAT32 and exFAT don't promise that as one step. In our test on FAT32 it lost the library or a correction in 520 of 600 cuts |
+| Write a new file, then rename it | Mixxx, for its waveforms | FAT32 and exFAT don't promise that as one step. Even with every flush, it lost something in 9 of 600 cuts on FAT32, and in 15 after a repair. On exFAT it lost nothing. Without the last flush it was 520 on FAT32 |
 | SQLite files inside the three copies | Nobody that we know | Just as safe, and other programs could open it. It needs SQLite in the player and reads slower. A close call |
 | A search index (SQLite FTS5) | OpenDeck | 22 ms for the slowest letter in our own version of it, and one more file |
 | The path as the identity of a song | rekordbox, OpenDeck | A new folder name loses the song |
@@ -72,7 +72,7 @@ One fault in the engine: `deck_decode` plays a picture in an APE tag at the end 
 
 ## What nobody has tried
 
-A real stick, a Mac of the owner, a Raspberry Pi, and the owner's own music. The times come from one home server. The power was cut on disks that were made of files, under Linux.
+A real stick, a Mac of the owner, a Raspberry Pi, and the owner's own music. The times come from one home server. The power was cut on disks that were made of files, while Linux was writing. Two checks of the power-cut workflow are red, both for ways that we don't advise: [which ones, and why](notes/05-power-cuts.md).
 
 ## Run the tests
 
