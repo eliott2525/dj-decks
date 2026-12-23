@@ -118,6 +118,10 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | With key lock on, the engine lines up the sound of a loop with the beats, also when quantize is off | Without that, the kicks around a small loop were up to 6 ms off. The place on the deck stays the same, and no press moves to a beat |
 | 2026-12-23 | Step 6 (faster and lighter) gets its own branch, and the version before it stays as it is. Both are tried on a Raspberry Pi | The owner wants to compare them, and to have a way back if the faster one breaks something |
 | 2026-12-23 | Step 6 requires a [performance audit](engine/SPEC.md#performance-audit) | A faster rebuild saves development time. We need to measure playback and check the sound to know whether a change helps the deck |
+| 2026-12-23 | Seven witnesses choose the place of the beats, and no longer the loudest drums alone | A loud bass between the kicks took the grid, and the window was sure of it. [The witnesses](engine/notes/06-beat-finder.md#how-it-works) and [what they changed](engine/notes/06-beat-finder.md#what-we-measured) |
+| 2026-12-23 | One part of 16 beats that misses the grid makes it "not sure". When more than a quarter of the track misses it, the finder gives no answer | One grid can fit most of a track, and still be wrong after a cut or in an intro at another tempo. The price: a few right grids are "not sure" too, and the finder alone needs half as much time again |
+| 2026-12-23 | The strong line is only sure when the count never moves on the way, and the model is at least 98% certain in the clearest quarter of the bars | A strong line in the wrong place is worse than a doubt |
+| 2026-12-23 | We test the beat finder on public recordings and on harder made-up tracks too. One part of them is held out: whoever changes the finder never sees it, and it is counted once, at the end | A finder that is only tested on the tracks that it was built with looks better than it is. The sound and the labels stay out of git. [The test set](engine/compare/beats/README.md) |
 
 ## Still open
 

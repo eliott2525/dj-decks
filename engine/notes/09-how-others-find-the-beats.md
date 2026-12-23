@@ -131,7 +131,7 @@ Splitting the sound into notes and hits with [median filters](https://dafx10.iem
 
 ## H. Proposals, in order
 
-"Gain" is what the proposal aims at. None of it is measured. The faults and their counts are in [note 06](06-beat-finder.md).
+"Gain" is what the proposal aimed at, before anything was measured. The counts of faults are those of the finder at that time. We then built 1, 2 and 5 as witnesses, and other forms of 3 and 4. Instead of 6, the first beat got a stricter rule for "sure". [Note 06](06-beat-finder.md) says how the finder works now, and what that changed.
 
 | | Proposal | Expected gain | What it can break | How to test it |
 |---|---|---|---|---|
