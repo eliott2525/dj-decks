@@ -1,6 +1,8 @@
 //! What the `play_` tests share: scripts, tracks, and a way to run each test on both decks.
 
 use super::Reference;
+use super::compare::Right;
+use super::machines::{self, Machine};
 use deck_bench::run::{Blocks, Recording, Script, run, run_with};
 use deck_bench::tracks;
 use deck_core::{Beats, Deck, Engine, Frame, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, SILENCE, Stamped};
@@ -16,6 +18,38 @@ pub fn reference(rate: u32) -> Box<dyn Deck> {
 
 pub fn engine(rate: u32) -> Box<dyn Deck> {
     Box::new(Engine::new(rate))
+}
+
+/// The real deck with one of the grain machines of the tests.
+pub fn engine_with(rate: u32, machine: Machine) -> Box<dyn Deck> {
+    Box::new(Engine::with_key_lock(rate, Some(machine.make())))
+}
+
+/// Plays a script on the deck and on the reference deck, one frame at a time, and compares all of it up to where the
+/// reference deck has a doubt. Returns the sound, and how much of it was compared, from 0 to 1.
+#[track_caller]
+pub fn agrees(
+    make: impl Fn(u32) -> Box<dyn Deck>,
+    machine: Option<Machine>,
+    rate: u32,
+    script: &Script,
+) -> (Vec<Frame>, f64) {
+    let mut right = Reference::new(rate);
+    right.loose = machine.map_or(f64::INFINITY, Machine::loose);
+    let recording = run(&mut right, script, &Blocks::Same(1));
+    let right = Right::new(&right, recording);
+    machines::listen(0);
+    let got = run(&mut *make(rate), script, &Blocks::Same(1));
+    assert_eq!(machines::broken(), None, "{script:?}");
+    if let Err(wrong) = right.check(&got, false) {
+        let presses: Vec<_> = script.presses.iter().map(|s| (s.at, s.heard, in_short(&s.press))).collect();
+        panic!("{wrong}\nat rate {rate}: {presses:?}");
+    }
+    (got.sound, right.until as f64 / script.frames as f64)
+}
+
+fn in_short(press: &Press) -> String {
+    if let Press::Load(loaded) = press { format!("Load({:?})", loaded.track.len()) } else { format!("{press:?}") }
 }
 
 /// Runs each test on the reference deck and on the real one: `reference_deck::name` and `real_deck::name`.
@@ -77,6 +111,53 @@ pub fn play(make: Make, script: &Script) -> Recording {
 
 pub fn play_at(make: Make, rate: u32, script: &Script) -> Recording {
     run(&mut *make(rate), script, &Blocks::Same(1))
+}
+
+/// The same, with a new length for the blend (rule 31) before each of these output frames.
+pub fn play_with_blends(make: Make, script: &Script, lengths: &[(u64, f64)]) -> Recording {
+    let mut deck = make(R);
+    run_with(&mut BlendLengths { deck: &mut *deck, lengths }, script, &Blocks::Same(1), &mut |_| {})
+}
+
+/// A deck whose blend gets a new length just before some output frames, in their order. Blocks are cut there.
+pub struct BlendLengths<'a> {
+    pub deck: &'a mut dyn Deck,
+    pub lengths: &'a [(u64, f64)],
+}
+
+impl Deck for BlendLengths<'_> {
+    fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        self.deck.press(press)
+    }
+
+    fn render(&mut self, mut out: &mut [Frame]) {
+        while let Some(((at, ms), rest)) = self.lengths.split_first() {
+            let before = at.saturating_sub(self.deck.status().frame);
+            if before >= out.len() as u64 {
+                break;
+            }
+            if before > 0 {
+                let (first, last) = out.split_at_mut(before as usize);
+                self.deck.render(first);
+                out = last;
+            }
+            self.deck.set_loop_blend(*ms);
+            self.lengths = rest;
+        }
+        self.deck.render(out);
+    }
+
+    fn status(&self) -> Status {
+        self.deck.status()
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        self.deck.take_back()
+    }
+
+    fn set_rate(&mut self, rate: u32) {
+        self.deck.set_rate(rate);
+    }
 }
 
 /// Where the deck stood just before output frame `n`, in a recording made one frame at a time.

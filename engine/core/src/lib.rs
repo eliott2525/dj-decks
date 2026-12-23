@@ -5,6 +5,7 @@
 //! - [`Track`]: the list of numbers in memory, written by one thread and read by another;
 //! - [`Beats`]: where the beats are;
 //! - [`Press`] and [`Stamped`]: what the owner did, and when;
+//! - [`Hand`] and [`Nudge`]: where the hand on the wheel is, on its top or on its edge, and when;
 //! - [`Deck`]: the thing that turns presses into sound, and [`Status`], what it tells the screen;
 //! - [`Engine`]: the real deck.
 //!
@@ -20,26 +21,46 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::todo)
 )]
 
+mod auto_loop;
+mod beat_jump;
 mod beats;
 mod deck;
+mod edge;
 mod engine;
 mod fade;
 mod falls;
+mod ghost;
+mod hand;
 mod history;
+mod jumps;
 mod key_lock;
+mod laps;
 mod loops;
+mod old_hand;
+mod path;
 mod place;
 mod press;
 mod ring;
+mod scratch;
 mod sinc;
+mod sizes;
+mod slip;
+mod slip_return;
+#[cfg(test)]
+mod slip_tests;
 mod stretch;
 mod track;
+mod voice;
 
 pub use beats::Beats;
 pub use deck::{Deck, Loop, ROOM, State, Status};
 pub use engine::{Engine, START_MS, STOP_MS, frames_in};
 pub use fade::{LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, blend, blend_at, rise};
-pub use press::{HEARD_MAX, Loaded, Press, Stamped, TEMPO_MAX, TEMPO_MS};
+pub use hand::{
+    GONE_MAX, HAND_FAST, HAND_ROOM, HAND_SILENT, HAND_SLOW, Hand, NUDGE, NUDGE_MAX, Nudge, RELEASE_MS, REST_MS,
+    TOUCH_MS, Wheel, hand_volume, soft,
+};
+pub use press::{BEATS_MAX, BEATS_MIN, BEND_MAX, HEARD_MAX, Loaded, Press, Stamped, TEMPO_MAX, TEMPO_MS};
 pub use stretch::{KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, MakeStretch, Stretch};
 pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};
 

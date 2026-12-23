@@ -1,10 +1,11 @@
 //! Platform-independent helpers for the test window, tested on Linux and macOS.
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
-use crate::buttons::{Buttons, Key, TEMPO_STEP_BIG, TEMPO_STEP_SMALL};
-use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, State, TEMPO_MAX, Track};
+use crate::buttons::{Buttons, Key, TEMPO_STEP_BIG, TEMPO_STEP_SMALL, WheelMode};
+use deck_core::{Beats, Frame, Loaded, Loop, MAX_FRAMES, Press, START_MS, State, Status, TEMPO_MAX, Track};
 use deck_decode::{Outcome, Problem};
-use deck_live::{LateEvent, LateKind, Nanos, Report};
+use deck_live::{LateEvent, LateKind, Nanos, Report, Weight};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -146,6 +147,7 @@ pub struct CounterOffsets {
     pub slowest: f64,
     pub late_blocks: u64,
     pub late_presses: u64,
+    pub late_hands: u64,
     pub missing_frames: u64,
 }
 
@@ -155,6 +157,7 @@ impl CounterOffsets {
         self.slowest = self.slowest.max(report.slowest);
         self.late_blocks = self.late_blocks.saturating_add(report.late_blocks);
         self.late_presses = self.late_presses.saturating_add(report.late_presses);
+        self.late_hands = self.late_hands.saturating_add(report.late_hands);
         self.missing_frames = self.missing_frames.saturating_add(report.status.missing);
     }
 
@@ -163,6 +166,7 @@ impl CounterOffsets {
         report.slowest = report.slowest.max(self.slowest);
         report.late_blocks = report.late_blocks.saturating_add(self.late_blocks);
         report.late_presses = report.late_presses.saturating_add(self.late_presses);
+        report.late_hands = report.late_hands.saturating_add(self.late_hands);
         report.status.missing = report.status.missing.saturating_add(self.missing_frames);
         report
     }
@@ -241,10 +245,13 @@ pub struct DiagInfo {
     pub late_blocks: u64,
     pub mac_overloads: u64,
     pub late_presses: u64,
+    pub late_hands: u64,
     pub missing_frames: u64,
     pub slowest_ratio: f64,
     pub delay_seconds: f64,
     pub old_key_events: u64,
+    /// The smallest step of the pointer in a drag, in points. `None` before the first one.
+    pub drag_step: Option<f64>,
     pub card_name: String,
     pub card_rate: u32,
     pub card_block: u32,
@@ -270,10 +277,12 @@ impl DiagInfo {
             late_blocks: report.late_blocks,
             mac_overloads: 0,
             late_presses: report.late_presses,
+            late_hands: report.late_hands,
             missing_frames: report.status.missing,
             slowest_ratio: report.slowest,
             delay_seconds,
             old_key_events: 0,
+            drag_step: None,
             card_name,
             card_rate,
             card_block,
@@ -312,15 +321,28 @@ pub fn describe_decode_outcome(outcome: &Outcome) -> Option<String> {
     }
 }
 
+/// Shows if the trackpad gives fractions of a point, for example "drag step 0.25 pt".
+pub fn format_drag_step(step: Option<f64>) -> String {
+    match step {
+        Some(points) => {
+            let number = format!("{points:.3}");
+            format!("drag step {} pt", number.trim_end_matches('0').trim_end_matches('.'))
+        }
+        None => "drag step: no drag yet".into(),
+    }
+}
+
 /// Single-line plain English summary that the owner can copy and paste back to us.
 pub fn format_diagnostics(info: &DiagInfo) -> String {
     let slowest_pct = if info.slowest_ratio.is_finite() { info.slowest_ratio * 100.0 } else { 0.0 };
     let delay_ms = if info.delay_seconds.is_finite() { info.delay_seconds * 1000.0 } else { 0.0 };
     let mut line = format!(
-        "late blocks: {} | Mac overloads: {} | late presses: {} | old keys: {} | sound missing: {} | slowest block: {:.1}% | press to sound: {:.1} ms | card: {} ({} Hz, {} frames) | Mac: {} | version: {}",
+        "late blocks: {} | Mac overloads: {} | late presses: {} | late hands: {} | {} | old keys: {} | sound missing: {} | slowest block: {:.1}% | press to sound: {:.1} ms | card: {} ({} Hz, {} frames) | Mac: {} | version: {}",
         info.late_blocks,
         info.mac_overloads,
         info.late_presses,
+        info.late_hands,
+        format_drag_step(info.drag_step),
         info.old_key_events,
         info.missing_frames,
         slowest_pct,
@@ -344,19 +366,19 @@ pub fn format_diagnostics(info: &DiagInfo) -> String {
 /// Validates the two beat text fields from the window.
 pub fn parse_beats_inputs(bpm_text: &str, first_text: &str) -> Result<BeatsFile, String> {
     let bpm = parse_number(bpm_text)
-        .ok_or_else(|| "BPM must be a number between 1 and 1000, for example 124.5.".to_string())?;
+        .ok_or_else(|| "Type the BPM (beats per minute) as a number from 1 to 1000, for example 124.5.".to_string())?;
     if !(1.0..=1000.0).contains(&bpm) {
-        return Err("BPM must be between 1 and 1000, for example 124.5.".into());
+        return Err("The BPM must be from 1 to 1000, for example 124.5.".into());
     }
     let first = parse_number(first_text)
-        .ok_or_else(|| "First beat must be a number in seconds (0 to 86400), for example 0.35.".to_string())?;
+        .ok_or_else(|| "Type the time of one beat in seconds next to \"First beat\", for example 0.35.".to_string())?;
     if first < 0.0 {
-        return Err("First beat cannot be below 0 seconds.".into());
+        return Err("The first beat can't be before the start of the track. Type 0 or more seconds.".into());
     }
     if first > MAX_FIRST_SECONDS {
-        return Err("First beat is too large (must be at most 86400 seconds).".into());
+        return Err("The first beat is too late. Type its time in seconds, at most 86400.".into());
     }
-    Ok(BeatsFile { bpm, first: if first == 0.0 { 0.0 } else { first } })
+    Ok(BeatsFile::new(bpm, if first == 0.0 { 0.0 } else { first }))
 }
 
 /// Axis-aligned rectangle in logical window points, used for immediate mouse hit-testing in winit.
@@ -373,8 +395,240 @@ impl Rect2 {
         x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
     }
 
+    pub fn contains_f64(&self, x: f64, y: f64) -> bool {
+        x >= f64::from(self.min_x)
+            && x <= f64::from(self.max_x)
+            && y >= f64::from(self.min_y)
+            && y <= f64::from(self.max_y)
+    }
+
+    pub fn width_f64(&self) -> f64 {
+        f64::from((self.max_x - self.min_x).max(1.0))
+    }
+
     pub fn center(&self) -> (f32, f32) {
         (0.5 * (self.min_x + self.max_x), 0.5 * (self.min_y + self.max_y))
+    }
+}
+
+/// Which kind of OS pointer event caused a cursor-move callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerMoveKind {
+    /// A real pointer move or left-button drag (`MouseMoved` or `LeftMouseDragged`).
+    DragOrMove,
+    /// A left-button release (`LeftMouseUp`) that `winit` precedes with a synthetic `CursorMoved`.
+    LeftRelease,
+    /// Any other event (scroll, right click, gesture, etc.) that `winit` precedes with `CursorMoved`.
+    Other,
+}
+
+/// Platform-independent pointer and focus events for [`WheelDrag::handle_event`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WheelPointerEvent {
+    /// Left mouse button went down on the large waveform at `x` with waveform width `width` and `mode`.
+    Down { x: f64, width: f64, mode: WheelMode, when: Nanos },
+    /// Cursor moved to `x`, tagged with the OS event kind and that event's timestamp.
+    Moved { x: f64, kind: PointerMoveKind, when: Nanos },
+    /// Left mouse button went up (carrying the release's final `x`, if known) at its own event timestamp `when`.
+    Up { x: Option<f64>, when: Nanos },
+    /// Pointer left the window bounds while the button remained down.
+    LeftWindow,
+    /// Window lost focus at `when`.
+    FocusLost { when: Nanos },
+    /// Window is closing at `when`.
+    WindowClosed { when: Nanos },
+}
+
+/// One hand-on-wheel report emitted by [`WheelDrag`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HandSample {
+    pub touch: u64,
+    pub gone: f64,
+    pub on: bool,
+    /// Only in a release after the button came up: how fast the hand was. After any other release, nothing turns.
+    pub push: Option<DragPush>,
+}
+
+/// The end of a drag, for the disc that goes on turning (rule 70a).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragPush {
+    /// The speed over the last [`PUSH_NS`] of the drag, in normal speeds. Below 0 is backwards.
+    pub speed: f64,
+    /// When the hand was last reported.
+    pub last_report: Nanos,
+}
+
+/// The speed of a push is measured over this time.
+pub const PUSH_NS: Nanos = 40_000_000;
+
+/// A hand that moves is reported at least this often. Between two reports that are further apart, the hand was still
+/// until this long before the second one. The deck draws its path by the same rule (rule 56).
+const REPORT_GAP_NS: Nanos = 17_000_000;
+
+/// Without a report for this long before the button came up, the hand was still, so it pushed nothing. This is more than
+/// [`REPORT_GAP_NS`], because the button comes up at any moment after the last report, and the system can be a little late.
+const STILL_NS: Nanos = 25_000_000;
+
+/// More reports than a trackpad or a fast mouse makes in [`PUSH_NS`].
+const TRAIL_LEN: usize = 256;
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveDrag {
+    touch: u64,
+    anchor_x: f64,
+    secs_per_point: f64,
+    last_gone: f64,
+    last_x: f64,
+}
+
+/// Turns a left-mouse drag on the large waveform into hand reports (totals in seconds of music).
+///
+/// Dragging left (`dx < 0`) moves the track forward (`gone > 0`) so the waveform moves under the finger.
+/// Preserves fractional points (`f64`). Stays active if the pointer leaves the window while the button is still down,
+/// and releases cleanly once on mouse up, focus loss, or window close.
+#[derive(Debug, Default)]
+pub struct WheelDrag {
+    next_touch: u64,
+    active: Option<ActiveDrag>,
+    /// The last reports of this touch: when, and the total way.
+    trail: VecDeque<(Nanos, f64)>,
+    smallest_step: Option<f64>,
+}
+
+impl WheelDrag {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// The number of a new touch. Two fingers on a paused deck are a hand too and take theirs here, because a touch counts
+    /// only with a higher number than the one before it (rule 60).
+    pub fn next_touch(&mut self) -> u64 {
+        self.next_touch = self.next_touch.saturating_add(1);
+        self.next_touch
+    }
+
+    /// Starts a new touch at horizontal coordinate `x`, locking `mode` and `waveform_width` for this touch so
+    /// switching mode or resizing mid-drag cannot jump `gone`.
+    pub fn start(&mut self, x: f64, waveform_width: f64, mode: WheelMode) -> HandSample {
+        let touch = self.next_touch();
+        let anchor_x = if x.is_finite() { x } else { 0.0 };
+        let secs_per_point = mode.seconds_per_point(waveform_width);
+        self.active = Some(ActiveDrag { touch, anchor_x, secs_per_point, last_gone: 0.0, last_x: anchor_x });
+        self.trail.clear();
+        HandSample { touch, gone: 0.0, on: true, push: None }
+    }
+
+    /// Updates the running total for the active touch from horizontal coordinate `x` (preserving fractional points).
+    pub fn move_to(&mut self, x: f64) -> Option<HandSample> {
+        let drag = self.active.as_mut()?;
+        if !x.is_finite() {
+            return None;
+        }
+        let dx = x - drag.anchor_x;
+        let gone = -dx * drag.secs_per_point;
+        drag.last_gone = gone;
+        let step = (x - drag.last_x).abs();
+        drag.last_x = x;
+        // Less than this is only a rounding error of the screen's scale.
+        if step > 0.001 {
+            self.smallest_step = Some(self.smallest_step.map_or(step, |least| least.min(step)));
+        }
+        Some(HandSample { touch: drag.touch, gone, on: true, push: None })
+    }
+
+    /// Releases the active touch once, carrying its final total. Further calls return `None`.
+    pub fn release(&mut self) -> Option<HandSample> {
+        self.active.take().map(|drag| HandSample { touch: drag.touch, gone: drag.last_gone, on: false, push: None })
+    }
+
+    /// The smallest step of the pointer in all drags so far, in points.
+    pub fn smallest_step(&self) -> Option<f64> {
+        self.smallest_step
+    }
+
+    fn remember(&mut self, when: Nanos, gone: f64) {
+        // In the order of time, also if the system mixes up two events.
+        let when = self.trail.back().map_or(when, |&(last, _)| when.max(last));
+        if self.trail.len() == TRAIL_LEN {
+            self.trail.pop_front();
+        }
+        self.trail.push_back((when, gone));
+    }
+
+    /// The speed of the hand when the button came up at `when`.
+    ///
+    /// The time without a report before `when` doesn't count as standing still: that would make the same push weaker or
+    /// harder by chance. But a finger that was slowing down has gone on with it, so it counts with what it has left. It
+    /// never counts as faster than in the last 20 ms, and not at all if it would have turned round by then.
+    fn push_at(&self, when: Nanos) -> Option<DragPush> {
+        let &(last_report, gone) = self.trail.back()?;
+        let rest = when.saturating_sub(last_report);
+        let half = PUSH_NS / 2;
+        let middle = self.gone_at(last_report.saturating_sub(half));
+        let first = self.gone_at(last_report.saturating_sub(PUSH_NS));
+        // The two halves of that time.
+        let last = (gone - middle) / (half as f64 / 1e9);
+        let before = (middle - first) / (half as f64 / 1e9);
+        // `last` is the speed in the middle of its half. From there, the finger goes on slowing down until it leaves.
+        let left = last + (last - before) * (0.5 + rest as f64 / half as f64);
+        let turned = left * last <= 0.0;
+        let speed = if rest > STILL_NS || turned { 0.0 } else { left.clamp(-last.abs(), last.abs()) };
+        Some(DragPush { speed, last_report })
+    }
+
+    /// The total way at the moment `when`. Before the touch it is 0, so a tap that trembles is no push.
+    fn gone_at(&self, when: Nanos) -> f64 {
+        let after = self.trail.partition_point(|&(at, _)| at <= when);
+        let before = after.checked_sub(1).and_then(|i| self.trail.get(i));
+        match (before, self.trail.get(after)) {
+            (Some(&(start, from)), Some(&(end, to))) => {
+                let start = start.max(end.saturating_sub(REPORT_GAP_NS));
+                let part = when.saturating_sub(start) as f64 / end.saturating_sub(start).max(1) as f64;
+                from + (to - from) * part
+            }
+            (Some(&(_, gone)), None) => gone,
+            (None, _) => 0.0,
+        }
+    }
+
+    /// Platform-independent pointer and focus decision for the wheel drag:
+    /// - Only real `DragOrMove` cursor events emit a movement report (with that event's timestamp).
+    /// - Synthetic `CursorMoved` events from `LeftMouseUp`, scrolls, right clicks, or gestures never emit a movement.
+    /// - `Up` updates the final position, says how fast the hand was, and releases with the release event's own timestamp.
+    /// - `LeftWindow` keeps an active drag going until `Up`, `FocusLost`, or `WindowClosed`.
+    pub fn handle_event(&mut self, event: WheelPointerEvent) -> Option<(HandSample, Nanos)> {
+        match event {
+            WheelPointerEvent::Down { x, width, mode, when } => {
+                let sample = self.start(x, width, mode);
+                self.remember(when, sample.gone);
+                Some((sample, when))
+            }
+            WheelPointerEvent::Moved { x, kind: PointerMoveKind::DragOrMove, when } => {
+                let sample = self.move_to(x)?;
+                self.remember(when, sample.gone);
+                Some((sample, when))
+            }
+            WheelPointerEvent::Moved { kind: PointerMoveKind::LeftRelease | PointerMoveKind::Other, .. } => None,
+            WheelPointerEvent::Up { x, when } => {
+                let before = self.active?.last_gone;
+                if let Some(x) = x
+                    && let Some(sample) = self.move_to(x)
+                    && sample.gone != before
+                {
+                    self.remember(when, sample.gone);
+                }
+                let push = self.push_at(when);
+                self.release().map(|sample| (HandSample { push, ..sample }, when))
+            }
+            WheelPointerEvent::LeftWindow => None,
+            WheelPointerEvent::FocusLost { when } | WheelPointerEvent::WindowClosed { when } => {
+                self.release().map(|sample| (sample, when))
+            }
+        }
     }
 }
 
@@ -406,11 +660,20 @@ pub fn loop_length_beats(on: Loop, beats: &Beats) -> Option<f64> {
 
 /// Formats the loop status line shown in the window: length in beats and in milliseconds when a loop is on,
 /// marked start when waiting for Loop out, or "Loop: off".
-pub fn format_loop_info(mark: Option<u64>, looping: Option<Loop>, rate: u32, beats: &Beats) -> String {
+///
+/// `loop_beats` is what the deck says. It goes before the beats of the track: after a correction of those, the loop keeps
+/// its number (rule 23a).
+pub fn format_loop_info(
+    mark: Option<u64>,
+    looping: Option<Loop>,
+    loop_beats: Option<f64>,
+    rate: u32,
+    beats: &Beats,
+) -> String {
     let rate_f = f64::from(rate.max(1));
     if let Some(on) = looping {
         let ms = on.length * 1000.0 / rate_f;
-        let beats_part = match loop_length_beats(on, beats) {
+        let beats_part = match loop_beats.or_else(|| loop_length_beats(on, beats)) {
             Some(b) if (b - b.round()).abs() < 0.005 => {
                 let whole = b.round() as i64;
                 if whole == 1 { "1 beat".to_string() } else { format!("{whole} beats") }
@@ -432,7 +695,11 @@ pub fn format_tempo_percent(tempo: f64) -> String {
     if !tempo.is_finite() {
         return "0.0%".into();
     }
-    let tenths = (tempo.clamp(-TEMPO_MAX, TEMPO_MAX) * 1000.0).round() as i32;
+    format_percent(tempo.clamp(-TEMPO_MAX, TEMPO_MAX))
+}
+
+fn format_percent(change: f64) -> String {
+    let tenths = (change * 1000.0).round() as i32;
     if tenths == 0 {
         "0.0%".into()
     } else if tenths > 0 {
@@ -441,6 +708,74 @@ pub fn format_tempo_percent(tempo: f64) -> String {
         let abs = tenths.unsigned_abs();
         format!("-{}.{}%", abs / 10, abs % 10)
     }
+}
+
+/// A number of beats as DJs write it: `1/8`, `1`, `16`. Other numbers keep up to two decimals.
+pub fn format_size(beats: f64) -> String {
+    let parts = 1.0 / beats;
+    if beats < 1.0 && parts.fract() == 0.0 {
+        format!("1/{parts}")
+    } else {
+        let text = format!("{beats:.2}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// The size of the loop that is on: in beats, or in milliseconds when it has no number of beats. Without a loop, the size
+/// that the next automatic loop gets.
+pub fn format_loop_size(status: &Status, next: f64, rate: u32) -> String {
+    match (status.looping, status.loop_beats) {
+        (Some(on), None) => format!("{:.0} ms", on.length * 1000.0 / f64::from(rate.max(1))),
+        (Some(_), Some(beats)) => format_size(beats),
+        (None, _) => format_size(next),
+    }
+}
+
+/// Whether slip is on, and whether it is in use: then the track runs on in secret.
+pub fn slip_label(status: &Status) -> &'static str {
+    match (status.slip, status.ghost) {
+        (_, Some(_)) => "Slip: in use",
+        (true, None) => "Slip: On",
+        (false, None) => "Slip: Off",
+    }
+}
+
+/// How much a nudge changes the speed now, apart from the tempo. Only while the owner nudges: after a step of the tempo,
+/// the speed is on its way for a moment too.
+///
+/// `bend` is the nudge of the keys, and `edge` tells if two fingers turn the edge. In a pause and under a hand, both move
+/// only the place where slip returns to (rules 85 and 88). The deck doesn't say how fast, so then the edge has no number.
+pub fn format_nudge(status: &Status, bend: f64, edge: bool) -> String {
+    let moves = matches!(status.state, State::Playing | State::Previewing) && !status.hand;
+    if (bend == 0.0 && !edge) || !(moves || status.ghost.is_some()) {
+        return "Nudge: 0.0%".into();
+    }
+    if !moves && edge {
+        return "Nudge: moves slip".into();
+    }
+    if !moves {
+        return format!("Nudge: {} (slip)", format_percent(bend));
+    }
+    let change = status.speed - 1.0 - status.tempo;
+    format!("Nudge: {}", format_percent(if change.is_finite() { change } else { 0.0 }))
+}
+
+/// Whether slip was on in the old deck, after an error of the sound card. `track` is the number of the track that the window
+/// waits for. Until the deck reports that one, nobody has heard from it: then `asked` counts, which says that the deck before
+/// this one was asked for slip too. A new track of the owner switches slip off.
+pub fn slip_was_on(old: &Status, track: u64, asked: bool) -> bool {
+    if old.track == track { old.slip } else { asked }
+}
+
+/// The presses that give a new deck the settings and the track of the old one, after an error of the sound card. Slip
+/// comes last, because a new track switches it off (rule 87). Its ghost is gone.
+pub fn presses_for_new_deck(quantize: bool, tempo: f64, slip: bool, track: Option<Loaded>) -> Vec<Press> {
+    let mut presses = Vec::new();
+    presses.extend(quantize.then_some(Press::Quantize(true)));
+    presses.extend((tempo != 0.0).then_some(Press::Tempo(tempo)));
+    presses.extend(track.map(Press::Load));
+    presses.extend(slip.then_some(Press::Slip(true)));
+    presses
 }
 
 /// Computes the resulting BPM at `position` given the track rate, tempo, and beat list.
@@ -500,47 +835,6 @@ pub fn silence_probe_capacity(secs: f64, rate: u32, block_frames: Option<u32>) -
     slots.saturating_add(4096).clamp(4096, 16_777_216)
 }
 
-/// Keeps newly saved beats apart from the beats currently inside the engine until the deck stands still and loads them.
-#[derive(Debug, Default)]
-pub struct PendingBeats {
-    waiting_pause: Option<Arc<Beats>>,
-    waiting_load: Option<(u64, Arc<Beats>)>,
-}
-
-impl PendingBeats {
-    pub fn clear(&mut self) {
-        self.waiting_pause = None;
-        self.waiting_load = None;
-    }
-
-    pub fn queue_for_pause(&mut self, beats: Arc<Beats>) {
-        self.waiting_pause = Some(beats);
-    }
-
-    pub fn mark_sent(&mut self, target_track: u64, beats: Arc<Beats>) {
-        self.waiting_pause = None;
-        self.waiting_load = Some((target_track, beats));
-    }
-
-    /// Takes beats waiting for pause once the deck stands still.
-    pub fn take_ready_for_pause(&mut self, state: State) -> Option<Arc<Beats>> {
-        if state == State::Paused { self.waiting_pause.take() } else { None }
-    }
-
-    /// Takes beats already sent via `Press::Load` once the engine reports that track (or when audio is stopped).
-    pub fn take_loaded(&mut self, report_track: u64, audio_running: bool) -> Option<Arc<Beats>> {
-        let ready = self.waiting_load.as_ref().is_some_and(|(target, _)| !audio_running || report_track >= *target);
-        if ready { self.waiting_load.take().map(|(_, beats)| beats) } else { None }
-    }
-
-    /// Takes the newest saved beats when audio rebinds paused at 00:00.000.
-    pub fn take_latest(&mut self) -> Option<Arc<Beats>> {
-        let paused = self.waiting_pause.take();
-        let sent = self.waiting_load.take().map(|(_, b)| b);
-        paused.or(sent)
-    }
-}
-
 /// On-screen transport buttons that act immediately on mouse press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseTarget {
@@ -555,9 +849,16 @@ pub enum MouseTarget {
     TempoReset,
     TempoUp,
     TempoUpBig,
+    WheelMode,
+    /// A button that does the same as this key.
+    Key(Key),
+    DiscWeight,
 }
 
-/// Screen bounds of the transport buttons from the last draw pass.
+/// How many buttons of [`MouseTarget::Key`] the window has.
+pub const KEY_BUTTONS: usize = 10;
+
+/// Screen bounds of the transport buttons and large waveform from the last draw pass.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ButtonRects {
     pub play: Option<Rect2>,
@@ -571,9 +872,25 @@ pub struct ButtonRects {
     pub tempo_reset: Option<Rect2>,
     pub tempo_up: Option<Rect2>,
     pub tempo_up_big: Option<Rect2>,
+    pub wheel_mode: Option<Rect2>,
+    pub disc_weight: Option<Rect2>,
+    pub detail_waveform: Option<Rect2>,
+    pub keys: [Option<(Key, Rect2)>; KEY_BUTTONS],
 }
 
 impl ButtonRects {
+    /// Adds a button that does the same as `key`.
+    pub fn add(&mut self, key: Key, rect: Rect2) {
+        if let Some(free) = self.keys.iter_mut().find(|slot| slot.is_none()) {
+            *free = Some((key, rect));
+        }
+    }
+
+    /// Where the button of this key is.
+    pub fn of_key(&self, key: Key) -> Option<Rect2> {
+        self.keys.iter().flatten().find(|(of, _)| *of == key).map(|(_, rect)| *rect)
+    }
+
     pub fn hit_test(&self, x: f32, y: f32) -> Option<MouseTarget> {
         if self.play.is_some_and(|r| r.contains(x, y)) {
             Some(MouseTarget::Play)
@@ -597,8 +914,12 @@ impl ButtonRects {
             Some(MouseTarget::TempoUp)
         } else if self.tempo_up_big.is_some_and(|r| r.contains(x, y)) {
             Some(MouseTarget::TempoUpBig)
+        } else if self.wheel_mode.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::WheelMode)
+        } else if self.disc_weight.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::DiscWeight)
         } else {
-            None
+            self.keys.iter().flatten().find(|(_, r)| r.contains(x, y)).map(|(key, _)| MouseTarget::Key(*key))
         }
     }
 }
@@ -609,7 +930,7 @@ impl ButtonRects {
 /// - Key releases are matched by physical key regardless of modifiers or layout changes.
 /// - Mouse Play, Cue, and Quantize act immediately on mouse down with the event's own timestamp.
 /// - Cue release (`Press::CueUp`) is emitted only when both the C key and the mouse Cue button are up.
-/// - `focus_lost` lets go of Cue. The mouse button's own release that comes later does nothing. If it never comes, the
+/// - `let_go` lets go of Cue and of the nudge. The mouse button's own release that comes later does nothing. If it never comes, the
 ///   next mouse down still counts: the system only sends one for a new press.
 #[derive(Debug)]
 pub struct DeckInput<P> {
@@ -645,9 +966,27 @@ impl<P: Copy + Eq> DeckInput<P> {
         self.keys.tempo_tenths()
     }
 
+    pub fn wheel_mode(&self) -> WheelMode {
+        self.keys.wheel_mode()
+    }
+
+    /// See [`Buttons::disc_weight`].
+    pub fn disc_weight(&self) -> Weight {
+        self.keys.disc_weight()
+    }
+
     /// See [`Buttons::loop_blend`].
     pub fn loop_blend(&self) -> u32 {
         self.keys.loop_blend()
+    }
+
+    /// The sizes, the nudge and all else that a button changes.
+    pub fn buttons(&self) -> &Buttons {
+        &self.keys.buttons
+    }
+
+    pub fn buttons_mut(&mut self) -> &mut Buttons {
+        &mut self.keys.buttons
     }
 
     /// Processes a physical keyboard event immediately. Returns `(consumed, Option<Press>)`.
@@ -727,12 +1066,37 @@ impl<P: Copy + Eq> DeckInput<P> {
                 Some(MouseTarget::TempoReset) => Some(self.keys.reset_tempo()),
                 Some(MouseTarget::TempoUp) => Some(self.keys.step_tempo(TEMPO_STEP_SMALL)),
                 Some(MouseTarget::TempoUpBig) => Some(self.keys.step_tempo(TEMPO_STEP_BIG)),
+                Some(MouseTarget::WheelMode) => {
+                    let _ = self.keys.toggle_wheel_mode();
+                    None
+                }
+                Some(MouseTarget::Key(key @ (Key::N | Key::M))) => self.buttons_mut().set_mouse_nudge(Some(key)),
+                Some(MouseTarget::Key(key)) => self.buttons_mut().act(key, report),
+                Some(MouseTarget::DiscWeight) => {
+                    self.keys.change_disc_weight();
+                    None
+                }
                 None => None,
             }
         } else {
             let was_held = std::mem::take(&mut self.mouse_cue_down);
-            (was_held && !self.key_cue_down).then_some(Press::CueUp)
+            // One button of the mouse holds one button on the screen: Cue or a nudge.
+            let nudge = self.buttons_mut().set_mouse_nudge(None);
+            (was_held && !self.key_cue_down).then_some(Press::CueUp).or(nudge)
         }
+    }
+
+    /// The window lost the keyboard or closes: what has to be sent so that nothing stays held. The end of the nudge is
+    /// always part of it.
+    pub fn let_go(&mut self) -> Vec<Press> {
+        let cue = self.focus_lost();
+        cue.into_iter().chain([self.buttons_mut().stop_bend()]).collect()
+    }
+
+    /// The owner types in a text field: the keys don't belong to the deck any more, but the mouse does.
+    pub fn let_go_keys(&mut self) -> Vec<Press> {
+        let cue = self.keyboard_focus_lost();
+        cue.into_iter().chain(self.buttons_mut().bend_change()).collect()
     }
 
     /// Releases any held keyboard or mouse Cue on focus loss.
@@ -798,6 +1162,22 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
         self.buttons.reset_tempo()
     }
 
+    pub fn wheel_mode(&self) -> WheelMode {
+        self.buttons.wheel_mode()
+    }
+
+    pub fn toggle_wheel_mode(&mut self) -> WheelMode {
+        self.buttons.toggle_wheel_mode()
+    }
+
+    pub fn disc_weight(&self) -> Weight {
+        self.buttons.disc_weight()
+    }
+
+    pub fn change_disc_weight(&mut self) {
+        self.buttons.change_disc_weight();
+    }
+
     pub fn loop_blend(&self) -> u32 {
         self.buttons.loop_blend()
     }
@@ -841,16 +1221,16 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
     ) -> (bool, Option<Press>) {
         if is_down {
             if is_repeat {
-                // Held tempo keys repeat only when their initial key-down happened inside this window.
+                // A key repeats only when it went down inside this window. It stays the key that it was then, also when
+                // Shift goes down or comes up meanwhile.
+                let held = self.held.iter().find(|(p, _)| *p == physical).map(|(_, key)| *key);
                 if allow_press
-                    && let Some(key) = mapped_key
+                    && let Some(key) = held
                     && key.repeats()
-                    && self.held.iter().any(|(p, _)| *p == physical)
                 {
                     return (true, self.buttons.down_for(key, report));
                 }
-                let consumed = self.held.iter().any(|(p, _)| *p == physical) || (allow_press && mapped_key.is_some());
-                return (consumed, None);
+                return (held.is_some() || (allow_press && mapped_key.is_some()), None);
             }
             if !allow_press {
                 return (false, None);
@@ -901,7 +1281,7 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
 /// Calculates a 12-second 120 BPM test track with clear kicks on every beat and a soft stereo tone, for `--smoke`.
 pub fn smoke_track(rate: u32) -> (Arc<Track>, BeatsFile) {
     let rate = rate.max(1);
-    let beats = BeatsFile { bpm: 120.0, first: 0.5 };
+    let beats = BeatsFile { bar: true, ..BeatsFile::new(120.0, 0.5) };
     let total_frames = (rate as usize) * 12;
     let beat_gap = (rate as f64) * 60.0 / beats.bpm;
     let first_frame = (beats.first * rate as f64).round() as usize;
@@ -931,6 +1311,51 @@ pub fn smoke_track(rate: u32) -> (Arc<Track>, BeatsFile) {
     }
 
     (Track::from_frames(rate, &frames), beats)
+}
+
+/// How far the sound may be from its right place in the smoke test, in seconds.
+const SPEED_SLACK: f64 = 0.05;
+
+/// One end of a measurement of the play speed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeedPoint {
+    /// The computer's clock.
+    pub now: Nanos,
+    /// How many frames the sound card has asked for.
+    pub frame: u64,
+    /// How often the Mac has stopped its sound because it was too busy.
+    pub overloads: u64,
+    /// The place in the track that is heard, in seconds.
+    pub place: f64,
+}
+
+impl SpeedPoint {
+    /// Did the track move at `speed` from here to `end`? Also gives the numbers as text.
+    ///
+    /// The computer's clock decides. After an overload it can't, because the Mac asked for no sound for a while and the
+    /// track rightly stood still. Then the sound that the card did ask for decides, at `card_rate` frames per second.
+    pub fn speed_until(&self, end: &SpeedPoint, card_rate: u32, speed: f64) -> (bool, String) {
+        let passed = end.now.saturating_sub(self.now) as f64 / 1e9;
+        let asked = end.frame.saturating_sub(self.frame) as f64 / f64::from(card_rate.max(1));
+        let overloads = end.overloads.saturating_sub(self.overloads);
+        let by = if overloads == 0 { passed } else { asked };
+        let moved = end.place - self.place;
+        let diff = (moved - by * speed).abs();
+        // With less than half of the sound, nothing is measured.
+        let ok = diff <= SPEED_SLACK && asked >= passed / 2.0;
+        let ms = |seconds: f64| seconds * 1000.0;
+        let text = format!(
+            "moved {:.1} ms vs expected {:.1} ms, diff {:.1} ms, by the {} ({:.1} ms passed, {:.1} ms of sound asked for, \
+             {overloads} overloads)",
+            ms(moved),
+            ms(by * speed),
+            ms(diff),
+            if overloads == 0 { "clock" } else { "sound" },
+            ms(passed),
+            ms(asked),
+        );
+        (ok, text)
+    }
 }
 
 /// Maximum overload timestamps kept for the startup timeline.
@@ -1043,6 +1468,7 @@ pub struct StartupArgs {
     pub clock_check: bool,
     pub probe_silence_secs: Option<f64>,
     pub probe_audio_secs: Option<f64>,
+    pub probe_mouse: bool,
     pub skip_clock_probe: bool,
 }
 
@@ -1073,6 +1499,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<StartupArgs,
             let raw = iter.next().ok_or_else(|| "missing seconds after --probe-audio".to_string())?;
             let secs = parse_probe_secs(&raw, "--probe-audio")?;
             out.probe_audio_secs = Some(secs);
+        } else if arg == "--probe-mouse" {
+            out.probe_mouse = true;
         } else if arg == "--skip-clock-probe" {
             out.skip_clock_probe = true;
         } else if arg.starts_with('-') {
@@ -1098,6 +1526,29 @@ fn parse_probe_secs(raw: &str, flag: &str) -> Result<f64, String> {
 mod tests {
     use super::*;
     use deck_core::{CHUNK, SILENCE};
+
+    #[test]
+    fn the_play_speed_is_measured_by_the_clock_and_after_an_overload_by_the_sound() {
+        let start = SpeedPoint { now: 1_000_000_000, frame: 44_100, overloads: 3, place: 2.0 };
+        let after = |frames: u64, overloads: u64, moved: f64| SpeedPoint {
+            now: 6_000_000_000,
+            frame: 44_100 + frames,
+            overloads: 3 + overloads,
+            place: 2.0 + moved,
+        };
+        let ok = |end: &SpeedPoint, speed| start.speed_until(end, 44_100, speed).0;
+        assert!(ok(&after(220_500, 0, 5.0), 1.0));
+        assert!(ok(&after(220_500, 0, 5.2), 1.04));
+        assert!(!ok(&after(220_500, 0, 5.0), 1.04), "wrong speed");
+        // Without an overload, a track that stands still for 0.3 s is a fault, whatever the card asked for.
+        assert!(!ok(&after(207_270, 0, 4.7), 1.0));
+        assert!(ok(&after(207_270, 9, 4.7), 1.0), "the Mac asked for 4.7 s of sound");
+        assert!(!ok(&after(207_270, 9, 5.0), 1.04), "wrong speed, with overloads");
+        assert!(!ok(&after(207_270, 9, 4.6), 1.0), "0.1 s lost by ourselves, with overloads");
+        assert!(!ok(&after(44_100, 9, 1.0), 1.0), "too little sound to measure");
+        let text = start.speed_until(&after(207_270, 9, 4.7), 44_100, 1.0).1;
+        assert!(text.contains("by the sound") && text.contains("9 overloads"), "{text}");
+    }
 
     #[test]
     fn format_time_handles_normal_and_edge_cases() {
@@ -1189,7 +1640,7 @@ mod tests {
         // Simulate raw AAC announcing 100,000 frames when real audio reaches 150,000 frames.
         let (mut writer, track) = Track::new(48_000, Some(100_000));
         writer.push(&vec![SILENCE; CHUNK]).unwrap();
-        let beats = steady_beats_for_track(BeatsFile { bpm: 120.0, first: 0.0 }, &track);
+        let beats = steady_beats_for_track(BeatsFile::new(120.0, 0.0), &track);
         // Must still have beats well past the 100,000-frame estimate.
         assert_eq!(beats.nearest(144_100.0, Some(150_000)), Some(144_000.0));
     }
@@ -1272,6 +1723,10 @@ mod tests {
             tempo_reset: Some(Rect2 { min_x: 270.0, min_y: 70.0, max_x: 330.0, max_y: 106.0 }),
             tempo_up: Some(Rect2 { min_x: 340.0, min_y: 70.0, max_x: 390.0, max_y: 106.0 }),
             tempo_up_big: Some(Rect2 { min_x: 400.0, min_y: 70.0, max_x: 450.0, max_y: 106.0 }),
+            wheel_mode: Some(Rect2 { min_x: 460.0, min_y: 70.0, max_x: 560.0, max_y: 106.0 }),
+            disc_weight: Some(Rect2 { min_x: 600.0, min_y: 20.0, max_x: 730.0, max_y: 56.0 }),
+            detail_waveform: Some(Rect2 { min_x: 10.0, min_y: 120.0, max_x: 810.0, max_y: 280.0 }),
+            ..ButtonRects::default()
         };
         assert_eq!(rects.hit_test(60.0, 38.0), Some(MouseTarget::Play));
         assert_eq!(rects.hit_test(170.0, 38.0), Some(MouseTarget::Cue));
@@ -1284,6 +1739,7 @@ mod tests {
         assert_eq!(rects.hit_test(300.0, 88.0), Some(MouseTarget::TempoReset));
         assert_eq!(rects.hit_test(365.0, 88.0), Some(MouseTarget::TempoUp));
         assert_eq!(rects.hit_test(425.0, 88.0), Some(MouseTarget::TempoUpBig));
+        assert_eq!(rects.hit_test(665.0, 38.0), Some(MouseTarget::DiscWeight));
         assert_eq!(rects.hit_test(0.0, 0.0), None);
     }
 
@@ -1311,15 +1767,30 @@ mod tests {
     }
 
     #[test]
+    fn the_drag_step_is_short_and_exact() {
+        for (step, text) in [
+            (Some(1.0), "drag step 1 pt"),
+            (Some(0.5), "drag step 0.5 pt"),
+            (Some(0.0625), "drag step 0.062 pt"),
+            (Some(10.0), "drag step 10 pt"),
+            (None, "drag step: no drag yet"),
+        ] {
+            assert_eq!(format_drag_step(step), text);
+        }
+    }
+
+    #[test]
     fn format_diagnostics_contains_all_required_fields() {
         let line = format_diagnostics(&DiagInfo {
             late_blocks: 2,
             mac_overloads: 4,
             late_presses: 1,
+            late_hands: 2,
             missing_frames: 64,
             slowest_ratio: 0.123,
             delay_seconds: 0.0084,
             old_key_events: 3,
+            drag_step: Some(0.25),
             card_name: "Built-in Output".into(),
             card_rate: 48_000,
             card_block: 128,
@@ -1329,7 +1800,7 @@ mod tests {
         });
         assert!(line.contains("late blocks: 2 | Mac overloads: 4"));
         assert!(line.contains("late presses: 1"));
-        assert!(line.contains("old keys: 3"));
+        assert!(line.contains("late hands: 2 | drag step 0.25 pt | old keys: 3"));
         assert!(line.contains("sound missing: 64"));
         assert!(line.contains("slowest block: 12.3%"));
         assert!(line.contains("press to sound: 8.4 ms"));
@@ -1342,7 +1813,7 @@ mod tests {
     #[test]
     fn parse_beats_inputs_accepts_comma_and_checks_bounds() {
         let bf = parse_beats_inputs(" 124,5 ", " 0,25 ").unwrap();
-        assert_eq!(bf, BeatsFile { bpm: 124.5, first: 0.25 });
+        assert_eq!(bf, BeatsFile::new(124.5, 0.25));
         assert!(parse_beats_inputs("0", "0").is_err());
         assert!(parse_beats_inputs("120", "-0.5").is_err());
         assert!(parse_beats_inputs("120", "1e308").is_err());
@@ -1354,7 +1825,7 @@ mod tests {
         let (track, beats) = smoke_track(48_000);
         assert_eq!(track.rate(), 48_000);
         assert_eq!(track.len(), Some(48_000 * 12));
-        assert_eq!(beats, BeatsFile { bpm: 120.0, first: 0.5 });
+        assert_eq!(beats, BeatsFile { bar: true, ..BeatsFile::new(120.0, 0.5) });
 
         let mut buf = [[0.0_f32; 2]; 256];
         let missing = track.read(24_000, &mut buf);

@@ -1,222 +1,8 @@
-use crate::falls::{BlendWeight, Weights};
-use crate::loops::{BLEND_CHUNK, Fade, blend_frames, lap_at_place};
+use crate::laps::Laps;
+use crate::loops::{BLEND_CHUNK, blend_frames};
 use crate::place::{ExactPos, Line};
 use crate::sinc::{SincScratch, SincTable};
 use crate::{Frame, Loop, MakeStretch, SILENCE, Stretch, TEMPO_MAX, Track, blend_at};
-
-/// Active reading mode for key lock (rules 49, 50 and 51).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum VoiceMode {
-    /// Reads directly along `head.line` (pitch follows speed). Needs no grain machine.
-    Direct,
-    /// Reads at normal pitch (speed 1.0) along `line`. Needs no grain machine.
-    Natural { line: Line },
-    /// Reads from active grain machine `slot`.
-    Stretched { slot: usize },
-    /// 10 ms blend from Direct or Natural into a grain machine (rules 49 and 50).
-    ToStretched(Entry),
-    /// 10 ms blend from an outgoing key-lock voice to Direct (rule 50).
-    ToDirect { from: OutgoingVoice, fade: Fade },
-    /// Blend from a grain machine to a new natural sound, while the other machine gets ready (rule 51).
-    Reenter(Reentry),
-}
-
-/// Non-stretched voice participating in a transition.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum BaseVoice {
-    Direct,
-    Natural { line: Line },
-}
-
-/// A grain machine that takes over from another way of reading.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Entry {
-    pub from: BaseVoice,
-    pub slot: usize,
-    pub fade: Fade,
-}
-
-/// A natural sound that takes over from a grain machine, which goes on with what it knew.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Reentry {
-    pub slot: usize,
-    /// The blend in which the machine was still coming in, if this one began during it. The sound that the machine was
-    /// replacing falls on its own.
-    pub entry: Option<Fade>,
-    /// Where the natural sound reads.
-    pub line: Line,
-    /// The lap that the natural sound jumps to. `None` when there is no jump: then it plays the laps that the deck is on,
-    /// with their blends.
-    pub lap: Option<u64>,
-    /// With a way back in it, the machine stays (rule 29).
-    pub fade: Fade,
-    /// Output frame where only one of the two is left.
-    pub until: u64,
-}
-
-/// Voice fading out while blending into Direct reading (rule 50).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum OutgoingVoice {
-    Natural { line: Line },
-    Stretched { slot: usize },
-    ToStretched(Entry),
-    Reenter(Reentry),
-}
-
-/// Where one part of a voice comes from.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Source {
-    /// The track along `line`, on the laps that the deck is on, with their blends.
-    Deck { line: Line },
-    /// The track along `line`, on one lap.
-    Lap { line: Line, behind: u64 },
-    /// A grain machine. `leaves` is the output frame where its weights end it, if they do.
-    Machine { slot: usize, leaves: Option<u64> },
-}
-
-/// One of the sounds that are added to make a voice.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Part {
-    pub source: Source,
-    pub weights: Weights,
-}
-
-impl Entry {
-    fn parts(&self, deck_line: Line, weights: Weights, leaves: Option<u64>) -> [Part; 2] {
-        let line = match self.from {
-            BaseVoice::Direct => deck_line,
-            BaseVoice::Natural { line } => line,
-        };
-        [
-            Part { source: Source::Deck { line }, weights: weights.with(BlendWeight::Old(self.fade)) },
-            Part {
-                source: Source::Machine { slot: self.slot, leaves },
-                weights: weights.with(BlendWeight::New(self.fade)),
-            },
-        ]
-    }
-}
-
-impl Reentry {
-    /// Volumes `[machine, natural]` at output `frame`.
-    #[inline]
-    pub fn weights_at(&self, frame: u64) -> [f32; 2] {
-        let [old, new] = self.fade.weights_at(frame);
-        [self.entry.map_or(old, |entry| old * entry.weights_at(frame)[1]), new]
-    }
-
-    fn parts(&self, weights: Weights, leaves: Option<u64>) -> [Part; 2] {
-        let source = match self.lap {
-            Some(behind) => Source::Lap { line: self.line, behind },
-            None => Source::Deck { line: self.line },
-        };
-        let leaves = if self.fade.back.is_some() {
-            leaves
-        } else {
-            let end = self.fade.end_frame();
-            Some(leaves.map_or(end, |other| other.min(end)))
-        };
-        let mut machine = weights.with(BlendWeight::Old(self.fade));
-        if let Some(entry) = self.entry {
-            machine = machine.with(BlendWeight::New(entry));
-        }
-        [
-            Part { source, weights: weights.with(BlendWeight::New(self.fade)) },
-            Part { source: Source::Machine { slot: self.slot, leaves }, weights: machine },
-        ]
-    }
-}
-
-impl VoiceMode {
-    /// Grain machine slot currently producing heard sound in this mode, if any.
-    pub fn active_slot(&self) -> Option<usize> {
-        match *self {
-            VoiceMode::Direct | VoiceMode::Natural { .. } => None,
-            VoiceMode::Stretched { slot }
-            | VoiceMode::ToStretched(Entry { slot, .. })
-            | VoiceMode::Reenter(Reentry { slot, .. }) => Some(slot),
-            VoiceMode::ToDirect { from, .. } => match from {
-                OutgoingVoice::Natural { .. } => None,
-                OutgoingVoice::Stretched { slot }
-                | OutgoingVoice::ToStretched(Entry { slot, .. })
-                | OutgoingVoice::Reenter(Reentry { slot, .. }) => Some(slot),
-            },
-        }
-    }
-
-    /// The grain machine that is the voice, or is about to be. One that is on its way out doesn't count.
-    pub fn main_slot(&self) -> Option<usize> {
-        match *self {
-            VoiceMode::Stretched { slot } | VoiceMode::ToStretched(Entry { slot, .. }) => Some(slot),
-            _ => None,
-        }
-    }
-
-    /// Output frame where the current transition blend finishes, if any.
-    pub fn blend_end_frame(&self) -> Option<u64> {
-        match self {
-            VoiceMode::ToStretched(entry) => Some(entry.fade.end_frame()),
-            VoiceMode::ToDirect { fade, .. } => Some(fade.end_frame()),
-            VoiceMode::Reenter(reentry) => Some(reentry.until),
-            VoiceMode::Direct | VoiceMode::Natural { .. } | VoiceMode::Stretched { .. } => None,
-        }
-    }
-
-    /// The sounds that this voice adds up, each with its weights. `deck_line` is where direct reading reads.
-    pub fn parts(&self, deck_line: Line) -> [Option<Part>; 3] {
-        let all = Weights::default();
-        let deck = |line, weights| Part { source: Source::Deck { line }, weights };
-        let machine = |slot, weights, leaves| Part { source: Source::Machine { slot, leaves }, weights };
-        match self {
-            VoiceMode::Direct => [Some(deck(deck_line, all)), None, None],
-            VoiceMode::Natural { line } => [Some(deck(*line, all)), None, None],
-            VoiceMode::Stretched { slot } => [Some(machine(*slot, all, None)), None, None],
-            VoiceMode::ToStretched(entry) => {
-                let [a, b] = entry.parts(deck_line, all, None);
-                [Some(a), Some(b), None]
-            }
-            VoiceMode::Reenter(reentry) => {
-                let [a, b] = reentry.parts(all, None);
-                [Some(a), Some(b), None]
-            }
-            VoiceMode::ToDirect { from, fade } => {
-                let new = Some(deck(deck_line, all.with(BlendWeight::New(*fade))));
-                let old = all.with(BlendWeight::Old(*fade));
-                let leaves = Some(fade.end_frame());
-                match from {
-                    OutgoingVoice::Natural { line } => [new, Some(deck(*line, old)), None],
-                    OutgoingVoice::Stretched { slot } => [new, Some(machine(*slot, old, leaves)), None],
-                    OutgoingVoice::ToStretched(entry) => {
-                        let [a, b] = entry.parts(deck_line, old, leaves);
-                        [new, Some(a), Some(b)]
-                    }
-                    OutgoingVoice::Reenter(reentry) => {
-                        let [a, b] = reentry.parts(old, leaves);
-                        [new, Some(a), Some(b)]
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A stopped stretched sound still falling (rules 5, 29, 43 and 54).
-/// At most one stretched fall is kept live; if a second overlaps an 80 ms chained fall, the older finishes early
-/// into the fall ring so two grain machines are always enough.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct StretchedFall {
-    pub slot: usize,
-    /// Trajectory frozen when the fall began (rule 43).
-    pub line: Line,
-    pub weights: Weights,
-    pub rise_at: u64,
-    pub underrun_fall: Option<u64>,
-    /// Where the 10 ms of a stop began. `None` when the weights alone end the sound.
-    pub stop_at: Option<u64>,
-    pub end: u64,
-    /// True if this fall reads from `falls.leaving` rather than the current track.
-    pub leaving: bool,
-}
 
 /// Grain timing and loop context for one active or preparing grain machine session.
 #[derive(Debug, Clone, Copy, Default)]
@@ -233,14 +19,19 @@ pub(crate) struct GrainSession {
     pub buf_start_frame: u64,
     /// Loop joined in the material stream of this session.
     pub looping: Option<Loop>,
-    /// Straight-line `base_behind` offset of this session's material stream.
-    pub base_behind: u64,
+    /// How the laps of that loop count, seen from lap 0. Without a loop, the material goes straight on from there.
+    pub laps: Laps,
     /// The longest blend at a jump of that loop, in milliseconds (rule 31).
     pub blend_ms: f64,
     /// The last lap that was in the grains when the setting changed, and the length that it and the ones before it keep.
     pub begun: (u64, f64),
     /// The deck doesn't make the jump to this lap any more, but the grains have it. So the machine leaves there.
     pub cancelled: Option<u64>,
+}
+
+/// Without a loop there is no rest to look at: the material goes straight on.
+fn laps_of(looping: Option<Loop>, laps: Laps) -> Laps {
+    if looping.is_some() { laps } else { Laps::straight(laps.base) }
 }
 
 impl GrainSession {
@@ -258,6 +49,7 @@ pub(crate) struct StretchSlot {
     pub reach: usize,
     pub behind: usize,
     pub lead: usize,
+    run_up: u64,
     /// Contiguous material window `[win_start, win_start + 2 * reach)` passed to `Stretch::grain`.
     mat_buf: Box<[Frame]>,
     win_start: i64,
@@ -288,12 +80,14 @@ impl StretchSlot {
         let reach = machine.reach();
         let behind = machine.behind();
         let lead = machine.lead();
+        let run_up = machine.run_up().min(lead) as u64;
         StretchSlot {
             machine,
             hop,
             reach,
             behind,
             lead,
+            run_up,
             mat_buf: vec![SILENCE; reach.saturating_mul(2)].into_boxed_slice(),
             win_start: 0,
             valid_end: 0,
@@ -304,14 +98,7 @@ impl StretchSlot {
     }
 
     /// Starts a fresh preparation session at `prep_at`, finishing at `prep_at + ready_frames`.
-    pub fn start_session(
-        &mut self,
-        prep_at: u64,
-        ready_frames: u64,
-        looping: Option<Loop>,
-        base_behind: u64,
-        blend_ms: f64,
-    ) {
+    pub fn start_session(&mut self, prep_at: u64, ready_frames: u64, looping: Option<Loop>, laps: Laps, blend_ms: f64) {
         self.busy = true;
         self.win_start = 0;
         self.valid_end = 0;
@@ -323,19 +110,29 @@ impl StretchSlot {
             last_center: 0,
             buf_start_frame: ready_at,
             looping,
-            base_behind,
+            laps: laps_of(looping, laps),
             blend_ms,
             begun: (0, blend_ms),
             cancelled: None,
         };
     }
 
-    /// Whether the material of this machine has the laps of `looping` in it, counted from `base_behind`.
-    pub fn has_loop(&self, looping: Option<Loop>, base_behind: u64) -> bool {
-        looping.is_some()
-            && self.session.looping == looping
-            && self.session.base_behind == base_behind
-            && self.session.cancelled.is_none()
+    /// This machine gets ready, and a jump changed that its grains already contain. So it begins again. The grains come as
+    /// close together as while it plays, if that is what it takes to be ready when it would have been.
+    pub fn restart(&mut self, now: u64, ready_frames: u64, looping: Option<Loop>, laps: Laps, blend_ms: f64) {
+        let shortest = (self.lead as u64).saturating_mul(self.hop as u64).min(ready_frames);
+        let ready_at = self.session.ready_at.max(now.saturating_add(shortest));
+        self.start_session(now, ready_at.saturating_sub(now), looping, laps, blend_ms);
+    }
+
+    /// Whether the material of this machine has the laps of `looping` in it and no other jump, counted as `laps`.
+    pub fn plays(&self, looping: Option<Loop>, laps: Laps) -> bool {
+        self.goes_round(looping, laps) && self.session.cancelled.is_none()
+    }
+
+    /// The same, also when the deck has cancelled a jump that is in the material.
+    pub fn goes_round(&self, looping: Option<Loop>, laps: Laps) -> bool {
+        self.session.looping == looping && self.session.laps == laps_of(looping, laps)
     }
 
     /// Whether a grain has already read material frame `mat` or a later one.
@@ -344,14 +141,15 @@ impl StretchSlot {
     }
 
     /// Changes the loop of the material that no grain has read yet, from `from_mat` on.
-    pub fn set_loop(&mut self, looping: Option<Loop>, base_behind: u64, blend_ms: f64, from_mat: i64) {
-        self.session = GrainSession { looping, base_behind, blend_ms, begun: (0, blend_ms), ..self.session };
+    pub fn set_loop(&mut self, looping: Option<Loop>, laps: Laps, blend_ms: f64, from_mat: i64) {
+        self.session =
+            GrainSession { looping, laps: laps_of(looping, laps), blend_ms, begun: (0, blend_ms), ..self.session };
         self.invalidate_from(from_mat);
     }
 
     /// Changes the length of the blends that no grain has read yet (rule 52).
     pub fn set_blend(&mut self, ms: f64, file_rate: u32, card_rate: u32) {
-        let (Some(lp), base) = (self.session.looping, self.session.base_behind) else {
+        let (Some(lp), laps) = (self.session.looping, self.session.laps) else {
             return;
         };
         let longest = blend_frames(self.session.blend_ms.max(ms), lp, file_rate, card_rate) as i64;
@@ -359,10 +157,10 @@ impl StretchSlot {
             0
         } else {
             let end = self.session.last_center.saturating_add(self.reach as i64).saturating_add(longest);
-            lap_at_place(lp, straight_at_mat(end, base, file_rate, card_rate))
+            laps.last_begun(&lp, straight_at_mat(end, laps.base, file_rate, card_rate))
         };
-        let next = lp.start.saturating_add(lp.behind(read.saturating_add(1))) as f64;
-        let from_mat = first_mat_for_straight(next, base, file_rate, card_rate).saturating_sub(longest);
+        let next = laps.start_of(&lp, read.saturating_add(1));
+        let from_mat = first_mat_for_straight(next, laps.base, file_rate, card_rate).saturating_sub(longest);
         self.session.begun = (read, self.session.blend_ms_of(read));
         self.session.blend_ms = ms;
         self.invalidate_from(from_mat);
@@ -433,21 +231,22 @@ impl StretchSlot {
         }
         let file_rate = track.rate();
         // First complete frame after `begin` is `n_0 - behind + lead * hop = ready_at`, so grain `g`'s middle
-        // belongs at `ready_at + behind + (g - lead) * hop`, which can be before the start itself.
+        // belongs at `ready_at + behind + (g - lead) * hop`, which can be before the start itself. The grains of the run-up
+        // lie two hops apart before the first one that comes after them.
+        let first = self.session.grains_done.max(self.run_up);
+        let before = (first - self.session.grains_done).saturating_mul(2 * self.hop as u64) as i64;
         let n_g_128 = i128::from(self.session.ready_at)
             + i128::from(self.behind as u64)
-            + (i128::from(self.session.grains_done) - i128::from(self.lead as u64)) * i128::from(self.hop as u64);
+            + (i128::from(first) - i128::from(self.lead as u64)) * i128::from(self.hop as u64);
         let n_g = n_g_128.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
 
         let raw_track = line.pos_exact_at_signed(n_g, file_rate, card_rate);
         let u_g = if file_rate == card_rate {
             raw_track.to_f64()
         } else {
-            let inv_ratio =
-                ExactPos::from_f64(f64::from(card_rate.max(1))).div(ExactPos::from_f64(f64::from(file_rate.max(1))));
-            raw_track.mul(inv_ratio).to_f64()
+            raw_track.mul(ExactPos::ratio(card_rate.max(1), file_rate)).to_f64()
         };
-        let target_m = if u_g.is_finite() { u_g.round().clamp(-1e15, 1e15) as i64 } else { 0 };
+        let target_m = if u_g.is_finite() { u_g.round().clamp(-1e15, 1e15) as i64 - before } else { 0 };
 
         // Enforce the Stretch contract: `moved` is in `0..=2*hop` and always equals `m_center - last_center`.
         let (m_center, moved) = if self.session.grains_done == 0 {
@@ -573,40 +372,22 @@ impl StretchSlot {
     }
 }
 
-/// Holds the deck's two grain machines and the scratch buffer for a stretched fall.
+/// The deck's two grain machines. A third is never needed: one plays or is on its way out, and one gets ready.
 ///
-/// Why two grain machines are always enough and a third can never be needed:
-/// - Natural and direct reading need no grain machine.
-/// - Preparing a grain machine takes `KEY_LOCK_READY_MS` (60 ms) before it can produce heard sound.
-/// - Every transition that retires a playing machine ends sooner than 60 ms: a stop fall lasts `STOP_MS` (10 ms),
-///   a switch to direct reading lasts `KEY_LOCK_BLEND_MS` (10 ms), and a late-loop or Exit re-entry blend lasts at
-///   most `LOOP_LONG_MS` (40 ms), and only then the other machine begins to get ready. An Exit during a late loop's blend keeps the playing machine and discards the other.
-/// - Stopping, switching key lock off, or loading during preparation discards the preparing machine immediately,
-///   because it has produced no heard sound yet.
-/// - Therefore at most one machine is ever playing or fading out, and at most one is ever preparing.
+/// Getting ready takes `KEY_LOCK_READY_MS` (60 ms), and it begins once the machine that played is over. All ways out are
+/// shorter than that: a stop, key lock that goes off, and the blend of a jump. Only a way back at the end of the track can
+/// be longer, and then its fall is calculated early ([`crate::falls::Falls::free_machines`]).
 #[derive(Debug)]
 pub(crate) struct StretchPool {
     pub slots: [StretchSlot; 2],
-    /// Scratch buffer for rendering a stretched fall before multiplying by its stop curve.
-    pub fall_scratch: Box<[Frame]>,
 }
 
 impl StretchPool {
-    pub fn new(rate: u32, max_fall_frames: usize, make: MakeStretch) -> StretchPool {
-        let s0 = StretchSlot::new(make(rate));
-        let s1 = StretchSlot::new(make(rate));
-        StretchPool { slots: [s0, s1], fall_scratch: vec![SILENCE; max_fall_frames.max(1)].into_boxed_slice() }
+    pub fn new(rate: u32, make: MakeStretch) -> StretchPool {
+        StretchPool { slots: [StretchSlot::new(make(rate)), StretchSlot::new(make(rate))] }
     }
 
-    /// Rebuilds both grain machines for a new sound card rate (never called during a block).
-    pub fn rebuild(&mut self, rate: u32, max_fall_frames: usize, make: MakeStretch) {
-        // Release the scratch buffer first so peak memory stays low during reallocation.
-        self.fall_scratch = Box::new([]);
-        self.slots = [StretchSlot::new(make(rate)), StretchSlot::new(make(rate))];
-        self.fall_scratch = vec![SILENCE; max_fall_frames.max(1)].into_boxed_slice();
-    }
-
-    /// Picks a free slot (`0` or `1`). Always succeeds because two machines are always enough.
+    /// Picks a free slot (`0` or `1`).
     pub fn alloc_free(&self) -> Option<usize> {
         if !self.slots[0].busy {
             Some(0)
@@ -635,7 +416,7 @@ impl StretchPool {
 }
 
 /// Straight track position (relative to `base_behind`) of material frame `m` at normal pitch and `card_rate`.
-pub(crate) fn straight_at_mat(m: i64, base_behind: u64, file_rate: u32, card_rate: u32) -> f64 {
+pub(crate) fn straight_at_mat(m: i64, base_behind: i64, file_rate: u32, card_rate: u32) -> f64 {
     if file_rate == card_rate {
         (i128::from(m) - i128::from(base_behind)) as f64
     } else {
@@ -648,7 +429,7 @@ pub(crate) fn straight_at_mat(m: i64, base_behind: u64, file_rate: u32, card_rat
 }
 
 /// Smallest material frame `m` whose straight track position is at or after `target_straight`.
-pub(crate) fn first_mat_for_straight(target_straight: f64, base_behind: u64, file_rate: u32, card_rate: u32) -> i64 {
+pub(crate) fn first_mat_for_straight(target_straight: f64, base_behind: i64, file_rate: u32, card_rate: u32) -> i64 {
     let raw_target = target_straight + base_behind as f64;
     if file_rate == card_rate {
         return raw_target.ceil().clamp(-1e15, 1e15) as i64;
@@ -683,7 +464,8 @@ fn fill_material(
     if dst.is_empty() {
         return;
     }
-    let base_behind = session.base_behind;
+    let laps = session.laps;
+    let base_behind = laps.base;
     let Some(lp) = session.looping else {
         sinc.read_material(track, base_behind, m_start, card_rate, dst, read_scratch);
         return;
@@ -700,9 +482,9 @@ fn fill_material(
             break;
         }
         let s_cur = straight_at_mat(cur, base_behind, file_rate, card_rate);
-        let k = lap_at_place(lp, s_cur);
+        let k = laps.last_begun(&lp, s_cur);
         let next_lap = k.saturating_add(1);
-        let target_next = lp.start.saturating_add(lp.behind(next_lap)) as f64;
+        let target_next = laps.start_of(&lp, next_lap);
         let j_next = first_mat_for_straight(target_next, base_behind, file_rate, card_rate);
         let b_mat = blend_frames(session.blend_ms_of(next_lap), lp, file_rate, card_rate) as i64;
         let blend_start = j_next.saturating_sub(b_mat);
@@ -710,7 +492,7 @@ fn fill_material(
         if cur < blend_start {
             let seg_end = end.min(blend_start).max(cur.saturating_add(1));
             let seg_len = usize::try_from(seg_end - cur).unwrap_or(1).min(total - done);
-            let behind_k = base_behind.saturating_add(lp.behind(k));
+            let behind_k = laps.behind_at(lp.length, k);
             if let Some(out_slice) = dst.get_mut(done..done + seg_len) {
                 sinc.read_material(track, behind_k, cur, card_rate, out_slice, read_scratch);
             }
@@ -719,8 +501,8 @@ fn fill_material(
         } else {
             let seg_end = end.min(j_next).max(cur.saturating_add(1));
             let seg_len = usize::try_from(seg_end - cur).unwrap_or(1).min(total - done);
-            let old_behind = base_behind.saturating_add(lp.behind(k));
-            let new_behind = base_behind.saturating_add(lp.behind(next_lap));
+            let old_behind = laps.behind_at(lp.length, k);
+            let new_behind = laps.behind_at(lp.length, next_lap);
             if b_mat <= 0 {
                 if let Some(out_slice) = dst.get_mut(done..done + seg_len) {
                     sinc.read_material(track, new_behind, cur, card_rate, out_slice, read_scratch);

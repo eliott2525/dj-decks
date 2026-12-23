@@ -52,6 +52,18 @@ impl Track {
         track
     }
 
+    /// A finished track without a single frame. It holds almost no memory, because it has no room for frames.
+    pub(crate) fn empty() -> Arc<Track> {
+        let len = OnceLock::from(0);
+        Arc::new(Track(Arc::new(Sound {
+            rate: 1,
+            expected: Some(0),
+            chunks: Box::new([]),
+            decoded: AtomicU64::new(0),
+            len,
+        })))
+    }
+
     /// A long track that repeats the same piece `times` times, and holds that piece in memory only once.
     /// `piece` is cut to a whole number of [`CHUNK`]s, and the track to [`MAX_FRAMES`]. For tests.
     pub fn repeating(rate: u32, piece: &[Frame], times: usize) -> Arc<Track> {

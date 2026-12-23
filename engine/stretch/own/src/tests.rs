@@ -442,7 +442,7 @@ fn gradual_rise_before_a_click_does_not_move_it() {
         })
         .collect();
     x[at] = [3.; 2];
-    let start = onset(&x, h, false, 0).unwrap();
+    let start = onset(&[], &x, h / 16, false, 0).unwrap();
     assert!((start..start + h / 16).contains(&at));
 }
 
@@ -519,4 +519,187 @@ fn bass_can_change_on_a_hit_even_in_a_long_roll() {
             assert!(error < -12., "{gap_ms} ms, {tempo}%: {error} dB");
         }
     }
+}
+
+fn limited_mix() -> Vec<Frame> {
+    let mut random = 17_u32;
+    (0..RATE * 5)
+        .map(|i| {
+            let time = i as f64 / RATE as f64;
+            let age = (i % BEAT) as f64 / RATE as f64;
+            let kick = (TAU * (54. * age - 2.8 * (-74. * age).exp())).sin() * (-14. * age).exp();
+            let bass = 0.43 * (TAU * 46.25 * time).sin() + 0.12 * (TAU * 92.5 * time).sin();
+            let hiss = 0.06 + 0.25 * (-75. * (age % (BEAT as f64 / (4. * RATE as f64)))).exp();
+            [-1., 1.].map(|side| {
+                random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = f64::from(random as i32) / 2147483648.;
+                let chord = [293.66, 369.99, 440., 554.37]
+                    .iter()
+                    .enumerate()
+                    .map(|(k, hz)| (TAU * time * hz + side * k as f64).sin())
+                    .sum::<f64>();
+                (1.8 * (kick + bass + 0.12 * chord + hiss * noise)).clamp(-1., 1.) as f32
+            })
+        })
+        .collect()
+}
+
+// Compare the kick with the eighteen milliseconds before it. The
+// midrange of the kick carries the hit even over a loud bass line.
+fn steps(sound: &[Frame], hits: &[usize], lo: f64, hi: f64) -> Vec<f64> {
+    let mut mono: Vec<_> = sound.iter().map(|s| f64::from(s[0] + s[1])).collect();
+    // Two pairs of Butterworth high and low passes.
+    for _ in 0..2 {
+        for (low_pass, hz) in [(false, lo), (true, hi)] {
+            let (s, c) = (TAU * hz / RATE as f64).sin_cos();
+            let a = s / 2_f64.sqrt();
+            let sign = if low_pass { 1. } else { -1. };
+            let b = (1. - sign * c) / 2.;
+            let (mut x1, mut x2, mut y1, mut y2) = (0., 0., 0., 0.);
+            for x in &mut mono {
+                let y = (b * (*x + 2. * sign * x1 + x2) + 2. * c * y1 - (1. - a) * y2) / (1. + a);
+                x2 = x1;
+                x1 = *x;
+                y2 = y1;
+                y1 = y;
+                *x = y;
+            }
+        }
+    }
+    let mean = |part: &[f64]| part.iter().map(|v| v * v).sum::<f64>() / part.len() as f64;
+    hits.iter()
+        .map(|&at| {
+            let before = mean(&mono[at - RATE / 50..at - RATE / 500]);
+            let hit = mean(&mono[at..at + RATE * 3 / 100]);
+            db(hit / before)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "known weakness: a kick in a hard limited mix rises too little from 120 to 300 Hz"]
+fn the_kick_still_rises_over_a_limited_mix() {
+    let mix = limited_mix();
+    let tempo = 8.;
+    let played = play(&mix, tempo);
+    let speed = 1. + tempo / 100.;
+    let reach = make(RATE as u32).reach();
+    let natural: Vec<_> = (0..played.audio.len()).map(|i| mix[reach + (i as f64 * speed).round() as usize]).collect();
+    let beats = &played.beats[..played.beats.len() - 1];
+    for (lo, hi) in [(60., 120.), (120., 300.)] {
+        let original = steps(&natural, beats, lo, hi);
+        let now = steps(&played.audio, beats, lo, hi);
+        let mut change: Vec<_> = now.iter().zip(original).map(|(a, b)| a - b).collect();
+        change.sort_by(f64::total_cmp);
+        assert!(change[0] > -3. && change[change.len() / 2] > -1., "{lo} Hz: {change:?}");
+    }
+}
+
+// Low notes with random overtones, under a chord that differs between
+// left and right. The bass sounds the same on both sides.
+fn held_bass(rate: usize, seed: u32) -> (Vec<Frame>, f64) {
+    let seconds = 2.;
+    let mut random = seed.wrapping_mul(7919).wrapping_add(1);
+    let mut dice = move || {
+        random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(random >> 8) / f64::from(1 << 24)
+    };
+    let mut out = vec![SILENCE; (seconds * rate as f64) as usize];
+    let mut add = |hz: f64, waves: &[(f64, [f64; 2])]| {
+        for (i, frame) in out.iter_mut().enumerate() {
+            let t = i as f64 / rate as f64;
+            for (k, (level, turned)) in waves.iter().enumerate() {
+                for (s, turned) in frame.iter_mut().zip(turned) {
+                    *s += (level * (TAU * ((k + 1) as f64 * hz * t + turned)).sin()) as f32;
+                }
+            }
+        }
+    };
+    for hz in [220., 261.63, 329.63] {
+        let waves: Vec<_> = (1..=12).map(|k| (0.05 / f64::from(k), [dice(), dice()])).collect();
+        add(hz, &waves);
+    }
+    let hz = 30. * (110_f64 / 30.).powf(dice());
+    let fall = 0.5 + 1.5 * dice();
+    // Every second bass has all its overtones in step, as a sawtooth
+    // has. Then each wave rises at once, as a kick does.
+    let in_step = seed % 2 == 1;
+    let waves: Vec<_> = (1..=20)
+        .map(|k| {
+            let level = 0.4 / f64::from(k).powf(fall);
+            if in_step || k == 1 { (level, [0.; 2]) } else { (level * dice(), [dice(); 2]) }
+        })
+        .collect();
+    add(hz, &waves);
+    (out, hz)
+}
+
+// How far a held bass is out of tune at this tempo: its pitch in Hz, and the error in cents.
+fn bass_error(rate: usize, seed: u32, percent: f64) -> (f64, f64) {
+    let (track, hz) = held_bass(rate, seed);
+    let mut g = make(rate as u32);
+    let (h, reach) = (g.hop(), g.reach());
+    let mut out = vec![SILENCE; h];
+    let mut audio: Vec<Frame> = vec![];
+    let (mut place, mut prev) = (reach as f64, reach);
+    while place.round() as usize + reach <= track.len() {
+        let center = place.round() as usize;
+        g.grain(&track[center - reach..center + reach], center - prev, &mut out);
+        audio.extend(&out);
+        prev = center;
+        place += h as f64 * (1. + percent / 100.);
+    }
+    // How far the note has turned in each step of 50 ms.
+    let (size, step) = (rate * 3 / 10, rate / 20);
+    let turns: Vec<f64> = (rate * 2 / 5..audio.len() - size)
+        .step_by(step)
+        .map(|from| {
+            let (mut a, mut b) = (0., 0.);
+            for (i, frame) in audio[from..from + size].iter().enumerate() {
+                let w = 1. - (TAU * i as f64 / size as f64).cos();
+                let (s, c) = (TAU * hz * (from + i) as f64 / rate as f64).sin_cos();
+                a += w * c * f64::from(frame[0]);
+                b += w * s * f64::from(frame[0]);
+            }
+            a.atan2(b) / TAU
+        })
+        .collect();
+    let turned: f64 = turns.windows(2).map(|w| w[1] - w[0]).map(|t| t - t.round()).sum();
+    let seconds = ((turns.len() - 1) * step) as f64 / rate as f64;
+    (hz, 1200. * (1. + turned / seconds / hz).log2())
+}
+
+fn basses_keep_their_pitch(rates: [usize; 2], lowest: f64, seeds: std::ops::Range<u32>) {
+    let mut bad = vec![];
+    for rate in rates {
+        for seed in seeds.clone() {
+            for percent in [-6., 4.] {
+                let (hz, cents) = bass_error(rate, seed, percent);
+                if hz >= lowest && cents.abs() > 5. {
+                    bad.push(format!("card {rate}, bass {seed} of {hz:.1} Hz, {percent}%: {cents:.1} cents"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+// A machine that takes the waves of a bass for drums copies them all,
+// and then the bass is out of tune by the whole tempo.
+#[test]
+fn a_bass_of_any_shape_keeps_its_pitch_under_a_wide_chord() {
+    basses_keep_their_pitch([44_100, 48_000], 30., 0..12);
+}
+
+// The search for attacks looked back only 16 ms on these cards, and
+// took each wave of the basses at 37 and 53 Hz for a drum.
+#[test]
+fn a_bass_keeps_its_pitch_on_a_fast_card() {
+    basses_keep_their_pitch([96_000, 192_000], 37., 43..55);
+}
+
+#[test]
+#[ignore = "known weakness: the window of 43 ms can't separate the overtones of a bass below 37 Hz, up to 15 cents"]
+fn the_lowest_basses_keep_their_pitch_on_a_fast_card() {
+    basses_keep_their_pitch([96_000, 192_000], 30., 0..60);
 }

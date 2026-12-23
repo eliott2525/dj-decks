@@ -5,6 +5,7 @@
 //! Places are in material frames, moments in output frames.
 
 pub mod exam;
+pub mod second;
 
 use super::fft::{Complex, fft_in_place};
 use crate::tracks::{KICK_DURATION, kick_sample};

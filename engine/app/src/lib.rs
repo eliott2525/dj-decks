@@ -3,6 +3,8 @@
 
 pub mod beats_file;
 pub mod buttons;
+pub mod find_beats;
+pub mod fingers;
 pub mod helpers;
 pub mod shape;
 
@@ -13,7 +15,7 @@ pub const KEY_LOCK_STRETCH: Option<MakeStretch> = Some(stretch_own::make);
 
 /// Builds the real deck with the chosen key-lock grain machine.
 pub fn make_engine(rate: u32) -> Engine {
-    Engine::with_key_lock(rate, KEY_LOCK_STRETCH)
+    Engine::with_key_lock_state(rate, KEY_LOCK_STRETCH, buttons::Buttons::new().key_lock())
 }
 
 /// The last thing before the sound card: nothing louder than full volume, and nothing that isn't a number. Everything

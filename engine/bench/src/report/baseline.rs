@@ -121,7 +121,7 @@ fn round_digits(value: f64, digits: i32) -> f64 {
 
 fn round_for_key(key: &str, value: f64) -> f64 {
     match key {
-        "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" => round_digits(value, 0),
+        "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" | "wheel_place_wrong" => round_digits(value, 0),
         "click_db"
         | "shape_db"
         | "cue_attack_db"
@@ -136,9 +136,13 @@ fn round_for_key(key: &str, value: f64) -> f64 {
         | "tempo_loop_click_db"
         | "kl_first_kick_db"
         | "kl_switch_db"
-        | "kl_loop_clk_db" => round_digits(value.max(DB_ZERO_FLOOR), 1),
-        "slow_us" | "kl_slow_us" => round_digits(value, 1),
-        "slow_pct" | "kl_slow_pct" => round_digits(value, 2),
+        | "kl_loop_clk_db"
+        | "wheel_false_db"
+        | "wheel_click_db"
+        | "jumps_shape_db"
+        | "nudge_click_db" => round_digits(value.max(DB_ZERO_FLOOR), 1),
+        "slow_us" | "kl_slow_us" | "wheel_slow_us" => round_digits(value, 1),
+        "slow_pct" | "kl_slow_pct" | "wheel_slow_pct" => round_digits(value, 2),
         "beat_ms"
         | "level_db"
         | "high_notes_db"
@@ -155,8 +159,14 @@ fn round_for_key(key: &str, value: f64) -> f64 {
         | "tempo_moves_ms"
         | "tempo_loop_beat_ms"
         | "kl_beat_ms"
-        | "kl_loop_beat_ms" => round_digits(value, 3),
-        "pitch_cents" => round_digits(value, 4),
+        | "kl_loop_beat_ms"
+        | "wheel_pad_ms"
+        | "wheel_pad_spread_ms"
+        | "wheel_jog_ms"
+        | "wheel_jog_spread_ms"
+        | "wheel_scratch_ms"
+        | "wheel_touches_ms" => round_digits(value, 3),
+        "pitch_cents" | "kl_pitch_cents" | "loop_hold_db" => round_digits(value, 4),
         "speed_pct" | "tempo_speed_pct" => round_digits(value, 6),
         _ => round_digits(value, 4),
     }
@@ -181,8 +191,8 @@ pub fn is_worse(key: &str, accepted: f64, current: f64) -> bool {
         return true;
     }
     match key {
-        "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" => current > accepted,
-        "pos_frames" | "loop_pos_frames" => current > accepted + 0.05,
+        "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" | "wheel_place_wrong" => current > accepted,
+        "pos_frames" | "loop_pos_frames" | "slip_hour_frames" | "nudge_frames" => current > accepted + 0.05,
         "click_db"
         | "shape_db"
         | "cue_attack_db"
@@ -197,25 +207,32 @@ pub fn is_worse(key: &str, accepted: f64, current: f64) -> bool {
         | "tempo_loop_click_db"
         | "kl_first_kick_db"
         | "kl_switch_db"
-        | "kl_loop_clk_db" => {
+        | "kl_loop_clk_db"
+        | "wheel_false_db"
+        | "wheel_click_db"
+        | "jumps_shape_db"
+        | "nudge_click_db" => {
             let a = accepted.max(DB_ZERO_FLOOR);
             let c = current.max(DB_ZERO_FLOOR);
             if a <= -120.0 && c <= -120.0 { false } else { c > a + 1.0 }
         }
-        "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" | "tempo_moves_ms" | "tempo_loop_beat_ms" => {
-            current > accepted + 0.01
-        }
-        "kl_beat_ms" | "kl_loop_beat_ms" => current > accepted + 0.05,
+        "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" | "tempo_moves_ms" | "tempo_loop_beat_ms"
+        | "wheel_touches_ms" | "jumps_ms" | "jumps_level_db" => current > accepted + 0.01,
+        "kl_beat_ms" | "kl_loop_beat_ms" | "wheel_scratch_ms" | "jumps_kl_ms" => current > accepted + 0.05,
+        "wheel_pad_ms" | "wheel_jog_ms" => current > accepted + 0.25,
+        "wheel_pad_spread_ms" | "wheel_jog_spread_ms" => current > accepted + 0.1,
         "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" | "tempo_high_db" => {
             current > accepted + 0.01
         }
+        "loop_hold_db" => current > accepted + 0.002,
         "pitch_cents" => current > accepted + 0.001,
+        "kl_pitch_cents" => current > accepted + 0.05,
         "speed_pct" | "tempo_speed_pct" => current > accepted + 0.0001,
         "press_max_ms" => current > accepted + 0.05,
         "press_min_ms" => (current - START_MS).abs() > (accepted - START_MS).abs() + 0.05,
         "memory_mb" => current > accepted + 0.5,
-        "slow_us" | "kl_slow_us" => current > accepted * 1.15 + 5.0,
-        "slow_pct" | "kl_slow_pct" => current > accepted * 1.15 + 0.10,
+        "slow_us" | "kl_slow_us" | "wheel_slow_us" => current > accepted * 1.15 + 5.0,
+        "slow_pct" | "kl_slow_pct" | "wheel_slow_pct" => current > accepted * 1.15 + 0.10,
         _ => current > accepted * 1.05 + 1e-6,
     }
 }

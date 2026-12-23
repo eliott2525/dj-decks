@@ -159,6 +159,8 @@ We also recorded two free DJ programs on the same track, with the same loop of f
 
 **No drift.** At 127 BPM, one beat is 20,834.65 numbers. Round it to 20,835, and after 100 laps the loop is 35 numbers late. So each lap is a whole number, and the fraction is kept for the next one. After 100 laps we measured less than half a number.
 
+**Two other models tried to break it, three times.** Most of what they found hides in the few milliseconds around the jump. In the last round, an Exit at the jump could make the next kick quieter. Now the way back takes only 5 ms, and that kick loses 0.7 dB, or 1.5 dB when Exit takes effect just after the jump. A Cue in the very last beat of a track could land 32 ms off, and doesn't any more. Then one of them played a whole hour by ear: 759 loops, each press up to 40 ms early or late. No beat was lost or doubled. One small limit stays for now: each loop that you leave can move the track by 0.01 ms.
+
 ### Step 3: tempo and key lock
 
 How does the deck change the speed without changing the notes, and why is the first kick still sharp? It cuts the track into short pieces and moves them, but it copies the attack of a drum as it is.

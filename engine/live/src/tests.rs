@@ -14,6 +14,7 @@ fn ns(frame: u64) -> Nanos {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Load,
+    Beats,
     Play,
     CueDown,
     CueUp,
@@ -38,12 +39,20 @@ impl Deck for SpyDeck {
     fn press(&mut self, stamp: Stamped) -> Result<(), Stamped> {
         let kind = match stamp.press {
             Press::Load(_) => Kind::Load,
+            Press::Beats(_) => Kind::Beats,
             Press::Play => Kind::Play,
             Press::CueDown => Kind::CueDown,
             Press::CueUp => Kind::CueUp,
             Press::Quantize(on) => Kind::Quantize(on),
-            Press::LoopIn | Press::LoopOut | Press::LoopExit => Kind::Loop,
-            Press::Tempo(_) | Press::KeyLock(_) => Kind::Tempo,
+            Press::LoopIn
+            | Press::LoopOut
+            | Press::LoopExit
+            | Press::LoopBeats(_)
+            | Press::LoopHalve
+            | Press::LoopDouble
+            | Press::Jump(_)
+            | Press::Slip(_) => Kind::Loop,
+            Press::Tempo(_) | Press::KeyLock(_) | Press::Bend(_) => Kind::Tempo,
         };
         let _ = self.tx.push(Recorded { kind, heard: stamp.heard, at: stamp.at });
         Ok(())

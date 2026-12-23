@@ -2,7 +2,8 @@
 //! jump (rule 37), with a tempo (rule 43) and with key lock (rule 53).
 
 use deck_core::{
-    Beats, CHUNK, Deck, Engine, Frame, LOOP_LONG_MS, Loaded, Press, STOP_MS, Stamped, State, Stretch, Track, frames_in,
+    Beats, CHUNK, Deck, Engine, Frame, KEY_LOCK_READY_MS, LOOP_LONG_MS, Loaded, Press, STOP_MS, Stamped, State,
+    Stretch, Track, frames_in,
 };
 use std::sync::Arc;
 
@@ -116,10 +117,10 @@ fn the_new_lap_sounds_alone_after_a_hole() {
 #[test]
 fn an_exit_then_goes_back_with_a_blend() {
     let jump = when(END);
-    let blend = frames_in(LOOP_LONG_MS, R);
     for key_lock in [false, true] {
         let (at, exit) = (jump - 1200, jump - 700);
-        let until = jump + blend;
+        // Just before the machine is ready.
+        let until = at + frames_in(KEY_LOCK_READY_MS, R);
         let (sound, said) = play(key_lock, at, &[(exit, Press::LoopExit)], until, 64);
         let name = format!("key lock {key_lock}");
         let straight = (until - S) as f64 * (1.0 + TEMPO);

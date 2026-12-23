@@ -1,7 +1,8 @@
 use crate::history::HeardFrame;
+use crate::laps::Laps;
 use crate::loops::{ActiveBlend, Fade, PendingExit};
 use crate::sinc::{SincTable, track_pos_lap};
-use crate::{Loop, MAX_FRAMES};
+use crate::{Loop, MAX_FRAMES, soft};
 
 /// Double-double number (`hi + lo`, with `|lo| <= 0.5 ulp(hi)`).
 /// Gives ~106 bits of significand so 3 hours with a tempo move every 10 ms stays far below 1 frame of error.
@@ -66,6 +67,20 @@ impl ExactPos {
         ExactPos { hi, lo }
     }
 
+    /// Track frames for each output frame at normal speed. This gives the same numbers as `div`, much faster: every place of
+    /// every frame needs it.
+    #[inline]
+    pub fn ratio(file_rate: u32, card_rate: u32) -> ExactPos {
+        let card_rate = card_rate.max(1);
+        if file_rate == card_rate {
+            return ExactPos::from_f64(1.0);
+        }
+        let (file, card) = (f64::from(file_rate), f64::from(card_rate));
+        let hi = file / card;
+        // What is left of a division is an exact number.
+        ExactPos { hi, lo: hi.mul_add(-card, file) / card }
+    }
+
     #[inline]
     pub fn div(self, rhs: ExactPos) -> ExactPos {
         if rhs.hi == 0.0 && rhs.lo == 0.0 {
@@ -81,11 +96,31 @@ impl ExactPos {
     }
 }
 
-/// A straight-line speed ramp from `Line::speed` to `target` over `len` output frames (rule 41).
+/// A change of the speed from `Line::speed` to `target` over `len` output frames.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SpeedRamp {
     pub target: f64,
     pub len: u64,
+    /// Along the curve of `soft`, as at a touch (rule 59), and else in a straight line, as at a move of the tempo
+    /// (rule 41).
+    pub soft: bool,
+}
+
+impl SpeedRamp {
+    /// How far the change has come `k` frames after it began, from 0 to 1.
+    #[inline]
+    fn part(&self, k: u64) -> f64 {
+        let x = k as f64 / self.len as f64;
+        if self.soft { soft(x) } else { x }
+    }
+}
+
+/// What the edge of the wheel adds to the speed of a line (rule 85). It goes on like this until it is set again.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Push {
+    speed: f64,
+    /// The output frame since when.
+    since: u64,
 }
 
 /// The straight-line trajectory of a sound in track frames as a function of output frame (rules 41 to 44).
@@ -101,8 +136,10 @@ pub(crate) struct Line {
     pub anchor_pos: ExactPos,
     /// Playback speed at `anchor_frame` (`1.0` at 0% tempo).
     pub speed: f64,
-    /// Ongoing linear ramp from `speed` to `target` over `len` output frames.
+    /// Ongoing change of the speed.
     pub ramp: Option<SpeedRamp>,
+    /// The nudge that goes on. Everything before it is in `anchor_pos` already.
+    pub push: Push,
     /// True only when started on a whole frame at 0% tempo and never moved since (rules 4 and 44).
     pub exact_zero: bool,
 }
@@ -118,6 +155,7 @@ impl Line {
             anchor_pos: ExactPos::from_f64(start_pos),
             speed: start_speed,
             ramp: None,
+            push: Push::default(),
             exact_zero: whole_start && start_speed == 1.0,
         }
     }
@@ -131,6 +169,7 @@ impl Line {
             anchor_pos: ExactPos::from_f64(pos),
             speed: 1.0,
             ramp: None,
+            push: Push::default(),
             exact_zero: false,
         }
     }
@@ -141,42 +180,78 @@ impl Line {
         if n >= 0 && (n as u64) >= self.anchor_frame {
             return self.pos_exact_at(n as u64, file_rate, card_rate);
         }
-        let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+        let ratio = ExactPos::ratio(file_rate, card_rate);
         let before = (i128::from(self.anchor_frame) - i128::from(n)) as f64;
         let delta = ExactPos::from_f64(before).mul(ExactPos::from_f64(self.speed)).mul(ratio);
-        self.anchor_pos.sub(delta)
+        self.pushed(self.anchor_pos.sub(delta), i128::from(n) - i128::from(self.push.since), ratio)
+    }
+
+    /// `pos` with the nudge that goes on, `frames` after it began.
+    #[inline]
+    fn pushed(&self, pos: ExactPos, frames: i128, ratio: ExactPos) -> ExactPos {
+        if self.push.speed == 0.0 {
+            return pos;
+        }
+        pos.add(ExactPos::from_f64(self.push.speed).mul(ExactPos::from_f64(frames as f64)).mul(ratio))
+    }
+
+    /// From output frame `at` on, the edge of the wheel adds `speed` to the speed of this line (rule 85).
+    pub fn push(&mut self, at: u64, speed: f64, file_rate: u32, card_rate: u32) {
+        if speed == 0.0 && self.push.speed == 0.0 {
+            return;
+        }
+        if self.exact_zero {
+            self.anchor_pos = self.pos_exact_at(at, file_rate, card_rate);
+            self.anchor_frame = at;
+            self.exact_zero = false;
+        } else {
+            let ratio = ExactPos::ratio(file_rate, card_rate);
+            self.anchor_pos = self.pushed(self.anchor_pos, i128::from(at) - i128::from(self.push.since), ratio);
+        }
+        self.push = Push { speed, since: at };
     }
 
     /// Speed that this line reaches once any ongoing ramp finishes.
     #[inline]
     pub fn target_speed(&self) -> f64 {
-        match self.ramp {
-            Some(r) => r.target,
-            None => self.speed,
-        }
+        self.push.speed
+            + match self.ramp {
+                Some(r) => r.target,
+                None => self.speed,
+            }
     }
 
     /// Playback speed at output frame `n`.
     #[inline]
     pub fn speed_at(&self, n: u64) -> f64 {
+        self.own_speed_at(n) + self.push.speed
+    }
+
+    /// The same without the nudge.
+    #[inline]
+    pub fn own_speed_at(&self, n: u64) -> f64 {
         if n <= self.anchor_frame {
             return self.speed;
         }
         match self.ramp {
             Some(r) if r.len > 0 => {
                 let k = n - self.anchor_frame;
-                if k >= r.len { r.target } else { self.speed + (r.target - self.speed) * (k as f64 / r.len as f64) }
+                if k >= r.len { r.target } else { self.speed + (r.target - self.speed) * r.part(k) }
             }
             Some(r) => r.target,
             None => self.speed,
         }
     }
 
-    /// The most that the speed can be at or after output frame `n`. During a ramp it counts the whole ramp, so it is the
-    /// same number at each of its frames, and what follows from it can't depend on the blocks.
+    /// The speeds between which this line stays from output frame `n` on. During a ramp that is the whole ramp, so they
+    /// are the same at each of its frames, and what follows from them can't depend on the blocks.
     #[inline]
-    pub fn max_speed_from(&self, n: u64) -> f64 {
-        if self.frames_left_of_ramp(n) > 0 { self.speed.max(self.target_speed()) } else { self.target_speed() }
+    pub fn speeds_from(&self, n: u64) -> [f64; 2] {
+        if self.frames_left_of_ramp(n) > 0 {
+            [self.speed + self.push.speed, self.target_speed()]
+        } else {
+            [self.target_speed(); 2]
+        }
     }
 
     /// Output frames from `n` until the ramp is over, or 0 when none goes on.
@@ -186,28 +261,42 @@ impl Line {
         usize::try_from(end.saturating_sub(n)).unwrap_or(usize::MAX)
     }
 
-    /// Starts a new ramp from the speed reached at `at` to `new_speed` over `ramp_frames` (rule 41).
+    /// Starts a new ramp from the speed reached at `at` to `new_speed` over `ramp_frames` (rule 41). A nudge goes on.
     pub fn move_to(&mut self, at: u64, new_speed: f64, ramp_frames: u64, file_rate: u32, card_rate: u32) {
-        let cur_speed = self.speed_at(at);
+        let cur_speed = self.own_speed_at(at);
         if self.exact_zero && new_speed == 1.0 && cur_speed == 1.0 {
             return;
         }
         let new_pos = self.pos_exact_at(at, file_rate, card_rate);
         self.anchor_frame = at;
         self.anchor_pos = new_pos;
+        self.push.since = at;
         self.exact_zero = false;
         if ramp_frames == 0 || new_speed == cur_speed {
             self.speed = new_speed;
             self.ramp = None;
         } else {
             self.speed = cur_speed;
-            self.ramp = Some(SpeedRamp { target: new_speed, len: ramp_frames });
+            self.ramp = Some(SpeedRamp { target: new_speed, len: ramp_frames, soft: false });
+        }
+    }
+
+    /// The same along the curve of `soft` (rule 59).
+    pub fn bend_to(&mut self, at: u64, new_speed: f64, frames: u64, file_rate: u32, card_rate: u32) {
+        self.move_to(at, new_speed, frames, file_rate, card_rate);
+        if let Some(ramp) = &mut self.ramp {
+            ramp.soft = true;
         }
     }
 
     /// Exact raw straight track position (before subtracting `behind`) at output frame `n`.
     pub fn pos_exact_at(&self, n: u64, file_rate: u32, card_rate: u32) -> ExactPos {
-        let ratio = ExactPos::from_f64(f64::from(file_rate)).div(ExactPos::from_f64(f64::from(card_rate.max(1))));
+        let ratio = ExactPos::ratio(file_rate, card_rate);
+        self.pushed(self.own_pos_exact_at(n, ratio), i128::from(n) - i128::from(self.push.since), ratio)
+    }
+
+    /// The same without the nudge that goes on.
+    fn own_pos_exact_at(&self, n: u64, ratio: ExactPos) -> ExactPos {
         if n < self.anchor_frame {
             // Before the anchor (e.g. during the 2 ms start rise): linear at `self.speed` (rule 42).
             let before = ExactPos::from_f64((self.anchor_frame - n) as f64);
@@ -221,6 +310,13 @@ impl Line {
         let d_out = match self.ramp {
             None => ExactPos::from_f64(self.speed).mul(ExactPos::from_f64(k as f64)),
             Some(r) if r.len == 0 => ExactPos::from_f64(r.target).mul(ExactPos::from_f64(k as f64)),
+            Some(r) if r.soft && k < r.len => {
+                // The sum of `soft` up to `x` is 2.5 x^4 - 3 x^5 + x^6. At 1 it is a half, as for the straight line.
+                let x = k as f64 / r.len as f64;
+                let sum = x * x * x * x * (2.5 + x * (x - 3.0));
+                let bent = ExactPos::from_f64((r.target - self.speed) * r.len as f64 * sum);
+                ExactPos::from_f64(self.speed).mul(ExactPos::from_f64(k as f64)).add(bent)
+            }
             Some(r) if k <= r.len => {
                 // Rule 41: a * k + (b - a) * k^2 / (2 * R).
                 let a = ExactPos::from_f64(self.speed);
@@ -247,7 +343,7 @@ impl Line {
     /// Track position for a voice shifted back by `behind` whole track frames at output frame `n`.
     /// When `exact_zero`, delegates to the exact `i128` rational path so 0% tempo stays bit-for-bit unchanged.
     #[inline]
-    pub fn pos_minus(&self, behind: u64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
+    pub fn pos_minus(&self, behind: i64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
         if self.exact_zero {
             let k = n.saturating_sub(self.start_at);
             return track_pos_lap(self.start_pos, behind, k, start_frames, file_rate, card_rate);
@@ -259,7 +355,7 @@ impl Line {
     /// First output frame `>= self.start_at` where `self.pos_minus(behind, n) >= target_pos`.
     pub fn first_frame_at_or_after(
         &self,
-        behind: u64,
+        behind: i64,
         target_pos: f64,
         start_frames: u64,
         file_rate: u32,
@@ -274,7 +370,7 @@ impl Line {
         // Piece 1: before `anchor_frame`, linear at `self.speed`.
         let p_anchor = place(self.anchor_frame);
         if target_pos <= p_anchor {
-            let step = (self.speed * rate_ratio).max(1e-12);
+            let step = ((self.speed + self.push.speed) * rate_ratio).max(1e-12);
             let before = ((p_anchor - target_pos) / step).floor().max(0.0);
             let mut n = self.anchor_frame.saturating_sub(before as u64).max(self.start_at);
             return refine_first(place, target_pos, self.start_at, self.anchor_frame, &mut n);
@@ -319,7 +415,7 @@ impl Line {
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until(
         &self,
-        behind: u64,
+        behind: i64,
         n0: u64,
         start_frames: u64,
         file_rate: u32,
@@ -346,7 +442,7 @@ impl Line {
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until_end(
         &self,
-        behind: u64,
+        behind: i64,
         n0: u64,
         start_frames: u64,
         file_rate: u32,
@@ -368,6 +464,34 @@ impl Line {
         }
         rest + self.frames_until(behind, rise_end, start_frames, file_rate, card_rate, len_f, limit - rest)
     }
+
+    /// Number of frames in `0..=limit` from `n0` until the voice at `behind` runs out of file (rule 31): at the end of
+    /// a finished track, and before that at the end of the decoded part, less what the rate converter needs after it.
+    /// `extra_reach` adds any key lock grain lookahead on top (rule 53).
+    #[allow(clippy::too_many_arguments)]
+    pub fn frames_until_file_end(
+        &self,
+        behind: i64,
+        n0: u64,
+        start_frames: u64,
+        file_rate: u32,
+        card_rate: u32,
+        sinc: &SincTable,
+        extra_reach: f64,
+        len: Option<u64>,
+        decoded: u64,
+        limit: usize,
+    ) -> usize {
+        let end = match len {
+            Some(l) => l as f64,
+            None => {
+                let speeds = self.speeds_from(n0);
+                let reach = sinc.reach_for_speeds(file_rate, card_rate, speeds, self.exact_zero);
+                decoded as f64 - reach as f64 - extra_reach
+            }
+        };
+        self.frames_until(behind, n0, start_frames, file_rate, card_rate, end, limit)
+    }
 }
 
 /// Fixed 8-step local refinement for `first_frame_at_or_after` around a linear estimate.
@@ -385,6 +509,18 @@ fn refine_first(place: impl Fn(u64) -> f64, target_pos: f64, min_n: u64, max_n: 
     *n
 }
 
+/// The lap before the newest one, while the position is still on it: until the newest lap comes to the start of the loop
+/// (rule 32). With a slower tempo, that can be after the end of the blend.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LapBefore {
+    pub behind: i64,
+    pub lap: u64,
+    /// The loop that it is a lap of, for rule 29. `0` when the laps were counted from 0 again since then.
+    pub loop_id: u32,
+    /// The start of the loop, where the position goes over.
+    pub start: i64,
+}
+
 /// Where the playhead reads: straight line, loop lap offset, and any running blend.
 /// Kept separate from volume envelopes so speed changes and jumps stay independent of loudness.
 #[derive(Debug, Clone, Copy)]
@@ -393,35 +529,77 @@ pub(crate) struct Playhead {
     pub line: Line,
     /// Target speed waiting for the 2 ms start rise to finish (rule 42), and the output frame of its press.
     pub pending_start_tempo: Option<(f64, u64)>,
-    /// Whole track frames behind the original straight line when lap 0 of the current loop began (or after Exit).
-    pub base_behind: u64,
-    /// Current lap of the active loop (`0` when no loop is on).
-    pub lap: u64,
-    /// Active single-voice behind offset (`base_behind + O(lap)`).
-    pub behind: u64,
+    /// The newest lap of the deck, in the loop `loop_spec`. During the blend of a jump, that is the one that rises.
+    pub laps: Laps,
+    /// The place where the last blend leads, as whole track frames behind the line. It differs from the deck's own while a
+    /// jump that nobody could foresee waits for another blend (rule 72).
+    pub sound: i64,
+    /// What was heard until the start had risen: its starting point (rule 10).
+    pub point: f64,
     /// Output frame from which the current position voice has been active, for rule 13 after track end.
     pub voice_since: u64,
+    /// Output frame when the last start's starting point was heard (`start_at + start_frames`, or `0` after a hand start).
+    pub start_heard_at: u64,
+    /// Until this output frame, the position is the starting point (rule 11). It is the same as `start_heard_at`, but a hand that
+    /// comes earlier moves the track from there on, and a press can still mean the starting point (rule 10).
+    pub still_until: u64,
+    /// Output frame from which moves of the tempo and nudges count (rules 42 and 85): the end of the last start. After a return
+    /// by Play it is earlier than `start_heard_at`, because the deck moves with the ghost from `at` on (rule 90).
+    pub free_at: u64,
     /// Unique id of the current loop playback session (`0` when no loop is on).
     pub loop_id: u32,
+    /// Loop geometry that produced the laps recorded under `loop_id`, for rule 29 history corrections.
+    pub loop_spec: Loop,
     /// Currently running two-voice blend, if any.
     pub blend: Option<ActiveBlend>,
     /// Return blend waiting for `blend` to end after a late Exit (rule 29).
     pub pending_exit: Option<PendingExit>,
+    pub before: Option<LapBefore>,
+    /// The loop got another size since it was turned on. What was heard before that is no lap to go back to (rule 76).
+    pub resized: bool,
+    /// The lap that a jump nobody could foresee went straight to, or 0. An Exit goes back no further than to that lap (rule 76).
+    pub straight_to: u64,
+    /// The sound of a hand still goes on alone after a return. The deck comes in during this blend (rules 72 and 91).
+    pub enters: Option<Fade>,
 }
 
+/// What `Playhead::loop_spec` is without a loop.
+pub(crate) const NO_LOOP: Loop = Loop { start: 0, length: 0.0 };
+
 impl Playhead {
-    pub fn new(start_at: u64, start_frames: u64, start_pos: f64, start_speed: f64, loop_id: u32) -> Playhead {
+    pub fn new(
+        start_at: u64,
+        start_frames: u64,
+        start_pos: f64,
+        start_speed: f64,
+        loop_id: u32,
+        loop_spec: Loop,
+    ) -> Playhead {
         Playhead {
             line: Line::new(start_at, start_frames, start_pos, start_speed),
             pending_start_tempo: None,
-            base_behind: 0,
-            lap: 0,
-            behind: 0,
+            laps: Laps::default(),
+            sound: 0,
+            point: start_pos,
             voice_since: start_at,
+            start_heard_at: start_at.saturating_add(start_frames),
+            still_until: start_at.saturating_add(start_frames),
+            free_at: start_at.saturating_add(start_frames),
             loop_id,
+            loop_spec,
             blend: None,
             pending_exit: None,
+            before: None,
+            resized: false,
+            straight_to: 0,
+            enters: None,
         }
+    }
+
+    /// A deck that stands at `pos` when a hand comes. Nothing was started, so there is no starting point to go back to.
+    pub fn standing(now: u64, pos: f64) -> Playhead {
+        let line = Line { speed: 0.0, ..Line::steady_one(now, pos) };
+        Playhead { line, start_heard_at: 0, still_until: 0, free_at: 0, ..Playhead::new(now, 0, pos, 0.0, 0, NO_LOOP) }
     }
 
     #[inline]
@@ -429,42 +607,90 @@ impl Playhead {
         self.line.start_at
     }
 
+    /// How many track frames the deck is behind its line: the newest lap.
     #[inline]
-    pub fn start_pos(&self) -> f64 {
-        self.line.start_pos
+    pub fn behind(&self) -> i64 {
+        self.laps.behind(self.loop_spec.length)
     }
 
-    /// Straight-line `base_behind` for future laps of the current loop (accounts for a pending `rebase_on_end`).
-    pub fn future_base_behind(&self) -> u64 {
-        if self.blend.is_some_and(|b| b.rebase_on_end) { self.target_behind() } else { self.base_behind }
+    /// The laps as they count from the end of any running blend on, seen from lap 0. A loop that was made shorter counts them
+    /// from 0 again there (rule 37).
+    pub fn future_laps(&self) -> Laps {
+        let mut laps = self.laps;
+        if self.is_rebased() {
+            laps.count_again(self.loop_spec.length);
+        }
+        laps.in_lap_0()
     }
 
-    /// Starts counting laps from 0 on the currently targeted reading line (rules 30 and 37).
-    pub fn start_loop(&mut self, loop_id: u32) {
-        let target = self.target_behind();
-        self.base_behind = target;
-        self.lap = 0;
+    fn is_rebased(&self) -> bool {
+        self.blend.is_some_and(|b| b.rebase_on_end.is_some())
+    }
+
+    /// The laps count from 0 again, from the newest one, and what is left of it is carried on (rule 77).
+    pub fn count_again(&mut self) {
+        self.laps.count_again(self.loop_spec.length);
+        self.straight_to = 0;
+        if let Some(before) = &mut self.before {
+            before.loop_id = 0;
+        }
+    }
+
+    /// The loop became shorter, and no blend is running (rule 37). The position can still be on the lap before.
+    pub fn shorten_loop(&mut self, loop_id: u32, loop_spec: Loop) {
+        self.count_again();
+        (self.loop_id, self.loop_spec, self.pending_exit) = (loop_id, loop_spec, None);
+    }
+
+    /// Starts counting laps from 0 on the newest lap (rules 30 and 37).
+    pub fn start_loop(&mut self, loop_id: u32, loop_spec: Loop) {
+        self.shorten_loop(loop_id, loop_spec);
+        self.leave_before();
+        self.resized = false;
+    }
+
+    /// The loop is off. The track goes on straight from the lap that has begun.
+    pub fn end_loop(&mut self) {
+        self.count_again();
+        self.loop_id = 0;
+        self.leave_before();
+    }
+
+    /// The loop is off, and the deck goes to the ghost of slip (rule 90). The sound follows as soon as it can (rule 72).
+    pub fn leave_loop_to(&mut self, now: u64, to: Laps) {
+        (self.laps, self.loop_id, self.voice_since) = (to, 0, now);
+        (self.before, self.pending_exit, self.resized) = (None, None, false);
+        if let Some(b) = &mut self.blend {
+            b.rebase_on_end = None;
+        }
+    }
+
+    /// The deck is in another place of its line. If it still stands at its starting point at `now`, that is on the line too: where
+    /// the deck is at the end of the start (rules 80 and 90).
+    pub fn point_from_line(&mut self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) {
+        if now < self.still_until {
+            self.point = self.line.pos_minus(self.behind(), self.still_until, start_frames, file_rate, card_rate);
+        }
+    }
+
+    /// The track moves from `now` on, also when the 2 ms of its start aren't over. A press can still mean the starting point.
+    pub fn move_from(&mut self, now: u64) {
+        self.still_until = self.still_until.min(now);
+    }
+
+    /// Without a blend, the position is on the newest lap from now on.
+    fn leave_before(&mut self) {
         if self.blend.is_none() {
-            self.behind = target;
-        }
-        self.loop_id = loop_id;
-        self.pending_exit = None;
-    }
-
-    /// The behind offset that will be active once any running blend finishes.
-    pub fn target_behind(&self) -> u64 {
-        match self.blend {
-            Some(b) => b.dest_behind(),
-            None => self.behind,
+            self.before = None;
         }
     }
 
-    /// The lap that has begun (the new lap if a loop blend for this loop is running, else the current lap).
-    pub fn target_lap(&self) -> u64 {
-        match self.blend {
-            Some(b) if b.loop_id != 0 && b.loop_id == self.loop_id => b.new_lap,
-            _ => self.lap,
-        }
+    /// The output frame where the deck jumps next in the loop `lp`.
+    pub fn next_jump(&self, lp: Loop, start_frames: u64, file_rate: u32, card_rate: u32) -> u64 {
+        let laps = self.future_laps();
+        let next = if self.is_rebased() { 1 } else { self.laps.lap.saturating_add(1) };
+        let place = laps.start_of(&lp, next);
+        self.line.first_frame_at_or_after(laps.base, place, start_frames, file_rate, card_rate)
     }
 
     /// Finishes `self.blend` if `frame` has reached its end.
@@ -472,17 +698,115 @@ impl Playhead {
         if let Some(b) = self.blend
             && frame >= b.end_frame()
         {
-            let dest = b.dest_behind();
-            self.behind = dest;
-            self.voice_since = b.end_frame();
-            if b.rebase_on_end {
-                self.base_behind = dest;
-                self.lap = 0;
-            } else if b.loop_id != 0 && b.loop_id == self.loop_id {
-                self.lap = b.new_lap;
-            }
-            self.blend = None;
+            self.finish_blend(b, b.end_frame());
         }
+    }
+
+    /// Before a hand comes: a blend that has lost its old lap has nothing left to blend (rule 37).
+    pub fn finish_blend_if_alone(&mut self, now: u64) {
+        if let Some(b) = self.blend.filter(|b| b.alone) {
+            self.finish_blend(b, now);
+        }
+    }
+
+    fn finish_blend(&mut self, b: ActiveBlend, at: u64) {
+        self.voice_since = at;
+        self.blend = None;
+        let goes_on = b.loop_id != 0 && b.loop_id == self.loop_id;
+        if !goes_on {
+            self.before = None;
+        } else if let Some((new_id, new_lp)) = b.rebase_on_end {
+            self.shorten_loop(new_id, new_lp);
+        }
+    }
+
+    /// Begins the blend from the sound to the place where the deck is now (rules 31 and 72).
+    pub fn blend_to_deck(&mut self, fade: Fade, of_loop: bool) {
+        let new_behind = self.behind();
+        self.blend = Some(ActiveBlend {
+            old_behind: self.sound,
+            new_behind,
+            loop_id: self.loop_id,
+            fade,
+            of_loop,
+            rebase_on_end: None,
+            alone: false,
+        });
+        self.sound = new_behind;
+    }
+
+    /// The deck comes in during `fade`, which has begun, and the sound of a hand falls by itself (rules 72 and 91).
+    pub fn come_in(&mut self, fade: Fade) {
+        self.blend = Some(ActiveBlend {
+            old_behind: self.sound,
+            new_behind: self.sound,
+            loop_id: self.loop_id,
+            fade,
+            of_loop: false,
+            rebase_on_end: None,
+            alone: true,
+        });
+    }
+
+    /// The deck goes on to lap `lap` of its loop. The position follows where that reaches the start of the loop (rule 32).
+    pub fn go_to_lap(&mut self, lap: u64) {
+        let (behind, start) = (self.behind(), i64::try_from(self.loop_spec.start).unwrap_or(i64::MAX));
+        self.before = Some(LapBefore { behind, lap: self.laps.lap, loop_id: self.loop_id, start });
+        self.laps.lap = lap;
+    }
+
+    /// A jump that nobody could foresee goes straight to lap `lap`, which begins too soon for a blend of its own (rule 72).
+    pub fn go_straight_to_lap(&mut self, lap: u64) {
+        self.go_to_lap(lap);
+        self.straight_to = lap;
+    }
+
+    /// The deck jumps by `distance` frames, and its loop with it. The laps go on, and the sound follows later (rules 72 and 79).
+    pub fn jump(&mut self, distance: i64) {
+        self.laps.jump(distance);
+        self.loop_spec.start = self.loop_spec.start.saturating_add_signed(distance);
+        if let Some(before) = &mut self.before {
+            before.behind = before.behind.saturating_sub(distance);
+            before.start = before.start.saturating_add(distance);
+        }
+        if let Some(exit) = &mut self.pending_exit {
+            exit.to.jump(distance);
+        }
+        if let Some((_, lp)) = self.blend.as_mut().and_then(|b| b.rebase_on_end.as_mut()) {
+            lp.start = lp.start.saturating_add_signed(distance);
+        }
+    }
+
+    /// The loop gets another size (rule 76). `straight` is the place on the line at this frame. Gives how many frames the deck
+    /// goes back.
+    pub fn resize_loop(&mut self, loop_id: u32, straight: f64, new: Loop) -> i64 {
+        let old = self.loop_spec.length;
+        self.count_again();
+        // While the position is still on the lap before, the newest lap hasn't come to the start yet, so it stays.
+        let back = self.laps.resize(straight, old, &new);
+        (self.loop_id, self.loop_spec, self.resized) = (loop_id, new, true);
+        if let Some(b) = &mut self.blend {
+            b.rebase_on_end = None;
+        }
+        // Without a blend only the newest lap sounds, so the position is there, also before the start of the loop.
+        self.leave_before();
+        if let Some(before) = &mut self.before {
+            // What is heard until the blend is over comes before every jump of the new size. An Exit that heard it goes back as far
+            // as it can: to lap 0 (rules 29 and 76).
+            (before.loop_id, before.lap) = (loop_id, 0);
+        }
+        back
+    }
+
+    /// The starting point goes along with a jump during the 2 ms of the start (rule 80).
+    pub fn shift_point(&mut self, distance: i64) {
+        self.point += distance as f64;
+    }
+
+    /// The deck makes no sound, or not yet: so there is nothing to blend.
+    pub fn be_there(&mut self) {
+        (self.blend, self.enters) = (None, None);
+        self.sound = self.behind();
     }
 
     /// Applies any tempo move deferred during the 2 ms start rise once `frame` reaches its end (rule 42).
@@ -490,13 +814,11 @@ impl Playhead {
     pub fn apply_pending_start_tempo(
         &mut self,
         frame: u64,
-        start_frames: u64,
         tempo_frames: u64,
         file_rate: u32,
         card_rate: u32,
     ) -> Option<u64> {
-        let rise_end = self.line.start_at.saturating_add(start_frames);
-        if frame >= rise_end
+        if frame >= self.free_at
             && let Some((target_speed, pressed_at)) = self.pending_start_tempo.take()
         {
             self.line.move_to(frame, target_speed, tempo_frames, file_rate, card_rate);
@@ -507,25 +829,19 @@ impl Playhead {
 
     /// Starts a way back of rule 29 at `now`, from the lap that plays. Without a length it is there at once.
     pub fn begin_way_back(&mut self, now: u64, exit: PendingExit) {
-        self.pending_exit = None;
-        if exit.blend_len == 0 {
-            self.behind = exit.target_behind;
-        } else {
-            self.blend = Some(ActiveBlend {
-                old_behind: self.behind,
-                new_behind: exit.target_behind,
-                old_lap: self.lap,
-                new_lap: 0,
-                loop_id: 0,
-                fade: Fade::new(now, exit.blend_len),
-                guard_start: None,
-                rebase_on_end: false,
-                alone: false,
-            });
-        }
-        self.base_behind = exit.target_behind;
+        (self.pending_exit, self.before) = (None, None);
+        (self.laps, self.loop_id) = (exit.to, 0);
         self.voice_since = now;
-        self.lap = 0;
+        if exit.blend_len == 0 {
+            self.sound = self.behind();
+        } else {
+            self.blend_to_deck(Fade::new(now, exit.blend_len), false);
+        }
+    }
+
+    /// Whether what sounds is on the lap of the deck, or on its way there. If not, a jump of rule 72 still waits.
+    pub fn sound_is_there(&self) -> bool {
+        self.blend.map_or(self.sound, |b| b.new_behind) == self.behind()
     }
 
     /// The sound comes back at this frame after a hole: an old lap that was silent takes no part in a blend (rule 37).
@@ -535,84 +851,78 @@ impl Playhead {
         }
     }
 
-    /// Raw straight place of the current loop (relative to `base_behind`) at output frame `n`, not clamped at rise.
+    /// Raw straight place of the current loop (relative to lap 0) at output frame `n`, not clamped at rise.
     pub fn straight_place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
-        self.line.pos_minus(self.base_behind, n, start_frames, file_rate, card_rate)
+        self.line.pos_minus(self.laps.base, n, start_frames, file_rate, card_rate)
     }
 
-    /// Track frame for a specific `behind` offset at output frame `n`. During the 2 ms rise it stays at `start_pos`.
-    pub fn voice_place_at(&self, behind: u64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
-        let clamped_n = n.max(self.line.start_at.saturating_add(start_frames));
+    /// Track frame for a specific `behind` offset at output frame `n`. During the 2 ms rise it stays at the starting point.
+    pub fn voice_place_at(&self, behind: i64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
+        let clamped_n = n.max(self.still_until);
         self.line.pos_minus(behind, clamped_n, start_frames, file_rate, card_rate)
+    }
+
+    /// The straight place where the newest lap reaches the start of the loop, seen from lap 0.
+    fn goes_over_at(&self, before: LapBefore) -> f64 {
+        before.start.saturating_add(self.behind()).saturating_sub(self.laps.base) as f64
+    }
+
+    /// Where the deck is at output frame `n`: how far behind the line, and what was heard then.
+    ///
+    /// The lap is the one that the position is on (rule 32). It goes over where the next lap reaches the start of the loop,
+    /// and not where the blend ends: a slower tempo can move that moment to after the blend.
+    fn whereabouts(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> (i64, HeardFrame) {
+        let place = |behind: i64| self.voice_place_at(behind, n, start_frames, file_rate, card_rate);
+        let at = |behind: i64, loop_id: u32, lap: u64| {
+            let lap = if loop_id == 0 { 0 } else { u32::try_from(lap).unwrap_or(u32::MAX) };
+            (behind, HeardFrame { pos: place(behind), loop_id, lap })
+        };
+        if let Some(exit) = self.pending_exit
+            && self.blend.is_none_or(|b| n >= b.end_frame())
+        {
+            return at(exit.to.base, 0, 0);
+        }
+        // Asked of the straight place, as `next_jump` does. The place of the lap itself is a smaller number, so it can be
+        // rounded the other way, and the position would go over one frame after the jump.
+        if let Some(last) = self.before
+            && place(self.laps.base) < self.goes_over_at(last)
+        {
+            return at(last.behind, last.loop_id, last.lap);
+        }
+        // While a way back waits for the blend to finish, frames heard until then are corrected once it begins (rule 29).
+        let loop_id = self.pending_exit.map_or(self.loop_id, |exit| exit.loop_id);
+        at(self.behind(), loop_id, self.laps.lap)
     }
 
     /// Position and lap belonging to output frame `n` (rules 11 and 32).
     pub fn heard_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> HeardFrame {
-        let clamp_lap = |l: u64| u32::try_from(l).unwrap_or(u32::MAX);
-        if n < self.line.start_at.saturating_add(start_frames) {
-            return HeardFrame { pos: self.line.start_pos, loop_id: self.loop_id, lap: clamp_lap(self.lap) };
+        if n < self.still_until {
+            let lap = u32::try_from(self.laps.lap).unwrap_or(u32::MAX);
+            return HeardFrame { pos: self.point, loop_id: self.loop_id, lap };
         }
-        if let Some(b) = self.blend
-            && n < b.end_frame()
-        {
-            if b.fade.back.is_some() {
-                let old_pos = self.voice_place_at(b.old_behind, n, start_frames, file_rate, card_rate);
-                return HeardFrame { pos: old_pos, loop_id: self.loop_id, lap: 0 };
-            }
-            let same_loop = b.loop_id != 0 && b.loop_id == self.loop_id;
-            let new_pos = self.voice_place_at(b.new_behind, n, start_frames, file_rate, card_rate);
-            if b.guard_start.is_some_and(|start| new_pos < start as f64) {
-                let old_pos = self.voice_place_at(b.old_behind, n, start_frames, file_rate, card_rate);
-                let lap = if same_loop { clamp_lap(b.old_lap) } else { 0 };
-                return HeardFrame { pos: old_pos, loop_id: self.loop_id, lap };
-            }
-            let lap = if same_loop { clamp_lap(b.new_lap) } else { 0 };
-            return HeardFrame { pos: new_pos, loop_id: self.loop_id, lap };
-        }
-        if let Some(pe) = self.pending_exit {
-            let pos = self.voice_place_at(pe.target_behind, n, start_frames, file_rate, card_rate);
-            return HeardFrame { pos, loop_id: 0, lap: 0 };
-        }
-        let pos = self.voice_place_at(self.behind, n, start_frames, file_rate, card_rate);
-        HeardFrame { pos, loop_id: self.loop_id, lap: clamp_lap(self.lap) }
-    }
-
-    /// Track position belonging to output frame `n` for `status()` (rules 11 and 32).
-    pub fn place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32, looping: Option<Loop>) -> f64 {
-        if n < self.line.start_at.saturating_add(start_frames) {
-            return self.line.start_pos;
-        }
-        // When blend length is 0 (e.g. 1 Hz card), wrap immediately at `J` so `status()` stays block-size invariant.
-        if self.blend.is_none()
-            && self.pending_exit.is_none()
-            && let Some(lp) = looping
-        {
-            let straight = self.straight_place_at(n, start_frames, file_rate, card_rate);
-            let k = crate::loops::lap_at_place(lp, straight).max(self.lap);
-            let eff_behind = self.base_behind.saturating_add(lp.behind(k));
-            return self.voice_place_at(eff_behind, n, start_frames, file_rate, card_rate);
-        }
-        self.heard_at(n, start_frames, file_rate, card_rate).pos
+        self.whereabouts(n, start_frames, file_rate, card_rate).1
     }
 
     /// Behind offset of the voice that defines the position at output frame `n`.
-    pub fn position_behind_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> u64 {
-        if let Some(b) = self.blend
-            && n < b.end_frame()
-        {
-            if b.fade.back.is_some() {
-                return b.old_behind;
-            }
-            let new_pos = self.voice_place_at(b.new_behind, n, start_frames, file_rate, card_rate);
-            if b.guard_start.is_some_and(|start| new_pos < start as f64) {
-                return b.old_behind;
-            }
-            return b.new_behind;
+    pub fn position_behind_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> i64 {
+        self.whereabouts(n, start_frames, file_rate, card_rate).0
+    }
+
+    /// Track position belonging to output frame `n` for `status()` (rules 11 and 32).
+    pub fn place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
+        if n < self.still_until {
+            return self.point;
         }
-        if let Some(pe) = self.pending_exit {
-            return pe.target_behind;
+        // When blend length is 0 (e.g. 1 Hz card), wrap immediately at `J` so `status()` stays block-size invariant.
+        if self.loop_id != 0 && self.blend.is_none() && self.pending_exit.is_none() {
+            let straight = self.straight_place_at(n, start_frames, file_rate, card_rate);
+            let lap = self.laps.last_begun(&self.loop_spec, straight);
+            if lap > self.laps.lap {
+                let behind = self.laps.behind_at(self.loop_spec.length, lap);
+                return self.voice_place_at(behind, n, start_frames, file_rate, card_rate);
+            }
         }
-        self.behind
+        self.heard_at(n, start_frames, file_rate, card_rate).pos
     }
 
     /// Behind offset of the voice that could run out of decoded audio first (rules 24, 37 and 53).
@@ -627,15 +937,12 @@ impl Playhead {
         sinc: &SincTable,
         extra_reach: f64,
         decoded: u64,
-    ) -> u64 {
-        let Some(b) = self.blend else {
-            return self.behind;
+    ) -> i64 {
+        let Some(b) = self.blend.filter(|b| !b.alone) else {
+            return self.sound;
         };
-        if b.alone {
-            return b.dest_behind();
-        }
-        let max_speed = self.line.max_speed_from(now);
-        let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, self.line.exact_zero) as f64 + extra_reach;
+        let speeds = self.line.speeds_from(now);
+        let reach = sinc.reach_for_speeds(file_rate, card_rate, speeds, self.line.exact_zero) as f64 + extra_reach;
         let out_behind = if b.fade.back.is_some() { b.new_behind } else { b.old_behind };
         let in_behind = b.dest_behind();
         let last = b.end_frame().saturating_sub(1);
@@ -645,16 +952,22 @@ impl Playhead {
 
     /// First output frame `>= self.line.start_at` where the loop's straight place reaches `target_pos` (rules 30 and 46).
     pub fn first_frame_for_straight(&self, target_pos: f64, start_frames: u64, file_rate: u32, card_rate: u32) -> u64 {
-        self.line.first_frame_at_or_after(self.base_behind, target_pos, start_frames, file_rate, card_rate)
+        self.line.first_frame_at_or_after(self.laps.base, target_pos, start_frames, file_rate, card_rate)
     }
 
     /// The frame where the position goes over from the old lap of a loop jump to the new one, if that is still ahead of
-    /// `now` (rule 32).
+    /// `now` (rule 32). With a slower tempo it can come after the end of the blend.
     pub fn next_position_jump(&self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> Option<u64> {
-        let b = self.blend.filter(|b| b.fade.back.is_none())?;
-        let begin = b.guard_start?.saturating_add(b.new_behind).saturating_sub(self.base_behind);
-        let jump = self.first_frame_for_straight(begin as f64, start_frames, file_rate, card_rate);
+        let place = self.goes_over_at(self.before?);
+        let jump = self.first_frame_for_straight(place, start_frames, file_rate, card_rate);
         (jump > now).then_some(jump)
+    }
+
+    /// Forgets the lap before once the position has left it.
+    pub fn forget_lap_before(&mut self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) {
+        if self.before.is_some() && self.next_position_jump(now, start_frames, file_rate, card_rate).is_none() {
+            self.before = None;
+        }
     }
 
     /// Number of frames in `0..=limit` from `n0` until the voice at `behind` reaches `len`.
@@ -662,7 +975,7 @@ impl Playhead {
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until_end(
         &self,
-        behind: u64,
+        behind: i64,
         n0: u64,
         start_frames: u64,
         file_rate: u32,
@@ -670,7 +983,39 @@ impl Playhead {
         len: u64,
         limit: usize,
     ) -> usize {
-        self.line.frames_until_end(behind, n0, start_frames, file_rate, card_rate, len, limit)
+        if self.still_until <= self.free_at {
+            return self.line.frames_until_end(behind, n0, start_frames, file_rate, card_rate, len, limit);
+        }
+        // The line moves already, but the position still stands at the starting point (rule 90).
+        let rest = usize::try_from(self.still_until.saturating_sub(n0)).unwrap_or(usize::MAX);
+        if rest >= limit {
+            return limit;
+        }
+        let from = n0.saturating_add(rest as u64);
+        rest + self.line.frames_until(behind, from, start_frames, file_rate, card_rate, len as f64, limit - rest)
+    }
+
+    /// The laps of the lap that the position is on, for a ghost that begins here (rule 88).
+    pub fn laps_of_position(&self) -> Laps {
+        if let Some(exit) = self.pending_exit {
+            return exit.to;
+        }
+        let mut laps = self.laps;
+        if let Some(before) = self.before.filter(|before| before.loop_id != 0 && before.loop_id == self.loop_id) {
+            laps.lap = before.lap;
+        }
+        if self.is_rebased() {
+            laps.count_again(self.loop_spec.length);
+        }
+        laps
+    }
+
+    /// Output frames from `now` until moves of the tempo count, if one waits for that.
+    pub fn frames_until_free(&self, now: u64) -> usize {
+        match self.pending_start_tempo {
+            Some(_) => usize::try_from(self.free_at.saturating_sub(now)).unwrap_or(usize::MAX),
+            None => usize::MAX,
+        }
     }
 
     /// Number of frames in `0..=limit` from `n0` until the voice at `behind` has only one fall left in the decoded part.
@@ -678,7 +1023,7 @@ impl Playhead {
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until_underrun(
         &self,
-        behind: u64,
+        behind: i64,
         n0: u64,
         start_frames: u64,
         stop_frames: usize,
@@ -693,40 +1038,12 @@ impl Playhead {
             let end = decoded as f64 - fall_before_underrun(stop_frames, file_rate, card_rate);
             return self.line.frames_until(behind, n0, start_frames, file_rate, card_rate, end, limit);
         }
-        let max_speed = self.line.max_speed_from(n0);
-        let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, self.line.exact_zero) as f64 + extra_reach;
+        let speeds = self.line.speeds_from(n0);
+        let reach = sinc.reach_for_speeds(file_rate, card_rate, speeds, self.line.exact_zero) as f64 + extra_reach;
         let end = decoded as f64 - reach;
         // Check `pos(n0 + m + stop_frames) >= decoded - reach`.
         let future_n0 = n0.saturating_add(stop_frames as u64);
         self.line.frames_until(behind, future_n0, start_frames, file_rate, card_rate, end, limit)
-    }
-
-    /// Number of frames in `0..=limit` from `n0` until the voice at `behind` runs out of file (rule 31): at the end of
-    /// a finished track, and before that at the end of the decoded part, less what the rate converter needs after it.
-    /// `extra_reach` adds any key lock grain lookahead on top (rule 53).
-    #[allow(clippy::too_many_arguments)]
-    pub fn frames_until_file_end(
-        &self,
-        behind: u64,
-        n0: u64,
-        start_frames: u64,
-        file_rate: u32,
-        card_rate: u32,
-        sinc: &SincTable,
-        extra_reach: f64,
-        len: Option<u64>,
-        decoded: u64,
-        limit: usize,
-    ) -> usize {
-        let end = match len {
-            Some(l) => l as f64,
-            None => {
-                let max_speed = self.line.max_speed_from(n0);
-                let reach = sinc.reach_for_speed(file_rate, card_rate, max_speed, self.line.exact_zero);
-                decoded as f64 - reach as f64 - extra_reach
-            }
-        };
-        self.line.frames_until(behind, n0, start_frames, file_rate, card_rate, end, limit)
     }
 }
 
@@ -740,20 +1057,20 @@ pub(crate) fn fall_before_underrun(stop_frames: usize, file_rate: u32, card_rate
     stop_frames as f64 * step_for(file_rate, card_rate) + SincTable::reach(file_rate, card_rate) as f64
 }
 
-/// Track frames that one fall needs before the decoded part runs out at `max_speed`.
+/// Track frames that one fall needs before the decoded part runs out at these speeds.
 pub(crate) fn fall_before_underrun_speed(
     stop_frames: usize,
     file_rate: u32,
     card_rate: u32,
-    max_speed: f64,
+    speeds: [f64; 2],
     exact_zero: bool,
     sinc: &SincTable,
 ) -> f64 {
     if exact_zero {
         return fall_before_underrun(stop_frames, file_rate, card_rate);
     }
-    stop_frames as f64 * max_speed * step_for(file_rate, card_rate)
-        + sinc.reach_for_speed(file_rate, card_rate, max_speed, false) as f64
+    stop_frames as f64 * speeds[0].max(speeds[1]) * step_for(file_rate, card_rate)
+        + sinc.reach_for_speeds(file_rate, card_rate, speeds, false) as f64
 }
 
 /// Rounds a raw track position to a valid paused whole frame (rules 9 and 10).
@@ -769,6 +1086,41 @@ pub(crate) fn round_pause_pos(raw: f64, len: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All places of a track hang on it, so not even the last digit may differ.
+    #[test]
+    fn the_ratio_of_two_rates_is_the_exact_division() {
+        let cards = [1, 8_000, 11_025, 22_050, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 1_000_000];
+        for card in (0..50_000).map(|n| n * 7 + 1).chain(cards) {
+            for file in [1, 3, 8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+            {
+                let slow = ExactPos::from_f64(f64::from(file)).div(ExactPos::from_f64(f64::from(card)));
+                let fast = ExactPos::ratio(file, card);
+                let bits = |x: ExactPos| (x.hi.to_bits(), x.lo.to_bits());
+                assert_eq!(bits(fast), bits(slow), "{file} / {card}");
+            }
+        }
+    }
+
+    /// Against the area under the speed, added up in small slices.
+    #[test]
+    fn a_bent_change_of_speed_covers_the_area_under_its_curve() {
+        for (from, to, len) in [(1.06, 0.0, 441_u64), (0.0, 0.84, 1920), (1.16, 0.84, 7), (1.0, 0.0, 1)] {
+            let (file_rate, card_rate, at) = (48_000, 44_100, 1000);
+            let mut line = Line::new(0, 88, 0.0, from);
+            let begin = line.pos_exact_at(at, file_rate, card_rate).to_f64();
+            line.bend_to(at, to, len, file_rate, card_rate);
+            let speed = |k: f64| from + (to - from) * soft(k / len as f64);
+            let mut area = 0.0;
+            for k in 0..=len + 50 {
+                let got = line.pos_exact_at(at + k, file_rate, card_rate).to_f64();
+                let wanted = begin + area * f64::from(file_rate) / f64::from(card_rate);
+                assert!((got - wanted).abs() < 1e-4, "{from} to {to}, frame {k}: {got} and not {wanted}");
+                assert!((line.speed_at(at + k) - speed(k as f64)).abs() < 1e-12, "{from} to {to}, frame {k}");
+                area += (0..64).map(|i| speed(k as f64 + (f64::from(i) + 0.5) / 64.0) / 64.0).sum::<f64>();
+            }
+        }
+    }
 
     #[test]
     fn three_hours_with_move_every_10ms_matches_exact_sum() {
@@ -822,5 +1174,20 @@ mod tests {
             };
             assert!((got - want).abs() < 1e-9, "k={k}: got {got} want {want}");
         }
+    }
+
+    /// A hand can leave the deck a very small part of a frame before a whole one. That part is lost when the place is
+    /// written as a big number, and stays when it is written as a small one.
+    #[test]
+    fn the_position_goes_over_at_the_jump_when_the_place_is_rounded() {
+        let lp = Loop { start: 5000, length: 10_000.0 };
+        let mut head = Playhead::new(0, 0, 0.0, 1.0, 1, lp);
+        head.line = Line::steady_one(1000, 5000.0);
+        head.line.anchor_pos = ExactPos::from_f64(5000.0).sub(ExactPos::from_f64(8e-13));
+        let jump = head.next_jump(lp, 0, 48_000, 48_000);
+        assert_eq!(jump, 11_000);
+        head.go_to_lap(1);
+        let laps = [jump - 1, jump].map(|n| head.heard_at(n, 0, 48_000, 48_000).lap);
+        assert_eq!(laps, [0, 1]);
     }
 }

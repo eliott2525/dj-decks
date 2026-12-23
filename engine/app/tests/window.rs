@@ -1,13 +1,14 @@
 use deck_app::beats_file::{BeatsFile, parse, path_for, write};
-use deck_app::buttons::{Buttons, Key, MAX_TEMPO_TENTHS, loop_out_or_exit, tenths_to_tempo};
+use deck_app::buttons::{Buttons, Key, MAX_TEMPO_TENTHS, WheelMode, loop_out_or_exit, tenths_to_tempo};
 use deck_app::helpers::{
-    DeckInput, MouseTarget, OverloadLog, PendingBeats, Timeline, effective_bpm_at, format_loop_info, format_tempo_info,
-    format_tempo_percent, loop_labels_outside, loop_length_beats, silence_probe_capacity,
+    DeckInput, MouseTarget, OverloadLog, PointerMoveKind, Timeline, WheelDrag, WheelPointerEvent, effective_bpm_at,
+    format_loop_info, format_tempo_info, format_tempo_percent, loop_labels_outside, loop_length_beats,
+    silence_probe_capacity,
 };
 use deck_app::shape::{COLUMN, Shape};
 use deck_app::{KEY_LOCK_STRETCH, make_engine, protect};
 use deck_core::{Beats, CHUNK, Deck, Frame, Loaded, Loop, Press, SILENCE, Stamped, State, Status, Track};
-use deck_live::{LateEvent, LateKind, Report, connect};
+use deck_live::{LateEvent, LateKind, Report, Weight, connect};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
@@ -77,7 +78,7 @@ fn losing_focus_releases_cue_once_and_keeps_the_quantize_setting() {
 fn the_beats_file_keeps_the_folder_accents_spaces_and_earlier_dots() {
     for name in ["Été 1.2.MP3", "Été 1.2.m4a"] {
         let folder = Path::new("Ma musique/Édits.2026");
-        assert_eq!(path_for(&folder.join(name)), folder.join("Été 1.2.beats.txt"));
+        assert_eq!(path_for(&folder.join(name)), folder.join(format!("{name}.beats.txt")));
     }
     assert_eq!(path_for(Path::new("Song")), Path::new("Song.beats.txt"));
 }
@@ -86,18 +87,18 @@ fn the_beats_file_keeps_the_folder_accents_spaces_and_earlier_dots() {
 fn a_handwritten_file_accepts_french_decimals_comments_and_any_line_ending() {
     for end in ["\r", "\n", "\r\n"] {
         let text = [" # début", " FiRst\t= 0,35# secondes", "", "\tBPM :124,5  # tempo", " "].join(end);
-        assert_eq!(parse(&text).unwrap(), BeatsFile { bpm: 124.5, first: 0.35 });
+        assert_eq!(parse(&text).unwrap(), BeatsFile::new(124.5, 0.35));
     }
-    assert_eq!(parse("bpm 1\nfirst 0").unwrap(), BeatsFile { bpm: 1.0, first: 0.0 });
-    assert_eq!(parse("bpm=1000\nfirst:2.5").unwrap(), BeatsFile { bpm: 1000.0, first: 2.5 });
+    assert_eq!(parse("bpm 1\nfirst 0").unwrap(), BeatsFile::new(1.0, 0.0));
+    assert_eq!(parse("bpm=1000\nfirst:2.5").unwrap(), BeatsFile::new(1000.0, 2.5));
 }
 
 #[test]
 fn writing_and_reading_preserves_even_the_last_decimal() {
     for beats in [
-        BeatsFile { bpm: 124.12345678901234, first: 0.00000000000123 },
-        BeatsFile { bpm: 1.0, first: 86_400.0 },
-        BeatsFile { bpm: 1000.0, first: f64::from_bits(1) },
+        BeatsFile::new(124.12345678901234, 0.00000000000123),
+        BeatsFile::new(1.0, 86_400.0),
+        BeatsFile::new(1000.0, f64::from_bits(1)),
     ] {
         assert_eq!(parse(&write(&beats)).unwrap(), beats);
     }
@@ -377,26 +378,32 @@ fn loop_length_formats_beats_and_milliseconds_for_steady_live_and_missing_beats(
     let steady = Beats::steady(120.0, 0.5, rate, rate as u64 * 60);
     let one_beat = Loop { start: 24_000, length: 24_000.0 };
     assert!((loop_length_beats(one_beat, &steady).unwrap() - 1.0).abs() < 1e-9);
-    assert_eq!(format_loop_info(None, Some(one_beat), rate, &steady), "Loop: 1 beat (500.0 ms)");
+    assert_eq!(format_loop_info(None, Some(one_beat), None, rate, &steady), "Loop: 1 beat (500.0 ms)");
 
     let four_beats = Loop { start: 24_000, length: 96_000.0 };
-    assert_eq!(format_loop_info(None, Some(four_beats), rate, &steady), "Loop: 4 beats (2000.0 ms)");
+    assert_eq!(format_loop_info(None, Some(four_beats), None, rate, &steady), "Loop: 4 beats (2000.0 ms)");
 
     let odd = Loop { start: 24_000, length: 30_000.0 };
-    assert_eq!(format_loop_info(None, Some(odd), rate, &steady), "Loop: 1.25 beats (625.0 ms)");
+    assert_eq!(format_loop_info(None, Some(odd), None, rate, &steady), "Loop: 1.25 beats (625.0 ms)");
 
     // Live drums with unequal gaps: 20000 then 30000 frames -> loop spanning both is still 2 beats.
     let live_beats = Beats::new([10_000.0, 30_000.0, 60_000.0]);
     let live_loop = Loop { start: 10_000, length: 50_000.0 };
     assert!((loop_length_beats(live_loop, &live_beats).unwrap() - 2.0).abs() < 1e-9);
-    assert_eq!(format_loop_info(None, Some(live_loop), rate, &live_beats), "Loop: 2 beats (1041.7 ms)");
+    assert_eq!(format_loop_info(None, Some(live_loop), None, rate, &live_beats), "Loop: 2 beats (1041.7 ms)");
+
+    // After a correction of the beats, the loop keeps the number that the deck gave it.
+    let others = Beats::steady(118.0, 0.5, rate, rate as u64 * 60);
+    assert_eq!(format_loop_info(None, Some(four_beats), Some(4.0), rate, &others), "Loop: 4 beats (2000.0 ms)");
+    let short = Loop { start: 24_000, length: 3_000.0 };
+    assert_eq!(format_loop_info(None, Some(short), Some(0.125), rate, &others), "Loop: 0.12 beats (62.5 ms)");
 
     // No beat grid, marked start only, and off.
     let empty = Beats::default();
     assert_eq!(loop_length_beats(one_beat, &empty), None);
-    assert_eq!(format_loop_info(None, Some(one_beat), rate, &empty), "Loop: no beats (500.0 ms)");
-    assert_eq!(format_loop_info(Some(24_000), None, rate, &steady), "Loop in: 00:00.500 (press O for Loop out)");
-    assert_eq!(format_loop_info(None, None, rate, &steady), "Loop: off");
+    assert_eq!(format_loop_info(None, Some(one_beat), None, rate, &empty), "Loop: no beats (500.0 ms)");
+    assert_eq!(format_loop_info(Some(24_000), None, None, rate, &steady), "Loop in: 00:00.500 (press O for Loop out)");
+    assert_eq!(format_loop_info(None, None, None, rate, &steady), "Loop: off");
 }
 
 #[test]
@@ -447,9 +454,17 @@ fn tempo_keys_repeat_keep_exact_tenths_clamp_and_reset_to_zero() {
     }
     assert_eq!(input.tempo_tenths(), 10);
 
-    // Shift pressed mid-hold switches repeat to +1.0%, 3 times -> +4.0% (+40 tenths).
-    for _ in 0..3 {
+    // Shift pressed mid-hold changes nothing: a repeat stays the key that it began with.
+    for _ in 0..10 {
         let (_, p) = input.handle_key_with_report(126, Some(Key::TempoUpBig), true, true, true, &rep);
+        assert!(p.is_some());
+    }
+    assert_eq!(input.tempo_tenths(), 20);
+    let _ = input.handle_key_with_report(126, Some(Key::TempoUpBig), false, false, true, &rep);
+
+    // Pressed with Shift, it goes by 1.0%: 2 times -> +4.0% (+40 tenths).
+    for is_repeat in [false, true] {
+        let (_, p) = input.handle_key_with_report(126, Some(Key::TempoUpBig), true, is_repeat, true, &rep);
         assert!(p.is_some());
     }
     assert_eq!(input.tempo_tenths(), 40);
@@ -487,16 +502,35 @@ fn tempo_keys_repeat_keep_exact_tenths_clamp_and_reset_to_zero() {
     assert_eq!(tenths_to_tempo(0).to_bits(), 0.0_f64.to_bits());
 
     // Key lock toggles via K (no repeat) and via mouse button on down only, staying in sync.
-    assert!(!input.key_lock());
-    let (_, p) = input.handle_key_with_report(40, Some(Key::K), true, false, true, &rep);
-    assert!(matches!(p, Some(Press::KeyLock(true))));
     assert!(input.key_lock());
+    let (_, p) = input.handle_key_with_report(40, Some(Key::K), true, false, true, &rep);
+    assert!(matches!(p, Some(Press::KeyLock(false))));
+    assert!(!input.key_lock());
     assert!(input.handle_key_with_report(40, Some(Key::K), true, true, true, &rep).1.is_none());
     let _ = input.handle_key_with_report(40, Some(Key::K), false, false, true, &rep);
     let p = input.handle_left_mouse_with_report(true, Some(MouseTarget::KeyLock), &rep);
-    assert!(matches!(p, Some(Press::KeyLock(false))));
+    assert!(matches!(p, Some(Press::KeyLock(true))));
     assert!(input.handle_left_mouse_with_report(false, Some(MouseTarget::KeyLock), &rep).is_none());
-    assert!(!input.key_lock());
+    assert!(input.key_lock());
+}
+
+#[test]
+fn key_lock_starts_on_and_keeps_the_button_setting_across_loads() {
+    let mut deck = make_engine(48_000);
+    let mut buttons = Buttons::new();
+    assert!(deck.status().key_lock);
+    for (i, expected) in [true, false, true].into_iter().enumerate() {
+        let at = deck.status().frame;
+        if i > 0 {
+            deck.press(Stamped { press: buttons.toggle_key_lock(), at, heard: at }).unwrap();
+        }
+        let loaded = Loaded { track: Track::from_frames(48_000, &[SILENCE; 512]), beats: Arc::default() };
+        deck.press(Stamped { press: Press::Load(loaded), at, heard: at }).unwrap();
+        deck.render(&mut [SILENCE; 128]);
+        assert_eq!(deck.status().track, (i + 1) as u64);
+        assert_eq!(deck.status().key_lock, expected);
+        assert_eq!(buttons.key_lock(), expected);
+    }
 }
 
 #[test]
@@ -536,27 +570,119 @@ fn effective_bpm_and_tempo_formatting_survive_steady_live_missing_and_frozen_bea
 }
 
 #[test]
-fn pending_beats_keeps_engine_beats_until_pause_and_load() {
-    let old_beats = Arc::new(Beats::steady(120.0, 0.0, 48_000, 48_000 * 60));
-    let new_beats = Arc::new(Beats::steady(60.0, 0.0, 48_000, 48_000 * 60));
-    let mut active = Arc::clone(&old_beats);
-    let mut pending = PendingBeats::default();
+fn wheel_drag_keeps_fractional_points_supports_both_modes_and_releases_once() {
+    let mut drag = WheelDrag::new();
+    assert!(!drag.is_active());
+    assert!(drag.move_to(100.0).is_none());
+    assert!(drag.release().is_none());
 
-    // Save during playback: active beats stay the old ones while playing.
-    pending.queue_for_pause(Arc::clone(&new_beats));
-    assert!(pending.take_ready_for_pause(State::Playing).is_none());
-    assert!(pending.take_loaded(1, true).is_none());
-    assert_eq!(active.places(), old_beats.places());
+    // Waveform 1:1 mode on an 800-point wide detail waveform (8.0 s -> 0.01 s/pt).
+    // Dragging left by 12.25 points moves forward by +0.1225 s so the drawing stays under the finger.
+    let s0 = drag.start(400.0, 800.0, WheelMode::Waveform);
+    assert_eq!((s0.touch, s0.gone, s0.on), (1, 0.0, true));
+    let s1 = drag.move_to(387.75).unwrap();
+    assert_eq!(s1.touch, 1);
+    assert!(s1.on);
+    assert!((s1.gone - 0.1225).abs() < 1e-12, "got {}", s1.gone);
 
-    // Once paused, beats are sent to the engine, but active beats still wait until the engine loads track 2.
-    let to_send = pending.take_ready_for_pause(State::Paused).unwrap();
-    pending.mark_sent(2, to_send);
-    assert!(pending.take_loaded(1, true).is_none());
-    assert_eq!(active.places(), old_beats.places());
+    // Dragging right by 50.5 points from anchor pulls backwards by -0.505 s.
+    let s2 = drag.move_to(450.5).unwrap();
+    assert!((s2.gone + 0.505).abs() < 1e-12, "got {}", s2.gone);
 
-    // Once the engine reports track 2, active beats switch over.
-    active = pending.take_loaded(2, true).unwrap();
-    assert_eq!(active.places(), new_beats.places());
+    // Release carries the last total and fires only once (a second release after focus loss/leave does nothing).
+    let rel = drag.release().unwrap();
+    assert_eq!(rel.touch, 1);
+    assert!(!rel.on);
+    assert!((rel.gone + 0.505).abs() < 1e-12);
+    assert!(drag.release().is_none());
+    assert!(drag.move_to(500.0).is_none());
+
+    // Fixed CDJ mode: 400 points = 1.8 s of music, regardless of waveform width.
+    let t0 = drag.start(500.0, 1200.0, WheelMode::FixedCdj);
+    assert_eq!(t0.touch, 2);
+    let t1 = drag.move_to(100.0).unwrap(); // -400 points -> +1.8 s
+    assert!((t1.gone - 1.8).abs() < 1e-12, "got {}", t1.gone);
+    let t_rel = drag.release().unwrap();
+    assert_eq!(t_rel.touch, 2);
+    assert!(!t_rel.on);
+    assert!((t_rel.gone - 1.8).abs() < 1e-12);
+
+    // Key W and on-screen Wheel button stay in sync without repeating.
+    let mut input = DeckInput::<u32>::new();
+    let rep = Report::default();
+    assert_eq!(input.wheel_mode(), WheelMode::Waveform);
+    let (consumed, press) = input.handle_key_with_report(13, Some(Key::W), true, false, true, &rep);
+    assert!(consumed && press.is_none());
+    assert_eq!(input.wheel_mode(), WheelMode::FixedCdj);
+    // OS repeat on W does not flip it back.
+    let _ = input.handle_key_with_report(13, Some(Key::W), true, true, true, &rep);
+    assert_eq!(input.wheel_mode(), WheelMode::FixedCdj);
+    let _ = input.handle_key_with_report(13, Some(Key::W), false, false, true, &rep);
+    assert!(input.handle_left_mouse_with_report(true, Some(MouseTarget::WheelMode), &rep).is_none());
+    assert_eq!(input.wheel_mode(), WheelMode::Waveform);
+}
+
+#[test]
+fn wheel_pointer_events_ignore_non_drag_moves_keep_drag_outside_window_and_use_release_time() {
+    let mut drag = WheelDrag::new();
+    let ms = 1_000_000u64;
+
+    // Touch down at x = 400.0 on an 800-pt waveform (0.01 s/pt) at t = 100 ms.
+    let (down, down_t) = drag
+        .handle_event(WheelPointerEvent::Down { x: 400.0, width: 800.0, mode: WheelMode::Waveform, when: 100 * ms })
+        .unwrap();
+    assert_eq!((down.touch, down.gone, down.on, down_t), (1, 0.0, true, 100 * ms));
+
+    // Real drag move at t = 108 ms emits a movement with its own event timestamp.
+    let (m1, t1) = drag
+        .handle_event(WheelPointerEvent::Moved { x: 390.0, kind: PointerMoveKind::DragOrMove, when: 108 * ms })
+        .unwrap();
+    assert_eq!((m1.touch, m1.on, t1), (1, true, 108 * ms));
+    assert!((m1.gone - 0.1).abs() < 1e-12);
+
+    // Leaving the window while the button is still down must NOT release the drag.
+    assert!(drag.handle_event(WheelPointerEvent::LeftWindow).is_none());
+    assert!(drag.is_active());
+
+    // Drag continues outside the window at t = 116 ms.
+    let (m2, t2) = drag
+        .handle_event(WheelPointerEvent::Moved { x: -10.0, kind: PointerMoveKind::DragOrMove, when: 116 * ms })
+        .unwrap();
+    assert_eq!((m2.touch, m2.on, t2), (1, true, 116 * ms));
+    assert!((m2.gone - 4.1).abs() < 1e-12);
+
+    // Scroll, right click, or gesture CursorMoved mid-drag (with "now" = 130 ms) must emit nothing.
+    assert!(
+        drag.handle_event(WheelPointerEvent::Moved { x: -20.0, kind: PointerMoveKind::Other, when: 130 * ms })
+            .is_none()
+    );
+    assert!(drag.is_active());
+
+    // winit sends CursorMoved during LeftMouseUp BEFORE MouseInput(Released). It must NOT emit a movement
+    // (even if handler "now" is 135 ms), and then Up must release with the final x and LeftMouseUp's timestamp (120 ms).
+    assert!(
+        drag.handle_event(WheelPointerEvent::Moved { x: -15.5, kind: PointerMoveKind::LeftRelease, when: 135 * ms })
+            .is_none()
+    );
+    let (up, up_t) = drag.handle_event(WheelPointerEvent::Up { x: Some(-15.5), when: 120 * ms }).unwrap();
+    assert_eq!((up.touch, up.on, up_t), (1, false, 120 * ms));
+    assert!((up.gone - 4.155).abs() < 1e-12, "got {}", up.gone);
+    assert!(!drag.is_active());
+
+    // Focus loss and window close still release an active drag cleanly.
+    let _ = drag
+        .handle_event(WheelPointerEvent::Down { x: 200.0, width: 800.0, mode: WheelMode::Waveform, when: 200 * ms })
+        .unwrap();
+    let (rel_f, tf) = drag.handle_event(WheelPointerEvent::FocusLost { when: 210 * ms }).unwrap();
+    assert_eq!((rel_f.touch, rel_f.on, tf), (2, false, 210 * ms));
+    assert!(!drag.is_active());
+
+    let _ = drag
+        .handle_event(WheelPointerEvent::Down { x: 200.0, width: 800.0, mode: WheelMode::Waveform, when: 300 * ms })
+        .unwrap();
+    let (rel_c, tc) = drag.handle_event(WheelPointerEvent::WindowClosed { when: 310 * ms }).unwrap();
+    assert_eq!((rel_c.touch, rel_c.on, tc), (3, false, 310 * ms));
+    assert!(!drag.is_active());
 }
 
 #[test]
@@ -617,4 +743,134 @@ fn mouse_and_key_o_keep_first_decision_until_press_is_heard() {
         input.handle_left_mouse_with_report(true, Some(MouseTarget::LoopOut), &rep4),
         Some(Press::LoopExit)
     ));
+}
+
+const MS: u64 = 1_000_000;
+
+/// A drag on a waveform of 800 points that shows 8 s, so 1 point is 0.01 s. `moves` are the times in ms and the places.
+fn drag_and_let_go(moves: &[(u64, f64)], end: WheelPointerEvent) -> (deck_app::helpers::HandSample, WheelDrag) {
+    let mut drag = WheelDrag::new();
+    drag.handle_event(WheelPointerEvent::Down { x: 400.0, width: 800.0, mode: WheelMode::Waveform, when: 100 * MS });
+    for &(ms, x) in moves {
+        drag.handle_event(WheelPointerEvent::Moved { x, kind: PointerMoveKind::DragOrMove, when: ms * MS });
+    }
+    let (sample, _) = drag.handle_event(end).unwrap();
+    assert!(!sample.on);
+    (sample, drag)
+}
+
+#[test]
+fn a_push_has_the_speed_of_the_last_40_ms() {
+    // Slowly to the right for 80 ms, then 5 points each 8 ms to the left: 6.25 times normal speed, forwards.
+    let mut moves: Vec<(u64, f64)> = (1..=10).map(|i| (100 + 8 * i, 400.0 + i as f64)).collect();
+    moves.extend((1..=6).map(|i| (180 + 8 * i, 410.0 - 5.0 * i as f64)));
+    for lifts in [1, 8, 15] {
+        let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::Up { x: None, when: (228 + lifts) * MS });
+        let push = sample.push.unwrap();
+        assert!((push.speed - 6.25).abs() < 1e-9, "{lifts}: {}", push.speed);
+        assert_eq!(push.last_report, 228 * MS);
+    }
+}
+
+#[test]
+fn a_hand_that_stands_still_a_tap_and_a_lost_focus_push_nothing() {
+    let speed = |sample: deck_app::helpers::HandSample| sample.push.map_or(0.0, |push| push.speed);
+    let moves: Vec<(u64, f64)> = (1..=10).map(|i| (100 + 8 * i, 400.0 - 5.0 * i as f64)).collect();
+    // Still for 60 ms, then the finger leaves.
+    let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::Up { x: None, when: 240 * MS });
+    assert_eq!(speed(sample), 0.0);
+    let (sample, _) = drag_and_let_go(&[], WheelPointerEvent::Up { x: None, when: 130 * MS });
+    assert_eq!(speed(sample), 0.0);
+    let (sample, _) = drag_and_let_go(&moves, WheelPointerEvent::FocusLost { when: 181 * MS });
+    assert!(sample.push.is_none());
+}
+
+#[test]
+fn the_window_keeps_the_smallest_step_of_all_drags() {
+    let moves = [(108, 398.0), (116, 397.75), (124, 397.75), (132, 390.0)];
+    let (_, mut drag) = drag_and_let_go(&moves, WheelPointerEvent::Up { x: None, when: 140 * MS });
+    assert_eq!(drag.smallest_step(), Some(0.25));
+    drag.handle_event(WheelPointerEvent::Down { x: 100.0, width: 800.0, mode: WheelMode::Waveform, when: 200 * MS });
+    drag.handle_event(WheelPointerEvent::Moved { x: 99.0, kind: PointerMoveKind::DragOrMove, when: 208 * MS });
+    assert_eq!(drag.smallest_step(), Some(0.25));
+    assert_eq!(WheelDrag::new().smallest_step(), None);
+}
+
+#[test]
+fn the_key_and_the_button_change_the_same_weight() {
+    let mut input = DeckInput::<u32>::new();
+    assert_eq!(input.disc_weight(), Weight::Middle);
+    assert!(input.handle_logical_key(Key::V, true).is_none());
+    assert_eq!(input.disc_weight(), Weight::Heavy);
+    assert!(input.handle_logical_key(Key::V, false).is_none());
+    assert!(input.handle_left_mouse(true, Some(MouseTarget::DiscWeight)).is_none());
+    assert_eq!(input.disc_weight(), Weight::Off);
+    assert!(input.handle_left_mouse(false, None).is_none());
+    assert_eq!(input.disc_weight(), Weight::Off);
+}
+
+/// The speeds of the push after a drag. `speed` is the speed of the finger at each moment in ms, in normal speeds, and it
+/// leaves after `leaves` ms. The trackpad looks each `every` ms, and reports a place in steps of `step` points when it has
+/// changed. It begins to look at 32 different moments, and this gives back the lowest and the highest speed of them.
+fn finger(speed: impl Fn(f64) -> f64, leaves: f64, every: f64, step: f64) -> (f64, f64) {
+    let speeds = (0..32).map(|phase| {
+        let (mut moves, mut gone, mut shown, mut next) = (Vec::new(), 0.0, 0.0, every * f64::from(phase) / 32.0);
+        for tenth in 1..=(leaves * 10.0) as u64 {
+            gone += speed(tenth as f64 / 10.0) * 0.01;
+            if tenth as f64 / 10.0 >= next {
+                next += every;
+                let place = (gone / step).round() * step;
+                if place != shown {
+                    shown = place;
+                    moves.push((tenth, place));
+                }
+            }
+        }
+        let mut drag = WheelDrag::new();
+        drag.handle_event(WheelPointerEvent::Down { x: 400.0, width: 800.0, mode: WheelMode::Waveform, when: 0 });
+        for (tenth, place) in moves {
+            let kind = PointerMoveKind::DragOrMove;
+            drag.handle_event(WheelPointerEvent::Moved { x: 400.0 - place, kind, when: tenth * MS / 10 });
+        }
+        let up = WheelPointerEvent::Up { x: None, when: (leaves * 10.0) as u64 * MS / 10 };
+        drag.handle_event(up).unwrap().0.push.unwrap().speed
+    });
+    speeds.fold((f64::MAX, f64::MIN), |(low, high), speed| (low.min(speed), high.max(speed)))
+}
+
+/// Rule 70a, with the paths of real fingers, on trackpads that report at other times and in other steps.
+#[test]
+fn the_push_has_the_speed_that_the_finger_has_when_it_leaves() {
+    for every in [8.0, 11.0, 16.7] {
+        for step in [0.25, 1.0] {
+            let path = format!("each {every} ms, {step} points");
+            let rounding = if step == 1.0 { 1.1 } else { 0.3 };
+            for fast in [3.0, 6.0, 10.0] {
+                let (low, high) = finger(|_| fast, 200.0, every, step);
+                assert!(low > fast - rounding && high < fast + rounding, "{path}, flick at {fast}: {low} to {high}");
+            }
+            // From 8 to 5 in the last 40 ms.
+            let (low, high) = finger(|ms| 8.0 - 3.0 * ((ms - 160.0) / 40.0).max(0.0), 200.0, every, step);
+            let wide = if step == 1.0 { 1.8 } else { 1.0 };
+            assert!(low > 5.0 - wide && high < 5.0 + wide, "{path}, 8 to 5: {low} to {high}");
+            // It holds the track, and then it flicks for only 30 ms.
+            let (low, high) = finger(|ms| if ms > 200.0 { 5.0 } else { 0.0 }, 230.0, every, step);
+            assert!(low > 3.0 && high < 6.0, "{path}, hold and flick: {low} to {high}");
+            // From 6 to 0 in 40 ms, and then it rests.
+            for rest in [0.0, 5.0, 10.0] {
+                let (low, high) = finger(|ms| 6.0 * ((240.0 - ms) / 40.0).clamp(0.0, 1.0), 240.0 + rest, every, step);
+                // With slow reports and no rest at all, the last one can come before the finger is slow.
+                let most = if every > 16.0 && rest == 0.0 { 2.0 } else { 1.5 };
+                assert!(low >= 0.0 && high < most, "{path}, stop and {rest} ms: {low} to {high}");
+            }
+            // From 6 to -6 in 12 ms. If it leaves before the trackpad has reported the way back, nobody can see that it
+            // turned, so this is only sure after 10 ms with fast reports, and after 15 ms with all.
+            for back in [10.0, 15.0] {
+                if back == 15.0 || every == 8.0 {
+                    let (_, high) = finger(|ms| 6.0 * ((206.0 - ms) / 6.0).clamp(-1.0, 1.0), 212.0 + back, every, step);
+                    assert!(high < 0.5, "{path}, turns and leaves after {back} ms: {high}");
+                }
+            }
+        }
+    }
 }

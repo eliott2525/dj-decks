@@ -36,6 +36,7 @@ enum Action {
     Tempo(f64),
     KeyLock(bool),
     Load,
+    Beats,
 }
 
 #[derive(Debug)]
@@ -69,10 +70,17 @@ impl Deck for Recorder {
             Press::LoopExit => Action::LoopExit,
             Press::Tempo(to) => Action::Tempo(to),
             Press::KeyLock(on) => Action::KeyLock(on),
+            other @ (Press::LoopBeats(_)
+            | Press::LoopHalve
+            | Press::LoopDouble
+            | Press::Jump(_)
+            | Press::Bend(_)
+            | Press::Slip(_)) => unreachable!("no test here presses {other:?}"),
             Press::Load(track) => {
                 self.returned = Some(track);
                 Action::Load
             }
+            Press::Beats(_) => Action::Beats,
         };
         self.log.push(Seen { action, heard: stamp.heard, at: stamp.at }).unwrap();
         Ok(())
