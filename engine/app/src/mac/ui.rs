@@ -710,6 +710,10 @@ impl TestWindowApp {
         if !matches!(answer, Answer::Early(..)) {
             self.beat_search = None;
         }
+        // An older "type the BPM" has no use left.
+        if !self.broken_file {
+            self.beats_error = None;
+        }
         let text = match answer {
             Answer::Keep(text) => text,
             Answer::Early(found, text) => {
@@ -719,7 +723,7 @@ impl TestWindowApp {
             Answer::Use(found, text) => {
                 self.use_beats(found);
                 if self.broken_file {
-                    format!("{text} To replace the file that has a mistake, press \"Save beats\".")
+                    format!("{text} To replace the file with these beats, press \"Save beats\".")
                 } else {
                     self.save_file(&write_found(&found));
                     text
@@ -783,8 +787,8 @@ impl TestWindowApp {
         self.broken_file = false;
         self.use_beats(beats);
         self.save_file(&beats_file::write(&beats));
-        self.beats_message =
-            self.beats_error.is_none().then(|| format!("Beats saved. {}", doubts(&beats)).trim_end().into());
+        let saved = if self.beats_error.is_none() { "Beats saved." } else { "The deck uses these beats for now." };
+        self.beats_message = Some(format!("{saved} {}", doubts(&beats)).trim_end().into());
     }
 
     /// Writes the file next to the track, if the track comes from the disk. Without it, the beats still count for now.
