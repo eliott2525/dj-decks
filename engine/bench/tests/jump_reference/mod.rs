@@ -350,6 +350,17 @@ impl Ride {
     }
 }
 
+impl Ride {
+    /// Rule 76: after a new size or an Exit, the position is the one of the newest lap as soon as no blend goes on, also
+    /// when that lap is still before the start of the loop.
+    fn show_the_newest_lap(&mut self) {
+        let until = self.blend.map_or(0, |blend| blend.until);
+        if let Some(before) = &mut self.before {
+            before.until = until;
+        }
+    }
+}
+
 /// The start that Loop in marked.
 #[derive(Debug, Clone, Copy)]
 struct Mark {
@@ -709,14 +720,7 @@ impl Reference {
         }
         self.on = Some(new);
         if let Some(mut ride) = self.ride {
-            // From the end of the blend on, the position is the one of the newest lap, also before the start of the loop.
-            if let Some(mut before) = ride.before {
-                let blends = ride.blend.is_some_and(|blend| blend.until > self.frame);
-                let early = self.along(&ride, self.frame) + (ride.deck as f64) < before.start as f64;
-                self.doubt_if(early && !blends, "a new size after a blend, and the lap isn't at the start yet");
-                before.until = ride.blend.map_or(0, |blend| blend.until);
-                ride.before = Some(before);
-            }
+            ride.show_the_newest_lap();
             let place = self.place(&ride, self.frame);
             let newest = self.along(&ride, self.frame) + ride.deck as f64;
             let waits = ride.before.is_some_and(|before| newest < before.start as f64 && self.frame < before.until);
@@ -971,11 +975,6 @@ impl Reference {
             let open = self.lap_before(&ride, by).is_some();
             self.doubt_if(open, "an exit at the frame of a jump that goes to the next lap");
         }
-        if let Some(ride) = self.ride.filter(|ride| ride.straight_to > 0 && ride.number == ride.straight_to) {
-            // Rule 76: it stays on that lap. The rules don't say if the position is still the one of rule 32 without a loop.
-            let waits = self.place(&ride, self.frame) != self.along(&ride, self.frame) + ride.deck as f64;
-            self.doubt_if(waits, "an exit after a jump to a lap that isn't at its start yet");
-        }
         // The way back has a length of its own, whatever is set.
         let frames = self.jump_frames();
         self.on = None;
@@ -1015,6 +1014,9 @@ impl Reference {
             }
         }
         self.rest = self.left_at(&on, lap);
+        if ride.back.is_none() {
+            ride.show_the_newest_lap();
+        }
         let now = self.frame;
         let first = ride.blend.filter(|blend| blend.until > now && !self.has(Mistake::ExitWaits));
         if let (Some((shift, _)), Some(first)) = (ride.back, first)
