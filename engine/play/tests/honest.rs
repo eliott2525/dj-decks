@@ -18,6 +18,8 @@ fn count(value: &Value) -> u64 {
     value.as_u64().unwrap_or_else(|| panic!("{value} isn't a count"))
 }
 
+/// Only the tests for Linux read one themselves.
+#[cfg(target_os = "linux")]
 fn read_report(path: &str) -> Value {
     serde_json::from_str(&fs::read_to_string(path).expect("the report")).expect("a report in JSON")
 }
