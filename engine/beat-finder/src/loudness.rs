@@ -7,14 +7,19 @@ use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 const LOW_HZ: f64 = 150.0;
 /// Low enough to leave out hats and most of a voice, high enough to keep the sharp start of a kick.
 const DRUMS_HZ: f64 = 800.0;
+/// The click of a kick and the noise of a snare are below this. Hats are above.
+const CLICK_HZ: f64 = 4000.0;
 
-/// The loudness in steps of about 1 ms, over three ranges of notes. Each number is the root of the mean square.
+/// The loudness in steps of about 1 ms, over four ranges of notes. Each number is the root of the mean square.
 pub struct Loudness {
     /// Steps per second. Close to 1000, and exact: a step is a whole number of frames.
     pub rate: f64,
     pub low: Vec<f32>,
     pub drums: Vec<f32>,
+    pub click: Vec<f32>,
     pub full: Vec<f32>,
+    /// The lowest sounds as a wave: the average of each step.
+    pub wave: Vec<f32>,
 }
 
 impl Loudness {
@@ -27,6 +32,7 @@ impl Loudness {
         let in_step = (rate / 1000.0).round().max(1.0) as usize;
         let mut low = LowPass::new(LOW_HZ, rate);
         let mut drums = LowPass::new(DRUMS_HZ, rate);
+        let mut click = LowPass::new(CLICK_HZ, rate);
 
         let frames = track.decoded();
         let steps = frames as usize / (together * in_step);
@@ -34,9 +40,11 @@ impl Loudness {
             rate: rate / in_step as f64,
             low: Vec::with_capacity(steps),
             drums: Vec::with_capacity(steps),
+            click: Vec::with_capacity(steps),
             full: Vec::with_capacity(steps),
+            wave: Vec::with_capacity(steps),
         };
-        let mut sums = [0.0_f64; 3];
+        let mut sums = [0.0_f64; 5];
         let (mut sample, mut in_sample, mut samples) = (0.0_f64, 0, 0);
         let mut piece = vec![SILENCE; CHUNK];
         let mut place = 0;
@@ -52,17 +60,19 @@ impl Loudness {
                 }
                 let x = sample / (2 * together) as f64;
                 (sample, in_sample) = (0.0, 0);
-                let (l, d) = (low.next(x), drums.next(x));
-                sums[0] += l * l;
-                sums[1] += d * d;
-                sums[2] += x * x;
+                let (l, d, c) = (low.next(x), drums.next(x), click.next(x));
+                for (sum, x) in sums.iter_mut().zip([l * l, d * d, c * c, x * x, l]) {
+                    *sum += x;
+                }
                 samples += 1;
                 if samples == in_step {
                     let root = |sum: f64| (sum / in_step as f64).sqrt() as f32;
                     out.low.push(root(sums[0]));
                     out.drums.push(root(sums[1]));
-                    out.full.push(root(sums[2]));
-                    (sums, samples) = ([0.0; 3], 0);
+                    out.click.push(root(sums[2]));
+                    out.full.push(root(sums[3]));
+                    out.wave.push((sums[4] / in_step as f64) as f32);
+                    (sums, samples) = ([0.0; 5], 0);
                 }
             }
         }
