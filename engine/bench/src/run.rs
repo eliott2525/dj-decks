@@ -102,6 +102,7 @@ enum PressKind {
         track: *const Track,
         beats: *const Beats,
     },
+    Beats(*const Beats),
     Play,
     CueDown,
     CueUp,
@@ -120,6 +121,7 @@ impl PressKind {
             Press::Load(loaded) => {
                 PressKind::Load { track: Arc::as_ptr(&loaded.track), beats: Arc::as_ptr(&loaded.beats) }
             }
+            Press::Beats(beats) => PressKind::Beats(Arc::as_ptr(beats)),
             Press::Play => PressKind::Play,
             Press::CueDown => PressKind::CueDown,
             Press::CueUp => PressKind::CueUp,
@@ -140,7 +142,8 @@ impl PressKind {
 /// A press that the deck gives back must be unchanged; it is offered again before the next block, and the presses
 /// after it wait their turn. Reports of the hand go the same way, in a line of their own, after the presses of the block.
 /// Memory reserved or freed by the deck stops the run with an error, as [`crate::guard::forbid`] does. Each `Load`
-/// gives the deck its own track handle and beats copy, and both must be the sole reference when returned.
+/// gives the deck its own track handle and beats copy, and both must be the sole reference when returned. `Beats` gives
+/// it its own copy too. In a script with one, the deck may still have the track of beats that come back.
 /// Panics if the deck still refuses a press or a report at the end of the script, because it was lost.
 pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
     run_with(deck, script, blocks, &mut |_| {})
@@ -164,6 +167,7 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
         Blocks::Cycle(_) => Vec::new(),
     };
     let mut returned = Vec::new();
+    let new_beats = script.presses.iter().any(|stamped| matches!(stamped.press, Press::Beats(_)));
     // Hold owned copies up front so handing a press over and putting it back on refusal never allocates.
     let mut queue: Vec<Option<Stamped>> = script.presses.iter().map(|s| Some(sole_owner(s))).collect();
     let mut rates = script.rates.clone();
@@ -255,7 +259,7 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
 
         let mut back = first_back;
         while let Some(loaded) = back {
-            check_sole_owner(&loaded);
+            check_sole_owner(&loaded, &returned, new_beats);
             returned.push(loaded);
             let (next_back, tb_nanos) = guard::forbid(|| {
                 let start = Instant::now();
@@ -294,12 +298,19 @@ fn sole_owner(stamped: &Stamped) -> Stamped {
         loaded.track = loaded.track.another();
         loaded.beats = Arc::new((*loaded.beats).clone());
     }
+    if let Press::Beats(beats) = &mut stamped.press {
+        *beats = Arc::new((**beats).clone());
+    }
     stamped
 }
 
-fn check_sole_owner(loaded: &Loaded) {
+/// `new_beats` says that the script has a `Press::Beats`. Beats come back with the track that stays on the deck, so then the
+/// deck may have one more, and so may what came back before.
+fn check_sole_owner(loaded: &Loaded, before: &[Loaded], new_beats: bool) {
     let track_refs = Arc::strong_count(&loaded.track);
-    assert!(track_refs == 1, "deck kept another reference to a returned track (strong_count = {track_refs})");
+    let known = before.iter().filter(|other| Arc::ptr_eq(&other.track, &loaded.track)).count();
+    let most = if new_beats { 2 + known } else { 1 };
+    assert!(track_refs <= most, "deck kept another reference to a returned track (strong_count = {track_refs})");
     // A weak one can't reach the sound, but dropping the last one still frees memory.
     let weak_refs = Arc::weak_count(&loaded.track) + Arc::weak_count(&loaded.beats);
     assert!(weak_refs == 0, "deck kept a weak reference to a returned track or its beats");

@@ -36,6 +36,7 @@ enum Action {
     Tempo(f64),
     KeyLock(bool),
     Load,
+    Beats,
 }
 
 #[derive(Debug)]
@@ -73,6 +74,7 @@ impl Deck for Recorder {
                 self.returned = Some(track);
                 Action::Load
             }
+            Press::Beats(_) => Action::Beats,
         };
         self.log.push(Seen { action, heard: stamp.heard, at: stamp.at }).unwrap();
         Ok(())

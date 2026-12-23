@@ -978,6 +978,7 @@ impl HandDeck {
         self.note_button(&stamped.press);
         match stamped.press {
             Press::Load(loaded) => self.load(loaded),
+            Press::Beats(_) => panic!("the reference deck of the hand has no new beats"),
             Press::Play if !deaf => self.play(heard),
             Press::CueDown if !deaf => self.cue_down(heard),
             Press::LoopIn if !deaf => self.loop_in(heard),

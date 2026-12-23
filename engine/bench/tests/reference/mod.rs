@@ -706,6 +706,7 @@ impl Reference {
         let deaf = heard < self.deaf_until;
         match stamped.press {
             Press::Load(loaded) => self.load(loaded),
+            Press::Beats(_) => panic!("the reference deck has no new beats"),
             Press::Play if !deaf => self.play(heard),
             Press::CueDown if !deaf => self.cue_down(),
             Press::Play | Press::CueDown => {}
