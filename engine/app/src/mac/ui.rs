@@ -4,13 +4,13 @@ use crate::mac::audio::{AudioOutput, DevicePoll};
 use crate::mac::clock;
 use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::{Key, WheelMode};
-use deck_app::find_beats::{Answer, GRID_STEP, Search, moved, times_tempo, write_found};
+use deck_app::find_beats::{Answer, GRID_STEP, Search, model_file, moved, next_bar_start, times_tempo, write_found};
 use deck_app::helpers::{
     ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, PendingBeats, PointerMoveKind, Rect2,
     StartupArgs, TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent, describe_decode_outcome,
     describe_open_problem, effective_bpm_at, format_clock_probe_lines, format_diagnostics, format_loop_info,
-    format_tempo_info, format_tempo_percent, format_time, loop_labels_outside, parse_beats_inputs, smoke_track,
-    steady_beats_for_track,
+    format_tempo_info, format_tempo_percent, format_time, loop_labels_outside, parse_beats_inputs, same_places,
+    smoke_track, steady_beats_for_track,
 };
 use deck_app::shape::Shape;
 use deck_core::{Beats, Engine, Loaded, Loop, Press, State, Track, Wheel};
@@ -458,6 +458,8 @@ pub struct TestWindowApp {
     pending_open: Option<PendingOpen>,
     bpm_text: String,
     first_text: String,
+    /// The beats that are drawn. The deck itself doesn't know which of them start a bar.
+    grid: Option<BeatsFile>,
     pending_beats: PendingBeats,
     beat_search: Option<Search>,
     beats_message: Option<String>,
@@ -506,6 +508,7 @@ impl TestWindowApp {
             pending_open: None,
             bpm_text: String::new(),
             first_text: String::new(),
+            grid: None,
             pending_beats: PendingBeats::default(),
             beat_search: None,
             beats_message: None,
@@ -546,6 +549,7 @@ impl TestWindowApp {
         let beats = steady_beats_for_track(bf, &track);
         self.bpm_text = format!("{}", bf.bpm);
         self.first_text = format!("{}", bf.first);
+        self.grid = Some(bf);
         self.install_track("Smoke test track".into(), None, track, None, beats);
     }
 
@@ -584,6 +588,7 @@ impl TestWindowApp {
                 let (beats, bf, beats_err) = load_sidecar_beats(&path, &track);
                 self.bpm_text = bf.map(|b| format!("{}", b.bpm)).unwrap_or_default();
                 self.first_text = bf.map(|b| format!("{}", b.first)).unwrap_or_default();
+                self.grid = bf;
                 self.beats_error = beats_err;
                 self.beats_message = None;
                 self.pending_beats.clear();
@@ -665,9 +670,9 @@ impl TestWindowApp {
             self.beats_error = Some("Load a track first.".into());
             return;
         };
-        self.beat_search = Some(Search::start(loaded.track.another(), &self.bpm_text, &self.first_text));
+        self.beat_search = Some(Search::start(loaded.track.another(), model_file(), &self.bpm_text, &self.first_text));
         self.beats_error = None;
-        self.beats_message = Some("Finding the beats...".into());
+        self.beats_message = Some("Finding the beats, this can take half a minute...".into());
     }
 
     fn poll_beat_search(&mut self, report: &Report) {
@@ -688,6 +693,10 @@ impl TestWindowApp {
     fn show_beats(&mut self, beats: BeatsFile) {
         self.bpm_text = beats.bpm.to_string();
         self.first_text = beats.first.to_string();
+    }
+
+    fn knows_bar(&self) -> bool {
+        self.grid.is_some_and(|grid| grid.bar)
     }
 
     /// The row of buttons that finds the beats and corrects them. `None` when nothing was pressed, or it can't be done.
@@ -711,10 +720,14 @@ impl TestWindowApp {
             if ui.button("Double").clicked() {
                 change = Some(|beats| times_tempo(beats, 2.0));
             }
+            ui.label("1st beat");
+            if ui.button("1 beat right").clicked() {
+                change = Some(|beats| Some(next_bar_start(beats)));
+            }
         });
         // Without good numbers in the text fields, the usual message says what to type.
         match parse_beats_inputs(&self.bpm_text, &self.first_text) {
-            Ok(beats) => change?(beats),
+            Ok(beats) => change?(BeatsFile { bar: self.knows_bar(), ..beats }),
             Err(err) => {
                 change?;
                 self.beats_error = Some(err);
@@ -723,13 +736,13 @@ impl TestWindowApp {
         }
     }
 
-    fn apply_or_queue_beats(&mut self, report: &Report) {
+    fn apply_or_queue_beats(&mut self, bar: bool, report: &Report) {
         if self.track.is_none() {
             self.beats_error = Some("Load a track first.".into());
             return;
         }
         let bf = match parse_beats_inputs(&self.bpm_text, &self.first_text) {
-            Ok(bf) => bf,
+            Ok(bf) => BeatsFile { bar, ..bf },
             Err(err) => {
                 self.beats_error = Some(err);
                 return;
@@ -747,6 +760,7 @@ impl TestWindowApp {
             return;
         };
         self.beats_error = None;
+        self.grid = Some(bf);
 
         // Save the text file next to the track when loaded from disk. If that fails, the beats still count for now.
         if let Some(track_path) = &loaded.path {
@@ -757,6 +771,11 @@ impl TestWindowApp {
         }
 
         let new_beats = steady_beats_for_track(bf, &loaded.track);
+        // When only the strong lines move, the deck has nothing to load.
+        if same_places(self.pending_beats.newest().unwrap_or(&loaded.beats), &new_beats) {
+            self.beats_message = Some("Beats saved.".into());
+            return;
+        }
 
         if matches!(report.status.state, State::Paused | State::Empty) {
             let req = Loaded { track: loaded.track.another(), beats: Arc::clone(&new_beats) };
@@ -1724,7 +1743,7 @@ impl eframe::App for TestWindowApp {
 
             // Zoomed waveform (~8 seconds around the heard position). Dragging here is the hand on the wheel.
             let newer_beats = self.pending_beats.newest();
-            let detail_rect = draw_detail_waveform(ui, self.track.as_ref(), newer_beats, &report, hovering_file);
+            let detail_rect = draw_detail_waveform(ui, self.track.as_ref(), newer_beats, self.grid, &report, hovering_file);
 
             // Whole-track overview waveform.
             draw_overview_waveform(ui, self.track.as_ref(), &report);
@@ -1818,6 +1837,7 @@ impl eframe::App for TestWindowApp {
 
             // Beats controls: BPM, first beat time, "First beat is here", Save beats.
             let mut apply_beats = false;
+            let mut bar = self.knows_bar();
             let mut editing_any = false;
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("BPM").size(14.0).color(Color32::from_rgb(215, 220, 228)));
@@ -1843,6 +1863,7 @@ impl eframe::App for TestWindowApp {
                 {
                     let cue_secs = report.status.cue as f64 / f64::from(loaded.track.rate());
                     self.first_text = format!("{cue_secs:.6}");
+                    bar = true;
                     apply_beats = true;
                 }
 
@@ -1853,13 +1874,14 @@ impl eframe::App for TestWindowApp {
 
             if let Some(corrected) = self.beat_buttons(ui) {
                 self.show_beats(corrected);
+                bar = corrected.bar;
                 apply_beats = true;
             }
 
             self.controller.borrow_mut().set_editing_text(editing_any);
 
             if apply_beats {
-                self.apply_or_queue_beats(&report);
+                self.apply_or_queue_beats(bar, &report);
             }
 
             if let Some(err) = &self.beats_error {
@@ -2044,6 +2066,7 @@ fn draw_detail_waveform(
     ui: &mut egui::Ui,
     loaded: Option<&LoadedTrack>,
     newer_beats: Option<&Beats>,
+    grid: Option<BeatsFile>,
     report: &Report,
     hovering_file: bool,
 ) -> Rect {
@@ -2097,10 +2120,13 @@ fn draw_detail_waveform(
             break;
         }
         let x = rect.left() + ((beat - view_start) / span) as f32 * width;
-        painter.line_segment(
-            [Pos2::new(x, rect.top() + 1.0), Pos2::new(x, rect.bottom() - 1.0)],
-            Stroke::new(1.0, Color32::from_rgb(56, 64, 78)),
-        );
+        let starts_bar = grid.is_some_and(|grid| grid.starts_bar(beat / f64::from(loaded.track.rate())));
+        let stroke = if starts_bar {
+            Stroke::new(2.0, Color32::from_rgb(132, 146, 168))
+        } else {
+            Stroke::new(1.0, Color32::from_rgb(56, 64, 78))
+        };
+        painter.line_segment([Pos2::new(x, rect.top() + 1.0), Pos2::new(x, rect.bottom() - 1.0)], stroke);
     }
 
     // Active loop shaded region (drawn behind the waveform bars so peaks stay clear).

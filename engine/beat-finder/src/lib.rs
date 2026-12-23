@@ -5,41 +5,35 @@
 //! 1. [`loudness`]: how loud the low sounds, the drums and everything together are, for each millisecond.
 //! 2. [`tempo`]: the few tempos that fit the rises of the whole track best.
 //! 3. [`grid`]: for each of them, the grid with the most drums exactly on it. The best grid wins, if it is good enough.
+//!
+//! An AI model can help, if there is one ([`Heard`]). It chooses between the grids, and knows the first beat of the bar.
 #![forbid(unsafe_code)]
 
 mod grid;
+mod heard;
 mod loudness;
 mod tempo;
 
 use deck_core::Track;
 use grid::{Drums, Fit};
+use heard::Grid;
+pub use heard::{Bar, Heard};
 use loudness::Loudness;
 
 /// The answer is always from here up to twice as fast. Dance music lies there. The same beats also fit half and twice
 /// the tempo, so a track of 70 is reported as 140, and one of 190 as 95.
 pub const SLOWEST: f64 = 90.0;
 
-/// What a listener that knows music hears at each moment of a track. It knows which beat is the first one of a bar, but
-/// its times are only good to about 20 ms.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Heard {
-    /// Numbers per second in the lists.
-    pub rate: f64,
-    /// How sure it is that a beat is here. Above 0 is more likely than not.
-    pub beat: Vec<f32>,
-    /// The same for the first beat of a bar.
-    pub first: Vec<f32>,
-}
-
 /// A steady tempo.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Found {
     /// Beats per minute.
     pub bpm: f64,
-    /// The time of a beat, in seconds.
+    /// The time of a beat, in seconds. The first beat of a bar, if `bar` says so.
     pub first: f64,
     /// How sure it is, from 0 to 1.
     pub sure: f64,
+    pub bar: Bar,
 }
 
 /// With fewer drums than this on the grid, the tempo isn't known well enough.
@@ -56,15 +50,30 @@ const WEAK_PARTS: usize = 3;
 /// that plays between the kicks, it can be closer than that.
 const CLEAR: f64 = 0.5;
 
+/// How much the listener counts against our own score, as a power.
+const TRUST: i32 = 3;
+/// With a listener, its agreement decides whether the grid is the right one. From here on, there is no doubt.
+const AGREED: f64 = 0.85;
+
 /// Finds the steady tempo of a whole track, and where its beats are. `None` when there is none: a wrong grid is worse
 /// than no grid. A track that is still being decoded counts as far as it is ready.
 pub fn find(track: &Track) -> Option<Found> {
+    find_with(track, None)
+}
+
+/// The same, with the help of someone who listened to this track.
+pub fn find_with(track: &Track, heard: Option<&Heard>) -> Option<Found> {
     let sound = Loudness::of(track);
     let drums = Drums::of(&sound);
+    let beats = heard.map(Heard::beats).unwrap_or_default();
+    let agrees = |fit: &Fit| heard.map(|h| h.agrees(&beats, Grid::of(fit.line, sound.rate)));
     let mut fits: Vec<Fit> = Vec::new();
     for bpm in tempo::likely(&sound, SLOWEST, 2.0 * SLOWEST, 8) {
         let gap = 60.0 / bpm * sound.rate;
         fits.extend(drums.places(gap).into_iter().filter_map(|first| Fit::of(&drums, gap, first)));
+    }
+    for fit in &mut fits {
+        fit.score *= agrees(fit).unwrap_or(1.0).max(0.1).powi(TRUST);
     }
     fits.sort_by(|a, b| b.score.total_cmp(&a.score));
     let best = fits.first()?;
@@ -73,11 +82,17 @@ pub fn find(track: &Track) -> Option<Found> {
         return None;
     }
     let other = fits.iter().find(|f| f.differs(best)).map_or(0.0, |f| f.score);
-    let doubts = [sharp / VERY_SHARP, (1.0 - other / best.score) / CLEAR, 1.0 - weak as f64 / (WEAK_PARTS + 1) as f64];
+    let right = agrees(best).map_or((1.0 - other / best.score) / CLEAR, |a| a / AGREED);
+    let doubts = [sharp / VERY_SHARP, right, 1.0 - weak as f64 / (WEAK_PARTS + 1) as f64];
     let line = best.rounded(best.line.to_start(&drums, &best.on), sound.rate);
+    let (bar, beat) = heard.map_or((Bar::Unknown, 0), |h| h.bar(Grid::of(line, sound.rate)));
+    // The first clear drum, or the first bar from there on.
+    let start = best.on[0].0;
+    let start = if matches!(bar, Bar::Sure | Bar::Unsure) { start + (beat + 4 - start % 4) % 4 } else { start };
     Some(Found {
         bpm: 60.0 / line.gap * sound.rate,
-        first: line.at(best.on[0].0) / sound.rate,
+        first: line.at(start) / sound.rate,
         sure: doubts.into_iter().fold(1.0, f64::min).max(0.0),
+        bar,
     })
 }

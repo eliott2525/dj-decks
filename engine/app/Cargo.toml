@@ -15,6 +15,7 @@ name = "dj-decks"
 path = "src/main.rs"
 
 [dependencies]
+bar-finder.workspace = true
 beat-finder.workspace = true
 deck-core.workspace = true
 stretch-own = { path = "../stretch/own" }

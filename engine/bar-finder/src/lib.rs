@@ -11,7 +11,8 @@ mod resample;
 
 use beat_finder::Heard;
 use deck_core::Track;
-use picture::{BANDS, PER_SECOND, Picture};
+pub use picture::PER_SECOND;
+use picture::{BANDS, Picture};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -13,5 +13,8 @@ deck-core.workspace = true
 rustfft = "6.4.1"
 tract-onnx = "0.23.12"
 
+[dev-dependencies]
+deck-decode.workspace = true
+
 [lints]
 workspace = true

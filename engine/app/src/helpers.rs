@@ -118,6 +118,12 @@ pub fn steady_beats_for_track(bf: BeatsFile, track: &Track) -> Arc<Beats> {
     Arc::new(Beats::steady(bf.bpm, bf.first, track.rate(), frames))
 }
 
+/// True when the deck can't tell these beats apart: each one is less than a tenth of a frame from the other.
+pub fn same_places(a: &Beats, b: &Beats) -> bool {
+    let (a, b) = (a.places(), b.places());
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1)
+}
+
 /// Notices that the Mac has slept. One of its clocks stands still during sleep and the other goes on, so the distance
 /// between them only grows by sleeping.
 #[derive(Debug, Default)]
@@ -362,7 +368,7 @@ pub fn parse_beats_inputs(bpm_text: &str, first_text: &str) -> Result<BeatsFile,
     if first > MAX_FIRST_SECONDS {
         return Err("First beat is too large (must be at most 86400 seconds).".into());
     }
-    Ok(BeatsFile { bpm, first: if first == 0.0 { 0.0 } else { first } })
+    Ok(BeatsFile { bpm, first: if first == 0.0 { 0.0 } else { first }, bar: false })
 }
 
 /// Axis-aligned rectangle in logical window points, used for immediate mouse hit-testing in winit.
@@ -1062,7 +1068,7 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
 /// Calculates a 12-second 120 BPM test track with clear kicks on every beat and a soft stereo tone, for `--smoke`.
 pub fn smoke_track(rate: u32) -> (Arc<Track>, BeatsFile) {
     let rate = rate.max(1);
-    let beats = BeatsFile { bpm: 120.0, first: 0.5 };
+    let beats = BeatsFile { bpm: 120.0, first: 0.5, bar: true };
     let total_frames = (rate as usize) * 12;
     let beat_gap = (rate as f64) * 60.0 / beats.bpm;
     let first_frame = (beats.first * rate as f64).round() as usize;
@@ -1353,7 +1359,7 @@ mod tests {
         // Simulate raw AAC announcing 100,000 frames when real audio reaches 150,000 frames.
         let (mut writer, track) = Track::new(48_000, Some(100_000));
         writer.push(&vec![SILENCE; CHUNK]).unwrap();
-        let beats = steady_beats_for_track(BeatsFile { bpm: 120.0, first: 0.0 }, &track);
+        let beats = steady_beats_for_track(BeatsFile { bpm: 120.0, first: 0.0, bar: false }, &track);
         // Must still have beats well past the 100,000-frame estimate.
         assert_eq!(beats.nearest(144_100.0, Some(150_000)), Some(144_000.0));
     }
@@ -1509,7 +1515,7 @@ mod tests {
     #[test]
     fn parse_beats_inputs_accepts_comma_and_checks_bounds() {
         let bf = parse_beats_inputs(" 124,5 ", " 0,25 ").unwrap();
-        assert_eq!(bf, BeatsFile { bpm: 124.5, first: 0.25 });
+        assert_eq!(bf, BeatsFile { bpm: 124.5, first: 0.25, bar: false });
         assert!(parse_beats_inputs("0", "0").is_err());
         assert!(parse_beats_inputs("120", "-0.5").is_err());
         assert!(parse_beats_inputs("120", "1e308").is_err());
@@ -1521,7 +1527,7 @@ mod tests {
         let (track, beats) = smoke_track(48_000);
         assert_eq!(track.rate(), 48_000);
         assert_eq!(track.len(), Some(48_000 * 12));
-        assert_eq!(beats, BeatsFile { bpm: 120.0, first: 0.5 });
+        assert_eq!(beats, BeatsFile { bpm: 120.0, first: 0.5, bar: true });
 
         let mut buf = [[0.0_f32; 2]; 256];
         let missing = track.read(24_000, &mut buf);

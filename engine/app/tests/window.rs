@@ -87,18 +87,18 @@ fn the_beats_file_keeps_the_folder_accents_spaces_and_earlier_dots() {
 fn a_handwritten_file_accepts_french_decimals_comments_and_any_line_ending() {
     for end in ["\r", "\n", "\r\n"] {
         let text = [" # début", " FiRst\t= 0,35# secondes", "", "\tBPM :124,5  # tempo", " "].join(end);
-        assert_eq!(parse(&text).unwrap(), BeatsFile { bpm: 124.5, first: 0.35 });
+        assert_eq!(parse(&text).unwrap(), BeatsFile { bpm: 124.5, first: 0.35, bar: false });
     }
-    assert_eq!(parse("bpm 1\nfirst 0").unwrap(), BeatsFile { bpm: 1.0, first: 0.0 });
-    assert_eq!(parse("bpm=1000\nfirst:2.5").unwrap(), BeatsFile { bpm: 1000.0, first: 2.5 });
+    assert_eq!(parse("bpm 1\nfirst 0").unwrap(), BeatsFile { bpm: 1.0, first: 0.0, bar: false });
+    assert_eq!(parse("bpm=1000\nfirst:2.5").unwrap(), BeatsFile { bpm: 1000.0, first: 2.5, bar: false });
 }
 
 #[test]
 fn writing_and_reading_preserves_even_the_last_decimal() {
     for beats in [
-        BeatsFile { bpm: 124.12345678901234, first: 0.00000000000123 },
-        BeatsFile { bpm: 1.0, first: 86_400.0 },
-        BeatsFile { bpm: 1000.0, first: f64::from_bits(1) },
+        BeatsFile { bpm: 124.12345678901234, first: 0.00000000000123, bar: false },
+        BeatsFile { bpm: 1.0, first: 86_400.0, bar: false },
+        BeatsFile { bpm: 1000.0, first: f64::from_bits(1), bar: false },
     ] {
         assert_eq!(parse(&write(&beats)).unwrap(), beats);
     }
