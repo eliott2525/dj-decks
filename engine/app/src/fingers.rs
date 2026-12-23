@@ -8,6 +8,9 @@ use deck_live::Nanos;
 /// A mouse wheel tells no beginning and no end. Steps with less than this between two of them are one movement.
 pub const RUN_NS: u64 = 100_000_000;
 
+/// Two fingers must go at least this many points sideways before they count. Less than that also happens by accident.
+pub const SIDEWAYS_POINTS: f64 = 4.0;
+
 /// How many points one step of a mouse wheel counts for, when the mouse only says "one step".
 pub const STEP_POINTS: f64 = 10.0;
 
@@ -60,8 +63,12 @@ pub enum FingerReport {
 enum Movement {
     #[default]
     None,
-    /// The fingers are there, but have not gone sideways yet. Nothing has begun for the deck.
-    Waiting,
+    /// The fingers are there, but have not gone sideways yet. Nothing has begun for the deck. How far they went so far, and
+    /// how far up or down.
+    Waiting {
+        points: f64,
+        up_down: f64,
+    },
     Edge,
     Hand {
         touch: u64,
@@ -120,13 +127,24 @@ impl Fingers {
             FingerPhase::Move => {}
         }
 
-        if matches!(self.movement, Movement::None | Movement::Waiting) {
-            // A swipe up or down also goes a little sideways, and must not hold a paused deck.
-            let sideways = event.points != 0.0 && event.points.abs() >= event.up_down.abs();
+        let mut points = event.points;
+        let before = match self.movement {
+            Movement::None => Some((0.0, 0.0)),
+            Movement::Waiting { points, up_down } => Some((points, up_down)),
+            _ => None,
+        };
+        if let Some(before) = before {
+            points += before.0;
+            // Up and then down again is still not sideways.
+            let up_down = before.1 + event.up_down.abs();
+            // A swipe up or down also goes a little sideways, and must not hold a paused deck. So the whole way so far
+            // decides. One step of a mouse wheel is meant, however small it is.
+            let enough = event.phase == FingerPhase::Step || points.abs() >= SIDEWAYS_POINTS;
+            let sideways = enough && points.abs() >= up_down;
             self.movement = if drag.is_active() {
                 Movement::Ignored
             } else if !sideways {
-                Movement::Waiting
+                Movement::Waiting { points, up_down }
             } else if plays {
                 Movement::Edge
             } else {
@@ -137,7 +155,7 @@ impl Fingers {
         }
 
         // To the right is backwards, as in a drag of the waveform.
-        let way = -event.points * WheelMode::FixedCdj.seconds_per_point(1.0);
+        let way = -points * WheelMode::FixedCdj.seconds_per_point(1.0);
         match &mut self.movement {
             Movement::Edge => {
                 self.total += way * NUDGE;
@@ -150,7 +168,7 @@ impl Fingers {
                     event.when,
                 ));
             }
-            Movement::None | Movement::Waiting | Movement::Ignored => {}
+            Movement::None | Movement::Waiting { .. } | Movement::Ignored => {}
         }
         out
     }
@@ -295,9 +313,19 @@ mod tests {
         // Once it goes sideways it is a touch, and then up and down don't matter any more.
         let mut pad = Pad::new();
         assert_eq!(pad.swipe(Begin, 1.0, 5.0, false), []);
-        assert_eq!(pad.swipe(Move, -10.0, 5.0, false), [pad.hand(1, 0.0, true), pad.hand(1, turn(10.0), true)]);
-        assert_eq!(pad.swipe(Move, -1.0, 20.0, false), [pad.hand(1, turn(11.0), true)]);
-        assert_eq!(pad.swipe(Gone, 0.0, 0.0, false), [pad.hand(1, turn(11.0), false)]);
+        assert_eq!(pad.swipe(Move, -9.0, 5.0, false), []);
+        // Nothing of the way is lost: 1 back and 12 forwards.
+        assert_eq!(pad.swipe(Move, -3.0, 0.0, false), [pad.hand(1, 0.0, true), pad.hand(1, turn(11.0), true)]);
+        assert_eq!(pad.swipe(Move, -1.0, 20.0, false), [pad.hand(1, turn(12.0), true)]);
+        assert_eq!(pad.swipe(Gone, 0.0, 0.0, false), [pad.hand(1, turn(12.0), false)]);
+        // Fingers that only tremble are no touch, but one small step of a mouse wheel counts.
+        for points in [-1.0, 1.0, -2.0, 0.5, -2.0] {
+            assert_eq!(pad.swipe(if points == -1.0 { Begin } else { Move }, points, 0.0, false), []);
+        }
+        assert_eq!(pad.swipe(Gone, 0.0, 0.0, false), []);
+        assert_eq!(pad.swipe(Step, -1.0, 0.0, false).len(), 2);
+        assert!(pad.fingers.stop(pad.now).is_some());
+        pad.fingers = Fingers::new();
         // After a stop, also a movement that had not gone sideways yet counts for nothing.
         assert_eq!(pad.swipe(Begin, 0.0, 5.0, false), []);
         assert_eq!(pad.fingers.stop(pad.now), None);

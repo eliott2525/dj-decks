@@ -14,7 +14,7 @@ use deck_app::helpers::{
     SpeedPoint, StartupArgs, TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent, describe_decode_outcome,
     describe_open_problem, effective_bpm_at, format_clock_probe_lines, format_diagnostics, format_drag_step,
     format_loop_info, format_loop_size, format_nudge, format_size, format_tempo_info, format_tempo_percent,
-    format_time, loop_labels_outside, parse_beats_inputs, presses_for_new_deck, slip_label, smoke_track,
+    format_time, loop_labels_outside, parse_beats_inputs, presses_for_new_deck, slip_label, slip_was_on, smoke_track,
     steady_beats_for_track,
 };
 use deck_app::shape::Shape;
@@ -556,6 +556,8 @@ pub struct TestWindowApp {
     mac_kind: String,
     track: Option<LoadedTrack>,
     expected_track_id: u64,
+    /// The deck was asked to switch slip on again after an error of the sound card. A new track ends that.
+    asked_for_slip: bool,
     offsets: CounterOffsets,
     last_raw_report: Report,
     pending_open: Option<PendingOpen>,
@@ -607,6 +609,7 @@ impl TestWindowApp {
             mac_kind: clock::mac_kind(),
             track: None,
             expected_track_id: 0,
+            asked_for_slip: false,
             offsets: CounterOffsets::default(),
             last_raw_report: Report::default(),
             pending_open: None,
@@ -721,6 +724,7 @@ impl TestWindowApp {
     ) {
         let loaded = Loaded { track: track.another(), beats: Arc::clone(&beats) };
         self.expected_track_id += 1;
+        self.asked_for_slip = false;
         self.beat_search = None;
         let now = clock::now_nanos();
         self.controller.borrow_mut().send_press(Press::Load(loaded), now);
@@ -733,9 +737,9 @@ impl TestWindowApp {
     /// and the settings of the deck intact.
     fn rebind_audio(&mut self, reason: String) {
         self.offsets.carry_over(&self.last_raw_report);
-        let old = self.last_raw_report.status;
-        // A track that is still on its way will switch slip off.
-        let slip_was_on = old.slip && old.track == self.expected_track_id;
+        // While no sound card opens, this comes again and again, and the deck in between has reported nothing.
+        let slip_was_on = slip_was_on(&self.last_raw_report.status, self.expected_track_id, self.asked_for_slip);
+        self.asked_for_slip = slip_was_on;
         self.last_raw_report = Report::default();
         let overloads = self.audio.as_ref().map_or_else(|| Arc::new(OverloadLog::new()), AudioOutput::overloads_log);
         let (quantize_was_on, key_lock_was_on, tempo_was) = {

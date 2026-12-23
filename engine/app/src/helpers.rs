@@ -760,6 +760,13 @@ pub fn format_nudge(status: &Status, bend: f64, edge: bool) -> String {
     format!("Nudge: {}", format_percent(if change.is_finite() { change } else { 0.0 }))
 }
 
+/// Whether slip was on in the old deck, after an error of the sound card. `track` is the number of the track that the window
+/// waits for. Until the deck reports that one, nobody has heard from it: then `asked` counts, which says that the deck before
+/// this one was asked for slip too. A new track of the owner switches slip off.
+pub fn slip_was_on(old: &Status, track: u64, asked: bool) -> bool {
+    if old.track == track { old.slip } else { asked }
+}
+
 /// The presses that give a new deck the settings and the track of the old one, after an error of the sound card. Slip
 /// comes last, because a new track switches it off (rule 87). Its ghost is gone.
 pub fn presses_for_new_deck(quantize: bool, tempo: f64, slip: bool, track: Option<Loaded>) -> Vec<Press> {

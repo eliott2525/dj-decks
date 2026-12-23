@@ -4,7 +4,7 @@ use deck_app::buttons::Key;
 use deck_app::fingers::{FingerEvent, FingerPhase, FingerReport, Fingers};
 use deck_app::helpers::{
     ButtonRects, DeckInput, MouseTarget, Rect2, WheelDrag, format_loop_size, format_nudge, format_size,
-    presses_for_new_deck, slip_label, smoke_track, steady_beats_for_track,
+    presses_for_new_deck, slip_label, slip_was_on, smoke_track, steady_beats_for_track,
 };
 use deck_app::make_engine;
 use deck_core::{Deck, Frame, Hand, Loaded, Loop, Nudge, Press, SILENCE, Stamped, State, Status};
@@ -276,6 +276,24 @@ fn a_new_deck_gets_the_settings_of_the_old_one() {
         assert_eq!((status.slip, status.ghost), (slip, None));
         assert_eq!((status.quantize, status.tempo, status.track), (true, 0.04, u64::from(with_track)));
     }
+}
+
+/// While no sound card opens, the window makes one new deck after the other, and most of them never report anything.
+#[test]
+fn slip_comes_back_also_when_the_card_does_not_open_at_once() {
+    let status = |track: u64, slip: bool| Status { track, slip, ..make_engine(48_000).status() };
+    for on in [false, true] {
+        // The fourth track of the window. After the error, the new deck has it as its first one.
+        let mut asked = slip_was_on(&status(4, on), 4, false);
+        for _ in 0..3 {
+            asked = slip_was_on(&status(0, false), 1, asked);
+        }
+        assert_eq!(asked, on);
+        // Once the new deck plays, only its own switch counts.
+        assert!(!slip_was_on(&status(1, false), 1, asked));
+    }
+    // A new track is on its way, and it switches slip off.
+    assert!(!slip_was_on(&status(4, true), 5, false));
 }
 
 #[test]
