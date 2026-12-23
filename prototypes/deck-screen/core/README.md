@@ -48,7 +48,7 @@ With `touch: true`, the mouse is a finger on the screen: a circle of 9 mm shows 
 
 ## Rules for each screen
 
-- All sizes are millimetres of the panel: `calc(var(--mm) * n)`. Text is at least `--t-least` (4 mm, about 2.8 mm capitals). A place to touch is at least 10 mm.
+- All sizes are millimetres of the panel: `calc(var(--mm) * n)`. Text is at least `--t-least` (4 mm, which gives capitals of 3 mm). A place to touch is at least 10 mm.
 - Red means the first beat of a bar, amber means a loop, green means playing or go. A colour never says something alone: there is always a shape, a word or a number too.
 - A loop that is on is visible at all times, also while you search.
 - One press goes back to the playing waveform, always the same one.

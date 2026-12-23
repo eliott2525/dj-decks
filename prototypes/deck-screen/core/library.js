@@ -98,19 +98,26 @@ const order = {
 }
 const sorted = Object.fromEntries(Object.keys(order).map((k) => [k, tracks.map((t) => t.id).sort(order[k])]))
 
+/** Does each asked word begin another word of this track? The longest is placed first, so a short one never takes its word. */
+function holds(id, asked) {
+  const free = [...words[id].title, ...words[id].artist]
+  return asked.every((q) => { const i = free.findIndex((w) => w.startsWith(q)); if (i >= 0) free[i] = ''; return i >= 0 })
+}
+const longest = (list) => [...list].sort((a, b) => b.length - a.length)
+
 /**
- * Finds tracks. Each word of `text` must begin a word of the title or the artist, in any order.
+ * Finds tracks. Each word of `text` must begin another word of the title or the artist, in any order.
  * `crate`, `genre`: only those. `near`: { bpm, reach }, only tracks that get there with at most `reach` of tempo.
  * `fits`: a track, only keys that go well with it. `sort`: artist, title, bpm, added or key.
  * Gives back the ids, in order. A title that begins with the text comes first.
  */
 export function find({ text = '', crate, genre, near, fits, sort = 'artist' } = {}) {
-  const asked = plain(text).split(' ').filter(Boolean)
+  const asked = plain(text).split(' ').filter(Boolean), placed = longest(asked)
   const list = sorted[sort].filter((id) => {
-    const t = tracks[id], w = words[id]
+    const t = tracks[id]
     return (!crate || t.crates.includes(crate)) && (!genre || t.genre === genre)
       && (!near || Math.abs(stretchTo(t, near.bpm)) <= near.reach) && (!fits || t.id !== fits.id && fitsKey(t, fits))
-      && asked.every((q) => w.title.some((x) => x.startsWith(q)) || w.artist.some((x) => x.startsWith(q)))
+      && holds(id, placed)
   })
   if (!asked.length) return list
   const whole = asked.join(' '), rank = (id) => sortKey[id].title.startsWith(whole) || sortKey[id].artist.startsWith(whole) ? 0 : 1
@@ -124,6 +131,7 @@ export function nextLetters(text, filters = {}) {
   for (const id of find({ ...filters, text: [...asked, last].join(' ') })) {
     const here = new Set()
     for (const w of [...words[id].title, ...words[id].artist]) if (w.startsWith(last) && w.length > last.length) here.add(w[last.length])
+    if (asked.length) for (const c of here) if (!holds(id, longest([...asked, last + c]))) here.delete(c)
     for (const c of here) counts.set(c, (counts.get(c) ?? 0) + 1)
   }
   return counts

@@ -33,7 +33,7 @@
 
 .screen {
   /* --mm is one millimetre of the panel. The page sets it on each screen, so these are real sizes.
-     A capital letter of B612 is about 0.7 of its size: 4 mm gives 2.8 mm, the least that can be read at 60 cm. 5 mm gives 3.5. */
+     A capital letter of B612 is 0.76 of its size: 4 mm gives 3 mm (at 60 cm, 2.8 is the least), and 5 mm gives 3.8. */
   --t-least: calc(var(--mm) * 4);
   --t: calc(var(--mm) * 5);
   --t-big: calc(var(--mm) * 7.4);
