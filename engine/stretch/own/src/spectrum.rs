@@ -196,6 +196,8 @@ pub(super) struct Spectrum {
     level: Vec<f32>,
     bins: Vec<Frame>,
     last: Vec<Frame>,
+    // The turn of each bin from zero to the middle.
+    turns: Vec<Frame>,
     phase: Vec<f64>,
     // Frequency in bins, or zero when there is no clear note to follow.
     pitch: Vec<f32>,
@@ -223,6 +225,7 @@ impl Spectrum {
             level,
             bins: vec![SILENCE; n],
             last: vec![SILENCE; n],
+            turns: vec![SILENCE; n / 2 + 1],
             phase: vec![0.; n / 2 + 1],
             pitch: vec![0.; n / 2 + 1],
             now: vec![0.; n / 2 + 1],
@@ -353,6 +356,7 @@ impl Spectrum {
         if limit > 0 {
             total = total.max(present);
         }
+        let mut low = None;
         let mut start = 1;
         let mut peak = 1;
         for k in 1..n / 2 {
@@ -394,32 +398,28 @@ impl Spectrum {
                         && self.similar_power(peak)));
             let (sin, cos) = phase.sin_cos();
             let rot = [cos as f32, sin as f32];
-            for j in start..=k {
-                self.phase[j] = phase;
-                self.last[j] = self.bins[j];
-                self.last[n - j] = self.bins[n - j];
-                // In a direct copy the original sound is added back
-                // after the inverse transform. Return only the change
-                // to the narrow band around each continuing note.
-                let r = if !direct {
-                    rot
-                } else if keep && j.abs_diff(peak) <= 4 {
-                    [rot[0] - 1., rot[1]]
-                } else {
-                    SILENCE
-                };
-                self.bins[j] = product(self.bins[j], r);
-                self.bins[n - j] = product(self.bins[n - j], conjugate(r));
+            self.phase[start..=k].fill(phase);
+            // In a direct copy the original sound is added back
+            // after the inverse transform. Return only the change
+            // to the narrow band around each continuing note.
+            self.turns[start..=k].fill(if direct { SILENCE } else { rot });
+            if keep {
+                self.turns[start.max(peak.saturating_sub(4))..=k.min(peak + 4)].fill([rot[0] - 1., rot[1]]);
             }
             if !direct && start == 1 && peak <= 32 {
-                self.low_edge(peak, fraction as f32, rot, k);
+                low = Some((peak, fraction as f32, rot, k));
             }
             start = k + 1;
             peak = start;
         }
-        if direct {
-            self.bins[0] = SILENCE;
-            self.bins[n / 2] = SILENCE;
+        std::mem::swap(&mut self.bins, &mut self.last);
+        turn_all(&self.last, &self.turns, &mut self.bins);
+        // The two bins without an opposite one don't turn.
+        for k in [0, n / 2] {
+            self.bins[k] = if direct { SILENCE } else { self.last[k] };
+        }
+        if let Some((peak, fraction, rot, end)) = low {
+            self.low_edge(peak, fraction, rot, end);
         }
         spread
     }
@@ -590,4 +590,16 @@ fn energies(x: &[Frame], out: &mut [f32]) {
         *out = a[0] * a[0] + a[1] * a[1] + b[0] * b[0] + b[1] * b[1];
     }
     out[0] = energy(x, 0);
+}
+
+// Bins at opposite frequencies turn in opposite directions.
+fn turn_all(x: &[Frame], turns: &[Frame], out: &mut [Frame]) {
+    let half = x.len() / 2;
+    let (out_above, out_below) = out.split_at_mut(half);
+    for ((out, x), turn) in out_above.iter_mut().zip(x).zip(turns) {
+        *out = product(*x, *turn);
+    }
+    for ((out, x), turn) in out_below.iter_mut().zip(&x[half..]).zip(turns[1..].iter().rev()) {
+        *out = product(*x, conjugate(*turn));
+    }
 }
