@@ -78,15 +78,13 @@ impl Engine {
         let Some(away) = self.slip.away.take() else {
             return;
         };
-        if unheard.is_some() {
-            self.path.stop_at(now);
-            self.drop_hand_mode_silent();
-        } else {
+        if let Some(hm) = self.hand_mode.filter(|_| unheard.is_none()) {
             // At the end of the track there is no new sound to wait for.
             let fade = if end.is_some() { self.fade_to_end(fade, straight, end) } else { fade };
-            self.let_old_hand_fall(fade, snap, file_rate);
-            self.slip.left_until = fade.end_frame();
+            self.let_old_hand_fall(hm, fade, snap);
         }
+        self.path.stop_at(now);
+        self.drop_hand_mode_silent();
         let past_end = |head: &Playhead| end.filter(|len| straight - head.behind() as f64 >= *len as f64);
         match away {
             Away::Runs(head) => {
@@ -268,11 +266,11 @@ impl Engine {
         self.after_jump(snap);
     }
 
-    /// The deck stops. What was calculated in advance of a hand that has left stops with it (rule 5).
+    /// The deck stops. The sound of a hand that has left stops with it (rule 5).
     pub(crate) fn stop_old_hand(&mut self) {
         if self.frame < self.slip.left_until {
             self.slip.left_until = 0;
-            self.falls.stop_made(&self.rise_stop);
+            self.falls.stop_hands(self.frame, &self.rise_stop);
         }
     }
 }

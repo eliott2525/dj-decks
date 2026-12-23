@@ -226,7 +226,7 @@ impl Engine {
             max_heard_frames,
             rise_start: rise(start_frames as usize),
             rise_stop: rise(stop_frames),
-            falls: Falls::new(max_fall_frames),
+            falls: Falls::new(max_fall_frames, rate, touch_frames),
             history: HistoryRing::new(max_heard_frames),
             sinc: SincTable::new(rate),
             read_scratch: SincScratch::new(),
@@ -1433,8 +1433,9 @@ impl Engine {
                     }
                 }
                 let same_track = self.track.as_ref().is_some_and(|old| old.track.same(&loaded.track));
+                self.with_falls(|falls, ctx, returned| falls.make_room_to_leave(ctx, returned));
                 if let Some(old) = self.track.replace(loaded) {
-                    self.with_falls(|falls, ctx, returned| falls.send_away(old, ctx, returned));
+                    self.falls.send_away(old, &mut self.returned);
                 }
                 if !same_track {
                     *snap = self.snapshot_track();
@@ -2498,14 +2499,13 @@ impl Deck for Engine {
         self.set_rate_of_ghost(ghost_straight);
 
         // Rule 68: the hand stays on.
-        if self.set_rate_hand(old_rate, new_rate, snap) {
-            return;
-        }
-
-        if let Some((pos, further)) = resume_pos {
+        if !self.set_rate_hand(old_rate, new_rate, snap)
+            && let Some((pos, further)) = resume_pos
+        {
             self.begin_start(pos, snap);
             self.line_of_ghost_moved(further);
         }
+        self.falls.reserve_hands(new_rate, touch_frames);
     }
 
     fn set_loop_blend(&mut self, ms: f64) {
