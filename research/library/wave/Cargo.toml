@@ -8,8 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-library-types.workspace = true
 deck-core.workspace = true
+# The checksum over the bytes.
+blake3 = "1.8.9"
 
 [lints]
 workspace = true
