@@ -278,7 +278,8 @@ impl DiscDriver {
         // A hand can have pulled the track over an edge. Then the push is over at once, unless it brings the track back.
         let start = -touched;
         let to_start = if gone > start { disc.time_to(start - gone) } else { (speed < 0.0).then_some(0.0) };
-        let end = size.len.map(|len| len as f64 / f64::from(size.rate) - touched);
+        // A tenth of a frame further: just before the end, a paused deck would stand on the last frame and not at the end.
+        let end = size.len.map(|len| (len as f64 + 0.1) / f64::from(size.rate) - touched);
         let to_end = end.and_then(|end| {
             let time = if gone < end { disc.time_to(end - gone) } else { (speed > 0.0).then_some(0.0) };
             time.map(|time| (time, end))
@@ -427,10 +428,10 @@ impl DiscDriver {
         }) || (began && self.ends_with(status.state, now, |ends, state| ends == Ends::Cue && state == State::Paused))
     }
 
-    /// Whether `ends` is true for a press at the frame `at`. It gets the state that this press finds: a Play at the same
-    /// frame can come before it, for example when both are late.
+    /// Whether `ends` is true for a press at the frame `at`. It gets the state that this press finds: a Play that the deck
+    /// hasn't done yet can come before it, for example when both are late.
     fn ends_with(&self, mut state: State, at: u64, ends: impl Fn(Ends, State) -> bool) -> bool {
-        self.presses.iter().skip_while(|press| press.0 < at).take_while(|press| press.0 == at).any(|&(_, press)| {
+        self.presses.iter().take_while(|press| press.0 <= at).any(|&(frame, press)| {
             let found = state;
             if press == Ends::Play {
                 state = match state {
@@ -439,7 +440,7 @@ impl DiscDriver {
                     State::Empty => State::Empty,
                 };
             }
-            ends(press, found)
+            frame == at && ends(press, found)
         })
     }
 

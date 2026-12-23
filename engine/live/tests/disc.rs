@@ -700,7 +700,8 @@ fn back_over_the_start_the_track_begins_at_once() {
         for weight in WEIGHTS {
             for (plays, speed) in [(true, -10.0), (false, -10.0), (true, -4.0), (false, -4.0)] {
                 scope.spawn(move || {
-                    let Over { rig, edge } = over(START_EDGE, 0.9, plays, speed, weight, &|_| vec![]);
+                    let Over { rig, edge } =
+                        over(START_EDGE, if speed < -5.0 { 0.9 } else { 0.4 }, plays, speed, weight, &|_| vec![]);
                     // The disc is heard at the edge here.
                     let heard = edge + DELAY + HAND_LATE;
                     assert!(rig.at(heard - 480).hand);
@@ -727,7 +728,8 @@ fn forward_over_the_end_the_deck_stands_at_the_end() {
         for weight in WEIGHTS {
             for (plays, speed) in [(true, 10.0), (false, 10.0), (true, 4.0), (false, 4.0)] {
                 scope.spawn(move || {
-                    let Over { rig, edge } = over(END_EDGE, 44.0, plays, speed, weight, &|_| vec![]);
+                    let Over { rig, edge } =
+                        over(END_EDGE, if speed > 5.0 { 44.0 } else { 44.4 }, plays, speed, weight, &|_| vec![]);
                     let heard = edge + DELAY + HAND_LATE;
                     assert!(rig.at(heard - 480).hand);
                     let end = rig.status();
@@ -751,7 +753,7 @@ fn a_touch_right_at_the_edge_catches_the_disc_there() {
                 for after in [-300, -1, 0, 1, 100, 815, 816, 817] {
                     scope.spawn(move || {
                         // It pulls the track back by half a second, holds it, and lets go.
-                        let pull = -0.5 * speed.signum();
+                        let pull = if edge == START_EDGE { 0.5 } else { -0.5 };
                         let touch = |edge: u64| {
                             let at = edge.saturating_add_signed(after);
                             vec![
