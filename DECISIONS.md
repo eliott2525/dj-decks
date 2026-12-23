@@ -98,6 +98,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | We build and test the Mac app only on Apple Silicon | Building a second copy for Intel took time on every release and we only need the Apple Silicon version |
 | 2026-12-22 | [Mac checks](engine/SPEC.md#how-we-measure) depend on whether an engine pull request is a draft. We reuse compiled Rust dependencies and record how long each job takes | Waiting for four Macs and building the same libraries on each delayed feedback. The full suite still runs before merging |
 | 2026-12-23 | Steps 1 and 2 of the engine are merged, before the 30 minutes of play without a break | The owner tried the Mac window and found it really good, and let the coordinator merge what is good. All tests pass, and three rounds of attacks ended without a serious fault. The long play test still has to be done |
+| 2026-12-23 | An Exit goes back at once when the old sound of the blend is already at the place where it leads | One of 80,000 random scripts found this case: a jump of half a beat back and an Exit at the same frame. Finishing the blend first would leave that place and come back to it at once |
 
 ## Still open
 
