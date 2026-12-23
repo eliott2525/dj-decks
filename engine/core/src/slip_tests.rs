@@ -305,3 +305,78 @@ fn a_glide_that_ends_in_the_blend_of_a_return_makes_no_click() {
         assert!(biggest_step(&sound) < 0.02, "{} back at {back}", biggest_step(&sound));
     }
 }
+
+/// Rules 86 and 90: a nudge that slows the deck down counts from Play on. With it the end of the loop is 7 ms away, and not 6.
+/// So the start rises in the lap that plays, and an Exit at the same frame lets the deck out of the loop from there.
+#[test]
+fn play_looks_for_the_end_of_the_loop_with_the_nudge() {
+    const SLOW: f64 = -0.15;
+    let track = Track::from_frames(16_000, &note(10_816));
+    let place_after = |play_at: u64| {
+        let mut deck = Engine::new(16_000);
+        let beats = Arc::new(Beats::steady(800.0, 0.0, 16_000, 10_816));
+        let presses = [
+            (0, Press::Load(Loaded { track: track.clone(), beats })),
+            (0, Press::Play),
+            (80, Press::LoopBeats(1.0)),
+            (128, Press::Slip(true)),
+            (3_000, Press::Play),
+            (play_at, Press::Play),
+            (play_at, Press::LoopExit),
+        ];
+        for (at, press) in presses {
+            deck.press(Stamped { press, at, heard: at }).unwrap();
+        }
+        // The edge turns evenly, long before the return and after it.
+        for i in 0..60 {
+            let gone = SLOW * f64::from(i) * 0.01;
+            deck.nudge(crate::Nudge { at: 3_200 + u64::try_from(i).unwrap() * 160, gone }).unwrap();
+        }
+        let mut before = None;
+        for n in 0..play_at + 400 {
+            if n == play_at {
+                before = deck.status().ghost;
+            }
+            deck.render(&mut [SILENCE; 1]);
+        }
+        (before.unwrap(), deck.status().position)
+    };
+    let mut near = 0;
+    // That is around output frame 6403.
+    for play_at in 6_380..6_430 {
+        let (ghost, position) = place_after(play_at);
+        // The loop goes from 48 to 1248. From 100 frames before its end it takes 118 output frames with the nudge.
+        if (1_148.0..1_152.0).contains(&ghost) {
+            near += 1;
+            let gone = position - ghost;
+            assert!((gone - 400.0 * (1.0 + SLOW)).abs() < 0.5, "Play at {play_at} from {ghost} came to {position}");
+        }
+    }
+    assert!(near >= 3, "{near}");
+}
+
+/// Rules 29 and 76: a new size during the blend of a lap. The end of the old lap is still heard then. An Exit that heard it comes
+/// after the first jump of the new size, so it takes that jump back, and the deck goes on from lap 0 of the new count.
+#[test]
+fn an_exit_that_heard_the_old_lap_after_a_halve_goes_back_to_lap_0() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    let mut deck = Engine::new(RATE);
+    // The loop is 4904 to 9704, and its second lap begins at output frame 9800. The blend begins 480 frames before that. The half
+    // loop jumps for the first time at 12,200.
+    let presses = [
+        (0, 0, on_beats(track)),
+        (0, 0, Press::Play),
+        (5_000, 5_000, Press::LoopBeats(1.0)),
+        (9_400, 9_400, Press::LoopHalve),
+        (12_300, 9_700, Press::LoopExit),
+    ];
+    for (at, heard, press) in presses {
+        deck.press(Stamped { press, at, heard }).unwrap();
+    }
+    for (n, place) in [(9_700, 9_604.0), (12_100, 7_204.0), (12_300, 5_004.0), (12_301, 7_405.0), (20_000, 15_104.0)] {
+        while deck.status().frame < n {
+            deck.render(&mut [SILENCE; 1]);
+        }
+        assert_eq!(deck.status().position, place, "at {n}");
+    }
+}

@@ -776,6 +776,11 @@ impl Playhead {
         }
         // Without a blend only the newest lap sounds, so the position is there, also before the start of the loop.
         self.leave_before();
+        if let Some(before) = &mut self.before {
+            // What is heard until the blend is over comes before every jump of the new size. An Exit that heard it goes back as far
+            // as it can: to lap 0 (rules 29 and 76).
+            (before.loop_id, before.lap) = (loop_id, 0);
+        }
         back
     }
 

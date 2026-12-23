@@ -148,7 +148,7 @@ pub struct Engine {
     pub(crate) stretch_pool: Option<StretchPool>,
     pub(crate) path: Path,
     /// The edge of the wheel (rule 84).
-    edge: Edge,
+    pub(crate) edge: Edge,
     pub(crate) hand_mode: Option<HandMode>,
     /// Touches and releases that aren't over yet: changes of the deck's own speed (rule 59). They count only in
     /// `hand_mode`.

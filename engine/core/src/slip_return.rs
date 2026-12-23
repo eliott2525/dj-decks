@@ -177,6 +177,10 @@ impl Engine {
             self.return_to_end(len, None);
             return;
         }
+        // The starting point goes by the tempo alone, but from this frame on a nudge moves the deck too (rules 86 and 90).
+        if now >= head.free_at {
+            head.line.push(now, self.edge.speed(), file_rate, card_rate);
+        }
         if let Some(lp) = self.loop_on() {
             // A jump that comes before the sound has risen, or too soon after it, has no blend of its own.
             let next = head.next_jump(lp, self.start_frames, file_rate, card_rate);
