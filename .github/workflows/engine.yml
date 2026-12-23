@@ -1,52 +1,104 @@
 name: Engine
 on:
   push:
-    # `engine/github-test.sh` pushes work in progress to a branch check/...
+    # engine/github-test.sh pushes work in progress to a branch check/...
     branches: [main, "check/**"]
   pull_request:
-    paths: [engine/**, .github/workflows/engine.yml]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths: [engine/**, .github/workflows/engine.yml, .github/workflows/mac-app.yml, .github/workflows/timings.yml]
 permissions:
   contents: read
 concurrency:
   group: engine-${{ github.ref }}
   cancel-in-progress: true
+defaults:
+  run:
+    working-directory: engine
 jobs:
   test:
     name: ${{ matrix.name }}${{ matrix.part != 'engine' && format(', {0}', matrix.part) || '' }}
     strategy:
       fail-fast: false
       matrix:
-        # The Raspberry Pi 5 has the same kind of processor as Linux ARM. This proves the results, not the speed.
-        # Macs are slow and few at GitHub, so work in progress does without.
-        # It is an Intel Mac, because one with an M chip is almost never free. Linux ARM covers that kind of processor.
-        name: ${{ fromJSON(startsWith(github.ref, 'refs/heads/check/') && '["Linux", "Linux ARM"]' || '["Linux", "Linux ARM", "Mac"]') }}
+        # The Raspberry Pi 5 has the same kind of processor as Linux ARM.
+        name: [Linux, Linux ARM]
         part: [engine, test tools, report]
         include:
           - { name: Linux, on: ubuntu-24.04 }
           - { name: Linux ARM, on: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.on || 'macos-15-intel' }}
-    # The quick tests alone took 36 minutes on the Intel Mac (step 4).
-    timeout-minutes: ${{ matrix.name == 'Mac' && 70 || 40 }}
-    defaults:
-      run:
-        working-directory: engine
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt && rustup default 1.100.1
-      # Every test runs: the ones that quick-test.sh leaves out are the part "test tools".
-      - if: matrix.part == 'engine'
+      - run: &rust rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          key: ${{ runner.arch }}-${{ matrix.part }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/check/') }}
+      - name: Build engine tests
+        if: matrix.part == 'engine'
+        run: cargo test --locked --no-run
+      - name: Test engine
+        if: matrix.part == 'engine'
         run: ./quick-test.sh --locked --no-fail-fast
-      - if: matrix.part == 'test tools' && !cancelled()
+      # These are the two groups quick-test.sh leaves out.
+      - name: Build test tools
+        if: matrix.part == 'test tools'
+        run: cargo test --locked -p deck-bench --lib --bins --test stretch_second_exam --no-run
+      - name: Test report checks
+        if: matrix.part == 'test tools'
         run: "cargo test --locked -p deck-bench --lib --bins report::reference::"
-      - if: matrix.part == 'test tools' && !cancelled()
+      - name: Test key lock checks
+        if: matrix.part == 'test tools' && !cancelled()
         run: cargo test --locked -p deck-bench --test stretch_second_exam
-      - if: matrix.part == 'report' && !cancelled()
+      - if: matrix.part == 'report'
         run: cargo fmt --check
       - if: matrix.part == 'report' && !cancelled()
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build report
+        if: matrix.part == 'report' && !cancelled()
+        run: cargo build --locked --release -p deck-bench
       # These machines are shared, so the times they give mean nothing.
-      - if: matrix.part == 'report' && !cancelled()
+      - name: Test sound
+        if: matrix.part == 'report' && !cancelled()
         run: cargo run --locked --release -p deck-bench -- --skip-time
-      # A few songs of the key lock exam. 0 is perfect, and our machine has 6.3.
-      - if: matrix.part == 'report' && matrix.name == 'Linux' && !cancelled()
+      - name: Build key lock exam
+        if: matrix.part == 'report' && matrix.name == 'Linux' && !cancelled()
+        run: cargo build --locked --release -p deck-bench --example key_lock_exam
+      - name: Test key lock
+        if: matrix.part == 'report' && matrix.name == 'Linux' && !cancelled()
         run: cargo run --locked --release -p deck-bench --example key_lock_exam -- --seed 11 --small --only own --skip-time --at-most 8.7
+
+  mac:
+    name: Mac
+    needs: test
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - run: *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      # mac-app.yml checks deck-app separately, including on draft pull requests.
+      - run: cargo clippy --locked --workspace --exclude deck-app --all-targets -- -D warnings
+      - name: Build engine tests
+        run: cargo test --locked --workspace --exclude deck-app --no-run
+      - name: Test engine and test tools
+        run: cargo test --locked --workspace --exclude deck-app --no-fail-fast
+      - name: Build report
+        if: ${{ !cancelled() }}
+        run: cargo build --locked --release -p deck-bench
+      - name: Test sound
+        if: ${{ !cancelled() }}
+        run: cargo run --locked --release -p deck-bench -- --skip-time
+
+  timings:
+    name: Engine durations
+    needs: [test, mac]
+    if: ${{ !cancelled() }}
+    permissions:
+      actions: read
+    uses: ./.github/workflows/timings.yml
