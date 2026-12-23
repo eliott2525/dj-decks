@@ -78,7 +78,7 @@ fn losing_focus_releases_cue_once_and_keeps_the_quantize_setting() {
 fn the_beats_file_keeps_the_folder_accents_spaces_and_earlier_dots() {
     for name in ["Été 1.2.MP3", "Été 1.2.m4a"] {
         let folder = Path::new("Ma musique/Édits.2026");
-        assert_eq!(path_for(&folder.join(name)), folder.join("Été 1.2.beats.txt"));
+        assert_eq!(path_for(&folder.join(name)), folder.join(format!("{name}.beats.txt")));
     }
     assert_eq!(path_for(Path::new("Song")), Path::new("Song.beats.txt"));
 }
@@ -87,18 +87,18 @@ fn the_beats_file_keeps_the_folder_accents_spaces_and_earlier_dots() {
 fn a_handwritten_file_accepts_french_decimals_comments_and_any_line_ending() {
     for end in ["\r", "\n", "\r\n"] {
         let text = [" # début", " FiRst\t= 0,35# secondes", "", "\tBPM :124,5  # tempo", " "].join(end);
-        assert_eq!(parse(&text).unwrap(), BeatsFile { bpm: 124.5, first: 0.35, bar: false });
+        assert_eq!(parse(&text).unwrap(), BeatsFile::new(124.5, 0.35));
     }
-    assert_eq!(parse("bpm 1\nfirst 0").unwrap(), BeatsFile { bpm: 1.0, first: 0.0, bar: false });
-    assert_eq!(parse("bpm=1000\nfirst:2.5").unwrap(), BeatsFile { bpm: 1000.0, first: 2.5, bar: false });
+    assert_eq!(parse("bpm 1\nfirst 0").unwrap(), BeatsFile::new(1.0, 0.0));
+    assert_eq!(parse("bpm=1000\nfirst:2.5").unwrap(), BeatsFile::new(1000.0, 2.5));
 }
 
 #[test]
 fn writing_and_reading_preserves_even_the_last_decimal() {
     for beats in [
-        BeatsFile { bpm: 124.12345678901234, first: 0.00000000000123, bar: false },
-        BeatsFile { bpm: 1.0, first: 86_400.0, bar: false },
-        BeatsFile { bpm: 1000.0, first: f64::from_bits(1), bar: false },
+        BeatsFile::new(124.12345678901234, 0.00000000000123),
+        BeatsFile::new(1.0, 86_400.0),
+        BeatsFile::new(1000.0, f64::from_bits(1)),
     ] {
         assert_eq!(parse(&write(&beats)).unwrap(), beats);
     }

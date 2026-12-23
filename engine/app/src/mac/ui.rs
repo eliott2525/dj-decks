@@ -4,7 +4,9 @@ use crate::mac::audio::{AudioOutput, DevicePoll};
 use crate::mac::clock;
 use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::{Key, WheelMode, weight_label};
-use deck_app::find_beats::{Answer, GRID_STEP, Search, model_file, moved, next_bar_start, times_tempo, write_found};
+use deck_app::find_beats::{
+    Answer, GRID_STEP, Search, doubts, fields, model_file, moved, next_bar_start, times_tempo, write_found,
+};
 use deck_app::helpers::{
     ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, HandSample, OverloadLog, PointerMoveKind, Rect2,
     SpeedPoint, StartupArgs, TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent, describe_decode_outcome,
@@ -488,6 +490,8 @@ pub struct TestWindowApp {
     first_text: String,
     /// The beats that are drawn. The deck itself doesn't know which of them start a bar.
     grid: Option<BeatsFile>,
+    /// The beats file of this track can't be read. It stays as it is until the owner presses a button.
+    broken_file: bool,
     beat_search: Option<Search>,
     beats_message: Option<String>,
     beats_error: Option<String>,
@@ -536,6 +540,7 @@ impl TestWindowApp {
             bpm_text: String::new(),
             first_text: String::new(),
             grid: None,
+            broken_file: false,
             beat_search: None,
             beats_message: None,
             beats_error: None,
@@ -611,15 +616,18 @@ impl TestWindowApp {
                     .and_then(|n| n.to_str())
                     .map(str::to_string)
                     .unwrap_or_else(|| path.display().to_string());
-                let (beats, bf, beats_err) = load_sidecar_beats(&path, &track);
-                self.bpm_text = bf.map(|b| format!("{}", b.bpm)).unwrap_or_default();
-                self.first_text = bf.map(|b| format!("{}", b.first)).unwrap_or_default();
-                self.grid = bf;
-                self.beats_error = beats_err;
-                self.beats_message = None;
+                let (saved, problem) = match beats_file::read(&path) {
+                    Ok(saved) => (saved, None),
+                    Err(problem) => (None, Some(problem)),
+                };
+                let beats = saved.map_or_else(Arc::default, |saved| steady_beats_for_track(saved, &track));
+                [self.bpm_text, self.first_text] = saved.map(|saved| fields(&saved)).unwrap_or_default();
+                self.grid = saved;
+                self.broken_file = problem.is_some();
+                self.beats_error = problem;
+                self.beats_message = saved.map(|saved| doubts(&saved)).filter(|text| !text.is_empty());
                 self.install_track(name, Some(path), track, Some(decoding), beats);
-                // A file with a mistake in it was written by the owner, so it stays until they press "Find beats".
-                if bf.is_none() && self.beats_error.is_none() {
+                if saved.is_none() {
                     self.find_beats();
                 }
             }
@@ -692,28 +700,33 @@ impl TestWindowApp {
             return;
         };
         self.beat_search = Some(Search::start(loaded.track.another(), model_file(), &self.bpm_text, &self.first_text));
-        self.beats_error = None;
-        self.beats_message = Some("Finding the beats, this can take half a minute...".into());
+        self.beats_message = Some("Finding the beats...".into());
     }
 
     fn poll_beat_search(&mut self) {
-        let Some(answer) = self.beat_search.as_ref().and_then(|s| s.poll(&self.bpm_text, &self.first_text)) else {
+        let Some(answer) = self.beat_search.as_mut().and_then(|s| s.poll(&self.bpm_text, &self.first_text)) else {
             return;
         };
-        self.beat_search = None;
-        match answer {
-            Answer::Keep(text) => self.beats_message = Some(text),
-            Answer::Use(found, text) => {
-                self.show_beats(found);
-                self.use_beats(found, &write_found(&found));
-                self.beats_message = Some(format!("{text} {}", self.beats_message.take().unwrap_or_default()));
-            }
+        if !matches!(answer, Answer::Early(..)) {
+            self.beat_search = None;
         }
-    }
-
-    fn show_beats(&mut self, beats: BeatsFile) {
-        self.bpm_text = beats.bpm.to_string();
-        self.first_text = beats.first.to_string();
+        let text = match answer {
+            Answer::Keep(text) => text,
+            Answer::Early(found, text) => {
+                self.use_beats(found);
+                text
+            }
+            Answer::Use(found, text) => {
+                self.use_beats(found);
+                if self.broken_file {
+                    format!("{text} To replace the file that has a mistake, press \"Save beats\".")
+                } else {
+                    self.save_file(&write_found(&found));
+                    text
+                }
+            }
+        };
+        self.beats_message = Some(text);
     }
 
     fn knows_bar(&self) -> bool {
@@ -725,6 +738,8 @@ impl TestWindowApp {
         let mut change: Option<fn(BeatsFile) -> Option<BeatsFile>> = None;
         ui.horizontal(|ui| {
             if ui.button("Find beats").clicked() {
+                self.beats_error = None;
+                self.broken_file = false;
                 self.find_beats();
             }
             ui.label("Grid");
@@ -748,7 +763,7 @@ impl TestWindowApp {
         });
         // Without good numbers in the text fields, the usual message says what to type.
         match parse_beats_inputs(&self.bpm_text, &self.first_text) {
-            Ok(beats) => change?(BeatsFile { bar: self.knows_bar(), ..beats }),
+            Ok(typed) => change?(BeatsFile { bpm: typed.bpm, first: typed.first, ..self.grid.unwrap_or(typed) }),
             Err(err) => {
                 change?;
                 self.beats_error = Some(err);
@@ -757,44 +772,41 @@ impl TestWindowApp {
         }
     }
 
-    fn save_typed_beats(&mut self, bar: bool) {
+    /// Uses and saves the beats that the owner chose. They count more than what a search may still find.
+    fn save_beats(&mut self, beats: BeatsFile) {
         if self.track.is_none() {
             self.beats_error = Some("Load a track first.".into());
             return;
         }
-        let bf = match parse_beats_inputs(&self.bpm_text, &self.first_text) {
-            Ok(bf) => BeatsFile { bar, ..bf },
-            Err(err) => {
-                self.beats_error = Some(err);
-                return;
-            }
-        };
-        // What the owner typed counts more than what a search may still find.
         self.beat_search = None;
-        self.use_beats(bf, &beats_file::write(&bf));
+        self.beats_error = None;
+        self.broken_file = false;
+        self.use_beats(beats);
+        self.save_file(&beats_file::write(&beats));
+        self.beats_message =
+            self.beats_error.is_none().then(|| format!("Beats saved. {}", doubts(&beats)).trim_end().into());
     }
 
-    /// Saves `text` next to the track, and gives the beats to the deck at once, also while it plays (rule 23a).
-    fn use_beats(&mut self, bf: BeatsFile, text: &str) {
+    /// Writes the file next to the track, if the track comes from the disk. Without it, the beats still count for now.
+    fn save_file(&mut self, text: &str) {
+        if let Some(path) = self.track.as_ref().and_then(|loaded| loaded.path.as_ref())
+            && let Err(problem) = beats_file::save(path, text)
+        {
+            self.beats_error = Some(problem);
+        }
+    }
+
+    /// Shows the beats, and gives them to the deck at once, also while it plays (rule 23a).
+    fn use_beats(&mut self, beats: BeatsFile) {
         let Some(loaded) = self.track.as_mut() else {
             return;
         };
-        self.beats_error = None;
-        self.grid = Some(bf);
-
-        // Save the text file next to the track when loaded from disk. If that fails, the beats still count for now.
-        if let Some(track_path) = &loaded.path {
-            let beats_path = beats_file::path_for(track_path);
-            if let Err(err) = std::fs::write(&beats_path, text) {
-                self.beats_error = Some(format!("Could not save {}: {err}", beats_path.display()));
-            }
-        }
-
+        [self.bpm_text, self.first_text] = fields(&beats);
+        self.grid = Some(beats);
         // Kept here too, for the drawing, and for a new deck after an error of the sound card.
-        loaded.beats = steady_beats_for_track(bf, &loaded.track);
+        loaded.beats = steady_beats_for_track(beats, &loaded.track);
         let press = Press::Beats(Arc::clone(&loaded.beats));
         self.controller.borrow_mut().send_press(press, clock::now_nanos());
-        self.beats_message = Some("Beats saved.".into());
     }
 
     fn diag_info(&self, report: &Report) -> DiagInfo {
@@ -1858,7 +1870,7 @@ impl eframe::App for TestWindowApp {
                     apply_beats = true;
                 }
 
-                ui.label(egui::RichText::new("First beat (s)").size(14.0).color(Color32::from_rgb(215, 220, 228)));
+                ui.label(egui::RichText::new("First beat (seconds)").size(14.0).color(Color32::from_rgb(215, 220, 228)));
                 let first_resp = ui.add(egui::TextEdit::singleline(&mut self.first_text).desired_width(88.0));
                 if first_resp.has_focus() {
                     editing_any = true;
@@ -1881,21 +1893,23 @@ impl eframe::App for TestWindowApp {
                 }
             });
 
-            if let Some(corrected) = self.beat_buttons(ui) {
-                self.show_beats(corrected);
-                bar = corrected.bar;
-                apply_beats = true;
-            }
+            let corrected = self.beat_buttons(ui);
 
             self.controller.borrow_mut().set_editing_text(editing_any);
 
-            if apply_beats {
-                self.save_typed_beats(bar);
+            if let Some(corrected) = corrected {
+                self.save_beats(corrected);
+            } else if apply_beats {
+                match parse_beats_inputs(&self.bpm_text, &self.first_text) {
+                    Ok(typed) => self.save_beats(BeatsFile { bar, ..typed }),
+                    Err(problem) => self.beats_error = Some(problem),
+                }
             }
 
             if let Some(err) = &self.beats_error {
                 ui.label(egui::RichText::new(err).size(13.0).color(Color32::from_rgb(255, 105, 105)));
-            } else if let Some(msg) = &self.beats_message {
+            }
+            if let Some(msg) = &self.beats_message {
                 ui.label(egui::RichText::new(msg).size(13.0).color(Color32::from_rgb(185, 195, 208)));
             }
 
@@ -2331,21 +2345,6 @@ fn draw_overview_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, repor
         [Pos2::new(pos_x, rect.top()), Pos2::new(pos_x, rect.bottom())],
         Stroke::new(2.0, Color32::from_rgb(242, 246, 250)),
     );
-}
-
-fn load_sidecar_beats(track_path: &Path, track: &Track) -> (Arc<Beats>, Option<BeatsFile>, Option<String>) {
-    let beats_path = beats_file::path_for(track_path);
-    let text = match std::fs::read_to_string(&beats_path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Arc::new(Beats::default()), None, None),
-        Err(err) => {
-            return (Arc::new(Beats::default()), None, Some(format!("Could not read {}: {err}", beats_path.display())));
-        }
-    };
-    match beats_file::parse(&text) {
-        Ok(bf) => (steady_beats_for_track(bf, track), Some(bf), None),
-        Err(err) => (Arc::new(Beats::default()), None, Some(format!("In {}: {err}", beats_path.display()))),
-    }
 }
 
 fn request_png_screenshot(ctx: &egui::Context, path: PathBuf) -> mpsc::Receiver<Result<Nanos, String>> {

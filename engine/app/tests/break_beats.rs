@@ -120,7 +120,8 @@ fn the_file_of_a_doubtful_grid_says_so() {
         made.track.read(0, &mut frames);
         frames
     });
-    let search = Search::start(Track::from_frames(RATE, &[one, two].concat()), "", "");
+    let no_model = std::path::PathBuf::from("no such file");
+    let mut search = Search::start(Track::from_frames(RATE, &[one, two].concat()), no_model, "", "");
     let start = Instant::now();
     let answer = loop {
         if let Some(answer) = search.poll("", "") {

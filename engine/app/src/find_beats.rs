@@ -25,21 +25,33 @@ pub fn model_file() -> PathBuf {
 }
 
 /// What the model said, or why there is no answer from it.
-type Listened = Result<Heard, String>;
+pub type Listened = Result<Heard, String>;
+
+/// What the thread of a search sends back.
+#[derive(Debug)]
+enum Step {
+    /// The beats, while the model still listens for the first one of the bar.
+    Early(Found),
+    /// The last answer, and why the model could not help.
+    Last(Option<Found>, Option<String>),
+}
 
 /// The search for the beats of one track. Dropping it stops the search, or throws its answer away.
 #[derive(Debug)]
 pub struct Search {
-    answer: mpsc::Receiver<(Option<Found>, Option<String>)>,
+    answer: mpsc::Receiver<Step>,
     stop: Arc<AtomicBool>,
-    /// What was in the text fields at the start. When the owner changes them meanwhile, their text stays.
-    before: [String; 2],
+    /// What we expect in the text fields. When the owner changes them meanwhile, their text stays.
+    fields: [String; 2],
+    early: Option<Found>,
 }
 
 /// What the window does with an answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
-    /// Use these beats, and show the text.
+    /// Use these beats already, and show the text, but don't save them: another answer comes.
+    Early(BeatsFile, String),
+    /// Use these beats, save them, and show the text.
     Use(BeatsFile, String),
     /// Leave the text fields alone, and show the text.
     Keep(String),
@@ -47,9 +59,23 @@ pub enum Answer {
 
 impl Search {
     /// Starts looking. The track may still be decoding: the search waits for its end, because the tempo must be right
-    /// over the whole track. Without the file of the model it still finds the beats, only not the first one of the bar.
+    /// over the whole track. The beats come after a second. The first one of the bar takes longer, and needs the file
+    /// of the model.
     pub fn start(track: Arc<Track>, model: PathBuf, bpm_text: &str, first_text: &str) -> Search {
-        let (send, answer) = mpsc::sync_channel(1);
+        let listener = if model.exists() {
+            Ok(move |track: &Track, stop: &AtomicBool| listen(track, &model, stop))
+        } else {
+            Err(format!("To find the first beat of the bar, put {MODEL} next to the program."))
+        };
+        Search::with(track, listener, bpm_text, first_text)
+    }
+
+    /// The same with any listener, or with the reason why there is none. A listener gives `None` when it was stopped.
+    pub fn with<L>(track: Arc<Track>, listener: Result<L, String>, bpm_text: &str, first_text: &str) -> Search
+    where
+        L: FnOnce(&Track, &AtomicBool) -> Option<Listened> + Send + 'static,
+    {
+        let (send, answer) = mpsc::sync_channel(2);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let work = move || {
@@ -59,50 +85,103 @@ impl Search {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            let Some(listened) = listen(&track, &model, &stopped) else { return };
-            let found = beat_finder::find_with(&track, listened.as_ref().ok());
-            let _ = send.send((found, listened.err()));
+            let alone = beat_finder::find(&track);
+            let last = match listener {
+                Err(why) => Step::Last(alone, Some(why)),
+                Ok(listen) => {
+                    if let Some(found) = alone {
+                        let _ = send.send(Step::Early(found));
+                    }
+                    match listen(&track, &stopped) {
+                        None => return,
+                        Some(Err(why)) => Step::Last(alone, Some(why)),
+                        Some(Ok(heard)) => {
+                            // When only the model doubts that there is a steady tempo, the lines stay, with a doubt.
+                            let doubtful = alone.map(|found| Found { sure: 0.0, ..found });
+                            Step::Last(beat_finder::find_with(&track, Some(&heard)).or(doubtful), None)
+                        }
+                    }
+                }
+            };
+            let _ = send.send(last);
         };
         // If the thread can't start, the channel is closed, and `poll` says that nothing was found.
         let _ = std::thread::Builder::new().name("deck-find-beats".into()).spawn(work);
-        Search { answer, stop, before: [bpm_text.into(), first_text.into()] }
+        Search { answer, stop, fields: [bpm_text.into(), first_text.into()], early: None }
     }
 
-    /// The answer, once. `None` while the search goes on.
-    pub fn poll(&self, bpm_text: &str, first_text: &str) -> Option<Answer> {
+    /// The next answer. `None` while the search goes on. After [`Answer::Use`] and [`Answer::Keep`], it is over.
+    pub fn poll(&mut self, bpm_text: &str, first_text: &str) -> Option<Answer> {
+        let typed = self.fields != [bpm_text, first_text];
         let (found, problem) = match self.answer.try_recv() {
-            Ok(found) => found,
+            Ok(Step::Early(found)) => {
+                if typed {
+                    return None;
+                }
+                let beats = rounded(found);
+                self.fields = fields(&beats);
+                self.early = Some(found);
+                let text = format!("Found {:.2} BPM. Still listening for the first beat of the bar...", beats.bpm);
+                return Some(Answer::Early(beats, text));
+            }
+            Ok(Step::Last(found, problem)) => (found, problem),
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => (None, None),
+            Err(mpsc::TryRecvError::Disconnected) => (self.early, None),
         };
         let Some(found) = found else {
-            return Some(Answer::Keep("No steady tempo found, type it in.".into()));
+            return Some(Answer::Keep(format!("No steady tempo found. {BY_HAND}")));
         };
         let beats = rounded(found);
         let text = format!("Found {:.2} BPM", beats.bpm);
-        if self.before != [bpm_text, first_text] {
+        if typed {
             return Some(Answer::Keep(format!("{text}, but kept what you typed.")));
         }
-        let doubt = if found.sure < SURE { " Not sure: check that the lines are on the kicks." } else { "" };
+        let moved = self.early.is_some_and(|early| !same_lines(&early, &found));
+        let moved = if moved { "After listening to the whole track, the lines moved to a better place." } else { "" };
         let bar = problem.unwrap_or_else(|| about_bar(found.bar));
-        Some(Answer::Use(beats, format!("{text}.{doubt} {bar}").trim_end().into()))
+        let parts = [format!("{text}."), moved.into(), doubts(&beats), bar];
+        let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        Some(Answer::Use(beats, parts.join(" ")))
     }
+}
+
+/// What to do when the deck finds nothing.
+pub const BY_HAND: &str = "You can do it by hand: type the BPM (beats per minute) and, next to \"First beat\", the \
+                           time of one beat in seconds. Then press \"Save beats\".";
+
+/// The text fields for these beats: the tempo, and the time of the first beat.
+pub fn fields(beats: &BeatsFile) -> [String; 2] {
+    [beats.bpm.to_string(), beats.first.to_string()]
+}
+
+/// Whether two answers for one track put the lines in the same places, for the eye.
+fn same_lines(a: &Found, b: &Found) -> bool {
+    let gap = 60.0 / a.bpm;
+    let off = (a.first - b.first).rem_euclid(gap);
+    (a.bpm / b.bpm - 1.0).abs() < 1e-4 && off.min(gap - off) < 0.005
+}
+
+/// What the owner should check. Empty when there is no doubt.
+pub fn doubts(beats: &BeatsFile) -> String {
+    let what = match (beats.doubt_beats, beats.doubt_bar) {
+        (false, false) => return String::new(),
+        (true, false) => "the lines are on the drum hits",
+        (false, true) => "the strong lines are on the first beat of each bar",
+        (true, true) => "the lines are on the drum hits, and the strong ones on the first beat of each bar",
+    };
+    format!("Not sure: check that {what}. If they are, press \"Save beats\".")
 }
 
 /// Lets the model listen to the track. `None` when the search was stopped on the way.
 fn listen(track: &Track, file: &Path, stop: &AtomicBool) -> Option<Listened> {
-    if !file.exists() {
-        return Some(Err(format!("To find the first beat of the bar, put {MODEL} next to the program.")));
-    }
     let heard = Model::open(file).and_then(|model| model.listen(track, stop));
     heard.map_err(|err| format!("{MODEL} can't be used, so the first beat of the bar isn't known: {err}")).transpose()
 }
 
-/// What the owner should know about the strong lines.
+/// Why there are no strong lines.
 fn about_bar(bar: Bar) -> String {
     match bar {
-        Bar::Sure => String::new(),
-        Bar::Unsure => "Not sure about the first beat of the bar: listen, and move the strong lines if needed.".into(),
+        Bar::Sure | Bar::Unsure => String::new(),
         Bar::Unknown => "The first beat of the bar was not found.".into(),
         Bar::Other(beats) => format!("The bars seem to have {beats} beats. Only bars of 4 get strong lines."),
     }
@@ -121,6 +200,8 @@ fn rounded(found: Found) -> BeatsFile {
         bpm: round(found.bpm),
         first: round(found.first).max(0.0),
         bar: matches!(found.bar, Bar::Sure | Bar::Unsure),
+        doubt_beats: found.sure < SURE,
+        doubt_bar: found.bar == Bar::Unsure,
     }
 }
 
@@ -129,22 +210,28 @@ pub fn write_found(beats: &BeatsFile) -> String {
     format!("# Found by the deck.\n{}", beats_file::write(beats))
 }
 
-/// The same grid, a little later or earlier. The first beat is never before the start of the track.
-pub fn moved(beats: BeatsFile, seconds: f64) -> BeatsFile {
+fn shifted(beats: BeatsFile, seconds: f64) -> BeatsFile {
     let first = beats.first + seconds;
     // A whole bar later, the strong lines stay where they are.
     let first = if first < 0.0 { first + if beats.bar { BAR } else { 1.0 } * 60.0 / beats.bpm } else { first };
     BeatsFile { first: (first * 1e6).round() / 1e6, ..beats }
 }
 
+/// The same grid, a little later or earlier. The first beat is never before the start of the track. Whoever moves the
+/// lines has looked at them, so there is no doubt about them any more.
+pub fn moved(beats: BeatsFile, seconds: f64) -> BeatsFile {
+    BeatsFile { doubt_beats: false, ..shifted(beats, seconds) }
+}
+
 /// The same grid, where the next beat is the first one of the bar. When nobody knew where the bars start, the first
 /// beat of the grid becomes the first one of a bar.
 pub fn next_bar_start(beats: BeatsFile) -> BeatsFile {
-    if beats.bar { moved(beats, 60.0 / beats.bpm) } else { BeatsFile { bar: true, ..beats } }
+    let beats = if beats.bar { shifted(beats, 60.0 / beats.bpm) } else { beats };
+    BeatsFile { bar: true, doubt_bar: false, ..beats }
 }
 
 /// The same first beat, with `times` as many beats. `None` when no deck could use that tempo.
 pub fn times_tempo(beats: BeatsFile, times: f64) -> Option<BeatsFile> {
     let bpm = beats.bpm * times;
-    (1.0..=1000.0).contains(&bpm).then_some(BeatsFile { bpm, ..beats })
+    (1.0..=1000.0).contains(&bpm).then_some(BeatsFile { bpm, doubt_beats: false, ..beats })
 }
