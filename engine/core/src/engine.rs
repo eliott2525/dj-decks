@@ -1,16 +1,16 @@
 use crate::edge::Edge;
 use crate::falls::{Curve, Fall, FallCtx, Falls, Loudness};
-use crate::history::{ExitShift, HistoryRing};
+use crate::history::{ExitShift, HeardFrame, HistoryRing};
 use crate::key_lock::{GrainSession, StretchPool, StretchSlot, first_mat_for_straight};
 use crate::laps::Laps;
 use crate::loops::{
     BLEND_CHUNK, Fade, Mark, PendingExit, SAME, blend_frames, jump_blend_len, max_blend_frames, min_loop_frames,
     short_blend_frames, whole_beat_length, wrap_paused_pos,
 };
-use crate::path::{Bends, Path};
+use crate::path::Path;
 use crate::place::{Line, Playhead, fall_before_underrun_speed, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
-use crate::scratch::{HandMode, new_own};
+use crate::scratch::{HandMode, OwnSpeed};
 use crate::sinc::{SincScratch, SincTable};
 use crate::sizes::SizedLoop;
 use crate::slip::Slip;
@@ -150,9 +150,9 @@ pub struct Engine {
     /// The edge of the wheel (rule 84).
     edge: Edge,
     pub(crate) hand_mode: Option<HandMode>,
-    /// Touches and releases whose 10 ms aren't over yet: steps of the deck's own speed (rule 59). They count only in
+    /// Touches and releases that aren't over yet: changes of the deck's own speed (rule 59). They count only in
     /// `hand_mode`.
-    pub(crate) own: Bends,
+    pub(crate) own: OwnSpeed,
     pub(crate) slip: Slip,
 }
 
@@ -229,7 +229,7 @@ impl Engine {
             path: Path::new(rate),
             edge: Edge::new(rate),
             hand_mode: None,
-            own: new_own(touch_frames),
+            own: OwnSpeed::new(touch_frames),
             slip: Slip::new(rate, touch_frames),
         }
     }
@@ -698,7 +698,12 @@ impl Engine {
                             // crossing, never earlier than `head.voice_since`. An Exit that waits doesn't count here: the
                             // lap that plays is the one that ends.
                             let len_f = len as f64;
-                            if self.frame == 0 || self.history.recorded(self.frame - 1).pos < len_f {
+                            let last = self.history.recorded(self.frame.saturating_sub(1));
+                            // An earlier lap of the same loop can have passed the end too, before anybody knew it.
+                            let not_yet = |heard: HeardFrame| {
+                                heard.pos < len_f || (heard.loop_id == last.loop_id && heard.lap != last.lap)
+                            };
+                            if self.frame == 0 || not_yet(last) {
                                 self.frame
                             } else {
                                 let min_f = self
@@ -716,7 +721,7 @@ impl Engine {
                                         break;
                                     }
                                     let mid = lo + (hi - lo) / 2;
-                                    if self.history.recorded(mid).pos < len_f {
+                                    if not_yet(self.history.recorded(mid)) {
                                         lo = mid + 1;
                                     } else {
                                         hi = mid;
@@ -1249,7 +1254,7 @@ impl Engine {
         };
         if let Some(to) = self.ghost_leaves_loop(lp, heard) {
             self.exit_to_ghost(lp, to, snap, file_rate);
-            self.end_if_past(snap);
+            self.end_if_past(snap, true);
             return;
         }
         let b_len = blend_frames(LOOP_SHORT_MS, lp, file_rate, self.rate);
@@ -1338,18 +1343,20 @@ impl Engine {
             self.follow_exit(lp, before, head, jumped, file_rate);
         }
 
-        self.end_if_past(snap);
+        self.end_if_past(snap, jumped);
     }
 
     /// Rules 3 and 29: if turning off the loop (or starting the way back) puts the deck at or past the real end, it pauses at the
-    /// end at once, so a later press at the same frame sees a paused deck there.
-    fn end_if_past(&mut self, snap: TrackSnap) {
+    /// end at once, so a later press at the same frame sees a paused deck there. `jumped` says that the deck came there by a way
+    /// back.
+    fn end_if_past(&mut self, snap: TrackSnap, jumped: bool) {
         if matches!(self.state, State::Playing | State::Previewing)
             && let Some(l) = snap.len
             && self.current_position() >= l as f64
         {
             let was_heard = !matches!(self.playback, Playback::StartWaiting { .. });
-            self.finish_at_end(l, was_heard, Some(self.frame));
+            // Without a jump, the position can have passed the end before this press (rule 13).
+            self.finish_at_end(l, was_heard, jumped.then_some(self.frame));
         }
     }
 

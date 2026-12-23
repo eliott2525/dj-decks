@@ -4,9 +4,9 @@
 use crate::engine::{Engine, Playback, TrackSnap};
 use crate::ghost::Ghost;
 use crate::laps::Laps;
-use crate::path::{Bends, Path};
+use crate::path::Path;
 use crate::place::{NO_LOOP, Playhead};
-use crate::scratch::{HandMode, Moved, new_own};
+use crate::scratch::{HandMode, Moved, OwnSpeed};
 use crate::{Loop, State};
 
 /// How the ghost moves while the deck does something else: a hand is on, or the deck is paused.
@@ -30,9 +30,9 @@ pub(crate) struct Slip {
     pub away: Option<Away>,
     /// The output frame of the first action.
     pub since: u64,
-    /// The path of the hand whose glide the ghost is in, and the steps of the speed.
+    /// The path of the hand whose glide the ghost is in, and what still comes back of the deck's own speed (rule 59).
     pub path: Path,
-    pub own: Bends,
+    pub own: OwnSpeed,
     /// The glide as it was before the reports of this frame, and the number of its touch.
     kept: Option<(HandMode, u64)>,
     /// Until this output frame, the sound of a hand that has left still falls.
@@ -47,7 +47,7 @@ impl Slip {
             away: None,
             since: 0,
             path: Path::new(rate),
-            own: new_own(touch_frames),
+            own: OwnSpeed::new(touch_frames),
             kept: None,
             left_until: 0,
         }
@@ -336,7 +336,7 @@ impl Engine {
     /// Another sound card (rule 93). `straight` is where the ghost was. It waits as long as the deck does in its new start.
     pub(crate) fn set_rate_of_ghost(&mut self, straight: f64) {
         self.slip.path = Path::new(self.rate);
-        self.slip.own = new_own(self.touch_frames);
+        self.slip.own = OwnSpeed::new(self.touch_frames);
         (self.slip.kept, self.slip.left_until, self.slip.since) = (None, 0, self.frame);
         if self.slip.away.is_some() {
             self.slip.away = Some(Away::Runs(self.start_of_ghost(straight)));

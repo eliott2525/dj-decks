@@ -11,26 +11,32 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::todo)
 )]
 
+mod average;
 mod clock;
 mod delay;
+mod disc;
 mod holes;
 mod moments;
 mod shared;
 #[cfg(test)]
 mod tests;
+mod turning;
+
+pub use crate::disc::{PUSH, PUSH_MAX, Weight};
 
 use crate::clock::ClockModel;
 use crate::delay::DelayTracker;
 use crate::holes::Holes;
 use crate::moments::Moments;
 use crate::shared::{BlockEntry, HISTORY_RING_CAP, HistoryRing, LatestData, LatestSlot, WheelSlot};
+use crate::turning::{DiscDriver, Ends, Kind, Push, Size};
 use deck_core::{
-    Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, Loaded, Nudge, Press, Stamped, State, Status, Wheel, frames_in,
+    Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, Loaded, Nudge, Press, Stamped, State, Status, Track, Wheel, frames_in,
 };
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 /// Capacity of the press queue from window to audio thread.
 const PRESS_QUEUE_CAP: usize = 256;
@@ -114,14 +120,12 @@ struct TimedHand {
     gone: f64,
     on: bool,
     when: Nanos,
+    kind: Kind,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct HeldHand {
-    touch: u64,
-    gone: f64,
-    on: bool,
-    when: Nanos,
+    item: TimedHand,
     /// Preserved `(at, render_time_of_at)` while retrying after a deck refused the report. Cleared on `set_rate`.
     stamped: Option<(u64, Nanos)>,
 }
@@ -200,6 +204,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         pending: VecDeque::new(),
         pending_hands: VecDeque::new(),
         pending_nudge: None,
+        loaded: None,
         latest_slot: Arc::clone(&latest_slot),
         history_ring: Arc::clone(&history_ring),
         wheel_slot: Arc::clone(&wheel_slot),
@@ -240,6 +245,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         last_hand_touch: 0,
         last_hand_on: false,
         moments: Moments::new(),
+        disc: DiscDriver::new(rate),
         holes: Holes::new(rate),
         late_blocks: 0,
         last_block_late: false,
@@ -289,6 +295,8 @@ pub struct Player<D> {
     /// Whether `last_hand_touch` is still held on (false after release or track change).
     last_hand_on: bool,
     moments: Moments,
+    /// The disc that goes on turning after a push (rule 70a).
+    disc: DiscDriver,
     holes: Holes,
     late_blocks: u64,
     last_block_late: bool,
@@ -309,6 +317,8 @@ pub struct Remote {
     pending_hands: VecDeque<TimedHand>,
     /// The newest report of the edge that found no room. One is enough, because it holds the total.
     pending_nudge: Option<TimedNudge>,
+    /// The last track that went to the deck, and its rate. It doesn't keep the track in memory.
+    loaded: Option<(Weak<Track>, u32)>,
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
     wheel_slot: Arc<WheelSlot>,
@@ -376,6 +386,7 @@ impl<D: Deck> Player<D> {
         if let Some((seq, wheel)) = self.wheel_slot.load_if_newer(self.last_wheel_seq) {
             self.last_wheel_seq = seq;
             self.deck.set_wheel(wheel);
+            self.disc.set_wheel(wheel);
         }
         self.deck.set_loop_blend(f64::from_bits(self.loop_blend.load(Ordering::Relaxed)));
 
@@ -487,7 +498,7 @@ impl<D: Deck> Player<D> {
             }
             let (one, after) = split(rest, 1);
             rest = after;
-            self.deck.render(one);
+            self.disc.render(&mut self.deck, one);
             status = self.deck.status();
             // Both ends are the new place, so nothing before it is shown from this frame on.
             self.remember(status, status, leaves(at), leaves(at + 1));
@@ -501,7 +512,7 @@ impl<D: Deck> Player<D> {
     }
 
     fn render_piece(&mut self, out: &mut [Frame], before: Status, leaves_start: Nanos, leaves_end: Nanos) -> Status {
-        self.deck.render(out);
+        self.disc.render(&mut self.deck, out);
         let after = self.deck.status();
         self.remember(before, after, leaves_start, leaves_end);
         after
@@ -509,6 +520,8 @@ impl<D: Deck> Player<D> {
 
     fn remember(&self, before: Status, after: Status, leaves_start: Nanos, leaves_end: Nanos) {
         let same_looping = before.looping == after.looping;
+        // Under a hand there are no laps (rule 69), also in the piece in which the hand comes or goes.
+        let no_hand = !before.hand && !after.hand;
         let span = leaves_end.saturating_sub(leaves_start);
         let furthest = before.position + span as f64 * FASTEST / 1e9 + 1.0;
         let straight = same_looping
@@ -525,7 +538,7 @@ impl<D: Deck> Player<D> {
             end_state: after.state,
             end_pos: after.position,
             end_track: after.track,
-            looping: if same_looping { before.looping } else { None },
+            looping: if same_looping && no_hand { before.looping } else { None },
             hand: before.hand && after.hand,
             straight,
         });
@@ -536,6 +549,7 @@ impl<D: Deck> Player<D> {
     pub fn set_rate(&mut self, rate: u32) {
         let status_before = self.deck.status();
         self.rate = rate.max(1);
+        self.disc.set_rate(&mut self.deck, self.rate);
         self.deck.set_rate(self.rate);
         self.moments = Moments::new();
         let status_after = self.deck.status();
@@ -575,6 +589,7 @@ impl<D: Deck> Player<D> {
         self.held.is_none()
             && self.held_hand.is_none()
             && self.active_hand_touch.is_none()
+            && !self.disc.is_busy()
             && !deck_hand
             && self.waiting_until_frame.is_none_or(|until| until < cur)
             && self.waiting_until_time.is_none_or(|until| when >= until)
@@ -631,8 +646,9 @@ impl<D: Deck> Player<D> {
             } else {
                 None
             };
+
             let next_hand = if let Some(held) = &self.held_hand {
-                (held.stamped.is_some() || !hold_presses).then_some((held.stamped.is_some(), held.when))
+                (held.stamped.is_some() || !hold_presses).then_some((held.stamped.is_some(), held.item.when))
             } else if !hold_presses {
                 self.hand_rx.peek().ok().map(|item| (false, item.when))
             } else {
@@ -684,90 +700,61 @@ impl<D: Deck> Player<D> {
     }
 
     fn deliver_one_press(&mut self, now: Nanos, cur: u64, deck_hand: bool) -> bool {
-        if let Some(held) = self.held.take() {
-            let (at, heard, render_time) = match held.stamped {
-                Some(triple) => triple,
-                None => self.stamp_when(held.when, now, cur, deck_hand),
-            };
-            return match self.deck.press(Stamped { press: held.press, at, heard }) {
-                Ok(()) => {
-                    self.record_accepted(at, cur, render_time);
-                    true
-                }
-                Err(stamped) => {
-                    self.held = Some(HeldPress {
-                        press: stamped.press,
-                        when: held.when,
-                        stamped: Some((at, heard, render_time)),
-                    });
-                    false
-                }
-            };
-        }
-
-        let Ok(item) = self.press_rx.pop() else {
-            return false;
+        let (press, when, stamped) = match self.held.take() {
+            Some(held) => (held.press, held.when, held.stamped),
+            None => match self.press_rx.pop() {
+                Ok(item) => (item.press, item.when, None),
+                Err(_) => return false,
+            },
         };
-        let (at, heard, render_time) = self.stamp_when(item.when, now, cur, deck_hand);
-        match self.deck.press(Stamped { press: item.press, at, heard }) {
+        let (at, heard, render_time) = stamped.unwrap_or_else(|| self.stamp_when(when, now, cur, deck_hand));
+        let ends = Ends::of(&press);
+        let takes_effect = self.disc.press_at(ends, at, cur);
+        match self.deck.press(Stamped { press, at: takes_effect, heard }) {
             Ok(()) => {
+                self.disc.pressed(ends, takes_effect, cur);
                 self.record_accepted(at, cur, render_time);
+                self.moments.add(takes_effect.max(cur));
                 true
             }
-            Err(stamped) => {
-                self.held =
-                    Some(HeldPress { press: stamped.press, when: item.when, stamped: Some((at, heard, render_time)) });
+            Err(refused) => {
+                self.held = Some(HeldPress { press: refused.press, when, stamped: Some((at, heard, render_time)) });
                 false
             }
         }
     }
 
     fn deliver_one_hand(&mut self, now: Nanos, cur: u64, deck_hand: bool) -> bool {
-        if let Some(held) = self.held_hand.take() {
-            if self.is_ignored_hand(held.touch, held.gone) {
-                return true;
-            }
-            let (at, render_time) = match held.stamped {
-                Some(pair) => pair,
-                None => self.stamp_report_when(held.when, now, cur, deck_hand, self.last_hand_at),
-            };
-            let hand = Hand { touch: held.touch, at, gone: held.gone, on: held.on };
-            return match self.deck.hand(hand) {
-                Ok(()) => {
-                    self.record_hand_accepted(held.touch, held.on, at, cur, render_time);
-                    true
-                }
-                Err(_) => {
-                    self.held_hand = Some(HeldHand { stamped: Some((at, render_time)), ..held });
-                    false
-                }
-            };
-        }
-
-        let Ok(item) = self.hand_rx.pop() else {
-            return false;
+        let HeldHand { item, stamped } = match self.held_hand.take() {
+            Some(held) => held,
+            None => match self.hand_rx.pop() {
+                Ok(item) => HeldHand { item, stamped: None },
+                Err(_) => return false,
+            },
         };
-        if self.is_ignored_hand(item.touch, item.gone) {
+        let stops = matches!(item.kind, Kind::Stop);
+        let ignored = if stops { !self.disc.is_busy() } else { self.is_ignored_hand(item.touch, item.gone) };
+        if ignored {
             return true;
         }
-        let (at, render_time) = self.stamp_report_when(item.when, now, cur, deck_hand, self.last_hand_at);
+        let (at, render_time) = match stamped {
+            Some(pair) => pair,
+            None => self.stamp_report_when(item.when, now, cur, deck_hand, self.last_hand_at),
+        };
         let hand = Hand { touch: item.touch, at, gone: item.gone, on: item.on };
-        match self.deck.hand(hand) {
-            Ok(()) => {
-                self.record_hand_accepted(item.touch, item.on, at, cur, render_time);
-                true
-            }
-            Err(_) => {
-                self.held_hand = Some(HeldHand {
-                    touch: item.touch,
-                    gone: item.gone,
-                    on: item.on,
-                    when: item.when,
-                    stamped: Some((at, render_time)),
-                });
-                false
-            }
+        let accepted = if self.disc.is_busy() || matches!(item.kind, Kind::Push(_)) {
+            self.disc.wait(hand, item.kind)
+        } else {
+            self.disc.hand(&mut self.deck, hand)
+        };
+        if !accepted {
+            self.held_hand = Some(HeldHand { item, stamped: Some((at, render_time)) });
+        } else if stops {
+            self.last_hand_at = Some(at);
+        } else {
+            self.record_hand_accepted(item.touch, item.on, at, cur, render_time);
         }
+        accepted
     }
 
     fn stamp_when(&mut self, when: Nanos, now: Nanos, cur: u64, deck_hand: bool) -> (u64, u64, Nanos) {
@@ -839,7 +826,6 @@ impl<D: Deck> Player<D> {
         }
         self.last_stamped_at = Some(at);
         let effective = at.max(cur);
-        self.moments.add(effective);
         self.waiting_until_frame = Some(self.waiting_until_frame.map_or(effective, |prev| prev.max(effective)));
         self.waiting_until_time = Some(self.waiting_until_time.map_or(render_time, |prev| prev.max(render_time)));
     }
@@ -886,6 +872,9 @@ impl Remote {
     pub fn press(&mut self, press: Press, when: Nanos) {
         self.free_returns();
         self.flush();
+        if let Press::Load(loaded) = &press {
+            self.loaded = Some((Arc::downgrade(&loaded.track), loaded.track.rate()));
+        }
         let item = TimedPress { press, when };
         if self.pending.is_empty() {
             if let Err(PushError::Full(item)) = self.press_tx.push(item) {
@@ -902,12 +891,42 @@ impl Remote {
     /// touch replace a waiting `on: true` report (because they hold totals), while releases (`on: false`) are never
     /// replaced or lost.
     pub fn hand(&mut self, touch: u64, gone: f64, on: bool, when: Nanos) {
+        self.send_hand(TimedHand { touch, gone, on, when, kind: Kind::Hand });
+    }
+
+    /// The hand lets go at `when`, like [`Remote::hand`] with `on: false`, and the disc goes on turning if the hand was
+    /// fast enough (rule 70a). For a trackpad and a mouse only: a real wheel turns by itself and reports it.
+    ///
+    /// `speed` is the speed of the hand, in normal speeds, below 0 backwards. `last_report` is the time of the last report
+    /// of this touch: the finger left between that and `when`. The disc keeps this `weight` until it stops.
+    ///
+    /// The turning also ends at the start of the track, and at its end if the track was fully decoded at the push.
+    pub fn push(&mut self, touch: u64, gone: f64, speed: f64, last_report: Nanos, weight: Weight, when: Nanos) {
+        let since = when.saturating_sub(last_report) as f64 / 1e9;
+        let kind = if weight == Weight::Off || speed.is_nan() {
+            Kind::Hand
+        } else {
+            let size = self
+                .loaded
+                .as_ref()
+                .map(|(track, rate)| Size { rate: *rate, len: track.upgrade().and_then(|track| track.len()) });
+            Kind::Push(Push { speed, since, weight, size })
+        };
+        self.send_hand(TimedHand { touch, gone, on: false, when, kind });
+    }
+
+    /// Ends the turning after a push, when the window closes or loses its focus. Without a turning disc, nothing happens.
+    pub fn stop_disc(&mut self, when: Nanos) {
+        // A touch of its own that nobody uses, so it never looks like a report without a number.
+        self.send_hand(TimedHand { touch: u64::MAX, gone: 0.0, on: false, when, kind: Kind::Stop });
+    }
+
+    fn send_hand(&mut self, item: TimedHand) {
         self.free_returns();
         self.flush();
-        if gone.is_nan() || touch == 0 {
+        if item.gone.is_nan() || item.touch == 0 {
             return;
         }
-        let item = TimedHand { touch, gone, on, when };
         if self.pending_hands.is_empty() {
             if let Err(PushError::Full(item)) = self.hand_tx.push(item) {
                 self.push_pending_hand(item);

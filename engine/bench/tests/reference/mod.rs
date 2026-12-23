@@ -19,7 +19,7 @@ pub mod tools;
 use deck_core::{Deck, Frame, HEARD_MAX, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Press, ROOM, START_MS, STOP_MS};
 use deck_core::{Stamped, State, Status, frames_in, rise};
 use filter::{edges, read};
-use loops::{Blend, Event, Lap, Laps, Looping, Mark, Path, Planted, SAME, nearest};
+use loops::{Blend, Cancelled, Event, Lap, Laps, Looping, Mark, Path, Planted, SAME, nearest};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use tempo::{How, Leg, Voice, Way};
@@ -119,6 +119,7 @@ pub struct Reference {
     history: Vec<Start>,
     paths: Vec<Path>,
     blends: Vec<Blend>,
+    cancelled: Vec<Cancelled>,
     state: State,
     /// Where the deck stands. Only while it doesn't play.
     position: f64,
@@ -127,7 +128,7 @@ pub struct Reference {
     quantize: bool,
     /// The release of Cue still has something to do (rule 16).
     held: bool,
-    /// The output frame where the end of the track came, and what played, while the deck still stands there (rule 13).
+    /// The output frame where the position reached the end of the track, and what played, while the deck still stands there (rule 13).
     ended: Option<(u64, Going)>,
     /// Play and Cue presses heard before this output frame are ignored (rule 22).
     deaf_until: u64,
@@ -179,6 +180,7 @@ impl Reference {
             history: Vec::with_capacity(HISTORY),
             paths: Vec::with_capacity(HISTORY),
             blends: Vec::with_capacity(HISTORY),
+            cancelled: Vec::with_capacity(HISTORY),
             state: State::Empty,
             position: 0.0,
             going: None,
@@ -431,14 +433,40 @@ impl Reference {
             self.unknown_for(cut - self.frame + 1, How::Unknown);
         }
         self.finish_sound(going.sounding);
-        if let Some(start) = going.sounding.and_then(|i| self.history.get_mut(i)) {
+        let legs = going.path.map(|index| self.paths[index].last_leg);
+        // Rules 24 and 43: a fall before a hole is finished on its own line. A later move doesn't bring its end nearer.
+        let own_line = |start: &Start| start.runs_out.is_some() && start.last_leg != legs;
+        if let Some(start) = going.sounding.and_then(|i| self.history.get_mut(i)).filter(|start| !own_line(start)) {
             start.cut = Some(cut);
         }
         self.going = None;
         self.move_waits = false;
         self.state = State::Paused;
         self.position = len as f64;
-        self.ended = Some((self.frame, going));
+        self.ended = Some((self.end_reached(&going, len as f64), going));
+    }
+
+    /// Rule 13: the output frame where the position reached the end. When the length becomes known only after a hole, that
+    /// was before this one.
+    fn end_reached(&self, going: &Going, len: f64) -> u64 {
+        // A pause in a hole can be past the end, and so is the next start. Then nothing of it was heard before the end.
+        if going.from >= len {
+            return 0;
+        }
+        let Some(path) = going.path.map(|index| self.paths[index]) else { return self.frame };
+        let mut first = self.frame;
+        while first > path.full && self.position_at(*going, first - 1) >= len {
+            first -= 1;
+        }
+        let near = |n: u64| n >= path.full && (self.position_at(*going, n) - len).abs() < HAIR;
+        if first < self.frame
+            && (near(first) || near(first - 1))
+            && !self.exact_copy(&path, u64::MAX)
+            && !self.simple_line(&path)
+        {
+            self.doubt("the end falls exactly on an output frame, and the rates differ");
+        }
+        first
     }
 
     /// Everything that a frame needs before its sound: the presses, then the part of rule 24 that depends on time.
@@ -635,14 +663,6 @@ impl Reference {
             self.note(Event::PressAfterWayBack);
             place = self.straight(&path, heard) - offset as f64;
         }
-        if let Some(path) = going.path.map(|index| &self.paths[index])
-            && let Some((offset, at)) = going.lap.cancelled
-            && (path.full..at).contains(&heard)
-            && offset < self.offset_at(path, heard)
-        {
-            // Rule 29 says so of every later press, but the deck never went back.
-            self.doubt("heard after a jump, and a new loop has cancelled the way back");
-        }
         if self.has(Planted::PauseInNewestLap)
             && let Some(path) = going.path.map(|index| &self.paths[index])
             && heard >= path.full
@@ -660,11 +680,16 @@ impl Reference {
                 place = (self.position_at(going, self.frame) - (self.frame - heard) as f64 * step).max(0.0);
             }
         }
-        if ((place - place.floor()) - 0.5).abs() < HAIR {
-            self.doubt("a pause exactly between two track frames");
-        }
+        self.doubt_between(place);
         // Rule 9: a paused position is a whole frame. It is never past the last one.
         self.len.map_or(place.round(), |len| place.round().min(len.saturating_sub(1) as f64))
+    }
+
+    /// Rule 10 takes the later frame when a place is exactly between two. But the last digit decides whether it is.
+    fn doubt_between(&self, place: f64) {
+        if (place.fract() - 0.5).abs() < HAIR {
+            self.doubt("a pause or another card exactly between two track frames");
+        }
     }
 
     fn take_effect(&mut self, stamped: Stamped) {
@@ -926,7 +951,9 @@ impl Deck for Reference {
         }
         let back = back.filter(|_| !self.has(Planted::CardForgetsWayBack));
         // To the nearest whole frame, and never past the last one.
-        let position = back.unwrap_or(self.position_now()).round();
+        let position = back.unwrap_or(self.position_now());
+        self.doubt_between(position);
+        let position = position.round();
         let position = self.len.map_or(position, |len| position.min(len.saturating_sub(1) as f64));
         // Rule 38: the laps count from 0 again, from a place inside the loop.
         let position = self.folded(position);

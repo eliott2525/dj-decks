@@ -123,7 +123,7 @@ impl Fingers {
                 Movement::Edge
             } else {
                 let touch = drag.next_touch();
-                out.push(FingerReport::Hand(HandSample { touch, gone: 0.0, on: true }, event.when));
+                out.push(FingerReport::Hand(HandSample { touch, gone: 0.0, on: true, push: None }, event.when));
                 Movement::Hand { touch, gone: 0.0 }
             };
         }
@@ -137,7 +137,10 @@ impl Fingers {
             }
             Movement::Hand { touch, gone } => {
                 *gone += way;
-                out.push(FingerReport::Hand(HandSample { touch: *touch, gone: *gone, on: true }, event.when));
+                out.push(FingerReport::Hand(
+                    HandSample { touch: *touch, gone: *gone, on: true, push: None },
+                    event.when,
+                ));
             }
             Movement::None | Movement::Ignored => {}
         }
@@ -172,7 +175,9 @@ impl Fingers {
     fn end(&mut self, when: Nanos) -> Option<FingerReport> {
         self.last_step = None;
         match std::mem::take(&mut self.movement) {
-            Movement::Hand { touch, gone } => Some(FingerReport::Hand(HandSample { touch, gone, on: false }, when)),
+            Movement::Hand { touch, gone } => {
+                Some(FingerReport::Hand(HandSample { touch, gone, on: false, push: None }, when))
+            }
             _ => None,
         }
     }
@@ -203,7 +208,7 @@ mod tests {
         }
 
         fn hand(&self, touch: u64, gone: f64, on: bool) -> FingerReport {
-            FingerReport::Hand(HandSample { touch, gone, on }, self.now)
+            FingerReport::Hand(HandSample { touch, gone, on, push: None }, self.now)
         }
     }
 
@@ -301,7 +306,7 @@ mod tests {
         assert_eq!(pad.send(Step, -10.0, true), [pad.hand(1, turn(20.0), true)]);
         assert_eq!(pad.fingers.tick(pad.now + RUN_NS - 1), None);
         let last = pad.now;
-        let release = HandSample { touch: 1, gone: turn(20.0), on: false };
+        let release = HandSample { touch: 1, gone: turn(20.0), on: false, push: None };
         assert_eq!(pad.fingers.tick(last + 2 * RUN_NS), Some(FingerReport::Hand(release, last + RUN_NS)));
         assert_eq!(pad.fingers.tick(last + 3 * RUN_NS), None);
 

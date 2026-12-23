@@ -167,3 +167,78 @@ fn a_beat_jump_in_the_start_moves_the_starting_point_once() {
         assert_eq!(pause_at(&hand, heard), 2.0 * BEAT, "heard at {heard}, after a hand");
     }
 }
+
+/// A hand that touches at 10,000, moves at `speed`, and lets go at [`LET_GO`] while it moves. The speed of the deck comes back
+/// in two parts then (rule 59), and the second one goes on until 1,776 frames after the release.
+fn moving_hand(speed: f64) -> Vec<(u64, u64, f64, bool)> {
+    (10_000..=LET_GO).step_by(400).map(|at| (at, 1, speed * (at - 10_000) as f64 / 48_000.0, at < LET_GO)).collect()
+}
+
+const LET_GO: u64 = 14_000;
+
+/// The speeds of a hand for which the first part is everything, half of it, or nothing.
+const SPEEDS: [f64; 5] = [0.0, 0.5, 1.0, -0.5, 3.0];
+
+/// Rules 59 and 88: the ghost goes on with both parts of a release, whenever the next hand comes. So it is always where the
+/// deck would be without that hand, and the deck comes back to there.
+#[test]
+fn the_ghost_goes_on_with_both_parts_of_a_release() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    for speed in SPEEDS {
+        let hands = moving_hand(speed);
+        // A new tempo waits for the end of the release (rule 65), in the ghost too.
+        let presses = [(LET_GO + 5, Press::Slip(true)), (LET_GO + 100, Press::Tempo(0.08))];
+        let (_, plain) = play(&track, &presses, &hands, 20_000);
+        // Before the second part, at its first frame, in it, and just before it is over. The last hand comes and goes at one
+        // frame.
+        for (touch, release) in [(10, 3_000), (300, 400), (816, 1_500), (1_300, 1_400), (1_770, 1_900), (1_000, 1_000)]
+        {
+            let label = format!("a hand at {speed}, and another one from {touch} to {release}");
+            let next = [(LET_GO + touch, 2, 0.0, true), (LET_GO + release, 2, 0.02, false)];
+            let hands: Vec<_> = hands.iter().copied().chain(next).collect();
+            let (sound, status) = play(&track, &presses, &hands, 20_000);
+            for n in (LET_GO + touch + 1) as usize..=20_000 {
+                let (place, wanted) = (status[n].ghost.unwrap_or(status[n].position), plain[n].position);
+                assert!((place - wanted).abs() < 1e-6, "{label}: {place} for {wanted} at {n}");
+                assert_eq!(status[n].ghost.is_some(), n as u64 <= LET_GO + release, "{label}: {n}");
+            }
+            assert_eq!(status[20_000].speed, 1.08, "{label}");
+            assert!(biggest_step(&sound) < 0.03, "{label}: {}", biggest_step(&sound));
+        }
+    }
+}
+
+/// Rule 91: in slip, a hand that still moves when it lets go gives nothing over. The deck is at full speed at once, as if no
+/// hand had come.
+#[test]
+fn a_return_from_a_hand_that_moves_has_no_two_parts() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    let presses = [(100, Press::Slip(true)), (LET_GO + 300, Press::Tempo(0.08))];
+    let (_, plain) = play(&track, &presses, &[], 20_000);
+    for speed in SPEEDS {
+        let (sound, status) = play(&track, &presses, &moving_hand(speed), 20_000);
+        for n in LET_GO as usize + 1..=20_000 {
+            assert!((status[n].position - plain[n].position).abs() < 1e-6, "{speed} at {n}: {}", status[n].position);
+            assert_eq!((status[n].speed, status[n].hand), (plain[n].speed, false), "{speed} at {n}");
+        }
+        assert!(biggest_step(&sound) < 0.03, "{speed}: {}", biggest_step(&sound));
+    }
+}
+
+/// Rules 59 and 78: a beat jump in either part of a release moves the deck by the beats, and the release goes on.
+#[test]
+fn a_beat_jump_in_both_parts_of_a_release_counts_at_once() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    for speed in SPEEDS {
+        let hands = moving_hand(speed);
+        let (_, plain) = play(&track, &[], &hands, 20_000);
+        for at in [50, 700, 816, 1_300, 1_775] {
+            let (_, jumped) = play(&track, &[(LET_GO + at, Press::Jump(2.0))], &hands, 20_000);
+            for n in (LET_GO + at + 1) as usize..=20_000 {
+                let gone = jumped[n].position - plain[n].position;
+                assert!((gone - 2.0 * BEAT).abs() < 1e-6, "{speed}, jump at {at}: {gone} at {n}");
+                assert!((jumped[n].speed - plain[n].speed).abs() < 1e-9, "{speed}, jump at {at}: speed at {n}");
+            }
+        }
+    }
+}

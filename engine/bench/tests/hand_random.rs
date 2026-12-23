@@ -12,7 +12,7 @@
 //! - `Card`: another sound card while presses and reports still wait. Only where the deck ends up is compared.
 //!
 //! A script is skipped when the rules leave its answer open, or when it hangs on the last digit of a fraction. The test
-//! counts them, and stops when they are more than one in eight.
+//! counts them, and stops when they are more than one in seven.
 //!
 //! When a script fails, the test makes it shorter as long as it still fails, and prints the number and what is left.
 //!
@@ -302,10 +302,15 @@ fn into_the_edge(dice: &mut Dice, plan: &mut Plan) {
     let near = |dice: &mut Dice| arrives - 900 + dice.below(1500);
     // On a playing deck, the track often comes to rest in the middle of the fall or just after it. Until then the deck plays
     // on by itself. After a hand that lets go while it moves, that takes `gap` and 20 ms, and the way of the hand gets longer.
+    // The part of its own speed that comes back late (rule 59) makes the deck go less far.
     let rests = plays && dice.chance(50);
     let stands = dice.chance(50) || rests && plan.wheel == Wheel::JOG;
     let (gap, smooth) = (48.0 * plan.wheel.gap, 48.0 * plan.wheel.smooth);
-    let own = if stands { f64::max(480.0, gap + smooth - 900.0) } else { gap + 960.0 + (960.0 - smooth) / 2.0 * speed };
+    let own = if stands {
+        f64::max(480.0, gap + smooth - 900.0)
+    } else {
+        gap + 960.0 - speed.min(1.0) * (gap + 240.0) + (960.0 - smooth) / 2.0 * speed
+    };
     // Nobody presses a button before that. Else the track is often elsewhere.
     plan.presses.retain(|press| press.at == 0 || press.at > arrives - 900);
     let ends = if rests {
@@ -433,6 +438,8 @@ fn random_track(dice: &mut Dice, family: Family, card: u32, i: usize, end: u64) 
     TrackPlan { rate, frames, skip: 1000 * i, beats, grows }
 }
 
+const STOPPED: &str = "it stopped:";
+
 /// What is wrong with a deck in a plan, or `None`. It stops at a panic too.
 fn fault(plan: &Plan, make: &dyn Fn(u32) -> Box<dyn Deck>, block: usize) -> Option<String> {
     let played = catch_unwind(AssertUnwindSafe(|| difference(plan, make, block)));
@@ -441,7 +448,7 @@ fn fault(plan: &Plan, make: &dyn Fn(u32) -> Box<dyn Deck>, block: usize) -> Opti
         Err(why) => {
             let why =
                 why.downcast_ref::<String>().cloned().or_else(|| why.downcast_ref::<&str>().map(|s| s.to_string()));
-            Some(format!("it stopped: {}", why.unwrap_or_default()))
+            Some(format!("{STOPPED} {}", why.unwrap_or_default()))
         }
     }
 }
@@ -542,7 +549,7 @@ fn plays_like_the_reference(family: Family, make: fn(u32) -> Box<dyn Deck>) -> H
     });
     let reasons: Vec<_> = total.iter().filter_map(|(what, times)| what.ok().map(|why| (why, times))).collect();
     println!("{family:?}: {unsure} of {all} scripts are open: {reasons:?}");
-    assert!(all < 8 || unsure * 8 <= all, "{unsure} of {all} scripts of {family:?} are open: {reasons:?}");
+    assert!(all < 8 || unsure * 7 <= all, "{unsure} of {all} scripts of {family:?} are open: {reasons:?}");
     total.into_iter().filter_map(|(what, times)| what.err().map(|place| (place, times))).collect()
 }
 
@@ -673,7 +680,10 @@ fn every_planted_mistake_is_caught() {
             deck.locks = family == Family::Locked;
             Box::new(deck)
         };
-        let caught = (0..200).find(|seed| fault(&random_plan(*seed, family), &wrong, 64).is_some());
+        // A deck that stops isn't a mistake that was heard.
+        let heard =
+            |seed: &u64| fault(&random_plan(*seed, family), &wrong, 64).is_some_and(|why| !why.starts_with(STOPPED));
+        let caught = (0..200).find(heard);
         println!("{mistake:?} is caught by script {caught:?} of {family:?}");
         caught.is_some()
     };

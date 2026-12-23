@@ -6,7 +6,7 @@
 use deck_core::{
     Beats, Deck, Frame, HAND_ROOM, Hand, Loaded, Nudge, Press, SILENCE, Stamped, State, Status, Track, Wheel,
 };
-use deck_live::connect;
+use deck_live::{Weight, connect};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -257,6 +257,28 @@ fn player_fill_never_allocates_or_frees_in_any_scenario() {
             player.fill(&mut out, Some(now + card_delay), || now);
         });
         now += block_dur;
+    }
+
+    // 5c. Pushes, with a disc that turns, more reports than there is room, and a deck that refuses some of them.
+    for touch in 10..14 {
+        remote.hand(touch, 0.0, true, now);
+        remote.push(touch, 0.1, 9.0, now, Weight::Light, now);
+        remote.press(Press::Play, now + 1_000);
+        for i in 0..100 {
+            let _ = remote.report(now);
+            if i == 10 {
+                for k in 0..HAND_ROOM + 200 {
+                    remote.hand(touch + 100, k as f64 * 0.001, k % 2 == 0, now + k as u64);
+                    remote.push(touch + 200 + k as u64, 0.1, -9.0, now, Weight::Heavy, now + k as u64);
+                }
+                remote.press(Press::CueDown, now + 5_000_000);
+                remote.stop_disc(now + 6_000_000);
+            }
+            assert_no_alloc("fill while a disc turns", || {
+                player.fill(&mut out, Some(now + card_delay), || now);
+            });
+            now += block_dur;
+        }
     }
 
     // 6. Program ending: Remote is dropped while Player::fill still runs with queued loads, hands and nudges!
