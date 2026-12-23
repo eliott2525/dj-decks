@@ -1087,7 +1087,8 @@ mod tests {
     fn the_ratio_of_two_rates_is_the_exact_division() {
         let cards = [1, 8_000, 11_025, 22_050, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 1_000_000];
         for card in (0..50_000).map(|n| n * 7 + 1).chain(cards) {
-            for file in [1, 3, 8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+            for file in [1, 3, 8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+            {
                 let slow = ExactPos::from_f64(f64::from(file)).div(ExactPos::from_f64(f64::from(card)));
                 let fast = ExactPos::ratio(file, card);
                 let bits = |x: ExactPos| (x.hi.to_bits(), x.lo.to_bits());

@@ -219,7 +219,7 @@ impl Engine {
             max_heard_frames,
             rise_start: rise(start_frames as usize),
             rise_stop: rise(stop_frames),
-            falls: Falls::new(max_fall_frames),
+            falls: Falls::new(max_fall_frames, rate, touch_frames),
             history: HistoryRing::new(max_heard_frames),
             sinc: SincTable::new(rate),
             read_scratch: SincScratch::new(),
@@ -2464,7 +2464,7 @@ impl Deck for Engine {
         self.max_heard_frames = max_heard_frames;
         self.rise_start = rise(start_frames as usize);
         self.rise_stop = rise(stop_frames);
-        self.falls.reset(max_fall_frames, &mut self.returned);
+        self.falls.reset(max_fall_frames, new_rate, touch_frames, &mut self.returned);
         self.history.reset(max_heard_frames);
         self.sinc.set_rate(new_rate);
         self.edge.set_rate(new_rate);

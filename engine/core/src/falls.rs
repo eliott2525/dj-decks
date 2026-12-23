@@ -1,10 +1,17 @@
+use crate::old_hand::{HandThatLeft, OldHand};
+use crate::path::Path;
 use crate::place::Line;
 use crate::ring::RingQueue;
+use crate::scratch::OwnSpeed;
 use crate::voice::{BlendWeight, Reader, Voice};
 use crate::{Frame, Loaded, SILENCE};
 
 /// Falls calculated block by block. More of them at once are calculated whole, into the ring.
 const FALLS: usize = 8;
+
+/// The sounds of hands that left, calculated block by block. Without a stop, no more of them sound at once: the next hand is
+/// either not heard, or it comes when the first of these is over (rule 72). One more makes the oldest calculate its rest.
+const HANDS: usize = 2;
 
 /// The volume that all sounds of a fall share.
 #[derive(Debug, Clone, Copy)]
@@ -77,7 +84,7 @@ pub(crate) struct Fall {
 }
 
 /// Ring buffer holding future frames of overlapping falls (rule 6).
-struct FallRing {
+pub(crate) struct FallRing {
     frames: Box<[Frame]>,
     head: usize,
     active: usize,
@@ -96,7 +103,7 @@ impl FallRing {
     }
 
     /// Adds `samples`, whose first one sounds `ahead` output frames after the next one.
-    fn add(&mut self, ahead: usize, samples: &[Frame]) {
+    pub fn add(&mut self, ahead: usize, samples: &[Frame]) {
         let cap = self.frames.len();
         if ahead >= cap || samples.is_empty() {
             return;
@@ -122,12 +129,13 @@ impl FallRing {
         self.active = self.active.max(ahead + count);
     }
 
-    /// Everything in here falls along `gone` from the next output frame on.
-    fn stop(&mut self, gone: &[f32]) {
+    /// The frames in `which`, counted from the next output frame, fall along `gone`. The first one of them is `since` frames
+    /// after the stop.
+    pub fn stop(&mut self, which: std::ops::Range<usize>, since: usize, gone: &[f32]) {
         let cap = self.frames.len();
-        for i in 0..self.active {
+        for (k, i) in (which.start..which.end.min(self.active)).enumerate() {
             if let Some(frame) = self.frames.get_mut((self.head + i) % cap) {
-                let gain = gone.get(i).map_or(0.0, |part| 1.0 - part);
+                let gain = gone.get(since.saturating_add(k)).map_or(0.0, |part| 1.0 - part);
                 *frame = frame.map(|side| side * gain);
             }
         }
@@ -175,7 +183,7 @@ pub(crate) struct FallCtx<'a> {
 }
 
 impl FallCtx<'_> {
-    fn release(&mut self, voice: &Voice) {
+    pub fn release(&mut self, voice: &Voice) {
         if let Some(pool) = &mut self.reader.pool {
             voice.slots().for_each(|slot| pool.release(slot));
         }
@@ -186,6 +194,8 @@ impl FallCtx<'_> {
 #[derive(Debug)]
 pub(crate) struct Falls {
     slots: [Option<Fall>; FALLS],
+    /// The sounds of hands that have left, oldest first. They have a path of their own, and sound through `ring`.
+    hands: [OldHand; HANDS],
     /// The track that was on the deck before, as long as one of its falls still sounds.
     leaving: Option<Loaded>,
     /// Falls that were calculated whole: they found no place in `slots`, or a second load came during the fall.
@@ -194,9 +204,10 @@ pub(crate) struct Falls {
 }
 
 impl Falls {
-    pub fn new(stop_frames: usize) -> Falls {
+    pub fn new(stop_frames: usize, rate: u32, touch_frames: u64) -> Falls {
         Falls {
             slots: [None; FALLS],
+            hands: std::array::from_fn(|_| OldHand::new(rate, touch_frames)),
             leaving: None,
             ring: FallRing::new(stop_frames),
             scratch: vec![SILENCE; stop_frames.max(1)].into_boxed_slice(),
@@ -208,8 +219,11 @@ impl Falls {
     }
 
     /// Drops all active falls (rule 26), returns any leaving track, and resizes buffers for a new sample rate.
-    pub fn reset(&mut self, stop_frames: usize, returned: &mut RingQueue<Loaded>) {
+    pub fn reset(&mut self, stop_frames: usize, rate: u32, touch_frames: u64, returned: &mut RingQueue<Loaded>) {
         self.slots = [None; FALLS];
+        for hand in &mut self.hands {
+            *hand = OldHand::new(rate, touch_frames);
+        }
         self.give_back_leaving(returned);
         // Free old buffers before allocating new ones so peak memory does not hold both at once.
         self.ring = FallRing { frames: Box::new([]), head: 0, active: 0 };
@@ -226,25 +240,70 @@ impl Falls {
         }
     }
 
-    /// Adds a sound that was calculated in advance. Its first frame sounds `ahead` output frames after the next one.
-    pub fn add_made(&mut self, ahead: usize, made: &[Frame]) {
-        self.ring.add(ahead, made);
+    /// Before `let_hand_go`.
+    pub fn make_room_for_hand(&mut self, ctx: &mut FallCtx<'_>) {
+        if self.hands.iter().all(OldHand::sounds) {
+            self.finish_hands(1, ctx);
+        }
     }
 
-    /// What was calculated in advance stops too, along the curve `rise_stop` (rule 5).
-    pub fn stop_made(&mut self, rise_stop: &[f32]) {
-        self.ring.stop(rise_stop);
+    /// The sound of a hand that has left goes on here, along `path` and `own` as they are now.
+    pub fn let_hand_go(&mut self, path: &Path, own: &OwnSpeed, left: HandThatLeft) {
+        if let Some(hand) = self.hands.iter_mut().find(|hand| !hand.sounds()) {
+            hand.begin(path, own, left);
+        }
+    }
+
+    /// The sounds of all hands that have left stop at the output frame `now`, along the curve `rise_stop` (rule 5).
+    pub fn stop_hands(&mut self, now: u64, rise_stop: &[f32]) {
+        let len = rise_stop.len();
+        let mut last = None;
+        for hand in self.hands.iter_mut().filter(|hand| hand.sounds()) {
+            hand.ends_by(now.saturating_add(len as u64));
+            last = Some(hand);
+        }
+        match last {
+            // They have to be added up first, and what is calculated already with them. The youngest one does it.
+            Some(hand) => {
+                hand.stop(now, len as u64);
+                self.ring.stop(len..usize::MAX, len, rise_stop);
+            }
+            None => self.ring.stop(0..usize::MAX, 0, rise_stop),
+        }
+    }
+
+    /// Calculates the whole rest of the `count` oldest sounds of hands. What comes into the ring later is added after them, so
+    /// the sum is the same to the last digit.
+    fn finish_hands(&mut self, count: usize, ctx: &mut FallCtx<'_>) {
+        for _ in 0..count {
+            let rest = self.hands.first().map_or(0, |hand| hand.rest(ctx.frame));
+            self.add_hands(1, rest, ctx);
+        }
+    }
+
+    /// Adds the next `n` frames of the `count` oldest hands to the ring.
+    fn add_hands(&mut self, count: usize, n: usize, ctx: &mut FallCtx<'_>) {
+        for hand in self.hands.iter_mut().take(count).filter(|hand| hand.sounds()) {
+            let track = if hand.is_leaving() { self.leaving.as_ref() } else { ctx.track };
+            if let Some(loaded) = track {
+                hand.add_to(&mut self.ring, n, &loaded.track, ctx);
+            }
+        }
+        // The ones that still sound come first again, in their order.
+        self.hands.sort_by_key(|hand| !hand.sounds());
     }
 
     /// The track on the deck makes place for another. It is kept as long as one of its falls sounds: a whole fall at
     /// once would make the block of the load slow. Only one track can leave at a time, so a second load within 10 ms
     /// finishes the first one early.
     pub fn send_away(&mut self, old: Loaded, ctx: &mut FallCtx<'_>, returned: &mut RingQueue<Loaded>) {
+        self.finish_hands(self.hands.iter().filter(|hand| hand.is_leaving()).count(), ctx);
         self.finish_those(ctx, |fall| fall.leaving);
         self.give_back_leaving(returned);
         for fall in self.slots.iter_mut().flatten() {
             fall.leaving = true;
         }
+        self.hands.iter_mut().for_each(OldHand::leave);
         self.leaving = Some(old);
         self.give_back_leaving(returned);
     }
@@ -252,6 +311,7 @@ impl Falls {
     /// Finishes the falls that hold a grain machine early, so that it is free for another sound. Only a way back at the
     /// end of the track can fall for longer than a machine takes to get ready.
     pub fn free_machines(&mut self, ctx: &mut FallCtx<'_>) {
+        self.finish_hands(self.hands.iter().rposition(OldHand::has_machine).map_or(0, |last| last + 1), ctx);
         self.finish_those(ctx, |fall| fall.voice.slots().next().is_some());
     }
 
@@ -265,6 +325,7 @@ impl Falls {
 
     /// Adds every fall to `out`, whose first frame is `ctx.frame`.
     pub fn add_to(&mut self, out: &mut [Frame], ctx: &mut FallCtx<'_>, returned: &mut RingQueue<Loaded>) {
+        self.add_hands(HANDS, out.len(), ctx);
         self.ring.mix_into(out);
         for i in 0..FALLS {
             let Some(fall) = self.slots.get(i).copied().flatten() else {
@@ -292,6 +353,7 @@ impl Falls {
     /// Gives the leaving track back once none of its falls sounds.
     fn give_back_leaving(&mut self, returned: &mut RingQueue<Loaded>) {
         if !self.slots.iter().flatten().any(|fall| fall.leaving)
+            && !self.hands.iter().any(OldHand::is_leaving)
             && let Some(old) = self.leaving.take()
         {
             // Rule 23 guaranteed a free slot when the Load was accepted.
@@ -301,6 +363,7 @@ impl Falls {
 
     /// Calculates the whole rest of a fall now, into the ring.
     fn finish_early(&mut self, fall: Fall, ctx: &mut FallCtx<'_>) {
+        self.finish_hands(HANDS, ctx);
         let rest = usize::try_from(fall.end.saturating_sub(ctx.frame)).unwrap_or(usize::MAX).min(self.scratch.len());
         self.make_fall(fall, rest, ctx);
         if let Some(made) = self.scratch.get(..rest) {
