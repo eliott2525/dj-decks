@@ -233,12 +233,19 @@ fn play(seed: u64, steps: usize) {
                         }
                         // Two different ones never have the same count and device.
                         from_players += rng.below(3) as u64 + 1;
-                        let by = Device(2 + rng.below(3) as u32);
                         let id =
                             if rng.chance(90) { ids[&(1 + rng.below(9) as i16)] } else { AudioId([seed as u8; 16]) };
-                        let one = Correction { id, what: what(&mut rng), count: from_players, by };
-                        all.extend([one, one].iter().take(1 + rng.below(2)));
-                        new.push(one);
+                        // Often, players that didn't know each other use the same count for the same song.
+                        for by in (2..5).filter(|_| rng.chance(60)).map(Device).collect::<Vec<_>>() {
+                            let one = Correction { id, what: what(&mut rng), count: from_players, by };
+                            all.extend([one, one].iter().take(1 + rng.below(2)));
+                            new.push(one);
+                        }
+                    }
+                    for list in [&mut all, &mut new] {
+                        for i in (1..list.len()).rev() {
+                            list.swap(i, rng.below(i + 1));
+                        }
                     }
                     let text = |c: &Correction| format!("{c:?}");
                     let got = master.take(&all).unwrap();
