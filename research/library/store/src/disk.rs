@@ -63,11 +63,14 @@ pub fn write_over(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     flush_folder(path.parent().unwrap_or(Path::new(".")))
 }
 
-/// The first bytes of a file, at most `most`, and its length. `None` when there is no such file, or it can't be read.
-pub fn start_of(path: &Path, most: usize) -> Option<(Vec<u8>, u64)> {
-    let file = File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
+/// The first bytes of a file, at most `most`, and its length. `None` when there is no such file.
+pub fn start_of(path: &Path, most: usize) -> std::io::Result<Option<(Vec<u8>, u64)>> {
+    let file = match File::open(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let length = file.metadata()?.len();
     let mut start = Vec::with_capacity(most);
-    file.take(most as u64).read_to_end(&mut start).ok()?;
-    Some((start, length))
+    file.take(most as u64).read_to_end(&mut start)?;
+    Ok(Some((start, length)))
 }

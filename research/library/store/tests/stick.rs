@@ -224,6 +224,42 @@ fn a_stick_that_cant_be_written_to() {
     }
 }
 
+/// A disk can refuse to read a file for a moment. That file can be the newest good one. A folder with its name plays this:
+/// it can be opened, but not read.
+#[test]
+fn nothing_is_written_when_a_file_cant_be_read() {
+    let stick = Stick::new("unread");
+    let list = versions(4);
+    list[..3].iter().for_each(|library| shelves()[0].publish(&stick.0, library).unwrap());
+    corrections::add(&stick.0, &said(1, 7)).unwrap();
+    let before = stick.files();
+    let away = |path: &Path| PathBuf::from(format!("{}~", path.display()));
+    let (notes, libraries): (Vec<_>, Vec<_>) =
+        before.iter().map(|(path, _)| path).partition(|path| path.to_string_lossy().contains("00000007"));
+    assert_eq!((notes.len(), libraries.len()), (3, 4));
+    for names in [notes, libraries] {
+        for mask in 1..1_usize << names.len() {
+            let hurt: Vec<&PathBuf> = (0..names.len()).filter(|i| mask >> i & 1 == 1).map(|i| names[i]).collect();
+            for path in &hurt {
+                fs::rename(path, away(path)).unwrap();
+                fs::create_dir(path).unwrap();
+            }
+            let done = if names.len() == 3 {
+                [corrections::add(&stick.0, &said(2, 7)), corrections::clear(&stick.0, Device(7), &[said(1, 7)])]
+            } else {
+                [shelves()[0].publish(&stick.0, &list[3]), Err(Problem::Nothing)]
+            };
+            for path in &hurt {
+                fs::remove_dir(path).unwrap();
+                fs::rename(away(path), path).unwrap();
+            }
+            assert!(done.iter().all(|done| done.is_err()), "{hurt:?}: {done:?}");
+            assert!(stick.files() == before, "{hurt:?}: something was written");
+        }
+    }
+    assert_eq!(shelves()[0].read(&stick.0), Ok(Read { library: list[2].clone(), older: false }));
+}
+
 #[test]
 fn a_stick_that_isnt_there() {
     let gone = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no stick");

@@ -66,6 +66,8 @@ struct Found {
     /// At least one that has something in it has a bad seal. Nobody knows its turn.
     unknown: bool,
     note: Note,
+    /// Something is there and the disk doesn't give it to us. It can be good, so nothing may be written over it.
+    unread: Option<std::io::Error>,
 }
 
 enum Note {
@@ -95,11 +97,19 @@ impl Copies {
 
     /// Reads only the start of each file.
     fn look(&self, folder: &Path) -> Found {
-        let mut found = Found { sealed: Vec::new(), any: false, filled: false, unknown: false, note: Note::Missing };
+        let mut found =
+            Found { sealed: Vec::new(), any: false, filled: false, unknown: false, note: Note::Missing, unread: None };
         for place in 0..COPIES {
-            let path = self.file(folder, place);
-            found.any |= path.exists();
-            let Some((start, length)) = start_of(&path, SEAL) else { continue };
+            let (start, length) = match start_of(&self.file(folder, place), SEAL) {
+                Ok(Some(start)) => start,
+                Ok(None) => continue,
+                Err(err) => {
+                    (found.any, found.filled, found.unknown) = (true, true, true);
+                    found.unread = Some(err);
+                    continue;
+                }
+            };
+            found.any = true;
             found.filled |= length > 0;
             match Seal::from_bytes(&start) {
                 Some(seal) => found.sealed.push((place, seal)),
@@ -107,28 +117,34 @@ impl Copies {
             }
         }
         found.sealed.sort_by_key(|(_, seal)| std::cmp::Reverse(seal.turn));
-        let note = self.note(folder);
-        if let Some((start, length)) = start_of(&note, SEAL) {
-            let good = Seal::from_bytes(&start).filter(|seal| seal.length == 0 && length == SEAL as u64);
-            found.note = good.map_or(Note::Damaged, |seal| Note::Turn(seal.turn));
-        } else if note.exists() {
-            found.note = Note::Damaged;
+        match start_of(&self.note(folder), SEAL) {
+            Ok(None) => {}
+            Ok(Some((start, length))) => {
+                let good = Seal::from_bytes(&start).filter(|seal| seal.length == 0 && length == SEAL as u64);
+                found.note = good.map_or(Note::Damaged, |seal| Note::Turn(seal.turn));
+            }
+            Err(err) => {
+                found.note = Note::Damaged;
+                found.unread = Some(err);
+            }
         }
         found
     }
 
     /// The newest one whose content is good too. `fits` says whether the content makes sense.
-    fn newest(&self, folder: &Path, found: &Found, fits: &mut dyn FnMut(&[u8]) -> bool) -> Option<Good> {
+    fn newest(&self, folder: &Path, found: &mut Found, fits: &mut dyn FnMut(&[u8]) -> bool) -> Option<Good> {
         let last = found.last_turn();
         // One write that breaks off can't damage both: the note is only written when the copy is finished.
         let unsure = found.unknown && !matches!(found.note, Note::Turn(_));
+        let unread = &mut found.unread;
         found.sealed.iter().find_map(|&(place, seal)| {
             let path = self.file(folder, place);
+            let mut refused = |err| *unread = Some(err);
             // A wrong length says that it is damaged without reading all of it.
-            if std::fs::metadata(&path).ok()?.len() != seal.length.checked_add(SEAL as u64)? {
+            if std::fs::metadata(&path).map_err(&mut refused).ok()?.len() != seal.length.checked_add(SEAL as u64)? {
                 return None;
             }
-            let file = std::fs::read(path).ok()?;
+            let file = std::fs::read(path).map_err(&mut refused).ok()?;
             let content = file.get(SEAL..)?;
             let good = blake3::hash(content) == seal.sum && fits(content);
             good.then_some(Good { place, turn: seal.turn, older: seal.turn < last || unsure })
@@ -138,8 +154,8 @@ impl Copies {
     /// Finds the newest good one, and gives its content to `fits`. It never writes.
     pub fn read(&self, stick: &Path, fits: &mut dyn FnMut(&[u8]) -> bool) -> Result<Good, Problem> {
         let folder = disk::folder(stick)?.ok_or(Problem::Nothing)?;
-        let found = self.look(&folder);
-        if let Some(good) = self.newest(&folder, &found, fits) {
+        let mut found = self.look(&folder);
+        if let Some(good) = self.newest(&folder, &mut found, fits) {
             return Ok(good);
         }
         // Nothing good. Was there ever a finished one?
@@ -162,13 +178,17 @@ impl Copies {
     pub fn write(&self, stick: &Path, content: &[u8]) -> Result<(), Problem> {
         let folder = make_folder(stick)?;
         let problem = |err| stick_problem("written", err);
-        let found = self.look(&folder);
+        let mut found = self.look(&folder);
+        let newest = self.newest(&folder, &mut found, &mut |_| true);
+        // A disk can refuse to read for a moment. If we took the file for a damaged one, we would write over a good one.
+        if let Some(err) = found.unread {
+            return Err(stick_problem("read", err));
+        }
         if !found.any && !matches!(found.note, Note::Turn(_)) {
             // Turn 0: "nothing was finished yet". So a first version that isn't finished is never taken for a library
             // that was lost.
             write_over(&self.note(&folder), &[&Seal::of(0, &[]).to_bytes()]).map_err(problem)?;
         }
-        let newest = self.newest(&folder, &found, &mut |_| true);
         let keep = newest.as_ref().map(|good| good.place);
         let turn = found.last_turn() + 1;
 

@@ -31,7 +31,7 @@ pub struct Corrections {
 pub fn add(stick: &Path, correction: &Correction) -> Result<(), Problem> {
     let folder = make_folder(stick)?;
     let device = correction.by;
-    let mut now = Now::read(&folder, device)?;
+    let mut now = Now::read(&folder, device)?.complete()?;
     // The same one again, for example because the first try gave an error at the end: once is enough.
     if !now.list.contains(correction) {
         now.list.push(*correction);
@@ -60,7 +60,7 @@ pub fn read(stick: &Path) -> Result<Corrections, Problem> {
 /// Corrections that aren't in `known` stay.
 pub fn clear(stick: &Path, device: Device, known: &[Correction]) -> Result<(), Problem> {
     let Some(folder) = disk::folder(stick)? else { return Ok(()) };
-    let mut now = Now::read(&folder, device)?;
+    let mut now = Now::read(&folder, device)?.complete()?;
     let before = now.list.len();
     now.list.retain(|correction| !known.contains(correction));
     if now.list.len() == before && now.lost == 0 {
@@ -187,18 +187,25 @@ struct Now {
     keep: usize,
     /// At least one of the files is there.
     there: bool,
+    /// The disk didn't give us one of the files. It can be good.
+    unread: Option<Problem>,
 }
 
 impl Now {
     fn read(folder: &Path, device: Device) -> Result<Now, Problem> {
         let mut pieces: [Piece; FILES] = Default::default();
+        let mut unread = None;
         for (piece, path) in pieces.iter_mut().zip(files(folder, device)) {
             match std::fs::read(&path) {
                 Ok(file) => *piece = from_bytes(&file),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => {
                     // Only this file is damaged, or the whole stick is gone. Then its folder can't be read either.
-                    std::fs::read_dir(folder).map_err(|_| stick_problem("read", err))?;
+                    let problem = stick_problem("read", err);
+                    if std::fs::read_dir(folder).is_err() {
+                        return Err(problem);
+                    }
+                    unread = Some(problem);
                     *piece = Piece { there: true, filled: true, ..Piece::default() };
                 }
             }
@@ -228,7 +235,15 @@ impl Now {
             // Without any good start, nobody knows how many there were. Then it is at least one.
             lost = head.map_or(lost + 1, |head| head.lost + head.count.saturating_sub(list.len() as u32));
         }
-        Ok(Now { list, lost, turn: last, keep, there })
+        Ok(Now { list, lost, turn: last, keep, there, unread })
+    }
+
+    /// Before any writing. A disk can refuse to read for a moment, and then we would write over a good file.
+    fn complete(self) -> Result<Now, Problem> {
+        match self.unread {
+            Some(problem) => Err(problem),
+            None => Ok(self),
+        }
     }
 
     fn write(&self, folder: &Path, device: Device) -> Result<(), Problem> {
