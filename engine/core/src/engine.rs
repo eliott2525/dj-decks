@@ -2161,7 +2161,9 @@ impl Engine {
                             if ramp_left > 0 {
                                 run_len = run_len.min(ramp_left);
                             }
-                            let loop_decoded = self.is_loop_decoded(file_rate, speeds, head.line.exact_zero, snap);
+                            // Once the whole track is there, nothing below asks for it.
+                            let loop_decoded = snap.len.is_none()
+                                && self.is_loop_decoded(file_rate, speeds, head.line.exact_zero, snap);
                             if loop_decoded && underrun_fall.is_none() {
                                 run_len = self.step_decoded_edge(head, file_rate, snap, run_len);
                             }
