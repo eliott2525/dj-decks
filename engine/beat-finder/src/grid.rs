@@ -18,6 +18,27 @@ pub struct Starts {
     rise: Vec<f32>,
 }
 
+/// Only how strongly something starts at each moment. That takes half the memory of [`Starts`].
+pub struct Rises(Vec<f32>);
+
+impl Rises {
+    pub fn of(list: &[f32]) -> Rises {
+        Rises(rise(&hold(list, HOLD)))
+    }
+
+    /// The strongest start between two places.
+    pub fn strongest(&self, from: f64, to: f64) -> f32 {
+        // The steepest rise is seen about half a rise before the start.
+        let [from, to] = [from, to].map(|x| ((x - RISE as f64 / 2.0).max(0.0) as usize).min(self.0.len()));
+        self.0[from..to.max(from)].iter().fold(0.0, |a, b| a.max(*b))
+    }
+}
+
+/// How much the loudness grows in the next [`RISE`] steps, at each step.
+fn rise(held: &[f32]) -> Vec<f32> {
+    (0..held.len()).map(|i| (held[(i + RISE).min(held.len() - 1)] - held[i]).max(0.0)).collect()
+}
+
 /// One drum: the time of its start in steps, and how much louder it gets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hit {
@@ -28,20 +49,12 @@ pub struct Hit {
 impl Starts {
     pub fn of(list: &[f32]) -> Starts {
         let held = hold(list, HOLD);
-        let rise = (0..held.len()).map(|i| (held[(i + RISE).min(held.len() - 1)] - held[i]).max(0.0)).collect();
-        Starts { held, rise }
+        Starts { rise: rise(&held), held }
     }
 
     /// How long the track is, in steps.
     pub fn steps(&self) -> usize {
         self.rise.len()
-    }
-
-    /// The strongest start between two places.
-    pub fn strongest(&self, from: f64, to: f64) -> f32 {
-        // The steepest rise is seen about half a rise before the start.
-        let [from, to] = [from, to].map(|x| ((x - RISE as f64 / 2.0).max(0.0) as usize).min(self.rise.len()));
-        self.rise[from..to.max(from)].iter().fold(0.0, |a, b| a.max(*b))
     }
 
     /// The loudness at a place between two steps.
@@ -73,6 +86,20 @@ impl Starts {
         // The step before the line, and the part of the next one: a step that begins with the drum is nearly full.
         let part = if b > a { f64::from((line - a).max(0.0) / (b - a)) } else { 0.0 };
         Some(Hit { at: above as f64 + part, strength })
+    }
+
+    /// All starts of the track that are at least this strong.
+    pub fn all(&self, least: f32) -> Vec<Hit> {
+        const APART: usize = 20;
+        let strongest = |i: usize| {
+            let around = &self.rise[i.saturating_sub(APART)..(i + APART).min(self.rise.len())];
+            around.iter().all(|x| *x <= self.rise[i])
+        };
+        let tops = (0..self.rise.len()).filter(|i| self.rise[*i] >= least && strongest(*i));
+        let mut hits: Vec<Hit> = tops.filter_map(|i| self.near((i + RISE / 2) as f64, 1.0)).collect();
+        // Two steps that are equally strong are one start.
+        hits.dedup_by(|b, a| b.at - a.at < APART as f64);
+        hits
     }
 
     /// The best places for the first beat of a grid with this gap. The kicks aren't always the first of them: a bass
@@ -113,7 +140,7 @@ impl Starts {
 /// The drums of a track.
 pub struct Drums {
     /// Up to 800 Hz: kicks, and the body of snares. The grid is put on these.
-    main: Starts,
+    pub main: Starts,
     /// Above that: snares, claps and hats. They only help to choose between grids.
     high: Starts,
     main_total: f64,
@@ -126,10 +153,6 @@ impl Drums {
             sound.full.iter().zip(&sound.drums).map(|(f, d)| (f * f - d * d).max(0.0).sqrt()).collect();
         let (main, high) = (Starts::of(&sound.drums), Starts::of(&high));
         Drums { main_total: main.total(), high_total: high.total(), main, high }
-    }
-
-    pub fn places(&self, gap: f64) -> Vec<f64> {
-        self.main.places(gap)
     }
 }
 
@@ -206,8 +229,8 @@ pub struct Fit {
     pub line: Line,
     /// The drums on the line, with the number of their beat.
     pub on: Vec<(usize, Hit)>,
-    /// All clear drums near a beat, on the line or beside it.
-    pub near: Vec<(usize, Hit)>,
+    /// How many clear drums are near a beat, on the line or beside it.
+    pub near: usize,
     /// How much of all drums in the track is on the line, and how many of its beats have a drum. From 0 to 1.
     pub score: f64,
 }
@@ -246,12 +269,12 @@ impl Fit {
             on.iter().map(|(n, _)| one(*n)).sum::<f64>() / total.max(1e-20)
         };
         let share = share(&drums.main, drums.main_total) + share(&drums.high, drums.high_total);
-        Some(Fit { line, score: full.sqrt() * share / 2.0, on, near })
+        Some(Fit { line, score: full.sqrt() * share / 2.0, on, near: near.len() })
     }
 
     /// How far the number of drums on the line is above what chance gives, in standard deviations.
     pub fn sharp(&self) -> f64 {
-        let (on, near) = (self.on.len() as f64, self.near.len().max(1) as f64);
+        let (on, near) = (self.on.len() as f64, self.near.max(1) as f64);
         (on / near - CHANCE) * (near / (CHANCE * (1.0 - CHANCE))).sqrt()
     }
 

@@ -78,6 +78,21 @@ impl Loudness {
         }
         out
     }
+
+    /// Takes away the silence before and after the music. It says nothing about the beats, and the same track with more
+    /// of it must get the same grid. Gives the number of steps that are gone at the start.
+    pub fn cut_silence(&mut self) -> usize {
+        /// The first drum needs a moment before it.
+        const KEEP: usize = 50;
+        let least = 0.001 * self.full.iter().fold(0.0_f32, |a, b| a.max(*b));
+        let first = self.full.iter().position(|x| *x > least).unwrap_or(0).saturating_sub(KEEP);
+        let end = self.full.iter().rposition(|x| *x > least).map_or(0, |last| last + 1);
+        for list in [&mut self.low, &mut self.drums, &mut self.click, &mut self.full, &mut self.wave] {
+            list.truncate(end);
+            list.drain(..first);
+        }
+        first
+    }
 }
 
 /// Lets through what is below a note: a Butterworth filter of the second order.
@@ -104,5 +119,23 @@ impl LowPass {
         self.z1 = 2.0 * x - self.a1 * y + self.z2;
         self.z2 = x - self.a2 * y;
         y
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silence_around_the_music_is_cut() {
+        let list: Vec<f32> = [vec![0.0; 3000], vec![0.5; 100], vec![0.0; 10], vec![0.2; 100], vec![0.0; 2000]].concat();
+        let [low, drums, click, full, wave] = [0; 5].map(|_| list.clone());
+        let mut sound = Loudness { rate: 1000.0, low, drums, click, full, wave };
+        assert_eq!(sound.cut_silence(), 2950);
+        assert_eq!([sound.low.len(), sound.full.len(), sound.wave.len()], [260; 3]);
+        assert_eq!(sound.cut_silence(), 0);
+        // Only silence.
+        sound.full.fill(0.0);
+        assert_eq!((sound.cut_silence(), sound.full.len()), (0, 0));
     }
 }

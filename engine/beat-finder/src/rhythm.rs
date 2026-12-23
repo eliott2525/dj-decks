@@ -3,7 +3,7 @@
 //! A bass between the kicks can be louder than they are. So loudness is only one of several witnesses here. Each of them
 //! says something that a loud bass can't change, and none of them is always right. We add them up.
 
-use crate::grid::{Fit, Line, Starts};
+use crate::grid::{Fit, Line, Rises};
 use crate::loudness::Loudness;
 
 /// The beats of a bar.
@@ -22,8 +22,6 @@ pub struct Witnesses {
     pub parts: f64,
     /// The same, for the ones that begin half a beat away.
     pub parts_half: f64,
-    /// A snare or a clap has middle and high sounds, but nothing deep. It is on a beat, and a bass never sounds like it.
-    pub snare: f64,
     /// A kick is the same sound each time. A bass changes its notes, or its waves start at another point.
     pub same: f64,
     /// Every second beat of a bar has another drum than the first one, mostly a snare or a clap with a lot of air. This is
@@ -35,14 +33,12 @@ pub struct Witnesses {
 
 impl Witnesses {
     /// All of them together. The difference between two grids says how much more likely one of them is, as a logarithm.
-    /// The weights are fitted to about 590 tracks with known beats, made-up and real ones, so that the right grids get as
-    /// likely as possible.
+    /// The weights are fitted to about 2500 tracks with known beats, made-up and real ones, so that the right grids get
+    /// as likely as possible. Every kind of track counts, also a techno track where only the sounds between the kicks
+    /// change.
     pub fn together(&self) -> f64 {
-        0.6 * self.loud + 3.3 * self.parts - 2.1 * self.parts_half
-            + 4.3 * self.snare
-            + 4.4 * self.backbeat
-            + 2.5 * self.same
-            - 5.6 * self.between
+        1.5 * self.loud + 2.8 * self.parts - 2.1 * self.parts_half + 2.2 * self.backbeat + 2.7 * self.same
+            - 4.7 * self.between
     }
 }
 
@@ -51,23 +47,21 @@ pub struct Rhythm {
     /// Up to 150 Hz, up to 800 Hz, up to 4 kHz, and above.
     bands: [Vec<f32>; 4],
     /// Where something starts in each of them.
-    pub starts: [Starts; 4],
+    rises: [Rises; 4],
     /// The deepest sounds, as a wave and not only how loud they are.
     wave: Vec<f32>,
 }
 
 impl Rhythm {
-    pub fn of(sound: &Loudness) -> Rhythm {
-        let above = |all: &[f32], low: &[f32]| -> Vec<f32> {
-            all.iter().zip(low).map(|(a, l)| (a * a - l * l).max(0.0).sqrt()).collect()
-        };
-        let bands = [
-            sound.low.clone(),
-            above(&sound.drums, &sound.low),
-            above(&sound.click, &sound.drums),
-            above(&sound.full, &sound.click),
-        ];
-        Rhythm { starts: [0, 1, 2, 3].map(|i| Starts::of(&bands[i])), bands, wave: sound.wave.clone() }
+    /// This is the last one who needs the loudness. Its lists are used again here, because those of a long track are big.
+    pub fn of(sound: Loudness) -> Rhythm {
+        let mut bands = [sound.low, sound.drums, sound.click, sound.full];
+        // What each of them has above the one before.
+        for i in (1..bands.len()).rev() {
+            let (lower, this) = bands.split_at_mut(i);
+            this[0].iter_mut().zip(&lower[i - 1]).for_each(|(a, l)| *a = (*a * *a - l * l).max(0.0).sqrt());
+        }
+        Rhythm { rises: bands.each_ref().map(|band| Rises::of(band)), bands, wave: sound.wave }
     }
 
     pub fn ask(&self, fit: &Fit) -> Witnesses {
@@ -76,8 +70,7 @@ impl Rhythm {
         Witnesses {
             loud: fit.score.max(1e-9).ln(),
             parts: (short[0] + long[0]) / 2.0,
-            parts_half: (short[2] + long[2]) / 2.0,
-            snare: snare(&usual),
+            parts_half: (short[1] + long[1]) / 2.0,
             same: self.same_wave(fit.line),
             backbeat: backbeat(&usual),
             between: between(&usual),
@@ -87,14 +80,14 @@ impl Rhythm {
     /// How strongly drums start on each sixteenth of a bar, in each band. The strongest one has 1.
     fn usual_bar(&self, line: Line) -> Bar {
         let bars = (self.wave.len() as f64 - line.first) / line.gap / BEATS as f64;
-        self.starts.each_ref().map(|starts| {
+        self.rises.each_ref().map(|rises| {
             let mut sums = [0.0; STEPS];
             for bar in 0..bars.max(0.0) as usize {
                 for (i, sum) in sums.iter_mut().enumerate() {
                     let at = line.at(bar * BEATS) + i as f64 * line.gap / 4.0;
                     // Swing plays each second sixteenth later.
                     let late = if i % 2 == 1 { 0.1 } else { WIDE };
-                    let hit = starts.strongest(at - WIDE * line.gap, at + late * line.gap);
+                    let hit = rises.strongest(at - WIDE * line.gap, at + late * line.gap);
                     *sum += f64::from(hit).powi(2);
                 }
             }
@@ -103,9 +96,9 @@ impl Rhythm {
         })
     }
 
-    /// Looks for the moments where a new part of the music begins. Gives the share of them that is on the grid, and one,
-    /// two and three sixteenths after it.
-    fn new_parts(&self, line: Line, beats: usize) -> [f64; 4] {
+    /// Looks for the moments where a new part of the music begins. Gives the share of them that is on a beat, and half a
+    /// beat after one.
+    fn new_parts(&self, line: Line, beats: usize) -> [f64; 2] {
         let wide = 4 * beats;
         let change = self.changes(line, wide);
         let mut votes = [0.0; 4];
@@ -117,7 +110,7 @@ impl Rhythm {
         }
         // With few changes, the witness says little.
         let all = votes.iter().sum::<f64>() + 1.0;
-        votes.map(|x| x / all)
+        [votes[0], votes[2]].map(|x| x / all)
     }
 
     /// For each sixteenth on this grid: how much the `wide` ones after it differ from the `wide` ones before it.
@@ -172,11 +165,6 @@ const WIDE: f64 = 1.0 / 16.0;
 /// A smaller change of the music is no new part.
 const LEAST_CHANGE: f64 = 0.3;
 
-/// The clearest snare on one of the four beats.
-fn snare([low, body, click, _]: &Bar) -> f64 {
-    (0..STEPS).step_by(4).map(|i| body[i].min(click[i]) - low[i]).fold(0.0, f64::max)
-}
-
 fn backbeat([.., air]: &Bar) -> f64 {
     (air[0] + air[8] - air[4] - air[12]).abs() / 2.0
 }
@@ -213,7 +201,7 @@ mod tests {
         };
         let [low, drums, click, full] = [0, 1, 2, 3].map(up_to);
         let sound = Loudness { rate: 1000.0, wave: low.clone(), low, drums, click, full };
-        let (drums, rhythm) = (Drums::of(&sound), Rhythm::of(&sound));
+        let (drums, rhythm) = (Drums::of(&sound), Rhythm::of(sound));
         let [kick, bass] = [0.0, BEAT as f64 / 2.0].map(|first| Fit::of(&drums, BEAT as f64, first).unwrap());
         assert!(bass.score > kick.score, "{} {}", bass.score, kick.score);
         let [kick, bass] = [kick, bass].map(|fit| rhythm.ask(&fit));

@@ -35,12 +35,15 @@ const BAR: usize = 4;
 /// the first one too, because both halves of a bar sound alike. When it preferred the wrong half, but not always, the
 /// right one had at least half of its votes.
 const CLOSE: f64 = 0.4;
-/// When the count moves on the way, the two parts of the track together have more votes than one count for all of it. This
-/// much more, as a part of the votes of our first beat, is a doubt. See [`moved`].
+/// When the count moves on the way, the two parts of the track together have more votes than one count for all of it.
+/// This much more, as a part of the votes of our first beat, is a doubt. See [`moved`].
 const MOVED: f64 = 0.06;
 /// In one stretch of the track, another beat may have this many more votes than our first beat, as a part of all votes
 /// of our first beat. See [`away`]. A listener is often wrong for a few bars in a break, so this is less strict.
 const AWAY: f64 = 0.12;
+/// In all pieces of the track where another beat wins, it may have this many more votes together, counted the same way.
+/// See [`elsewhere`]. The worst of 606 right answers had 0.096.
+const ELSEWHERE: f64 = 0.1;
 /// A listener who knows where the bars begin is this certain in at least a quarter of them. One who only guesses can
 /// still choose the same wrong beat each time.
 const CERTAIN: f64 = 0.98;
@@ -145,6 +148,7 @@ impl Heard {
         let sure = second < CLOSE * list[first]
             && moved(&votes) < MOVED * list[first]
             && away(&votes, first) < AWAY * list[first]
+            && elsewhere(&votes, first) < ELSEWHERE * list[first]
             && certain(votes.iter().copied().skip(first).step_by(BAR).collect());
         (if sure { Bar::Sure } else { Bar::Unsure }, first)
     }
@@ -160,8 +164,8 @@ fn best(sums: &[f64]) -> usize {
 }
 
 /// Looks for the place where a cut or a short bar moved the count for good. Up to there, one beat of four is the first,
-/// and from there to the end another one. The answer is how many more votes these two have together than the best beat of
-/// the whole track. It stays low when the listener is wrong for a while and then comes back, as in a break.
+/// and from there to the end another one. The answer is how many more votes these two have together than the best beat
+/// of the whole track. It stays low when the listener is wrong for a while and then comes back, as in a break.
 fn moved(votes: &[f64]) -> f64 {
     let most = |sums: &[f64]| sums[best(sums)];
     let mut before = vec![0.0; BAR];
@@ -193,6 +197,16 @@ fn away(votes: &[f64], first: usize) -> f64 {
         most
     };
     (0..BAR).filter(|i| *i != first).map(most).fold(0.0, f64::max)
+}
+
+/// Adds up all pieces of 8 bars where another beat wins, and says by how many votes. Many short bars can move the count
+/// again and again. Then no other count lasts long.
+fn elsewhere(votes: &[f64], first: usize) -> f64 {
+    let more = |piece: &[f64]| {
+        let sums = sums(piece, BAR);
+        sums[best(&sums)] - sums[first]
+    };
+    votes.chunks(8 * BAR).map(more).sum()
 }
 
 /// Whether the clearest quarter of the bars is certain.
