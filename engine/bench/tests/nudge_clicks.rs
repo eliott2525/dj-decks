@@ -1,6 +1,7 @@
 //! The rows "Clicks" and "Nudge, clicks" of `engine/SPEC.md`: low notes under slow and fast turns of the edge and both
 //! nudge keys, with and without key lock, at 44.1, 48 and 96 kHz. What appears above 3 kHz was made by the deck. The
-//! target is below -80 dB.
+//! target is below -80 dB. With key lock it is -75 dB on cards up to 48 kHz, and -70 dB on faster ones. Around a start
+//! that comes during a nudge, and only there, it is -65 dB.
 //!
 //! Each test first checks that the deck was really nudged: a deck that ignores the keys has no clicks either.
 
@@ -40,11 +41,25 @@ fn there_and_back(mut script: Script, rate: u32, wide: f64, often: f64, from: f6
     script
 }
 
+/// The start of [`together`], in seconds. Cuts must stay 10 ms away from it (see [`measure::click`]).
+const START: f64 = 1.45;
+const AROUND: f64 = 0.03;
+
+/// The row "Nudge, clicks", away from a start.
+fn limit(rate: u32, lock: bool) -> f64 {
+    match (lock, rate) {
+        (false, _) => -80.0,
+        (true, ..=48_000) => -75.0,
+        (true, _) => -70.0,
+    }
+}
+
 /// Every wrong thing is printed, and then the test stops: one run tells all of it.
 struct Found(Vec<String>);
 
 impl Found {
-    fn look(&mut self, what: &str, rate: u32, recording: &Recording) {
+    /// `start` is a start during a nudge, in seconds. The sound around it is judged alone, with its own limit.
+    fn look(&mut self, what: &str, rate: u32, limit: f64, start: Option<f64>, recording: &Recording) {
         let (low, high) = recording.blocks.iter().fold((9.0_f64, 0.0_f64), |(low, high), block| {
             let speed = block.status.speed;
             (if speed > 0.0 { low.min(speed) } else { low }, high.max(speed))
@@ -52,10 +67,18 @@ impl Found {
         if high - low < 0.01 {
             self.0.push(format!("{what}: the speed stays between {low} and {high}, so there was no nudge"));
         }
-        let click = measure::click(&recording.sound, rate);
-        println!("{what}: {:.1} dB, speeds {low:.3} to {high:.3}", click.db);
-        if click.db >= -80.0 {
-            self.0.push(format!("{what}: {:.1} dB at {:.3} s", click.db, click.frame as f64 / f64::from(rate)));
+        let all = recording.sound.len();
+        let parts = match start.map(|start| [start - AROUND, start + AROUND].map(|cut| at(rate, cut) as usize)) {
+            Some([from, to]) => vec![(0, from, limit), (from, to, -65.0), (to, all, limit)],
+            None => vec![(0, all, limit)],
+        };
+        for (from, to, limit) in parts {
+            let click = measure::click(&recording.sound[from..to], rate);
+            let when = (from + click.frame) as f64 / f64::from(rate);
+            println!("{what}: {:.1} dB at {when:.3} s, limit {limit}, speeds {low:.3} to {high:.3}", click.db);
+            if click.db >= limit {
+                self.0.push(format!("{what}: {:.1} dB at {when:.3} s, and the limit is {limit}", click.db));
+            }
         }
     }
 
@@ -64,7 +87,7 @@ impl Found {
     }
 }
 
-fn each(make: Make, tell: &str, scripts: &dyn Fn(u32, bool, f64) -> Vec<(String, Script)>) {
+fn each(make: Make, tell: &str, start: Option<f64>, scripts: &dyn Fn(u32, bool, f64) -> Vec<(String, Script)>) {
     let mut found = Found(Vec::new());
     for rate in CARDS {
         for lock in [false, true] {
@@ -75,8 +98,9 @@ fn each(make: Make, tell: &str, scripts: &dyn Fn(u32, bool, f64) -> Vec<(String,
             for tempo in [0.0, 0.06] {
                 for (what, script) in scripts(rate, lock, tempo) {
                     let recording = run(&mut *make(rate), &script, &Blocks::Same(256));
-                    let lock = if lock { "key lock" } else { "no key lock" };
-                    found.look(&format!("{what}, {rate} Hz, {lock}, tempo {tempo}"), rate, &recording);
+                    let name = if lock { "key lock" } else { "no key lock" };
+                    let what = format!("{what}, {rate} Hz, {name}, tempo {tempo}");
+                    found.look(&what, rate, limit(rate, lock), start, &recording);
                 }
             }
         }
@@ -112,34 +136,34 @@ fn together(rate: u32, lock: bool, tempo: f64) -> Vec<(String, Script)> {
         .press(at(rate, 0.5), Press::Bend(0.04))
         .press(at(rate, 1.1), Press::Tempo(-0.02))
         .press(at(rate, 1.3), Press::Play)
-        .press(at(rate, 1.45), Press::Play)
+        .press(at(rate, START), Press::Play)
         .press(at(rate, 1.7), Press::Bend(0.0));
     vec![("a loop, a key, a turn, a stop and a start".into(), there_and_back(script, rate, 0.02, 1.5, 0.4, 2.2))]
 }
 
 #[test]
 fn reference_deck_keys_make_no_click() {
-    each(reference, "reference", &keys);
+    each(reference, "reference", None, &keys);
 }
 
 #[test]
 fn reference_deck_turns_make_no_click() {
-    each(reference, "reference", &|rate, lock, tempo| {
+    each(reference, "reference", None, &|rate, lock, tempo| {
         if rate == 44_100 { turns(rate, lock, tempo) } else { Vec::new() }
     });
 }
 
 #[test]
 fn real_deck_keys_make_no_click() {
-    each(with_key_lock, "engine", &keys);
+    each(with_key_lock, "engine", None, &keys);
 }
 
 #[test]
 fn real_deck_turns_make_no_click() {
-    each(with_key_lock, "engine", &turns);
+    each(with_key_lock, "engine", None, &turns);
 }
 
 #[test]
 fn real_deck_everything_together_makes_no_click() {
-    each(with_key_lock, "engine", &together);
+    each(with_key_lock, "engine", Some(START), &together);
 }

@@ -528,34 +528,35 @@ mod real_deck_alone {
         let sheet = Sheet::new(8 * CHUNK);
         let decoded = 2 * CHUNK;
         let (writer, load) = half_decoded(&sheet, decoded);
-        let at = 30_096;
+        // The first 32,768 frames are decoded. The position goes on in the silence, so the way back leads to 20,000.
+        let at = 10_096;
         let beats = (4 * CHUNK as u64 / BEAT) as f64;
-        let script = Script::new(at + 40_000)
+        let script = Script::new(at + 20_000)
             .press(0, load)
             .press(0, Press::Play)
             .press(at, Press::Jump(beats))
-            .press(at + 20_000, Press::Jump(-beats));
+            .press(at + 10_000, Press::Jump(-beats));
         let recording = play(engine, &script);
         drop(writer);
         // The old sound falls in its blend, then there is silence that is counted, and the position goes on.
-        let far = 30_000.0 + beats * BEAT as f64;
-        place_is(&recording, at + 10_000, far + 10_000.0);
+        let far = 10_000.0 + beats * BEAT as f64;
+        place_is(&recording, at + 5000, far + 5000.0);
         for k in 0..SHORT {
             let down = blend_at(k as usize, SHORT as usize)[0];
-            let (got, wanted) = (recording.sound[(at + k) as usize], sheet.frames[30_000 + k as usize]);
+            let (got, wanted) = (recording.sound[(at + k) as usize], sheet.frames[10_000 + k as usize]);
             for side in 0..2 {
                 assert!((got[side] - wanted[side] * down).abs() < 1e-5, "{k} frames after the jump");
             }
         }
-        for n in at + SHORT..at + 20_000 {
+        for n in at + SHORT..at + 10_000 {
             assert_eq!(recording.sound[n as usize], SILENCE, "output frame {n}");
         }
-        let missing = before(&recording, at + 19_000).missing;
-        assert!((18_000..=19_000).contains(&missing), "{missing} frames count as missing");
+        let missing = before(&recording, at + 9000).missing;
+        assert!((8000..=9000).contains(&missing), "{missing} frames count as missing");
         // Back at a part that is there: at the latest 5 ms and the 2 ms of a start later, it is the file again.
-        place_is(&recording, at + 30_000, 60_000.0);
-        sheet.plays(&recording.sound, at + 20_000 + SHORT + S, 50_000 + SHORT + S, 15_000);
-        let last = before(&recording, at + 39_000).missing;
+        place_is(&recording, at + 15_000, 25_000.0);
+        sheet.plays(&recording.sound, at + 10_000 + SHORT + S, 20_000 + SHORT + S, 9000);
+        let last = before(&recording, at + 19_500).missing;
         assert!(last <= missing + 1000 + SHORT + S, "frames count as missing after the jump back: {last}");
     }
 

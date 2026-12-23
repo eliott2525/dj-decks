@@ -36,6 +36,8 @@ on_both_jump_decks! {
     a_start_takes_its_starting_point_along,
     a_pause_just_after_a_jump_does_not_undo_it,
     loop_in_just_after_a_jump_marks_the_new_side,
+    a_late_press_that_heard_the_start_before_a_jump,
+    a_late_press_that_heard_the_start_before_a_new_size,
     quick_jumps_add_up,
     there_and_back_at_one_frame_changes_nothing,
     halving_goes_back_by_whole_new_lengths,
@@ -66,6 +68,8 @@ on_both_jump_decks! {
     a_loop_of_beats_keeps_its_number_on_live_drums,
     a_jump_to_a_shorter_loop_stays_in_the_loop,
     a_jump_just_before_the_next_lap_goes_straight_to_it,
+    exit_never_goes_back_from_the_lap_that_a_jump_went_to,
+    exit_never_goes_back_from_the_lap_that_a_new_size_went_to,
     a_jump_at_the_frame_of_a_start_is_the_starting_point,
     a_jump_at_the_frame_of_a_stop_counts_in_its_order,
     the_way_back_into_a_shorter_loop_counts_from_the_press,
@@ -247,6 +251,38 @@ fn loop_in_just_after_a_jump_marks_the_new_side(make: Make) {
     assert_eq!((status.mark, status.cue), (Some(82_904), 82_904));
     // An automatic loop starts there too.
     loop_is(&jump_heard_earlier(make, Press::LoopBeats(1.0), 59_000), 60_197, 82_904, 24_000.0, Some(1.0));
+}
+
+/// Rule 73. A press that finds the starting point follows the same order: a jump counts from its own `heard` on. Only a jump
+/// in the 2 ms of the start moves the starting point for every later press.
+fn a_late_press_that_heard_the_start_before_a_jump(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let cases = [
+        // When the jump is made and what was heard then, what was heard at the pause, and where the deck stands.
+        (2096, 2096, 0, 0.0),
+        (2096, 2096, 95, 0.0),
+        (2096, 60, 59, 0.0),
+        (2096, 60, 60, 24_000.0),
+        (96, 96, 95, 0.0),
+        (95, 95, 10, 24_000.0),
+        (50, 50, 10, 24_000.0),
+        (0, 0, 0, 24_000.0),
+    ];
+    for (at, jump, heard, place) in cases {
+        let script = sheet.playing(4000).press_heard(at, jump, Press::Jump(1.0));
+        let recording = play(make, &script.press_heard(3000, heard, Press::Play));
+        stands(&recording, 3001, State::Paused, place);
+    }
+}
+
+/// Rule 76. The way back after halving counts from the press, so the starting point stays at 24,000.
+fn a_late_press_that_heard_the_start_before_a_new_size(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let script = Script::new(20_000).press(0, sheet.load()).press(0, Press::Quantize(true));
+    let script = script.press(0, Press::Jump(1.0)).press(0, Press::Play).press(196, Press::LoopBeats(1.0));
+    let recording = play(make, &script.press(18_096, Press::LoopHalve).press_heard(18_200, 50, Press::Play));
+    stands(&recording, 18_097, State::Playing, 30_001.0);
+    stands(&recording, 18_201, State::Paused, 24_000.0);
 }
 
 fn quick_jumps_add_up(make: Make) {
@@ -638,6 +674,29 @@ fn a_jump_just_before_the_next_lap_goes_straight_to_it(make: Make) {
     stands(&recording, lap - 1, State::Playing, 47_999.0);
     stands(&recording, lap, State::Playing, 24_000.0);
     sheet.plays(&recording.sound, lap, 24_000, 3000);
+}
+
+/// Rule 76. The blend of a lap is 240 frames, so 300 before that lap it hasn't begun. A jump then goes straight to it. The
+/// Exit still heard the lap before.
+fn exit_never_goes_back_from_the_lap_that_a_jump_went_to(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let script = sheet.quantized(30_000).press(196, Press::LoopBeats(1.0)).press(23_796, Press::Jump(4.0));
+    let mut deck = make(R);
+    deck.set_loop_blend(5.0);
+    let script = script.press_heard(24_300, 24_050, Press::LoopExit);
+    let recording = run(&mut *deck, &script, &Blocks::Same(1));
+    no_loop(&recording, 24_301);
+    sheet.plays(&recording.sound, 24_296, 96_200, 5000);
+}
+
+/// Rule 76. The new size comes 340 frames before the next lap, so its blend goes straight to that lap and is over 100 frames
+/// before it. The Exit comes in between.
+fn exit_never_goes_back_from_the_lap_that_a_new_size_went_to(make: Make) {
+    let sheet = Sheet::new(240_000);
+    let script = sheet.quantized(100_000).press(24_196, Press::LoopBeats(4.0)).press(95_756, Press::LoopBeats(1.0));
+    let recording = play(make, &script.press(96_046, Press::LoopExit));
+    no_loop(&recording, 96_047);
+    sheet.plays(&recording.sound, 95_996, 23_900, 3000);
 }
 
 /// Rule 72: nothing has sounded yet, so there is nothing to blend. It is the same as the press before Play.

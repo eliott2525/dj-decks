@@ -277,9 +277,10 @@ fn judge(family: Family, usual: u64, make: Make) {
     let short = smallest(random_plan(*first, family), &|plan| fails(plan, family, make, size).is_some());
     let why = fails(&short, family, make, size).unwrap_or_default();
     panic!(
-        "{} of {} scripts of the family {family:?} differ. DECK_SEED={first}, blocks of {size}: {why}\n{short:#?}",
+        "{} of {} scripts of the family {family:?} differ: {:?}. DECK_SEED={first}, blocks of {size}: {why}\n{short:#?}",
         wrong.len(),
         seeds(usual).count(),
+        &wrong[..wrong.len().min(20)],
     );
 }
 
