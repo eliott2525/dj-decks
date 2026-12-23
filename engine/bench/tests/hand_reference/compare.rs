@@ -397,16 +397,3 @@ pub fn same(plan: &Plan, make: &dyn Fn(u32) -> Box<dyn Deck>, block: usize, what
         panic!("{what}: {found}\n{plan:?}");
     }
 }
-
-/// The same, for a sweep in which the rules leave some scripts open. Says whether this one was compared.
-#[track_caller]
-pub fn same_unless_open(plan: &Plan, make: &dyn Fn(u32) -> Box<dyn Deck>, block: usize, what: &str) -> bool {
-    let (wanted, found) = difference(plan, make, block);
-    if wanted.deck.unsure().is_some() {
-        return false;
-    }
-    if let Some(found) = found {
-        panic!("{what}: {found}\n{plan:?}");
-    }
-    true
-}

@@ -1805,7 +1805,7 @@ impl eframe::App for TestWindowApp {
             // On-screen transport buttons. Left-mouse presses act immediately on mouse down in winit (mac/mod.rs);
             // these widgets draw the buttons and record their hitboxes for winit.
             let mut rects = ButtonRects { detail_waveform: Some(rect_to_rect2(detail_rect)), ..ButtonRects::default() };
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let play_text = if report.heard.state == State::Playing { "Pause (Space)" } else { "Play (Space)" };
                 let play_btn =
                     egui::Button::new(egui::RichText::new(play_text).size(15.0)).min_size(Vec2::new(125.0, 36.0));
@@ -1855,7 +1855,7 @@ impl eframe::App for TestWindowApp {
             });
 
             // Tempo and key lock buttons (also act on mouse down via winit).
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let dn_big =
                     egui::Button::new(egui::RichText::new("-1% (Shift+Down)").size(14.0)).min_size(Vec2::new(120.0, 32.0));
                 rects.tempo_down_big = Some(rect_to_rect2(ui.add(dn_big).rect));
