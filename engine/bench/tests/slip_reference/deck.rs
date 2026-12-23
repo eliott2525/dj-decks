@@ -492,6 +492,9 @@ pub struct SlipDeck {
     jumps: Vec<(u64, f64)>,
     /// The `heard` of an Exit that returned since that start.
     returned: Option<u64>,
+    /// A new size came in the 2 ms of a start that rises in the next lap. Rule 76 doesn't say in which lap that leaves the
+    /// starting point.
+    lap_of_start_is_open: bool,
     /// The last touch came in a start, in the blend of a lap or in a move of the tempo.
     touched_in_a_change: bool,
     /// When the track ended by itself (rule 13).
@@ -599,6 +602,7 @@ impl SlipDeck {
             found: 0,
             jumps: Vec::new(),
             returned: None,
+            lap_of_start_is_open: false,
             touched_in_a_change: false,
             ended: None,
             deaf_until: 0,
@@ -901,6 +905,7 @@ impl SlipDeck {
         self.found = self.full;
         self.jumps.clear();
         self.returned = None;
+        self.lap_of_start_is_open = false;
         self.state = state;
         self.ended = None;
         (self.led, self.late_lap) = (false, false);
@@ -974,6 +979,9 @@ impl SlipDeck {
         }
         // Rule 10, also when a hand came since.
         if heard < self.found && self.returned.is_none_or(|returned| heard < returned) {
+            if self.lap_of_start_is_open {
+                self.doubt("the starting point after a new size in the start of a next lap");
+            }
             // Rule 73: a jump counts from its own `heard` on.
             let jumps = self.jumps.iter().filter(|(since, _)| heard >= *since);
             return self.from + jumps.map(|(_, distance)| distance).sum::<f64>();
@@ -1518,6 +1526,7 @@ impl SlipDeck {
             self.deck.lap += 1;
             if self.frame < self.full {
                 self.from -= next;
+                self.lap_of_start_is_open = true;
             }
             self.led = false;
             self.loose_for(self.ms(2.0 * self.loop_blend));

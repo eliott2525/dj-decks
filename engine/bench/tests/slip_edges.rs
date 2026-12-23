@@ -23,6 +23,7 @@ on_both_slip_decks! {
     a_quick_touch_in_the_glide_of_a_hand_from_before_slip,
     a_quick_pause_after_play_in_the_glide_of_a_hand_from_before_slip,
     exit_and_pause_at_one_frame,
+    a_pause_meant_for_before_a_return_finds_its_starting_point,
     pause_and_exit_at_the_frame_where_a_lap_begins,
     slip_switched_at_the_frame_of_an_action,
     a_return_during_the_blend_of_a_return,
@@ -78,6 +79,20 @@ fn exit_and_pause_at_one_frame(play: Play) {
     place_is(&played, 54_000, 11_504.0);
     ghost_is(&played, 55_000, line(55_000));
     place_is(&played, 58_000, line(58_000));
+}
+
+/// Play returns at output frame 30000, and its starting point is track frame 30000. A hand or a loop comes and goes inside the
+/// 2 ms of that start. A Pause that heard a moment before the end of the start still finds the starting point (rules 10 and
+/// 73).
+fn a_pause_meant_for_before_a_return_finds_its_starting_point(play: Play) {
+    let (_, track) = notes(100_000);
+    let common = slipping(track, 32_000).press(20_000, Press::Play).press(30_000, Press::Play);
+    let looped = common.clone().press(30_020, Press::LoopBeats(1.0)).press(30_040, Press::LoopExit);
+    let touched = still_hand(common.clone(), 1, 30_000, 30_040);
+    for (name, script) in [("nothing", common), ("a loop", looped), ("a hand", touched)] {
+        let place = before(&play(R, &script.press_heard(30_400, 29_950, Press::Play)), 30_401).position;
+        assert!(place == 30_000.0, "with {name} in the start, the deck is paused at {place}");
+    }
 }
 
 /// A loop from before slip. Its second lap begins at output frame 29200, so the deck is at the start of the loop there. The
