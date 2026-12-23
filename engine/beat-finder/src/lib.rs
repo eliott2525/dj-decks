@@ -44,9 +44,8 @@ const FEWEST: usize = 16;
 const SHARP: f64 = 6.0;
 /// From here on, there is no doubt.
 const VERY_SHARP: f64 = 12.0;
-/// When the drums of more parts of the track than this miss the grid, the tempo changes on the way. There are
-/// [`grid::PARTS`].
-const WEAK_PARTS: usize = 6;
+/// When the drums miss the grid in more than 3 of 8 parts of the track, the tempo changes on the way.
+const WEAK_PARTS: f64 = 3.0 / 8.0;
 /// One part that misses the grid is already a doubt. With this many, nothing is sure any more.
 const DOUBTFUL_PARTS: f64 = 4.0;
 /// When the second-best grid scores this much less than the best one, there is no doubt. Between a kick and a bass
@@ -88,9 +87,13 @@ pub fn find_with(track: &Track, heard: Option<&Heard>) -> Option<Found> {
     }
     fits.sort_by(|a, b| b.score.total_cmp(&a.score));
     let best = fits.first()?;
-    let (sharp, weak) = (best.sharp(), best.weak_parts(&drums));
+    let (sharp, (weak, parts)) = (best.sharp(), best.weak_parts(&drums));
     let agreed = agrees(best);
-    let steady = if agreed.is_some_and(|a| a >= AGREED) { sharp >= SOFT } else { sharp >= SHARP && weak <= WEAK_PARTS };
+    let steady = if agreed.is_some_and(|a| a >= AGREED) {
+        sharp >= SOFT
+    } else {
+        sharp >= SHARP && weak as f64 <= WEAK_PARTS * parts as f64
+    };
     if best.on.len() < FEWEST || !steady {
         return None;
     }

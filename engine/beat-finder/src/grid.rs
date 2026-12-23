@@ -156,17 +156,19 @@ impl Line {
         let row: Vec<f32> = (-BEFORE..=AFTER)
             .map(|j| above(0.4, on.iter().map(|(n, _)| drums.main.held_at(self.at(*n) + f64::from(j))).collect()))
             .collect();
-        let main = &row[..=BEFORE as usize];
-        let quiet = main.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0))).map_or(0, |x| x.0);
-        let top = row[quiet..].iter().fold(0.0_f32, |a, b| a.max(*b));
-        // When the rise has done this part of its way. In a loud mix, where the kick adds only a little, the bass goes up
-        // and down by a few percent too. That is no start.
-        let when = |part: f32| {
-            let line = row[quiet] + (part * (top - row[quiet])).max(0.05 * top);
-            let above = (quiet + 1..row.len()).find(|&i| row[i] > line)?;
-            Some(above as f64 - 1.0 + f64::from((line - row[above - 1]) / (row[above] - row[above - 1])))
+        // How loud it usually is before the drums. The very quietest moment can be a wave of a deep bass.
+        let quiet = above(0.4, row[..BEFORE as usize - 4].to_vec());
+        let top = row.iter().fold(0.0_f32, |a, b| a.max(*b));
+        let loudest = row.iter().position(|x| *x == top).unwrap_or(0);
+        // The last time, before it is loudest, that the rise does this part of its way. In a loud mix, where the kick
+        // adds only a little, the bass goes up and down by a few percent too. That is no start.
+        let when = |part: f32, end: usize| {
+            let line = quiet + (part * (top - quiet)).max(0.05 * top);
+            let above = (0..end).rev().find(|&i| row[i] <= line)? + 1;
+            Some((above, above as f64 - 1.0 + f64::from((line - row[above - 1]) / (row[above] - row[above - 1]))))
         };
-        let (Some(start), Some(half)) = (when(START), when(0.5)) else { return self };
+        let Some((middle, half)) = when(0.5, loudest) else { return self };
+        let Some((_, start)) = when(START, middle) else { return self };
         // A drum that gets loud slowly began a bit before we can see it.
         let start = start - (0.5 * (half - start)).min(2.0);
         Line { first: self.first + start - f64::from(BEFORE), ..self }
@@ -189,8 +191,10 @@ pub struct Fit {
 const REACH: [f64; 2] = [25.0, 12.0];
 /// A drum this close to the line is on it.
 const ON: f64 = 4.0;
-/// The track is looked at in this many parts. Another tempo in the first or last tenth fills at least one of them.
-pub const PARTS: usize = 16;
+/// A track of 5 minutes is looked at in 16 parts, so that another tempo in the first or last tenth fills at least one.
+/// But a part has at least 32 beats, and there are at least 8 parts. With fewer beats, luck decides.
+const PARTS: (usize, usize) = (8, 16);
+const PART_BEATS: usize = 32;
 /// The part of all drums that would be on the line if they came at any time.
 const CHANCE: f64 = ON / REACH[0];
 
@@ -230,16 +234,17 @@ impl Fit {
         (on / near - CHANCE) * (near / (CHANCE * (1.0 - CHANCE))).sqrt()
     }
 
-    /// Cuts the whole track into [`PARTS`], and counts the parts that fit the line much worse than the best half. In such
-    /// a part, the drums near the beats are beside the line, or there are loud drums but hardly any near a beat. Parts
-    /// without drums say nothing.
-    pub fn weak_parts(&self, drums: &Drums) -> usize {
+    /// Cuts the whole track into parts, and counts the ones that fit the line much worse than the best half. In such a
+    /// part, the drums near the beats are beside the line, or there are loud drums but hardly any near a beat. Parts
+    /// without drums say nothing. The second number is how many parts there are.
+    pub fn weak_parts(&self, drums: &Drums) -> (usize, usize) {
         // Up to the end, and not only to the last drum near a beat: after a cut, all drums can be between the beats.
         let beats = ((drums.main.rise.len() as f64 - self.line.first) / self.line.gap).max(1.0) as usize;
-        let place = |part: usize| self.line.at(beats * part / PARTS) as usize;
-        let parts: Vec<[f64; 3]> = (0..PARTS)
+        let count = (beats / PART_BEATS).clamp(PARTS.0, PARTS.1);
+        let place = |part: usize| self.line.at(beats * part / count) as usize;
+        let parts: Vec<[f64; 3]> = (0..count)
             .map(|part| {
-                let here = || self.near.iter().filter(|(n, _)| (n * PARTS / beats).min(PARTS - 1) == part);
+                let here = || self.near.iter().filter(|(n, _)| (n * count / beats).min(count - 1) == part);
                 let on = here().filter(|(n, h)| (h.at - self.line.at(*n)).abs() <= ON).count() as f64;
                 let near = here().count();
                 // With fewer than 4 drums, the share on the line is luck.
@@ -250,10 +255,11 @@ impl Fit {
         let best = |i: usize| {
             let mut list: Vec<f64> = parts.iter().map(|p| p[i]).filter(|x| !x.is_nan()).collect();
             list.sort_by(|a, b| b.total_cmp(a));
-            list.iter().take(PARTS / 2).sum::<f64>() / list.len().clamp(1, PARTS / 2) as f64
+            list.iter().take(count / 2).sum::<f64>() / list.len().clamp(1, count / 2) as f64
         };
         let [share, on, loud] = [0, 1, 2].map(best);
-        parts.iter().filter(|p| p[0] < 0.35 * share || (p[1] < 0.25 * on && p[2] > 0.5 * loud)).count()
+        let weak = |p: &&[f64; 3]| p[0] < 0.35 * share || (p[1] < 0.25 * on && p[2] > 0.5 * loud);
+        (parts.iter().filter(weak).count(), count)
     }
 
     /// Whether this is another grid, and not the same one found a second time.
