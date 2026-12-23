@@ -10,8 +10,8 @@ publish.workspace = true
 [dependencies]
 beat-finder.workspace = true
 deck-core.workspace = true
+rten = "0.28.0"
 rustfft = "6.4.1"
-tract-onnx = "0.23.12"
 
 [dev-dependencies]
 deck-decode.workspace = true

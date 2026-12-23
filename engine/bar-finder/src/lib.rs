@@ -13,32 +13,34 @@ use beat_finder::Heard;
 use deck_core::Track;
 pub use picture::PER_SECOND;
 use picture::{BANDS, Picture};
+use rten::{RunOptions, ThreadPool, ValueView};
+use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tract_onnx::prelude::*;
 
 /// The model hears this many columns of the picture at once: 30 seconds. It was trained that way.
 const PIECE: usize = 1500;
 /// What the model says about the first and the last columns of a piece is not good enough to use.
 const EDGE: usize = 6;
 
+/// How many threads work on it. The rest of the computer stays free for the sound and the window.
+const THREADS: usize = 2;
+
 /// The model, ready to listen.
 pub struct Model {
-    plan: Arc<TypedRunnableModel>,
+    model: rten::Model,
+    threads: Arc<ThreadPool>,
 }
 
 impl Model {
-    /// Reads the file of the model. This takes a moment.
+    /// Reads the file of the model.
     pub fn open(file: &Path) -> Result<Model, String> {
-        let plan = || -> TractResult<_> {
-            tract_onnx::onnx()
-                .model_for_path(file)?
-                .with_input_fact(0, f32::fact([1, PIECE, BANDS]).into())?
-                .into_optimized()?
-                .into_runnable()
-        };
-        Ok(Model { plan: plan().map_err(|err| format!("{err:#}"))? })
+        let model = rten::Model::load_file(file).map_err(|err| err.to_string())?;
+        if (model.input_ids().len(), model.output_ids().len()) != (1, 2) {
+            return Err("this is another model".into());
+        }
+        Ok(Model { model, threads: Arc::new(ThreadPool::with_num_threads(THREADS)) })
     }
 
     /// Listens to a whole track. `Ok(None)` when `stop` became true on the way.
@@ -53,7 +55,7 @@ impl Model {
                 return Ok(None);
             }
             let input = picture.piece(start as i64 - EDGE as i64, PIECE);
-            let [beat, first] = self.run(&input).map_err(|err| format!("{err:#}"))?;
+            let [beat, first] = self.run(&input).map_err(|err| err.to_string())?;
             let now = (PIECE - 2 * EDGE).min(length - start);
             heard.beat[start..start + now].copy_from_slice(&beat[EDGE..EDGE + now]);
             heard.first[start..start + now].copy_from_slice(&first[EDGE..EDGE + now]);
@@ -62,11 +64,19 @@ impl Model {
         Ok(Some(heard))
     }
 
-    fn run(&self, piece: &[f32]) -> TractResult<[Vec<f32>; 2]> {
-        let input = Tensor::from_shape(&[1, PIECE, BANDS], piece)?;
-        let out = self.plan.run(tvec!(input.into()))?;
-        let list =
-            |i: usize| -> TractResult<Vec<f32>> { Ok(out[i].to_plain_array_view::<f32>()?.iter().copied().collect()) };
-        Ok([list(0)?, list(1)?])
+    fn run(&self, piece: &[f32]) -> Result<[Vec<f32>; 2], Box<dyn Error>> {
+        let input = ValueView::from_shape(&[1, PIECE, BANDS], piece)?;
+        let options = RunOptions::default().with_thread_pool(Some(Arc::clone(&self.threads)));
+        let inputs = vec![(self.model.input_ids()[0], input.into())];
+        let out = self.model.run(inputs, self.model.output_ids(), Some(options))?;
+        let mut lists = Vec::new();
+        for value in out {
+            let (_, list) = value.into_shape_vec::<f32, 2>()?;
+            if list.len() != PIECE {
+                return Err("this is another model".into());
+            }
+            lists.push(list);
+        }
+        lists.try_into().map_err(|_| "this is another model".into())
     }
 }

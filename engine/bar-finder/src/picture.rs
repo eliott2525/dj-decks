@@ -66,7 +66,7 @@ impl Picture {
     /// `count` columns from column `start` on. Outside of the track there is silence.
     pub fn piece(&self, start: i64, count: usize) -> Vec<f32> {
         let mut out = vec![0.0; count * BANDS];
-        for (i, to) in out.chunks_exact_mut(BANDS).enumerate() {
+        for (i, to) in out.as_chunks_mut::<BANDS>().0.iter_mut().enumerate() {
             let column = usize::try_from(start + i as i64).ok();
             if let Some(from) = column.and_then(|c| self.data.get(c * BANDS..(c + 1) * BANDS)) {
                 to.copy_from_slice(from);
