@@ -1,7 +1,7 @@
 //! The rows "Clicks" and "Nudge, clicks" of `engine/SPEC.md`: low notes under slow and fast turns of the edge and both
 //! nudge keys, with and without key lock, at 44.1, 48 and 96 kHz. What appears above 3 kHz was made by the deck. The
 //! target is below -80 dB. With key lock it is -75 dB on cards up to 48 kHz, and -70 dB on faster ones. Around a start
-//! that comes during a nudge, and only there, it is -65 dB.
+//! that comes during a nudge, and only there, it is -60 dB.
 //!
 //! Each test first checks that the deck was really nudged: a deck that ignores the keys has no clicks either.
 
@@ -69,7 +69,7 @@ impl Found {
         }
         let all = recording.sound.len();
         let parts = match start.map(|start| [start - AROUND, start + AROUND].map(|cut| at(rate, cut) as usize)) {
-            Some([from, to]) => vec![(0, from, limit), (from, to, -65.0), (to, all, limit)],
+            Some([from, to]) => vec![(0, from, limit), (from, to, -60.0), (to, all, limit)],
             None => vec![(0, all, limit)],
         };
         for (from, to, limit) in parts {

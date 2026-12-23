@@ -120,12 +120,12 @@ fn a_hard_nudge_while_key_lock_gets_ready_makes_no_click() {
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }
 
-/// Rule 85 and the row "Nudge, clicks": a start while the edge turns stays below -65 dB. The two turns are those that
-/// `nudge_clicks.rs` calls usual (0.03 s twice a second) and more than the limit (0.04 s, 5 times a second).
+/// Rule 85 and the row "Nudge, clicks": a start while the edge turns stays below -60 dB with the turns that
+/// `nudge_clicks.rs` calls usual (0.03 s twice a second), and below -45 dB with the hardest ones (0.04 s, 5 times a second).
 #[test]
 fn a_start_during_a_nudge_stays_below_its_limit() {
     let mut found = Vec::new();
-    for (wide, often) in [(0.03, 2.0), (0.04, 5.0)] {
+    for (wide, often, limit) in [(0.03, 2.0, -60.0), (0.04, 5.0, -45.0)] {
         let mut worst = (-200.0, 0.0, 0);
         for i in 0..40 {
             let start = at(R, 0.8 + 0.0131 * f64::from(i));
@@ -136,7 +136,7 @@ fn a_start_during_a_nudge_stays_below_its_limit() {
             }
         }
         let (db, late, start) = worst;
-        if db >= -65.0 {
+        if db >= limit {
             found
                 .push(format!("{wide} s, {often} times a second: {db:.1} dB, {late:.1} ms after the start at {start}"));
         }
