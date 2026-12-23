@@ -464,6 +464,22 @@ impl Line {
         n0 >= self.anchor_frame && n0 >= self.push.since && most < end - 1.0
     }
 
+    /// Whether `first_frame_at_or_after` surely gives a frame after `n`, asked at output frame `now`. A nudge asks that at every
+    /// frame, and the frame itself takes many exact places.
+    #[inline]
+    pub fn comes_after(
+        &self,
+        behind: i64,
+        target_pos: f64,
+        (now, n): (u64, u64),
+        file_rate: u32,
+        card_rate: u32,
+    ) -> bool {
+        let slowest = self.ramp.map_or(self.speed, |r| r.target.min(self.speed)) + self.push.speed;
+        // On a line that goes back, the target could lie behind.
+        slowest >= 0.0 && self.stays_before(target_pos, behind, (now, n), file_rate, card_rate)
+    }
+
     /// Number of frames in `0..=limit` from `n0` until `pos_minus(behind, n0 + m) >= end`.
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until(
@@ -942,7 +958,8 @@ impl Playhead {
         // Asked of the straight place, as `next_jump` does. The place of the lap itself is a smaller number, so it can be
         // rounded the other way, and the position would go over one frame after the jump.
         if let Some(last) = self.before
-            && self.voice_place_at(self.laps.base, n, start_frames, file_rate, card_rate) < self.goes_over_at(last)
+            && (self.line.stays_before(self.goes_over_at(last), self.laps.base, (n, n), file_rate, card_rate)
+                || self.voice_place_at(self.laps.base, n, start_frames, file_rate, card_rate) < self.goes_over_at(last))
         {
             return at(last.behind, last.loop_id, last.lap);
         }
@@ -1066,7 +1083,10 @@ impl Playhead {
 
     /// Forgets the lap before once the position has left it.
     pub fn forget_lap_before(&mut self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) {
-        if self.before.is_some() && self.next_position_jump(now, start_frames, file_rate, card_rate).is_none() {
+        if let Some(before) = self.before
+            && !self.line.comes_after(self.laps.base, self.goes_over_at(before), (now, now), file_rate, card_rate)
+            && self.next_position_jump(now, start_frames, file_rate, card_rate).is_none()
+        {
             self.before = None;
         }
     }
@@ -1275,6 +1295,70 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_line_that_comes_after_a_frame_is_not_there_before() {
+        let (file, card) = (44_100, 48_000);
+        let start = Line::new(1000, 88, 5000.0, 1.0);
+        let mut lines = vec![start];
+        for (speed, frames) in [(0.5, 480), (1.5, 480), (0.0, 100), (0.93, 0)] {
+            let mut moved = start;
+            moved.move_to(1300, speed, frames, file, card);
+            lines.push(moved);
+        }
+        for line in lines.clone() {
+            for speeds in [[0.5, 0.013], [-0.5, -0.007], [0.2, -0.5]] {
+                let mut pushed = line;
+                pushed.push(1400, speeds[0], file, card);
+                pushed.push(1500, speeds[1], file, card);
+                lines.push(pushed);
+            }
+        }
+        let (mut after, mut asked) = (0, 0);
+        for (line, behind) in lines.iter().flat_map(|line| [(line, 0), (line, -700)]) {
+            for (now, more) in
+                [1000, 1088, 1299, 1400, 1500, 1501, 1780, 2500].iter().flat_map(|n| [(*n, 0), (*n, 1), (*n, 300)])
+            {
+                let here = line.pos_minus(behind, now + more, 88, file, card);
+                for way in [-300.0, -2.0, -1.0, 0.0, 0.1, 0.9, 1.0, 1.1, 2.0, 30.0, 400.0, 1e6] {
+                    let first = line.first_frame_at_or_after(behind, here + way, 88, file, card);
+                    asked += 1;
+                    if line.comes_after(behind, here + way, (now, now + more), file, card) {
+                        after += 1;
+                        assert!(first > now + more, "{line:?}, {behind} behind, {way} after {now} + {more}: {first}");
+                    }
+                }
+            }
+        }
+        assert!(after * 10 > asked, "{after} of {asked}");
+    }
+
+    /// Against the exact places, near the frame where the position goes over and far from it.
+    #[test]
+    fn a_nudged_position_leaves_the_lap_before_at_the_exact_frame() {
+        let (file, card, lp) = (44_100, 48_000, Loop { start: 5000, length: 700.4 });
+        for (speed, nudges) in [(1.0, [0.013, -0.007]), (0.93, [0.5, -0.5]), (1.07, [-0.5, 0.3]), (1.0, [0.0, 0.0])] {
+            let mut head = Playhead::new(1000, 88, 5000.0, speed, 1, lp);
+            head.line.push(1100, nudges[0], file, card);
+            head.go_to_lap(1);
+            head.blend_to_deck(Fade::new(1500, 300), true);
+            for n in 1200..3500 {
+                head.line.push(n, nudges[usize::from(n % 200 < 100)], file, card);
+                let before = head.before.expect("still there");
+                let place = head.voice_place_at(head.laps.base, n, 88, file, card);
+                let on_it = place < head.goes_over_at(before);
+                assert_eq!(head.lap_at(n, 88, file, card).2, if on_it { 0 } else { 1 }, "{speed}, frame {n}");
+                let left = head.next_position_jump(n, 88, file, card).is_none();
+                head.forget_lap_before(n, 88, file, card);
+                assert_eq!(head.before.is_none(), left, "{speed}, frame {n}");
+                assert_eq!(left, !on_it, "{speed}, frame {n}");
+                if left {
+                    break;
+                }
+            }
+            assert!(head.before.is_none());
         }
     }
 

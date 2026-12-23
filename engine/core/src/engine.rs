@@ -1119,8 +1119,12 @@ impl Engine {
         };
         let blend_ms = pool.slots.get(slot).map_or(self.loop_ms, |s| s.session.blend_ms_of(lap));
         let jump = laps.start_of(&lp, lap);
-        let j = head.line.first_frame_at_or_after(laps.base, jump, self.start_frames, file_rate, self.rate);
         let blend = blend_frames(blend_ms, lp, file_rate, self.rate);
+        let last = now.saturating_add((rem + blend) as u64);
+        if head.line.comes_after(laps.base, jump, (now, last), file_rate, self.rate) {
+            return rem;
+        }
+        let j = head.line.first_frame_at_or_after(laps.base, jump, self.start_frames, file_rate, self.rate);
         let left = usize::try_from(j.saturating_sub(blend as u64).saturating_sub(now)).unwrap_or(usize::MAX);
         if left > 0 {
             return rem.min(left);
@@ -1808,8 +1812,13 @@ impl Engine {
         if let Some(lp) = self.loop_on() {
             let next_lap = head.laps.lap.saturating_add(1);
             let target_pos = head.laps.start_of(&lp, next_lap);
-            let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
             let b_full = blend_frames(self.loop_ms, lp, file_rate, self.rate);
+            // No blend begins in this run, so the exact frame of the jump doesn't matter yet.
+            let last = now.saturating_add((rem + b_full) as u64);
+            if head.line.comes_after(head.laps.base, target_pos, (now, last), file_rate, self.rate) {
+                return Some(rem);
+            }
+            let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
             let trigger = j.saturating_sub(b_full as u64);
             if now >= trigger {
                 let straight_now = head.straight_place_at(now, self.start_frames, file_rate, self.rate);
