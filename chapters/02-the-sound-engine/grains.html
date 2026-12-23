@@ -1,0 +1,266 @@
+<figure class="rig grains" aria-label="Key lock, piece by piece">
+<style>
+.grains{margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.4vw,26px);color:#23292c;user-select:none;-webkit-user-select:none}
+.grains *{box-sizing:border-box}
+.grains .say{margin:0 0 16px;font-size:1.12rem;font-weight:700;line-height:1.4;min-height:2.8em;max-width:46em}
+.grains canvas{display:block;width:100%;background:#23292c;border-radius:8px}
+.grains .pieces{height:228px}
+.grains .close{height:150px}
+.grains .label{margin:14px 0 6px;font-size:.86rem;line-height:1.45;max-width:none}
+.grains .facts{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:14px 0 0}
+.grains .facts div{display:grid;gap:2px;align-content:start}
+.grains .facts span{font-size:.86rem}
+.grains .facts b{font-size:1.05rem;font-variant-numeric:tabular-nums}
+.grains .panel{margin-top:12px;display:grid;grid-template-columns:auto minmax(0,1.3fr) minmax(0,1fr);gap:18px 28px;align-items:center;background:#d5d9da;border:1px solid #a9b1b4;border-radius:14px;padding:16px 18px}
+.grains button,.grains input{font:inherit;color:#23292c;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.grains .play{width:66px;height:66px;border-radius:50%;border:3px solid #8b9498;background:#eef0f0;font-weight:700;font-size:.86rem;padding:0}
+.grains .play[aria-pressed=true]{border-color:#12934c;box-shadow:0 0 0 4px #12934c33}
+.grains .ways{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grains .ways button{border:2px solid #8b9498;border-radius:14px;background:#eef0f0;padding:8px 12px;font-size:.9rem;line-height:1.3;min-height:52px}
+.grains .ways button[aria-pressed=true]{background:#f3ab17;border-color:#a87200;font-weight:700}
+.grains .speed{display:grid;grid-template-columns:1fr auto 1fr;gap:0 8px;font-size:.86rem;align-items:baseline}
+.grains .speed b{font-size:1.05rem;font-variant-numeric:tabular-nums}
+.grains .speed span:last-of-type{text-align:right}
+.grains .speed input{grid-column:1/-1;width:100%;height:44px;margin:0;accent-color:#2558d6}
+.grains :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
+@media (max-width:760px){
+  .grains .say{font-size:1.02rem;min-height:4.2em;margin-bottom:12px}
+  .grains .panel{grid-template-columns:auto minmax(0,1fr);padding:14px}
+  .grains .ways{grid-column:1/-1;grid-row:2}
+  .grains .facts{gap:8px}.grains .facts b{font-size:.92rem}
+}
+</style>
+<p class="say" aria-live="polite">Press Play.</p>
+<canvas class="pieces" aria-hidden="true"></canvas>
+<div class="panel">
+  <button class="play" type="button" data-play aria-pressed="false">Play</button>
+  <div class="ways" role="group" aria-label="What the deck does with a drum">
+    <button type="button" data-way="same" aria-pressed="true">Every piece the same</button>
+    <button type="button" data-way="copy" aria-pressed="false">Drums copied as they are</button>
+  </div>
+  <label class="speed"><span>slower</span><b data-tempo></b><span>faster</span><input type="range" min="-16" max="16" step="1" value="-8" aria-label="Tempo, in percent"></label>
+</div>
+<p class="label">The first two rows are the grains, each with its piece of the track. They overlap, so they need two rows. The last row is what you hear. The red line is the attack of a kick.</p>
+<canvas class="close" aria-hidden="true"></canvas>
+<p class="label">The same kick, very close up: 40 ms of sound. Grey is the kick in the track. The coloured line is what you hear.</p>
+<div class="facts">
+  <div><span>A new grain every</span><b data-every></b></div>
+  <div><span>This kick starts</span><b data-starts></b></div>
+  <div><span>Notes sound</span><b>normal</b></div>
+</div>
+<script type="module">
+const rig = document.querySelector('.grains'), $ = (q) => rig.querySelector(q)
+const RATE = 44100, BEAT = RATE / 2, LENGTH = 4 * BEAT // four beats at 120 BPM, which repeat
+// 41 grains in four beats: each of the four kicks lies at another place in its grains. The drawing shows the third
+// kick, which lies exactly between two grains. The grains last 98 ms, longer than in the deck, so that they can be seen.
+const GRAINS = 41, HOP = LENGTH / GRAINS, SHOWN = 2 * BEAT
+const COPIED = Math.round(.04 * RATE), JOIN = Math.round(.01 * RATE)
+const tau = 2 * Math.PI
+
+// Noise that is the same at each visit.
+let seed = 7
+const noise = () => { seed = (seed * 16807) % 2147483647; return seed / 1073741823.5 - 1 }
+const sound = (seconds, f) => Float32Array.from({ length: Math.round(seconds * RATE) }, (_, i) => f(i / RATE))
+const kick = sound(.22, (t) => (Math.sin(tau * (50 * t + 5.5 * (1 - Math.exp(-t * 60)))) * Math.exp(-t * 13) + noise() * .55 * Math.exp(-t * 700)) * Math.min(1, (.22 - t) * 30))
+const hat = sound(.05, (t) => noise() * Math.exp(-t * 90) * Math.min(1, (.05 - t) * 100))
+const chord = sound(.7, (t) => [220, 261.63, 329.63].reduce((v, hz) => v + Math.sin(tau * hz * t) + Math.sin(tau * hz * 2 * t) / 4 + Math.sin(tau * hz * 3 * t) / 9, 0) / 3)
+
+const drums = new Float32Array(LENGTH), hits = []
+for (let beat = 0; beat < 4; beat++) {
+  for (const [what, at, level] of [[kick, beat * BEAT, .62], [hat, (beat + .5) * BEAT, .2]]) {
+    what.forEach((v, i) => { drums[at + i] += v * level })
+    hits.push({ at, length: what.length })
+  }
+}
+
+// What lasts. A key lock that works well gives back the same notes, only longer or shorter. So both ways get exactly
+// that here, and the only difference between them is what happens to the drums.
+function addChord(list, beat) {
+  for (let i = 0; i < list.length; i++) {
+    const n = i % beat, t = n / beat
+    list[i] += (chord[Math.floor(n)] || 0) * .3 * Math.min(1, t * 2.2) ** 2 * Math.min(1, (1 - t) * 12)
+  }
+  return list
+}
+const track = addChord(drums.slice(), BEAT)
+
+// Four beats of what you hear, for both ways.
+function render(speed) {
+  const length = Math.round(LENGTH / speed), same = new Float32Array(length), weights = new Float32Array(length), half = Math.floor(HOP)
+  for (let g = 0; g < GRAINS; g++) {
+    const from = Math.round(g * HOP), to = Math.round(g * length / GRAINS)
+    for (let n = -half; n <= half; n++) {
+      const w = Math.cos(Math.PI * n / (2 * HOP)) ** 2, i = (to + n + length) % length
+      same[i] += w * drums[(from + n + LENGTH) % LENGTH]; weights[i] += w
+    }
+  }
+  for (let i = 0; i < length; i++) same[i] /= weights[i] || 1
+  // The other way: nothing of a drum before its place, then its attack as it is, then the grains again for its tail.
+  const copy = same.slice()
+  for (const { at } of hits) {
+    const to = Math.round(at / speed)
+    for (let n = 1; n < COPIED / 2; n++) copy[(to - n + length) % length] = 0
+    for (let n = 0; n < COPIED + JOIN; n++) {
+      const mix = n < COPIED ? 0 : .5 - .5 * Math.cos(Math.PI * (n - COPIED) / JOIN)
+      copy[to + n] = drums[at + n] * (1 - mix) + same[to + n] * mix
+    }
+  }
+  return { speed, length, onlyDrums: { same: same.slice(), copy: copy.slice() }, same: addChord(same, length / 4), copy: addChord(copy, length / 4) }
+}
+
+const state = { way: 'same', tempo: -8, played: false, switched: false, moved: false }
+let now = render(1 + state.tempo / 100)
+
+// Both ways play together on one clock, and a switch only changes which one is heard.
+const LOUD = .5
+let ctx = null, playing = null, failed = false, waiting = 0
+function begin(at, phase) {
+  const master = ctx.createGain(), gains = {}, sources = [], seconds = now.length / RATE
+  master.gain.setValueAtTime(0, at); master.gain.linearRampToValueAtTime(LOUD, at + .015); master.connect(ctx.destination)
+  for (const way of ['same', 'copy']) {
+    const buffer = ctx.createBuffer(1, now.length, RATE); buffer.getChannelData(0).set(now[way])
+    const source = ctx.createBufferSource(), gain = gains[way] = ctx.createGain()
+    source.buffer = buffer; source.loop = true; gain.gain.value = way === state.way ? 1 : 0
+    source.connect(gain).connect(master); source.start(at, phase * seconds); sources.push(source)
+  }
+  playing = { master, gains, sources, seconds, from: at - phase * seconds }
+}
+function end(what, at) {
+  what.master.gain.cancelScheduledValues(at); what.master.gain.setValueAtTime(LOUD, at); what.master.gain.linearRampToValueAtTime(0, at + .015)
+  for (const source of what.sources) source.stop(at + .02)
+}
+const phaseAt = (time) => Math.max(0, (time - playing.from) / playing.seconds) % 1
+async function play() {
+  const mine = ++waiting
+  try {
+    // Without this, an iPhone with its silent switch on plays nothing.
+    if (navigator.audioSession) navigator.audioSession.type = 'playback'
+    ctx ??= new (window.AudioContext || window.webkitAudioContext)()
+    if (ctx.state !== 'running') await ctx.resume()
+  } catch { failed = true; return show() }
+  if (mine !== waiting) return
+  window.dispatchEvent(new CustomEvent('blind-start', { detail: rig }))
+  begin(ctx.currentTime + .05, 0)
+  state.played = true; show()
+}
+function stop() { waiting++; if (playing) end(playing, ctx.currentTime); playing = null; show() }
+let turning = 0
+function retune() {
+  turning = 0
+  if (!playing) return
+  const at = ctx.currentTime + .02, phase = phaseAt(at)
+  end(playing, at); begin(at, phase)
+}
+
+const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n) + '%'
+const apart = () => HOP / RATE * 1000 * Math.abs(1 / now.speed - 1)
+function advice() {
+  const { way, tempo, played, switched, moved } = state
+  if (failed) return 'This browser can’t play the sound. The drawing still works.'
+  if (tempo === 0) return 'At 0% every grain lies where it was in the track, so nothing changes. Move the tempo.'
+  const how = tempo < 0 ? 'further apart' : 'closer together'
+  if (way === 'same' && !played) return `The track is ${Math.abs(tempo)}% ${tempo < 0 ? 'slower' : 'faster'}, so the grains lie ${how}. Press Play, and listen to the kicks.`
+  if (way === 'same') return `The attack of this kick is in two grains. It comes twice, ${apart().toFixed(1)} ms apart, so ${apart() < 6 ? 'the kick gets soft' : 'you begin to hear two kicks'}.${switched ? '' : ' Now copy the drums.'}`
+  if (!played) return 'The green piece is a copy of the attack, on its beat. No grain touches it. Press Play.'
+  if (!moved) return 'The green piece is a copy of the attack, on its beat. No grain touches it. Now move the tempo.'
+  return `The grains lie ${how}, the notes last ${tempo < 0 ? 'longer' : 'less long'}, and each attack stays whole. Try the other way at −16%.`
+}
+const text = (el, s) => { if (el.textContent !== s) el.textContent = s }
+function show() {
+  text($('.say'), advice())
+  text($('[data-every]'), `${(HOP / RATE * 1000 / now.speed).toFixed(1)} ms`)
+  text($('[data-starts]'), state.way === 'copy' || state.tempo === 0 ? 'once' : `twice, ${apart().toFixed(1)} ms apart`)
+  text($('[data-tempo]'), signed(state.tempo))
+  text($('[data-play]'), playing ? 'Stop' : 'Play'); $('[data-play]').setAttribute('aria-pressed', !!playing)
+  for (const b of rig.querySelectorAll('[data-way]')) b.setAttribute('aria-pressed', b.dataset.way === state.way)
+  draw()
+}
+
+function paint(canvas) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, r = devicePixelRatio || 1, g = canvas.getContext('2d')
+  if (canvas.width !== Math.round(w * r) || canvas.height !== Math.round(h * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r) }
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h)
+  g.font = '12px B612, sans-serif'
+  return [g, w, h]
+}
+const loudest = (list, a, b) => { let top = 0; for (let i = Math.floor(a), e = Math.max(i + 1, Math.floor(b)); i < e; i++) top = Math.max(top, Math.abs(list[((i % list.length) + list.length) % list.length])); return top }
+const BLUE = '#7ea2ff', GREEN = '#4fd08a', RED = '#ff5a4f'
+function drawPieces() {
+  const [g, w, h] = paint($('.pieces')), { speed } = now, copy = state.way === 'copy'
+  const scale = w / (Math.min(480, Math.max(250, w * .6)) / 1000 * RATE), hit = SHOWN / speed, mid = Math.round(w * .46), x = (n) => mid + (n - hit) * scale
+  const row = (h - 28) / 3, tall = row * .46, blockEnd = x(hit + COPIED)
+  // One piece of a wave. `size` says how much of it counts at each place.
+  const wave = (list, from, to, y, colour, size, a, b) => {
+    g.fillStyle = colour
+    for (let px = Math.max(0, Math.ceil(a / 2) * 2); px < Math.min(w, b); px += 2) {
+      const n = from + (px - to) / scale, v = loudest(list, n, n + 2 / scale) * size(px) * tall * 1.25
+      g.fillRect(px, y - Math.max(.5, v), 1.6, Math.max(1, 2 * v))
+    }
+  }
+  const first = Math.round(SHOWN / HOP - .5) // the last grain with its middle before the kick
+  for (let i = first - 9; i <= first + 10; i++) {
+    const to = x(i * HOP / speed), reach = HOP * scale, y = 14 + row * (((i % 2) + 2) % 2 + .5)
+    if (to + reach < 0 || to - reach > w) continue
+    const size = (px) => Math.cos(Math.PI * (px - to) / (2 * reach)) ** 2
+    // With copied drums, the grains stop at the attack and go on behind the copy.
+    const a = copy && i > first ? Math.max(to - reach, blockEnd) : to - reach, b = copy && i <= first ? Math.min(to + reach, mid - 2) : to + reach
+    if (b <= a) continue
+    g.beginPath()
+    for (let px = a; px <= b; px += 2) g.lineTo(px, y - size(px) * tall)
+    for (let px = b; px >= a; px -= 2) g.lineTo(px, y + size(px) * tall)
+    g.closePath(); g.fillStyle = '#7ea2ff2b'; g.fill(); g.strokeStyle = '#7ea2ff99'; g.lineWidth = 1; g.stroke()
+    wave(track, i * HOP, to, y, BLUE, size, a, b)
+    const attack = to + (SHOWN - i * HOP) * scale
+    if (!copy && Math.abs(attack - to) < reach) { g.fillStyle = RED; g.fillRect(attack - 1, y - tall, 2, 2 * tall) }
+  }
+  if (copy) {
+    g.fillStyle = '#4fd08a2e'; g.strokeStyle = GREEN; g.lineWidth = 1.5
+    g.beginPath(); g.rect(mid, 14 + row * .5 - tall, blockEnd - mid, row + 2 * tall); g.fill(); g.stroke()
+    wave(track, SHOWN, mid, 14 + row, GREEN, () => 1.25, mid, blockEnd)
+    g.fillStyle = RED; g.fillRect(mid - 1, 14 + row * .5 - tall, 2, row + 2 * tall)
+  }
+  const floor = h - row * .5 - 4
+  g.fillStyle = '#ffffff40'; g.fillRect(0, h - row - 7, w, 1)
+  wave(now[state.way], hit, mid, floor, '#d5d9da', () => 1.15, 0, w)
+  if (copy) wave(now.copy, hit, mid, floor, GREEN, () => 1.15, mid - 1, blockEnd)
+  g.fillStyle = '#fff'; g.fillText('grains', 8, 14); g.fillText('what you hear', 8, h - row + 8)
+  if (playing) {
+    const line = x(phaseAt(ctx.currentTime) * now.length)
+    if (line > 0 && line < w) { g.fillStyle = '#fff'; g.fillRect(line - 1, 0, 2, h) }
+  }
+}
+function drawClose() {
+  const [g, w, h] = paint($('.close')), start = Math.round(-.012 * RATE), count = Math.round(.04 * RATE), copy = state.way === 'copy'
+  const hit = Math.round(SHOWN / now.speed), x = (n) => (n - start) / count * w, y = (v) => h / 2 + 4 - v / .75 * (h / 2 - 16)
+  const line = (value, colour, width) => { g.strokeStyle = colour; g.lineWidth = width; g.lineJoin = 'round'; g.beginPath(); for (let n = start; n <= start + count; n++) g.lineTo(x(n), y(value(n))); g.stroke() }
+  g.fillStyle = '#ffffff30'; g.fillRect(x(0) - .5, 0, 1, h)
+  line((n) => n < 0 ? 0 : drums[SHOWN + n], '#99a3a7', copy ? 5 : 2)
+  line((n) => now.onlyDrums[state.way][hit + n], copy ? GREEN : BLUE, 2)
+  const shift = apart() / 2 / 1000 * RATE, twice = !copy && state.tempo !== 0
+  for (const n of twice ? [-shift, shift] : [0]) { g.fillStyle = RED; g.beginPath(); g.moveTo(x(n) - 6, 0); g.lineTo(x(n) + 6, 0); g.lineTo(x(n), 11); g.fill() }
+  g.fillStyle = '#fff'; g.textAlign = 'right'; g.fillText(twice ? 'the attack comes twice' : 'one attack', w - 8, 16); g.textAlign = 'left'
+}
+function draw() { drawPieces(); drawClose() }
+const frame = () => { if (playing) drawPieces(); requestAnimationFrame(frame) }
+requestAnimationFrame(frame)
+
+$('[data-play]').onclick = () => playing ? stop() : play()
+for (const b of rig.querySelectorAll('[data-way]')) b.onclick = () => {
+  if (state.way !== b.dataset.way) state.switched = true
+  state.way = b.dataset.way
+  if (playing) for (const way of ['same', 'copy']) playing.gains[way].gain.setTargetAtTime(way === state.way ? 1 : 0, ctx.currentTime, .004)
+  show()
+}
+$('input').oninput = (e) => {
+  state.tempo = Number(e.target.value); state.moved = true
+  now = render(1 + state.tempo / 100)
+  turning ||= setTimeout(retune, 70)
+  show()
+}
+window.addEventListener('blind-start', (e) => { if (e.detail !== rig && playing) stop() })
+document.addEventListener('visibilitychange', () => { if (document.hidden && playing) stop() })
+new ResizeObserver(draw).observe($('.pieces'))
+document.fonts?.ready.then(draw)
+show()
+</script>
+</figure>
