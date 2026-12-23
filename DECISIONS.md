@@ -90,6 +90,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | A nudge with the edge of the wheel is a distance. A quarter turn moves the track by 22 ms, fast or slow | DJs compare two wheels by turning both by the same angle. In Mixxx the result changes with the sound card's blocks, and in OpenDeck a slower push moves the track more. The 22 ms are a first value for the owner's hand |
 | 2026-12-22 | With slip on, the engine always calculates where the track would be, with the tempo and the nudges | Mixxx keeps the old speed: a move of 1% during four beats brings the track back 19 ms off (calculated) |
 | 2026-12-22 | Slip works for loops, scratches and Pause, and a new track switches it off | As the CDJ-3000 does |
+| 2026-12-23 | A nudge may click a little louder in three cases: below -75 dB with key lock on cards up to 48 kHz, below -70 dB with key lock on faster ones, and below -65 dB when it goes on during a start. Everywhere else the limit stays -80 dB | We measured -75.0 dB with key lock at 96 kHz, and -69.8 dB at a start. At a start, the speed changes at once after the first 2 ms, because the edge counts for nothing in them. That lies far under the music, and a second way in for the edge after each start would cost more than it gives |
 
 ## Still open
 

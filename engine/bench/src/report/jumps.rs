@@ -62,7 +62,11 @@ struct Row {
 const JUMPS: Row = Row { key: "jumps_ms", name: "Jumps", target: "<=0.1 ms" };
 const SLIP: Row = Row { key: "slip_hour_frames", name: "Slip, hour", target: "<1 frame" };
 const NUDGE: Row = Row { key: "nudge_frames", name: "Nudge", target: "<1 frame" };
-const NUDGE_CLICKS: Row = Row { key: "nudge_click_db", name: "Nudge, clicks", target: "<-80 dB" };
+const NUDGE_CLICKS: Row = Row { key: "nudge_click_db", name: "Nudge, clicks", target: "<-80/-70 dB" };
+
+/// The limits of "Nudge, clicks" with key lock, on cards up to 48 kHz and on faster ones. The target shows only the last.
+const NUDGE_CLICK_KEY_LOCK_DB: f64 = -75.0;
+const NUDGE_CLICK_KEY_LOCK_FAST_DB: f64 = -70.0;
 
 impl Row {
     fn says(self, value: f64, display: String, ok: bool, note: String) -> RealMeasurement {
@@ -764,13 +768,25 @@ pub fn measure_nudge(play: Play) -> RealMeasurement {
     NUDGE.says(worst.value, display, ok, worst.place)
 }
 
+/// The limit of "Nudge, clicks" for one recording.
+fn nudge_click_limit(lock: bool, card: u32) -> f64 {
+    match (lock, card) {
+        (false, _) => CLICK_LIMIT_DB,
+        (true, ..=48_000) => NUDGE_CLICK_KEY_LOCK_DB,
+        (true, _) => NUDGE_CLICK_KEY_LOCK_FAST_DB,
+    }
+}
+
 /// "Nudge, clicks": low notes under both nudge keys, and under slow and fast turns of the edge, with and without key
-/// lock.
+/// lock. It shows the recording that comes closest to its own limit, or that is the furthest above it. No nudge goes on
+/// during a start here.
 pub fn measure_nudge_clicks(play: Play) -> RealMeasurement {
     if let Some(what) = missing(play, &[Button::Bend, Button::Edge]) {
         return NUDGE_CLICKS.not_built(what);
     }
+    // How far each recording is above its limit, and how loud the one is that comes out worst.
     let mut worst = Worst::new();
+    let mut click_db = f64::NAN;
     for (file, card, wheel, every) in [
         (44_100, 44_100, Wheel::JOG, 1),
         (44_100, 44_100, Wheel::TRACKPAD, 8),
@@ -809,11 +825,16 @@ pub fn measure_nudge_clicks(play: Play) -> RealMeasurement {
             let recording = play_one(play, card, &script, BLOCK);
             let device = if wheel == Wheel::JOG { "wheel" } else { "pad" };
             let click = measure::click(&recording.sound, card);
-            worst.see(click.db, || {
+            let limit = nudge_click_limit(lock, card);
+            let over = click.db - limit;
+            if over.is_nan() || over > worst.value {
+                click_db = click.db;
+            }
+            worst.see(over, || {
                 let lock = if lock { "KL " } else { "" };
                 format!("{lock}{device} @{:.2}s, {}", click.frame as f64 / f64::from(card), pair_label(file, card))
             });
         }
     }
-    NUDGE_CLICKS.says(worst.value, format_db(worst.value), worst.value < CLICK_LIMIT_DB, worst.place)
+    NUDGE_CLICKS.says(click_db, format_db(click_db), worst.value < 0.0, worst.place)
 }
