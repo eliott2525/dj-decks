@@ -113,6 +113,21 @@ fn a_loop_can_be_halved_in_the_glide_after_a_hand() {
     }
 }
 
+/// Rules 24 and 81: a jump into a part that isn't decoded, and back while the old sound still falls. The fall is finished first,
+/// so the same sound is never there twice.
+#[test]
+fn a_jump_into_a_hole_and_back_at_once_is_never_too_loud() {
+    let (mut writer, track) = Track::new(RATE, None);
+    writer.push(&vec![[0.5; 2]; 40_000]).unwrap();
+    for later in [1, 24, 48, 96, 200, 239, 240, 300] {
+        let presses = [(12_000, Press::Jump(8.0)), (12_000 + later, Press::Jump(-8.0))];
+        let (sound, _) = play(&track, &presses, &[], 14_000);
+        let loudest = sound.iter().map(|frame| frame[0]).fold(0.0, f32::max);
+        assert!(loudest < 0.501, "back after {later} frames: {loudest}");
+        assert!(sound[12_000 + later as usize + 340][0] > 0.499, "back after {later} frames");
+    }
+}
+
 /// Rules 23 and 91: the sound of a hand that has left goes on from its own track, also when another track comes, and the one
 /// before was still falling.
 #[test]

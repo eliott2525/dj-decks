@@ -243,6 +243,7 @@ impl Engine {
         let fade = head.blend.map_or(Fade::new(self.frame, 0), |b| b.fade);
         let voice = std::mem::take(&mut self.voice);
         self.push_fall(voice, Curve::Blend(BlendWeight::Old(fade)), fade.end_frame(), snap.len);
+        self.hole_falls_until = fade.end_frame();
         head.be_there();
         self.playback = Playback::UnderrunSilent { head };
     }

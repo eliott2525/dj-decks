@@ -92,6 +92,8 @@ pub struct Engine {
     pub(crate) rate: u32,
     pub(crate) frame: u64,
     pub(crate) rate_change_frame: u64,
+    /// Until this output frame, the sound before a jump into a hole still falls (rule 81).
+    pub(crate) hole_falls_until: u64,
     pub(crate) state: State,
     pub(crate) track: Option<Loaded>,
     /// Real length of `track` as of the last block snapshot (rule 24), so `status()` never reads past it.
@@ -189,6 +191,7 @@ impl Engine {
             rate,
             frame: 0,
             rate_change_frame: 0,
+            hole_falls_until: 0,
             state: State::Empty,
             track: None,
             known_len: None,
@@ -2015,7 +2018,11 @@ impl Engine {
                             if ramp_left > 0 {
                                 run_len = run_len.min(ramp_left);
                             }
-                            if self.can_sound(head, file_rate, snap) {
+                            let falls = usize::try_from(self.hole_falls_until.saturating_sub(self.frame));
+                            let falls = falls.unwrap_or(usize::MAX);
+                            if falls > 0 {
+                                run_len = run_len.min(falls);
+                            } else if self.can_sound(head, file_rate, snap) {
                                 // Each frame sounds where it would have without the hole, so the beat stays in time.
                                 head.come_back_alone();
                                 // Rule 53: with key lock, recovery starts natural and prepares stretched as after a start.
