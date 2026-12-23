@@ -227,7 +227,7 @@ struct Change {
 
 impl Change {
     fn speed(&self, n: u64) -> f64 {
-        self.change * soft((n - self.at) as f64 / self.over as f64)
+        self.change * soft(n.saturating_sub(self.at) as f64 / self.over as f64)
     }
 
     /// The surface under `soft`: `10 x³ - 15 x⁴ + 6 x⁵` gives `2.5 x⁴ - 3 x⁵ + x⁶`, and from 1 on a straight line.
@@ -801,10 +801,11 @@ impl SlipDeck {
         }
         (self.led, self.late_lap) = (false, false);
         // Rule 72: at the frame of a start, the new place is simply the starting point.
-        let starts = self.at_a_start();
+        // Rule 73: in the 2 ms after that too.
+        let starts = self.plays() && self.frame < self.full;
         self.deck = runner;
         if starts && !self.has(Mistake::BlendsAtTheStart) {
-            self.from = self.deck.place + self.way_of_start(&self.deck);
+            self.from = self.deck.place + self.way_of_start(&self.deck, self.full);
         } else {
             self.full = self.deck.full;
         }
@@ -814,9 +815,9 @@ impl SlipDeck {
         }
     }
 
-    /// How far a runner goes during the 2 ms of a start.
-    fn way_of_start(&self, runner: &Runner) -> f64 {
-        (0..self.ms(START_MS)).map(|k| runner.gains(self.frame + k, self.rate)).sum::<f64>() * self.per_frame()
+    /// How far a runner goes until a start is over.
+    fn way_of_start(&self, runner: &Runner, full: u64) -> f64 {
+        (self.frame..full).map(|n| runner.gains(n, self.rate)).sum::<f64>() * self.per_frame()
     }
 
     /// Rule 72: how long the blend of a jump lasts.
@@ -919,7 +920,7 @@ impl SlipDeck {
             runner = Runner { place: self.deck.place, ..runner };
         }
         self.drop_ghost();
-        let ahead = self.way_of_start(&runner);
+        let ahead = self.way_of_start(&runner, self.frame + self.ms(START_MS));
         let mut from = Inside { place: runner.place + ahead, ..runner.inside() };
         if let Some(on) = &self.looping {
             // The starting point is already in the next lap, when that begins during the start.
@@ -958,7 +959,7 @@ impl SlipDeck {
         if self.has(Mistake::ForgetsReturn) {
             return;
         }
-        if !self.at_a_start() {
+        if self.frame >= self.full {
             self.returned = Some(self.returned.map_or(heard, |before| before.min(heard)));
         }
         for n in heard as usize..self.places.len() {
@@ -1573,9 +1574,11 @@ impl SlipDeck {
             let start = beats.number(on.exact, len).and_then(|number| beats.place(number + size, len));
             let Some(exact) = start else { return };
             let distance = whole(exact) - on.start as f64;
-            if exact < 0.0 {
+            if exact < -HAIR {
                 return;
             }
+            // There and back again can end a rounding before frame 0.
+            let exact = exact.max(0.0);
             let length = on.beats.map_or(Some(on.length), |beats| self.length_of(exact, beats)).unwrap_or(on.length);
             if !self.fits(whole(exact), length) {
                 return;
@@ -1753,7 +1756,13 @@ impl SlipDeck {
         }
         self.deck.lap = 0;
         // The place that counts is the one of the hand. The track is heard a little later (rule 57), so it is still behind.
-        let ahead = self.deck.hand.as_ref().map_or(0.0, |held| held.path.last() - held.path.heard(now)) * self.file();
+        let ahead = self.deck.hand.as_ref().map_or(0.0, |held| {
+            // How far an earlier hand let the track glide is no way of this one.
+            let mut hand = held.path.clone();
+            hand.rest = hand.smooth;
+            hand.last() - hand.heard(now)
+        });
+        let ahead = ahead * self.file();
         if self.looping.as_ref().is_some_and(|on| self.deck.place + ahead >= on.end()) {
             (self.looping, self.mark) = (None, None);
         }
@@ -1771,11 +1780,15 @@ impl SlipDeck {
             self.keep_report();
             self.deck.hand = None;
             if !self.plays() {
+                if (self.deck.place - self.deck.place.floor() - 0.5).abs() < HAIR {
+                    self.doubt("a place exactly between two track frames");
+                }
                 // Rule 63.
                 let place = if self.deck.place >= self.len() { self.len() } else { self.inside(self.deck.place) };
                 // Rule 91: with a ghost, it stands where the hand left it.
-                if self.ghost.is_none() && self.looping.as_ref().is_some_and(|on| place >= on.end()) {
-                    self.doubt("a paused deck that a hand left behind the end of its loop");
+                if self.ghost.is_none() && self.looping.as_ref().is_some_and(|on| place >= on.end().min(self.len())) {
+                    // Rule 13 says that Play does nothing at the end of the track, and rule 36 that a loop goes on there.
+                    self.doubt("a paused deck that a hand left behind the end of its loop or of the track");
                 }
                 self.stand(place);
             }

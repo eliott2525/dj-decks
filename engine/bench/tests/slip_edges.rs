@@ -23,6 +23,7 @@ on_both_slip_decks! {
     a_quick_touch_in_the_glide_of_a_hand_from_before_slip,
     a_quick_pause_after_play_in_the_glide_of_a_hand_from_before_slip,
     exit_and_pause_at_one_frame,
+    pause_and_exit_at_the_frame_where_a_lap_begins,
     slip_switched_at_the_frame_of_an_action,
     a_return_during_the_blend_of_a_return,
     a_return_during_the_blend_of_a_loop,
@@ -77,6 +78,21 @@ fn exit_and_pause_at_one_frame(play: Play) {
     place_is(&played, 54_000, 11_504.0);
     ghost_is(&played, 55_000, line(55_000));
     place_is(&played, 58_000, line(58_000));
+}
+
+/// A loop from before slip. Its second lap begins at output frame 29200, so the deck is at the start of the loop there. The
+/// ghost begins at that place (rule 88), and Exit lets it out from there (rule 89).
+fn pause_and_exit_at_the_frame_where_a_lap_begins(play: Play) {
+    let (_, track) = notes(100_000);
+    let common = looped(playing(track, 40_000)).press(25_000, Press::Slip(true));
+    for at in [29_199, 29_200, 29_201] {
+        let played = play(R, &common.clone().press(at, Press::Play).press(at, Press::LoopExit));
+        let place = if at < 29_200 { 19_503.0 } else { (9_904 + at - 29_200) as f64 };
+        place_is(&played, at, place);
+        for n in [at + 1, 35_000] {
+            ghost_is(&played, n, place + (n - at) as f64);
+        }
+    }
 }
 
 fn slip_switched_at_the_frame_of_an_action(play: Play) {
