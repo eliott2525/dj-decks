@@ -133,7 +133,7 @@ pub(crate) struct DiscDriver {
     hands_from: u64,
     wheel: Wheel,
     average: Average,
-    /// A position of the deck, in track frames, and how far it had followed this touch there.
+    /// A place of the deck, in track frames and not cut to the track, and how far it had followed this touch there.
     seen: Option<(f64, f64)>,
     seen_track: u64,
 }
@@ -198,7 +198,7 @@ impl DiscDriver {
 
     /// Makes the next frames of the deck, with the reports of the disc in between.
     pub(crate) fn render<D: Deck>(&mut self, deck: &mut D, out: &mut [Frame]) {
-        self.look(&deck.status());
+        self.look(deck, &deck.status());
         let mut rest = out;
         // Each round makes at least one frame.
         while self.is_busy() && !rest.is_empty() {
@@ -247,18 +247,15 @@ impl DiscDriver {
     }
 
     /// Remembers where the deck is under the hand. From that, [`DiscDriver::edge`] knows where the hand is.
-    fn look(&mut self, status: &Status) {
+    fn look<D: Deck>(&mut self, deck: &D, status: &Status) {
         if status.track != self.seen_track {
             self.seen_track = status.track;
             self.seen = None;
         }
-        // Outside the track, the deck says the edge, which is a whole frame. A hand that has moved is almost never on one,
-        // so then what was seen before still counts.
         if status.hand
-            && (self.seen.is_none() || status.position.fract() != 0.0)
             && let Some(gone) = self.average.at(status.frame)
         {
-            self.seen = Some((status.position, gone));
+            self.seen = Some((deck.real_position(), gone));
         }
     }
 
@@ -341,7 +338,7 @@ impl DiscDriver {
 
         // At an edge of the track the push is over. The disc stands there for one `gap`, because a hand that lets go while
         // it moves would take the track further.
-        self.look(status);
+        self.look(deck, status);
         if let Some((_, gone)) = self.edge(&on, &turn.push, now).filter(|&(at, _)| at <= now as f64) {
             let stands = Some(now + frames_in(self.gap_ms, self.rate).max(1));
             on = Turning { gone, stands, next_report: now, ..on };

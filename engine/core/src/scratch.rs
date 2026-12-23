@@ -261,18 +261,17 @@ impl HandMode {
 
     /// Clamped track position belonging to `frame` for `Status::position` and `HistoryRing` (rules 32 and 63).
     pub fn position_at(&self, frame: u64, moved: Moved, file_rate: u32, card_rate: u32, len: Option<u64>) -> f64 {
+        clamp_track_pos(self.real_position_at(frame, moved, file_rate, card_rate), len)
+    }
+
+    /// The same place, not cut to the track.
+    fn real_position_at(&self, frame: u64, moved: Moved, file_rate: u32, card_rate: u32) -> f64 {
         let place = |behind: i64| self.place_minus(behind, frame, moved, file_rate, card_rate);
-        let raw = match self.blend_at(frame) {
-            Some(_) => {
-                let new = place(self.head.behind());
-                match self.head.before {
-                    Some(before) if new < before.start as f64 => place(before.behind),
-                    _ => new,
-                }
-            }
-            None => place(self.head.behind()),
-        };
-        clamp_track_pos(raw, len)
+        let new = place(self.head.behind());
+        match (self.blend_at(frame), self.head.before) {
+            (Some(_), Some(before)) if new < before.start as f64 => place(before.behind),
+            _ => new,
+        }
     }
 }
 
@@ -355,6 +354,13 @@ impl Engine {
         let loaded = self.track.as_ref()?;
         let moved = self.moved(self.path.peek());
         Some(hm.position_at(self.frame, moved, loaded.track.rate(), self.rate, self.known_len))
+    }
+
+    /// The place under the hand for `Deck::real_position`, not cut to the track.
+    pub(crate) fn real_hand_position(&self) -> Option<f64> {
+        let hm = self.hand_mode?;
+        let loaded = self.track.as_ref()?;
+        Some(hm.real_position_at(self.frame, self.moved(self.path.peek()), loaded.track.rate(), self.rate))
     }
 
     /// Current hand-mode speed for `Engine::current_speed`.
