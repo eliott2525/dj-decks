@@ -10,6 +10,11 @@ publish.workspace = true
 [dependencies]
 library-types.workspace = true
 deck-core.workspace = true
+# Fourier transforms of any length. MIT.
+realfft = "3.5"
+
+[dev-dependencies]
+deck-decode.workspace = true
 
 [lints]
 workspace = true
