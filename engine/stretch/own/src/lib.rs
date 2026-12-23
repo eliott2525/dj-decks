@@ -128,8 +128,8 @@ impl Grains {
         let moved = if self.age == 0 { h } else { moved.min(2 * h) };
         let delta = h as isize - moved as isize;
         self.straight &= delta == 0;
-        for (dst, src) in self.input.iter_mut().zip(material) {
-            *dst = src.map(clean);
+        for (dst, src) in self.input.as_flattened_mut().iter_mut().zip(material.as_flattened()) {
+            *dst = clean(*src);
         }
         let x = &self.input;
         let mut end = h;
