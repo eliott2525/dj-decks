@@ -6,7 +6,8 @@ import {
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { palette, STUDIO } from '../kit/finishes.js'
-import { drawRound, drawStandIn } from '../kit/standin.js'
+import { around, towards } from '../kit/frame.js'
+import { drawRound, drawStandIn, starting } from '../kit/standin.js'
 import { TURN } from '../kit/face.js'
 import { text } from '../kit/text.js'
 import { ring4 } from '../kit/solid.js'
@@ -15,9 +16,6 @@ import { makeMaterial } from './materials.js'
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 const ease = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2)
-
-/** Views that always show a whole box, or all of them, whatever the shape of the window. */
-export const FIT = { setup: 'all', top: 'all', back: 'all', player: 'A', mixer: 'M' }
 
 export class Stage {
   constructor(canvas, { onHover, onChange, small = false } = {}) {
@@ -177,7 +175,7 @@ export class Stage {
     this.pictures.set(key, p); this.paint(p, c.box)
     return texture
   }
-  state(box) { this.states ??= {}; return (this.states[box] ??= { beat: box === 'B' ? 32.4 : 65.35, playing: false, loop: box === 'B' ? null : [64, 68], tempo: box === 'B' ? 127.0 : 126.4, title: box === 'B' ? 'Second Floor' : 'Night Bus', artist: 'Test track', key: box === 'B' ? '9A' : '8A' }) }
+  state(box) { this.states ??= {}; return (this.states[box] ??= starting(box)) }
   paint(p, box) {
     const ctx = p.canvas.getContext('2d'), look = this.design.screen, s = this.state(box)
     p.c.round ? drawRound(ctx, p.canvas.width, look, s) : drawStandIn(ctx, p.canvas.width, p.canvas.height, look, s)
@@ -196,7 +194,7 @@ export class Stage {
         const [cx, cz, w, d] = face.userData.plan, k = Math.min(3, 1280 / Math.max(w, d))
         const canvas = document.createElement('canvas'); canvas.width = Math.round(w * k); canvas.height = Math.round(d * k)
         const texture = new CanvasTexture(canvas)
-        shade = { id, canvas, texture, box: [cx, cz, w, d], k, face }
+        shade = { id: `${id}/${seen.size}`, canvas, texture, box: [cx, cz, w, d], k, face }
         seen.set(o.geometry, shade); this.shades.push(shade); this.drawShade(shade)
       }
       o.userData.shade = shade
@@ -330,7 +328,7 @@ export class Stage {
       if (!h) return
       e.stopImmediatePropagation()
       h.c.held = false; h.c.down = false
-      if (h.c.type === 'push') this.release(h.part)
+      if (h.c.push && h.moved < 5) this.press(h.part) // A knob you can push: a tap without turning.
       if (h.c.type === 'spin' && performance.now() - h.at > 80) h.c.speed = 0
       if (h.c.type === 'slide') { for (const s of this.shades) if (`${h.part.parent.name}`.startsWith(s.face.name)) this.drawShade(s) }
       this.moving.add(h.part); this.held = null; this.update()
@@ -347,6 +345,11 @@ export class Stage {
     const c = part.userData.control
     c.value = value
     if (c.type === 'turn') part.rotation.y = -value * TURN
+    if (c.id === 'loop-size') { // Every click of the loop knob doubles or halves the loop.
+      const s = this.state(c.box), click = Math.round(value / 0.2), before = c.click ?? 0
+      if (s.loop && click !== before) { const l = clamp((s.loop[1] - s.loop[0]) * (click > before ? 2 : 0.5), 1, 32); s.loop = [s.loop[0], s.loop[0] + l]; this.repaint(c.box) }
+      c.click = click
+    }
     if (c.type === 'slide') {
       const p = (value - 0.5) * c.travel
       if (c.along === 'x') part.position.x = c.x + p; else part.position.z = c.z - p
@@ -369,39 +372,27 @@ export class Stage {
     for (const id of ['loop-auto', 'loop-in', 'loop-out', 'loop-size']) if (other(id).id) other(id).on = !!s.loop
     this.repaint(c.box); this.lamps(); this.onChange?.(c)
   }
-  release() {}
   repaint(box) { for (const [key, p] of this.pictures) if (p.c.box === box && p.design === this.design.id && key.startsWith(`${box}/`)) this.paint(p, box) }
 
   // ---- camera
   /** Looks at a point from a direction. `turn` and `tilt` in degrees, `width` is how many mm must fit across. */
   look({ at = [0, 0, 0], turn = 0, tilt = 40, width = 1000, depth = 0, fov = 24, fit = false }, seconds = 0.9) {
-    const a = (turn * Math.PI) / 180, b = (tilt * Math.PI) / 180, aspect = this.camera.aspect, half = Math.tan((fov * Math.PI) / 360)
-    let distance = Math.max(width / 2 / (half * aspect), depth / 2 / half), target = new Vector3(...at)
-    if (fit) [target, distance] = this.around(a, b, half, aspect, fit)
-    const dir = new Vector3(Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b)), to = target.clone().addScaledVector(dir, distance)
+    const half = Math.tan((fov * Math.PI) / 360)
+    let distance = Math.max(width / 2 / (half * this.camera.aspect), depth / 2 / half), target = new Vector3(...at)
+    if (fit) [target, distance] = this.around(turn, tilt, fov, fit)
+    const to = target.clone().addScaledVector(towards(turn, tilt), distance)
     this.last = { at, turn, tilt, width, depth, fov, fit }
     this.camera.fov = fov; this.camera.updateProjectionMatrix()
     if (!seconds || matchMedia('(prefers-reduced-motion: reduce)').matches) { this.camera.position.copy(to); this.orbit.target.copy(target); this.orbit.update(); this.tween = null; return this.draw() }
     const s0 = this.camera.position.clone().sub(this.orbit.target), s1 = to.clone().sub(target)
     this.tween = { t: 0, seconds, a: { target: this.orbit.target.clone(), dir: s0.clone().normalize(), r: s0.length() }, b: { target, dir: s1.clone().normalize(), r: s1.length() } }
   }
-  /** The nearest place from which the boxes are in the picture, seen from a direction. `which`: 'all', or the id of one box. Leaves some room at the bottom for the help text. */
-  around(turn, tilt, half, aspect, which) {
-    const all = new Box3(); for (const [id, b] of this.bounds) if (which === 'all' || which === id) all.union(b)
-    if (this.comparing) { const front = this.bounds.get('A').max.z; all.max.z += 40; all.min.z = Math.min(all.min.z, front - SIZES.wheel.cdj3000Box.depth - 26) }
-    const back = new Vector3(Math.sin(turn) * Math.cos(tilt), Math.sin(tilt), Math.cos(turn) * Math.cos(tilt)), right = new Vector3(Math.cos(turn), 0, -Math.sin(turn)), up = new Vector3().crossVectors(back, right)
-    const height = this.canvas.clientHeight || 600, corners = [], target = all.getCenter(new Vector3()), low = this.margin?.bottom ?? 20, high = this.margin?.top ?? 10
-    for (const x of [all.min.x, all.max.x]) for (const y of [all.min.y, all.max.y]) for (const z of [all.min.z, all.max.z]) corners.push(new Vector3(x, y, z))
-    const X = 0.95, top = 1 - (2 * high) / height, bottom = -1 + (2 * low) / height
-    let near = 100, far = 9000
-    const spread = (d) => { let l = 9, r = -9, t = -9, b = 9; for (const c of corners) { const v = c.clone().sub(target), z = d - v.dot(back), x = v.dot(right) / (z * half * aspect), y = v.dot(up) / (z * half); l = Math.min(l, x); r = Math.max(r, x); t = Math.max(t, y); b = Math.min(b, y) } return { l, r, t, b } }
-    for (let round = 0; round < 4; round++) {
-      near = 100; far = 9000
-      for (let i = 0; i < 26; i++) { const mid = (near + far) / 2, s = spread(mid); if (s.l > 0.98 || s.r - s.l > 2 * X || s.t - s.b > top - bottom || s.t > 3) near = mid; else far = mid }
-      const s = spread(far) // Slide the target until the boxes sit in the middle of the free area.
-      target.addScaledVector(right, ((s.l + s.r) / 2) * far * half * aspect).addScaledVector(up, ((s.t + s.b) / 2 - (top + bottom) / 2) * far * half)
-    }
-    return [target, far]
+  /** What must be in the picture: one box, or all of them, and the comparison lines when they are on. */
+  around(turn, tilt, fov, which) {
+    const all = new Box3(), height = this.canvas.clientHeight || 600
+    for (const [id, b] of this.bounds) if (which === 'all' || which === id) all.union(b)
+    if (this.comparing && which === 'all') { const front = this.bounds.get('A').max.z; all.max.z += 40; all.min.z = Math.min(all.min.z, front - SIZES.wheel.cdj3000Box.depth - 26) }
+    return around(all, { turn, tilt, fov, aspect: this.camera.aspect, top: (this.margin?.top ?? 10) / height, bottom: (this.margin?.bottom ?? 20) / height })
   }
   zoom(factor) { const d = this.camera.position.clone().sub(this.orbit.target); this.tween = { t: 0, seconds: 0.35, a: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: d.length() }, b: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: clamp(d.length() * factor, this.orbit.minDistance, this.orbit.maxDistance) } } }
   resize() {

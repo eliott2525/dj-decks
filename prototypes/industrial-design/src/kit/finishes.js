@@ -58,7 +58,13 @@ export function palette(design, finishId) {
  * key: a big soft light behind on the left. strip: a tall narrow light on the right. fill: low light from the front.
  */
 export const STUDIO = {
-  floor: { color: '#d6d7d8', rough: 0.55 },
+  floor: { color: '#cfd0d1', rough: 0.55 }, watts: 2.6, air: 0.85, // only for the stills
+  still: [ // The stills have a smaller main light, so turned metal shows its bright fans.
+    { name: 'key', at: [-620, 1300, -980], to: [0, 0, 0], size: [560, 460], power: 6, color: '#fff8ee' },
+    { name: 'sky', at: [150, 1700, 250], to: [0, 0, 0], size: [2000, 1500], power: 0.36, color: '#ffffff' },
+    { name: 'strip', at: [1250, 700, 100], to: [0, 0, 0], size: [240, 1500], power: 1.5, color: '#eef4ff' },
+    { name: 'fill', at: [-200, 700, 1500], to: [0, 0, 0], size: [1600, 500], power: 0.25, color: '#ffffff' },
+  ],
   lights: [
     { name: 'key', at: [-700, 1150, -650], to: [0, 0, 0], size: [1900, 1200], power: 1, color: '#fffaf2' },
     { name: 'strip', at: [1250, 700, 100], to: [0, 0, 0], size: [260, 1500], power: 0.55, color: '#f2f6ff' },

@@ -24,7 +24,7 @@ function gap(a, b) {
   return x < 0 && z < 0 ? Math.max(x, z) : Math.hypot(Math.max(0, x), Math.max(0, z))
 }
 function toEdge(f, outline) {
-  const [w, d] = half(f), round = f.shape === 'round'
+  const c = (f.corner ?? 0) * 0.293, [w, d] = half(f).map((v) => v - c), round = f.shape === 'round' // c: how far a round corner stays behind a sharp one
   const points = round ? Array.from({ length: 32 }, (_, i) => [f.x + Math.cos(i / 5.093) * f.r, f.z + Math.sin(i / 5.093) * f.r]) : [[-w, -d], [w, -d], [w, d], [-w, d]].map(([a, b]) => [f.x + a, f.z + b])
   let best = Infinity
   for (const [x, z] of points) {
@@ -57,7 +57,7 @@ for (const design of await load(process.argv.slice(2))) {
       }
     }
     for (const f of list) {
-      const e = toEdge(f, face.outline), need = EDGE[f.kind] ?? 3
+      const e = toEdge(f, face.outline), need = f.edge ?? EDGE[f.kind] ?? 3 // `edge` on a control: a part that may come closer, or hang over, on purpose
       if (e < need - 0.01) bad.push(`${face.id}: ${f.id} is ${mm(e)} from the edge, at least ${need} is needed`)
       if (face.fold) { const [, d] = half(f); if (f.z + d > face.fold.back && f.z - d < face.fold.z) bad.push(`${face.id}: ${f.id} lies on the bend`) }
       const free = room?.(face.id, f.x, f.z)

@@ -1,6 +1,7 @@
 // Connects the buttons on the page to the 3D stage.
 import designs from '../designs/index.js'
-import { FIT, Stage } from '../viewer/stage.js'
+import { FIT } from '../kit/frame.js'
+import { Stage } from '../viewer/stage.js'
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)]
 const viewer = $('.viewer'), hint = $('.hint'), small = matchMedia('(max-width: 760px), (pointer: coarse)').matches

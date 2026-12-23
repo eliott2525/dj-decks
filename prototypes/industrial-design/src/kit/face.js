@@ -113,7 +113,7 @@ export class Face {
     if (icon) marks.push(at(symbol[icon.name](icon.size).rotateY(icon.angle ?? 0), icon.x ?? 0, 0, icon.z ?? 0))
     if (marks.length) meshes.push(mesh(mark, drape(merge(marks), cover)))
     if (lamp?.kind === 'halo') this.solid(lamp.role, flat(move(grow(gap + (lamp.width ?? 1.4) - 0.1), 0, 0), [grow(gap * 0.6)]), x, -0.9, z)
-    if (lamp?.kind === 'bar') meshes.push(mesh(lamp.role, at(slab({ outline: rect(lamp.w ?? 5, lamp.d ?? 1.1, 0.5), h: 0.8, edge: 0.12, foot: 0, bottom: false }), lamp.x ?? 0, h - dish * (1 - ((2 * (lamp.x ?? 0)) / w) ** 2) * (1 - ((2 * (lamp.z ?? 0)) / d) ** 2) + 0.12, lamp.z ?? 0)))
+    if (lamp?.kind === 'bar') meshes.push(mesh(lamp.role, at(slab({ outline: rect(lamp.w ?? 5, lamp.d ?? 1.1, 0.5), h: 0.8, edge: 0.12, foot: 0, bottom: false }), lamp.x ?? 0, h - dish * (1 - ((2 * (lamp.x ?? 0)) / (w - 2 * (draft + edge))) ** 2) * (1 - ((2 * (lamp.z ?? 0)) / (d - 2 * (draft + edge))) ** 2) + 0.12, lamp.z ?? 0)))
     if (lamp?.kind === 'dot') meshes.push(mesh(lamp.role, at(turned({ profile: [[0, 0.1], [lamp.r ?? 0.9, 0.05, 0.1], [lamp.r ?? 0.9, -0.6]], segments: 28 }), lamp.x ?? 0, h - dish * 0.9, lamp.z ?? 0)))
     meshes.push(...more)
     this.part(id, { type: 'push', name, help, travel, latch, on, lamp: lamp?.role, height: h }, x, 0, z, meshes)
@@ -184,7 +184,7 @@ export class Face {
     const plane = new PlaneGeometry(aw, ah).rotateX(-Math.PI / 2)
     const m = mesh('screen', plane)
     const g = this.part(id, { type: 'screen', name, help, live, aw, ah }, x + ax, up - 0.03, z + az, [m])
-    return this.foot_({ id, kind: 'screen', shape: 'rect', w, d, x, z, high: 0, under: body ?? { w, d, h: thick } })
+    return this.foot_({ id, kind: 'screen', shape: 'rect', corner: r, w, d, x, z, high: 0, under: body ?? { w, d, h: thick } })
   }
 
   /** A row of small lights under a strip of dark glass. `level` 0 to 1 says how many are lit. */

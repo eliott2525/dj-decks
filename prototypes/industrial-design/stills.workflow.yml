@@ -1,0 +1,45 @@
+# Renders the final stills on GitHub. It lives here, not in .github, because it only runs from a temporary branch:
+# see scripts/stills.sh.
+name: Design stills
+on:
+  push:
+    branches: ['design-check/**']
+permissions:
+  contents: read
+jobs:
+  still:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        still: STILLS
+    defaults:
+      run:
+        working-directory: prototypes/industrial-design
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-5.2.6
+      - name: Get Blender
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxkbcommon0 libsm6 libgl1 libegl1 libxxf86vm1 libxfixes3 libxrender1
+          [ -x ~/blender/blender ] && exit 0
+          curl -fsSLo /tmp/blender.tar.xz https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz
+          echo "cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e  /tmp/blender.tar.xz" | sha256sum -c
+          mkdir -p ~/blender && tar -xJf /tmp/blender.tar.xz -C ~/blender --strip-components=1
+      - name: Render
+        run: |
+          IFS=/ read -r design finish view size samples <<< "${{ matrix.still }}"
+          bun scripts/scene.js "$design" "$finish" /tmp/scene "$view" "$size"
+          ~/blender/blender -b --factory-startup -P scripts/render.py -- /tmp/scene /tmp/out "$view" "$samples"
+          echo "name=$design-$finish-$view" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.name }}
+          path: /tmp/out/*.png
+          retention-days: 1

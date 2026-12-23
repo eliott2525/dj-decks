@@ -69,3 +69,8 @@ export function drawRound(ctx, d, look, state = {}) {
   ctx.font = `600 ${d * 0.17}px "${look.font}", sans-serif`; ctx.fillText(tempo.toFixed(1), 0, 0)
   ctx.restore()
 }
+
+/** What each player shows when the model appears. */
+export const starting = (box) => (box === 'B'
+  ? { beat: 32.4, playing: false, loop: null, tempo: 127, title: 'Second Floor', artist: 'Test track', key: '9A' }
+  : { beat: 65.35, playing: false, loop: [64, 68], tempo: 126.4, title: 'Night Bus', artist: 'Test track', key: '8A' })

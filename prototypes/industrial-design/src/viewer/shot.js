@@ -1,6 +1,7 @@
 // A bare page for preview pictures: one direction, one camera.
 import designs from '../designs/index.js'
-import { FIT, Stage } from './stage.js'
+import { FIT } from '../kit/frame.js'
+import { Stage } from './stage.js'
 const stage = new Stage(document.querySelector('canvas'))
 window.shot = async ({ design, finish, view, mood = 'day', set = {}, press = [] }) => {
   const d = designs.find((x) => x.id === design)
