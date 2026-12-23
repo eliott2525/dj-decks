@@ -212,6 +212,7 @@ Everything is in `engine/`, as one Rust workspace.
 | `stretch` | Key lock, behind a small interface | The library inside can be swapped |
 | `decode` | Turns a file into numbers | Runs on its own thread, and gives the first seconds before the whole file is ready |
 | `beat-finder` | Finds the tempo and the beats of a whole track, or says that there is no steady tempo ([how](notes/06-beat-finder.md)) | Runs on its own thread, never in the engine. Uses no other library |
+| `bar-finder` | Listens to a track with the AI model Beat This!. It helps `beat-finder` to choose the grid, and knows the first beat of the bar | Runs on its own thread. The file of the model is not in git: it lies next to the program, and everything else works without it |
 | `bench` | Presses buttons from a script, saves the sound, measures it | Runs without a sound card and faster than real time |
 | `live` | Runs the engine in real time: gives each press its moment, tells the window what is heard now, counts what is late | Knows no window and no sound card. Same rules as `core` |
 | `app` | A plain test window for the Mac | Only for trying things. Not the design of chapter 4 |

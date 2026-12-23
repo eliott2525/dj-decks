@@ -85,6 +85,10 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-22 | The test window finds the tempo and the beats by itself, before chapter 3 | The owner asked for it. Loops, quantize and beat jumps need beats, and typing them in for each track is slow. It becomes the first version of what chapter 3 needs |
 | 2026-12-22 | Without AI, the tempo comes out from 90 to 180, and a track without a steady one gets no grid | Dance music lies there, and the sound alone can't tell 70 from 140. A wrong grid is worse than none. [How it works and what we measured](engine/notes/06-beat-finder.md) |
 | 2026-12-22 | Beats that the window finds are saved next to the track, with a first line that says so. A saved file is only replaced when the owner presses a button | The track is ready the next time, and nobody loses a correction made by hand |
+| 2026-12-23 | The AI model Beat This! chooses between the grids that our own code found, and says which beat is the first of the bar. It never moves a grid | Its times are only good to about 20 ms, and our own code finds the start of the kick to 5 ms. It knows music, so it hears which of two grids has the beat |
+| 2026-12-23 | The model runs with the library `rten`, in pieces of 15 seconds, on two threads | It is pure Rust with a free licence, and faster than `tract`. Pieces of 15 seconds hear as well as the 30 of the training, and take less time and memory. [What we measured](engine/notes/06-beat-finder.md) |
+| 2026-12-23 | The file of the model comes in the zip, next to the program. Without it the window still finds the beats, and says that the first beat of the bar needs the file | It is 83 MB, too big for git. The build downloads it from its public address and stops if the file has changed |
+| 2026-12-23 | The beats file can have a third line, `bar 4`. Only then the window draws a stronger line on the first beat of each bar | Old files say where a beat is, but not where the bars start. A strong line in the wrong place is worse than none |
 
 ## Still open
 

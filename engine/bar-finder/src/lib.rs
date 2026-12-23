@@ -19,8 +19,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The model hears this many columns of the picture at once: 30 seconds. It was trained that way.
-const PIECE: usize = 1500;
+/// The model hears this many columns of the picture at once: 15 seconds. It was trained with 30, but it hears the beats as
+/// well in 15, and then it needs less time and memory.
+const PIECE: usize = 750;
 /// What the model says about the first and the last columns of a piece is not good enough to use.
 const EDGE: usize = 6;
 

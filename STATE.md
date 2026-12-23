@@ -1,6 +1,6 @@
 # Where we are
 
-**Now: chapter 2, The sound engine.** Updated 2026-12-22.
+**Now: chapter 2, The sound engine.** Updated 2026-12-23.
 
 ## Next step
 
@@ -10,12 +10,12 @@ The owner tries steps 1 and 2 of [the engine plan](engine/SPEC.md) on the Mac: l
 
 - Try step 1 with two or three tracks they know by heart, one with a loop they like. The tracks stay on their Mac.
 - Play for 30 minutes. "late blocks" and "Mac overloads" in the window must both stay at 0.
-- Load a few tracks without saved beats: are the lines on the kicks at the start and at the end of the track?
+- Load a few tracks without saved beats: are the lines on the kicks at the start and at the end of the track? Is the strong line on the first beat of the bar?
 - On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?
 
 ## Last things done
 
-- The test window finds the tempo and the beats of a track by itself, without AI. [How well it works](engine/notes/06-beat-finder.md). Not tried on the Mac yet. Next comes the first beat of the bar.
+- The test window finds the tempo, the beats and the first beat of the bar by itself. An AI model helps, and the rest works without it. [How well it works](engine/notes/06-beat-finder.md). Not tried on the Mac yet.
 - Joined scratching (step 4) with the final loops, tempo and key lock. The owner scratched real music with this engine in a browser: really good. He hasn't tried it in the Mac window yet. The second attack on it is running.
 - Took a repair out of our key lock that put held basses and chords out of tune. [What it changed](engine/notes/03-key-lock-measures.md#with-held-pads-and-without-the-kick-repair).
 - Joined the final loops of step 2 (after three rounds of attacks) with tempo and key lock (step 3), and repaired the faults that a second breaker found in the deck around the grain machine. Not tried on the Mac yet.
