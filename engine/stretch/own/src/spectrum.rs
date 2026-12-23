@@ -199,6 +199,9 @@ pub(super) struct Spectrum {
     phase: Vec<f64>,
     // Frequency in bins, or zero when there is no clear note to follow.
     pitch: Vec<f32>,
+    // The energy of each bin and the one across zero: in this window,
+    // and smoothed over time.
+    now: Vec<f32>,
     power: Vec<f32>,
     clear: Vec<bool>,
     covered: usize,
@@ -222,6 +225,7 @@ impl Spectrum {
             last: vec![SILENCE; n],
             phase: vec![0.; n / 2 + 1],
             pitch: vec![0.; n / 2 + 1],
+            now: vec![0.; n / 2 + 1],
             power: vec![0.; n / 2 + 1],
             clear: vec![false; n / 2 + 1],
             covered: 0,
@@ -274,8 +278,7 @@ impl Spectrum {
         self.covered = if masked { self.covered.saturating_add(1) } else { 0 };
         let mut treble = 0.;
         if masked {
-            for k in 1..n / 2 {
-                let p = energy(&self.bins, k);
+            for (k, &p) in self.now[..n / 2].iter().enumerate().skip(1) {
                 present += p;
                 if k > n / 8 {
                     treble += p;
@@ -298,7 +301,7 @@ impl Spectrum {
         if limit > 0 {
             self.clear[limit] = false;
             for k in 1..limit {
-                self.clear[k] = energy(&self.bins, k) > 0.001 * present && self.steady(k);
+                self.clear[k] = self.now[k] > 0.001 * present && self.steady(k);
             }
         }
         (limit, present)
@@ -310,25 +313,32 @@ impl Spectrum {
     fn lock(&mut self, hop: usize, moved: usize, direct: bool, after: bool) -> f32 {
         let n = self.bins.len();
         let masked = direct || after;
+        energies(&self.bins, &mut self.now);
         let (limit, present) = self.under_attack(masked);
-        let end = if direct { limit } else { n / 2 };
-        for k in 1..end {
-            let current = energy(&self.bins, k);
-            // Give brief, broad changes little say over the locations
-            // of peaks. A narrow, persistent note can change even while
-            // there is a drum in every window.
-            let weight = if !masked
-                || (k < limit
-                    && (self.clear[k - 1] || self.clear[k] || self.clear[k + 1] || current < 0.4 * self.power[k]))
-            {
-                0.45
-            } else if direct {
-                0.
-            } else {
-                0.025
-            };
-            let smoothed = self.power[k] + weight * (current - self.power[k]);
-            self.power[k] = if smoothed > 1e-30 { smoothed } else { 0. };
+        // Give brief, broad changes little say over the locations
+        // of peaks. A narrow, persistent note can change even while
+        // there is a drum in every window.
+        let smooth = |old: f32, now: f32, weight: f32| {
+            let new = old + weight * (now - old);
+            if new > 1e-30 { new } else { 0. }
+        };
+        let weight = if !masked {
+            0.45
+        } else if direct {
+            0.
+        } else {
+            0.025
+        };
+        for k in 1..limit {
+            let (old, now) = (self.power[k], self.now[k]);
+            let note = self.clear[k - 1] || self.clear[k] || self.clear[k + 1] || now < 0.4 * old;
+            self.power[k] = smooth(old, now, if note { 0.45 } else { weight });
+        }
+        if !direct {
+            let rest = limit.max(1)..n / 2;
+            for (p, &now) in self.power[rest.clone()].iter_mut().zip(&self.now[rest]) {
+                *p = smooth(*p, now, weight);
+            }
         }
         // Many occupied frequencies give less coherent overlap.
         let mut sum = 0.;
@@ -428,15 +438,14 @@ impl Spectrum {
         if k < 2 || k + 2 >= self.power.len() {
             return false;
         }
-        let p = energy(&self.bins, k);
+        let p = self.now[k];
         let last = energy(&self.last, k);
-        p > 0.75 * last && p < 1.33 * last && energy(&self.bins, k - 2) + energy(&self.bins, k + 2) < 0.14 * p
+        p > 0.75 * last && p < 1.33 * last && self.now[k - 2] + self.now[k + 2] < 0.14 * p
     }
 
     fn similar_power(&self, k: usize) -> bool {
         let p = self.power[k];
-        let now = energy(&self.bins, k);
-        now > 0.16 * p && now < 6. * p
+        self.now[k] > 0.16 * p && self.now[k] < 6. * p
     }
 
     // The two halves of a low note overlap across zero frequency.
@@ -571,4 +580,14 @@ fn energy(x: &[Frame], k: usize) -> f32 {
     let [a, b] = x[k];
     let [c, d] = x[(x.len() - k) & (x.len() - 1)];
     a * a + b * b + c * c + d * d
+}
+
+// The same for all bins, from zero to the middle.
+fn energies(x: &[Frame], out: &mut [f32]) {
+    let half = x.len() / 2;
+    let below = x[half..].iter().rev();
+    for ((out, a), b) in out[1..].iter_mut().zip(&x[1..=half]).zip(below) {
+        *out = a[0] * a[0] + a[1] * a[1] + b[0] * b[0] + b[1] * b[1];
+    }
+    out[0] = energy(x, 0);
 }
