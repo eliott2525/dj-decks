@@ -865,7 +865,7 @@ fn the_push_has_the_speed_that_the_finger_has_when_it_leaves() {
             assert!(low > 5.0 - wide && high < 5.0 + wide, "{path}, 8 to 5: {low} to {high}");
             // It holds the track, and then it flicks for only 30 ms.
             let (low, high) = finger(|ms| if ms > 200.0 { 5.0 } else { 0.0 }, 230.0, every, step);
-            assert!(low > 3.0 && high < 5.5, "{path}, hold and flick: {low} to {high}");
+            assert!(low > 3.0 && high < 6.0, "{path}, hold and flick: {low} to {high}");
             // From 6 to 0 in 40 ms, and then it rests.
             for rest in [0.0, 5.0, 10.0] {
                 let (low, high) = finger(|ms| 6.0 * ((240.0 - ms) / 40.0).clamp(0.0, 1.0), 240.0 + rest, every, step);

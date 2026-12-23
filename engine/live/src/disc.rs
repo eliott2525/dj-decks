@@ -144,10 +144,10 @@ mod tests {
     #[test]
     fn a_slow_push_turns_nothing_and_a_very_hard_one_counts_as_12() {
         for (weight, _) in WEIGHTS {
-            for (speed, to) in [(1.49, 0.0), (-1.49, 0.0), (2.49, 1.0), (-0.49, 1.0), (1.0, 1.0), (0.0, 1.0)] {
+            for (speed, to) in [(1.49, 0.0), (-1.49, 0.0), (2.49, 1.0), (-1.49, 1.0), (1.0, 1.0), (0.0, 1.0)] {
                 assert!(Disc::push(weight, speed, to).is_none(), "{speed} to {to}");
             }
-            for (speed, to) in [(1.5, 0.0), (-1.5, 0.0), (2.5, 1.0), (-0.5, 1.0)] {
+            for (speed, to) in [(1.5, 0.0), (-1.5, 0.0), (2.5, 1.0), (-1.5, 1.0)] {
                 assert!(Disc::push(weight, speed, to).is_some(), "{speed} to {to}");
             }
             for (speed, most) in [(40.0, 12.0), (-40.0, -12.0), (f64::INFINITY, 12.0)] {

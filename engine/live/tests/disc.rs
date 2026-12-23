@@ -1,6 +1,6 @@
 //! The disc that goes on turning after a push (rule 70a of `engine/SPEC.md`), with a real engine and a made-up clock.
 
-use deck_core::{Beats, Engine, Frame, Loaded, Press, SILENCE, State, Status, Track};
+use deck_core::{Beats, Deck, Engine, Frame, Hand, Loaded, Press, SILENCE, Stamped, State, Status, Track};
 use deck_live::{Nanos, Player, Remote, Weight, connect};
 use std::sync::Arc;
 
@@ -884,5 +884,28 @@ fn the_edge_is_right_after_any_drag_and_at_any_rate() {
         }
         // The sum of the speeds in blocks isn't exact, but a turn of 12 that misses the edge would be far off.
         assert!((place - edge).abs() < 0.03, "round {round}: {place}");
+    }
+}
+
+#[test]
+fn the_deck_gives_the_real_place_outside_the_track() {
+    for plays in [false, true] {
+        let mut deck = Engine::new(RATE);
+        let mut out = vec![SILENCE; 9_600];
+        assert_eq!(deck.real_position(), 0.0);
+        deck.press(Stamped { press: Press::Load(track(1)), at: 0, heard: 0 }).unwrap();
+        if plays {
+            deck.press(Stamped { press: Press::Play, at: 0, heard: 0 }).unwrap();
+        }
+        for (touch, gone, off) in [(1, -2.0, -2.0), (2, 5.0, 3.0)] {
+            let at = deck.status().frame;
+            deck.hand(Hand { touch, at, gone: 0.0, on: true }).unwrap();
+            deck.hand(Hand { touch, at: at + 960, gone, on: true }).unwrap();
+            deck.render(&mut out);
+            let status = deck.status();
+            // A deck that plays goes on for a moment at each touch.
+            assert!((deck.real_position() / f64::from(RATE) - off).abs() < 0.02, "{plays}: {}", deck.real_position());
+            assert_eq!(status.position, if off < 0.0 { 0.0 } else { f64::from(RATE) });
+        }
     }
 }
