@@ -16,12 +16,13 @@ pub mod machines;
 pub mod tempo;
 pub mod tools;
 
+use deck_core::{Beats, Stamped, State, Status, Track, frames_in, rise};
 use deck_core::{Deck, Frame, HEARD_MAX, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Press, ROOM, START_MS, STOP_MS};
-use deck_core::{Stamped, State, Status, frames_in, rise};
 use filter::{edges, read};
 use loops::{Blend, Cancelled, Event, Lap, Laps, Looping, Mark, Path, Planted, SAME, nearest};
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use tempo::{How, Leg, Voice, Way};
 
 /// How much must be decoded ahead of the position before a sound starts or comes back (rule 24).
@@ -116,6 +117,10 @@ pub struct Reference {
     /// Every track ever loaded. `None` once it is given back.
     tracks: Vec<Option<Loaded>>,
     returned: usize,
+    /// Rule 23a: the beats that were replaced and aren't given back yet, each with the number of tracks loaded before.
+    old_beats: VecDeque<Loaded>,
+    /// What beats come back with when no track is on the deck.
+    empty: Arc<Track>,
     history: Vec<Start>,
     paths: Vec<Path>,
     blends: Vec<Blend>,
@@ -177,6 +182,8 @@ impl Reference {
             last_at: 0,
             tracks: Vec::with_capacity(HISTORY),
             returned: 0,
+            old_beats: VecDeque::with_capacity(HISTORY),
+            empty: Track::from_frames(rate, &[]),
             history: Vec::with_capacity(HISTORY),
             paths: Vec::with_capacity(HISTORY),
             blends: Vec::with_capacity(HISTORY),
@@ -706,6 +713,8 @@ impl Reference {
         let deaf = heard < self.deaf_until;
         match stamped.press {
             Press::Load(loaded) => self.load(loaded),
+            // It isn't a button, so rule 22 doesn't touch it.
+            Press::Beats(beats) => self.new_beats(beats),
             Press::Play if !deaf => self.play(heard),
             Press::CueDown if !deaf => self.cue_down(),
             Press::Play | Press::CueDown => {}
@@ -857,18 +866,30 @@ impl Reference {
         self.look();
     }
 
-    /// Places for tracks that are taken: each load that waits, and each track that isn't given back yet, but for the one
-    /// on the deck.
+    /// Rule 23a: only the list changes.
+    fn new_beats(&mut self, beats: Arc<Beats>) {
+        let old = match self.tracks.last_mut() {
+            Some(Some(on_deck)) => {
+                Loaded { track: on_deck.track.clone(), beats: std::mem::replace(&mut on_deck.beats, beats) }
+            }
+            _ => Loaded { track: self.empty.clone(), beats },
+        };
+        self.old_beats.push_back(old);
+    }
+
+    /// Places for tracks and beats that are taken: each load and each press of new beats that waits, and what isn't given
+    /// back yet, but for the track on the deck.
     fn places_taken(&self) -> usize {
-        let loads = self.waiting.iter().filter(|s| matches!(s.press, Press::Load(_))).count();
-        loads + (self.tracks.len() - self.returned).saturating_sub(1)
+        let new = |s: &&Stamped| matches!(s.press, Press::Load(_) | Press::Beats(_));
+        let waiting = self.waiting.iter().filter(new).count();
+        waiting + self.old_beats.len() + (self.tracks.len() - self.returned).saturating_sub(1)
     }
 }
 
 impl Deck for Reference {
     fn press(&mut self, mut stamped: Stamped) -> Result<(), Stamped> {
         // Rule 23: without a place to give a track back, the load is refused.
-        let full = matches!(stamped.press, Press::Load(_)) && self.places_taken() >= ROOM;
+        let full = matches!(stamped.press, Press::Load(_) | Press::Beats(_)) && self.places_taken() >= ROOM;
         if self.waiting.len() >= ROOM || full {
             return Err(stamped);
         }
@@ -913,15 +934,18 @@ impl Deck for Reference {
 
     /// Rule 23: a track goes back when nothing on the deck can sound from it any more.
     fn take_back(&mut self) -> Option<Loaded> {
-        let old = self.tracks.len().saturating_sub(1);
-        for (i, slot) in self.tracks.iter_mut().enumerate().take(old) {
-            let sounds = self.history.iter().any(|s| self.paths[s.path].track == i && s.silent_from() > self.frame);
-            if slot.is_some() && !sounds {
-                self.returned += 1;
-                return slot.take();
-            }
+        // Rule 23a: beats have no fall, so they wait for nothing.
+        if let Some(beats) = self.old_beats.pop_front() {
+            return Some(beats);
         }
-        None
+        let old = self.tracks.len().saturating_sub(1);
+        // A newer track that is silent already waits for an older one that still falls.
+        let (i, slot) = self.tracks.iter_mut().enumerate().take(old).find(|(_, slot)| slot.is_some())?;
+        if self.history.iter().any(|s| self.paths[s.path].track == i && s.silent_from() > self.frame) {
+            return None;
+        }
+        self.returned += 1;
+        slot.take()
     }
 
     /// Rule 31.

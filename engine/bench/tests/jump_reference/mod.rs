@@ -88,6 +88,16 @@ pub enum Mistake {
     HeardInLeftLap,
     /// The length of the blend can't be set (rule 31).
     BlendStays,
+    /// A way back that began together with a jump begins a second time (rules 29 and 72).
+    WayBackTwice,
+    /// Nothing is left for rounding at 10 ms (rule 76).
+    NoRoomForRounding,
+    /// A jump at the frame of a late Loop out still counts from the lap that the loop has left (rules 3 and 32).
+    JumpFromLeftLap,
+    /// Exit waits when a jump at the same frame made its place the one that the blend leaves (rule 29).
+    ExitWaitsForJump,
+    /// After a new size, an Exit never goes back to lap 0 of the new count (rule 76).
+    NoWayBackAfterSize,
 }
 
 impl Mistake {
@@ -115,6 +125,16 @@ impl Mistake {
         Mistake::ExitWaits,
         Mistake::HeardInLeftLap,
         Mistake::BlendStays,
+    ];
+
+    /// These need presses that rarely come together, so a few random scripts can miss them. `jump_rules.rs` finds each of
+    /// them with a test made by hand.
+    pub const RARE: [Mistake; 5] = [
+        Mistake::WayBackTwice,
+        Mistake::NoRoomForRounding,
+        Mistake::JumpFromLeftLap,
+        Mistake::ExitWaitsForJump,
+        Mistake::NoWayBackAfterSize,
     ];
 }
 
@@ -696,13 +716,14 @@ impl Reference {
         Some(list.place(first + 1.0, end)? - list.place(first, end)?)
     }
 
-    /// Rules 75 and 76: at least 10 ms, and at least 1/32 of the beat that the start lies in.
+    /// Rules 75 and 76: at least 10 ms, and at least 1/32 of the beat that the start lies in. A thousandth of a frame is left
+    /// for rounding, for both.
     fn big_enough(&mut self, exact: f64, length: f64) -> bool {
-        let seconds = length / self.file();
-        self.doubt_if((seconds - SHORTEST).abs() < 1e-9, "a loop of exactly 10 ms");
-        let left = length - self.beat_at(exact).unwrap_or(0.0) * BEATS_MIN;
-        self.doubt_if((HAIR..2.0 * SAME).contains(&left.abs()), "a loop of almost 1/32 of a beat");
-        seconds >= SHORTEST && left >= -SAME
+        let shortest = [SHORTEST * self.file(), self.beat_at(exact).unwrap_or(0.0) * BEATS_MIN];
+        let left = shortest.map(|shortest| length - shortest + SAME);
+        self.doubt_if(left.iter().any(|left| left.abs() < HAIR), "a loop of almost the smallest size");
+        let strict = self.has(Mistake::NoRoomForRounding) && left[0] < SAME;
+        left.iter().all(|left| *left >= 0.0) && !strict
     }
 
     /// Rule 76: the loop that is on gets another size.
@@ -986,6 +1007,9 @@ impl Reference {
         if ride.number > 0 && ride.number != ride.straight_to {
             if heard >= ride.counted {
                 lap = self.laps.get(heard as usize).copied().unwrap_or(self.lap_heard(&ride)).min(ride.number);
+                if self.has(Mistake::NoWayBackAfterSize) && ride.resized && lap == 0 {
+                    lap = ride.number;
+                }
             } else if !ride.resized {
                 // Before the loop was on, lap 0 was heard. A lap that was heard before a new size is no place to go back to
                 // (rule 76), so then the newest lap plays on.
@@ -1021,9 +1045,10 @@ impl Reference {
         let first = ride.blend.filter(|blend| blend.until > now && !self.has(Mistake::ExitWaits));
         if let (Some((shift, _)), Some(first)) = (ride.back, first)
             && first.from == shift
-            && ride.sound == ride.deck
+            && (ride.sound == ride.deck || !self.has(Mistake::ExitWaitsForJump))
         {
-            // The blend that leaves the lap that was heard turns back at once.
+            // The sound that the blend leaves is where the Exit goes back to, so the blend turns back at once. Most often it
+            // is the lap that was heard. A jump that waits is in both places already.
             self.note(Event::ExitTurnsBack);
             let until = first.until.max(now + self.short_frames());
             let under = Some((first.at, first.until));
@@ -1078,13 +1103,24 @@ impl Reference {
 
     // Jumps.
 
+    /// The place at this output frame when the blend that is due here has begun (rule 32). For a press, that is also a loop
+    /// that was turned on late at this very frame: the press before it is done already (rule 3).
+    fn place_due(&mut self) -> f64 {
+        let (ride, open, unsure, seen) = (self.ride, self.open.len(), self.unsure, self.seen);
+        self.follow();
+        let place = self.place_now();
+        self.open.truncate(open);
+        (self.ride, self.unsure, self.seen) = (ride, unsure, seen);
+        place
+    }
+
     /// Rules 78 to 80.
     fn jump(&mut self, beats: f64, heard: u64) {
         let size = beats.abs();
         if !(BEATS_MIN..=BEATS_MAX).contains(&size) || self.state == State::Empty {
             return;
         }
-        let place = self.place_now();
+        let place = if self.has(Mistake::JumpFromLeftLap) { self.place_now() } else { self.place_due() };
         let Some((distance, moved)) = self.distance(place, beats) else { return };
         let to = place + distance as f64;
         let fits = moved.is_none_or(|on| on.start >= 0 && !self.too_late(on.start as f64 + on.length));
@@ -1257,8 +1293,12 @@ impl Reference {
         }
         if let Some(start) = start {
             ride.before = Some(Before { shift: ride.deck, number: ride.number, start, until: u64::MAX });
-        } else if !jumps {
-            (ride.back, ride.before) = (None, None);
+        } else if ride.back.is_some() {
+            // The way back begins now, also when it takes a jump along.
+            ride.before = None;
+            if !(jumps && self.has(Mistake::WayBackTwice)) {
+                ride.back = None;
+            }
         }
         (ride.deck, ride.number) = (deck, number);
         ride.sound = deck;
@@ -1574,6 +1614,7 @@ impl Reference {
             }
             Press::Tempo(_) | Press::Bend(_) => {}
             Press::Slip(_) => panic!("this reference deck has no slip"),
+            Press::Beats(_) => panic!("this reference deck has no new beats"),
             // Rules 22, 39 and 94: the owner still heard the old track.
             _ if heard < self.deaf_until => {}
             Press::Play => self.play(heard),
@@ -1651,13 +1692,8 @@ impl Reference {
     /// A status is about the next output frame. When a blend ends there, a way back or a late lap that waited for it
     /// begins, and that changes the place. The presses of that frame still come before it, so nothing is kept of it.
     fn foreseen(&mut self) -> Option<f64> {
-        let ride = self.ride.filter(|ride| ride.blend.is_some_and(|blend| blend.until == self.frame))?;
-        let (open, unsure, seen) = (self.open.len(), self.unsure, self.seen);
-        self.follow();
-        let place = self.ride.map(|ride| self.place(&ride, self.frame));
-        self.open.truncate(open);
-        (self.ride, self.unsure, self.seen) = (Some(ride), unsure, seen);
-        place
+        self.ride.filter(|ride| ride.blend.is_some_and(|blend| blend.until == self.frame))?;
+        Some(self.place_due())
     }
 
     // The sound.
