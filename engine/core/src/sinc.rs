@@ -1067,16 +1067,13 @@ impl SincTable {
         let mut first_choice: Option<BankChoice> = None;
         let mut uniform_bank = true;
 
-        let mut prev_step = f64::NAN;
-        let mut prev_choice = BankChoice::Fallback;
-        let mut prev_ht = 1usize;
-        let mut prev_st = 8usize;
+        let mut prev_step = None;
+        let mut max_bound = 0.0;
 
         for pt in pts {
-            // Avoid recomputing `ln()` when consecutive frames share the same step (steady tempo).
-            let (choice, ht, st) = if pt.step.to_bits() == prev_step.to_bits() {
-                (prev_choice, prev_ht, prev_st)
-            } else {
+            // At a steady tempo all steps are the same, and there is nothing to choose.
+            if prev_step != Some(pt.step.to_bits()) {
+                prev_step = Some(pt.step.to_bits());
                 let c = self.choose_bank(card_rate, pt.step);
                 let (h, s) = match self.bank_for_choice(c) {
                     Some(b) => (b.half_taps, b.stride),
@@ -1085,23 +1082,13 @@ impl SincTable {
                         (h, (2 * h).next_multiple_of(8))
                     }
                 };
-                prev_step = pt.step;
-                prev_choice = c;
-                prev_ht = h;
-                prev_st = s;
-                (c, h, s)
-            };
-            match first_choice {
-                None => first_choice = Some(choice),
-                Some(fc) if fc != choice => uniform_bank = false,
-                _ => {}
+                uniform_bank &= *first_choice.get_or_insert(c) == c;
+                max_half_taps = max_half_taps.max(h);
+                max_stride = max_stride.max(s);
+                max_bound = MAX_FRAMES as f64 + h as f64 + 2.0;
             }
-            max_half_taps = max_half_taps.max(ht);
-            max_stride = max_stride.max(st);
-
-            let max_bound = MAX_FRAMES as f64 + ht as f64 + 2.0;
-            if pt.pos.is_finite() && pt.pos >= 0.0 && pt.pos <= max_bound {
-                let c = pt.pos.floor() as i64;
+            if pt.pos >= 0.0 && pt.pos <= max_bound {
+                let c = pt.pos as i64;
                 min_center = min_center.min(c);
                 max_center = max_center.max(c);
                 any_valid = true;
@@ -1913,15 +1900,17 @@ fn render_uniform_bank(bank: &InterpBank, src_first: i64, pts: &[ReadPoint], dst
     let tap_bias = half_taps as i64 - 1;
 
     for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
-        if !pt.pos.is_finite() || pt.pos < 0.0 || pt.pos > max_bound {
+        // Not a number is in no range.
+        if !(0.0..=max_bound).contains(&pt.pos) {
             *slot = SILENCE;
             continue;
         }
-        let center = pt.pos.floor();
-        let frac = pt.pos - center;
-        let tap_first = (center as i64).saturating_sub(tap_bias);
+        // A place isn't negative here, so the cast rounds down. `floor` is a call on an Intel without SSE 4.1.
+        let center = pt.pos as i64;
+        let frac = pt.pos - center as f64;
+        let tap_first = center.saturating_sub(tap_bias);
         let scaled = frac * phases_f;
-        let p = (scaled.floor() as usize).min(last_phase);
+        let p = (scaled as usize).min(last_phase);
         let alpha = (scaled - p as f64) as f32;
         *slot = if let Ok(off) = usize::try_from(tap_first.saturating_sub(src_first))
             && let (Some(l), Some(r), Some(wa), Some(wb)) = (
