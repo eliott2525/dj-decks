@@ -68,9 +68,10 @@ jobs:
         run: |
           chmod +x exam
           mkdir -p out/heard
-          # The words and the seeds are several arguments on purpose.
-          ./exam $WORDS $PART --model beat_this.onnx --keep out/heard --threads 2 --table "out/${PART/ /-}.tsv" | tee exam.txt
-          { echo '```'; grep SUM exam.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # The words and the seeds are several arguments on purpose. First without the model, then with it.
+          ./exam $WORDS $PART --threads 4 --table "out/alone-${PART/ /-}.tsv" | tee alone.txt
+          ./exam $WORDS $PART --model beat_this.onnx --keep out/heard --threads 2 --table "out/model-${PART/ /-}.tsv" | tee model.txt
+          { echo '```'; echo "Without the model"; grep SUM alone.txt; echo "With it"; grep SUM model.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: heard-${{ strategy.job-index }}

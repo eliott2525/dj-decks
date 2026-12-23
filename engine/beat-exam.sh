@@ -3,10 +3,10 @@
 #   engine/beat-exam.sh FOLDER "hard tuning" 0 40
 #   engine/beat-exam.sh FOLDER random 1600 1800
 #
-# FOLDER gets what the model heard, and a table with the answers. With `--keep FOLDER/heard`, an exam here then needs
+# FOLDER gets what the model heard, and two tables with the answers, without and with the model. With `--keep FOLDER/heard`, an exam here then needs
 # only seconds, also after a change of beat-finder. After a change of bar-finder, the model has to listen again.
 # The commit is public while it runs, on a branch exam/... that is deleted afterwards.
-[ $# -eq 4 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 1; }
+[ $# -eq 4 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 1; }
 mkdir -p "$1" && folder=$(cd "$1" && pwd) || exit 1
 cd "$(dirname "$0")/.." || exit 1
 [ -z "$(git status --porcelain)" ] || { echo "Commit your changes first: only a commit can be tested."; exit 1; }
@@ -27,6 +27,8 @@ new=$(mktemp -d)
 gh run download "$run" --pattern 'heard-*' --dir "$new" || exit 1
 mkdir -p "$folder/heard"
 cp "$new"/*/heard/* "$folder/heard/"
-cat "$new"/*/*.tsv | sort > "$folder/$(echo "$2" | tr ' ' '-')-$3-$4.tsv"
+for way in alone model; do
+  cat "$new"/*/"$way"-*.tsv | sort > "$folder/$(echo "$2" | tr ' ' '-')-$3-$4-$way.tsv"
+done
 rm -r "$new"
 echo "Done: $(ls "$folder/heard" | wc -l) tracks in $folder/heard."
