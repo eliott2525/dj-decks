@@ -955,7 +955,7 @@ impl Engine {
         if self.hand_mode.is_none() {
             return false;
         }
-        if matches!(press, Press::Load(_) | Press::Quantize(_)) {
+        if matches!(press, Press::Load(_) | Press::Beats(_) | Press::Quantize(_)) {
             return false;
         }
 
@@ -1201,7 +1201,7 @@ impl Engine {
                 self.key_lock = kl;
                 true
             }
-            Press::Load(_) | Press::Quantize(_) => false,
+            Press::Load(_) | Press::Beats(_) | Press::Quantize(_) => false,
             // "Under a hand" ends with the release, so in the glide after it these count (rules 76 and 80).
             Press::LoopHalve | Press::LoopDouble | Press::Jump(_) => on,
             Press::LoopBeats(_) if !on && self.looping.is_some() => false,

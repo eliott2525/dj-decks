@@ -1198,6 +1198,7 @@ impl SlipDeck {
         }
         match &stamped.press {
             Press::Load(loaded) => self.load(loaded.clone()),
+            Press::Beats(_) => panic!("this reference deck has no new beats"),
             Press::Play => self.play_button(heard),
             Press::CueDown => self.cue_down(heard),
             Press::CueUp => self.cue_up(),

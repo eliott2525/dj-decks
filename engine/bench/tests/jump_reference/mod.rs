@@ -1614,6 +1614,7 @@ impl Reference {
             }
             Press::Tempo(_) | Press::Bend(_) => {}
             Press::Slip(_) => panic!("this reference deck has no slip"),
+            Press::Beats(_) => panic!("this reference deck has no new beats"),
             // Rules 22, 39 and 94: the owner still heard the old track.
             _ if heard < self.deaf_until => {}
             Press::Play => self.play(heard),

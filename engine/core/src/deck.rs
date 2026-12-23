@@ -57,6 +57,10 @@ pub trait Deck: Send {
 
     /// A track the deck doesn't need any more, to be freed on another thread. The deck keeps no other way to reach it or
     /// its beats. Call this after each block, until it gives nothing.
+    ///
+    /// After a [`Press::Beats`](crate::Press::Beats) it gives the beats that the deck doesn't need any more. The deck keeps
+    /// no other way to reach these beats either. But the track with them is the one that is still on the deck, or an empty
+    /// one if there was none.
     fn take_back(&mut self) -> Option<Loaded>;
 
     /// The sound card now runs at another rate. Never called during a block, so it may reserve memory.

@@ -366,19 +366,19 @@ pub fn format_diagnostics(info: &DiagInfo) -> String {
 /// Validates the two beat text fields from the window.
 pub fn parse_beats_inputs(bpm_text: &str, first_text: &str) -> Result<BeatsFile, String> {
     let bpm = parse_number(bpm_text)
-        .ok_or_else(|| "BPM must be a number between 1 and 1000, for example 124.5.".to_string())?;
+        .ok_or_else(|| "Type the BPM (beats per minute) as a number from 1 to 1000, for example 124.5.".to_string())?;
     if !(1.0..=1000.0).contains(&bpm) {
-        return Err("BPM must be between 1 and 1000, for example 124.5.".into());
+        return Err("The BPM must be from 1 to 1000, for example 124.5.".into());
     }
     let first = parse_number(first_text)
-        .ok_or_else(|| "First beat must be a number in seconds (0 to 86400), for example 0.35.".to_string())?;
+        .ok_or_else(|| "Type the time of one beat in seconds next to \"First beat\", for example 0.35.".to_string())?;
     if first < 0.0 {
-        return Err("First beat cannot be below 0 seconds.".into());
+        return Err("The first beat can't be before the start of the track. Type 0 or more seconds.".into());
     }
     if first > MAX_FIRST_SECONDS {
-        return Err("First beat is too large (must be at most 86400 seconds).".into());
+        return Err("The first beat is too late. Type its time in seconds, at most 86400.".into());
     }
-    Ok(BeatsFile { bpm, first: if first == 0.0 { 0.0 } else { first } })
+    Ok(BeatsFile::new(bpm, if first == 0.0 { 0.0 } else { first }))
 }
 
 /// Axis-aligned rectangle in logical window points, used for immediate mouse hit-testing in winit.
@@ -794,47 +794,6 @@ pub fn silence_probe_capacity(secs: f64, rate: u32, block_frames: Option<u32>) -
     let expected = (secs * rate / block * 2.0).ceil();
     let slots = if expected.is_finite() && expected >= 0.0 { expected as usize } else { 4096 };
     slots.saturating_add(4096).clamp(4096, 16_777_216)
-}
-
-/// Keeps newly saved beats apart from the beats currently inside the engine until the deck stands still and loads them.
-#[derive(Debug, Default)]
-pub struct PendingBeats {
-    waiting_pause: Option<Arc<Beats>>,
-    waiting_load: Option<(u64, Arc<Beats>)>,
-}
-
-impl PendingBeats {
-    pub fn clear(&mut self) {
-        self.waiting_pause = None;
-        self.waiting_load = None;
-    }
-
-    pub fn queue_for_pause(&mut self, beats: Arc<Beats>) {
-        self.waiting_pause = Some(beats);
-    }
-
-    pub fn mark_sent(&mut self, target_track: u64, beats: Arc<Beats>) {
-        self.waiting_pause = None;
-        self.waiting_load = Some((target_track, beats));
-    }
-
-    /// Takes beats waiting for pause once the deck stands still.
-    pub fn take_ready_for_pause(&mut self, state: State) -> Option<Arc<Beats>> {
-        if state == State::Paused { self.waiting_pause.take() } else { None }
-    }
-
-    /// Takes beats already sent via `Press::Load` once the engine reports that track (or when audio is stopped).
-    pub fn take_loaded(&mut self, report_track: u64, audio_running: bool) -> Option<Arc<Beats>> {
-        let ready = self.waiting_load.as_ref().is_some_and(|(target, _)| !audio_running || report_track >= *target);
-        if ready { self.waiting_load.take().map(|(_, beats)| beats) } else { None }
-    }
-
-    /// Takes the newest saved beats when audio rebinds paused at 00:00.000.
-    pub fn take_latest(&mut self) -> Option<Arc<Beats>> {
-        let paused = self.waiting_pause.take();
-        let sent = self.waiting_load.take().map(|(_, b)| b);
-        paused.or(sent)
-    }
 }
 
 /// On-screen transport buttons that act immediately on mouse press.
@@ -1283,7 +1242,7 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
 /// Calculates a 12-second 120 BPM test track with clear kicks on every beat and a soft stereo tone, for `--smoke`.
 pub fn smoke_track(rate: u32) -> (Arc<Track>, BeatsFile) {
     let rate = rate.max(1);
-    let beats = BeatsFile { bpm: 120.0, first: 0.5 };
+    let beats = BeatsFile { bar: true, ..BeatsFile::new(120.0, 0.5) };
     let total_frames = (rate as usize) * 12;
     let beat_gap = (rate as f64) * 60.0 / beats.bpm;
     let first_frame = (beats.first * rate as f64).round() as usize;
@@ -1642,7 +1601,7 @@ mod tests {
         // Simulate raw AAC announcing 100,000 frames when real audio reaches 150,000 frames.
         let (mut writer, track) = Track::new(48_000, Some(100_000));
         writer.push(&vec![SILENCE; CHUNK]).unwrap();
-        let beats = steady_beats_for_track(BeatsFile { bpm: 120.0, first: 0.0 }, &track);
+        let beats = steady_beats_for_track(BeatsFile::new(120.0, 0.0), &track);
         // Must still have beats well past the 100,000-frame estimate.
         assert_eq!(beats.nearest(144_100.0, Some(150_000)), Some(144_000.0));
     }
@@ -1815,7 +1774,7 @@ mod tests {
     #[test]
     fn parse_beats_inputs_accepts_comma_and_checks_bounds() {
         let bf = parse_beats_inputs(" 124,5 ", " 0,25 ").unwrap();
-        assert_eq!(bf, BeatsFile { bpm: 124.5, first: 0.25 });
+        assert_eq!(bf, BeatsFile::new(124.5, 0.25));
         assert!(parse_beats_inputs("0", "0").is_err());
         assert!(parse_beats_inputs("120", "-0.5").is_err());
         assert!(parse_beats_inputs("120", "1e308").is_err());
@@ -1827,7 +1786,7 @@ mod tests {
         let (track, beats) = smoke_track(48_000);
         assert_eq!(track.rate(), 48_000);
         assert_eq!(track.len(), Some(48_000 * 12));
-        assert_eq!(beats, BeatsFile { bpm: 120.0, first: 0.5 });
+        assert_eq!(beats, BeatsFile { bar: true, ..BeatsFile::new(120.0, 0.5) });
 
         let mut buf = [[0.0_f32; 2]; 256];
         let missing = track.read(24_000, &mut buf);

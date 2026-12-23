@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "bench", "decode", "live", "app", "stretch/own"]
+members = ["core", "bench", "bar-finder", "beat-finder", "decode", "live", "app", "stretch/own"]
 
 [workspace.package]
 version = "0.0.0"
@@ -10,6 +10,8 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+bar-finder = { path = "bar-finder" }
+beat-finder = { path = "beat-finder" }
 deck-core = { path = "core" }
 deck-decode = { path = "decode" }
 deck-live = { path = "live" }
