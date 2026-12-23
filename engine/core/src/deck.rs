@@ -39,6 +39,12 @@ pub trait Deck: Send {
     /// Where the deck stands, just before the next output frame.
     fn status(&self) -> Status;
 
+    /// The place of [`Status::position`], but not cut to the track (rule 63). A hand can pull the track before its first
+    /// frame, and then this is below 0. A deck that doesn't know it gives the position.
+    fn real_position(&self) -> f64 {
+        self.status().position
+    }
+
     /// A track the deck doesn't need any more, to be freed on another thread. The deck keeps no other way to reach it or
     /// its beats. Call this after each block, until it gives nothing.
     fn take_back(&mut self) -> Option<Loaded>;
