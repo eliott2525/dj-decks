@@ -6,7 +6,8 @@
 //! # Where the rules can be read in two ways
 //!
 //! - Rule 72, a jump that goes straight to the next lap: its blend is as long as any other blend of a jump. If that is over
-//!   before the lap comes to the start of the loop, the position is the one of the lap before until then, as in rule 32.
+//!   before the lap comes to the start of the loop, the position is the one of the lap before until then, as in rule 32. A new
+//!   size or an Exit in between ends that (rule 76).
 //! - Rules 29 and 72, a jump and a way back that wait for the same blend: one blend goes straight to where both lead.
 //! - Rules 28 and 77, a new loop that cancels a way back: the rest is the one of the lap that plays, and not of the lap that
 //!   the way back would have led to.
@@ -70,6 +71,8 @@ on_both_jump_decks! {
     a_jump_just_before_the_next_lap_goes_straight_to_it,
     exit_never_goes_back_from_the_lap_that_a_jump_went_to,
     exit_never_goes_back_from_the_lap_that_a_new_size_went_to,
+    a_new_size_between_a_blend_and_its_lap_shows_the_newest_lap,
+    exit_between_a_blend_and_its_lap_shows_the_newest_lap,
     a_jump_at_the_frame_of_a_start_is_the_starting_point,
     a_jump_at_the_frame_of_a_stop_counts_in_its_order,
     the_way_back_into_a_shorter_loop_counts_from_the_press,
@@ -689,14 +692,43 @@ fn exit_never_goes_back_from_the_lap_that_a_jump_went_to(make: Make) {
     sheet.plays(&recording.sound, 24_296, 96_200, 5000);
 }
 
-/// Rule 76. The new size comes 340 frames before the next lap, so its blend goes straight to that lap and is over 100 frames
-/// before it. The Exit comes in between.
+/// The new size comes 340 frames before the next lap, so its blend goes straight to that lap and is over 100 frames before it.
+/// `press` comes in between, at output frame 96,046.
+fn between_a_blend_and_its_lap(make: Make, sheet: &Sheet, press: Press) -> Recording {
+    let script = sheet.quantized(100_000).press(24_196, Press::LoopBeats(4.0)).press(95_756, Press::LoopBeats(1.0));
+    play(make, &script.press(96_046, press))
+}
+
+/// Rule 76.
 fn exit_never_goes_back_from_the_lap_that_a_new_size_went_to(make: Make) {
     let sheet = Sheet::new(240_000);
-    let script = sheet.quantized(100_000).press(24_196, Press::LoopBeats(4.0)).press(95_756, Press::LoopBeats(1.0));
-    let recording = play(make, &script.press(96_046, Press::LoopExit));
+    let recording = between_a_blend_and_its_lap(make, &sheet, Press::LoopExit);
     no_loop(&recording, 96_047);
     sheet.plays(&recording.sound, 95_996, 23_900, 3000);
+}
+
+/// Rule 76. The blend is over, so the newest lap is what sounds. Until the press, rule 32 shows the lap before.
+#[track_caller]
+fn shows_the_newest_lap(recording: &Recording) {
+    stands(recording, 96_046, State::Playing, 47_950.0);
+    stands(recording, 96_047, State::Playing, 23_951.0);
+    stands(recording, 96_095, State::Playing, 23_999.0);
+    stands(recording, 96_096, State::Playing, 24_000.0);
+}
+
+fn a_new_size_between_a_blend_and_its_lap_shows_the_newest_lap(make: Make) {
+    let sheet = Sheet::new(240_000);
+    for (press, beats) in [(Press::LoopHalve, 0.5), (Press::LoopDouble, 2.0)] {
+        let recording = between_a_blend_and_its_lap(make, &sheet, press);
+        shows_the_newest_lap(&recording);
+        loop_is(&recording, 96_047, 24_000, beats * BEAT as f64, Some(beats));
+        // That place is before the end of the new loop, so nothing goes back.
+        sheet.plays(&recording.sound, 95_996, 23_900, 3000);
+    }
+}
+
+fn exit_between_a_blend_and_its_lap_shows_the_newest_lap(make: Make) {
+    shows_the_newest_lap(&between_a_blend_and_its_lap(make, &Sheet::new(240_000), Press::LoopExit));
 }
 
 /// Rule 72: nothing has sounded yet, so there is nothing to blend. It is the same as the press before Play.
