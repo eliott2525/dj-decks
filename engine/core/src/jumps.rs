@@ -9,7 +9,7 @@ use crate::laps::Laps;
 use crate::loops::{Fade, blend_frames, short_blend_frames, wrap_paused_pos};
 use crate::place::{Line, Playhead, step_for};
 use crate::sizes::{Grid, SAME, SizedLoop};
-use crate::voice::{BlendWeight, Source};
+use crate::voice::BlendWeight;
 use crate::{LOOP_SHORT_MS, Loop, State};
 
 impl Engine {
@@ -284,9 +284,7 @@ impl Engine {
         let (now, behind) = (self.frame, head.behind());
         let ready =
             self.preparing.and_then(|slot| self.stretch_pool.as_ref()?.slots.get(slot)).map(|s| s.session.ready_at);
-        let (Some(ready), Some(loaded), Some(Source::Natural { line, .. })) =
-            (ready, &self.track, self.voice.staying_on(behind))
-        else {
+        let (Some(ready), Some(loaded), Some(line)) = (ready, &self.track, self.voice.natural_line(behind)) else {
             return;
         };
         let places = [head.line, line].map(|line| line.pos_minus(behind, now, self.start_frames, file_rate, self.rate));
@@ -312,7 +310,7 @@ impl Engine {
             return;
         }
         let fade = Fade::new(now, room.min(self.key_lock_blend_frames));
-        self.voice.cross_to(fade, Source::Natural { line: self.natural_line(head, right, file_rate), behind });
+        self.voice.change_line(fade, behind, self.natural_line(head, right, file_rate));
     }
 
     /// The place where a loop would begin without quantize, if one can begin: the one that was heard (rules 27 and 94).
