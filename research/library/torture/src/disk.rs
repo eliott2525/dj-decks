@@ -95,28 +95,28 @@ pub fn empty(path: &Path, size: u64) {
     fs::File::create(path).unwrap().set_len(size).unwrap();
 }
 
-/// Forgets everything in an image file that isn't mounted.
-pub fn clean(image: &Path) {
-    let size = fs::metadata(image).unwrap().len().to_string();
-    run("fallocate", &["--punch-hole", "--offset", "0", "--length", &size, ours(image)]).unwrap();
-}
-
 /// Makes a file system on an image file.
 pub fn format(image: &Path, format: Format) {
-    let image = ours(image);
+    make(ours(image), format);
+}
+
+fn make(disk: &str, format: Format) {
     match format {
-        Format::Fat32 => run("mkfs.vfat", &["-F", "32", "-n", "TORTURE", image]),
-        Format::Exfat => run("mkfs.exfat", &["-L", "TORTURE", image]),
+        Format::Fat32 => run("mkfs.vfat", &["-F", "32", "-n", "TORTURE", disk]),
+        Format::Exfat => run("mkfs.exfat", &["-L", "TORTURE", disk]),
     }
     .unwrap();
 }
 
 /// Repairs an image file without questions, as a computer does.
 pub fn repair(image: &Path, format: Format) -> String {
-    let image = ours(image);
+    fix(ours(image), format)
+}
+
+fn fix(disk: &str, format: Format) -> String {
     let (program, words) = match format {
-        Format::Fat32 => ("fsck.vfat", vec!["-a", image]),
-        Format::Exfat => ("fsck.exfat", vec!["-y", image]),
+        Format::Fat32 => ("fsck.vfat", vec!["-a", disk]),
+        Format::Exfat => ("fsck.exfat", vec!["-y", disk]),
     };
     let out = Command::new(program).args(words).output().unwrap();
     // 1 says that something was repaired. More than that says that it didn't work.
@@ -199,6 +199,17 @@ impl Mapped {
     /// Writes a text into the record, between the writes.
     pub fn mark(&self, text: &str) {
         run("dmsetup", &["message", &self.name, "0", "mark", text]).unwrap();
+    }
+
+    /// Repairs it. Linux may still remember parts of this disk, so nobody may change the image file behind its back.
+    pub fn repair(&self, format: Format) -> String {
+        fix(&self.device(), format)
+    }
+
+    /// Forgets everything, and makes a new file system.
+    pub fn renew(&self, format: Format) {
+        run("blkdiscard", &["--zeroout", &self.device()]).unwrap();
+        make(&self.device(), format);
     }
 
     /// Another table from now on, without waiting for anything.

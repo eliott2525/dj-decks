@@ -37,6 +37,8 @@ struct Promise {
     late: bool,
     /// What went wrong, in the words of the owner's message.
     problems: BTreeMap<String, usize>,
+    /// Everything that was done, in short.
+    events: Vec<String>,
     next: u64,
 }
 
@@ -67,6 +69,9 @@ impl Player<'_> {
         now.next += 1;
         let number = now.next;
         let published = self.way.shelf.publish(self.stick, &self.library(number));
+        let gone = if self.going.load(SeqCst) { ", disk away" } else { "" };
+        let short = |problem: Option<&Problem>| problem.map_or("Ok".into(), |problem| format!("{problem:?}"));
+        now.events.push(format!("publish {number}: {}{gone}", short(published.as_ref().err())));
         match &published {
             Ok(()) => (now.library, now.tried, now.late) = (Some(number), Vec::new(), self.going.load(SeqCst)),
             Err(problem) => {
@@ -78,6 +83,7 @@ impl Player<'_> {
             return false;
         }
         let added = self.way.notes.add(self.stick, &correction(number, 1));
+        now.events.push(format!("add {number}: {}{gone}", short(added.as_ref().err())));
         match &added {
             Ok(()) => now.must.push(number),
             Err(problem) => {
@@ -132,23 +138,29 @@ impl Player<'_> {
                 worst.1, now.library, now.late
             );
             for (name, content) in files(stick) {
-                // The three copies have their turn in the bytes 8 to 15.
-                let turn = content.get(8..16).map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()));
-                println!("      {name}: {} bytes, turn {turn:?}", content.len());
+                match content {
+                    // The copies have their turn in the bytes 8 to 15, and ours then begin with the number.
+                    Ok(content) => {
+                        let number = |at: usize| Some(u64::from_le_bytes(content.get(at..at + 8)?.try_into().ok()?));
+                        println!("      {name}: {} bytes, {:?}, {:?}", content.len(), number(8), number(64));
+                    }
+                    Err(err) => println!("      {name}: {err}"),
+                }
             }
+            now.events.iter().rev().take(14).rev().for_each(|event| println!("      {event}"));
         }
         worst
     }
 }
 
-fn files(stick: &Path) -> Vec<(String, Vec<u8>)> {
+fn files(stick: &Path) -> Vec<(String, std::io::Result<Vec<u8>>)> {
     let Ok(folder) = std::fs::read_dir(stick.join("DECKS")) else { return Vec::new() };
     let mut all: Vec<_> = folder
         .flatten()
         .filter(|file| !file.file_name().to_string_lossy().contains(".C"))
-        .map(|file| (file.file_name().to_string_lossy().into_owned(), std::fs::read(file.path()).unwrap_or_default()))
+        .map(|file| (file.file_name().to_string_lossy().into_owned(), std::fs::read(file.path())))
         .collect();
-    all.sort();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
     all
 }
 
@@ -273,6 +285,7 @@ pub fn pulled(options: &Options) -> bool {
                 never_again += usize::from(!again);
                 drop(stick.take());
             }
+            player.promise.lock().unwrap().events.push(format!("round {round}, {how:?}, out"));
             let state = disk::diagnose(&image, format);
             // What the disk itself has, seen by a new mount.
             stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
@@ -285,7 +298,8 @@ pub fn pulled(options: &Options) -> bool {
             // Can it be used again, as it is or after a repair?
             if !player.turn() {
                 drop(stick.take());
-                let text = disk::repair(&image, format);
+                let text = mapped.repair(format);
+                player.promise.lock().unwrap().events.push("repaired".into());
                 stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
                 let after = player.check(&place);
                 bad |= after.0 == Class::Broken;
@@ -298,8 +312,7 @@ pub fn pulled(options: &Options) -> bool {
             // After a loss we begin to count again, so that one loss isn't counted in each later round.
             if bad {
                 drop(stick.take());
-                disk::clean(&image);
-                disk::format(&image, format);
+                mapped.renew(format);
                 stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
                 let mut now = player.promise.lock().unwrap();
                 (now.library, now.tried, now.must, now.may) = (None, vec![], vec![], vec![]);
