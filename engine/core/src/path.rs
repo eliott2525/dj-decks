@@ -460,9 +460,27 @@ impl Path {
     pub fn next_alone(&mut self) -> Step {
         self.settle();
         let step = self.peek();
+        self.step_on();
+        step
+    }
+
+    /// Goes on to the next output frame. The path must be settled at this one.
+    #[inline]
+    pub fn step_on(&mut self) {
         self.frame = self.frame.saturating_add(1);
         self.settle();
-        step
+    }
+
+    /// Whether something waits that takes effect at `self.frame`.
+    #[inline]
+    pub fn has_due(&self) -> bool {
+        self.pending_wheel.is_some() || self.next_report_at().is_some_and(|at| at <= self.frame)
+    }
+
+    /// Lets it take effect, without going on.
+    pub fn take_due(&mut self) {
+        self.apply_due();
+        self.settle();
     }
 
     /// The path rests from `frame` on, whatever the hand did before (rule 91). When it did that still counts for the next

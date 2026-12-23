@@ -10,6 +10,8 @@ pub(crate) struct Edge {
     /// Each report goes in as a whole touch of its own, with only the way since the one before. So it counts with its way
     /// and nothing glides after it: the edge has no touch and no release (rule 84).
     path: Path,
+    /// Where `path` is at its next frame. Each frame asks for that several times.
+    here: Step,
     rate: u32,
     /// The next output frame.
     frame: u64,
@@ -27,7 +29,9 @@ impl Edge {
     /// All memory is reserved here.
     pub fn new(rate: u32) -> Edge {
         // `Path` keeps a rate in the same limits.
-        Edge { path: Path::new(rate), rate: rate.max(1), frame: 0, touch: 0, total: 0.0, lost: 0.0, ahead: None }
+        let path = Path::new(rate);
+        let here = path.peek();
+        Edge { path, here, rate: rate.max(1), frame: 0, touch: 0, total: 0.0, lost: 0.0, ahead: None }
     }
 
     /// Takes a report, or gives it back when 1,000 of them wait. One that isn't a number is ignored.
@@ -47,24 +51,26 @@ impl Edge {
     /// The device has other times. They count once the edge is at rest.
     pub fn set_wheel(&mut self, wheel: Wheel) {
         self.path.set_wheel(wheel);
+        self.here = self.path.peek();
     }
 
     /// Another sound card (rule 26). Reports that wait count at once. The way so far stays.
     pub fn set_rate(&mut self, rate: u32) {
         let moved = self.moved();
         self.path.set_rate(rate);
+        self.here = self.path.peek();
         self.rate = rate.max(1);
-        self.lost = self.path.peek().place - moved;
+        self.lost = self.here.place - moved;
     }
 
     /// How far the edge has moved the track so far, within the limit.
     fn moved(&self) -> f64 {
-        self.path.peek().place - self.lost
+        self.here.place - self.lost
     }
 
     /// The speed at the next output frame.
     pub fn speed(&self) -> f64 {
-        self.path.peek().speed.clamp(-NUDGE_MAX, NUDGE_MAX)
+        self.here.speed.clamp(-NUDGE_MAX, NUDGE_MAX)
     }
 
     /// How far the edge moves the track in the next output frame.
@@ -100,11 +106,17 @@ impl Edge {
 
     /// The way and the speed at the next output frame, and goes on to the one after it.
     fn next(&mut self) -> Step {
-        let now = self.path.next();
+        if self.path.has_due() {
+            self.path.take_due();
+            self.here = self.path.peek();
+        }
+        let now = self.here;
+        self.path.step_on();
+        self.here = self.path.peek();
         self.frame = self.frame.saturating_add(1);
         let step = Step { place: now.place - self.lost, speed: now.speed.clamp(-NUDGE_MAX, NUDGE_MAX) };
         // The limit is for the way of each frame, so blocks change nothing.
-        let way = self.path.peek().place - now.place;
+        let way = self.here.place - now.place;
         let most = NUDGE_MAX / f64::from(self.rate);
         self.lost += way - way.clamp(-most, most);
         step
@@ -122,6 +134,7 @@ impl Edge {
     /// Goes on by `frames`, at most [`Edge::still_for`].
     fn skip(&mut self, frames: u64) {
         self.path.advance_idle(frames);
+        self.here = self.path.peek();
         self.frame = self.frame.saturating_add(frames);
     }
 }
