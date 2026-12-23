@@ -6,7 +6,7 @@ use crate::mac::step5::{Next, STEP_5_CHECKS, Step5};
 use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::{Key, WheelMode, weight_label};
 use deck_app::find_beats::{
-    Answer, BY_HAND, GRID_STEP, Search, after_load, doubts, fields, model_file, moved, next_bar_start, times_tempo,
+    Answer, GRID_STEP, Search, after_load, doubts, fields, model_file, moved, next_bar_start, times_tempo,
 };
 use deck_app::fingers::{FingerEvent, FingerReport, Fingers};
 use deck_app::helpers::{
@@ -1615,14 +1615,17 @@ impl TestWindowApp {
                     Next::NewBeats => {
                         if let Some(grid) = self.grid {
                             self.use_beats(times_tempo(moved(grid, GRID_STEP), 0.5).unwrap_or(grid));
-                            // About the longest texts of the beat finder, to see in the picture if they fit.
+                            // About the longest texts, to see in the picture if they fit.
                             let unsure = BeatsFile { doubt_beats: true, doubt_bar: true, ..grid };
                             self.beats_message = Some(format!(
-                                "Found 60.00 BPM. After listening to the whole track, the lines moved to a better place. {} \
-                             The first beat of the bar was not found.",
+                                "Found 60.00 BPM. After listening to the whole track, the lines moved to a better \
+                                 place. {} The first beat of the bar was not found.",
                                 doubts(&unsure)
                             ));
-                            self.beats_error = Some(format!("No steady tempo found. {BY_HAND}"));
+                            self.beats_error = parse_beats_inputs("60", "").err();
+                            if let Some(loaded) = &mut self.track {
+                                loaded.name = "Smoke test track with a very long name (Extended Club Mix).wav".into();
+                            }
                         }
                     }
                     Next::Done => {

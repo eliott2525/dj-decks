@@ -92,6 +92,9 @@ impl Step5 {
         match self.step {
             1 => {
                 self.place = status.position;
+                // The loop of the checks before this one had one beat, and its size is still there. Back to 4.
+                tap(ctrl, Key::D);
+                tap(ctrl, Key::D);
                 tap(ctrl, Key::JumpBack);
             }
             2 => {
