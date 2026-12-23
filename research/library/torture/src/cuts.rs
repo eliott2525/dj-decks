@@ -30,8 +30,8 @@ fn fresh(lab: &Lab, format: Format, name: &str) -> std::path::PathBuf {
     disk::empty(&image, SIZE);
     disk::format(&image, format);
     let stick = Mounted::image(&image, &lab.place("fresh"), format, false).unwrap();
-    fs::create_dir(stick.0.join("MUSIC")).unwrap();
-    fs::write(stick.0.join(SONG), song()).unwrap();
+    fs::create_dir(stick.place.join("MUSIC")).unwrap();
+    fs::write(stick.place.join(SONG), song()).unwrap();
     drop(stick);
     image
 }
@@ -305,8 +305,8 @@ impl Trial<'_> {
         let place = lab.place("moment");
         let mut closed = match Mounted::image(image, &place, self.format, true) {
             Ok(stick) => {
-                let mut seen = judge::look(self.way, &stick.0, expect, self.libraries);
-                if fs::read(stick.0.join(SONG)).ok() != Some(song()) {
+                let mut seen = judge::look(self.way, &stick.place, expect, self.libraries);
+                if fs::read(stick.place.join(SONG)).ok() != Some(song()) {
                     seen.library = (Class::Broken, "the music has changed".into());
                 }
                 seen
@@ -317,20 +317,20 @@ impl Trial<'_> {
             Ok(stick) => stick,
             Err(text) => return [closed, broken(format!("can't be mounted for writing: {text}"))],
         };
-        let before = files(&open.0);
-        let again = judge::look(self.way, &open.0, expect, self.libraries);
+        let before = files(&open.place);
+        let again = judge::look(self.way, &open.place, expect, self.libraries);
         // Some ways can only read after they have written.
         if closed.library.0 == Class::Broken && closed.which.is_none() && again.library.0 < Class::Broken {
             closed.library = (Class::Shown, format!("only when the stick can be written to: {}", closed.library.1));
         }
-        if before != files(&open.0) && closed.library.0 < Class::Shown {
+        if before != files(&open.place) && closed.library.0 < Class::Shown {
             closed.library = (Class::Shown, "reading has written".into());
         }
         // One more library and one more correction, as if nothing had happened.
         let (new, mine) = (self.libraries.len() - 1, correction(1000, 1));
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.way.shelf.publish(&open.0, &self.libraries[new])?;
-            self.way.notes.add(&open.0, &mine)
+            self.way.shelf.publish(&open.place, &self.libraries[new])?;
+            self.way.notes.add(&open.place, &mine)
         }));
         drop(open);
         let done = match done {
@@ -348,8 +348,8 @@ impl Trial<'_> {
         let expect = Expect { last: Some(new), must, may: expect.may.clone(), ..Expect::default() };
         let later = match Mounted::image(image, &place, self.format, true) {
             Ok(stick) => {
-                let mut seen = judge::look(self.way, &stick.0, &expect, self.libraries);
-                if fs::read(stick.0.join(SONG)).ok() != Some(song()) {
+                let mut seen = judge::look(self.way, &stick.place, &expect, self.libraries);
+                if fs::read(stick.place.join(SONG)).ok() != Some(song()) {
                     seen.library = (Class::Broken, "the music has changed".into());
                 }
                 seen
@@ -585,7 +585,7 @@ pub fn again(options: &Options) -> bool {
         let expect = trial.expect(&case.record, moment);
         let seen = {
             let stick = Mounted::image(&image, &lab.place("look"), case.format, false).unwrap();
-            judge::look(&case.way, &stick.0, &expect, &case.libraries)
+            judge::look(&case.way, &stick.place, &expect, &case.libraries)
         };
         if seen.worst() == Class::Broken {
             // The first cut has broken it already. `cuts` counts those.
@@ -642,7 +642,7 @@ pub fn lying(options: &Options) -> bool {
                 Err(_) => return ("can't be mounted", "can't be mounted"),
             };
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (case.way.shelf.read(&stick.0), case.way.notes.read(&stick.0))
+                (case.way.shelf.read(&stick.place), case.way.notes.read(&stick.place))
             }));
             let Ok((library, notes)) = read else { return ("PANIC", "PANIC") };
             let notes = match notes {

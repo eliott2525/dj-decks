@@ -130,9 +130,18 @@ pub struct Loop {
 
 impl Loop {
     pub fn new(image: &Path) -> Loop {
-        let device = run("losetup", &["--find", "--show", ours(image)]).unwrap();
+        Loop::make(image, false)
+    }
+
+    /// Always a new device. `mount -o loop` can take one that is just going away, with its old memory and still closed.
+    fn make(image: &Path, closed: bool) -> Loop {
+        let words = ["--find", "--show", "--read-only"];
+        let words = &words[..if closed { 3 } else { 2 }];
+        let device = run("losetup", &[words, &[ours(image)]].concat()).unwrap();
         let disk = Loop { device, image: image.to_owned() };
         disk.sure();
+        let state = run("blockdev", &["--getro", &disk.device]).unwrap();
+        assert_eq!(state, if closed { "1" } else { "0" }, "{} is open or closed by mistake", disk.device);
         disk
     }
 
@@ -199,25 +208,39 @@ impl Drop for Mapped {
 }
 
 /// A mounted disk.
-pub struct Mounted(pub PathBuf);
+pub struct Mounted {
+    pub place: PathBuf,
+    /// Goes away after the disk is unmounted.
+    _disk: Option<Loop>,
+}
 
 impl Mounted {
     /// An image file. With `closed`, nothing can be written: not even by Linux itself.
     pub fn image(image: &Path, place: &Path, format: Format, closed: bool) -> Result<Mounted, String> {
-        let options = if closed { "loop,ro" } else { "loop,rw" };
-        run("mount", &["-t", format.kind(), "-o", options, ours(image), place.to_str().unwrap()])?;
-        Ok(Mounted(place.to_owned()))
+        let disk = Loop::make(image, closed);
+        let device = disk.device.clone();
+        Mounted::device(&device, place, format, closed, Some(disk))
     }
 
     pub fn mapped(disk: &Mapped, place: &Path, format: Format) -> Result<Mounted, String> {
-        run("mount", &["-t", format.kind(), &disk.device(), place.to_str().unwrap()])?;
-        Ok(Mounted(place.to_owned()))
+        Mounted::device(&disk.device(), place, format, false, None)
+    }
+
+    fn device(device: &str, place: &Path, format: Format, closed: bool, disk: Option<Loop>) -> Result<Mounted, String> {
+        let options = if closed { "ro" } else { "rw" };
+        let to = place.to_str().unwrap();
+        run("mount", &["-t", format.kind(), "-o", options, device, to])?;
+        let mounted = Mounted { place: place.to_owned(), _disk: disk };
+        // Linux may open a disk only for reading without a word. Then the test would blame the wrong one.
+        let now = run("findmnt", &["-n", "-o", "OPTIONS", "--mountpoint", to]).unwrap();
+        assert!(now.split(',').any(|one| one == options), "{to} should be {options}, but it is {now}");
+        Ok(mounted)
     }
 }
 
 impl Drop for Mounted {
     fn drop(&mut self) {
-        let place = self.0.to_str().unwrap();
+        let place = self.place.to_str().unwrap();
         for _ in 0..50 {
             if run("umount", &[place]).is_ok() {
                 return;
