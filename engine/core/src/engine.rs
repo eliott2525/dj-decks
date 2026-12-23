@@ -2094,11 +2094,10 @@ impl Engine {
                             self.playback = Playback::UnderrunSilent { head };
 
                             let over = self.frame >= head.still_until;
-                            let place = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && self.looping.is_none()
                                 && over
-                                && place >= l as f64
+                                && head.is_past(l, self.frame, self.start_frames, file_rate, self.rate)
                             {
                                 self.finish_at_end(l, true, None);
                             }
@@ -2266,11 +2265,10 @@ impl Engine {
                                 continue;
                             }
                             let over = self.frame >= head.still_until;
-                            let place = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && self.looping.is_none()
                                 && over
-                                && place >= l as f64
+                                && head.is_past(l, self.frame, self.start_frames, file_rate, self.rate)
                             {
                                 self.finish_at_end(l, true, None);
                             } else if let Some(fall_start) = underrun_fall

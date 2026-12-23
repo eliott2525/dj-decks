@@ -453,6 +453,17 @@ impl Line {
         refine_first(place, target_pos, ramp_end, u64::MAX, &mut n)
     }
 
+    /// Whether the place surely stays more than a track frame before `end` from output frame `n0` to `n`. That costs much less
+    /// than an exact place, and the rounding here is far smaller than a frame.
+    #[inline]
+    fn stays_before(&self, end: f64, behind: i64, (n0, n): (u64, u64), file_rate: u32, card_rate: u32) -> bool {
+        let fastest = self.ramp.map_or(self.speed, |r| r.target.max(self.speed)).max(0.0);
+        let own = fastest * n.saturating_sub(self.anchor_frame) as f64;
+        let pushed = self.push.speed.max(0.0) * n.saturating_sub(self.push.since) as f64;
+        let most = self.anchor_pos.hi - behind as f64 + (own + pushed) * step_for(file_rate, card_rate);
+        n0 >= self.anchor_frame && n0 >= self.push.since && most < end - 1.0
+    }
+
     /// Number of frames in `0..=limit` from `n0` until `pos_minus(behind, n0 + m) >= end`.
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until(
@@ -468,10 +479,13 @@ impl Line {
         if limit == 0 {
             return 0;
         }
+        let last = n0.saturating_add(limit as u64);
+        if self.stays_before(end, behind, (n0, last), file_rate, card_rate) {
+            return limit;
+        }
         if self.pos_minus(behind, n0, start_frames, file_rate, card_rate) >= end {
             return 0;
         }
-        let last = n0.saturating_add(limit as u64);
         if self.pos_minus(behind, last, start_frames, file_rate, card_rate) < end {
             return limit;
         }
@@ -1000,6 +1014,18 @@ impl Playhead {
         self.heard_at(n, start_frames, file_rate, card_rate).pos
     }
 
+    /// Whether the position at output frame `n` is at `len` or past it: `place_at` without its cost far from there.
+    pub fn is_past(&self, len: u64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> bool {
+        let len = len as f64;
+        if n >= self.still_until && self.loop_id == 0 {
+            let behind = self.position_behind_at(n, start_frames, file_rate, card_rate);
+            if self.line.stays_before(len, behind, (n, n), file_rate, card_rate) {
+                return false;
+            }
+        }
+        self.place_at(n, start_frames, file_rate, card_rate) >= len
+    }
+
     /// Behind offset of the voice that could run out of decoded audio first (rules 24, 37 and 53).
     /// An outgoing blend voice that finishes before reaching `decoded - reach` will not underrun.
     #[allow(clippy::too_many_arguments)]
@@ -1223,6 +1249,29 @@ mod tests {
                     for (n, got) in (n0..).zip(places) {
                         let wanted = line.pos_minus(behind, n, 88, file, card);
                         assert_eq!(got.to_bits(), wanted.to_bits(), "{line:?}, {behind} behind, frame {n}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_reaches_an_end_at_the_first_frame_that_is_there() {
+        let (file, card) = (44_100, 48_000);
+        let start = Line::new(1000, 88, 5000.0, 1.0);
+        let (mut slower, mut pushed) = (start, start);
+        slower.move_to(1300, 0.5, 480, file, card);
+        pushed.push(1400, 0.5, file, card);
+        let mut both = slower;
+        both.push(1400, -0.5, file, card);
+        for (line, behind) in [start, slower, pushed, both].iter().flat_map(|line| [(line, 0), (line, -700)]) {
+            let place = |n: u64| line.pos_minus(behind, n, 88, file, card);
+            for n0 in [1000, 1088, 1299, 1400, 1500, 1780, 2000] {
+                for end in [-2.0, -1.0, -0.1, 0.0, 0.1, 0.9, 1.0, 1.1, 30.0, 200.0, 1e6].map(|way| place(n0) + way) {
+                    for limit in [1, 2, 64] {
+                        let there = (0..limit).find(|m| place(n0 + *m as u64) >= end).unwrap_or(limit);
+                        let got = line.frames_until(behind, n0, 88, file, card, end, limit);
+                        assert_eq!(got, there, "{line:?}, {behind} behind, from {n0} to {end}, {limit}");
                     }
                 }
             }
