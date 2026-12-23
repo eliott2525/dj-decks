@@ -47,7 +47,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 - A card that asks for nothing for 5 seconds, or that needs more than twice the time, ends the run early. That counts as an error of the card.
 - A track without beats plays. Loops of beats and beat jumps then do nothing, and a note says so. `--bpm` alone puts the first beat at the one of the beats file, or at 0. `--first` alone needs a tempo from the beats file.
 - A damaged file, or one that stops early, plays as far as it goes, with a note. The end code stays 0.
-- `--save` and `--json` never write over the track, its beats, the script or each other, also when one file has two names. They write to an ordinary file, or `--json` to the output or a pipe that somebody reads.
+- `--save` and `--json` never write over the track, its beats, the script, the text of the same run or each other, also when one file has two names. They write to an ordinary file, or `--json` to the output or a pipe that somebody reads.
 - When one of the two can't be written, the other one and the text still come, and it ends with 2.
 - A block lasts at most a quarter of a second, and a script at least 10 ms.
 - Memory is kept in place (locked) only together with a priority. `run` can't be stopped halfway with a report: Ctrl-C just ends it. `keys` always leaves the terminal as it was and gives its report, also when the terminal is closed or something else stops the program.
@@ -69,7 +69,7 @@ One action per line: a time in seconds since the start of the script, then the a
 | `edge SECONDS WIDTH TIMES` | The same with the edge of the wheel, a nudge |
 | `end` | The length of the script. Without it, the script ends 1 second after its last action has finished |
 
-Each time the script starts again, the switches and the tempo go back to how the deck starts and the track is loaded again, so every round plays the same. After a scratch, a round can differ from the one before in its last digits, below -140 dB. Nobody can hear that. A hand that is still on the wheel at the end of the script lets go 20 ms before it. Any number of actions can come at one moment: what doesn't fit in the queue of the deck is given with the next block.
+Each time the script starts again, the switches and the tempo go back to how the deck starts and the track is loaded again, so every round plays the same. After a scratch, a round can differ from the one before in its last digits, below -140 dB. Nobody can hear that. A hand that is still on the wheel at the end of the script lets go 20 ms before it. The queue of the deck holds 64 actions. When more come at one moment, the others are given with the next block and count as late.
 
 A mistake in a script ends the tool with 2 and names the line: a word that isn't an action, a number outside its limits, something after `end`, or two hands on the same part of the wheel.
 
@@ -121,7 +121,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 
 - **`late.blocks`** with `clock` and `card` is the count of `live`, the same as in the Mac window. With `nowhere` nothing can really be late: it counts blocks that took longer than they last in every run. `once` counts those that did in at least one run, and `once_max_us` is the slowest block of any run. The engine does the same work in each run, so such a block usually comes from the computer, but not always. The end code stays 0, and the text says it instead of "nothing was late". `events` lists the first 100: `{"at", "in", "kind", "blocks", "took_us"}`, where `kind` is `took_too_long`, `ready_too_late` or `left_out`.
 - **`stood_still_ms`** is time without any sound that isn't in `blocks`: a hole of more than 2 seconds, which `live` takes for a sleeping computer, or one at the very start or end. It must be 0. With `card` it needs more than a tenth of a second to count, because a card isn't that exact.
-- **`mark`** and **`beats`** are four letters calculated from the numbers of the track and from its beats. `compare` uses them to notice another track or other beats. They are too short to find out which song it is.
+- **`mark`** and **`beats`** are four letters calculated from the file of the track (for a made-up one, from its sound) and from its beats. `compare` uses them to notice another track or other beats. They are too short to find out which song it is.
 - **`card_errors.xruns`** is how often the card itself said that it ran out of sound. It is counted apart from `late`, because one can happen without the other. `other` counts every other error of the card.
 - **`missing_frames`** is sound that wasn't decoded yet when it was needed ([rule 24](../SPEC.md)).
 - **`cpu`** is in percent of one core. `sound_percent` is the thread that makes the sound alone. Both are time of the processor for each second of sound, over all runs.

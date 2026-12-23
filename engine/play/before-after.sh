@@ -52,25 +52,26 @@ mkdir -p -- "$out" && out=$(cd -- "$out" && pwd) || exit 2
 features=
 [ -z "$card" ] || features="--features card"
 
-# build ENGINE TARGET OPTIONS... Says itself where the program goes, and an old one can't stay there. The lock isn't for
-# what cargo may leave running.
+# build ENGINE TARGET COPY OPTIONS... Says itself where the program goes, and an old one can't stay there. What plays is a
+# copy, because another build during the measuring would replace the program. The lock isn't for what cargo may leave running.
 build() {
-  engine=$1 target=$2
-  shift 2
+  engine=$1 target=$2 copy=$3
+  shift 3
   rm -f "$target/release/deck-play"
   (cd "$engine" && unset CARGO_BUILD_TARGET && CARGO_TARGET_DIR=$target cargo build --release -p deck-play $features "$@" 9>&-) || exit 2
   [ -x "$target/release/deck-play" ] || stop "cargo didn't put the program in $target/release."
+  rm -f "$copy" && cp "$target/release/deck-play" "$copy" || exit 2
 }
 echo "Building the new version"
-build "$here" "$here/target" --locked
-new=$here/target/release/deck-play
+new=$work/deck-play-new
+build "$here" "$here/target" "$new" --locked
 echo "Building the old version, $old, with the same tool"
 rm -rf "$work/engine" && git -C "$here/.." archive "$old" engine | tar -x -C "$work" || exit 2
 rm -rf "$work/engine/play" && cp -R "$here/play" "$work/engine/play" && cp "$here/Cargo.lock" "$work/engine/Cargo.lock" || exit 2
 grep -q '"play"' "$work/engine/Cargo.toml" || sed -i.bak 's/^members = \[/members = ["play", /' "$work/engine/Cargo.toml"
 export DECK_VERSION_AS="$old"
-build "$work/engine" "$work/target"
-before=$work/target/release/deck-play
+before=$work/deck-play-old
+build "$work/engine" "$work/target" "$before"
 
 heat() { cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0; }
 cool=$(heat)

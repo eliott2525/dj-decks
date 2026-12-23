@@ -18,7 +18,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
@@ -107,6 +107,8 @@ fn check_outputs(options: &Options) -> Result<Option<File>, String> {
     let json = options.json.as_deref().filter(|_| !options.json_to_output());
     let mut file = None;
     let mut taken = vec![Path::new(&options.track).to_path_buf(), beats_file::path_for(Path::new(&options.track))];
+    // The text can go to a file too.
+    taken.extend(["/dev/stdout", "/dev/stderr"].map(PathBuf::from).into_iter().filter(|path| path.is_file()));
     taken.extend(options.script.iter().map(|name| if name == "-" { "/dev/stdin".into() } else { name.into() }));
     for (name, path) in [("--save", options.save.as_deref()), ("--json", json)] {
         let Some(path) = path else { continue };
@@ -159,8 +161,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     let card = None;
 
     let mut music = Music::open(&options.track, options.to == To::Nowhere)?;
-    let (loaded, no_beats) = music.with_beats(options)?;
-    let beats = Arc::clone(&loaded.beats);
+    let (loaded, no_beats, beats) = music.with_beats(options)?;
     let mut json_file = check_outputs(options)?;
     let mut keyboard = if keys { Some(Keyboard::open(options)?) } else { None };
     let writer = options.save.as_deref().map(|path| Writer::create(path, options.rate)).transpose()?;
@@ -213,7 +214,6 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "page_faults": facts.page_faults,
     });
     let machine = machine::describe();
-    let (mark, beats) = music.marks(&beats);
     let deadline = f64::from(facts.block) * 1e6 / f64::from(options.rate);
     let mut time = facts.all.json();
     time.insert("deadline_us".into(), json!(rounded(deadline)));
@@ -259,7 +259,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
             "seconds": rounded(track_seconds(&music)),
             "rate": music.track.rate(),
             "made_up": music.made_up,
-            "mark": mark, "beats": beats,
+            "mark": music.mark(&options.track), "beats": beats,
         },
         "priority": {"asked": options.priority, "got": facts.priority_got, "memory_locked": facts.memory_locked},
         "late": facts.late,

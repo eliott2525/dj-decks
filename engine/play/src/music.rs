@@ -8,6 +8,8 @@ use deck_bench::tracks;
 use deck_core::{Beats, Loaded, MAX_FRAMES, SILENCE, Track};
 use deck_decode::Outcome;
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -45,36 +47,31 @@ impl Music {
             (millis(), outcome)
         });
         let music = Music { track, made_up: false, first_sound_ms, decoding: Some(decoding) };
-        if whole {
-            music.wait();
+        while whole && music.decoding.as_ref().is_some_and(|thread| !thread.is_finished()) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         Ok(music)
     }
 
-    /// Until the whole file is decoded.
-    fn wait(&self) {
-        while self.decoding.as_ref().is_some_and(|thread| !thread.is_finished()) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+    /// Four letters for the track, to notice another one: from the bytes of the file, because another version of the decoder
+    /// can give other last digits. Reads the file again, so only after the run. Empty when it isn't there any more.
+    pub fn mark(&self, name: &OsStr) -> String {
+        let mut hash = Hash::default();
+        if self.made_up {
+            let mut sound = vec![SILENCE; self.track.decoded() as usize];
+            self.track.read(0, &mut sound);
+            hash.sound(&sound);
+            return hash.mark();
         }
-    }
-
-    /// Four letters for the sound of the track and four for its beats, to notice another track or other beats. They need
-    /// the whole track, so this waits for it.
-    pub fn marks(&self, beats: &Beats) -> (String, String) {
-        self.wait();
-        let (mut sound, mut places) = (Hash::default(), Hash::default());
-        let frames = self.track.decoded();
-        let mut piece = vec![SILENCE; 1 << 16];
-        for first in (0..frames).step_by(piece.len()) {
-            let count = (frames - first).min(piece.len() as u64) as usize;
-            self.track.read(first as i64, &mut piece[..count]);
-            sound.sound(&piece[..count]);
-        }
-        // Steady beats go on after the end when they were made before anybody knew where it is.
-        for place in beats.places().iter().filter(|place| **place < frames as f64) {
-            places.bits(place.to_bits());
-        }
-        (sound.mark(), places.mark())
+        let read = File::open(name).and_then(|mut file| {
+            let mut piece = Vec::with_capacity(1 << 20);
+            while (&mut file).take(1 << 20).read_to_end(&mut piece)? > 0 {
+                hash.bytes(&piece);
+                piece.clear();
+            }
+            Ok(())
+        });
+        read.map(|()| hash.mark()).unwrap_or_default()
     }
 
     /// When the whole file was decoded, and how that went. `None` when it isn't yet, or for a made-up track.
@@ -82,24 +79,28 @@ impl Music {
         self.decoding.take_if(|thread| thread.is_finished())?.join().ok()
     }
 
-    /// With its beats: from the options, else from the file next to it. Also says when there are none.
-    pub fn with_beats(&self, options: &Options) -> Result<(Loaded, bool), String> {
+    /// With its beats: from the options, else from the file next to it. Also says when there are none, and gives four letters
+    /// for them, to notice other beats.
+    pub fn with_beats(&self, options: &Options) -> Result<(Loaded, bool, String), String> {
         let known = match (self.made_up, options.bpm, options.first) {
             (_, Some(bpm), Some(first)) => Some(BeatsFile::new(bpm, first)),
             (true, ..) => Some(BeatsFile::new(120.0, 0.0)),
             (false, ..) => beats_file::read(Path::new(&options.track))?,
         };
+        let mut hash = Hash::default();
         let beats = match (options.bpm.or(known.map(|beats| beats.bpm)), options.first) {
             (Some(bpm), first) => {
                 let first = first.or(known.map(|beats| beats.first)).unwrap_or(0.0);
                 let frames = self.track.len().unwrap_or(MAX_FRAMES);
+                hash.bits(bpm.to_bits());
+                hash.bits(first.to_bits());
                 Beats::steady(bpm, first, self.track.rate(), frames)
             }
             (None, Some(_)) => return Err("'--first' needs '--bpm' too, because this track has no known beats".into()),
             (None, None) => Beats::default(),
         };
         let none = beats.places().is_empty();
-        Ok((Loaded { track: Arc::clone(&self.track), beats: Arc::new(beats) }, none))
+        Ok((Loaded { track: Arc::clone(&self.track), beats: Arc::new(beats) }, none, hash.mark()))
     }
 }
 
@@ -190,7 +191,7 @@ mod tests {
         let marks = |line: &str| {
             let options = Options::read(false, line.split(' ').map(Into::into)).unwrap();
             let music = Music::open(&options.track, true).unwrap();
-            music.marks(&music.with_beats(&options).unwrap().0.beats)
+            (music.mark(&options.track), music.with_beats(&options).unwrap().2)
         };
         let (track, beats) = marks("made-up:3");
         assert_eq!(marks("made-up:3 --bpm 120 --first 0"), (track.clone(), beats.clone()));
@@ -199,9 +200,6 @@ mod tests {
             let (same, others) = marks(other);
             assert!(same == track && others != beats, "{other}");
         }
-        // Beats that were made before the length was known.
-        let music = Music::open(OsStr::new("made-up:3"), true).unwrap();
-        assert_eq!(music.marks(&Beats::steady(120.0, 0.0, RATE, MAX_FRAMES)).1, beats);
     }
 
     #[test]

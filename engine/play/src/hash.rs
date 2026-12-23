@@ -21,6 +21,16 @@ impl Hash {
         }
     }
 
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        for eight in bytes.chunks(8) {
+            let mut bits = [0; 8];
+            bits[..eight.len()].copy_from_slice(eight);
+            self.bits(u64::from_le_bytes(bits));
+        }
+        // Zeros at the end count too.
+        self.bits(bytes.len() as u64);
+    }
+
     pub fn whole(&self) -> u64 {
         self.0
     }

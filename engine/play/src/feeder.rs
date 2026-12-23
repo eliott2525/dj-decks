@@ -193,7 +193,7 @@ mod tests {
     fn each_round_plays_and_sounds_the_same_whatever_came_before() {
         const BLOCK: u64 = 240;
         let options = Options::read(false, ["made-up:5".into()]).unwrap();
-        let (loaded, _) = Music::open(&options.track, true).unwrap().with_beats(&options).unwrap();
+        let (loaded, ..) = Music::open(&options.track, true).unwrap().with_beats(&options).unwrap();
         for end in [
             "",
             "0.3 play",
