@@ -293,13 +293,17 @@ impl Falls {
         self.hands.sort_by_key(|hand| !hand.sounds());
     }
 
-    /// The track on the deck makes place for another. It is kept as long as one of its falls sounds: a whole fall at
-    /// once would make the block of the load slow. Only one track can leave at a time, so a second load within 10 ms
-    /// finishes the first one early.
-    pub fn send_away(&mut self, old: Loaded, ctx: &mut FallCtx<'_>, returned: &mut RingQueue<Loaded>) {
+    /// Before `send_away`, while the deck still has its track. Only one track can leave at a time, so a second load within
+    /// 10 ms finishes the falls of the first one early.
+    pub fn make_room_to_leave(&mut self, ctx: &mut FallCtx<'_>, returned: &mut RingQueue<Loaded>) {
         self.finish_hands(self.hands.iter().filter(|hand| hand.is_leaving()).count(), ctx);
         self.finish_those(ctx, |fall| fall.leaving);
         self.give_back_leaving(returned);
+    }
+
+    /// The track on the deck made place for another. It is kept as long as one of its falls sounds: a whole fall at once
+    /// would make the block of the load slow.
+    pub fn send_away(&mut self, old: Loaded, returned: &mut RingQueue<Loaded>) {
         for fall in self.slots.iter_mut().flatten() {
             fall.leaving = true;
         }

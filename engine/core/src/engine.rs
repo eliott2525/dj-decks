@@ -1433,8 +1433,9 @@ impl Engine {
                     }
                 }
                 let same_track = self.track.as_ref().is_some_and(|old| old.track.same(&loaded.track));
+                self.with_falls(|falls, ctx, returned| falls.make_room_to_leave(ctx, returned));
                 if let Some(old) = self.track.replace(loaded) {
-                    self.with_falls(|falls, ctx, returned| falls.send_away(old, ctx, returned));
+                    self.falls.send_away(old, &mut self.returned);
                 }
                 if !same_track {
                     *snap = self.snapshot_track();

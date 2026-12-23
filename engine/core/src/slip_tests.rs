@@ -113,6 +113,20 @@ fn a_loop_can_be_halved_in_the_glide_after_a_hand() {
     }
 }
 
+/// Rules 23 and 91: the sound of a hand that has left goes on from its own track, also when another track comes, and the one
+/// before was still falling.
+#[test]
+fn two_loads_after_a_hand_in_slip_never_mix_up_the_tracks() {
+    let [up, down] = [0.5, -0.5].map(|level| Track::from_frames(RATE, &vec![[level; 2]; 60_000]));
+    let presses =
+        [(12_000, on_beats(up.clone())), (12_000, Press::Slip(true)), (12_000, Press::Play), (12_250, on_beats(down))];
+    let (sound, _) = play(&up, &presses, &[(12_200, 1, 0.0, true), (12_210, 1, 0.0, false)], 20_000);
+    assert!(sound[12_260][0] > 0.1, "{:?}", sound[12_260]);
+    // Next to its first frame, a filter can swing a little under 0.
+    let lowest = sound.iter().map(|frame| frame[0]).fold(0.0, f32::min);
+    assert!(lowest > -0.05, "{lowest}");
+}
+
 /// Rule 72: ten quick returns make one more blend at most.
 #[test]
 fn quick_hands_in_slip_make_one_more_blend_at_most() {
