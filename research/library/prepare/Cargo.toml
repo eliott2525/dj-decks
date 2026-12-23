@@ -1,0 +1,19 @@
+[package]
+name = "library-prepare"
+description = "Analyses many tracks, and keeps the corrections of the owner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+library-types.workspace = true
+library-key.workspace = true
+library-wave.workspace = true
+beat-finder.workspace = true
+deck-core.workspace = true
+deck-decode.workspace = true
+
+[lints]
+workspace = true

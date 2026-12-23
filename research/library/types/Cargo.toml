@@ -1,0 +1,13 @@
+[package]
+name = "library-types"
+description = "The words that all library prototypes share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
