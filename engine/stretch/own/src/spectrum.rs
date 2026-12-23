@@ -189,7 +189,11 @@ pub(super) struct Mode {
 
 pub(super) struct Spectrum {
     fft: Transform,
+    // The Hann window, made louder to keep products of quiet bins out of
+    // the subnormal range.
     window: Vec<f32>,
+    // Takes the window out again, in the part that we play.
+    level: Vec<f32>,
     bins: Vec<Frame>,
     last: Vec<Frame>,
     phase: Vec<f64>,
@@ -203,15 +207,17 @@ pub(super) struct Spectrum {
 
 impl Spectrum {
     pub fn new(n: usize) -> Self {
-        let window = (0..n)
+        let window: Vec<f32> = (0..n)
             .map(|i| {
                 let a = TAU * i as f64 / n as f64;
-                (0.5 - 0.5 * a.cos()) as f32
+                (0.5 - 0.5 * a.cos()) as f32 * Self::SCALE
             })
             .collect();
+        let level = window[n / 2 - n / 8..n / 2 + n / 8].iter().map(|w| 1.0 / (w * n as f32)).collect();
         Self {
             fft: Transform::new(n),
             window,
+            level,
             bins: vec![SILENCE; n],
             last: vec![SILENCE; n],
             phase: vec![0.; n / 2 + 1],
@@ -472,27 +478,33 @@ impl Spectrum {
         }
     }
 
-    // Keep products of quiet bins out of the subnormal range.
     const SCALE: f32 = 1_048_576.;
 
     pub fn analyse(&mut self, x: &[Frame], mode: Mode) {
         let n = x.len();
         let h = n / 8;
         let Mode { direct, offset, cut, after, .. } = mode;
-        for (i, (z, &w)) in self.bins.iter_mut().zip(&self.window).enumerate() {
-            let at = i.wrapping_add_signed(offset);
-            let s = x.get(at).copied().unwrap_or(SILENCE);
-            let taper = if direct {
-                1.
-            } else {
-                // In the first two grains back, the previous click
-                // could spread into the tail. Exclude it on the left,
-                // just as we exclude upcoming attacks on the right.
+        // Where the shifted sound leaves the material there is silence.
+        let start = offset.min(0).unsigned_abs().min(n);
+        let end = n.saturating_sub(offset.max(0) as usize).max(start);
+        self.bins[..start].fill(SILENCE);
+        self.bins[end..].fill(SILENCE);
+        let sound = &x[start.saturating_add_signed(offset).min(n)..];
+        for ((z, s), w) in self.bins[start..end].iter_mut().zip(sound).zip(&self.window[start..end]) {
+            *z = [s[0] * w, s[1] * w];
+        }
+        if !direct {
+            // In the first two grains back, the previous click
+            // could spread into the tail. Exclude it on the left,
+            // just as we exclude upcoming attacks on the right.
+            let left_end = if after >= 6 { 3 * h } else { 0 };
+            let right_start = if cut < n { cut.saturating_sub(h / 2).max(left_end) } else { n };
+            for i in (0..left_end).chain(right_start..n) {
                 let left = if after >= 6 { i.saturating_sub(2 * h).min(h) as f32 / h as f32 } else { 1. };
                 let right = if cut < n { (cut.saturating_sub(i) as f32 / (h / 2) as f32).min(1.0) } else { 1.0 };
-                left * right
-            };
-            *z = s.map(|v| v * w * taper * Self::SCALE);
+                let taper = left * right;
+                self.bins[i] = self.bins[i].map(|v| v * taper);
+            }
         }
         self.fft.run(&mut self.bins);
     }
@@ -520,9 +532,8 @@ impl Spectrum {
         }
         self.fft.middle(&self.bins, out);
         let start = n / 2 - h;
-        for (dst, w) in out.iter_mut().zip(&self.window[start..]) {
-            let gain = 1.0 / (w * n as f32 * Self::SCALE);
-            *dst = conjugate(*dst).map(|v| v * gain);
+        for ([re, im], level) in out.iter_mut().zip(&self.level) {
+            (*re, *im) = (*re * level, -*im * level);
         }
         if mode.direct {
             let from = start.saturating_add_signed(mode.offset);
