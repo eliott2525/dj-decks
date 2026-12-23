@@ -3,10 +3,11 @@
 //!   cargo run --release -p bar-finder --example exam -- random 0 100
 //!   cargo run --release -p bar-finder --example exam -- music FOLDER --model beat_this.onnx --keep heard
 //!
-//! `random` is made-up dance music at a steady tempo. `live` is made-up people who play without a click, where the right
-//! answer is that there is no steady tempo. Their two numbers are the first seed and the one after the last. Each seed is
-//! another track. `music` prints the answers for the files in a folder. With `--model`, the AI model helps. `--keep` is
-//! a folder for what it heard, so that a second exam doesn't have to listen again. `--threads` is how many tracks at once.
+//! `random` is made-up dance music at a steady tempo. `live` is made-up people who play without a click, where the
+//! right answer is that there is no steady tempo. Their two numbers are the first seed and the one after the last. Each
+//! seed is another track. `music` prints the answers for the files in a folder. With `--model`, the AI model helps.
+//! `--keep` is a folder for what it heard, so that a second exam doesn't have to listen again. `--threads` is how many
+//! tracks at once.
 
 #[path = "../../beat-finder/tests/made_up/mod.rs"]
 mod made_up;

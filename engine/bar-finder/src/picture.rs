@@ -29,8 +29,8 @@ impl Picture {
         let shape: Vec<f32> =
             (0..WINDOW).map(|i| (0.5 - 0.5 * (TAU * i as f64 / WINDOW as f64).cos()) as f32).collect();
         let bands = bands();
-        // The first column is centred on the first number. What is missing before it is the sound backwards, and the same
-        // at the end.
+        // The first column is centred on the first number. What is missing before it is the sound backwards, and the
+        // same at the end.
         let last = sound.len() as i64 - 1;
         let get = |i: i64| {
             let i = if i < 0 {

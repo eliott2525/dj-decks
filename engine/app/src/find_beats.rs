@@ -137,8 +137,8 @@ pub fn moved(beats: BeatsFile, seconds: f64) -> BeatsFile {
     BeatsFile { first: (first * 1e6).round() / 1e6, ..beats }
 }
 
-/// The same grid, where the next beat is the first one of the bar. When nobody knew where the bars start, the first beat
-/// of the grid becomes the first one of a bar.
+/// The same grid, where the next beat is the first one of the bar. When nobody knew where the bars start, the first
+/// beat of the grid becomes the first one of a bar.
 pub fn next_bar_start(beats: BeatsFile) -> BeatsFile {
     if beats.bar { moved(beats, 60.0 / beats.bpm) } else { BeatsFile { bar: true, ..beats } }
 }

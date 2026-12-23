@@ -23,8 +23,8 @@ pub fn mono(track: &Track) -> Vec<f32> {
     if track.rate() == RATE { all } else { change(&all, track.rate()) }
 }
 
-/// Every new number is a weighted sum of the old ones around it. The weights only depend on where it lies between two old
-/// numbers, and there are few such places.
+/// Every new number is a weighted sum of the old ones around it. The weights only depend on where it lies between two
+/// old numbers, and there are few such places.
 fn change(from: &[f32], rate: u32) -> Vec<f32> {
     let common = divisor(rate, RATE);
     let (up, down) = ((RATE / common) as usize, (rate / common) as usize);

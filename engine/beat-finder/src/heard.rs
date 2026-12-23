@@ -31,8 +31,8 @@ pub enum Bar {
 const NEAR: f64 = 0.045;
 /// Beats in a bar.
 const BAR: usize = 4;
-/// The second-best beat of the bar must have fewer votes than this part of the best one. A wrong first beat is the worst
-/// mistake, so this is strict.
+/// The second-best beat of the bar must have fewer votes than this part of the best one. A wrong first beat is the
+/// worst mistake, so this is strict.
 const CLOSE: f64 = 0.3;
 /// The count has shifted in a part of the track where our first beat has fewer votes than this part of another one.
 const SHIFTED: f64 = 0.5;

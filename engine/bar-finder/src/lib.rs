@@ -3,7 +3,8 @@
 //! It only says how likely a beat is, 50 times a second. Where the beats are exactly is the work of `beat-finder`.
 //!
 //! The model comes from JKU Linz (<https://github.com/CPJKU/beat_this>, MIT licence), as a file for any program from
-//! <https://github.com/danigb/beat-this-rs>. It is too big for this repository, so it is looked for next to the program.
+//! <https://github.com/danigb/beat-this-rs>. It is too big for this repository, so it is looked for next to the
+//! program.
 #![forbid(unsafe_code)]
 
 mod picture;
@@ -19,8 +20,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The model hears this many columns of the picture at once: 15 seconds. It was trained with 30, but it hears the beats as
-/// well in 15, and then it needs less time and memory.
+/// The model hears this many columns of the picture at once: 15 seconds. It was trained with 30, but it hears the beats
+/// as well in 15, and then it needs less time and memory.
 const PIECE: usize = 750;
 /// What the model says about the first and the last columns of a piece is not good enough to use.
 const EDGE: usize = 6;

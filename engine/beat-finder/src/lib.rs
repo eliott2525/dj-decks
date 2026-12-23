@@ -6,7 +6,8 @@
 //! 2. [`tempo`]: the few tempos that fit the rises of the whole track best.
 //! 3. [`grid`]: for each of them, the grid with the most drums exactly on it. The best grid wins, if it is good enough.
 //!
-//! An AI model can help, if there is one ([`Heard`]). It chooses between the grids, and knows the first beat of the bar.
+//! An AI model can help, if there is one ([`Heard`]). It chooses between the grids, and knows the first beat of the
+//! bar.
 #![forbid(unsafe_code)]
 
 mod grid;
