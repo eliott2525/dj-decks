@@ -293,12 +293,21 @@ fn blend(out: &mut [Frame], old: &[Frame], new: &[Frame], fade: &[f32], end: usi
         energy += power(a) + power(b);
     }
     let loss = (error / energy).min(1.0);
-    for i in 0..end {
-        let t = fade[i * fade.len() / end];
+    let mix = |a: Frame, b: Frame, t: f32| {
         let gain = (1.0 - 2.0 * t * (1.0 - t) * loss).sqrt().recip();
-        for j in 0..2 {
-            out[i][j] = (old[i][j] + t * (new[i][j] - old[i][j])) * gain;
+        [0, 1].map(|j| (a[j] + t * (b[j] - a[j])) * gain)
+    };
+    let (out, rest) = out.split_at_mut(end);
+    rest.copy_from_slice(&new[end..]);
+    let sounds = old.iter().zip(new);
+    if end == fade.len() {
+        // The usual length, without a division for each sample.
+        for ((out, (&a, &b)), &t) in out.iter_mut().zip(sounds).zip(fade) {
+            *out = mix(a, b, t);
+        }
+    } else {
+        for (i, (out, (&a, &b))) in out.iter_mut().zip(sounds).enumerate() {
+            *out = mix(a, b, fade[i * fade.len() / end]);
         }
     }
-    out[end..].copy_from_slice(&new[end..]);
 }
