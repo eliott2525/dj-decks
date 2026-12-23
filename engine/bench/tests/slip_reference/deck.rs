@@ -1136,6 +1136,13 @@ impl SlipDeck {
         }
     }
 
+    /// The last digit decides to which frame such a place goes (rule 10).
+    fn doubt_between_frames(&mut self, place: f64) {
+        if ((place - place.floor()) - 0.5).abs() < SAME {
+            self.doubt("a place exactly between two track frames");
+        }
+    }
+
     /// The place that was heard at output frame `heard` (rules 10 and 27).
     fn heard_place(&mut self, heard: u64) -> f64 {
         if !self.plays() && self.deck.hand.is_none() {
@@ -1148,12 +1155,12 @@ impl SlipDeck {
             }
             // Rule 73: a jump counts from its own `heard` on.
             let jumps = self.jumps.iter().filter(|(since, _)| heard >= *since);
-            return self.from + jumps.map(|(_, distance)| distance).sum::<f64>();
+            let place = self.from + jumps.map(|(_, distance)| distance).sum::<f64>();
+            self.doubt_between_frames(place);
+            return place;
         }
         let place = if heard < self.frame { self.places[heard as usize] } else { self.deck.place };
-        if ((place - place.floor()) - 0.5).abs() < SAME {
-            self.doubt("a place exactly between two track frames");
-        }
+        self.doubt_between_frames(place);
         if self.frame < self.loose_until || self.open.get(heard as usize).is_some_and(|open| open.0) {
             self.doubt("what was heard while the lap was open");
         }
