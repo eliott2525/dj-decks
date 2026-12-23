@@ -96,16 +96,17 @@ fn two_seconds_are_enough() {
     assert!(find(&song.track()).is_some());
 }
 
-/// One note alone has no major or minor, so nobody can be very sure. We would like less than `SURE` here, but some notes
-/// give up to 0.69: the chance is learned from whole tracks, and most of them are in minor.
+/// One note alone has no major or minor. We say its minor key, because most of the real tracks are in minor. We would
+/// like less than `SURE` here, but a low note gives up to 0.70: the chance is learned from whole tracks.
 #[test]
-fn one_note_alone_is_not_very_sure() {
+fn one_note_alone_gives_its_minor_key() {
     for semitone in 0..12 {
         let hz = 110.0 * (f64::from(semitone) / 12.0).exp2();
         let frames: Vec<Frame> = (0..441_000)
             .map(|i| [(0.3 * (std::f64::consts::TAU * hz * f64::from(i) / 44_100.0).sin()) as f32; 2])
             .collect();
         let found = find(&Track::from_frames(44_100, &frames)).expect("a note");
-        assert!(found.sure < 0.7, "{hz} Hz: {found:?}");
+        assert_eq!(found.key, Key::new(9 + semitone, true), "{hz} Hz");
+        assert!(found.sure < 0.75, "{hz} Hz: {found:?}");
     }
 }

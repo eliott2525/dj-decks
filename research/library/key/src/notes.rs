@@ -23,6 +23,9 @@ const AROUND: f64 = 0.19;
 /// A tone counts from here on: the natural logarithm of how much louder it is than the middle one of its neighbours.
 const STANDS_OUT: f32 = 1.0;
 const MOST: f32 = 6.0;
+/// A tone below this part of the loudest one is no sound (-100 dB). For a pure tone, the rounding errors of the
+/// calculation would look like more tones, and each processor makes other errors.
+const TOO_QUIET: f32 = 1e-5;
 /// A tone that stands out this much comes from a note, and hardly ever from noise.
 const CLEARLY: f32 = 1.6;
 /// Of the 50 cents to each side of a note, the outer ones count less, and the last ones nothing.
@@ -72,10 +75,11 @@ pub fn of(track: &Track) -> Option<Heard> {
         for (loud, number) in loud.iter_mut().zip(&spectrum) {
             *loud = number.norm();
         }
+        let quiet = TOO_QUIET * loud.iter().copied().fold(0.0, f32::max);
         now.fill(0.0);
         for k in 2..used - 1 {
             let [before, top, after] = [loud[k - 1], loud[k], loud[k + 1]];
-            if top <= f32::MIN_POSITIVE || top < before || top <= after {
+            if top <= quiet || top < before || top <= after {
                 continue;
             }
             let width = ((k as f64 * AROUND) as usize).max(6);
