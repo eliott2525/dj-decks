@@ -44,9 +44,13 @@ pub fn load(db: &Connection) -> rusqlite::Result<Option<Tables>> {
     }
     let (number, sum) = db.query_row("SELECT number, sum FROM about", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let mut rows: [Rows; 3] = Default::default();
-    for ((table, _), rows) in TABLES.iter().zip(&mut rows) {
+    for ((table, wanted), rows) in TABLES.iter().zip(&mut rows) {
         let mut question = db.prepare(&format!("SELECT * FROM {table} ORDER BY ord"))?;
         let columns = question.column_count();
+        // The description of the table is in the file too, so it can be damaged like the rest.
+        if columns != 1 + wanted.split(',').count() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         let all = question.query_map([], |row| {
             let values = (1..columns).map(|i| row.get(i)).collect::<rusqlite::Result<Row>>()?;
             Ok((row.get(0)?, values))

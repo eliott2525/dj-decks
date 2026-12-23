@@ -123,6 +123,34 @@ fn damage_gives_an_older_library_or_says_so() {
     }
 }
 
+/// The two ways with one database notice the damage, because we keep a checksum of what the library says. But there is no
+/// second copy, so the library is gone. This is why they don't come first.
+#[test]
+fn a_damaged_database_is_noticed_but_lost() {
+    for shelf in shelves().into_iter().skip(2) {
+        let stick = Stick::new(&format!("lost {}", shelf.name()));
+        let list = versions(2);
+        list.iter().for_each(|library| shelf.publish(&stick.0, library).unwrap());
+        let (path, content) = stick.files().remove(0);
+        assert_eq!(stick.files().len(), 1);
+        let (mut right, mut lost) = (0, 0);
+        for at in (0..content.len()).step_by(content.len() / 400) {
+            let mut wrong = content.clone();
+            wrong[at] ^= 1 << (at % 8);
+            fs::write(&path, wrong).unwrap();
+            match shelf.read(&stick.0) {
+                Ok(read) => {
+                    assert_eq!(read, Read { library: list[1].clone(), older: false });
+                    right += 1;
+                }
+                Err(_) => lost += 1,
+            }
+        }
+        println!("{}: {right} flips changed nothing, {lost} lost the library", shelf.name());
+        assert!(lost > 100, "{right} {lost}");
+    }
+}
+
 #[test]
 fn an_unfinished_publish_changes_nothing() {
     for shelf in shelves().into_iter().take(2) {

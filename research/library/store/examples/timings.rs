@@ -160,25 +160,32 @@ fn start(songs: usize, folder: &Path, way: &str) {
     let before = memory();
     let (counts, begin) = (Counts::now(), Instant::now());
     let mut steps = String::new();
-    let hits = if WAYS.contains(&way) {
-        open(folder, way).find(&first).unwrap()
+    let mut kept = None;
+    let way_to_search: Box<dyn Search> = if WAYS.contains(&way) {
+        Box::new(open(folder, way))
     } else {
         let shelf = shelves().into_iter().find(|shelf| shelf.name() == way).unwrap();
         let library = shelf.read(&stick(folder, way)).unwrap().library;
         let read = ms(begin.elapsed());
         let memory = Memory::new(&library, &library.shown(&[])).unwrap();
         steps = format!(" (reading and checking {read:.0} ms, preparing {:.0} ms)", ms(begin.elapsed()) - read);
-        memory.find(&first).unwrap()
+        // The player needs the library itself too, to show the songs.
+        kept = Some(library);
+        Box::new(memory)
     };
+    let hits = way_to_search.find(&first).unwrap();
     let time = ms(begin.elapsed());
     let [read, reads, ..] = counts.since();
     assert!(hits.total > songs / 1000);
+    let library = made_up::library(1, 100);
+    typed(&library, 30).iter().flatten().for_each(|ask| drop(way_to_search.find(ask).unwrap()));
     println!(
-        "{way:<15} {time:.0} ms{steps}, {:.2} MB in {reads} reads. Calculated: {:.2} s at 25 MB/s, {:.2} s at 100 MB/s. Memory +{:.0} MB",
+        "{way:<15} {time:.0} ms{steps}, {:.2} MB in {reads} reads. Calculated: {:.2} s at 25 MB/s, {:.2} s at 100 MB/s. Memory +{:.0} MB after 30 searches{}",
         mb(read),
         mb(read) / 25.0,
         mb(read) / 100.0,
         memory() - before,
+        if kept.is_some() { ", with the library" } else { ", without the library" },
     );
 }
 
@@ -264,12 +271,5 @@ fn search(songs: usize, folder: &Path, way: &str) {
     );
     for (time, ask) in times.iter().rev().take(3) {
         println!("    {time:.2} ms: {:?} {:?} {:?} {:?}", ask.words, ask.bpm, ask.goes_with, ask.sort);
-    }
-    if way != "memory" {
-        drop(made);
-        let before = memory();
-        let opened = open(folder, way);
-        searches.iter().take(20).flatten().for_each(|ask| drop(opened.find(ask).unwrap()));
-        println!("{way}: about +{:.1} MB of memory while searching a file that is there", memory() - before);
     }
 }
