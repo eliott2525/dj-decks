@@ -37,7 +37,7 @@
     <button type="button" data-average="off" aria-pressed="false">Average off</button>
   </div>
 </div>
-<p class="label">Up is forwards in the track, down is backwards. Time goes to the right. Each dot is one report of the hand. The amber line is the way of the sound. The strip is the record under your hand. A browser can report less often than a trackpad does to the deck, so the sound waits 28 ms here, and 20 ms there.</p>
+<p class="label">Up is forwards in the track, down is backwards. Time goes to the right. Each dot is one report of the hand. The amber line is the way of the sound. The strip is the record under your hand. A browser can report less often than a trackpad does to the deck, so the sound waits 27 ms here, and 24 ms there.</p>
 <div class="facts">
   <div><span>A report every</span><b data-every></b></div>
   <div><span>The sound follows</span><b data-follows></b></div>
@@ -46,8 +46,8 @@
 <script type="module">
 const rig = document.querySelector('.hand'), $ = (q) => rig.querySelector(q)
 const RATE = 44100, SECOND = 340 // pixels of the record for one second of music
-// A browser tells about a finger every 8 to 17 ms. So the lines need 20 ms here: more than the 12 of the deck.
-const GAP = .02, SMOOTH = .016
+// A browser tells about a finger every 8 to 17 ms. So the lines need 20 ms here: more than the 17 of the deck.
+const GAP = .02, SMOOTH = .014
 const weight = (x) => 30 * x * x * (1 - x) * (1 - x) // the middle of the time counts most
 
 // The record: eight soft low notes in a row, which repeat.

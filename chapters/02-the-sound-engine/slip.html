@@ -1,0 +1,412 @@
+<figure class="rig slip" aria-label="Slip: the place that sounds, and the hidden place">
+<style>
+.slip{margin:2.2rem auto;background:#e6e9e9;border:1px solid #a9b1b4;border-radius:18px;padding:clamp(14px,2.4vw,26px);color:#23292c;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.slip *{box-sizing:border-box}
+.slip .say{margin:0 0 16px;font-size:1.12rem;font-weight:700;line-height:1.4;min-height:2.8em;max-width:46em}
+.slip canvas{display:block;width:100%;background:#23292c;border-radius:8px}
+.slip .way{height:260px}
+.slip .strip{height:104px;touch-action:none;cursor:grab;border:3px solid #2558d6;border-radius:14px;margin-top:12px}
+.slip .strip:active{cursor:grabbing}
+.slip .label{margin:14px 0 6px;font-size:.86rem;line-height:1.45;max-width:none}
+.slip .facts{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:14px 0 0}
+.slip .facts div{display:grid;gap:2px;align-content:start}
+.slip .facts span{font-size:.86rem}
+.slip .facts b{font-size:1.05rem;font-variant-numeric:tabular-nums}
+.slip .panel{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,.7fr);gap:14px 20px;align-items:center;background:#d5d9da;border:1px solid #a9b1b4;border-radius:14px;padding:16px 18px;margin-top:12px}
+.slip button{font:inherit;color:#23292c;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;min-height:52px}
+.slip .start{border:3px solid #8b9498;border-radius:99px;background:#eef0f0;font-weight:700;padding:10px 24px;min-width:6.4em}
+.slip .start[aria-pressed=true]{border-color:#12934c;box-shadow:0 0 0 4px #12934c33}
+.slip .acts,.slip .ways{display:grid;gap:10px;grid-auto-flow:column;grid-auto-columns:1fr}
+.slip .acts button,.slip .ways button{border:2px solid #8b9498;border-radius:14px;background:#eef0f0;padding:8px 8px;font-size:.9rem;line-height:1.3}
+.slip .acts button{font-weight:700}
+.slip .acts button[aria-pressed=true]{border-color:#2558d6;box-shadow:0 0 0 3px #2558d633}
+.slip .ways button[aria-pressed=true]{background:#f3ab17;border-color:#a87200;font-weight:700}
+.slip button:disabled{opacity:.45;cursor:default}
+.slip :focus-visible{outline:3px solid #2558d6;outline-offset:3px}
+@media (max-width:760px){
+  .slip .say{font-size:1.02rem;min-height:5.6em;margin-bottom:12px}
+  .slip .way{height:210px}
+  .slip .panel{grid-template-columns:1fr;gap:12px;padding:14px}
+  .slip .facts{gap:8px}.slip .facts b{font-size:.92rem}
+}
+</style>
+<p class="say" aria-live="polite"></p>
+<canvas class="way" aria-hidden="true"></canvas>
+<canvas class="strip" role="img" aria-label="A record to drag left and right. Without a mouse or a finger, use the button Scratch."></canvas>
+<div class="panel">
+  <button class="start" type="button" data-start aria-pressed="false">Start</button>
+  <div class="acts" role="group" aria-label="Try this">
+    <button type="button" data-loop aria-pressed="false" disabled>Loop</button>
+    <button type="button" data-scratch aria-pressed="false" disabled>Scratch</button>
+    <button type="button" data-pause aria-pressed="false" disabled>Pause</button>
+  </div>
+  <div class="ways" role="group" aria-label="Slip">
+    <button type="button" data-slip="on" aria-pressed="true">Slip on</button>
+    <button type="button" data-slip="off" aria-pressed="false">Slip off</button>
+  </div>
+</div>
+<p class="label">Time goes to the right, and up is forwards in the track. There is a thin line for each beat, and a thicker one for each bar. The strip is the record under your hand. A second deck plays only a tick on each beat, with a higher one at the start of a bar. It never stops, so you can hear if your track is still in time.</p>
+<div class="facts">
+  <div><span>You hear beat</span><b data-hear></b></div>
+  <div><span>The hidden place is at beat</span><b data-hidden></b></div>
+  <div><span>Against the second deck</span><b data-against></b></div>
+</div>
+<script type="module">
+const rig = document.querySelector('.slip'), $ = (q) => rig.querySelector(q)
+const RATE = 44100, BEAT = RATE / 2 // 120 beats per minute, so half a second for each beat
+const SECOND = 200 // pixels of the record for one second of music
+const GAP = .02, SMOOTH = .014 // the path of the hand, as in the drawing of step 4
+const weight = (x) => 30 * x * x * (1 - x) * (1 - x)
+
+// The track: four bars that repeat, each with its own chord, so you can hear where you are. All of it is calculated.
+const tau = 2 * Math.PI, CHORDS = [[110, 220, 261.63, 329.63], [87.31, 174.61, 220, 261.63], [130.81, 196, 261.63, 329.63], [98, 196, 246.94, 293.66]]
+const track = new Float32Array(BEAT * 16)
+const add = (at, long, f) => { for (let i = 0; i < long * RATE; i++) track[(at + i) % track.length] += f(i / RATE) }
+for (let beat = 0; beat < 16; beat++) {
+  const chord = CHORDS[beat >> 2]
+  add(beat * BEAT, .22, (t) => .6 * (Math.sin(tau * (50 * t + 5.5 * (1 - Math.exp(-t * 60)))) * Math.exp(-t * 13) + Math.sin(tau * 1700 * t) * .3 * Math.exp(-t * 400)) * Math.min(1, (.22 - t) * 30))
+  add((beat + .5) * BEAT, .24, (t) => .3 * (Math.sin(tau * chord[0] * t) + Math.sin(tau * chord[0] * 2 * t) * .5) * Math.min(1, t * 200, (.24 - t) * 30))
+  for (let half = 0; half < 2; half++) {
+    const hz = chord[1 + (beat * 2 + half) % 3] * 2
+    add((beat + half / 2) * BEAT, .3, (t) => .17 * (Math.sin(tau * hz * t) + Math.sin(tau * hz * 2 * t) * .3) * Math.exp(-t * 9) * Math.min(1, t * 250, (.3 - t) * 20))
+  }
+}
+
+// The deck. The browser runs process() for every 128 numbers the sound card needs.
+const engine = `
+const GAP = ${GAP}, SMOOTH = ${SMOOTH}, RATE = ${RATE}, BEAT = ${BEAT}, weight = ${weight}
+const LATE = .024 // the time a report may need from the finger to here
+const TICK = Math.round(sampleRate * .03)
+class Slip extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    const size = Math.round(SMOOTH * sampleRate)
+    this.window = Float64Array.from({ length: size }, (_, i) => weight((i + .5) / size))
+    const sum = this.window.reduce((a, b) => a + b); this.window.forEach((v, i) => { this.window[i] = v / sum })
+    this.recent = new Float64Array(size * 2); this.k = 0
+    this.on = false; this.master = 0; this.offset = Infinity; this.slip = true; this.count = 0; this.reset()
+    this.port.onmessage = ({ data }) => this.hear(data)
+  }
+  reset() {
+    this.place = this.hidden = this.inside = this.other = 0 // all of them in numbers of the track
+    this.own = 1; this.paused = false; this.loop = null; this.hand = false; this.release = null; this.jumps = 0
+    this.slipped = { loop: false, hand: false, pause: false }; this.old = []; this.rise = 1; this.rising = 0; this.still(0)
+  }
+  get secret() { const s = this.slipped; return s.loop || s.hand || s.pause }
+  still(y) { this.points = [{ t: currentTime, y }]; this.y = y; this.recent.fill(y); this.smooth = y }
+  hear(m) {
+    if (m.track) this.track = m.track
+    if (m.start) { this.reset(); this.on = true }
+    if (m.stop) this.on = false
+    if (m.slip !== undefined) { this.slip = m.slip; if (!m.slip) this.slipped = { loop: false, hand: false, pause: false } }
+    if (m.stamp !== undefined && !this.hand) this.offset = Math.min(this.offset + 1e-5, currentTime - m.stamp)
+    if (m.loop && !this.hand && !this.paused) this.loop ? this.exit() : this.begin()
+    if (m.pause && !this.hand) this.paused ? this.play() : this.pause()
+    if (m.touch) this.touch(m.y)
+    if (m.y !== undefined) this.report(m.stamp + this.offset + LATE, m.y)
+    if (m.release && this.hand) this.release = Math.max(currentTime, m.stamp + this.offset + LATE + GAP + SMOOTH / 2)
+    if (m.replay && !this.hand) { this.touch(0); for (const p of m.replay) this.report(currentTime + .02 + p.t, p.y); this.release = currentTime + .04 + m.replay[m.replay.length - 1].t }
+    this.tell()
+  }
+  // The hidden place begins with the first action, and more actions inside it keep the same one.
+  leave(what) {
+    if (!this.slip) return
+    if (!this.secret) this.hidden = this.inside = this.place
+    this.slipped[what] = true
+  }
+  begin() { // an automatic loop of one beat, from the nearest beat
+    const start = Math.round(this.place / BEAT) * BEAT
+    this.leave('loop'); this.loop = { start, end: start + BEAT }
+  }
+  exit() { const back = this.slipped.loop; this.loop = null; this.slipped.loop = false; if (back) this.jump(this.hidden, .005) }
+  pause() { this.leave('pause'); this.paused = true }
+  play() { const back = this.slipped.pause; this.paused = false; this.slipped.pause = false; if (back) { this.jump(this.inside, .005); this.own = 1 } }
+  touch(y) {
+    if (!this.paused || this.slipped.pause) this.leave('hand')
+    this.hand = true; this.release = null; this.still(y)
+  }
+  letGo() {
+    const back = this.slipped.hand && !this.paused
+    this.hand = false; this.release = null; this.slipped.hand = false
+    if (back) { this.jump(this.inside, .005); this.own = 1; this.still(this.y) }
+    else if (this.loop && this.place >= this.loop.end) { this.loop = null; this.slipped.loop = false }
+  }
+  // The old sound falls while the new one rises.
+  jump(to, seconds) {
+    this.old.push({ place: this.place, speed: this.speed || 0, gain: this.rise, fall: 1 / (seconds * sampleRate) })
+    this.place = to; this.rise = 0; this.rising = 1 / (seconds * sampleRate); this.jumps++
+  }
+  report(t, y) {
+    const now = currentTime, last = this.points[this.points.length - 1]
+    if (t <= now) { this.points = [{ t: now, y: this.y }]; t = now + .008 } // too late: go there in 8 ms
+    else if (t - last.t > GAP) this.points.push({ t: Math.max(last.t, t - GAP), y: last.y }) // still until then
+    this.points.push({ t: Math.max(t, this.points[this.points.length - 1].t + 1e-4), y })
+  }
+  line(t) {
+    const p = this.points
+    while (p.length > 1 && p[1].t <= t) p.shift()
+    return p.length > 1 && t > p[0].t ? p[0].y + (p[1].y - p[0].y) * (t - p[0].t) / (p[1].t - p[0].t) : p[0].y
+  }
+  soft(v) { return v * v * v * (10 + v * (6 * v - 15)) } // from 0 to 1 without a corner
+  volume(speed) { return this.soft(Math.min(1, Math.abs(speed) / .6)) }
+  read(p) {
+    const r = this.track, L = r.length, i = Math.floor(p), f = p - i, at = (n) => r[((n % L) + L) % L]
+    if (!f) return at(i)
+    const a = at(i - 1), b = at(i), c = at(i + 1), d = at(i + 2)
+    return b + .5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
+  }
+  tick() { // the second deck
+    const at = this.other * sampleRate / RATE, beat = Math.floor(this.other / BEAT), i = at - beat * BEAT * sampleRate / RATE
+    if (i >= TICK) return 0
+    const t = i / sampleRate
+    return Math.sin(2 * Math.PI * (beat % 4 ? 1500 : 2300) * t) * Math.exp(-t * 170) * Math.min(1, t * 2000, (TICK - i) / 200)
+  }
+  tell() {
+    this.port.postMessage({ t: currentTime, on: this.on, place: this.place, hidden: this.secret ? this.hidden : null, other: this.other, jumps: this.jumps,
+      loop: this.loop, hand: this.hand, paused: this.paused, slip: this.slip })
+  }
+  process(_, [[out]]) {
+    if (!this.track) return true
+    const { window, recent } = this, size = window.length, step = RATE / sampleRate
+    if (this.release !== null && currentTime >= this.release) { this.letGo(); this.tell() }
+    if (this.on || this.master > 0) for (let i = 0; i < out.length; i++) {
+      // How far the hand moved.
+      let hand = 0
+      if (this.hand || this.points.length > 1 || this.smooth !== this.y) {
+        this.y = this.line(currentTime + i / sampleRate)
+        this.k = (this.k + 1) % size; recent[this.k] = recent[this.k + size] = this.y
+        let smooth = 0
+        for (let n = 0, at = this.k + 1; n < size; n++) smooth += window[n] * recent[at + n]
+        hand = (smooth - this.smooth) * RATE; this.smooth = Math.abs(smooth - this.y) < 1e-12 ? this.y : smooth
+      }
+      // The speed of the deck itself: it leaves and comes back within 10 ms.
+      const goal = this.hand || this.paused ? 0 : 1, change = 1 / (.01 * sampleRate)
+      this.own += Math.max(-change, Math.min(change, goal - this.own))
+      const move = this.own * step + hand
+      this.speed = move / step; this.place += move; this.other += step
+      if (this.secret) {
+        this.hidden += step
+        const { loop, slipped } = this
+        if (slipped.hand || slipped.pause) { this.inside += step; if (loop && this.inside >= loop.end) this.inside -= loop.end - loop.start }
+        else this.inside = this.place
+        if (!slipped.loop) this.hidden = this.inside // a loop from before slip belongs to the hidden place
+      }
+      if (this.loop && !this.hand && this.own === 1 && this.place > this.loop.end - .01 * RATE) { this.jump(this.place - this.loop.end + this.loop.start, .01); this.old[this.old.length - 1].place -= move }
+      this.rise = Math.min(1, this.rise + this.rising)
+      let v = this.soft(this.rise) * this.volume(this.speed); if (v) v *= this.read(this.place)
+      for (const o of this.old) { o.place += o.speed * step; o.gain -= o.fall; if (o.gain > 0) v += this.soft(o.gain) * this.volume(o.speed) * this.read(o.place) }
+      if (this.old.length && this.old[0].gain <= 0) this.old.shift()
+      this.master = Math.max(0, Math.min(1, this.master + (this.on ? 1 : -1) / (.01 * sampleRate)))
+      out[i] = this.master * (.3 * v + .1 * this.tick())
+    }
+    if (this.on && ++this.count % 4 === 0) this.tell()
+    return true
+  }
+}
+registerProcessor('slip', Slip)`
+
+let ctx = null, node = null, ready = null, failed = false
+const tell = (message) => node?.port.postMessage(message)
+const clock = () => performance.now() / 1000
+async function sound() {
+  // Without this, an iPhone with its silent switch on plays nothing.
+  if (navigator.audioSession) navigator.audioSession.type = 'playback'
+  ctx ??= new (window.AudioContext || window.webkitAudioContext)()
+  const awake = ctx.state === 'running' ? null : ctx.resume()
+  ready ??= (async () => {
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([engine], { type: 'text/javascript' })))
+    node = new AudioWorkletNode(ctx, 'slip', { numberOfInputs: 0, outputChannelCount: [1] })
+    node.port.onmessage = ({ data }) => hear(data)
+    node.connect(ctx.destination); tell({ track, slip: state.slip })
+  })()
+  await ready; await awake
+}
+
+// Two strokes forwards and back, as in the drawing of step 4.
+const stroke = (t) => { const s = Math.min(1, t / .96); return .17 * Math.sin(4 * Math.PI * s - Math.PI / 2) * Math.sin(Math.PI * s) }
+const strokes = Array.from({ length: 63 }, (_, i) => ({ t: i / 60, y: stroke(i / 60) }))
+
+// What the drawing shows before the first press: a loop, a scratch and a pause, with slip on.
+const SPAN = 6 // seconds in the drawing
+function example() {
+  const list = []
+  for (let t = 0; t <= SPAN; t += .01) {
+    const beat = t * 2 + 2, start = 3, act = t >= .5 && t < 2.2 ? 'loop' : t >= 2.9 && t < 3.9 ? 'scratch' : t >= 4.5 && t < 5.4 ? 'pause' : null
+    const lap = Math.floor(beat - start), place = act === 'loop' ? start + (beat - start) % 1 : act === 'scratch' ? 7.8 + stroke(t - 2.9) * 2 : act === 'pause' ? 11 : beat
+    list.push({ t, place, hidden: act && beat, jumps: act === 'loop' ? 1 + lap : act === 'scratch' ? 6 : act === 'pause' ? 7 : t < .5 ? 1 : t < 2.9 ? 6 : t < 4.5 ? 7 : 8, act })
+  }
+  return list
+}
+const state = { on: false, slip: true, now: null, last: null, done: new Set(), told: null }
+let past = example(), drag = null
+
+function hear(m) {
+  const before = state.now
+  if (!state.on || !m.on) return
+  const act = m.hand ? 'scratch' : m.paused ? 'pause' : m.loop ? 'loop' : null, was = before?.act ?? null
+  state.now = { ...m, act }
+  past.push({ t: m.t, place: m.place / BEAT, hidden: m.hidden === null ? null : m.hidden / BEAT, jumps: m.jumps, act })
+  while (past.length > 2 && past[1].t < m.t - SPAN) past.shift()
+  if (was && was !== act) { state.last = { act: was, slip: before.hidden !== null }; state.done.add(was + (before.hidden !== null)) }
+  if (!before || was !== act) show()
+}
+
+function paint(canvas) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, r = devicePixelRatio || 1, g = canvas.getContext('2d')
+  if (canvas.width !== Math.round(w * r) || canvas.height !== Math.round(h * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r) }
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); g.font = '12px B612, sans-serif'
+  return [g, w, h]
+}
+const AMBER = '#f3ab17', GREEN = '#4fd08a'
+let low = 2, high = 14
+function drawWay() {
+  const [g, w, h] = paint($('.way')), last = past[past.length - 1], live = !!state.now, from = live ? last.t - SPAN * .94 : 0
+  // The drawing keeps both places in view, and never shows less than 12 beats.
+  let a = Infinity, b = -Infinity
+  for (const p of past) { a = Math.min(a, p.place, p.hidden ?? p.place); b = Math.max(b, p.place, p.hidden ?? p.place) }
+  if (b - a < 12) a = b - 12
+  low += (a - low) * (live ? .12 : 1); high += (b - high) * (live ? .12 : 1)
+  const x = (t) => (t - from) / SPAN * w, y = (beat) => h - 14 - (beat - low) / (high - low) * (h - 48)
+  for (let beat = Math.ceil(low - 1); y(beat) > 30; beat++) { g.fillStyle = beat % 4 ? '#ffffff14' : '#ffffff3d'; g.fillRect(0, y(beat), w, 1) }
+  const line = (key, colour, thick, dash) => {
+    g.strokeStyle = colour; g.lineWidth = thick; g.lineJoin = 'round'; g.setLineDash(dash); g.beginPath()
+    let before = null
+    for (const p of past) {
+      const v = p[key]
+      if (v !== null) before && before[key] !== null && (key === 'hidden' || before.jumps === p.jumps) ? g.lineTo(x(p.t), y(v)) : g.moveTo(x(p.t), y(v))
+      before = p
+    }
+    g.stroke(); g.setLineDash([])
+  }
+  line('hidden', GREEN, 2.5, [7, 5])
+  // A jump of the sound is a thin line. Where it comes back to the hidden place, there is a ring.
+  for (let i = 1; i < past.length; i++) {
+    const p = past[i], q = past[i - 1]
+    if (p.jumps === q.jumps) continue
+    g.fillStyle = '#f3ab1770'; g.fillRect(x(p.t) - .75, Math.min(y(p.place), y(q.place)), 1.5, Math.abs(y(p.place) - y(q.place)))
+    if (q.hidden !== null && p.hidden === null) { g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.arc(x(p.t), y(p.place), 7, 0, 7); g.stroke() }
+  }
+  line('place', AMBER, 3.5, [])
+  if (live) {
+    const dot = (v, colour) => { g.fillStyle = colour; g.beginPath(); g.arc(x(last.t), y(v), 5.5, 0, 7); g.fill() }
+    if (last.hidden !== null) dot(last.hidden, GREEN)
+    dot(last.place, AMBER)
+  } else {
+    g.fillStyle = '#fff'; g.textAlign = 'center'
+    for (const [word, t, beat] of [['loop', 1.4, 2.2], ['scratch', 3.4, 6.5], ['pause', 4.95, 10.2]]) g.fillText(word, x(t), y(beat) + 6)
+    g.textAlign = 'left'
+  }
+  g.fillStyle = AMBER; g.fillText('the place you hear', 10, 18); g.fillStyle = GREEN; g.fillText('the hidden place', 138, 18)
+}
+const HOP = 256, peaks = Float32Array.from({ length: Math.ceil(track.length / HOP) }, (_, k) => track.subarray(k * HOP, k * HOP + HOP).reduce((a, v) => Math.max(a, Math.abs(v)), 0))
+function drawStrip() {
+  const [g, w, h] = paint($('.strip')), now = state.now, place = (now?.place ?? 0) / RATE, x = (s) => w / 2 + (s - place) * SECOND
+  if (now?.loop) { g.fillStyle = '#f3ab1740'; g.fillRect(x(now.loop.start / RATE), 0, (now.loop.end - now.loop.start) / RATE * SECOND, h) }
+  g.fillStyle = '#7ea2ff'
+  for (let px = 0; px < w; px += 2) {
+    const k = Math.floor((place + (px - w / 2) / SECOND) * RATE / HOP), v = peaks[((k % peaks.length) + peaks.length) % peaks.length]
+    g.fillRect(px, h / 2 - v * h * .36, 1.6, Math.max(1, v * h * .72))
+  }
+  for (let beat = Math.ceil((place - w / 2 / SECOND) * 2); x(beat / 2) < w; beat++) { g.fillStyle = beat % 4 ? '#ffffff66' : '#fff'; g.fillRect(x(beat / 2), 0, beat % 4 ? 1 : 2, beat % 4 ? 8 : 14) }
+  if (now && now.hidden !== null) {
+    const at = x(now.hidden / RATE), ahead = (now.hidden - now.place) / BEAT
+    g.fillStyle = GREEN; g.font = '700 12px B612, sans-serif'
+    if (at < w - 4 && at > 4) { for (let q = 0; q < h; q += 11) g.fillRect(at - 1.5, q, 3, 7) }
+    else { const right = at > w / 2; g.textAlign = right ? 'right' : 'left'; g.fillText(right ? `${ahead.toFixed(1)} beats ahead ▶` : `◀ ${(-ahead).toFixed(1)} beats back`, right ? w - 10 : 10, h - 10); g.textAlign = 'left' }
+  }
+  g.fillStyle = AMBER; g.fillRect(w / 2 - 1.5, 0, 3, h)
+  if (now && !drag && !now.act) { g.font = '700 14px B612, sans-serif'; g.textAlign = 'center'; g.fillStyle = '#23292ccc'; g.fillRect(w / 2 - 92, h - 28, 184, 22); g.fillStyle = '#fff'; g.fillText('◀  drag here  ▶', w / 2, h - 12); g.textAlign = 'left' }
+}
+
+const behind = () => (state.now.other - state.now.place) / BEAT
+const beats = (n) => `${n.toFixed(1)} ${n.toFixed(1) === '1.0' ? 'beat' : 'beats'}`
+function advice() {
+  if (failed) return 'This browser can’t play the sound. The drawing still works.'
+  const { now, last, slip, done } = state
+  if (!now) return 'A loop, a scratch and a pause, with slip on. Each time, the sound comes back to the hidden place. Press “Start” and try it.'
+  const secret = now.hidden !== null
+  if (now.act === 'loop') return secret ? 'You hear one beat again and again. The hidden place goes on at the tempo. Press “Exit”.' : 'You hear one beat again and again, and nothing goes on in secret. Press “Exit”.'
+  if (now.act === 'scratch') return secret ? 'The sound follows the hand. The hidden place goes on at the tempo.' : 'The sound follows the hand, and nothing goes on in secret.'
+  if (now.act === 'pause') return secret ? 'Your track is silent, and its hidden place goes on. Press “Play”.' : 'Your track stands still. Press “Play”.'
+  if (!last) return slip ? 'Both decks play the same place. Now press “Loop”.' : 'Slip is off. Press “Loop”, and look where the track is after it.'
+  if (last.slip) {
+    const next = ['loop', 'scratch', 'pause'].find((act) => !done.has(act + true))
+    return `The sound went straight to the hidden place, so your track is still in time. ${next ? `Now try “${next[0].toUpperCase()}${next.slice(1)}”.` : slip ? 'Switch slip off, and do the same again.' : 'Slip is off now. Do the same again.'}`
+  }
+  const n = behind()
+  if (Math.abs(n) < .05) return 'Your track is still in time. Try a pause.'
+  const off = Math.abs(n - Math.round(n)) > .04
+  return `Without slip, your track is now ${n > 0 ? 'late' : 'early'}. ${off ? 'Its kicks miss the ticks.' : 'Its bars no longer begin with the high tick.'} Press “Stop” and “Start” to put both decks together again.`
+}
+const text = (el, s) => { if (el.textContent !== s) el.textContent = s }
+function facts() {
+  const { now } = state, beat = (n) => (n / BEAT + 1).toFixed(1), n = now ? behind() : 0
+  text($('[data-hear]'), now ? beat(now.place) : '-')
+  text($('[data-hidden]'), !now ? '-' : now.hidden === null ? (state.slip ? 'the same' : 'none') : beat(now.hidden))
+  text($('[data-against]'), !now ? '-' : now.act ? '-' : Math.abs(n) < .05 ? 'together' : `${beats(Math.abs(n))} ${n > 0 ? 'behind' : 'ahead'}`)
+}
+function show() {
+  const { now, on, slip } = state, act = now?.act
+  text($('.say'), advice()); facts()
+  text($('[data-start]'), on ? 'Stop' : 'Start'); $('[data-start]').setAttribute('aria-pressed', on)
+  text($('[data-loop]'), now?.loop ? 'Exit' : 'Loop'); $('[data-loop]').setAttribute('aria-pressed', !!now?.loop)
+  text($('[data-pause]'), now?.paused ? 'Play' : 'Pause'); $('[data-pause]').setAttribute('aria-pressed', !!now?.paused)
+  $('[data-scratch]').setAttribute('aria-pressed', act === 'scratch')
+  $('[data-loop]').disabled = !on || act === 'scratch' || act === 'pause'
+  $('[data-scratch]').disabled = !on || act === 'scratch'
+  $('[data-pause]').disabled = !on || act === 'scratch'
+  for (const b of rig.querySelectorAll('[data-slip]')) b.setAttribute('aria-pressed', (b.dataset.slip === 'on') === slip)
+}
+function draw() { drawWay(); drawStrip() }
+let saidAt = 0
+function frame(ms) {
+  if (state.on) {
+    if (ctx?.state === 'running' && !drag) tell({ stamp: clock() })
+    if (state.now) draw()
+    if (ms - saidAt > 120) { saidAt = ms; facts() }
+  }
+  requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+
+function stop() {
+  if (!state.on) return
+  tell({ stop: true }); state.on = false; state.now = null; state.last = null; drag = null; past = example(); show(); draw()
+}
+$('[data-start]').onclick = async () => {
+  if (state.on) return stop()
+  try { await sound() } catch { failed = true; return show() }
+  window.dispatchEvent(new CustomEvent('blind-start', { detail: rig }))
+  past = []; low = -10; high = 2; state.on = true; state.last = null; state.now = null
+  tell({ start: true, slip: state.slip }); show()
+}
+$('[data-loop]').onclick = () => tell({ loop: true })
+$('[data-scratch]').onclick = () => tell({ replay: strokes })
+$('[data-pause]').onclick = () => tell({ pause: true })
+for (const b of rig.querySelectorAll('[data-slip]')) b.onclick = () => { state.slip = b.dataset.slip === 'on'; tell({ slip: state.slip }); setTimeout(show, 60); show() }
+
+const strip = $('.strip')
+strip.onpointerdown = (e) => {
+  if (drag || !state.now || state.now.hand) return
+  strip.setPointerCapture(e.pointerId); drag = { id: e.pointerId, x: e.clientX, y: 0, stamp: 0 }
+  tell({ touch: true, stamp: e.timeStamp / 1000, y: 0 })
+}
+strip.onpointermove = (e) => {
+  if (e.pointerId !== drag?.id) return
+  const stamp = e.timeStamp / 1000
+  // The record goes with the finger: to the left, a later part of the track comes under the amber line.
+  drag.y = -(e.clientX - drag.x) / SECOND
+  if (stamp <= drag.stamp) return
+  drag.stamp = stamp; tell({ stamp, y: drag.y })
+}
+strip.onpointerup = strip.onpointercancel = (e) => {
+  if (e.pointerId !== drag?.id) return
+  tell({ release: true, stamp: e.timeStamp / 1000 }); drag = null
+}
+window.addEventListener('blind-start', (e) => { if (e.detail !== rig) stop() })
+document.addEventListener('visibilitychange', () => { if (!ctx) return; if (document.hidden) { stop(); setTimeout(() => ctx.suspend(), 60) } else ctx.resume() })
+new ResizeObserver(draw).observe($('.way'))
+document.fonts?.ready.then(draw)
+show()
+</script>
+</figure>
