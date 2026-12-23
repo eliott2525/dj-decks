@@ -1,6 +1,6 @@
 // A bare page for preview pictures: one direction, one camera.
 import designs from '../designs/index.js'
-import { Stage } from './stage.js'
+import { FIT, Stage } from './stage.js'
 const stage = new Stage(document.querySelector('canvas'))
 window.shot = async ({ design, finish, view, mood = 'day', set = {}, press = [] }) => {
   const d = designs.find((x) => x.id === design)
@@ -10,7 +10,7 @@ window.shot = async ({ design, finish, view, mood = 'day', set = {}, press = [] 
   document.body.style.background = mood === 'club' ? '#0b0b0f' : '#dcddde'
   for (const [k, v] of Object.entries(set)) stage.set(stage.controls.get(k), v)
   for (const k of press) stage.press(stage.controls.get(k))
-  stage.look(typeof view === 'string' ? d.views[view] : view, 0)
+  stage.look(typeof view === 'string' ? { ...d.views[view], fit: FIT[view] } : view, 0)
   await new Promise((r) => setTimeout(r, 120))
   stage.update()
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))

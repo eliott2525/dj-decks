@@ -1,6 +1,6 @@
 // Solids made from outlines. Every edge gets a small radius: a sharp edge catches no light and looks like a drawing.
 import { BufferGeometry, Float32BufferAttribute, ShapeUtils, Vector2 } from 'three'
-import { area, circle } from './shape.js'
+import { area, circle, rect } from './shape.js'
 
 class Mesher {
   p = []; uv = []; index = []
@@ -242,3 +242,5 @@ export function flat(outline, holes = [], y = 0) {
 }
 
 export const ring = (radius, width, y = 0, n) => flat(circle(radius + width / 2, n), [circle(radius - width / 2, n)], y)
+/** A thin rectangular line, for drawings on the table. */
+export const ring4 = (w, d, width) => flat(rect(w, d, 0), [rect(w - width * 2, d - width * 2, 0)])

@@ -8,14 +8,20 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { palette, STUDIO } from '../kit/finishes.js'
 import { drawRound, drawStandIn } from '../kit/standin.js'
 import { TURN } from '../kit/face.js'
+import { text } from '../kit/text.js'
+import { ring4 } from '../kit/solid.js'
+import { SIZES } from '../sizes.js'
 import { makeMaterial } from './materials.js'
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 const ease = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2)
 
+/** Views that always show a whole box, or all of them, whatever the shape of the window. */
+export const FIT = { setup: 'all', top: 'all', back: 'all', player: 'A', mixer: 'M' }
+
 export class Stage {
   constructor(canvas, { onHover, onChange, small = false } = {}) {
-    this.canvas = canvas; this.onHover = onHover; this.onChange = onChange
+    this.small = small; this.canvas = canvas; this.onHover = onHover; this.onChange = onChange
     const renderer = (this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' }))
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, small ? 2 : 2))
     renderer.toneMapping = NeutralToneMapping
@@ -61,7 +67,7 @@ export class Stage {
       return new Mesh(g, new MeshBasicMaterial({ vertexColors: true, side: DoubleSide, transparent: true, blending: AdditiveBlending, depthWrite: false }))
     }
     const shell = new SphereGeometry(4500, 32, 24), p = shell.attributes.position, tone = []
-    for (let i = 0; i < p.count; i++) { const up = p.getY(i) / 4500, side = Math.atan2(p.getZ(i), p.getX(i)), walls = 1 + 0.42 * Math.sin(side * 3 + 0.6) * (1 - Math.abs(up)) ** 1.5, v = club ? 0.02 + 0.05 * Math.max(0, up) : (up < 0 ? 0.46 : 0.32 + 0.3 * (1 - up) ** 2) * walls; tone.push(v, v, v * 1.02) }
+    for (let i = 0; i < p.count; i++) { const up = p.getY(i) / 4500, side = Math.atan2(p.getZ(i), p.getX(i)), walls = 1 + 0.42 * Math.sin(side * 3 + 0.6) * (1 - Math.abs(up)) ** 1.5, v = club ? 0.035 + 0.12 * Math.max(0, up) : (up < 0 ? 0.46 : 0.32 + 0.3 * (1 - up) ** 2) * walls; tone.push(v, v, v * 1.02) }
     shell.setAttribute('color', new Float32BufferAttribute(tone, 3))
     room.add(new Mesh(shell, new MeshBasicMaterial({ vertexColors: true, side: BackSide })))
     for (const l of STUDIO.lights) { const m = card(...l.size, l.color, l.power * 2 * k); m.position.set(...l.at); m.lookAt(...l.to); room.add(m) }
@@ -71,6 +77,25 @@ export class Stage {
     return map
   }
 
+  /** Lines on the table that show how large everything is: a club player around player A, and the size of every box. */
+  compare(on) {
+    if (this.sizes) { this.scene.remove(this.sizes); this.sizes.traverse((o) => o.geometry?.dispose()); this.sizes = null }
+    this.comparing = on
+    if (on && this.root) {
+      const g = (this.sizes = new Group()), ink = new MeshBasicMaterial({ color: this.mood === 'club' ? '#8b8f94' : '#33363a' }), put = (geometry, x, z) => { const m = new Mesh(geometry, ink); m.position.set(x, 0.8, z); g.add(m) }
+      const club = SIZES.wheel.cdj3000Box
+      for (const b of this.root.children) {
+        const box = this.bounds.get(b.name), s = box.getSize(new Vector3()), x = (box.min.x + box.max.x) / 2
+        put(text(`${Math.round(s.x)} × ${Math.round(s.z)} × ${Math.round(s.y)} mm`, { size: 9, font: 'hanken' }), x, box.max.z + 26)
+        if (b.name !== 'A') continue
+        put(ring4(club.width, club.depth, 1.6), x, box.max.z - club.depth / 2)
+        put(text(`A big club player: ${club.width} × ${club.depth} × ${club.height} mm`, { size: 9, font: 'hanken' }), x, box.max.z - club.depth - 14)
+      }
+      this.scene.add(g)
+    }
+    this.update()
+  }
+
   // ---- building
   show(design, finishId) {
     if (this.root) { this.scene.remove(this.root); this.root.traverse((o) => { if (o.isMesh && !o.userData.shared) o.geometry.dispose() }); for (const m of this.materials.values()) m.dispose() }
@@ -78,15 +103,16 @@ export class Stage {
     const { boxes, size } = design.build()
     this.size = size
     this.root = new Group()
-    const made = new Map()
+    const made = new Map(); this.bounds = new Map() // How much room each box takes, measured before anything moves.
     for (const b of boxes) {
       const group = b.copyOf ? this.copy(made.get(b.copyOf)) : b.group
       made.set(b.id, group); group.position.x = b.x; group.name = b.id
-      this.root.add(group); this.wire(group, b.id)
+      this.root.add(group); group.updateMatrixWorld(true); this.bounds.set(b.id, new Box3().setFromObject(group)); this.wire(group, b.id)
     }
     this.scene.add(this.root)
     this.finish(finishId ?? design.finishes[0].id)
     this.shadeAll()
+    this.compare(this.comparing)
     this.update()
   }
   copy(group) { const g = group.clone(true); g.traverse((o) => { if (o.isMesh) o.userData = { ...o.userData, shared: true }; if (o.userData.control) o.userData = { ...o.userData, control: { ...o.userData.control } } }); return g }
@@ -144,7 +170,7 @@ export class Stage {
   picture(o) {
     const c = o.parent.userData.control, key = o.parent.userData.key
     if (this.pictures.has(key) && this.pictures.get(key).design === this.design.id) return this.pictures.get(key).texture
-    const canvas = document.createElement('canvas'), k = 1180 / Math.max(c.aw, c.ah)
+    const canvas = document.createElement('canvas'), k = (this.small ? 860 : 1180) / Math.max(c.aw, c.ah)
     canvas.width = Math.round(c.aw * k); canvas.height = Math.round(c.ah * k)
     const texture = new CanvasTexture(canvas); texture.colorSpace = SRGBColorSpace; texture.anisotropy = 8; texture.minFilter = LinearMipmapLinearFilter; texture.magFilter = LinearFilter
     const p = { design: this.design.id, canvas, texture, c }
@@ -206,7 +232,7 @@ export class Stage {
     const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = Math.round(D * k)
     const ctx = canvas.getContext('2d'), far = 4000
     for (const box of this.root.children) {
-      const b = new Box3().setFromObject(box), s = b.getSize(new Vector3()), m = b.getCenter(new Vector3())
+      const b = this.bounds.get(box.name), s = b.getSize(new Vector3()), m = b.getCenter(new Vector3())
       for (const [blur, dark, dx, dz, grow] of [[14, 0.55, 0, 0, -10], [46, 0.34, 8, 10, -8], [150, 0.2, 26, 30, 0]]) {
         ctx.shadowColor = `rgba(0,0,0,${dark})`; ctx.shadowBlur = blur * k; ctx.shadowOffsetX = far; ctx.shadowOffsetY = 0; ctx.fillStyle = '#000'
         ctx.beginPath(); ctx.roundRect((m.x + dx - s.x / 2 - grow + W / 2) * k - far, (m.z + dz - s.z / 2 - grow + D / 2) * k, (s.x + grow * 2) * k, (s.z + grow * 2) * k, 14 * k); ctx.fill()
@@ -227,7 +253,7 @@ export class Stage {
     this.renderer.toneMappingExposure = club ? 1.1 : 1.0
     this.floor.material.opacity = club ? 0.05 : 0.2
     this.ground.material.opacity = club ? 0.9 : 1
-    if (!now) this.lamps()
+    if (!now) { this.lamps(); this.compare(this.comparing) }
     this.update()
   }
   lamps() {
@@ -267,6 +293,8 @@ export class Stage {
   }
   touch() {
     const el = this.canvas
+    // Two fingers on a trackpad scroll the page. Pinching, or full screen, zooms the model.
+    el.addEventListener('wheel', (e) => { if (!e.ctrlKey && !document.fullscreenElement) e.stopImmediatePropagation() }, { capture: true, passive: true })
     el.addEventListener('pointerdown', (e) => {
       const hit = this.pick(e)
       this.hover(hit?.part)
@@ -308,7 +336,7 @@ export class Stage {
       this.moving.add(h.part); this.held = null; this.update()
     }
     el.addEventListener('pointerup', up, { capture: true }); el.addEventListener('pointercancel', up, { capture: true })
-    el.addEventListener('pointerleave', () => { if (!this.held) this.hover(null) })
+    el.addEventListener('pointerleave', (e) => { if (!this.held && e.pointerType === 'mouse') this.hover(null) }) // A finger has no hover: the last help text stays.
   }
   hover(part) {
     if (this.hovered === part) return
@@ -330,7 +358,7 @@ export class Stage {
   press(part) {
     const c = part.userData.control, s = this.state(c.box), box = [...this.controls.values()].filter((o) => o.userData.control.box === c.box).map((o) => o.userData.control), other = (id) => box.find((o) => o.id === id) ?? {}
     if (c.latch) c.on = !c.on
-    if (c.id === 'play') { s.playing = c.on; other('cue').on = !c.on }
+    if (c.id === 'play') { s.playing = !s.playing; c.on = s.playing; other('cue').on = !s.playing }
     if (c.id === 'cue') { s.playing = false; s.beat = 64; c.on = true; other('play').on = false }
     if (c.id === 'loop-in') { if (s.loop) { const l = s.loop[1] - s.loop[0]; if (l > 1) s.loop = [s.loop[0], s.loop[0] + l / 2] } else s.from = Math.round(s.beat) }
     if (c.id === 'loop-out') { if (s.loop) { const l = s.loop[1] - s.loop[0]; if (l < 32) s.loop = [s.loop[0], s.loop[0] + l * 2] } else if (s.from !== undefined && s.beat > s.from) s.loop = [s.from, Math.max(s.from + 1, Math.round(s.beat))] }
@@ -346,16 +374,36 @@ export class Stage {
 
   // ---- camera
   /** Looks at a point from a direction. `turn` and `tilt` in degrees, `width` is how many mm must fit across. */
-  look({ at = [0, 0, 0], turn = 0, tilt = 40, width = 1000, depth = 0, fov = 24 }, seconds = 0.9) {
+  look({ at = [0, 0, 0], turn = 0, tilt = 40, width = 1000, depth = 0, fov = 24, fit = false }, seconds = 0.9) {
     const a = (turn * Math.PI) / 180, b = (tilt * Math.PI) / 180, aspect = this.camera.aspect, half = Math.tan((fov * Math.PI) / 360)
-    const distance = Math.max(width / 2 / (half * aspect), depth / 2 / half)
-    const target = new Vector3(...at), dir = new Vector3(Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b)), to = target.clone().addScaledVector(dir, distance)
-    this.last = { at, turn, tilt, width, depth, fov }
+    let distance = Math.max(width / 2 / (half * aspect), depth / 2 / half), target = new Vector3(...at)
+    if (fit) [target, distance] = this.around(a, b, half, aspect, fit)
+    const dir = new Vector3(Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b)), to = target.clone().addScaledVector(dir, distance)
+    this.last = { at, turn, tilt, width, depth, fov, fit }
     this.camera.fov = fov; this.camera.updateProjectionMatrix()
     if (!seconds || matchMedia('(prefers-reduced-motion: reduce)').matches) { this.camera.position.copy(to); this.orbit.target.copy(target); this.orbit.update(); this.tween = null; return this.draw() }
     const s0 = this.camera.position.clone().sub(this.orbit.target), s1 = to.clone().sub(target)
     this.tween = { t: 0, seconds, a: { target: this.orbit.target.clone(), dir: s0.clone().normalize(), r: s0.length() }, b: { target, dir: s1.clone().normalize(), r: s1.length() } }
   }
+  /** The nearest place from which the boxes are in the picture, seen from a direction. `which`: 'all', or the id of one box. Leaves some room at the bottom for the help text. */
+  around(turn, tilt, half, aspect, which) {
+    const all = new Box3(); for (const [id, b] of this.bounds) if (which === 'all' || which === id) all.union(b)
+    if (this.comparing) { const front = this.bounds.get('A').max.z; all.max.z += 40; all.min.z = Math.min(all.min.z, front - SIZES.wheel.cdj3000Box.depth - 26) }
+    const back = new Vector3(Math.sin(turn) * Math.cos(tilt), Math.sin(tilt), Math.cos(turn) * Math.cos(tilt)), right = new Vector3(Math.cos(turn), 0, -Math.sin(turn)), up = new Vector3().crossVectors(back, right)
+    const height = this.canvas.clientHeight || 600, corners = [], target = all.getCenter(new Vector3()), low = this.margin?.bottom ?? 20, high = this.margin?.top ?? 10
+    for (const x of [all.min.x, all.max.x]) for (const y of [all.min.y, all.max.y]) for (const z of [all.min.z, all.max.z]) corners.push(new Vector3(x, y, z))
+    const X = 0.95, top = 1 - (2 * high) / height, bottom = -1 + (2 * low) / height
+    let near = 100, far = 9000
+    const spread = (d) => { let l = 9, r = -9, t = -9, b = 9; for (const c of corners) { const v = c.clone().sub(target), z = d - v.dot(back), x = v.dot(right) / (z * half * aspect), y = v.dot(up) / (z * half); l = Math.min(l, x); r = Math.max(r, x); t = Math.max(t, y); b = Math.min(b, y) } return { l, r, t, b } }
+    for (let round = 0; round < 4; round++) {
+      near = 100; far = 9000
+      for (let i = 0; i < 26; i++) { const mid = (near + far) / 2, s = spread(mid); if (s.l > 0.98 || s.r - s.l > 2 * X || s.t - s.b > top - bottom || s.t > 3) near = mid; else far = mid }
+      const s = spread(far) // Slide the target until the boxes sit in the middle of the free area.
+      target.addScaledVector(right, ((s.l + s.r) / 2) * far * half * aspect).addScaledVector(up, ((s.t + s.b) / 2 - (top + bottom) / 2) * far * half)
+    }
+    return [target, far]
+  }
+  zoom(factor) { const d = this.camera.position.clone().sub(this.orbit.target); this.tween = { t: 0, seconds: 0.35, a: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: d.length() }, b: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: clamp(d.length() * factor, this.orbit.minDistance, this.orbit.maxDistance) } } }
   resize() {
     const { clientWidth: w, clientHeight: h } = this.canvas.parentElement
     if (!w || !h) return
@@ -391,7 +439,7 @@ export class Stage {
         const y = c.down ? -c.press : 0; part.position.y += (c.y + y - part.position.y) * Math.min(1, dt * 30)
         if (!c.held && !playing && Math.abs(c.speed) < 0.02 && Math.abs(part.position.y - c.y) < 0.01) { c.speed = 0; this.moving.delete(part) }
       } else if (!c.held) this.moving.delete(part)
-      this.update()
+      c.type === 'spin' ? this.draw() : this.update() // A round wheel that turns keeps the same shadow.
     }
     for (const box of Object.keys(this.states ?? {})) {
       const s = this.states[box]
