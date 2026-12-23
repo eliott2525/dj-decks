@@ -30,27 +30,59 @@ The file has 83 MB. It comes from [beat-this-rs](https://github.com/danigb/beat-
 
 ## What we measured
 
-Each made-up track lasts 5 to 8 minutes. Tempo, attack, bass, hats, swing, intro, break, volume and file rate are random. We never looked at these seeds while building. "Right" means that every kick and snare on a beat, and the last beat of the track, are less than 5 ms from the grid.
+Each made-up track lasts 5 to 8 minutes. Tempo, attack, bass, hats, swing, intro, break, volume and file rate are random. The real pieces last 2 minutes and come from the public [GiantSteps tempo set](https://github.com/GiantSteps/giantsteps-tempo-dataset). We never used these tracks for tuning, with one exception, told below the table.
 
-| Test | Result |
-|---|---|
-| 200 made-up tracks with a steady tempo | 178 right. 2 at most 6.3 ms late, both with a kick that takes 10 ms to get loud. 20 wrong, and all 20 said "not sure" |
-| 100 made-up tracks of people who play without a click | 100 times "no steady tempo" |
-| 100 real pieces of 2 minutes from the public [GiantSteps tempo set](https://github.com/GiantSteps/giantsteps-tempo-dataset), kept apart until the end | 78 right tempos, 22 of them "sure". 7 wrong ones, 1 of them "sure". 15 times "no steady tempo" |
-| Time for one made-up track, on one core of a GitHub machine | 0.43 s at most |
+| Tracks | Model | Right | Late | Wrong and "sure" | Wrong and "not sure" | No tempo |
+|---|---|---|---|---|---|---|
+| 200 made-up, 1000 to 1199 | without | 178 | 2 | 0 | 20 | 0 |
+| | with | 190 | 3 | 1 | 6 | 0 |
+| 200 made-up, 1200 to 1399 | without | 173 | 1 | 4 | 22 | 0 |
+| | with | 189 | 2 | 4 | 5 | 0 |
+| 100 made-up, people without a click | without | | | | | 100 |
+| | with | | | | | 100 |
+| 100 real pieces | without | 78 | | 1 | 6 | 15 |
+| | with | 85 | | 0 | 3 | 12 |
 
-The real set only gives a rough tempo. So there, right means within 3% of it, or of its half or double. It doesn't show whether the grid lies on the kicks.
+- **Right** means for made-up tracks that every kick and snare on a beat, and the last beat of the track, are less than 5 ms from the grid. **Late** means less than 10 ms. For people without a click, "no tempo" is the right answer.
+- **The real set only gives a rough tempo.** There, right means within 3% of it, or of its half or double. It doesn't show whether the grid lies on the kicks.
+- **The exception:** the first exam with the model had 3 answers that were wrong and "sure". It had lost the rule that a close second grid is a doubt. We put the rule back, and then took the second group of 200 new tracks to check it.
 
-The two exams can be run again:
+**The first beat of the bar:**
+
+| Tracks | "Sure" and right | "Sure" and wrong | "Not sure" and right | "Not sure" and wrong | No answer |
+|---|---|---|---|---|---|
+| 384 made-up tracks with a good grid | 293 | 3 | 82 | 6 | 0 |
+| 223 real pieces of 30 seconds, kept apart | 168 | 8 | 28 | 17 | 2 |
+
+The real pieces come from [the data of Beat This!](https://zenodo.org/records/13922116) (CC BY 4.0): the part called GTZAN, that the model was not trained on. People wrote down the first beats. We took the pieces with a steady tempo and four beats in a bar, chose the limit for "sure" on one half, and counted the other half. The grid came from the people here, so this only tests the count.
+
+**The size of the model.** There is also a small one, of 10 MB. On all 440 of these real pieces it found 382 first beats, and the full one 390. On the made-up tracks for tuning, both choose the grid equally well. So we took the full one. The small one needs half the time.
+
+**Time and memory** for a track of 6 minutes, on GitHub's Mac (M1):
+
+| | One thread | Two threads, as in the window | Most memory |
+|---|---|---|---|
+| Full model, pieces of 15 seconds | 24.5 s | 17.5 s | 545 MB |
+| Full model, pieces of 30 seconds | 38.6 s | 28.9 s | 823 MB |
+| Small model, pieces of 15 seconds | 11.6 s | 7.7 s | 471 MB |
+
+Without the model, it takes 0.3 s.
+
+**While the sound plays.** We ran the playing test of the window 12 times with the model at work next to it, and 12 times alone. 2 and 3 of them had no late block. So the model made no difference that we could see, but this shared Mac is too unsteady to prove it.
+
+The exams can be run again. Without `--model`, they show the finder alone:
 
 ```sh
-cargo run --release -p beat-finder --example exam -- random 1000 1200
-cargo run --release -p beat-finder --example exam -- live 1000 1100
+cargo run --release -p bar-finder --example exam -- random 1000 1200 --model beat_this.onnx
+cargo run --release -p bar-finder --example exam -- live 1000 1100 --model beat_this.onnx
+cargo run --release -p bar-finder --example exam -- music FOLDER --model beat_this.onnx
 ```
 
 ## Where it fails
 
-- **Drum and bass and broken beats with a loud bass between the beats.** The tempo is right, but the grid is on the bass. Most of the 20 wrong tracks are like this. They are harder than most real music, because the bass is as loud as the kick.
-- **A tempo of 3/4, 4/3 or 3/2.** Rare, mostly in drum and bass and broken beats. One real piece came out at 3/2 and said "sure".
-- **Rough or soft drums, mostly in drum and bass and dubstep.** Many right answers come with "not sure", and some tracks get no answer.
+- **A tempo of 5/4, 3/4, 4/3 or 3/2.** In these exams it always said "not sure".
+- **The wrong side of a bass.** In a few tracks with broken beats or a loud bass, the grid is 16 to 65 ms off, and it can say "sure". In at least three tracks the grid was right without the model and wrong with it.
+- **Drum and bass: the first beat of the bar.** All 9 wrong first beats on the made-up tracks are in drum and bass.
+- **Rough or soft drums.** Two thirds of the right real pieces still say "not sure".
 - **Kicks that get loud slowly, under a loud bass.** The grid can be up to 7 ms late.
+- **Bars of 3, 5 or 7 beats** get no strong lines.
