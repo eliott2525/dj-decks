@@ -165,11 +165,14 @@ name = "library-prepare"
 version = "0.0.0"
 dependencies = [
  "beat-finder",
+ "blake3",
  "deck-core",
  "deck-decode",
  "library-key",
  "library-types",
  "library-wave",
+ "rusqlite",
+ "symphonia",
 ]
 
 [[package]]

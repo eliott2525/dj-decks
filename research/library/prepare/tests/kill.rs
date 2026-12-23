@@ -1,0 +1,122 @@
+//! Rule 15: kills a batch at random moments, again and again, until all songs are done.
+//!
+//! The test starts itself a second time as the program that is killed. `KILLS` sets how many batches it goes through.
+
+mod common;
+
+use common::{Fake, MAC, folder, put, wav};
+use library_prepare::{Analyser, Answer, Master};
+use library_types::{Field, Grid, Key, What};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime};
+
+const SONGS: u32 = 24;
+const THREADS: usize = 4;
+
+/// A number that is never the same twice, so that an answer that was made again shows.
+fn unique() -> f64 {
+    let time = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos() as u64;
+    1.0 + ((time.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 12) as f64 / (1_u64 << 52) as f64) * 900.0
+}
+
+/// The program that is killed. It does nothing in a normal run of the tests.
+#[test]
+#[ignore = "only started by the other test"]
+fn the_program_that_is_killed() {
+    let Some(folder) = std::env::var_os("KILL_FOLDER") else { return };
+    let folder = Path::new(&folder);
+    let analyser = |name: &'static str| {
+        let log = OpenOptions::new().create(true).append(true).open(folder.join(name)).unwrap();
+        Fake::new(name, 1, move |track| {
+            std::thread::sleep(Duration::from_millis(1 + (unique() as u64) % 5));
+            let grid = Some(Grid { bpm: unique(), first: unique(), bar: true });
+            (&log).write_all(b"x").unwrap();
+            Ok(if name == "wave" {
+                Answer::Wave(library_wave::draw(track).to_bytes())
+            } else {
+                Answer::Grid { grid, doubt: false }
+            })
+        })
+    };
+    let (beats, more, wave) = (analyser("beats"), analyser("more"), analyser("wave"));
+    let all: [&dyn Analyser; 3] = [&beats, &more, &wave];
+    let mut master = Master::open(&folder.join("library.db"), MAC).unwrap();
+    master.scan(&folder.join("music")).unwrap();
+    master.prepare(&all, THREADS, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+}
+
+/// Every answer in the file, as it is there.
+fn answers(folder: &Path) -> BTreeMap<(Vec<u8>, String), (Option<f64>, Option<Vec<u8>>)> {
+    let db = rusqlite::Connection::open(folder.join("library.db")).unwrap();
+    let check: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+    assert_eq!(check, "ok");
+    let mut rows = db.prepare("SELECT id, name, bpm, wave FROM answers").unwrap();
+    let rows = rows.query_map([], |row| Ok(((row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)))).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+#[test]
+fn a_batch_that_is_killed_loses_nothing() {
+    let batches: usize = std::env::var("KILLS").ok().and_then(|text| text.parse().ok()).unwrap_or(1);
+    let (mut kills, mut in_the_middle) = (0, 0);
+    for batch in 0..batches {
+        let folder = folder(&format!("kill-{batch}"));
+        for number in 0..SONGS {
+            put(&folder, &format!("music/{number}.wav"), &wav(number));
+        }
+        let open = || Master::open(&folder.join("library.db"), MAC).unwrap();
+        let ids = open().scan(&folder.join("music")).unwrap().new;
+        let grid = Some(Grid { bpm: 128.1, first: 0.3, bar: true });
+        let said = [What::Grid(grid), What::Key(Some(Key::new(2, true))), What::Grid(None), What::Found(Field::Grid)];
+        let said: Vec<_> = (0..4).map(|n| open().correct(ids[n], said[n]).unwrap()).collect();
+
+        let mut before = BTreeMap::new();
+        let mut killed = 0;
+        loop {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "the_program_that_is_killed", "--ignored"])
+                .env("KILL_FOLDER", &folder)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            // Time enough for a few songs, and sometimes for none.
+            std::thread::sleep(Duration::from_micros((unique() * 80.0) as u64));
+            let finished = child.try_wait().unwrap().is_some_and(|status| status.success());
+            // On Unix, this is SIGKILL: the program can't do anything about it.
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let now = answers(&folder);
+            for (whose, answer) in &before {
+                assert_eq!(now.get(whose), Some(answer), "an answer was lost or made again");
+            }
+            in_the_middle += usize::from(!finished && now.len() > before.len());
+            before = now;
+            if finished {
+                break;
+            }
+            killed += 1;
+        }
+        kills += killed;
+        assert_eq!(before.len(), 3 * SONGS as usize);
+        // Each analyser wrote one letter for each answer. A kill can only cost the answers in progress.
+        let asked: u64 = ["beats", "more", "wave"].map(|n| folder.join(n).metadata().unwrap().len()).iter().sum();
+        let twice = asked as usize - before.len();
+        // One in each thread, and those that wait to be saved.
+        assert!(twice <= killed * (2 * THREADS + 1), "{twice} answers were made twice in {killed} kills");
+        println!("batch {batch}: killed {killed} times, {twice} of {} answers were made twice", before.len());
+        let mut master = open();
+        let corrections: BTreeSet<_> = master.library().unwrap().corrections.iter().map(|c| c.count).collect();
+        assert_eq!(corrections, BTreeSet::from([1, 2, 3, 4]));
+        for (id, said) in ids.iter().zip(&said) {
+            assert_eq!(master.history(*id, said.what.field()).unwrap(), [*said]);
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    println!("{kills} kills in {batches} batches, {in_the_middle} of them after new answers were saved");
+    assert!(in_the_middle > 0);
+}

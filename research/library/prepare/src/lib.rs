@@ -2,13 +2,21 @@
 #![forbid(unsafe_code)]
 
 mod analysers;
+mod batch;
+mod identity;
+mod master;
+mod scan;
 
 pub use analysers::{beats, key, wave};
+pub use identity::{Identity, identify};
+pub use master::Master;
 
 use deck_core::Track;
-use library_types::{AudioId, Correction, Device, Field, Grid, Key, Library, What};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use library_types::{AudioId, Grid, Key};
+use std::path::PathBuf;
+
+/// The number of our decoder. It goes up when the first frame of any file can move (rule 25a).
+pub const DECODER: u32 = 1;
 
 /// The text is for the owner, in plain English.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,93 +71,4 @@ pub struct Report {
     pub failed: Vec<(AudioId, String, String)>,
     /// `stop` became true before everything was done.
     pub stopped: bool,
-}
-
-/// The library on the Mac: one file. The stick only gets a copy.
-pub struct Master {}
-
-impl Master {
-    /// Opens the file, or makes a new one. `device` is the number of this Mac.
-    pub fn open(file: &Path, device: Device) -> Result<Master, Problem> {
-        let _ = (file, device);
-        unimplemented!()
-    }
-
-    /// Looks for music in this folder and all folders in it. It analyses nothing.
-    pub fn scan(&mut self, folder: &Path) -> Result<Scan, Problem> {
-        let _ = folder;
-        unimplemented!()
-    }
-
-    /// Makes each answer that is missing or has an older version, on `threads` songs at once. `tell` hears how many
-    /// songs are done, and how many there are. It returns soon after `stop` becomes true, and the next run goes on.
-    pub fn prepare(
-        &mut self,
-        analysers: &[&dyn Analyser],
-        threads: usize,
-        stop: &AtomicBool,
-        tell: &mut dyn FnMut(usize, usize),
-    ) -> Result<Report, Problem> {
-        let _ = (analysers, threads, stop, tell);
-        unimplemented!()
-    }
-
-    pub fn forget_failures(&mut self) -> Result<(), Problem> {
-        unimplemented!()
-    }
-
-    /// Writes down what the owner says.
-    pub fn correct(&mut self, id: AudioId, what: What) -> Result<Correction, Problem> {
-        let _ = (id, what);
-        unimplemented!()
-    }
-
-    /// Takes over corrections from a stick. Returns those that were new here.
-    pub fn take(&mut self, corrections: &[Correction]) -> Result<Vec<Correction>, Problem> {
-        let _ = corrections;
-        unimplemented!()
-    }
-
-    /// Other songs that may be the same music in another file: same artist, same title, and a length within 2 seconds.
-    /// Nothing is ever copied from one to the other without the owner.
-    pub fn look_alikes(&self, id: AudioId) -> Result<Vec<AudioId>, Problem> {
-        let _ = id;
-        unimplemented!()
-    }
-
-    /// All songs whose file is there, for a stick. The number goes up by one each time.
-    pub fn library(&mut self) -> Result<Library, Problem> {
-        unimplemented!()
-    }
-
-    /// The bytes of the waveform.
-    pub fn wave(&self, id: AudioId) -> Result<Option<Vec<u8>>, Problem> {
-        let _ = id;
-        unimplemented!()
-    }
-
-    /// Every correction ever made, also those that don't count any more, oldest first.
-    pub fn history(&self, id: AudioId, field: Field) -> Result<Vec<Correction>, Problem> {
-        let _ = (id, field);
-        unimplemented!()
-    }
-}
-
-/// Who a file is, and what its tags say.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Identity {
-    pub id: AudioId,
-    /// The name of the file without its ending, when there is no title.
-    pub title: String,
-    /// Empty when the file doesn't say.
-    pub artist: String,
-    pub album: String,
-    pub genre: String,
-    pub seconds: f64,
-}
-
-/// Reads a whole file without decoding it.
-pub fn identify(file: &Path) -> Result<Identity, String> {
-    let _ = file;
-    unimplemented!()
 }
