@@ -22,7 +22,7 @@ export function html({ designs, words, stills, fonts }) {
     <div class="words">
       <div class="idea">${w.idea.map((p) => `<p>${esc(p)}</p>`).join('')}<h3>The price you pay</h3><p>${esc(w.price)}</p></div>
       <div class="facts">
-        <h3>Sizes, provisional</h3>
+        <h3>Sizes, not final</h3>
         <dl>${s.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
         <h3>What it is made of</h3>
         <dl>${w.made.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
@@ -46,7 +46,7 @@ export function html({ designs, words, stills, fonts }) {
 <div class="first">
 <header class="top">
   <h1>What the decks could look like</h1>
-  <p>Two players and a mixer, as models you can turn and touch. Nothing here is decided, and every size is provisional.</p>
+  <p>Two players and a mixer, as models you can turn and touch. Nothing here is decided, and every size can still change.</p>
 </header>
 
 <section class="viewer" aria-label="3D model">
@@ -78,9 +78,9 @@ export function html({ designs, words, stills, fonts }) {
   ${CHOICES.length ? `<section class="choices" id="choices"><h2>What I would ask you to choose</h2><p>You can pick a whole direction, or take parts from different ones. Not today: the real choices belong to chapter 8 (the layout) and chapter 13 (the case).</p><ol>${CHOICES.map(([q, a]) => `<li><h3>${esc(q)}</h3><p>${esc(a)}</p></li>`).join('')}</ol></section>` : ''}
   <section class="honest" id="honest">
     <h2>How sure is this?</h2>
-    <p>The models use real millimetres. A program measured every gap between two controls, the room for a finger, the travel of every slider and the parts under the metal, and nothing collides. The sizes of hands, screens and parts come from published sources where I found one. The rest are estimates, and the project folder says which.</p>
+    <p>The models use real millimetres. A program measured every gap between two controls, the room for a finger, the way every slider moves and the big parts under the metal, with a computer of the size of a Raspberry Pi in each box. Nothing touches. The sizes of hands, screens and parts come from published sources where I found one. The rest are estimates, and the project folder says which.</p>
     <p>Nobody has held any of this. A picture can't tell you if the wheel feels right, if the slider is precise enough or if the metal gets warm. A cardboard model at real size would be the first honest test.</p>
-    <p>The picture on the screens is only a stand-in. The real one is being designed separately.</p>
+    <p>The picture on the screens is only an example. The real one is being designed separately.</p>
     <h3>Tools and licences</h3>
     <p>All shapes are made by our own code. No downloaded models, textures or pictures. <a href="https://threejs.org">three.js</a> draws the 3D (MIT licence). ${Object.keys(stills).length ? 'The still pictures were made with <a href="https://www.blender.org">Blender</a> from the same models (GPL licence, which doesn’t apply to pictures). ' : ''}The letters are ${words.FONTS} (all SIL Open Font License).</p>
   </section>

@@ -14,7 +14,7 @@ export const P = {
   field: 39, // height of the flat field above the table
   bar: { tilt: 30, d: 80, glass: 3 }, // the leaning strip of glass at the back
   floor: 4.5, // top of the bottom sheet, feet included
-  wheel: { r: 66, disc: 56.5, high: 14, lift: 1.4, cup: 11, cupAt: 33, holes: 40, holesAt: 51 },
+  wheel: { r: 62, disc: 53, high: 12, lift: 1.4, cup: 11, cupAt: 31, holes: 40, holesAt: 48 },
   screen: { aw: 191.08, ah: 60.4, ow: 207.78, oh: 69.8, deep: 18, x: 21 }, // 7.9 inch, 1280 x 400, wide side across
   tempo: { travel: 60 },
   fader: { travel: 45 },
@@ -79,20 +79,24 @@ const sheet = (id) => {
   corners(f, P.sheet.w / 2 - 5, P.sheet.d / 2 - 5)
   return f
 }
-const strip = (id) => new Face({ id, outline: rect(P.sheet.w, P.bar.d - 1, 1.2), h: P.bar.glass, edge: 0.4, foot: 0.2, role: 'glass', floor: 0, look: { ...LOOK, mark: 'markLight' } })
+const strip = (id) => {
+  const f = new Face({ id, outline: rect(P.sheet.w, P.bar.d - 1, 1.2), h: P.bar.glass, edge: 0.4, foot: 0.2, role: 'glass', floor: 0, look: { ...LOOK, mark: 'markLight' } })
+  corners(f, P.sheet.w / 2 - 5, P.bar.d / 2 - 5.5)
+  return f
+}
 const wall = (id, d) => new Face({ id, outline: rect(P.sheet.w, d, 1), h: 1.5, edge: 0.3, foot: 0, role: 'body', floor: 0, look: LOOK })
 function corners(f, x, z) { for (const m of screws([[-x, 0, -z], [x, 0, -z], [-x, 0, z], [x, 0, z]])) f.solid(m.userData.role, m.geometry) }
 
 const frontWall = (id) => wall(id, P.field - P.floor - 3)
 const backWall = (id) => { const f = wall(id, TOP - 6); corners(f, P.sheet.w / 2 - 5, TOP / 2 - 8); return f }
 
-/** A small cross on every corner of the grid that isn't covered. `blocks` are the places in use: [column, row, columns, rows]. */
+/** A small cross on every inner corner of the grid that isn't covered. `blocks` are the places in use: [column, row, columns, rows]. */
 function crosses(f, blocks, s = 1) {
   const list = []
-  for (let c = 0; c <= P.cols; c++) for (let r = 0; r <= P.rows; r++) {
+  for (let c = 1; c < P.cols; c++) for (let r = 1; r < P.rows; r++) {
     if (blocks.some(([bc, br, bw, bh]) => c > bc && c < bc + bw && r > br && r < br + bh)) continue
-    const x = s * X(c), z = Z(r), l = 1.2, left = c === (s > 0 ? 0 : P.cols) ? 0 : l, right = c === (s > 0 ? P.cols : 0) ? 0 : l
-    list.push(line(x - left, z, x + right, z, 0.22), line(x, z - (r ? l : 0), x, z + (r < P.rows ? l : 0), 0.22))
+    const x = s * X(c), z = Z(r), l = 1.2
+    list.push(line(x - l, z, x + l, z, 0.22), line(x, z - l, x, z + l, 0.22))
   }
   f.solid('markGrid', merge(list), 0, 0.02, 0)
 }
@@ -104,7 +108,7 @@ function grid(f, s = 1) {
   return {
     blocks, spot,
     key(id, name, help, [c, r, w = 1, h = 1], o = {}) {
-      const big = w > 1 && h > 1, dish = big ? 1.9 : 1.15, edge = 0.9, draft = 0.9, top = P.key.h, half = G / 2 - P.gap / 2 - edge - draft, z = -4.6
+      const big = w > 1 && h > 1, dish = big ? 1.9 : 1.15, edge = 0.9, draft = 0.45, top = P.key.h, half = G / 2 - P.gap / 2 - edge - draft, z = -4.6
       const lamp = o.lamp && big ? { role: o.lamp, kind: 'halo', width: 1 } : undefined
       const bar = o.lamp && !big ? [mesh(o.lamp, at(slab({ outline: rect(4, 1, 0.5), h: 0.7, edge: 0.12, foot: 0, bottom: false }), 0, top - dish * (1 - (z / half) ** 2) + 0.12, z))] : []
       return f.key({ id, name, help, ...spot(c, r, w, h), outline: cap(w, h), h: top, travel: P.key.travel, gap: 0.35, edge, draft, dish, cutEdge: 0.25, body: { w: 14, d: 14, h: 12 }, labelAt: [0, bar.length ? 2 : 0], more: bar, ...o, lamp })
@@ -139,7 +143,7 @@ function player(s) {
 
   // Behind the wheel: the speed. The middle of the slider is the middle of the wheel.
   const t = g.spot(0, 0, 6, 1), T = P.tempo.travel
-  f.slider({ id: 'tempo', name: 'Tempo', help: 'The speed of the track. 0 is its own speed.', ...t, travel: T, along: 'x', value: 0.56, detent: true, cap: { w: 14, l: 13, h: 10, dip: 1.5 } })
+  f.slider({ id: 'tempo', name: 'Tempo', help: 'The speed of the track. 0 is its own speed.', ...t, travel: T, along: 'x', value: 0.56, detent: true, cap: { w: 14, l: 13, h: 12, dip: 1.5 } })
   f.scale({ x: t.x, z: t.z, travel: T, along: 'x', count: 11, length: 1.4, gap: 8.6, sides: [-1], long: [0, 5, 10] })
   f.text('−', t.x - T / 2 - 12, t.z, 2.6).text('+', t.x + T / 2 + 12, t.z, 2.6).text('Tempo', t.x - 66, t.z, 2.5, { align: 'left' })
 
@@ -158,7 +162,7 @@ function player(s) {
   g.key('jump-forward', 'Jump forward', 'Skip a few beats forward, in time.', [jf, 2], { icon: { name: 'right', size: 4 } })
 
   // The loop: one knob and three keys.
-  const l = g.knob('loop-size', 'Loop', 'Push: loop four beats. Turn: half as long or twice as long.', [6, 3], P.knob.loop, { endless: true, push: true, style: { h: 16, edge: 1.4, dish: 1.3, ...DIMPLE, grip: { count: 24, depth: 1.2, shape: 'flute' }, roles: { cap: 'capLoop', pointer: 'dimpleLoop' } }, body: { w: 13.4, d: 13.4, h: 12 } })
+  const l = g.knob('loop-size', 'Loop', 'Push: loop four beats. Turn: half as long or twice as long.', [6, 3], P.knob.loop, { endless: true, push: true, style: { h: 12, edge: 1.4, dish: 1.3, ...DIMPLE, grip: { count: 24, depth: 1.2, shape: 'flute' }, roles: { cap: 'capLoop', pointer: 'dimpleLoop' } }, body: { w: 13.4, d: 13.4, h: 12 } })
   f.text('½', l.x - 19, l.z + 19.4, 2.7).text('Loop', l.x, l.z + 19.6).text('2×', l.x + 19, l.z + 19.4, 2.7)
   const [li, lo] = order(8, 9), looping = { lamp: 'lampLoop', on: s > 0 }
   g.key('loop-in', 'Loop in', 'Start of the loop.', [li, 3], { label: 'In', size: 3, ...looping })
@@ -203,9 +207,9 @@ function mixer() {
     })
     const q = g.spot(c, 3, 3, 1)
     f.slider({ id: `filter-${id}`, name: `Filter ${name}`, help: 'Left takes away the treble, right takes away the bass. In the middle it does nothing.', ...q, travel: F, along: 'x', value: name === 'A' ? 0.5 : 0.36, detent: true, cap: small })
-    f.line(q.x, q.z - 9, q.x, q.z - 6.6).text('Filter', q.x, q.z + 8.6)
+    f.line(q.x, q.z + 6.4, q.x, q.z + 8).text('Filter', q.x, q.z + 11.4)
     const v = g.spot(outer, 4, 2, 3)
-    f.slider({ id: `volume-${id}`, name: `Volume ${name}`, help: `How loud player ${name} is in the room.`, ...v, travel: F, value: volume, cap: { w: 23, l: 13, h: 10.5, dip: 2, role: 'capRoom', lineRole: 'markPlay' } })
+    f.slider({ id: `volume-${id}`, name: `Volume ${name}`, help: `How loud player ${name} is in the room.`, ...v, travel: F, value: volume, cap: { w: 23, l: 13, h: 10.5, dip: 2, role: 'capRoom', lineRole: 'markRoom', line: 1.6 } })
     f.scale({ ...v, travel: F, count: 6, length: 2, gap: 14.4, sides: [-1, 1], long: [0, 5] })
     g.key(`cue-${id}`, `Headphones ${name}`, `Hear player ${name} in your headphones before the room does.`, [inner, 4], { label: 'Cue', size: 2.8, lamp: 'lampCue', latch: true, on: name === 'B', role: 'capCue', mark: 'markCue' })
     g.key(`effect-${id}`, `Effect ${name}`, `Sends player ${name} into the effect.`, [inner, 5], { label: 'Effect', lamp: 'lampLoop', latch: true, on: name === 'B' })
@@ -268,7 +272,7 @@ export default {
       faces: [...a.faces, ...m.faces, ...b.faces],
       // Free depth, measured straight down from each surface to the bottom sheet.
       room: (face, x, z) => (/bar$/.test(face) ? (P.field - P.floor + (P.bar.d / 2 - z) * SIN) / COS - P.bar.glass : P.field - P.floor - P.sheet.h),
-      inside: { 'player-a-bar': [computer(1)], 'player-b-bar': [computer(-1)] },
+      inside: { 'player-a-bar': [computer(1)], 'player-b-bar': [computer(-1)], 'mixer-bar': [computer(0)] },
       size: { w: step * 3 - P.box.between, d: P.box.d, h: TOP + P.side.proud },
     }
   },
@@ -279,19 +283,19 @@ export default {
     knob: { color: '#3b3a38', metal: 0, rough: 0.55, grain: 'soft' }, cap: { like: 'knob' }, knobBar: { color: '#dbd9d3', metal: 0, rough: 0.5, grain: 'soft' },
     tyre: { color: '#2c2b2a', metal: 0, rough: 0.78, grain: 'rubber' }, wheelDish: { color: '#bdbdbb', metal: 1, rough: 0.34, grain: 'blast' }, wheelHub: { color: '#d5d5d3', metal: 1, rough: 0.35, grain: 'lathe' },
     wheelTop: { color: '#cfcfcd', metal: 1, rough: 0.32, grain: 'lathe', aniso: 0.6 },
-    // Three accents, one meaning each. Red: it goes to the room. Blue: only you hear it. Yellow: it repeats.
-    capPlay: { color: '#d64d2c', metal: 0, rough: 0.5, grain: 'soft' }, capRoom: { like: 'capPlay' }, pointerRoom: { color: '#f0603c', metal: 0, rough: 0.5 },
+    // Three accents, one meaning each. Red: it goes to the room. Blue: you prepare, with Cue or in your headphones. Yellow: loops and effects.
+    capPlay: { color: '#d64d2c', metal: 0, rough: 0.5, grain: 'soft' }, capRoom: { like: 'knob' }, markRoom: { color: '#f0603c', metal: 0, rough: 0.5 }, pointerRoom: { color: '#f0603c', metal: 0, rough: 0.5 },
     capCue: { color: '#34363c', metal: 0, rough: 0.5, grain: 'soft' }, pointerCue: { color: '#7ea2f5', metal: 0, rough: 0.5 },
     dimple: { color: '#8d8b86', metal: 0, rough: 0.6 }, dimpleLoop: { color: '#4a3508', metal: 0, rough: 0.6 },
-    capLoop: { color: '#e0a427', metal: 0, rough: 0.5, grain: 'soft' }, pointerLoop: { color: '#f3bb2c', metal: 0, rough: 0.5 },
-    markPlay: { color: '#fbf5ea', metal: 0, rough: 0.6 }, markCue: { color: '#a9c1ff', metal: 0, rough: 0.6 }, markGrid: { color: '#96948e', metal: 0, rough: 0.7 },
+    capLoop: { color: '#cf9a2c', metal: 0, rough: 0.5, grain: 'soft' }, pointerLoop: { color: '#f3bb2c', metal: 0, rough: 0.5 },
+    markPlay: { color: '#fbf5ea', metal: 0, rough: 0.6 }, markCue: { color: '#a9c1ff', metal: 0, rough: 0.6 }, markGrid: { color: '#aeaca5', metal: 0, rough: 0.7 },
     lampPlay: { color: '#7a2a18', metal: 0, rough: 0.4, glow: ['#ff5a32', 1] }, lampCue: { color: '#26345a', metal: 0, rough: 0.4, glow: ['#6d9bff', 1] }, lampLoop: { color: '#6e5210', metal: 0, rough: 0.4, glow: ['#ffbe1f', 1] },
     ledWarn: { color: '#6a2a18', metal: 0, rough: 0.4, glow: ['#ff6a3d', 1] },
   },
   finishes: [
     { id: 'chalk', name: 'Chalk', swatch: '#dbd9d3', roles: {} },
     { id: 'bare', name: 'Bare aluminium', swatch: '#b9bbbd', roles: {
-      body: { color: '#b9bbbd', metal: 0.9, rough: 0.5, grain: 'blast' }, cheek: { like: 'body' }, key: { color: '#e4e3df' }, knobBar: { color: '#e4e3df' }, markGrid: { color: '#6f7276' },
+      body: { color: '#b9bbbd', metal: 1, rough: 0.42, grain: 'brush', aniso: 0.35 }, cheek: { like: 'body' }, key: { color: '#e4e3df' }, knobBar: { color: '#e4e3df' }, markGrid: { color: '#6f7276' },
     } },
     { id: 'green', name: 'Bottle green', swatch: '#24453b', roles: {
       body: { color: '#24453b' }, cheek: { like: 'body' }, key: { color: '#d9d5c7' }, knobBar: { like: 'key' },

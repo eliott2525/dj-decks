@@ -4,7 +4,7 @@ For the people who design the screens. Everything here is provisional.
 
 ## Idea
 
-A heavy turned disc lies on a low dark box. The disc shines, the box disappears. The round controls sit in the corners, and each corner of the box is a quarter circle around its control. The screen is a thin blade on a hinge behind the disc. The mixer has the same blade with only level lights on it, so three pieces of glass stand in one line.
+A heavy turned disc lies on a low dark box. The disc shines, the box disappears. On the players the four round controls sit in the four corners, and each corner of the box is a quarter circle around its control. The screen is a thin blade on a hinge behind the disc. The mixer has the same blade with only level lights on it, so three pieces of glass stand in one line.
 
 ## Screen
 
@@ -26,7 +26,7 @@ A heavy turned disc lies on a low dark box. The disc shines, the box disappears.
 | Sound already played | `#5b6167` |
 | First beat of a bar | `#41c4e0` |
 | Loop | `#ff9c1a` |
-| Black box, for a page or a drawing | `#353639` |
+| Dark box, for a page or a drawing | `#45474b` |
 | Aluminium disc, for a page or a drawing | `#c5c6c9` |
 
 The lights on the box use the same meaning: amber `#ff9c1a` for Cue and loops, green `#25e06c` for Play only, warm white `#fff3df` for a function that is on. Don't use green for anything else. In and Out show ½ and 2× in amber only while a loop plays.

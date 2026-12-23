@@ -20,7 +20,7 @@ const noise = /* glsl */ `
 
 export function makeMaterial(spec, picture) {
   const m = new MeshPhysicalMaterial({ color: new Color(spec.color), metalness: spec.metal ?? 0, roughness: spec.rough ?? 0.5 })
-  if (spec.coat) { m.clearcoat = spec.coat; m.clearcoatRoughness = spec.coatRough ?? 0.04 }
+  if (spec.reflect !== undefined) m.specularIntensity = spec.reflect
   if (spec.aniso) m.anisotropy = spec.aniso
   if (spec.sheen) { m.sheen = spec.sheen; m.sheenRoughness = 0.6; m.sheenColor = new Color(spec.color) }
   if (spec.glow) { m.emissive = new Color(spec.glow[0]); m.emissiveIntensity = 0 }

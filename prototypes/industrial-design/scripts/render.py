@@ -49,8 +49,8 @@ def material(role, spec, on=True, picture=None, across=None):
     put = lambda name, value: b.inputs[name].__setattr__('default_value', value)
     base = colour(spec['color'])
     put('Base Color', base); put('Metallic', spec.get('metal', 0)); put('Roughness', spec.get('rough', 0.5))
-    if spec.get('coat'):
-        put('Coat Weight', spec['coat']); put('Coat Roughness', spec.get('coatRough', 0.03))
+    if 'reflect' in spec:
+        put('Specular IOR Level', 0.5 * spec['reflect'])
     where = nodes.new('ShaderNodeTexCoord')
     grain = spec.get('grain', 'none')
 

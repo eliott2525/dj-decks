@@ -1,15 +1,15 @@
 // Direction 1, Plate. One plate of grey aluminium, bent once. The front lies under your hands, the back looks at your eyes.
 // The bend, the screen edge and the front edge run on across the three boxes.
 import { Group } from 'three'
-import { Face, at, bend, button, circle, merge, mesh, move, onBackWall, onFrontWall, poly, rect, ring, sideways, slab, turned } from '../kit/face.js'
+import { Face, at, bend, button, circle, flat, merge, mesh, move, onBackWall, onFrontWall, poly, rect, ring, sideways, slab, turned } from '../kit/face.js'
 
 /** Every size in one place, in millimetres. Provisional. */
 export const P = {
-  depth: 372, thick: 7, corner: 16, edge: 1.3, tilt: 3, lift: 26, between: 3,
+  depth: 372, thick: 7, corner: 16, edge: 1.8, tilt: 3, lift: 26, between: 3,
   bend: { z: -34, angle: 18, length: 26 }, // the back of the plate looks at you at 18 + 3 degrees
   player: { w: 310, side: 125 }, // `side` = from the middle to the two side columns
   mixer: { w: 240, eqAt: 92, faderAt: 46 }, // `eqAt`, `faderAt` = from the middle to the knobs and to the sliders
-  wheel: { r: 95, z: 72, high: 10, top: 81, dish: 12, dishAt: 58, gap: 1.3 },
+  wheel: { r: 95, z: 72, high: 10, top: 81, dish: 12, dishAt: 58, gap: 1.3, seam: 1.5 },
   screen: { w: 190, d: 116, z: -121, aw: 172.2, ah: 107.6 }, // 8 inch, 1280 x 800
   transport: { r: 21, play: 148, cue: 97 },
   tempo: { travel: 100, z: 96 },
@@ -32,6 +32,10 @@ function stand(face, w, rear, front_) {
   const under = (z) => { const [, y, at] = BEND.place(0, -P.thick + 0.5, z); return [at * Math.cos(tilt) + y * Math.sin(tilt), height + y * Math.cos(tilt) - at * Math.sin(tilt)] }
   const front = half - 9, back = -half + 9, fold = Array.from({ length: 9 }, (_, i) => under(P.bend.z - (P.bend.length * i) / 8)), [bz, by] = under(back), inset = 18
   g.add(mesh('plinth', sideways(slab({ outline: [[under(front)[0] - 3, 3.4], under(front), ...fold, [bz, by], [bz + 2, 3.4]], h: w - inset, edge: 0.7, foot: 0.7 }), w - inset)))
+  // Air holes in both side walls, under the high part.
+  const holes = []
+  for (const s of [-1, 1]) for (let i = 0; i < 13; i++) for (let j = 0; j < 3; j++) holes.push(flat(circle(1.6, 18)).rotateZ(s * -Math.PI / 2).translate(s * ((w - inset) / 2 + 0.05), 34 + j * 7, -158 + i * 7))
+  g.add(mesh('dark', merge(holes)))
   g.add(mesh('foot', merge([-1, 1].flatMap((a) => [-1, 1].map((b) => at(button({ outline: circle(13, 40), h: 3.6, edge: 0.8 }), a * (w / 2 - 40), 0, b * (half - 42)))))))
   g.add(metal)
   if (front_) g.add(onFrontWall(front_.build(), under(front)[0] - 0.4, under(front)[1] / 2 + 2))
@@ -47,12 +51,12 @@ function player() {
   const wide = rect(K.w, K.d, K.r)
 
   // The wheel: a turned disc in a fluted ring, with a hollow for one finger. The ring stands clear of the plate, so you can push it from the side.
-  const inner = W.top + 0.9
+  const inner = W.top + W.seam
   f.wheel({
     x: 0, z: W.z, r: W.r, gap: W.gap, high: W.high, help: 'Lay a hand on top to scratch. Push the ring to nudge the track.',
     meshes: [
       mesh('wheelRim', turned({ profile: [[inner, W.high - 2.5], [inner, W.high, 0.5], [W.r - 2.2, W.high - 0.3, 1.6], [W.r, W.high - 2.6, 0.7], [W.r, 1.4, 0.5], [W.r - 1.6, 0.4, 0.5], [W.r - 1.6, -5]], soft: 5, grip: { count: 120, depth: 1.25, from: 1.5, to: W.high - 2.6, shape: 'flute' } })),
-      mesh('gap', ring(W.top + 0.4, 1.6, W.high - 1.4, 160)),
+      mesh('gap', ring(W.top + W.seam / 2, W.seam + 0.8, W.high - 1.4, 160)),
       mesh('wheelTop', at(slab({ outline: circle(W.top, 200), holes: [{ outline: move(circle(W.dish, 72), 0, -W.dishAt), edge: 0.45 }], h: 3, edge: 0.45, foot: 0, bottom: false }), 0, W.high, 0)),
       mesh('wheelDish', button({ outline: circle(W.dish - 0.05, 72), h: 4, edge: 0.05, dish: 3.2, rings: 16 }), [0, W.high - 4.3, -W.dishAt]),
       mesh('markAccent', at(slab({ outline: rect(1.3, 7, 0.3), h: 0.5, edge: 0.08, foot: 0, bottom: false }), 0, W.high - 0.06, -W.r + 7)),
@@ -118,10 +122,10 @@ function mixer() {
   // In front of the bend: everything your hands do during a transition. The sliders are inside, the equaliser outside.
   for (const [name, s, volume] of [['A', -1, 0.86], ['B', 1, 0.12]]) {
     const id = name.toLowerCase()
-    const row = [['high', 'High', 'Treble.', 0, 0], ['mid', 'Mid', 'Voices and melodies.', 38, s * 0.15], ['low', 'Low', 'Bass. Swap it between two tracks.', 76, s < 0 ? 0 : -0.95]]
+    const row = [['high', 'High', 'Treble.', -8, 0], ['mid', 'Mid', 'Voices and melodies.', 35, s * 0.15], ['low', 'Low', 'Bass. Swap it between two tracks.', 78, s < 0 ? 0 : -0.95]]
     for (const [k, word, help, z, value] of row) {
       f.knob({ id: `${k}-${id}`, name: `${word} ${name}`, help, x: s * E, z, r: 9.5, value, style: eq })
-      f.ticksAround(s * E, z, 12.2, { count: 11, length: 1.3, long: [0, 5, 10] }).text(word, s * E, z + 16.6)
+      f.ticksAround(s * E, z, 12.2, { count: 11, length: 1.3, long: [0, 5, 10] }).text(word, s * E, z + 15.6)
     }
     f.knob({ id: `filter-${id}`, name: `Filter ${name}`, help: 'Left takes away the treble, right takes away the bass. In the middle it does nothing.', x: s * E, z: 126, r: 15, value: s < 0 ? 0 : -0.35, style: big })
     f.ticksAround(s * E, 126, 18, { count: 3, length: 1.8 }).text('Filter', s * E, 150.6)
@@ -170,11 +174,12 @@ export default {
       // For the fit check: the faces, the free height under the metal, and the big parts inside.
       faces: [a.face, m.face],
       room: (face, x, z) => (z < BEND.back ? 30 + (P.bend.z - z) * Math.tan((P.bend.angle * Math.PI) / 180) : 27) + (P.depth / 2 - z) * Math.sin((P.tilt * Math.PI) / 180) - P.thick,
-      inside: { player: [{ id: 'Raspberry Pi 5', x: -20, z: -128, w: 85, d: 56, top: 18, h: 20 }] },
+      inside: { player: [{ id: 'Raspberry Pi 5', x: -20, z: -128, w: 85, d: 56, top: 18, h: 20 }], mixer: [{ id: 'Raspberry Pi 5', x: 0, z: -121, w: 85, d: 56, top: 18, h: 20 }] },
       size: { w: P.player.w * 2 + P.mixer.w + P.between * 2, d: P.depth, h: 100 },
     }
   },
   roles: {
+    key: { color: '#d8dadc', metal: 0.88, rough: 0.46, grain: 'blast' },
     knobSoft: { color: '#d9dadb', metal: 1, rough: 0.4, grain: 'blast' },
     pointerDark: { color: '#1f2022', metal: 0, rough: 0.6 },
   },
@@ -193,7 +198,7 @@ export default {
     player: { at: [-276, 30, 6], turn: -26, tilt: 40, width: 430 },
     wheel: { at: [-296, 40, 74], turn: -38, tilt: 28, width: 240 },
     controls: { at: [-398, 34, 70], turn: 24, tilt: 42, width: 190 },
-    mixer: { at: [0, 30, 0], turn: 22, tilt: 44, width: 340 },
+    mixer: { at: [0, 30, 0], turn: -20, tilt: 46, width: 340 },
     back: { at: [0, 30, -100], turn: 158, tilt: 20, width: 960 },
   },
   screen: { back: '#0a0b0c', text: '#f2f2ee', soft: '#8b8f94', wave: '#c9ccd0', played: '#5d6166', bar: '#ff5a36', loop: '#ff9c1a', font: 'Hanken Grotesk' },

@@ -1,9 +1,9 @@
 // Materials by role. The viewer and the still renderer both read this table, so they show the same thing.
 // color: sRGB hex. metal 0 or 1. rough 0 (mirror) to 1 (chalk).
 // grain: 'blast' (fine bead blasting), 'lathe' (circular grooves), 'brush' (straight lines), 'soft' (moulded plastic), 'rubber'
-// aniso: how much the grooves stretch a reflection. coat: a thin clear layer. glow: [colour, strength] for lights.
+// aniso: how much the grooves stretch a reflection. reflect: how strongly it mirrors, 1 is plain glass. Screens have a coating against reflections. glow: [colour, strength] for lights.
 export const BASE = {
-  body: { color: '#b2b4b6', metal: 0.88, rough: 0.56, grain: 'blast' },
+  body: { color: '#b2b4b6', metal: 0.9, rough: 0.5, grain: 'blast' },
   plinth: { color: '#1c1d1f', metal: 0, rough: 0.62, grain: 'soft' },
   foot: { color: '#121213', metal: 0, rough: 0.9, grain: 'rubber' },
   dark: { color: '#0b0b0c', metal: 0, rough: 0.85 },
@@ -23,8 +23,8 @@ export const BASE = {
   wheelRim: { color: '#b9bbbd', metal: 1, rough: 0.4, grain: 'blast' },
   wheelDish: { color: '#b4b6b8', metal: 1, rough: 0.36, grain: 'blast' },
 
-  glass: { color: '#050506', metal: 0, rough: 0.06, coat: 1 },
-  screen: { color: '#050506', metal: 0, rough: 0.08, coat: 1, picture: true },
+  glass: { color: '#050506', metal: 0, rough: 0.06, reflect: 0.45 },
+  screen: { color: '#050506', metal: 0, rough: 0.08, reflect: 0.45, picture: true },
 
   mark: { color: '#2b2d30', metal: 0, rough: 0.7 },
   markSoft: { color: '#6d7175', metal: 0, rough: 0.7 },
@@ -66,7 +66,7 @@ export const STUDIO = {
     { name: 'fill', at: [-200, 700, 1500], to: [0, 0, 0], size: [1600, 500], power: 0.25, color: '#ffffff' },
   ],
   lights: [
-    { name: 'key', at: [-700, 1150, -650], to: [0, 0, 0], size: [1900, 1200], power: 1, color: '#fffaf2' },
+    { name: 'key', at: [-700, 1150, -650], to: [0, 0, 0], size: [1800, 1100], power: 1, color: '#fffaf2' },
     { name: 'strip', at: [1250, 700, 100], to: [0, 0, 0], size: [260, 1500], power: 0.55, color: '#f2f6ff' },
     { name: 'fill', at: [-200, 700, 1500], to: [0, 0, 0], size: [1600, 500], power: 0.22, color: '#ffffff' },
   ],

@@ -31,9 +31,9 @@ One small box, built three times from flat parts. Every control takes whole cell
 
 On the metal, each accent has one meaning:
 
-- Red `#d64d2c`: the sound goes to the room. Play, the two volume sliders, the line on the Master knob.
-- Blue `#6d9bff`: only you hear it. Cue and everything for the headphones. It is a light or a line, never a whole key.
-- Yellow `#e0a427`: it repeats. The loop knob and the lights of loops and effects.
+- Red `#d64d2c`: what the room hears. The whole Play key, and a line on the two volume sliders and the Master knob.
+- Blue `#6d9bff`: getting ready. Cue and everything for the headphones. It is a light or a line, never a whole key.
+- Yellow `#cf9a2c`: loops and effects. The loop knob, and the lights of loops and effects.
 
 A function that is on has a warm white light, `#fff3df`. The screen adds one use of red, the first beat of a bar. Don't add a fourth accent.
 

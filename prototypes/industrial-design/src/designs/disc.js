@@ -1,25 +1,26 @@
 // Direction 3, Disc. A heavy turned disc lies on top of a low dark body. It is not sunk in: it shines, the body disappears.
 // Every corner of a box is a quarter circle around the round control that sits in it. The screen is a thin blade on a hinge behind the disc.
-import { BufferGeometry, CatmullRomCurve3, Float32BufferAttribute, Group, TubeGeometry, Vector3 } from 'three'
+import { BufferGeometry, Float32BufferAttribute, Group } from 'three'
 import { Face, arc, at, button, circle, drape, flat, merge, mesh, move, onBackWall, onFrontWall, poly, rect, sideways, slab, text, turned } from '../kit/face.js'
 import { area } from '../kit/shape.js'
 
 /** Every size in one place, in millimetres. Provisional. */
 export const P = {
-  depth: 288, corner: 31, between: 3,
+  depth: 298, corner: 31, between: 3,
   foot: 4, tub: 35, deck: 5, bevel: 0.75, // heights: feet, body, top plate. `bevel` is the bright cut edge
   player: { w: 316, side: 141 }, // `side` = from the middle to the loop keys and to the tempo slider
   mixer: { w: 244, col: [32, 66, 100], fader: 62 }, // columns of knobs, from the middle
-  disc: { r: 119, z: 35, h: 13, gap: 2.5, bevel: 1.5, groove: 100, hollow: 13, hollowAt: 82 }, // its front passes the body by 10
+  disc: { r: 119, z: 30, h: 13, gap: 2.5, bevel: 1.5, groove: 100, hollow: 13, hollowAt: 82 }, // its front is level with the body
   round: { r: 22 }, // Cue, Play, Loop, Browse, Master, Phones: 9 mm from both edges, so in the middle of the corner
   blade: { h: 74, r: 7, thick: 6.5, tilt: 60, w: 246, meterW: 174, up: 16 }, // `up` = from the hinge to the lower edge: high enough for fingers around the knobs in the back corners
   screen: { w: 243.4, d: 71.4, aw: 219.88, ah: 55.72 }, // 8.8 inch bar, 1920 x 480
-  hinge: { z: -133, y: 7.6, r: 6, w: 64, side: 13 },
+  hinge: { z: -138, y: 7.6, r: 4.2, w: 60, side: 7 },
   tempo: { travel: 100 }, volume: { travel: 100, z: 72 },
   amount: { r: 33, h: 11 },
+  phones: { r: 15, h: 12 },
 }
 const HALF = P.depth / 2, BACK = -(HALF - P.corner), FRONT = HALF - P.corner, TOP = P.foot + P.tub + P.deck
-const LOOK = { font: 'b612', size: 2.25, track: 0.06, mark: 'mark' }
+const LOOK = { font: 'b612', size: 2.6, track: 0.05, mark: 'mark' }
 
 // ---- helpers for this direction
 
@@ -103,12 +104,11 @@ function blade(f, face, w) {
     at(slab({ outline: rect(w - 0.5, B.h - 0.5, B.r - 0.2, { steps: 14 }), h: 1.6, edge: 0.1, foot: 0.9 }), 0, back + 1.6, mid),
     at(slab({ outline: rect(boardW, 48, 9), h: 9, edge: 0.1, foot: 3 }), 0, back + 0.1, mid),
   ])))
-  // The arm: two flat bars from the hinge into the housing. The cable runs between them, into the hollow hinge.
+  // The arm: one thin plate from the hinge into the housing. The cable runs inside it, into the hollow hinge.
   const long = 37
-  arm.add(mesh('hingeMetal', merge([-1, 1].map((s) => at(slab({ outline: rect(15, long, 1.5), h: 5, edge: 0.6, foot: 0.6 }), s * 15.5, 2.4, -long / 2 - 1)))))
-  arm.add(mesh('cable', new TubeGeometry(new CatmullRomCurve3([[0, -2.2, -36], [0, -1.2, -28], [0, -0.4, -17], [0, -0.2, -4]].map((p) => new Vector3(...p))), 28, 2.6, 16)))
-  arm.add(mesh('screw', merge([-1, 1].map((s) => at(turned({ profile: [[0, 0.5], [2.1, 0.5, 0.35], [2.1, -0.6]], segments: 28 }).rotateX(Math.PI), s * 15.5, -2.6, -11.5)))))
-  arm.add(mesh('dark', merge([-1, 1].map((s) => at(flat(circle(1.05, 6)).rotateX(Math.PI), s * 15.5, -3.13, -11.5)))))
+  arm.add(mesh('hingeMetal', at(slab({ outline: rect(H.w - 4, long, 1.5), h: 4.4, edge: 0.6, foot: 0.6 }), 0, 2.2, -long / 2 - 1)))
+  arm.add(mesh('screw', merge([-1, 1].map((s) => at(turned({ profile: [[0, 0.5], [2.1, 0.5, 0.35], [2.1, -0.6]], segments: 28 }).rotateX(Math.PI), s * 20, -2.2, -11.5)))))
+  arm.add(mesh('dark', merge([-1, 1].map((s) => at(flat(circle(1.05, 6)).rotateX(Math.PI), s * 20, -2.73, -11.5)))))
   const lying = (role, geometry, x) => { const m = mesh(role, geometry, [x, 0, 0]); m.rotation.z = -Math.PI / 2; return m }
   arm.add(lying('hingeMetal', turned({ profile: [[0, H.w / 2], [H.r, H.w / 2, 0.7], [H.r, -H.w / 2, 0.7], [0, -H.w / 2]], segments: 64 }).rotateY(Math.PI / 2), 0))
   // Two fixed blocks on the top plate hold the hinge from the sides.
@@ -116,7 +116,7 @@ function blade(f, face, w) {
   for (const s of [-1, 1]) {
     const x = s * (H.w / 2 + 0.5 + H.side / 2)
     all.add(mesh('hingeBlock', sideways(slab({ outline: side, h: H.side, edge: 0.7, foot: 0.7 }), H.side).translate(x, 0, 0)))
-    const end = lying('hingeMetal', turned({ profile: [[0, 0.2], [4.6, 0.2, 0.25], [4.6, -1]], segments: 40 }), x + s * (H.side / 2)); end.rotation.z = -s * (Math.PI / 2); all.add(end)
+    const end = lying('hingeMetal', turned({ profile: [[0, 0.2], [H.r - 0.9, 0.2, 0.25], [H.r - 0.9, -1]], segments: 40 }), x + s * (H.side / 2)); end.rotation.z = -s * (Math.PI / 2); all.add(end)
   }
   f.foot_({ id: 'hinge', kind: 'hinge', shape: 'rect', w: H.w + 2 * H.side + 1, d: 2 * r + 1.2, x: 0, z: H.z, high: 12, under: { w: 40, d: 14, h: 12 } })
   return all
@@ -138,12 +138,12 @@ function player() {
     help: 'It turns with the music. Lay a hand on top to scratch. Push the side to nudge the track.',
     meshes: solidDisc({ r: D.r, h: D.h, bevel: D.bevel, groove: D.groove, hollow: { r: D.hollow, at: D.hollowAt, deep: 3 }, grip: { count: 200, depth: 0.7 } }),
   })
-  f.fit.at(-1).edge = -10.5 // the disc may pass the front edge, nothing else may
+  f.fit.at(-1).edge = 0 // the disc is level with the front edge
 
   // The four corners.
   corner(f, { id: 'cue', name: 'Cue', help: 'Jump back to the start point and wait. Hold it to listen from there.', x: -X, z: FRONT, label: 'Cue', on: true, lamp: { role: 'lampCue', kind: 'halo', width: 1.3 } })
   corner(f, { id: 'play', name: 'Play', help: 'Start and pause.', x: X, z: FRONT, icon: { name: 'playPause', size: 5.4 }, latch: true, on: true, lamp: { role: 'lampPlay', kind: 'halo', width: 1.3 } })
-  corner(f, { id: 'loop-auto', name: 'Auto loop', help: 'One press loops four beats.', x: -X, z: BACK, label: 'Loop 4', size: 3, on: true, lamp: { role: 'lampLoop', kind: 'halo', width: 1.3 } })
+  corner(f, { id: 'loop-auto', name: 'Auto loop', help: 'One press loops four beats.', x: -X, z: BACK, label: 'Loop 4', size: 3, on: true, role: 'key', mark: 'markKey', lamp: { role: 'lampLoop', kind: 'halo', width: 1.3 } })
   turner(f, { id: 'browse', name: 'Browse', help: 'Turn to move through your tracks. Push to load one.', x: X, z: BACK, r: P.round.r, h: 14, endless: true, push: true, hollow: { r: 7, at: 11, deep: 1.7 } })
 
   // Left of the disc: loops and jumps, as long as the slider on the other side.
@@ -186,7 +186,7 @@ function player() {
 function mixer() {
   const w = P.mixer.w, f = deck('mixer', w), X = w / 2 - P.corner, [c1, c2, c3] = P.mixer.col, V = P.mixer.fader, Z = P.volume.z
   const plain = { h: 12, edge: 0.7, dish: 0.4, taper: 0.35, grip: { count: 40, depth: 0.38, shape: 'flute' }, pointer: 'line', line: 1 }
-  const ROW = { eq: -55, filter: -16 }
+  const ROW = { eq: -55, filter: -11 }
   const knob = (id, name, help, x, z, word, value, o = {}) => { const r = o.r ?? 8.5; f.knob({ id, name, help, x, z, r, value, style: plain }); f.ticksAround(x, z, r + 2.6, { count: o.ticks ?? 11, length: 1.1, long: o.ticks ? [] : [0, 5, 10] }); if (word) f.text(word, x, z + r + 7.2) }
 
   // Two calm rows of knobs. The two Low knobs are next to each other, so one hand can swap the bass.
@@ -201,7 +201,7 @@ function mixer() {
 
     f.slider({ id: `volume-${id}`, name: `Volume ${name}`, help: `How loud player ${name} is in the room.`, x: s * V, z: Z, travel: P.volume.travel, value: volume, cap: { ...CAP, w: 24, l: 18, h: 11, dip: 3 } })
     f.scale({ x: s * V, z: Z, travel: P.volume.travel, count: 11, length: 1.8, gap: 14, sides: [s], long: [0, 10] })
-    f.text(name, s * V, 137, 3.6)
+    f.text(name, s * V, 140, 3.6)
     small(f, `effect-${id}`, `Effect ${name}`, `Sends player ${name} into the effect.`, s * c3, Z - 25, 'Effect', { on: s > 0, outline: rect(27, 15, 3.2) })
     small(f, `cue-${id}`, `Headphones ${name}`, `Hear player ${name} in your headphones before the room does.`, s * c3, Z + 25, 'Cue', { on: s > 0, outline: rect(27, 15, 3.2), lamp: { role: 'lampCue', kind: 'bar', w: 5, d: 0.9, z: -3.2 } })
   }
@@ -214,14 +214,14 @@ function mixer() {
   f.ticksAround(0, Z, 35.6, { count: 21, length: 1.4, long: [0, 10, 20] }).text('Amount', 0, Z + 41)
 
   // At the back, in the corners: how loud it is in your ears, and in the room.
-  turner(f, { id: 'phones-level', name: 'Headphones level', help: 'How loud your headphones are.', x: -X, z: BACK, r: P.round.r, h: 14, value: 0, line: { w: 1.4, l: 9 } })
+  turner(f, { id: 'phones-level', name: 'Headphones level', help: 'How loud your headphones are.', x: -X, z: BACK, r: P.phones.r, h: P.phones.h, value: 0, line: { w: 1.2, l: 7 }, roles: { top: 'knob', facet: 'knob', side: 'knob', line: 'pointer' } }) // black and smaller, so it can't be mistaken for Browse next to it
   turner(f, { id: 'master', name: 'Master', help: 'The volume in the room.', x: X, z: BACK, r: P.round.r, h: 14, value: 0.2, line: { w: 1.4, l: 9 } })
-  f.ticksAround(-X, BACK, 24.4, { count: 11, length: 1.3 }).ticksAround(X, BACK, 24.4, { count: 11, length: 1.3 })
-  f.text('Phones', -X, BACK + 28).text('Master', X, BACK + 28)
+  f.ticksAround(-X, BACK, P.phones.r + 2.4, { count: 11, length: 1.3 }).ticksAround(X, BACK, 24.4, { count: 11, length: 1.3 })
+  f.text('Phones', -X, BACK + P.phones.r + 7).text('Master', X, BACK + 28)
   knob('phones-mix', 'Cue and Master', 'Blend the next track with what the room hears.', -c1, BACK, null, -0.5, { ticks: 3 })
   f.text('Cue', -c1 - 8.4, BACK + 14.4, 1.8).text('Master', -c1 + 8.4, BACK + 14.4, 1.8)
   small(f, 'cue-master', 'Headphones: master', 'Hear what the room hears.', c1, BACK, 'Hear room', { lamp: { role: 'lampCue', kind: 'bar', w: 5, d: 0.9, z: -3.2 } })
-  f.icon('phones', 0, 137, 4.2) // The socket is right below, in the front wall.
+  f.icon('phones', 0, 140, 4.2) // The socket is right below, in the front wall.
 
   // Level lights on their own blade, in line with the two screens.
   const B = P.blade, b = bladeFace('mixer-blade', B.meterW), gw = B.meterW - 2.6, gd = P.screen.d, n = 36, step = 3.6, x0 = -gw / 2 + 32
@@ -249,12 +249,12 @@ export default {
       boxes: [{ id: 'A', group: a.group, x: -x }, { id: 'M', group: m.group, x: 0 }, { id: 'B', copyOf: 'A', x }],
       faces: [a.face, m.face, ...a.more, ...m.more],
       room: (face) => (face === 'player' || face === 'mixer' ? P.tub - 2 : face.endsWith('front') ? 60 : undefined), // 2 mm for the floor of the tub
-      inside: { player: [{ id: 'Raspberry Pi 5', x: -76, z: 24, w: 56, d: 85, top: 11, h: 20 }] }, // under the disc, left of the motor
+      inside: { player: [{ id: 'Raspberry Pi 5', x: -76, z: 24, w: 56, d: 85, top: 11, h: 20 }], mixer: [{ id: 'Raspberry Pi 5', x: 0, z: -60, w: 85, d: 56, top: 11, h: 20 }] }, // in the player: under the disc, left of the motor
       size: { w: P.player.w * 2 + P.mixer.w + P.between * 2, d: P.depth, h: 134 },
     }
   },
   roles: {
-    body: { color: '#353639', metal: 0.85, rough: 0.52, grain: 'blast' },
+    body: { color: '#45474b', metal: 0.9, rough: 0.43, grain: 'blast' },
     tub: { color: '#242425', metal: 0, rough: 0.6, grain: 'soft' },
     trim: { color: '#0e0f10', rough: 0.6 },
     facet: { color: '#c9cbce', metal: 1, rough: 0.26 },
@@ -271,11 +271,10 @@ export default {
     hingeMetal: { color: '#c3c5c8', metal: 1, rough: 0.26, grain: 'lathe', aniso: 0.4 },
     hingeBlock: { like: 'body' },
     tongue: { color: '#26272a' },
-    cable: { color: '#0c0c0d', metal: 0, rough: 0.7, grain: 'rubber' },
-    mark: { color: '#c4c5c2' }, markKey: { color: '#dcdcd8' }, markWall: { color: '#b9bab7', metal: 0, rough: 0.7 }, markGlass: { color: '#c9cac6', metal: 0, rough: 0.6 },
+    mark: { color: '#e6e6e1' }, markKey: { color: '#dcdcd8' }, markWall: { color: '#b9bab7', metal: 0, rough: 0.7 }, markGlass: { color: '#c9cac6', metal: 0, rough: 0.6 },
   },
   finishes: [
-    { id: 'raw', name: 'Raw on black', swatch: '#353639', roles: {} },
+    { id: 'raw', name: 'Raw on black', swatch: '#45474b', roles: {} },
     { id: 'pale', name: 'Dark on pale', swatch: '#d3d3cf', roles: {
       body: { color: '#d0d0cc', metal: 0.1, rough: 0.55 }, tub: { color: '#c3c3bf' }, hingeBlock: { like: 'body' }, facet: { color: '#f0f0ee', rough: 0.3 },
       wheelTop: { color: '#4a4b4f' }, wheelFacet: { color: '#9b9da2' }, wheelRim: { color: '#3b3c40' }, wheelDish: { color: '#4d4e53' },

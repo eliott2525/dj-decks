@@ -229,14 +229,15 @@ export class Face {
   rca({ x, z, ringRole = 'rcaWhite' }) {
     this.solid(ringRole, turned({ profile: [[3.3, 0.1], [3.3, 0.9, 0.2], [5.6, 0.9, 0.3], [5.6, 0]], segments: 40 }), x, 0, z)
     this.solid('steel', turned({ profile: [[1.6, 0.4], [1.6, 7.6, 0.2], [4.1, 8.2, 0.4], [4.1, 0]], segments: 40 }), x, 0, z)
-    return this.solid('dark', flat(circle(1.7, 24)), x, 1, z)
+    return this.solid('dark', flat(circle(1.72, 24)), x, 7.2, z)
   }
   /** A round studio socket (XLR). `pins` for an output, holes for an input. */
   xlr({ x, z, pins = true }) {
     this.cut(circle(11.2, 64), x, z, 0.2)
     this.solid('trim', slab({ outline: rect(26, 31, 3), holes: [circle(9.6, 64), move(circle(1.6, 20), 9.5, -12), move(circle(1.6, 20), -9.5, 12)], h: 1.6, edge: 0.4, foot: 0 }), x, 1.6, z)
     this.solid('dark', flat(circle(9.8, 48)), x, pins ? -9 : -0.2, z)
-    for (const a of [-2.4, -0.75, 1.57]) { const px = Math.cos(a) * 4.7, pz = Math.sin(a) * 4.7; pins ? this.solid('steel', turned({ profile: [[0, 0], [1.2, -0.2, 0.5], [1.2, -9]], segments: 20 }), x + px, -1, z + pz) : this.solid('gap', flat(circle(1.4, 20)), x + px, -0.15, z + pz) }
+    if (pins) this.solid('steel', turned({ profile: [[8.6, -6], [8.6, 0.2, 0.2], [9.4, 0.2, 0.2], [9.4, -1]], segments: 64 }), x, 0, z) // the metal shell
+    for (const a of [-2.4, -0.75, 1.57]) { const px = Math.cos(a) * 4.7, pz = Math.sin(a) * 4.7; pins ? this.solid('steel', turned({ profile: [[0, 0], [1.2, -0.2, 0.5], [1.2, -5]], segments: 20 }), x + px, -4, z + pz) : this.solid('gap', flat(circle(1.4, 20)), x + px, -0.15, z + pz) }
     for (const [a, b] of [[9.5, -12], [-9.5, 12]]) this.screw(x + a, z + b, 1.5, 1.7)
     return this
   }
