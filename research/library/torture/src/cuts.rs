@@ -57,13 +57,13 @@ fn record(lab: &Lab, name: &str, way: &Way, format: Format, series: &Series, fir
         let place = lab.place(&format!("{name}-mounted"));
         let mut stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
         for (at, step) in series.steps.iter().enumerate().skip(first) {
-            mapped.mark(&format!("begin {at}"));
+            mapped.mark(&format!("begin-{at}"));
             series.take(way, step, &place).unwrap_or_else(|problem| panic!("{step:?}: {problem:?}"));
             if matches!(step, Step::Again) {
                 drop(stick.take());
                 stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
             }
-            mapped.mark(&format!("end {at}"));
+            mapped.mark(&format!("end-{at}"));
         }
     }
     let entries = log::read(&notes).unwrap();
@@ -97,9 +97,9 @@ impl Record {
         let (mut done, mut doing) = (self.first, false);
         for entry in &self.entries[..end] {
             let Entry::Mark(text) = entry else { continue };
-            if text.starts_with("begin ") {
+            if text.starts_with("begin-") {
                 doing = true;
-            } else if let Some(at) = text.strip_prefix("end ") {
+            } else if let Some(at) = text.strip_prefix("end-") {
                 (done, doing) = (at.parse::<usize>().unwrap() + 1, false);
             }
         }
@@ -195,7 +195,7 @@ impl Record {
     /// Moments on a stick that ignores flushes: something is missing from the last `back` stretches.
     fn lies(&self, dice: &mut Dice, back: usize, count: usize) -> Vec<Moment> {
         let promised: Vec<usize> = (0..self.entries.len())
-            .filter(|at| matches!(&self.entries[*at], Entry::Mark(text) if text.starts_with("end ")))
+            .filter(|at| matches!(&self.entries[*at], Entry::Mark(text) if text.starts_with("end-")))
             .collect();
         let stretches = self.stretches();
         let mut all = Vec::new();
@@ -684,14 +684,14 @@ mod tests {
         let write = |at, sectors: usize| Entry::Write { at, data: vec![at as u8; sectors * SECTOR], forced: false };
         let mark = |text: &str| Entry::Mark(text.into());
         let entries = vec![
-            mark("begin 0"),
+            mark("begin-0"),
             write(1, 4),
             write(20, 1),
             Entry::Flush,
             write(5, 2),
             Entry::Flush,
-            mark("end 0"),
-            mark("begin 1"),
+            mark("end-0"),
+            mark("begin-1"),
             write(1, 4),
             write(30, 1),
         ];
