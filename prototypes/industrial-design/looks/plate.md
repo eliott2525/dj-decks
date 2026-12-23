@@ -8,7 +8,7 @@ One plate of grey aluminium, bent once. Nothing is decorated. The screen is a da
 
 ## Screen
 
-- Size in the model: 8 inch, 1280 x 800 pixels, wide side across. Lit area 172 x 108 mm (an estimate, worked out from 8 inch and 16:10). A 7 inch one with the same pixels also fits: 151.8 x 95.1 mm.
+- Size in the model: 8 inch, 1280 x 800 pixels, wide side across. Lit area 172 x 108 mm, worked out from 8 inch and 16:10. The drawing of a [real one](https://www.waveshare.com/8-dsi-touch-a.htm) gives 172.82 x 108.24 mm, but doesn't say if that is the lit area or the opening in the border. The team that designs the screens read it there. A 7 inch one with the same pixels also fits: 151.8 x 95.1 mm.
 - The glass is 190 x 116 mm, so there is a black border of about 9 mm left and right, and 4 mm above and below. Corners have a radius of 5 mm.
 - It leans 21 degrees towards you. You look at it from about 60 cm.
 - Nothing on the screen has to be touched. There are real controls for everything.
