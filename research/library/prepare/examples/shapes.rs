@@ -82,7 +82,8 @@ fn main() {
     let folder = Path::new(args.first().expect("say in which folder"));
     std::fs::create_dir_all(folder).unwrap();
     let (tracks, first) = (number(1, 6), number(2, 0));
-    let mut by_place: [BTreeMap<i64, usize>; 2] = Default::default();
+    // For kicks that rise fast, then for slow ones: next to the known beat, and next to the found one.
+    let mut by_place: [BTreeMap<i64, usize>; 4] = Default::default();
     println!(
         "| Track | KB for 6 minutes | gzip | Rice | Columns whose two sides differ by over 10% |\n|---|---|---|---|---|"
     );
@@ -91,21 +92,22 @@ fn main() {
         let made = made_up::make(&recipe);
         let wave = draw(&made.track);
         let found = beat_finder::find(&made.track);
-        // Where the low sound rises most, near each beat that has a hit. A snare has little low sound.
-        for &beat in made.hit.iter().filter(|beat| **beat > 0.1 && **beat < 179.0) {
+        // Where the low sound rises most, near each beat with a kick. Only house has a kick on every beat.
+        let kicks = made.hit.iter().filter(|beat| recipe.style == made_up::Style::House && **beat > 0.1);
+        let slow = if recipe.attack_ms > 3.0 { 2 } else { 0 };
+        for &beat in kicks.filter(|beat| **beat < 179.0) {
             let near = (beat * 150.0) as usize;
             let rise = |n: usize| i32::from(wave.columns[n].low) - i32::from(wave.columns[n - 1].low);
             let best = (near - 5..near + 8).max_by_key(|&n| (rise(n), std::cmp::Reverse(n))).unwrap();
+            // Quiet tracks have too few steps to tell.
             if rise(best) < 25 {
                 continue;
             }
-            *by_place[0].entry(best as i64 - near as i64).or_default() += 1;
+            *by_place[slow].entry(best as i64 - near as i64).or_default() += 1;
             if let Some(found) = found {
                 let gap = 60.0 / found.bpm;
                 let line = found.first + ((beat - found.first) / gap).round() * gap;
-                if (line - beat).abs() < 0.05 {
-                    *by_place[1].entry(best as i64 - (line * 150.0) as i64).or_default() += 1;
-                }
+                *by_place[slow + 1].entry(best as i64 - (line * 150.0) as i64).or_default() += 1;
             }
         }
         // The loudest number above and below the middle, in each column.
@@ -129,9 +131,10 @@ fn main() {
             std::fs::write(folder.join("wave.svg"), picture(&wave, grid, 60.0)).unwrap();
         }
     }
-    for (name, places) in ["the known beat", "the line of the beat finder"].iter().zip(&by_place) {
+    let names = ["the known beat, 0 to 3 ms", "the found beat, 0 to 3 ms", "the known beat, 6 to 10 ms"];
+    for (name, places) in names.iter().chain(&["the found beat, 6 to 10 ms"]).zip(&by_place) {
         let all: usize = places.values().sum();
-        println!("\nThe low sound rises most this many columns after {name} ({all} hits):");
+        println!("\nThe low sound rises most this many columns after {name} to full volume ({all} kicks):");
         for (columns, count) in places {
             println!("  {columns:+}: {:.1}%", 100.0 * *count as f64 / all as f64);
         }

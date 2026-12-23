@@ -112,6 +112,7 @@ fn main() {
         let _ = std::fs::remove_file(&file);
         (Master::open(&file, device).unwrap(), file)
     };
+    let mut before = None;
     for &threads in &threads {
         let analysers = [beats(), key(), wave()].map(|analyser| Timed(analyser, AtomicU64::new(0)));
         let all: Vec<&dyn Analyser> = analysers.iter().map(|analyser| analyser as &dyn Analyser).collect();
@@ -136,6 +137,10 @@ fn main() {
             bytes / count / 1000.0,
             each.join(", ")
         );
+        // The order in which the songs finish changes no answer.
+        let songs = master.library().unwrap().songs;
+        assert!(before.is_none_or(|before| before == songs), "another number of threads gave other answers");
+        before = Some(songs);
     }
 
     // Saving alone: short files, so that decoding costs next to nothing.

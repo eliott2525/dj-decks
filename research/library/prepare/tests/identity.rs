@@ -142,15 +142,18 @@ fn new_tags_and_pictures_change_nothing() {
         assert_eq!(same(&folder, old, "d.mp3", &all).title, "Best title");
         assert_eq!(same(&folder, old, "No tags at all.mp3", &mp3).title, "No tags at all");
     }
+    let aac = read("aac_adts.aac");
+    assert_eq!(same(&folder, "aac_adts.aac", "a.aac", &[id3("New title"), aac.clone()].concat()).title, "New title");
+    assert_eq!(same(&folder, "aac_adts.aac", "b.aac", &[aac, ape(), id3v1()].concat()).title, "From APE");
     let flac = same(&folder, "flac_s16.flac", "a.flac", &retagged_flac(&read("flac_s16.flac")));
     assert_eq!(flac.title, "New title");
-    let wave = with_chunk(&read("wav_s16.wav"), b"id3 ", &id3("New title"), little);
-    same(&folder, "wav_s16.wav", "a.wav", &wave);
-    let info = b"INFOINAM\x0a\0\0\0New title\0";
-    assert_eq!(
-        same(&folder, "wav_s16.wav", "b.wav", &with_chunk(&read("wav_s16.wav"), b"LIST", info, little)).title,
-        "b"
-    );
+    let wave = read("wav_s16.wav");
+    let tagged = with_chunk(&wave, b"id3 ", &id3("New title"), little);
+    let new = same(&folder, "wav_s16.wav", "a.wav", &tagged);
+    assert_eq!((new.title.as_str(), new.artist.as_str()), ("New title", "Someone"));
+    let info = with_chunk(&wave, b"LIST", b"INFOINAM\x0a\0\0\0New title\0IART\x03\0\0\0Me\0\0", little);
+    let new = same(&folder, "wav_s16.wav", "b.wav", &info);
+    assert_eq!((new.title.as_str(), new.artist.as_str()), ("New title", "Me"));
     let aiff = with_chunk(&read("aiff_s16.aiff"), b"ID3 ", &id3("New title"), big);
     assert_eq!(same(&folder, "aiff_s16.aiff", "a.aiff", &aiff).title, "New title");
     for old in ["aac_m4a.m4a", "alac_s16.m4a"] {

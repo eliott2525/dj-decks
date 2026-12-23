@@ -14,7 +14,7 @@ mod wave_file;
 
 use library_types::AudioId;
 use std::fs::File;
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use symphonia::core::codecs::CodecParameters;
@@ -25,7 +25,9 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::FORMAT_ID_ISOMP4;
 use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
-use symphonia::core::meta::{MetadataOptions, StandardTag};
+use symphonia::core::meta::well_known::METADATA_ID_ID3V1;
+use symphonia::core::meta::{Metadata, MetadataOptions, MetadataReader, MetadataRevision, StandardTag};
+use symphonia::default::meta::Id3v2Reader;
 
 /// Who a file is, and what its tags say.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,7 +70,6 @@ fn read(path: &Path) -> Result<Identity, String> {
     // An MP3 has no end of its own. The reader would look for sound in the tags after it, and find some in a picture.
     let end = if framed { length } else { before_tags(&mut file, length).map_err(cant)? };
 
-    let mut whole = open(wave_file::PatchedWav::wrap_if_zero_sized(file))?;
     let mut identity = Identity {
         id: AudioId([0; 16]),
         title: String::new(),
@@ -77,9 +78,13 @@ fn read(path: &Path) -> Result<Identity, String> {
         genre: String::new(),
         seconds: 0.0,
     };
+    if head.starts_with(b"RIFF") {
+        let _ = read_wave_tags(&mut file, length, &mut identity);
+    }
+    let mut whole = open(wave_file::PatchedWav::wrap_if_zero_sized(file))?;
     let itunes =
         if whole.format_info().format == FORMAT_ID_ISOMP4 { mp4::parse_itunsmpb(whole.metadata()) } else { None };
-    read_tags(whole.as_mut(), &mut identity);
+    read_tags(whole.metadata(), &mut identity);
     if identity.title.is_empty() {
         identity.title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     }
@@ -184,26 +189,82 @@ fn packing(codec: AudioCodecId) -> Option<&'static str> {
     })
 }
 
-/// A file can have several kinds of tags. The ones at the end come first and are the older kind, so later ones win.
-fn read_tags(format: &mut dyn FormatReader, to: &mut Identity) {
-    let mut all = format.metadata();
+/// A file can have several kinds of tags. Later ones win, except the oldest kind, which has only 30 letters.
+fn read_tags(mut all: Metadata, to: &mut Identity) {
     loop {
-        for tag in all.current().iter().flat_map(|revision| &revision.media.tags).rev() {
-            let (place, text) = match &tag.std {
-                Some(StandardTag::TrackTitle(text)) => (&mut to.title, text),
-                Some(StandardTag::Artist(text)) => (&mut to.artist, text),
-                Some(StandardTag::Album(text)) => (&mut to.album, text),
-                Some(StandardTag::Genre(text)) => (&mut to.genre, text),
-                _ => continue,
-            };
-            let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-            if !text.is_empty() {
-                *place = text.into();
-            }
-        }
+        all.current().into_iter().for_each(|revision| take_tags(revision, to));
         if all.pop().is_none() {
             return;
         }
+    }
+}
+
+fn take_tags(from: &MetadataRevision, to: &mut Identity) {
+    // The first one of each kind wins, so it comes last here.
+    for tag in from.media.tags.iter().rev() {
+        let (place, text) = match &tag.std {
+            Some(StandardTag::TrackTitle(text)) => (&mut to.title, text),
+            Some(StandardTag::Artist(text)) => (&mut to.artist, text),
+            Some(StandardTag::Album(text)) => (&mut to.album, text),
+            Some(StandardTag::Genre(text)) => (&mut to.genre, text),
+            _ => continue,
+        };
+        let text = plain(text);
+        if !text.is_empty() && (place.is_empty() || from.info.metadata != METADATA_ID_ID3V1) {
+            *place = text.into();
+        }
+    }
+}
+
+fn plain(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || c == '\0')
+}
+
+/// The tags of a WAV. Symphonia 0.6.1 reads the list `INFO` and forgets it, and doesn't look behind the sound, where
+/// most programs put their ID3 tags. Damage in the tags is no reason to refuse the music.
+fn read_wave_tags(file: &mut File, length: u64, to: &mut Identity) -> io::Result<()> {
+    let mut place = 12;
+    while place + 8 <= length {
+        let mut head = [0; 8];
+        file.seek(SeekFrom::Start(place))?;
+        file.read_exact(&mut head)?;
+        let size = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
+        let tags = matches!(&head[..4], b"LIST" | b"id3 " | b"ID3 ");
+        if tags && size < LARGEST_TAGS && place + 8 + size <= length {
+            let mut inside = vec![0; size as usize];
+            file.read_exact(&mut inside)?;
+            if let Some(list) = inside.strip_prefix(b"INFO") {
+                read_info(list, to);
+            } else if &head[..4] != b"LIST" {
+                let stream = MediaSourceStream::new(Box::new(Cursor::new(inside)), Default::default());
+                let read = Id3v2Reader::try_new(stream, MetadataOptions::default()).and_then(|mut r| r.read_all());
+                read.iter().for_each(|tags| take_tags(&tags.revision, to));
+            }
+        }
+        place += 8 + size + size % 2;
+    }
+    Ok(())
+}
+
+/// Tags in a WAV are never larger than this, with all pictures.
+const LARGEST_TAGS: u64 = 1 << 26;
+
+fn read_info(mut list: &[u8], to: &mut Identity) {
+    while let Some((head, rest)) = list.split_first_chunk::<8>() {
+        let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let Some(text) = rest.get(..size) else { return };
+        let place = match &head[..4] {
+            b"INAM" => Some(&mut to.title),
+            b"IART" => Some(&mut to.artist),
+            b"IPRD" => Some(&mut to.album),
+            b"IGNR" => Some(&mut to.genre),
+            _ => None,
+        };
+        let text = String::from_utf8_lossy(text);
+        if let Some(place) = place.filter(|place| place.is_empty()) {
+            *place = plain(&text).into();
+        }
+        list = rest.get(size + size % 2..).unwrap_or_default();
     }
 }
 
