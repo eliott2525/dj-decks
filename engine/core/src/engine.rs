@@ -456,6 +456,12 @@ impl Engine {
         self.edge.go_on(frames as u64);
     }
 
+    /// What was heard in the next `frames` output frames of a deck that plays on `head`.
+    fn record_heard(&mut self, head: &Playhead, file_rate: u32, frames: usize) {
+        let (start_frames, rate) = (self.start_frames, self.rate);
+        self.history.set_run(self.frame, frames, |n, slots| head.heard_from(n, start_frames, file_rate, rate, slots));
+    }
+
     /// Current playback speed at `self.frame` (`0.0` when standing still).
     fn current_speed(&self) -> f64 {
         if let Some(speed) = self.hand_speed() {
@@ -2077,10 +2083,7 @@ impl Engine {
                                 dst.fill(SILENCE);
                                 self.add_falls(dst);
                             }
-                            for i in 0..run_len {
-                                let f = self.frame.saturating_add(i as u64);
-                                self.history.set(f, head.heard_at(f, self.start_frames, file_rate, self.rate));
-                            }
+                            self.record_heard(&head, file_rate, run_len);
                             self.record_ghost_on(&head, file_rate, run_len);
                             self.missing = self.missing.saturating_add(run_len as u64);
                             self.go_on(run_len);
@@ -2240,10 +2243,7 @@ impl Engine {
                             }
 
                             // Record heard position and lap history for each rendered frame.
-                            for i in 0..run_len {
-                                let f = self.frame.saturating_add(i as u64);
-                                self.history.set(f, head.heard_at(f, self.start_frames, file_rate, self.rate));
-                            }
+                            self.record_heard(&head, file_rate, run_len);
                             self.record_ghost_on(&head, file_rate, run_len);
 
                             self.go_on(run_len);
