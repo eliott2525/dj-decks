@@ -52,7 +52,7 @@ const CLEAR: f64 = 0.5;
 
 /// How much the listener counts against our own score, as a power.
 const TRUST: i32 = 3;
-/// With a listener, its agreement decides whether the grid is the right one. From here on, there is no doubt.
+/// When the listener agrees less than this with the best grid, that is a doubt too.
 const AGREED: f64 = 0.85;
 /// When the listener agrees that much, softer drums are enough, also when some parts miss the grid. People who play
 /// without a click stay below 4.5 here, but there the listener agrees 0.75 at most.
@@ -87,8 +87,9 @@ pub fn find_with(track: &Track, heard: Option<&Heard>) -> Option<Found> {
         return None;
     }
     let other = fits.iter().find(|f| f.differs(best)).map_or(0.0, |f| f.score);
-    let right = agreed.map_or((1.0 - other / best.score) / CLEAR, |a| a / AGREED);
-    let doubts = [sharp / VERY_SHARP, right, 1.0 - weak as f64 / (WEAK_PARTS + 1) as f64];
+    let clear = (1.0 - other / best.score) / CLEAR;
+    let doubts =
+        [sharp / VERY_SHARP, clear, agreed.map_or(1.0, |a| a / AGREED), 1.0 - weak as f64 / (WEAK_PARTS + 1) as f64];
     let line = best.rounded(best.line.to_start(&drums, &best.on), sound.rate);
     let (bar, beat) = heard.map_or((Bar::Unknown, 0), |h| h.bar(Grid::of(line, sound.rate)));
     // The first clear drum, or the first bar from there on.
