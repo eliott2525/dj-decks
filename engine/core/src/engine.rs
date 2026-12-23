@@ -404,19 +404,23 @@ impl Engine {
         if let Some(pos) = self.hand_position() {
             return pos;
         }
+        let limit = self.known_len.unwrap_or(MAX_FRAMES) as f64;
+        self.place_without_hand().clamp(0.0, limit)
+    }
+
+    /// The place of the deck itself, not cut to the track (rule 63).
+    fn place_without_hand(&self) -> f64 {
         let Some(loaded) = &self.track else {
             return 0.0;
         };
         let file_rate = loaded.track.rate();
-        let pos = match self.playback {
+        match self.playback {
             Playback::None => self.position,
             Playback::StartWaiting { start_pos } => start_pos,
             Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
                 head.place_at(self.frame, self.start_frames, file_rate, self.rate)
             }
-        };
-        let limit = self.known_len.unwrap_or(MAX_FRAMES) as f64;
-        pos.clamp(0.0, limit)
+        }
     }
 
     /// Where the deck reads, also under a hand. `None` while it stands still or waits.
@@ -2160,6 +2164,10 @@ impl Deck for Engine {
             hand: self.is_hand_active(),
             missing: self.missing,
         }
+    }
+
+    fn real_position(&self) -> f64 {
+        self.real_hand_position().unwrap_or_else(|| self.place_without_hand())
     }
 
     fn take_back(&mut self) -> Option<Loaded> {

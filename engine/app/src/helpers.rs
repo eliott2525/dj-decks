@@ -555,15 +555,22 @@ impl WheelDrag {
 
     /// The speed of the hand when the button came up at `when`.
     ///
-    /// It counts up to the last report and not up to `when`. The finger left somewhere between the two, and that time is
-    /// different at each push. Counted as standing still, it would make the same push up to 40% weaker.
+    /// The time without a report before `when` doesn't count as standing still: that would make the same push weaker or
+    /// harder by chance. But a finger that was slowing down has gone on with it, so it counts with what it has left. It
+    /// never counts as faster than in the last 20 ms, and not at all if it would have turned round by then.
     fn push_at(&self, when: Nanos) -> Option<DragPush> {
         let &(last_report, gone) = self.trail.back()?;
-        let speed = if when.saturating_sub(last_report) > STILL_NS {
-            0.0
-        } else {
-            (gone - self.gone_at(last_report.saturating_sub(PUSH_NS))) / (PUSH_NS as f64 / 1e9)
-        };
+        let rest = when.saturating_sub(last_report);
+        let half = PUSH_NS / 2;
+        let middle = self.gone_at(last_report.saturating_sub(half));
+        let first = self.gone_at(last_report.saturating_sub(PUSH_NS));
+        // The two halves of that time.
+        let last = (gone - middle) / (half as f64 / 1e9);
+        let before = (middle - first) / (half as f64 / 1e9);
+        // `last` is the speed in the middle of its half. From there, the finger goes on slowing down until it leaves.
+        let left = last + (last - before) * (0.5 + rest as f64 / half as f64);
+        let turned = left * last <= 0.0;
+        let speed = if rest > STILL_NS || turned { 0.0 } else { left.clamp(-last.abs(), last.abs()) };
         Some(DragPush { speed, last_report })
     }
 
