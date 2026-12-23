@@ -36,7 +36,8 @@ async function measure({ page, ids, lines }) {
 async function use({ name, o, page, errors, lines, check, ids }) {
   await page.waitForTimeout(500)
   await page.screenshot({ path: join(out, `page-${name}.png`) })
-  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scroll')
+  // Compared with the real screen: a phone browser makes innerWidth bigger when the page is too wide.
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth); check(wide <= o.viewport.width, `no sideways scroll: ${wide} px on a screen of ${o.viewport.width} px`)
   const where = (key) => page.evaluate((k) => { const s = window.stage, o = s.controls.get(k), v = o.getWorldPosition(s.camera.position.clone()).project(s.camera), r = s.canvas.getBoundingClientRect(); return [r.left + ((v.x + 1) / 2) * r.width, r.top + ((1 - v.y) / 2) * r.height] }, key)
   for (const id of ids) {
     await page.click(`[data-design=${id}]`); await page.click('[data-view=player]'); await page.waitForTimeout(1100)
@@ -63,7 +64,7 @@ async function use({ name, o, page, errors, lines, check, ids }) {
   await page.click('[data-tool=club]'); await page.click('[data-view=setup]'); await page.waitForTimeout(1200); await page.screenshot({ path: join(out, `page-${name}-club.png`) })
   await page.evaluate(async () => { for (const i of document.images) i.loading = 'eager'; await Promise.all([...document.images].map((i) => i.decode().catch(() => {}))) })
   check(await page.evaluate(() => [...document.images].every((i) => i.naturalWidth > 0)), `${await page.evaluate(() => document.images.length)} still pictures load`)
-  await page.screenshot({ path: join(out, `page-${name}-full.png`), fullPage: true })
+  await page.screenshot({ path: join(out, `page-${name}-full.png`), fullPage: true, scale: 'css' })
   check(!errors.length, `no errors ${errors.join(' | ')}`)
 }
 try {

@@ -44,7 +44,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .zoom button:active { background: color-mix(in srgb, currentColor 18%, transparent); }
 
 /* The text */
-main { padding: clamp(40px, 7vw, 104px) var(--pad); display: grid; gap: clamp(64px, 9vw, 136px); max-width: 1560px; margin: 0 auto; }
+main { padding: clamp(40px, 7vw, 104px) var(--pad); display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(64px, 9vw, 136px); max-width: 1560px; margin: 0 auto; }
 .direction header { display: grid; grid-template-columns: 1fr auto; gap: 4px 24px; align-items: end; margin-bottom: clamp(20px, 2.4vw, 32px); }
 .direction .line { grid-row: 2; font-size: clamp(18px, 1.7vw, 22px); color: var(--soft); }
 .show { grid-row: 1 / 3; grid-column: 2; min-height: 44px; padding: 0 20px; border-radius: 10px; background: var(--ink); color: var(--on-ink); font-weight: 600; font-size: 16px; white-space: nowrap; }
