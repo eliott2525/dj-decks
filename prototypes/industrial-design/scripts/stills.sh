@@ -21,6 +21,6 @@ for i in $(seq 30); do run=$(gh run list --branch "$branch" --json databaseId --
 echo "Run $run"
 gh run watch "$run" --interval 20 --exit-status > /dev/null || echo "Some stills failed: gh run view $run --log-failed"
 out=$folder/renders/png; mkdir -p "$out"
-for f in $(gh api "repos/{owner}/{repo}/actions/runs/$run/artifacts" --paginate --jq '.artifacts[].name'); do gh run download "$run" -n "$f" -D "$out/$f"; done
+for f in $(gh api "repos/{owner}/{repo}/actions/runs/$run/artifacts" --paginate --jq '.artifacts[].name'); do rm -rf "${out:?}/$f"; gh run download "$run" -n "$f" -D "$out/$f"; done # an older picture would stop the download
 gh run view "$run" --json jobs --jq '.jobs[] | "\(.name) \(.conclusion) \(((.completedAt|fromdate) - (.startedAt|fromdate))) s"'
 cd $folder && bun scripts/webp.js
