@@ -8,6 +8,8 @@ const RATE: u32 = 48_000;
 /// An event takes effect in the output frame that is this much later than its own: one block of 1000 frames, and 1 ms.
 /// With smaller blocks the rig makes each event later by the difference, so it always falls on the same frame.
 const DELAY: u64 = 1_000 + 48;
+/// How far the ear is behind an event, in output frames.
+const EAR: u64 = 1_000;
 /// How much later the hand is heard, on top of that: `gap` and half of `smooth` of a trackpad.
 const HAND_LATE: u64 = 1_152;
 /// Where the track is when the hand comes, in seconds. The touch itself takes 5 ms of music.
@@ -34,15 +36,19 @@ fn frames(secs: f64) -> u64 {
 }
 
 fn track(len_secs: usize) -> Loaded {
-    let frames: Vec<Frame> = (0..len_secs * RATE as usize)
+    track_at(RATE, len_secs)
+}
+
+fn track_at(rate: u32, len_secs: usize) -> Loaded {
+    let frames: Vec<Frame> = (0..len_secs * rate as usize)
         .map(|i| {
-            let x = i as f64 * 220.0 * std::f64::consts::TAU / f64::from(RATE);
+            let x = i as f64 * 220.0 * std::f64::consts::TAU / f64::from(rate);
             [0.5 * x.sin() as f32, 0.4 * (x * 1.5).cos() as f32]
         })
         .collect();
     Loaded {
-        track: Track::from_frames(RATE, &frames),
-        beats: Arc::new(Beats::steady(120.0, 0.0, RATE, frames.len() as u64)),
+        track: Track::from_frames(rate, &frames),
+        beats: Arc::new(Beats::steady(120.0, 0.0, rate, frames.len() as u64)),
     }
 }
 
@@ -379,20 +385,34 @@ fn cue_ends_the_turning_first() {
     assert_eq!((after.state, after.hand, after.position), (State::Paused, false, after.cue as f64));
     assert_eq!(rig.status().position, after.position);
 
-    // Paused: the hand has let go one frame before, so the cue point comes where the track is, as in rule 17.
-    let rig = same_in_all_blocks("cue, paused", false, LETS_GO + 48_000, || {
-        push(
-            5.0,
-            Weight::Middle,
-            vec![(MIDDLE, Event::Press(Press::CueDown)), (MIDDLE + 960, Event::Press(Press::CueUp))],
-        )
-    });
+    // Together with a Play before it, the deck plays when Cue comes, also when both are late.
+    let mut rig = Rig::new(256, false);
+    rig.run(push(5.0, Weight::Heavy, vec![]), MIDDLE + 4_800);
+    let cue = rig.status().cue as f64;
+    rig.run(vec![(MIDDLE, Event::Press(Press::Play)), (MIDDLE, Event::Press(Press::CueDown))], MIDDLE + 24_000);
     let end = rig.status();
-    assert_eq!((end.state, end.hand, end.position), (State::Paused, false, end.cue as f64));
-    let turned = secs(MIDDLE + DELAY - TURNS);
-    let place = still_place(&rig) + hand_way(5.0) + way(5.0, 0.0, 5.0, turned);
-    let off = end.position / f64::from(RATE) - place;
-    assert!(off.abs() < 0.001, "{off} s off");
+    assert_eq!((end.state, end.hand, end.position, end.cue as f64), (State::Paused, false, cue, cue));
+}
+
+#[test]
+fn cue_on_a_paused_deck_takes_the_place_that_was_heard() {
+    let cue = |at| vec![(at, Event::Press(Press::CueDown)), (at + 960, Event::Press(Press::CueUp))];
+    for (weight, slowing) in WEIGHTS {
+        for speed in [5.0, -5.0] {
+            // In the middle of the turn, whatever its length.
+            let at = LETS_GO + frames(2.5 / slowing);
+            let rig = same_in_all_blocks("cue, paused", false, at + 48_000, || push(speed, weight, cue(at)));
+            let end = rig.status();
+            assert!(rig.at(at + DELAY - 200).hand);
+            assert_eq!((end.state, end.hand), (State::Paused, false));
+            let heard = still_place(&rig) + hand_way(speed) + way(speed, 0.0, slowing, secs(at - EAR - TURNS));
+            let off = end.cue as f64 / f64::from(RATE) - heard;
+            assert!(off.abs() < 0.0001, "{weight:?} {speed}: {off} s off");
+            // The turn is over, and the track stays about where the disc was at that moment.
+            let further = (end.position - end.cue as f64) / f64::from(RATE) / speed;
+            assert!((0.01..0.06).contains(&further), "{weight:?} {speed}: {further}");
+        }
+    }
 }
 
 #[test]
@@ -587,7 +607,6 @@ fn no_disc_turns_for_ever() {
                     let loaded = if len == 0 { track(1) } else { track(len) };
                     let mut rig = Rig::with(loaded, start, 512, plays && len > 0);
                     rig.run(push(speed, Weight::Heavy, vec![]), LETS_GO + 48_000 * 6);
-                    assert!(rig.at(LETS_GO + DELAY + 9_600).hand, "{name}");
                     assert!(!rig.status().hand, "{name}: still turns");
                     assert!((0.0..=45.0).contains(&(rig.status().position / f64::from(RATE))), "{name}");
                     if name.starts_with("end") {
@@ -612,4 +631,253 @@ fn no_disc_turns_for_ever() {
     }
     let status = remote.report(ns(80 * 256)).status;
     assert!(!status.hand && status.position == 0.0, "{status:?}");
+}
+
+/// A push on a deck that stands or plays `from` seconds after the start, and where the edge comes.
+struct Over {
+    rig: Rig,
+    /// The frame of the event at which the disc is at the edge.
+    edge: u64,
+}
+
+const START_EDGE: f64 = 0.0;
+const END_EDGE: f64 = 45.0;
+
+/// How long the disc of `push` needs from its beginning until `to_edge` seconds of music further.
+fn time_to(speed: f64, to: f64, slowing: f64, to_edge: f64) -> f64 {
+    (0..100_000)
+        .map(|i| f64::from(i) * 1e-4)
+        .find(|&time| way(speed, to, slowing, time) * speed.signum() >= to_edge * speed.signum())
+        .unwrap()
+}
+
+/// Pushes the track over the edge, in blocks of 64, 256 and 1000 frames, and gives back the first of them.
+fn over(
+    edge: f64,
+    from: f64,
+    plays: bool,
+    speed: f64,
+    weight: (Weight, f64),
+    more: &dyn Fn(u64) -> Vec<(u64, Event)>,
+) -> Over {
+    let to = if plays { 1.0 } else { 0.0 };
+    let mut rigs = [64, 256, 1000].map(|block| {
+        let mut rig = Rig::with(track(END_EDGE as usize), from, block, plays);
+        // Where the hand holds it, so that one knows when the edge comes.
+        rig.run(vec![(TOUCH, Event::Hand(2, 0.0, true))], MOVES);
+        let place = rig.status().position / f64::from(RATE);
+        let at = LETS_GO - LIFTS + frames(time_to(speed, to, weight.1, edge - place - hand_way(speed)));
+        let mut events = push(speed, weight.0, more(at));
+        events.remove(0);
+        rig.run(events, at + 48_000);
+        Over { rig, edge: at }
+    });
+    let [first, others @ ..] = &mut rigs;
+    for other in others {
+        assert_eq!(first.edge, other.edge);
+        assert!(first.rig.sound == other.rig.sound, "blocks of {} sound different", other.rig.block);
+    }
+    let [first, ..] = rigs;
+    first
+}
+
+/// The real place of the deck, from its speed, because its position is cut at the edges. Gives back the lowest and the
+/// highest one after `from`, in seconds.
+fn real_places(rig: &Rig, from: u64, until: u64) -> (f64, f64) {
+    let first = rig.trace.iter().position(|s| s.frame >= from).unwrap();
+    let mut place = rig.trace[first].position / f64::from(RATE);
+    let (mut low, mut high) = (place, place);
+    for two in rig.trace[first..].windows(2).take_while(|two| two[1].frame <= until) {
+        place += (two[0].speed + two[1].speed) / 2.0 * secs(two[1].frame - two[0].frame);
+        (low, high) = (low.min(place), high.max(place));
+    }
+    (low, high)
+}
+
+#[test]
+fn back_over_the_start_the_track_begins_at_once() {
+    std::thread::scope(|scope| {
+        for weight in WEIGHTS {
+            for (plays, speed) in [(true, -10.0), (false, -10.0), (true, -4.0), (false, -4.0)] {
+                scope.spawn(move || {
+                    let Over { rig, edge } = over(START_EDGE, 0.9, plays, speed, weight, &|_| vec![]);
+                    // The disc is heard at the edge here.
+                    let heard = edge + DELAY + HAND_LATE;
+                    assert!(rig.at(heard - 480).hand);
+                    let end = rig.status();
+                    assert!(!rig.at(heard + 1_920).hand && !end.hand);
+                    let (low, _) = real_places(&rig, TURNS, heard + 4_800);
+                    assert!(low > -0.001, "{weight:?} {plays} {speed}: {low} s before the start");
+                    if plays {
+                        let off = end.position / f64::from(RATE) - secs(end.frame - heard);
+                        assert_eq!((end.state, end.speed), (State::Playing, 1.0));
+                        assert!((-0.001..0.004).contains(&off), "{weight:?} {speed}: {off} s off");
+                    } else {
+                        assert_eq!((end.state, end.position), (State::Paused, 0.0));
+                    }
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn forward_over_the_end_the_deck_stands_at_the_end() {
+    std::thread::scope(|scope| {
+        for weight in WEIGHTS {
+            for (plays, speed) in [(true, 10.0), (false, 10.0), (true, 4.0), (false, 4.0)] {
+                scope.spawn(move || {
+                    let Over { rig, edge } = over(END_EDGE, 44.0, plays, speed, weight, &|_| vec![]);
+                    let heard = edge + DELAY + HAND_LATE;
+                    assert!(rig.at(heard - 480).hand);
+                    let end = rig.status();
+                    assert!(!rig.at(heard + 1_920).hand);
+                    assert_eq!((end.state, end.hand, end.position), (State::Paused, false, END_EDGE * f64::from(RATE)));
+                    // A deck that plays goes on by itself from the release on, until the path is at rest (rule 63).
+                    let (_, high) = real_places(&rig, TURNS, heard + 4_800);
+                    let most = END_EDGE + if plays { 0.03 } else { 0.001 };
+                    assert!(high < most, "{weight:?} {plays} {speed}: until {high}");
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn a_touch_right_at_the_edge_catches_the_disc_there() {
+    std::thread::scope(|scope| {
+        for (edge, speed) in [(START_EDGE, -10.0), (END_EDGE, 10.0)] {
+            for plays in [true, false] {
+                for after in [-300, -1, 0, 1, 100, 815, 816, 817] {
+                    scope.spawn(move || {
+                        // It pulls the track back by half a second, holds it, and lets go.
+                        let pull = -0.5 * speed.signum();
+                        let touch = |edge: u64| {
+                            let at = edge.saturating_add_signed(after);
+                            vec![
+                                (at, Event::Hand(3, 0.0, true)),
+                                (at + 9_600, Event::Hand(3, pull, true)),
+                                (at + 30_000, Event::Hand(3, pull, true)),
+                            ]
+                        };
+                        let from = if edge == START_EDGE { 0.9 } else { 44.0 };
+                        let Over { rig, .. } = over(edge, from, plays, speed, WEIGHTS[1], &touch);
+                        let end = rig.status();
+                        assert!(end.hand && end.speed == 0.0);
+                        // Before the edge, the disc still had some way to go. After the release, a deck plays a little.
+                        let off = end.position / f64::from(RATE) - edge - pull;
+                        let most = if after < 0 {
+                            0.08
+                        } else if after < 816 {
+                            0.001
+                        } else {
+                            0.012
+                        };
+                        assert!(off.abs() < most, "{edge} {plays} {after}: {off} s off");
+                    });
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_hand_can_still_hold_the_track_before_its_start() {
+    // From 0.2 s after the start to 0.8 s before it. There it is held for half a second.
+    let pull = |rig: &mut Rig| {
+        rig.run(vec![(TOUCH, Event::Hand(2, 0.0, true)), (TOUCH + 4_800, Event::Hand(2, 0.0, true))], TOUCH + 9_600);
+        let place = rig.status().position / f64::from(RATE);
+        let moves = (1..=40).map(|i| (TOUCH + 9_600 + i * 384, Event::Hand(2, -(place + 0.8) * i as f64 / 40.0, true)));
+        rig.run(moves.collect(), TOUCH + 52_000);
+        assert!(rig.status().hand && rig.status().position == 0.0);
+        -(place + 0.8)
+    };
+    let lets_go = TOUCH + 52_000;
+    let last = lets_go + 5 * 384;
+    let pushes = |gone: f64, speed: f64| {
+        let mut events: Vec<_> =
+            (0..=5).map(|i| (lets_go + i * 384, Event::Hand(2, gone + speed * secs(i * 384), true))).collect();
+        events.push((last + LIFTS, Event::Push(2, gone + speed * secs(5 * 384), speed, last, Weight::Middle)));
+        events
+    };
+    for plays in [true, false] {
+        // Further back: the push is over at once, and the deck is at the start.
+        let mut rig = Rig::with(track(45), 0.2, 256, plays);
+        let gone = pull(&mut rig);
+        rig.run(pushes(gone, -6.0), last + 24_000);
+        let end = rig.status();
+        assert!(!rig.at(last + LIFTS + DELAY + 2_400).hand);
+        let since = secs(end.frame - last - LIFTS - DELAY - HAND_LATE);
+        let want = if plays { since } else { 0.0 };
+        let off = end.position / f64::from(RATE) - want;
+        assert!(off.abs() < 0.004, "{plays}: {off} s off");
+
+        // Forwards: the disc brings the track back over its start, and goes on.
+        let mut rig = Rig::with(track(45), 0.2, 256, plays);
+        let gone = pull(&mut rig);
+        rig.run(pushes(gone, 6.0), last + 48_000);
+        let to = if plays { 1.0 } else { 0.0 };
+        let at = rig.at(last + DELAY + HAND_LATE + 40_000);
+        let place = -0.8 + 6.0 * secs(5 * 384) + way(6.0, to, 5.0, secs(at.frame - last - DELAY - HAND_LATE));
+        let off = at.position / f64::from(RATE) - place;
+        assert!(at.hand && off.abs() < 0.001, "{plays}: {off} s off");
+    }
+}
+
+#[test]
+fn while_the_end_is_not_known_only_the_start_counts() {
+    let sound = vec![[0.5, 0.5]; 10 * RATE as usize];
+    for (start, speed) in [(1.0, -10.0), (9.0, 10.0)] {
+        let (mut writer, loading) = Track::new(RATE, Some(sound.len() as u64));
+        writer.push(&sound).unwrap();
+        let mut rig = Rig::with(Loaded { track: loading, beats: Arc::new(Beats::default()) }, start, 256, false);
+        rig.run(push(speed, Weight::Middle, vec![]), LETS_GO + 120_000);
+        let hand = rig.at(LETS_GO + DELAY + 48_000).hand;
+        let end = rig.status().position / f64::from(RATE);
+        assert!(!rig.status().hand);
+        if speed < 0.0 {
+            assert!(!hand && end == 0.0, "{end}");
+        } else {
+            let place = still_place(&rig) + hand_way(speed) + way(speed, 0.0, 5.0, 2.0);
+            assert!(hand && (end - place).abs() < 0.001, "{end}, not {place}");
+        }
+    }
+}
+
+#[test]
+fn the_edge_is_right_after_any_drag_and_at_any_rate() {
+    // Reports at uneven times, some of them longer apart than `gap` and some at the same moment. A trackpad does this
+    // when the computer is busy. The disc must still know where the hand is in the track.
+    let mut state = 7_u64;
+    let mut random = |most: u64| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % most
+    };
+    for (round, rate) in [44_100, 48_000, 96_000, 44_100].into_iter().cycle().take(60).enumerate() {
+        let back = round % 2 == 0;
+        let start = if back { 2.0 } else { 18.0 };
+        let mut rig = Rig::with(track_at(rate, 20), start, 16 + 48 * (round % 5), false);
+        let (mut at, mut gone) = (TOUCH, 0.0);
+        let mut events = vec![(at, Event::Hand(2, 0.0, true))];
+        for _ in 0..40 {
+            let wait = [0, 48, 384, 700, 1_500][random(5) as usize];
+            at += wait;
+            gone += (random(2_001) as f64 - 1_000.0) * 0.000_02;
+            events.push((at, Event::Hand(2, gone, true)));
+        }
+        let speed = if back { -12.0 } else { 12.0 };
+        events.push((at + LIFTS, Event::Push(2, gone, speed, at, Weight::Heavy)));
+        rig.run(events, at + 72_000);
+        let end = rig.status();
+        let edge = if back { 0.0 } else { 20.0 };
+        assert_eq!((end.hand, end.position), (false, edge * f64::from(rate)), "round {round}");
+        let mut place = start;
+        let mut last = TOUCH;
+        for status in rig.trace.iter().filter(|s| s.frame > TOUCH) {
+            place += status.speed * secs(status.frame - last);
+            last = status.frame;
+        }
+        // The sum of the speeds in blocks isn't exact, but a turn of 12 that misses the edge would be far off.
+        assert!((place - edge).abs() < 0.03, "round {round}: {place}");
+    }
 }

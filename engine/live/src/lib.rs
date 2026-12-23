@@ -11,6 +11,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::todo)
 )]
 
+mod average;
 mod clock;
 mod delay;
 mod disc;
@@ -26,12 +27,14 @@ use crate::clock::ClockModel;
 use crate::delay::DelayTracker;
 use crate::holes::Holes;
 use crate::shared::{BlockEntry, HISTORY_RING_CAP, HistoryRing, LatestData, LatestSlot, WheelSlot};
-use crate::turning::{DiscDriver, Ends, Kind, Push};
-use deck_core::{Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, Loaded, Press, Stamped, State, Status, Wheel, frames_in};
+use crate::turning::{DiscDriver, Ends, Kind, Push, Size};
+use deck_core::{
+    Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, Loaded, Press, Stamped, State, Status, Track, Wheel, frames_in,
+};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 /// Capacity of the press queue from window to audio thread.
 const PRESS_QUEUE_CAP: usize = 256;
@@ -135,6 +138,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         late_rx,
         pending: VecDeque::new(),
         pending_hands: VecDeque::new(),
+        loaded: None,
         latest_slot: Arc::clone(&latest_slot),
         history_ring: Arc::clone(&history_ring),
         wheel_slot: Arc::clone(&wheel_slot),
@@ -240,6 +244,8 @@ pub struct Remote {
     late_rx: Consumer<LateEvent>,
     pending: VecDeque<TimedPress>,
     pending_hands: VecDeque<TimedHand>,
+    /// The last track that went to the deck, and its rate. It doesn't keep the track in memory.
+    loaded: Option<(Weak<Track>, u32)>,
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
     wheel_slot: Arc<WheelSlot>,
@@ -594,7 +600,7 @@ impl<D: Deck> Player<D> {
         let accepted = if self.disc.is_busy() || matches!(item.kind, Kind::Push(_)) {
             self.disc.wait(hand, item.kind)
         } else {
-            self.deck.hand(hand).is_ok()
+            self.disc.hand(&mut self.deck, hand)
         };
         if !accepted {
             self.held_hand = Some(HeldHand { item, stamped: Some((at, render_time)) });
@@ -710,6 +716,9 @@ impl Remote {
         self.free_returns();
         self.flush_presses();
         self.flush_hands();
+        if let Press::Load(loaded) = &press {
+            self.loaded = Some((Arc::downgrade(&loaded.track), loaded.track.rate()));
+        }
         let item = TimedPress { press, when };
         if self.pending.is_empty() {
             if let Err(PushError::Full(item)) = self.press_tx.push(item) {
@@ -734,12 +743,18 @@ impl Remote {
     ///
     /// `speed` is the speed of the hand, in normal speeds, below 0 backwards. `last_report` is the time of the last report
     /// of this touch: the finger left between that and `when`. The disc keeps this `weight` until it stops.
+    ///
+    /// The turning also ends at the start of the track, and at its end if the track was fully decoded at the push.
     pub fn push(&mut self, touch: u64, gone: f64, speed: f64, last_report: Nanos, weight: Weight, when: Nanos) {
         let since = when.saturating_sub(last_report) as f64 / 1e9;
         let kind = if weight == Weight::Off || speed.is_nan() {
             Kind::Hand
         } else {
-            Kind::Push(Push { speed, since, weight })
+            let size = self
+                .loaded
+                .as_ref()
+                .map(|(track, rate)| Size { rate: *rate, len: track.upgrade().and_then(|track| track.len()) });
+            Kind::Push(Push { speed, since, weight, size })
         };
         self.send_hand(TimedHand { touch, gone, on: false, when, kind });
     }

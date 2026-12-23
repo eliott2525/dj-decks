@@ -77,6 +77,19 @@ impl Disc {
         Disc { speed: self.speed_after(time), to, ..*self }
     }
 
+    /// When it has gone `way` for the first time. `None` if it never gets there.
+    pub(crate) fn time_to(&self, way: f64) -> Option<f64> {
+        let slows = self.time();
+        // `change / 2 × t² + speed × t = way`, solved without taking two numbers that are almost the same apart.
+        let root = (self.speed * self.speed + 2.0 * self.change() * way).sqrt();
+        let sum = self.speed + root.copysign(self.speed);
+        let slowing = [2.0 * way / sum, -sum / self.change()];
+        // Not a number fails here too.
+        let first = slowing.into_iter().filter(|t| (0.0..=slows).contains(t)).min_by(f64::total_cmp);
+        // After that, it goes at the speed of the deck.
+        first.or_else(|| Some(slows + (way - self.way_after(slows)) / self.to).filter(|t| t.is_finite() && *t >= slows))
+    }
+
     /// The change of speed in a second.
     fn change(&self) -> f64 {
         if self.speed > self.to { -self.slowing } else { self.slowing }
@@ -157,5 +170,30 @@ mod tests {
             assert!(faster.speed_after(faster.time() / 2.0) > 1.0);
             assert_eq!(faster.speed_after(faster.time()), 1.1);
         }
+    }
+
+    #[test]
+    fn it_knows_when_it_has_gone_a_way() {
+        for (weight, _) in WEIGHTS {
+            for (speed, to) in [(6.0, 1.0), (-5.0, 1.0), (5.0, 0.0), (-12.0, 0.0), (-3.0, 0.9), (12.0, 1.16)] {
+                let disc = Disc::push(weight, speed, to).unwrap();
+                for i in 1..200 {
+                    let time = f64::from(i) * 0.03;
+                    let way = disc.way_after(time);
+                    let first = disc.time_to(way).unwrap();
+                    assert!(first <= time + 1e-6, "{weight:?} {speed} to {to}: {first} after {time}");
+                    assert!((disc.way_after(first) - way).abs() < 1e-9);
+                }
+                // Backwards on a deck that stands still, it stops somewhere.
+                if to == 0.0 {
+                    assert_eq!(disc.time_to(speed * 100.0), None);
+                    assert_eq!(disc.time_to(-speed), None);
+                }
+            }
+        }
+        // A disc that turns round never gets further back than that.
+        let disc = Disc::push(Weight::Middle, -5.0, 1.0).unwrap();
+        assert!(disc.time_to(-2.49).unwrap() < 1.0);
+        assert!(disc.time_to(-2.51).is_none());
     }
 }
