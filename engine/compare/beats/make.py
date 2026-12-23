@@ -34,6 +34,8 @@ def main():
     if sys.argv[2:] == ["--sums"]:
         notes = Path(sys.argv[1]).expanduser() / "notes"
         lines = "".join((notes / f"{name}.sources.tsv").read_text() for name in MAKE)
+        # The set of first_beats.py has no notes, so its two lines stay.
+        lines += "".join(line for line in SOURCES.read_text().splitlines(True) if line.startswith("gtzan\t"))
         SOURCES.write_text("set\tfile\tsha256\tfrom\tcredit\n" + lines)
         return
     if len(sys.argv) < 2 or any(name not in MAKE for name in sys.argv[2:]):

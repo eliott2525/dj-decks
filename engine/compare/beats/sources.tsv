@@ -749,3 +749,5 @@ loops	98105.wav	9eaf0b134f42f60b21c9a072fbaecddc84c59609bd2ff8c1e7c4b541f347e8e8
 loops	99554.wav	7773db5393235771e79e798232a8493515e2bb7f25dcd66a33ac40215ec43e03	https://zenodo.org/api/records/3967852/files/FSL10K.zip/content#audio/wav/99554_48811.wav.wav	by mollpe, freesound.org/s/99554, CC0
 loops	annotations.zip	e062f1f8e298730df92a879c302ce2c4f718039a3979442abc8aaca1258ac38e	https://zenodo.org/api/records/3967852/files/annotations.zip/content	
 loops	metadata.json	c97b51b7e827c002d2535e572f4bf6b6289d6edce390ea5a673c02045e213bce	https://zenodo.org/api/records/3967852/files/FSL10K.zip/content#metadata.json	
+gtzan	beat_this_annotations.zip	391e21cba2420f5f81f5fcbafe75bed0520c8da1509c1a4cb7a36d984a7dc52e	https://zenodo.org/api/records/13922116/files/beat_this_annotations.zip/content	
+gtzan	gtzan.zip	07c5e941e2033e1831390d38cdd9d03fe4f23385ce3d9a08e969e4c8d8891add	https://zenodo.org/api/records/13922116/files/gtzan.zip/content	
