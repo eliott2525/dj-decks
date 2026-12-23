@@ -1,6 +1,6 @@
 //! Finds the beats of a track on a thread of its own, so that the window and the sound never wait for it.
 
-use crate::beats_file::{self, BAR, BeatsFile};
+use crate::beats_file::{BAR, BeatsFile, By};
 use bar_finder::Model;
 use beat_finder::{Bar, Found, Heard};
 use deck_core::Track;
@@ -24,6 +24,25 @@ pub fn model_file() -> PathBuf {
     program.with_file_name(MODEL)
 }
 
+/// What to do with the beats from the file of a track that was just loaded: whether to search, and the text to show.
+/// Beats that the deck found without the model are searched again, once the model is there.
+pub fn after_load(saved: Option<BeatsFile>, model_is_there: bool) -> (bool, String) {
+    match saved {
+        None => (true, "Finding the beats...".into()),
+        Some(beats) if beats.by == By::Deck && model_is_there => {
+            (true, "These beats are from last time. Listening for the first beat of the bar...".into())
+        }
+        Some(beats) if beats.by == By::Deck => {
+            (false, format!("{} {}", doubts(&beats), no_model()).trim_start().into())
+        }
+        Some(beats) => (false, doubts(&beats)),
+    }
+}
+
+fn no_model() -> String {
+    format!("To find the first beat of the bar, put {MODEL} next to the program.")
+}
+
 /// What the model said, or why there is no answer from it.
 pub type Listened = Result<Heard, String>;
 
@@ -43,7 +62,8 @@ pub struct Search {
     stop: Arc<AtomicBool>,
     /// What we expect in the text fields. When the owner changes them meanwhile, their text stays.
     fields: [String; 2],
-    early: Option<Found>,
+    /// The beats that the window shows until the last answer.
+    early: Option<BeatsFile>,
 }
 
 /// What the window does with an answer.
@@ -65,7 +85,7 @@ impl Search {
         let listener = if model.exists() {
             Ok(move |track: &Track, stop: &AtomicBool| listen(track, &model, stop))
         } else {
-            Err(format!("To find the first beat of the bar, put {MODEL} next to the program."))
+            Err(no_model())
         };
         Search::with(track, listener, bpm_text, first_text)
     }
@@ -110,33 +130,46 @@ impl Search {
         Search { answer, stop, fields: [bpm_text.into(), first_text.into()], early: None }
     }
 
+    /// The window already shows these beats, from the file of the track. They stay until the last answer.
+    pub fn instead_of(mut self, saved: Option<BeatsFile>) -> Search {
+        self.early = saved;
+        self
+    }
+
     /// The next answer. `None` while the search goes on. After [`Answer::Use`] and [`Answer::Keep`], it is over.
     pub fn poll(&mut self, bpm_text: &str, first_text: &str) -> Option<Answer> {
         let typed = self.fields != [bpm_text, first_text];
         let (found, problem) = match self.answer.try_recv() {
             Ok(Step::Early(found)) => {
-                if typed {
+                if typed || self.early.is_some() {
                     return None;
                 }
-                let beats = rounded(found);
+                let beats = rounded(found, By::Deck);
                 self.fields = fields(&beats);
-                self.early = Some(found);
+                self.early = Some(beats);
                 let text = format!("Found {:.2} BPM. Still listening for the first beat of the bar...", beats.bpm);
                 return Some(Answer::Early(beats, text));
             }
             Ok(Step::Last(found, problem)) => (found, problem),
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => (self.early, None),
+            Err(mpsc::TryRecvError::Disconnected) => (None, Some("The search stopped because of an error.".into())),
         };
+        // The file must say that the model has listened, or the next load would search again.
+        let by = if problem.is_none() { By::DeckAndModel } else { By::Deck };
         let Some(found) = found else {
-            return Some(Answer::Keep(format!("No steady tempo found. {BY_HAND}")));
+            let Some(old) = self.early.filter(|_| !typed) else {
+                return Some(Answer::Keep(format!("No steady tempo found. {BY_HAND}")));
+            };
+            let old = BeatsFile { doubt_beats: true, by, ..old };
+            let why = problem.unwrap_or_else(|| "No steady tempo found, so the lines stay where they were.".into());
+            return Some(Answer::Use(old, format!("{why} {}", doubts(&old))));
         };
-        let beats = rounded(found);
+        let beats = rounded(found, by);
         let text = format!("Found {:.2} BPM", beats.bpm);
         if typed {
             return Some(Answer::Keep(format!("{text}, but kept what you typed.")));
         }
-        let moved = self.early.is_some_and(|early| !same_lines(&early, &found));
+        let moved = self.early.is_some_and(|early| !same_lines(&early, &beats));
         let moved = if moved { "After listening to the whole track, the lines moved to a better place." } else { "" };
         let bar = problem.unwrap_or_else(|| about_bar(found.bar));
         let parts = [format!("{text}."), moved.into(), doubts(&beats), bar];
@@ -155,7 +188,7 @@ pub fn fields(beats: &BeatsFile) -> [String; 2] {
 }
 
 /// Whether two answers for one track put the lines in the same places, for the eye.
-fn same_lines(a: &Found, b: &Found) -> bool {
+fn same_lines(a: &BeatsFile, b: &BeatsFile) -> bool {
     let gap = 60.0 / a.bpm;
     let off = (a.first - b.first).rem_euclid(gap);
     (a.bpm / b.bpm - 1.0).abs() < 1e-4 && off.min(gap - off) < 0.005
@@ -194,7 +227,7 @@ impl Drop for Search {
 }
 
 /// Short enough to read in the text fields. After 7 minutes, the last beat has moved by less than 0.3 ms.
-fn rounded(found: Found) -> BeatsFile {
+fn rounded(found: Found, by: By) -> BeatsFile {
     let round = |x: f64| (x * 10_000.0).round() / 10_000.0;
     BeatsFile {
         bpm: round(found.bpm),
@@ -202,12 +235,8 @@ fn rounded(found: Found) -> BeatsFile {
         bar: matches!(found.bar, Bar::Sure | Bar::Unsure),
         doubt_beats: found.sure < SURE,
         doubt_bar: found.bar == Bar::Unsure,
+        by,
     }
-}
-
-/// The beats file of a found grid. The first line tells it from beats that the owner typed.
-pub fn write_found(beats: &BeatsFile) -> String {
-    format!("# Found by the deck.\n{}", beats_file::write(beats))
 }
 
 fn shifted(beats: BeatsFile, seconds: f64) -> BeatsFile {
@@ -220,18 +249,18 @@ fn shifted(beats: BeatsFile, seconds: f64) -> BeatsFile {
 /// The same grid, a little later or earlier. The first beat is never before the start of the track. Whoever moves the
 /// lines has looked at them, so there is no doubt about them any more.
 pub fn moved(beats: BeatsFile, seconds: f64) -> BeatsFile {
-    BeatsFile { doubt_beats: false, ..shifted(beats, seconds) }
+    BeatsFile { doubt_beats: false, by: By::Owner, ..shifted(beats, seconds) }
 }
 
 /// The same grid, where the next beat is the first one of the bar. When nobody knew where the bars start, the first
 /// beat of the grid becomes the first one of a bar.
 pub fn next_bar_start(beats: BeatsFile) -> BeatsFile {
     let beats = if beats.bar { shifted(beats, 60.0 / beats.bpm) } else { beats };
-    BeatsFile { bar: true, doubt_bar: false, ..beats }
+    BeatsFile { bar: true, doubt_bar: false, by: By::Owner, ..beats }
 }
 
 /// The same first beat, with `times` as many beats. `None` when no deck could use that tempo.
 pub fn times_tempo(beats: BeatsFile, times: f64) -> Option<BeatsFile> {
     let bpm = beats.bpm * times;
-    (1.0..=1000.0).contains(&bpm).then_some(BeatsFile { bpm, doubt_beats: false, ..beats })
+    (1.0..=1000.0).contains(&bpm).then_some(BeatsFile { bpm, doubt_beats: false, by: By::Owner, ..beats })
 }

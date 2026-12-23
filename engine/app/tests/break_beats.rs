@@ -3,7 +3,8 @@
 #[path = "../../beat-finder/tests/made_up/mod.rs"]
 mod made_up;
 
-use deck_app::find_beats::{Answer, Search, write_found};
+use deck_app::beats_file;
+use deck_app::find_beats::{Answer, Search};
 use deck_app::make_engine;
 use deck_core::{Beats, Deck, Engine, Frame, Loaded, Press, Stamped, State, Status, Track};
 use made_up::{Recipe, make};
@@ -132,6 +133,6 @@ fn the_file_of_a_doubtful_grid_says_so() {
     };
     let Answer::Use(beats, text) = answer else { panic!("{answer:?}") };
     assert!(text.contains("Not sure"), "{text}");
-    let file = write_found(&beats);
+    let file = beats_file::write(&beats);
     assert!(file.to_lowercase().contains("not sure"), "the window says {text:?}, the file only {file:?}");
 }

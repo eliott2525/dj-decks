@@ -19,6 +19,8 @@
 
 **The lines come first.** The window shows the grid of the finder alone after about a second. The model goes on listening, and then the strong lines come. When the model chooses another grid, the window says so. Only this last answer is saved. If the owner corrects the beats in between, the correction stays.
 
+**A track that has a beats file** isn't searched again, with one exception: the deck found the beats, and the model has never listened to this track. Its file comes from an older version, or the file of the model was missing. Once the model is there, the window shows these beats at once, and searches again. The file says who the beats come from, so this happens only once. Beats of the owner are never replaced.
+
 ## How the model helps
 
 The model says 50 times a second how likely a beat is, and how likely the first beat of a bar is. Its times are only good to about 20 ms, so it never moves a grid.

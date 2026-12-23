@@ -10,6 +10,9 @@
 //!
 //! The last three lines are optional. `bar 4` says that `first` is the first beat of a bar, and that a bar has 4 beats.
 //! `not sure` says that the deck found this but has doubts, and that nobody has looked at it yet.
+//!
+//! A comment above them says when the beats come from the deck, and whether the AI model has listened to the track.
+//! Without it, they come from the owner.
 
 use std::fs::File;
 use std::io::{ErrorKind, Write};
@@ -20,6 +23,21 @@ pub const MAX_FIRST_SECONDS: f64 = 86_400.0;
 
 /// Beats in a bar.
 pub const BAR: f64 = 4.0;
+
+/// Who the beats come from. A search never replaces the ones of the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// Typed, corrected or accepted by hand.
+    Owner,
+    /// Found by the deck, but the AI model has never listened to this track.
+    Deck,
+    /// Found by the deck, and the AI model has listened to this track. It may not know the first beat of the bar.
+    DeckAndModel,
+}
+
+/// The comments that say so in the file. Older versions wrote the first one, up to the first point.
+const BY_DECK: &str = "Found by the deck. If you change something here, take this line out.";
+const BY_BOTH: &str = "Found by the deck and the AI model.";
 
 /// A steady tempo: how fast, and the time of the first beat.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,12 +53,13 @@ pub struct BeatsFile {
     pub doubt_beats: bool,
     /// The same for the first beat of the bar.
     pub doubt_bar: bool,
+    pub by: By,
 }
 
 impl BeatsFile {
-    /// Beats without bars, and without a doubt.
+    /// Beats of the owner, without bars, and without a doubt.
     pub const fn new(bpm: f64, first: f64) -> BeatsFile {
-        BeatsFile { bpm, first, bar: false, doubt_beats: false, doubt_bar: false }
+        BeatsFile { bpm, first, bar: false, doubt_beats: false, doubt_bar: false, by: By::Owner }
     }
 
     /// True when the beat at this time, in seconds, is the first one of a bar.
@@ -111,13 +130,16 @@ pub fn parse(text: &str) -> Result<BeatsFile, String> {
     let mut first: Option<f64> = None;
     let mut bar = false;
     let (mut doubt_beats, mut doubt_bar) = (false, false);
+    let mut by = By::Owner;
 
     for (idx, raw_line) in normalized.split('\n').enumerate() {
         let line_no = idx + 1;
-        let without_comment = match raw_line.split_once('#') {
-            Some((before, _)) => before,
-            None => raw_line,
-        };
+        let (without_comment, comment) = raw_line.split_once('#').unwrap_or((raw_line, ""));
+        if comment.trim() == BY_BOTH {
+            by = By::DeckAndModel;
+        } else if comment.trim().starts_with("Found by the deck.") {
+            by = By::Deck;
+        }
         let line = without_comment.trim();
         if line.is_empty() {
             continue;
@@ -192,7 +214,7 @@ pub fn parse(text: &str) -> Result<BeatsFile, String> {
     }
 
     match (bpm, first) {
-        (Some(bpm), Some(first)) => Ok(BeatsFile { bpm, first, bar, doubt_beats, doubt_bar }),
+        (Some(bpm), Some(first)) => Ok(BeatsFile { bpm, first, bar, doubt_beats, doubt_bar, by }),
         (None, None) => Err("missing 'bpm' and 'first' lines; write 'bpm 124.5' and 'first 0.35'".into()),
         (None, Some(_)) => Err("missing 'bpm' line; add a line like 'bpm 124.5'".into()),
         (Some(_), None) => Err("missing 'first' line; add a line like 'first 0.35'".into()),
@@ -206,7 +228,12 @@ pub fn write(beats: &BeatsFile) -> String {
     let bar = line(beats.bar, "bar 4\n");
     let doubt_beats = line(beats.doubt_beats, "not sure: beats\n");
     let doubt_bar = line(beats.doubt_bar, "not sure: bar\n");
-    format!("bpm {}\nfirst {first}\n{bar}{doubt_beats}{doubt_bar}", beats.bpm)
+    let by = match beats.by {
+        By::Owner => String::new(),
+        By::Deck => format!("# {BY_DECK}\n"),
+        By::DeckAndModel => format!("# {BY_BOTH}\n"),
+    };
+    format!("{by}bpm {}\nfirst {first}\n{bar}{doubt_beats}{doubt_bar}", beats.bpm)
 }
 
 fn split_key_value(line: &str, line_no: usize) -> Result<(&str, &str), String> {
@@ -267,6 +294,17 @@ mod tests {
         let by_hand = parse("NOT SURE\nbpm 120\nfirst 0").unwrap();
         assert!(by_hand.doubt_beats && !by_hand.doubt_bar);
         assert!(parse("bpm 120\nfirst 0\nnot sure: tempo").unwrap_err().contains("line 3"));
+    }
+
+    #[test]
+    fn the_file_says_who_the_beats_come_from() {
+        for by in [By::Owner, By::Deck, By::DeckAndModel] {
+            let beats = BeatsFile { by, ..BeatsFile::new(120.0, 0.5) };
+            assert_eq!(parse(&write(&beats)), Ok(beats));
+        }
+        // An older version wrote this, and only this for beats of the owner.
+        assert_eq!(parse("# Found by the deck.\r\nbpm 120\r\nfirst 0.5\r\n").unwrap().by, By::Deck);
+        assert_eq!(parse("bpm 120\nfirst 0.5\n").unwrap().by, By::Owner);
     }
 
     #[test]

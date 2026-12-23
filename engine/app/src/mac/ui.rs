@@ -5,7 +5,7 @@ use crate::mac::clock;
 use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::{Key, WheelMode, weight_label};
 use deck_app::find_beats::{
-    Answer, GRID_STEP, Search, doubts, fields, model_file, moved, next_bar_start, times_tempo, write_found,
+    Answer, GRID_STEP, Search, after_load, doubts, fields, model_file, moved, next_bar_start, times_tempo,
 };
 use deck_app::helpers::{
     ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, HandSample, OverloadLog, PointerMoveKind, Rect2,
@@ -625,11 +625,12 @@ impl TestWindowApp {
                 self.grid = saved;
                 self.broken_file = problem.is_some();
                 self.beats_error = problem;
-                self.beats_message = saved.map(|saved| doubts(&saved)).filter(|text| !text.is_empty());
                 self.install_track(name, Some(path), track, Some(decoding), beats);
-                if saved.is_none() {
-                    self.find_beats();
+                let (search, text) = after_load(saved, model_file().exists());
+                if search {
+                    self.find_beats(saved);
                 }
+                self.beats_message = Some(text).filter(|text| !text.is_empty());
             }
             Err(problem) => {
                 self.error_message = Some(describe_open_problem(&path, &problem));
@@ -693,13 +694,15 @@ impl TestWindowApp {
         );
     }
 
-    /// Looks for the beats in the background. The answer fills the text fields, unless they change meanwhile.
-    fn find_beats(&mut self) {
+    /// Looks for the beats in the background. The answer fills the text fields, unless they change meanwhile. The
+    /// beats from the file, if there are any, stay until the last answer.
+    fn find_beats(&mut self, saved: Option<BeatsFile>) {
         let Some(loaded) = &self.track else {
             self.beats_error = Some("Load a track first.".into());
             return;
         };
-        self.beat_search = Some(Search::start(loaded.track.another(), model_file(), &self.bpm_text, &self.first_text));
+        let search = Search::start(loaded.track.another(), model_file(), &self.bpm_text, &self.first_text);
+        self.beat_search = Some(search.instead_of(saved));
         self.beats_message = Some("Finding the beats...".into());
     }
 
@@ -725,7 +728,7 @@ impl TestWindowApp {
                 if self.broken_file {
                     format!("{text} To replace the file with these beats, press \"Save beats\".")
                 } else {
-                    self.save_file(&write_found(&found));
+                    self.save_file(&beats_file::write(&found));
                     text
                 }
             }
@@ -744,7 +747,7 @@ impl TestWindowApp {
             if ui.button("Find beats").clicked() {
                 self.beats_error = None;
                 self.broken_file = false;
-                self.find_beats();
+                self.find_beats(None);
             }
             ui.label("Grid");
             if ui.button("5 ms left").clicked() {

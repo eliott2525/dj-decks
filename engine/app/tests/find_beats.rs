@@ -1,8 +1,8 @@
 use beat_finder::Heard;
-use deck_app::beats_file::{self, BeatsFile, parse};
+use deck_app::beats_file::{self, BeatsFile, By};
 use deck_app::find_beats::{
-    Answer, BY_HAND, GRID_STEP, Listened, Search, doubts, fields, model_file, moved, next_bar_start, times_tempo,
-    write_found,
+    Answer, BY_HAND, GRID_STEP, Listened, Search, after_load, doubts, fields, model_file, moved, next_bar_start,
+    times_tempo,
 };
 use deck_app::helpers::steady_beats_for_track;
 use deck_core::{Frame, Track};
@@ -223,14 +223,125 @@ fn a_dropped_search_lets_go_of_the_track() {
     }
 }
 
+/// Loads a track of `drums` with this text in its old file, as the window does. Gives what the window shows at once, and
+/// the last answer, if it searches. The answer is saved.
+fn load(folder: &Folder, listener: Result<Listener, String>) -> (BeatsFile, String, Option<(BeatsFile, String)>) {
+    let song = folder.0.join("Song.mp3");
+    let saved = beats_file::read(&song).unwrap().expect("no file");
+    let (search, text) = after_load(Some(saved), listener.is_ok());
+    if !search {
+        return (saved, text, None);
+    }
+    let [bpm, first] = fields(&saved);
+    let track = Track::from_frames(44_100, &drums());
+    let mut search = Search::with(track, listener, &bpm, &first).instead_of(Some(saved));
+    // The old beats stay until the last answer, so there is no early one.
+    let Answer::Use(beats, answer) = wait(&mut search, &bpm, &first) else { panic!("no last answer") };
+    beats_file::save(&song, &beats_file::write(&beats)).unwrap();
+    (saved, text, Some((beats, answer)))
+}
+
+type Listener = Box<dyn FnOnce(&Track, &AtomicBool) -> Option<Listened> + Send>;
+
+fn hears_bars() -> Result<Listener, String> {
+    hears(0.02).map(|listener| Box::new(listener) as Listener)
+}
+
+/// Someone who hears the beats, but no first beat of a bar.
+fn hears_no_bars() -> Result<Listener, String> {
+    let Ok(listener) = hears(0.02) else { unreachable!() };
+    Ok(Box::new(move |track, stop| {
+        let mut heard = listener(track, stop)?.unwrap();
+        heard.first.fill(-6.0);
+        Some(Ok(heard))
+    }))
+}
+
+fn old_file(name: &str, text: &str) -> Folder {
+    let folder = Folder::new(name);
+    std::fs::write(folder.0.join("Song.beats.txt"), text).unwrap();
+    folder
+}
+
+/// What the version `try-4c` wrote when it had found the beats.
+const OLD_FOUND: &str = "# Found by the deck.\nbpm 120\nfirst 0.0001\n";
+
 #[test]
-fn found_beats_are_saved_so_that_they_can_be_read_again() {
-    let beats = BeatsFile::new(124.5, 0.35);
-    let text = write_found(&beats);
-    assert!(text.starts_with('#'));
-    assert_eq!(parse(&text), Ok(beats));
-    let with_bar = BeatsFile { bar: true, ..beats };
-    assert_eq!(parse(&write_found(&with_bar)), Ok(with_bar));
+fn beats_that_an_older_version_found_get_a_first_beat_of_the_bar_once() {
+    let folder = old_file("old", OLD_FOUND);
+    let (shown, text, answer) = load(&folder, hears_bars());
+    assert_eq!((shown.bpm, shown.first), (120.0, 0.0001));
+    assert!(text.contains("Listening for the first beat"), "{text}");
+    let (beats, text) = answer.expect("it did not search");
+    assert_eq!((beats.bar, beats.by, text.as_str()), (true, By::DeckAndModel, "Found 120.00 BPM."));
+    // The old file stays, and the new one counts.
+    assert_eq!(folder.names(), ["Song.beats.txt", "Song.mp3.beats.txt"]);
+    let (shown, _, again) = load(&folder, hears_bars());
+    assert_eq!((shown, again), (beats, None));
+}
+
+#[test]
+fn the_text_says_when_the_old_lines_were_in_another_place() {
+    let folder = old_file("moved", "# Found by the deck.\nbpm 120\nfirst 0.1\n");
+    let (beats, text) = load(&folder, hears_bars()).2.expect("it did not search");
+    assert!((beats.first - 1.0).abs() < 0.003 && text.contains("the lines moved"), "{beats:?} {text}");
+}
+
+#[test]
+fn beats_of_the_owner_are_never_searched_again() {
+    // The version `try-4c` wrote corrected beats without the first line.
+    let folder = old_file("owner", "bpm 121\nfirst 0.1\n");
+    let shown = BeatsFile::new(121.0, 0.1);
+    for listener in [hears_bars(), Err("no model".into())] {
+        assert_eq!(load(&folder, listener), (shown, String::new(), None));
+    }
+    // Each correction makes them the beats of the owner.
+    let found = BeatsFile { by: By::Deck, ..shown };
+    for corrected in [moved(found, GRID_STEP), next_bar_start(found), times_tempo(found, 0.5).unwrap()] {
+        assert_eq!(corrected.by, By::Owner);
+        assert!(!after_load(Some(corrected), true).0);
+    }
+}
+
+#[test]
+fn a_track_without_a_first_beat_is_not_searched_at_every_load() {
+    let folder = old_file("no-bar", OLD_FOUND);
+    let (beats, text) = load(&folder, hears_no_bars()).2.expect("it did not search");
+    assert!(!beats.bar && text.contains("The first beat of the bar was not found."), "{text}");
+    assert_eq!(load(&folder, hears_bars()), (beats, String::new(), None));
+}
+
+#[test]
+fn beats_found_without_the_model_wait_for_it() {
+    let folder = Folder::new("later");
+    let track = Track::from_frames(44_100, &drums());
+    let Answer::Use(found, _) = wait(&mut Search::start(track, no_model(), "", ""), "", "") else { panic!("nothing") };
+    beats_file::save(&folder.0.join("Song.mp3"), &beats_file::write(&found)).unwrap();
+    // Still no model: no new search, and the text says why there are no strong lines.
+    let (shown, text, answer) = load(&folder, Err("no model".into()));
+    assert_eq!((shown, answer), (found, None));
+    assert_eq!(text, "To find the first beat of the bar, put beat_this.onnx next to the program.");
+    let (beats, _) = load(&folder, hears_bars()).2.expect("it did not search");
+    assert!(beats.bar);
+    assert_eq!(load(&folder, hears_bars()).2, None);
+}
+
+#[test]
+fn old_lines_stay_with_a_doubt_when_there_is_no_steady_tempo_any_more() {
+    let old = BeatsFile { by: By::Deck, ..BeatsFile::new(120.0, 0.1) };
+    let silence = Track::from_frames(44_100, &vec![[0.0; 2]; 44_100 * 30]);
+    let mut search = Search::with(silence, hears_no_bars(), "120", "0.1").instead_of(Some(old));
+    let Answer::Use(beats, text) = wait(&mut search, "120", "0.1") else { panic!("the old lines are gone") };
+    assert_eq!(beats, BeatsFile { doubt_beats: true, by: By::DeckAndModel, ..old });
+    assert!(text.starts_with("No steady tempo found, so the lines stay") && text.contains("Not sure"), "{text}");
+}
+
+#[test]
+fn what_the_owner_types_during_a_new_search_wins() {
+    let old = BeatsFile { by: By::Deck, ..BeatsFile::new(120.0, 0.1) };
+    let track = Track::from_frames(44_100, &drums());
+    let mut search = Search::with(track, hears_bars(), "120", "0.1").instead_of(Some(old));
+    assert!(matches!(wait(&mut search, "97", "0.1"), Answer::Keep(..)));
 }
 
 #[test]
