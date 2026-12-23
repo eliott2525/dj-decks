@@ -295,7 +295,7 @@ Times are in millionths of a second (µs), on the server. A block lasts 5,333 of
 
 So on the Pi, the sound needs that priority. The tool asks for it, and its report says whether it got it.
 
-**What we don't know yet.** Nobody has played this on a Raspberry Pi 5. But on an ARM machine at GitHub, a shared one, the new version needed 30% less time, and made the same sound to the last digit. [The commands](../../engine/play/README.md#two-versions-on-a-raspberry-pi-5) that compare both versions there are ready, with a real sound card and 30 minutes of playing. That is part of chapter 5.
+**What we don't know yet.** Nobody has played this on a Raspberry Pi 5. But on two kinds of shared ARM machines at GitHub, a server and a Mac, the new version needed about 30% less time, and made the same sound as the old one to the last digit. [The commands](../../engine/play/README.md#two-versions-on-a-raspberry-pi-5) that compare both versions there are ready, with a real sound card and 30 minutes of playing. That is part of chapter 5.
 
 ## This chapter is finished when
 

@@ -70,12 +70,13 @@ So the first case is not faster. In each of the four turns it was even 1 to 2% s
 
 ## On other processors
 
-GitHub's machines are shared, so these times are only a hint. The nudge was not yet faster in this run.
+GitHub's machines are shared, so these times are only a hint. The nudge was not yet faster in the first two rows.
 
 | Machine | Average block of 256, before | After | Slowest, before | After |
 |---|---|---|---|---|
 | AMD EPYC 7763 | 88.8 µs | 59.9 µs (-33%) | 700 µs | 565 µs (-19%) |
 | ARM Neoverse N2 | 75.9 µs | 53.0 µs (-30%) | 536 µs | 428 µs (-20%) |
+| Apple Silicon, two virtual Macs | 57.7 µs | 41.1 µs (-29%) | 454 µs | 301 µs (-34%) |
 
 The Raspberry Pi 5 has another ARM processor, a Cortex-A76. We read the instructions that Rust makes for ARM: NEON, its SIMD, is in the transform of the key lock, in the turning, moving and blending of its bands, and in the filter that reads between two numbers.
 
@@ -95,6 +96,8 @@ The Raspberry Pi 5 has another ARM processor, a Cortex-A76. We read the instruct
 - **Without a priority, the slowest block says more about the other programs than about ours.** Any of them can stop our thread for a few milliseconds.
 - With a priority, an average block took 80 µs before and 55 µs after: the middle of eight runs each. The runs before were between 75 and 85 µs. The runs after were between 48 and 59 µs, except for one of 78 µs that we can't explain. Those machines are shared.
 - In all runs: no memory reserved while playing, no frame missing, no broken number. Without a priority, some movements of the hand came late (up to 264 in 30 minutes), because the thread that plays the hand also had to wait.
+
+**The Mac window.** GitHub's Mac test of the final version counted 373 late blocks in its window, more than any version before. So we let the window of before and the one of after play the same test in turns, 12 times each, on two virtual Macs. Before: 1,019 late blocks in all, and 3 runs without any. After: 847, and 4 runs without any. The Macs stopped their own sound 29 and 19 times. So the late blocks there come from those shared Macs, and say nothing about step 6. The 30 minutes on the owner's Mac will.
 
 ## What we changed
 
