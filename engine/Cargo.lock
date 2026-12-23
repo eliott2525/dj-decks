@@ -433,6 +433,8 @@ dependencies = [
  "deck-core",
  "deck-decode",
  "deck-live",
+ "libc",
+ "rtrb",
  "serde_json",
  "stretch-own",
 ]

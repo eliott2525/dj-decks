@@ -17,10 +17,15 @@ deck-bench = { path = "../bench" }
 deck-core.workspace = true
 deck-decode.workspace = true
 deck-live.workspace = true
+rtrb = "0.4.1"
 serde_json = "1.0"
 stretch-own = { path = "../stretch/own" }
 
 cpal = { version = "0.18.2", optional = true }
+
+# Real-time priority, locked memory, exact waiting, and keys one by one from the terminal.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [lints]
 workspace = true

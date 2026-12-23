@@ -1,0 +1,19 @@
+# A hand on the wheel, slow and fast, and on its edge.
+
+0    section slow scratch
+0    play
+1    scratch 8 600 0.5
+
+10   section fast scratch
+10   scratch 4 120 5
+15   scratch 4 400 4
+
+20   section scratch, paused
+20   play
+21   scratch 3 200 2
+
+25   section edge
+25   play
+25   tempo 3
+26   edge 4 20 2
+31   end
