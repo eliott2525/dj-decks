@@ -49,6 +49,7 @@ pub(crate) struct StretchSlot {
     pub reach: usize,
     pub behind: usize,
     pub lead: usize,
+    run_up: u64,
     /// Contiguous material window `[win_start, win_start + 2 * reach)` passed to `Stretch::grain`.
     mat_buf: Box<[Frame]>,
     win_start: i64,
@@ -79,12 +80,14 @@ impl StretchSlot {
         let reach = machine.reach();
         let behind = machine.behind();
         let lead = machine.lead();
+        let run_up = machine.run_up().min(lead) as u64;
         StretchSlot {
             machine,
             hop,
             reach,
             behind,
             lead,
+            run_up,
             mat_buf: vec![SILENCE; reach.saturating_mul(2)].into_boxed_slice(),
             win_start: 0,
             valid_end: 0,
@@ -228,10 +231,13 @@ impl StretchSlot {
         }
         let file_rate = track.rate();
         // First complete frame after `begin` is `n_0 - behind + lead * hop = ready_at`, so grain `g`'s middle
-        // belongs at `ready_at + behind + (g - lead) * hop`, which can be before the start itself.
+        // belongs at `ready_at + behind + (g - lead) * hop`, which can be before the start itself. The grains of the run-up
+        // lie two hops apart before the first one that comes after them.
+        let first = self.session.grains_done.max(self.run_up);
+        let before = (first - self.session.grains_done).saturating_mul(2 * self.hop as u64) as i64;
         let n_g_128 = i128::from(self.session.ready_at)
             + i128::from(self.behind as u64)
-            + (i128::from(self.session.grains_done) - i128::from(self.lead as u64)) * i128::from(self.hop as u64);
+            + (i128::from(first) - i128::from(self.lead as u64)) * i128::from(self.hop as u64);
         let n_g = n_g_128.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
 
         let raw_track = line.pos_exact_at_signed(n_g, file_rate, card_rate);
@@ -240,7 +246,7 @@ impl StretchSlot {
         } else {
             raw_track.mul(ExactPos::ratio(card_rate.max(1), file_rate)).to_f64()
         };
-        let target_m = if u_g.is_finite() { u_g.round().clamp(-1e15, 1e15) as i64 } else { 0 };
+        let target_m = if u_g.is_finite() { u_g.round().clamp(-1e15, 1e15) as i64 - before } else { 0 };
 
         // Enforce the Stretch contract: `moved` is in `0..=2*hop` and always equals `m_center - last_center`.
         let (m_center, moved) = if self.session.grains_done == 0 {

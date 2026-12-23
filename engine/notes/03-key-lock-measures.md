@@ -85,6 +85,7 @@ Later that day we also took the first kick repair out. It took the waves of a he
 - **Two more tries failed.** The best detector made the kicks whole (4.1 to 1.2 points), but put the notes under drums out of tune (38.5 to 42.3). Notes in tune come first.
 - **Pads still break their limit of 5 cents** on two of the six seeds, with 5.9 to 8.1 cents up to 8%.
 - **Fast cards, repaired after this table:** at 96 and 192 kHz the machine looked back only 16 ms for a drum. That is less than one wave of a bass below 62 Hz, so some basses were off by the whole tempo. Now it looks back 32 ms on every card, and only notes from 32 to 36 Hz are still off, by 5 to 15 cents. A longer window would repair those too, for about twice the work. At 44.1 and 48 kHz nothing changed, to the last number.
+- **Fast cards under a nudge, repaired in step 5:** from 88.2 kHz on, the machine puts its window together out of many small grains. When a nudge made the track slow, a part of the window was still empty, and the machine took its edge for a drum. In 1,000 random scripts with a hard nudge, a tempo that moves and a jump, 218 clicked, up to -7 dB. Now the first grains bring more of the sound before, and below about 0.7 times the speed the window waits for the sound that is missing. None of 1,500 scripts clicks. The start needs 23 grains instead of 19 at 88.2 and 96 kHz, and 47 instead of 39 at 176.4 and 192 kHz. The exam at 96 kHz gives the same numbers as before in every row.
 
 ### The other two machines
 

@@ -65,7 +65,7 @@ impl<const HALF: usize> FastCard<HALF> {
             advance: 0,
             late: 0,
             straight: true,
-            priming: 10 * factor - 1,
+            priming: 12 * factor - 1,
         }
     }
 
@@ -136,7 +136,13 @@ impl<const HALF: usize> Stretch for FastCard<HALF> {
         self.normal.len() + HALF * self.factor
     }
     fn lead(&self) -> usize {
-        10 * self.factor - 1
+        12 * self.factor - 1
+    }
+    fn run_up(&self) -> usize {
+        // The first window and what the search for attacks hears
+        // before it take 11 inner hops. At a slow speed the other
+        // lead grains bring too little, so these bring 8 of them.
+        4 * self.factor
     }
 
     fn begin(&mut self) {
