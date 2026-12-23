@@ -2,7 +2,7 @@
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
 use crate::buttons::{Buttons, Key, TEMPO_STEP_BIG, TEMPO_STEP_SMALL, WheelMode};
-use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, State, Status, TEMPO_MAX, Track};
+use deck_core::{Beats, Frame, Loaded, Loop, MAX_FRAMES, Press, START_MS, State, Status, TEMPO_MAX, Track};
 use deck_decode::{Outcome, Problem};
 use deck_live::{LateEvent, LateKind, Nanos, Report, Weight};
 use std::collections::VecDeque;
@@ -660,11 +660,20 @@ pub fn loop_length_beats(on: Loop, beats: &Beats) -> Option<f64> {
 
 /// Formats the loop status line shown in the window: length in beats and in milliseconds when a loop is on,
 /// marked start when waiting for Loop out, or "Loop: off".
-pub fn format_loop_info(mark: Option<u64>, looping: Option<Loop>, rate: u32, beats: &Beats) -> String {
+///
+/// `loop_beats` is what the deck says. It goes before the beats of the track: after a correction of those, the loop keeps
+/// its number (rule 23a).
+pub fn format_loop_info(
+    mark: Option<u64>,
+    looping: Option<Loop>,
+    loop_beats: Option<f64>,
+    rate: u32,
+    beats: &Beats,
+) -> String {
     let rate_f = f64::from(rate.max(1));
     if let Some(on) = looping {
         let ms = on.length * 1000.0 / rate_f;
-        let beats_part = match loop_length_beats(on, beats) {
+        let beats_part = match loop_beats.or_else(|| loop_length_beats(on, beats)) {
             Some(b) if (b - b.round()).abs() < 0.005 => {
                 let whole = b.round() as i64;
                 if whole == 1 { "1 beat".to_string() } else { format!("{whole} beats") }
@@ -733,10 +742,33 @@ pub fn slip_label(status: &Status) -> &'static str {
 
 /// How much a nudge changes the speed now, apart from the tempo. Only while the owner nudges: after a step of the tempo,
 /// the speed is on its way for a moment too.
-pub fn format_nudge(status: &Status, nudging: bool) -> String {
+///
+/// `bend` is the nudge of the keys, and `edge` tells if two fingers turn the edge. In a pause and under a hand, both move
+/// only the place where slip returns to (rules 85 and 88). The deck doesn't say how fast, so then the edge has no number.
+pub fn format_nudge(status: &Status, bend: f64, edge: bool) -> String {
     let moves = matches!(status.state, State::Playing | State::Previewing) && !status.hand;
-    let change = if nudging && moves { status.speed - 1.0 - status.tempo } else { 0.0 };
+    if (bend == 0.0 && !edge) || !(moves || status.ghost.is_some()) {
+        return "Nudge: 0.0%".into();
+    }
+    if !moves && edge {
+        return "Nudge: moves slip".into();
+    }
+    if !moves {
+        return format!("Nudge: {} (slip)", format_percent(bend));
+    }
+    let change = status.speed - 1.0 - status.tempo;
     format!("Nudge: {}", format_percent(if change.is_finite() { change } else { 0.0 }))
+}
+
+/// The presses that give a new deck the settings and the track of the old one, after an error of the sound card. Slip
+/// comes last, because a new track switches it off (rule 87). Its ghost is gone.
+pub fn presses_for_new_deck(quantize: bool, tempo: f64, slip: bool, track: Option<Loaded>) -> Vec<Press> {
+    let mut presses = Vec::new();
+    presses.extend(quantize.then_some(Press::Quantize(true)));
+    presses.extend((tempo != 0.0).then_some(Press::Tempo(tempo)));
+    presses.extend(track.map(Press::Load));
+    presses.extend(slip.then_some(Press::Slip(true)));
+    presses
 }
 
 /// Computes the resulting BPM at `position` given the track rate, tempo, and beat list.
@@ -1182,16 +1214,16 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
     ) -> (bool, Option<Press>) {
         if is_down {
             if is_repeat {
-                // Held tempo keys repeat only when their initial key-down happened inside this window.
+                // A key repeats only when it went down inside this window. It stays the key that it was then, also when
+                // Shift goes down or comes up meanwhile.
+                let held = self.held.iter().find(|(p, _)| *p == physical).map(|(_, key)| *key);
                 if allow_press
-                    && let Some(key) = mapped_key
+                    && let Some(key) = held
                     && key.repeats()
-                    && self.held.iter().any(|(p, _)| *p == physical)
                 {
                     return (true, self.buttons.down_for(key, report));
                 }
-                let consumed = self.held.iter().any(|(p, _)| *p == physical) || (allow_press && mapped_key.is_some());
-                return (consumed, None);
+                return (held.is_some() || (allow_press && mapped_key.is_some()), None);
             }
             if !allow_press {
                 return (false, None);

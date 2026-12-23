@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 const SMOKE_CHECK_STEP_5: bool = true;
 
 /// How many checks [`Step5::take_checks`] gives.
-pub const STEP_5_CHECKS: usize = 5 + if SMOKE_CHECK_STEP_5 { 9 } else { 0 };
+pub const STEP_5_CHECKS: usize = 5 + if SMOKE_CHECK_STEP_5 { 10 } else { 0 };
 
 /// Long enough for a press to reach the deck and come back in a report.
 const WAIT_MS: u64 = 140;
@@ -24,6 +24,8 @@ const FINGER_MOVES: usize = 8;
 
 pub enum Next {
     Wait,
+    /// Give the deck other beats while a loop and slip are on.
+    NewBeats,
     /// Take the picture, and go on once it is saved.
     Picture,
     Done,
@@ -132,14 +134,21 @@ impl Step5 {
             9 => {
                 let ok = status.slip && status.ghost.is_some();
                 self.check_engine("slip", ok, format!("slip={}, ghost={:?}", status.slip, status.ghost));
-                return Next::Picture;
+                self.ready_at = Instant::now() + Duration::from_millis(WAIT_MS);
+                return Next::NewBeats;
             }
             10 => {
+                let ok = status.slip && status.ghost.is_some() && status.loop_beats == Some(4.0);
+                let detail = format!("ghost={:?}, loop_beats={:?}", status.ghost, status.loop_beats);
+                self.check_engine("new beats in slip", ok, detail);
+                return Next::Picture;
+            }
+            11 => {
                 if status.looping.is_some() {
                     tap(ctrl, Key::O);
                 }
             }
-            11 => {
+            12 => {
                 let ok = status.slip && status.ghost.is_none() && status.looping.is_none();
                 self.check_engine("return of slip", ok, format!("slip={}, ghost={:?}", status.slip, status.ghost));
                 if status.slip {
@@ -147,7 +156,7 @@ impl Step5 {
                 }
                 ctrl.handle_key_event(Key::M, true, clock::now_nanos());
             }
-            12 => {
+            13 => {
                 let change = status.speed - 1.0 - status.tempo;
                 self.check_engine("nudge key", (change - 0.02).abs() < 1e-4, format!("speed changed by {change:.4}"));
                 let held = ctrl.bend();
@@ -155,13 +164,13 @@ impl Step5 {
                 let ok = held == 0.02 && ctrl.bend() == 0.0;
                 self.check("nudge key ends with the focus", ok, format!("held {held}, then {}", ctrl.bend()));
             }
-            13 => {
+            14 => {
                 let change = status.speed - 1.0 - status.tempo;
                 self.check_engine("end of nudge key", change.abs() < 1e-4, format!("speed changed by {change:.4}"));
                 self.fingers(ctrl, FingerPhase::Begin, 0.0);
                 wait = 0;
             }
-            14 => {
+            15 => {
                 self.moves += 1;
                 self.fingers(ctrl, FingerPhase::Move, 5.0);
                 if self.moves < FINGER_MOVES {
@@ -169,23 +178,23 @@ impl Step5 {
                     wait = 0;
                 }
             }
-            15 => {
+            16 => {
                 self.fingers(ctrl, FingerPhase::Gone, 0.0);
                 let (hands, nudges) = self.sent_since(ctrl);
                 let ok = status.state == State::Playing
-                    && (hands, nudges) == (0, FINGER_MOVES as u64 + 1)
+                    && (hands, nudges) == (0, FINGER_MOVES as u64)
                     && report.late_hands == 0;
                 let detail = format!("nudges={nudges}, hands={hands}, late_hands={}", report.late_hands);
                 self.check("two fingers while playing", ok, detail);
                 tap(ctrl, Key::Space);
             }
-            16 => {
+            17 => {
                 self.place = status.position;
                 self.moves = 0;
                 self.fingers(ctrl, FingerPhase::Begin, 0.0);
                 wait = 0;
             }
-            17 => {
+            18 => {
                 self.moves += 1;
                 self.saw_hand |= status.hand;
                 self.fingers(ctrl, FingerPhase::Move, 5.0);
@@ -194,11 +203,11 @@ impl Step5 {
                     wait = 0;
                 }
             }
-            18 => {
+            19 => {
                 self.saw_hand |= status.hand;
                 self.fingers(ctrl, FingerPhase::Gone, 0.0);
             }
-            19 => {
+            20 => {
                 // To the right is backwards: 40 points of 400 are a tenth of a turn of 1.8 s.
                 let moved = (status.position - self.place) / rate * 1000.0;
                 let ok = self.saw_hand
@@ -223,7 +232,7 @@ impl Step5 {
         if phase == FingerPhase::Begin {
             self.sent = (ctrl.hand_reports_sent(), ctrl.nudge_reports_sent());
         }
-        ctrl.handle_fingers(FingerEvent { phase, points, when: clock::now_nanos() });
+        ctrl.handle_fingers(FingerEvent { phase, points, up_down: 0.0, when: clock::now_nanos() });
     }
 
     fn sent_since(&self, ctrl: &DeckController) -> (u64, u64) {

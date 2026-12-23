@@ -60,8 +60,8 @@ pub fn run() -> Result<(), String> {
     let mut native_options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("dj-decks")
-            .with_inner_size([920.0, 670.0])
-            .with_min_inner_size([720.0, 610.0]),
+            .with_inner_size([920.0, 700.0])
+            .with_min_inner_size([900.0, 640.0]),
         persist_window: false,
         ..Default::default()
     };

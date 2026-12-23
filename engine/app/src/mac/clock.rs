@@ -78,6 +78,7 @@ pub fn finger_event(fallback_now: Nanos) -> Option<FingerEvent> {
     Some(FingerEvent {
         phase: FingerPhase::from_mac(event.phase().0, event.momentumPhase().0),
         points: event.scrollingDeltaX() * scale * sign,
+        up_down: event.scrollingDeltaY() * scale,
         when: event_timestamp_nanos(&event, fallback_now),
     })
 }

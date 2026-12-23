@@ -215,6 +215,16 @@ struct LockedLoopDecision {
     track: u64,
 }
 
+/// What is known about an Exit that is on its way, while the report still shows the loop.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    #[default]
+    No,
+    Yes,
+    /// H or D has already changed the size of the next loop.
+    WithNewSize,
+}
+
 /// Which keys are down, and everything that a button changes and that the window keeps: quantize, key lock, wheel drag
 /// mode, the length of a loop's blend, tempo in whole tenths of a percent, the two sizes and the nudge keys.
 #[derive(Debug, Default)]
@@ -236,6 +246,7 @@ pub struct Buttons {
     loop_size: Size,
     jump_size: Size,
     locked_o: Option<LockedLoopDecision>,
+    leaving: Leaving,
 }
 
 impl Buttons {
@@ -281,17 +292,23 @@ impl Buttons {
                 self.toggle_wheel_mode();
                 None
             }
-            Key::L => Some(Press::LoopBeats(report.status.loop_beats.unwrap_or(self.loop_size.beats()))),
+            Key::L => {
+                let size = match std::mem::take(&mut self.leaving) {
+                    Leaving::WithNewSize => None,
+                    _ => report.status.loop_beats,
+                };
+                Some(Press::LoopBeats(size.unwrap_or(self.loop_size.beats())))
+            }
             // The press goes out without a loop too, and does nothing then. But an L or O that still waits for its moment
             // has turned the loop on by the time this one counts.
             Key::H => {
-                if report.status.looping.is_none() {
+                if self.sizes_next_loop(report) {
                     self.loop_size.halve();
                 }
                 Some(Press::LoopHalve)
             }
             Key::D => {
-                if report.status.looping.is_none() {
+                if self.sizes_next_loop(report) {
                     self.loop_size.double();
                 }
                 Some(Press::LoopDouble)
@@ -323,10 +340,29 @@ impl Buttons {
         }
     }
 
+    /// Whether H and D change the size on the screen: without a loop, and also right after O, when the report still shows
+    /// a loop that is over by the time their press counts.
+    fn sizes_next_loop(&mut self, report: &Report) -> bool {
+        if self.leaving != Leaving::No {
+            self.leaving = Leaving::WithNewSize;
+        }
+        report.status.looping.is_none() || self.leaving != Leaving::No
+    }
+
     /// Decides between Loop out and Exit for key `O` or the on-screen button, keeping the first decision until that
     /// press is heard at the speaker (`report.now + report.delay`) so two taps during the wait cannot toggle a loop on
     /// and off again.
     pub fn loop_out_or_exit_for(&mut self, report: &Report) -> Press {
+        let press = self.locked_loop_out_or_exit(report);
+        self.leaving = match press {
+            Press::LoopExit if self.leaving == Leaving::No => Leaving::Yes,
+            Press::LoopExit => self.leaving,
+            _ => Leaving::No,
+        };
+        press
+    }
+
+    fn locked_loop_out_or_exit(&mut self, report: &Report) -> Press {
         if let Some(lock) = self.locked_o
             && lock.track == report.status.track
             && report.now >= lock.since
@@ -408,7 +444,9 @@ impl Buttons {
 
     /// Keeps the size of the loop that is on, so that it is still there after the loop.
     pub fn follow(&mut self, report: &Report) {
-        if report.status.looping.is_some()
+        if report.status.looping.is_none() {
+            self.leaving = Leaving::No;
+        } else if self.leaving != Leaving::WithNewSize
             && let Some(beats) = report.status.loop_beats
         {
             self.loop_size = Size::of_loop(beats);

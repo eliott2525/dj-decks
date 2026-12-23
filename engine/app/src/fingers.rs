@@ -43,6 +43,8 @@ pub struct FingerEvent {
     pub phase: FingerPhase,
     /// How far the fingers went to the right since the last report, in points of the screen.
     pub points: f64,
+    /// How far they went up or down. The sign doesn't matter.
+    pub up_down: f64,
     pub when: Nanos,
 }
 
@@ -58,6 +60,8 @@ pub enum FingerReport {
 enum Movement {
     #[default]
     None,
+    /// The fingers are there, but have not gone sideways yet. Nothing has begun for the deck.
+    Waiting,
     Edge,
     Hand {
         touch: u64,
@@ -67,7 +71,7 @@ enum Movement {
     Ignored,
 }
 
-/// Turns the reports of two fingers into reports for the deck. What a movement is, is decided when it begins.
+/// Turns the reports of two fingers into reports for the deck. What a movement is, is decided when it first goes sideways.
 #[derive(Debug, Default)]
 pub struct Fingers {
     movement: Movement,
@@ -116,9 +120,13 @@ impl Fingers {
             FingerPhase::Move => {}
         }
 
-        if self.movement == Movement::None {
+        if matches!(self.movement, Movement::None | Movement::Waiting) {
+            // A swipe up or down also goes a little sideways, and must not hold a paused deck.
+            let sideways = event.points != 0.0 && event.points.abs() >= event.up_down.abs();
             self.movement = if drag.is_active() {
                 Movement::Ignored
+            } else if !sideways {
+                Movement::Waiting
             } else if plays {
                 Movement::Edge
             } else {
@@ -142,7 +150,7 @@ impl Fingers {
                     event.when,
                 ));
             }
-            Movement::None | Movement::Ignored => {}
+            Movement::None | Movement::Waiting | Movement::Ignored => {}
         }
         out
     }
@@ -203,8 +211,12 @@ mod tests {
 
         /// One report, 10 ms after the one before it.
         fn send(&mut self, phase: FingerPhase, points: f64, plays: bool) -> Vec<FingerReport> {
+            self.swipe(phase, points, 0.0, plays)
+        }
+
+        fn swipe(&mut self, phase: FingerPhase, points: f64, up_down: f64, plays: bool) -> Vec<FingerReport> {
             self.now += 10 * MS;
-            self.fingers.handle(FingerEvent { phase, points, when: self.now }, plays, &mut self.drag)
+            self.fingers.handle(FingerEvent { phase, points, up_down, when: self.now }, plays, &mut self.drag)
         }
 
         fn hand(&self, touch: u64, gone: f64, on: bool) -> FingerReport {
@@ -242,7 +254,7 @@ mod tests {
     #[test]
     fn on_a_playing_deck_the_edge_keeps_one_total() {
         let mut pad = Pad::new();
-        assert_eq!(nudged(&pad.send(Begin, 0.0, true)), 0.0);
+        assert_eq!(pad.send(Begin, 0.0, true), []);
         // One turn to the left is 1.8 s of a drag, and 5% of that here.
         assert!((nudged(&pad.send(Move, -400.0, true)) - 0.09).abs() < 1e-12);
         assert!(pad.fingers.on_edge());
@@ -257,9 +269,11 @@ mod tests {
     #[test]
     fn on_a_paused_deck_they_are_a_hand() {
         let mut pad = Pad::new();
-        assert_eq!(pad.send(Begin, 0.0, false), [pad.hand(1, 0.0, true), pad.hand(1, 0.0, true)]);
-        assert_eq!(pad.send(Move, -100.0, false), [pad.hand(1, turn(100.0), true)]);
+        assert_eq!(pad.send(Begin, 0.0, false), []);
+        assert!(!pad.fingers.on_hand());
+        assert_eq!(pad.send(Move, -60.0, false), [pad.hand(1, 0.0, true), pad.hand(1, turn(60.0), true)]);
         assert!(pad.fingers.on_hand());
+        assert_eq!(pad.send(Move, -40.0, false), [pad.hand(1, turn(100.0), true)]);
         assert_eq!(pad.send(Gone, 0.0, false), [pad.hand(1, turn(100.0), false)]);
         assert_eq!(pad.send(Gone, -50.0, false), []);
         // A new touch begins at 0.
@@ -267,13 +281,37 @@ mod tests {
     }
 
     #[test]
+    fn a_swipe_up_or_down_is_no_touch() {
+        for plays in [false, true] {
+            let mut pad = Pad::new();
+            assert_eq!(pad.swipe(Begin, 0.0, 3.0, plays), []);
+            // Fingers never go straight up.
+            for sideways in [0.0, 1.0, -2.0] {
+                assert_eq!(pad.swipe(Move, sideways, -12.0, plays), []);
+            }
+            assert!(!pad.fingers.on_hand() && !pad.fingers.on_edge());
+            assert_eq!(pad.swipe(Gone, 0.0, 0.0, plays), []);
+        }
+        // Once it goes sideways it is a touch, and then up and down don't matter any more.
+        let mut pad = Pad::new();
+        assert_eq!(pad.swipe(Begin, 1.0, 5.0, false), []);
+        assert_eq!(pad.swipe(Move, -10.0, 5.0, false), [pad.hand(1, 0.0, true), pad.hand(1, turn(10.0), true)]);
+        assert_eq!(pad.swipe(Move, -1.0, 20.0, false), [pad.hand(1, turn(11.0), true)]);
+        assert_eq!(pad.swipe(Gone, 0.0, 0.0, false), [pad.hand(1, turn(11.0), false)]);
+        // After a stop, also a movement that had not gone sideways yet counts for nothing.
+        assert_eq!(pad.swipe(Begin, 0.0, 5.0, false), []);
+        assert_eq!(pad.fingers.stop(pad.now), None);
+        assert_eq!(pad.swipe(Move, -10.0, 0.0, false), []);
+    }
+
+    #[test]
     fn a_movement_stays_what_it_was() {
         let mut pad = Pad::new();
-        pad.send(Begin, 0.0, true);
+        pad.send(Begin, -10.0, true);
         assert!(nudged(&pad.send(Move, -10.0, false)) > 0.0);
         pad.send(Gone, 0.0, false);
-        pad.send(Begin, 0.0, false);
-        assert_eq!(pad.send(Move, -10.0, true), [pad.hand(1, turn(10.0), true)]);
+        pad.send(Begin, -5.0, false);
+        assert_eq!(pad.send(Move, -5.0, true), [pad.hand(1, turn(10.0), true)]);
         assert_eq!(pad.send(Gone, 0.0, true), [pad.hand(1, turn(10.0), false)]);
     }
 
@@ -288,13 +326,13 @@ mod tests {
         assert_eq!(pad.send(Gone, 0.0, true), []);
 
         // A drag that begins lets go of the fingers, and its touch has a higher number.
-        pad.send(Begin, 0.0, false);
-        assert_eq!(pad.fingers.stop(pad.now), Some(pad.hand(2, 0.0, false)));
+        pad.send(Begin, -10.0, false);
+        assert_eq!(pad.fingers.stop(pad.now), Some(pad.hand(2, turn(10.0), false)));
         assert_eq!(pad.drag.start(0.0, 800.0, WheelMode::Waveform).touch, 3);
         assert_eq!(pad.send(Move, -10.0, false), []);
         pad.drag.release();
         assert_eq!(pad.send(Move, -10.0, false), []);
-        assert_eq!(pad.send(Begin, 0.0, false).len(), 2);
+        assert_eq!(pad.send(Begin, -10.0, false).len(), 2);
     }
 
     #[test]

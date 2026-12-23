@@ -3,8 +3,10 @@
 use deck_app::buttons::Key;
 use deck_app::fingers::{FingerEvent, FingerPhase, FingerReport, Fingers};
 use deck_app::helpers::{
-    ButtonRects, DeckInput, MouseTarget, Rect2, WheelDrag, format_loop_size, format_nudge, format_size, slip_label,
+    ButtonRects, DeckInput, MouseTarget, Rect2, WheelDrag, format_loop_size, format_nudge, format_size,
+    presses_for_new_deck, slip_label, smoke_track, steady_beats_for_track,
 };
+use deck_app::make_engine;
 use deck_core::{Deck, Frame, Hand, Loaded, Loop, Nudge, Press, SILENCE, Stamped, State, Status};
 use deck_live::{Player, Remote, Report, connect};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -138,7 +140,8 @@ impl Window {
 
     fn finger(&mut self, phase: FingerPhase, points: f64) -> Vec<String> {
         let plays = self.report().status.state == State::Playing;
-        for report in self.fingers.handle(FingerEvent { phase, points, when: self.now }, plays, &mut self.drag) {
+        let event = FingerEvent { phase, points, up_down: 0.0, when: self.now };
+        for report in self.fingers.handle(event, plays, &mut self.drag) {
             match report {
                 FingerReport::Hand(hand, when) => self.remote.hand(hand.touch, hand.gone, hand.on, when),
                 FingerReport::Nudge(gone, when) => self.remote.nudge(gone, when),
@@ -196,6 +199,86 @@ fn held_arrows_repeat_and_the_others_do_not() {
 }
 
 #[test]
+fn a_repeat_keeps_the_key_that_it_began_with() {
+    // The physical key stays the same, and Shift changes what the Mac calls it.
+    let mut window = Window::new();
+    let mut key = |key, is_down, is_repeat| {
+        let report = window.report();
+        let (consumed, press) = window.input.handle_key_with_report(7, Some(key), is_down, is_repeat, true, &report);
+        assert!(consumed);
+        window.send(press)
+    };
+    assert_eq!(key(Key::JumpForward, true, false), ["Jump(4.0)"]);
+    for _ in 0..3 {
+        assert_eq!(key(Key::JumpDouble, true, true), ["Jump(4.0)"]);
+    }
+    key(Key::JumpDouble, false, false);
+    // The other way round: the repeats don't become jumps.
+    assert!(key(Key::JumpHalve, true, false).is_empty());
+    assert!(key(Key::JumpBack, true, true).is_empty());
+    key(Key::JumpBack, false, false);
+    assert_eq!(key(Key::TempoUp, true, false), ["Tempo(0.001)"]);
+    assert_eq!(key(Key::TempoUpBig, true, true), ["Tempo(0.002)"]);
+    assert_eq!(window.input.buttons().jump_size(), 1.0);
+}
+
+#[test]
+fn half_and_double_right_after_an_exit_change_the_next_loop() {
+    for (key, press, size, next) in
+        [(Key::H, "LoopHalve", 2.0, "LoopBeats(2.0)"), (Key::D, "LoopDouble", 8.0, "LoopBeats(8.0)")]
+    {
+        let mut window = Window::new();
+        window.tap(Key::L);
+        // Both keys, before the deck has made any sound: the report still shows the loop.
+        let report = window.report();
+        let mut presses = Vec::new();
+        for key in [Key::O, key] {
+            presses.extend(window.input.buttons_mut().down_for(key, &report));
+            window.input.buttons_mut().follow(&report);
+            window.input.buttons_mut().up(key);
+        }
+        assert_eq!(window.input.buttons().loop_size(), size);
+        assert_eq!(window.send(presses), ["LoopExit", press]);
+        assert_eq!(window.input.buttons().loop_size(), size);
+        assert_eq!(window.tap(Key::L), [next]);
+        // From here on the size follows the new loop again.
+        window.tap(Key::H);
+        assert_eq!(window.input.buttons().loop_size(), size / 2.0);
+    }
+
+    // The next loop can come before the Exit counts too.
+    let mut window = Window::new();
+    window.tap(Key::L);
+    let report = window.report();
+    let presses = [Key::O, Key::H, Key::L].map(|key| window.input.buttons_mut().down_for(key, &report).unwrap());
+    assert_eq!(window.send(presses), ["LoopExit", "LoopHalve", "LoopBeats(2.0)"]);
+    assert_eq!(window.input.buttons().loop_size(), 2.0);
+}
+
+#[test]
+fn a_new_deck_gets_the_settings_of_the_old_one() {
+    let restart = |slip: bool, with_track: bool| {
+        let (mut remote, mut card) = connect(make_engine(48_000), 48_000);
+        let (track, beats) = smoke_track(48_000);
+        let beats = steady_beats_for_track(beats, &track);
+        let track = with_track.then_some(Loaded { track, beats });
+        for press in presses_for_new_deck(true, 0.04, slip, track) {
+            remote.press(press, 1000 * MS);
+        }
+        for block in 0..10 {
+            let now = (1000 + 10 * block) * MS;
+            card.fill(&mut [SILENCE; 480], Some(now + 10 * MS), || now);
+        }
+        remote.report(1100 * MS).status
+    };
+    for (slip, with_track) in [(true, true), (false, true), (true, false)] {
+        let status = restart(slip, with_track);
+        assert_eq!((status.slip, status.ghost), (slip, None));
+        assert_eq!((status.quantize, status.tempo, status.track), (true, 0.04, u64::from(with_track)));
+    }
+}
+
+#[test]
 fn a_nudge_never_outlives_the_focus() {
     let mut window = Window::new();
     assert_eq!(window.key(Key::M, true, false), ["Bend(0.02)"]);
@@ -228,19 +311,19 @@ fn a_nudge_never_outlives_the_focus() {
 #[test]
 fn two_fingers_nudge_a_playing_deck_and_hold_a_paused_one() {
     let mut window = Window::new();
-    assert_eq!(window.finger(FingerPhase::Begin, 0.0), ["nudge 0.00000"]);
+    assert!(window.finger(FingerPhase::Begin, 0.0).is_empty());
     assert_eq!(window.finger(FingerPhase::Move, -40.0), ["nudge 0.00900"]);
     window.tap(Key::Space);
     // The deck has stopped, and the movement is still a nudge.
     assert_eq!(window.finger(FingerPhase::Move, -40.0), ["nudge 0.01800"]);
     assert!(window.finger(FingerPhase::Gone, 0.0).is_empty());
 
-    assert_eq!(window.finger(FingerPhase::Begin, 0.0), ["hand 1 0.000 true", "hand 1 0.000 true"]);
-    assert_eq!(window.finger(FingerPhase::Move, 40.0), ["hand 1 -0.180 true"]);
+    assert!(window.finger(FingerPhase::Begin, 0.0).is_empty());
+    assert_eq!(window.finger(FingerPhase::Move, 40.0), ["hand 1 0.000 true", "hand 1 -0.180 true"]);
     window.tap(Key::Space);
     assert_eq!(window.finger(FingerPhase::Move, 40.0), ["hand 1 -0.360 true"]);
     assert_eq!(window.finger(FingerPhase::Gone, 0.0), ["hand 1 -0.360 false"]);
-    assert_eq!(window.finger(FingerPhase::Begin, 0.0), ["nudge 0.01800"]);
+    assert_eq!(window.finger(FingerPhase::Begin, -40.0), ["nudge 0.02700"]);
     assert_eq!(window.report().late_hands, 0);
 }
 
@@ -283,12 +366,20 @@ fn what_the_screen_says() {
     status.loop_beats = Some(0.5);
     assert_eq!(format_loop_size(&status, 8.0, 48_000), "1/2");
 
-    assert_eq!(format_nudge(&status, true), "Nudge: +2.0%");
-    assert_eq!(format_nudge(&status, false), "Nudge: 0.0%");
+    assert_eq!(format_nudge(&status, 0.02, false), "Nudge: +2.0%");
+    assert_eq!(format_nudge(&status, 0.0, false), "Nudge: 0.0%");
     status.speed = 0.54;
-    assert_eq!(format_nudge(&status, true), "Nudge: -50.0%");
-    status.state = State::Paused;
-    assert_eq!(format_nudge(&status, true), "Nudge: 0.0%");
+    assert_eq!(format_nudge(&status, 0.0, true), "Nudge: -50.0%");
+    // Under a hand and in a pause a nudge does nothing, unless slip is in use. Then it moves the ghost.
+    for (state, hand) in [(State::Playing, true), (State::Paused, false)] {
+        (status.state, status.hand, status.ghost) = (state, hand, None);
+        assert_eq!(format_nudge(&status, -0.04, true), "Nudge: 0.0%");
+        status.ghost = Some(0.0);
+        assert_eq!(format_nudge(&status, -0.04, false), "Nudge: -4.0% (slip)");
+        assert_eq!(format_nudge(&status, 0.0, true), "Nudge: moves slip");
+        assert_eq!(format_nudge(&status, 0.0, false), "Nudge: 0.0%");
+    }
+    status.ghost = None;
 
     assert_eq!(slip_label(&status), "Slip: Off");
     status.slip = true;
