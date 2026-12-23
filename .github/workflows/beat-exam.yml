@@ -1,0 +1,78 @@
+name: Beat exam
+# The AI model needs a long time to listen to many made-up tracks. Here several machines share the work.
+# engine/beat-exam.sh pushes a commit to a branch exam/WORDS/FROM-TO/... that is deleted afterwards. WORDS are the ones
+# of the exam, with + between them: exam/hard+tuning/0-40/1a2b3c4.
+on:
+  push:
+    branches: ["exam/**"]
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: engine
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      words: ${{ steps.plan.outputs.words }}
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - id: plan
+        name: Split the seeds
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          [[ "$BRANCH" =~ ^exam/([a-z+-]+)/([0-9]+)-([0-9]+)/ ]] || { echo "exam/WORDS/FROM-TO/..."; exit 1; }
+          words=${BASH_REMATCH[1]//+/ } from=${BASH_REMATCH[2]} to=${BASH_REMATCH[3]}
+          size=$(( (to - from + 9) / 10 ))
+          [ "$size" -gt 0 ] || { echo "There are no seeds from $from to $to."; exit 1; }
+          echo "words=$words" >> "$GITHUB_OUTPUT"
+          for ((i = from; i < to; i += size)); do echo "$i $((i + size < to ? i + size : to))"; done |
+            jq -Rcn '[inputs]' | sed 's/^/parts=/' >> "$GITHUB_OUTPUT"
+      - run: cargo build --locked --release -p bar-finder --example exam
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exam
+          path: engine/target/release/examples/exam
+          retention-days: 1
+
+  exam:
+    name: Seeds ${{ matrix.part }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.build.outputs.parts) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: exam
+          path: engine
+      - name: Get the model
+        run: |
+          curl -sSfL --retry 3 -o beat_this.onnx https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
+          echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  beat_this.onnx" | sha256sum -c
+      - name: Listen
+        env:
+          WORDS: ${{ needs.build.outputs.words }}
+          PART: ${{ matrix.part }}
+        run: |
+          chmod +x exam
+          mkdir -p out/heard
+          # The words and the seeds are several arguments on purpose.
+          ./exam $WORDS $PART --model beat_this.onnx --keep out/heard --threads 2 --table "out/${PART/ /-}.tsv" | tee exam.txt
+          { echo '```'; grep SUM exam.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heard-${{ strategy.job-index }}
+          path: engine/out
+          retention-days: 3
