@@ -1,0 +1,18 @@
+/* The page that explains the directions. Colours come from look.css. */
+html { background: var(--room); color-scheme: dark; }
+body { margin: 0; color: var(--panel-ink); font: 400 17px/1.6 var(--font); }
+main { max-width: 1080px; margin: 0 auto; padding: 56px 24px 96px; }
+h1 { font-size: clamp(32px, 5vw, 46px); line-height: 1.1; letter-spacing: -.02em; margin: 0 0 14px; text-wrap: balance; }
+h2 { font-size: 26px; line-height: 1.2; margin: 0 0 8px; }
+p { margin: 0 0 14px; max-width: 62ch; text-wrap: pretty; }
+.lead { font-size: 20px; color: var(--panel-quiet); margin-bottom: 40px; }
+a { color: inherit; }
+.direction { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 32px; align-items: center; padding: 32px 0; border-top: 1px solid var(--panel-line); }
+.direction.soon { grid-template-columns: 1fr; color: var(--panel-quiet); }
+.picture { display: block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 5px #000, 0 0 0 6px var(--panel-line); }
+.picture img { display: block; width: 100%; height: auto; }
+.needs { color: var(--panel-quiet); font-size: 15px; }
+.open { display: inline-block; padding: 10px 20px; border-radius: 99px; background: var(--panel-ink); color: var(--room); font-weight: 700; text-decoration: none; }
+.open:hover { background: #fff; }
+.open:focus-visible, .picture:focus-visible { outline: 3px solid var(--loop); outline-offset: 4px; }
+@media (max-width: 760px) { .direction { grid-template-columns: 1fr; } }
