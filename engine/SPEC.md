@@ -292,6 +292,7 @@ Everything is in `engine/`, as one Rust workspace.
 | `bench` | Presses buttons from a script, saves the sound, measures it | Runs without a sound card and faster than real time |
 | `live` | Runs the engine in real time: gives each press its moment, tells the window what is heard now, counts what is late | Knows no window and no sound card. Same rules as `core` |
 | `app` | A plain test window for the Mac | Only for trying things. Not the design of chapter 4 |
+| `play` | Plays and times a track without a window, from a script or the keyboard, and compares two versions ([how](play/README.md)) | Runs the engine through `live`, as the window does. Uses only the interface that every version since step 5 has |
 
 - **The track** is held as 32-bit floats, left and right. It records how much is decoded so far, because playing can start before the end is ready. Reading past that point gives silence and adds to a count of missing sound.
 - **The beats** are a list of positions. A steady tempo is a list with equal gaps. That way, live drums need no new code later.
@@ -375,7 +376,7 @@ Time and memory are measured on one quiet machine, never on GitHub's. The result
 
 ### Performance audit
 
-**Step 6. Which part of the engine takes the most time when a block is close to being late?** Start with the version saved before step 6. Record its commit, the machine, the Rust version, the build settings and the command so we can repeat the test.
+**Step 6. Which part of the engine takes the most time when a block is close to being late?** Start with the version saved before step 6: commit `61c5302`, which [`before-after.sh`](play/before-after.sh) builds by itself. Record its commit, the machine, the Rust version, the build settings and the command so we can repeat the test.
 
 1. **Time a small edit separately.** Build once for development and once for release. Change one line and time both rebuilds. Check that the development build reuses compiled work (incremental compilation). Undo the edit and use the release build for playback measurements.
 2. **Find the expensive work.** Measure where the processor spends its time during playback, key lock, short loops, jumps and scratching. Look for calculations repeated for every sample that could run once per block or once per track. Run the [memory check](#rules-for-the-code-that-makes-sound) through the same actions.
@@ -461,7 +462,7 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 
 **How many:** for a whole step, reviewers included, at most 2 Astra 6.3 and 5 Gemini Neon, and as many Opus 5.6 as there is independent work for (2 until 2026-12-22). The coordinator isn't counted, and up to 3 readers come on top. Use fewer when there isn't enough independent work, and ask the owner before going above. Two agents never edit the same file.
 
-**In step 5, every agent is Opus 5.6**, also the readers, the builders and the breakers. The owner asked for that on 2026-12-22. The rest stays: test writers don't read the engine's code, and nobody attacks what they built.
+**Since step 5, every agent is Opus 5.6**, also the readers, the builders and the breakers. The owner asked for that on 2026-12-22. The rest stays: test writers don't read the engine's code, and nobody attacks what they built.
 
 **One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. While working, run only the tests of what you change, or [`quick-test.sh`](quick-test.sh). It leaves out two slow groups that only check our own test tools, and it says when to run them.
 

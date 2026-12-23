@@ -118,6 +118,10 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | With key lock on, the engine lines up the sound of a loop with the beats, also when quantize is off | Without that, the kicks around a small loop were up to 6 ms off. The place on the deck stays the same, and no press moves to a beat |
 | 2026-12-23 | Step 6 (faster and lighter) gets its own branch, and the version before it stays as it is. Both are tried on a Raspberry Pi | The owner wants to compare them, and to have a way back if the faster one breaks something |
 | 2026-12-23 | Step 6 requires a [performance audit](engine/SPEC.md#performance-audit) | A faster rebuild saves development time. We need to measure playback and check the sound to know whether a change helps the deck |
+| 2026-12-23 | Making the engine faster may not change one bit of its sound | Then random scripts can prove that nothing broke, and nobody has to listen again. Ideas that change the last digits wait until a Raspberry Pi is really too slow. They are in [the record of step 6](engine/notes/08-step-6-measures.md#what-we-tried-and-left-out) |
+| 2026-12-23 | The engine keeps Rust's ordinary release build, and the library that reads files keeps its ordinary code | No other setting gained time everywhere. The faster way to read AAC files changes their last digits, and a whole track takes 0.4 seconds already |
+| 2026-12-23 | A tool without a window, [`deck-play`](engine/play/README.md), plays and times both versions on Linux and later on the Raspberry Pi. It always says whether a sound card was really used | The window is only for the Mac. And a run without a card proves nothing about a card |
+| 2026-12-23 | Every agent of step 6 is Opus 5.6 | The owner asked for it |
 
 ## Still open
 

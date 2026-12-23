@@ -249,6 +249,54 @@ The milliseconds of the other two are calculated from their code, or come from t
 
 **Try it on a Mac.** The newest version on [the releases page](https://github.com/eliott2525/dj-decks/releases) has all five steps, with one command to download and start it. The window shows the keys.
 
+### Step 6: faster and lighter
+
+Can the engine do its work in less time, without changing the sound? Yes. An average block now takes 40% less time, and the slowest one 35% less. Every number of the sound is still exactly the same.
+
+**Why it matters.** A block of 256 frames lasts 5.3 ms. If the deck needs longer than that to calculate the next one, you hear a hole. The server here is fast. The Raspberry Pi 5 is slower, and one day it must also draw the waveform. So the time that we save is room for the Pi.
+
+**First we built a way to measure.** [`deck-play`](../../engine/play/README.md) plays a track without a window. It presses the buttons from a script, always at the same moments, and times every block. It also adds up all the numbers of the sound into one short code. Two versions with the same code made the same sound, to the last digit. We kept the engine as it was before this step, so that the same tool can play both.
+
+| What the deck does | Average block, before | Now | Slowest block, before | Now |
+|---|---|---|---|---|
+| Play | 8 | 6 | 12 | 10 |
+| Key lock | 105 | 59 | 223 | 139 |
+| Scratch | 55 | 51 | 82 | 75 |
+| Nudge, with key lock and a loop | 160 | 85 | 361 | 197 |
+| All of it together | 146 | 86 | 627 | 407 |
+
+Times are in millionths of a second (µs), on the server. A block lasts 5,333 of them. [The record of step 6](../../engine/notes/08-step-6-measures.md) has all the numbers, how sure they are, and how to measure them again.
+
+**Where the time went:**
+
+- **Key lock** needs the most. For each piece of sound, it splits the music into about 2,000 narrow bands of pitch, moves each band, and puts them together again. The old code did that splitting one number at a time. Now one instruction works on four numbers. This is called **SIMD**: one instruction, several numbers at once. One piece takes about half the time.
+- **Work that was done for each frame, but needed only once.** Where is the end of the track? Which filter fits this tempo? How fast is the edge of the wheel turning? The deck asked that 48,000 times a second, and the last one even three times as often. Now it asks as rarely as it can.
+- **Numbers that were too wide.** The deck calculated places with numbers of 128 bits, which a processor has to put together from two halves. Half of that is nearly always enough, and the deck knows when it isn't.
+- **Looking for a jump that is far away.** While you nudge, the deck asked for each frame where the next jump of the loop is. Now it first checks whether the jump can be near at all.
+
+**What we tried and didn't keep.** The original won here:
+
+| We tried | What it gave | Why not |
+|---|---|---|
+| Four other settings of the compiler | From 5% faster to 3% slower, differently for each case | No gain that comes back everywhere |
+| A program for newer Intel processors only | 8 to 22% faster | It does nothing for the Pi |
+| A faster way to read AAC files (`opt-simd`) | 15 to 21% faster, and only for AAC | It changes the last digits of the sound. A track of 5 minutes already loads in 0.4 seconds |
+| Less memory | Nothing | The engine asks for 9.3 MB before it plays, and for none while it plays. The limit is 20 MB |
+
+**How long does a change take to build?** After a change of one line, the version for development is ready in 1.5 to 3.1 seconds, and the fast one in 8.5 to 11.9 seconds. From nothing it takes 22 and 13 seconds. So Rust does use again what it has already built.
+
+**What the attacks found.** We changed the parts of the engine that everything depends on, so someone who didn't build them compared the old and the new one with 428,000 random scripts. The sound was the same each time, except on a pretend card with an impossible rate of 50 Hz. There it showed a mistake that was already in the old engine: a wheel without any smoothing could lead the track to a wrong place. That is repaired. The tool was attacked as well, and there the finds were serious. In three cases it said that nothing was late when something was. The second attack found that the comparison could measure the wrong program, when someone built the engine at the same moment. All of that is repaired.
+
+**Does it keep up in real time?** For the table, the tool played as fast as it could. Then it had to wait for a real clock and make each block at its own moment, while other programs kept the processor busy. There was no sound card yet.
+
+- The server played for 30 minutes, in three parts. No block was late.
+- Four shared ARM machines at GitHub played for 58 minutes with each engine. Linux let the sound go before all other programs, which is called a **real-time priority**. No block was late with either engine. The slowest one took 600 µs with the old engine and 470 µs with the new one.
+- Without that priority, a machine at GitHub had 6 late blocks in 30 minutes. In five of them our work was done in 0.2 ms, but Linux woke the program too late. The sixth took too long, once, in a part of the script that it played about 16 times.
+
+So on the Pi, the sound needs that priority. The tool asks for it, and its report says whether it got it.
+
+**What we don't know yet.** Nobody has played this on a Raspberry Pi 5. But on an ARM machine at GitHub, a shared one, the new version needed 30% less time, and made the same sound to the last digit. [The commands](../../engine/play/README.md#two-versions-on-a-raspberry-pi-5) that compare both versions there are ready, with a real sound card and 30 minutes of playing. That is part of chapter 5.
+
 ## This chapter is finished when
 
 You play for 30 minutes from the keyboard with no glitch. The engine counts every late block, and the count must be zero.
