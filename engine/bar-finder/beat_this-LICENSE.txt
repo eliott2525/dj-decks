@@ -1,4 +1,4 @@
-The file beat_this.onnx is the model Beat This! (https://github.com/CPJKU/beat_this), converted by
+The file beat_this_small.onnx is the model Beat This! (https://github.com/CPJKU/beat_this), converted by
 https://github.com/danigb/beat-this-rs. Its licence:
 
 MIT License

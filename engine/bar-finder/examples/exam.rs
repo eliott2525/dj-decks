@@ -1,7 +1,7 @@
 //! Finds the beats of many tracks, and prints how far off the answers are:
 //!
 //!   cargo run --release -p bar-finder --example exam -- random 0 100
-//!   cargo run --release -p bar-finder --example exam -- music FOLDER --model beat_this.onnx --keep heard
+//!   cargo run --release -p bar-finder --example exam -- music FOLDER --model beat_this_small.onnx --keep heard
 //!
 //! `random` is made-up dance music at a steady tempo. `live` is made-up people who play without a click, where the
 //! right answer is that there is no steady tempo. Their two numbers are the first seed and the one after the last. Each

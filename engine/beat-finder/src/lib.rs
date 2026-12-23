@@ -58,6 +58,9 @@ const AGREED: f64 = 0.85;
 /// When the listener agrees that much, softer drums are enough, also when some parts miss the grid. People who play
 /// without a click stay below 4.5 here, but there the listener agrees 0.75 at most.
 const SOFT: f64 = 3.0;
+/// The listener can prefer a grid with far fewer or softer drums than the one we would take alone. When its score is
+/// less than this part of ours, that is a doubt too. The wrong ones had 0.05 to 0.26, nearly all right ones over 0.4.
+const LISTENER_ONLY: f64 = 0.375;
 
 /// Finds the steady tempo of a whole track, and where its beats are. `None` when there is none: a wrong grid is worse
 /// than no grid. A track that is still being decoded counts as far as it is ready.
@@ -76,8 +79,10 @@ pub fn find_with(track: &Track, heard: Option<&Heard>) -> Option<Found> {
         let gap = 60.0 / bpm * sound.rate;
         fits.extend(drums.places(gap).into_iter().filter_map(|first| Fit::of(&drums, gap, first)));
     }
+    let loudest = fits.iter().map(|f| f.score).fold(0.0, f64::max);
+    let trust = |fit: &Fit| agrees(fit).unwrap_or(1.0).max(0.1).powi(TRUST);
     for fit in &mut fits {
-        fit.score *= agrees(fit).unwrap_or(1.0).max(0.1).powi(TRUST);
+        fit.score *= trust(fit);
     }
     fits.sort_by(|a, b| b.score.total_cmp(&a.score));
     let best = fits.first()?;
@@ -89,8 +94,13 @@ pub fn find_with(track: &Track, heard: Option<&Heard>) -> Option<Found> {
     }
     let other = fits.iter().find(|f| f.differs(best)).map_or(0.0, |f| f.score);
     let clear = (1.0 - other / best.score) / CLEAR;
-    let doubts =
-        [sharp / VERY_SHARP, clear, agreed.map_or(1.0, |a| a / AGREED), 1.0 - weak as f64 / (WEAK_PARTS + 1) as f64];
+    let doubts = [
+        sharp / VERY_SHARP,
+        clear,
+        agreed.map_or(1.0, |a| a / AGREED),
+        best.score / trust(best) / loudest / LISTENER_ONLY,
+        1.0 - weak as f64 / (WEAK_PARTS + 1) as f64,
+    ];
     let line = best.rounded(best.line.to_start(&drums, &best.on), sound.rate);
     let (bar, beat) = heard.map_or((Bar::Unknown, 0), |h| h.bar(Grid::of(line, sound.rate)));
     // The first clear drum, or the first bar from there on.

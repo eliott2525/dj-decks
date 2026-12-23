@@ -172,6 +172,16 @@ fn a_listener_chooses_between_the_kick_and_a_loud_bass() {
 }
 
 #[test]
+fn a_listener_against_much_louder_drums_is_a_doubt() {
+    let made = make(&Recipe { offbeat_bass: 0.3, ..plain(126.0) });
+    let between: Vec<f64> = made.beats.iter().map(|t| t + 30.0 / 126.0).collect();
+    let kick = find_with(&made.track, Some(&listener(&made.beats, 0))).unwrap();
+    let bass = find_with(&made.track, Some(&listener(&between, 0))).unwrap();
+    assert!(off(&bass, between[8]).abs() < 30.0, "{bass:?}");
+    assert!(kick.sure >= 0.8 && bass.sure < 0.8, "{kick:?} {bass:?}");
+}
+
+#[test]
 fn a_listener_does_not_give_a_live_band_a_steady_tempo() {
     let recipe = Recipe { human_ms: 8.0, wander: 0.03, ..plain(118.0) };
     let made = make(&recipe);
