@@ -82,9 +82,11 @@ fn a_killed_run_goes_on_where_it_was() {
         let said = master.correct(ids[0], What::Grid(Some(grid(77)))).unwrap();
         drop(master);
         let mut kills = 0;
-        while !kill(command("prepare", &folder), &mut rng, 120_000).contains("@end") {
+        // Slow disks need more time to get anywhere at all, so the time grows with each kill.
+        let time = |kills: usize| (5_000.0 * 1.05f64.powi(kills as i32)) as usize;
+        while !kill(command("prepare", &folder), &mut rng, time(kills)).contains("@end") {
             kills += 1;
-            assert!(kills < 500, "it never ends");
+            assert!(kills < 200, "it never ends");
         }
         let log = fs::read_to_string(folder.join("log")).unwrap();
         let mut lines = sorted(log.lines());

@@ -182,6 +182,45 @@ fn one_changed_byte_loses_one_correction() {
     show(&wrong);
 }
 
+/// The same with every file of a device damaged at the same place, so that no other copy of that piece helps.
+#[test]
+fn the_same_changed_byte_in_every_file_of_a_device() {
+    let mut wrong = vec![];
+    let mut lost = 0;
+    for seed in seeds(2, 6) {
+        let mut rng = Rng(seed);
+        let stick = Folder::new("flips");
+        let mut mine = std::collections::BTreeSet::new();
+        let mut all = vec![];
+        for device in [1, 2] {
+            let before = files(&stick);
+            let new = some(&mut rng, 3 + (seed % 4) as usize, &[device]);
+            new.iter().for_each(|c| add(&stick, c).unwrap());
+            all.extend(new);
+            if device == 2 {
+                mine.extend(files(&stick).into_keys().filter(|name| !before.contains_key(name)));
+            }
+        }
+        let whole = files(&stick);
+        let longest = mine.iter().map(|name| whole[name].as_ref().unwrap().len()).max().unwrap();
+        for at in 0..longest {
+            let change = 1 << rng.below(8);
+            for name in &mine {
+                let mut bytes = whole[name].clone().unwrap();
+                if let Some(byte) = bytes.get_mut(at) {
+                    *byte ^= change;
+                }
+                std::fs::write(stick.join(name), bytes).unwrap();
+            }
+            let why = format!("seed {seed}, byte {at} of {longest} in {mine:?}");
+            let got = check(&stick, &all, 1, &why, &mut wrong);
+            lost += all.len() - all.iter().filter(|c| got.all.contains(c)).count();
+        }
+    }
+    show(&wrong);
+    assert!(lost > 0, "nothing was ever lost, so this test sees nothing");
+}
+
 /// A cut file may lose what was in it, and nothing else. The device goes on writing afterwards.
 #[test]
 fn a_cut_file() {
