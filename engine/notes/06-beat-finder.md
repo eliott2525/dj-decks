@@ -57,7 +57,7 @@ Each made-up track lasts 5 to 8 minutes. Tempo, attack, bass, hats, swing, intro
 - **Right** means for made-up tracks that every kick and snare on a beat, and the last beat of the track, are less than 5 ms from the grid. **Late** means less than 10 ms. For people without a click, "no tempo" is the right answer.
 - **The real set only gives a rough tempo.** There, right means within 3% of it, or of its half or double. It doesn't show whether the grid lies on the kicks.
 - **"Sure" is not a promise.** Without the model, 13 of these 1000 made-up tracks were wrong and "sure", and with it 6. Before the repairs, the finder alone had 9 wrong ones on the tracks of the attacker, and 4 of them were "sure".
-- **The repairs cost a few answers.** On the real pieces, the window now says "no steady tempo" 3 times more often with the model, and 6 times more often without it.
+- **The repairs cost a few answers.** Of the 100 real pieces, 3 more now get no tempo with the model, and 6 more without it.
 - **The exception:** the first exam with the model had 3 answers that were wrong and "sure". It had lost the rule that a close second grid is a doubt. We put the rule back, and then took the second group of 200 new tracks to check it.
 
 **The attacks.** Someone who didn't build the finder looked for tracks where it is wrong and "sure". We put each fault into the same 140 tuning tracks, and ran the finder without the model. Because we chose the repairs on these tracks, new ones can do worse.
