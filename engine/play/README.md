@@ -24,7 +24,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
     deck-play scripts NAME             prints one, in the language below
     deck-play cards                    lists the sound cards
 
-`TRACK` is a music file, or `made-up` for a track of kicks, notes and noise that the tool calculates itself, always the same. `made-up:SECONDS` sets its length (default 60).
+`TRACK` is a music file on the disk (a pipe is refused), or `made-up` for a track of kicks, notes and noise that the tool calculates itself, always the same. `made-up:SECONDS` sets its length (default 60).
 
 | Option | Meaning | Default |
 |---|---|---|
@@ -39,7 +39,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 | `--busy N` | N more threads that use the processor and the memory as much as they can, 0 to 64 | 0 |
 | `--priority N` | Asks Linux for a real-time priority for the thread that makes the sound, 1 to 95. The report says what it got. 0 doesn't ask | 0 for `nowhere`, 70 otherwise |
 | `--save FILE.wav` | Writes the sound as 32-bit floats | No file |
-| `--json FILE` | Writes the report as JSON. `-` writes it to the output, and the text to the error output | No file |
+| `--json FILE` | Writes the report as JSON. `-` writes it to the output, and the text to the error output, so that the two never mix | No file |
 
 `run` and `keys` end with 0 when nothing was late, missing or broken, and with 1 when something was: a late block, a late press, time in which the sound stood still, a frame that wasn't decoded in time, an error of the card, memory reserved while playing, a number in the sound that isn't one, runs that don't sound the same, or a saved file with a hole. They end with 2 when they couldn't run, or couldn't write what you asked for: a wrong option, no such file, no such card, a full disk. A message says why.
 
@@ -99,7 +99,8 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
       "rate": 48000, "block": 256, "script": "everything", "script_hash": "...", "runs": 3, "busy": 0,
       "asked_seconds": 108.0,              // null for keys without --seconds
       "seconds": 108.0,                    // how much sound was made in one run
-      "track": {"seconds": 60.0, "rate": 44100, "made_up": true,    // never its name
+      "track": {"seconds": 60.0, "rate": 44100, "made_up": true,    // never its name. For some files, the length is a
+                                                                    // guess until all is decoded
                 "mark": "a41f", "beats": "09c2"},
       "priority": {"asked": 0, "got": 0, "memory_locked": false},
       "late": {"blocks": 0, "took_too_long": 0, "ready_too_late": 0, "left_out": 0, "once": 0,
@@ -112,7 +113,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                     "max_us": 0, "max_percent": 0}],
       "memory": {"track_mb": 0, "deck_mb": 0, "peak_mb": 0, "end_mb": 0, "allocations": 0, "page_faults": 0},
       "cpu": {"sound_percent": 0, "process_percent": 0},
-      "decode": {"first_sound_ms": 0, "whole_ms": 0},          // null for made-up
+      "decode": {"first_sound_ms": 0, "whole_ms": 0},          // null for made-up. whole_ms is null when the run ended before
       "temperature": {"start": 0, "max": 0, "end": 0, "from": "cpu-thermal"},   // null when Linux doesn't say
       "clock_mhz": {"min": 0, "max": 0},                       // null when Linux doesn't say
       "throttled": null,                                       // text from the Raspberry Pi, null elsewhere

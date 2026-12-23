@@ -6,8 +6,9 @@ use serde_json::Value;
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// What has to be the same, and how to call it.
-const SAME: [(&str, &str); 16] = [
+/// What has to be the same, and how to call it. Not the length of the track: that of an MP3 is only a guess until all of it
+/// is decoded, and the mark tells another track.
+const SAME: [(&str, &str); 15] = [
     ("/to", "the place where the sound went"),
     ("/sound_card", "the sound card"),
     ("/machine/cpu", "the processor"),
@@ -18,7 +19,6 @@ const SAME: [(&str, &str); 16] = [
     ("/script", "the script"),
     ("/script_hash", "what the script does"),
     ("/asked_seconds", "the length that was asked for"),
-    ("/track/seconds", "the length of the track"),
     ("/track/rate", "the rate of the track"),
     ("/track/made_up", "the kind of track"),
     ("/track/mark", "the track"),
@@ -289,6 +289,9 @@ mod tests {
         let mut other = long(100.0);
         other["asked_seconds"] = json!(50.0);
         assert!(both(&long(100.0), &other).is_err());
+        let mut guess = long(100.0);
+        guess["track"]["seconds"] = json!(987.4);
+        assert!(both(&long(100.0), &guess).is_ok());
     }
 
     #[test]
