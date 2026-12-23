@@ -34,7 +34,7 @@ stage({ name, line, mount, controls, knob, touch, tries })
 | `wheel` | `down`, `move`, `up` | `edge` (true) or top (false), `turns` on `move` (1 is once around), `scrolled` when it comes from the mouse wheel, without `down` and `up` |
 | any control | `down`, `up` | `held`, `shift` |
 
-Controls that exist: `cue play in out auto halve double back ahead find wave bar knob`. The page adds key lock, quantize, slip, push and tempo itself. Without `input`, `out` leaves a loop that is on, `auto` makes a loop of `player.loopSize` beats, and `halve` and `double` change the loop, or `loopSize` when no loop is on.
+Controls that exist: `cue play in out auto halve double back ahead find wave bar knob`. The page adds key lock, quantize, slip, push and tempo itself. Without `input`, `out` leaves a loop that is on, `auto` makes a loop of `player.loopSize` beats or leaves the one that is on, and `halve` and `double` change the loop, or `loopSize` when no loop is on.
 
 With `touch: true`, the mouse is a finger on the screen: a circle of 9 mm shows its size. Use normal pointer events on your elements.
 
@@ -42,9 +42,10 @@ With `touch: true`, the mouse is a finger on the screen: a circle of 9 mm shows 
 
 `track` (title, full, artist, bpm, key, seconds…), `place`, `cue`, `left` (seconds on the clock), `bpm` (with the tempo), `tempo`, `keyLock`, `bend` (semitones the key moved), `playing`, `state`, `bar`, `beat` (1 to 4), `n` (beats from the start, with a fraction), `phase`, `quantize`, `slip`, `ghost`, `hand`,
 `loop` (null, or `start`, `length`, `beats` or null, `lap` in seconds, `done` from 0 to 1), `mark` and `would` (after Loop in: the loop that Loop out would make now),
-`grid`: `sure`, `unsure` (the analysis says so), `doubtful` (the parts of the track begin on another beat), `set` (by hand).
+`with` (what a new track must go with: `track` and `bpm` of the other player when that one plays, otherwise of this one, and then `own` is true),
+`grid`: `checking` (the sound isn't all there yet: don't promise anything), `sure`, `unsure` (the analysis says so), `doubtful` (the parts of the track begin on another beat), `set` (by hand).
 
-`player.changesFallOn()` says on which beat of the bar the parts begin, or nothing. `player.moveBars(1)` moves the first beat by one. `player.barHere()` says that the beat you hear now is the first. `player.barShift` and `player.fixed` hold the state, to undo it. `track.off` is the truth that only the makers know: a screen may not read it.
+`player.changesFallOn()` says on which beat of the bar the parts begin, or nothing. `player.moveBars(1)` moves the first beat by one. `player.barHere()` says that the beat you hear now is the first. `player.barShift` and `player.fixed` hold the state, and `player.putBars(shift, fixed)` goes back to one. `player.analysed` is the shift that the analysis gave. `track.off` is the truth that only the makers know: a screen may not read it.
 
 ## Rules for each screen
 

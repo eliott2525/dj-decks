@@ -11,6 +11,9 @@
 .strip .left.soon::before { color: var(--ground); }
 .strip .chip { display: none; font-weight: 700; background: var(--loop); color: var(--loop-ink); border-radius: var(--round); padding: calc(var(--mm) * .7) calc(var(--mm) * 2); white-space: nowrap; }
 .strip.finding .chip:not(:empty) { display: block; }
+.strip .chip.next { background: none; color: var(--loop); box-shadow: inset 0 0 0 calc(var(--mm) * .4) var(--loop); }
+.strip .head .playing { display: none; font-size: var(--t); white-space: pre; }
+.strip.finding .head .playing { display: block; }
 .strip .tape, .strip .whole { position: relative; }
 .strip .whole { margin: calc(var(--mm) * 1) 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .strip .warn { display: none; position: absolute; right: var(--gap); top: calc(var(--mm) * 7); max-width: 62%; padding: calc(var(--mm) * 1.2) calc(var(--mm) * 2.4); border: calc(var(--mm) * .5) solid var(--first); background: var(--ground); border-radius: var(--round); font-size: calc(var(--mm) * 4.4); }
@@ -27,7 +30,7 @@
 .strip .lamps span { width: calc(var(--mm) * 8); height: calc(var(--mm) * 10); display: grid; place-items: center; border-radius: calc(var(--mm) * .8); background: var(--raised-2); color: var(--faint); font-weight: 700; }
 .strip .lamps span.on { background: var(--ink); color: var(--ground); }
 .strip .lamps span:first-child.on { background: var(--first); color: var(--first-ink); }
-.strip .beats[data-grid="unsure"] .lamps span.on, .strip .beats[data-grid="doubtful"] .lamps span.on { background: none; color: var(--ink); box-shadow: inset 0 0 0 calc(var(--mm) * .6) var(--first); }
+.strip .beats:not([data-grid="sure"], [data-grid="set"]) .lamps span.on { background: none; color: var(--ink); box-shadow: inset 0 0 0 calc(var(--mm) * .6) var(--first); }
 
 .strip .loop { position: relative; }
 .strip .state { display: flex; align-items: baseline; gap: calc(var(--mm) * 2); line-height: 1; white-space: nowrap; }
@@ -74,8 +77,9 @@
 .strip .body { position: relative; }
 .strip .list { height: 100%; overflow: hidden; }
 .strip .rail { position: absolute; right: 0; top: 0; bottom: 0; width: calc(var(--mm) * 1.2); background: var(--raised); }
-.strip .letter { position: absolute; right: calc(var(--mm) * 12); top: 50%; transform: translateY(-50%); min-width: calc(var(--mm) * 26); padding: calc(var(--mm) * 2) calc(var(--mm) * 5); text-align: center; font-weight: 700; font-size: calc(var(--mm) * 22); line-height: 1.1; background: var(--raised-2); border-radius: calc(var(--mm) * 2); opacity: 0; }
+.strip .letter { position: absolute; right: calc(var(--mm) * 6); bottom: calc(var(--mm) * 2); min-width: calc(var(--mm) * 26); padding: calc(var(--mm) * 2) calc(var(--mm) * 5); text-align: center; font-weight: 700; font-size: calc(var(--mm) * 22); line-height: 1.1; background: var(--raised-2); border-radius: calc(var(--mm) * 2); opacity: 0; }
 .strip .letter.on { opacity: 1; }
+.strip .letter.high { bottom: auto; top: calc(var(--mm) * 2); }
 .strip .foot { display: flex; align-items: center; padding: 0 var(--gap); font-size: var(--t-least); color: var(--quiet); border-top: 1px solid var(--line); white-space: nowrap; }
 .strip .foot.alarm { background: var(--ink); color: var(--ground); font-weight: 700; }
 
@@ -112,3 +116,8 @@
 .screen[data-panel="7"] .strip .sizes span:nth-child(9) { display: none; }
 .screen[data-panel="7"] .strip .row { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) calc(var(--mm) * 14) calc(var(--mm) * 13) calc(var(--mm) * 10); gap: calc(var(--mm) * 1.4); }
 .screen[data-panel="7"] .strip .row .mini { display: none; }
+.screen[data-panel="7"] .strip .letter { font-size: calc(var(--mm) * 13); padding-block: calc(var(--mm) * 1); bottom: calc(var(--mm) * 1); }
+.screen[data-panel="7"] .strip .letter.high { bottom: auto; top: calc(var(--mm) * 1); }
+.screen[data-panel="7"] .strip .text { min-width: 0; }
+.screen[data-panel="7"] .strip .items { gap: 0; }
+.screen[data-panel="7"] .strip[data-lit="letters"] .items span:not(.word) { min-width: calc(var(--mm) * 4.7); padding-inline: 0; }

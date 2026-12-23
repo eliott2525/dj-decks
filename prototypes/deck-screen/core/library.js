@@ -78,13 +78,21 @@ function make() {
 export const tracks = make()
 
 const plain = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
-const words = tracks.map((t) => ({ title: plain(t.full).split(' '), artist: plain(t.artist).split(' ') }))
+// Without the name of the mix: C, L would find every “Club Mix”.
+const words = tracks.map((t) => ({ title: plain(t.title).split(' '), artist: plain(t.artist).split(' ') }))
 const sortKey = tracks.map((t) => ({ title: plain(t.full).replace(/^the /, ''), artist: plain(t.artist) }))
 
 /** Does this key go well with that one? The same number, one step round the wheel, or minor and major of one number. */
 export function fitsKey(a, b) {
   const steps = Math.min((a.number - b.number + 12) % 12, (b.number - a.number + 12) % 12)
   return a.minor === b.minor ? steps <= 1 : steps === 0
+}
+/** What a DJ can mix into `now` ({ track, bpm }): a key that goes well, and at most 5% of tempo. */
+export const goesWith = (t, now) => t.id !== now.track.id && fitsKey(t, now.track) && Math.abs(stretchTo(t, now.bpm)) <= .05
+/** The same list, with the tracks that go with `now` on top. `fits` says how many they are. */
+export function fitsFirst(ids, now) {
+  const good = ids.filter((id) => goesWith(tracks[id], now)), rest = ids.filter((id) => !goesWith(tracks[id], now))
+  return Object.assign([...good, ...rest], { fits: good.length })
 }
 /** How much the tempo of `t` must change to reach `bpm`: 0.02 is 2% faster. */
 export const stretchTo = (t, bpm) => bpm / t.bpm - 1
@@ -99,8 +107,8 @@ const order = {
 const sorted = Object.fromEntries(Object.keys(order).map((k) => [k, tracks.map((t) => t.id).sort(order[k])]))
 
 /** Does each asked word begin another word of this track? The longest is placed first, so a short one never takes its word. */
-function holds(id, asked) {
-  const free = [...words[id].title, ...words[id].artist]
+function holds(id, asked, where = [...words[id].title, ...words[id].artist]) {
+  const free = [...where]
   return asked.every((q) => { const i = free.findIndex((w) => w.startsWith(q)); if (i >= 0) free[i] = ''; return i >= 0 })
 }
 const longest = (list) => [...list].sort((a, b) => b.length - a.length)
@@ -109,7 +117,7 @@ const longest = (list) => [...list].sort((a, b) => b.length - a.length)
  * Finds tracks. Each word of `text` must begin another word of the title or the artist, in any order.
  * `crate`, `genre`: only those. `near`: { bpm, reach }, only tracks that get there with at most `reach` of tempo.
  * `fits`: a track, only keys that go well with it. `sort`: artist, title, bpm, added or key.
- * Gives back the ids, in order. A title that begins with the text comes first.
+ * Gives back the ids, in order: first the titles that begin with the text, then those that hold it, then the artists.
  */
 export function find({ text = '', crate, genre, near, fits, sort = 'artist' } = {}) {
   const asked = plain(text).split(' ').filter(Boolean), placed = longest(asked)
@@ -120,7 +128,7 @@ export function find({ text = '', crate, genre, near, fits, sort = 'artist' } = 
       && holds(id, placed)
   })
   if (!asked.length) return list
-  const whole = asked.join(' '), rank = (id) => sortKey[id].title.startsWith(whole) || sortKey[id].artist.startsWith(whole) ? 0 : 1
+  const whole = asked.join(' '), rank = (id) => sortKey[id].title.startsWith(whole) ? 0 : holds(id, placed, words[id].title) ? 1 : sortKey[id].artist.startsWith(whole) ? 2 : 3
   return list.map((id) => [rank(id), id]).sort((a, b) => a[0] - b[0]).map(([, id]) => id)
 }
 

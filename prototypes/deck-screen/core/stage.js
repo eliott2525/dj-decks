@@ -15,7 +15,7 @@ const CONTROLS = {
   cue: { label: 'Cue', key: 'C', down: (p) => p.press('cueDown'), up: (p) => p.press('cueUp'), lamp: (v) => !v.playing && Math.abs(v.place - v.cue) < .001 && 'cue' },
   in: { label: 'Loop in', key: 'I', down: (p) => p.press('loopIn'), lamp: (v) => (v.loop || v.would) && 'loop' },
   out: { label: 'Loop out', other: (v) => v.loop && 'Leave', key: 'O', down: (p, v) => p.press(v.loop ? 'loopExit' : 'loopOut'), lamp: (v) => v.loop && 'loop' },
-  auto: { label: (p) => `${p.loopSize < 1 ? `1/${1 / p.loopSize}` : p.loopSize}-beat loop`, key: 'L', down: (p) => p.press('loopBeats', p.loopSize), lamp: (v) => v.loop && 'loop' },
+  auto: { label: (p) => `${p.loopSize < 1 ? `1/${1 / p.loopSize}` : p.loopSize}-beat loop`, other: (v) => v.loop && 'Leave', key: 'L', down: (p, v) => v.loop ? p.press('loopExit') : p.press('loopBeats', p.loopSize), lamp: (v) => v.loop && 'loop' },
   halve: { label: '½', key: 'H', down: (p, v) => { if (v.loop) p.press('halve'); else p.loopSize = Math.max(1 / 32, p.loopSize / 2) } },
   double: { label: '2×', key: 'D', down: (p, v) => { if (v.loop) p.press('double'); else p.loopSize = Math.min(64, p.loopSize * 2) } },
   back: { label: (p) => `◀ ${p.jumpSize}`, key: '←', code: 'ArrowLeft', down: (p, v, e) => { if (e.shift) p.jumpSize = Math.max(1, p.jumpSize / 2); else p.press('jump', -p.jumpSize) } },
@@ -105,6 +105,7 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
       if (touch) finger(screen)
       room.append(frame); decks.push(d)
     }
+    decks.forEach((d, i) => { d.player.partner = decks[1 - i]?.player ?? null })
     size()
     for (const d of decks) d.face ??= mount(d.screen, { player: d.player, touch })
     activate(Math.min(state.active, want - 1))
@@ -189,7 +190,9 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
   addEventListener('wheel', (e) => { if (!card.open && !e.target.closest?.('.jog, .dial') && active()?.face.wantsWheel?.()) scrollWheel(e) }, { passive: false })
 
   const tempo = el('input', { type: 'range', min: -10, max: 10, step: .1, value: 0, ariaLabel: 'Tempo', tabIndex: -1 }), tempoWords = el('span', { className: 'words' })
-  const setTempo = (x) => active().player.press('tempo', Math.max(-.16, Math.min(.16, Math.round(x * 1000) / 1000)))
+  const setTempo = (x) => { const d = active(); d.tempo = Math.max(-.16, Math.min(.16, Math.round(x * 1000) / 1000)); d.tempoAt = performance.now(); d.player.press('tempo', d.tempo) }
+  // What you hear follows a press a moment later. Fast presses count from the last one.
+  const tempoNow = () => { const d = active(); return performance.now() - d.tempoAt < 400 ? d.tempo : d.player.view().tempo }
   tempo.oninput = () => { wake(); setTempo(Number(tempo.value) / 100) }
   tempo.onchange = () => tempo.blur()
   paints.push((v) => { if (document.activeElement !== tempo) tempo.value = v.tempo * 100; const text = `Tempo ${percent(v.tempo)}`; if (tempoWords.textContent !== text) tempoWords.textContent = text })
@@ -209,7 +212,7 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
     if (e.code === 'ArrowUp' || e.code === 'ArrowDown') { e.preventDefault(); turn(e.code === 'ArrowUp' ? -1 : 1); return }
     if (e.code === 'Enter') { e.preventDefault(); if (!e.repeat) press('knob', true); return }
     const step = { Minus: -1, NumpadSubtract: -1, Equal: 1, NumpadAdd: 1 }[e.code]
-    if (step) { e.preventDefault(); setTempo(active().player.view().tempo + step * (e.shiftKey ? .01 : .001)); return }
+    if (step) { e.preventDefault(); setTempo(tempoNow() + step * (e.shiftKey ? .01 : .001)); return }
     if (e.code === 'KeyR') { setTempo(0); return }
     const id = byKey.get(e.code)
     if (!id) return

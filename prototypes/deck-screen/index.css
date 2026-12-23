@@ -8,11 +8,31 @@ p { margin: 0 0 14px; max-width: 62ch; text-wrap: pretty; }
 .lead { font-size: 20px; color: var(--panel-quiet); margin-bottom: 40px; }
 a { color: inherit; }
 .direction { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 32px; align-items: center; padding: 32px 0; border-top: 1px solid var(--panel-line); }
-.direction.soon { grid-template-columns: 1fr; color: var(--panel-quiet); }
+/* One switch changes the picture of all three directions. */
+.moment { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin: 0 0 8px; padding: 14px 0; border: 0; background: var(--room); }
+.moment legend { float: left; padding: 0; margin-right: 10px; color: var(--panel-quiet); font-size: 15px; }
+.moment label { padding: 6px 16px; border-radius: 99px; background: var(--panel); cursor: pointer; font-size: 15px; }
+.moment label:has(:checked) { background: var(--panel-ink); color: var(--room); font-weight: 700; }
+.moment label:has(:focus-visible) { outline: 3px solid var(--loop); outline-offset: 2px; }
+.moment input { position: absolute; opacity: 0; pointer-events: none; }
+main:has([value=mix]:checked) .picture :not(.mix), main:has([value=find]:checked) .picture :not(.find), main:has([value=doubt]:checked) .picture :not(.doubt) { display: none; }
 .picture { display: block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 5px #000, 0 0 0 6px var(--panel-line); }
 .picture img { display: block; width: 100%; height: auto; }
 .needs { color: var(--panel-quiet); font-size: 15px; }
 .open { display: inline-block; padding: 10px 20px; border-radius: 99px; background: var(--panel-ink); color: var(--room); font-weight: 700; text-decoration: none; }
 .open:hover { background: #fff; }
 .open:focus-visible, .picture:focus-visible { outline: 3px solid var(--loop); outline-offset: 4px; }
-@media (max-width: 760px) { .direction { grid-template-columns: 1fr; } }
+main > section:not(.direction) { padding: 40px 0 16px; border-top: 1px solid var(--panel-line); }
+.tasks { margin: 0 0 14px; padding-left: 1.4em; max-width: 66ch; }
+.tasks li, details li { margin-bottom: 8px; text-wrap: pretty; }
+.wide { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; margin: 0 0 14px; font-size: 16px; line-height: 1.4; }
+th, td { padding: 10px 14px 10px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--panel-line); }
+thead th { font-size: 18px; }
+tbody th { width: 25%; font-weight: 400; color: var(--panel-quiet); }
+td { width: 25%; }
+details { border-bottom: 1px solid var(--panel-line); max-width: 72ch; }
+summary { padding: 12px 0; font-weight: 700; cursor: pointer; }
+details ul { margin: 0 0 14px; padding-left: 1.2em; }
+summary:focus-visible, details a:focus-visible { outline: 3px solid var(--loop); outline-offset: 2px; }
+@media (max-width: 760px) { main { padding-top: 32px; } .direction { grid-template-columns: 1fr; gap: 20px; } table { min-width: 620px; } .moment legend { float: none; width: 100%; } }

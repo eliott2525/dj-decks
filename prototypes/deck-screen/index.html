@@ -7,22 +7,139 @@
 <link rel="stylesheet" href="index.css">
 <main>
   <h1>Three screens for one player</h1>
-  <p class="lead">Prototypes to try in your browser, with sound. Nothing here is decided: this is material for chapter 4.</p>
+  <p class="lead">Three different ways to find a track and get back to the waveform. You can play all three here. Nothing is decided: they prepare chapter 4.</p>
+
+  <fieldset class="moment">
+    <legend>Show</legend>
+    <label><input type="radio" name="moment" value="mix" checked> Mixing</label>
+    <label><input type="radio" name="moment" value="find"> Searching “Late Light”, with a loop on</label>
+    <label><input type="radio" name="moment" value="doubt"> A track with a wrong first beat</label>
+  </fieldset>
 
   <section class="direction">
-    <a class="picture" href="strip/"><img src="pictures/strip.webp" alt="The Strip screen: a wide waveform with red lines on the first beats, and the loop in amber" width="1200" height="698"></a>
+    <a class="picture" href="strip/">
+      <img class="mix" src="pictures/strip-mix.webp" alt="Strip while mixing: the waveform goes from left to right over the whole width, with a red line on each first beat" width="1200" height="698">
+      <img class="find" src="pictures/strip-find.webp" alt="Strip while searching: a lower waveform with the loop in amber, a row of letters, and the list of tracks" width="1200" height="698">
+      <img class="doubt" src="pictures/strip-doubt.webp" alt="Strip with a wrong first beat: the red lines are broken, and a message says that the music changes on another beat" width="1200" height="698">
+    </a>
     <div>
       <h2>Strip</h2>
-      <p>The waveform never leaves the screen. When you search, it gets lower and the list opens under it. One button makes it big again.</p>
-      <p class="needs">Needs: one knob, a Find button and a Waveform button. No touch.</p>
+      <p>The waveform never leaves the screen. When you search, it gets lower and the list opens under it. The knob picks letters, and only letters that lead to a track are offered. One button makes the waveform big again.</p>
+      <p class="needs">Needs one knob that you can also push, and two buttons: Find and Waveform. No touch.</p>
       <a class="open" href="strip/">Open Strip</a>
     </div>
   </section>
-  <section class="direction soon">
-    <div><h2>Hold</h2><p>The waveform fills the screen. The list is there only while you hold a button, and the big wheel scrolls it. Letting go brings you back. In the making.</p></div>
+
+  <section class="direction">
+    <a class="picture" href="hold/">
+      <img class="mix" src="pictures/hold-mix.webp" alt="Hold while mixing: a high waveform from left to right, with very large numbers for the beat and the time left" width="1200" height="698">
+      <img class="find" src="pictures/hold-find.webp" alt="Hold while searching: the list fills the screen, with a thin strip of the waveform and the loop above it" width="1200" height="698">
+      <img class="doubt" src="pictures/hold-doubt.webp" alt="Hold with a wrong first beat: the red lines are broken, and the screen says which button repairs them" width="1200" height="698">
+    </a>
+    <div>
+      <h2>Hold</h2>
+      <p>The list is there only while you hold the Find button. Let go, and the waveform is back. While you hold it, the big wheel scrolls: the top goes track by track, the edge goes letter by letter.</p>
+      <p class="needs">Needs the wheel, one knob that you can also push, and two buttons: Find and First beat. No touch.</p>
+      <a class="open" href="hold/">Open Hold</a>
+    </div>
   </section>
-  <section class="direction soon">
-    <div><h2>Column</h2><p>The waveform runs from top to bottom, always at the same place. You touch the rest: the list, the keyboard, the loops. In the making.</p></div>
+
+  <section class="direction">
+    <a class="picture" href="column/">
+      <img class="mix" src="pictures/column-mix.webp" alt="Column while mixing: the waveform goes from top to bottom on the left, with the track and the loop sizes on the right" width="1200" height="698">
+      <img class="find" src="pictures/column-find.webp" alt="Column while searching: the same waveform on the left, a keyboard and the list of tracks on the right" width="1200" height="698">
+      <img class="doubt" src="pictures/column-doubt.webp" alt="Column with a wrong first beat: the red lines are broken, and a button on the screen repairs them" width="1200" height="698">
+    </a>
+    <div>
+      <h2>Column</h2>
+      <p>The waveform runs from top to bottom and never moves or changes size. You touch everything else: the list, a keyboard, the loop sizes. There is nothing to come back from.</p>
+      <p class="needs">Needs a touch screen. Play, Cue and the loop buttons stay real.</p>
+      <a class="open" href="column/">Open Column</a>
+    </div>
+  </section>
+
+  <section>
+    <h2>Try the same four things in each</h2>
+    <p>Open them on a computer, with the sound on. The controls are under the screen, and each one shows its key. A line at the top tells you what to press.</p>
+    <ol class="tasks">
+      <li><b>Find a track.</b> While Tide 1 plays, look for “Late Light”. Go back to the waveform without loading it.</li>
+      <li><b>Make a loop.</b> Set it with Loop in and Loop out. Make it half as long, then double, then leave it.</li>
+      <li><b>Repair a first beat.</b> Load “The Crooked Station” and play it. Its red lines are on the wrong beat.</li>
+      <li><b>Mix by eye.</b> Choose 2 players, match the BPM, and bring the red lines together.</li>
+    </ol>
+    <p>Then press “Check true size” and hold a bank card against your display. After that, the screen has its real size. Look at it from as far away as your arm is long, with the lights off.</p>
+  </section>
+
+  <section>
+    <h2>How they compare</h2>
+    <!-- counts -->
+    <div class="wide"><table>
+      <thead><tr><th></th><th>Strip</th><th>Hold</th><th>Column</th></tr></thead>
+      <tbody>
+        <tr><th>Find “Late Light” and go back</th><td>11 actions</td><td>4 to 30</td><td>7 actions</td></tr>
+        <tr><th>Go back to the waveform</th><td>Press Waveform</td><td>Let go of Find</td><td>It never left. One tap closes the list</td></tr>
+        <tr><th>Loop of 4 beats, then 2, 1, 2, leave</th><td>6 actions</td><td>6 actions</td><td>6 actions</td></tr>
+        <tr><th>Repair a wrong first beat</th><td>2 actions</td><td>1 action</td><td>3 actions</td></tr>
+        <tr><th>Best at</th><td>Searching without touch, with a wide waveform in view</td><td>Coming back, and the fewest controls</td><td>Typing a name, choosing a loop, comparing two players</td></tr>
+        <tr><th>Weak at</th><td>Letters are slower to turn to than to touch</td><td>Finding one name among thousands</td><td>You must look at the screen to use it</td></tr>
+      </tbody>
+    </table></div>
+    <p class="needs">An action is one press, one tap or one turn. The numbers come from AI testers who had not built the screens. They used a mouse and keys, so they say nothing about real hands.</p>
+  </section>
+
+  <section>
+    <h2>What I recommend</h2>
+    <p><b>Take the waveform of Strip and the letters of Column.</b> The waveform stays wide and always visible. Find opens the list under it. You touch the letters when a hand is free, and the knob does the same without touch. One button brings the big waveform back.</p>
+    <p>This needs a touch screen, and that costs nothing extra: every panel we found with the right size is one. But no job would depend on touch.</p>
+    <p>From Hold I would keep two things: one press repairs a wrong first beat, and the knob makes and leaves a loop when no list is open.</p>
+  </section>
+
+  <section>
+    <h2>What I would like to know from you</h2>
+    <ol class="tasks">
+      <li><b>Would you touch the screen while you mix?</b> Or must everything work with real controls?</li>
+      <li><b>Waveform lying down or upright?</b> Compare Strip and Column with 2 players. Upright, the red lines of both players lie at the same height, so you see at once who is late. Lying down is what you know from the CDJ.</li>
+      <li><b>Hold Find, or press it?</b> With Hold, letting go is enough to come back, but one hand stays busy.</li>
+      <li><b>9 inch or 7 inch?</b> 9 inch is the size of a CDJ-3000. On 7 inch there are fewer rows, and Column shows only two tracks above its keyboard.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Good to know</h2>
+    <details><summary>What is real here, and what isn’t</summary>
+      <ul>
+        <li><b>Real:</b> the sound engine. It is the code of steps 1 to 5, running in your browser. The loops, the tempo, the key lock and the place in the track come from it.</li>
+        <li><b>Calculated:</b> the music, the 5,000 tracks with their names, and the waveforms.</li>
+        <li><b>Partly real:</b> the warning about a wrong first beat. The page compares the loudness of the bars to find where the parts of a track begin. It gave 158 right answers on 160 of our calculated tracks, and no answer on 2. Real music is much harder, and we haven’t tried any.</li>
+        <li><b>Stand-ins:</b> the wheel, the knob and the buttons under the screen. They say nothing about where the real ones will be.</li>
+        <li><b>Not tried:</b> a Raspberry Pi 5, a real wheel or knob, a finger on a real panel, a dark room.</li>
+      </ul>
+    </details>
+    <details><summary>Where the two sizes come from</summary>
+      <ul>
+        <li><b>9 inch:</b> 197 x 115 mm, 1280 x 720 pixels, from the drawing of the <a href="https://www.waveshare.com/9-DSI-TOUCH-B.htm">Waveshare 9-DSI-TOUCH-B</a>. The drawing doesn’t say if this is only the lit part.</li>
+        <li><b>7 inch:</b> 155 x 87 mm, 1280 x 720 pixels, from the page of the <a href="https://www.raspberrypi.com/products/touch-display-2/">Raspberry Pi Touch Display 2</a>.</li>
+      </ul>
+      <p>Both are examples to try sizes with. Nothing is chosen or bought.</p>
+    </details>
+    <details><summary>What we took from other players</summary>
+      <ul>
+        <li>The CDJ-3000 marks a first beat with short red marks. Denon draws a full line with the number of the bar. We use a full red line with the number. (<a href="https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf">CDJ-3000 manual, page 21</a>)</li>
+        <li>In six manuals we found no sign for “the first beat may be wrong”. Here the red lines are broken and a sentence says why.</li>
+        <li>Denon goes from the list to the waveform with one press. In the CDJ-3000 manual we found only the Back button, one level at a time. All three screens here need one action.</li>
+        <li>An old Opel car radio offers only the letters that lead to a real name. Strip and Column do the same.</li>
+        <li>On the CDJ-3000, the lock that protects a playing track is off when you buy it. Here it is always on: you must hold to load.</li>
+      </ul>
+    </details>
+    <details><summary>What the first tests changed</summary>
+      <ul>
+        <li>After a load, wrong red lines looked certain for about two seconds. Now they are broken until the check is done.</li>
+        <li>With two players, the list compared BPM and key with the wrong track. Now it uses what the other player plays. For real boxes this means that <b>the two players must be connected to each other</b>. That is a question for a later chapter.</li>
+        <li>The new tracks and the crates now show first what goes with the music of now.</li>
+        <li>In Column the keyboard disappeared in the middle of a word. Now it stays until you move the list.</li>
+        <li>In Hold, a second press spoiled a good repair. Now it undoes it.</li>
+      </ul>
+    </details>
   </section>
 </main>
 </html>

@@ -1,6 +1,6 @@
 // Direction "Column": the waveform falls on the left and never moves. A finger does the rest beside it.
 // Every place to touch has `data-do`, and answers when the finger lands. Only the list waits for the release: a finger there can also drag.
-import { CRATES, find, letterOf, nextLetters, tracks } from '../core/library.js'
+import { CRATES, find, fitsFirst, letterOf, nextLetters, tracks } from '../core/library.js'
 import { put, Rows } from '../core/list.js'
 import { beatsText, clock, percent } from '../core/player.js'
 import { el, reach, stage } from '../core/stage.js'
@@ -10,10 +10,10 @@ const HOLD = 600, SIZES = [1 / 4, 1 / 2, 1, 2, 4, 8, 16, 32]
 // Sorted by what is written big in a row, so that the letters at the edge are those of the titles.
 const LISTS = {
   all: { ask: () => ({ sort: 'title' }) },
-  fits: { name: 'Fits now', ask: (v) => ({ near: { bpm: v.bpm, reach: .05 }, fits: v.track, sort: 'title' }) },
-  new: { name: 'New', ask: () => ({ crate: 'New this week', sort: 'added' }) },
+  fits: { name: 'Fits now', ask: (v) => ({ near: { bpm: v.with.bpm, reach: .05 }, fits: v.with.track, sort: 'title' }) },
+  new: { name: 'New', fits: true, ask: () => ({ crate: 'New this week', sort: 'added' }) },
   bpm: { name: 'By BPM', ask: () => ({ sort: 'bpm' }) },
-  ...Object.fromEntries(CRATES.slice(1).map((crate) => [crate, { name: crate, ask: () => ({ crate, sort: 'title' }) }])),
+  ...Object.fromEntries(CRATES.slice(1).map((crate) => [crate, { name: crate, fits: true, ask: () => ({ crate, sort: 'title' }) }])),
 }
 // Find, pressed again, goes through these without a finger on the screen.
 const QUICK = ['all', 'fits', 'new', 'bpm']
@@ -40,7 +40,8 @@ function mount(screen, { player }) {
   const loopWord = T('word'), loopSize = T('size'), loopNote = T('note'), leave = pad('leave', 'leave', T('', 'Leave'))
   const sizes = SIZES.map((n) => { const e = pad('loop', 'size', T('n', beatsText(n)), T('says')); e.dataset.arg = n; return e })
   const why = T('why'), offerWords = T('what'), offer = pad('offer', 'offer', offerWords, why)
-  const fix = $('fix', offer, pad('earlier', 'move', T('arrow', '↓'), T('', '1 beat earlier')), pad('later', 'move', T('arrow', '↑'), T('', '1 beat later')), pad('here', 'here', T('', 'This is beat 1')), pad('undo', 'undo', T('', 'Undo')), pad('keep', 'keep', T('', 'Keep')))
+  const undo = pad('undo', 'undo', T('', 'Undo'))
+  const fix = $('fix', offer, pad('earlier', 'move', T('arrow', '↓'), T('', '1 beat earlier')), pad('later', 'move', T('arrow', '↑'), T('', '1 beat later')), pad('here', 'here', T('', 'This is beat 1')), undo, pad('keep', 'keep', T('', 'Keep')))
   const loop = $('loop', $('state', $('reading', loopWord, loopSize, loopNote), leave, $('lap', el('i'))), $('sizes', sizes), fix)
   const deck = $('deck', $('facts', beats, $('fact', bpm, tempo), $('fact', key, lock)), loop)
 
@@ -65,7 +66,7 @@ function mount(screen, { player }) {
   const tape = new Tape(tapeCanvas, { vertical: true, seconds: 6, head: .27, flag: 5.4 }), whole = new Whole(wholeCanvas, { vertical: true }), rows = new Rows(rowsBox)
 
   // `pos` is the row at the top of the list, with a fraction. `at` is the chosen one.
-  const s = { open: false, face: 'letters', list: 'all', text: '', ids: [], at: 0, pos: 0, places: {}, stops: [], next: new Map(), begin: new Map(), glide: null, drag: null, hold: null, hint: 0, guard: 0, runs: 0, fix: null, shown: '' }
+  const s = { open: false, face: 'letters', list: 'all', text: '', ids: [], at: 0, pos: 0, places: {}, stops: [], next: new Map(), begin: new Map(), glide: null, drag: null, hold: null, hint: 0, runs: 0, fix: null, shown: '' }
   const size = { row: 1, n: 1, few: 1, mm: 4 }
 
   /** Rows have one height, whether the keyboard covers some of them or not. One more than fits is made, for the fraction. */
@@ -83,17 +84,19 @@ function mount(screen, { player }) {
     const { ask } = LISTS[s.list], asked = ask(v)
     s.sort = asked.sort
     s.ids = find({ ...asked, text: s.text })
+    // Without letters, what goes with the playing track stands on top.
+    if (LISTS[s.list].fits && !s.text) s.ids = fitsFirst(s.ids, v.with)
     s.next = nextLetters(s.text, asked)
     // A letter that can't go on with this word may begin the next one: the space comes by itself.
     s.begin = s.text && !s.text.endsWith(' ') ? nextLetters(`${s.text} `, asked) : s.next
     if (!stay) {
-      const near = s.list === 'bpm' ? Math.max(0, s.ids.findIndex((id) => tracks[id].bpm >= v.bpm - .05)) : 0
+      const near = s.list === 'bpm' ? Math.max(0, s.ids.findIndex((id) => tracks[id].bpm >= v.with.bpm - .05)) : 0
       const place = (!s.text && s.places[s.list]) || { at: s.text ? 0 : near, pos: s.text ? 0 : near - 1 }
       s.at = place.at; s.pos = place.pos
     }
     s.at = clamp(s.at, 0, Math.max(0, s.ids.length - 1)); s.pos = clamp(Math.round(s.pos), 0, last()); s.glide = null; s.hint = 0
     s.stops = []
-    if (!s.text && s.ids.length > size.n * 3) s.ids.forEach((id, at) => { const name = letterOf(id, s.sort); if (s.stops.at(-1)?.name !== name) s.stops.push({ name, at }) })
+    if (!s.text && s.ids.length > size.n * 3) s.ids.forEach((id, at) => { if (at < (s.ids.fits ?? 0)) return; const name = letterOf(id, s.sort); if (s.stops.at(-1)?.name !== name) s.stops.push({ name, at }) })
     if (s.stops.some((x) => x.name.length > 3) || s.stops.length < 4) s.stops = []
     paint()
   }
@@ -111,15 +114,14 @@ function mount(screen, { player }) {
     crate.classList.toggle('on', crated); crate.classList.toggle('open', s.face === 'crates'); put(crate.firstChild, crated ? s.list : 'Crates')
     for (const e of faces.crates.children) e.classList.toggle('on', e.dataset.arg === s.list)
     put(abc.firstChild, s.face === 'letters' ? '1 2 3' : 'A B C')
-    // Bright: goes on with this word. Quiet: begins the next one. Dim: leads to no track.
+    // Lit: goes on with this word, or begins the next one. Without a box: leads to no track.
     for (const e of keyboard.querySelectorAll('[data-do="key"]')) {
-      const on = s.next.has(e.dataset.arg)
-      e.toggleAttribute('data-dead', !on && !s.begin.has(e.dataset.arg)); e.classList.toggle('begins', !on)
+      e.toggleAttribute('data-dead', !s.next.has(e.dataset.arg) && !s.begin.has(e.dataset.arg))
     }
     for (const e of keyboard.querySelectorAll('.delete')) e.toggleAttribute('data-dead', !s.text)
     keyboard.querySelector('.space').toggleAttribute('data-dead', !s.text || s.text.endsWith(' ') || s.ids.length < 2)
     root.classList.toggle('typing', s.text !== '')
-    put(typed, s.text ? s.text.toUpperCase().replace(/ $/, '_') : 'Type a name'); put(count, many(s.ids.length, 'track'))
+    put(typed, s.text ? s.text.toUpperCase().replace(/ $/, '_') : 'Type a name'); put(count, `${s.ids.fits ? `${s.ids.fits} fit, ` : ''}${many(s.ids.length, 'track')}${s.face && s.ids.length > size.few && s.ids.length <= size.n ? `, ${size.few} shown` : ''}`)
     nothing.classList.toggle('on', !s.ids.length)
     if (!s.ids.length) put(nothing, s.list === 'all' ? 'No track with this name.' : `No track here. ${LISTS[s.list].name} is on. Tap it to look in all tracks.`)
     const fit = Math.max(2, Math.floor(rail.clientHeight / size.mm / 5)), each = Math.ceil(s.stops.length / fit), marks = s.stops.filter((_, i) => i % each === 0)
@@ -140,11 +142,8 @@ function mount(screen, { player }) {
     paint()
   }
   function type(text, v) {
-    const before = s.ids.length
     if (!s.text) keepPlace()
     s.text = text; refresh(v)
-    // Few enough to see them all: the keyboard makes room. A finger that still types must not hit what was under it.
-    if (s.text && s.ids.length <= size.n && s.ids.length < before) { face(null); s.guard = performance.now() + 450 }
   }
   function choose(name, v) { keepPlace(); s.list = s.list === name ? 'all' : name; s.face = null; refresh(v) }
 
@@ -173,7 +172,7 @@ function mount(screen, { player }) {
   }
   list.addEventListener('pointerdown', (e) => {
     const t = performance.now(), v = player.view()
-    if (t < s.guard || s.drag) return
+    if (s.drag) return
     list.setPointerCapture(e.pointerId)
     if (e.target.closest('.rail')) { s.drag = { id: e.pointerId, rail: true }; rail.classList.add('down'); jumpTo(e.clientY); return }
     const y = e.clientY - list.getBoundingClientRect().top, running = Boolean(s.glide && Math.abs(s.glide.to - s.pos) > .25)
@@ -239,7 +238,8 @@ function mount(screen, { player }) {
     earlier: () => player.moveBars(-1),
     later: () => player.moveBars(1),
     here: (v, _, t) => player.barHere(t),
-    undo: () => { player.barShift = s.fix.shift; player.fixed = s.fix.fixed },
+    // First what was done since the pads are open, then what was kept before.
+    undo: () => { if (player.barShift !== s.fix.shift || player.fixed !== s.fix.fixed) player.putBars(s.fix.shift, s.fix.fixed); else player.putBars(player.analysed, false) },
     keep: () => { player.fixed = true; s.fix = null },
   }
   const pressed = new Map()
@@ -260,11 +260,11 @@ function mount(screen, { player }) {
       s.pos = g.to + (g.from - g.to) * Math.min(1, rest)
       if (Math.abs(s.pos - g.to) < .02) { s.pos = g.to; s.glide = null }
     }
-    const now = `${s.pos} ${s.at} ${s.ids.length} ${v.track.id} ${v.bpm.toFixed(1)} ${s.hint > t} ${v.playing} ${s.drag?.moved ? '' : s.drag?.row}`
+    const now = `${s.pos} ${s.at} ${s.ids.length} ${v.track.id} ${v.with.track.id} ${v.with.bpm.toFixed(1)} ${s.hint > t} ${v.playing} ${s.drag?.moved ? '' : s.drag?.row}`
     if (now === s.shown) return
     s.shown = now
     const first = clamp(Math.floor(s.pos), 0, Math.max(0, s.ids.length - size.n - 1))
-    rows.free = first; rows.show(s.ids, s.at, { track: v.track, bpm: v.bpm })
+    rows.free = first; rows.show(s.ids, s.at, v.with)
     rowsBox.style.transform = `translateY(${(first - s.pos) * size.row}px)`
     for (const r of rows.rows) {
       if (r.id === undefined) continue
@@ -332,6 +332,7 @@ function mount(screen, { player }) {
         put(chipWords, `Loop ${length}`); put(chipUnit, unit && ` ${unit}`)
         letter.classList.toggle('on', t < s.runs)
         load.style.setProperty('--held', String(held))
+        put(filters.fits.firstChild, `Fits ${Math.round(v.with.bpm)} ${v.with.track.key}`)
         drawList(v, t)
         return
       }
@@ -340,7 +341,7 @@ function mount(screen, { player }) {
       put(artist, `${v.track.artist}${v.track.mix === 'Original Mix' ? '' : ` · ${v.track.mix}`}`)
       lamps.forEach((e, i) => { e.className = v.beat === i + 1 ? 'on' : '' })
       beats.dataset.grid = v.grid
-      put(barWords, v.grid === 'unsure' ? 'First beat not sure' : v.grid === 'doubtful' ? 'First beat looks wrong' : `Bar ${v.bar}`)
+      put(barWords, v.grid === 'unsure' ? 'First beat not sure' : v.grid === 'doubtful' ? 'First beat looks wrong' : v.grid === 'checking' ? 'Checking first beat' : `Bar ${v.bar}`)
       put(bpm, v.bpm.toFixed(1)); put(tempo, `BPM ${percent(v.tempo)}`)
       put(key, v.track.key); put(lock, v.keyLock ? 'Key lock' : `No lock ${v.bend < 0 ? '−' : '+'}${Math.abs(v.bend).toFixed(1)}`)
 
@@ -355,7 +356,7 @@ function mount(screen, { player }) {
         return
       }
       const falls = player.changesFallOn(), wrong = falls && falls !== 1, by = falls === 4 ? 1 : falls - 1
-      offer.toggleAttribute('data-dead', !wrong)
+      offer.toggleAttribute('data-dead', !wrong); undo.toggleAttribute('data-dead', !player.fixed)
       put(offerWords, wrong ? `Move the red lines ${by} ${by === 1 ? 'beat' : 'beats'} ${falls === 4 ? 'earlier' : 'later'}` : falls ? 'The red lines are at the right place' : 'Listen for the first beat')
       put(why, wrong ? 'The parts of this track begin there' : falls ? 'The parts of this track begin on them' : 'Tap “This is beat 1” when you hear it')
     },
@@ -367,11 +368,11 @@ stage({
   controls: [['cue', 'play'], ['in', 'out', 'halve', 'double'], ['back', 'ahead'], ['find', 'wave', 'knob']],
   knob: 'Browse',
   tries: [
-    'Press Space to play. Tap Find on the screen, then T, I, D, E. Bright letters go on with the word, dim ones lead to no track. Tap the waveform: you are back.',
+    'Press Space to play. Tap Find on the screen, then T, I, D, E. Letters that would lead to no track go dark. Tap the waveform: you are back.',
     'Tap 4 for a loop of 4 beats. Tap 1: it gets shorter and keeps its start. Tap 1 again to leave.',
     'While a track plays, tap Find, then C, R, S, T for “The Crooked Station”. Choose it and keep your finger on Load.',
     'Play “The Crooked Station”: its first beat is wrong. Tap “First beat looks wrong”, then the big pad on top, then Keep.',
     'Choose “2 players” and play both. Match the BPM with − and +, then push one with N and M until the red lines lie at the same height.',
-    'Tap Find, then Fits now. Throw the list with your finger, or slide along the letters at its edge.',
+    'Tap Find, then “Fits 136 12B”: what goes with the music of now. Throw the list with your finger, or slide along the letters at its edge.',
   ],
 })

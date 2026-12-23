@@ -53,6 +53,9 @@
 .hold.finding .live { visibility: hidden; }
 .hold .band { display: grid; grid-template: 100% / auto minmax(0, 1fr) auto; align-items: center; gap: calc(var(--mm) * 3); padding: 0 var(--row-pad); }
 .hold .low { height: 100%; }
+.hold .now { display: grid; justify-items: end; gap: calc(var(--mm) * .8); }
+.hold .now .left { font-size: calc(var(--mm) * 7); }
+.hold .now .playing { font-size: var(--t-least); line-height: 1; white-space: pre; }
 .hold .low canvas { position: absolute; inset: 0; }
 .hold .chip { position: absolute; right: 0; top: 50%; transform: translateY(-50%); padding: calc(var(--mm) * 1) calc(var(--mm) * 2.4); border-radius: var(--round); font-weight: 700; font-size: calc(var(--mm) * 6); background: var(--loop); color: var(--loop-ink); }
 .hold[data-loop="marked"] .chip { background: var(--ground); color: var(--loop); box-shadow: inset 0 0 0 calc(var(--mm) * .5) var(--loop); }
@@ -67,9 +70,10 @@
 .hold .list { height: 100%; overflow: hidden; }
 .hold .empty { display: none; position: absolute; inset: 0; place-items: center; color: var(--quiet); }
 .hold .empty.on { display: grid; }
-.hold .sign { position: absolute; right: calc(var(--mm) * 8); top: 50%; transform: translateY(-50%); min-width: calc(var(--mm) * 34); padding: calc(var(--mm) * 2) calc(var(--mm) * 5); border-radius: calc(var(--mm) * 2); background: var(--raised-2); box-shadow: 0 0 0 calc(var(--mm) * .5) var(--ground); text-align: center; font-weight: 700; font-size: calc(var(--mm) * 28); line-height: 1.1; opacity: 0; }
+.hold .sign { position: absolute; right: calc(var(--mm) * 6); top: calc(var(--mm) * 2); min-width: calc(var(--mm) * 34); padding: calc(var(--mm) * 2) calc(var(--mm) * 5); border-radius: calc(var(--mm) * 2); background: var(--raised-2); box-shadow: 0 0 0 calc(var(--mm) * .5) var(--ground); text-align: center; font-weight: 700; font-size: calc(var(--mm) * 28); line-height: 1.1; opacity: 0; }
 .hold .sign.long { font-size: var(--t-huge); }
 .hold .sign.on { opacity: 1; }
+.hold .sign.low { top: auto; bottom: calc(var(--mm) * 2); }
 
 .hold .row { position: relative; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) calc(var(--mm) * 20) calc(var(--mm) * 15) calc(var(--mm) * 16) calc(var(--mm) * 11); align-items: center; gap: var(--gap); padding: 0 var(--row-pad); }
 .hold .row.none { visibility: hidden; }
@@ -99,7 +103,8 @@
 .screen[data-panel="7"] .hold .live { grid-template-rows: calc(var(--mm) * 9.4) 1fr calc(var(--mm) * 6.4) calc(var(--mm) * 12); }
 .screen[data-panel="7"] .hold .names .title { font-size: var(--t); }
 .screen[data-panel="7"] .hold .names .artist { font-size: var(--t-least); }
-.screen[data-panel="7"] .hold .left { font-size: calc(var(--mm) * 7.4); }
+.screen[data-panel="7"] .hold .now .left { font-size: calc(var(--mm) * 5.6); }
+.screen[data-panel="7"] .hold .head .left { font-size: calc(var(--mm) * 7.4); }
 .screen[data-panel="7"] .hold .big { font-size: calc(var(--mm) * 7); }
 .screen[data-panel="7"] .hold .lamps span { width: calc(var(--mm) * 5); height: calc(var(--mm) * 7.4); }
 .screen[data-panel="7"] .hold .finder { grid-template-rows: calc(var(--mm) * 11) calc(var(--mm) * 8.4) 1fr calc(var(--mm) * 6); }
@@ -112,3 +117,5 @@
 .screen[data-panel="7"] .hold .lamps { gap: calc(var(--mm) * .7); }
 .screen[data-panel="7"] .hold .fact .two { min-width: calc(var(--mm) * 12.6); }
 .screen[data-panel="7"] .hold .row .mini { display: none; }
+.screen[data-panel="7"] .hold .sign { font-size: calc(var(--mm) * 17); padding-block: calc(var(--mm) * 1); }
+.screen[data-panel="7"] .hold .sign.long { font-size: calc(var(--mm) * 9); }

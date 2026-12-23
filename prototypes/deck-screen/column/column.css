@@ -138,7 +138,6 @@
 .column .crate-list { grid-template: repeat(2, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr)); }
 .column .key.pad { font-size: calc(var(--mm) * 6); min-width: 0; }
 .column .crate-list .key.pad, .column .key.space { font-size: calc(var(--mm) * 4.4); }
-.column .key.begins:not([data-dead], .down) { color: var(--quiet); background: var(--raised); }
 .column .key.pad[data-dead] { background: none; }
 .column .key.space { grid-column: span 3; }
 .column .key.delete { grid-area: 3 / 9; }

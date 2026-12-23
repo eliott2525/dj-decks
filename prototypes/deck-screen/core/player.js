@@ -35,6 +35,8 @@ export class Player extends EventTarget {
     this.touch = 0
     this.edge = 0
     this.kept = {}
+    /** The other player, when there is one. */
+    this.partner = null
     this.pieces = [{ at: 0, place: 0 }]
     this.waiting = []
     const c = sound()
@@ -56,7 +58,7 @@ export class Player extends EventTarget {
     const t = tracks[id], serial = ++this.serial
     this.track = t
     /** Beats by which the first beat of the bar was moved by hand, 0 to 3. `off` of the library is the secret truth: a screen may not read it. */
-    this.barShift = t.off
+    this.barShift = this.analysed = t.off
     this.fixed = false
     this.bands = { data: new Uint8Array(Math.ceil(t.seconds * COLUMNS) * 3), ready: 0, count: Math.ceil(t.seconds * COLUMNS) }
     this.check = null
@@ -92,11 +94,9 @@ export class Player extends EventTarget {
   /** Moves the first beat of every bar by whole beats. The beats themselves, the place and the loop stay. */
   moveBars(beats) { this.barShift = ((this.barShift + beats) % 4 + 4) % 4; this.fixed = true; this.dispatchEvent(new Event('bars')) }
   /** Says that the beat nearest to what you hear now is the first of a bar. */
-  barHere(t = performance.now()) {
-    const n = Math.round(this.beatAt(this.view(t).place)), before = this.barShift
-    this.barShift = ((n % 4) + 4) % 4; this.fixed = true; this.dispatchEvent(new Event('bars'))
-    return this.barShift !== before
-  }
+  barHere(t = performance.now()) { this.putBars(Math.round(this.beatAt(this.view(t).place)), true) }
+  /** Puts the first beat on beat `n` of the track. `fixed`: it was done by hand. To undo, give back an older `barShift` and `fixed`. */
+  putBars(n, fixed) { this.barShift = ((n % 4) + 4) % 4; this.fixed = fixed; this.dispatchEvent(new Event('bars')) }
 
   // Beats and bars
 
@@ -106,10 +106,11 @@ export class Player extends EventTarget {
   placeOf(beat) { return this.track.first + beat * this.beat }
   /** Bar and beat as a musician counts: { bar: from 1, beat: 1 to 4 }. `n` is the number of a beat. */
   barOf(n) { const m = Math.floor(n + 1e-6) - this.barShift; return { bar: Math.floor(m / 4) + (this.barShift ? 2 : 1), beat: ((m % 4) + 4) % 4 + 1 } }
-  /** sure, unsure (the analysis says so itself), doubtful (the big changes of the track fall on another beat), or set (by hand). */
+  /** checking (the sound isn't all there yet), sure, unsure (the analysis says so itself), doubtful (the big changes of the track fall on another beat), or set (by hand). */
   get grid() {
     if (this.fixed) return 'set'
     if (this.track.grid === 'unsure') return 'unsure'
+    if (!this.check) return 'checking'
     return this.changesFallOn() && this.changesFallOn() !== 1 ? 'doubtful' : 'sure'
   }
   /** On which beat of the bar, 1 to 4, the parts of this track begin. Nothing while the sound isn't all there, or without a clear answer. */
@@ -134,6 +135,9 @@ export class Player extends EventTarget {
     /** Seconds on the clock until the track ends, at this tempo. A loop that is on doesn't change it. */
     v.left = Math.max(0, track.seconds - v.place) / (1 + s.tempo)
     v.grid = this.grid
+    // What a new track must go with: what the other player plays, or else what is on this one.
+    const other = this.partner?.#sounding(t)
+    v.with = other ?? { track, bpm: v.bpm, own: true }
     // The key you hear: without key lock, the tempo moves it.
     v.bend = s.keyLock ? 0 : 12 * Math.log2(1 + s.tempo)
     // After Loop in: the loop that Loop out would make now (rule 28 of engine/SPEC.md).
@@ -164,6 +168,8 @@ export class Player extends EventTarget {
   }
 
   // How it works
+
+  #sounding(t) { const s = this.#at(t); return s.state === 'playing' ? { track: this.track, bpm: this.track.bpm * (1 + s.tempo), own: false } : null }
 
   #send(m) {
     if (m.press || m.load) {
@@ -292,4 +298,4 @@ export const beatsText = (n) => {
   return String(Math.round(n * 100) / 100)
 }
 export const clock = (seconds) => { const s = Math.max(0, seconds); return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` }
-export const percent = (x) => `${x > 0.00005 ? '+' : x < -0.00005 ? '−' : ''}${Math.abs(x * 100).toFixed(1)}%`
+export const percent = (x, places = 1) => `${x > 0.00005 ? '+' : x < -0.00005 ? '−' : ''}${Math.abs(x * 100).toFixed(places)}%`
