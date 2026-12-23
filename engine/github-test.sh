@@ -7,6 +7,14 @@
 # The commit is public while it runs, on a branch check/... that is deleted afterwards.
 cd "$(dirname "$0")/.." || exit 1
 [ -z "$(git status --porcelain)" ] || { echo "Commit your changes first: only a commit can be tested."; exit 1; }
+# A new clone takes the author from this computer's own settings, and that can be a private address. This looks at all the
+# commits that would go along, because git may remember a deleted branch and take its commits for public.
+people=$(git log --format='%ae%n%ce' HEAD) && [ -n "$people" ] || { echo "The authors of the commits can't be read."; exit 1; }
+if echo "$people" | grep -qv '[@.]noreply\.github\.com$\|^noreply@github\.com$'; then
+  echo "A commit has an address that isn't GitHub's noreply one, and this repo is public. Set user.email in this clone, and"
+  echo "give each such commit its new author, for example with git commit --amend --reset-author."
+  exit 1
+fi
 commit=$(git rev-parse HEAD)
 branch=check/$(git rev-parse --short HEAD)-$$
 git push --quiet origin "$commit:refs/heads/$branch" || exit 1
