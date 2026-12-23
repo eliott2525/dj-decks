@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      max-parallel: 6 # other work on this project waits for the same machines
       matrix:
         still: STILLS
     defaults:

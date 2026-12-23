@@ -3,6 +3,8 @@ import { SIZES } from '../sizes.js'
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
 const button = (attrs, label, on) => `<button type="button" ${attrs} aria-pressed="${on}">${label}</button>`
 export const VIEWS = [['setup', 'Whole setup'], ['top', 'From above'], ['player', 'Player'], ['wheel', 'Wheel'], ['controls', 'Controls'], ['mixer', 'Mixer'], ['back', 'Back']]
+/** Rows of the table that come from the models. */
+const COUNTED = ['Player', 'All three together', 'Wheel', 'Lit part of the screen']
 const STILLS = [['setup', 'The whole setup'], ['player', 'One player'], ['wheel', 'The wheel'], ['controls', 'The controls']]
 
 export function html({ designs, words, stills, fonts }) {
@@ -72,15 +74,15 @@ export function html({ designs, words, stills, fonts }) {
 <main>
   ${ADVICE ? `<section class="advice" id="advice"><h2>${esc(ADVICE.title)}</h2>${ADVICE.text.map((p) => `<p>${esc(p)}</p>`).join('')}</section>` : ''}
   ${designs.map(direction).join('')}
-  ${words.COMPARE ? `<section class="compare" id="compare"><h2>Side by side</h2><div class="scroll"><table><thead><tr><th></th>${designs.map((d) => `<th scope="col">${d.name}</th>`).join('')}</tr></thead><tbody>${words.COMPARE.map(([k, ...v]) => `<tr><th scope="row">${esc(k)}</th>${v.map((x) => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>` : ''}
-  ${CHOICES.length ? `<section class="choices" id="choices"><h2>What I would ask you to choose</h2><p>You can pick a whole direction, or take parts from different ones. Not today: the real choices belong to chapter 8 (the first wheel) and chapter 13 (the cases).</p><ol>${CHOICES.map(([q, a]) => `<li><h3>${esc(q)}</h3><p>${esc(a)}</p></li>`).join('')}</ol></section>` : ''}
+  ${words.COMPARE ? `<section class="compare" id="compare"><h2>Side by side</h2><div class="scroll"><table><thead><tr><th></th>${designs.map((d) => `<th scope="col">${d.name}</th>`).join('')}</tr></thead><tbody>${[...COUNTED.map((k) => [k, ...designs.map((d) => d.facts.find(([x]) => x === k)[1].replace(/ \(.*\)/, ''))]), ...words.COMPARE].map(([k, ...v]) => `<tr><th scope="row">${esc(k)}</th>${v.map((x) => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>` : ''}
+  ${CHOICES.length ? `<section class="choices" id="choices"><h2>What I would ask you to choose</h2><p>You can pick a whole direction, or take parts from different ones. Not today: the real choices belong to chapter 8 (the layout) and chapter 13 (the case).</p><ol>${CHOICES.map(([q, a]) => `<li><h3>${esc(q)}</h3><p>${esc(a)}</p></li>`).join('')}</ol></section>` : ''}
   <section class="honest" id="honest">
     <h2>How sure is this?</h2>
     <p>The models use real millimetres. A program measured every gap between two controls, the room for a finger, the travel of every slider and the parts under the metal, and nothing collides. The sizes of hands, screens and parts come from published sources where I found one. The rest are estimates, and the project folder says which.</p>
     <p>Nobody has held any of this. A picture can't tell you if the wheel feels right, if the slider is precise enough or if the metal gets warm. A cardboard model at real size would be the first honest test.</p>
     <p>The picture on the screens is only a stand-in. The real one is being designed separately.</p>
     <h3>Tools and licences</h3>
-    <p>All shapes are made by our own code. No downloaded models, textures or pictures. <a href="https://threejs.org">three.js</a> draws the 3D (MIT licence). ${words.STILLS ? 'The still pictures were made with <a href="https://www.blender.org">Blender</a> from the same models (GPL licence, which doesn’t apply to pictures). ' : ''}The letters are ${words.FONTS} (all SIL Open Font License).</p>
+    <p>All shapes are made by our own code. No downloaded models, textures or pictures. <a href="https://threejs.org">three.js</a> draws the 3D (MIT licence). ${Object.keys(stills).length ? 'The still pictures were made with <a href="https://www.blender.org">Blender</a> from the same models (GPL licence, which doesn’t apply to pictures). ' : ''}The letters are ${words.FONTS} (all SIL Open Font License).</p>
   </section>
 </main>
 <script type="module" src="page.js"></script>
@@ -90,7 +92,7 @@ export function html({ designs, words, stills, fonts }) {
 }
 
 /** Sizes read from the finished model. */
-export function facts(d, boxes, wheel) {
+export function facts(d, boxes, wheel, screen) {
   const size = (b) => `${b.w} × ${b.d} × ${b.h} mm`, club = SIZES.wheel
-  return [['Player', size(boxes.A)], ['Mixer', size(boxes.M)], ['All three together', `${(boxes.all / 10).toFixed(0)} cm wide`], ['Wheel', `${Math.round(wheel * 2)} mm across (a big club player: ${club.cdj3000} mm)`], ...(d.sizes ?? [])]
+  return [['Player', size(boxes.A)], ['Mixer', size(boxes.M)], ['All three together', `${(boxes.all / 10).toFixed(0)} cm wide`], ['Wheel', `${Math.round(wheel * 2)} mm across (a big club player: ${club.cdj3000} mm)`], ['Lit part of the screen', `${Math.round(screen.aw)} × ${Math.round(screen.ah)} mm`], ...(d.sizes ?? [])]
 }

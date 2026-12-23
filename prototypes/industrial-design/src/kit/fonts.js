@@ -5,5 +5,4 @@ export const FONTS = {
   barlow: { file: 'barlow-semi-condensed/files/barlow-semi-condensed-latin-500-normal', css: 'Barlow Semi Condensed', weight: 500 },
   barlowBold: { file: 'barlow-semi-condensed/files/barlow-semi-condensed-latin-600-normal', css: 'Barlow Semi Condensed', weight: 600 },
   b612: { file: 'b612/files/b612-latin-400-normal', css: 'B612', weight: 400 },
-  mono: { file: 'dm-mono/files/dm-mono-latin-500-normal', css: 'DM Mono', weight: 500 },
 }

@@ -7,8 +7,6 @@
       "devDependencies": {
         "@fontsource/b612": "^5.3.1",
         "@fontsource/barlow-semi-condensed": "^5.3.1",
-        "@fontsource/dm-mono": "^5.3.1",
-        "@fontsource/geist-sans": "^5.3.1",
         "@fontsource/hanken-grotesk": "^5.3.1",
         "@napi-rs/canvas": "^1.2.1",
         "esbuild": "^0.28.2",
@@ -74,10 +72,6 @@
     "@fontsource/b612": ["@fontsource/b612@5.3.1", "", {}, "sha512-Vq7gDC4OlNDArQNBNa/6Uy57ft6eOVfUwTnzDGt4n2pbYQ5zV/LrQNG62C21SFGk/CaILbsTpUBg0J3eyKo7Mg=="],
 
     "@fontsource/barlow-semi-condensed": ["@fontsource/barlow-semi-condensed@5.3.1", "", {}, "sha512-Yhp9eZeIW1jqcDDjxipJgK6PoVu0yk80TJbQQR45NEdJny9A9EanULALvAQoh3IKKk/67HTUDkFVl63QHZh89A=="],
-
-    "@fontsource/dm-mono": ["@fontsource/dm-mono@5.3.1", "", {}, "sha512-yoXra+9ITIeHYnFfAxL99LyS3kbDsELwTDeO4V4S9NejRdZotGggEz40tr/a6zg0CO/pvLqw1FoySRgicng6Wg=="],
-
-    "@fontsource/geist-sans": ["@fontsource/geist-sans@5.3.1", "", {}, "sha512-uSKsOZOxmOnGwLeliFyzojmLwTrVoi45AzY2bOPUOwQP7dBl14y8ck0TpwX9filu59SjdLUOZMItNxBL1xzRRA=="],
 
     "@fontsource/hanken-grotesk": ["@fontsource/hanken-grotesk@5.3.1", "", {}, "sha512-y52alRCQgLPrl7ugQZd7COvLfp4oSzgKJtKE/7Gry3gGQa2dsK1yrsHPGQvI3n2aFS83AZSg/kLyhfg/TTZyhQ=="],
 

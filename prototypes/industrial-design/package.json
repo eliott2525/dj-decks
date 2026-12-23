@@ -11,8 +11,6 @@
   "devDependencies": {
     "@fontsource/b612": "^5.3.1",
     "@fontsource/barlow-semi-condensed": "^5.3.1",
-    "@fontsource/dm-mono": "^5.3.1",
-    "@fontsource/geist-sans": "^5.3.1",
     "@fontsource/hanken-grotesk": "^5.3.1",
     "@napi-rs/canvas": "^1.2.1",
     "esbuild": "^0.28.2",

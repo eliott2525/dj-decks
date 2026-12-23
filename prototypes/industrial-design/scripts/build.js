@@ -21,7 +21,7 @@ for (const d of designs) {
     lo = Math.min(lo, b.x + box.min.x); hi = Math.max(hi, b.x + box.max.x)
   }
   size.all = hi - lo
-  d.facts = facts(d, size, faces.flatMap((f) => f.fit).find((f) => f.id === 'wheel').r)
+  d.facts = facts(d, size, faces.flatMap((f) => f.fit).find((f) => f.id === 'wheel').r, boxes[0].group.getObjectByName('screen').userData.control)
 }
 
 // Fonts: Hanken Grotesk for the page, and the font of each direction for its screens.

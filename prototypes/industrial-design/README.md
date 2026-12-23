@@ -2,7 +2,7 @@
 
 What could the finished decks look like? Three directions for the whole setup: two players and one mixer, three boxes that belong together. You can turn them, zoom in and touch the controls in a browser.
 
-**This is an exploration.** Nothing here is decided, and every size is provisional. The real choices belong to chapter 8 (the first wheel) and chapter 13 (cases). What is settled is in [DECISIONS.md](../../DECISIONS.md).
+**This is an exploration.** Nothing here is decided, and every size is provisional. The real choices belong to chapter 8 (the layout) and chapter 13 (the case). What is settled is in [DECISIONS.md](../../DECISIONS.md).
 
 ## Commands
 
@@ -13,6 +13,10 @@ What could the finished decks look like? Three directions for the whole setup: t
 | `bun scripts/fit.js [design]` | Checks that hands fit and nothing collides, above and under the metal |
 | `bun scripts/stats.js [design]` | Counts triangles and looks for broken numbers |
 | `bun scripts/shoot.js <folder> plate/setup plate/wheel/graphite/club` | Preview pictures from the real viewer. Needs Chrome |
+| `bun scripts/try.js <folder>` | Uses the built page at laptop and phone size, and measures how fast it draws. Needs Chrome |
+| `bun scripts/scene.js <design> <finish> <folder> <views>` | Writes a model as plain files for Blender |
+| `sh scripts/still.sh <design> <finish> <views>` | One small test still on your own computer. Set `BLENDER` to the program |
+| `sh scripts/stills.sh plate/grey/setup/2000x1125/64 ...` | The final stills, on GitHub. It pushes a temporary branch with only this folder, brings the pictures back into `renders/` and deletes the branch. Commit first |
 | `bun scripts/glyphs.js` | Makes the letter shapes again after a font changes |
 
 ## Where things are
@@ -23,6 +27,7 @@ What could the finished decks look like? Three directions for the whole setup: t
 | `src/kit/` | The parts every direction uses: plates, keys, knobs, sliders, sockets, letters, materials |
 | `src/designs/` | One file for each direction. All its sizes are in one list at the top |
 | `src/viewer/` | Light, materials, camera and touch |
+| `src/page/` | The page around the viewer. All its words are in `words.js` |
 | [looks/](looks/README.md) | Look sheets, so the screens can match each direction |
 
 ## How a direction is built
@@ -38,3 +43,21 @@ A design file exports `{ id, name, number, params, build(), roles, finishes, vie
 Materials are names of roles (`body`, `key`, `knob`, `wheelTop`, `mark`, `lampPlay`). `src/kit/finishes.js` gives each role a colour and a surface, a design can change them in `roles`, and a finish can change them again. A new role only needs an entry in `roles`.
 
 Control names the viewer understands: `play`, `cue`, `loop-in`, `loop-out`, `loop-auto`, `loop-size`, `loop-exit`, `jump-back`, `jump-forward`, `tempo`, `wheel`, `screen`. A wheel made with `motor: true` turns while the track plays.
+
+## Pictures
+
+The stills are not in git: they are big and can always be made again. `scripts/render.py` runs inside [Blender](https://www.blender.org) 5.2.6 and uses the same shapes, colours and cameras as the viewer. Blender follows light the way it really travels, so soft shadows and reflections are right, and one picture takes minutes.
+
+## Tools and licences
+
+No model, texture or picture was downloaded. All shapes and surfaces come from the code in this folder.
+
+| Tool | Licence | Used for |
+|---|---|---|
+| [three.js](https://threejs.org) | MIT | The 3D in the browser |
+| [esbuild](https://esbuild.github.io) | MIT | Puts the page into a few files |
+| [opentype.js](https://opentype.js.org) | MIT | Reads letter shapes from the fonts |
+| [@napi-rs/canvas](https://github.com/Brooooooklyn/canvas) | MIT | Draws the screens for the stills |
+| [Playwright](https://playwright.dev) | Apache 2.0 | The preview pictures and the page test |
+| [Blender](https://www.blender.org/about/license/) | GPL | The stills. The licence is about the program, not the pictures |
+| [Hanken Grotesk](https://fontsource.org/fonts/hanken-grotesk), [Barlow Semi Condensed](https://fontsource.org/fonts/barlow-semi-condensed), [B612](https://fontsource.org/fonts/b612) | SIL Open Font License | The words on the metal, the screens and the page |
