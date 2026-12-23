@@ -1,4 +1,5 @@
 use deck_core::{Frame, SILENCE};
+use std::array::from_fn;
 use std::f64::consts::TAU;
 
 fn product([a, b]: Frame, [c, d]: Frame) -> Frame {
@@ -9,59 +10,170 @@ fn conjugate([x, y]: Frame) -> Frame {
     [x, -y]
 }
 
+// Four complex numbers, first the real parts and then the imaginary
+// parts, so that one instruction can work on four of them.
+type Four = [[f32; 4]; 2];
+
+fn turn([re, im]: Four, [c, s]: Four) -> Four {
+    [from_fn(|i| re[i] * c[i] - im[i] * s[i]), from_fn(|i| re[i] * s[i] + im[i] * c[i])]
+}
+
+fn sum(a: Four, b: Four) -> Four {
+    [from_fn(|i| a[0][i] + b[0][i]), from_fn(|i| a[1][i] + b[1][i])]
+}
+
+fn difference(a: Four, b: Four) -> Four {
+    [from_fn(|i| a[0][i] - b[0][i]), from_fn(|i| a[1][i] - b[1][i])]
+}
+
+// Written out, because the compiler can leave a `map` here as a call.
+fn repeat([c, s]: Frame) -> Four {
+    [[c; 4], [s; 4]]
+}
+
+fn split(x: &[Frame; 4]) -> Four {
+    [from_fn(|i| x[i][0]), from_fn(|i| x[i][1])]
+}
+
+fn join([re, im]: Four) -> [Frame; 4] {
+    from_fn(|i| [re[i], im[i]])
+}
+
 // Cooley and Tukey's radix-two FFT. Left and right share one complex transform.
 // Conjugating before and after the same transform gives the inverse.
+//
+// Each stage writes its results to the other buffer, in the order that
+// Stockham found. Numbers with the same turn then lie next to each
+// other, and the last stage leaves them all in their right place.
+// Two stages at a time save half the trips through memory.
 struct Transform {
-    swaps: Vec<(usize, usize)>,
     roots: Vec<Frame>,
+    // The three turns of the last two stages, for four bins at a time.
+    last: Vec<[Four; 3]>,
+    from: Vec<Four>,
+    to: Vec<Four>,
 }
 
 impl Transform {
     fn new(n: usize) -> Self {
-        let swaps = (0..n)
-            .filter_map(|i| {
-                let j = i.reverse_bits() >> (usize::BITS - n.ilog2());
-                (i < j).then_some((i, j))
-            })
-            .collect();
-        let roots = (1..n)
+        let roots: Vec<Frame> = (1..n)
             .map(|i| {
                 let len = 1 << i.ilog2();
                 let a = -TAU * (i - len) as f64 / (2 * len) as f64;
                 [a.cos() as f32, a.sin() as f32]
             })
             .collect();
-        Self { swaps, roots }
+        let q = n / 4;
+        let four = |at: usize| split(&from_fn(|i| roots[at - 1 + i]));
+        let last = (0..q).step_by(4).map(|k| [four(q + k), four(2 * q + k), four(3 * q + k)]).collect();
+        Self { roots, last, from: vec![[[0.; 4]; 2]; q], to: vec![[[0.; 4]; 2]; q] }
     }
 
-    fn run(&self, x: &mut [Frame]) {
-        for &(i, j) in &self.swaps {
-            x.swap(i, j);
-        }
-        // The first two stages use only quarter turns.
-        for [a, b, c, d] in x.as_chunks_mut::<4>().0 {
-            let sum = [a[0] + b[0], a[1] + b[1]];
-            let diff = [a[0] - b[0], a[1] - b[1]];
-            let even = [c[0] + d[0], c[1] + d[1]];
-            let odd = [c[1] - d[1], d[0] - c[0]];
-            *a = [sum[0] + even[0], sum[1] + even[1]];
-            *b = [diff[0] + odd[0], diff[1] + odd[1]];
-            *c = [sum[0] - even[0], sum[1] - even[1]];
-            *d = [diff[0] - odd[0], diff[1] - odd[1]];
-        }
-        for order in 2..x.len().ilog2() {
-            let half = 1 << order;
-            let roots = &self.roots[half - 1..2 * half - 1];
-            for pair in x.chunks_exact_mut(half * 2) {
-                let (left, right) = pair.split_at_mut(half);
-                for ((a, b), &w) in left.iter_mut().zip(right).zip(roots) {
-                    let [re, im] = product(*b, w);
-                    *b = [a[0] - re, a[1] - im];
-                    *a = [a[0] + re, a[1] + im];
-                }
-            }
+    fn run(&mut self, x: &mut [Frame]) {
+        self.all_but_two(x);
+        let (a, rest) = x.as_chunks_mut::<4>().0.split_at_mut(self.last.len());
+        let (b, rest) = rest.split_at_mut(self.last.len());
+        let (c, d) = rest.split_at_mut(self.last.len());
+        for ((((row, turns), a), b), (c, d)) in
+            self.from.as_chunks().0.iter().zip(&self.last).zip(a).zip(b).zip(c.iter_mut().zip(d))
+        {
+            [*a, *b, *c, *d] = two_stages(columns(row), *turns).map(join);
         }
     }
+
+    // The same, but only the middle quarter of the result.
+    fn middle(&mut self, x: &[Frame], out: &mut [Frame]) {
+        self.all_but_two(x);
+        let half = self.last.len() / 2;
+        let rows = self.from.as_chunks().0.iter().zip(&self.last);
+        let (early, late) = out.as_chunks_mut::<4>().0.split_at_mut(half);
+        for ((row, turns), out) in rows.clone().skip(half).zip(early) {
+            *out = join(two_stages(columns(row), *turns)[1]);
+        }
+        for ((row, turns), out) in rows.zip(late) {
+            *out = join(two_stages(columns(row), *turns)[2]);
+        }
+    }
+
+    // Leave the numbers of the last two stages in `from`.
+    fn all_but_two(&mut self, x: &[Frame]) {
+        let quarter = x.len() / 4;
+        // The first two stages use only quarter turns.
+        {
+            let x = x.as_chunks::<4>().0;
+            let (a, rest) = x.split_at(quarter / 4);
+            let (c, rest) = rest.split_at(quarter / 4);
+            let (b, d) = rest.split_at(quarter / 4);
+            let (to0, rest) = self.from.split_at_mut(quarter / 4);
+            let (to1, rest) = rest.split_at_mut(quarter / 4);
+            let (to2, to3) = rest.split_at_mut(quarter / 4);
+            for (i, (((to0, to1), to2), to3)) in to0.iter_mut().zip(to1).zip(to2).zip(to3).enumerate() {
+                let [a, b, c, d] = [&a[i], &b[i], &c[i], &d[i]].map(split);
+                let (plus, minus) = (sum(a, b), difference(a, b));
+                let even = sum(c, d);
+                let odd = [from_fn(|i| c[1][i] - d[1][i]), from_fn(|i| d[0][i] - c[0][i])];
+                *to0 = sum(plus, even);
+                *to1 = sum(minus, odd);
+                *to2 = difference(plus, even);
+                *to3 = difference(minus, odd);
+            }
+        }
+        let mut done = 4;
+        // An odd number of stages leaves one to do alone.
+        if quarter.ilog2() % 2 == 1 {
+            let row = self.from.len() / done;
+            let (low, high) = self.to.split_at_mut(self.from.len() / 2);
+            for (k, from) in self.from.chunks_exact(row).enumerate() {
+                let w = repeat(self.roots[done - 1 + k]);
+                let (a, b) = from.split_at(row / 2);
+                let to = low[k * row / 2..].iter_mut().zip(&mut high[k * row / 2..]);
+                for ((&a, &b), (low, high)) in a.iter().zip(b).zip(to) {
+                    let b = turn(b, w);
+                    *low = sum(a, b);
+                    *high = difference(a, b);
+                }
+            }
+            std::mem::swap(&mut self.from, &mut self.to);
+            done *= 2;
+        }
+        while done < quarter {
+            let row = self.from.len() / done;
+            let part = row / 4;
+            let (to0, rest) = self.to.split_at_mut(quarter / 4);
+            let (to1, rest) = rest.split_at_mut(quarter / 4);
+            let (to2, to3) = rest.split_at_mut(quarter / 4);
+            let to = to0.chunks_exact_mut(part).zip(to1.chunks_exact_mut(part));
+            let to = to.zip(to2.chunks_exact_mut(part).zip(to3.chunks_exact_mut(part)));
+            for (k, (from, ((to0, to1), (to2, to3)))) in self.from.chunks_exact(row).zip(to).enumerate() {
+                let turn = |i: usize| repeat(self.roots[i - 1]);
+                let turns = [turn(done + k), turn(2 * done + k), turn(3 * done + k)];
+                let (a, rest) = from.split_at(part);
+                let (b, rest) = rest.split_at(part);
+                let (c, d) = rest.split_at(part);
+                let from = a.iter().zip(b).zip(c.iter().zip(d));
+                let to = to0.iter_mut().zip(to1).zip(to2.iter_mut().zip(to3));
+                for (((&a, &b), (&c, &d)), ((to0, to1), (to2, to3))) in from.zip(to) {
+                    [*to0, *to1, *to2, *to3] = two_stages([a, b, c, d], turns);
+                }
+            }
+            std::mem::swap(&mut self.from, &mut self.to);
+            done *= 4;
+        }
+    }
+}
+
+#[inline(always)]
+fn two_stages([a, b, c, d]: [Four; 4], [first, even, odd]: [Four; 3]) -> [Four; 4] {
+    let (c, d) = (turn(c, first), turn(d, first));
+    let (a, c) = (sum(a, c), difference(a, c));
+    let (b, d) = (sum(b, d), difference(b, d));
+    let (b, d) = (turn(b, even), turn(d, odd));
+    [sum(a, b), sum(c, d), difference(a, b), difference(c, d)]
+}
+
+// The first numbers of four rows, then the second ones, and so on.
+fn columns(rows: &[Four; 4]) -> [Four; 4] {
+    from_fn(|i| [from_fn(|row| rows[row][0][i]), from_fn(|row| rows[row][1][i])])
 }
 
 #[derive(Clone, Copy, Default)]
@@ -406,11 +518,11 @@ impl Spectrum {
         for s in &mut self.bins {
             s[1] = -s[1];
         }
-        self.fft.run(&mut self.bins);
+        self.fft.middle(&self.bins, out);
         let start = n / 2 - h;
-        for (i, dst) in out.iter_mut().enumerate() {
-            let gain = 1.0 / (self.window[start + i] * n as f32 * Self::SCALE);
-            *dst = conjugate(self.bins[start + i]).map(|v| v * gain);
+        for (dst, w) in out.iter_mut().zip(&self.window[start..]) {
+            let gain = 1.0 / (w * n as f32 * Self::SCALE);
+            *dst = conjugate(*dst).map(|v| v * gain);
         }
         if mode.direct {
             let from = start.saturating_add_signed(mode.offset);
