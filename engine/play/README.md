@@ -122,13 +122,44 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 - **`cpu`** is in percent of one core. `sound_percent` is the thread that makes the sound alone. Both are time of the processor for each second of sound, over all runs.
 - **`sections`** are in the order in which they first appear. What a script plays before its first section is called `start`.
 - **`allocations`** is how often the thread that makes the sound reserved or freed memory after the first block. It must be 0. `page_faults` are those of the same thread and the same time.
-- **`deck_mb`** is the memory of the engine without the track.
+- **`deck_mb`** is the memory of the engine and of `live`, without the track.
 - **`hash`** depends on every bit of the sound. The same version, track, script, rate and block give the same hash on the same kind of processor, each time. The size of the block doesn't change the sound of the engine, but presses reach it once per block, so another `--block` can give another hash.
 - **`max_at`** is in seconds since the start.
 
 `compare` prints the two values of each number and the change in percent, for the whole and for each section. It warns when the clock of the processor could change between them, which is so with every governor but `performance`. It says so when the two reports can't be compared: another machine, card, rate, block, script, track, length or place where the sound went. Then it ends with 2. It warns when something else differs that changes the numbers: busy threads, runs, priority, the cores it could use, the kind of build, Rust or the kernel. With `nowhere`, it also says whether the two sounds are the same. It ends with 0 otherwise, also when the second one is slower.
 
 `diff` says that two files are the same in every bit, or gives the biggest difference in dB of full volume, where it is, and how loud the whole difference is. It ends with 0 when they are the same, with 1 when they differ, and with 2 when they can't be compared (another length or rate).
+
+## Two versions on a Raspberry Pi 5
+
+Nobody has run this on a Pi yet. The commands are for Raspberry Pi OS, 64-bit. What we know about this computer is in [our note](../notes/07-performance.md#7-the-raspberry-pi-5).
+
+**1. Once.** Install what the build needs, and Rust from [rustup.rs](https://rustup.rs). Then get the project:
+
+    sudo apt install git build-essential pkg-config libasound2-dev
+    git clone https://github.com/eliott2525/dj-decks && cd dj-decks
+
+Linux gives a real-time priority only to those who may have one. This gives it to the group `audio`, after you log out and in again. `ulimit -r` then says 95:
+
+    printf '@audio - rtprio 95\n@audio - memlock unlimited\n' | sudo tee /etc/security/limits.d/99-deck.conf
+
+**2. After each start.** Keep the clock of the processor steady. It goes back by itself when the Pi starts again:
+
+    echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+
+**3. Compare.** This builds the version before step 6 and today's, with the same tool, and takes turns: old, new, old, new.
+
+    cargo run --manifest-path engine/Cargo.toml --release -p deck-play --features card -- cards
+    engine/play/before-after.sh --card NAME --minutes 30
+
+The first command lists the sound cards. NAME is a part of a name from that list. Take one that starts with `hw:` or `plughw:`: the others go through the sound server of the desktop, which adds its own delays and holes. `--track Song.mp3` plays a song of yours, and `--busy 3` keeps three other cores busy meanwhile. Two times 30 minutes and the short runs take about an hour and a quarter.
+
+**4. Read the answer.** `compare.txt` in the folder that it names has all the pairs. The version we keep must have no late block, no xrun and `throttled=0x0` in 30 minutes. The short runs say how much faster it is.
+
+**5. The bench,** for each version. The first folder is there after step 3:
+
+    (cd engine/target/before-after/engine && cargo run --release -p deck-bench)
+    (cd engine && cargo run --release -p deck-bench)
 
 ## What it does not do
 
