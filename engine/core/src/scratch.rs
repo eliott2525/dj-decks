@@ -287,7 +287,7 @@ impl Engine {
         if to == 0.0 {
             return Later::default();
         }
-        let (speed, from, over) = self.path.letting_go();
+        let (speed, from, over) = self.path.last_release();
         Later { size: speed.abs().min(to), from, over, touch: None }
     }
 

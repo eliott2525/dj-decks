@@ -193,6 +193,7 @@ pub(crate) struct Path {
     applied_touch: u64,
     applied_on: bool,
     releases: u64,
+    last_release: (f64, f64, f64),
     /// Compensated sum of finished touches, so 1,000 back-and-forth touches do not accumulate drift.
     touch_base: f64,
     touch_base_comp: f64,
@@ -243,6 +244,7 @@ impl Path {
             applied_touch: 0,
             applied_on: false,
             releases: 0,
+            last_release: (0.0, 0.0, 0.0),
             touch_base: 0.0,
             touch_base_comp: 0.0,
             touch_last_gone: 0.0,
@@ -517,10 +519,14 @@ impl Path {
         self.rest_frame
     }
 
-    /// For a release at `self.frame` that has just taken effect: the speed that the averaged path will have a `gap` later,
-    /// from when on the speed of the hand goes away, and how long that takes in output frames (rule 59).
-    pub fn letting_go(&self) -> (f64, f64, f64) {
-        let at = self.frame as f64;
+    /// For the last release: the speed that the averaged path had a `gap` later, from when on the speed of the hand goes
+    /// away, and how long that takes in output frames (rule 59).
+    pub fn last_release(&self) -> (f64, f64, f64) {
+        self.last_release
+    }
+
+    /// The values of [`Path::last_release`], for a release at `at` that is in the path and has nothing after it.
+    fn letting_go(&self, at: f64) -> (f64, f64, f64) {
         // How much of the way a change at `t` will have gone by then, if it takes `span`. The release itself is at the very
         // beginning, also without a `smooth`.
         let gone = |t: f64, span: f64| match at - t {
@@ -655,10 +661,17 @@ impl Path {
         if !self.apply_touch_report(hand) {
             return had_report;
         }
+        if hand.on {
+            return true;
+        }
         if lets_go {
             self.let_go(at, self.current_y);
+        } else {
+            self.record_point(at, self.current_y);
         }
-        !lets_go
+        // A new touch at the same frame can already move, and that has no part in this release.
+        self.last_release = self.letting_go(at);
+        false
     }
 
     /// The hand let go at `at`, in the place `new_y`. The last `gap` before that becomes one straight line, and its speed
