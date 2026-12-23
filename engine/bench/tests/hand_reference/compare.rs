@@ -62,6 +62,8 @@ pub enum What {
     KeyLock(bool),
     LoopIn,
     LoopExit,
+    /// The beats of this track of the plan, for the track that is on the deck (rule 23a).
+    Beats(usize),
 }
 
 /// Decodes a track while it plays.
@@ -125,6 +127,7 @@ fn script(plan: &Plan, sounds: &[Vec<Frame>]) -> (Script, Vec<Feed>, Vec<Arc<Tra
             What::KeyLock(on) => Press::KeyLock(on),
             What::LoopIn => Press::LoopIn,
             What::LoopExit => Press::LoopExit,
+            What::Beats(i) => Press::Beats(Arc::new(Beats::new(plan.tracks[i].beats.iter().copied()))),
         };
         script = script.press_heard(press.at, press.heard, what);
     }
@@ -373,19 +376,59 @@ fn first_difference(plan: &Plan, wanted: &Wanted, got: &Recording, tracks: &[Arc
     if let Some((_, what)) = found {
         return Some(what);
     }
-    // Rule 23: every track but the last one comes back once, in order.
-    let loads: Vec<(usize, u64)> = plan
-        .presses
-        .iter()
-        .filter(|press| press.at < plan.frames)
-        .filter_map(|press| if let What::Load(i) = press.what { Some((i, press.at)) } else { None })
-        .collect();
-    let old = &loads[..loads.len().saturating_sub(1)];
-    // An old track is only free once it no longer sounds, 10 ms after the next one came.
-    let least = loads.iter().skip(1).filter(|next| next.1 + u64::from(plan.rate) / 50 < plan.frames).count();
-    let back = (least..=old.len()).contains(&got.returned.len())
-        && got.returned.iter().zip(old).all(|(loaded, load)| loaded.track.same(&tracks[load.0]));
-    (!back).then(|| format!("{} tracks came back, and {} should have, in order", got.returned.len(), old.len()))
+    // Rules 23 and 23a: every track but the last one and all old beats come back once. An old track is only free once it no
+    // longer sounds, 10 ms after the next one came.
+    let (mut on_deck, mut old, mut free, mut least) = (None, Vec::new(), 0, 0);
+    for press in plan.presses.iter().filter(|press| press.at < plan.frames) {
+        // Whether it is old beats, the track, or none, and the track of the plan that has these beats.
+        let (gone, after) = match press.what {
+            What::Load(i) => {
+                (on_deck.replace((i, i)).map(|(track, list)| (false, (Some(track), list))), plan.rate / 50)
+            }
+            What::Beats(new) => match &mut on_deck {
+                Some((track, list)) => (Some((true, (Some(*track), std::mem::replace(list, new)))), 0),
+                None => (Some((true, (None, new))), 0),
+            },
+            _ => (None, 0),
+        };
+        if let Some(gone) = gone {
+            free = free.max(press.at + u64::from(after));
+            least += usize::from(free < plan.frames);
+            old.push(gone);
+        }
+    }
+    let lists: Vec<Beats> = plan.tracks.iter().map(|track| Beats::new(track.beats.iter().copied())).collect();
+    let same = |got: &Loaded, (track, list): &(Option<usize>, usize)| {
+        track.map_or(got.track.is_empty(), |i| got.track.same(&tracks[i]))
+            && got.beats.places() == lists[*list].places()
+    };
+    let back = (least..=old.len()).contains(&got.returned.len()) && out_of_order(&got.returned, &old, same).is_none();
+    (!back).then(|| format!("{} came back, and {} should have, in order", got.returned.len(), old.len()))
+}
+
+/// The number of the first one that came back out of order. `wanted` is in the order in which they left the deck, with
+/// `true` for old beats. Tracks come back in that order, and so do beats. Beats needn't wait for an older track that still
+/// falls, but a track waits for the beats that left before it.
+pub fn out_of_order<T>(got: &[Loaded], wanted: &[(bool, T)], same: impl Fn(&Loaded, &T) -> bool) -> Option<usize> {
+    let of = |beats: bool| wanted.iter().enumerate().filter(|(_, one)| one.0 == beats).collect::<Vec<_>>();
+    let (beats, tracks) = (of(true), of(false));
+    // How many of the ones so far were beats. When a track is loaded twice, one that came back can be either.
+    let mut ways = vec![0];
+    got.iter().enumerate().position(|(i, got)| {
+        let mut next = Vec::new();
+        for way in &ways {
+            let (list, track) = (beats.get(*way), tracks.get(i - way));
+            if track.is_some_and(|track| same(got, &track.1.1) && list.is_none_or(|list| track.0 < list.0)) {
+                next.push(*way);
+            }
+            if list.is_some_and(|list| same(got, &list.1.1)) {
+                next.push(way + 1);
+            }
+        }
+        next.dedup();
+        ways = next;
+        ways.is_empty()
+    })
 }
 
 /// Stops the test with the plan when `make` differs from the reference deck.
