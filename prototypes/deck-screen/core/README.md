@@ -30,7 +30,7 @@ stage({ name, line, mount, controls, knob, touch, tries })
 | `id` | `kind` | More |
 |---|---|---|
 | `knob` | `turn` | `steps` (below 0 is up or left), `rate` (steps a second) |
-| `knob` | `down`, `up` | `held` in ms on `up`, `turned` steps while it was pressed |
+| `knob` | `down`, `up` | `held` in ms on `up`, `turned` steps while it was pressed. `drag` on `down` when it is the mouse: a turn may still follow |
 | `wheel` | `down`, `move`, `up` | `edge` (true) or top (false), `turns` on `move` (1 is once around), `scrolled` when it comes from the mouse wheel, without `down` and `up` |
 | any control | `down`, `up` | `held`, `shift` |
 

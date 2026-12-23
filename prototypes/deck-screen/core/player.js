@@ -120,17 +120,22 @@ export class Player extends EventTarget {
   /** Everything a screen shows at the moment `t` (the time that requestAnimationFrame gives). */
   view(t = performance.now()) {
     const s = this.#at(t), track = this.track, v = { ...s, track, length: track.seconds, bpm: track.bpm * (1 + s.tempo), beatLength: this.beat }
+    if (s.loop) {
+      // Between two reports of the engine, the place can run a little past the end of the loop. What you hear has gone round.
+      const { start, length } = s.loop, over = v.place - start - length
+      if (over >= 0 && over < .05 && !s.hand && s.speed > 0) v.place = start + over % length
+      s.loop.lap = length / (1 + s.tempo); s.loop.done = Math.min(1, Math.max(0, (v.place - start) / length))
+    }
     /** `n`: the number of the beat, with its fraction in `phase`. `bar` counts from 1, `beat` from 1 to 4. */
-    v.n = this.beatAt(s.place)
+    v.n = this.beatAt(v.place)
     v.phase = v.n - Math.floor(v.n)
     Object.assign(v, this.barOf(Math.max(0, v.n)))
     v.playing = s.state === 'playing' || s.state === 'previewing'
     /** Seconds on the clock until the track ends, at this tempo. A loop that is on doesn't change it. */
-    v.left = Math.max(0, track.seconds - s.place) / (1 + s.tempo)
+    v.left = Math.max(0, track.seconds - v.place) / (1 + s.tempo)
     v.grid = this.grid
     // The key you hear: without key lock, the tempo moves it.
     v.bend = s.keyLock ? 0 : 12 * Math.log2(1 + s.tempo)
-    if (s.loop) { s.loop.lap = s.loop.length / (1 + s.tempo); s.loop.done = Math.min(1, Math.max(0, (s.place - s.loop.start) / s.loop.length)) }
     // After Loop in: the loop that Loop out would make now (rule 28 of engine/SPEC.md).
     if (s.mark !== null && !s.loop) {
       const beats = s.quantize ? Math.max(1, Math.ceil((s.place - s.mark) / this.beat - .5 - 1e-6)) : null
@@ -280,7 +285,11 @@ export function checkBars(t, bands) {
 
 // Words for the screen
 
-/** 0.25 becomes 1/4. */
-export const beatsText = (n) => n === null || n === undefined ? '' : n >= 1 ? String(Math.round(n * 100) / 100) : `1/${Math.round(1 / n)}`
+/** 0.25 becomes 1/4, and 0.75 becomes 3/4. */
+export const beatsText = (n) => {
+  if (n === null || n === undefined) return ''
+  if (n < 1) for (let part = 2; part <= 256; part *= 2) if (Number.isInteger(n * part)) return `${n * part}/${part}`
+  return String(Math.round(n * 100) / 100)
+}
 export const clock = (seconds) => { const s = Math.max(0, seconds); return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` }
 export const percent = (x) => `${x > 0.00005 ? '+' : x < -0.00005 ? '−' : ''}${Math.abs(x * 100).toFixed(1)}%`

@@ -114,8 +114,8 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
 
   // What the hands do goes to the screen first. When it doesn't take it, the control does its usual job.
   const active = () => decks[state.active]
-  function send(e) {
-    const d = active(), v = d.player.view()
+  function send(e, d = active()) {
+    const v = d.player.view()
     if (d.face.input?.(e, v)) return true
     CONTROLS[e.id]?.[e.kind]?.(d.player, v, e)
     return false
@@ -125,11 +125,12 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
   const paints = [], held = new Map()
   const press = (id, down, extra = {}) => {
     if (down === held.has(id)) return
-    if (down) held.set(id, performance.now())
-    const ms = performance.now() - held.get(id)
+    if (down) held.set(id, { from: performance.now(), deck: active() })
+    // The release goes to the player that got the press, also when Tab came in between.
+    const { from, deck } = held.get(id), ms = performance.now() - from
     if (!down) held.delete(id)
     buttons[id]?.classList.toggle('down', down)
-    send({ id, kind: down ? 'down' : 'up', held: ms, ...extra })
+    if (decks.includes(deck)) send({ id, kind: down ? 'down' : 'up', held: ms, ...extra }, deck)
   }
   const buttons = {}
   const button = (id) => {
@@ -159,7 +160,7 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
   dial.onpointerdown = (e) => {
     wake(); dial.setPointerCapture(e.pointerId)
     let y = e.clientY, moved = 0
-    press('knob', true)
+    press('knob', true, { drag: true })
     dial.onpointermove = (m) => { const steps = Math.trunc((y - m.clientY) / 9); if (steps) { y -= steps * 9; moved += Math.abs(steps); turn(steps) } }
     dial.onpointerup = dial.onpointercancel = () => { dial.onpointermove = null; press('knob', false, { turned: moved }) }
   }
@@ -185,7 +186,7 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
   const scrollWheel = (e) => { e.preventDefault(); const step = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / 700; spin(step); if (!send({ id: 'wheel', kind: 'move', turns: step, edge: true, scrolled: true })) active().player.nudge(step * 1.8 * .05) }
   jog.onwheel = scrollWheel
   // While a screen uses the wheel for something else, scrolling anywhere turns it.
-  room.addEventListener('wheel', (e) => { if (active()?.face.wantsWheel?.()) scrollWheel(e) }, { passive: false })
+  addEventListener('wheel', (e) => { if (!card.open && !e.target.closest?.('.jog, .dial') && active()?.face.wantsWheel?.()) scrollWheel(e) }, { passive: false })
 
   const tempo = el('input', { type: 'range', min: -10, max: 10, step: .1, value: 0, ariaLabel: 'Tempo', tabIndex: -1 }), tempoWords = el('span', { className: 'words' })
   const setTempo = (x) => active().player.press('tempo', Math.max(-.16, Math.min(.16, Math.round(x * 1000) / 1000)))
