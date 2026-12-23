@@ -92,17 +92,19 @@ fn main() {
         let made = made_up::make(&recipe);
         let wave = draw(&made.track);
         let found = beat_finder::find(&made.track);
-        // Where the low sound rises most, near each beat with a kick. Only house has a kick on every beat.
+        // Where the low sound begins to rise, near each beat with a kick: the first column above a third of the way.
+        // Only house has a kick on every beat.
         let kicks = made.hit.iter().filter(|beat| recipe.style == made_up::Style::House && **beat > 0.1);
         let slow = if recipe.attack_ms > 3.0 { 2 } else { 0 };
         for &beat in kicks.filter(|beat| **beat < 179.0) {
             let near = (beat * 150.0) as usize;
-            let rise = |n: usize| i32::from(wave.columns[n].low) - i32::from(wave.columns[n - 1].low);
-            let best = (near - 5..near + 8).max_by_key(|&n| (rise(n), std::cmp::Reverse(n))).unwrap();
-            // Quiet tracks have too few steps to tell.
-            if rise(best) < 25 {
+            let low = |n: usize| i32::from(wave.columns[n].low);
+            let (before, top) = (low(near - 3), (near..near + 8).map(low).max().unwrap());
+            // In quiet tracks, or when the bass is as loud as the kick, there is no step to see.
+            if top - before < 60 {
                 continue;
             }
+            let best = (near - 3..near + 8).find(|&n| 3 * (low(n) - before) > top - before).unwrap();
             *by_place[slow].entry(best as i64 - near as i64).or_default() += 1;
             if let Some(found) = found {
                 let gap = 60.0 / found.bpm;
@@ -134,7 +136,7 @@ fn main() {
     let names = ["the known beat, 0 to 3 ms", "the found beat, 0 to 3 ms", "the known beat, 6 to 10 ms"];
     for (name, places) in names.iter().chain(&["the found beat, 6 to 10 ms"]).zip(&by_place) {
         let all: usize = places.values().sum();
-        println!("\nThe low sound rises most this many columns after {name} to full volume ({all} kicks):");
+        println!("\nThe low sound begins this many columns after {name} to full volume ({all} kicks):");
         for (columns, count) in places {
             println!("  {columns:+}: {:.1}%", 100.0 * *count as f64 / all as f64);
         }
