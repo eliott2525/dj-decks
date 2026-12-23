@@ -3,7 +3,8 @@
 //! A push gives it a speed. From there its speed goes in a straight line to the speed of the deck, as with friction.
 //! Speeds count in normal speeds, times in seconds, and ways in seconds of music. Below 0 is backwards.
 
-/// The least that a push must be away from the speed of the deck. Slower than that, nothing turns.
+/// The least that a push must be away from the speed of the deck, and from standing still. Slower than that, nothing
+/// turns.
 pub const PUSH: f64 = 1.5;
 
 /// A harder push than this counts as this one.
@@ -48,7 +49,11 @@ impl Disc {
     pub(crate) fn push(weight: Weight, speed: f64, to: f64) -> Option<Disc> {
         let slowing = weight.slowing()?;
         // Not a number fails here too.
-        ((speed - to).abs() >= PUSH).then(|| Disc { speed: speed.clamp(-PUSH_MAX, PUSH_MAX), to, slowing })
+        ((speed - to).abs() >= PUSH && speed.abs() >= PUSH).then(|| Disc {
+            speed: speed.clamp(-PUSH_MAX, PUSH_MAX),
+            to,
+            slowing,
+        })
     }
 
     /// The speed that the disc goes to.
@@ -169,6 +174,20 @@ mod tests {
             let faster = disc.turn_to(disc.time(), 1.1);
             assert!(faster.speed_after(faster.time() / 2.0) > 1.0);
             assert_eq!(faster.speed_after(faster.time()), 1.1);
+        }
+    }
+
+    #[test]
+    fn a_push_must_be_away_from_the_deck_and_from_standing_still() {
+        for (speed, to, turns) in [
+            (2.6, 1.0, true),
+            (2.4, 1.0, false),
+            (1.6, 0.0, true),
+            (-1.6, 1.0, true),
+            (-1.4, 1.0, false),
+            (-0.5, 1.0, false),
+        ] {
+            assert_eq!(Disc::push(Weight::Middle, speed, to).is_some(), turns, "{speed} on {to}");
         }
     }
 

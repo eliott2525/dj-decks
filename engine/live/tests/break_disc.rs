@@ -176,7 +176,7 @@ fn as_a_wheel(script: &Script, mut plays: bool, until: u64) -> Script {
                     Weight::Heavy => 2.5,
                 };
                 let mut to = goes_to(plays, tempo);
-                if weight == Weight::Off || (speed - to).abs() < 1.5 {
+                if weight == Weight::Off || (speed - to).abs() < 1.5 || speed.abs() < 1.5 {
                     out.push((*at, Event::Hand(touch, way, false)));
                     continue;
                 }

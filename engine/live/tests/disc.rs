@@ -229,6 +229,9 @@ fn a_push_below_1_5_or_without_weight_is_a_plain_release() {
         (false, -1.45, Weight::Heavy),
         (true, 2.45, Weight::Heavy),
         (true, -0.45, Weight::Heavy),
+        // Far enough from the speed of the deck, but almost standing still: a slow pull back.
+        (true, -0.5, Weight::Heavy),
+        (true, -1.45, Weight::Heavy),
         (true, 8.0, Weight::Off),
     ] {
         let until = LETS_GO + 24_000;

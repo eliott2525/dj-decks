@@ -818,3 +818,69 @@ fn the_key_and_the_button_change_the_same_weight() {
     assert!(input.handle_left_mouse(false, None).is_none());
     assert_eq!(input.disc_weight(), Weight::Off);
 }
+
+/// The speeds of the push after a drag. `speed` is the speed of the finger at each moment in ms, in normal speeds, and it
+/// leaves after `leaves` ms. The trackpad looks each `every` ms, and reports a place in steps of `step` points when it has
+/// changed. It begins to look at 32 different moments, and this gives back the lowest and the highest speed of them.
+fn finger(speed: impl Fn(f64) -> f64, leaves: f64, every: f64, step: f64) -> (f64, f64) {
+    let speeds = (0..32).map(|phase| {
+        let (mut moves, mut gone, mut shown, mut next) = (Vec::new(), 0.0, 0.0, every * f64::from(phase) / 32.0);
+        for tenth in 1..=(leaves * 10.0) as u64 {
+            gone += speed(tenth as f64 / 10.0) * 0.01;
+            if tenth as f64 / 10.0 >= next {
+                next += every;
+                let place = (gone / step).round() * step;
+                if place != shown {
+                    shown = place;
+                    moves.push((tenth, place));
+                }
+            }
+        }
+        let mut drag = WheelDrag::new();
+        drag.handle_event(WheelPointerEvent::Down { x: 400.0, width: 800.0, mode: WheelMode::Waveform, when: 0 });
+        for (tenth, place) in moves {
+            let kind = PointerMoveKind::DragOrMove;
+            drag.handle_event(WheelPointerEvent::Moved { x: 400.0 - place, kind, when: tenth * MS / 10 });
+        }
+        let up = WheelPointerEvent::Up { x: None, when: (leaves * 10.0) as u64 * MS / 10 };
+        drag.handle_event(up).unwrap().0.push.unwrap().speed
+    });
+    speeds.fold((f64::MAX, f64::MIN), |(low, high), speed| (low.min(speed), high.max(speed)))
+}
+
+/// Rule 70a, with the paths of real fingers, on trackpads that report at other times and in other steps.
+#[test]
+fn the_push_has_the_speed_that_the_finger_has_when_it_leaves() {
+    for every in [8.0, 11.0, 16.7] {
+        for step in [0.25, 1.0] {
+            let path = format!("each {every} ms, {step} points");
+            let rounding = if step == 1.0 { 1.1 } else { 0.3 };
+            for fast in [3.0, 6.0, 10.0] {
+                let (low, high) = finger(|_| fast, 200.0, every, step);
+                assert!(low > fast - rounding && high < fast + rounding, "{path}, flick at {fast}: {low} to {high}");
+            }
+            // From 8 to 5 in the last 40 ms.
+            let (low, high) = finger(|ms| 8.0 - 3.0 * ((ms - 160.0) / 40.0).max(0.0), 200.0, every, step);
+            let wide = if step == 1.0 { 1.8 } else { 1.0 };
+            assert!(low > 5.0 - wide && high < 5.0 + wide, "{path}, 8 to 5: {low} to {high}");
+            // It holds the track, and then it flicks for only 30 ms.
+            let (low, high) = finger(|ms| if ms > 200.0 { 5.0 } else { 0.0 }, 230.0, every, step);
+            assert!(low > 3.0 && high < 5.5, "{path}, hold and flick: {low} to {high}");
+            // From 6 to 0 in 40 ms, and then it rests.
+            for rest in [0.0, 5.0, 10.0] {
+                let (low, high) = finger(|ms| 6.0 * ((240.0 - ms) / 40.0).clamp(0.0, 1.0), 240.0 + rest, every, step);
+                // With slow reports and no rest at all, the last one can come before the finger is slow.
+                let most = if every > 16.0 && rest == 0.0 { 2.0 } else { 1.5 };
+                assert!(low >= 0.0 && high < most, "{path}, stop and {rest} ms: {low} to {high}");
+            }
+            // From 6 to -6 in 12 ms. If it leaves before the trackpad has reported the way back, nobody can see that it
+            // turned, so this is only sure after 10 ms with fast reports, and after 15 ms with all.
+            for back in [10.0, 15.0] {
+                if back == 15.0 || every == 8.0 {
+                    let (_, high) = finger(|ms| 6.0 * ((206.0 - ms) / 6.0).clamp(-1.0, 1.0), 212.0 + back, every, step);
+                    assert!(high < 0.5, "{path}, turns and leaves after {back} ms: {high}");
+                }
+            }
+        }
+    }
+}
