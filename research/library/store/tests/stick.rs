@@ -151,11 +151,12 @@ fn a_damaged_database_is_noticed_but_lost() {
     }
 }
 
+/// Only some moments, because each `publish` waits for the disk. `../../torture` tries all of them.
 #[test]
 fn an_unfinished_publish_changes_nothing() {
     for shelf in shelves().into_iter().take(2) {
         let stick = Stick::new(&format!("unfinished {}", shelf.name()));
-        let list = versions(6);
+        let list = versions(5);
         for (i, library) in list.iter().enumerate() {
             let before = stick.files();
             shelf.publish(&stick.0, library).unwrap();
@@ -164,7 +165,7 @@ fn an_unfinished_publish_changes_nothing() {
             let old = |path: &Path| before.iter().find(|(old, _)| old == path).map(|(_, content)| content.clone());
             let changed: Vec<_> = after.iter().filter(|(path, new)| old(path).as_ref() != Some(new)).collect();
             let (path, new) = changed.iter().max_by_key(|(_, new)| new.len()).unwrap();
-            for end in (0..new.len()).step_by(1 + new.len() / 40) {
+            for end in (0..new.len()).step_by(1 + new.len() / 12) {
                 for (path, _) in stick.files() {
                     match old(&path) {
                         Some(old) => fs::write(path, old).unwrap(),
