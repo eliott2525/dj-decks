@@ -14,7 +14,8 @@ use std::path::Path;
 pub enum Class {
     /// The last one that was promised, or the one that was being written.
     Right,
-    /// The one from before, while a new one was being written, and it says so.
+    /// The library from before, while a new one was being written, and it says so. Or a correction is gone that was never
+    /// promised. Both are allowed (rules 28 and 31).
     Older,
     /// Nothing is lost, but there is an error or a warning.
     Shown,
@@ -38,6 +39,11 @@ impl Seen {
         self.library.0.max(self.corrections.0)
     }
 }
+
+/// The words for three things that lose nothing, but that our own way may not do (rules 28 and 29).
+pub const FALSE_ALARM: &str = "says that a newer one is lost, but this is the newest";
+pub const WRITES: &str = "reading has written";
+pub const ONLY_OPEN: &str = "only when the stick can be written to";
 
 /// The text of a panic.
 pub fn panic_text(cause: &(dyn Any + Send)) -> String {
@@ -64,7 +70,7 @@ pub fn library(expect: &Expect, now: &Result<Read, Problem>, all: &[Library]) ->
             match (is_last || is_new, read.older) {
                 (true, false) => (Class::Right, String::new()),
                 (true, true) if is_last && expect.new.is_some() => (Class::Older, String::new()),
-                (true, true) => (Class::Shown, "says that a newer one is lost, but this is the newest".into()),
+                (true, true) => (Class::Shown, FALSE_ALARM.into()),
                 (false, true) => (Class::Broken, "an older library than promised, and it says so".into()),
                 (false, false) => (Class::Broken, "a wrong older library, without a word".into()),
             }
@@ -94,10 +100,10 @@ pub fn corrections(expect: &Expect, now: &Result<Corrections, Problem>) -> (Clas
         "promised corrections are lost"
     } else if lost(&expect.later) {
         "corrections promised after the cut are lost"
-    } else if lost(&expect.seen) {
-        "a correction that was never promised, but could be read after the cut, is gone"
     } else if now.damaged > 0 {
-        return (Class::Shown, "counts damaged corrections, but none is lost".into());
+        return (Class::Shown, "counts damaged corrections, but no promised one is lost".into());
+    } else if lost(&expect.seen) {
+        return (Class::Older, "a correction that was never promised is gone".into());
     } else {
         return (Class::Right, String::new());
     };
@@ -156,6 +162,12 @@ mod tests {
         let mut strange = expect.must.clone();
         strange[0].count += 100;
         assert_eq!(corrections(&expect, &notes(&strange, 0)).0, Class::Broken);
+        // One that was seen but never promised may go away. One that was promised after the cut may not.
+        let (gone, rest) = expect.must.split_first().unwrap();
+        let seen = Expect { must: rest.to_vec(), seen: vec![*gone], ..Expect::default() };
+        assert_eq!(corrections(&seen, &notes(rest, 0)).0, Class::Older);
+        let later = Expect { must: rest.to_vec(), later: vec![*gone], ..Expect::default() };
+        assert_eq!(corrections(&later, &notes(rest, 0)).0, Class::Broken);
         // After the three clears, the first four may be gone.
         let expect = series.expect(&Known::default(), 0, 10, false);
         assert_eq!((expect.must.len(), expect.may.len()), (1, 4));

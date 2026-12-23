@@ -8,7 +8,7 @@ use crate::log::{self, Disk, Entry, SECTOR};
 use crate::ways::{self, BAD, Way};
 use crate::work::{Expect, Known, Series, Step, correction};
 use library_store::{Problem, Read};
-use library_types::Library;
+use library_types::{Correction, Library};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
@@ -266,9 +266,19 @@ impl Record {
     }
 }
 
+/// Two more libraries and three more corrections, as if nothing had happened. The stick is taken out between the parts.
+fn parts(libraries: usize) -> [Vec<Step>; 2] {
+    let last = libraries - 1;
+    let [a, b, c] = [1, 2, 3].map(|device| Step::Add(correction(1000, device)));
+    [vec![Step::Publish(last - 1), a], vec![b, c, Step::Publish(last)]]
+}
+
 /// What was seen after one power cut. The four places are: as it is, after a repair, and both again after going on.
 type Tried = [Seen; 4];
-const PHASES: [&str; 4] = ["as it is", "after a repair", "going on", "going on after a repair"];
+const PHASES: [&str; 4] = ["as it is", "after a repair", "going on without a repair", "going on after a repair"];
+/// Rule 27a forbids this one, because the disk can spoil files then. It is only counted, but nothing may panic.
+const NOT_ALLOWED: usize = 2;
+const PANIC: &str = "panic: ";
 
 struct Trial<'a> {
     way: &'a Way,
@@ -320,38 +330,41 @@ impl Trial<'_> {
         let again = judge::look(self.way, &place, expect, self.libraries);
         // Some ways can only read after they have written.
         if closed.library.0 == Class::Broken && closed.which.is_none() && again.library.0 < Class::Broken {
-            closed.library = (Class::Shown, format!("only when the stick can be written to: {}", closed.library.1));
+            closed.library = (Class::Shown, format!("{}: {}", judge::ONLY_OPEN, closed.library.1));
         }
         if before != files(&place) && closed.library.0 < Class::Shown {
-            closed.library = (Class::Shown, "reading has written".into());
+            closed.library = (Class::Shown, judge::WRITES.into());
         }
 
-        // Two more libraries and three more corrections, as if nothing had happened.
-        let last = self.libraries.len() - 1;
-        let [a, b, c] = [1, 2, 3].map(|device| Step::Add(correction(1000, device)));
-        let parts = [vec![Step::Publish(last - 1), a], vec![b, c, Step::Publish(last)]];
         let mut now = Expect {
             last: closed.which.or(expect.last),
-            // What could be read after the cut should not go away later.
+            // What was never promised may go away later. We only count it.
             seen: closed.all.iter().filter(|c| !expect.must.contains(c)).copied().collect(),
             ..expect.clone()
         };
         now.new = None;
         let mut later = closed.clone();
-        for part in parts {
+        for part in parts(self.libraries.len()) {
             // Taken out in the right way after each part: the next `publish` could hide what this one has spoiled.
             let stick = open.take().map_or_else(|| Mounted::image(image, &place, self.format, false), Ok);
             let stick = match stick {
                 Ok(stick) => stick,
                 Err(text) => return [closed, broken(format!("can't be mounted for writing: {text}"))],
             };
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.go_on(&stick, &part, &mut now)));
+            let done =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.go_on(&stick.place, &part, &mut now)));
             drop(stick);
             let done = match done {
                 Ok(done) => done,
-                Err(cause) => return [closed, broken(format!("panic: {}", judge::panic_text(&*cause)))],
+                Err(cause) => return [closed, broken(format!("{PANIC}{}", judge::panic_text(&*cause)))],
             };
             later = self.look(image, &place, &now);
+            if done.is_ok() {
+                // An `add` of this player said `Ok`, so all that it has now must stay (rule 31).
+                let added = |c: &Correction| part.iter().any(|step| matches!(step, Step::Add(new) if new.by == c.by));
+                let settled = later.all.iter().filter(|c| added(c) && !now.later.contains(c));
+                now.later.extend(settled.copied().collect::<Vec<_>>());
+            }
             if let Err(problem) = &done {
                 // It said that it can't, so nothing is lost by it. But the stick can't be used like this.
                 for (class, text) in [&mut later.library, &mut later.corrections] {
@@ -370,17 +383,17 @@ impl Trial<'_> {
     }
 
     /// Does these steps, and writes down what is promised from now on.
-    fn go_on(&self, stick: &Mounted, steps: &[Step], now: &mut Expect) -> Result<(), Problem> {
+    fn go_on(&self, stick: &Path, steps: &[Step], now: &mut Expect) -> Result<(), Problem> {
         for step in steps {
             match step {
                 Step::Publish(at) => {
                     now.new = Some(*at);
-                    self.way.shelf.publish(&stick.place, &self.libraries[*at])?;
+                    self.way.shelf.publish(stick, &self.libraries[*at])?;
                     (now.last, now.new, now.leaving) = (Some(*at), None, false);
                 }
                 Step::Add(new) => {
                     now.may.push(*new);
-                    self.way.notes.add(&stick.place, new)?;
+                    self.way.notes.add(stick, new)?;
                     now.later.push(*new);
                 }
                 _ => {}
@@ -422,7 +435,7 @@ impl Trial<'_> {
         println!("      {}", disk::diagnose(&image, self.format).replace('\n', "\n      "));
         let _ = disk::run("dmesg", &["--clear"]);
         let expect = self.expect(record, moment);
-        for (phase, seen) in ["as it is", "going on"].iter().zip(self.both(&lab, &image, &expect)) {
+        for (phase, seen) in ["as it is", PHASES[NOT_ALLOWED]].iter().zip(self.both(&lab, &image, &expect)) {
             println!("      {phase}: {:?}, {:?}", seen.library, seen.corrections);
         }
         println!("      After going on: {}", disk::diagnose(&image, self.format).replace('\n', "\n      "));
@@ -491,6 +504,9 @@ struct Count {
     moments: usize,
     library: BTreeMap<Class, usize>,
     corrections: BTreeMap<Class, usize>,
+    /// How often a rule was broken: by the library, by the corrections, and by our own way with something that loses
+    /// nothing (see `judge`). Without the phase that isn't allowed, but with every panic.
+    faults: [usize; 3],
     /// The worse of the two, for each phase.
     phases: [BTreeMap<Class, usize>; 4],
     /// What, in which phase, how often, and where first: its name, and its place in the list.
@@ -501,7 +517,13 @@ impl Count {
     fn add(&mut self, name: &str, tried: &Tried) {
         let place = self.moments;
         self.moments += 1;
-        let worst = |of: fn(&Seen) -> Class| tried.iter().map(of).max().unwrap();
+        let allowed = || tried.iter().enumerate().filter(|(at, _)| *at != NOT_ALLOWED).map(|(_, seen)| seen);
+        let worst = |of: fn(&Seen) -> Class| allowed().map(of).max().unwrap();
+        let panics = tried[NOT_ALLOWED].library.1.starts_with(PANIC);
+        self.faults[0] += usize::from(panics || worst(|seen| seen.library.0) == Class::Broken);
+        self.faults[1] += usize::from(panics || worst(|seen| seen.corrections.0) == Class::Broken);
+        let small = [judge::FALSE_ALARM, judge::WRITES, judge::ONLY_OPEN];
+        self.faults[2] += usize::from(allowed().any(|seen| small.iter().any(|text| seen.library.1.starts_with(text))));
         *self.library.entry(worst(|seen| seen.library.0)).or_default() += 1;
         *self.corrections.entry(worst(|seen| seen.corrections.0)).or_default() += 1;
         for (at, (seen, phase)) in tried.iter().zip(PHASES).enumerate() {
@@ -523,8 +545,9 @@ impl Count {
         format!("{} | {} | {}", self.moments, of(&self.library), of(&self.corrections))
     }
 
-    fn broken(&self) -> usize {
-        [&self.library, &self.corrections].iter().filter_map(|all| all.get(&Class::Broken)).sum()
+    /// How often something was lost in the phase that isn't allowed.
+    fn not_allowed(&self) -> usize {
+        self.phases[NOT_ALLOWED].get(&Class::Broken).copied().unwrap_or(0)
     }
 
     fn print(&self, title: &str) {
@@ -533,6 +556,12 @@ impl Count {
             let text = CLASSES.map(|class| format!("{class:?} {}", all.get(&class).copied().unwrap_or(0)));
             println!("    {phase}: {}", text.join(", "));
         }
+        let [library, notes, small] = self.faults;
+        println!(
+            "    A rule is broken: library {library}, corrections {notes}, small things {small}. \
+             Not counted there: {} losses without a repair.",
+            self.not_allowed()
+        );
         for ((class, text, phase), (count, first, _)) in self.trouble.iter().rev().take(40) {
             println!("    {class:?} {count} times, {phase}: {text} (first: {first})");
         }
@@ -591,14 +620,14 @@ fn title(options: &Options) -> String {
     )
 }
 
-/// Only the first way and the corrections must be right. A wrong way must be caught.
-fn verdict(options: &Options, count: &Count) -> bool {
-    let library = count.library.get(&Class::Broken).copied().unwrap_or(0);
-    let notes = count.corrections.get(&Class::Broken).copied().unwrap_or(0);
-    match options.way() {
-        "own-copies" => library + notes == 0,
-        way if BAD[..2].contains(&way) => library > 0 && notes > 0,
-        way if BAD.contains(&way) => true,
+/// Only the first way and the corrections must be right. A wrong way must be caught, by a rule that counts.
+fn verdict(way: &str, format: Format, count: &Count) -> bool {
+    let [library, notes, small] = count.faults;
+    match way {
+        "own-copies" => library + notes + small == 0,
+        // On exFAT, Linux writes a new name so that this way only fails without a repair.
+        "bad-rename" if format == Format::Exfat => library + notes + count.not_allowed() > 0,
+        way if BAD.contains(&way) => library > 0 && notes > 0,
         _ => notes == 0,
     }
 }
@@ -624,17 +653,31 @@ pub fn cuts(options: &Options) -> bool {
     count.print(&title(options));
     println!(
         "    {}",
-        kinds.iter().map(|(kind, (all, bad))| format!("{kind}: {all}, {bad} broken")).collect::<Vec<_>>().join("; ")
+        kinds
+            .iter()
+            .map(|(kind, (all, bad))| format!("{kind}: {all}, {bad} lost something in any phase"))
+            .collect::<Vec<_>>()
+            .join("; ")
     );
     keep(options, &case, &starts, &moments, &tried);
     // The first moment of each kind of trouble again, with what the repair program and Linux say about it.
-    let first: BTreeSet<usize> = count.trouble.values().map(|(_, _, at)| *at).collect();
+    let mut first: Vec<_> = count
+        .trouble
+        .iter()
+        .map(|((class, _, phase), (_, _, at))| {
+            let allowed = *phase != PHASES[NOT_ALLOWED];
+            (std::cmp::Reverse(allowed && *class == Class::Broken), *at)
+        })
+        .collect();
+    first.sort();
+    let mut done = BTreeSet::new();
+    first.retain(|(_, at)| done.insert(*at));
     if !BAD.contains(&options.way()) {
-        for at in first.into_iter().take(6) {
+        for (_, at) in first.into_iter().take(6) {
             trial.explain(at, &case.record, &starts, &moments[at]);
         }
     }
-    let good = verdict(options, &count);
+    let good = verdict(options.way(), options.format(), &count);
     println!("{}", if good { "As it should be." } else { "NOT as it should be." });
     good
 }
@@ -657,8 +700,42 @@ pub fn replay(options: &Options, out: &Path) -> bool {
     let moments = case.record.moments(&mut dice, options.number("moments", 1500));
     let moment = &moments[options.number("moment", 0)];
     println!("{moment:?}\n{:?}", case.trial().expect(&case.record, moment));
+    println!("done={} doing={}", moment.done, if moment.doing { "yes" } else { "no" });
     case.record.build(&case.record.starts(), moment).save(out).unwrap();
     true
+}
+
+/// Uses a stick that somebody mounted, after the disk of a moment was put on it: one of the two parts of going on.
+/// With `look=yes`, it only looks whether the stick is right after that part.
+pub fn go_on(options: &Options, stick: &Path) -> bool {
+    let (way, series, part) = (ways::way(options.way()), options.series(), options.number("part", 1));
+    let libraries = with_two_more(&series);
+    let mut now = series.expect(&Known::default(), 0, options.number("done", 0), options.get("doing") == Some("yes"));
+    let trial = Trial { way: &way, format: options.format(), series: &series, libraries: &libraries };
+    let steps = parts(libraries.len());
+    let (before, this) = steps[..part].split_at(part - 1);
+    let mut promise = |steps: &[Step]| {
+        for step in steps {
+            match step {
+                Step::Publish(at) => (now.last, now.new, now.leaving) = (Some(*at), None, false),
+                Step::Add(new) => now.later.push(*new),
+                _ => {}
+            }
+        }
+    };
+    before.iter().for_each(|part| promise(part));
+    if options.get("look") == Some("yes") {
+        promise(&this[0]);
+        let seen = judge::look(&way, stick, &now, &libraries);
+        println!(
+            "library: {:?} {}, corrections: {:?} {}",
+            seen.library.0, seen.library.1, seen.corrections.0, seen.corrections.1
+        );
+        return seen.worst() < Class::Broken;
+    }
+    let done = trial.go_on(stick, &this[0], &mut now);
+    println!("{:?}: {done:?}", this[0]);
+    done.is_ok()
 }
 
 /// Cuts the power, goes on with the series on that disk, and cuts it again.
@@ -669,7 +746,7 @@ pub fn again(options: &Options) -> bool {
     let (starts, trial) = (case.record.starts(), case.trial());
     // Without and with a repair between the two cuts.
     let mut counts = [Count::default(), Count::default()];
-    let lab = Lab::new();
+    let (lab, mut good) = (Lab::new(), true);
     for round in 0..options.number("rounds", 12) {
         // One that is in the middle of a step, and that isn't the last one.
         let moment = loop {
@@ -693,10 +770,11 @@ pub fn again(options: &Options) -> bool {
         if seen.worst() == Class::Broken {
             // The first cut has broken it already. `cuts` counts those.
             println!("    Round {round} was broken before the second cut: {seen:?}");
+            good = false;
             continue;
         }
         let mut known = Known { library: seen.which, must: expect.must.clone(), may: expect.may.clone() };
-        known.must.extend(seen.all.iter().filter(|c| !expect.must.contains(c)));
+        known.may.extend(seen.all.iter().filter(|c| !expect.must.contains(c)));
         let second = match record(&lab, "second", &case.way, case.format, &case.series, moment.done, known) {
             Ok(second) => second,
             Err(text) => {
@@ -717,7 +795,8 @@ pub fn again(options: &Options) -> bool {
     for (count, repaired) in counts.iter().zip(["no repair", "repaired"]) {
         count.print(&format!("{}, cut twice, {repaired} between", title(options)));
     }
-    counts.iter().all(|count| count.broken() == 0) || options.way() != "own-copies"
+    // Without a repair between them, the second cut hits a disk that rule 27a doesn't allow.
+    good && verdict(options.way(), case.format, &counts[1]) || options.way() != "own-copies"
 }
 
 /// What a stick that ignored the flushes still has.
@@ -829,6 +908,32 @@ mod tests {
         }
         let kinds: HashSet<_> = moments.iter().map(|one| one.kind).collect();
         assert_eq!(kinds.len(), 4, "{kinds:?}");
+    }
+
+    #[test]
+    fn only_a_loss_without_a_repair_is_forgiven() {
+        let seen = |class| Seen { library: (class, String::new()), ..broken(String::new()) };
+        let fine = || Seen { corrections: (Class::Right, String::new()), ..seen(Class::Right) };
+        for bad in 0..4 {
+            let mut tried = [fine(), fine(), fine(), fine()];
+            tried[bad] = broken("lost".into());
+            let mut count = Count::default();
+            count.add("", &tried);
+            assert_eq!(verdict("own-copies", Format::Fat32, &count), bad == NOT_ALLOWED);
+            assert_eq!(verdict("bad-rename", Format::Fat32, &count), bad != NOT_ALLOWED);
+            assert_eq!(count.not_allowed(), usize::from(bad == NOT_ALLOWED));
+        }
+        // A panic is never forgiven, and our own way may not write while it reads.
+        for (at, seen) in [
+            (NOT_ALLOWED, broken(format!("{PANIC}no"))),
+            (0, Seen { library: (Class::Shown, judge::WRITES.into()), ..fine() }),
+        ] {
+            let mut tried = [fine(), fine(), fine(), fine()];
+            tried[at] = seen;
+            let mut count = Count::default();
+            count.add("", &tried);
+            assert!(!verdict("own-copies", Format::Fat32, &count));
+        }
     }
 
     #[test]

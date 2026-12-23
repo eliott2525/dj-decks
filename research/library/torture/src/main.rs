@@ -27,6 +27,7 @@ library-torture COMMAND name=value ...
   pulled   takes the disk away while it is used
   damage   damages files (needs no disk and no root)
   unread   some files can't be read for a while (needs no disk, and not root)
+  go-on    writes on a mounted stick after a cut, or looks at it afterwards
   write    does the series in a folder, without any cut
   check    says whether a folder is right after some steps of the series
   replay   does the series again, and writes the disk of one moment as a file
@@ -35,6 +36,7 @@ library-torture COMMAND name=value ...
   format=fat32|exfat   songs=300   seed=1   moments=1500   series=usual|new-life   keep=FOLDER
   pulled: rounds=60   careful=yes (writes nothing more after an error)   repair=yes (before each use)   damage: rounds=300
   write and check: stick=FOLDER   check: done=STEPS doing=yes|no
+  go-on: stick=FOLDER part=1|2 done=STEPS doing=yes|no (as `replay` says) look=yes|no
   replay: moment=NUMBER out=FILE, and the same words as for `cuts`";
 
 /// The words after the command.
@@ -114,6 +116,7 @@ fn main() -> ExitCode {
         "pulled" => pulled::pulled(&options),
         "damage" => damage::damage(&options),
         "unread" => damage::unread(&options),
+        "go-on" => cuts::go_on(&options, &options.path("stick")),
         "write" => write(&options),
         "check" => check(&options),
         "replay" => cuts::replay(&options, Path::new(options.get("out").unwrap_or("moment.img"))),

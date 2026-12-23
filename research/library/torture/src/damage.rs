@@ -162,7 +162,8 @@ pub fn damage(options: &Options) -> bool {
         let text: Vec<String> = all.iter().map(|(what, count)| format!("{what}: {count}")).collect();
         println!("| {part}, {what} | {kind} | {} |", text.join("; "));
         // Rule 28 speaks of one file. What two damaged files do is only counted.
-        good &= !all.keys().any(|key| *key == "PANIC" || key.contains("WRONG") && *what == "one file");
+        let bad = |key: &str| key.contains("WRONG") || *part == "library" && key == "right, with a warning";
+        good &= !all.keys().any(|key| *key == "PANIC" || *what == "one file" && bad(key));
     }
     wrong.iter().take(40).for_each(|text| println!("    {text}"));
     good || options.way() != "own-copies"
@@ -175,10 +176,15 @@ pub fn unread(options: &Options) -> bool {
     let stick = std::env::temp_dir().join(format!("library-torture-unread-{}", std::process::id()));
     let mut result: BTreeMap<(&str, String), Vec<String>> = BTreeMap::new();
     let mut good = true;
-    // All steps but the last library or the last correction, and then that one with files that can't be read.
-    for notes in [false, true] {
-        let of_part =
-            |step: &Step| matches!(step, Step::Add(_)) == notes && matches!(step, Step::Add(_) | Step::Publish(_));
+    // All steps before the last `publish`, `add` or `clear`, and then that one with files that can't be read.
+    for what in ["`publish`", "`add`", "`clear`"] {
+        let of_part = |step: &Step| match step {
+            Step::Publish(_) => what == "`publish`",
+            Step::Add(_) => what == "`add`",
+            Step::Clear(..) => what == "`clear`",
+            _ => false,
+        };
+        let notes = what != "`publish`";
         let last = series.steps.iter().rposition(of_part).unwrap();
         let start = || {
             let _ = fs::remove_dir_all(&stick);
@@ -188,6 +194,7 @@ pub fn unread(options: &Options) -> bool {
         };
         let player = match &series.steps[last] {
             Step::Add(correction) => format!("{:08X}.", correction.by.0),
+            Step::Clear(device, _) => format!("{:08X}.", device.0),
             _ => String::new(),
         };
         let is_note = |name: &str| name.len() == 11 && name.as_bytes()[8] == b'.';
@@ -214,9 +221,9 @@ pub fn unread(options: &Options) -> bool {
             let seen = if notes { test.corrections(&expect) } else { test.library(expect.last.unwrap()) };
             let after = files(&stick.join("DECKS"));
             let changed: Vec<&String> = before.keys().filter(|name| before.get(*name) != after.get(*name)).collect();
-            good &= !seen.contains("WRONG") && !seen.contains("lost") && seen != "PANIC";
+            // Rule 27b: an error, and nothing is written.
+            good &= done.is_err() && changed.is_empty() && seen == "right";
             let said = if done.is_ok() { "says Ok" } else { "gives an error" };
-            let what = if notes { "`add`" } else { "`publish`" };
             result
                 .entry((what, format!("{said}, later `read` gives: {seen}")))
                 .or_default()

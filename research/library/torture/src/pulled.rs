@@ -316,7 +316,7 @@ pub fn pulled(options: &Options) -> bool {
                     (Class::Broken, _) => (Class::Broken, format!("after a repair: {}", after.1)),
                     (_, true) if always => (after.0, format!("after the repair. {}", after.1)),
                     (_, true) => (Class::Shown, "can only be written after a repair".into()),
-                    (_, false) => (Class::Broken, format!("can't be written after a repair: {text}")),
+                    (_, false) => (Class::Shown, format!("can't be written, even after a repair: {text}")),
                 });
             }
             // After a loss we begin to count again, so that one loss isn't counted in each later round.
@@ -338,7 +338,8 @@ pub fn pulled(options: &Options) -> bool {
     for (how, all) in &result {
         for ((class, text), count) in all {
             println!("| {}, {}, {mode} | {how:?} | {count} | {class:?} {text} |", options.way(), format.name());
-            fine &= *class < Class::Broken;
+            // Without a repair before the next write, the disk can spoil files (rule 27a). Then we only count.
+            fine &= *class < Class::Broken || !always;
         }
     }
     println!(
@@ -349,5 +350,5 @@ pub fn pulled(options: &Options) -> bool {
     for (text, count) in &player.promise.lock().unwrap().problems {
         println!("    {count} times: {text}");
     }
-    fine || options.way() != "own-copies"
+    good_end && (fine || options.way() != "own-copies")
 }
