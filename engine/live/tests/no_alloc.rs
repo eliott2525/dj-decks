@@ -3,7 +3,9 @@
 
 #![allow(clippy::disallowed_macros)]
 
-use deck_core::{Beats, Deck, Frame, HAND_ROOM, Hand, Loaded, Press, SILENCE, Stamped, State, Status, Track, Wheel};
+use deck_core::{
+    Beats, Deck, Engine, Frame, HAND_ROOM, Hand, Loaded, Press, SILENCE, Stamped, State, Status, Track, Wheel,
+};
 use deck_live::{Weight, connect};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -280,5 +282,29 @@ fn player_fill_never_allocates_or_frees_in_any_scenario() {
             player.fill(&mut out, Some(now + card_delay), || now);
         });
         now += block_dur;
+    }
+}
+
+/// Rule 23a: the real deck gives the old beats back, also when nobody takes them for a while, or without a track.
+#[test]
+fn new_beats_never_reserve_or_free_memory_in_the_real_deck() {
+    let rate = 48_000;
+    let (mut remote, mut player) = connect(Engine::new(rate), rate);
+    let mut out = [SILENCE; 240];
+    let mut now = 1_000_000_000;
+    for round in 0..6 {
+        // The first round has no track.
+        if round > 0 {
+            remote.press(Press::Load(loaded_track(rate)), now);
+            remote.press(Press::Play, now);
+        }
+        for i in 0..200 {
+            remote.press(Press::Beats(Arc::new(Beats::new([f64::from(i), 1000.0]))), now);
+        }
+        for _ in 0..40 {
+            assert_no_alloc("fill with new beats", || player.fill(&mut out, Some(now + 10_000_000), || now));
+            now += 5_000_000;
+        }
+        let _ = remote.report(now);
     }
 }

@@ -6,11 +6,11 @@ use deck_app::beats_file::{self, BeatsFile};
 use deck_app::buttons::{Key, WheelMode, weight_label};
 use deck_app::find_beats::{Answer, GRID_STEP, Search, moved, times_tempo, write_found};
 use deck_app::helpers::{
-    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, HandSample, OverloadLog, PendingBeats,
-    PointerMoveKind, Rect2, SpeedPoint, StartupArgs, TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent,
-    describe_decode_outcome, describe_open_problem, effective_bpm_at, format_clock_probe_lines, format_diagnostics,
-    format_drag_step, format_loop_info, format_tempo_info, format_tempo_percent, format_time, loop_labels_outside,
-    parse_beats_inputs, smoke_track, steady_beats_for_track,
+    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, HandSample, OverloadLog, PointerMoveKind, Rect2,
+    SpeedPoint, StartupArgs, TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent, describe_decode_outcome,
+    describe_open_problem, effective_bpm_at, format_clock_probe_lines, format_diagnostics, format_drag_step,
+    format_loop_info, format_tempo_info, format_tempo_percent, format_time, loop_labels_outside, parse_beats_inputs,
+    smoke_track, steady_beats_for_track,
 };
 use deck_app::shape::Shape;
 use deck_core::{Beats, Engine, Loaded, Loop, Press, State, Track, Wheel};
@@ -486,7 +486,6 @@ pub struct TestWindowApp {
     pending_open: Option<PendingOpen>,
     bpm_text: String,
     first_text: String,
-    pending_beats: PendingBeats,
     beat_search: Option<Search>,
     beats_message: Option<String>,
     beats_error: Option<String>,
@@ -534,7 +533,6 @@ impl TestWindowApp {
             pending_open: None,
             bpm_text: String::new(),
             first_text: String::new(),
-            pending_beats: PendingBeats::default(),
             beat_search: None,
             beats_message: None,
             beats_error: None,
@@ -614,7 +612,6 @@ impl TestWindowApp {
                 self.first_text = bf.map(|b| format!("{}", b.first)).unwrap_or_default();
                 self.beats_error = beats_err;
                 self.beats_message = None;
-                self.pending_beats.clear();
                 self.install_track(name, Some(path), track, Some(decoding), beats);
                 // A file with a mistake in it was written by the owner, so it stays until they press "Find beats".
                 if bf.is_none() && self.beats_error.is_none() {
@@ -637,7 +634,6 @@ impl TestWindowApp {
     ) {
         let loaded = Loaded { track: track.another(), beats: Arc::clone(&beats) };
         self.expected_track_id += 1;
-        self.pending_beats.clear();
         self.beat_search = None;
         let now = clock::now_nanos();
         self.controller.borrow_mut().send_press(Press::Load(loaded), now);
@@ -673,10 +669,7 @@ impl TestWindowApp {
         if tempo_tenths != 0 {
             self.controller.borrow_mut().send_press(Press::Tempo(tempo_was), now);
         }
-        if let Some(loaded) = self.track.as_mut() {
-            if let Some(newer) = self.pending_beats.take_latest() {
-                loaded.beats = newer;
-            }
+        if let Some(loaded) = &self.track {
             let req = Loaded { track: loaded.track.another(), beats: Arc::clone(&loaded.beats) };
             self.expected_track_id = 1;
             self.controller.borrow_mut().send_press(Press::Load(req), now);
@@ -698,7 +691,7 @@ impl TestWindowApp {
         self.beats_message = Some("Finding the beats...".into());
     }
 
-    fn poll_beat_search(&mut self, report: &Report) {
+    fn poll_beat_search(&mut self) {
         let Some(answer) = self.beat_search.as_ref().and_then(|s| s.poll(&self.bpm_text, &self.first_text)) else {
             return;
         };
@@ -707,7 +700,7 @@ impl TestWindowApp {
             Answer::Keep(text) => self.beats_message = Some(text),
             Answer::Use(found, text) => {
                 self.show_beats(found);
-                self.use_beats(found, &write_found(&found), report);
+                self.use_beats(found, &write_found(&found));
                 self.beats_message = Some(format!("{text} {}", self.beats_message.take().unwrap_or_default()));
             }
         }
@@ -751,7 +744,7 @@ impl TestWindowApp {
         }
     }
 
-    fn apply_or_queue_beats(&mut self, report: &Report) {
+    fn save_typed_beats(&mut self) {
         if self.track.is_none() {
             self.beats_error = Some("Load a track first.".into());
             return;
@@ -765,12 +758,11 @@ impl TestWindowApp {
         };
         // What the owner typed counts more than what a search may still find.
         self.beat_search = None;
-        self.use_beats(bf, &beats_file::write(&bf), report);
+        self.use_beats(bf, &beats_file::write(&bf));
     }
 
-    /// Saves `text` next to the track, and gives the beats to the deck as soon as it stands still.
-    fn use_beats(&mut self, bf: BeatsFile, text: &str, report: &Report) {
-        let audio_running = self.audio_is_running();
+    /// Saves `text` next to the track, and gives the beats to the deck at once, also while it plays (rule 23a).
+    fn use_beats(&mut self, bf: BeatsFile, text: &str) {
         let Some(loaded) = self.track.as_mut() else {
             return;
         };
@@ -784,48 +776,11 @@ impl TestWindowApp {
             }
         }
 
-        let new_beats = steady_beats_for_track(bf, &loaded.track);
-
-        if matches!(report.status.state, State::Paused | State::Empty) {
-            let req = Loaded { track: loaded.track.another(), beats: Arc::clone(&new_beats) };
-            self.expected_track_id += 1;
-            self.controller.borrow_mut().send_press(Press::Load(req), clock::now_nanos());
-            if audio_running {
-                self.pending_beats.mark_sent(self.expected_track_id, new_beats);
-            } else {
-                loaded.beats = new_beats;
-                self.pending_beats.clear();
-            }
-            self.beats_message = Some("Beats saved and applied (reloaded at 00:00.000).".into());
-        } else {
-            self.pending_beats.queue_for_pause(new_beats);
-            self.beats_message =
-                Some("Beats saved. They count from the next time the deck stands still (reloads at 00:00.000).".into());
-        }
-    }
-
-    fn flush_pending_beats(&mut self, report: &Report) {
-        let audio_running = self.audio_is_running();
-        if let Some(loaded) = self.track.as_mut()
-            && let Some(applied) = self.pending_beats.take_loaded(report.status.track, audio_running)
-        {
-            loaded.beats = applied;
-        }
-        let Some(new_beats) = self.pending_beats.take_ready_for_pause(report.status.state) else {
-            return;
-        };
-        if let Some(loaded) = self.track.as_mut() {
-            let req = Loaded { track: loaded.track.another(), beats: Arc::clone(&new_beats) };
-            self.expected_track_id += 1;
-            self.controller.borrow_mut().send_press(Press::Load(req), clock::now_nanos());
-            if audio_running {
-                self.pending_beats.mark_sent(self.expected_track_id, new_beats);
-            } else {
-                loaded.beats = new_beats;
-                self.pending_beats.clear();
-            }
-            self.beats_message = Some("Beats applied while paused (reloaded at 00:00.000).".into());
-        }
+        // Kept here too, for the drawing, and for a new deck after an error of the sound card.
+        loaded.beats = steady_beats_for_track(bf, &loaded.track);
+        let press = Press::Beats(Arc::clone(&loaded.beats));
+        self.controller.borrow_mut().send_press(press, clock::now_nanos());
+        self.beats_message = Some("Beats saved.".into());
     }
 
     fn diag_info(&self, report: &Report) -> DiagInfo {
@@ -1653,8 +1608,7 @@ impl eframe::App for TestWindowApp {
             report.status.state = report.heard.state;
         }
 
-        self.flush_pending_beats(&report);
-        self.poll_beat_search(&report);
+        self.poll_beat_search();
         self.step_smoke(&ctx, now, &report);
         self.step_mouse_probe(&ctx);
 
@@ -1778,8 +1732,7 @@ impl eframe::App for TestWindowApp {
             }
 
             // Zoomed waveform (~8 seconds around the heard position). Dragging here is the hand on the wheel.
-            let newer_beats = self.pending_beats.newest();
-            let detail_rect = draw_detail_waveform(ui, self.track.as_ref(), newer_beats, &report, hovering_file);
+            let detail_rect = draw_detail_waveform(ui, self.track.as_ref(), &report, hovering_file);
 
             // Whole-track overview waveform.
             draw_overview_waveform(ui, self.track.as_ref(), &report);
@@ -1920,7 +1873,7 @@ impl eframe::App for TestWindowApp {
             self.controller.borrow_mut().set_editing_text(editing_any);
 
             if apply_beats {
-                self.apply_or_queue_beats(&report);
+                self.save_typed_beats();
             }
 
             if let Some(err) = &self.beats_error {
@@ -2103,13 +2056,7 @@ fn state_badge(state: State) -> (&'static str, Color32) {
     }
 }
 
-fn draw_detail_waveform(
-    ui: &mut egui::Ui,
-    loaded: Option<&LoadedTrack>,
-    newer_beats: Option<&Beats>,
-    report: &Report,
-    hovering_file: bool,
-) -> Rect {
+fn draw_detail_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report: &Report, hovering_file: bool) -> Rect {
     let desired = Vec2::new(ui.available_width(), 160.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter_at(rect);
@@ -2147,8 +2094,7 @@ fn draw_detail_waveform(
     let track_end = loaded.track.len().map(|n| n as f64);
 
     // Beat grid lines inside the visible window, stopping at the real end of the track once known.
-    // Beats that wait for a pause are drawn at once, so that the owner sees where a correction puts them.
-    let places = newer_beats.unwrap_or(&loaded.beats).places();
+    let places = loaded.beats.places();
     let first_idx = places.partition_point(|&b| b < view_start);
     for &beat in &places[first_idx..] {
         if beat > view_end {

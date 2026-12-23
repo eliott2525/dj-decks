@@ -1,9 +1,9 @@
 use deck_app::beats_file::{BeatsFile, parse, path_for, write};
 use deck_app::buttons::{Buttons, Key, MAX_TEMPO_TENTHS, WheelMode, loop_out_or_exit, tenths_to_tempo};
 use deck_app::helpers::{
-    DeckInput, MouseTarget, OverloadLog, PendingBeats, PointerMoveKind, Timeline, WheelDrag, WheelPointerEvent,
-    effective_bpm_at, format_loop_info, format_tempo_info, format_tempo_percent, loop_labels_outside,
-    loop_length_beats, silence_probe_capacity,
+    DeckInput, MouseTarget, OverloadLog, PointerMoveKind, Timeline, WheelDrag, WheelPointerEvent, effective_bpm_at,
+    format_loop_info, format_tempo_info, format_tempo_percent, loop_labels_outside, loop_length_beats,
+    silence_probe_capacity,
 };
 use deck_app::shape::{COLUMN, Shape};
 use deck_app::{KEY_LOCK_STRETCH, make_engine, protect};
@@ -669,30 +669,6 @@ fn wheel_pointer_events_ignore_non_drag_moves_keep_drag_outside_window_and_use_r
     let (rel_c, tc) = drag.handle_event(WheelPointerEvent::WindowClosed { when: 310 * ms }).unwrap();
     assert_eq!((rel_c.touch, rel_c.on, tc), (3, false, 310 * ms));
     assert!(!drag.is_active());
-}
-
-#[test]
-fn pending_beats_keeps_engine_beats_until_pause_and_load() {
-    let old_beats = Arc::new(Beats::steady(120.0, 0.0, 48_000, 48_000 * 60));
-    let new_beats = Arc::new(Beats::steady(60.0, 0.0, 48_000, 48_000 * 60));
-    let mut active = Arc::clone(&old_beats);
-    let mut pending = PendingBeats::default();
-
-    // Save during playback: active beats stay the old ones while playing.
-    pending.queue_for_pause(Arc::clone(&new_beats));
-    assert!(pending.take_ready_for_pause(State::Playing).is_none());
-    assert!(pending.take_loaded(1, true).is_none());
-    assert_eq!(active.places(), old_beats.places());
-
-    // Once paused, beats are sent to the engine, but active beats still wait until the engine loads track 2.
-    let to_send = pending.take_ready_for_pause(State::Paused).unwrap();
-    pending.mark_sent(2, to_send);
-    assert!(pending.take_loaded(1, true).is_none());
-    assert_eq!(active.places(), old_beats.places());
-
-    // Once the engine reports track 2, active beats switch over.
-    active = pending.take_loaded(2, true).unwrap();
-    assert_eq!(active.places(), new_beats.places());
 }
 
 #[test]

@@ -15,7 +15,7 @@ Finish steps 3 (tempo and key lock) and 4 (scratching) of [the engine plan](engi
 ## Last things done
 
 - The owner tried the Mac window, in an early version with steps 1 to 4: "really good". Steps 1 and 2 are merged.
-- The test window finds the tempo and the beats of a track by itself, without AI. [How well it works](engine/notes/06-beat-finder.md). Not tried on the Mac yet. Next comes the first beat of the bar.
+- The test window finds the tempo and the beats of a track by itself, without AI. [How well it works](engine/notes/06-beat-finder.md). Beats that are found or corrected come onto the deck at once, also while it plays, and the place, the cue point and the loop stay ([rule 23a](engine/SPEC.md)). Not tried on the Mac yet. Next comes the first beat of the bar.
 - Updated the [Mac checks](engine/SPEC.md#how-we-measure). Compare the first run with the next one to see how much time reusing compiled libraries saves.
 - Joined scratching (step 4) with the final loops, tempo and key lock. The owner scratched real music with this engine in a browser: really good. The second attack found one serious fault, a chirp when a moving hand lets go. It is repaired: a hand that goes along with the music now lets go without any change in pitch ([rule 59](engine/SPEC.md)).
 - Built the disc that goes on turning after a hard push on a trackpad ([rule 70a](engine/SPEC.md)). Someone who didn't build it attacked it: nothing serious, and two annoying faults are repaired. A finger that turns round and leaves within 10 ms can still push the wrong way, because the trackpad hasn't said so yet. Not tried on the Mac yet.
