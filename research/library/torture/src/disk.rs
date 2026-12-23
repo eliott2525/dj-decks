@@ -1,0 +1,229 @@
+//! Disposable disks: image files in memory, seen as disks through loop devices. It refuses to run anywhere but on
+//! GitHub's machines, and it never touches a device that it didn't make.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Format {
+    Fat32,
+    Exfat,
+}
+
+/// The size of each disk. The limit is 1 GB.
+pub const SIZE: u64 = 300 << 20;
+
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Fat32 => "fat32",
+            Format::Exfat => "exfat",
+        }
+    }
+
+    /// The name that Linux uses.
+    fn kind(self) -> &'static str {
+        match self {
+            Format::Fat32 => "vfat",
+            Format::Exfat => "exfat",
+        }
+    }
+}
+
+/// Runs a program, and gives what it printed.
+pub fn run(program: &str, words: &[&str]) -> Result<String, String> {
+    let out = Command::new(program).args(words).output().map_err(|err| format!("{program}: {err}"))?;
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+    if out.status.success() {
+        Ok(text(&out.stdout))
+    } else {
+        Err(format!("{program} {}: {} {}", words.join(" "), out.status, text(&out.stderr)))
+    }
+}
+
+/// A folder of our own in memory, for the images and the places where they are mounted.
+pub struct Lab(PathBuf);
+
+const PLACE: &str = "/dev/shm/library-torture-";
+
+impl Lab {
+    /// Panics when this isn't one of GitHub's machines, or when we aren't root there.
+    pub fn new() -> Lab {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let github = std::env::var("GITHUB_ACTIONS").is_ok_and(|value| value == "true");
+        let hosted = std::env::var("RUNNER_ENVIRONMENT").is_ok_and(|value| value == "github-hosted");
+        assert!(github && hosted, "This makes disks, so it only runs on GitHub's own machines.");
+        assert_eq!(run("id", &["-u"]).as_deref(), Ok("0"), "This needs sudo.");
+        let folder = PathBuf::from(format!("{PLACE}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir(&folder).unwrap();
+        Lab(folder)
+    }
+
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    /// A folder to mount a disk.
+    pub fn place(&self, name: &str) -> PathBuf {
+        let place = self.0.join(name);
+        fs::create_dir_all(&place).unwrap();
+        place
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        // Something can still be mounted here after a panic. Then this fails, and the machine is thrown away anyway.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Stops when the image isn't an ordinary file of our own, of at most 1 GB.
+fn ours(image: &Path) -> &str {
+    let file = fs::symlink_metadata(image).unwrap();
+    let text = image.to_str().unwrap();
+    assert!(text.starts_with(PLACE) && !text.contains(".."), "{text} isn't ours");
+    assert!(file.is_file() && file.len() <= 1 << 30, "{text} isn't a file of at most 1 GB");
+    text
+}
+
+/// An empty image file.
+pub fn empty(path: &Path, size: u64) {
+    fs::File::create(path).unwrap().set_len(size).unwrap();
+}
+
+/// Makes a file system on an image file.
+pub fn format(image: &Path, format: Format) {
+    let image = ours(image);
+    match format {
+        Format::Fat32 => run("mkfs.vfat", &["-F", "32", "-n", "TORTURE", image]),
+        Format::Exfat => run("mkfs.exfat", &["-L", "TORTURE", image]),
+    }
+    .unwrap();
+}
+
+/// Repairs an image file without questions, as a computer does.
+pub fn repair(image: &Path, format: Format) -> String {
+    let image = ours(image);
+    let (program, words) = match format {
+        Format::Fat32 => ("fsck.vfat", vec!["-a", image]),
+        Format::Exfat => ("fsck.exfat", vec!["-y", image]),
+    };
+    let out = Command::new(program).args(words).output().unwrap();
+    // 1 says that something was repaired. More than that says that it didn't work.
+    if out.status.code().is_some_and(|code| code <= 1) {
+        String::new()
+    } else {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        format!("{program} gave {}: {}", out.status, text.trim())
+    }
+}
+
+/// An image file as a disk.
+pub struct Loop {
+    pub device: String,
+    image: PathBuf,
+}
+
+impl Loop {
+    pub fn new(image: &Path) -> Loop {
+        let device = run("losetup", &["--find", "--show", ours(image)]).unwrap();
+        let disk = Loop { device, image: image.to_owned() };
+        disk.sure();
+        disk
+    }
+
+    /// Stops when the device isn't the one that we made for our own file.
+    fn sure(&self) {
+        let number = self.device.strip_prefix("/dev/loop").and_then(|number| number.parse::<u32>().ok());
+        let number = number.unwrap_or_else(|| panic!("{} isn't a loop device", self.device));
+        let behind = fs::read_to_string(format!("/sys/block/loop{number}/loop/backing_file")).unwrap();
+        assert_eq!(Path::new(behind.trim()), self.image, "{} isn't ours", self.device);
+    }
+
+    pub fn sectors(&self) -> u64 {
+        fs::metadata(&self.image).unwrap().len() / 512
+    }
+}
+
+impl Drop for Loop {
+    fn drop(&mut self) {
+        let _ = run("losetup", &["-d", &self.device]);
+    }
+}
+
+/// A disk that Linux puts together from our loop devices.
+pub struct Mapped {
+    pub name: String,
+}
+
+impl Mapped {
+    /// `table` gets the names of the devices. All of them are checked before.
+    pub fn new(name: &str, devices: &[&Loop], table: &str) -> Mapped {
+        devices.iter().for_each(|device| device.sure());
+        let name = format!("library-torture-{}-{name}", std::process::id());
+        run("dmsetup", &["create", &name, "--table", table]).unwrap();
+        Mapped { name }
+    }
+
+    pub fn device(&self) -> String {
+        format!("/dev/mapper/{}", self.name)
+    }
+
+    /// Writes a text into the record, between the writes.
+    pub fn mark(&self, text: &str) {
+        run("dmsetup", &["message", &self.name, "0", "mark", text]).unwrap();
+    }
+
+    /// Another table from now on, without waiting for anything.
+    pub fn change(&self, table: &str) {
+        run("dmsetup", &["load", &self.name, "--table", table]).unwrap();
+        run("dmsetup", &["suspend", "--noflush", "--nolockfs", &self.name]).unwrap();
+        run("dmsetup", &["resume", &self.name]).unwrap();
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        for _ in 0..50 {
+            if run("dmsetup", &["remove", &self.name]).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("{} can't be taken away", self.name);
+    }
+}
+
+/// A mounted disk.
+pub struct Mounted(pub PathBuf);
+
+impl Mounted {
+    /// An image file. With `closed`, nothing can be written: not even by Linux itself.
+    pub fn image(image: &Path, place: &Path, format: Format, closed: bool) -> Result<Mounted, String> {
+        let options = if closed { "loop,ro" } else { "loop,rw" };
+        run("mount", &["-t", format.kind(), "-o", options, ours(image), place.to_str().unwrap()])?;
+        Ok(Mounted(place.to_owned()))
+    }
+
+    pub fn mapped(disk: &Mapped, place: &Path, format: Format) -> Result<Mounted, String> {
+        run("mount", &["-t", format.kind(), &disk.device(), place.to_str().unwrap()])?;
+        Ok(Mounted(place.to_owned()))
+    }
+}
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        let place = self.0.to_str().unwrap();
+        for _ in 0..50 {
+            if run("umount", &[place]).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("{place} can't be unmounted");
+    }
+}
