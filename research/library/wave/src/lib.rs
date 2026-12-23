@@ -46,7 +46,7 @@ pub fn draw(track: &Track) -> Wave {
     let mut loudest = [0.0_f32; 4];
     let mut place = 0;
     let finish = |loudest: &mut [f32; 4]| {
-        let [peak, low, mid, high] = std::mem::take(loudest).map(|x| (255.0 * x).round().min(255.0) as u8);
+        let [peak, low, mid, high] = std::mem::take(loudest).map(|x| (255.0 * f64::from(x)).round().min(255.0) as u8);
         Column { peak, low, mid, high }
     };
     bands::each(track, frames, |[l, r], [low, mid, high]| {

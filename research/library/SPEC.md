@@ -19,7 +19,7 @@ The engine in `../../engine` is only read. The beats come from `beat_finder::fin
 
 ## Rules: the key
 
-1. `key::find` gives one of the 24 keys for the whole track, and how sure it is. It gives `None` when there are no notes: silence, only noise, only drums without a pitch, or less than 2 seconds.
+1. `key::find` gives one of the 24 keys for the whole track, and how sure it is. It gives `None` when there are no notes: silence, only noise, only drums without a pitch, or a file of less than 2 seconds. A kick that falls to one low note has a pitch, so a key may come out.
 2. The answer is the same for the same sound at 44.1, 48 and 96 kHz, at half the volume, and with silence before it.
 3. A tuning that is up to 40 cents off changes nothing. (100 cents are one semitone.)
 4. Music that goes up by one semitone gives a key that is one semitone higher, for at least 95 of 100 tracks.

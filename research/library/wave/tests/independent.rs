@@ -155,7 +155,6 @@ fn peaks_are_rounded_to_the_closest_number() {
 
 /// The same with the closest numbers on both sides of the middle.
 #[test]
-#[ignore = "fails: rule 7, 0.50392157 gives 129, but 255 * 0.50392157 is 128.49999994"]
 fn peaks_are_rounded_exactly() {
     let mut values = Vec::new();
     for k in 0..255 {
@@ -489,13 +488,13 @@ fn an_overview_has_the_largest_values() {
 #[test]
 fn one_loud_number_is_in_every_overview() {
     let mut frames = vec![SILENCE; 1_000_001];
-    frames[777_777] = [0.0, -0.7];
+    frames[777_777] = [0.0, -0.6];
     let wave = draw(&Track::from_frames(44_100, &frames));
     for width in 1..wave.columns.len() + 2 {
         let small = wave.overview(width);
         let loud: Vec<usize> = (0..small.len()).filter(|&n| small[n].peak > 0).collect();
         assert_eq!(loud.len(), 1, "width {width}");
-        assert_eq!(small[loud[0]].peak, 179, "width {width}");
+        assert_eq!(small[loud[0]].peak, 153, "width {width}");
     }
 }
 

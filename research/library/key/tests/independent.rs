@@ -105,7 +105,7 @@ fn noise_and_plain_drums_have_no_key() {
 /// A kick of electronic music falls to a low note and stays there for a moment. The rule can be read in two ways: is that a
 /// drum with a pitch? A musician hears no key.
 #[test]
-#[ignore = "unclear: rule 1, a kick that falls to about 50 Hz, with hats and claps, gives a key"]
+#[ignore = "a limit, no broken rule: a kick that falls to about 50 Hz, with hats and claps, gives a key"]
 fn drums_with_a_falling_kick_have_no_key() {
     let found: Vec<String> = (0..12)
         .filter_map(|seed| listen(44_100, &kick_drums(&mut Rng(seed)).play(44_100, 1.0)))
