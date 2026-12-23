@@ -7,7 +7,7 @@ use crate::judge::{self, CLASSES, Class, Seen};
 use crate::log::{self, Disk, Entry, SECTOR};
 use crate::ways::{self, BAD, Way};
 use crate::work::{Expect, Known, Series, Step, correction};
-use library_store::Read;
+use library_store::{Problem, Read};
 use library_types::Library;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -311,7 +311,87 @@ impl Trial<'_> {
     /// Reads a disk without writing, then goes on with it.
     fn both(&self, lab: &Lab, image: &Path, expect: &Expect) -> [Seen; 2] {
         let place = lab.place("moment");
-        let mut closed = match Mounted::image(image, &place, self.format, true) {
+        let mut closed = self.look(image, &place, expect);
+        let mut open = match Mounted::image(image, &place, self.format, false) {
+            Ok(stick) => Some(stick),
+            Err(text) => return [closed, broken(format!("can't be mounted for writing: {text}"))],
+        };
+        let before = files(&place);
+        let again = judge::look(self.way, &place, expect, self.libraries);
+        // Some ways can only read after they have written.
+        if closed.library.0 == Class::Broken && closed.which.is_none() && again.library.0 < Class::Broken {
+            closed.library = (Class::Shown, format!("only when the stick can be written to: {}", closed.library.1));
+        }
+        if before != files(&place) && closed.library.0 < Class::Shown {
+            closed.library = (Class::Shown, "reading has written".into());
+        }
+
+        // Two more libraries and three more corrections, as if nothing had happened.
+        let last = self.libraries.len() - 1;
+        let [a, b, c] = [1, 2, 3].map(|device| Step::Add(correction(1000, device)));
+        let parts = [vec![Step::Publish(last - 1), a], vec![b, c, Step::Publish(last)]];
+        let mut now = Expect {
+            last: closed.which.or(expect.last),
+            // What could be read after the cut should not go away later.
+            seen: closed.all.iter().filter(|c| !expect.must.contains(c)).copied().collect(),
+            ..expect.clone()
+        };
+        now.new = None;
+        let mut later = closed.clone();
+        for part in parts {
+            // Taken out in the right way after each part: the next `publish` could hide what this one has spoiled.
+            let stick = open.take().map_or_else(|| Mounted::image(image, &place, self.format, false), Ok);
+            let stick = match stick {
+                Ok(stick) => stick,
+                Err(text) => return [closed, broken(format!("can't be mounted for writing: {text}"))],
+            };
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.go_on(&stick, &part, &mut now)));
+            drop(stick);
+            let done = match done {
+                Ok(done) => done,
+                Err(cause) => return [closed, broken(format!("panic: {}", judge::panic_text(&*cause)))],
+            };
+            later = self.look(image, &place, &now);
+            if let Err(problem) = &done {
+                // It said that it can't, so nothing is lost by it. But the stick can't be used like this.
+                for (class, text) in [&mut later.library, &mut later.corrections] {
+                    if *class < Class::Broken {
+                        (*class, *text) = (Class::Shown, format!("can't go on: {problem:?}"));
+                    } else {
+                        *text = format!("{text}, after {problem:?}");
+                    }
+                }
+            }
+            if later.worst() >= Class::Shown {
+                break;
+            }
+        }
+        [closed, later]
+    }
+
+    /// Does these steps, and writes down what is promised from now on.
+    fn go_on(&self, stick: &Mounted, steps: &[Step], now: &mut Expect) -> Result<(), Problem> {
+        for step in steps {
+            match step {
+                Step::Publish(at) => {
+                    now.new = Some(*at);
+                    self.way.shelf.publish(&stick.place, &self.libraries[*at])?;
+                    (now.last, now.new, now.leaving) = (Some(*at), None, false);
+                }
+                Step::Add(new) => {
+                    now.may.push(*new);
+                    self.way.notes.add(&stick.place, new)?;
+                    now.later.push(*new);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a disk that can't be written to.
+    fn look(&self, image: &Path, place: &Path, expect: &Expect) -> Seen {
+        match Mounted::image(image, place, self.format, true) {
             Ok(stick) => {
                 let mut seen = judge::look(self.way, &stick.place, expect, self.libraries);
                 if fs::read(stick.place.join(SONG)).ok() != Some(song()) {
@@ -320,69 +400,7 @@ impl Trial<'_> {
                 seen
             }
             Err(text) => broken(format!("can't be mounted: {text}")),
-        };
-        let open = match Mounted::image(image, &place, self.format, false) {
-            Ok(stick) => stick,
-            Err(text) => return [closed, broken(format!("can't be mounted for writing: {text}"))],
-        };
-        let before = files(&open.place);
-        let again = judge::look(self.way, &open.place, expect, self.libraries);
-        // Some ways can only read after they have written.
-        if closed.library.0 == Class::Broken && closed.which.is_none() && again.library.0 < Class::Broken {
-            closed.library = (Class::Shown, format!("only when the stick can be written to: {}", closed.library.1));
         }
-        if before != files(&open.place) && closed.library.0 < Class::Shown {
-            closed.library = (Class::Shown, "reading has written".into());
-        }
-        // Two more libraries and three more corrections, as if nothing had happened.
-        let last = self.libraries.len() - 1;
-        let mine = [1, 2, 3].map(|device| correction(1000, device));
-        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.way.shelf.publish(&open.place, &self.libraries[last - 1])?;
-            mine.iter().try_for_each(|new| self.way.notes.add(&open.place, new))?;
-            self.way.shelf.publish(&open.place, &self.libraries[last])
-        }));
-        drop(open);
-        let done = match done {
-            Ok(Ok(())) => String::new(),
-            Ok(Err(problem)) => format!("can't go on: {problem:?}"),
-            Err(cause) => format!("panic: {}", judge::panic_text(&*cause)),
-        };
-        // What could be read after the cut should not go away later.
-        let seen: Vec<_> = closed.all.iter().filter(|c| !expect.must.contains(c)).copied().collect();
-        let (must, mut may) = (expect.must.clone(), expect.may.clone());
-        let expect = if done.is_empty() {
-            Expect { last: Some(last), must, may, later: mine.to_vec(), seen, ..Expect::default() }
-        } else {
-            // It said that it can't. Then everything from before must still be there, or the first of the two.
-            may.extend(mine);
-            let (last, new) = (closed.which.or(expect.last), Some(last - 1));
-            Expect { last, new, must, may, seen, leaving: expect.leaving, ..Expect::default() }
-        };
-        let mut later = match Mounted::image(image, &place, self.format, true) {
-            Ok(stick) => {
-                let mut seen = judge::look(self.way, &stick.place, &expect, self.libraries);
-                if fs::read(stick.place.join(SONG)).ok() != Some(song()) {
-                    seen.library = (Class::Broken, "the music has changed".into());
-                }
-                seen
-            }
-            Err(text) => broken(format!("can't be mounted later: {text}")),
-        };
-        if done.starts_with("panic") {
-            return [closed, broken(done)];
-        }
-        if !done.is_empty() {
-            // Nothing is lost, but the stick can't be used like this.
-            for (class, text) in [&mut later.library, &mut later.corrections] {
-                if *class < Class::Broken {
-                    (*class, *text) = (Class::Shown, done.clone());
-                } else {
-                    *text = format!("{text}, after {done}");
-                }
-            }
-        }
-        [closed, later]
     }
 
     /// Tries one moment again, and prints everything that could explain it.
@@ -703,7 +721,7 @@ pub fn again(options: &Options) -> bool {
 }
 
 /// What a stick that ignored the flushes still has.
-fn lie(case: &Case, expect: &Expect, now: &Result<Read, library_store::Problem>) -> &'static str {
+fn lie(case: &Case, expect: &Expect, now: &Result<Read, Problem>) -> &'static str {
     let Ok(read) = now else {
         return if expect.last.is_none() { "right" } else { "nothing, and it says so" };
     };

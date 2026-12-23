@@ -46,6 +46,8 @@ struct Player<'a> {
     stick: &'a Path,
     /// The disk is going away, or it is gone.
     going: AtomicBool,
+    /// After the first error, nothing more is written until the stick was out and in again.
+    careful: bool,
     promise: Mutex<Promise>,
 }
 
@@ -71,6 +73,9 @@ impl Player<'_> {
                 now.tried.push(number);
                 Player::note(&mut now, "publish", problem);
             }
+        }
+        if self.careful && published.is_err() {
+            return false;
         }
         let added = self.way.notes.add(self.stick, &correction(number, 1));
         match &added {
@@ -108,11 +113,15 @@ impl Player<'_> {
             Some(_) => (Class::Right, String::new()),
             None => read.library,
         };
-        let worst = if library.0 >= read.corrections.0 { library } else { read.corrections };
+        let mut worst = if library.0 >= read.corrections.0 { library } else { read.corrections };
         if worst.0 == Class::Broken {
             let got = match self.way.shelf.read(stick) {
                 Ok(read) => {
                     let whole = read.library == self.library(read.library.number);
+                    if whole && now.library.is_some_and(|promised| read.library.number < promised) {
+                        let told = if read.older { "and it says so" } else { "without a word" };
+                        worst.1 = format!("the promised library is gone. An older one is given, {told}");
+                    }
                     format!("gives {}, older {}, whole {whole}", read.library.number, read.older)
                 }
                 Err(problem) => format!("{problem:?}"),
@@ -181,9 +190,12 @@ pub fn pulled(options: &Options) -> bool {
     let memory = Memory::new(&bases[3], &bases[3].shown(&[])).unwrap();
     let ask = Ask { words: "a".into(), limit: 50, ..Ask::default() };
     let right = memory.find(&ask).unwrap();
-    let player = Player { way: &way, bases, stick: &place, going: AtomicBool::new(false), promise: Mutex::default() };
+    let careful = options.get("careful") == Some("yes");
+    let player =
+        Player { way: &way, bases, stick: &place, going: AtomicBool::new(false), careful, promise: Mutex::default() };
 
     let mut dice = Dice(seed);
+    let mode = if careful { "stops at the first error" } else { "tries again and again" };
     let mut result: BTreeMap<How, BTreeMap<(Class, String), usize>> = BTreeMap::new();
     let (mut longest_turn, mut longest_search, mut never_again) = (Duration::ZERO, Duration::ZERO, 0);
     let mut stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
@@ -219,6 +231,9 @@ pub fn pulled(options: &Options) -> bool {
                     while !stop.load(SeqCst) && failed < 2 {
                         let start = Instant::now();
                         let fine = player.turn();
+                        if careful && !fine {
+                            break;
+                        }
                         longest = longest.max(start.elapsed());
                         failed += usize::from(!fine && away.load(SeqCst));
                     }
@@ -254,7 +269,7 @@ pub fn pulled(options: &Options) -> bool {
                 mapped.change(&good);
                 player.going.store(false, SeqCst);
                 // The same mount goes on, and we see whether it can write again.
-                let again = (0..3).any(|_| player.turn());
+                let again = careful || (0..3).any(|_| player.turn());
                 never_again += usize::from(!again);
                 drop(stick.take());
             }
@@ -283,6 +298,7 @@ pub fn pulled(options: &Options) -> bool {
             // After a loss we begin to count again, so that one loss isn't counted in each later round.
             if bad {
                 drop(stick.take());
+                disk::clean(&image);
                 disk::format(&image, format);
                 stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
                 let mut now = player.promise.lock().unwrap();
@@ -297,7 +313,7 @@ pub fn pulled(options: &Options) -> bool {
     let mut fine = good_end;
     for (how, all) in &result {
         for ((class, text), count) in all {
-            println!("| {}, {} | {how:?} | {count} | {class:?} {text} |", options.way(), format.name());
+            println!("| {}, {}, {mode} | {how:?} | {count} | {class:?} {text} |", options.way(), format.name());
             fine &= *class < Class::Broken;
         }
     }

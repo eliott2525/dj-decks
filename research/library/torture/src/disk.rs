@@ -95,6 +95,12 @@ pub fn empty(path: &Path, size: u64) {
     fs::File::create(path).unwrap().set_len(size).unwrap();
 }
 
+/// Forgets everything in an image file that isn't mounted.
+pub fn clean(image: &Path) {
+    let size = fs::metadata(image).unwrap().len().to_string();
+    run("fallocate", &["--punch-hole", "--offset", "0", "--length", &size, ours(image)]).unwrap();
+}
+
 /// Makes a file system on an image file.
 pub fn format(image: &Path, format: Format) {
     let image = ours(image);

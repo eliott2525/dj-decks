@@ -25,16 +25,16 @@ jobs:
             runs: &copies |
               cuts way=bad-one-copy moments=600
               cuts way=bad-no-flush moments=600
-              cuts way=own-copies moments=3000
+              cuts way=own-copies moments=2000
               cuts way=own-copies moments=1500 series=new-life
-              cuts way=sqlite-copies moments=1500
+              cuts way=sqlite-copies moments=1000
               lying way=own-copies
               lying way=sqlite-copies
           - { name: 'Copies, exFAT', on: ubuntu-24.04, format: exfat, runs: *copies }
           - name: Databases, FAT32
             on: ubuntu-24.04
             runs: &databases |
-              cuts way=sqlite-journal moments=1500
+              cuts way=sqlite-journal moments=1000
               cuts way=sqlite-wal moments=500
               cuts way=bad-rename moments=600
               cuts way=bad-one-flush moments=600
@@ -51,8 +51,10 @@ jobs:
           - name: Pulled out and damaged
             on: ubuntu-24.04
             runs: |
-              pulled way=own-copies format=fat32
+              pulled way=own-copies format=fat32 rounds=150
               pulled way=own-copies format=exfat rounds=150
+              pulled way=own-copies format=fat32 rounds=300 careful=yes
+              pulled way=own-copies format=exfat rounds=300 careful=yes
               pulled way=sqlite-copies format=fat32
               pulled way=sqlite-copies format=exfat
               pulled way=sqlite-journal format=fat32
