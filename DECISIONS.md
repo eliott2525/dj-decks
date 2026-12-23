@@ -93,6 +93,10 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | The model runs with the library `rten`, in pieces of 15 seconds, on two threads | It is pure Rust with a free licence, and faster than `tract`. Pieces of 15 seconds hear as well as the 30 of the training, and take less time and memory. [What we measured](engine/notes/06-beat-finder.md) |
 | 2026-12-23 | The file of the model comes in the zip, next to the program. Without it the window still finds the beats, and says that the first beat of the bar needs the file | It is 83 MB, too big for git. The build downloads it from its public address and stops if the file has changed |
 | 2026-12-23 | The beats file can have a third line, `bar 4`. Only then the window draws a stronger line on the first beat of each bar | Old files say where a beat is, but not where the bars start. A strong line in the wrong place is worse than none |
+| 2026-12-23 | We take the full model of Beat This!, and not the small one | On 200 new tracks the small one had 12 wrong first beats, and the full one 1. It is 8 times smaller and twice as fast, but the model only runs in the Mac app that prepares tracks, and never in the deck. [The numbers](engine/notes/06-beat-finder.md#the-size-of-the-model) |
+| 2026-12-23 | The window shows the lines after about a second, and the first beat of the bar when the model is done. Only the last answer is saved. A correction by hand in between wins | The model needs about 17 seconds for a track of 6 minutes. That is long without any line |
+| 2026-12-23 | "Not sure" stays in the beats file and is shown each time, until the owner corrects the beats or presses "Save beats" | A breaker found that the owner was warned only once, for a few seconds |
+| 2026-12-23 | The beats file has the whole name of the track: `Song.mp3.beats.txt`. The old name is still read. A file with a mistake in it is never replaced without a press | `Song.mp3` and `Song.flac` shared one file, and their beats can be in other places |
 
 ## Still open
 

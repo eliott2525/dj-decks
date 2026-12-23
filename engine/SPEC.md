@@ -323,7 +323,7 @@ Each one becomes a test.
 
 - **In this repo:** tracks we calculate ourselves (places, notes, kicks, silence).
 - **The owner's music never enters this repo,** nor does any clip or measurement that names it. The bench finds it in the folder given by `DECK_TRACKS`.
-- **Beats for the owner's tracks** come from a small text file next to each track, with the BPM and the time of the first beat.
+- **Beats for the owner's tracks** come from a small text file next to each track, with the BPM and the time of the first beat. `Song.mp3` has `Song.mp3.beats.txt` ([what is in it](app/src/beats_file.rs)).
 
 ## The test window
 
