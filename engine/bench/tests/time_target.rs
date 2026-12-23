@@ -3,7 +3,7 @@
 
 use deck_bench::run::{Script, slowest};
 use deck_bench::tracks;
-use deck_core::{Beats, Engine, Frame, Loaded, Press, Track};
+use deck_core::{Beats, Engine, Frame, Loaded, Press, Track, Wheel};
 use std::sync::{Arc, Mutex};
 
 static ALONE: Mutex<()> = Mutex::new(());
@@ -106,6 +106,50 @@ fn replacing_a_playing_track_finishes_on_time() {
             if worst.share >= limit {
                 bad.push(format!("{file} -> {card} {block}: {} us {:.1}%", worst.nanos / 1000, worst.share * 100.0));
             }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Hands that let go in slip, one each `apart` milliseconds. The sound of each goes on along its own path for up to 10 ms
+/// (rule 91), while the next one is there already. All of it at once was up to 300% of a block. With key lock, each of these
+/// hands makes a blend of its own (the known limit of rule 72), so there they are further apart.
+#[test]
+fn quick_hands_in_slip_keep_the_time_target() {
+    if std::env::var_os("CI").is_some() {
+        return;
+    }
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut bad = Vec::new();
+    // The speed is the one of the hand. Each block may take `most` of its deadline.
+    for (card, block, most, key_lock, apart, stays, speed) in [
+        (48_000, 256, 0.10, false, 0.5, 0.25, 1.0),
+        (48_000, 256, 0.10, true, 2.0, 0.25, 1.0),
+        (192_000, 64, 0.50, false, 0.5, 0.25, 1.0),
+        (192_000, 64, 0.50, true, 2.5, 0.25, 1.0),
+        (192_000, 256, 0.10, false, 60.0, 30.0, 8.0),
+        (192_000, 64, 0.50, true, 60.0, 30.0, 8.0),
+    ] {
+        let frames = |ms: f64| (ms * f64::from(card) / 1000.0).round() as u64;
+        let mut script = Script::new(frames(500.0)).on_wheel(Wheel::JOG).press(0, load(card, &loud(card)));
+        for press in [Press::KeyLock(key_lock), Press::Tempo(0.16), Press::Slip(true), Press::Play] {
+            script = script.press(0, press);
+        }
+        for touch in 1..=if apart < 5.0 { 60 } else { 4 } {
+            let from = frames(200.0 + apart * touch as f64);
+            for ms in 0..(stays as u64).max(1) {
+                script = script.hand(from + frames(ms as f64), touch, speed * ms as f64 / 1000.0);
+            }
+            script = script.release(from + frames(stays), touch, speed * stays / 1000.0);
+        }
+        let worst =
+            slowest(&|| Box::new(Engine::with_key_lock(card, Some(stretch_own::make))), &script, block, card, 9);
+        if worst.share >= most {
+            bad.push(format!(
+                "{card}, blocks of {block}, key lock {key_lock}, a hand each {apart} ms: {:.1}% in block {}",
+                worst.share * 100.0,
+                worst.block
+            ));
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
