@@ -5,14 +5,14 @@
 //! - It must give every old track back once. `run` checks that nothing is reserved or freed while it plays, and that the
 //!   deck keeps no other way to reach a track.
 //!
-//! No deck but the reference has played these scripts yet, so a first fault can be on either side.
-//!
 //! A script is skipped when the rules leave its answer open, or when it hangs on the last digit of a fraction. The test
 //! counts them.
 //!
-//! When a script fails, the test makes it shorter as long as it still fails, and prints the number and what is left.
+//! When scripts fail, the test prints all their numbers. It makes the first few shorter as long as they still fail, and
+//! prints what is left.
 //!
-//! - `DECK_SCRIPTS=20000` plays that many scripts.
+//! - `DECK_SCRIPTS=20000` plays that many scripts, and with `DECK_FROM=5000` they begin at that number. So a long run can
+//!   be split.
 //! - `DECK_SEED=1234` plays only that one.
 
 mod slip_reference;
@@ -28,6 +28,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Scripts in a normal run.
 const SCRIPTS: u64 = 400;
+/// How many failing scripts are made shorter and shown.
+const SHOWN: usize = 6;
 
 /// Numbers that look random and are always the same for the same seed.
 struct Dice(u64);
@@ -267,7 +269,10 @@ fn number(name: &str) -> Option<u64> {
 fn seeds(count: u64) -> std::ops::Range<u64> {
     match number("DECK_SEED") {
         Some(seed) => seed..seed + 1,
-        None => 0..number("DECK_SCRIPTS").unwrap_or(count),
+        None => {
+            let from = number("DECK_FROM").unwrap_or(0);
+            from..from + number("DECK_SCRIPTS").unwrap_or(count)
+        }
     }
 }
 
@@ -362,24 +367,27 @@ fn everywhere<T: Send>(seeds: std::ops::Range<u64>, work: impl Fn(u64) -> T + Sy
 
 #[test]
 fn the_real_deck_does_what_the_reference_says() {
-    let faults = everywhere(seeds(SCRIPTS), |seed| (seed, fault(&random_plan(seed), seed)));
+    let found = everywhere(seeds(SCRIPTS), |seed| (seed, fault(&random_plan(seed), seed)));
     let mut open: HashMap<&str, u64> = HashMap::new();
-    for (seed, found) in &faults {
-        match found {
+    let mut faults = Vec::new();
+    for (seed, one) in &found {
+        match one {
             Err(why) => *open.entry(why).or_insert(0) += 1,
             Ok(None) => {}
-            Ok(Some(_)) => {
-                let small = smallest(random_plan(*seed), &|plan| matches!(fault(plan, *seed), Ok(Some(_))));
-                let what = fault(&small, *seed);
-                panic!(
-                    "script {seed}, in {:?}: {}\n{small:#?}",
-                    blocks(*seed),
-                    what.ok().flatten().unwrap_or_default()
-                );
+            Ok(Some(what)) => {
+                let what = what.lines().next().unwrap_or_default();
+                println!("script {seed} fails: {what}");
+                faults.push(*seed);
             }
         }
     }
-    println!("{} scripts, open: {open:?}", faults.len());
+    println!("{} scripts, open: {open:?}", found.len());
+    for seed in faults.iter().take(SHOWN) {
+        let small = smallest(random_plan(*seed), &|plan| matches!(fault(plan, *seed), Ok(Some(_))));
+        let what = fault(&small, *seed).ok().flatten().unwrap_or_default();
+        println!("script {seed}, in {:?}: {what}\n{small:?}", blocks(*seed));
+    }
+    assert!(faults.is_empty(), "{} scripts fail: {faults:?}", faults.len());
 }
 
 /// The reference deck alone: the scripts come to all the difficult places, and few of them are open.

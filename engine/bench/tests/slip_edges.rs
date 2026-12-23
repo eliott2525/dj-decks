@@ -20,7 +20,11 @@ on_both_slip_decks! {
     a_loop_that_begins_and_ends_at_one_frame_changes_nothing,
     a_backspin_that_goes_on_after_the_hand_has_left,
     reports_after_the_release_move_nothing,
+    a_quick_touch_in_the_glide_of_a_hand_from_before_slip,
+    a_quick_pause_after_play_in_the_glide_of_a_hand_from_before_slip,
     exit_and_pause_at_one_frame,
+    a_pause_meant_for_before_a_return_finds_its_starting_point,
+    pause_and_exit_at_the_frame_where_a_lap_begins,
     slip_switched_at_the_frame_of_an_action,
     a_return_during_the_blend_of_a_return,
     a_return_during_the_blend_of_a_loop,
@@ -77,6 +81,35 @@ fn exit_and_pause_at_one_frame(play: Play) {
     place_is(&played, 58_000, line(58_000));
 }
 
+/// Play returns at output frame 30000, and its starting point is track frame 30000. A hand or a loop comes and goes inside the
+/// 2 ms of that start. A Pause that heard a moment before the end of the start still finds the starting point (rules 10 and
+/// 73).
+fn a_pause_meant_for_before_a_return_finds_its_starting_point(play: Play) {
+    let (_, track) = notes(100_000);
+    let common = slipping(track, 32_000).press(20_000, Press::Play).press(30_000, Press::Play);
+    let looped = common.clone().press(30_020, Press::LoopBeats(1.0)).press(30_040, Press::LoopExit);
+    let touched = still_hand(common.clone(), 1, 30_000, 30_040);
+    for (name, script) in [("nothing", common), ("a loop", looped), ("a hand", touched)] {
+        let place = before(&play(R, &script.press_heard(30_400, 29_950, Press::Play)), 30_401).position;
+        assert!(place == 30_000.0, "with {name} in the start, the deck is paused at {place}");
+    }
+}
+
+/// A loop from before slip. Its second lap begins at output frame 29200, so the deck is at the start of the loop there. The
+/// ghost begins at that place (rule 88), and Exit lets it out from there (rule 89).
+fn pause_and_exit_at_the_frame_where_a_lap_begins(play: Play) {
+    let (_, track) = notes(100_000);
+    let common = looped(playing(track, 40_000)).press(25_000, Press::Slip(true));
+    for at in [29_199, 29_200, 29_201] {
+        let played = play(R, &common.clone().press(at, Press::Play).press(at, Press::LoopExit));
+        let place = if at < 29_200 { 19_503.0 } else { (9_904 + at - 29_200) as f64 };
+        place_is(&played, at, place);
+        for n in [at + 1, 35_000] {
+            ghost_is(&played, n, place + (n - at) as f64);
+        }
+    }
+}
+
 fn slip_switched_at_the_frame_of_an_action(play: Play) {
     let (_, track) = notes(100_000);
     // Presses come before the hand, in both directions.
@@ -109,6 +142,38 @@ fn a_backspin_that_goes_on_after_the_hand_has_left(play: Play) {
     assert!(before(&played, 100_000).position < 50_000.0);
     place_is(&played, 100_001, line(100_001));
     is_the_file(&played.sound, 100_000 + SHORT, 120_000, &sound, 99_904 + SHORT);
+}
+
+/// The first hand came before slip, so it is no action, and its release goes on for 10 ms. The second one touches and lets go
+/// inside that time. The ghost takes the rest of the first release along (rule 88), so the deck is free when that is over,
+/// and not later: from then on it takes the nudge, like a deck that was never touched a second time.
+fn a_quick_touch_in_the_glide_of_a_hand_from_before_slip(play: Play) {
+    let (_, track) = notes(100_000);
+    let script = still_hand(playing(track, 50_000), 1, 20_000, 30_000).press(25_000, Press::Slip(true));
+    let common = push(script, R, 28_000, 9_600, 0.0, 0.05);
+    let plain = play(R, &common);
+    let touched = play(R, &together(&common, still_hand(Script::new(0), 2, 30_000 + F - 20, 30_000 + F - 10)));
+    for n in [30_000 + F + 1, 30_000 + F + SHORT, 40_000] {
+        let free = |played: &Recording| !before(played, n).hand;
+        assert!(free(&plain), "without the second touch, the track still follows a hand before output frame {n}");
+        assert!(free(&touched), "the track still follows a hand just before output frame {n}");
+        place_is(&touched, n, before(&plain, n).position);
+    }
+}
+
+/// The same first hand. Pause and Play come while its release goes on, so the ghost still speeds up. Play is a start all the
+/// same: until its starting point is heard, that point is the position, and a Pause finds it (rules 10, 11, 73 and 90).
+fn a_quick_pause_after_play_in_the_glide_of_a_hand_from_before_slip(play: Play) {
+    let (_, track) = notes(100_000);
+    let common = still_hand(playing(track, 40_000), 1, 20_000, 30_000).press(25_000, Press::Slip(true));
+    let from = before(&play(R, &common), 30_200 + S).position;
+    let returned = common.press(30_100, Press::Play).press(30_200, Press::Play);
+    for (at, heard) in [(30_240, 30_240), (30_400, 30_240), (30_400, 30_050)] {
+        let played = play(R, &returned.clone().press_heard(at, heard, Press::Play));
+        state_is(&played, at + 1, State::Paused);
+        place_is(&played, at + 1, (from + 0.5).floor());
+    }
+    place_is(&play(R, &returned), 30_240, from);
 }
 
 fn reports_after_the_release_move_nothing(play: Play) {
@@ -194,7 +259,7 @@ fn returns_at_each_length_of_the_blend_on_the_real_deck() {
     returns_at_each_length_of_the_blend(|ms, script| {
         let mut deck = Engine::new(R);
         deck.set_loop_blend(ms);
-        run(&mut deck, script, &Blocks::Same(256))
+        run(&mut deck, script, &Blocks::Same(1))
     });
 }
 

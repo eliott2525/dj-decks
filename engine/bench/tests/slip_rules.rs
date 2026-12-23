@@ -11,6 +11,8 @@
 //! - **A beat jump in a loop from before, rules 79 and 89.** The ghost goes round that loop, so it moves with the loop.
 //! - **The rest of a loop that is turned on inside another action, rules 77 and 89.** The place in the loop begins at the
 //!   ghost, so it takes the rest of the ghost too.
+//! - **The place where the hand let go, rule 69.** It is the place that the hand has reached, and not the one of the track in
+//!   that frame, which follows the hand a little later (rule 57).
 
 mod slip_reference;
 
