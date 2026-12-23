@@ -50,8 +50,11 @@ fn the_program_that_is_killed() {
     master.prepare(&all, THREADS, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
 }
 
+/// The tempo and the waveform for each song and analyser.
+type Answers = BTreeMap<(Vec<u8>, String), (Option<f64>, Option<Vec<u8>>)>;
+
 /// Every answer in the file, as it is there.
-fn answers(folder: &Path) -> BTreeMap<(Vec<u8>, String), (Option<f64>, Option<Vec<u8>>)> {
+fn answers(folder: &Path) -> Answers {
     let db = rusqlite::Connection::open(folder.join("library.db")).unwrap();
     let check: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
     assert_eq!(check, "ok");
