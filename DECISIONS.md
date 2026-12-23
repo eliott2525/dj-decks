@@ -114,6 +114,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | The old sound of a hand that leaves is calculated block by block, for two hands at a time. The deck takes more memory for it: 11.4 MB on a card at 96 kHz (9.0 before), and 19.6 MB at 192 kHz (17.1 before, while the card changed) | All of it at once took up to three times the length of a block at 192 kHz, so the sound would have stopped. The limit is 20 MB |
 | 2026-12-23 | With key lock, the sound after an Exit is exactly on its line at the next beat, as after a jump | After a loop that ends between two beats, the next kick was up to 8 ms off |
 | 2026-12-23 | Whoever sends the reports of the wheel must not begin a new touch more often than every 5 ms | Hands less than 2 ms apart can cost more than half a block at 192 kHz with key lock and slip, and no hand is that fast |
+| 2026-12-23 | With key lock on, loops with laps shorter than 50 ms (1/16, 1/32, and 1/8 above 150 BPM) may be off the beat, by 15 ms at most. After Double or Exit, the next kick is in time again | Such a short lap sounds more like a tone than a rhythm, and key lock keeps tones as they are. A shorter window would put basses out of tune |
+| 2026-12-23 | With key lock on, the engine lines up the sound of a loop with the beats, also when quantize is off | Without that, the kicks around a small loop were up to 6 ms off. The place on the deck stays the same, and no press moves to a beat |
 
 ## Still open
 

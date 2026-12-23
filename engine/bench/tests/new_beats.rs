@@ -124,8 +124,14 @@ impl Scene {
 
 #[track_caller]
 fn nothing_changed(with: &Recording, without: &Recording, what: &str) {
+    only_the_sound_changed(with, without, u64::MAX, what);
+}
+
+/// The deck shows the same, and the sound is the same before output frame `from`.
+fn only_the_sound_changed(with: &Recording, without: &Recording, from: u64, what: &str) {
     let bits = |side: f32| side.to_bits();
     let sound = with.sound.iter().zip(&without.sound).position(|(a, b)| a.map(bits) != b.map(bits));
+    let sound = sound.filter(|frame| (*frame as u64) < from);
     assert_eq!(sound, None, "{what}: the first output frame that differs");
     for (a, b) in with.blocks.iter().zip(&without.blocks) {
         assert_eq!(a.status, b.status, "{what}");
@@ -862,7 +868,8 @@ fn random_scripts_agree_with_the_reference_deck() {
 }
 
 /// Buttons, a hand and a track that is still decoding. Either quantize is off and the beats are any, or it is on and the new
-/// beats are the same as the old ones. Then the press changes nothing at all, whatever comes after it.
+/// beats are the same as the old ones. Then the press changes nothing at all, whatever comes after it. One thing may change
+/// with other beats: once key lock was on, the sound can meet its line at another beat (rules 23a and 82).
 #[test]
 fn random_presses_that_no_button_can_notice_change_nothing() {
     let check = |seed: u64| {
@@ -911,7 +918,17 @@ fn random_presses_that_no_button_can_notice_change_nothing() {
         let without = scene.play(None, block);
         scene.script = with;
         let played = scene.play(None, block);
-        nothing_changed(&played, &without, &format!("script {seed}, blocks of {block}"));
+        let first = |is: fn(&Press) -> bool| {
+            scene.script.presses.iter().find(|stamped| is(&stamped.press)).map_or(u64::MAX, |stamped| stamped.at)
+        };
+        let key_lock = first(|press| matches!(press, Press::KeyLock(true)));
+        let other_beats = if quantize { u64::MAX } else { first(|press| matches!(press, Press::Beats(_))) };
+        only_the_sound_changed(
+            &played,
+            &without,
+            key_lock.max(other_beats),
+            &format!("script {seed}, blocks of {block}"),
+        );
         // The track of a scene that decodes is another one than the one in its script.
         let back = if scene.steps.is_none() { comes_back(&scene.script, &played) } else { Ok(()) };
         back.map(|()| 1.0).map_err(|wrong| format!("script {seed}: {wrong}"))
