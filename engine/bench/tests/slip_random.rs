@@ -237,8 +237,14 @@ fn random_plan(seed: u64) -> Plan {
             presses.push(PressPlan { what, at, heard: at.saturating_sub(delay) });
         }
     }
-    presses.sort_by_key(|press| press.at);
     tracks.extend((1..loads).map(|_| random_track(&mut dice, rate, false)));
+    // Sometimes the tempo moves while the speed comes back after a hand (rules 59 and 65).
+    let releases: Vec<u64> = hands.iter().filter(|hand| !hand.on).map(|hand| hand.at).collect();
+    if !releases.is_empty() && dice.chance(20) {
+        let at = dice.pick(&releases) + dice.below(ms(37.0));
+        presses.push(PressPlan { what: What::Tempo(dice.pick(&[0.05, -0.12])), at, heard: at });
+    }
+    presses.sort_by_key(|press| press.at);
     Plan { rate, wheel, tracks, presses, hands, nudges, frames: end }
 }
 
