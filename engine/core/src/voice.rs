@@ -192,7 +192,7 @@ impl Voice {
     }
 
     /// The track on lap `behind`, when that is a sound that stays.
-    fn staying_on(&self, behind: i64) -> Option<Source> {
+    pub fn staying_on(&self, behind: i64) -> Option<Source> {
         self.staying().map(|s| s.source).find(|source| match source {
             Source::Direct { behind: lap } | Source::Natural { behind: lap, .. } => *lap == behind,
             Source::Hand { .. } | Source::Machine { .. } => false,

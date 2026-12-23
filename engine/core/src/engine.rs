@@ -663,6 +663,7 @@ impl Engine {
         if sounds && head.sound == before.sound && head.sound_is_there() {
             self.on_no_loop_key_lock(old, before, before.laps.lap, head.behind(), file_rate);
             self.on_new_loop_key_lock(new, head, head.laps, file_rate);
+            self.meet_next_beat(head, file_rate);
         }
     }
 
@@ -1052,8 +1053,9 @@ impl Engine {
         }
     }
 
-    /// The output frame at which the new natural sound of a jump is on its line. The jumps of a loop are there where the
-    /// blend ends (rule 51). An Exit too, unless a beat comes before the stretched sound takes over (rule 82).
+    /// The output frame at which the new natural sound of a jump is on its line: at the first beat that it comes to, before
+    /// the stretched sound takes over at `ready` or its lap is over (rule 82). Without one, the jumps of a loop and an Exit are
+    /// there where the blend ends (rule 51).
     fn meets(
         &self,
         head: Playhead,
@@ -1063,14 +1065,15 @@ impl Engine {
         ready: Option<u64>,
         file_rate: u32,
     ) -> u64 {
-        let (end, exits) = (fade.end_frame(), head.blend.is_some_and(|b| !b.of_loop));
-        match ready.filter(|_| unforeseen || exits) {
-            Some(ready) => {
-                let otherwise = (!unforeseen).then_some(end);
-                self.meeting_frame(head, behind, [fade.start_frame, ready], otherwise, file_rate)
-            }
-            None => end,
+        let end = fade.end_frame();
+        let Some(mut until) = ready else {
+            return end;
+        };
+        if let Some(lp) = self.loop_on().filter(|_| !unforeseen) {
+            let jump = head.line.first_frame_at_or_after(behind, lp.end(), self.start_frames, file_rate, self.rate);
+            until = until.min(jump.saturating_sub(self.key_lock_blend_frames as u64));
         }
+        self.meeting_frame(head, behind, [fade.start_frame, until], (!unforeseen).then_some(end), file_rate)
     }
 
     fn follow(&mut self, head: Playhead, unforeseen: bool, file_rate: u32) {
@@ -1417,10 +1420,12 @@ impl Engine {
                 self.cancel_preparing();
             } else {
                 self.refresh_preparing(head);
+                self.meet_next_beat(head, file_rate);
             }
         } else if underrun_fall.is_none() && head.pending_exit.is_none() && head.sound_is_there() {
             // A way back that waits comes to `follow_jump` later, and a jump that waits to `follow_unforeseen_jump`.
             self.on_no_loop_key_lock(lp, before, before.laps.lap, head.behind(), file_rate);
+            self.meet_next_beat(head, file_rate);
         }
     }
 
