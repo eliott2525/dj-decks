@@ -114,8 +114,12 @@ impl Engine {
         match (&mut self.hand_mode, &mut self.playback) {
             (Some(hm), _) => {
                 hm.head.jump(distance);
-                hm.head.shift_point(now, distance);
-                further = distance;
+                if now < hm.head.start_heard_at {
+                    // The hand came and left in the 2 ms of a start, which takes its starting point along (rule 80).
+                    hm.head.shift_point(now, distance);
+                } else {
+                    further = distance;
+                }
             }
             (None, Playback::None) => {
                 self.position += distance as f64;

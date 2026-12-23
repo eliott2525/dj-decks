@@ -142,3 +142,28 @@ fn the_ghost_takes_the_tempo_in_a_pause() {
     assert!((back - ghost - 1.1 * 5_000.0).abs() < 1e-3, "{back} after {ghost}");
     assert_eq!(status[40_001].ghost, None);
 }
+
+/// Rules 73 and 80: a jump in the 2 ms of a start takes the starting point along, once, also when a hand has just left.
+#[test]
+fn a_beat_jump_in_the_start_moves_the_starting_point_once() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    let pause_at = |hands: &[(u64, u64, f64, bool)], heard: u64| {
+        let mut deck = Engine::new(RATE);
+        for (at, heard, press) in
+            [(0, 0, on_beats(track.clone())), (0, 0, Press::Play), (70, 30, Press::Jump(2.0)), (80, heard, Press::Play)]
+        {
+            deck.press(Stamped { press, at, heard }).unwrap();
+        }
+        for &(at, touch, gone, on) in hands {
+            deck.hand(Hand { touch, at, gone, on }).unwrap();
+        }
+        deck.render(&mut [SILENCE; 5_000]);
+        deck.status().position
+    };
+    // Heard before and after the moment at which the jump was heard.
+    for heard in [20, 60] {
+        assert_eq!(pause_at(&[], heard), 2.0 * BEAT, "heard at {heard}, without a hand");
+        let hand = [(40, 1, 0.0, true), (50, 1, 0.0, false)];
+        assert_eq!(pause_at(&hand, heard), 2.0 * BEAT, "heard at {heard}, after a hand");
+    }
+}
