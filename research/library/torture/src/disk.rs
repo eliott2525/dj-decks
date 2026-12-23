@@ -122,6 +122,14 @@ pub fn repair(image: &Path, format: Format) -> String {
     }
 }
 
+/// What the repair program finds, without changing anything.
+pub fn diagnose(image: &Path, format: Format) -> String {
+    let program = if format == Format::Fat32 { "fsck.vfat" } else { "fsck.exfat" };
+    let out = Command::new(program).args(["-n", ours(image)]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    text.trim().chars().take(1500).collect()
+}
+
 /// An image file as a disk.
 pub struct Loop {
     pub device: String,

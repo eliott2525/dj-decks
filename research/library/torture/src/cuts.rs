@@ -9,7 +9,7 @@ use crate::ways::{self, BAD, Way};
 use crate::work::{Expect, Known, Series, Step, correction};
 use library_store::Read;
 use library_types::Library;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -338,15 +338,19 @@ impl Trial<'_> {
             Ok(Err(problem)) => format!("can't go on: {problem:?}"),
             Err(cause) => format!("panic: {}", judge::panic_text(&*cause)),
         };
-        if !done.is_empty() {
-            return [closed, broken(done)];
-        }
-        let mut must = expect.must.clone();
-        must.push(mine);
         // What could be read after the cut may not go away later.
+        let mut must = expect.must.clone();
         must.extend(closed.all.iter().filter(|c| !expect.must.contains(c)));
-        let expect = Expect { last: Some(new), must, may: expect.may.clone(), ..Expect::default() };
-        let later = match Mounted::image(image, &place, self.format, true) {
+        let mut may = expect.may.clone();
+        let expect = if done.is_empty() {
+            must.push(mine);
+            Expect { last: Some(new), must, may, ..Expect::default() }
+        } else {
+            // It said that it can't. Then everything from before must still be there.
+            may.push(mine);
+            Expect { last: closed.which.or(expect.last), new: Some(new), must, may, leaving: expect.leaving }
+        };
+        let mut later = match Mounted::image(image, &place, self.format, true) {
             Ok(stick) => {
                 let mut seen = judge::look(self.way, &stick.place, &expect, self.libraries);
                 if fs::read(stick.place.join(SONG)).ok() != Some(song()) {
@@ -356,7 +360,49 @@ impl Trial<'_> {
             }
             Err(text) => broken(format!("can't be mounted later: {text}")),
         };
+        if done.starts_with("panic") {
+            return [closed, broken(done)];
+        }
+        if !done.is_empty() {
+            // Nothing is lost, but the stick can't be used like this.
+            for (class, text) in [&mut later.library, &mut later.corrections] {
+                if *class < Class::Broken {
+                    (*class, *text) = (Class::Shown, done.clone());
+                } else {
+                    *text = format!("{text}, after {done}");
+                }
+            }
+        }
         [closed, later]
+    }
+
+    /// Tries one moment again, and prints everything that could explain it.
+    fn explain(&self, at: usize, record: &Record, starts: &BTreeMap<usize, Disk>, moment: &Moment) {
+        let (lab, disk) = (Lab::new(), record.build(starts, moment));
+        let image = lab.file("moment.img");
+        disk.save(&image).unwrap();
+        println!("    Moment {at}: the last entries before it");
+        let end = moment.parts.last().map_or(moment.from, |(at, _)| at + 1);
+        for (at, entry) in record.entries[..end].iter().enumerate().skip(end.saturating_sub(12)) {
+            let text = match entry {
+                Entry::Write { at, data, forced } => {
+                    format!("write {} sectors at {at}, forced {forced}", data.len() / 512)
+                }
+                other => format!("{other:?}"),
+            };
+            println!("      {at}: {text}");
+        }
+        println!("      {}", disk::diagnose(&image, self.format).replace('\n', "\n      "));
+        let _ = disk::run("dmesg", &["--clear"]);
+        let expect = self.expect(record, moment);
+        for (phase, seen) in ["as it is", "going on"].iter().zip(self.both(&lab, &image, &expect)) {
+            println!("      {phase}: {:?}, {:?}", seen.library, seen.corrections);
+        }
+        println!("      After going on: {}", disk::diagnose(&image, self.format).replace('\n', "\n      "));
+        let said = disk::run("dmesg", &["-t"]).unwrap_or_default();
+        said.lines().filter(|line| line.contains("FAT") || line.contains("exFAT")).take(12).for_each(|line| {
+            println!("      Linux: {line}");
+        });
     }
 
     fn expect(&self, record: &Record, moment: &Moment) -> Expect {
@@ -407,12 +453,13 @@ struct Count {
     moments: usize,
     library: BTreeMap<Class, usize>,
     corrections: BTreeMap<Class, usize>,
-    /// What, in which phase, how often, and where first.
-    trouble: BTreeMap<(Class, String, &'static str), (usize, String)>,
+    /// What, in which phase, how often, and where first: its name, and its place in the list.
+    trouble: BTreeMap<(Class, String, &'static str), (usize, String, usize)>,
 }
 
 impl Count {
     fn add(&mut self, name: &str, tried: &Tried) {
+        let place = self.moments;
         self.moments += 1;
         let worst = |of: fn(&Seen) -> Class| tried.iter().map(of).max().unwrap();
         *self.library.entry(worst(|seen| seen.library.0)).or_default() += 1;
@@ -421,7 +468,7 @@ impl Count {
             for (what, (class, text)) in [("library", &seen.library), ("corrections", &seen.corrections)] {
                 if *class >= Class::Shown {
                     let key = (*class, format!("{what}: {text}"), phase);
-                    self.trouble.entry(key).or_insert_with(|| (0, name.to_owned())).0 += 1;
+                    self.trouble.entry(key).or_insert_with(|| (0, name.to_owned(), place)).0 += 1;
                 }
             }
         }
@@ -441,7 +488,7 @@ impl Count {
 
     fn print(&self, title: &str) {
         println!("| {title} | {} |", self.line());
-        for ((class, text, phase), (count, first)) in self.trouble.iter().rev().take(40) {
+        for ((class, text, phase), (count, first, _)) in self.trouble.iter().rev().take(40) {
             println!("    {class:?} {count} times, {phase}: {text} (first: {first})");
         }
     }
@@ -533,6 +580,13 @@ pub fn cuts(options: &Options) -> bool {
         kinds.iter().map(|(kind, (all, bad))| format!("{kind}: {all}, {bad} broken")).collect::<Vec<_>>().join("; ")
     );
     keep(options, &case, &starts, &moments, &tried);
+    // The first moment of each kind of trouble again, with what the repair program and Linux say about it.
+    let first: BTreeSet<usize> = count.trouble.values().map(|(_, _, at)| *at).collect();
+    if !BAD.contains(&options.way()) {
+        for at in first.into_iter().take(6) {
+            trial.explain(at, &case.record, &starts, &moments[at]);
+        }
+    }
     let good = verdict(options, &count);
     println!("{}", if good { "As it should be." } else { "NOT as it should be." });
     good

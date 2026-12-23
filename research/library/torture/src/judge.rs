@@ -67,8 +67,8 @@ pub fn library(expect: &Expect, now: &Result<Read, Problem>, all: &[Library]) ->
             }
         }
         Err(Problem::Nothing) if first => (Class::Right, String::new()),
-        Err(Problem::Damaged(_)) if first && (expect.new.is_some() || expect.leaving) => {
-            (Class::Shown, "says damaged, before the first library is there".into())
+        Err(problem) if first && (expect.new.is_some() || expect.leaving) => {
+            (Class::Shown, format!("an error before the first library is there: {problem:?}"))
         }
         Err(problem) => (Class::Broken, format!("no library: {problem:?}")),
     }
@@ -77,15 +77,22 @@ pub fn library(expect: &Expect, now: &Result<Read, Problem>, all: &[Library]) ->
 pub fn corrections(expect: &Expect, now: &Result<Corrections, Problem>) -> (Class, String) {
     let now = match now {
         Ok(now) => now,
-        Err(problem) => return (Class::Broken, format!("no corrections: {problem:?}")),
+        Err(problem) => {
+            let class = if expect.must.is_empty() { Class::Shown } else { Class::Broken };
+            return (class, format!("no corrections: {problem:?}"));
+        }
     };
-    let lost = expect.must.iter().filter(|c| !now.all.contains(c)).count();
+    let gone: Vec<&Correction> = expect.must.iter().filter(|c| !now.all.contains(c)).collect();
+    // The last one of the list is the last one that was promised.
+    let only_last = gone.len() == 1 && gone[0] == &expect.must[expect.must.len() - 1];
+    let (lost, what) =
+        (gone.len(), if only_last { "the last promised correction is" } else { "earlier corrections are" });
     let strange = now.all.iter().filter(|c| !expect.must.contains(c) && !expect.may.contains(c)).count();
     match (strange, lost, now.damaged) {
         (0, 0, 0) => (Class::Right, String::new()),
         (0, 0, _) => (Class::Shown, "counts damaged corrections, but none is lost".into()),
-        (0, _, 0) => (Class::Broken, "promised corrections are lost, without a word".into()),
-        (0, ..) => (Class::Broken, "promised corrections are lost, and it says so".into()),
+        (0, _, 0) => (Class::Broken, format!("{what} lost, without a word")),
+        (0, ..) => (Class::Broken, format!("{what} lost, and it says so")),
         _ => (Class::Broken, "corrections that shouldn't be there".into()),
     }
 }

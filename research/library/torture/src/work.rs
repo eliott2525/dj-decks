@@ -149,18 +149,17 @@ impl Series {
                 Step::Publish(at) => now.last = Some(*at),
                 Step::Add(new) => now.must.push(*new),
                 Step::Clear(_, known) => now.let_go(known),
+                // The computer deletes when it wants to. Only taking the stick out in the right way makes sure.
+                Step::Again if now.leaving => now = Expect::default(),
                 Step::Again => {}
-                Step::Delete => now = Expect::default(),
+                Step::Delete => now.leave(),
             }
         }
         match self.steps.get(done).filter(|_| doing) {
             Some(Step::Publish(at)) => now.new = Some(*at),
             Some(Step::Add(new)) => now.may.push(*new),
             Some(Step::Clear(_, known)) => now.let_go(known),
-            Some(Step::Delete) => {
-                now.leaving = true;
-                now.may.append(&mut now.must);
-            }
+            Some(Step::Delete) => now.leave(),
             Some(Step::Again) | None => {}
         }
         now
@@ -168,6 +167,12 @@ impl Series {
 }
 
 impl Expect {
+    /// From here on, all of it may be gone or not.
+    fn leave(&mut self) {
+        self.leaving = true;
+        self.may.append(&mut self.must);
+    }
+
     /// The Mac has these. They may still be there: rule 24 makes seeing one twice harmless.
     fn let_go(&mut self, known: &[Correction]) {
         self.must.retain(|c| !known.contains(c));
