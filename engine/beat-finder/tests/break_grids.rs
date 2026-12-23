@@ -159,6 +159,16 @@ fn a_soft_part_at_another_tempo_at_the_start_is_a_doubt() {
     check("a soft part at another tempo", &sound, &kicks);
 }
 
+/// A transition edit takes the dancers from house to hip-hop. In the last 40 seconds, 3 kicks come in the time of 4 of our
+/// beats, so few of our beats have a new drum.
+#[test]
+fn a_track_that_goes_from_house_to_a_much_slower_beat_is_a_doubt() {
+    for then in [94.0, 96.0] {
+        let (sound, kicks) = joined(&make(&Recipe::plain(702, 128.0, 100.0)), &make(&Recipe::plain(703, then, 40.0)));
+        check(&format!("128 BPM, then {then}"), &sound, &kicks);
+    }
+}
+
 /// Trap: of 8 beats, only 3 have a kick, and 2 have a clap. Two more kicks are between the
 /// beats, and a hat plays on each half beat.
 fn trap(bpm: f64, beats: usize) -> (Vec<Frame>, Vec<f64>) {

@@ -20,7 +20,8 @@ const ON: f64 = 5.0;
 const PLACES: usize = 128;
 /// Softer starts than this part of a drum don't count.
 const LEAST: f64 = 0.3;
-/// A stretch softer than this part of the usual drums has no beat of its own. It can be a voice, or the end of a chord.
+/// A stretch softer than this part of the usual drums isn't compared with its own ones. It can be a voice, or the end of a
+/// chord. A loud drum on every fourth beat is softer than this too, because we take the mean of all beats.
 const SOFT: f64 = 0.3;
 
 /// When a stretch has this part of its drums at the same place between our lines each time, or on the lines of another
@@ -34,7 +35,7 @@ const NOWHERE: f64 = 0.7;
 const OWN_OTHER: f64 = 0.7;
 const OWN_NOWHERE: f64 = 0.8;
 
-/// How a stretch differs from the others, from 0 to 1.
+/// How a stretch differs from the others. 0 is no difference. Few numbers are above 1.
 struct Stretch {
     /// The part of the drums that isn't on the beats.
     lost: f64,
@@ -156,12 +157,13 @@ fn known(stretches: &[&[Hit]], line: Line, least: f64) -> Vec<f64> {
     all.into_iter().map(most_have).collect()
 }
 
-/// The part of the beats of one other grid that has a new drum. It can have another tempo, up to a quarter faster or
-/// slower. From 125 to 100 BPM, the new beats are on sixteenths of our grid, so [`nowhere`] can't see them.
+/// The part of the beats of one other grid that has a new drum. Its beats can be up to a quarter closer together, or 1.42
+/// times as far apart, as from house to hip-hop. We still miss many changes to exactly 3/4, 4/5 or 4/3 of the tempo: some
+/// of the new beats are on our lines or sixteenths, and those aren't new.
 fn other(new: &[(f64, f64)], gap: f64) -> f64 {
-    const TEMPOS: i32 = 130;
     let one = |tempo: i32| {
-        let gap = gap * (1.0 + 0.002 * f64::from(tempo));
+        let longer = 1.0 + 0.002 * f64::from(tempo);
+        let gap = gap * longer;
         let count = (gap / 4.0) as usize + 1;
         let mut sums = vec![0.0; count];
         // Each beat counts once at each place.
@@ -177,9 +179,10 @@ fn other(new: &[(f64, f64)], gap: f64) -> f64 {
                 }
             }
         }
-        sums.into_iter().fold(0.0, f64::max)
+        // A slower grid has fewer beats in the same time.
+        sums.into_iter().fold(0.0, f64::max) * longer.max(1.0) / LONG as f64
     };
-    ((-TEMPOS..=TEMPOS).map(one).fold(0.0, f64::max) / LONG as f64).min(1.0)
+    (-130..=210).map(one).fold(0.0, f64::max).min(1.0)
 }
 
 /// The part of the beats with a new drum near them that isn't on a sixteenth.
@@ -223,6 +226,15 @@ mod tests {
         // For 32 beats, the drums come at any time.
         let anywhere = (0..300).map(|n| n * BEAT + if (128..160).contains(&n) { n * 7919 % 400 } else { 0 });
         assert!(Misses::of(&track(anywhere), LINE).worst > 1.0);
+    }
+
+    #[test]
+    fn all_beats_of_another_tempo_count() {
+        for longer in [0.75, 0.9, 1.1, 1.25, 1.4] {
+            let beats = (0..).map(|n| n as f64 * BEAT as f64 * longer).take_while(|at| *at < (LONG * BEAT) as f64);
+            let found = other(&beats.map(|at| (at, 1.0)).collect::<Vec<_>>(), BEAT as f64);
+            assert!(found > 0.95, "{longer}: {found}");
+        }
     }
 
     #[test]
