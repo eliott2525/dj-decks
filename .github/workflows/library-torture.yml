@@ -37,6 +37,7 @@ jobs:
               cuts way=sqlite-journal moments=1000
               cuts way=sqlite-wal moments=500
               cuts way=bad-rename moments=600
+              cuts way=rename-and-flush moments=600
               cuts way=bad-one-flush moments=600
               lying way=sqlite-journal
               lying way=sqlite-wal moments=100

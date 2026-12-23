@@ -22,13 +22,15 @@ pub struct Way {
 }
 
 pub const BAD: [&str; 4] = ["bad-one-copy", "bad-no-flush", "bad-rename", "bad-one-flush"];
+/// The careful way to rename. We ask what it loses, and don't say in advance that it is wrong.
+pub const RENAME_AND_FLUSH: &str = "rename-and-flush";
 
 pub fn way(name: &str) -> Way {
     if let Some(shelf) = shelves().into_iter().find(|shelf| shelf.name() == name) {
         return Way { shelf, notes: Box::new(Real) };
     }
-    let at = BAD.iter().position(|bad| *bad == name).unwrap_or_else(|| panic!("Unknown way: {name}"));
-    let bad = [Bad::OneCopy, Bad::NoFlush, Bad::Rename, Bad::OneFlush][at];
+    let all = [Bad::OneCopy, Bad::NoFlush, Bad::Rename, Bad::OneFlush, Bad::RenameAndFlush];
+    let bad = all.into_iter().find(|bad| bad.name() == name).unwrap_or_else(|| panic!("Unknown way: {name}"));
     Way { shelf: Box::new(bad), notes: Box::new(bad) }
 }
 
@@ -48,17 +50,21 @@ impl Notes for Real {
     }
 }
 
-/// Wrong on purpose.
+/// Wrong on purpose, but for the last one.
 #[derive(Clone, Copy, PartialEq)]
 enum Bad {
     /// Writes over its only copy.
     OneCopy,
     /// Two copies, one after the other, but it never waits until they are on the disk.
     NoFlush,
-    /// Writes a new file, and gives it the name of the old one. This is what many programs do.
+    /// Writes a new file, flushes it, gives it the name of the old one, and flushes the folder. This is what many
+    /// programs do.
     Rename,
     /// Two copies. It flushes the file, but not the folder.
     OneFlush,
+    /// As `Rename`, but it flushes the file once more after the rename, before the folder. On FAT32, Linux only marks the
+    /// entry of the file as changed when it renames, and a flush of the folder doesn't write it.
+    RenameAndFlush,
 }
 
 /// A folder of our own on the computer. The wrong ways let `library-store` write there, and copy the finished file. So
@@ -90,30 +96,37 @@ fn problem(err: io::Error) -> Problem {
 }
 
 impl Bad {
+    fn renames(self) -> bool {
+        matches!(self, Bad::Rename | Bad::RenameAndFlush)
+    }
+
     fn put(self, folder: &Path, name: &str, turn: u64, content: &[u8]) -> io::Result<()> {
         if !folder.exists() {
             fs::create_dir(folder)?;
-            if matches!(self, Bad::OneCopy | Bad::Rename)
+            if (self == Bad::OneCopy || self.renames())
                 && let Some(stick) = folder.parent()
             {
                 File::open(stick)?.sync_all()?;
             }
         }
         let path = folder.join(match self {
-            Bad::OneCopy | Bad::Rename => format!("{name}.A"),
+            Bad::OneCopy | Bad::Rename | Bad::RenameAndFlush => format!("{name}.A"),
             Bad::NoFlush | Bad::OneFlush => format!("{name}.{}", ["A", "B"][turn as usize % 2]),
         });
-        let first = if self == Bad::Rename { folder.join(format!("{name}.NEW")) } else { path.clone() };
+        let first = if self.renames() { folder.join(format!("{name}.NEW")) } else { path.clone() };
         let mut file = OpenOptions::new().write(true).create(true).truncate(false).open(&first)?;
         file.write_all(content)?;
         file.set_len(content.len() as u64)?;
         if self != Bad::NoFlush {
             file.sync_all()?;
         }
-        if self == Bad::Rename {
+        if self.renames() {
             fs::rename(&first, &path)?;
         }
-        if matches!(self, Bad::OneCopy | Bad::Rename) {
+        if self == Bad::RenameAndFlush {
+            file.sync_all()?;
+        }
+        if self == Bad::OneCopy || self.renames() {
             File::open(folder)?.sync_all()?;
         }
         Ok(())
@@ -122,7 +135,7 @@ impl Bad {
 
 impl Shelf for Bad {
     fn name(&self) -> &'static str {
-        BAD[*self as usize]
+        BAD.get(*self as usize).unwrap_or(&RENAME_AND_FLUSH)
     }
 
     fn publish(&self, stick: &Path, library: &Library) -> Result<(), Problem> {
@@ -234,7 +247,7 @@ mod tests {
     #[test]
     fn every_way_is_right_without_a_cut() {
         for series in [Series::usual(1, 60), Series::new_life(1, 60)] {
-            for name in shelves().iter().map(|shelf| shelf.name()).chain(BAD) {
+            for name in shelves().iter().map(|shelf| shelf.name()).chain(BAD).chain([RENAME_AND_FLUSH]) {
                 let (way, stick) = (way(name), Aside::new());
                 fs::remove_dir(stick.0.join("DECKS")).unwrap();
                 for (at, step) in series.steps.iter().enumerate() {
