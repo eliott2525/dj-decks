@@ -4,6 +4,7 @@
 mod made_up;
 
 use beat_finder::{Bar, Found, Heard, find_with};
+use deck_core::{Frame, Track};
 use made_up::{MadeUp, Recipe, make};
 
 const BPM: f64 = 125.0;
@@ -73,6 +74,36 @@ fn a_listener_who_counts_three_for_four_kicks_is_a_doubt() {
     let found = find_with(&make(&recipe).track, Some(&heard));
     let wrong = found.filter(|f| f.sure >= 0.8 && (f.bpm - 135.0).abs() > 1.0);
     assert!(wrong.is_none(), "sure of another tempo than the kicks: {wrong:?}");
+}
+
+/// A hip-hop song of about 80 BPM with a kick on each beat. After a minute and a half, another beat begins, for one more
+/// minute. The finder counts such a song twice as fast, so only every second line has a kick. No grid fits both parts.
+#[test]
+fn a_slow_song_that_changes_its_tempo_is_a_doubt() {
+    const RATE: usize = 8_000;
+    let mut wrong = Vec::new();
+    for (bpm, then) in [(84.5, 74.4), (78.5, 69.1), (73.8, 82.7), (80.0, 90.0)] {
+        let part = |bpm: f64, seconds: usize| {
+            let made = make(&Recipe { rate: RATE as u32, first: 0.0, hats: 0.2, ..Recipe::plain(1, bpm, 100.0) });
+            let mut frames: Vec<Frame> = vec![[0.0; 2]; seconds * RATE];
+            made.track.read(0, &mut frames);
+            frames
+        };
+        let song = [part(bpm, 90), part(then, 60)].concat();
+        // Someone who hears each beat of both parts.
+        let mut heard = Heard { rate: 50.0, beat: vec![-6.0; 7_501], first: vec![-7.0; 7_501] };
+        for (from, to, bpm) in [(0.0, 90.0, bpm), (90.0, 150.0, then)] {
+            let beats = (0..).map(|n| from + f64::from(n) * 60.0 / bpm).take_while(|time| *time < to);
+            beats.for_each(|time| heard.beat[(time * heard.rate).round() as usize] = 5.0);
+        }
+        for heard in [None, Some(&heard)] {
+            let found = find_with(&Track::from_frames(RATE as u32, &song), heard);
+            if let Some(found) = found.filter(|f| f.sure >= 0.8) {
+                wrong.push(format!("{bpm} BPM, then {then}, with a listener: {}: {found:?}", heard.is_some()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "sure of one grid for two tempos:\n{}", wrong.join("\n"));
 }
 
 /// The lists can end early, be empty, or hold numbers that are no numbers. That may cost the help of the listener, but

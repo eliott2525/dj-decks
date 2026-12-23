@@ -150,6 +150,55 @@ fn a_kick_on_each_beat_is_the_beat_when_only_the_sounds_between_the_kicks_change
     check("only the sounds between the kicks change", &out, &kicks);
 }
 
+/// The part before the track is a bit less than half as loud. It has the same 40 kicks, and they are easy to hear.
+#[test]
+fn a_soft_part_at_another_tempo_at_the_start_is_a_doubt() {
+    let soft = make(&Recipe::plain(1, 120.0, 20.0));
+    let (mut sound, kicks) = joined(&soft, &make(&Recipe::plain(1, 126.0, 160.0)));
+    sound[..place(20.0)].iter_mut().for_each(|frame| *frame = frame.map(|x| x * 0.45));
+    check("a soft part at another tempo", &sound, &kicks);
+}
+
+/// Trap: of 8 beats, only 3 have a kick, and 2 have a clap. Two more kicks are between the
+/// beats, and a hat plays on each half beat.
+fn trap(bpm: f64, beats: usize) -> (Vec<Frame>, Vec<f64>) {
+    let r = &mut Random::new(1);
+    let kick = sound(|t| (TAU * (48.0 * t + 2.5 * (1.0 - (-t / 0.02).exp()))).sin() * (-t / 0.12).exp() * 0.8);
+    let mut last = 0.0;
+    let mut noise = |fall: f64, loud: f64| {
+        sound(|t| {
+            let now = r.between(-0.5, 0.5);
+            let high = now - last;
+            last = now;
+            loud * high * (-t / fall).exp()
+        })
+    };
+    let (clap, hat) = (noise(0.05, 0.6), noise(0.02, 0.2));
+    let time = |beat: f64| beat * 60.0 / bpm;
+    let mut out = vec![[0.0_f32; 2]; place(time(beats as f64))];
+    let mut add = |sound: &[f32], beat: f64| {
+        for (frame, x) in out[place(time(beat))..].iter_mut().zip(sound) {
+            *frame = frame.map(|y| y + x);
+        }
+    };
+    for start in (0..beats).step_by(8).map(|n| n as f64) {
+        [0.0, 3.0, 3.5, 5.0, 7.25].iter().for_each(|beat| add(&kick, start + beat));
+        [2.0, 6.0].iter().for_each(|beat| add(&clap, start + beat));
+        (0..16).for_each(|half| add(&hat, start + f64::from(half) / 2.0));
+    }
+    let kicks = (0..beats).filter(|n| [0, 3, 5].contains(&(n % 8))).map(|n| time(n as f64)).collect();
+    (out, kicks)
+}
+
+/// The last 48 beats are as loud as the rest, but 7 BPM faster. Most of the beats have no kick, in every part.
+#[test]
+fn a_trap_track_with_another_tempo_at_the_end_is_a_doubt() {
+    let ((one, mut kicks), (two, more)) = (trap(140.0, 320), trap(147.0, 48));
+    let start = one.len() as f64 / RATE;
+    kicks.extend(more.iter().map(|t| t + start));
+    check("trap with another tempo at the end", &[one, two].concat(), &kicks);
+}
+
 /// Loudness and channels are no rhythm.
 #[test]
 fn a_quiet_copy_or_only_one_channel_has_the_same_grid() {

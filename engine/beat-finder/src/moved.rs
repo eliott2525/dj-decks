@@ -4,6 +4,9 @@
 //! The rest of the track can still fit one grid very well. So we look at each stretch of 16 beats alone. It misses the
 //! grid when two things come together: its beats have lost their usual drums, and there are new drums beside them. A
 //! break has only the first, and a bass between the kicks only the second.
+//!
+//! We measure each stretch twice. Compared with the usual drums of the track, a soft intro or a beat with few kicks looks
+//! as if it had no drums. So we also compare it with its own drums.
 
 use crate::grid::{Hit, Line, Starts};
 
@@ -15,19 +18,25 @@ const STEP: usize = 4;
 const ON: f64 = 5.0;
 /// A beat has this many places.
 const PLACES: usize = 128;
-/// Softer starts than this part of a usual drum don't count.
+/// Softer starts than this part of a drum don't count.
 const LEAST: f64 = 0.3;
+/// A stretch softer than this part of the usual drums has no beat of its own. It can be a voice, or the end of a chord.
+const SOFT: f64 = 0.3;
 
 /// When a stretch has this part of its drums at the same place between our lines each time, or on the lines of another
-/// tempo, that is a doubt. Of 531 made-up and real tracks where a part misses the grid, 82 of 100 have more, and of the
-/// right grids 2 of 100.
+/// tempo, that is a doubt.
 const OTHER: f64 = 0.6;
-/// The same for drums that are nowhere: not even on a sixteenth of our grid. Nobody played them to this grid. The two
-/// together see 95 of 100 such tracks, and doubt 6 of 100 right grids.
+/// The same for drums that are nowhere: not even on a sixteenth of our grid. Nobody played them to this grid.
 const NOWHERE: f64 = 0.7;
+/// Compared with the drums of the stretch itself, both must be true. In a soft part, notes and voices are nowhere too, but
+/// they have no beat. On 6600 known tracks, this half of the check left 112 of 221 wrong answers that were sure, and made
+/// one of 70 right ones unsure.
+const OWN_OTHER: f64 = 0.7;
+const OWN_NOWHERE: f64 = 0.8;
 
+/// How a stretch differs from the others, from 0 to 1.
 struct Stretch {
-    /// The part of the usual drums that the beats have lost.
+    /// The part of the drums that isn't on the beats.
     lost: f64,
     /// The part of the beats with a new drum on the lines of one other grid.
     other: f64,
@@ -45,45 +54,78 @@ pub struct Misses {
 
 impl Misses {
     pub fn of(starts: &Starts, line: Line) -> Misses {
-        let one = |s: &Stretch| f64::max(s.lost.min(s.other) / OTHER, s.lost.min(s.nowhere) / NOWHERE);
-        let all: Vec<f64> = stretches(starts, line).iter().map(one).collect();
+        let all = stretches(starts, line);
         let many = all.iter().filter(|x| **x >= 1.0).count();
         Misses { worst: all.iter().fold(0.0, |a, b| a.max(*b)), share: many as f64 / all.len().max(1) as f64 }
     }
 }
 
-fn stretches(starts: &Starts, line: Line) -> Vec<Stretch> {
-    let beats = ((starts.steps() as f64 - line.first) / line.gap).max(0.0) as usize;
-    let firsts: Vec<usize> = (0..(beats + 1).saturating_sub(LONG)).step_by(STEP).collect();
+/// How much each stretch misses the grid. From 1 on, that is a doubt.
+fn stretches(starts: &Starts, line: Line) -> Vec<f64> {
+    let count = ((starts.steps() as f64 - line.first) / line.gap).max(0.0) as usize;
+    let firsts: Vec<usize> = (0..(count + 1).saturating_sub(LONG)).step_by(STEP).collect();
     // How loud the drums on the lines are.
-    let on: Vec<f64> = (0..beats)
+    let on: Vec<f64> = (0..count)
         .map(|n| starts.near(line.at(n), ON).filter(|hit| (hit.at - line.at(n)).abs() <= ON))
         .map(|hit| hit.map_or(0.0, |hit| f64::from(hit.strength)))
         .collect();
-    let on: Vec<f64> = firsts.iter().map(|n| on[*n..n + LONG].iter().sum::<f64>() / LONG as f64).collect();
+    let on: Vec<f64> = firsts.iter().map(|n| mean(&on[*n..n + LONG])).collect();
     let usual = most_have(on.clone()).max(1e-9);
 
-    let hits = starts.all((LEAST * usual) as f32);
+    let hits = starts.all((LEAST * SOFT * usual) as f32);
     let within = |n: usize| {
         let [from, to] = [n, n + LONG].map(|n| hits.partition_point(|hit| hit.at < line.at(n) - line.gap / 2.0));
         &hits[from..to]
     };
     let good: Vec<&[Hit]> =
         firsts.iter().zip(&on).filter(|(_, on)| **on > 0.6 * usual).map(|(n, _)| within(*n)).collect();
-    let known = known(&good, line);
+    let known = known(&good, line, LEAST * usual);
     let miss = |(n, on): (&usize, &f64)| {
-        let lost = 1.0 - on / usual;
         // Most stretches are fine, and the rest takes time.
-        if lost < 0.2 {
-            return Stretch { lost, other: 0.0, nowhere: 0.0 };
+        if on / usual > 0.8 {
+            return 0.0;
         }
-        // How much louder than usual a hit is at its place, compared with a usual drum.
-        let new = |hit: &Hit| ((f64::from(hit.strength) - known[place(line, hit)]) / usual).min(1.0);
-        let new: Vec<(f64, f64)> = within(*n).iter().map(|hit| (hit.at - line.at(*n), new(hit))).collect();
-        let new: Vec<(f64, f64)> = new.into_iter().filter(|(_, loud)| *loud > 0.0).collect();
-        Stretch { lost, other: other(&new, line.gap), nowhere: nowhere(&new, line.gap) }
+        // Compared with a drum that is this loud, when this part of the beats has one.
+        let compare = |drum: f64, full: f64| {
+            // How much louder than usual a hit is at its place.
+            let new = |hit: &Hit| ((f64::from(hit.strength) - known[place(line, hit)]) / drum).min(1.0);
+            let loud = within(*n).iter().filter(|hit| f64::from(hit.strength) > LEAST * drum);
+            let new: Vec<(f64, f64)> = loud.map(|hit| (hit.at - line.at(*n), new(hit))).collect();
+            let new: Vec<(f64, f64)> = new.into_iter().filter(|(_, loud)| *loud > 0.0).collect();
+            Stretch {
+                lost: 1.0 - on / drum,
+                other: other(&new, line.gap) / full,
+                nowhere: nowhere(&new, line.gap) / full,
+            }
+        };
+        let Stretch { lost, other, nowhere } = compare(usual, 1.0);
+        let miss = f64::max(lost.min(other) / OTHER, lost.min(nowhere) / NOWHERE);
+        let loudest = loudest(within(*n), line, *n);
+        let own = mean(&loudest);
+        if own < SOFT * usual {
+            return miss;
+        }
+        let full = mean(&loudest.map(|loud| (loud / own).min(1.0)));
+        let Stretch { lost, other, nowhere } = compare(own, full);
+        miss.max(f64::min(lost.min(nowhere) / OWN_NOWHERE, other / OWN_OTHER))
     };
     firsts.iter().zip(&on).map(miss).collect()
+}
+
+fn mean(list: &[f64]) -> f64 {
+    list.iter().sum::<f64>() / list.len().max(1) as f64
+}
+
+/// How loud the loudest drum near each beat of a stretch is, on the line or beside it.
+fn loudest(hits: &[Hit], line: Line, from: usize) -> [f64; LONG] {
+    let mut most = [0.0_f64; LONG];
+    for hit in hits {
+        let beat = ((hit.at - line.at(from)) / line.gap).round().max(0.0) as usize;
+        if let Some(most) = most.get_mut(beat) {
+            *most = most.max(f64::from(hit.strength));
+        }
+    }
+    most
 }
 
 /// Four of five numbers in the list are below this.
@@ -98,12 +140,12 @@ fn place(line: Line, hit: &Hit) -> usize {
     (beat * PLACES as f64) as usize % PLACES
 }
 
-/// How loud it usually is at each place of a beat, in the stretches that are on the grid.
-fn known(stretches: &[&[Hit]], line: Line) -> Vec<f64> {
+/// How loud it usually is at each place of a beat, in the stretches that are on the grid. Softer hits don't count.
+fn known(stretches: &[&[Hit]], line: Line, least: f64) -> Vec<f64> {
     let mut all = vec![Vec::new(); PLACES];
     for hits in stretches {
         let mut sums = [0.0; PLACES];
-        for hit in *hits {
+        for hit in hits.iter().filter(|hit| f64::from(hit.strength) >= least) {
             // No drum is always at exactly the same place.
             for beside in [PLACES - 1, 0, 1] {
                 sums[(place(line, hit) + beside) % PLACES] += f64::from(hit.strength) / LONG as f64;
@@ -114,11 +156,12 @@ fn known(stretches: &[&[Hit]], line: Line) -> Vec<f64> {
     all.into_iter().map(most_have).collect()
 }
 
-/// The part of the beats of one other grid that has a new drum. It can have a slightly different tempo.
+/// The part of the beats of one other grid that has a new drum. It can have another tempo, up to a quarter faster or
+/// slower. From 125 to 100 BPM, the new beats are on sixteenths of our grid, so [`nowhere`] can't see them.
 fn other(new: &[(f64, f64)], gap: f64) -> f64 {
-    const TEMPOS: i32 = 50;
+    const TEMPOS: i32 = 130;
     let one = |tempo: i32| {
-        let gap = gap * (1.0 + 0.1 * f64::from(tempo) / f64::from(TEMPOS));
+        let gap = gap * (1.0 + 0.002 * f64::from(tempo));
         let count = (gap / 4.0) as usize + 1;
         let mut sums = vec![0.0; count];
         // Each beat counts once at each place.

@@ -50,6 +50,9 @@ const FEWEST: usize = 16;
 const SHARP: f64 = 6.0;
 /// From here on, there is no doubt.
 const VERY_SHARP: f64 = 12.0;
+/// When the best grid scores less than this, most drums are somewhere else, and that is a doubt. Of 4108 right answers
+/// that were sure, one had less.
+const FAINT: f64 = 0.03;
 /// When more than this part of the track misses the grid, there is no steady tempo. A listener who agrees with the grid
 /// can still save it.
 const NOT_STEADY: f64 = 0.25;
@@ -111,6 +114,7 @@ fn search(mut sound: Loudness, heard: Option<&Heard>) -> Option<Found> {
     }
     let doubts = [
         sharp / VERY_SHARP,
+        DOUBT * fit.score / FAINT,
         DOUBT * clear / CLEAR,
         DOUBT * own / OWN,
         1.0 - (1.0 - DOUBT) * misses.worst,
