@@ -861,6 +861,14 @@ impl Path {
 
     /// Moves the averaging window to `self.frame`. Doing it twice changes nothing.
     fn settle(&mut self) {
+        self.settle_once();
+        // A window of one frame or less can be past a corner as soon as it reaches it.
+        if self.smooth_frames <= 1.0 {
+            self.settle_once();
+        }
+    }
+
+    fn settle_once(&mut self) {
         if self.knots.is_empty() && self.rests.is_empty() {
             return;
         }

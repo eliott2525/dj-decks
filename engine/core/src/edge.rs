@@ -179,6 +179,25 @@ mod tests {
         }
     }
 
+    /// A wheel can ask for no smoothing at all, or for less than one frame of it.
+    #[test]
+    fn a_turn_is_a_distance_also_without_smoothing() {
+        for smooth in [0.0, 0.001, 0.01, 0.0208, 0.021, 0.05] {
+            for step in [1, 7, 48, 100] {
+                let mut edge = Edge::new(RATE);
+                edge.set_wheel(Wheel { gap: 1.5, smooth });
+                for at in (0..=4800).step_by(step) {
+                    edge.push(Nudge { at: 100 + at as u64, gone: (at as f64 / 700.0).sin() * 0.005 }).unwrap();
+                    run(&mut edge, step as u64);
+                }
+                run(&mut edge, 3000);
+                let asked = ((4800 / step * step) as f64 / 700.0).sin() * 240.0;
+                let way = edge.moved() * f64::from(RATE);
+                assert!((way - asked).abs() < 1e-6, "{way} and not {asked}, {smooth} ms, every {step} frames");
+            }
+        }
+    }
+
     /// 10 ms of music in 10 ms would be twice the normal speed. Smoothed over 6 ms, the speed of the edge goes up over 288
     /// frames, stays for 192 and goes down over 288. Below one half lies 0.078125 + 0.25 of each side.
     #[test]
