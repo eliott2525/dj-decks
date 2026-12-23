@@ -20,7 +20,7 @@ use deck_decode::{Decoding, Problem};
 use deck_live::{LateEvent, Nanos, Player, Remote, Report, Weight};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread;
