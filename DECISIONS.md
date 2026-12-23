@@ -111,6 +111,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | "Not sure" stays in the beats file and is shown each time, until the owner corrects the beats or presses "Save beats" | A breaker found that the owner was warned only once, for a few seconds |
 | 2026-12-23 | The beats file has the whole name of the track: `Song.mp3.beats.txt`. The old name is still read. A file with a mistake in it is never replaced without a press | `Song.mp3` and `Song.flac` shared one file, and their beats can be in other places |
 | 2026-12-23 | Beats that the deck found without the model are searched again once, when the model is there. Beats of the owner never are | The tracks that the owner had already opened would never get a first beat of the bar, and would keep the old mistakes |
+| 2026-12-23 | The old sound of a hand that leaves is calculated block by block, for two hands at a time. The deck takes more memory for it: 11.5 MB on a card at 96 kHz (9.0 before), and 19.7 MB at 192 kHz (14.9 before) | All of it at once took up to three times the length of a block at 192 kHz, so the sound would have stopped. The limit is 20 MB |
 
 ## Still open
 
