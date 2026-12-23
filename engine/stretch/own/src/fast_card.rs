@@ -19,7 +19,6 @@ pub(super) struct FastCard<const HALF: usize> {
     up: Vec<Vec<f32>>,
     inner: Grains,
     history: Vec<Frame>,
-    block: Vec<Frame>,
     sound: Vec<Frame>,
     normal: Vec<Frame>,
     steps: Vec<usize>,
@@ -27,6 +26,7 @@ pub(super) struct FastCard<const HALF: usize> {
     phase: usize,
     slot: usize,
     advance: usize,
+    late: usize,
     straight: bool,
     priming: usize,
 }
@@ -56,7 +56,6 @@ impl<const HALF: usize> FastCard<HALF> {
             inner: Grains { block: HOP / 8, ..Grains::with_size(WINDOW) },
             // Even at double speed it reaches back to the earlier sound.
             history: vec![SILENCE; 2 * WINDOW + 2 * HOP],
-            block: vec![SILENCE; WINDOW],
             sound: vec![SILENCE; 2 * HALF + HOP],
             normal: vec![SILENCE; (7 * factor - 1) * HOP],
             steps: vec![0; 5 * factor],
@@ -64,6 +63,7 @@ impl<const HALF: usize> FastCard<HALF> {
             phase: 0,
             slot: 0,
             advance: 0,
+            late: 0,
             straight: true,
             priming: 10 * factor - 1,
         }
@@ -95,14 +95,17 @@ impl<const HALF: usize> FastCard<HALF> {
     }
 
     fn analyse(&mut self) {
-        // The middle was here five inner hops ago. At -16% the
-        // available lookahead still covers four hops of material.
-        let past = self.steps.iter().sum::<usize>() + HOP / self.factor;
-        let start = self.history.len() - past - WINDOW / 2;
-        let len = WINDOW.min(self.history.len() - start);
-        self.block[..len].copy_from_slice(&self.history[start..start + len]);
-        self.block[len..].fill(SILENCE);
-        self.inner.analyse(&self.history[start - EARLIER..start], &self.block, self.advance);
+        // The middle was here five inner hops ago. At -16% the sound
+        // that has come since covers four hops, half a window. When a
+        // nudge makes the track slower than that, the window waits a
+        // little behind its place. With silence instead of what is
+        // missing, each window would end like a drum.
+        let since = self.steps.iter().sum::<usize>() + HOP / self.factor;
+        let late = (WINDOW / 2).saturating_sub(since);
+        let start = self.history.len() - since - late - WINDOW / 2;
+        let moved = (self.advance + self.late).saturating_sub(late);
+        self.late = late;
+        self.inner.analyse(&self.history[start - EARLIER..start], &self.history[start..start + WINDOW], moved);
         self.advance = 0;
     }
 }
@@ -146,6 +149,7 @@ impl<const HALF: usize> Stretch for FastCard<HALF> {
         self.phase = 0;
         self.slot = 0;
         self.advance = 0;
+        self.late = 0;
         self.straight = true;
         self.priming = self.lead();
     }
