@@ -1,6 +1,6 @@
 # How we find the tempo and the beats
 
-The code is in [`engine/beat-finder`](../beat-finder/src/lib.rs). It uses no AI and no other library. It doesn't find the first beat of a bar yet.
+[`engine/beat-finder`](../beat-finder/src/lib.rs) finds the tempo and the exact place of the beats. It uses no AI. [`engine/bar-finder`](../bar-finder/src/lib.rs) listens to the track with an AI model, [Beat This!](https://github.com/CPJKU/beat_this). The model helps to choose the grid, and it knows the first beat of the bar. Without the file of the model, everything else still works.
 
 ## How it works
 
@@ -16,6 +16,17 @@ The code is in [`engine/beat-finder`](../beat-finder/src/lib.rs). It uses no AI 
 **"No steady tempo"** is an answer too. We count the drums exactly on the grid, and compare them with the number that chance would put there. The track is also cut into eight parts. When more than three of them don't fit, the tempo changes on the way.
 
 **"Not sure"** means that a second grid fits nearly as well, that the drums are not very sharp, or that a part of the track doesn't fit.
+
+## How the model helps
+
+The model says 50 times a second how likely a beat is, and how likely the first beat of a bar is. Its times are only good to about 20 ms, so it never moves a grid.
+
+1. **The best grid.** The score of each grid is multiplied by how well it fits the beats that the model heard. Half and twice as many beats count as the same grid.
+2. **Soft drums.** When the model agrees with at least 85% of the grid, softer drums are enough for an answer. It then says "not sure".
+3. **The first beat of the bar.** Over the whole track, we count which of the four beats the model calls the first one. It is "not sure" when the second one gets more than 30% of the votes of the best one, or when another beat clearly wins in one of eight parts of the track.
+4. **Other bars.** When 3, 5 or 7 beats fit better than 4, the window says so and draws no strong lines.
+
+The file has 83 MB. It comes from [beat-this-rs](https://github.com/danigb/beat-this-rs), with the MIT licence. We run it with the library [`rten`](https://github.com/robertknight/rten). Our picture of the sound for the model differs from the one of the authors by at most 0.0006, on a scale that goes up to 8.6.
 
 ## What we measured
 

@@ -2,7 +2,7 @@
 
 mod made_up;
 
-use beat_finder::{Found, find};
+use beat_finder::{Bar, Found, Heard, find, find_with};
 use deck_core::{Frame, Track};
 use made_up::{MadeUp, Random, Recipe, Style, make};
 
@@ -131,4 +131,49 @@ fn frames(made: &MadeUp) -> Vec<Frame> {
     let mut out = vec![[0.0; 2]; made.track.decoded() as usize];
     made.track.read(0, &mut out);
     out
+}
+
+/// Someone who hears these beats, 15 ms late, and calls every fourth one the first of a bar, from number `first` on.
+fn listener(beats: &[f64], first: usize) -> Heard {
+    let length = (beats[beats.len() - 1] * 50.0) as usize + 50;
+    let mut heard = Heard { rate: 50.0, beat: vec![-6.0; length], first: vec![-6.0; length] };
+    for (i, beat) in beats.iter().enumerate() {
+        let at = ((beat + 0.015) * 50.0).round() as usize;
+        heard.beat[at] = 5.0;
+        heard.first[at] = if i % 4 == first { 4.0 } else { -4.0 };
+    }
+    heard
+}
+
+#[test]
+fn a_listener_knows_the_first_beat_but_never_moves_the_grid() {
+    let recipe = Recipe { intro: 5, ..plain(124.0) };
+    let made = make(&recipe);
+    let alone = find(&made.track).unwrap();
+    assert_eq!(alone.bar, Bar::Unknown);
+    let helped = find_with(&made.track, Some(&listener(&made.beats, 2))).unwrap();
+    assert_eq!((helped.bar, helped.bpm), (Bar::Sure, alone.bpm));
+    // The first bar that starts after the first kick, which is on beat 5.
+    let beat = (helped.first - recipe.first) * recipe.bpm / 60.0;
+    assert_eq!(beat.round(), 6.0);
+    // The same grid as without the listener.
+    assert!(off(&helped, alone.first).abs() < 0.001, "{helped:?} {alone:?}");
+}
+
+#[test]
+fn a_listener_chooses_between_the_kick_and_a_loud_bass() {
+    let made = make(&Recipe { offbeat_bass: 0.6, ..plain(126.0) });
+    // Whoever hears the beat on the bass gets the grid there. That is wrong, but it shows who chooses.
+    let between: Vec<f64> = made.beats.iter().map(|t| t + 30.0 / 126.0).collect();
+    for beats in [&made.beats, &between] {
+        let found = find_with(&made.track, Some(&listener(beats, 0))).unwrap();
+        assert!(off(&found, beats[8]).abs() < 30.0, "{found:?}");
+    }
+}
+
+#[test]
+fn a_listener_does_not_give_a_live_band_a_steady_tempo() {
+    let recipe = Recipe { human_ms: 8.0, wander: 0.03, ..plain(118.0) };
+    let made = make(&recipe);
+    assert_eq!(find_with(&made.track, Some(&listener(&made.beats, 0))), None);
 }
