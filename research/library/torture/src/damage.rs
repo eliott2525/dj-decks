@@ -8,6 +8,7 @@ use crate::work::{Known, Series, Step};
 use library_store::Problem;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
@@ -164,5 +165,68 @@ pub fn damage(options: &Options) -> bool {
         good &= !all.keys().any(|key| *key == "PANIC" || key.contains("WRONG") && *what == "one file");
     }
     wrong.iter().take(40).for_each(|text| println!("    {text}"));
+    good || options.way() != "own-copies"
+}
+
+/// Some files can't be read while a library is published and a correction added, and can be read again later. That is
+/// what a short read error does. It is made with the rights of the files (only writing), so it can't run as root.
+pub fn unread(options: &Options) -> bool {
+    let (way, series) = (ways::way(options.way()), options.series());
+    let stick = std::env::temp_dir().join(format!("library-torture-unread-{}", std::process::id()));
+    let mut result: BTreeMap<(&str, String), Vec<String>> = BTreeMap::new();
+    let mut good = true;
+    // All steps but the last library or the last correction, and then that one with files that can't be read.
+    for notes in [false, true] {
+        let of_part =
+            |step: &Step| matches!(step, Step::Add(_)) == notes && matches!(step, Step::Add(_) | Step::Publish(_));
+        let last = series.steps.iter().rposition(of_part).unwrap();
+        let start = || {
+            let _ = fs::remove_dir_all(&stick);
+            fs::create_dir_all(&stick).unwrap();
+            series.steps[..last].iter().for_each(|step| series.take(&way, step, &stick).unwrap());
+            files(&stick.join("DECKS"))
+        };
+        let player = match &series.steps[last] {
+            Step::Add(correction) => format!("{:08X}.", correction.by.0),
+            _ => String::new(),
+        };
+        let is_note = |name: &str| name.len() == 11 && name.as_bytes()[8] == b'.';
+        let names: Vec<String> =
+            start().into_keys().filter(|name| is_note(name) == notes && name.starts_with(&player)).collect();
+        for mask in 1..1_usize << names.len() {
+            let hurt: Vec<&String> =
+                names.iter().enumerate().filter(|(i, _)| mask >> i & 1 == 1).map(|(_, n)| n).collect();
+            let before = start();
+            let rights = |mode| {
+                for name in &hurt {
+                    fs::set_permissions(stick.join("DECKS").join(name), fs::Permissions::from_mode(mode)).unwrap();
+                }
+            };
+            rights(0o200);
+            assert!(
+                fs::read(stick.join("DECKS").join(hurt[0])).is_err(),
+                "root can read everything: run it without sudo"
+            );
+            let done = series.take(&way, &series.steps[last], &stick);
+            rights(0o600);
+            let expect = series.expect(&Known::default(), 0, last + usize::from(done.is_ok()), done.is_err());
+            let test = Damage { way: &way, series: &series, stick: stick.clone() };
+            let seen = if notes { test.corrections(&expect) } else { test.library(expect.last.unwrap()) };
+            let after = files(&stick.join("DECKS"));
+            let changed: Vec<&String> = before.keys().filter(|name| before.get(*name) != after.get(*name)).collect();
+            good &= !seen.contains("WRONG") && !seen.contains("lost") && seen != "PANIC";
+            let said = if done.is_ok() { "says Ok" } else { "gives an error" };
+            let what = if notes { "`add`" } else { "`publish`" };
+            result
+                .entry((what, format!("{said}, later `read` gives: {seen}")))
+                .or_default()
+                .push(format!("{hurt:?} (wrote {changed:?})"));
+        }
+    }
+    fs::remove_dir_all(&stick).unwrap();
+    for ((what, text), cases) in &result {
+        println!("| {}, {what} | {} | {text} |", options.way(), cases.len());
+        cases.iter().for_each(|case| println!("    {case}"));
+    }
     good || options.way() != "own-copies"
 }

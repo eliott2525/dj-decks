@@ -201,6 +201,20 @@ impl Mapped {
         run("dmsetup", &["message", &self.name, "0", "mark", text]).unwrap();
     }
 
+    /// The same disk as a new device, like a stick that comes back. The old one still remembers what it couldn't write,
+    /// and would give those errors to the next program.
+    pub fn again(&self, table: &str) {
+        let gone = (0..50).any(|_| {
+            let gone = run("dmsetup", &["remove", &self.name]).is_ok();
+            if !gone {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            gone
+        });
+        assert!(gone, "{} can't be taken away", self.name);
+        run("dmsetup", &["create", &self.name, "--table", table]).unwrap();
+    }
+
     /// Repairs it. Linux may still remember parts of this disk, so nobody may change the image file behind its back.
     pub fn repair(&self, format: Format) -> String {
         fix(&self.device(), format)

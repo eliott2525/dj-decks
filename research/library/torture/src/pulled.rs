@@ -203,11 +203,15 @@ pub fn pulled(options: &Options) -> bool {
     let ask = Ask { words: "a".into(), limit: 50, ..Ask::default() };
     let right = memory.find(&ask).unwrap();
     let careful = options.get("careful") == Some("yes");
+    // Each time that the stick comes back, it is repaired before anything is written.
+    let always = options.get("repair") == Some("yes");
     let player =
         Player { way: &way, bases, stick: &place, going: AtomicBool::new(false), careful, promise: Mutex::default() };
 
     let mut dice = Dice(seed);
     let mode = if careful { "stops at the first error" } else { "tries again and again" };
+    let mode = if always { format!("{mode}, always repaired") } else { mode.into() };
+    let mut hurt = 0;
     let mut result: BTreeMap<How, BTreeMap<(Class, String), usize>> = BTreeMap::new();
     let (mut longest_turn, mut longest_search, mut never_again) = (Duration::ZERO, Duration::ZERO, 0);
     let mut stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
@@ -275,7 +279,6 @@ pub fn pulled(options: &Options) -> bool {
             }
             if how == How::Pulled {
                 drop(stick.take());
-                mapped.change(&good);
                 player.going.store(false, SeqCst);
             } else {
                 mapped.change(&good);
@@ -286,7 +289,10 @@ pub fn pulled(options: &Options) -> bool {
                 drop(stick.take());
             }
             player.promise.lock().unwrap().events.push(format!("round {round}, {how:?}, out"));
+            mapped.again(&good);
             let state = disk::diagnose(&image, format);
+            let signs = ["corrupted", "Contains a free cluster", "share clusters", "cluster chain length"];
+            hurt += usize::from(signs.iter().any(|sign| state.contains(sign)));
             // What the disk itself has, seen by a new mount.
             stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
             let seen = player.check(&place);
@@ -296,15 +302,19 @@ pub fn pulled(options: &Options) -> bool {
             }
             add(seen);
             // Can it be used again, as it is or after a repair?
-            if !player.turn() {
+            if always || !player.turn() {
                 drop(stick.take());
                 let text = mapped.repair(format);
+                mapped.again(&good);
                 player.promise.lock().unwrap().events.push("repaired".into());
                 stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
                 let after = player.check(&place);
                 bad |= after.0 == Class::Broken;
-                add(match (after.0, player.turn()) {
+                let works = player.turn();
+                bad |= !works;
+                add(match (after.0, works) {
                     (Class::Broken, _) => (Class::Broken, format!("after a repair: {}", after.1)),
+                    (_, true) if always => (after.0, format!("after the repair. {}", after.1)),
                     (_, true) => (Class::Shown, "can only be written after a repair".into()),
                     (_, false) => (Class::Broken, format!("can't be written after a repair: {text}")),
                 });
@@ -313,6 +323,7 @@ pub fn pulled(options: &Options) -> bool {
             if bad {
                 drop(stick.take());
                 mapped.renew(format);
+                mapped.again(&good);
                 stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
                 let mut now = player.promise.lock().unwrap();
                 (now.library, now.tried, now.must, now.may) = (None, vec![], vec![], vec![]);
@@ -334,6 +345,7 @@ pub fn pulled(options: &Options) -> bool {
         "    Longest: {longest_turn:?} for a turn, {longest_search:?} for a search. \
          {never_again} times the same mount couldn't write any more."
     );
+    println!("    {hurt} times the file system itself was damaged when the stick came back.");
     for (text, count) in &player.promise.lock().unwrap().problems {
         println!("    {count} times: {text}");
     }

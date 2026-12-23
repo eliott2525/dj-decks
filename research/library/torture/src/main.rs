@@ -26,12 +26,14 @@ library-torture COMMAND name=value ...
   again    cuts the power, goes on, and cuts it a second time
   pulled   takes the disk away while it is used
   damage   damages files (needs no disk and no root)
+  unread   some files can't be read for a while (needs no disk, and not root)
   write    does the series in a folder, without any cut
   check    says whether a folder is right after some steps of the series
   replay   writes the disk image of one moment of a kept record
 
   way=own-copies|sqlite-copies|sqlite-journal|sqlite-wal|bad-one-copy|bad-no-flush|bad-rename|bad-one-flush
   format=fat32|exfat   songs=300   seed=1   moments=1500   series=usual|new-life   keep=FOLDER
+  pulled: rounds=60   careful=yes (writes nothing more after an error)   repair=yes (before each use)   damage: rounds=300
   write and check: stick=FOLDER   check: done=STEPS doing=yes|no
   replay: keep=FOLDER moment=NAME out=FILE";
 
@@ -111,6 +113,7 @@ fn main() -> ExitCode {
         "again" => cuts::again(&options),
         "pulled" => pulled::pulled(&options),
         "damage" => damage::damage(&options),
+        "unread" => damage::unread(&options),
         "write" => write(&options),
         "check" => check(&options),
         "replay" => cuts::replay(&options, Path::new(options.get("out").unwrap_or("moment.img"))),

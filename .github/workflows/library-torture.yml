@@ -55,12 +55,17 @@ jobs:
               pulled way=own-copies format=exfat rounds=150
               pulled way=own-copies format=fat32 rounds=300 careful=yes
               pulled way=own-copies format=exfat rounds=300 careful=yes
+              pulled way=own-copies format=fat32 rounds=150 repair=yes
+              pulled way=own-copies format=exfat rounds=150 repair=yes
+              pulled way=own-copies format=exfat rounds=300 careful=yes repair=yes
               pulled way=sqlite-copies format=fat32
               pulled way=sqlite-copies format=exfat
               pulled way=sqlite-journal format=fat32
               pulled way=sqlite-journal format=exfat
               pulled way=sqlite-wal format=fat32
               pulled way=sqlite-wal format=exfat
+              unread way=own-copies
+              unread way=sqlite-copies
               damage way=own-copies songs=3000
               damage way=sqlite-copies songs=3000
               damage way=sqlite-journal songs=3000
@@ -93,8 +98,10 @@ jobs:
             case "$line" in *format=*) ;; *) line="$line format=$FORMAT" ;; esac
             echo "=== $line"
             begin=$SECONDS
+            # `unread` takes away the right to read some files, and root could still read them.
+            case "$line" in unread*) who="env" ;; *) who="sudo" ;; esac
             # shellcheck disable=SC2086
-            sudo TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            $who TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
               target/release/library-torture $line keep="$RUNNER_TEMP/moments" </dev/null 2>&1
             code=$?
             echo "--- $((SECONDS - begin)) s, exit $code"
