@@ -57,6 +57,9 @@ pub fn library(expect: &Expect, now: &Result<Read, Problem>, all: &[Library]) ->
             let Some(at) = which(&read.library, all) else {
                 return (Class::Broken, "a library that was never published".into());
             };
+            if expect.leaving {
+                return (Class::Right, String::new());
+            }
             let (is_last, is_new) = (expect.last == Some(at), expect.new == Some(at));
             match (is_last || is_new, read.older) {
                 (true, false) => (Class::Right, String::new()),

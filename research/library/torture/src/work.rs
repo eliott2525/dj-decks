@@ -150,11 +150,16 @@ impl Series {
             Expect { last: start.library, must: start.must.clone(), may: start.may.clone(), ..Expect::default() };
         for step in &self.steps[first..done] {
             match step {
-                Step::Publish(at) => now.last = Some(*at),
+                Step::Publish(at) => {
+                    if now.leaving {
+                        // Its flushes also make the delete safe. From here on, nothing from before may come back.
+                        now = Expect::default();
+                    }
+                    now.last = Some(*at);
+                }
                 Step::Add(new) => now.must.push(*new),
                 Step::Clear(_, known) => now.let_go(known),
-                // The computer deletes when it wants to. Only taking the stick out in the right way makes sure.
-                Step::Again if now.leaving => now = Expect::default(),
+                // Linux doesn't flush when it unmounts these two. So a delete isn't safe yet.
                 Step::Again => {}
                 Step::Delete => now.leave(),
             }
