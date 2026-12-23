@@ -702,7 +702,8 @@ impl Reference {
         self.doubt_if((seconds - SHORTEST).abs() < 1e-9, "a loop of exactly 10 ms");
         let left = length - self.beat_at(exact).unwrap_or(0.0) * BEATS_MIN;
         self.doubt_if((HAIR..2.0 * SAME).contains(&left.abs()), "a loop of almost 1/32 of a beat");
-        seconds >= SHORTEST && left >= -SAME
+        // A thousandth of a frame is left for rounding.
+        length >= SHORTEST * self.file() - SAME && left >= -SAME
     }
 
     /// Rule 76: the loop that is on gets another size.
@@ -1078,13 +1079,26 @@ impl Reference {
 
     // Jumps.
 
+    /// The place at this frame. A loop that was turned on late at this very frame has sent the deck back already (rules 3
+    /// and 31).
+    fn place_to_jump_from(&mut self) -> f64 {
+        let free = |ride: &Ride| ride.back.is_none() && ride.blend.is_none_or(|blend| blend.until <= self.frame);
+        if let Some(ride) = self.ride.filter(free)
+            && self.frame >= ride.full
+            && let Some((shift, ..)) = self.lap_before(&ride, self.frame + 1)
+        {
+            return self.along(&ride, self.frame) + shift as f64;
+        }
+        self.place_now()
+    }
+
     /// Rules 78 to 80.
     fn jump(&mut self, beats: f64, heard: u64) {
         let size = beats.abs();
         if !(BEATS_MIN..=BEATS_MAX).contains(&size) || self.state == State::Empty {
             return;
         }
-        let place = self.place_now();
+        let place = self.place_to_jump_from();
         let Some((distance, moved)) = self.distance(place, beats) else { return };
         let to = place + distance as f64;
         let fits = moved.is_none_or(|on| on.start >= 0 && !self.too_late(on.start as f64 + on.length));
@@ -1257,8 +1271,8 @@ impl Reference {
         }
         if let Some(start) = start {
             ride.before = Some(Before { shift: ride.deck, number: ride.number, start, until: u64::MAX });
-        } else if !jumps {
-            (ride.back, ride.before) = (None, None);
+        } else if ride.back.take().is_some() || !jumps {
+            ride.before = None;
         }
         (ride.deck, ride.number) = (deck, number);
         ride.sound = deck;
