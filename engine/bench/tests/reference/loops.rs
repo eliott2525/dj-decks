@@ -111,8 +111,14 @@ pub struct Lap {
     pub number: u64,
     /// Rule 29: the offset to go back to, and the loop that was left.
     pub back: Option<(u64, Looping)>,
-    /// The offset of a way back that a new loop cancelled, and when.
-    pub cancelled: Option<(u64, u64)>,
+}
+
+/// A way back that a new loop cancelled at output frame `at`.
+#[derive(Debug, Clone, Copy)]
+pub struct Cancelled {
+    pub path: usize,
+    pub offset: u64,
+    pub at: u64,
 }
 
 /// The start that Loop in marked: the whole frame, and the place with its fraction (rule 28).
@@ -334,7 +340,7 @@ impl Reference {
     }
 
     /// Rule 32: the offset of the lap that gives the position at output frame `n`.
-    pub(super) fn offset_at(&self, path: &Path, n: u64) -> u64 {
+    fn offset_at(&self, path: &Path, n: u64) -> u64 {
         self.blend_at(path, n).map_or(0, |blend| self.offset_in(path, blend, n))
     }
 
@@ -492,11 +498,17 @@ impl Reference {
     }
 
     /// Rule 29: the offset of the lap that the deck went back to after output frame `n`, or that it still has to go back to.
-    /// What was heard at `n` counts as a place on that lap, unless it was an even earlier one.
+    /// Rule 28: also when a new loop cancelled that. What was heard at `n` counts as a place on that lap, unless it was an
+    /// even earlier one.
     pub(super) fn went_back(&self, going: &Going, path: &Path, n: u64) -> Option<u64> {
         let blends = &self.blends[path.first..path.last];
         let later = blends.iter().filter(|blend| blend.start.is_none() && blend.at > n).map(|blend| blend.new);
-        later.chain(going.lap.back.map(|back| back.0)).min().filter(|offset| *offset < self.offset_at(path, n))
+        let cancelled = self.cancelled.iter().filter(|c| Some(c.path) == going.path && c.at > n).map(|c| c.offset);
+        later
+            .chain(going.lap.back.map(|back| back.0))
+            .chain(cancelled)
+            .min()
+            .filter(|offset| *offset < self.offset_at(path, n))
     }
 
     /// Counts what the owner paused.
@@ -689,8 +701,10 @@ impl Reference {
         if let Some(going) = &mut self.going {
             // Rule 30: lap 0 is what plays now. An Exit that still had to go back is forgotten.
             let base = going.lap.offset;
-            let cancelled = going.lap.back.map(|back| (back.0, now)).or(going.lap.cancelled);
-            going.lap = Lap { offset: base, base, number: 0, back: None, cancelled };
+            if let (Some(path), Some((offset, _))) = (going.path, going.lap.back) {
+                self.cancelled.push(Cancelled { path, offset, at: now });
+            }
+            going.lap = Lap { offset: base, base, number: 0, back: None };
             let straight = going.path.map(|index| self.straight(&self.paths[index], now));
             if straight.is_some_and(|place| place - base as f64 >= mark.start as f64 + length) {
                 self.note(Event::LateOut);
@@ -721,7 +735,12 @@ impl Reference {
         let jumping = self.blend_at(&path, now).is_some_and(|b| b.until > now && b.start.is_some() && b.old < b.new);
         if going.lap.number > 0 || (jumping && heard >= on.on_at) {
             // What was heard before the loop was on was lap 0.
-            let heard_lap = if heard < on.on_at { going.lap.base } else { self.offset_at(&path, heard) };
+            let heard_lap = match heard {
+                _ if heard < on.on_at => going.lap.base,
+                // Rules 10, 11 and 32: during a start it is the starting point, also when a lap begins in those 2 ms.
+                _ if heard < path.full => 0,
+                _ => self.offset_at(&path, heard),
+            };
             let back = if self.has(Planted::ExitStays) {
                 false
             } else {

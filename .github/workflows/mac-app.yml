@@ -51,7 +51,7 @@ jobs:
           test "$(lipo -archs dist/dj-decks)" = arm64
           codesign --force -s - dist/dj-decks
           codesign --verify --verbose dist/dj-decks
-      # The model that knows the first beat of the bar. It is too big for git. A changed file stops the build.
+      # The model that knows the first beat of the bar. It is not in git. A changed file stops the build.
       - name: Get the model
         run: |
           curl -sSfL --retry 3 -o dist/beat_this.onnx https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx

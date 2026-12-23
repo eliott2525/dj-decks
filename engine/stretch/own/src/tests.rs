@@ -442,7 +442,7 @@ fn gradual_rise_before_a_click_does_not_move_it() {
         })
         .collect();
     x[at] = [3.; 2];
-    let start = onset(&x, h, false, 0).unwrap();
+    let start = onset(&[], &x, h / 16, false, 0).unwrap();
     assert!((start..start + h / 16).contains(&at));
 }
 
@@ -669,10 +669,10 @@ fn bass_error(rate: usize, seed: u32, percent: f64) -> (f64, f64) {
     (hz, 1200. * (1. + turned / seconds / hz).log2())
 }
 
-fn basses_keep_their_pitch(rates: [usize; 2], lowest: f64, seeds: u32) {
+fn basses_keep_their_pitch(rates: [usize; 2], lowest: f64, seeds: std::ops::Range<u32>) {
     let mut bad = vec![];
     for rate in rates {
-        for seed in 0..seeds {
+        for seed in seeds.clone() {
             for percent in [-6., 4.] {
                 let (hz, cents) = bass_error(rate, seed, percent);
                 if hz >= lowest && cents.abs() > 5. {
@@ -688,17 +688,18 @@ fn basses_keep_their_pitch(rates: [usize; 2], lowest: f64, seeds: u32) {
 // and then the bass is out of tune by the whole tempo.
 #[test]
 fn a_bass_of_any_shape_keeps_its_pitch_under_a_wide_chord() {
-    basses_keep_their_pitch([44_100, 48_000], 30., 12);
+    basses_keep_their_pitch([44_100, 48_000], 30., 0..12);
 }
 
-// The first kick repair failed here at 45 Hz.
+// The search for attacks looked back only 16 ms on these cards, and
+// took each wave of the basses at 37 and 53 Hz for a drum.
 #[test]
 fn a_bass_keeps_its_pitch_on_a_fast_card() {
-    basses_keep_their_pitch([96_000, 192_000], 40., 12);
+    basses_keep_their_pitch([96_000, 192_000], 37., 43..55);
 }
 
 #[test]
-#[ignore = "known weakness: on a fast card some basses below 55 Hz are out of tune, a few by the whole tempo"]
+#[ignore = "known weakness: the window of 43 ms can't separate the overtones of a bass below 37 Hz, up to 15 cents"]
 fn the_lowest_basses_keep_their_pitch_on_a_fast_card() {
-    basses_keep_their_pitch([96_000, 192_000], 30., 60);
+    basses_keep_their_pitch([96_000, 192_000], 30., 0..60);
 }

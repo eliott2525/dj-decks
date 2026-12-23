@@ -33,6 +33,8 @@ pub fn make(rate: u32) -> Box<dyn Stretch> {
 
 struct Grains {
     hop: usize,
+    // How many samples `onset` takes together: 0.7 ms on every card.
+    block: usize,
     fade: Vec<f32>,
     input: Vec<Frame>,
     tail: Vec<Frame>,
@@ -62,6 +64,7 @@ impl Grains {
         let fade = (0..hop).map(|i| (0.5 - 0.5 * (TAU * 0.5 * i as f64 / (hop - 1) as f64).cos()) as f32).collect();
         Self {
             hop,
+            block: hop / 16,
             fade,
             input: vec![SILENCE; n],
             tail: vec![SILENCE; hop],
@@ -109,7 +112,7 @@ impl Stretch for Grains {
             self.begin();
             return;
         }
-        self.analyse(material, moved);
+        self.analyse(&[], material, moved);
         self.shift();
         self.render(out);
     }
@@ -117,7 +120,9 @@ impl Stretch for Grains {
 
 impl Grains {
     // At high card rates these three stages run in separate calls.
-    fn analyse(&mut self, material: &[Frame], moved: usize) {
+    // `earlier` is the sound just before the material. Only the search
+    // for attacks hears it.
+    fn analyse(&mut self, earlier: &[Frame], material: &[Frame], moved: usize) {
         let h = self.hop;
         let r = self.reach();
         let moved = if self.age == 0 { h } else { moved.min(2 * h) };
@@ -129,7 +134,7 @@ impl Grains {
         let x = &self.input;
         let mut end = h;
         self.skip = self.skip.saturating_sub(moved);
-        let attack = onset(x, h, self.age == 1, self.skip);
+        let attack = onset(earlier, x, self.block, self.age == 1, self.skip);
         let mut direct = self.straight;
         let mut offset = 0;
         // The deck moves by `moved`, while a direct copy advances by
@@ -157,7 +162,7 @@ impl Grains {
                 end = (h as isize + distance - offset.max(self.offset + delta) - (h / 16) as isize)
                     .clamp((h / 4) as isize, h as isize) as usize;
                 self.hold = 2;
-                self.skip = at + h;
+                self.skip = at + 16 * self.block;
                 // A kick can cover the bass for about a tenth of a
                 // second, longer than the part we play directly.
                 self.after = 10;
@@ -211,13 +216,16 @@ fn power([l, r]: Frame) -> f32 {
 // A bass wave can rise as fast as a kick. It has already done so
 // once in the last 30 ms. Look for an increase in the largest rise,
 // also in the differences between samples for a click over a bass.
-fn onset(x: &[Frame], h: usize, starting: bool, skip: usize) -> Option<usize> {
-    let n = h / 16;
+fn onset(earlier: &[Frame], x: &[Frame], n: usize, starting: bool, skip: usize) -> Option<usize> {
+    let before = earlier.len();
+    let skip = if skip > 0 { before + skip } else { 0 };
+    // At a cue the first audible hop can start early.
+    let first = (before + if starting { x.len() * 11 / 32 } else { x.len() * 3 / 8 }) / n;
     let mut peak = [1e-21_f32; 3];
     let mut recent = [[0.; 3]; 16];
-    let mut prev = x[0];
+    let mut prev = *earlier.first().unwrap_or(&x[0]);
     let mut last_delta = [0.; 2];
-    for (i, block) in x.chunks_exact(n).enumerate() {
+    for (i, block) in earlier.chunks_exact(n).chain(x.chunks_exact(n)).enumerate() {
         let mut now = [0.; 3];
         for &s in block {
             let delta = [s[0] - prev[0], s[1] - prev[1]];
@@ -229,14 +237,13 @@ fn onset(x: &[Frame], h: usize, starting: bool, skip: usize) -> Option<usize> {
         }
         // Several notes can line up to give a steep slope. Require
         // a larger jump in power for these slow changes than for a
-        // sharp edge. At a cue the first audible hop can start early.
-        let first = if starting { 44 } else { 48 };
+        // sharp edge.
         if i >= first.max(skip.div_ceil(n))
             && (now[0] > 6. * peak[0]
                 || now[1] > 6. * peak[1].max(0.0004 * peak[0])
                 || now[2] > 4. * peak[2].max(0.00001 * peak[0]))
         {
-            return Some(i * n);
+            return Some(i * n - before);
         }
         // In a roll the previous hit can still own the largest peak
         // of the window. Compare two milliseconds of highs with the
@@ -262,7 +269,7 @@ fn onset(x: &[Frame], h: usize, starting: bool, skip: usize) -> Option<usize> {
                 || (high > 0.53 * floor.max(0.00015 * peak[0]) && (click || now[2] > 0.8 * now[1]))
             {
                 let edge = (1..=2).rev().find(|&j| recent[(i - j) % 16][2] > 0.14 * floor).unwrap_or(0);
-                return Some((i - edge) * n);
+                return Some((i - edge) * n - before);
             }
         }
         // The first difference at the edge of the material is unknown.

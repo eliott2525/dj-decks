@@ -61,6 +61,24 @@ impl Path {
         self.let_go.pop_if(|hand| hand.speed == 0.0).is_none()
     }
 
+    /// Rule 59: how fast the averaged path is `gap` after a hand that lets go now, at `at`, and how long that speed takes to
+    /// end. In seconds of music for each output frame, and in output frames.
+    pub fn speed_let_go(&self, at: u64) -> (f64, f64) {
+        let at = at as f64;
+        let begin = at - self.smooth;
+        let average = if self.smooth == 0.0 {
+            // The speed just before, and not the one after the corner.
+            self.pieces(at - self.gap, at).last().map_or(0.0, |(from, to)| (self.at(to) - self.at(from)) / (to - from))
+        } else {
+            self.average_from(begin, at)
+        };
+        let earlier: f64 =
+            self.let_go.iter().filter(|hand| hand.at < at).map(|hand| self.adds(hand, at - hand.at)).sum();
+        // This hand let go while it moved, or the glide of an earlier one still goes on.
+        let glides = self.let_go.iter().any(|hand| at < hand.at + self.rest);
+        (average + earlier, if glides { self.rest } else { self.smooth })
+    }
+
     /// A mistake: only the way from the last report to the release counts.
     pub fn let_go_after_last_report(&mut self, at: u64, total: f64) {
         self.report(at, total);
@@ -96,16 +114,17 @@ impl Path {
 
     /// The speed that belongs to [`Path::further`].
     fn faster(&self, n: u64) -> f64 {
-        let one = |hand: &LetGo| {
-            let since = n as f64 - hand.at - self.gap;
-            let left = |over: f64| match since {
-                _ if since < 0.0 => 1.0,
-                _ if since >= over => 0.0,
-                _ => 1.0 - soft(since / over),
-            };
-            hand.speed * (left(self.rest) - left(self.smooth))
+        self.let_go.iter().map(|hand| self.adds(hand, n as f64 - hand.at - self.gap)).sum()
+    }
+
+    /// How much faster the track is because of this one, `since` output frames after its speed began to go.
+    fn adds(&self, hand: &LetGo, since: f64) -> f64 {
+        let left = |over: f64| match since {
+            _ if since < 0.0 => 1.0,
+            _ if since >= over => 0.0,
+            _ => 1.0 - soft(since / over),
         };
-        self.let_go.iter().map(one).sum()
+        hand.speed * (left(self.rest) - left(self.smooth))
     }
 
     /// Another sound card, with `ratio` times as many output frames in a second. The times are counted from `now`.
@@ -234,7 +253,10 @@ impl Path {
         if self.smooth == 0.0 {
             return self.at(end + 1.0) - self.at(end);
         }
-        let begin = end - self.smooth;
+        self.average_from(end - self.smooth, end)
+    }
+
+    fn average_from(&self, begin: f64, end: f64) -> f64 {
         self.pieces(begin, end)
             .map(|(from, to)| {
                 let share = soft((to - begin) / self.smooth) - soft((from - begin) / self.smooth);

@@ -1,14 +1,14 @@
 use crate::falls::{Curve, Fall, FallCtx, Falls, Loudness};
-use crate::history::{ExitShift, HistoryRing};
+use crate::history::{ExitShift, HeardFrame, HistoryRing};
 use crate::key_lock::{GrainSession, StretchPool, StretchSlot, first_mat_for_straight};
 use crate::loops::{
     ActiveBlend, BLEND_CHUNK, Fade, Mark, PendingExit, SAME, beats_inclusive, blend_frames, jump_blend_len,
     lap_at_place, max_blend_frames, min_loop_frames, short_blend_frames, whole_beat_length, wrap_paused_pos,
 };
-use crate::path::{Bends, Path};
+use crate::path::Path;
 use crate::place::{Line, Playhead, fall_before_underrun_speed, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
-use crate::scratch::{HandMode, new_own};
+use crate::scratch::{HandMode, OwnSpeed};
 use crate::sinc::{SincScratch, SincTable};
 use crate::voice::{BlendWeight, Reader, SOUNDS, Source, Voice};
 use crate::{
@@ -142,9 +142,9 @@ pub struct Engine {
     pub(crate) stretch_pool: Option<StretchPool>,
     pub(crate) path: Path,
     pub(crate) hand_mode: Option<HandMode>,
-    /// Touches and releases whose 10 ms aren't over yet: steps of the deck's own speed (rule 59). They count only in
+    /// Touches and releases that aren't over yet: changes of the deck's own speed (rule 59). They count only in
     /// `hand_mode`.
-    pub(crate) own: Bends,
+    pub(crate) own: OwnSpeed,
 }
 
 impl Engine {
@@ -218,7 +218,7 @@ impl Engine {
             stretch_pool,
             path: Path::new(rate),
             hand_mode: None,
-            own: new_own(touch_frames),
+            own: OwnSpeed::new(touch_frames),
         }
     }
 
@@ -617,7 +617,12 @@ impl Engine {
                             // crossing, never earlier than `head.voice_since`. An Exit that waits doesn't count here: the
                             // lap that plays is the one that ends.
                             let len_f = len as f64;
-                            if self.frame == 0 || self.history.recorded(self.frame - 1).pos < len_f {
+                            let last = self.history.recorded(self.frame.saturating_sub(1));
+                            // An earlier lap of the same loop can have passed the end too, before anybody knew it.
+                            let not_yet = |heard: HeardFrame| {
+                                heard.pos < len_f || (heard.loop_id == last.loop_id && heard.lap != last.lap)
+                            };
+                            if self.frame == 0 || not_yet(last) {
                                 self.frame
                             } else {
                                 let min_f = self
@@ -635,7 +640,7 @@ impl Engine {
                                         break;
                                     }
                                     let mid = lo + (hi - lo) / 2;
-                                    if self.history.recorded(mid).pos < len_f {
+                                    if not_yet(self.history.recorded(mid)) {
                                         lo = mid + 1;
                                     } else {
                                         hi = mid;
@@ -1202,7 +1207,8 @@ impl Engine {
             && self.current_position() >= l as f64
         {
             let was_heard = !matches!(self.playback, Playback::StartWaiting { .. });
-            self.finish_at_end(l, was_heard, Some(now));
+            // Without a way back, the position can have passed the end before this press (rule 13).
+            self.finish_at_end(l, was_heard, jumped.then_some(now));
         }
     }
 
