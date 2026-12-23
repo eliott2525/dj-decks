@@ -1,42 +1,74 @@
 # Power cuts, a pulled stick, and damaged files
 
-**`own-copies` and the corrections survive a power cut at every moment that we tried, on FAT32 and exFAT. But the stick has to be repaired before the next write.** Without a repair, a later `publish` or `add` can say `Ok` and still be lost, or take an older library with it.
+**Safe: `own-copies` and the corrections. After a power cut at any of 7,886 moments, on FAT32 and exFAT, everything promised was still there and could be read at once.** It stays safe when the stick is repaired before the next write (rule 27a).
 
-What is still possible to lose with `own-copies`:
+What the player and the Mac must do:
 
-1. **Writing on a stick that wasn't taken out properly, without a repair.** This happened after a cut (139 of 7,888 moments), and after pulling out an exFAT stick (29 of 450 times). With a repair first, nothing was lost.
-2. **The stick can't be read for a moment while `publish` or `add` runs.** The code takes a file that it can't read for a damaged one, and writes over the good copy. When all files are hit, it says `Ok` and the old library comes back later.
-3. **A stick that says "saved" too early** loses the newest version, and with many ignored flushes everything.
-4. **Two files damaged at once** can hide that something is missing.
+- **Before the first write on a stick that wasn't taken out properly: unmount it and repair it.** The player uses `fsck.fat -a` or `fsck.exfat -y`. If the repair fails, it may read and play, but not write.
+- **On the Mac, repair FAT32 too, with `fsck_msdos -y`.** macOS 15 repaired our three exFAT disks by itself, but not the three FAT32 ones.
+- **After an error from `publish`, `add` or `clear`:** tell the owner, and write nothing more until the stick was repaired.
 
-`own-copies` never gave a library that was never published, and it never crashed or hung. How sure we are: very sure of 1 and 2, because both can be repeated. Nobody has tried a real stick.
+What can still be lost:
+
+1. **Without that repair:** something was lost after 129 of the 7,886 cuts, and 19 of 450 times after an exFAT stick was pulled out. With the repair, never.
+2. **On a stick that says "saved" too early:** the newest version, and everything when it forgets a lot.
+3. **When two files are damaged at once:** the newest version, sometimes without a word.
+
+Read errors lose nothing any more (rule 27b). `own-copies` never gave a library that was never published, and never crashed or hung. Nobody has tried a real stick.
+
+**Two checks are red, neither about `own-copies`:** a [repair that failed](#when-the-repair-isnt-enough) with `sqlite-journal` on exFAT, and a [careful rename](#a-rename) on FAT32.
 
 ## Power cuts
 
 The test writes down each single write and each flush of 26 steps: libraries that grow and shrink, corrections of three players, and `clear`. Then it builds the disk again as it was at one moment. It takes the writes in order, tears one at 512 bytes, or leaves out random ones that no flush had made safe. Each disk is read closed, repaired and read again, then used again.
 
-"Lost" also counts a correction that was never promised, but could be read after the cut and was gone later. 300 songs, unless it says more.
+300 songs, unless it says more. The third column of numbers breaks rule 27a, so it is counted, but it isn't a failure.
 
-| Way, disk | Moments | Lost after the cut | Lost after going on | The same, repaired first | Can't be written, even repaired |
+| Way, disk | Moments | Lost after the cut | Lost after going on without a repair | Lost when repaired first | Can't be written, even repaired |
 |---|---|---|---|---|---|
 | `own-copies`, FAT32 | 3,500 | 0 | 71 | 0 | 44 |
-| `own-copies`, exFAT | 3,500 | 0 | 60 | 0 | 30 |
-| The same, 50,000 songs, FAT32 | 531 | 0 | 5 | 0 | 1 |
-| The same, 50,000 songs, exFAT | 357 | 0 | 3 | 0 | 0 |
+| `own-copies`, exFAT | 3,500 | 0 | 52 | 0 | 30 |
+| The same, 50,000 songs, both disks | 886 | 0 | 6 | 0 | 1 |
 | `sqlite-copies`, FAT32 | 1,000 | 0 | 27 | 0 | 4 |
-| `sqlite-copies`, exFAT | 1,000 | 0 | 11 | 0 | 6 |
-| `sqlite-journal`, FAT32 | 1,000 | 28 | 35 | 0 | 5 |
-| `sqlite-journal`, exFAT | 1,000 | 5 | 9 | 0 | 3 |
-| `sqlite-wal`, FAT32 | 500 | 11 | 11 | 0 | 1 |
-| `sqlite-wal`, exFAT | 500 | 2 | 2 | 0 | 2 |
+| `sqlite-copies`, exFAT | 1,000 | 0 | 7 | 0 | 6 |
+| `sqlite-journal`, FAT32 | 1,000 | 28 | 31 | 0 | 5 |
+| `sqlite-journal`, exFAT | 1,000 | 5 | 6 | 1, and 8 failed repairs | 3 |
+| `sqlite-wal`, both disks | 1,000 | 13 | 13 | 0 | 3 |
 
 - **Why going on is dangerous:** the folder can reach the disk before the table that says which parts are free. The table then still calls a part free that a file already uses. The next file that is made or grows gets the same part, and one of them is spoiled. Linux uses such a disk without a word. The repair program finds it.
-- **What could help:** repair the stick before the first write when it wasn't taken out properly. Or give all files their full size at the very start, so that they never grow. We haven't tried the second.
-- **When it can't be written even after a repair:** on FAT32, the cut came while the folder `DECKS` was being made. Someone has to delete that folder. On exFAT, the entry of a new file is torn, and `fsck.exfat` calls the disk clean. Nothing that was promised is lost.
-- **A second cut:** 3,753 more moments with `own-copies`. Nothing was lost after the cut. Going on without a repair lost something 10 times. With a repair between the cuts it was 3 times, always a correction that was never promised.
+- **A second cut:** 3,753 more moments with `own-copies`. Nothing was lost after the cut, and nothing when the stick was repaired after each one. Without any repair it was 6 times.
 - **The two databases** often can't be read from a closed stick after a cut: `sqlite-journal` in about 180 of 1,000 moments. They first have to write (rule 29).
-- **The word `older`:** the last library never got it by mistake after `publish` had said `Ok`. While the next `publish` was cut, `read` gave the last library with `older = true` in 76 of 2,000 moments on FAT32 and 87 on exFAT. It warns of a library that was never finished. Commit `41f07e8` didn't change these numbers.
-- **The test sees faults.** We built four bad ways, with 600 moments each. Lost after the cut on FAT32 and exFAT: one file written over in place 120 and 90, no flush 556 and 467, one flush instead of two 314 and 22, a rename 520 and 0. On exFAT the rename only failed after going on, 15 times.
+- **The word `older`:** the last library never got it by mistake after `publish` had said `Ok`. While the next `publish` was cut, `read` gave the last library with `older = true` in 76 of 2,000 moments on FAT32 and 87 on exFAT. It warns of a library that was never finished (rule 28).
+- **The test sees faults.** We built four bad ways, with 600 moments each. The library was lost this often on FAT32 and exFAT, in the checks that count: one file written over in place 116 and 90, no flush 542 and 431, one flush instead of two 314 and 11, a rename without a last flush 454 and 0.
+
+### A rename
+
+Many programs write a new file, flush it, and rename it over the old one. 600 moments for each number:
+
+| What is flushed after the rename | FAT32, lost after the cut | FAT32, lost after the repair | exFAT, lost after the cut or the repair | exFAT, lost after going on without a repair |
+|---|---|---|---|---|
+| Only the folder (`bad-rename`) | 520 | 520 | 0 | 15 |
+| The file again, then the folder (`rename-and-flush`) | 9 | 15 | 0 | 16 |
+
+- **Nearly all of the 520 come from a missing flush, not from the rename.** On FAT32, Linux only notes the new entry of the file in memory, and a flush of the folder doesn't write it. So the library was gone even after `Ok`.
+- **The 15 come from the rename.** It frees the place of the old file and changes the folder, in separate writes. In the three disks that we looked at, the writes had arrived out of order: the old name was still there, but its place was already free. The repair then emptied or shortened that file.
+- **On exFAT, the careful rename lost nothing after a cut.** There, our only reason against it is that exFAT doesn't promise it.
+
+### When the repair isn't enough
+
+We looked closely at a few disks of each kind:
+
+- **FAT32, 45 moments of `own-copies`:** the first `publish` was cut while it made the folder `DECKS`. The folder can't be read, and someone has to delete it. Nothing that was promised is lost.
+- **exFAT, 30 moments of `own-copies`:** the entry of a new file crosses two sectors of 512 bytes, and only one was written. `fsck.exfat` 1.2.2 calls the disk clean, but no file can be made. All promised files are good. macOS repaired the one that we tried there.
+- **exFAT, 8 moments of `sqlite-journal`:** also a torn entry. Here `fsck.exfat -y` says "corrupted", repairs nothing and ends with 4. The test counts that as a failure without looking further. On the three disks that we tried again, the library and the corrections could still be read and written. **We leave the job red: rule 27a needs a repair that works.** It didn't happen in the 7,886 moments of `own-copies`.
+
+### On a Mac
+
+We took six of the disks where Linux had lost something or couldn't write, three of each kind, and attached them as images with `hdiutil`. One try, on macOS 15.8.3 on GitHub:
+
+- **exFAT:** macOS repaired the disk while it mounted it. Then nothing was lost, and the disk was clean.
+- **FAT32:** macOS mounted the disk for writing, without a word and without a repair. Nothing was lost, but one file had a length and no place on the disk, also after the next writes. Only its second copy saved it.
+- **Repaired first with `fsck_msdos -y` or `fsck_exfat -y`:** all six were clean, and nothing was lost.
 
 ## A stick that lies
 
@@ -58,23 +90,23 @@ The disk gives errors for 100 ms or is gone, while one thread searches and anoth
 
 - **Always good:** no crash and nothing that hangs. The search in memory went on. The message is "The stick can't be written: Input/output error".
 - **FAT32:** nothing lost in 600 rounds. About 4 of 10 times it could only be written after a repair, when nothing was written after the first error.
-- **exFAT, not repaired:** the promised library was gone in 12 of 150 rounds, and in 17 of 300 when the program stopped at the first error. The cause is the one from above: in 300 of these 450 rounds the file system itself was damaged when the stick came back.
+- **exFAT, not repaired:** the promised library was gone in 4 of 150 rounds, and in 15 of 300 when the program stopped at the first error. In 275 of these 450 rounds the file system itself was damaged when the stick came back. An earlier run gave 29 instead of 19.
 - **exFAT, repaired each time before writing:** nothing lost in 450 rounds.
-- **Files that can't be read for a moment:** we took the right to read away during one `publish` or `add`. `publish` said `Ok` and the older library came back in 2 of 15 combinations of files. `add` lost corrections in 1 of 7. In a third case only the newest copy can't be read: it is written over, and a power cut then would lose it.
 
 ## Damaged files
 
 3,000 songs, 8 kinds of damage, 300 tries for each file: single bits, 8 bytes, cut, longer, zeros over 4 KB and 128 KB, missing, and a file of another age.
 
 - **`own-copies` and `sqlite-copies`, one file:** always the right library or the older one with a warning. No correction was lost.
-- **Two files at once:** without a word, the older library came when the newest copy and `LIBRARY.NR` were both missing, or both of another age. Corrections were lost without a word when both new files of a player were missing, cut, or of another age. Since `41f07e8`, the other kinds give a warning.
+- **Two files at once:** without a word, the older library came when the newest copy and `LIBRARY.NR` were both missing, or both of another age. Corrections were lost without a word when both new files of a player were missing, cut, or of another age. The other kinds give a warning.
+- **Files that can't be read for a moment (rule 27b):** we took away the right to read them, in all 29 combinations for `publish`, `add` and `clear`. Each gave an error, wrote nothing, and later all was right. The price: a file that can never be read again stops all writing, until someone deletes it.
 - **`sqlite-journal` and `sqlite-wal`, one file:** changed bytes and cuts were noticed or did no harm. The library is then lost. A missing file gave "there is nothing". An old file was taken for the right one 300 of 300 times.
 
 ## What a real stick can do that this can't
 
 - It moves old data around to tidy its memory. A cut at that moment can damage files that nobody was writing, or several at once.
 - It can lose larger pieces than 512 bytes, or come back closed for writing, or not at all.
-- macOS writes FAT32 and exFAT in its own order. We only tried Linux 7.0 with its own drivers.
+- macOS writes FAT32 and exFAT in its own order. All cuts were made while Linux 7.0 was writing.
 
 To try on a real one, with an empty stick, for FAT32 and exFAT, at least 50 times each:
 
@@ -85,19 +117,21 @@ To try on a real one, with an empty stick, for FAT32 and exFAT, at least 50 time
 
 ## Do it again
 
-Everything runs on GitHub, on disks of 300 MB in memory: [`library-torture.yml`](../../../.github/workflows/library-torture.yml), by hand or on a branch `library-check/torture/...`. Six jobs, at most 16 minutes. These numbers are from commit `5e8facd`, 2026-12-23. **The jobs are red, and must be until losses 1 and 2 are solved.**
+Everything runs on GitHub, on disks of 300 MB in memory: [`library-torture.yml`](../../../.github/workflows/library-torture.yml), by hand or on a branch `library-check/torture/...`. Six jobs, at most 14 minutes. The numbers are from commit `24cdafd`, 2026-12-23, where only `Databases, exFAT` was red. The two renames ran again in two jobs with commit `6fb0d13`, which adds the careful one. Since then `Databases, FAT32` must be red too. SQLite doesn't write the same each time, so its numbers change a little.
 
 These lines stand in the list of a job. The programs refuse to make disks anywhere else.
 
 ```sh
 cuts way=own-copies format=fat32 moments=2000        # Loss 1: moments 14 and 39 (seed=1). It prints the last writes before each.
 cuts way=own-copies format=exfat moments=2000        # Loss 1: moments 69 and 363.
-pulled way=own-copies format=exfat rounds=150        # Loss 1 after pulling out. Add repair=yes, and it is gone.
+cuts way=sqlite-journal format=exfat moments=1000    # The repair that fails: moments 214, 468 and 476.
+cuts way=rename-and-flush format=fat32 moments=600   # The careful rename: moments 269, 367 and 531.
+pulled way=own-copies format=exfat rounds=150        # Loss 1 after pulling out. With repair=yes it is gone, and a loss is a failure.
 ```
 
 These two need no disk, and work anywhere (the first one not as root):
 
 ```sh
-cargo run --release -p library-torture -- unread way=own-copies               # Loss 2.
-cargo run --release -p library-torture -- damage way=own-copies songs=3000    # Loss 4.
+cargo run --release -p library-torture -- unread way=own-copies               # Rule 27b.
+cargo run --release -p library-torture -- damage way=own-copies songs=3000    # Loss 3.
 ```
