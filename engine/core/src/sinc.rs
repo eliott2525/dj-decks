@@ -842,10 +842,32 @@ impl SincTable {
             self.read_span(track, line.start_pos, behind, k0, start_frames, card_rate, out, scratch);
             return;
         }
+        // During a nudge each frame comes alone, and to clear room for a whole block costs more than its one point.
+        let none = ReadPoint { pos: 0.0, step: 0.0 };
+        if let [_] = out {
+            self.read_moved(track, line, behind, frame0, start_frames, card_rate, out, &mut [none], scratch);
+        } else {
+            self.read_moved(track, line, behind, frame0, start_frames, card_rate, out, &mut [none; SUB_BLOCK], scratch);
+        }
+    }
 
+    /// `read_line` for a line that isn't at normal speed from a whole frame on. `points` is room for as many points as are
+    /// read together.
+    #[allow(clippy::too_many_arguments)]
+    fn read_moved(
+        &self,
+        track: &Track,
+        line: &Line,
+        behind: i64,
+        frame0: u64,
+        start_frames: u64,
+        card_rate: u32,
+        out: &mut [Frame],
+        points: &mut [ReadPoint],
+        scratch: &mut SincScratch,
+    ) {
         let file_rate = track.rate();
         let rate_ratio = f64::from(file_rate) / f64::from(card_rate.max(1));
-        let mut points = [ReadPoint { pos: 0.0, step: 0.0 }; SUB_BLOCK];
         let mut done = 0usize;
         // Fast path when no speed ramp is active across this span: anchor at `ramp_end` or `anchor_frame`
         // (never at the block boundary `f0`), so every frame's `pos` is bit-for-bit independent of block size
@@ -857,7 +879,7 @@ impl SincTable {
         let ratio_dd = crate::place::ExactPos::ratio(file_rate, card_rate);
         let behind_dd = crate::place::ExactPos::from_f64(behind as f64);
         // Bounded by `out.len()` because `chunk >= 1`.
-        while done < out.len() {
+        while done < out.len() && !points.is_empty() {
             let f0 = frame0.saturating_add(done as u64);
             // Each piece of the line has its own formula, so a chunk never crosses from one into the next. If it did, the
             // last digit would depend on the blocks.
@@ -869,7 +891,7 @@ impl SincTable {
                 u64::MAX
             };
             let until_piece_end = usize::try_from(piece_end - f0).unwrap_or(usize::MAX).max(1);
-            let chunk = (out.len() - done).min(SUB_BLOCK).min(until_piece_end);
+            let chunk = (out.len() - done).min(points.len()).min(until_piece_end);
             if let (Some(pts), Some(dst)) = (points.get_mut(..chunk), out.get_mut(done..done + chunk)) {
                 if f0 >= ramp_end {
                     let speed = line.target_speed();
