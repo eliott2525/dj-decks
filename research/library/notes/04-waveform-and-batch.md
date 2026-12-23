@@ -77,7 +77,7 @@ One run of about a minute, on a shared home server (Intel Core i5-10505, load 2.
 
 What the tests show, each on real files:
 
-- **Stopped without warning:** 1,379 kills at random moments, in 475 batches of 72 answers. 1,140 of them came after new answers had been saved. The next run made only what was missing. A batch made 7 answers twice in the middle case, and at most 38
+- **Stopped without warning:** 1,379 kills at random moments, in 475 batches of 72 answers. 1,140 of them came after new answers had been saved. The next run made only what was missing. A batch made 7 answers twice in the middle case, and at most 38.
 - **A better analyser:** it makes its own answers again and no others. A corrected grid, a corrected key, "no steady beat" and a correction that was taken back all stayed the same, to the last bit. The same holds after a new name, another folder, new tags, a file that was gone, and two copies.
 - **Broken files:** an empty one, one that is cut, a text called `.mp3`, and an analyser that panics. Each is written down with its reason, and the others go on.
 - **Stop:** an analyser can't be interrupted. When one needs 2 seconds, stopping takes those 2 seconds.
