@@ -748,52 +748,6 @@ pub fn silence_probe_capacity(secs: f64, rate: u32, block_frames: Option<u32>) -
     slots.saturating_add(4096).clamp(4096, 16_777_216)
 }
 
-/// Keeps newly saved beats apart from the beats currently inside the engine until the deck stands still and loads them.
-#[derive(Debug, Default)]
-pub struct PendingBeats {
-    waiting_pause: Option<Arc<Beats>>,
-    waiting_load: Option<(u64, Arc<Beats>)>,
-}
-
-impl PendingBeats {
-    pub fn clear(&mut self) {
-        self.waiting_pause = None;
-        self.waiting_load = None;
-    }
-
-    pub fn queue_for_pause(&mut self, beats: Arc<Beats>) {
-        self.waiting_pause = Some(beats);
-    }
-
-    pub fn mark_sent(&mut self, target_track: u64, beats: Arc<Beats>) {
-        self.waiting_pause = None;
-        self.waiting_load = Some((target_track, beats));
-    }
-
-    /// Takes beats waiting for pause once the deck stands still.
-    pub fn take_ready_for_pause(&mut self, state: State) -> Option<Arc<Beats>> {
-        if state == State::Paused { self.waiting_pause.take() } else { None }
-    }
-
-    /// Takes beats already sent via `Press::Load` once the engine reports that track (or when audio is stopped).
-    pub fn take_loaded(&mut self, report_track: u64, audio_running: bool) -> Option<Arc<Beats>> {
-        let ready = self.waiting_load.as_ref().is_some_and(|(target, _)| !audio_running || report_track >= *target);
-        if ready { self.waiting_load.take().map(|(_, beats)| beats) } else { None }
-    }
-
-    /// The newest beats that the deck doesn't use yet.
-    pub fn newest(&self) -> Option<&Beats> {
-        self.waiting_pause.as_ref().or(self.waiting_load.as_ref().map(|(_, beats)| beats)).map(Arc::as_ref)
-    }
-
-    /// Takes the newest saved beats when audio rebinds paused at 00:00.000.
-    pub fn take_latest(&mut self) -> Option<Arc<Beats>> {
-        let paused = self.waiting_pause.take();
-        let sent = self.waiting_load.take().map(|(_, b)| b);
-        paused.or(sent)
-    }
-}
-
 /// On-screen transport buttons that act immediately on mouse press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseTarget {

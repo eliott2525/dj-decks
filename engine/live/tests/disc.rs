@@ -362,8 +362,14 @@ fn the_tempo_changes_the_speed_that_the_disc_goes_to() {
 #[test]
 fn presses_that_change_nothing_under_a_hand_change_nothing_here() {
     let end = LETS_GO + 72_000;
-    let presses =
-        [|| Press::Quantize(true), || Press::KeyLock(true), || Press::LoopIn, || Press::LoopOut, || Press::LoopExit];
+    let presses = [
+        || Press::Beats(Arc::default()),
+        || Press::Quantize(true),
+        || Press::KeyLock(true),
+        || Press::LoopIn,
+        || Press::LoopOut,
+        || Press::LoopExit,
+    ];
     for press in presses {
         let name = format!("{:?}", press());
         let rig =
