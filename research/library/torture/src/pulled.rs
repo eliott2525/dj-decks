@@ -125,6 +125,15 @@ fn search(memory: &Memory, right: &library_store::Hits, ask: &Ask, stop: &Atomic
     longest
 }
 
+/// Says that something is over when it goes away.
+struct End<'a>(&'a AtomicBool);
+
+impl Drop for End<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, SeqCst);
+    }
+}
+
 pub fn pulled(options: &Options) -> bool {
     let (way, format, seed) = (ways::way(options.way()), options.format(), options.number("seed", 1) as u64);
     let lab = Lab::new();
@@ -162,6 +171,8 @@ pub fn pulled(options: &Options) -> bool {
                 }
             }
         });
+        // Also when something here panics: the watcher must end, or nobody would see why.
+        let _end = End(&over);
         for round in 0..options.number("rounds", 60) {
             *last.lock().unwrap() = Instant::now();
             let how = [How::Pulled, How::Glitch, How::NoWrites][round % 3];
@@ -183,6 +194,7 @@ pub fn pulled(options: &Options) -> bool {
                     }
                     longest
                 });
+                let _end = End(&stop);
                 std::thread::sleep(Duration::from_micros(dice.below(60_000) as u64));
                 mapped.change(&bad);
                 away.store(true, SeqCst);
@@ -216,16 +228,20 @@ pub fn pulled(options: &Options) -> bool {
             // What the disk itself has, seen by a new mount.
             stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
             let seen = player.check(&place);
-            let bad = seen.0 == Class::Broken;
+            let mut bad = seen.0 == Class::Broken;
             add(seen);
-            // It can be used again.
+            // Can it be used again, as it is or after a repair?
             if !player.turn() {
-                add((Class::Broken, "it can't be used afterwards".into()));
                 drop(stick.take());
                 let text = disk::repair(&image, format);
-                println!("    Repaired in round {round}. {text}");
                 stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
-                player.turn();
+                let after = player.check(&place);
+                bad |= after.0 == Class::Broken;
+                add(match (after.0, player.turn()) {
+                    (Class::Broken, _) => (Class::Broken, format!("after a repair: {}", after.1)),
+                    (_, true) => (Class::Shown, "can only be written after a repair".into()),
+                    (_, false) => (Class::Broken, format!("can't be written after a repair: {text}")),
+                });
             }
             // After a loss we begin to count again, so that one loss isn't counted in each later round.
             if bad {
@@ -240,7 +256,6 @@ pub fn pulled(options: &Options) -> bool {
         }
         true
     });
-    over.store(true, SeqCst);
     drop(stick);
     let mut fine = good_end;
     for (how, all) in &result {
