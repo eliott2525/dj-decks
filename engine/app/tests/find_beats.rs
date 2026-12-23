@@ -43,7 +43,10 @@ fn finds_the_beats_of_a_finished_track() {
     let off = (beats.first + 0.25) % 0.5 - 0.25;
     assert!(off.abs() < 0.003, "{beats:?}");
     assert!(!beats.bar);
-    assert_eq!(text, "Found 120.00 BPM. To find the first beat of the bar, put beat_this_small.onnx next to the program.");
+    assert_eq!(
+        text,
+        "Found 120.00 BPM. To find the first beat of the bar, put beat_this_small.onnx next to the program."
+    );
 }
 
 #[test]
