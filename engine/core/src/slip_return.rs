@@ -209,7 +209,7 @@ impl Engine {
         let locked = self.key_lock && self.stretch_pool.is_some();
         let source = if locked {
             let ready = now.saturating_add(self.key_lock_ready_frames);
-            let meets = self.meeting_frame(head, behind, now, ready, file_rate);
+            let meets = self.meeting_frame(head, behind, [now, ready], None, file_rate);
             Source::Natural { line: self.natural_line(head, meets, file_rate), behind }
         } else {
             Source::Direct { behind }

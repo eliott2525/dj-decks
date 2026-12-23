@@ -1049,6 +1049,27 @@ impl Engine {
         }
     }
 
+    /// The output frame at which the new natural sound of a jump is on its line. The jumps of a loop are there where the
+    /// blend ends (rule 51). An Exit too, unless a beat comes before the stretched sound takes over (rule 82).
+    fn meets(
+        &self,
+        head: Playhead,
+        behind: i64,
+        fade: Fade,
+        unforeseen: bool,
+        ready: Option<u64>,
+        file_rate: u32,
+    ) -> u64 {
+        let (end, exits) = (fade.end_frame(), head.blend.is_some_and(|b| !b.of_loop));
+        match ready.filter(|_| unforeseen || exits) {
+            Some(ready) => {
+                let otherwise = (!unforeseen).then_some(end);
+                self.meeting_frame(head, behind, [fade.start_frame, ready], otherwise, file_rate)
+            }
+            None => end,
+        }
+    }
+
     fn follow(&mut self, head: Playhead, unforeseen: bool, file_rate: u32) {
         let (behind, fade, until) = match head.blend {
             Some(b) => {
@@ -1058,22 +1079,15 @@ impl Engine {
         };
         let machine = self.voice.slots().next().and_then(|slot| self.stretch_pool.as_ref()?.slots.get(slot));
         if machine.is_some_and(|s| !s.plays(self.loop_on(), head.laps.in_lap_0())) {
-            // The next machine takes over this long after it begins to get ready (rule 82). The jumps of a loop are on their
-            // line where the blend ends (rule 51).
+            // The next machine takes over this long after it begins to get ready (rule 82).
             let ready = until.saturating_add(self.key_lock_ready_frames);
-            let meets = match unforeseen {
-                true => self.meeting_frame(head, behind, fade.start_frame, ready, file_rate),
-                false => fade.end_frame(),
-            };
+            let meets = self.meets(head, behind, fade, unforeseen, Some(ready), file_rate);
             self.leave_machine(head, behind, fade, meets, until, file_rate);
         } else {
             self.refresh_preparing(head);
             let slots = self.stretch_pool.as_ref().map(|pool| &pool.slots);
             let getting_ready = self.preparing.and_then(|slot| slots?.get(slot)).map(|s| s.session.ready_at);
-            let meets = match getting_ready.filter(|_| unforeseen) {
-                Some(ready) => self.meeting_frame(head, behind, fade.start_frame, ready, file_rate),
-                None => fade.end_frame(),
-            };
+            let meets = self.meets(head, behind, fade, unforeseen, getting_ready, file_rate);
             self.voice.jump(fade, behind, self.natural_line(head, meets, file_rate));
         }
         self.tidy_voice();
@@ -1100,7 +1114,10 @@ impl Engine {
             return rem.min(left);
         }
         let fade = Fade::new(now, jump_blend_len(now, j, blend, short_blend_frames(self.rate)));
-        self.leave_machine(head, head.behind(), fade, fade.end_frame(), fade.end_frame(), file_rate);
+        let (behind, until) = (head.behind(), fade.end_frame());
+        let ready = until.saturating_add(self.key_lock_ready_frames);
+        let meets = self.meeting_frame(head, behind, [fade.start_frame, ready], Some(until), file_rate);
+        self.leave_machine(head, behind, fade, meets, until, file_rate);
         self.tidy_voice();
         rem
     }
