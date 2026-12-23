@@ -31,8 +31,11 @@ pub enum Bar {
 const NEAR: f64 = 0.045;
 /// Beats in a bar.
 const BAR: usize = 4;
-/// The second-best beat of the bar must have fewer votes than this part of the best one.
-const CLOSE: f64 = 0.5;
+/// The second-best beat of the bar must have fewer votes than this part of the best one. A wrong first beat is the worst
+/// mistake, so this is strict.
+const CLOSE: f64 = 0.3;
+/// The count has shifted in a part of the track where our first beat has fewer votes than this part of another one.
+const SHIFTED: f64 = 0.5;
 /// The track is looked at in this many parts.
 const PARTS: usize = 8;
 
@@ -146,7 +149,7 @@ impl Heard {
         let shifted = votes.chunks(size).enumerate().filter(|(i, part)| {
             let list = sums(part, i * size, BAR);
             let here = best(&list);
-            here != first && list[here] >= 2.0 && list[first] < CLOSE * list[here]
+            here != first && list[here] >= 2.0 && list[first] < SHIFTED * list[here]
         });
         let sure = second < CLOSE * list[first] && shifted.count() == 0;
         (if sure { Bar::Sure } else { Bar::Unsure }, first)
