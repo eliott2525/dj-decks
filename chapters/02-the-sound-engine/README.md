@@ -189,8 +189,6 @@ How does the deck change the speed without changing the notes, and why is the fi
 
 **Fast sound cards needed their own repair.** With 96,000 numbers per second or more, our machine looked back too short a time to see one whole wave of a low bass. So it bent that bass. Now it looks back equally far on every card. Only the very lowest notes, from 32 to 36 Hz, are still a little off.
 
-TRY: step 3
-
 ### Step 4: the hand on the wheel
 
 How can a finger that reports its place only every 10 ms make a smooth sound? The deck doesn't run after the last report. It follows an average of the last few milliseconds, a short time later.
@@ -212,8 +210,6 @@ How can a finger that reports its place only every 10 ms make a smooth sound? Th
 **After a hard push, a record goes on turning.** A real wheel does that by itself, and reports it. A finger that leaves a trackpad reports nothing more. So for the trackpad, a small program turns a disc with a weight and goes on sending reports. The engine doesn't know the difference. You can choose the weight, or switch the disc off. One fault stays: if your finger turns around and leaves within 10 ms, the disc can still go the old way, because the trackpad hasn't reported the turn yet.
 
 The rules for all this are in [the plan](../../engine/SPEC.md#exact-rules-the-hand-on-the-wheel).
-
-TRY: step 4
 
 ### Step 5: loop sizes, jumps, nudge and slip
 
@@ -245,13 +241,13 @@ How can a track jump, loop or stand still, and still be in time afterwards? The 
 
 The milliseconds of the other two are calculated from their code, or come from their own notes. [Our note](../../engine/notes/05-loops-jumps-slip-nudge.md) has the sources. Where the manual of the CDJ-3000 says what happens, we do the same: Pause works with slip, and a new track switches slip off.
 
-**What we measured.** Two decks again got the same random presses, and had to agree: 80,000 scripts with jumps, and 20,000 with slip. The first attack on it found nothing wrong in slip, and five faults in the rest. Two of them were clicks with key lock. All are repaired, except one small click that we accept: it comes when you press Play in the middle of a nudge.
+**What we measured.** Two decks again got the same random presses, and had to agree: 80,000 scripts with jumps, and 20,000 with slip. The first attack on it found nothing wrong in slip, and five faults in the rest. Two of them were clicks with key lock. All are repaired, except one small click that we accept: it comes when you press Play in the middle of a nudge. The second attack found nothing serious.
 
-**What stays imperfect.** With key lock on, a nudge may click a little louder than our limit of -80 dB. [The exact limits](../../engine/SPEC.md#how-we-measure) are in the plan. And if you leave a slip loop in the middle of a bar, the track is in time, but it can still sound jerky. Only your ear can judge that. The 22 ms of the nudge are also a first guess for your hand.
+**What stays imperfect.** With key lock on, a nudge may click a little louder than our limit of -80 dB. [The exact limits](../../engine/SPEC.md#how-we-measure) are in the plan. And if you leave a slip loop in the middle of a bar, the track is in time, but it can still sound jerky. Only your ear can judge that. The 22 ms of the nudge are also a first guess for your hand. With key lock on, a loop of 1/16 or 1/32 of a beat repeats the way the grains do, and that isn't exactly in time.
 
 **The beats come by themselves now.** Loops and jumps need to know where the beats are. The test window finds the tempo, the beats and the first beat of each bar when you load a track. New beats come onto the deck at once, also while it plays, and the place, the cue point and the loop stay. [The note](../../engine/notes/06-beat-finder.md) says how well it works and where it fails. How it works is the subject of chapter 3.
 
-TRY: step 5
+**Try it on a Mac.** The newest version on [the releases page](https://github.com/eliott2525/dj-decks/releases) has all five steps, with one command to download and start it. The window shows the keys.
 
 ## This chapter is finished when
 
