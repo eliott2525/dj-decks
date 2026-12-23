@@ -3,8 +3,7 @@
 use crate::engine::{Engine, Playback, TrackSnap};
 use crate::laps::Laps;
 use crate::loops::{Fade, blend_frames, short_blend_frames};
-use crate::place::{NO_LOOP, Playhead, step_for};
-use crate::scratch::Moved;
+use crate::place::{NO_LOOP, Playhead};
 use crate::slip::Away;
 use crate::voice::{Source, Voice};
 use crate::{LOOP_SHORT_MS, Loop, State};
@@ -43,7 +42,13 @@ impl Engine {
             head.start_loop(self.next_loop_id(), lp);
         }
         head.sound = head.behind();
-        head.point_from_line(now, self.start_frames, file_rate, self.rate);
+        if now < head.free_at {
+            head.point_from_line(now, self.start_frames, file_rate, self.rate);
+        } else {
+            // The start of a return on a line that moves already. After a hand, the track isn't at its starting point any more, but
+            // a press can still mean that one (rules 10 and 73).
+            head.move_from(now);
+        }
         head
     }
 
@@ -129,7 +134,6 @@ impl Engine {
             self.path.forget();
         }
         (self.state, self.cue_held_at_end, self.ended_while_playing) = (State::Playing, false, None);
-        let straight = self.ghost_straight();
         match self.slip.away.take() {
             Some(Away::Runs(head)) => {
                 let head = self.returned_head(head, file_rate);
@@ -137,16 +141,17 @@ impl Engine {
             }
             Some(Away::Glides(mut hm)) => {
                 hm.head = self.returned_head(hm.head, file_rate);
-                let moved = Moved::by(self.slip.path.peek(), &self.slip.own, self.frame);
-                let step = hm.speed_at(self.frame, moved) * step_for(file_rate, self.rate);
-                let ahead = step * self.start_frames as f64;
-                let place = straight - hm.head.behind() as f64 + ahead;
-                if let Some(len) = snap.len.filter(|len| self.looping.is_none() && place >= *len as f64) {
+                self.path.move_like(&self.slip.path);
+                self.own.copy(&self.slip.own);
+                let heard_at = self.frame.saturating_add(self.start_frames);
+                let point = self.starting_point_in_glide(hm, heard_at, file_rate);
+                if let Some(len) = snap.len.filter(|len| self.looping.is_none() && point >= *len as f64) {
+                    self.path.forget();
+                    self.own.clear();
                     self.return_to_end(len, None);
                     return;
                 }
-                self.path.move_like(&self.slip.path);
-                self.own.copy(&self.slip.own);
+                (hm.head.point, hm.head.start_heard_at, hm.head.still_until) = (point, heard_at, heard_at);
                 self.glide_like_ghost(hm, None, snap, file_rate);
             }
             None => self.begin_start(self.position, snap),
@@ -161,7 +166,7 @@ impl Engine {
         let heard_at = now.saturating_add(self.start_frames);
         head.line.push(now, 0.0, file_rate, card_rate);
         (head.laps, head.before) = (head.laps_of_position(), None);
-        head.start_heard_at = heard_at;
+        (head.start_heard_at, head.still_until) = (heard_at, heard_at);
         let straight = self.straight_on(&head, heard_at, file_rate);
         let mut then = head.laps;
         if let Some(lp) = self.loop_on() {
@@ -213,13 +218,24 @@ impl Engine {
         }
     }
 
+    /// Until when the deck still stands at the starting point of its last start (rule 11).
+    fn still_until(&self) -> u64 {
+        match (&self.hand_mode, &self.playback) {
+            (Some(hm), _) => hm.head.still_until,
+            (None, Playback::Sounding { head, .. } | Playback::UnderrunSilent { head }) => head.still_until,
+            (None, Playback::None | Playback::StartWaiting { .. }) => 0,
+        }
+    }
+
     /// Exit has turned the loop `lp` off (rules 89 and 90). When the deck goes back to the ghost, this gives where that is.
     pub(crate) fn ghost_leaves_loop(&mut self, lp: Loop, heard: u64) -> Option<Laps> {
+        let stands = self.frame < self.still_until();
         let ghost = self.slip.ghost.as_mut()?;
         let returns = ghost.has_loop() && self.slip.away.is_none() && self.state == State::Playing;
         ghost.loop_off(&lp);
         let to = ghost.back();
-        if returns {
+        // In the 2 ms of a start, the starting point itself moves (rule 80).
+        if returns && !stands {
             self.history.push_return(heard.max(self.slip.since), self.frame);
         }
         self.slip.drop_ghost_if_over();

@@ -73,7 +73,14 @@ impl Engine {
             return hm.head.laps;
         }
         match &self.playback {
-            Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => head.laps_of_position(),
+            Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
+                let mut laps = head.laps_of_position();
+                // A lap can begin at this very frame, before the deck has gone on to it (rule 30).
+                if let (Some(lp), Some(loaded)) = (self.loop_on().filter(|_| head.loop_id != 0), &self.track) {
+                    laps.turn(self.straight_on(head, self.frame, loaded.track.rate()), &lp);
+                }
+                laps
+            }
             Playback::None | Playback::StartWaiting { .. } => Laps::default(),
         }
     }

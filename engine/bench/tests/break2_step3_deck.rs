@@ -80,6 +80,8 @@ struct Model {
     sounds: u64,
     base: f64,
     lap: u64,
+    /// The fraction of rule 77.
+    left: f64,
     looping: Option<(f64, f64)>,
     mark: Option<(f64, f64)>,
     session: u32,
@@ -111,6 +113,7 @@ impl Model {
             sounds: 0,
             base: 0.0,
             lap: 0,
+            left: 0.0,
             looping: None,
             mark: None,
             session: 0,
@@ -137,7 +140,20 @@ impl Model {
         self.at = n;
     }
 
-    /// `O(k)` of rule 30.
+    /// How far lap `lap` of the track that plays is behind lap 0: `O(k)` of rule 77.
+    fn gone(&self, lap: u64) -> f64 {
+        self.looping.map_or(0.0, |(_, length)| (lap as f64 * length + self.left + 0.5).floor())
+    }
+
+    /// The laps count from 0 again, from lap `lap`, and what is left of it is carried on (rule 77).
+    fn count_from(&mut self, lap: u64) {
+        let gone = self.gone(lap);
+        self.left += lap as f64 * self.looping.map_or(0.0, |(_, length)| length) - gone;
+        self.base += gone;
+        self.lap = 0;
+    }
+
+    /// The same without a rest, as for a deck that is paused (rule 33).
     fn behind(&self, lap: u64) -> f64 {
         self.looping.map_or(0.0, |(_, length)| (lap as f64 * length + 0.5).floor())
     }
@@ -146,7 +162,7 @@ impl Model {
         match self.state {
             State::Empty | State::Paused => self.rest,
             _ if n < self.sounds => self.from,
-            _ => self.straight(n) - self.base - self.behind(self.lap),
+            _ => self.straight(n) - self.base - self.gone(self.lap),
         }
     }
 
@@ -163,7 +179,7 @@ impl Model {
             self.turn(n, to);
         }
         if let Some((start, _)) = self.looping {
-            while self.straight(n) - self.base >= start + self.behind(self.lap + 1) - 1e-9 {
+            while self.straight(n) - self.base >= start + self.gone(self.lap + 1) - 1e-9 {
                 self.lap += 1;
             }
         } else if self.known && self.place(n) >= self.len {
@@ -219,6 +235,7 @@ impl Model {
         (self.a, self.b) = (1.0 + self.tempo, 1.0 + self.tempo);
         (self.base, self.lap, self.wait, self.ended, self.held) = (0.0, 0, None, None, false);
         self.session += 1;
+        self.left = 0.0;
     }
 
     fn go_to_cue(&mut self) {
@@ -354,12 +371,11 @@ impl Model {
                     for x in n.saturating_sub(len as u64 - 1).max(self.sounds)..n {
                         let (place, session, lap) = self.ring[x as usize % len];
                         if session == self.session && lap > to {
-                            let back = self.behind(lap) - self.behind(to);
+                            let back = self.gone(lap) - self.gone(to);
                             self.ring[x as usize % len] = (place + back, 0, 0);
                         }
                     }
-                    self.base += self.behind(to);
-                    self.lap = 0;
+                    self.count_from(to);
                 }
                 self.looping = None;
             }
@@ -369,7 +385,7 @@ impl Model {
 
     /// The output frame of the next jump, or of `place` when no loop is on.
     fn when(&self, n: u64, place: f64) -> u64 {
-        let place = self.looping.map_or(place, |(start, _)| start + self.behind(self.lap + 1));
+        let place = self.looping.map_or(place, |(start, _)| start + self.gone(self.lap + 1));
         n + ((place - (self.straight(n) - self.base)) / self.ratio / self.b).max(0.0) as u64
     }
 }

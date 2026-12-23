@@ -268,3 +268,40 @@ fn after_a_jump_straight_to_a_lap_the_position_is_where_it_sounds() {
         assert!(sound[from..from + 1_900] == straight[96..1_996], "{next:?}");
     }
 }
+
+/// Rules 11, 80 and 90: Play in the glide after a hand is a start too. Until its starting point is heard, the position stands
+/// there, and an Exit in that time takes it along. A hand moves the track at once, but a Pause still finds that point.
+#[test]
+fn play_in_the_glide_after_a_hand_has_a_starting_point() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    let begin = [(11_000, Press::Slip(true)), (12_050, Press::Play), (12_100, Press::Play)];
+    let with = |more: &[(u64, Press)], hands: &[(u64, u64, f64, bool)]| {
+        play(&track, &[&begin[..], more].concat(), &[&STILL_HAND[..], hands].concat(), 20_000)
+    };
+    let (_, plain) = play(&track, &[], &STILL_HAND, 20_000);
+    let from = plain[12_196].position;
+    let (sound, status) = with(&[], &[]);
+    assert!((12_101..12_196).all(|n| (status[n].position - from).abs() < 1e-6), "{}", status[12_150].position);
+    assert!((12_196..20_000).all(|n| (status[n].position - plain[n].position).abs() < 1e-6));
+    assert!(biggest_step(&sound) < 0.02, "{}", biggest_step(&sound));
+    let paused_at = |status: &[Status]| status[12_300].position;
+    let (_, looped) = with(&[(12_120, Press::LoopBeats(1.0)), (12_140, Press::LoopExit), (12_180, Press::Play)], &[]);
+    assert_eq!(paused_at(&looped), (from + 0.5).floor());
+    let (_, touched) = with(&[(12_180, Press::Play)], &[(12_120, 2, 0.0, true), (12_140, 2, 0.0, false)]);
+    assert_eq!(paused_at(&touched), (from + 0.5).floor());
+}
+
+/// Rule 91: the glide ends in the blend of a return, and the sound goes on in the same blend.
+#[test]
+fn a_glide_that_ends_in_the_blend_of_a_return_makes_no_click() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    let (straight, plain) = play(&track, &[], &STILL_HAND, 20_000);
+    for back in [12_400, 12_440, 12_470, 12_479, 12_480] {
+        let hands = [&STILL_HAND[..], &[(back - 40, 2, 0.0, true), (back, 2, 0.0, false)]].concat();
+        let (sound, status) = play(&track, &[(11_000, Press::Slip(true))], &hands, 20_000);
+        assert!(status[12_481..].iter().zip(&plain[12_481..]).all(|(a, b)| a.hand == b.hand), "back at {back}");
+        // The blend lasts 5 ms.
+        assert!(sound[back as usize + 240..] == straight[back as usize + 240..], "back at {back}");
+        assert!(biggest_step(&sound) < 0.02, "{} back at {back}", biggest_step(&sound));
+    }
+}

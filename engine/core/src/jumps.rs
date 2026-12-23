@@ -86,7 +86,9 @@ impl Engine {
                 let straight = head.voice_place_at(0, now, self.start_frames, file_rate, self.rate);
                 let back = head.resize_loop(id, straight, new.lp);
                 if back != 0 {
-                    head.shift_point(now, -back);
+                    if now < head.still_until {
+                        head.shift_point(-back);
+                    }
                     head.voice_since = now;
                 }
                 let head = *head;
@@ -116,7 +118,7 @@ impl Engine {
                 hm.head.jump(distance);
                 if now < hm.head.start_heard_at {
                     // The hand came and left in the 2 ms of a start, which takes its starting point along (rule 80).
-                    hm.head.shift_point(now, distance);
+                    hm.head.shift_point(distance);
                 } else {
                     further = distance;
                 }
@@ -132,9 +134,9 @@ impl Engine {
             (None, Playback::Sounding { head, .. } | Playback::UnderrunSilent { head }) => {
                 head.jump(distance);
                 head.voice_since = now;
-                if now < head.start_heard_at {
+                if now < head.still_until {
                     // The start takes its starting point along (rule 80).
-                    head.shift_point(now, distance);
+                    head.shift_point(distance);
                 } else {
                     further = distance;
                 }
@@ -163,6 +165,7 @@ impl Engine {
             return 0.0;
         };
         match (&self.hand_mode, &self.playback) {
+            (Some(hm), _) if self.frame < hm.head.still_until => hm.head.point,
             (Some(hm), _) => {
                 let moved = self.moved(self.path.peek());
                 hm.place_minus(hm.head.behind(), self.frame, moved, file_rate, self.rate)

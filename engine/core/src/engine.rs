@@ -2043,7 +2043,7 @@ impl Engine {
                             head.apply_pending_start_tempo(self.frame, self.tempo_frames, file_rate, self.rate);
                             self.playback = Playback::UnderrunSilent { head };
 
-                            let over = self.frame >= head.start_heard_at;
+                            let over = self.frame >= head.still_until;
                             let place = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && self.looping.is_none()
@@ -2218,7 +2218,7 @@ impl Engine {
                             {
                                 continue;
                             }
-                            let over = self.frame >= head.start_heard_at;
+                            let over = self.frame >= head.still_until;
                             let place = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && self.looping.is_none()

@@ -526,6 +526,9 @@ pub(crate) struct Playhead {
     pub voice_since: u64,
     /// Output frame when the last start's starting point was heard (`start_at + start_frames`, or `0` after a hand start).
     pub start_heard_at: u64,
+    /// Until this output frame, the position is the starting point (rule 11). It is the same as `start_heard_at`, but a hand that
+    /// comes earlier moves the track from there on, and a press can still mean the starting point (rule 10).
+    pub still_until: u64,
     /// Output frame from which moves of the tempo and nudges count (rules 42 and 85): the end of the last start. After a return
     /// by Play it is earlier than `start_heard_at`, because the deck moves with the ghost from `at` on (rule 90).
     pub free_at: u64,
@@ -566,6 +569,7 @@ impl Playhead {
             point: start_pos,
             voice_since: start_at,
             start_heard_at: start_at.saturating_add(start_frames),
+            still_until: start_at.saturating_add(start_frames),
             free_at: start_at.saturating_add(start_frames),
             loop_id,
             loop_spec,
@@ -581,7 +585,7 @@ impl Playhead {
     /// A deck that stands at `pos` when a hand comes. Nothing was started, so there is no starting point to go back to.
     pub fn standing(now: u64, pos: f64) -> Playhead {
         let line = Line { speed: 0.0, ..Line::steady_one(now, pos) };
-        Playhead { line, start_heard_at: 0, free_at: 0, ..Playhead::new(now, 0, pos, 0.0, 0, NO_LOOP) }
+        Playhead { line, start_heard_at: 0, still_until: 0, free_at: 0, ..Playhead::new(now, 0, pos, 0.0, 0, NO_LOOP) }
     }
 
     #[inline]
@@ -647,13 +651,17 @@ impl Playhead {
         }
     }
 
-    /// The deck is in another place of its line. If its starting point isn't heard yet at `now`, that is on the line too, where
-    /// the deck begins to move (rule 90).
+    /// The deck is in another place of its line. If it still stands at its starting point at `now`, that is on the line too: where
+    /// the deck is at the end of the start (rules 80 and 90).
     pub fn point_from_line(&mut self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) {
-        if now < self.start_heard_at {
-            self.start_heard_at = self.free_at;
-            self.point = self.line.pos_minus(self.behind(), self.free_at, start_frames, file_rate, card_rate);
+        if now < self.still_until {
+            self.point = self.line.pos_minus(self.behind(), self.still_until, start_frames, file_rate, card_rate);
         }
+    }
+
+    /// The track moves from `now` on, also when the 2 ms of its start aren't over. A press can still mean the starting point.
+    pub fn move_from(&mut self, now: u64) {
+        self.still_until = self.still_until.min(now);
     }
 
     /// Without a blend, the position is on the newest lap from now on.
@@ -713,6 +721,19 @@ impl Playhead {
         self.sound = new_behind;
     }
 
+    /// The deck comes in during `fade`, which has begun, and the sound of a hand falls by itself (rules 72 and 91).
+    pub fn come_in(&mut self, fade: Fade) {
+        self.blend = Some(ActiveBlend {
+            old_behind: self.sound,
+            new_behind: self.sound,
+            loop_id: self.loop_id,
+            fade,
+            of_loop: false,
+            rebase_on_end: None,
+            alone: true,
+        });
+    }
+
     /// The deck goes on to lap `lap` of its loop. The position follows where that reaches the start of the loop (rule 32).
     pub fn go_to_lap(&mut self, lap: u64) {
         let (behind, start) = (self.behind(), i64::try_from(self.loop_spec.start).unwrap_or(i64::MAX));
@@ -759,10 +780,8 @@ impl Playhead {
     }
 
     /// The starting point goes along with a jump during the 2 ms of the start (rule 80).
-    pub fn shift_point(&mut self, now: u64, distance: i64) {
-        if now < self.start_heard_at {
-            self.point += distance as f64;
-        }
+    pub fn shift_point(&mut self, distance: i64) {
+        self.point += distance as f64;
     }
 
     /// The deck makes no sound, or not yet: so there is nothing to blend.
@@ -815,7 +834,7 @@ impl Playhead {
 
     /// Track frame for a specific `behind` offset at output frame `n`. During the 2 ms rise it stays at the starting point.
     pub fn voice_place_at(&self, behind: i64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
-        let clamped_n = n.max(self.start_heard_at);
+        let clamped_n = n.max(self.still_until);
         self.line.pos_minus(behind, clamped_n, start_frames, file_rate, card_rate)
     }
 
@@ -853,7 +872,7 @@ impl Playhead {
 
     /// Position and lap belonging to output frame `n` (rules 11 and 32).
     pub fn heard_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> HeardFrame {
-        if n < self.start_heard_at {
+        if n < self.still_until {
             let lap = u32::try_from(self.laps.lap).unwrap_or(u32::MAX);
             return HeardFrame { pos: self.point, loop_id: self.loop_id, lap };
         }
@@ -867,7 +886,7 @@ impl Playhead {
 
     /// Track position belonging to output frame `n` for `status()` (rules 11 and 32).
     pub fn place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
-        if n < self.start_heard_at {
+        if n < self.still_until {
             return self.point;
         }
         // When blend length is 0 (e.g. 1 Hz card), wrap immediately at `J` so `status()` stays block-size invariant.
@@ -940,11 +959,11 @@ impl Playhead {
         len: u64,
         limit: usize,
     ) -> usize {
-        if self.start_heard_at <= self.free_at {
+        if self.still_until <= self.free_at {
             return self.line.frames_until_end(behind, n0, start_frames, file_rate, card_rate, len, limit);
         }
         // The line moves already, but the position still stands at the starting point (rule 90).
-        let rest = usize::try_from(self.start_heard_at.saturating_sub(n0)).unwrap_or(usize::MAX);
+        let rest = usize::try_from(self.still_until.saturating_sub(n0)).unwrap_or(usize::MAX);
         if rest >= limit {
             return limit;
         }
