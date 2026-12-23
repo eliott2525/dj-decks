@@ -3,7 +3,8 @@
 //! What programs found is in the table `answers`, and what the owner said is in `corrections`. Nothing copies from one
 //! to the other. SQLite itself refuses to change or delete a correction: see the two triggers.
 
-use crate::{Answer, DECODER, Problem};
+use crate::batch::stamp;
+use crate::{Answer, DECODER, Problem, identify};
 use library_types::{AudioId, Correction, Device, Field, Grid, Key, Library, Song, What, next_count, settle};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -27,10 +28,11 @@ const TABLES: &str = "
         title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, genre TEXT NOT NULL, seconds REAL NOT NULL
     ) STRICT;
 
-    -- Where the songs are. One song can have several files. `there` is 0 when the file was gone the last time.
+    -- Where the songs are. One song can have several files. `there` is 0 when the file was gone the last time. `size` and
+    -- `changed` say whether it is still the same file.
     CREATE TABLE files (
         nr INTEGER PRIMARY KEY, path BLOB NOT NULL UNIQUE, folder BLOB NOT NULL, id BLOB NOT NULL,
-        there INTEGER NOT NULL
+        there INTEGER NOT NULL, size INTEGER NOT NULL, changed INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX files_of_song ON files (id);
 
@@ -205,14 +207,18 @@ fn songs(db: &Connection) -> rusqlite::Result<Vec<Song>> {
     let mut songs: Vec<Song> = Vec::new();
     let (mut ids, mut places) = (HashSet::new(), HashSet::new());
     let mut rows = db.prepare(
-        "SELECT s.id, s.title, s.artist, s.album, s.genre, s.seconds, s.added, f.path, f.folder
+        "SELECT s.id, s.title, s.artist, s.album, s.genre, s.seconds, s.added, f.path, f.folder, f.size,
+         f.changed
          FROM songs s JOIN files f ON f.id = s.id WHERE f.there ORDER BY s.nr, f.nr",
     )?;
     let mut rows = rows.query([])?;
     while let Some(row) = rows.next()? {
         let (id, file, folder) = (AudioId(row.get(0)?), path(row, 7)?, path(row, 8)?);
-        // The first of its files that is really there.
-        if ids.contains(&id) || !file.is_file() {
+        // The first of its files that is really there, and still holds this song. Somebody may have put other music in its
+        // place since the last scan.
+        let same =
+            |now| now == (row.get_unwrap(9), row.get_unwrap(10)) || identify(&file).is_ok_and(|now| now.id == id);
+        if ids.contains(&id) || !stamp(&file).is_some_and(same) {
             continue;
         }
         ids.insert(id);

@@ -43,17 +43,17 @@ The engine in `../../engine` is only read. The beats come from `beat_finder::fin
 
 14. The analyses run on `threads` songs at once. The order in which songs finish changes no answer.
 15. Each answer is saved as soon as it is there, with the name and the version of its analyser. After a stop or a crash at any moment, the next run only makes the answers that are missing. A song in progress at that moment is made again.
-16. A song that fails, or an analyser that panics, is written down with the reason. All other songs go on. The next run doesn't try it again, unless the version of that analyser is another one or the owner asks for it.
+16. A song that fails, or an analyser that panics, is written down with the reason. All other songs go on. The next run doesn't try it again, unless the version of that analyser or the number of the decoder is another one, or the owner asks for it.
 17. A new version of one analyser makes its answers again, and no others. Until the new answer is there, the old one counts.
 18. When `stop` becomes true, no new song begins. What was finished is saved.
-19. A file that is gone keeps its answers and corrections in the master, but isn't in `library()`. If it comes back, with any name, nothing is analysed again.
+19. A file that is gone keeps its answers and corrections in the master, but isn't in `library()`. If it comes back, with any name, nothing is analysed again. A file that holds other music since the last scan counts as gone, for `prepare` and for `library()`: its old grid must never go with the new sound.
 
 ## Rules: corrections
 
 20. **What a program found and what the owner said are two separate lists.** No analysis ever reads, changes or deletes a correction. They only come together when something is shown.
 21. The owner's word counts for the whole field. After "this is the grid", all of the tempo, the first beat and the bar are the owner's. No later analysis changes any of it, whatever it finds.
 22. The owner can take it back. Then the newest found answer counts again.
-23. Nothing is deleted. `history` has every correction ever made.
+23. Nothing is deleted. `history` has every correction ever made, in the order of rule 24.
 24. Of two corrections of the same field, the one with the larger count wins, and with equal counts the larger device number ([`settle`](types/src/correction.rs)). It doesn't matter which one arrives first, or how often.
 25. A new file of the same music, for example a WAV in place of an MP3, is another song. `look_alikes` finds the old one. The program may offer to copy the corrections, and never does it alone: the two files can start at another moment.
 
@@ -63,7 +63,7 @@ The engine in `../../engine` is only read. The beats come from `beat_finder::fin
 
 26. Everything is in one folder at the top of the stick, `DECKS`. The music itself is never touched.
 27. `publish` is all or nothing. After a crash, a power cut or a stick that is pulled out at any moment, `read` gives the library from before or the new one, complete. Once `publish` has said `Ok`, it is the new one. A stick can say that it has saved something when it hasn't. No program can prevent that: then only the first half holds.
-28. `read` never gives a wrong library. When any byte in any file has changed, or a file is cut or missing, it gives a library that was really published (`older` is true if it isn't the last one), or it says `Damaged`. It never panics.
+28. `read` never gives a wrong library. When any byte in any file has changed, or a file is cut or missing, it gives a library that was really published (`older` is true if it isn't the last one), or it says `Damaged`. It never panics. When the damage is in two files at once, `older` may be true for the last library too. When the newest file and the note with its number are both gone, nothing on the stick can say that there was a newer one.
 29. `read` works on a stick that can't be written to, and never writes.
 30. It works on FAT32 and exFAT. There, names don't tell small letters from capital letters, a file has at most 4 GB on FAT32, and there are no links.
 31. A player writes only corrections, and each device only its own file or files. `add` is all or nothing in the same way as `publish`. A power cut during `add` never damages an earlier correction. A damaged one is left out and counted, and all others are still read.
@@ -74,7 +74,7 @@ These rules are for the way that we would take, the first of `shelves()`. The ot
 
 ## Rules: the search
 
-34. `words` cuts a text at every sign that is no letter and no digit, except that an apostrophe is left out: `Don't` is `dont`. Large letters become small. Accents go away: `É` is `e`, and `ß`, `æ`, `œ`, `ø`, `đ`, `ł`, `ı` become `ss`, `ae`, `oe`, `o`, `d`, `l`, `i`. Each Chinese or Japanese sign (Han, Hiragana, Katakana) is a word.
+34. `words` cuts a text at every sign that is no letter and no digit, except that an apostrophe is left out: `Don't` is `dont`. Large letters become small. Accents go away: `É` is `e`, and `ß`, `æ`, `œ`, `ø`, `đ`, `ł`, `ı` become `ss`, `ae`, `oe`, `o`, `d`, `l`, `i`. The small marks that make another sound of a Japanese sign are no accents: `が` isn't `か`. Each Chinese or Japanese sign (Han, Hiragana, Katakana) is a word.
 35. A song fits when each word of the question is the beginning of a word in its title, artist or album. The order doesn't matter, and two words of the question may fit the same word. No words means every song.
 36. `bpm` and `goes_with` use what is shown (`Shown`), so the owner's word counts. `goes_with` is [`Key::goes_with`](types/src/key.rs). A song without a tempo or a key doesn't fit when it is asked for.
 37. Songs come in the order of `sort`. `Artist` and `Title` compare the words joined with one space. A song with an empty one comes last. When two are equal, the artist, then the title, then the place in the library decides.

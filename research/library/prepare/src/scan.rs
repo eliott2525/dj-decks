@@ -1,5 +1,6 @@
 //! Looks for music in a folder. It analyses nothing.
 
+use crate::batch::stamp;
 use crate::master::{path, write};
 use crate::{Identity, Master, Problem, Scan, identify};
 use library_types::AudioId;
@@ -12,6 +13,13 @@ use std::time::SystemTime;
 /// The endings of the files that the decoder can read.
 const MUSIC: [&str; 9] = ["mp3", "m4a", "mp4", "aac", "flac", "wav", "wave", "aif", "aiff"];
 
+/// A file in the folder, with its stamp and the song in it.
+struct Seen {
+    path: PathBuf,
+    stamp: (i64, i64),
+    now: Identity,
+}
+
 impl Master {
     /// Looks for music in this folder and all folders in it. It analyses nothing.
     pub fn scan(&mut self, folder: &Path) -> Result<Scan, Problem> {
@@ -22,10 +30,12 @@ impl Master {
         let mut files = Vec::new();
         look(&folder, &mut files, &mut scan.unreadable);
         // The long part. Until here, nothing was written.
-        let mut seen: Vec<(PathBuf, Identity)> = Vec::new();
+        let mut seen: Vec<Seen> = Vec::new();
         for file in files {
+            // Taken first. When the file changes while we read it, `library` sees it.
+            let stamp = stamp(&file).unwrap_or_default();
             match identify(&file) {
-                Ok(identity) => seen.push((file, identity)),
+                Ok(now) => seen.push(Seen { path: file, stamp, now }),
                 Err(why) => scan.unreadable.push((file, why)),
             }
         }
@@ -60,12 +70,7 @@ fn look(folder: &Path, files: &mut Vec<PathBuf>, unreadable: &mut Vec<(PathBuf, 
 }
 
 /// Compares what is there with what was there the last time.
-fn compare(
-    change: &Transaction,
-    folder: &Path,
-    seen: Vec<(PathBuf, Identity)>,
-    scan: &mut Scan,
-) -> Result<(), rusqlite::Error> {
+fn compare(change: &Transaction, folder: &Path, seen: Vec<Seen>, scan: &mut Scan) -> Result<(), rusqlite::Error> {
     let today = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs() / 86_400) as u32;
     // Which files each known song had, as far as we know.
     let mut had: HashMap<AudioId, HashSet<PathBuf>> = HashMap::new();
@@ -82,7 +87,7 @@ fn compare(
     }
 
     let mut maybe_moved = Vec::new();
-    for (path, now) in &seen {
+    for Seen { path, stamp, now } in &seen {
         let known = change.query_row("SELECT 1 FROM songs WHERE id = ?", [now.id.0], |_| Ok(())).optional()?;
         if known.is_none() {
             change.execute(
@@ -95,17 +100,18 @@ fn compare(
         }
         // A file keeps the folder that it was first found in, so that its place on a stick stays.
         change.execute(
-            "INSERT INTO files (path, folder, id, there) VALUES (?, ?, ?, 1)
-             ON CONFLICT (path) DO UPDATE SET id = excluded.id, there = 1",
-            params![path.as_os_str().as_bytes(), folder.as_os_str().as_bytes(), now.id.0],
+            "INSERT INTO files (path, folder, id, there, size, changed) VALUES (?, ?, ?, 1, ?, ?)
+             ON CONFLICT (path) DO UPDATE SET id = excluded.id, there = 1, size = excluded.size,
+             changed = excluded.changed",
+            params![path.as_os_str().as_bytes(), folder.as_os_str().as_bytes(), now.id.0, stamp.0, stamp.1],
         )?;
     }
 
     // The song has moved when none of its older files is left. Otherwise this is a copy.
     let mut files = change.prepare("SELECT path FROM files WHERE id = ? AND there ORDER BY nr")?;
     let mut done = HashSet::new();
-    let by_path: HashMap<&Path, &Identity> = seen.iter().map(|(path, now)| (path.as_path(), now)).collect();
-    for (_, now) in seen.iter().filter(|(_, now)| done.insert(now.id)) {
+    let by_path: HashMap<&Path, &Identity> = seen.iter().map(|seen| (seen.path.as_path(), &seen.now)).collect();
+    for Seen { now, .. } in seen.iter().filter(|seen| done.insert(seen.now.id)) {
         let left = files.query_map([now.id.0], |row| path(row, 0))?.collect::<Result<Vec<_>, _>>()?;
         let old = had.get(&now.id);
         if maybe_moved.contains(&now.id) && !left.iter().any(|path| old.is_some_and(|old| old.contains(path))) {

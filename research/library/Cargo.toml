@@ -15,7 +15,6 @@ library-types = { path = "types" }
 library-key = { path = "key" }
 library-wave = { path = "wave" }
 library-store = { path = "store" }
-library-prepare = { path = "prepare" }
 beat-finder = { path = "../../engine/beat-finder" }
 deck-core = { path = "../../engine/core" }
 deck-decode = { path = "../../engine/decode" }

@@ -10,12 +10,13 @@ use library_types::AudioId;
 use rusqlite::params;
 use std::any::Any;
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// Decoded sound that may be in memory at the same time, in bytes. Eight songs of 6 minutes fit. A mix of 2 hours is
 /// larger than this, so it waits until it is alone.
@@ -243,9 +244,10 @@ fn load(job: &Job, stop: &AtomicBool) -> Loaded {
     Loaded::NotNow("The file is gone or has changed. Look through the folder again.".into())
 }
 
-fn stamp(file: &Path) -> Option<(u64, SystemTime)> {
+/// The size of a file, and when it was last changed. When both are the same, we take it for the same file.
+pub(crate) fn stamp(file: &Path) -> Option<(i64, i64)> {
     let about = std::fs::metadata(file).ok()?;
-    Some((about.len(), about.modified().ok()?))
+    Some((about.size() as i64, about.mtime().wrapping_mul(1_000_000_000).wrapping_add(about.mtime_nsec())))
 }
 
 /// Counts the decoded sound in memory, and lets songs wait.

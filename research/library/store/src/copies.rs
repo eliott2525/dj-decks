@@ -63,6 +63,8 @@ struct Found {
     any: bool,
     /// At least one of them has something in it.
     filled: bool,
+    /// At least one that has something in it has a bad seal. Nobody knows its turn.
+    unknown: bool,
     note: Note,
 }
 
@@ -77,7 +79,8 @@ enum Note {
 pub struct Good {
     place: usize,
     turn: u64,
-    /// Something here speaks of a newer one.
+    /// Something here speaks of a newer one, or both the note and the seal of another copy are lost, so that nobody can
+    /// know.
     pub older: bool,
 }
 
@@ -92,14 +95,15 @@ impl Copies {
 
     /// Reads only the start of each file.
     fn look(&self, folder: &Path) -> Found {
-        let mut found = Found { sealed: Vec::new(), any: false, filled: false, note: Note::Missing };
+        let mut found = Found { sealed: Vec::new(), any: false, filled: false, unknown: false, note: Note::Missing };
         for place in 0..COPIES {
             let path = self.file(folder, place);
             found.any |= path.exists();
             let Some((start, length)) = start_of(&path, SEAL) else { continue };
             found.filled |= length > 0;
-            if let Some(seal) = Seal::from_bytes(&start) {
-                found.sealed.push((place, seal));
+            match Seal::from_bytes(&start) {
+                Some(seal) => found.sealed.push((place, seal)),
+                None => found.unknown |= length > 0,
             }
         }
         found.sealed.sort_by_key(|(_, seal)| std::cmp::Reverse(seal.turn));
@@ -116,6 +120,8 @@ impl Copies {
     /// The newest one whose content is good too. `fits` says whether the content makes sense.
     fn newest(&self, folder: &Path, found: &Found, fits: &mut dyn FnMut(&[u8]) -> bool) -> Option<Good> {
         let last = found.last_turn();
+        // One write that breaks off can't damage both: the note is only written when the copy is finished.
+        let unsure = found.unknown && !matches!(found.note, Note::Turn(_));
         found.sealed.iter().find_map(|&(place, seal)| {
             let path = self.file(folder, place);
             // A wrong length says that it is damaged without reading all of it.
@@ -125,7 +131,7 @@ impl Copies {
             let file = std::fs::read(path).ok()?;
             let content = file.get(SEAL..)?;
             let good = blake3::hash(content) == seal.sum && fits(content);
-            good.then_some(Good { place, turn: seal.turn, older: seal.turn < last })
+            good.then_some(Good { place, turn: seal.turn, older: seal.turn < last || unsure })
         })
     }
 

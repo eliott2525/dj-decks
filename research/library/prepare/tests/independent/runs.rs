@@ -273,7 +273,6 @@ fn a_file_that_is_replaced_before_the_run() {
 
 /// The same before the stick is written: song 1 would be on the stick with the sound of song 3.
 #[test]
-#[ignore = "fails: a file with another sound since the last scan is still given as the old song"]
 fn a_file_that_is_replaced_before_the_library() {
     let folder = Folder::new("replaced");
     let ids = write_songs(&folder, 2);
