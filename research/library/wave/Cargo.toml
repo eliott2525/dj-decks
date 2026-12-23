@@ -12,5 +12,9 @@ deck-core.workspace = true
 # The checksum over the bytes.
 blake3 = "1.8.9"
 
+[dev-dependencies]
+# Counts memory in the tests.
+deck-bench = { path = "../../../engine/bench" }
+
 [lints]
 workspace = true
