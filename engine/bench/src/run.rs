@@ -258,8 +258,9 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
         assert!(!mutated_refusal, "deck changed a refused press or report before giving it back");
 
         let mut back = first_back;
+        let before = returned.len();
         while let Some(loaded) = back {
-            check_sole_owner(&loaded, &returned, new_beats);
+            check_sole_owner(&loaded, new_beats);
             returned.push(loaded);
             let (next_back, tb_nanos) = guard::forbid(|| {
                 let start = Instant::now();
@@ -269,6 +270,9 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
             });
             nanos = nanos.saturating_add(tb_nanos);
             back = next_back;
+        }
+        if new_beats {
+            check_beats_owner(&returned, before);
         }
 
         recorded_blocks.push(Block { from: out_frame, frames: len, nanos, status });
@@ -304,18 +308,32 @@ fn sole_owner(stamped: &Stamped) -> Stamped {
     stamped
 }
 
-/// `new_beats` says that the script has a `Press::Beats`. Beats come back with the track that stays on the deck, so then the
-/// deck may have one more, and so may what came back before.
-fn check_sole_owner(loaded: &Loaded, before: &[Loaded], new_beats: bool) {
+/// `new_beats` says that the script has a `Press::Beats`. Beats come back with the track that stays on the deck, so then
+/// [`check_beats_owner`] counts who has the track.
+fn check_sole_owner(loaded: &Loaded, new_beats: bool) {
     let track_refs = Arc::strong_count(&loaded.track);
-    let known = before.iter().filter(|other| Arc::ptr_eq(&other.track, &loaded.track)).count();
-    let most = if new_beats { 2 + known } else { 1 };
-    assert!(track_refs <= most, "deck kept another reference to a returned track (strong_count = {track_refs})");
+    assert!(
+        new_beats || track_refs == 1,
+        "deck kept another reference to a returned track (strong_count = {track_refs})"
+    );
     // A weak one can't reach the sound, but dropping the last one still frees memory.
     let weak_refs = Arc::weak_count(&loaded.track) + Arc::weak_count(&loaded.beats);
     assert!(weak_refs == 0, "deck kept a weak reference to a returned track or its beats");
     let beats_refs = Arc::strong_count(&loaded.beats);
     assert!(beats_refs == 1, "deck kept another reference to returned beats (strong_count = {beats_refs})");
+}
+
+/// Once the deck has given back all it has, it can have each track of `returned[from..]` one more time: when that track is
+/// still on the deck. Before that, more old beats of the same track can wait inside the deck.
+fn check_beats_owner(returned: &[Loaded], from: usize) {
+    for loaded in &returned[from..] {
+        let known = returned.iter().filter(|other| Arc::ptr_eq(&other.track, &loaded.track)).count();
+        let track_refs = Arc::strong_count(&loaded.track);
+        assert!(
+            track_refs <= known + 1,
+            "deck kept another reference to a returned track (strong_count = {track_refs})"
+        );
+    }
 }
 
 /// The slowest block of a script.
