@@ -215,7 +215,7 @@ impl Engine {
             to_next_lap = next < now.saturating_add((len + short) as u64);
             if to_next_lap {
                 let straight = head.straight_place_at(now, self.start_frames, file_rate, self.rate);
-                head.go_to_lap(head.laps.last_begun(&lp, straight).max(head.laps.lap.saturating_add(1)));
+                head.go_straight_to_lap(head.laps.last_begun(&lp, straight).max(head.laps.lap.saturating_add(1)));
             }
         }
         head.voice_since = now;

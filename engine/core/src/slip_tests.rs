@@ -242,3 +242,29 @@ fn a_beat_jump_in_both_parts_of_a_release_counts_at_once() {
         }
     }
 }
+
+/// Rule 76: a new size comes 340 frames before the next lap, so its blend goes straight to that lap and is over 100 frames before
+/// that begins. From then on the position is on that lap, because only that one sounds. An Exit doesn't go back from there, and
+/// after another new size or an Exit, the position isn't on the lap before either.
+#[test]
+fn after_a_jump_straight_to_a_lap_the_position_is_where_it_sounds() {
+    let track = Track::from_frames(RATE, &note(100_000));
+    // A loop of 8 beats begins at 0, and the deck is at 100 at the output frame 196. The jump comes in the fourth beat.
+    let at = 4 * 4_800 + 96 - 340;
+    let sized = [(96, Press::LoopBeats(8.0)), (at, Press::LoopBeats(1.0))];
+    let (straight, _) = play(&track, &[], &[], 40_000);
+    let (_, alone) = play(&track, &sized, &[], 40_000);
+    // The blend is over, and the lap reaches the start 100 frames later. Without another press, rule 32 holds.
+    let press = at + 290;
+    assert!(alone[press as usize + 1].position > 4_700.0);
+    for next in [Press::LoopExit, Press::LoopHalve, Press::LoopDouble] {
+        let presses: Vec<_> = sized.iter().cloned().chain([(press, next.clone())]).collect();
+        let (sound, status) = play(&track, &presses, &[], 40_000);
+        // The lap before the start of the loop is before the track here, so the position is cut to frame 0.
+        assert_eq!(status[press as usize + 1].position, 0.0, "{next:?}");
+        assert_eq!(status[press as usize + 149].position, 99.0, "{next:?}");
+        // The lap that sounds goes on, and nothing goes back. After Halve, the next blend begins at 1,920.
+        let from = press as usize + 50;
+        assert!(sound[from..from + 1_900] == straight[96..1_996], "{next:?}");
+    }
+}

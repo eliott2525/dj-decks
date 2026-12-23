@@ -1288,6 +1288,8 @@ impl Engine {
                     false => 0,
                 }
             };
+            // Before the lap that a jump went straight to, nothing is left to go back to (rule 76).
+            let heard_lap = heard_lap.max(head.straight_to.min(target_lap));
             // The laps count as `loop_spec` says, also when the real length has just made the loop shorter.
             let length = head.loop_spec.length;
             let undone = ExitShift { until: now, loop_id: current_id, laps: head.laps, length, target_lap: heard_lap };

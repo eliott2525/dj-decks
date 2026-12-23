@@ -540,6 +540,8 @@ pub(crate) struct Playhead {
     pub before: Option<LapBefore>,
     /// The loop got another size since it was turned on. What was heard before that is no lap to go back to (rule 76).
     pub resized: bool,
+    /// The lap that a jump nobody could foresee went straight to, or 0. An Exit goes back no further than to that lap (rule 76).
+    pub straight_to: u64,
     /// The sound of a hand still goes on alone after a return. The deck comes in during this blend (rules 72 and 91).
     pub enters: Option<Fade>,
 }
@@ -571,6 +573,7 @@ impl Playhead {
             pending_exit: None,
             before: None,
             resized: false,
+            straight_to: 0,
             enters: None,
         }
     }
@@ -609,6 +612,7 @@ impl Playhead {
     /// The laps count from 0 again, from the newest one, and what is left of it is carried on (rule 77).
     pub fn count_again(&mut self) {
         self.laps.count_again(self.loop_spec.length);
+        self.straight_to = 0;
         if let Some(before) = &mut self.before {
             before.loop_id = 0;
         }
@@ -716,6 +720,12 @@ impl Playhead {
         self.laps.lap = lap;
     }
 
+    /// A jump that nobody could foresee goes straight to lap `lap`, which begins too soon for a blend of its own (rule 72).
+    pub fn go_straight_to_lap(&mut self, lap: u64) {
+        self.go_to_lap(lap);
+        self.straight_to = lap;
+    }
+
     /// The deck jumps by `distance` frames, and its loop with it. The laps go on, and the sound follows later (rules 72 and 79).
     pub fn jump(&mut self, distance: i64) {
         self.laps.jump(distance);
@@ -743,6 +753,8 @@ impl Playhead {
         if let Some(b) = &mut self.blend {
             b.rebase_on_end = None;
         }
+        // Without a blend only the newest lap sounds, so the position is there, also before the start of the loop.
+        self.leave_before();
         back
     }
 

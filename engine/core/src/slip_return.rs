@@ -176,7 +176,7 @@ impl Engine {
             // A jump that comes before the sound has risen, or too soon after it, has no blend of its own.
             let next = head.next_jump(lp, self.start_frames, file_rate, card_rate);
             if next < heard_at.saturating_add(short_blend_frames(card_rate) as u64) {
-                head.go_to_lap(then.lap.max(head.laps.lap.saturating_add(1)));
+                head.go_straight_to_lap(then.lap.max(head.laps.lap.saturating_add(1)));
             }
         }
         head.sound = head.behind();
