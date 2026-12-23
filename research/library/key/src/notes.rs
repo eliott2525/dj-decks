@@ -26,9 +26,11 @@ const MOST: f32 = 6.0;
 /// A tone that stands out this much comes from a note, and hardly ever from noise.
 const CLEARLY: f32 = 1.6;
 /// Of the 50 cents to each side of a note, the outer ones count less, and the last ones nothing.
-const FULL_CENTS: f64 = 35.0;
+const FULL_CENTS: f64 = 25.0;
+/// How strongly we believe in the usual tuning before we listen. It only decides when the notes hardly say anything.
+const USUAL: f64 = 0.03;
 
-/// For each of the seven octaves, how much of each note from C to B.
+/// For each of the seven octaves, how much of each note from C to B. Neighbour octaves overlap, see [`in_tune`].
 pub type Notes = [[f64; 12]; OCTAVES];
 
 pub struct Heard {
@@ -134,18 +136,25 @@ fn in_tune(steps: &[f64]) -> Notes {
         let (sin, cos) = turn(i).sin_cos();
         (x + much * cos, y + much * sin)
     });
-    let off = y.atan2(x) / TAU;
+    let usual = USUAL * steps.iter().skip(12 * IN_NOTE).sum::<f64>();
+    let off = y.atan2(x + usual) / TAU;
 
     let mut notes = Notes::default();
     for (i, much) in steps.iter().enumerate() {
         let place = i as f64 / IN_NOTE as f64 - off;
         let note = place.round();
-        let weight = ((50.0 - 100.0 * (place - note).abs()) / (50.0 - FULL_CENTS)).clamp(0.0, 1.0);
-        if (0.0..NOTES as f64).contains(&note) {
-            // The lowest note is an A, number 9 when C is 0. So each octave here goes from A to G sharp.
-            let note = note as usize;
-            notes[note / 12][(note + 9) % 12] += weight * much;
+        if !(0.0..NOTES as f64).contains(&note) {
+            continue;
         }
+        let much = much * ((50.0 - 100.0 * (place - note).abs()) / (50.0 - FULL_CENTS)).clamp(0.0, 1.0);
+        // A note counts for the two octaves whose middle is nearest, more for the nearer one. With a hard border, a
+        // track that goes up by one semitone could suddenly meet another profile.
+        let octave = ((note + 0.5) / 12.0 - 0.5).clamp(0.0, (OCTAVES - 1) as f64);
+        let (lower, upper) = (octave.floor(), octave.ceil());
+        // The lowest note is an A, number 9 when C is 0.
+        let note = (note as usize + 9) % 12;
+        notes[lower as usize][note] += much * (1.0 - (octave - lower));
+        notes[upper as usize][note] += much * (octave - lower);
     }
     notes
 }
