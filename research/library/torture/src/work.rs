@@ -56,6 +56,10 @@ pub struct Expect {
     pub must: Vec<Correction>,
     /// These may be there or not: one that is being added, or those that the Mac has.
     pub may: Vec<Correction>,
+    /// These were promised after a power cut, when the stick was used again.
+    pub later: Vec<Correction>,
+    /// These were never promised, but they could be read after the power cut.
+    pub seen: Vec<Correction>,
 }
 
 /// A correction that isn't like any other. `count` must be another one each time for the same device.

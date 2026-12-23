@@ -33,6 +33,8 @@ struct Promise {
     tried: Vec<u64>,
     must: Vec<u64>,
     may: Vec<u64>,
+    /// The disk was already going away when the last library got its `Ok`.
+    late: bool,
     /// What went wrong, in the words of the owner's message.
     problems: BTreeMap<String, usize>,
     next: u64,
@@ -42,6 +44,8 @@ struct Player<'a> {
     way: &'a Way,
     bases: Vec<Library>,
     stick: &'a Path,
+    /// The disk is going away, or it is gone.
+    going: AtomicBool,
     promise: Mutex<Promise>,
 }
 
@@ -62,7 +66,7 @@ impl Player<'_> {
         let number = now.next;
         let published = self.way.shelf.publish(self.stick, &self.library(number));
         match &published {
-            Ok(()) => (now.library, now.tried) = (Some(number), Vec::new()),
+            Ok(()) => (now.library, now.tried, now.late) = (Some(number), Vec::new(), self.going.load(SeqCst)),
             Err(problem) => {
                 now.tried.push(number);
                 Player::note(&mut now, "publish", problem);
@@ -106,11 +110,37 @@ impl Player<'_> {
         };
         let worst = if library.0 >= read.corrections.0 { library } else { read.corrections };
         if worst.0 == Class::Broken {
-            let had = format!("{} (promised {:?}, tried {:?})", worst.1, now.library, now.tried);
-            return (worst.0, had);
+            let got = match self.way.shelf.read(stick) {
+                Ok(read) => {
+                    let whole = read.library == self.library(read.library.number);
+                    format!("gives {}, older {}, whole {whole}", read.library.number, read.older)
+                }
+                Err(problem) => format!("{problem:?}"),
+            };
+            let (first, last) = (now.tried.first(), now.tried.last());
+            println!(
+                "    {}: promised {:?} (while the disk went away: {}), then tried {first:?} to {last:?}. It {got}.",
+                worst.1, now.library, now.late
+            );
+            for (name, content) in files(stick) {
+                // The three copies have their turn in the bytes 8 to 15.
+                let turn = content.get(8..16).map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()));
+                println!("      {name}: {} bytes, turn {turn:?}", content.len());
+            }
         }
         worst
     }
+}
+
+fn files(stick: &Path) -> Vec<(String, Vec<u8>)> {
+    let Ok(folder) = std::fs::read_dir(stick.join("DECKS")) else { return Vec::new() };
+    let mut all: Vec<_> = folder
+        .flatten()
+        .filter(|file| !file.file_name().to_string_lossy().contains(".C"))
+        .map(|file| (file.file_name().to_string_lossy().into_owned(), std::fs::read(file.path()).unwrap_or_default()))
+        .collect();
+    all.sort();
+    all
 }
 
 /// Searches without a break, and gives the longest time for one search.
@@ -151,7 +181,7 @@ pub fn pulled(options: &Options) -> bool {
     let memory = Memory::new(&bases[3], &bases[3].shown(&[])).unwrap();
     let ask = Ask { words: "a".into(), limit: 50, ..Ask::default() };
     let right = memory.find(&ask).unwrap();
-    let player = Player { way: &way, bases, stick: &place, promise: Mutex::default() };
+    let player = Player { way: &way, bases, stick: &place, going: AtomicBool::new(false), promise: Mutex::default() };
 
     let mut dice = Dice(seed);
     let mut result: BTreeMap<How, BTreeMap<(Class, String), usize>> = BTreeMap::new();
@@ -196,6 +226,7 @@ pub fn pulled(options: &Options) -> bool {
                 });
                 let _end = End(&stop);
                 std::thread::sleep(Duration::from_micros(dice.below(60_000) as u64));
+                player.going.store(true, SeqCst);
                 mapped.change(&bad);
                 away.store(true, SeqCst);
                 let before = searched.load(SeqCst);
@@ -218,17 +249,23 @@ pub fn pulled(options: &Options) -> bool {
             if how == How::Pulled {
                 drop(stick.take());
                 mapped.change(&good);
+                player.going.store(false, SeqCst);
             } else {
                 mapped.change(&good);
+                player.going.store(false, SeqCst);
                 // The same mount goes on, and we see whether it can write again.
                 let again = (0..3).any(|_| player.turn());
                 never_again += usize::from(!again);
                 drop(stick.take());
             }
+            let state = disk::diagnose(&image, format);
             // What the disk itself has, seen by a new mount.
             stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
             let seen = player.check(&place);
             let mut bad = seen.0 == Class::Broken;
+            if bad {
+                println!("    Round {round}, {how:?}. {}", state.replace('\n', "\n      "));
+            }
             add(seen);
             // Can it be used again, as it is or after a repair?
             if !player.turn() {

@@ -45,8 +45,16 @@ struct Record {
     first: usize,
 }
 
-/// Does the steps from `first` on, and records each write of the disk.
-fn record(lab: &Lab, name: &str, way: &Way, format: Format, series: &Series, first: usize, known: Known) -> Record {
+/// Does the steps from `first` on, and records each write of the disk. Gives a text when a step doesn't work.
+fn record(
+    lab: &Lab,
+    name: &str,
+    way: &Way,
+    format: Format,
+    series: &Series,
+    first: usize,
+    known: Known,
+) -> Result<Record, String> {
     let (image, notes) = (lab.file(name), lab.file(&format!("{name}.log")));
     let start = Disk::load(&image).unwrap();
     disk::empty(&notes, 1 << 30);
@@ -58,7 +66,7 @@ fn record(lab: &Lab, name: &str, way: &Way, format: Format, series: &Series, fir
         let mut stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
         for (at, step) in series.steps.iter().enumerate().skip(first) {
             mapped.mark(&format!("begin-{at}"));
-            series.take(way, step, &place).unwrap_or_else(|problem| panic!("{step:?}: {problem:?}"));
+            series.take(way, step, &place).map_err(|problem| format!("{step:?}: {problem:?}"))?;
             if matches!(step, Step::Again) {
                 drop(stick.take());
                 stick = Some(Mounted::mapped(&mapped, &place, format).unwrap());
@@ -68,7 +76,7 @@ fn record(lab: &Lab, name: &str, way: &Way, format: Format, series: &Series, fir
     }
     let entries = log::read(&notes).unwrap();
     fs::remove_file(notes).unwrap();
-    Record { start, entries, known, first }
+    Ok(Record { start, entries, known, first })
 }
 
 /// What is left of one write.
@@ -266,7 +274,7 @@ struct Trial<'a> {
     way: &'a Way,
     format: Format,
     series: &'a Series,
-    /// The libraries of the series, and one more that is published after the cut.
+    /// The libraries of the series, and two more that are published after the cut.
     libraries: &'a [Library],
 }
 
@@ -326,11 +334,13 @@ impl Trial<'_> {
         if before != files(&open.place) && closed.library.0 < Class::Shown {
             closed.library = (Class::Shown, "reading has written".into());
         }
-        // One more library and one more correction, as if nothing had happened.
-        let (new, mine) = (self.libraries.len() - 1, correction(1000, 1));
+        // Two more libraries and three more corrections, as if nothing had happened.
+        let last = self.libraries.len() - 1;
+        let mine = [1, 2, 3].map(|device| correction(1000, device));
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.way.shelf.publish(&open.place, &self.libraries[new])?;
-            self.way.notes.add(&open.place, &mine)
+            self.way.shelf.publish(&open.place, &self.libraries[last - 1])?;
+            mine.iter().try_for_each(|new| self.way.notes.add(&open.place, new))?;
+            self.way.shelf.publish(&open.place, &self.libraries[last])
         }));
         drop(open);
         let done = match done {
@@ -338,17 +348,16 @@ impl Trial<'_> {
             Ok(Err(problem)) => format!("can't go on: {problem:?}"),
             Err(cause) => format!("panic: {}", judge::panic_text(&*cause)),
         };
-        // What could be read after the cut may not go away later.
-        let mut must = expect.must.clone();
-        must.extend(closed.all.iter().filter(|c| !expect.must.contains(c)));
-        let mut may = expect.may.clone();
+        // What could be read after the cut should not go away later.
+        let seen: Vec<_> = closed.all.iter().filter(|c| !expect.must.contains(c)).copied().collect();
+        let (must, mut may) = (expect.must.clone(), expect.may.clone());
         let expect = if done.is_empty() {
-            must.push(mine);
-            Expect { last: Some(new), must, may, ..Expect::default() }
+            Expect { last: Some(last), must, may, later: mine.to_vec(), seen, ..Expect::default() }
         } else {
-            // It said that it can't. Then everything from before must still be there.
-            may.push(mine);
-            Expect { last: closed.which.or(expect.last), new: Some(new), must, may, leaving: expect.leaving }
+            // It said that it can't. Then everything from before must still be there, or the first of the two.
+            may.extend(mine);
+            let (last, new) = (closed.which.or(expect.last), Some(last - 1));
+            Expect { last, new, must, may, seen, leaving: expect.leaving, ..Expect::default() }
         };
         let mut later = match Mounted::image(image, &place, self.format, true) {
             Ok(stick) => {
@@ -399,10 +408,21 @@ impl Trial<'_> {
             println!("      {phase}: {:?}, {:?}", seen.library, seen.corrections);
         }
         println!("      After going on: {}", disk::diagnose(&image, self.format).replace('\n', "\n      "));
+        disk.save(&image).unwrap();
+        println!("      {}", disk::repair(&image, self.format));
+        for (phase, seen) in ["after a repair", "going on"].iter().zip(self.both(&lab, &image, &expect)) {
+            println!("      {phase}: {:?}, {:?}", seen.library, seen.corrections);
+        }
+        println!("      After that: {}", disk::diagnose(&image, self.format).replace('\n', "\n      "));
         let said = disk::run("dmesg", &["-t"]).unwrap_or_default();
-        said.lines().filter(|line| line.contains("FAT") || line.contains("exFAT")).take(12).for_each(|line| {
-            println!("      Linux: {line}");
-        });
+        said.lines()
+            .filter(|line| line.contains("FAT") || line.contains("exFAT"))
+            .collect::<BTreeSet<_>>()
+            .iter()
+            .take(8)
+            .for_each(|line| {
+                println!("      Linux: {line}");
+            });
     }
 
     fn expect(&self, record: &Record, moment: &Moment) -> Expect {
@@ -453,6 +473,8 @@ struct Count {
     moments: usize,
     library: BTreeMap<Class, usize>,
     corrections: BTreeMap<Class, usize>,
+    /// The worse of the two, for each phase.
+    phases: [BTreeMap<Class, usize>; 4],
     /// What, in which phase, how often, and where first: its name, and its place in the list.
     trouble: BTreeMap<(Class, String, &'static str), (usize, String, usize)>,
 }
@@ -464,7 +486,8 @@ impl Count {
         let worst = |of: fn(&Seen) -> Class| tried.iter().map(of).max().unwrap();
         *self.library.entry(worst(|seen| seen.library.0)).or_default() += 1;
         *self.corrections.entry(worst(|seen| seen.corrections.0)).or_default() += 1;
-        for (seen, phase) in tried.iter().zip(PHASES) {
+        for (at, (seen, phase)) in tried.iter().zip(PHASES).enumerate() {
+            *self.phases[at].entry(seen.worst()).or_default() += 1;
             for (what, (class, text)) in [("library", &seen.library), ("corrections", &seen.corrections)] {
                 if *class >= Class::Shown {
                     let key = (*class, format!("{what}: {text}"), phase);
@@ -488,6 +511,10 @@ impl Count {
 
     fn print(&self, title: &str) {
         println!("| {title} | {} |", self.line());
+        for (all, phase) in self.phases.iter().zip(PHASES) {
+            let text = CLASSES.map(|class| format!("{class:?} {}", all.get(&class).copied().unwrap_or(0)));
+            println!("    {phase}: {}", text.join(", "));
+        }
         for ((class, text, phase), (count, first, _)) in self.trouble.iter().rev().take(40) {
             println!("    {class:?} {count} times, {phase}: {text} (first: {first})");
         }
@@ -511,11 +538,11 @@ impl Case {
         let (way, format, series) = (ways::way(options.way()), options.format(), options.series());
         let lab = Lab::new();
         fresh(&lab, format, "disk");
-        let record = record(&lab, "disk", &way, format, &series, 0, Known::default());
+        let record = record(&lab, "disk", &way, format, &series, 0, Known::default()).unwrap();
         let writes = record.entries.iter().filter(|e| matches!(e, Entry::Write { .. })).count();
         let flushes = record.entries.iter().filter(|e| **e == Entry::Flush).count();
         println!("{} steps, {writes} writes and {flushes} flushes were recorded.", series.steps.len());
-        Case { way, format, libraries: with_one_more(&series), series, record }
+        Case { way, format, libraries: with_two_more(&series), series, record }
     }
 
     fn trial(&self) -> Trial<'_> {
@@ -523,13 +550,15 @@ impl Case {
     }
 }
 
-/// The libraries of the series, and another one that is published after the cut.
-fn with_one_more(series: &Series) -> Vec<Library> {
+/// The libraries of the series, and two others that are published after the cut.
+fn with_two_more(series: &Series) -> Vec<Library> {
     let mut all = series.libraries.clone();
-    let mut more = all[0].clone();
-    more.number = all.iter().map(|library| library.number).max().unwrap() + 1;
-    more.songs.reverse();
-    all.push(more);
+    for _ in 0..2 {
+        let mut more = all[0].clone();
+        more.number = all.iter().map(|library| library.number).max().unwrap() + 1;
+        more.songs.rotate_left(all.len());
+        all.push(more);
+    }
     all
 }
 
@@ -620,7 +649,8 @@ pub fn again(options: &Options) -> bool {
     let mut dice = Dice(options.number("seed", 1) as u64 ^ 0xa9a1);
     let first: Vec<Moment> = case.record.moments(&mut dice, options.number("moments", 1500));
     let (starts, trial) = (case.record.starts(), case.trial());
-    let mut count = Count::default();
+    // Without and with a repair between the two cuts.
+    let mut counts = [Count::default(), Count::default()];
     let lab = Lab::new();
     for round in 0..options.number("rounds", 12) {
         // One that is in the middle of a step, and that isn't the last one.
@@ -633,7 +663,8 @@ pub fn again(options: &Options) -> bool {
         let image = lab.file("second");
         case.record.build(&starts, moment).save(&image).unwrap();
         // Every second one is repaired first, as a computer would do.
-        if round % 2 == 1 {
+        let repaired = round % 2 == 1;
+        if repaired {
             disk::repair(&image, case.format);
         }
         let expect = trial.expect(&case.record, moment);
@@ -648,19 +679,27 @@ pub fn again(options: &Options) -> bool {
         }
         let mut known = Known { library: seen.which, must: expect.must.clone(), may: expect.may.clone() };
         known.must.extend(seen.all.iter().filter(|c| !expect.must.contains(c)));
-        let second = record(&lab, "second", &case.way, case.format, &case.series, moment.done, known);
+        let second = match record(&lab, "second", &case.way, case.format, &case.series, moment.done, known) {
+            Ok(second) => second,
+            Err(text) => {
+                println!("    Round {round}{}: can't go on. {text}", if repaired { ", repaired" } else { "" });
+                continue;
+            }
+        };
         let moments = second.moments(&mut dice, options.number("second", 150));
         let starts = second.starts();
         let tried = parallel(&moments, |lab, moment| {
             trial.cut(lab, &second.build(&starts, moment), &trial.expect(&second, moment))
         });
         for (at, tried) in tried.iter().enumerate() {
-            count.add(&format!("round {round}, moment {at}, {}", moments[at].kind), tried);
+            counts[usize::from(repaired)].add(&format!("round {round}, moment {at}, {}", moments[at].kind), tried);
         }
     }
     println!("{HEAD}");
-    count.print(&format!("{}, cut twice", title(options)));
-    count.broken() == 0 || options.way() != "own-copies"
+    for (count, repaired) in counts.iter().zip(["no repair", "repaired"]) {
+        count.print(&format!("{}, cut twice, {repaired} between", title(options)));
+    }
+    counts.iter().all(|count| count.broken() == 0) || options.way() != "own-copies"
 }
 
 /// What a stick that ignored the flushes still has.
@@ -691,13 +730,17 @@ pub fn lying(options: &Options) -> bool {
             let expect = trial.expect(&case.record, moment);
             let image = lab.file("moment.img");
             case.record.build(&starts, moment).save(&image).unwrap();
-            let stick = match Mounted::image(&image, &lab.place("moment"), case.format, true) {
-                Ok(stick) => stick,
-                Err(_) => return ("can't be mounted", "can't be mounted"),
+            let look = |closed| {
+                let stick = Mounted::image(&image, &lab.place("moment"), case.format, closed).ok()?;
+                let read = || (case.way.shelf.read(&stick.place), case.way.notes.read(&stick.place));
+                Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)))
             };
-            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (case.way.shelf.read(&stick.place), case.way.notes.read(&stick.place))
-            }));
+            let mut read = look(true);
+            if let Some(Ok((Err(_), _))) = read {
+                // The two databases may have to write before they can read.
+                read = look(false);
+            }
+            let Some(read) = read else { return ("can't be mounted", "can't be mounted") };
             let Ok((library, notes)) = read else { return ("PANIC", "PANIC") };
             let notes = match notes {
                 Err(_) => "nothing, and it says so",

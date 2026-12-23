@@ -78,23 +78,27 @@ pub fn corrections(expect: &Expect, now: &Result<Corrections, Problem>) -> (Clas
     let now = match now {
         Ok(now) => now,
         Err(problem) => {
-            let class = if expect.must.is_empty() { Class::Shown } else { Class::Broken };
+            let class = if expect.must.is_empty() && expect.later.is_empty() { Class::Shown } else { Class::Broken };
             return (class, format!("no corrections: {problem:?}"));
         }
     };
-    let gone: Vec<&Correction> = expect.must.iter().filter(|c| !now.all.contains(c)).collect();
-    // The last one of the list is the last one that was promised.
-    let only_last = gone.len() == 1 && gone[0] == &expect.must[expect.must.len() - 1];
-    let (lost, what) =
-        (gone.len(), if only_last { "the last promised correction is" } else { "earlier corrections are" });
-    let strange = now.all.iter().filter(|c| !expect.must.contains(c) && !expect.may.contains(c)).count();
-    match (strange, lost, now.damaged) {
-        (0, 0, 0) => (Class::Right, String::new()),
-        (0, 0, _) => (Class::Shown, "counts damaged corrections, but none is lost".into()),
-        (0, _, 0) => (Class::Broken, format!("{what} lost, without a word")),
-        (0, ..) => (Class::Broken, format!("{what} lost, and it says so")),
-        _ => (Class::Broken, "corrections that shouldn't be there".into()),
+    let lost = |promised: &[Correction]| promised.iter().any(|c| !now.all.contains(c));
+    let all = [&expect.must, &expect.may, &expect.later, &expect.seen];
+    if now.all.iter().any(|c| all.iter().all(|list| !list.contains(c))) {
+        return (Class::Broken, "corrections that shouldn't be there".into());
     }
+    let what = if lost(&expect.must) {
+        "promised corrections are lost"
+    } else if lost(&expect.later) {
+        "corrections promised after the cut are lost"
+    } else if lost(&expect.seen) {
+        "a correction that was never promised, but could be read after the cut, is gone"
+    } else if now.damaged > 0 {
+        return (Class::Shown, "counts damaged corrections, but none is lost".into());
+    } else {
+        return (Class::Right, String::new());
+    };
+    (Class::Broken, format!("{what}, {}", if now.damaged > 0 { "and it says so" } else { "without a word" }))
 }
 
 /// Reads all of it, and never panics itself.

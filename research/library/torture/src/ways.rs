@@ -93,6 +93,11 @@ impl Bad {
     fn put(self, folder: &Path, name: &str, turn: u64, content: &[u8]) -> io::Result<()> {
         if !folder.exists() {
             fs::create_dir(folder)?;
+            if matches!(self, Bad::OneCopy | Bad::Rename)
+                && let Some(stick) = folder.parent()
+            {
+                File::open(stick)?.sync_all()?;
+            }
         }
         let path = folder.join(match self {
             Bad::OneCopy | Bad::Rename => format!("{name}.A"),

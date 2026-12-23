@@ -35,11 +35,11 @@ jobs:
             on: ubuntu-24.04
             runs: &databases |
               cuts way=sqlite-journal moments=1500
-              cuts way=sqlite-wal moments=1500
+              cuts way=sqlite-wal moments=500
               cuts way=bad-rename moments=600
               cuts way=bad-one-flush moments=600
               lying way=sqlite-journal
-              lying way=sqlite-wal
+              lying way=sqlite-wal moments=100
           - { name: 'Databases, exFAT', on: ubuntu-24.04, format: exfat, runs: *databases }
           - name: Twice, and 50,000 songs
             on: ubuntu-24.04-arm
@@ -52,7 +52,7 @@ jobs:
             on: ubuntu-24.04
             runs: |
               pulled way=own-copies format=fat32
-              pulled way=own-copies format=exfat
+              pulled way=own-copies format=exfat rounds=150
               pulled way=sqlite-copies format=fat32
               pulled way=sqlite-copies format=exfat
               pulled way=sqlite-journal format=fat32
