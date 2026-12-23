@@ -22,7 +22,7 @@ jobs:
       matrix:
         # The Raspberry Pi 5 has the same kind of processor as Linux ARM.
         name: [Linux, Linux ARM]
-        part: [engine, test tools, report]
+        part: [engine, test tools, report, player]
         include:
           - { name: Linux, on: ubuntu-24.04 }
           - { name: Linux ARM, on: ubuntu-24.04-arm }
@@ -69,6 +69,29 @@ jobs:
       - name: Test key lock
         if: matrix.part == 'report' && matrix.name == 'Linux' && !cancelled()
         run: cargo run --locked --release -p deck-bench --example key_lock_exam -- --seed 11 --small --only own --skip-time --at-most 8.7
+      # deck-play with a sound card. PulseAudio pretends to have one: it asks for sound at the pace of a real card, and
+      # plays nothing. GitHub's kernel has no sound cards at all, not even its own pretend one.
+      - name: Install sound tools
+        if: matrix.part == 'player'
+        run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev libasound2-plugins pulseaudio
+      - if: matrix.part == 'player' && !cancelled()
+        run: cargo clippy --locked -p deck-play --features card --all-targets -- -D warnings
+      - name: Build player
+        if: matrix.part == 'player' && !cancelled()
+        run: cargo build --locked --release -p deck-play --features card
+      # PulseAudio starts with a hole of two seconds, and the tool must see it: that is exit code 1. Smaller blocks than
+      # these are too fast for PulseAudio.
+      - name: Test playing on a pretend card
+        if: matrix.part == 'player' && !cancelled()
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=pretend
+          pactl set-default-sink pretend
+          player=target/release/deck-play
+          $player cards
+          $player run --to card --card pulse --block 1024 --seconds 30 --json card.json made-up || [ $? -eq 1 ]
+          jq -e '.to == "card" and .real_time and .seconds >= 29 and .memory.allocations == 0' card.json
+          $player run --runs 3 made-up
 
   mac:
     name: Mac

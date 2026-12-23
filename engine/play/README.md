@@ -44,6 +44,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 `run` and `keys` end with 0 when nothing was late, missing or broken, and with 1 when something was: a late block, a late press, a frame that wasn't decoded in time, an error of the card, memory reserved while playing, a number in the sound that isn't one, runs that don't sound the same, or a saved file with a hole. They end with 2 when they couldn't run: a wrong option, no such file, no such card. A message says why.
 
 - `--runs` above 1 only goes with `--to nowhere`, and `--card` only with `--to card`. `keys` needs a terminal or `--keyboard`, and never goes `nowhere`.
+- A card that asks for nothing for 5 seconds, or that needs more than twice the time, ends the run early. That counts as an error of the card.
 - A track without beats plays. Loops of beats and beat jumps then do nothing, and a note says so. `--bpm` alone puts the first beat at the one of the beats file, or at 0. `--first` alone needs a tempo from the beats file.
 - A damaged file, or one that stops early, plays as far as it goes, with a note. The end code stays 0.
 - `--save` and `--json` never write over the track, its beats or the script.

@@ -6,7 +6,7 @@ use crate::machine::{self, Busy, Cpu, Watch, percent_of_core};
 use crate::music::Music;
 use crate::options::{Options, To};
 use crate::script::{BUILT_IN, Script};
-use crate::sound::{Live, Signs, deck};
+use crate::sound::{Live, Signs, deck, frames_to_nanos};
 use crate::times::{Times, micros, rounded};
 use crate::wav::{MOST_FRAMES, Tape, Writer};
 use crate::{beats_file, clock, nowhere, os, report};
@@ -28,6 +28,8 @@ const MOST_EVENTS: usize = 100;
 const TURN: Nanos = 5_000_000;
 /// A card that asks for nothing for this long has stopped.
 const STALLED: Nanos = 5_000_000_000;
+/// A card that needs twice as long as the sound lasts, and this much more, never keeps up.
+const SLOW: Nanos = 10_000_000_000;
 
 /// What a run gave, for the report.
 struct Facts {
@@ -442,6 +444,9 @@ fn play_live(
     let mut notes = Vec::new();
     let mut stalled = 0;
     let mut progress = (0, os::now());
+    // Without a number of seconds, only the keyboard ends it.
+    let most_time =
+        if total == u64::MAX { Nanos::MAX } else { (frames_to_nanos(total, rate) * 2).saturating_add(SLOW) };
     loop {
         let now = os::now();
         feeder.feed(&mut remote, now);
@@ -466,6 +471,12 @@ fn play_live(
         } else if now.saturating_sub(progress.1) > STALLED {
             stalled = 1;
             notes.push("The card stopped asking for sound.".into());
+            signs.done.store(true, Ordering::Release);
+            break;
+        }
+        if now.saturating_sub(start) > most_time {
+            stalled = 1;
+            notes.push("The card played far too slowly, so the run stopped early.".into());
             signs.done.store(true, Ordering::Release);
             break;
         }
