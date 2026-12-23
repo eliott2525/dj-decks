@@ -52,6 +52,7 @@ struct RecordedPress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PressKind {
     Load,
+    Beats,
     Play,
     CueDown,
     CueUp,
@@ -66,6 +67,7 @@ enum PressKind {
 fn kind_of(p: &Press) -> PressKind {
     match p {
         Press::Load(_) => PressKind::Load,
+        Press::Beats(_) => PressKind::Beats,
         Press::Play => PressKind::Play,
         Press::CueDown => PressKind::CueDown,
         Press::CueUp => PressKind::CueUp,
@@ -118,6 +120,13 @@ impl MockDeck {
                 self.state = State::Paused;
                 self.position = 0.0;
                 self.cue = 0;
+            }
+            Press::Beats(beats) => {
+                let track = self.current_loaded.as_ref().map(|loaded| Arc::clone(&loaded.track));
+                let track = track.unwrap_or_else(|| Track::from_frames(self.rate, &[]));
+                let old =
+                    self.current_loaded.as_mut().map(|loaded| std::mem::replace(&mut loaded.beats, beats.clone()));
+                self.returns.push_back(Loaded { track, beats: old.unwrap_or(beats) });
             }
             Press::Play => match self.state {
                 State::Paused => {

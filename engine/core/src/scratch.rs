@@ -801,7 +801,7 @@ impl Engine {
         if self.hand_mode.is_none() {
             return false;
         }
-        if matches!(press, Press::Load(_) | Press::Quantize(_)) {
+        if matches!(press, Press::Load(_) | Press::Beats(_) | Press::Quantize(_)) {
             return false;
         }
 
@@ -1028,7 +1028,7 @@ impl Engine {
                 self.key_lock = kl;
                 true
             }
-            Press::Load(_) | Press::Quantize(_) => false,
+            Press::Load(_) | Press::Beats(_) | Press::Quantize(_) => false,
         }
     }
 

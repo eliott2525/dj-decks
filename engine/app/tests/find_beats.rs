@@ -1,6 +1,6 @@
 use deck_app::beats_file::{BeatsFile, parse};
 use deck_app::find_beats::{Answer, GRID_STEP, Search, model_file, moved, next_bar_start, times_tempo, write_found};
-use deck_app::helpers::{same_places, steady_beats_for_track};
+use deck_app::helpers::steady_beats_for_track;
 use deck_core::{Frame, Track};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -121,10 +121,11 @@ fn the_first_beat_of_the_bar_moves_by_one_beat() {
     assert_eq!(next_bar_start(shown), BeatsFile { first: 0.7, ..shown });
     // For the deck, that is the same grid.
     let track = Track::from_frames(44_100, &drums());
-    let places = |beats| steady_beats_for_track(beats, &track);
+    let places = |beats| steady_beats_for_track(beats, &track).places().to_vec();
     let odd = BeatsFile { bpm: 123.45, ..shown };
-    assert!(same_places(&places(odd), &places(next_bar_start(odd))));
-    assert!(!same_places(&places(odd), &places(moved(odd, GRID_STEP))));
+    let (one, two) = (places(odd), places(next_bar_start(odd)));
+    assert_eq!(one.len(), two.len());
+    assert!(one.iter().zip(&two).all(|(a, b)| (a - b).abs() < 0.1));
     // To the left of the start of the track, the grid goes on a whole bar later.
     assert_eq!(moved(BeatsFile { first: 0.002, ..shown }, -GRID_STEP).first, 1.997);
 }

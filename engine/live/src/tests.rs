@@ -14,6 +14,7 @@ fn ns(frame: u64) -> Nanos {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Load,
+    Beats,
     Play,
     CueDown,
     CueUp,
@@ -38,6 +39,7 @@ impl Deck for SpyDeck {
     fn press(&mut self, stamp: Stamped) -> Result<(), Stamped> {
         let kind = match stamp.press {
             Press::Load(_) => Kind::Load,
+            Press::Beats(_) => Kind::Beats,
             Press::Play => Kind::Play,
             Press::CueDown => Kind::CueDown,
             Press::CueUp => Kind::CueUp,
