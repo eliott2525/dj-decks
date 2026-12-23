@@ -80,6 +80,8 @@ fn sqlite_itself_protects_the_corrections() {
         "DELETE FROM corrections",
         "UPDATE corrections SET bpm = 1",
         "REPLACE INTO corrections SELECT * FROM corrections",
+        "REPLACE INTO corrections SELECT nr, id, field, found, 60, first, bar, tonic, minor, count, device, decoder
+         FROM corrections",
     ] {
         let _ = other.execute(sql, []);
         assert_eq!(master.history(ids[0], Field::Grid).unwrap(), [said], "{sql}");

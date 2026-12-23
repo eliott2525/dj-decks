@@ -2,13 +2,13 @@
 
 **Take whole new files in our own small format, and search them in memory.** The rules are in [SPEC.md](../SPEC.md) (24 and 26 to 38), and the code is in [`store`](../store).
 
-- **Storing:** `own-copies`, the first of `shelves()`. The stick holds three complete copies of the library, 9.3 MB each for 50,000 songs. A new version is written over the worst copy, and never over the newest good one.
+- **Storing:** `own-copies`, the first of `shelves()`. The stick holds three files, 9.3 MB each for 50,000 songs. Each is a complete library: the newest one, and the two before it. A new version is written over the worst file, and never over the newest good one. So the newest exists once. When it is damaged, the one before it counts, and `older` says so.
 - **Searching:** `memory`, the first of `searches()`. It is one plain pass over all names, without an index. The slowest of 11,556 typed letters took 1.8 ms.
 
 How sure we are:
 
 - **The search: very sure.** It is the simplest way, and it was more than ten times faster than the others at their slowest.
-- **Whole copies instead of a database that changes in place: sure of the reason.** One damaged byte can cost a single database, and here two more copies are left. Power cuts at every moment are tested by someone else, in `torture`. Nobody has tried a real stick.
+- **Whole copies instead of a database that changes in place: sure of the reason.** One damaged byte can cost a single database, and here the version before it is left. [Power cuts](05-power-cuts.md) were tested by someone else. Nobody has tried a real stick.
 - **Our own format instead of SQLite inside the copies: a close call.** Both are equally safe, because the same code writes them. Ours needs no SQLite in the player and is read faster. With SQLite, other programs could open the content.
 
 ## Storing
@@ -31,7 +31,7 @@ The times are from the computer's own disk. On a stick they will be longer. Calc
 
 What the others break:
 
-- **`sqlite-journal` and `sqlite-wal`:** in a small library, one changed bit cost everything in 115 of the 405 places that we tried (rule 28 allows `Damaged`, but there is nothing older to go back to). SQLite itself doesn't look for such damage. We only see it because we added a checksum over the content. After a power cut, SQLite has to repair the file before anyone can read it, so `read` has to write (rule 29).
+- **`sqlite-journal` and `sqlite-wal`:** in a small library of 25 songs, one changed bit cost everything in 115 of the 405 places that we tried (rule 28 allows `Damaged`, but there is nothing older to go back to). SQLite itself doesn't look for such damage. We only see it because we added a checksum over the content. After a power cut, SQLite has to repair the file before anyone can read it, so `read` has to write (rule 29).
 - **`sqlite-copies`:** nothing that we know of.
 
 The settings for SQLite: version 3.55.0, which has the repair of the WAL fault in [note 01](01-existing-software.md). `synchronous = EXTRA`, `fullfsync = ON`, `checkpoint_fullfsync = ON`, and only changed rows are written.

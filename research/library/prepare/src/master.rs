@@ -1,7 +1,7 @@
 //! The file on the Mac, and everything in it except the analysis itself.
 //!
 //! What programs found is in the table `answers`, and what the owner said is in `corrections`. Nothing copies from one
-//! to the other. SQLite itself refuses to change or delete a correction: see the two triggers.
+//! to the other. SQLite itself refuses to change or delete a correction: see the three triggers.
 
 use crate::batch::stamp;
 use crate::{Answer, DECODER, Problem, identify};
@@ -58,6 +58,10 @@ const TABLES: &str = "
         BEGIN SELECT RAISE(ABORT, 'a correction is never changed'); END;
     CREATE TRIGGER corrections_never_go BEFORE DELETE ON corrections
         BEGIN SELECT RAISE(ABORT, 'a correction is never deleted'); END;
+    -- `REPLACE` deletes a row without asking the trigger above.
+    CREATE TRIGGER corrections_never_replaced BEFORE INSERT ON corrections
+        WHEN EXISTS (SELECT 1 FROM corrections WHERE nr = NEW.nr)
+        BEGIN SELECT RAISE(ABORT, 'a correction is never replaced'); END;
 ";
 
 /// The library on the Mac: one file. The stick only gets a copy.

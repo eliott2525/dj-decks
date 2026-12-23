@@ -28,7 +28,8 @@ The [GiantSteps key set](https://github.com/GiantSteps/giantsteps-key-dataset): 
 - **The comparison helps us a little.** Our profiles come from 1,159 other pieces of the same shop. S-KEY and libKeyFinder don't. On another kind of music, the order can change.
 - Our numbers for the others are within 0.2 of the published ones, except `edmm` (1.8). So the scoring is right.
 - `edmm` never says major. It gets all 93 major pieces wrong.
-- Better numbers exist, but we didn't measure them: [Keysh, a neural model, and older versions of rekordbox and Mixed In Key](01-existing-software.md#4-the-key).
+- **Paid programs that we couldn't run,** published for the same 604 pieces: Mixed In Key 8 has 68.0% right and a score of 74.6, and Traktor 2.11 has 62.5% and 70.4 ([Faraldo 2018](https://zenodo.org/records/1154586), Table 4.12). rekordbox 3.2.2 has 71.9% and 79.6 ([Knees 2015](https://archives.ismir.net/ismir2015/paper/000246.pdf), Table 5). So ours is about as good as Mixed In Key was, and not as good as rekordbox. Newer versions can be better.
+- [Keysh, a neural model](01-existing-software.md#4-the-key), reports 71.8% and 76.0. We didn't run it. Its model may not be used in a product that is sold.
 
 **"Sure"** is the chance that the key is right, learned from set 2. `SURE` is 0.5.
 

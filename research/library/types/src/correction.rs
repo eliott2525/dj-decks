@@ -51,7 +51,8 @@ pub fn next_count<'a>(known: impl IntoIterator<Item = &'a Correction>) -> u64 {
 
 /// The correction that counts for each song and field: the one with the largest count, and with equal counts the one of
 /// the device with the larger number. The order in which they come, and seeing one twice, change nothing. Two different
-/// corrections never have the same count and the same device.
+/// corrections must never have the same count and the same device. So a device has to remember its largest count itself:
+/// what it finds on a stick can be older.
 pub fn settle(all: impl IntoIterator<Item = Correction>) -> BTreeMap<(AudioId, Field), Correction> {
     let mut last: BTreeMap<(AudioId, Field), Correction> = BTreeMap::new();
     for new in all {
