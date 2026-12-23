@@ -1,5 +1,5 @@
 use crate::ring::RingQueue;
-use crate::{GONE_MAX, HAND_ROOM, Hand, REST_MS, Wheel};
+use crate::{GONE_MAX, HAND_ROOM, Hand, REST_MS, Wheel, soft};
 use std::collections::VecDeque;
 
 /// Upper limit on card sample rate, matching `Engine`.
@@ -192,6 +192,8 @@ pub(crate) struct Path {
     /// Touch state as applied up to `frame`.
     applied_touch: u64,
     applied_on: bool,
+    releases: u64,
+    last_release: (f64, f64, f64),
     /// Compensated sum of finished touches, so 1,000 back-and-forth touches do not accumulate drift.
     touch_base: f64,
     touch_base_comp: f64,
@@ -241,6 +243,8 @@ impl Path {
             pushed_on: false,
             applied_touch: 0,
             applied_on: false,
+            releases: 0,
+            last_release: (0.0, 0.0, 0.0),
             touch_base: 0.0,
             touch_base_comp: 0.0,
             touch_last_gone: 0.0,
@@ -498,6 +502,11 @@ impl Path {
         self.applied_on
     }
 
+    /// How many releases have taken effect. After a touch at the same frame, nothing else tells that there was one.
+    pub fn releases(&self) -> u64 {
+        self.releases
+    }
+
     /// Whether the hand is on or the averaged path is still moving to rest (`Status::hand`).
     #[cfg(test)]
     pub fn hand(&self) -> bool {
@@ -508,6 +517,43 @@ impl Path {
     #[cfg(test)]
     pub fn rest_frame(&self) -> u64 {
         self.rest_frame
+    }
+
+    /// For the last release: the speed that the averaged path had a `gap` later, from when on the speed of the hand goes
+    /// away, and how long that takes in output frames (rule 59).
+    pub fn last_release(&self) -> (f64, f64, f64) {
+        self.last_release
+    }
+
+    /// The values of [`Path::last_release`], for a release at `at` that is in the path and has nothing after it.
+    fn letting_go(&self, at: f64) -> (f64, f64, f64) {
+        // How much of the way a change at `t` will have gone by then, if it takes `span`. The release itself is at the very
+        // beginning, also without a `smooth`.
+        let gone = |t: f64, span: f64| match at - t {
+            ..=0.0 => 0.0,
+            since if since < span => soft(since / span),
+            _ => 1.0,
+        };
+        // Each line counts with the part of the window that it fills. The newest ones come first.
+        let (mut speed, mut filled) = (0.0, 0.0);
+        for line in self.knots.iter().rev().chain([&self.base]) {
+            let with_it = if std::ptr::eq(line, &self.base) { 1.0 } else { gone(line.t, self.smooth_frames) };
+            speed += line.v * (with_it - filled);
+            filled = with_it;
+            if filled == 1.0 {
+                break;
+            }
+        }
+        // Hands that let go a short time ago have a longer way to 0 than the window. Some aren't in `rests` yet.
+        let waiting = self.knots.range(self.entered.min(self.knots.len())..).map(|knot| (knot.t, knot.let_go));
+        let mut over = self.smooth_frames;
+        for (t, let_go) in self.rests.steps.iter().map(|&(t, size)| (t, -size)).chain(waiting) {
+            speed += let_go * (gone(t, self.smooth_frames) - gone(t, self.rests.span));
+            if let_go != 0.0 {
+                over = self.rests.span;
+            }
+        }
+        (speed, at + self.gap_frames, over)
     }
 
     /// The place of the hand itself after the last report, in seconds of music. If it has just let go while it moved,
@@ -590,6 +636,7 @@ impl Path {
         self.applied_on = hand.on;
         self.touch_last_gone = hand.gone;
         if !hand.on {
+            self.releases = self.releases.wrapping_add(1);
             (self.touch_base, self.touch_base_comp, self.touch_last_gone) = (base, comp, 0.0);
         }
         true
@@ -614,10 +661,17 @@ impl Path {
         if !self.apply_touch_report(hand) {
             return had_report;
         }
+        if hand.on {
+            return true;
+        }
         if lets_go {
             self.let_go(at, self.current_y);
+        } else {
+            self.record_point(at, self.current_y);
         }
-        !lets_go
+        // A new touch at the same frame can already move, and that has no part in this release.
+        self.last_release = self.letting_go(at);
+        false
     }
 
     /// The hand let go at `at`, in the place `new_y`. The last `gap` before that becomes one straight line, and its speed
@@ -724,6 +778,8 @@ impl Path {
 
     fn clear_knots(&mut self) {
         self.knots.clear();
+        // The hand is still from here on, also for a release that comes before the next movement.
+        self.base.v = 0.0;
         self.entered = 0;
         self.bends.clear();
     }
@@ -872,7 +928,6 @@ fn compute_rest_frame(t_last: f64, gw: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::soft;
 
     /// Simple deterministic PRNG (SplitMix64) so tests never depend on luck.
     struct Rng(u64);
