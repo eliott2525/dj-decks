@@ -18,6 +18,7 @@ const mistakes: [string, Input, RegExp][] = [
   ['a switch turned a quarter', board((s) => inPart(s, 'SW1', (p) => p.replace('(at 100 73.5)', '(at 100 73.5 90)'))), /clips/],
   ['print over the edge of the board', board((s) => swap(s, /\(center 0 0\)(\s+)\(end 3\.5 0\)([\s\S]*?)\(layer "B\.Fab"\)/, '(center 0 0)$1(end 3.5 0)$2(layer "B.SilkS")')), /print/],
   ['a net with the number of another one', board((s) => inPart(s, 'D1', (p) => p.replace('(net 5 "/GND")', '(net 3 "/GND")'))), /is called/],
+  ['print over a hole', board((s) => inPart(s, 'SW2', (p) => p.replace('(start -2.3 -0.67)', '(start 1 -0.67)'))), /the print of SW2/],
   ['copper under a nut', board((s) => inPart(s, 'H2', (p) => p.replace('(at 117.5 100)', '(at 109 100)'))), /H2/],
   ['a gap in the edge of the board', board((s) => swap(s, block(s, /\(gr_line\s+\(start 107\.9 65\)/), '')), /edge of the board/],
   ['a hole of the library changed on the board', board((s) => inPart(s, 'SW1', (p) => p.replace('(drill 4)', '(drill 3.6)'))), /differ from the library/],

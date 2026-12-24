@@ -86,6 +86,7 @@ export function check(f: Input) {
   }))
   for (const [ref, m] of b.parts.flatMap((p) => p.marks.map((m) => [p.ref, m] as const)).filter(([, m]) => m.kind !== 'text' && m.layer.endsWith('.SilkS'))) {
     const around = m.kind === 'circle' ? Array.from({ length: 49 }, (_, k): P => [m.pts[0]![0] + m.r * Math.cos((k * Math.PI) / 24), m.pts[0]![1] + m.r * Math.sin((k * Math.PI) / 24)]) : m.pts
+    for (const p of pads.filter((v) => v.hole || v.layers.includes(`${m.layer[0]}.Mask`))) least('print to bare metal or a hole', Math.min(...around.slice(1).map((v, k) => gap({ pts: [around[k]!, v], r: m.width / 2 }, p.hole && !p.no ? { pts: [p.at], r: p.hole.r } : p.shape))), 0.05, () => `the print of ${ref} and ${p.ref}.${p.no || 'hole'}`)
     for (const e of edge) least('print to edge', Math.min(...around.slice(1).map((v, k) => gap({ pts: [around[k]!, v], r: m.width / 2 }, e))), 0.2, () => `the print of ${ref} and the edge`)
   }
   for (const m of b.marks.filter((v) => v.kind === 'text' && v.layer.endsWith('.SilkS'))) {

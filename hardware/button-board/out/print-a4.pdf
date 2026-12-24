@@ -9,7 +9,7 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595.276 841.89] /Resources << /Font << /R 5 0 R /B 6 0 R >> >> /Contents 4 0 R >>
 endobj
 4 0 obj
-<< /Length 31804 >>
+<< /Length 32236 >>
 stream
 2.834646 0 0 2.834646 0 0 cm 1 J 1 j
 BT 0.11 0.11 0.118 rg /B 5.6 Tf 1 0 0 1 14 280 Tm (Play and Cue board 0.1, full size) Tj ET
@@ -204,8 +204,16 @@ BT 0.541 0.541 0.557 rg /R 2.8 Tf 1 0 0 1 90.578 238 Tm (seen from below: socket
 0.11 0.11 0.118 RG 0.12 w [] 0 d 106.44 202.31 m 106.44 190.59 l S
 0.11 0.11 0.118 RG 0.12 w [] 0 d 106.44 190.59 m 121.56 190.59 l S
 0.11 0.11 0.118 RG 0.12 w [] 0 d 119.6 195.9 m 118.4 195.9 l 119 194.7 l 119.6 195.9 l S
-0.11 0.11 0.118 RG 0.12 w [] 0 d 119.95 232.45 m 109.32 232.45 l 109.32 226.17 l 119.95 226.17 l 119.95 232.45 l S
-0.11 0.11 0.118 RG 0.12 w [] 0 d 119.95 179.45 m 109.32 179.45 l 109.32 173.17 l 119.95 173.17 l 119.95 179.45 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 116.3 226.17 m 119.95 226.17 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 119.95 226.17 m 119.95 232.45 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 119.95 232.45 m 109.32 232.45 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 109.32 232.45 m 109.32 226.17 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 109.32 226.17 m 111.7 226.17 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 116.3 173.17 m 119.95 173.17 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 119.95 173.17 m 119.95 179.45 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 119.95 179.45 m 109.32 179.45 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 109.32 179.45 m 109.32 173.17 l S
+0.11 0.11 0.118 RG 0.12 w [] 0 d 109.32 173.17 m 111.7 173.17 l S
 BT 0.11 0.11 0.118 rg /R 1.5 Tf 1 0 0 1 111.991 207.968 Tm (K1 CUE) Tj ET
 BT 0.11 0.11 0.118 rg /R 1.5 Tf 1 0 0 1 111.657 182.968 Tm (K2 PLAY) Tj ET
 BT 0.11 0.11 0.118 rg /R 1.25 Tf 1 0 0 1 118.653 188.74 Tm (1) Tj ET
@@ -258,8 +266,8 @@ BT 0.11 0.11 0.118 rg /R 3.1 Tf 1 0 0 1 88 129.6 Tm (that hold the tray today \(
 BT 0.11 0.11 0.118 rg /R 3.1 Tf 1 0 0 1 88 125.2 Tm (spacer of 1.5 above the board and a lock nut below it.) Tj ET
 BT 0.11 0.11 0.118 rg /B 3.6 Tf 1 0 0 1 88 115 Tm (A test with paper) Tj ET
 BT 0.11 0.11 0.118 rg /R 3.1 Tf 1 0 0 1 88 110 Tm (Stick 1 and 2 on both sides of card 1.6 thick, cut the outline,) Tj ET
-BT 0.11 0.11 0.118 rg /R 3.1 Tf 1 0 0 1 88 105.6 Tm (cut the holes. Hold it under the tray: two switches must go) Tj ET
-BT 0.11 0.11 0.118 rg /R 3.1 Tf 1 0 0 1 88 101.2 Tm (through the holes. On the left it passes just under K13.) Tj ET
+BT 0.11 0.11 0.118 rg /R 3.1 Tf 1 0 0 1 88 105.6 Tm (cut the holes. A real switch must go through its three holes.) Tj ET
+BT 0.11 0.11 0.118 rg /R 3.1 Tf 1 0 0 1 88 101.2 Tm (Then hold it under the printed corner of the tray.) Tj ET
 BT 0.11 0.11 0.118 rg /B 3.6 Tf 1 0 0 1 88 91 Tm (Plug J1, contact by contact) Tj ET
 BT 0.11 0.11 0.118 rg /R 3.1 Tf 1 0 0 1 88 86 Tm (1   Play key: to P1, contact 1) Tj ET
 BT 0.11 0.11 0.118 rg /R 3.1 Tf 1 0 0 1 88 81.6 Tm (2   Cue key: to P1, contact 2) Tj ET
@@ -290,10 +298,10 @@ xref
 0000000058 00000 n 
 0000000115 00000 n 
 0000000256 00000 n 
-0000032113 00000 n 
-0000032210 00000 n 
-0000032312 00000 n 
+0000032545 00000 n 
+0000032642 00000 n 
+0000032744 00000 n 
 trailer << /Size 8 /Root 1 0 R /Info 7 0 R >>
 startxref
-32376
+32808
 %%EOF

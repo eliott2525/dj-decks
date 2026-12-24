@@ -436,17 +436,55 @@
 			(layer "F.SilkS")
 			(uuid "b5e7f86b-14eb-48e3-a205-c7cc8ac7ac38")
 		)
-		(fp_poly
-			(pts
-				(xy -5.95 -6.95) (xy 4.68 -6.95) (xy 4.68 -0.67) (xy -5.95 -0.67)
-			)
+		(fp_line
+			(start -2.3 -0.67)
+			(end -5.95 -0.67)
 			(stroke
 				(width 0.12)
 				(type solid)
 			)
-			(fill none)
 			(layer "B.SilkS")
-			(uuid "dfbc65d6-e54a-4be2-a9a8-ccf72b82ca79")
+			(uuid "9deb6b54-3184-4508-a987-fc7e269726bd")
+		)
+		(fp_line
+			(start -5.95 -0.67)
+			(end -5.95 -6.95)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "cf347c36-a783-4df7-a35e-84164e1bfeb4")
+		)
+		(fp_line
+			(start -5.95 -6.95)
+			(end 4.68 -6.95)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "b09c7dd7-d294-4cd0-abdb-73d1394a4984")
+		)
+		(fp_line
+			(start 4.68 -6.95)
+			(end 4.68 -0.67)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "7b035b60-c5e5-447b-a20f-604c721b270e")
+		)
+		(fp_line
+			(start 4.68 -0.67)
+			(end 2.3 -0.67)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "b7acc2ef-0b15-430a-abdd-0b33e862675f")
 		)
 		(fp_poly
 			(pts
@@ -696,17 +734,55 @@
 			(layer "F.SilkS")
 			(uuid "12408a76-f61d-42c1-adec-348dbc3d926e")
 		)
-		(fp_poly
-			(pts
-				(xy -5.95 -6.95) (xy 4.68 -6.95) (xy 4.68 -0.67) (xy -5.95 -0.67)
-			)
+		(fp_line
+			(start -2.3 -0.67)
+			(end -5.95 -0.67)
 			(stroke
 				(width 0.12)
 				(type solid)
 			)
-			(fill none)
 			(layer "B.SilkS")
-			(uuid "0430a5a0-1fd3-428c-adcf-b647626905ad")
+			(uuid "b12aeb9b-8c62-4f33-a563-f3d14707d4be")
+		)
+		(fp_line
+			(start -5.95 -0.67)
+			(end -5.95 -6.95)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "bfbd1f72-867c-4f1b-a632-09dbb4b75a44")
+		)
+		(fp_line
+			(start -5.95 -6.95)
+			(end 4.68 -6.95)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "6882c75e-f2c6-4d80-ae0f-a0e621c81205")
+		)
+		(fp_line
+			(start 4.68 -6.95)
+			(end 4.68 -0.67)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "69b2fbd9-6eaa-4938-abbe-8a3e361fdfe3")
+		)
+		(fp_line
+			(start 4.68 -0.67)
+			(end 2.3 -0.67)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "aa49b69d-407e-4fe4-a680-97dbef83c7e2")
 		)
 		(fp_poly
 			(pts

@@ -191,8 +191,16 @@
 <path d="M106.44 94.69L106.44 106.41" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M106.44 106.41L121.56 106.41" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M119.6 101.1L118.4 101.1L119 102.3L119.6 101.1" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M119.95 64.55L109.32 64.55L109.32 70.83L119.95 70.83L119.95 64.55" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M119.95 117.55L109.32 117.55L109.32 123.83L119.95 123.83L119.95 117.55" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M116.3 70.83L119.95 70.83" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M119.95 70.83L119.95 64.55" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M119.95 64.55L109.32 64.55" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M109.32 64.55L109.32 70.83" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M109.32 70.83L111.7 70.83" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M116.3 123.83L119.95 123.83" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M119.95 123.83L119.95 117.55" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M119.95 117.55L109.32 117.55" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M109.32 117.55L109.32 123.83" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M109.32 123.83L111.7 123.83" fill="none" stroke="#1c1c1e" stroke-width="0.12" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="114.7" y="89.032" font-size="1.5" text-anchor="middle" fill="#1c1c1e">K1 CUE</text>
 <text x="114.7" y="114.032" font-size="1.5" text-anchor="middle" fill="#1c1c1e">K2 PLAY</text>
 <text x="119" y="108.26" font-size="1.25" text-anchor="middle" fill="#1c1c1e">1</text>
@@ -245,8 +253,8 @@
 <text x="88" y="171.8" font-size="3.1" fill="#1c1c1e">spacer of 1.5 above the board and a lock nut below it.</text>
 <text x="88" y="182" font-size="3.6" font-weight="700" fill="#1c1c1e">A test with paper</text>
 <text x="88" y="187" font-size="3.1" fill="#1c1c1e">Stick 1 and 2 on both sides of card 1.6 thick, cut the outline,</text>
-<text x="88" y="191.4" font-size="3.1" fill="#1c1c1e">cut the holes. Hold it under the tray: two switches must go</text>
-<text x="88" y="195.8" font-size="3.1" fill="#1c1c1e">through the holes. On the left it passes just under K13.</text>
+<text x="88" y="191.4" font-size="3.1" fill="#1c1c1e">cut the holes. A real switch must go through its three holes.</text>
+<text x="88" y="195.8" font-size="3.1" fill="#1c1c1e">Then hold it under the printed corner of the tray.</text>
 <text x="88" y="206" font-size="3.6" font-weight="700" fill="#1c1c1e">Plug J1, contact by contact</text>
 <text x="88" y="211" font-size="3.1" fill="#1c1c1e">1   Play key: to P1, contact 1</text>
 <text x="88" y="215.4" font-size="3.1" fill="#1c1c1e">2   Cue key: to P1, contact 2</text>

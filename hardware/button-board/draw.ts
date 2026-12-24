@@ -86,7 +86,7 @@ export function page(): Op[] {
   // words beside it
   const x = 88, line = (y: number, rows: string[], head: string) => [say(x, y, head, 3.6, { bold: true }), ...rows.map((r, i) => say(x, y + 5 + 4.4 * i, r, 3.1))]
   ops.push(...line(158, ['Red: the two holes for the screws. They are two of the screws', `that hold the tray today (F6). They become M3 x ${H.screw}, with a`, 'spacer of 1.5 above the board and a lock nut below it.'], 'Where it screws in'))
-  ops.push(...line(182, ['Stick 1 and 2 on both sides of card 1.6 thick, cut the outline,', 'cut the holes. Hold it under the tray: two switches must go', 'through the holes. On the left it passes just under K13.'], 'A test with paper'))
+  ops.push(...line(182, ['Stick 1 and 2 on both sides of card 1.6 thick, cut the outline,', 'cut the holes. A real switch must go through its three holes.', 'Then hold it under the printed corner of the tray.'], 'A test with paper'))
   ops.push(...line(206, WIRES.map((w) => `${w.contact}   ${w.name}: to ${w.plug}, contact ${w.plugContact}`), 'Plug J1, contact by contact'), say(x, 234.5, 'P1 and P2 are plugs of the board that carries the Pico.', 3.1), say(x, 238.9, 'Nobody has drawn that board yet.', 3.1, { c: RED }))
   const holes = new Map<string, number>(); for (const h of [...b.parts.flatMap((p) => p.pads.filter((v) => v.hole).map((v) => v.hole!.r * 2)), ...b.vias.map((v) => v.drill)]) holes.set(h.toFixed(2), (holes.get(h.toFixed(2)) ?? 0) + 1)
   ops.push(...line(250, [[...holes].sort((p, q) => +q[0] - +p[0]).map(([d, n]) => `${n} x ${+d}`).join(',  '), `Board ${b.thick} thick, ${size(0)} x ${size(1)}, two layers of copper.`], 'Holes, mm'))

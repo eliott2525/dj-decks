@@ -43,7 +43,7 @@ It hangs on two of the eight screws that hold the tray K11 today (F6, left and r
 
 The legs of both switches point away from the DJ, and their lights lie on the side of the DJ, as in a keyboard. **Don't turn a switch a quarter.** Its two clips would then meet the holes of the stabilisers K13, with almost nothing to hold on to.
 
-On the left the board passes under K13 by 0.6. In the 3D model the two touch there. That is how it is meant: in [Cherry's own drawing (page 71, "with frame")](https://github.com/keyboardio/keyswitch_documentation/blob/master/datasheets/Cherry/Keymodule_MX_EN.pdf) the board lies right under these parts.
+On the left the board passes under K13 by 0.6. In [Cherry's own drawing (page 71, "with frame")](https://github.com/keyboardio/keyswitch_documentation/blob/master/datasheets/Cherry/Keymodule_MX_EN.pdf) the board lies under these parts too, with a small gap of about 0.3. In the 3D model the two touch, because the size of K13 is a guess.
 
 The same board fits the player with the 7, 9 and 10 inch screen.
 
@@ -51,7 +51,7 @@ The same board fits the player with the 7, 9 and 10 inch screen.
 
 1. Shut the computer down, then pull out the power cable. The player has no switch for that yet.
 2. Take off the field sheet as in [the player's own steps](../player/README.md#how-it-goes-together), and stand it on its edge, so that you reach both faces.
-3. Pull the cable out of J1, towards the back of the player.
+3. Pull the cable out of J1, in the direction of the Cue key.
 4. Undo the two lock nuts (5.5 mm). Hold each screw from the front with the 2 mm hex key, so that it doesn't turn too.
 5. Pull the board straight away from the sheet, evenly. The switches stay in the tray. Keep the spacers: they are loose now.
 
@@ -61,9 +61,9 @@ The same board fits the player with the 7, 9 and 10 inch screen.
 2. Put the spacers on the two screws. Without them the nuts bend the board, or push the switches out.
 3. Press both caps down to their end and keep them there, while you push the board on from behind. A socket may need up to 3 kg, and it is made for 100 times.
 4. Turn on the lock nuts until they touch, and a little more. Hold each screw from the front with the 2 mm hex key: the nut would turn it out of the tray.
-5. Plug in the cable.
+5. Plug in the cable, then put the field sheet back with its other cables, and the power cable last.
 
-**Changing only a switch.** This is the plan, and nobody has tried it. Shut down and pull out the power cable. Pull off the cap, press the two clips of the switch (on your side and on the far side), and pull it up out of its socket. Look that the legs of the new switch are straight. Hold it with its legs on the far side, press it down until it clicks, and put the cap back. The box stays closed.
+**Changing only a switch.** This is the plan, and nobody has tried it. Shut down and pull out the power cable. Pull off the cap, press the two clips of the switch (on your side and on the far side), and pull it up out of its socket. Look that the legs of the new switch are straight. Hold it with its legs on the far side, press it down until it clicks, and put the cap back. The box stays closed. Press the key: if nothing happens, take the switch out again and look at its legs.
 
 ## Files
 
@@ -72,7 +72,7 @@ The same board fits the player with the 7, 9 and 10 inch screen.
 | [`button-board.kicad_pro`](button-board.kicad_pro) | open this one in KiCad 8 or newer. The circuit is in [`.kicad_sch`](button-board.kicad_sch), the board in [`.kicad_pcb`](button-board.kicad_pcb). Change them there |
 | [`button-board.kicad_sym`](button-board.kicad_sym), `button-board.pretty/` | our own symbols and pads, drawn from the makers' sizes |
 | [`out/print-a4.pdf`](out/print-a4.pdf) | the board at full size: both faces to cut out, and its place in the player with the screws |
-| [`check.ts`](check.ts) | checks the KiCad files without KiCad. [`test.ts`](test.ts) puts 20 mistakes in, to see that it finds them |
+| [`check.ts`](check.ts) | checks the KiCad files without KiCad. [`test.ts`](test.ts) puts 21 mistakes in, to see that it finds them |
 | [`fit.py`](fit.py) | puts the board into [the 3D model of the player](../player/README.md). [`out/fit.json`](out/fit.json) is what it measured |
 | [`wiring.ts`](wiring.ts) | the five wires and the heights, once |
 | [`draw.ts`](draw.ts) | makes the page and the two pictures from the KiCad file |
@@ -86,11 +86,11 @@ uv run --with cadquery==2.8.0 --with manifold3d==4.0.0 --python 3.12 hardware/bu
 
 ## What was checked, by calculation
 
-- **Wiring.** The circuit, the board, the table above and the pin list of the Pico say the same. Each wire is one piece of copper.
+- **Wiring.** The circuit, the board, the list in [`wiring.ts`](wiring.ts) and the pin list of the Pico say the same. The table above was compared by eye. Each wire is one piece of copper.
 - **Copper.** At least 0.8 between two wires, 0.54 to the edge, 0.64 to a hole.
-- **Room, with the 7, 9 and 10 inch screen.** The board touches the stabilisers K13 on their lower side, as meant. The sockets stay 1.6 away from them, and the board stays 1.5 from the side plate and from the tray, and 3.3 from the corner block. 1.95 is left above the room for rolled up cable.
+- **Room, with the 7, 9 and 10 inch screen.** The board touches the stabilisers K13 on their lower side, without going into them. The sockets stay 1.6 away from them, and the board stays 1.5 from the side plate and from the tray, and 3.3 from the corner block. 1.95 is left above the room for rolled up cable.
 - **Out.** The field sheet still comes off with the board on it, the board comes straight out, a key for the nuts reaches them, and there is room to pull out the cable.
-- **The clips of the switches.** On both sides there is a full floor of the tray to hold on to.
+- **The clips of the switches.** On both sides there is a full floor of the tray to hold on to. The size of a clip was read from a drawing.
 - **Paper.** On the A4 page both lines measure 100.0, and the board 42.0 x 72.0.
 - **The files.** Their shape was compared with a real project made by KiCad 8, and a second program, KiCanvas, opens and draws both.
 
@@ -100,7 +100,8 @@ uv run --with cadquery==2.8.0 --with manifold3d==4.0.0 --python 3.12 hardware/bu
 
 - [ ] **KiCad has never opened these files.** Run its two checks and repair what they find: *Inspect > Electrical Rules Checker* in the circuit, *Inspect > Design Rules Checker* in the board. Or `kicad-cli sch erc button-board.kicad_sch` and `kicad-cli pcb drc --schematic-parity button-board.kicad_pcb`.
 - [ ] **The carrier.** Draw it first, with its plugs P1 and P2, then compare the five wires again.
-- [ ] **The paper test.** Print the page, cut the board out of card, and hold it against real parts.
+- [ ] **The paper test.** Print the page and cut the board out of card. The holes can be tried with one real switch, and the place under the tray with the printed corner of the tray K11.
+- [ ] **The building manual** still says that plug P2 stays empty. If this board is accepted, contacts 1 and 2 of P2 carry the lights.
 
 **Electrical**
 
@@ -119,7 +120,7 @@ uv run --with cadquery==2.8.0 --with manifold3d==4.0.0 --python 3.12 hardware/bu
 - [ ] **The two longer screws and the spacers** are not in the player model. The posts of the tray could also become 1.5 longer. Then there are no loose washers.
 - [ ] **The cable.** Today's plan has two cables here, for the keys and for the lights (23.59 and 23.60). The one for the keys runs straight through the place of J1. Both must be planned again in `hardware/inside`, as one cable with five wires. The room to pull out its plug (13.8) and the solder points of J1 (1.8 high) are guesses.
 - [ ] **J1 itself** was compared with the pads of KiCad and the data of a shop. The drawing of its maker, JST, could not be opened.
-- [ ] **Taking a switch out from above** was not tried, and no tool for it was looked at.
+- [ ] **Changing a switch from above** was not tried, and no tool for it was looked at. When a new switch is pushed in, nothing carries the board below it: the nearest nut is 30 away. A rough calculation gives a bend of 1 mm at 3 kg. Do the first try with the sheet off and a hand behind the board.
 
 ## Parts it would need
 
