@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 decks-types.workspace = true
 decks-stick.workspace = true
+# Only to say whether a waveform on the stick is whole.
+decks-wave.workspace = true
 # The checksum over a whole file.
 blake3.workspace = true
 getrandom.workspace = true
