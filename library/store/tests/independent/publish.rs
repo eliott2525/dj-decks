@@ -2,7 +2,7 @@
 
 use crate::common::{Files, Folder, Rng, add, clear, files, library, publish, put, said, seeds, times};
 use decks_store::{Problem, corrections, read};
-use decks_types::{Correction, Device, Field, Grid, Library, Stamp, What, settle};
+use decks_types::{Correction, Device, Field, Grid, Library, Stamp, What};
 use std::collections::BTreeSet;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -262,7 +262,8 @@ fn a_correction_shows_the_same_from_both_places() {
         };
         for _ in 0..4 {
             let (inside, outside): (Vec<_>, Vec<_>) = all.iter().cloned().partition(|_| rng.chance(50));
-            base.corrections = settle(&inside).into_values().flat_map(|heads| heads.all().to_vec()).collect();
+            // Not only the heads of these: one that is replaced can itself replace one that comes from outside.
+            base.corrections = inside;
             let stick = Folder::new("both");
             publish(&stick, &base).unwrap();
             let shown = read(&stick).unwrap().library.shown(&outside);

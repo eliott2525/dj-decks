@@ -22,7 +22,6 @@ use crate::notebook::by_chance;
 use crate::{Problem, bytes, disk, publish, read};
 use decks_stick::{FOLDER, Ready};
 use decks_types::{AudioId, Library, Playlist, Song};
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
@@ -256,7 +255,7 @@ impl Work<'_, '_> {
                 self.wanted.insert(names::key(&place));
                 job.music = Some((place, size));
             }
-            job.wave = self.look_at_wave(song.id, doubt);
+            job.wave = self.look_at_wave(song.id, doubt || !before.contains_key(&song.id));
             if job.music.is_some() || job.wave.is_some() {
                 jobs.push(job);
             }
@@ -269,11 +268,14 @@ impl Work<'_, '_> {
         let places = names::waves(id);
         self.wanted.extend(places.iter().map(|place| names::key(place)));
         let new = (self.load.wave)(id)?;
-        let here = places.each_ref().map(|place| self.here.get(&names::key(place)).cloned());
+        let here: [Option<(String, u64)>; 2] =
+            places.each_ref().map(|place| self.here.get(&names::key(place)).cloned());
         let folder = self.stick.top().join(FOLDER);
         let same = |(place, length): &(String, u64)| {
-            // A waveform ends with a checksum of all of it. So the last bytes say whether it is the same one.
-            let from = if doubt { 0 } else { new.len().saturating_sub(32) };
+            // A waveform ends with a checksum of all of it. So the last bytes say whether it is the same one, and we don't
+            // have to read 10 GB for 50,000 songs. After a power cut, the end can be there without the middle. So all of
+            // it is read when no library has this song, and before one of two is taken away.
+            let from = if doubt || here.iter().all(Option::is_some) { 0 } else { new.len().saturating_sub(32) };
             *length == new.len() as u64 && end_of(&folder.join(place), from as u64).is_ok_and(|end| end == new[from..])
         };
         if let Some(right) = here.iter().position(|here| here.as_ref().is_some_and(same)) {
@@ -450,26 +452,27 @@ impl Work<'_, '_> {
             self.make_folder_of(place)?;
             let mut sum = blake3::Hasher::new();
             let mut length = 0;
-            // An error of the Mac's disk must not look like one of the stick, which would end everything.
-            let failed = RefCell::new(None);
-            let mut source = Source { file, failed: &failed };
             let tell = &mut self.tell;
-            let written = self.stick.copy_in(place, &mut source, &mut |piece| {
+            let written = self.stick.copy_in(place, &mut file, &mut |piece| {
                 length += piece.len() as u64;
-                if failed.borrow().is_some() || length > LONGEST {
+                if length > LONGEST {
                     return false;
                 }
                 sum.update(piece);
                 tell(step(length));
                 !stop.load(Ordering::Relaxed)
-            })?;
-            if written.is_none() {
+            });
+            let given_up = match written {
+                Ok(Some(_)) => None,
+                Ok(None) if length > LONGEST => Some(Copied::No(TOO_LONG.into())),
+                Ok(None) => Some(Copied::Stopped),
+                Err(problem) if self.stick.has_failed() => return Err(problem.into()),
+                // The disk of the Mac made this error, so only this song fails.
+                Err(problem) => Some(Copied::No(problem.0)),
+            };
+            if let Some(why) = given_up {
                 self.here.remove(&key);
-                return Ok(match failed.into_inner() {
-                    Some(err) => Copied::No(cant_be_read(&err)),
-                    None if length > LONGEST => Copied::No(TOO_LONG.into()),
-                    None => Copied::Stopped,
-                });
+                return Ok(why);
             }
             self.here.insert(key.clone(), (place.to_string(), length));
             (length, disk::short(&sum))
@@ -579,26 +582,8 @@ impl Work<'_, '_> {
     }
 }
 
-/// Reads a file on the Mac, and keeps an error to itself: it gives one wrong byte then, which is never used.
-struct Source<'a> {
-    file: File,
-    failed: &'a RefCell<Option<std::io::Error>>,
-}
-
-impl Read for Source<'_> {
-    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
-        match self.file.read(to) {
-            Err(err) if err.kind() != ErrorKind::Interrupted => {
-                *self.failed.borrow_mut() = Some(err);
-                Ok(to.len().min(1))
-            }
-            done => done,
-        }
-    }
-}
-
 fn cant_be_read(err: &std::io::Error) -> String {
-    format!("The file on this computer can't be read: {err}.")
+    format!("The music file can't be read: {err}.")
 }
 
 fn folder_of(place: &str) -> Option<String> {

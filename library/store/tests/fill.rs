@@ -405,6 +405,32 @@ fn a_new_drawing_takes_the_place_of_the_old_one() {
     }
 }
 
+/// A power cut can leave the end of a new drawing without its middle. The old one must not go then.
+#[test]
+fn a_torn_drawing_is_no_drawing() {
+    let (mut mac, stick) = (Mac::new(2_000), Folder::new("torn"));
+    let songs: Vec<u64> = (1..4).filter(|&number| drawn(song(number).id, 1).is_some()).collect();
+    let id = song(songs[0]).id;
+    mac.fill(&stick, &songs, None).unwrap();
+    let name = id.to_string();
+    let place = |ending| stick.join(format!("DECKS/WAVES/{}/{name}.{ending}", name[..2].to_uppercase()));
+    mac.drawing = 2;
+    let mut torn = drawn(id, 2).unwrap();
+    torn[100..200].fill(0);
+    // Next to the old one, and alone, when no library has the song yet.
+    fs::write(place("WV2"), &torn).unwrap();
+    assert_eq!(wave(&stick, id).unwrap(), drawn(id, 1));
+    mac.fill(&stick, &songs, None).unwrap();
+    assert_eq!(wave(&stick, id).unwrap(), drawn(id, 2));
+    assert!(place("WVF").exists() != place("WV2").exists());
+    let stick = Folder::new("torn");
+    let place = stick.join(format!("DECKS/WAVES/{}", name[..2].to_uppercase()));
+    fs::create_dir_all(&place).unwrap();
+    fs::write(place.join(format!("{name}.WVF")), &torn).unwrap();
+    let filled = mac.fill(&stick, &songs, None).unwrap();
+    assert_good(&stick, &filled, &songs);
+}
+
 /// When every copy of the library is damaged, the music is still there, and isn't copied again.
 #[test]
 fn the_music_survives_a_lost_library() {
