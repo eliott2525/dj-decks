@@ -70,7 +70,10 @@ check_deck() {
       ;;
     *) is_off || { look "The deck is closed. To open it:"; hint "sudo deck start"; } ;;
   esac
-  if is_off; then
+  if [ ! -L "$root/etc/systemd/system/multi-user.target.wants/deck.service" ]; then
+    look "The deck doesn't start by itself. To change that:"
+    hint "sudo deck on"
+  elif is_off; then
     look "The deck doesn't start by itself, because there is a file 'deck-off' on the memory card. To change that:"
     hint "sudo deck on"
   fi
@@ -111,7 +114,7 @@ check_sticks() {
       look "The stick '$name' has no library, so the deck can't see its music. Copy your music with our Mac app"
     fi
   done
-  [ -n "$any" ] || look "No USB stick is in"
+  [ -n "$any" ] || look "No USB stick is in, or Linux can't read it"
 }
 
 # ---- what systemd asks for
@@ -238,7 +241,7 @@ switch_on() {
 }
 
 remove() {
-  [ -r "$own/files" ] || stop "$own/files is missing, so I don't know what belongs to the deck"
+  [ -s "$own/files" ] || stop "$own/files is missing or empty, so I don't know what belongs to the deck. First: install.sh"
   # The last ones were made last, so a folder is empty when its turn comes.
   list=$(sed '1!G;h;$!d' "$own/files")
   if [ -z "$root" ]; then
@@ -290,6 +293,8 @@ case $command in
   on)
     as_root
     switch_on
+    # When somebody switched it off with the command of Linux.
+    systemctl -q enable deck.service || stop "Linux doesn't let it start by itself" 1
     echo "The deck starts by itself when the player is switched on. To open it now: sudo deck start"
     ;;
   remove) as_root && remove ;;

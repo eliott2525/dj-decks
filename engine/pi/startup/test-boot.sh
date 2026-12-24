@@ -196,7 +196,10 @@ qemu 'device_del card'
 until_true 60 "the deck says that it has no sound" "sudo deck log | grep -q 'No sound'"
 qemu 'device_add usb-audio,id=card,bus=usb.0,audiodev=ear'
 until_true 60 "the deck has the card again" "[ \$(sudo deck log | grep -c 'Sound card: ') -gt $before ]"
-sleep 5
+# What the card hears from here on, in bytes of its recording.
+replugged=$(stat -c %s heard-all.wav)
+sleep 10
+pi 'cat /proc/asound/card*/pcm0p/sub0/status' >said.txt; has said.txt RUNNING
 
 step "Pull the stick out, and put two others in"
 qemu 'device_del stick'
@@ -237,12 +240,21 @@ check; has said.txt 'STOP  The deck stopped by itself again and again'
 pi "echo 'DECK_OPTIONS=\"--turn 0\"' | sudo tee /etc/deck.conf >/dev/null; sudo deck start; sync"
 front 7; sees stick 120
 
+step "It stops, and starts again, from another computer"
+pi 'sudo deck stop'; front 1; sleep 3; login
+has said.txt 'The deck was closed'
+hasnt said.txt 'KEEPS STOPPING'
+pi 'sudo deck stop; sudo deck start'; front 7; sees stick 120
+
 step "It crashes once"
 pi 'sudo pkill -ABRT deck-screen'
 until_true 60 "it is back" '[ "$(systemctl is-active deck)" = active ] && [ "$(systemctl show deck -p NRestarts --value)" = 1 ]'
 sees stick 120
 check; has said.txt 'started again. Times: 1'
+pi 'sudo deck off' >said.txt; has said.txt "From now on the deck doesn't start by itself"
 cut_power
+mdir -b -i memory-card.img :: >said.txt; has said.txt deck-off
+mdel -i memory-card.img ::deck-off
 
 step "3. A folder 'deck-off' on the memory card, made on another computer, as the README says"
 mmd -i memory-card.img ::deck-off
@@ -271,13 +283,19 @@ sleep 10; log
 [ "$(grep -c 'No screen: ' log.txt)" = 1 ] && right "it says so once" || { wrong "it says it more than once, or never:"; cat log.txt; }
 pi 'systemctl show deck -p NRestarts' >said.txt; has said.txt 'NRestarts=0'
 echo "The screen:"; screen detect; sees nothing 120
-echo "The sound card:"; qemu 'device_add usb-audio,id=card,bus=usb.0,audiodev=ear'; sees no-stick 60
-echo "The stick:"; qemu 'device_add usb-storage,id=stick,bus=usb.0,drive=stick'; sees stick 60
+for time in first second; do
+  echo "The sound card, for the $time time:"; qemu 'device_add usb-audio,id=card,bus=usb.0,audiodev=ear'; sees no-stick 60
+  echo "The stick, for the $time time:"; qemu 'device_add usb-storage,id=stick,bus=usb.0,drive=stick'; sees stick 60
+  [ $time = first ] || break
+  echo "Without the stick:"; qemu 'device_del stick'; sees no-stick 60
+  echo "Without the sound card:"; qemu 'device_del card'; sees nothing 60
+done
 check; has said.txt 'Nothing to repair'
 step "Pull the cable of the screen, and plug it in again"
 screen off; sleep 5
 check; has said.txt 'OK    The deck runs'; has said.txt 'STOP  No screen is connected'
-screen detect; sleep 2; sees stick 60
+# Another picture than before, so that an old one doesn't count.
+screen detect; sleep 2; key b; sees list 60
 cut_power
 
 step "5. Linux has no graphics card yet"
@@ -300,22 +318,26 @@ pi 'systemctl list-units --all --no-legend "deck*" | grep -v not-found; ls -d /r
 cut_power
 
 step "What the USB sound card got"
-python3 - <<'END' || wrong "the tone wasn't heard"
+python3 - "$replugged" <<'END' || wrong "the tone wasn't heard"
 import array, sys, wave
 with wave.open("heard-all.wav") as heard:
     rate, sides = heard.getframerate(), heard.getnchannels()
     left = array.array("h", heard.readframes(heard.getnframes()))[::sides]
-# In pieces of 0.1 s: silent, the tone of 1000 Hz, or something else. A slow computer leaves holes in it.
-silent = tone = other = 0
-for start in range(0, len(left) - rate // 10, rate // 10):
-    piece = left[start:start + rate // 10]
-    if max(piece) < 100:
-        silent += 1
-        continue
-    up = sum(1 for a, b in zip(piece, piece[1:]) if a < 0 <= b)
-    tone, other = tone + (98 <= up <= 102), other + (not 98 <= up <= 102)
-print(f"{len(left) / rate:.1f} s: {silent / 10} s silent, {tone / 10} s of 1000 Hz, {other / 10} s with holes")
-sys.exit(tone < 10)
+replugged = int(sys.argv[1]) // (2 * sides)
+missing = False
+for when, part in ("Before the card was pulled out", left[:replugged]), ("After it was plugged in again", left[replugged:]):
+    # In pieces of 0.1 s: silent, the tone of 1000 Hz, or something else. A slow computer leaves holes in it.
+    silent = tone = other = 0
+    for start in range(0, len(part) - rate // 10, rate // 10):
+        piece = part[start:start + rate // 10]
+        if max(piece) < 100:
+            silent += 1
+            continue
+        up = sum(1 for a, b in zip(piece, piece[1:]) if a < 0 <= b)
+        tone, other = tone + (98 <= up <= 102), other + (not 98 <= up <= 102)
+    print(f"{when}, {len(part) / rate:.1f} s: {silent / 10} s silent, {tone / 10} s of 1000 Hz, {other / 10} s with holes")
+    missing |= tone < 10
+sys.exit(missing)
 END
 
 echo
