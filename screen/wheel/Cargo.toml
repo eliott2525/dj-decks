@@ -1,0 +1,16 @@
+[package]
+name = "wheel-check"
+description = "Measures the wheel of the button board, with the reader and the rules of the player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+board-message.workspace = true
+board-tapes.workspace = true
+deck-board.workspace = true
+
+[lints]
+workspace = true

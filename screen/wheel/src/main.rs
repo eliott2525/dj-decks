@@ -1,0 +1,257 @@
+//! `wheel-check`: reads the command line, records or replays, prints what was found, and keeps it.
+use board_tapes::{Line, Tape};
+use deck_board::{Feel, Micros};
+use std::{
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+use wheel_check::{Check, Mark, Report, pretend, sheet, still_enough};
+
+const HELP: &str = "\
+Measures the wheel of the button board. It never changes the board or the player.
+
+  wheel-check CHECK [NUMBER] [OPTIONS]
+
+  look            shows what the wheel does, until you press Enter
+  rest            nobody touches the wheel, for a minute
+  turns [1]       whole turns to the right, with a strip of tape at a mark
+  back [10]       turns to the right, and as many back
+  touch [10]      a hand comes down on the top and leaves, without turning
+  edge [10]       pushes at the edge, without touching the top
+  throw [10]      throws, and the wheel runs out
+  all             all of them but `look`, and the worksheet filled in
+
+  sheet           prints the empty worksheet
+  pretend FOLDER  writes recordings of pretended hands, to try this without a wheel
+
+  --tape PATH     measures a recording again, without a board. For `all`: a folder with rest.tape, turns.tape ...
+  --feel FILE     the numbers that the player uses, as for deck-screen. Without it, the first values
+  --to FOLDER     keeps the recordings and the results here. Without it: wheel-results
+  --for SECONDS   ends by itself, without Enter
+
+It ends with 1 when something is wrong, and with 2 when it couldn't measure.
+";
+
+#[derive(Debug, Default)]
+struct Options {
+    what: String,
+    /// What comes after it: a number, or a folder.
+    more: Option<String>,
+    tape: Option<PathBuf>,
+    feel: Option<PathBuf>,
+    to: Option<PathBuf>,
+    lasts: Option<f64>,
+}
+
+impl Options {
+    fn read(words: impl Iterator<Item = String>) -> Result<Options, String> {
+        let mut options = Options::default();
+        let mut words = words.peekable();
+        while let Some(word) = words.next() {
+            let mut value = || words.next().ok_or(format!("{word} needs something behind it"));
+            match word.as_str() {
+                "--tape" => options.tape = Some(value()?.into()),
+                "--feel" => options.feel = Some(value()?.into()),
+                "--to" => options.to = Some(value()?.into()),
+                "--for" => {
+                    let seconds = value()?.parse().ok().filter(|seconds| (0.1..=86_400.0).contains(seconds));
+                    options.lasts = Some(seconds.ok_or("--for needs a number of seconds, from 0.1 to 86400")?);
+                }
+                "--help" | "-h" => options.what = "help".into(),
+                _ if word.starts_with('-') => return Err(format!("nothing is called {word}. See --help")),
+                _ if options.what.is_empty() => options.what = word,
+                _ if options.more.is_none() => options.more = Some(word),
+                _ => return Err(format!("too much: {word}. See --help")),
+            }
+        }
+        Ok(options)
+    }
+
+    fn number(&self) -> Result<Option<u32>, String> {
+        let Some(more) = &self.more else { return Ok(None) };
+        let number = more.parse().ok().filter(|number| (1..=1000).contains(number));
+        number.map(Some).ok_or(format!("{more} is no number from 1 to 1000"))
+    }
+}
+
+fn main() -> ExitCode {
+    match Options::read(std::env::args().skip(1)).and_then(|options| start(&options)) {
+        Ok(Mark::Wrong) => ExitCode::from(1),
+        Ok(_) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("wheel-check: {why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn start(options: &Options) -> Result<Mark, String> {
+    match options.what.as_str() {
+        "" | "help" => print!("{HELP}"),
+        "sheet" => print!("{}", sheet(&Check::ALL.map(|check| (check, None)))),
+        "pretend" => {
+            let folder = options.more.as_ref().ok_or("pretend needs a folder")?;
+            for check in Check::ALL {
+                let path = keep(Path::new(folder), check.name(), "tape", &pretend::tape(check).write())?;
+                println!("{}", path.display());
+            }
+        }
+        what => {
+            let feel = feel(options.feel.as_deref())?;
+            let checks = if what == "all" {
+                Check::ALL.to_vec()
+            } else {
+                let check = Check::read(what, options.number()?);
+                vec![check.ok_or(format!("nothing is called {what}. See --help"))?]
+            };
+            return match &options.tape {
+                Some(path) => replay(options, &checks, path, &feel),
+                None => live(options, &checks, &feel),
+            };
+        }
+    }
+    Ok(Mark::Fact)
+}
+
+/// The numbers of the player, from the same file that `deck-screen --feel` takes.
+fn feel(file: Option<&Path>) -> Result<Feel, String> {
+    let Some(file) = file else { return Ok(Feel::default()) };
+    Feel::read(&read(file)?).map_err(|why| format!("{}: {why}", file.display()))
+}
+
+fn read(file: &Path) -> Result<String, String> {
+    fs::read_to_string(file).map_err(|err| format!("can't read {}: {err}", file.display()))
+}
+
+/// Something that was measured: the check, its recording, and what it says.
+type Done = (Check, Vec<(Micros, Line)>, Report);
+
+fn replay(options: &Options, checks: &[Check], path: &Path, feel: &Feel) -> Result<Mark, String> {
+    let mut all = Vec::new();
+    for check in checks {
+        let file = if options.what == "all" { path.join(check.name()).with_extension("tape") } else { path.into() };
+        let tape = Tape::read(&read(&file)?).map_err(|why| format!("{}: {why}", file.display()))?;
+        let report = check.report(&tape.lines, feel);
+        println!("{report}");
+        all.push((*check, tape.lines, report));
+    }
+    match &options.to {
+        Some(folder) => finish(options, folder, all, feel),
+        None => Ok(worst(&all)),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn live(options: &Options, checks: &[Check], feel: &Feel) -> Result<Mark, String> {
+    use std::{sync::mpsc::channel, thread, time::Duration};
+    use wheel_check::live::{Live, show};
+
+    let (to, keys) = channel();
+    thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { return };
+            if to.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut board = Live::find(keys)?;
+    let folder = options.to.clone().unwrap_or("wheel-results".into());
+    let mut all: Vec<Done> = Vec::new();
+    let mut next = 0;
+    while let Some(check) = checks.get(next).copied() {
+        println!("\n{}\n{}\nHands off the wheel, and press Enter.", check.title(), check.todo());
+        board.enter()?;
+        let lasts = options.lasts.or(check.lasts().map(|seconds| seconds as f64)).map(Duration::from_secs_f64);
+        if lasts.is_none() {
+            println!("Begin when it says Go. Press Enter when you are ready.");
+        }
+        let lines = board.record(feel, lasts, show)?;
+        let report = check.report(&lines, feel);
+        println!("\n\n{report}");
+        let simulated = report.simulated;
+        let tape = Tape { title: check.title().into(), about: check.todo(), simulated, lines };
+        let path = keep(&folder, check.name(), "tape", &tape.write())?;
+        println!("The recording is in {}.", path.display());
+        next += 1;
+        if checks.len() > 1 {
+            println!("Press Enter to go on, or write `again` and press Enter.");
+            if board.enter()?.trim() == "again" {
+                next -= 1;
+                continue;
+            }
+        }
+        all.push((check, tape.lines, report));
+    }
+    finish(options, &folder, all, feel)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn live(_: &Options, _: &[Check], _: &Feel) -> Result<Mark, String> {
+    Err("a real board can only be read on Linux. A recording can be read here too: --tape PATH".into())
+}
+
+fn worst(all: &[Done]) -> Mark {
+    all.iter().map(|(.., report)| report.worst()).max().unwrap_or(Mark::Fact)
+}
+
+/// Keeps what was found. After `all`, that is the worksheet and the numbers for the player.
+fn finish(options: &Options, folder: &Path, all: Vec<Done>, feel: &Feel) -> Result<Mark, String> {
+    let worst = worst(&all);
+    let mut kept = Vec::new();
+    if options.what == "all" {
+        kept.push(keep(folder, "feel", "txt", &measured(&all, feel))?);
+        let results: Vec<_> = all.into_iter().map(|(check, _, report)| (check, Some(report))).collect();
+        kept.push(keep(folder, "worksheet", "md", &sheet(&results))?);
+    } else {
+        for (check, _, report) in &all {
+            kept.push(keep(folder, check.name(), "txt", &report.to_string())?);
+        }
+    }
+    for path in kept {
+        println!("Written: {}", path.display());
+    }
+    Ok(worst)
+}
+
+/// The file for `deck-screen --feel`. Only `still` can come from a measurement, and only when the one of now is too small.
+/// How many steps a turn has is a fact of the sensor, and the rest is for a hand to choose.
+fn measured(all: &[Done], feel: &Feel) -> String {
+    let mut feel = *feel;
+    let mut text = String::from("# For deck-screen --feel.");
+    if all.iter().any(|(.., report)| report.simulated) {
+        text += " SIMULATED hands. Not for a real wheel.";
+    }
+    let rest = all.iter().find(|(check, ..)| *check == Check::Rest);
+    let least = rest.and_then(|(_, lines, _)| still_enough(lines, &feel)).map(f64::from);
+    text += &match least {
+        Some(least) if least > feel.still => {
+            feel.still = least + 1.0;
+            format!("\n# `still` was measured: {least} is enough, and 1 more to be sure.\n")
+        }
+        Some(least) => format!("\n# `still` was checked: {least} is enough, so it stays.\n"),
+        None => "\n# `still` could not be measured.\n".into(),
+    };
+    text + "# All other numbers are those from before. Nobody measured them.\n" + &feel.write()
+}
+
+/// Writes a new file, and never over an old one: `rest.tape`, then `rest-2.tape`.
+fn keep(folder: &Path, name: &str, end: &str, text: &str) -> Result<PathBuf, String> {
+    let wrong = |err| format!("can't write into {}: {err}", folder.display());
+    fs::create_dir_all(folder).map_err(wrong)?;
+    for n in 1.. {
+        let name = if n == 1 { format!("{name}.{end}") } else { format!("{name}-{n}.{end}") };
+        let path = folder.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(text.as_bytes()).map_err(wrong)?;
+                return Ok(path);
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(wrong(err)),
+        }
+    }
+    unreachable!("some number is free")
+}
