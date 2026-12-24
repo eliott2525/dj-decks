@@ -1,9 +1,10 @@
 //! Going back to a backup (rule M3).
 
-use crate::backup::{copy_database, date, flush, journal, open_whole, remove};
+use crate::backup::{copy_database, date, flush, journal, knows_lists, open_whole, remove};
 use crate::busy;
 use crate::corrections::{Torn, add, all_corrections, check, readable_corrections, saw};
 use crate::home::{NAME, before, new_device, number, remember_stick, same_rows, sticks, today, was};
+use crate::playlists::{List, merge_lists, readable_lists};
 use crate::scan::folders;
 use crate::{Home, Problem, Restored};
 use decks_types::{Correction, Device};
@@ -22,6 +23,9 @@ struct Rest {
     /// The rows that can't be read. `None` when nobody can say how many rows there were.
     damaged: Option<Vec<Torn>>,
     folders: Vec<PathBuf>,
+    /// The playlists of the owner, and how many of them can't be read. `None` when nobody can say it.
+    lists: Vec<List>,
+    lost_lists: Option<usize>,
     /// The number of the Mac, and the ones that it had before: see [`before`].
     device: Option<Device>,
     was: HashMap<Device, i64>,
@@ -32,8 +36,8 @@ struct Rest {
 
 impl Home {
     /// Goes back to a backup, also when the present file is damaged or gone. The present file stays next to it, with the
-    /// date in its name, and all corrections and folders that can still be read from it are taken over. Songs and answers
-    /// that came after the backup are found again by looking through the folders and by the next run.
+    /// date in its name, and all corrections, playlists and folders that can still be read from it are taken over. Songs and
+    /// answers that came after the backup are found again by looking through the folders and by the next run.
     ///
     /// At each moment there is a complete file with the name of the library: first the present one, then the new one.
     pub fn restore(folder: &Path, backup: &Path) -> Result<Restored, Problem> {
@@ -56,6 +60,7 @@ impl Home {
             Some(db) => read_rest(db, &present),
             None => read_without_start(&present, backup, folder),
         };
+        let lost_lists = rest.lost_lists;
         let lost = merge(&new, rest)?;
 
         if present.exists() {
@@ -73,7 +78,7 @@ impl Home {
         std::fs::rename(&new, &present).map_err(cant)?;
         flush(folder)?;
         drop(old);
-        Ok(Restored { home: Home::open(folder)?, lost })
+        Ok(Restored { home: Home::open(folder)?, lost, lost_lists })
     }
 }
 
@@ -101,10 +106,13 @@ fn read_rest(db: &Connection, file: &Path) -> Rest {
     if last.is_none() {
         damaged = None;
     }
+    let (lists, lost_lists) = readable_lists(db, most as i64);
     Rest {
         corrections,
         damaged,
         folders: folders(db).unwrap_or_default(),
+        lists,
+        lost_lists,
         device: device(db),
         was: before(db, "was").unwrap_or_default(),
         rows: before(db, "rows").unwrap_or_default(),
@@ -113,27 +121,37 @@ fn read_rest(db: &Connection, file: &Path) -> Rest {
     }
 }
 
-/// The first page of the file says where everything is. When only that one is damaged, the one of the backup fits too: a
-/// library keeps its tables in the same places all its life.
+/// The first page of the file says where everything is. When only that one is damaged, the one of a backup fits too: a
+/// library keeps its tables in the same places. Only the playlists of the owner came later, and somewhere else again when
+/// somebody went back to a day before them. So we look for the backup that knows their place.
 fn read_without_start(present: &Path, backup: &Path, folder: &Path) -> Rest {
     let copy = folder.join("damaged");
-    let read = || -> Option<Rest> {
-        let size = std::fs::copy(present, &copy).ok()?;
-        let mut start = [0; 4096];
-        std::fs::File::open(backup).ok()?.read_exact(&mut start).ok()?;
+    let Ok(size) = std::fs::copy(present, &copy) else { return Rest::default() };
+    let open = |start: &PathBuf| -> Option<Connection> {
+        let mut page = [0; 4096];
+        std::fs::File::open(start).ok()?.read_exact(&mut page).ok()?;
         // Its size in pages, and no list of empty pages.
-        start[28..32].copy_from_slice(&u32::try_from(size / 4096).ok()?.to_be_bytes());
-        start[32..40].fill(0);
+        page[28..32].copy_from_slice(&u32::try_from(size / 4096).ok()?.to_be_bytes());
+        page[32..40].fill(0);
         let mut file = std::fs::OpenOptions::new().write(true).open(&copy).ok()?;
         file.seek(SeekFrom::Start(0)).ok()?;
-        file.write_all(&start).ok()?;
+        file.write_all(&page).ok()?;
         drop(file);
-        let db = open_present(&copy)?;
-        Some(read_rest(&db, &copy))
+        open_present(&copy)
     };
-    let rest = read().unwrap_or_default();
+    let knows_place = |start: &&PathBuf| {
+        let check = |db: Connection| db.query_row("PRAGMA integrity_check('own_lists')", [], |row| row.get(0));
+        knows_lists(start) && open(start).is_some_and(|db| check(db).is_ok_and(|found: String| found == "ok"))
+    };
+    let mut starts = Home::backups(folder).unwrap_or_default();
+    starts.push(backup.into());
+    let sure = starts.iter().find(knows_place);
+    // Otherwise nobody can say how many playlists there were.
+    let start = sure.or_else(|| starts.iter().find(|start| knows_lists(start) && open(start).is_some()));
+    let db = open(start.unwrap_or(&starts[starts.len() - 1]));
+    let rest = db.map(|db| read_rest(&db, &copy)).unwrap_or_default();
     let _ = remove(&copy);
-    rest
+    Rest { lost_lists: rest.lost_lists.filter(|_| sure.is_some()), ..rest }
 }
 
 /// Takes over the rest of the present library. Returns how many corrections are lost, when anybody can know it.
@@ -168,6 +186,7 @@ fn merge(new: &Path, mut rest: Rest) -> Result<Option<usize>, Problem> {
     for folder in rest.folders {
         change.execute("INSERT OR IGNORE INTO folders (path) VALUES (?)", [folder.as_os_str().as_bytes()])?;
     }
+    merge_lists(&change, rest.lists)?;
     saw(&change, rest.count.min(i64::MAX as u64 / 2))?;
     for (stick, number) in rest.sticks {
         remember_stick(&change, stick, number)?;

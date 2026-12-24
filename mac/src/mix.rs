@@ -148,6 +148,12 @@ impl Mix {
         }
     }
 
+    /// The songs on the decks, and those that are on their way there.
+    pub fn loaded(&self) -> Vec<String> {
+        let songs = self.songs.lock().unwrap();
+        songs.coming.iter().chain(&songs.on).flatten().cloned().collect()
+    }
+
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn interrupt(&self) {
         self.send(Ask::Interrupt);

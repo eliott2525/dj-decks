@@ -7,12 +7,15 @@ mod busy;
 mod corrections;
 mod home;
 mod lists;
+mod playlists;
 mod prepare;
 mod restore;
 mod scan;
 mod waves;
 
 pub use busy::Busy;
+pub use lists::{Kind, List};
+pub use playlists::{Edit, Item, ListId, OwnList};
 
 use busy::Lock;
 use decks_types::{AudioId, Damage, Device, Heads, Library, Shown, Song};
@@ -84,6 +87,17 @@ pub struct Report {
     pub stopped: bool,
 }
 
+/// How far a run is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step<'a> {
+    /// Songs that need nothing any more, of all that are there.
+    pub done: usize,
+    pub all: usize,
+    /// The song that was finished now, and its name for the owner. The first step of a run has none.
+    pub song: Option<AudioId>,
+    pub name: &'a str,
+}
+
 /// One song as the owner sees it on the Mac.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -94,6 +108,9 @@ pub struct Entry {
     pub files: Vec<PathBuf>,
     /// Names of analysers that have no answer for it, and why, when we know.
     pub missing: Vec<(String, Option<String>)>,
+    /// The newest version of the beat finder that has answered or failed. 0 when none has tried it. Below
+    /// `decks_analyse::beats_version(true)`, the AI model hasn't listened to it yet.
+    pub beats_version: u32,
 }
 
 /// What a stick should get.
@@ -117,6 +134,8 @@ pub struct Restored {
     /// Corrections of the library from before that nobody can read any more, and that the backup doesn't have either.
     /// `None` when so much is damaged or gone that nobody can count them.
     pub lost: Option<usize>,
+    /// The same for the playlists that the owner made. Those of the backup are there.
+    pub lost_lists: Option<usize>,
 }
 
 /// Two devices said different things about a song.

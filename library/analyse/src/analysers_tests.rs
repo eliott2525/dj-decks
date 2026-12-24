@@ -106,7 +106,7 @@ fn doubts_come_from_the_finder() {
 /// Rule A9: with the model is always newer, also than a later finder without it.
 #[test]
 fn an_answer_with_the_model_is_never_replaced_by_one_without() {
-    assert_eq!((version(false), version(true)), (BEATS, LISTENED + BEATS));
+    assert_eq!((beats_version(false), beats_version(true)), (BEATS, LISTENED + BEATS));
     assert_eq!(beats(None, 1).unwrap().version(), BEATS);
     const { assert!(BEATS < LISTENED) }
 }

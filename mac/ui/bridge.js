@@ -4,7 +4,9 @@ window.decks = (() => {
   const pending = new Map()
   // The native workers outlive a WebKit process restart.
   const session = crypto.getRandomValues(new Uint32Array(1))[0] || 1
-  let serial = 0, progress = () => {}, notify = () => {}
+  let serial = 0, notify = () => {}
+  // What the program tells without being asked, by name.
+  const news = { progress() {}, song() {}, listening() {} }
 
   function call(op, args = {}) {
     return new Promise((resolve, reject) => {
@@ -23,7 +25,7 @@ window.decks = (() => {
 
   function receive(message) {
     if (message.session !== session) return
-    if (message.progress) return progress(message.progress)
+    for (const name in news) if (message[name]) return news[name](message[name])
     const request = pending.get(message.number)
     if (!request) return
     pending.delete(message.number)
@@ -159,5 +161,5 @@ window.decks = (() => {
     }
   }
 
-  return { call, receive, onProgress(fn) { progress = fn }, player: { play, stop, onTime(fn) { notify = fn } } }
+  return { call, receive, on: listeners => Object.assign(news, listeners), player: { play, stop, onTime(fn) { notify = fn } } }
 })()

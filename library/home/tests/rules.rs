@@ -9,5 +9,9 @@ mod deaths;
 mod files;
 #[path = "rules/lists.rs"]
 mod lists;
+#[path = "rules/passes.rs"]
+mod passes;
+#[path = "rules/playlists.rs"]
+mod playlists;
 #[path = "rules/said.rs"]
 mod said;

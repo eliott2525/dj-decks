@@ -4,8 +4,10 @@
 //! called [`run`] talks to the caller, so whoever saves the answers needs no locks.
 
 use crate::load::{Loaded, Unpack, load, unpack};
-use crate::{Analyser, Job, News};
+use crate::{Analyser, Job, News, Pace};
+use decks_types::AudioId;
 use std::any::Any;
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
@@ -34,7 +36,20 @@ pub fn run<E>(
     stop: &AtomicBool,
     tell: &mut dyn FnMut(News) -> Result<(), E>,
 ) -> Result<(), E> {
-    run_with(&unpack, jobs, analysers, threads, stop, tell)
+    let steady = Pace { songs: &|| usize::MAX, first: &Vec::new };
+    run_at(jobs, analysers, threads, &steady, stop, tell)
+}
+
+/// The same at a pace that can change on the way (rule A12). There are never more than `threads` songs at once.
+pub fn run_at<E>(
+    jobs: &[Job],
+    analysers: &[&dyn Analyser],
+    threads: usize,
+    pace: &Pace,
+    stop: &AtomicBool,
+    tell: &mut dyn FnMut(News) -> Result<(), E>,
+) -> Result<(), E> {
+    run_with(&unpack, jobs, analysers, threads, pace, stop, tell)
 }
 
 /// The same with another way to unpack, for the tests.
@@ -43,12 +58,13 @@ pub(crate) fn run_with<E>(
     jobs: &[Job],
     analysers: &[&dyn Analyser],
     threads: usize,
+    pace: &Pace,
     stop: &AtomicBool,
     tell: &mut dyn FnMut(News) -> Result<(), E>,
 ) -> Result<(), E> {
     let over = AtomicBool::new(false);
     let halt = Halt { stop, over: &over };
-    let gate = Gate::default();
+    let gate = Gate::new(jobs.len(), pace);
     std::thread::scope(|scope| {
         // Whatever ends this block, also a panic of the caller, ends the workers.
         let _end = SetAtEnd(&over);
@@ -163,7 +179,7 @@ fn song(
         Loaded::Stopped => return Some(false),
     };
     for &which in &job.missing {
-        if halt.now() {
+        if !place.rest(halt) {
             return Some(false);
         }
         let result = catch_unwind(AssertUnwindSafe(|| analysers[which].run(&track, halt.over)))
@@ -195,19 +211,21 @@ pub(crate) fn bytes(seconds: f64, rate: f64) -> u64 {
 }
 
 /// Lets the songs in, one after the other.
-#[derive(Default)]
-struct Gate {
+struct Gate<'a> {
+    pace: &'a Pace<'a>,
     state: Mutex<State>,
     change: Condvar,
 }
 
 #[derive(Default)]
 struct State {
-    /// The next song in the list.
-    next: usize,
+    /// The places in the list of the songs that haven't begun, in their order.
+    left: VecDeque<usize>,
     /// How many are inside, and whether one of them wants to be alone.
     songs: usize,
     alone: bool,
+    /// How many of those inside wait between two analyses, because fewer may be worked on now.
+    resting: usize,
     /// The bytes of all songs that are inside.
     memory: u64,
 }
@@ -217,15 +235,32 @@ impl State {
     fn fits(&self, bytes: u64) -> bool {
         self.memory == 0 || self.memory + bytes <= MEMORY
     }
+
+    /// The place in `left` of the song that comes next: one of `first`, or else the oldest one. A song that wants to be
+    /// alone may have ended the program, so it never comes before its turn (rule A4).
+    fn next(&self, jobs: &[Job], first: &[AudioId]) -> usize {
+        let place = |id| self.left.iter().position(|at| jobs[*at].id == id && !jobs[*at].alone);
+        first.iter().find_map(|id| place(*id)).unwrap_or(0)
+    }
 }
 
-impl Gate {
+impl<'g> Gate<'g> {
+    fn new(jobs: usize, pace: &'g Pace<'g>) -> Self {
+        let state = State { left: (0..jobs).collect(), ..State::default() };
+        Gate { pace, state: Mutex::new(state), change: Condvar::new() }
+    }
+
+    /// How many songs may be worked on now.
+    fn most(&self) -> usize {
+        (self.pace.songs)().max(1)
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits until `ready` says yes. `None` when it is over.
-    fn wait(&self, halt: &Halt, ready: impl Fn(&State) -> bool) -> Option<MutexGuard<'_, State>> {
+    fn wait(&self, halt: &Halt, mut ready: impl FnMut(&State) -> bool) -> Option<MutexGuard<'_, State>> {
         let mut state = self.lock();
         while !halt.now() {
             if ready(&state) {
@@ -239,14 +274,21 @@ impl Gate {
     /// The next song, as soon as there is room for it. `None` when there is no more, or when it is over.
     fn next<'a>(&self, jobs: &'a [Job], halt: &Halt) -> Option<(&'a Job, Place<'_>)> {
         let room = |job: &Job| bytes(job.seconds, USUAL);
-        let mut state = self.wait(halt, |state| match jobs.get(state.next) {
-            Some(job) if job.alone => state.songs == 0,
-            Some(job) => !state.alone && state.fits(room(job)),
-            None => true,
+        let mut next = 0;
+        let mut state = self.wait(halt, |state| {
+            if state.left.is_empty() {
+                return true;
+            }
+            // Those that rest have their sound in memory already, so they go on before another one begins.
+            if state.resting > 0 || state.songs >= self.most() {
+                return false;
+            }
+            next = state.next(jobs, &(self.pace.first)());
+            let job = &jobs[state.left[next]];
+            if job.alone { state.songs == 0 } else { !state.alone && state.fits(room(job)) }
         })?;
-        let job = jobs.get(state.next)?;
+        let job = &jobs[state.left.remove(next)?];
         let bytes = room(job);
-        state.next += 1;
         state.songs += 1;
         state.alone = job.alone;
         state.memory += bytes;
@@ -256,11 +298,26 @@ impl Gate {
 
 /// A song that is inside, and its memory. Dropping it lets the next one in.
 pub(crate) struct Place<'a> {
-    gate: &'a Gate,
+    gate: &'a Gate<'a>,
     bytes: u64,
 }
 
 impl Place<'_> {
+    /// Between two analyses: waits while more songs are worked on than may be now. False when it is over.
+    fn rest(&self, halt: &Halt) -> bool {
+        let mut state = self.gate.lock();
+        if state.songs - state.resting <= self.gate.most() {
+            return !halt.now();
+        }
+        state.resting += 1;
+        drop(state);
+        self.gate.change.notify_all();
+        let ready = self.gate.wait(halt, |state| state.songs - state.resting < self.gate.most());
+        let go_on = ready.is_some();
+        ready.unwrap_or_else(|| self.gate.lock()).resting -= 1;
+        go_on
+    }
+
     /// Makes sure that the song has this much memory. False when others have it now.
     pub fn has(&mut self, bytes: u64) -> bool {
         let mut state = self.gate.lock();

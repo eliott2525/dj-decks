@@ -143,6 +143,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-24 | Play that is pressed while a new track is on its way starts the new one, on a deck that stands still. After 2 seconds without the track, all buttons work on the old one again | The title on top is the new track by then, so the hand means that one. But a stick that hangs must never leave the DJ without music |
 | 2026-12-24 | A track that needs more than a third of the memory can't be played: about 2 hours on a player with 8 GB | The engine holds a whole track in memory. A mix of 2.5 hours needs 3 GB. In a test with 2 GB, the system ended the program in the middle of it, and the music with it. Reading only the part around now would be a change of the engine |
 | 2026-12-24 | The program shows its window with winit and softbuffer, and the panel without any desktop. Presses, sound, drawing and reading each have a thread of their own | The sound and the buttons must go on when the picture doesn't. Measured on GitHub's ARM machine: 24 times 2 seconds without a picture, no late block, and Play was heard after 11.7 to 11.9 ms |
+| 2026-12-24 | The Mac app first finds the BPM, beat lines, key and waveform of all new songs. The AI model, which finds the first beat of the bar, works [afterwards in the background](mac/README.md#two-passes) | The owner calls this "the most important, by far": a new song must be usable almost at once. Before, each song waited for the model before the next one appeared, about 10 seconds a song on their Mac |
 
 ## Still open
 

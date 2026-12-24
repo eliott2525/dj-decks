@@ -1,17 +1,22 @@
-// The UI thread only posts requests. The catalog serializes edits; analysis,
-// disk inspection and preview run independently, with their own connections.
+// The UI thread only posts requests. The catalog serializes edits; the two passes
+// of the analysis, disk inspection and preview run independently, with their own
+// connections.
 mod audio;
+mod covers;
 mod drives;
 mod export;
 mod library;
 mod mix;
+mod passes;
 
-use library::Catalog;
+use decks_types::AudioId;
+use library::{Catalog, Look, check};
+use passes::{Around, Event, Passes, Turn};
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 type Answer = Result<Value, String>;
@@ -56,12 +61,14 @@ struct Request {
     // Only from the Mac's own panel, never from the page.
     folder: Option<PathBuf>,
     turn: Option<Turn>,
+    /// Where the cover may be.
+    files: Vec<PathBuf>,
 }
 
 impl Request {
     fn new(number: u64, session: u64, op: &str, args: Value, deliver: Deliver) -> Self {
         let asker = Asker { number, session, deliver, waits: true };
-        Self { asker, op: op.into(), args, source: None, folder: None, turn: None }
+        Self { asker, op: op.into(), args, source: None, folder: None, turn: None, files: Vec::new() }
     }
 
     fn token(&self) -> u64 {
@@ -87,87 +94,74 @@ fn send(sender: &mpsc::Sender<Request>, request: Request) {
     }
 }
 
-#[derive(Default)]
-struct Analysis {
-    running: Mutex<Option<Arc<AtomicBool>>>,
-    idle: Condvar,
-}
-
-// The one long job that can run: a preparation or an export. Dropping it lets the next one start.
-struct Turn {
-    jobs: Arc<Analysis>,
-    stop: Arc<AtomicBool>,
-}
-
-impl Drop for Turn {
-    fn drop(&mut self) {
-        *self.jobs.running.lock().unwrap() = None;
-        self.jobs.idle.notify_all();
-    }
-}
-
-impl Analysis {
-    fn begin(self: &Arc<Self>) -> Result<Turn, String> {
-        let mut current = self.running.lock().unwrap();
-        if current.is_some() {
-            return Err("Decks is still preparing or exporting. Wait or cancel it first.".into());
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        *current = Some(stop.clone());
-        Ok(Turn { jobs: self.clone(), stop })
-    }
-
-    fn cancel(&self) {
-        if let Some(stop) = self.running.lock().unwrap().as_ref() {
-            stop.store(true, Ordering::Release);
-        }
-    }
-
-    fn finish(&self) {
-        self.cancel();
-        let _idle = self.idle.wait_while(self.running.lock().unwrap(), |run| run.is_some()).unwrap();
-    }
+/// What the catalog's thread does, one after the other. So the page and the decks never hear old beats after new ones.
+enum Work {
+    Ask(Request),
+    Found(Event),
 }
 
 struct App {
-    dir: PathBuf,
-    model: Option<PathBuf>,
     deliver: Deliver,
-    catalog: mpsc::Sender<Request>,
+    catalog: mpsc::Sender<Work>,
     disks: mpsc::Sender<Request>,
     preview: mpsc::Sender<Request>,
     mix: mix::Mix,
     playing: Arc<AtomicU64>,
-    analysis: Arc<Analysis>,
-}
-
-// A missing library with existing backups is a recovery case, never a new library (M5).
-fn check(dir: &Path) -> Result<(), String> {
-    if !dir.join("library.sqlite").metadata().is_ok_and(|m| m.len() > 0)
-        && !decks_home::Home::backups(dir).map_err(|why| why.0)?.is_empty()
-    {
-        return Err("The library is missing or empty. Restore a backup with decks-library before continuing.".into());
-    }
-    Ok(())
+    passes: Passes,
+    /// The song that is open in the editor.
+    focus: Arc<Mutex<Option<AudioId>>>,
+    /// The page that is there now. The passes go on when WebKit starts it again.
+    session: Arc<AtomicU64>,
 }
 
 impl App {
     fn start(dir: PathBuf, model: Option<PathBuf>, deliver: Deliver) -> Self {
-        let (catalog, incoming) = mpsc::channel::<Request>();
+        let (catalog, incoming) = mpsc::channel::<Work>();
         let (disks, inspections) = mpsc::channel::<Request>();
         let (preview, controls) = mpsc::channel::<Request>();
+        let (covers, wanted) = mpsc::channel::<Request>();
         let playing = Arc::new(AtomicU64::new(0));
         let active = playing.clone();
         let data = dir.clone();
         let beat_model = model.clone();
         let resolved = preview.clone();
-        let analysis = Arc::new(Analysis::default());
-        let jobs = analysis.clone();
         let mix = mix::Mix::start();
         let decks = mix.clone();
+        let (focus, session) = (Arc::<Mutex<Option<AudioId>>>::default(), Arc::new(AtomicU64::new(0)));
+        let page = session.clone();
+        let tell = move |mut news: Value| {
+            news["session"] = page.load(Ordering::Acquire).into();
+            deliver(news);
+        };
+        let passes = {
+            let (tell, found) = (tell.clone(), catalog.clone());
+            let (preview, sound, loaded, open) = (playing.clone(), mix.clone(), mix.clone(), focus.clone());
+            Passes::start(Around {
+                dir: dir.clone(),
+                ears: model.map(|file| -> passes::Ears { Box::new(move || decks_analyse::beats(Some(&file), 2)) }),
+                threads: passes::threads(),
+                sounding: Box::new(move || preview.load(Ordering::Acquire) != 0 || sound.sounding()),
+                wanted: Box::new(move || {
+                    let decks = loaded.loaded().into_iter().filter_map(|id| AudioId::parse(&id));
+                    decks.chain(*open.lock().unwrap()).collect()
+                }),
+                tell: Box::new(move |event| match event {
+                    Event::Progress(progress) => tell(json!({"progress": progress})),
+                    event => drop(found.send(Work::Found(event))),
+                }),
+            })
+        };
+        let jobs = passes.clone();
         thread::spawn(move || {
             let mut catalog = check(&data).and_then(|_| Catalog::open(&data, beat_model.as_deref()));
-            for mut request in incoming {
+            for work in incoming {
+                let mut request = match work {
+                    Work::Ask(request) => request,
+                    Work::Found(event) => {
+                        found(event, &mut catalog, &decks, &tell);
+                        continue;
+                    }
+                };
                 if request.op == "drain" {
                     jobs.finish();
                     request.reply(Ok(Value::Null));
@@ -181,6 +175,14 @@ impl App {
                         Ok(path) => {
                             request.source = Some(path);
                             send(&resolved, request);
+                            continue;
+                        }
+                        Err(why) => Err(why),
+                    },
+                    Ok(catalog) if request.op == "cover" => match catalog.files(request.id()) {
+                        Ok(files) => {
+                            request.files = files;
+                            send(&covers, request);
                             continue;
                         }
                         Err(why) => Err(why),
@@ -202,11 +204,20 @@ impl App {
                 request.reply(result);
             }
         });
+        thread::spawn(move || {
+            for request in wanted {
+                let cover = covers::read(&request.files, &request.args["side"]);
+                request.reply(cover);
+            }
+        });
         let data = dir.clone();
+        // Before the page can ask for the passes, because both need the library for themselves.
+        let turn = export::is_unfinished(&dir).then(|| passes.export().ok());
         thread::spawn(move || {
             let mut drives = drives::Drives::default();
             let mut exports = export::Exports::new(&data);
             export::recover(&data);
+            drop(turn);
             for mut request in inspections {
                 let result = match request.op.as_str() {
                     "drives" => drives.list(),
@@ -215,6 +226,7 @@ impl App {
                     "exportTo" => exports.choose(request.folder.as_deref()),
                     _ => match request.turn.take() {
                         Some(turn) => catch_unwind(AssertUnwindSafe(|| {
+                            turn.ready();
                             check(&data)?;
                             exports.start(&request.args, &turn.stop, &mut |progress| request.progress(progress))
                         }))
@@ -246,7 +258,13 @@ impl App {
                 request.reply(result);
             }
         });
-        Self { dir, model, deliver, catalog, disks, preview, mix, playing, analysis }
+        Self { deliver, catalog, disks, preview, mix, playing, passes, focus, session }
+    }
+
+    fn library(&self, request: Request) {
+        if let Err(mpsc::SendError(Work::Ask(request))) = self.catalog.send(Work::Ask(request)) {
+            request.reply(Err(STOPPED.into()));
+        }
     }
 
     fn request(&self, message: &str, folder: Option<PathBuf>) {
@@ -255,17 +273,31 @@ impl App {
         let session = value["session"].as_u64().unwrap_or_default();
         let op = value["op"].as_str().unwrap_or_default();
         let request = Request::new(number, session, op, value["args"].clone(), self.deliver);
+        if session != 0 {
+            self.session.store(session, Ordering::Release);
+        }
         match request.op.as_str() {
             "choose" if folder.is_none() => request.reply(Ok(Value::Null)),
-            "choose" | "resume" => self.prepare(request, folder),
+            "choose" | "resume" | "continue" => {
+                let look = match folder {
+                    Some(folder) => Look::Folder(folder),
+                    None if request.op == "resume" => Look::All,
+                    None => Look::Nowhere,
+                };
+                self.passes.begin(look, Box::new(|result| request.reply(result)));
+            }
             "cancel" => {
-                self.analysis.cancel();
+                self.passes.cancel();
+                request.reply(Ok(Value::Null));
+            }
+            "focus" => {
+                *self.focus.lock().unwrap() = AudioId::parse(request.id());
                 request.reply(Ok(Value::Null));
             }
             "drain" => {
                 // A library worker that has stopped has nothing left to save, and Decks must still be able to quit.
-                if let Err(mpsc::SendError(request)) = self.catalog.send(request) {
-                    let jobs = self.analysis.clone();
+                if let Err(mpsc::SendError(Work::Ask(request))) = self.catalog.send(Work::Ask(request)) {
+                    let jobs = self.passes.clone();
                     thread::spawn(move || {
                         jobs.finish();
                         request.reply(Ok(Value::Null));
@@ -285,41 +317,45 @@ impl App {
                 let heard = mix::test(&request.args);
                 request.reply(Ok(heard));
             }
-            "mixLoad" => send(&self.catalog, request),
+            "mixLoad" => self.library(request),
             op if op.starts_with("mix") => self.mix.page(request),
             "audio" | "stop" | "frames" => {
                 if request.op != "frames" {
                     self.playing.store(request.token(), Ordering::Release);
                 }
-                send(if request.op == "audio" { &self.catalog } else { &self.preview }, request);
+                if request.op == "audio" {
+                    self.library(request);
+                } else {
+                    send(&self.preview, request);
+                }
             }
             "drives" | "preview" | "exportTracks" => send(&self.disks, request),
             "exportTo" => send(&self.disks, Request { folder, ..request }),
-            "exportStart" => match self.analysis.begin() {
+            "exportStart" => match self.passes.export() {
                 Ok(turn) => send(&self.disks, Request { turn: Some(turn), ..request }),
                 Err(why) => request.reply(Err(why)),
             },
-            _ => send(&self.catalog, request),
+            _ => self.library(request),
         }
     }
+}
 
-    fn prepare(&self, request: Request, folder: Option<PathBuf>) {
-        let turn = match self.analysis.begin() {
-            Ok(turn) => turn,
-            Err(why) => return request.reply(Err(why)),
-        };
-        let (dir, model) = (self.dir.clone(), self.model.clone());
-        thread::spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                check(&dir)?;
-                library::prepare(&dir, model.as_deref(), folder.as_deref(), &turn.stop, &mut |progress| {
-                    request.progress(progress);
-                })
-            }))
-            .unwrap_or_else(|_| Err("Preparation stopped unexpectedly. Resume to try again.".into()));
-            drop(turn);
-            request.reply(result);
-        });
+/// Something new from the passes: the decks and the page take it, in this order.
+fn found(event: Event, catalog: &mut Result<Catalog, String>, decks: &mix::Mix, tell: &dyn Fn(Value)) {
+    match event {
+        Event::Progress(_) => {}
+        // When it can't be read now, the page gets it with the next list.
+        Event::Song(id) => {
+            if let Ok(catalog) = catalog
+                && let Ok(Some(track)) = catalog.refresh(id)
+            {
+                decks.regrid(|id| catalog.grid(id));
+                tell(json!({"song": track}));
+            }
+        }
+        Event::Listening { on, warnings, error } => {
+            tell(json!({"listening": {"on": on, "warnings": warnings, "error": error}}));
+        }
     }
 }
 
@@ -347,7 +383,7 @@ mod native {
     #[unsafe(no_mangle)]
     extern "C" fn decks_interrupt() {
         let app = APP.get().unwrap();
-        app.analysis.cancel();
+        app.passes.cancel_all();
         app.mix.interrupt();
         app.request(r#"{"op":"stop","number":0}"#, None);
     }
@@ -422,12 +458,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("decks-stopped-{}", std::process::id()));
         let mut app = App::start(dir.clone(), None, |answer| SAID.lock().unwrap().push(answer));
         // In place of the real worker, one that stops at its first request, with another one in its queue.
-        let (catalog, incoming) = mpsc::channel::<Request>();
+        let (catalog, incoming) = mpsc::channel::<Work>();
         app.catalog = catalog;
         app.request(r#"{"number":1,"op":"edit"}"#, None);
         app.request(r#"{"number":2,"op":"list"}"#, None);
         let worker = thread::spawn(move || {
-            let request = incoming.recv().unwrap();
+            let Work::Ask(request) = incoming.recv().unwrap() else { panic!("nothing was found") };
             assert_eq!(request.op, "another", "a fault that nobody expected");
         });
         assert!(worker.join().is_err());

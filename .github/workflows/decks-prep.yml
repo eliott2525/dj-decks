@@ -69,6 +69,16 @@ jobs:
         env:
           DECKS_MODEL: ${{ runner.temp }}/beat_this.onnx
         run: python -u tests/window.py
+      - name: Own playlists, covers and the search, while the AI model works
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          DECKS_MODEL: ${{ runner.temp }}/beat_this.onnx
+        run: python -u tests/playlists.py
+      - name: The two passes without a window
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          DECKS_MODEL: ${{ runner.temp }}/beat_this.onnx
+        run: python -u tests/passes.py
       - name: Export from the window to a new folder and play it
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:

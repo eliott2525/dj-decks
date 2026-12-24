@@ -9,30 +9,57 @@ reply from before a WebKit restart cannot satisfy a new request.
 
 In [bridge.js](ui/bridge.js), call `await decks.call(op, args = {})`.
 It rejects with an Error whose message can be shown. Treat all data as text.
-`decks.onProgress(callback)` registers a function of {stage,done,total,name}
-(stage is a display string, total may be zero). All times are seconds.
+All times are seconds. `decks.on({progress, song, listening})` registers what the
+program tells without being asked:
 
-- `"list"` returns {tracks, playlists, folders, model, canUndo}.
-  folders is a list of strings. model is a boolean. Each playlist is
-  {name, ids} in playlist order, possibly with duplicate ids.
+- `progress({stage,done,total,name})` of the first pass. stage is a display
+  string, total may be zero.
+- `song(track)` when something new is known about one song, in both passes. The
+  decks have its new beats already. A track that the page doesn't know comes with
+  the next list.
+- `listening({on,warnings,error})` when the AI model begins, stops, or gives way
+  to a first pass. warnings is a list of strings, error a string or null.
+
+- `"list"` returns {tracks, folders, model} and the answer of `"playlists"`.
+  folders is a list of strings. model is a boolean.
 - A track is {id,title,artist,album,seconds,grid,key,wheel,review,issues,gridEdited,
-  keyEdited,available}. id is a string. grid is null or {first,bpm,bar},
+  keyEdited,available,waiting}. id is a string. grid is null or {first,bpm,bar},
   bar means first is a downbeat in a bar of 4. key is null or "Am" etc,
   wheel is null or "8A" etc. issues is an array of plain English strings
   (empty means no review needed). review is the short label for the first
-  issue or null. The last three fields are booleans.
-- `"choose"` no arguments, native picker then scan and prepare. Null if picker
-  dismissed. `"resume"` no arguments, rescan all saved folders and continue.
-  Both resolve with a stopped flag and a list of warning strings. Refresh list
-  afterwards, also on errors. Progress arrives while pending. `"cancel"`
-  requests cancellation immediately. Keep browsing and edits responsive.
+  issue or null. gridEdited, keyEdited and available are booleans. waiting is
+  "analysis" before the first pass, "model" until the AI model has heard the song,
+  and then null. While a song waits, issues has no doubts about its beats.
+- `"choose"` no arguments, native picker, then scan and the first pass. Null if
+  picker dismissed. `"resume"` no arguments, the same for all saved folders.
+  `"continue"` no arguments, looks for no music and only finishes what was begun.
+  All three resolve at the end of the first pass, with a stopped flag and a list of
+  warning strings, and then the AI model works. Refresh list afterwards, also on
+  errors. Progress arrives while pending. The AI model and `"continue"` give way to
+  the other two. `"cancel"` requests cancellation of both passes immediately. Keep
+  browsing and edits responsive.
+- `"focus", {id}` names the song that is open in the editor, or "" for none. It
+  goes first in both passes, after the songs on the decks.
 - `"wave", {id}` returns null or {rate, data}, rate = columns per second,
   data = base64, 4 bytes per column in peak, low, mid, high order. Fetch
   lazily with bounded concurrency/cache. Draw peaks with max over intervals.
 - `"edit", {id,field,value}` returns {track,canUndo}. field is "grid" (value
   is a grid object), "key" (string), "resetGrid" or "resetKey" (no value).
   Sending the shown grid with bar true confirms its downbeat.
-  `"undo"` takes no args and returns the same shape. Undo is per session.
+  `"undo"` takes no args and takes back the last correction or change of a
+  playlist. It returns the same shape, or the answer of `"playlists"` without a
+  track. Undo is per session. When it rejects, ask for `"playlists"` again. A step
+  that can never be taken back is gone. One of a song whose file is missing waits
+  below the others, and the next `"undo"` takes the one before it.
+- `"cover", {id,side}` returns null or the address of a square PNG for the `src`
+  of an image, with side pixels at most (16 to 1024). It is read from the music
+  file each time, so fetch it like a waveform. A missing disk has no covers.
+- `"search", {words,playlist,bpm,goesWith,sort}` returns {ids,items}, found by
+  the code of the player ([rules F1 to F4](../library/SPEC.md#the-search)). All
+  arguments are optional. playlist is a key, bpm is [slowest,fastest], goesWith a
+  key like "Am", sort is "artist", "title", "bpm" or "added". Inside a playlist,
+  the order is that of the playlist when sort is missing. The page has the same
+  rules for words in JavaScript, and a test compares both.
 - `"drives"` returns [{id,name,path,format}] with string values.
   `"preview", {id}` returns {add,remove,keep,warnings}, add and remove are
   arrays of names, keep is a number. Read-only, whole library, no write.
@@ -45,7 +72,9 @@ It rejects with an Error whose message can be shown. Treat all data as text.
   dismissed. `"exportStart", {tracks,place}` takes the two numbers and copies.
   It returns {stopped:true}, or {stopped:false,folder,tracks,bytes,playlists,
   failed}. The page never sends a path. Progress and `"cancel"` work as for a
-  preparation, and only one of the two can run.
+  preparation. It rejects while a folder is prepared that somebody asked for, and
+  those two reject while it runs. The AI model and `"continue"` give way to it and
+  go on afterwards, and `"cancel"` then stops the export alone.
 - `decks.player.play(id, start, end, loop)` returns a promise, rejects on
   failure. End is exclusive. `decks.player.stop()` is synchronous, cancels
   pending playback too. `decks.player.onTime(fn)` calls fn({id,time,playing})
@@ -53,14 +82,51 @@ It rejects with an Error whose message can be shown. Treat all data as text.
 - Dispatch window events "decks-open", "decks-find", "decks-undo" for Mac
   menu commands. UI listens and handles keyboard equivalents as well.
 
+## Playlists
+
+None of this knows how the page looks. [library.js](ui/library.js) is a plain
+first version of the page's side.
+
+- `"playlists"` returns {playlists, deleted, canUndo}. Each command below returns
+  the same, with everything as it is now. So replace what you had.
+- A playlist is {key,name,kind,ids,items}, and they come in the order to show. key
+  stays the same after a new name or another order, and after a restart. kind is
+  "own", "folder" or "file". Only "own" can be changed. ids are the songs in their
+  order, possibly with duplicates, and in "own" also songs whose files are gone.
+  items has the number of each place in "own", and is null otherwise. A number
+  never changes, and no other place of the playlist ever gets it.
+- deleted has {key,name,count}, the last deleted one first, without empty ones.
+- `"playlistMake", {name,ids}` also returns made, the key of the new one. When the
+  name is taken, it gets a number. ids can be missing.
+- `"playlistName", {id,name}` refuses a name that is taken. `"playlistDelete", {id}`
+  and `"playlistBack", {id}` delete one and bring it back.
+  `"playlistPlace", {id,before}` moves the playlist before another one.
+- `"playlistAdd", {id,ids,before,twice}` puts songs into it. A song that is there
+  already stays where it is, unless twice is true.
+- `"playlistMove", {id,items,before}` moves places together, in the order that they
+  have. `"playlistRemove", {id,items}` takes them out.
+- id is the key of an own playlist. before is the number of a place, or the key in
+  `"playlistPlace"`, and missing or null means the end. A command with a number
+  that isn't there any more changes nothing and rejects.
+- The hand can be faster than an answer. Read what a command is about, the key of the
+  playlist and the number of the place, when the hand does it. Work out before from
+  the newest answer, when the command is sent.
+
 ## Rust workers
 
 [The dispatcher](src/main.rs) serializes edits and undo on one catalog
-connection. [Preparation](src/library/prepare.rs) and [USB comparison](src/drives.rs)
-use their own connections. [The test export](src/export.rs) has the
-same worker as the USB comparison. Cancelling sets a flag immediately. On quit, AppKit
+connection. What the passes find goes through the same thread, so the page and the
+decks never hear old beats after new ones. [The two passes](src/passes.rs) share one
+thread. [Each of them](src/library/prepare.rs) and [USB comparison](src/drives.rs)
+use their own connections. [The test export](src/export.rs) has the same worker as
+the USB comparison. It needs the library for itself, as each pass does. So a pass
+that nobody asked for stops, saves what it has, and goes on after the export.
+Cancelling sets a flag immediately. On quit, AppKit
 waits for the page to send its queued edits. The final `drain` request waits
 until the analyser has saved completed work and cleared its in-progress record.
+
+[One more worker](src/covers.rs) reads covers, one after the other, because a large
+one can need 200 MB while it is unpacked.
 
 Each request gets one answer. A worker that stops because of a fault answers the
 ones it still had with an error. When one of them was an edit, the window stays

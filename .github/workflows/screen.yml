@@ -1,8 +1,8 @@
 name: Screen
 on:
   push:
-    # screen/github-test.sh makes the branches screen-check/... and deletes them. No `paths` here: a new branch with a commit
-    # that GitHub has already would start nothing.
+    # screen/github-test.sh makes the branches screen-check/... and deletes them. screen-check/linux/... leaves the Mac
+    # out. No `paths` here: a new branch with a commit that GitHub has already would start nothing.
     branches: [main, 'screen-check/**']
   pull_request:
     branches: [main]
@@ -125,8 +125,8 @@ jobs:
           if-no-files-found: error
   mac:
     name: The app on a Mac
-    # These machines are scarce, so not for each push to a pull request.
-    if: ${{ startsWith(github.ref, 'refs/heads/screen-check/') || github.event_name == 'workflow_dispatch' }}
+    # These machines are scarce, so not for each push to a pull request, and not for a branch screen-check/linux/...
+    if: ${{ startsWith(github.ref, 'refs/heads/screen-check/') && !startsWith(github.ref, 'refs/heads/screen-check/linux/') || github.event_name == 'workflow_dispatch' }}
     needs: build-mac
     runs-on: macos-15
     timeout-minutes: 12

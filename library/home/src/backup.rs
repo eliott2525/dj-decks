@@ -3,6 +3,7 @@
 use crate::busy::lock_file;
 use crate::corrections::all_corrections;
 use crate::home::{DAMAGED, NAME, today, whose};
+use crate::playlists::{all_lists, has_table};
 use crate::{Home, Problem};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
@@ -26,16 +27,17 @@ impl Home {
             return Ok(None);
         }
         let copy = self.folder.join(FOLDER).join(name(today));
-        if !copy.exists() {
+        if !copy.exists() || self.has_outgrown(&copy)? {
             let something = "SELECT EXISTS (SELECT 1 FROM songs) OR EXISTS (SELECT 1 FROM corrections)
                              OR EXISTS (SELECT 1 FROM folders) OR EXISTS (SELECT 1 FROM sticks)";
-            if !self.db.query_row(something, [], |row| row.get::<_, bool>(0))? {
+            let lists = has_table(&self.db)? && !all_lists(&self.db)?.is_empty();
+            if !lists && !self.db.query_row(something, [], |row| row.get::<_, bool>(0))? {
                 return Ok(None);
             }
             // Two programs could begin at the same time.
             let lock = lock_file(&self.folder.join("backup.lock"))?;
             lock.lock().map_err(cant)?;
-            if !copy.exists() {
+            if !copy.exists() || self.has_outgrown(&copy)? {
                 self.copy_to(&copy)?;
                 self.backed_up = Some(today);
                 forget_old(&self.folder)?;
@@ -46,12 +48,25 @@ impl Home {
         Ok(None)
     }
 
+    /// Whether this copy is from before the playlists, so that it doesn't know where the library has them now (see
+    /// `read_without_start`). Not when it has a correction that is missing here: then somebody has put an older library
+    /// in the place of the newer one, and the copy is the only one that still has it.
+    fn has_outgrown(&self, copy: &Path) -> Result<bool, Problem> {
+        if knows_lists(copy) || !has_table(&self.db)? {
+            return Ok(false);
+        }
+        let Ok(old) = open_whole(copy).and_then(|db| all_corrections(&db)) else { return Ok(false) };
+        Ok(all_corrections(&self.db)?.starts_with(&old))
+    }
+
     /// Until the last step, the copy has a name that nobody takes for a backup.
     fn copy_to(&self, copy: &Path) -> Result<(), Problem> {
         std::fs::create_dir_all(self.folder.join(FOLDER)).map_err(cant)?;
         let unfinished = self.folder.join(FOLDER).join("unfinished");
         remove(&unfinished)?;
         let done = copy_database(&self.db, &unfinished).and_then(|()| {
+            // A damaged playlist is an error too.
+            all_lists(&self.db)?;
             let (ours, theirs) = (all_corrections(&self.db)?, open_whole(&unfinished)?);
             // Somebody may have corrected something since then.
             let theirs = all_corrections(&theirs)?;
@@ -76,6 +91,12 @@ impl Home {
         // The name is made again from the day, so another file with nearly the same name isn't ours.
         Ok(days.collect::<BTreeSet<u32>>().into_iter().rev().map(|day| folder.join(name(day))).collect())
     }
+}
+
+/// Whether the library in this file has a place for the playlists of the owner. Not when it can't be read.
+pub(crate) fn knows_lists(file: &Path) -> bool {
+    let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX);
+    db.is_ok_and(|db| has_table(&db).unwrap_or(false))
 }
 
 fn cant(err: std::io::Error) -> Problem {
@@ -112,6 +133,7 @@ pub(crate) fn open_whole(file: &Path) -> Result<Connection, Problem> {
         return Err(Problem(DAMAGED.into()));
     }
     all_corrections(&db)?;
+    all_lists(&db)?;
     Ok(db)
 }
 

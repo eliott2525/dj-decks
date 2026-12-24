@@ -211,9 +211,14 @@ fn sweep(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Whether something is left of an export that didn't end.
+pub fn is_unfinished(dir: &Path) -> bool {
+    dir.join(UNFINISHED).symlink_metadata().is_ok()
+}
+
 /// The same when Decks starts. When something else works on the library now, the next export does it.
 pub fn recover(dir: &Path) {
-    if dir.join(UNFINISHED).symlink_metadata().is_ok()
+    if is_unfinished(dir)
         && let Ok(home) = Home::open(dir)
         && let Ok(_busy) = home.busy()
     {

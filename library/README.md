@@ -61,6 +61,8 @@ The exact rules are in [SPEC.md](SPEC.md). Why it is made this way, and what els
 
 Each folder with music is a playlist, and so is each M3U or M3U8 file. rekordbox can write its playlists as M3U8. The program doesn't read rekordbox itself.
 
+You make your own playlists in [the Mac app](../mac/README.md#playlists-and-covers). They are in the library with your corrections, a stick gets them too, and no analysis touches them ([rules P4 to P10](SPEC.md#playlists)).
+
 ## Building it
 
 ```sh

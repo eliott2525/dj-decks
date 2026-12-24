@@ -1,14 +1,17 @@
 //! The window's view of the Mac library. Only the catalog worker owns this
 //! connection and the Undo history. Preparation opens its own connection.
+#[cfg(test)]
+pub mod fixture;
+mod playlists;
 mod prepare;
 #[cfg(test)]
 mod tests;
 
-pub use prepare::{folders, prepare};
+pub use prepare::{Look, News, folders, listen, quick};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
-use decks_analyse::DECODER;
-use decks_home::{Entry, Home, Problem};
+use decks_analyse::{DECODER, beats_version};
+use decks_home::{Edit, Entry, Home, Problem};
 use decks_types::{AudioId, Field, Grid, Heads, Key, Stamp, What, settle};
 use decks_wave::{PER_SECOND, Wave};
 use serde_json::{Value, json};
@@ -21,7 +24,15 @@ pub struct Catalog {
     model: Option<PathBuf>,
     // Refreshed on list. A waveform, play or correction needs just one song.
     entries: HashMap<AudioId, Entry>,
-    undo: Vec<Undo>,
+    undo: Vec<Step>,
+    /// Made by the first search after a change.
+    search: Option<playlists::Search>,
+}
+
+/// What Undo takes back.
+enum Step {
+    Correction(Undo),
+    Playlists(Edit),
 }
 
 #[derive(Clone, Copy)]
@@ -54,6 +65,16 @@ fn song_id(text: &str) -> Result<AudioId, String> {
 const UNKNOWN: &str = "This song isn't in the library. Refresh the list.";
 const CHANGED: &str = "This correction changed elsewhere. Refresh the list before editing again.";
 
+/// A missing library with existing backups is a recovery case, never a new library (M5).
+pub fn check(dir: &Path) -> Result<(), String> {
+    if !dir.join("library.sqlite").metadata().is_ok_and(|m| m.len() > 0)
+        && !Home::backups(dir).map_err(message)?.is_empty()
+    {
+        return Err("The library is missing or empty. Restore a backup with decks-library before continuing.".into());
+    }
+    Ok(())
+}
+
 impl Catalog {
     pub fn open(dir: &Path, model: Option<&Path>) -> Result<Self, String> {
         Ok(Self {
@@ -62,6 +83,7 @@ impl Catalog {
             model: model.map(PathBuf::from),
             entries: HashMap::new(),
             undo: Vec::new(),
+            search: None,
         })
     }
 
@@ -69,10 +91,18 @@ impl Catalog {
         match op {
             "list" => self.list(),
             "undo" => self.undo(),
+            "search" => self.search(args),
+            "playlists" => self.playlists(),
+            _ if op.starts_with("playlist") => self.playlist_request(op, args),
             "wave" | "edit" => {
                 let id = song_id(args["id"].as_str().unwrap_or_default())?;
                 self.known(id)?;
-                if op == "wave" { self.wave(id) } else { self.change(id, edit(args)?, None) }
+                if op == "wave" {
+                    return self.wave(id);
+                }
+                let what = edit(args)?;
+                self.verified(id)?;
+                self.change(id, what, None)
             }
             _ => Err("Unknown library request.".into()),
         }
@@ -80,36 +110,37 @@ impl Catalog {
 
     fn list(&mut self) -> Result<Value, String> {
         let entries = self.home.entries().map_err(message)?;
+        let model = self.has_model();
         let mut tracks = Vec::with_capacity(entries.len());
         self.entries.clear();
+        self.search = None;
         for entry in entries {
-            // Don't read every audio file to show the list. Verify the actual
-            // sound against the id at the point of use.
-            let available = entry.files.iter().any(|file| file.is_file());
-            tracks.push(track(&entry, available));
+            tracks.push(track(&entry, available(&entry), model));
             self.entries.insert(entry.song.id, entry);
         }
-        let playlists = self
-            .home
-            .playlists()
-            .map_err(message)?
-            .into_iter()
-            .map(|(name, ids)| {
-                let ids: Vec<_> =
-                    ids.iter().filter(|&id| self.entries.contains_key(id)).map(ToString::to_string).collect();
-                json!({"name": name, "ids": ids})
-            })
-            .collect::<Vec<_>>();
         let folders: Vec<_> = prepare::folders(&self.dir, &self.home)?
             .into_iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        let model = self.model.as_deref().is_some_and(Path::is_file);
-        // Move the two large arrays directly into the response.
-        let mut list = json!({"folders": folders, "model": model, "canUndo": !self.undo.is_empty()});
+        // Move the large arrays directly into the response.
+        let mut list = self.playlists()?;
+        list["folders"] = json!(folders);
+        list["model"] = model.into();
         list["tracks"] = Value::Array(tracks);
-        list["playlists"] = Value::Array(playlists);
         Ok(list)
+    }
+
+    fn has_model(&self) -> bool {
+        self.model.as_deref().is_some_and(Path::is_file)
+    }
+
+    /// Reads one song again, because something new was found out about it. `None` when the library doesn't have it.
+    pub fn refresh(&mut self, id: AudioId) -> Result<Option<Value>, String> {
+        let Some(entry) = self.home.entry(id).map_err(message)? else { return Ok(None) };
+        let track = track(&entry, available(&entry), self.has_model());
+        self.entries.insert(id, entry);
+        self.search = None;
+        Ok(Some(track))
     }
 
     pub fn preview(&self, id: &str) -> Result<crate::audio::Source, String> {
@@ -132,10 +163,11 @@ impl Catalog {
     }
 
     fn known(&mut self, id: AudioId) -> Result<(), String> {
-        if self.entries.is_empty() {
-            self.entries = self.home.entries().map_err(message)?.into_iter().map(|e| (e.song.id, e)).collect();
+        if !self.entries.contains_key(&id) {
+            let entry = self.home.entry(id).map_err(message)?.ok_or(UNKNOWN)?;
+            self.entries.insert(id, entry);
         }
-        if self.entries.contains_key(&id) { Ok(()) } else { Err(UNKNOWN.into()) }
+        Ok(())
     }
 
     fn verified(&self, id: AudioId) -> Result<crate::audio::Source, String> {
@@ -143,11 +175,10 @@ impl Catalog {
         let entry = match self.entries.get(&id) {
             Some(entry) => entry,
             // Also allow playback before the first list request.
-            None if self.entries.is_empty() => {
-                loaded = self.home.entries().map_err(message)?.into_iter().find(|e| e.song.id == id).ok_or(UNKNOWN)?;
+            None => {
+                loaded = self.home.entry(id).map_err(message)?.ok_or(UNKNOWN)?;
                 &loaded
             }
-            None => return Err(UNKNOWN.into()),
         };
         entry
             .files
@@ -167,12 +198,32 @@ impl Catalog {
     }
 
     fn undo(&mut self) -> Result<Value, String> {
-        let last = *self.undo.last().ok_or("There is no correction to undo.")?;
-        self.change(last.id, last.before, Some(last))
+        let edit = match self.undo.last().ok_or("There is nothing to undo.")? {
+            Step::Correction(last) => {
+                let last = *last;
+                if let Err(why) = self.verified(last.id) {
+                    // Its disk may come back. Until then, the steps of this song wait below all others.
+                    let of_it = |step: &Step| matches!(step, Step::Correction(one) if one.id == last.id);
+                    let (mut steps, others): (Vec<_>, Vec<_>) =
+                        std::mem::take(&mut self.undo).into_iter().partition(of_it);
+                    steps.extend(others);
+                    self.undo = steps;
+                    return Err(why);
+                }
+                return self.change(last.id, last.before, Some(last));
+            }
+            Step::Playlists(edit) => edit,
+        };
+        let done = self.home.take_back(edit).map_err(message)?;
+        // Also when it can't be taken back any more. Otherwise nothing before it ever could.
+        self.undo.pop();
+        done.ok_or("This playlist was changed somewhere else since then. It stays as it is.")?;
+        self.playlists()
     }
 
+    /// Whoever calls this has checked the file of the song.
     fn change(&mut self, id: AudioId, what: What, undo: Option<Undo>) -> Result<Value, String> {
-        self.verified(id)?;
+        let model = self.has_model();
         let entry = self.entries.get_mut(&id).ok_or(UNKNOWN)?;
         let field = what.field();
         let grid = self.home.said(id, Field::Grid).map_err(message)?;
@@ -181,16 +232,22 @@ impl Catalog {
             Field::Grid => grid.as_ref(),
             Field::Key => key.as_ref(),
         };
+        let gone = undo.is_some_and(|last| {
+            !heads.is_some_and(|heads| heads.all().len() == 1 && heads.first().stamp == last.stamp)
+        });
+        if gone {
+            // It can never be taken back any more. The steps before it can.
+            self.undo.pop();
+        }
         if heads.is_some_and(Heads::disagree) {
             return Err("Two devices disagree. Resolve this field in decks-library before editing it.".into());
         }
         let previous = heads.map(Heads::first);
         let before = previous.map_or(What::Found(field), |one| one.what);
-        if let Some(last) = undo {
-            if !heads.is_some_and(|h| h.all().len() == 1 && h.first().stamp == last.stamp) {
-                return Err(CHANGED.into());
-            }
-        } else {
+        if gone {
+            return Err(CHANGED.into());
+        }
+        if undo.is_none() {
             // Another program can correct a song while it is on screen.
             let shown = entry.shown;
             let expected = match field {
@@ -218,19 +275,24 @@ impl Catalog {
             // Undo writes a fresh correction. An earlier Undo for this same
             // field must now recognize its replacement, even across other edits.
             if let Some(prior) = last.previous
-                && let Some(step) = self.undo.iter_mut().rev().find(|step| step.stamp == prior)
+                && let Some(stamp) = self.undo.iter_mut().rev().find_map(|step| match step {
+                    Step::Correction(step) if step.stamp == prior => Some(&mut step.stamp),
+                    _ => None,
+                })
             {
-                step.stamp = saved.stamp;
+                *stamp = saved.stamp;
             }
         } else {
-            self.undo.push(Undo {
+            self.remember(Step::Correction(Undo {
                 id,
                 stamp: saved.stamp,
                 before,
                 decoder: old_decoder,
                 previous: previous.map(|one| one.stamp),
-            });
+            }));
         }
+        self.search = None;
+        let entry = self.entries.get_mut(&id).ok_or(UNKNOWN)?;
 
         let changed = settle([&saved]);
         entry.shown = entry.song.shown(
@@ -245,7 +307,7 @@ impl Catalog {
             },
             DECODER,
         );
-        Ok(json!({"track": track(entry, true), "canUndo": !self.undo.is_empty()}))
+        Ok(json!({"track": track(entry, true, model), "canUndo": !self.undo.is_empty()}))
     }
 }
 
@@ -275,24 +337,39 @@ fn edit(args: &Value) -> Result<What, String> {
     }
 }
 
-fn track(entry: &Entry, available: bool) -> Value {
+/// Don't read every audio file to show the list. Verify the actual sound against the id at the point of use.
+fn available(entry: &Entry) -> bool {
+    entry.files.iter().any(|file| file.is_file())
+}
+
+/// What the song still waits for: its first analysis, or the AI model when there is one. Neither is a question for the
+/// owner.
+fn waiting(entry: &Entry, model: bool) -> Option<&'static str> {
+    if entry.missing.iter().any(|(_, reason)| reason.is_none()) {
+        return Some("analysis");
+    }
+    (model && entry.beats_version < beats_version(true)).then_some("model")
+}
+
+fn track(entry: &Entry, available: bool, model: bool) -> Value {
     let (song, shown) = (&entry.song, entry.shown);
     let grid = shown.grid.map(|grid| json!({"first": grid.first, "bpm": grid.bpm, "bar": grid.bar}));
     let wheel = shown.key.map(|key| {
         let (number, letter) = key.wheel();
         format!("{number}{letter}")
     });
-    let (review, issues) = issues(entry, available);
+    let waiting = waiting(entry, model);
+    let (review, issues) = issues(entry, available, waiting.is_some());
     json!({
         "id": song.id.to_string(), "title": song.title, "artist": song.artist,
         "album": song.album, "seconds": song.seconds, "grid": grid,
         "key": shown.key.map(|key| key.to_string()), "wheel": wheel,
         "review": review, "issues": issues, "gridEdited": shown.grid_by_owner,
-        "keyEdited": shown.key_by_owner, "available": available
+        "keyEdited": shown.key_by_owner, "available": available, "waiting": waiting
     })
 }
 
-fn issues(entry: &Entry, available: bool) -> (Option<&'static str>, Vec<String>) {
+fn issues(entry: &Entry, available: bool, waiting: bool) -> (Option<&'static str>, Vec<String>) {
     let shown = entry.shown;
     let mut review = None;
     let mut issues = Vec::new();
@@ -304,14 +381,16 @@ fn issues(entry: &Entry, available: bool) -> (Option<&'static str>, Vec<String>)
     if !available {
         warn("File missing", "The file is missing or its disk is disconnected.".into());
     }
-    if shown.beats_doubt {
+    // These doubts are only of the first pass, and the AI model will answer them. What the owner set stays as it is.
+    let open = waiting && !shown.grid_by_owner;
+    if shown.beats_doubt && !open {
         if shown.grid.is_some() {
             warn("Check grid", "The beats may be wrong.".into());
         } else {
             warn("No beat grid", "No steady beat found.".into());
         }
     }
-    if let Some(grid) = shown.grid {
+    if let Some(grid) = shown.grid.filter(|_| !open) {
         if !grid.bar {
             warn("Find first beat", "The first beat of the bar is unknown.".into());
         } else if shown.bar_doubt {
@@ -338,9 +417,8 @@ fn issues(entry: &Entry, available: bool) -> (Option<&'static str>, Vec<String>)
         warn("Damaged audio", format!("{:.2} seconds of damaged audio are silent.", damage.silent));
     }
     for (name, reason) in &entry.missing {
-        match reason {
-            Some(reason) => warn("Analysis failed", format!("Missing {name}. {reason}")),
-            None => warn("Waiting", format!("Waiting for {name} analysis.")),
+        if let Some(reason) = reason {
+            warn("Analysis failed", format!("Missing {name}. {reason}"));
         }
     }
     (review, issues)

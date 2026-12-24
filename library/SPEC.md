@@ -40,7 +40,7 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 
 - **A1.** The analyses run on several songs at once. The order in which songs finish changes no answer.
 - **A2.** Each answer is saved as soon as it is there, with the version of its analyser and the number of the decoder. After a stop, a crash or a power cut at any moment, the next run only makes the answers that are missing. A song in progress at that moment is made again.
-- **A3.** A song that fails, or an analyser that panics, is written down with the reason. All others go on. The next run doesn't try it again, unless the version of that analyser or the number of the decoder is another one, or the owner asks for it.
+- **A3.** A song that fails, or an analyser that panics, is written down with the reason. All others go on. The next run doesn't try it again, unless that analyser has a newer version now, the number of the decoder is another one, or the owner asks for it. What failed with the AI model isn't tried again without it.
 - **A4.** Before a song is touched, it is written down that it begins. When the program died, the songs that were in progress come last in the next run, one at a time with nothing beside them. One that was in progress at three deaths in a row counts as failed (A3). A stop that the program itself noticed is no death.
 - **A5.** A new version of one analyser makes its answers again, and no others. Until the new answer is there, the old one counts.
 - **A6.** When `stop` becomes true, no new song begins, and what was finished is saved. It takes at most a few seconds, also in the middle of the AI model.
@@ -49,6 +49,7 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - **A9.** The beats use the AI model when its file is there. Without it, the first beat of the bar isn't known, and that is a doubt. Answers without the model are made again once it is there. Answers with it are never replaced by answers without it.
 - **A10.** Looking through a folder again reads only the files that are new or have changed: another size, another time of the last change, or another place on the disk. The owner can ask for all of them. What looks like music and isn't taken is told with the reason: a hidden name, a link to a folder, a song that is only in iCloud, a kind of file that we don't read. The music in our own `DECKS` folder on a stick is a copy, and is passed over.
 - **A11.** A file that claims less than 4,000 or more than 768,000 samples in a second is damaged, and isn't unpacked. No music has such a rate, and the waveform of one with 4,000,000,000 took 8 GB of memory.
+- **A12.** A run can have a **pace** that changes on the way. It says how many songs may be worked on now, and which ones begin before the others. When fewer may be, each song ends the analysis it is in, and then waits. A song that may have ended the program (A4) never begins before its turn. So the Mac app makes two runs of one job: first the beats without the model, the key and the waveform of every song, and then only the beats with the model (A9). `decks-library prepare` still makes everything in one run.
 
 ## Corrections
 
@@ -66,8 +67,8 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 ## The library on the Mac
 
 - **M1.** One folder, by default `~/Library/Application Support/dj-decks`, holds one SQLite file with everything that can't be made again, one with the waveforms, and the backups.
-- **M2.** Once a day, before the first change, the first file is copied to `backups`, with its date. A copy counts only after it was read again and found whole. The newest 7 stay, and one for each of the 8 weeks before. A library that is damaged is never copied over a good backup, and no backup is deleted then.
-- **M3.** Going back to a backup keeps the present file next to it, with its date, and takes over the corrections and folders from it that can still be read. The owner hears how many corrections are lost, or that nobody can say it. A damaged one only counts as saved when the backup really has it. For this, the library remembers how many of its first corrections it shares with each number that this Mac had before. What was said on this Mac before stays "on this Mac".
+- **M2.** Once a day, before the first change, the first file is copied to `backups`, with its date. A copy counts only after it was read again and found whole. The newest 7 stay, and one for each of the 8 weeks before. A library that is damaged is never copied over a good backup, and no backup is deleted then. Once in the life of a library, a copy of today is made again: when it is from before the owner's playlists, and the library now has room for them.
+- **M3.** Going back to a backup keeps the present file next to it, with its date, and takes over the corrections and folders from it that can still be read. The owner hears how many corrections are lost, or that nobody can say it. A damaged one only counts as saved when the backup really has it. For this, the library remembers how many of its first corrections it shares with each number that this Mac had before. What was said on this Mac before stays "on this Mac". The owner's own playlists come along too. When both files have one, the one that was changed more often counts, and a deleted one stays deleted. A `decks-library` from before 24 December 2026 doesn't know them: when it goes back to a backup, newer playlists are only in the file that it puts aside.
 - **M4.** Two programs can work on it at once. Only one can analyse, or write a stick, at the same moment. The other one hears so at once.
 - **M5.** A library that is gone or empty while there are backups is an error. A new one would hide it.
 
@@ -76,6 +77,16 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - **P1.** Each folder with music in it, below the one that was added, is a playlist with the name of the folders: `Techno / Peak`. The order is that of the file names, with numbers as numbers: 2 comes before 10.
 - **P2.** Each M3U or M3U8 file in a folder that was added is a playlist with its order. A song can be there twice. Entries that can't be found are listed.
 - **P3.** Playlists point at songs and not at places, so a song that moves stays in its playlists. An M3U file that is gone takes its playlist with it at the next look. One that has moved stays one playlist and still knows its songs: it has the same name and lines, and the lines lead to the same songs. Lines with whole paths lead nowhere after a move. Then its songs count: most of them must be somewhere else than on a missing disk. Two albums can each have an `album.m3u8` with the line `01.wav`, and those never mix.
+
+The owner also makes playlists on the Mac. These are the rules for them:
+
+- **P4.** They belong to what the owner said, like the corrections. No analysis and no look through a folder writes to them.
+- **P5.** A playlist is a list of places, and each place has a song and a number. A song can be there several times, when the owner asks for it. The number stays when the place moves, and no other place of this playlist ever gets it, also not after Undo. So a command always means the same place.
+- **P6.** A command is saved completely or not at all, also when the program is killed in the middle. Each playlist has a checksum. A damaged one is a damaged library, and never disappears in silence.
+- **P7.** A song whose file is gone keeps its place. It is left out of a stick, and it is there again when the file is back.
+- **P8.** A name is one line with 1 to 200 letters. No two playlists of the owner have the same one, and capitals make no difference. They come first, in the owner's order. Then come those of folders and M3U files by name, and one of these gets a number when its name is taken: `House (2)`. Signs that nobody can see, such as a space without a width, are taken out of a name.
+- **P9.** A deleted playlist can be brought back, to its old place in the order, also after closing the program. An empty one isn't offered: it holds nothing.
+- **P10.** Each change can be taken back, as long as nobody has changed the same playlists since then. Otherwise they stay as they are, and the changes before can still be taken back.
 
 ## The stick
 

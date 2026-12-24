@@ -6,13 +6,49 @@ Prepare tracks in a local window on Apple Silicon, macOS 13 or later. Decks shar
 
 Download the **Decks-Apple-Silicon** artifact from a successful [Linux build](../.github/workflows/decks-prep.yml). Expand the archive, then open `Decks.zip` and double-click **Decks**. This test build has no Developer ID or notarization. If macOS blocks it, leave the security settings in place and use the local build below.
 
-1. Choose **Add folder** and pick a small folder of music you can use. Decks reads the files and saves each result in the [library on the Mac](../library/README.md#where-things-are). Cancel during analysis and choose **Rescan & resume**. It also works after quitting.
+1. Choose **Add folder** and pick a small folder of music you can use. Decks reads the files and saves each result in the [library on the Mac](../library/README.md#where-things-are). [First every song gets its BPM, beat lines, key and waveform](#two-passes), and you can use it at once. Cancel during analysis and choose **Rescan & resume**. After quitting, Decks goes on by itself.
 2. Open **To check**. Search by title, artist or album. Click a title to select its row. The red line marks the first beat of a bar. A dashed line means the bar is unknown. Drag the waveform to line up a different beat while staying in the list. Left and Right move by one beat. Hold Option for milliseconds.
 3. **Click any waveform** to open that track, or press Return on a selected row. Click the overview to seek. Zoom in and check the attack against the beat lines. Space plays or pauses. During playback press T on beat one to mark the nearest grid line as the start of a bar. **Loop 4 beats** repeats a bar from the marked beat. Set the first beat at the playhead, correct tempo or key, or create a missing grid by entering BPM.
-4. Edits save as you make them. Command-Z undoes the last correction in this session. Reset a field to use the analyser's answer again. **Next to check** stays in the editor. Escape or the back arrow restores your place in the list. Checked rows stay in place until the next search or filter change.
+4. Edits save as you make them. Command-Z undoes the last correction or the last change of a playlist in this session. Reset a field to use the analyser's answer again. **Next to check** stays in the editor. Escape or the back arrow restores your place in the list. Checked rows stay in place until the next search or filter change.
 5. Quit, reopen and rescan. Check the same beat at the beginning and end of the track. Tell us where the grid first drifts off the kick.
 
-Folder and M3U playlists come from the library. **USB preview** compares the entire Mac library with the selected drive. It lists proposed track additions and removals. It does not import, repair, write, eject or format anything. Review the [disconnect risk on FAT32](../library/README.md#your-first-evening-with-it) before using a stick.
+**USB preview** compares the entire Mac library with the selected drive. It lists proposed track additions and removals. It does not import, repair, write, eject or format anything. Review the [disconnect risk on FAT32](../library/README.md#your-first-evening-with-it) before using a stick.
+
+## Playlists and covers
+
+The window for this is as plain as possible, and it decides nothing about how the library will look. [The messages](BRIDGE.md#playlists) stay the same with another window.
+
+1. Choose **New playlist** and type its name.
+2. Go to **All music** and drag tracks by their title onto the playlist. Or select a track and choose **Add to playlist…** at the top right. A track that is there already stays where it is.
+3. Open the playlist. Drag a track to another place, or press Option with Up or Down. Backspace takes it out. The track stays in your library.
+4. Drag a playlist in the sidebar to put it before another one. Its name is a field at the top. **Deleted playlists…** brings one back.
+5. Command-Z takes back each of these steps.
+
+Playlists of folders and M3U files stand under **From your folders**. They follow your files, so you can't change them here. When a file is gone, its track keeps its place in your own playlist and says **File missing**.
+
+The covers come out of the music files, each time that a row is shown. JPEG and PNG pictures work, up to 16 MB and 6000 pixels on a side. While a disk isn't connected, its tracks show no cover.
+
+[This test](tests/playlists.py) sorts silent tracks in the real page with the real program, while the AI model works. Then it kills the program, and looks for the same order and covers. It passes in WebKit and Chromium on Linux. Nobody has tried it on a Mac or with real music yet.
+
+Times on a busy server, usually: in a library of 50,000 made-up songs with 100 playlists, 23 ms to save a moved song and 98 ms to read all playlists again (`cargo run --release -p decks-home --example sorting` in `library/`). A cover takes 9 ms with 600 pixels on a side, 36 ms with 1400, and 107 ms with 3000.
+
+## Two passes
+
+1. **The quick one.** Decks finds the BPM, the beat lines, the key and the waveform of all new songs, several at once. While a deck or the preview plays, it works on two at most.
+2. **The AI model.** Then it listens to the songs one by one, to find the first beat of the bar. A song on a deck or in the editor comes next. A line at the bottom left says how many are left, with **Stop** and **Go on**.
+
+You can add a folder at any moment. The AI model waits until the new songs are ready, and then goes on. A song that only waits for the model isn't in **To check**. When the model is still not sure, it is. A deck takes the better beats without a jump: its place, cue point and loop stay. What you set by hand always wins.
+
+When a deck starts during the quick pass, each song that is being worked on first ends the step it is in. So for a moment there are still more than two.
+
+Measured on 2026-12-24 with 32 made-up tracks of 5 to 7 minutes, half MP3 and half AAC, twice on each machine. Nothing played. "Before" is the version where every song waited for the AI model.
+
+| | Mac, before | Mac, now | Linux ARM, before | Linux ARM, now |
+|---|---|---|---|---|
+| All songs have BPM, beat lines, key and waveform | 558 and 590 s | 41 and 33 s | 693 and 691 s | 19 and 19 s |
+| The AI model has heard all songs | 558 and 590 s | 635 and 542 s | 693 and 691 s | 679 and 678 s |
+
+The Mac is a virtual one at GitHub, an Apple M1 with 3 cores, so 2 songs at once. The Linux machine has 4 cores, so 3 at once. With 11 at once, on a Linux server, the quick pass took up to 1.2 GB of memory. Nobody has timed the new version on a real Mac yet. To do it, run `cargo run --release --example speed -- MODEL FOLDER` in this folder.
 
 ## Test export
 
@@ -88,7 +124,7 @@ Packaging fetches the same checksum-verified Beat This! model as the library. Se
 
 ## Tests
 
-[The Linux workflow](../.github/workflows/decks-prep.yml) runs Rust checks, drives the local page in WebKit and Chromium, and connects it to the actual Rust program over pipes with temporary silent WAV files. A separate job cross-compiles the bundle and checks the executable, model and archive permissions. [The interface](BRIDGE.md) describes the messages that cross the window boundary.
+[The Linux workflow](../.github/workflows/decks-prep.yml) runs Rust checks, drives the local page in WebKit and Chromium, and connects it to the actual Rust program over pipes with temporary silent WAV files. [One test](tests/passes.py) takes made-up songs through [both passes](#two-passes) with the real AI model. It adds a folder, plays and corrects songs in between, and stops and kills the program in each pass. A separate job cross-compiles the bundle and checks the executable, model and archive permissions. [The interface](BRIDGE.md) describes the messages that cross the window boundary.
 
 On 2026-12-24 the [first Linux run](https://github.com/eliott2525/dj-decks/actions/runs/51555502280) passed six Rust tests and both browser tests. In the integration test a beat set to 0.501 seconds at 120 BPM and a key of A minor survived closing the program, reopening it and analysing with the model. The two silent WAV files and a broken file stayed byte-for-byte identical.
 

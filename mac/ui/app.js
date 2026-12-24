@@ -5,23 +5,41 @@
   const list = $('list'), search = $('search'), sheet = $('sheet')
   const rowHeight = 52
   const rows = new Map(), tracks = new Map(), index = new Map()
-  const waves = waveCache(waveReady)
+  const waves = songCache(fetchWave, waveReady)
+  const covers = songCache(fetchCover, coverReady, 400)
   const count = n => n.toLocaleString()
   const clamp = (x, max) => Math.min(max, Math.max(x, 0))
 
-  let playlists = [], filter = 'all', ids = [], selected = 0, reviewCount = 0
+  // 'all', 'review' or the key of a playlist. `places` has the number of each row in a playlist of the owner.
+  let filter = 'all', ids = [], places = [], selected = 0, reviewCount = 0
   let focused = null, returnTop = 0, canUndo = false, loading = true, failed = false
   let drag = null, center = 0, zoom = 0, position = 0, playing = false, looping = false
-  let scanning = false, warnings = [], reportNumber = 0, saves = 0
+  let scanning = false, scans = 0, warnings = [], reportNumber = 0, saves = 0
+  // Whether the AI model works. null while nobody knows yet.
+  let listening = null
+  let exporting = false
   let work = Promise.resolve(), closing = false, quitFailed = false, unsaved = ''
-  let snapshotPending = false, lastSnapshot = null
-  const mix = mixView({ notice, quiet: () => stop(), loaded: () => drawRows(true) })
+  // The songs of this scan are in the list. News about songs waits here while a hand is at work.
+  let listed = false
+  const arrived = new Map()
+  const mix = mixView({
+    notice, quiet: () => stop(), loaded: () => drawRows(true), unfinished: id => !!tracks.get(id)?.waiting,
+  })
+
+  const lists = playlistView({
+    browse, notice, command, select: () => select(selected),
+    rows: {
+      height: rowHeight, open: () => filter, ordered: () => !search.value,
+      count: () => ids.length, place: n => places[n],
+      chosen: () => current() && { id: current().id, title: current().title, n: selected, place: places[selected] },
+    },
+  })
 
   const openExport = exportView({
     group, notice, begin, end, saved: () => work.then(() => unsaved),
     // Nothing starts any more once Decks is about to quit.
     cancelled: () => closing || $('cancel').disabled,
-    lists: () => ({ all: playlists.map(p => p.name), chosen: playlists[filter]?.name }),
+    lists: () => ({ all: lists.all().map(one => one.name), chosen: lists.get(filter)?.name }),
   })
 
   function current() { return tracks.get(focused ?? ids[selected]) }
@@ -66,52 +84,46 @@
     $('undo').disabled = $('undoFocus').disabled = !canUndo && !saves
   }
 
-  function sidebar() {
-    $('collections').hidden = !playlists.length
-    $('playlists').replaceChildren(...playlists.map(({ name, ids }, i) => {
-      const button = document.createElement('button')
-      button.append($('all').firstElementChild.cloneNode(true), document.createElement('span'), document.createElement('span'))
-      button.firstChild.firstChild.setAttribute('href', '#listIcon')
-      button.children[1].className = 'cut'
-      label(button.children[1], name)
-      button.lastChild.textContent = count(ids.length)
-      button.onclick = () => browse(i)
-      return button
-    }))
-  }
-
   function browse(view, keepSearch = false, preserve = false) {
-    const chosen = ids[selected], oldIndex = selected, oldTop = list.scrollTop
+    const chosen = ids[selected], place = places[selected], oldIndex = selected, oldTop = list.scrollTop
     const reviewed = preserve && view === 'review' ? new Set(ids) : null
     cancelDrag()
     if (!preserve) stop()
     filter = view
     if (!keepSearch) search.value = ''
-    const playlist = playlists[view]
+    const playlist = lists.get(view)
     label($('heading'), playlist?.name ?? (view === 'review' ? 'To check' : 'All music'))
 
     const terms = words(search.value)
-    ids = (playlist ? playlist.ids : Array.from(tracks.keys())).filter(id => {
+    const fits = id => {
       if (!tracks.has(id) || (view === 'review' && !tracks.get(id).issues.length && !reviewed?.has(id))) return false
       return terms.every(term => index.get(id).some(word => word.startsWith(term)))
-    })
-    const match = preserve ? (ids[oldIndex] === chosen ? oldIndex : ids.indexOf(chosen)) : -1
-    selected = Math.max(0, match)
+    }
+    const all = playlist ? playlist.ids : Array.from(tracks.keys())
+    ids = all.filter(fits)
+    places = (playlist?.items ?? []).filter((_, n) => fits(all[n]))
+    const same = place ? places[oldIndex] === place : ids[oldIndex] === chosen
+    const match = !preserve ? -1 : same ? oldIndex : place ? places.indexOf(place) : ids.indexOf(chosen)
+    // In a playlist, only the owner moves rows. When one is taken out, the next one is chosen.
+    const mine = preserve && place && playlist?.items
+    selected = match < 0 && mine ? Math.max(0, Math.min(oldIndex, ids.length - 1)) : Math.max(0, match)
     if (match < 0) {
       stop()
       position = current()?.grid?.first ?? 0
     }
     renderList()
-    list.scrollTop = match < 0 ? 0 : oldTop
+    // The chosen row stays where it is, also when others come in above it.
+    list.scrollTop = mine ? oldTop : match < 0 ? 0 : oldTop + (match - oldIndex) * rowHeight
     drawRows()
   }
 
   function renderList() {
     updateCounts()
     for (const id of ['all', 'review']) $(id).setAttribute('aria-current', filter === id)
-    Array.from($('playlists').children).forEach((el, i) => el.setAttribute('aria-current', filter === i))
+    lists.show()
     $('listen').disabled = !current()?.available || !current().seconds
     list.hidden = $('columns').hidden = $('hints').hidden = !ids.length
+    $('arrange').hidden = !tracks.size
     $('empty').hidden = !!ids.length
     $('rows').style.height = ids.length * rowHeight + 'px'
     if (ids.length) {
@@ -129,6 +141,7 @@
     else if (loading) empty('Opening library', '')
     else if (search.value) empty('No matches', 'Try another title, artist or album.', 'Clear search', () => browse(filter))
     else if (filter === 'review') empty('Nothing to check', 'Tracks with uncertain results appear here.', 'All music', () => browse('all'))
+    else if (lists.get(filter)?.kind === 'own') empty('Empty playlist', 'Drag tracks here from All music.', 'All music', () => browse('all'))
     else if (filter !== 'all') empty('Empty playlist', 'No tracks from this playlist are in your library.', 'All music', () => browse('all'))
     else if (scanning) empty('Preparing music', 'Tracks appear as the folder is scanned and results arrive.')
     else empty('Add your music', 'Choose a folder to find the beats and key of each track. Your original files stay untouched.', 'Add folder…', () => scan('choose'))
@@ -156,7 +169,9 @@
           if (e.button !== 0 || drag) return
           select(i, false)
           list.focus({ preventScroll: true })
-          if (e.target.tagName === 'CANVAS' && !mix.isOpen()) startDrag(e, e.target)
+          if (mix.isOpen()) return
+          if (e.target.tagName === 'CANVAS') startDrag(e, e.target)
+          else lists.grab(e, { id: ids[i], place: places[i], title: tracks.get(ids[i]).title })
         }
         row.lastElementChild.onclick = e => {
           const deck = Array.from(row.lastElementChild.children).indexOf(e.target)
@@ -175,6 +190,7 @@
     if (rows.has(selected)) list.setAttribute('aria-activedescendant', 'row-' + selected)
     else list.removeAttribute('aria-activedescendant')
     waves.show(ids.slice(start, end))
+    covers.show(ids.slice(start, end))
   }
 
   function fillRow(row, i) {
@@ -183,7 +199,8 @@
     row.setAttribute('aria-posinset', i + 1)
     row.setAttribute('aria-setsize', ids.length)
     const [info, strip, tempo, key, status, loads] = row.children
-    label(info.firstElementChild, t.title)
+    drawCover(info.firstElementChild, t.id, covers.get(t.id))
+    label(info.children[1], t.title)
     label(info.lastElementChild, t.artist || t.album)
     tempo.textContent = t.grid ? String(+t.grid.bpm.toFixed(2)) : '–'
     key.textContent = t.key || '–'
@@ -195,7 +212,8 @@
     const messages = problems(t)
     status.classList.toggle('problem', !!messages.length)
     status.title = messages.join(' · ')
-    status.textContent = messages.length ? t.review || messages[0] : t.gridEdited || t.keyEdited ? 'Edited' : ''
+    status.textContent = messages.length ? t.review || messages[0] : t.waiting === 'analysis' ? 'Waiting'
+      : t.gridEdited || t.keyEdited ? 'Edited' : ''
     if (t.issues.length > 1) status.textContent += ' +' + (t.issues.length - 1)
     ;['A', 'B'].forEach((name, deck) => {
       const button = loads.children[deck]
@@ -213,6 +231,8 @@
     if (t.issues.length) return t.issues
     const messages = []
     if (!t.available) messages.push('Unavailable')
+    // What the program hasn't finished is no question for the owner.
+    if (t.waiting) return messages
     if (!t.grid) messages.push('No grid')
     else if (!t.grid.bar) messages.push('No bar')
     return messages
@@ -222,7 +242,7 @@
     const grid = previewGrid(t)
     const span = grid ? 16 * 60 / grid.bpm : Math.max(.001, t.seconds)
     const wave = waves.get(t.id)
-    strip.querySelector('small').textContent = wave ? (wave.error || '') : 'Loading…'
+    strip.querySelector('small').textContent = t.waiting === 'analysis' ? '' : wave ? (wave.error || '') : 'Loading…'
     drawWave(strip.firstElementChild, wave, grid ? grid.first - span * .375 : 0, span, grid)
   }
 
@@ -231,6 +251,12 @@
     if (focused !== null) return
     for (const row of rows.values()) {
       if (row.dataset.id === id) drawStrip(row.children[1], tracks.get(id))
+    }
+  }
+
+  function coverReady(id) {
+    for (const row of rows.values()) {
+      if (row.dataset.id === id) drawCover(row.querySelector('img'), id, covers.get(id))
     }
   }
 
@@ -286,18 +312,25 @@
     $('editor').focus()
     renderEditor()
     waves.show([id])
+    look(id)
   }
+
+  // The open song goes first in what the program still has to find.
+  function look(id) { decks.call('focus', { id }).catch(() => {}) }
 
   function back() {
     if (focused === null) return
     cancelDrag()
     stop()
     focused = null
+    look('')
     position = current()?.grid?.first ?? 0
     $('browser').hidden = false
     $('editor').hidden = true
     list.scrollTop = returnTop
-    renderList()
+    if (behind) browse(filter, true, true)
+    else renderList()
+    behind = false
     list.focus({ preventScroll: true })
   }
   $('back').onclick = back
@@ -324,7 +357,7 @@
     // Follow the playlist or search first. When it's exhausted, allow review
     // of the rest of the library without discarding the original list.
     // Review each sound once even when a playlist uses it more than once.
-    const queue = playlists[filter] ? [...new Set(ids)] : ids
+    const queue = lists.get(filter) ? [...new Set(ids)] : ids
     const start = queue.indexOf(focused)
     if (start >= 0) {
       for (let n = 1; n < queue.length; n++) {
@@ -352,8 +385,9 @@
     const t = current(), g = t.grid
     label($('title'), t.title)
     label($('artist'), [t.artist, t.album].filter(Boolean).join(' · '))
-    $('issues').textContent = problems(t).join(' ')
-    $('issues').classList.toggle('problem', !!$('issues').textContent)
+    const messages = problems(t)
+    $('issues').textContent = messages.join(' ') || (t.waiting === 'analysis' ? 'Waiting for its analysis' : '')
+    $('issues').classList.toggle('problem', !!messages.length)
     $('duration').textContent = clock(t.seconds)
     $('play').disabled = !t.available || !t.seconds
     $('loop').disabled = !g || !t.available || g.first + 240 / g.bpm > t.seconds
@@ -521,6 +555,8 @@
   window.decksBeforeQuit = () => leaving ??= leave().finally(() => { leaving = null })
 
   async function leave() {
+    // A name that is still open is saved too.
+    $('listName').blur()
     closing = true
     quitFailed = false
     document.body.inert = true
@@ -539,7 +575,47 @@
     }
     closing = false
     document.body.inert = false
+    settle()
     return false
+  }
+
+  // The list behind the editor isn't up to date.
+  let behind = false
+
+  function takeLists(answer) {
+    canUndo = answer.canUndo
+    lists.take(answer)
+    if (filter !== 'all' && filter !== 'review' && !lists.get(filter)) {
+      filter = 'all'
+      search.value = ''
+    }
+    if (focused === null) browse(filter, true, true)
+    else behind = true
+  }
+
+  function command(op, args, then) {
+    if (closing || mix.isOpen() || focused !== null) return
+    saves++
+    updateCounts()
+    enqueue(async () => {
+      try {
+        const now = args()
+        if (!now) return
+        const answer = await decks.call(op, now)
+        takeLists(answer)
+        then?.(answer)
+      } catch (error) {
+        if (closing) quitFailed = true
+        unsaved = error.message
+        // It can have changed somewhere else.
+        await decks.call('playlists').then(takeLists, () => {})
+        throw error
+      } finally {
+        saves--
+        updateCounts()
+        settle()
+      }
+    })
   }
 
   function save(field, change) {
@@ -557,7 +633,14 @@
         const value = change?.(tracks.get(id))
         if (value === null) return
         const result = undo ? await decks.call('undo') : await decks.call('edit', { id, field, value })
+        if (!result.track) {
+          takeLists(result)
+          status = 'Undone in your playlists'
+          if (focused !== null) notice(status)
+          return
+        }
         const t = result.track, old = tracks.get(t.id)
+        arrived.delete(t.id)
         canUndo = result.canUndo
         reviewCount += Number(!!t.issues.length) - Number(!!old.issues.length)
         tracks.set(t.id, t)
@@ -576,12 +659,15 @@
       } catch (error) {
         if (closing) quitFailed = true
         unsaved = error.message
+        // A step that can't be taken back any more is gone.
+        if (undo) await decks.call('playlists').then(takeLists, () => {})
         throw error
       } finally {
         saves--
         updateCounts()
         $('saved').textContent = saves ? 'Saving…' : status
         if (focused !== null) renderEditor()
+        settle()
       }
     })
   }
@@ -708,9 +794,11 @@
     if (grid) save('grid', () => grid)
     else if (!moved && focused === null) openFocus(selected)
     else if (!moved && focused !== null) seek(time, false)
+    settle()
   })
   window.addEventListener('pointercancel', cancelDrag)
   window.addEventListener('lostpointercapture', cancelDrag)
+  document.addEventListener('focusout', () => setTimeout(settle))
   window.addEventListener('blur', cancelDrag)
 
   function refresh() {
@@ -726,8 +814,9 @@
       if (failed) notice('')
       failed = false
       cancelDrag()
+      // All of it is older than this list.
+      arrived.clear()
       const chosen = ids[selected]
-      const oldPlaylist = playlists[filter]
       tracks.clear()
       index.clear()
       reviewCount = 0
@@ -737,8 +826,7 @@
         if (t.issues.length) reviewCount++
       }
       canUndo = library.canUndo
-      playlists = library.playlists
-      sidebar()
+      lists.take(library)
       $('sources').hidden = !library.folders.length
       $('folders').replaceChildren(...library.folders.map(path => {
         const li = document.createElement('li')
@@ -751,15 +839,15 @@
         return li
       }))
       $('model').hidden = library.model
+      showListening()
       waves.reset()
+      covers.reset()
       loading = false
-      if (oldPlaylist && playlists[filter]?.name !== oldPlaylist.name) {
-        filter = playlists.findIndex(p => p.name === oldPlaylist.name)
-        if (filter < 0) filter = 'all'
-      }
+      if (filter !== 'all' && filter !== 'review' && !lists.get(filter)) filter = 'all'
       if (focused !== null && tracks.has(focused)) {
         // Preserve the review session even if preparation finished behind it.
-        ids = ids.filter(id => tracks.has(id))
+        behind ||= !!places.length
+        if (!places.length) ids = ids.filter(id => tracks.has(id))
         selected = ids[selected] === chosen ? selected : Math.max(0, ids.indexOf(chosen))
         updateCounts()
         renderEditor()
@@ -775,67 +863,162 @@
     })
   }
 
-  decks.onProgress(({ stage, done, total, name }) => {
-    if (!scanning || closing) return
-    // Batch refreshes to avoid a whole-catalog read per song. Don't interrupt a
-    // drag, a queued edit or a field the user is currently typing into.
-    const now = performance.now()
-    const due = lastSnapshot === null || (done > 0 && now - lastSnapshot > 4000)
-    if (stage === 'Analysing' && due && !snapshotPending && !drag && !saves
-        && !document.activeElement.matches('#tempo, #key')) {
-      lastSnapshot = now
-      snapshotPending = true
-      refresh().finally(() => { snapshotPending = false })
-    }
-    $('stage').textContent = stage + (total ? ' · ' + count(done) + ' / ' + count(total) : '')
-    label($('file'), name || '')
-    const bar = document.querySelector('progress')
-    if (total) {
-      bar.max = total
-      bar.value = done
-    } else bar.removeAttribute('value')
-  })
+  // Not under a drag, a queued edit or a field in which the owner types.
+  function handsFree() {
+    return !drag && !saves && !closing && !document.activeElement.matches('#tempo, #key')
+  }
 
-  // One long job at a time, a preparation or an export, with the bar at the top and its Cancel.
-  function begin(stage) {
-    if (scanning || dialogOpen() || closing) return false
-    lastSnapshot = null
-    scanning = true
-    notice('')
+  // Take what was found about single songs, without reading the whole library again. Nothing that is on the screen
+  // moves or stops because of it.
+  function settle() {
+    if (!arrived.size || !handsFree()) return
+    let more = false
+    for (const [id, t] of arrived) {
+      const old = tracks.get(id)
+      if (!old) {
+        listed = false
+        continue
+      }
+      tracks.set(id, t)
+      reviewCount += Number(!!t.issues.length) - Number(!!old.issues.length)
+      more ||= filter === 'review' && !!t.issues.length && !ids.includes(id)
+      if (focused === null && !playing && id === ids[selected] && position === (old.grid?.first ?? 0)) {
+        position = t.grid?.first ?? 0
+      }
+      waves.again(id)
+    }
+    if (focused !== null) {
+      updateCounts()
+      renderEditor()
+      waves.show([focused])
+    } else if (more) browse(filter, true, true)
+    else {
+      updateCounts()
+      for (const [i, row] of rows) if (arrived.has(ids[i])) fillRow(row, i)
+      drawRows()
+    }
+    arrived.clear()
+    showListening()
+    mix.refresh()
+  }
+
+  // One quiet line for the whole library. A single song never asks for anything because it waits for the AI.
+  function showListening() {
+    let left = 0
+    for (const t of tracks.values()) if (t.waiting === 'model' && t.available) left++
+    const [text, button] = $('listening').children
+    $('listening').hidden = scanning || exporting || listening === null || !left
+    text.textContent = (listening ? 'Finding first beats' : 'First beats') + '\n' + count(left)
+      + (left === 1 ? ' song ' : ' songs ') + (listening ? 'left' : 'to go')
+    button.textContent = listening ? 'Stop' : 'Go on'
+    button.disabled = false
+  }
+
+  function showWarnings() {
+    $('warnings').hidden = !warnings.length
+    $('warnings').textContent = count(warnings.length) + (warnings.length === 1 ? ' warning…' : ' warnings…')
+  }
+
+  function working(words) {
     $('choose').disabled = $('resume').disabled = $('copy').disabled = true
     $('cancel').disabled = false
     $('cancel').textContent = 'Cancel'
-    $('stage').textContent = stage
+    $('stage').textContent = words
     $('file').textContent = ''
     document.querySelector('progress').removeAttribute('value')
     $('progress').hidden = false
+  }
+
+  function idle() {
+    $('progress').hidden = true
+    $('choose').disabled = $('resume').disabled = $('copy').disabled = false
+  }
+
+  // The export takes the bar at the top. A pass that nobody asked for waits meanwhile, and shows itself again after it.
+  function begin(words) {
+    if (exporting || scanning === 'asked' || dialogOpen() || closing) return false
+    exporting = true
+    notice('')
+    working(words)
+    showListening()
     return true
   }
 
   function end() {
-    scanning = false
-    $('choose').disabled = $('resume').disabled = $('copy').disabled = false
-    $('progress').hidden = true
+    exporting = false
+    idle()
+    showListening()
   }
 
-  async function scan(op) {
-    if (!begin(op === 'choose' ? 'Choose a folder' : 'Checking folders…')) return
-    if (!ids.length) renderList()
-    try {
-      const result = await decks.call(op)
-      if (result) {
-        warnings = result.warnings
-        $('warnings').hidden = !warnings.length
-        $('warnings').textContent = count(warnings.length) + (warnings.length === 1 ? ' warning…' : ' warnings…')
-        if (result.stopped) notice('Preparation stopped. Use Rescan & resume to continue.')
+  decks.on({
+    song(track) {
+      arrived.set(track.id, track)
+      settle()
+    },
+    listening(now) {
+      // In a scan or an export, the model only gives way.
+      listening = now.on || (scanning || exporting ? null : false)
+      showListening()
+      warnings = warnings.concat(now.warnings)
+      showWarnings()
+      if (now.error && !closing) notice(now.error)
+    },
+    progress({ stage, done, total, name }) {
+      if (!scanning && !exporting || closing) return
+      if ($('progress').hidden) working('')
+      // The whole library once, when the new songs are in it. From then on each song comes by itself.
+      if (stage === 'Analysing' && !listed && handsFree()) {
+        listed = true
+        refresh()
       }
-    } catch (error) {
-      notice(error.message)
-    } finally {
-      if (!closing) await refresh()
-      end()
+      $('stage').textContent = stage + (total ? ' · ' + count(done) + ' / ' + count(total) : '')
+      label($('file'), name || '')
+      const bar = document.querySelector('progress')
+      if (total) {
+        bar.max = total
+        bar.value = done
+      } else bar.removeAttribute('value')
+    },
+  })
+
+  // 'choose' and 'resume' look for music. 'continue' only finishes what was begun, says nothing when there is nothing,
+  // and gives way to the other two.
+  async function scan(op) {
+    const asked = op !== 'continue', before = scanning
+    if (exporting || dialogOpen() || closing || before === 'asked' || before && !asked) return
+    const number = ++scans
+    listed = !asked
+    scanning = asked ? 'asked' : 'continue'
+    showListening()
+    if (asked) {
+      notice('')
+      working(op === 'choose' ? 'Choose a folder' : 'Checking folders…')
       if (!ids.length) renderList()
     }
+    let result = null, error = null
+    try {
+      result = await decks.call(op)
+    } catch (e) {
+      error = e
+    }
+    if (number !== scans) return
+    if (error) notice(error.message)
+    if (result) {
+      warnings = asked ? result.warnings : warnings.concat(result.warnings)
+      showWarnings()
+      if (result.stopped) {
+        listening = false
+        notice('Preparation stopped. Use Rescan & resume to continue.')
+      } else listening ||= null
+    }
+    scanning = false
+    if (!exporting) $('choose').disabled = $('resume').disabled = $('copy').disabled = false
+    if (!closing && !$('progress').hidden) await refresh()
+    if (scanning || exporting) return
+    idle()
+    showListening()
+    // No folder was chosen, so it goes on as before.
+    if (before && !result && !error) scan('continue')
   }
 
   $('choose').onclick = () => scan('choose')
@@ -849,6 +1032,12 @@
       $('cancel').disabled = false
       $('cancel').textContent = 'Cancel'
     }
+  }
+
+  $('listening').lastElementChild.onclick = e => {
+    e.target.disabled = true
+    if (listening) decks.call('cancel').catch(error => notice(error.message))
+    else scan('continue')
   }
 
   // Read-only reports. Long lists of file names are expanded in batches.
@@ -980,6 +1169,10 @@
       return
     }
     const editing = focused !== null
+    if (!editing && !mix.isOpen() && lists.key(e)) {
+      e.preventDefault()
+      return
+    }
     if (e.key === 'Escape' && editing) back()
     else if (e.target.matches?.('button') && ['Enter', ' '].includes(e.key)) {
       if (e.repeat) e.preventDefault()
@@ -1013,6 +1206,8 @@
 
   function resize() {
     if (focused === null) {
+      // An empty list is hidden and has no width.
+      if (!list.clientWidth) return
       $('columns').style.width = list.clientWidth + 'px'
       drawRows(true)
     } else drawEditor(true)
@@ -1025,7 +1220,8 @@
     mix.redraw()
   })
   renderList()
-  refresh()
+  // After quitting in the middle, it goes on where it was.
+  refresh().then(() => { if (!failed) scan('continue') })
   // WebKit can start this page again while the decks play on.
   mix.waiting().then(loaded => { if (loaded) view(true) })
 })()

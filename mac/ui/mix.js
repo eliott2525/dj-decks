@@ -1,6 +1,6 @@
 // The Mix view: two decks and a mixer above the list. The program makes the
 // sound. This page shows its state and sends what the hands do.
-function mixView({ notice, quiet, loaded }) {
+function mixView({ notice, quiet, loaded, unfinished }) {
   const $ = id => document.getElementById(id)
   const names = ['A', 'B']
   const clamp = (x, least, most) => Math.min(most, Math.max(x, least))
@@ -444,7 +444,10 @@ function mixView({ notice, quiet, loaded }) {
       key.play.title = running ? 'Pause' : 'Play'
       for (const which of ['cue', 'play', 'lock', 'slower', 'faster']) key[which].disabled = !on
       nudge.classList.toggle('off', !on)
-      const why = !on ? 'Load a track first' : on.grid ? '' : 'Needs a beat grid. Set the first beat in Prepare.'
+      // The program hasn't finished with it, so there is nothing to do for the owner.
+      const early = !!on && unfinished(on.id)
+      const why = !on ? 'Load a track first' : on.grid ? '' : early ? 'Its beats are on the way.'
+        : 'Needs a beat grid. Set the first beat in Prepare.'
       for (const which of ['back', 'on', 'loop', 'halve', 'double']) {
         key[which].disabled = !!why || (['halve', 'double'].includes(which) && !on.loop)
         key[which].title = why || { back: 'Jump back 4 beats', on: 'Jump on 4 beats', halve: 'Half the loop',
@@ -466,6 +469,7 @@ function mixView({ notice, quiet, loaded }) {
 
       if (until && now() > until) complain('')
       const reason = busy || wrong || (!on ? `Press ${name} on a track below to load it here.`
+        : early && (wave?.error || !on.grid) ? 'This track is still being analysed.'
         : wave?.error ? 'No waveform yet. Prepare this track to see it.'
           : on.damaged ? 'Damaged parts of this file are silent.'
             : !on.grid ? 'No beat grid: no loops, jumps or Match. Set the first beat in Prepare.'
