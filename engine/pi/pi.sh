@@ -75,10 +75,10 @@ check_room() {
     look "Only ${free% *} GB of ${all} GB of memory are free. Building needs about 1.5"
   fi
   disk=$(df -Pk "$here" | awk 'NR == 2 {printf "%d", $4 / 1e6}')
-  if [ "${disk:-0}" -ge 4 ]; then
+  if [ "${disk:-0}" -ge 2 ]; then
     good "$disk GB are free where the project is"
   else
-    bad "Only ${disk:-0} GB are free where the project is. Building two versions needs 4"
+    bad "Only ${disk:-0} GB are free where the project is. Building needs 2"
   fi
 }
 
@@ -271,7 +271,7 @@ own_rust() {
   chmod +x rustup-init
   # It would change the files of your shell, and complain about another Rust, without these.
   RUSTUP_INIT_SKIP_PATH_CHECK=yes ./rustup-init -y --quiet --no-modify-path --profile minimal \
-    --default-toolchain "$version" || stop "Rust couldn't be installed."
+    --default-toolchain "$version" >/dev/null || stop "Rust couldn't be installed."
   cd "$here" || exit 2
 }
 
@@ -289,7 +289,7 @@ own_alsa() {
 build() {
   own_rust
   own_alsa
-  (cd "$here" && cargo build --locked --release -p deck-play --features card) || stop "It couldn't be built."
+  (cd "$here" && cargo build --locked --release -p deck-play --features card >/dev/null) || stop "It couldn't be built."
   echo "Built: $player"
 }
 

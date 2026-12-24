@@ -92,6 +92,9 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
       "to": "nowhere",                     // nowhere, clock or card
       "real_time": false,                  // false for nowhere
       "sound_card": null,                  // its name, only for card
+      "card": null,                        // only for card: how it was opened, and its first 20 errors, such as
+                                           // {"format": "i16", "channels": 2, "refused": null,
+                                           //  "said": [{"at": 12.3, "what": "The requested audio device is not ..."}]}
       "version": "61c5302",                // the commit it was built from, "+changes" when `engine` had some
       "build": {"rust": "...", "target": "...", "cpu_features": ["sse2"], "profile": "release"},
       "machine": {"cpu": "...", "arch": "x86_64", "cores": 12, "kernel": "...", "governor": "powersave",
@@ -124,6 +127,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 - **`stood_still_ms`** is time without any sound that isn't in `blocks`: a hole of more than 2 seconds, which `live` takes for a sleeping computer, or one at the very start or end. It must be 0. With `card` it needs more than a tenth of a second to count, because a card isn't that exact.
 - **`mark`** and **`beats`** are four letters calculated from the file of the track (for a made-up one, from its sound) and from its beats. `compare` uses them to notice another track or other beats. They are too short to find out which song it is.
 - **`card_errors.xruns`** is how often the card itself said that it ran out of sound. It is counted apart from `late`, because one can happen without the other. `other` counts every other error of the card.
+- **`card.refused`** is why the card didn't take our size of block. Then it plays with its own size, which is in `block`.
 - **`missing_frames`** is sound that wasn't decoded yet when it was needed ([rule 24](../SPEC.md)).
 - **`cpu`** is in percent of one core. `sound_percent` is the thread that makes the sound alone. Both are time of the processor for each second of sound, over all runs.
 - **`sections`** are in the order in which they first appear. What a script plays before its first section is called `start`.
@@ -138,34 +142,22 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 
 ## Two versions on a Raspberry Pi 5
 
-Nobody has run this on a Pi yet. The commands are for Raspberry Pi OS, 64-bit. What we know about this computer is in [our note](../notes/07-performance.md#7-the-raspberry-pi-5).
+Nobody has run this on a Pi yet. [The first start](../pi/README.md#the-first-start) prepares the Pi, builds the player and finds the sound card. What we know about this computer is in [our note](../notes/07-performance.md#7-the-raspberry-pi-5).
 
-**1. Once.** Install what the build needs, and Rust from [rustup.rs](https://rustup.rs). Then get the project:
+**1. Before each comparison.** `engine/pi/pi.sh check` must say that the clock of the processor is steady and that the sound may go before all other work. If not, it shows the command for it. The first of the two is forgotten when the Pi restarts.
 
-    sudo apt install git build-essential pkg-config libasound2-dev
-    git clone https://github.com/eliott2525/dj-decks && cd dj-decks
+**2. Compare.** This builds the version before step 6 and today's, with the same tool, and takes turns: old, new, old, new.
 
-Linux gives a real-time priority only to those who may have one. This gives it to the group `audio`, after you log out and in again. `ulimit -r` then says 95:
+    engine/pi/pi.sh compare --card NAME --minutes 30
 
-    printf '@audio - rtprio 95\n@audio - memlock unlimited\n' | sudo tee /etc/security/limits.d/99-deck.conf
+`engine/pi/pi.sh cards` says what to write for NAME. Other names go through the sound server of the desktop, which adds its own delays and holes. `--track Song.mp3` plays a song of yours, and `--busy 3` keeps three other cores busy meanwhile. Two times 30 minutes and the short runs take about an hour and a quarter.
 
-**2. After each start.** Keep the clock of the processor steady. It goes back by itself when the Pi starts again:
+**3. Read the answer.** `compare.txt` in the folder that it names has all the pairs. The version we keep must have no late block, no xrun and `throttled=0x0` in 30 minutes. The short runs say how much faster it is.
 
-    echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+**4. The bench,** for each version. The first folder is there after step 2:
 
-**3. Compare.** This builds the version before step 6 and today's, with the same tool, and takes turns: old, new, old, new.
-
-    cargo run --manifest-path engine/Cargo.toml --release -p deck-play --features card -- cards
-    engine/play/before-after.sh --card NAME --minutes 30
-
-The first command lists the sound cards. NAME is a part of a name from that list. Take one that starts with `hw:` or `plughw:`: the others go through the sound server of the desktop, which adds its own delays and holes. `--track Song.mp3` plays a song of yours, and `--busy 3` keeps three other cores busy meanwhile. Two times 30 minutes and the short runs take about an hour and a quarter.
-
-**4. Read the answer.** `compare.txt` in the folder that it names has all the pairs. The version we keep must have no late block, no xrun and `throttled=0x0` in 30 minutes. The short runs say how much faster it is.
-
-**5. The bench,** for each version. The first folder is there after step 3:
-
-    (cd engine/target/before-after/engine && cargo run --release -p deck-bench)
-    (cd engine && cargo run --release -p deck-bench)
+    engine/pi/pi.sh cargo run --manifest-path target/before-after/engine/Cargo.toml --release -p deck-bench
+    engine/pi/pi.sh cargo run --release -p deck-bench
 
 ## What it does not do
 

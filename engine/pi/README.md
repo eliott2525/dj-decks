@@ -1,0 +1,95 @@
+# deck-play on a Raspberry Pi 5
+
+[`pi.sh`](pi.sh) builds the [player without a window](../play) on a Raspberry Pi 5, plays it on a real sound card, and keeps a record of each try. It never uses `sudo`, and everything it makes is in `engine/target`.
+
+**Nobody has run this on a real Pi yet.** [What we tested, and what waits for the Pi](#tested-and-not-tested).
+
+## The first start
+
+You need the Raspberry Pi 5 with its cooler and its 27 W power supply, a USB sound card with headphones, and the 64-bit version of Raspberry Pi OS Lite. A Pi 5 has no headphone socket.
+
+**1. Get the project.** `git` is the only thing that Raspberry Pi OS Lite doesn't have yet:
+
+    sudo apt update && sudo apt install git
+    git clone https://github.com/eliott2525/dj-decks && cd dj-decks
+
+**2. Look at the computer.** This changes nothing:
+
+    engine/pi/pi.sh check
+
+| Line | Means |
+|---|---|
+| `OK` | Good |
+| `LOOK` | You can go on, but the numbers can be worse for it |
+| `STOP` | Repair this first. Under it is how |
+
+It looks at the Pi, the system, memory, disk, heat, power supply, processor clock, sound cards and tools.
+
+**3. Build:**
+
+    engine/pi/pi.sh build
+
+It downloads the version of Rust that our tests use, only into this folder.
+
+**4. Find the sound card:**
+
+    engine/pi/pi.sh cards
+
+It writes the exact words for the next step, such as `--card hw:CARD=Device,DEV=0`. `hw` is the card itself. It says `plughw` when the card can't play our kind of numbers itself, and Linux has to convert them.
+
+**5. Play for 10 seconds,** with the volume low:
+
+    engine/pi/pi.sh run --card hw:CARD=Device,DEV=0
+
+You hear kicks, notes and noise that the tool makes up. `--track Song.mp3` plays a song of yours.
+
+**6. Give the sound its right to go first.** `check` shows two commands with `sudo`, each with its reason. They are for the real tests, and you can undo both. Then log out and in again.
+
+**7. Play for 30 minutes.** With `nohup` and `&` it goes on when you close the connection:
+
+    nohup engine/pi/pi.sh run --card hw:CARD=Device,DEV=0 --minutes 30 >/dev/null &
+    tail engine/target/pi/reports/all.txt
+
+**8. Compare** the engine from before step 6 with today's. The options are those of [`before-after.sh`](../play/README.md#two-versions-on-a-raspberry-pi-5):
+
+    engine/pi/pi.sh compare --card hw:CARD=Device,DEV=0 --minutes 30
+
+## The record
+
+Each `run` makes a folder in `engine/target/pi/reports`, also when it fails. `all.txt` there has one line for each.
+
+| File | What is in it |
+|---|---|
+| `how.txt` | The options, the end code, and what went wrong |
+| `text.txt` | What the player said. When it couldn't start, the reason |
+| `report.json` | [All numbers](../play/README.md#report). Under `card`: how it was opened, and the first 20 errors with their time. Not there when it couldn't start |
+| `computer.txt` | What `check` said just before |
+| `cards.txt` | All sound cards at that moment |
+| `card-opened.txt` | The rate, the blocks and the memory that Linux really gave the card |
+| `kernel.txt` | What Linux said meanwhile about USB, sound and power. Only when there was something |
+
+The end code is that of `deck-play`: 0 is good, 1 means late, missing or broken, and 2 means it couldn't play. 130 means you stopped it, and 124 or 137 that it hung for longer than twice its time.
+
+The name of your track is in none of these files, except in `text.txt` when the track couldn't be read.
+
+## When something is wrong
+
+| You see | Do this |
+|---|---|
+| "temporarily busy" | Another program has the card. `check` says which one |
+| "no sound card has ... in its name" | Is it plugged in? `cards` lists what Linux sees |
+| "can't play at 48000 Hz in a way that this tool knows" | Write `plughw:` in place of `hw:` |
+| "not available. It may have been disconnected" while it plays | The card was pulled out or lost its power. `kernel.txt` says which, and `check` looks at the power |
+| "times, the card ran out of sound" (xruns) | Do step 6. Then try `--block 512` |
+| Little holes, and the report is all good | One USB card [loses sound without a word](../notes/07-performance.md#7-the-raspberry-pi-5) with blocks under 96 |
+
+## Undo
+
+    rm -r engine/target                                    # what pi.sh made, with the records
+    sudo rm /etc/security/limits.d/99-deck.conf            # the right to go first
+    sudo reboot                                            # the clock of the processor is as before
+
+We wrote no service that starts it by itself. For a test, `nohup` does the same and leaves nothing behind. The real player will need one, and that is for chapter 5.
+
+## Tested and not tested
+
