@@ -114,8 +114,7 @@ class Window:
         (self.root / 'picked').write_text(str(picked))
         start = time.monotonic()
         await self.at('#exportPlace').click()
-        # The program looks at the disk before it answers, and a machine that builds and copies can have a slow one.
-        await expect(self.at('#exportFolder')).to_contain_text(says, timeout=30000)
+        await expect(self.at('#exportFolder')).to_contain_text(says)
         self.slowest = max(self.slowest, time.monotonic() - start)
 
     async def export(self, picked, name, tracks):
@@ -145,6 +144,28 @@ async def correct(w):
     await at('#plus').click()
     await expect(at('#locate')).to_have_text('0:00.501')
     await at('#back').click()
+
+
+async def held(w, out):
+    """The mouse is already down on the button when the count arrives. The button stays there, and the click counts."""
+    at, mouse = w.at, w.page.mouse
+    (w.root / 'picked').write_text(str(out))
+    # The program stands still, so that the count can't come before.
+    os.kill(w.child.pid, signal.SIGSTOP)
+    try:
+        await at('#copy').click()
+        await expect(at('#exportScope')).to_have_text('Counting tracks…')
+        box = await at('#exportPlace').bounding_box()
+        await mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        await mouse.down()
+    finally:
+        os.kill(w.child.pid, signal.SIGCONT)
+    await expect(at('#exportMissing')).to_contain_text('Gone')
+    assert await at('#exportPlace').bounding_box() == box, 'the button moved away under the mouse'
+    await mouse.up()
+    await expect(at('#exportFolder')).to_contain_text('Creates “Decks test”')
+    await w.page.keyboard.press('Escape')
+    await expect(at('#export')).to_be_hidden()
 
 
 async def first(browser, root, out):
@@ -196,6 +217,7 @@ async def first(browser, root, out):
         await w.page.keyboard.press('Escape')
         await expect(at('#export')).to_be_hidden()
         assert not any(out.iterdir()) and not left.exists()
+        await held(w, out)
 
         # Cancel in the middle of the copying. The program stands still, so the window must not wait for it.
         await w.open()

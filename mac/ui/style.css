@@ -236,6 +236,8 @@ dialog h2 { margin: 10px 0 }
 .choice select { min-width: 220px; -webkit-appearance: menulist; appearance: auto }
 #exportScope, #exportFolder { margin-left: 58px; min-height: 1.35em }
 #exportFolder.problem::before { display: none }
+/* It grows when the count arrives. In the middle of the window, its buttons would then move away under a click. */
+#export { margin-top: 12vh }
 @media (max-width: 1080px) {
   .columns { gap: 12px; grid-template-columns: 22% minmax(0, 1fr) 52px 36px 116px }
   #editor { --gutter: 20px }
