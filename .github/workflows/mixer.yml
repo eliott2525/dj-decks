@@ -1,0 +1,93 @@
+name: Mixer
+# The tests of mixer/. A pull request runs the tests on two machines. mixer/github-test.sh pushes work in progress to a
+# branch mixer-check/PART/..., where PART is `tests`, `random` (thousands of random scripts, on four machines) or `all`.
+on:
+  push:
+    branches: [main, "mixer-check/**"]
+  pull_request:
+    paths: [mixer/**, .github/workflows/mixer.yml]
+permissions:
+  contents: read
+concurrency:
+  group: mixer-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: mixer
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    if: ${{ !startsWith(github.ref_name, 'mixer-check/random/') }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { name: Linux, on: ubuntu-24.04 }
+          # The Raspberry Pi 5 has the same kind of processor.
+          - { name: Linux ARM, on: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - &rust
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt --target wasm32-unknown-unknown && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            mixer
+            mixer/listen/engine
+          key: ${{ runner.arch }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/mixer-check/') }}
+      - run: cargo fmt --check && cargo fmt --check --manifest-path listen/engine/Cargo.toml
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - name: Build tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-run
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast
+      # These machines are shared, so the times they give mean nothing.
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: |
+          cargo run --locked --release -p mixer-bench -- --skip-time | tee report.txt
+          { echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # The page must play the same bits as the program that was tested, and both kinds of processor must agree.
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ !cancelled() }}
+      - name: Same bits in the page
+        if: ${{ !cancelled() }}
+        run: listen/build.sh && bun listen/check.js
+
+  random:
+    name: Random hands ${{ matrix.part }}
+    if: startsWith(github.ref_name, 'mixer-check/random/') || startsWith(github.ref_name, 'mixer-check/all/')
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        part: [0, 1, 2, 3]
+    runs-on: ${{ matrix.part == 3 && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    env:
+      SEEDS: 5000
+      MIXER_THREADS: 4
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: mixer
+          key: ${{ runner.arch }}
+          save-if: false
+      - run: cargo test --locked -p mixer-bench --test random --no-run
+      - name: Random hands
+        run: |
+          from=$((${{ matrix.part }} * SEEDS))
+          MIXER_SEEDS=$from-$((from + SEEDS - 1)) cargo test --locked -p mixer-bench --test random -- --nocapture
+      # Every place of every control, in place of a choice of them.
+      - name: All places
+        if: ${{ !cancelled() && matrix.part < 2 }}
+        run: MIXER_FULL=1 cargo test --locked --no-fail-fast -p mixer-bench ${{ matrix.part == 0 && '--test leaks --test silence' || '--test eq --test filter --test effects' }} -- --nocapture
