@@ -100,7 +100,7 @@ All of this ran on [GitHub's shared ARM machines](../../.github/workflows/pi.yml
 
 | What | How it was tested |
 |---|---|
-| Steps 2 to 5, as a user without `sudo` | On Debian 13, which Raspberry Pi OS is made of, with 3 GB of memory. It built in 23 seconds, used at most 1.4 GB, and changed nothing outside the project |
+| Steps 2 to 5, as a user without `sudo` | On Debian 13, which Raspberry Pi OS is made of, with 3 GB of memory. It built in about half a minute, used at most 1.4 GB, and changed nothing outside the project |
 | What `check` and `cards` say about a Pi 5 | **Simulated:** with folders that look like those of a Pi, written after the documentation and the source of Linux |
 | A USB sound card: playing, pulled out, missing, in use by another program | **Simulated:** a USB card that QEMU makes up, on a pretend computer with the real Linux driver for USB cards |
 | The command that lets the sound go first | On the same pretend computer, exactly as `check` shows it |

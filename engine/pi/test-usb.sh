@@ -38,14 +38,25 @@ trap 'kill $computer 2>/dev/null || true' EXIT
 pi() { ssh -q -i key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 pi@127.0.0.1 "$@"; }
 qemu() { echo "$1" | socat - unix-connect:monitor >/dev/null; }
 step() { printf '\n== %s (%s s)\n' "$1" $SECONDS; }
-# Ends the test unless the last run has this text in one of its files: has FILE TEXT
-has() { pi "cat \$(ls -d dj-decks/engine/target/pi/reports/2* | tail -n 1)/$1" | grep -q -- "$2" || { echo "No '$2' in $1"; exit 1; }; }
+# It goes on after a mistake, so that one run shows them all.
+failed=0
+wrong() { echo "WRONG: $1"; failed=$((failed + 1)); }
+# The last run must have this text in one of its files: has FILE TEXT
+has() {
+  pi "cat \$(ls -d dj-decks/engine/target/pi/reports/2* | tail -n 1)/$1" >file.txt || true
+  grep -q -- "$2" file.txt || wrong "no '$2' in $1"
+}
+# `check` must say this. It ends with 1 here, because this computer has nothing to build with.
+says() {
+  pi 'dj-decks/engine/pi/pi.sh check' >file.txt || true
+  grep -- "$1" file.txt || wrong "'check' doesn't say '$1'"
+}
 # play CODES OPTIONS... CODES is what it may end with, such as 01.
 play() {
   local codes=$1 code=0
   shift
   pi "dj-decks/engine/pi/pi.sh run $*" || code=$?
-  [[ $codes == *$code* ]] || { echo "It ended with $code, and not with one of $codes"; exit 1; }
+  [[ $codes == *$code* ]] || wrong "it ended with $code, and not with one of $codes"
 }
 
 step "Start the computer"
@@ -74,7 +85,7 @@ step "Give the sound its right to go first, with the command that pi.sh shows"
 command=$(pi 'dj-decks/engine/pi/pi.sh check' | grep -o 'printf .*99-deck.conf' || true)
 [ -n "$command" ]
 pi "$command"
-pi 'dj-decks/engine/pi/pi.sh check' | grep 'OK    The sound may go before'
+says 'OK    The sound may go before'
 play 01 --card "$card" --block 1024 --seconds 20
 has report.json '"got": 70'
 has report.json '"memory_locked": true'
@@ -94,10 +105,10 @@ qemu 'device_add usb-audio,id=card,bus=usb.0,audiodev=ear'
 sleep 10
 pi "nohup aplay -q -D $card -f S16_LE -r 48000 -c 2 /dev/zero >/dev/null 2>&1 &"
 sleep 5
-pi 'dj-decks/engine/pi/pi.sh check' | grep 'Another program uses a sound card: aplay'
+says 'Another program uses a sound card: aplay'
 play 2 --card "$card"
 has how.txt 'busy'
-pi 'pkill aplay'
+pi 'pkill aplay' || true
 
 step "Play after the connection is closed"
 pi "nohup dj-decks/engine/pi/pi.sh run --card $card --block 1024 --seconds 15 >/dev/null 2>&1 &"
@@ -108,4 +119,6 @@ has how.txt 'End code [01]:'
 step "Take the records along"
 pi 'tar -C dj-decks/engine/target/pi -c reports' | tar -x
 qemu quit || true
-echo "All passed."
+echo
+echo "$failed wrong."
+[ $failed -eq 0 ]
