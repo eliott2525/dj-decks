@@ -367,7 +367,7 @@ fn damage_is_told() {
 #[test]
 fn a_silent_file_and_a_very_short_one() {
     let folder = folder("silent");
-    let slow = put(&folder, "slow.wav", &wav(1_000, &[7; 5_000], &[], &[]));
+    let slow = put(&folder, "slow.wav", &wav(4_000, &[7; 20_000], &[], &[]));
     let silent = put(&folder, "silent.wav", &wav(44_100, &[0; 88_200], &[], &[]));
     let short = put(&folder, "short.wav", &wav(44_100, &[7, 7], &[], &[]));
     let jobs = [silent, short, slow].map(|file| job(&file, 3));
@@ -383,6 +383,10 @@ fn a_silent_file_and_a_very_short_one() {
             matches!(&news[4], News::Answer(_, 2, Ok(Answer::Wave(bytes))) if decks_wave::Wave::from_bytes(bytes).is_ok())
         );
     }
+    // The slowest rate that there is (rule A11): all three can work with it.
     let news = about(&news, jobs[2].id);
-    assert!(news[2..5].iter().all(|news| matches!(news, News::Answer(_, _, Err(why)) if why.contains("1000"))));
+    assert!(news[2..5].iter().all(|news| matches!(news, News::Answer(_, _, Ok(_)))), "{news:?}");
+    // A slower one never gets this far, and the owner hears why.
+    let slower = put(&folder, "slower.wav", &wav(1_000, &[7; 5_000], &[], &[]));
+    assert!(decks_analyse::identify(&slower).unwrap_err().contains("1000 samples"));
 }

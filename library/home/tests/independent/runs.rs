@@ -322,8 +322,8 @@ fn only_music_is_listed() {
     let scan = master.look(&music).unwrap();
     assert_eq!(scan.new.len(), 1);
     let names = sorted(scan.unreadable.iter().map(|(file, _)| file.file_name().unwrap().to_str().unwrap().to_string()));
-    let ours: Vec<_> = names.iter().filter(|name| *name != "nowhere.wav").collect();
-    assert_eq!(ours, ["broken.mp3", "empty.flac"]);
+    // A link to a folder isn't followed, and the owner hears it (rule A10).
+    assert_eq!(names, ["broken.mp3", "empty.flac", "loop", "nowhere.wav"]);
     assert!(scan.unreadable.iter().all(|(_, why)| !why.is_empty()));
     assert_eq!(master.library().songs.len(), 1);
 }
@@ -372,7 +372,7 @@ fn odd_corrections_come_back() {
     let mut master = folder.master();
     master.look(&folder.music()).unwrap();
     let with = |bpm, first| What::Grid(Some(decks_types::Grid { bpm, first, bar: true }));
-    let whats = [with(1.0, 0.0), with(1000.0, 1e9), with(120.0, 5e-324), What::Grid(None)];
+    let whats = [with(1.0, 0.0), with(1000.0, 1e6), with(120.0, 5e-324), What::Grid(None)];
     // The trial also took counts up to the last number of all. With those, the owner could never correct anything again.
     let counts = [1, u64::from(u32::MAX) + 1, 1 << 40, 1 << 62];
     let all: Vec<_> = whats
@@ -383,7 +383,10 @@ fn odd_corrections_come_back() {
             Correction { id, what, stamp, replaces: vec![], decoder: 7 }
         })
         .collect();
-    assert_eq!(master.take(&all).unwrap(), all);
+    // Rule C9: past the limits, no deck could use it, and it isn't taken over.
+    let past = [with(1.0_f64.next_down(), 0.0), with(1000.0, 1e6_f64.next_up()), with(1000.0, 1e9), with(120.0, -5e-324)];
+    let past = past.map(|what| Correction { what, ..all[0].clone() });
+    assert_eq!(master.take(&[&past[..], &all].concat()).unwrap(), all);
     drop(master);
     let master = folder.master();
     assert_eq!(master.history(id, Field::Grid).unwrap(), all, "from the lowest count to the largest");

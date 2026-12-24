@@ -72,7 +72,7 @@ fn odd_corrections_come_back() {
     let grid = |bpm, first| What::Grid(Some(Grid { bpm, first, bar: false }));
     let kinds = [
         grid(1.0, 0.0),
-        grid(1000.0, 1e9),
+        grid(1000.0, 1e6),
         grid(120.0, 5e-324),
         What::Grid(None),
         What::Key(None),
@@ -87,6 +87,12 @@ fn odd_corrections_come_back() {
             same(&stick, std::slice::from_ref(&one), &format!("{one:?}"));
             clear(&stick, Device(3), std::slice::from_ref(&one)).unwrap();
             same(&stick, &[], &format!("{one:?}"));
+        }
+        // Rule C9: past the limits, no deck could use it. It is refused, and nothing changes on the stick.
+        for what in [grid(1.0_f64.next_down(), 0.0), grid(1000.0, 1e6_f64.next_up()), grid(1000.0, 1e9)] {
+            let stick = Folder::new("odd");
+            assert!(add(&stick, &said(id, what, count, 3)).is_err(), "{what:?}");
+            same(&stick, &[], &format!("{what:?}"));
         }
     }
 }
