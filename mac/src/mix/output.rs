@@ -13,6 +13,7 @@ pub enum Place {
     /// Loudspeakers, says the device itself.
     Speakers,
     /// Several devices that play the same.
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
     Several,
 }
 

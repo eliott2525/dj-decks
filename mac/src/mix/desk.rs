@@ -16,8 +16,8 @@ use std::time::Duration;
 const LOOK: Nanos = 500_000_000;
 
 /// The same, while the headphones mix takes the place of the room. When macOS doesn't tell that the headphones were pulled
-/// out, everybody hears it until the next look.
-const SOON_AGAIN: Nanos = 100_000_000;
+/// out, everybody hears it until the next look. The thread comes by after 100 ms at the latest, so that is 150 ms.
+const SOON_AGAIN: Nanos = 50_000_000;
 
 /// The engine has seen a press after this many blocks. No time would do: some cards take seconds to begin.
 const SOON: u64 = 6;

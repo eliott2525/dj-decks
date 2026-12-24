@@ -410,7 +410,7 @@ fn a_change_that_is_not_announced_is_heard_until_the_next_look() {
     let mut t = Cued::new(|mac| mac.deaf = true);
     mac().source = Some(SPEAKERS);
     let heard = t.run(200).iter().filter(|n| **n > 0.0).count() as u64 * LENGTH / 1_000_000;
-    assert!((1..=110).contains(&heard), "{heard} ms of the headphones mix after the change");
+    assert!((1..=60).contains(&heard), "{heard} ms of the headphones mix after the change");
     t.is_lost_and_chosen();
 }
 

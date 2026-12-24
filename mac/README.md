@@ -130,7 +130,7 @@ cargo test --locked pull_the_cable -- --nocapture
 
 **What Decks can't see.** Go back to **Room** before you pull a cable or plug something in.
 
-- **A change that nobody tells.** Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. When macOS says that it happened, Decks is silent from the next block on. When macOS only shows it, Decks looks every tenth of a second while the headphones mix is on. When nothing shows it, the speakers play the headphones mix until you choose **Room**.
+- **A change that nobody tells.** Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. When macOS says that it happened, Decks is silent from the next block on. When macOS only shows it, Decks sees it within about 150 ms while the headphones mix is on. When nothing shows it, the speakers play the headphones mix until you choose **Room**.
 - **What is on the cable.** Loudspeakers on a headphone socket, a splitter with headphones and loudspeakers, and a Bluetooth or USB device that is a loudspeaker all look like any other output. That is why Decks asks.
 - **What a sound card does inside.** Some play outputs 1 and 2 on the headphone socket too, or have a knob or a switch that mixes 3 and 4 into the main outputs. Decks sends the right numbers, and the card can still mix them. Listen to each output before anyone else does.
 - **The preview in Prepare.** It goes through the output of the Mac, and none of this guards it.

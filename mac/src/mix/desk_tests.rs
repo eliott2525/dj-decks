@@ -525,7 +525,9 @@ fn another_rate_opens_the_same_output_again() {
 /// The system may switch to other headphones, a television or a call at any time. A mix stays where it is.
 #[test]
 fn another_output_of_the_system_changes_nothing() {
-    let mut t = cueing(&[SPEAKERS], noise(2));
+    let mut t = Trial::new(&[SPEAKERS]);
+    t.load(0, sound("a", 20.0, noise(1)), grid(120.0, 0.5));
+    t.press(0, "play", Value::Null);
     let opens = t.opens();
     for rows in [&[PHONES, SPEAKERS][..], &[("call", 1, 16_000), SPEAKERS], &[SPEAKERS], &[SPEAKERS, PHONES]] {
         t.plug(rows);

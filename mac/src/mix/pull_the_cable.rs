@@ -185,40 +185,48 @@ fn play(case: &Case, seed: u64, heard: &mut Heard) -> f64 {
 #[test]
 fn pull_the_cable() {
     let moments = seeds(6);
+    // Each story on a thread of its own. The order of the lines stays.
+    let told: Vec<(String, Vec<String>)> = std::thread::scope(|all| {
+        let threads: Vec<_> = CASES.iter().map(|case| all.spawn(move || tell(case, moments))).collect();
+        threads.into_iter().map(|one| one.join().unwrap()).collect()
+    });
     println!("\nThe loudest number on each output, for {moments} random moments each. Full volume is 1.");
     println!("{:<44}{:<14}{:<18}{:>8}{:>16}", "What happens", "When", "Output", "Room", "Headphones mix");
-    let mut wrong = Vec::new();
-    for case in CASES {
-        let mut heard = Heard::new();
-        let late = (0..moments).map(|seed| play(&case, seed, &mut heard)).fold(0.0, f64::max);
-        let mut what = case.what;
-        for (&(part, id, pair), &[room, cue]) in &heard {
-            let output = format!("{id} {}+{}", 2 * pair + 1, 2 * pair + 2);
-            let exact = |n: f32| if n == 0.0 { "0".into() } else { format!("{n:.3}") };
-            println!("{what:<44}{:<14}{output:<18}{:>8}{:>16}", PARTS[part], exact(room), exact(cue));
-            what = "";
-            let fixed = case.before[0].1 > 3;
-            // On four outputs or more, 1 and 2 are the room at every moment. On a shared one, after the change.
-            let silent = if fixed && pair == 0 || part == 2 { !case.allowed.contains(&(id, pair)) } else { false };
-            if silent && cue != 0.0 {
-                wrong.push(format!("{}, {}: {cue} of the headphones mix on {output}", case.what, PARTS[part]));
-            }
-        }
-        if late > 0.0 {
-            println!("{:<44}{:<14}for {late:.0} ms at most, if the card goes on and nobody tells", "", "");
-        }
-        // Nothing of this proves anything if nothing was there to be heard.
-        let max = |part: usize, at: usize| {
-            heard.iter().filter(|((p, ..), _)| *p == part).fold(0.0f32, |most, (_, levels)| most.max(levels[at]))
-        };
-        assert!(max(0, 1) > 0.3, "{}: no headphones mix before", case.what);
-        if !case.allowed.is_empty() {
-            assert!(max(2, 1) > 0.3, "{}: the headphones mix is gone", case.what);
-        } else if case.choose.is_some() || case.after.is_none() {
-            assert!(max(2, 0) > 0.3, "{}: no room afterwards", case.what);
-        }
-        let most = if case.listen == "separate" { 560.0 } else { 160.0 };
-        assert!(late < most, "{}: seen after {late} ms", case.what);
-    }
+    told.iter().for_each(|(lines, _)| print!("{lines}"));
+    let wrong: Vec<&str> = told.iter().flat_map(|(_, wrong)| wrong).map(String::as_str).collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The lines of one story, and what was on an output where it may not be.
+fn tell(case: &Case, moments: u64) -> (String, Vec<String>) {
+    let (mut lines, mut wrong, mut heard) = (String::new(), Vec::new(), Heard::new());
+    let late = (0..moments).map(|seed| play(case, seed, &mut heard)).fold(0.0, f64::max);
+    let mut what = case.what;
+    for (&(part, id, pair), &[room, cue]) in &heard {
+        let output = format!("{id} {}+{}", 2 * pair + 1, 2 * pair + 2);
+        let exact = |n: f32| if n == 0.0 { "0".into() } else { format!("{n:.3}") };
+        lines += &format!("{what:<44}{:<14}{output:<18}{:>8}{:>16}\n", PARTS[part], exact(room), exact(cue));
+        what = "";
+        // On four outputs or more, 1 and 2 are the room at every moment. On a shared one, after the change.
+        let guarded = case.before[0].1 > 3 && pair == 0 || part == 2;
+        if guarded && !case.allowed.contains(&(id, pair)) && cue != 0.0 {
+            wrong.push(format!("{}, {}: {cue} of the headphones mix on {output}", case.what, PARTS[part]));
+        }
+    }
+    if late > 0.0 {
+        lines += &format!("{:<58}for {late:.0} ms at most, if the card goes on and nobody tells\n", "");
+    }
+    // Nothing of this proves anything if nothing was there to be heard.
+    let max = |part: usize, at: usize| {
+        heard.iter().filter(|((p, ..), _)| *p == part).fold(0.0f32, |most, (_, levels)| most.max(levels[at]))
+    };
+    assert!(max(0, 1) > 0.3, "{}: no headphones mix before", case.what);
+    if !case.allowed.is_empty() {
+        assert!(max(2, 1) > 0.3, "{}: the headphones mix is gone", case.what);
+    } else if case.choose.is_some() || case.after.is_none() {
+        assert!(max(2, 0) > 0.3, "{}: no room afterwards", case.what);
+    }
+    let most = if case.listen == "separate" { 560.0 } else { 100.0 };
+    assert!(late < most, "{}: seen after {late} ms", case.what);
+    (lines, wrong)
 }

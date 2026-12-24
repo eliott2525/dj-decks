@@ -503,7 +503,8 @@ fn random(careful: bool, seeds: u64) {
             if dice[0].next(4) == 0 {
                 dice[1].next(4);
                 let old = twins[0].listen();
-                let ran = twins[0].bench.runs.lock().unwrap().is_some();
+                // Outside the Mix view, silent decks close the output, and nothing is lost.
+                let ran = twins[0].desk.open && twins[0].bench.runs.lock().unwrap().is_some();
                 for (i, t) in twins.iter_mut().enumerate() {
                     let started = act(t, &mut dice[i], i == 0, careful, &mut logs[i]);
                     if i == 0 {
@@ -758,7 +759,7 @@ fn d2_no_number_stops_the_desk() {
 
 /// A headphones cable out of a device that then plays through its speakers: it stays the same device for the card. The
 /// card of the Mac is told, some time after it happened. This is the worst case, when nobody says anything: the next look
-/// ends it, a tenth of a second later at most. What came before that was heard by everybody, and no program can take it
+/// ends it, 50 ms later here, and up to 150 with the real thread. What came before that was heard by everybody, and no program can take it
 /// back.
 #[test]
 fn d3_a_change_that_nobody_announces_ends_at_the_next_look() {
@@ -773,7 +774,7 @@ fn d3_a_change_that_nobody_announces_ends_at_the_next_look() {
         heard += usize::from(loudest(&out) > 0.0) * BLOCK;
         t.desk.tick();
     }
-    assert!((1..=110).contains(&(heard / 48)), "{} ms of the headphones mix after the change", heard / 48);
+    assert!((1..=60).contains(&(heard / 48)), "{} ms of the headphones mix after the change", heard / 48);
     t.waits(&[("headphones#speakers", 2, 48_000)]);
     t.choose("headphones#speakers");
     t.press(1, "play", Value::Null);

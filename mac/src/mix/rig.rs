@@ -184,7 +184,9 @@ impl Rig {
                 *told = new;
             }
         }
-        let listen = Some(self.shared.listen()).filter(|_| !self.shared.closed.load(Ordering::Acquire));
+        // In this order: the desk says what to hear before it opens the way.
+        let open = !self.shared.closed.load(Ordering::Acquire);
+        let listen = open.then(|| self.shared.listen());
 
         let mut done = 0;
         for out in out.chunks_mut(PIECE * channels) {
