@@ -190,6 +190,58 @@ fn a_damaged_file_on_the_stick_is_written_again() {
     place.good(&["check", "stick", "--deep"]);
 }
 
+/// Rule S10a: all or nothing, except when the owner asks for the parts.
+#[test]
+fn a_stopped_copy_leaves_the_stick_as_it_was() {
+    let place = Place::new("all or nothing");
+    place.good(&["prepare", "music"]);
+    place.good(&["write", "stick", "--test-folder"]);
+    let on_stick = || decks_store::read(&place.0.join("stick")).unwrap().library;
+    let before = on_stick();
+    place.good(&["correct", "one", "--bpm", "130"]);
+    // Large enough that nobody can copy all of them before the stop.
+    for number in 0..12 {
+        let name = format!("music/House/{number}.wav");
+        place.song(&name, 110.0, 10 + number, "Large");
+        let mut file = std::fs::read(place.0.join(&name)).unwrap();
+        file.extend(b"junk");
+        file.extend((20_u32 << 20).to_le_bytes());
+        file.resize(file.len() + (20 << 20), 0);
+        let size = file.len() as u32 - 8;
+        file[4..8].copy_from_slice(&size.to_le_bytes());
+        std::fs::write(place.0.join(&name), file).unwrap();
+    }
+    place.good(&["prepare"]);
+    let stop = |more: &[&str]| {
+        let inside = |folder: &Path| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+        let music = || inside(&place.0.join("stick/DECKS/MUSIC")).flat_map(|part| inside(&part)).count();
+        let enough = music() + 2;
+        let child = Command::new(env!("CARGO_BIN_EXE_decks-library"))
+            .args(["write", "stick", "--test-folder", "--library", "library"])
+            .args(more)
+            .current_dir(&place.0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while music() < enough {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
+        let done = child.wait_with_output().unwrap();
+        assert_eq!(done.status.code(), Some(130));
+        String::from_utf8(done.stdout).unwrap()
+    };
+    has(&stop(&[]), &["it still finds what was on the stick before", "--in-parts"]);
+    assert_eq!(on_stick(), before);
+    // Asked for it, the player gets what is there.
+    has(&stop(&["--in-parts"]), &["Stopped. What is on the stick is complete and can be used."]);
+    let parts = on_stick();
+    assert!((4..15).contains(&parts.songs.len()) && !parts.corrections.is_empty(), "{} songs", parts.songs.len());
+    let rest = place.good(&["write", "stick", "--test-folder"]);
+    has(&rest, &["On the stick: 15 songs", "everything is there"]);
+    assert!(!rest.contains("Copied now: 12"), "what was copied before a stop counts: {rest}");
+}
+
 /// Rule N4: the owner hears of a damaged correction once, before it is cleared away.
 #[test]
 fn damaged_corrections_are_told_once() {

@@ -230,11 +230,12 @@
   <dialog id="export" aria-labelledby="exportTitle">
     <header><h1 id="exportTitle">Test export</h1><button id="exportClose">Cancel</button><button id="exportStart" class="primary">Create folder</button></header>
     <div class="body">
-      <p>Copies tracks with their beats, keys and your corrections into a new folder on this Mac, arranged as on a USB drive. Your original files stay untouched.</p>
-      <div class="choice"><label for="exportTracks">Tracks</label><select id="exportTracks" aria-describedby="exportScope"></select></div>
+      <p>Copies tracks with their beats, keys and your corrections into a new folder on this Mac, arranged as on a USB drive. Your original files stay untouched. Choose an earlier export to bring that one up to date.</p>
+      <div class="choice"><span id="exportWhat">Tracks</span><div id="exportTracks" role="group" aria-labelledby="exportWhat" aria-describedby="exportScope"></div></div>
       <p id="exportScope" role="status"></p>
       <div class="choice"><span>Place</span><button id="exportPlace" aria-describedby="exportFolder">Choose where…</button></div>
       <p id="exportFolder" role="status"></p>
+      <div id="exportGoing"></div>
       <div id="exportMissing"></div>
     </div>
   </dialog>

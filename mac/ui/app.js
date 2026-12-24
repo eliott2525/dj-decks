@@ -18,7 +18,7 @@
   const mix = mixView({ notice, quiet: () => stop(), loaded: () => drawRows(true) })
 
   const openExport = exportView({
-    group, notice, begin, end, saved: () => work.then(() => unsaved),
+    group, notice, begin, end, refresh, saved: () => work.then(() => unsaved),
     // Nothing starts any more once Decks is about to quit.
     cancelled: () => closing || $('cancel').disabled,
     lists: () => ({ all: playlists.map(p => p.name), chosen: playlists[filter]?.name }),
