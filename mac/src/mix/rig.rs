@@ -214,7 +214,7 @@ impl Rig {
     /// The card asks for the next frames, with `channels` numbers each. `leaves` is when the first one reaches the
     /// speaker, on the same clock as `clock`.
     pub fn fill(&mut self, out: &mut [f32], channels: usize, leaves: Option<Nanos>, clock: impl Fn() -> Nanos) {
-        let frames = if channels == 0 { 0 } else { out.len() / channels };
+        let frames = out.len().checked_div(channels).unwrap_or(0);
         if frames == 0 {
             return;
         }
@@ -226,8 +226,11 @@ impl Rig {
             }
         }
         let listen = self.shared.listen();
-        // A card with too few outputs never gets the headphones by mistake.
+        // A card with too few outputs never gets the headphones by mistake, also not for the 10 ms of a switch.
         let to = if listen.fits(channels) { listen } else { Listen::Room }.volumes();
+        if !listen.fits(channels) {
+            self.ways.now = to;
+        }
 
         let mut done = 0;
         for out in out.chunks_mut(PIECE * channels) {

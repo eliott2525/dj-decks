@@ -273,11 +273,15 @@ fn another_output_or_fewer_channels_bring_back_the_room() {
     t.press(0, "play", Value::Null);
     t.run(0.1);
     let stage = t.desk.stage.clone();
-    let mut narrow = [1.0; 2 * BLOCK];
     let clock = t.bench.now();
     for channels in [1, 2, 3] {
-        stage.fill(&mut narrow[..BLOCK / 2 * channels], channels, false, None, || clock);
-        assert!(narrow[..BLOCK / 2 * channels].iter().all(|n| *n == 0.0), "{channels}");
+        // At full volume on four outputs, and in the next block there are fewer.
+        for _ in 0..4 {
+            stage.fill(&mut [0.0; 4 * BLOCK], 4, false, None, || clock);
+        }
+        let mut narrow = vec![1.0; BLOCK * channels];
+        stage.fill(&mut narrow, channels, false, None, || clock);
+        assert!(narrow.iter().all(|n| *n == 0.0), "{channels}");
     }
     t.plug(&[("interface", 2, 48_000)]);
     t.run(0.6);
@@ -421,7 +425,7 @@ fn a_playing_deck_keeps_its_track_and_the_newest_wish_wins() {
 #[test]
 fn two_loud_tracks_fit_and_one_leaves_at_half() {
     let mut t = Trial::new(&[SPEAKERS]);
-    let square = |i: usize| if i / 100 % 2 == 0 { i16::MAX } else { -i16::MAX };
+    let square = |i: usize| if (i / 100).is_multiple_of(2) { i16::MAX } else { -i16::MAX };
     for deck in 0..2 {
         t.load(deck, sound("loud", 5.0, square), None);
         t.turn("fader", deck, 1.0);
