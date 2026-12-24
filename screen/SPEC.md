@@ -91,6 +91,7 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 - **L3.** The chosen row has at least 2 rows around it while the knob turns, except at the ends of the list.
 - **L4.** A list never changes its order by itself. When more songs come, or the source changes, the chosen song stays chosen and stays in its row.
 - **L5.** Each list remembers its place, its order and its direction for as long as the source is there.
+- **L5a.** A touch on the head of a column sorts by it, a second one turns that around, and the list starts at its first song. A playlist opens in the order its owner gave it, as on a CDJ. There, and in History and the search, a third touch gives that order back. In a folder, each folder inside it is a playlist, in the order of the file names.
 - **L6.** A finger that moves more than 24 steps pulls the list. A finger that leaves a row without pulling chooses it. On the chosen row it shows `Load`, and a touch on that at least 350 ms later loads. In a list of names, a touch on the chosen row opens it.
 - **L7.** All other keys work when the finger comes down.
 - **L8.** A push of the knob opens a name, or loads the chosen song when it comes up. A push within 300 ms after a list was opened doesn't count.
@@ -114,7 +115,7 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 ## The question
 
 - **Q1.** On a deck that is paused or empty, a song loads at once.
-- **Q2.** While a track plays, the knob or `Hold to load` must be held for 350 ms. The row fills with green meanwhile. A shorter push loads nothing, and the key on the right turns orange for 1.2 seconds.
+- **Q2.** While a track plays, the knob or the key at the right, `Hold to load`, must be held for 350 ms. The row fills with green meanwhile. A shorter push loads nothing, and the key on the right turns orange for 1.2 seconds.
 - **Q3.** Then the screen asks: `Player 1 is playing. Replace the track?`, with the cover and the title of the new track, and the keys `Cancel` and `Load`. `Load` is chosen. The knob goes from one to the other, a push takes it.
 - **Q4.** For 300 ms after it opened, nothing answers it.
 - **Q5.** Back, Browse, Search, Waveform and a touch beside the box cancel it. It closes by itself when the track stops playing.
@@ -126,12 +127,13 @@ In the same places, with the same letters. Few plain words, in the middle of the
 
 | | What it shows |
 |---|---|
-| **N1** No stick | `No USB stick`. In a window also: `Open a folder of music`, a key that asks for one |
-| **N2** It is being read | `Reading the stick`, and how many songs were found. Songs that were found can be used at once |
-| **N3** Pulled out | The tile on the left turns grey. In the lists: `The stick was pulled out`. What is on the deck plays on (D10) |
+| **N1** No stick | `No USB stick`, on the waveform and in the lists. In a window also: `Open a folder of music`, a key that asks for one |
+| **N2** It is being read | `Reading the stick` or `Reading the folder`, and how many songs were found. Songs that were found can be used at once |
+| **N3** Pulled out | The tile on the left turns grey. In the lists: `The stick was pulled out`, or `The folder is gone`. The songs can still be read, in grey, and none can be loaded. What is on the deck plays on (D10) |
 | **N4** It comes back | The same stick, at the same place in the lists |
 | **N5** Nothing on it | `No music on this stick` or `No music in this folder` |
-| **N6** It can't be read | `This stick can't be read`, and the reason in one line |
+| **N6** It can't be read | `This stick can't be read` or `This folder can't be read`, and the reason in one line |
+| Nothing on the deck, but music is there | `Press Browse and choose a track` |
 | **N7** No cover | A plain square with a note |
 | **N8** No key, no BPM, no length | `–` |
 | **N9** A long name | It ends in …, and never pushes anything away |
@@ -168,6 +170,10 @@ deck-screen bench                    # times the drawing on this machine
 | `stick PATH`, `folder PATH`, `pull` | Puts a source in, or pulls it out |
 | `state` | What is on the screen and on the deck: see `Seen` in `look/` |
 | `picture FILE` | Writes the picture as a PNG |
+| `deck` | `state`, without what is on the screen |
+| `scroll X Y DOWN` | Two fingers on a trackpad. With `--body` |
+| `loop BEATS`, `jump BEATS` | As a key of the two rows, wherever the screen is |
+| `other NUMBER BEAT BPM KEY playing\|paused [master]`, `other none` | What the other player does |
 | `freeze MS` | The drawing stands still for this long, while everything else goes on |
 
 With `--clock steps` (the default) time only passes in `wait`, 1/60 second after 1/60 second, with a pretend sound card, so the same orders give the same answers. The shelf still works in real time: `wait` waits until it has nothing left to do, unless `--slow` is given. With `--clock real`, the pretend card asks for blocks on time from a thread of its own, and `state` counts late blocks.
@@ -180,7 +186,7 @@ A test counts when it was really run. Tests of the rules are written by someone 
 |---|---|
 | The [chapter 4 test](../ROADMAP.md) | The robot plays, searches, and is back at the waveform in one press or one touch, from every list, a search and the question |
 | The prototype and the program look the same | The same songs in both, picture against picture at 1280 x 720, for the waveform, near and far, a loop, each row of keys, the details, each list, the search and the question |
-| The sound never waits | With the drawing frozen for 2 seconds, and with a stick that answers slowly or not at all, on the real clock: no late block, and Play works |
+| The sound never waits | With the drawing frozen for 2 seconds, and with a stick that answers slowly or not at all (`test/slow_stick.sh`), on the real clock: no late block, and Play works |
 | 60 pictures a second | `bench` on the ARM machine of GitHub: the slowest of 600 pictures takes less than 12 ms. A Raspberry Pi 5 is a guess until we have one |
 | Many songs | 50,000 made-up songs: open, sort, run through and search |
 | Nothing breaks it | Random presses and touches, damaged files, hostile covers and tags, a stick that goes at any moment |

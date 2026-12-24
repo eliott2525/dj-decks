@@ -579,7 +579,12 @@ impl Browse {
         }
         let now = self.order();
         let which = self.which();
-        self.orders.insert(which.clone(), Order { by: Some(by), down: now.by == Some(by) && !now.down });
+        if now.by == Some(by) && now.down && (self.search || self.kind.by().is_none()) {
+            // The third touch gives a list with an order of its own that order back.
+            self.orders.remove(&which);
+        } else {
+            self.orders.insert(which.clone(), Order { by: Some(by), down: now.by == Some(by) && !now.down });
+        }
         // As on the prototype, another order begins at its first song.
         self.places.remove(&which);
         self.refresh(scene);

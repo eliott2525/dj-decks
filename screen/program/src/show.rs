@@ -48,6 +48,8 @@ pub enum Hand {
     Scroll(f32, f32, f32),
     /// A key of the keyboard, for how its button looks.
     Key(deck_controls::Button, bool),
+    /// The knob turned by itself, or with the keyboard: the drawn one turns with it.
+    Turned(i32),
 }
 
 /// A song that was chosen, until it can be heard.
@@ -200,6 +202,7 @@ impl Show {
                 Hand::Mouse(finger, x, y) => drop(show.body.mouse(&scene, finger, x, y)),
                 Hand::Scroll(x, y, down) => drop(show.body.scroll(&scene, x, y, down)),
                 Hand::Key(button, down) => show.body.key(button, down),
+                Hand::Turned(steps) => show.body.turned(steps),
             }
             show.wishes(when);
         });
@@ -212,6 +215,7 @@ impl Show {
             let scene = show.scene(now);
             show.paint.begin();
             if show.setup.body {
+                show.body.shows(show.face.seen().screen);
                 show.body.draw(&scene, &mut show.paint);
                 let face = &mut show.face;
                 show.paint.moved(0.0, OVER, |paint| {

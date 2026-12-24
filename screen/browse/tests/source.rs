@@ -307,6 +307,33 @@ fn a_window_can_ask_for_a_folder() {
 }
 
 #[test]
+fn a_playlist_keeps_the_order_of_its_owner() {
+    let list = Playlist { name: "Tonight".into(), songs: vec![7, 2, 5] };
+    let mut r = Rig::new(Vec::new());
+    r.browse.tell(News::Songs(Arc::new(Catalogue::new(many(9), vec![list]))));
+    r.draw();
+    r.kind(4);
+    r.tap_row(0);
+    r.tap_row(0);
+    let order = |r: &mut Rig| {
+        let mut ids = Vec::new();
+        for step in [0, 1, 1] {
+            r.turn(step);
+            ids.push(r.seen().list.song.unwrap());
+        }
+        r.turn(-2);
+        ids
+    };
+    assert_eq!(order(&mut r), [7, 2, 5]);
+    r.tap_word("Track");
+    assert_eq!(order(&mut r), [2, 5, 7]);
+    r.tap_word("Track");
+    assert_eq!(order(&mut r), [7, 5, 2]);
+    r.tap_word("Track");
+    assert_eq!(order(&mut r), [7, 2, 5], "the third touch gives its own order back");
+}
+
+#[test]
 fn a_song_can_stand_in_a_playlist_twice() {
     let playlist = |name: &str, songs: &[SongId]| Playlist { name: name.into(), songs: songs.to_vec() };
     let all = || {

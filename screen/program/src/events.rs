@@ -77,7 +77,7 @@ impl Hands {
         } else {
             self.rate * 0.7 + steps.unsigned_abs() as f32 * SECOND as f32 / gap as f32 * 0.3
         };
-        vec![Hand::Input(Input::Turn { steps, rate: self.rate })]
+        vec![Hand::Turned(steps), Hand::Input(Input::Turn { steps, rate: self.rate })]
     }
 
     /// A finger or the mouse, in steps from the corner of the whole picture.

@@ -59,9 +59,10 @@ impl Kind {
     /// The order it begins with. `None`: the order that the list has by itself.
     pub fn by(self) -> Option<By> {
         match self {
-            Kind::Track | Kind::Artist | Kind::Bpm | Kind::Playlist => Some(By::Title),
+            Kind::Track | Kind::Artist | Kind::Bpm => Some(By::Title),
             Kind::Key | Kind::Matching => Some(By::Bpm),
-            Kind::History => None,
+            // As on a CDJ: a playlist is in the order that its owner gave it.
+            Kind::Playlist | Kind::History => None,
             Kind::Added => Some(By::Added),
         }
     }
