@@ -33,7 +33,8 @@ first() { [ -r "$1" ] && tr -d '\0' <"$1" 2>/dev/null | head -n 1; }
 good() { echo "OK    $1"; }
 look() { echo "LOOK  $1"; looks=$((looks + 1)); }
 bad() { echo "STOP  $1"; stops=$((stops + 1)); }
-hint() { echo "        $1"; }
+# `echo` would turn the \n of a command into a new line.
+hint() { printf '        %s\n' "$1"; }
 
 check() {
   looks=0 stops=0 pi=
@@ -190,7 +191,7 @@ check_tools() {
 every_card() {
   [ -r "$root/proc/asound/cards" ] || return 0
   # " 2 [Device         ]: USB-Audio - USB Audio Device", and then a second line that we don't need.
-  sed -n 's/^ *\([0-9][0-9]*\) \[\([^] ]*\) *\]: \(.*\) - \(.*\)$/\1 \2 \4/p' "$root/proc/asound/cards" |
+  sed -n 's/^ *\([0-9][0-9]*\) \[\([^] ]*\) *\]: [^ ]* - \(.*\)$/\1 \2 \3/p' "$root/proc/asound/cards" |
     while read -r number id name; do
       card=$root/proc/asound/card$number
       for file in "$card"/pcm*p; do
