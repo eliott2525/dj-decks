@@ -1,0 +1,320 @@
+//! The window's view of the Mac library. Only the catalog worker owns this
+//! connection and the Undo history. Preparation opens its own connection.
+mod prepare;
+#[cfg(test)]
+mod tests;
+
+pub use prepare::prepare;
+
+use base64::prelude::{BASE64_STANDARD, Engine};
+use decks_analyse::DECODER;
+use decks_home::{Entry, Home, Problem};
+use decks_types::{AudioId, Field, Grid, Heads, Key, Stamp, What, settle};
+use decks_wave::{PER_SECOND, Wave};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub struct Catalog {
+    home: Home,
+    dir: PathBuf,
+    model: Option<PathBuf>,
+    // Refreshed on list. A waveform, play or correction needs just one song.
+    entries: HashMap<AudioId, Entry>,
+    undo: Vec<Undo>,
+}
+
+#[derive(Clone, Copy)]
+struct Undo {
+    id: AudioId,
+    stamp: Stamp,
+    before: What,
+    decoder: u32,
+    previous: Option<Stamp>,
+}
+
+fn message(problem: Problem) -> String {
+    problem.0
+}
+
+fn song_id(text: &str) -> Result<AudioId, String> {
+    AudioId::parse(text).ok_or_else(|| "Choose a song from the library.".into())
+}
+
+const UNKNOWN: &str = "This song isn't in the library. Refresh the list.";
+const CHANGED: &str = "This correction changed elsewhere. Refresh the list before editing again.";
+
+impl Catalog {
+    pub fn open(dir: &Path, model: Option<&Path>) -> Result<Self, String> {
+        Ok(Self {
+            home: Home::open(dir).map_err(message)?,
+            dir: dir.into(),
+            model: model.map(PathBuf::from),
+            entries: HashMap::new(),
+            undo: Vec::new(),
+        })
+    }
+
+    pub fn request(&mut self, op: &str, args: &Value) -> Result<Value, String> {
+        match op {
+            "list" => self.list(),
+            "undo" => self.undo(),
+            "wave" | "edit" => {
+                let id = song_id(args["id"].as_str().unwrap_or_default())?;
+                if self.entries.is_empty() {
+                    self.entries = self.home.entries().map_err(message)?.into_iter().map(|e| (e.song.id, e)).collect();
+                }
+                if !self.entries.contains_key(&id) {
+                    return Err(UNKNOWN.into());
+                }
+                if op == "wave" { self.wave(id) } else { self.change(id, edit(args)?, None) }
+            }
+            _ => Err("Unknown library request.".into()),
+        }
+    }
+
+    fn list(&mut self) -> Result<Value, String> {
+        let entries = self.home.entries().map_err(message)?;
+        let mut tracks = Vec::with_capacity(entries.len());
+        self.entries.clear();
+        for entry in entries {
+            // Don't read every audio file to show the list. Verify the actual
+            // sound against the id at the point of use.
+            let available = entry.files.iter().any(|file| file.is_file());
+            tracks.push(track(&entry, available));
+            self.entries.insert(entry.song.id, entry);
+        }
+        let playlists = self
+            .home
+            .playlists()
+            .map_err(message)?
+            .into_iter()
+            .map(|(name, ids)| {
+                let ids: Vec<_> =
+                    ids.iter().filter(|&id| self.entries.contains_key(id)).map(ToString::to_string).collect();
+                json!({"name": name, "ids": ids})
+            })
+            .collect::<Vec<_>>();
+        let folders: Vec<_> = prepare::folders(&self.dir, &self.home)?
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let model = self.model.as_deref().is_some_and(Path::is_file);
+        // Move the two large arrays directly into the response.
+        let mut list = json!({"folders": folders, "model": model, "canUndo": !self.undo.is_empty()});
+        list["tracks"] = Value::Array(tracks);
+        list["playlists"] = Value::Array(playlists);
+        Ok(list)
+    }
+
+    pub fn preview(&self, id: &str) -> Result<crate::audio::Source, String> {
+        self.verified(song_id(id)?)
+    }
+
+    fn verified(&self, id: AudioId) -> Result<crate::audio::Source, String> {
+        let loaded;
+        let entry = match self.entries.get(&id) {
+            Some(entry) => entry,
+            // Also allow playback before the first list request.
+            None if self.entries.is_empty() => {
+                loaded = self.home.entries().map_err(message)?.into_iter().find(|e| e.song.id == id).ok_or(UNKNOWN)?;
+                &loaded
+            }
+            None => return Err(UNKNOWN.into()),
+        };
+        entry
+            .files
+            .iter()
+            .filter_map(|path| crate::audio::Source::snapshot(path))
+            .find(|source| self.home.still(id, &source.path))
+            .ok_or_else(|| "The song is missing or its sound has changed. Reconnect its disk and rescan.".into())
+    }
+
+    fn wave(&self, id: AudioId) -> Result<Value, String> {
+        let Some(bytes) = self.home.wave(id).map_err(message)? else {
+            return Ok(Value::Null);
+        };
+        let wave = Wave::from_bytes(&bytes).map_err(|_| "The saved waveform is damaged.")?;
+        let data: Vec<u8> = wave.columns.iter().flat_map(|c| [c.peak, c.low, c.mid, c.high]).collect();
+        Ok(json!({"rate": PER_SECOND, "data": BASE64_STANDARD.encode(data)}))
+    }
+
+    fn undo(&mut self) -> Result<Value, String> {
+        let last = *self.undo.last().ok_or("There is no correction to undo.")?;
+        self.change(last.id, last.before, Some(last))
+    }
+
+    fn change(&mut self, id: AudioId, what: What, undo: Option<Undo>) -> Result<Value, String> {
+        self.verified(id)?;
+        let entry = self.entries.get_mut(&id).ok_or(UNKNOWN)?;
+        let field = what.field();
+        let grid = self.home.said(id, Field::Grid).map_err(message)?;
+        let key = self.home.said(id, Field::Key).map_err(message)?;
+        let heads = match field {
+            Field::Grid => grid.as_ref(),
+            Field::Key => key.as_ref(),
+        };
+        if heads.is_some_and(Heads::disagree) {
+            return Err("Two devices disagree. Resolve this field in decks-library before editing it.".into());
+        }
+        let previous = heads.map(Heads::first);
+        let before = previous.map_or(What::Found(field), |one| one.what);
+        if let Some(last) = undo {
+            if !heads.is_some_and(|h| h.all().len() == 1 && h.first().stamp == last.stamp) {
+                return Err(CHANGED.into());
+            }
+        } else {
+            // Another program can correct a song while it is on screen.
+            let shown = entry.shown;
+            let expected = match field {
+                Field::Grid if shown.grid_by_owner => What::Grid(shown.grid),
+                Field::Key if shown.key_by_owner => What::Key(shown.key),
+                _ => What::Found(field),
+            };
+            if before != expected {
+                return Err(CHANGED.into());
+            }
+        }
+
+        let old_decoder = previous.map_or(DECODER, |one| one.decoder);
+        // Changing just the tempo doesn't confirm the old decoder's timing.
+        let decoder = match (undo, before, what) {
+            (Some(last), _, _) => last.decoder,
+            (_, What::Grid(Some(old)), What::Grid(Some(new))) if old.first == new.first && old.bpm != new.bpm => {
+                old_decoder
+            }
+            _ => DECODER,
+        };
+        let saved = self.home.correct_as(id, what, decoder).map_err(message)?;
+        if let Some(last) = undo {
+            self.undo.pop();
+            // Undo writes a fresh correction. An earlier Undo for this same
+            // field must now recognize its replacement, even across other edits.
+            if let Some(prior) = last.previous
+                && let Some(step) = self.undo.iter_mut().rev().find(|step| step.stamp == prior)
+            {
+                step.stamp = saved.stamp;
+            }
+        } else {
+            self.undo.push(Undo {
+                id,
+                stamp: saved.stamp,
+                before,
+                decoder: old_decoder,
+                previous: previous.map(|one| one.stamp),
+            });
+        }
+
+        let changed = settle([&saved]);
+        entry.shown = entry.song.shown(
+            |which| {
+                if which == field {
+                    changed.get(&(id, field))
+                } else if which == Field::Grid {
+                    grid.as_ref()
+                } else {
+                    key.as_ref()
+                }
+            },
+            DECODER,
+        );
+        Ok(json!({"track": track(entry, true), "canUndo": !self.undo.is_empty()}))
+    }
+}
+
+fn edit(args: &Value) -> Result<What, String> {
+    let value = &args["value"];
+    match args["field"].as_str() {
+        Some("resetGrid") => Ok(What::Found(Field::Grid)),
+        Some("resetKey") => Ok(What::Found(Field::Key)),
+        Some("key") => {
+            let key = value.as_str().and_then(Key::parse).ok_or("Choose a valid key.")?;
+            Ok(What::Key(Some(key)))
+        }
+        Some("grid") => {
+            let first = value["first"].as_f64().ok_or("Give the time of a beat in seconds.")?;
+            let grid = Grid {
+                bpm: value["bpm"].as_f64().ok_or("Give the tempo in BPM.")?,
+                // SQLite stores both signs of zero as +0. The checksum needs the same bits.
+                first: if first == 0.0 { 0.0 } else { first },
+                bar: value["bar"].as_bool().ok_or("Say whether this beat starts a bar.")?,
+            };
+            if !grid.possible() {
+                return Err("Use a tempo from 1 to 1000 BPM and a beat within the song.".into());
+            }
+            Ok(What::Grid(Some(grid)))
+        }
+        _ => Err("Choose a correction to the beats or key.".into()),
+    }
+}
+
+fn track(entry: &Entry, available: bool) -> Value {
+    let (song, shown) = (&entry.song, entry.shown);
+    let grid = shown.grid.map(|grid| json!({"first": grid.first, "bpm": grid.bpm, "bar": grid.bar}));
+    let wheel = shown.key.map(|key| {
+        let (number, letter) = key.wheel();
+        format!("{number}{letter}")
+    });
+    let (review, issues) = issues(entry, available);
+    json!({
+        "id": song.id.to_string(), "title": song.title, "artist": song.artist,
+        "album": song.album, "seconds": song.seconds, "grid": grid,
+        "key": shown.key.map(|key| key.to_string()), "wheel": wheel,
+        "review": review, "issues": issues, "gridEdited": shown.grid_by_owner,
+        "keyEdited": shown.key_by_owner, "available": available
+    })
+}
+
+fn issues(entry: &Entry, available: bool) -> (Option<&'static str>, Vec<String>) {
+    let shown = entry.shown;
+    let mut review = None;
+    let mut issues = Vec::new();
+    // One short label in the list. Keep every detail for the editor.
+    let mut warn = |label, detail| {
+        review.get_or_insert(label);
+        issues.push(detail);
+    };
+    if !available {
+        warn("File missing", "The file is missing or its disk is disconnected.".into());
+    }
+    if shown.beats_doubt {
+        if shown.grid.is_some() {
+            warn("Check grid", "The beats may be wrong.".into());
+        } else {
+            warn("No beat grid", "No steady beat found.".into());
+        }
+    }
+    if let Some(grid) = shown.grid {
+        if !grid.bar {
+            warn("Find first beat", "The first beat of the bar is unknown.".into());
+        } else if shown.bar_doubt {
+            warn("Check first beat", "The first beat of the bar may be wrong.".into());
+        }
+    }
+    if shown.key_doubt {
+        warn("Check key", "The key may be wrong.".into());
+    }
+    if shown.grid_disagrees {
+        warn("Grid conflict", "Two devices disagree about the beats.".into());
+    }
+    if shown.key_disagrees {
+        warn("Key conflict", "Two devices disagree about the key.".into());
+    }
+    if shown.grid_other_decoder {
+        warn("Check timing", "These beats were corrected with a different decoder. Check their timing.".into());
+    }
+    let damage = entry.song.damage;
+    if damage.cut {
+        warn("Cut short", "The file stops too early.".into());
+    }
+    if damage.silent > 0.0 {
+        warn("Damaged audio", format!("{:.2} seconds of damaged audio are silent.", damage.silent));
+    }
+    for (name, reason) in &entry.missing {
+        match reason {
+            Some(reason) => warn("Analysis failed", format!("Missing {name}. {reason}")),
+            None => warn("Waiting", format!("Waiting for {name} analysis.")),
+        }
+    }
+    (review, issues)
+}

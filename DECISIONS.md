@@ -130,6 +130,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-24 | In a loop, a beat jump moves the loop along. It stays as it is | It surprised the owner, who expected the jump to stay inside the loop, and who wants what a CDJ does. The [manual of the CDJ-3000](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) says on pages 62 and 63: "If you do this during loop playback, the loop moves." |
 | 2026-12-24 | Exit, pressed again, does not go back into the loop | The owner tried ours and keeps it. A CDJ does go back |
 | 2026-12-24 | Steps 3 to 6, the beat finder and the library research go into `main` before the test of 30 minutes. Chapter 2 stays open until that test | The owner chose it. The full tests on GitHub pass for each one first |
+| 2026-12-24 | The [Mac app](mac/README.md) uses Line, with a way to focus on one track | The owner chose the list with the first beats lined up and asked to inspect one track more closely |
+| 2026-12-24 | Click a waveform to open its track. Drag it to adjust the first beat in the list | The owner wants to go straight from a waveform to its editor without a separate button |
 
 ## Still open
 
