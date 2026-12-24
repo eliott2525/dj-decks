@@ -384,7 +384,7 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
         59..=66 => {
             // Another track, if the deck is free.
             let rate = [8_000, 44_100, 48_000, 96_000][dice.next(4)];
-            let new = if deck == 1 && !secret { sound("b", 3.0, silence) } else { rated(rate, 3, seed) };
+            let new = rated(rate, 3, seed, deck == 0 || secret);
             let mut song = new.0;
             song.grid = grid(120.0, value);
             let wish = t.desk.wish(deck, Some(&song));
@@ -422,7 +422,9 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
             return started;
         }
     };
-    let result = t.ask(op, args.clone());
+    // A message can be on its way for a while.
+    let when = t.bench.now() - dice.next(100) as u64 * dice.next(2) as u64 * 1_000_000;
+    let result = t.desk.request(op, &args, when);
     log.push(format!("{op} {args}: {}", result.is_ok()));
     if result.is_ok() && what <= 21 {
         started[deck] = true;
@@ -462,7 +464,7 @@ fn random(careful: bool, seeds: u64) {
                         }
                     }
                 }
-                assert_eq!(logs[0], logs[1], "seed {seed}: the twins do different things");
+                assert_eq!(logs[0].last(), logs[1].last(), "seed {seed}, step {step}: the twins do different things");
                 if twins[0].listen() != old {
                     changing = 0.0115;
                 }
@@ -749,7 +751,7 @@ fn d5_the_preview_waits_for_a_deck_that_was_asked_first() {
     mix.page(request("mixOpen", json!({})));
     answers(1);
     let song = sound("a", 1.0, noise(1)).0;
-    let path = write(RATE as u32, 30, 1);
+    let path = write(RATE as u32, 30, 1, true);
     let source = crate::audio::Source::snapshot(&path).unwrap();
     mix.song(request("mixLoad", json!({"deck": 0})), Ok((source, song)));
     answers(2);
@@ -768,7 +770,7 @@ fn d5_the_preview_waits_for_a_deck_that_was_asked_first() {
     assert_eq!(passed, 0, "of 20 previews may start next to a deck");
 }
 
-fn write(rate: u32, seconds: u32, seed: u32) -> PathBuf {
+fn write(rate: u32, seconds: u32, seed: u32, loud: bool) -> PathBuf {
     static FILES: AtomicU64 = AtomicU64::new(0);
     let file = format!("decks-attack-{}-{}.wav", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
     let path = std::env::temp_dir().join(file);
@@ -781,14 +783,14 @@ fn write(rate: u32, seconds: u32, seed: u32) -> PathBuf {
     wav.extend(b"\x04\0\x10\0data");
     wav.extend((frames * 4).to_le_bytes());
     let mut next = noise(seed);
-    wav.extend((0..frames as usize * 2).map(&mut next).flat_map(i16::to_le_bytes));
+    wav.extend((0..frames as usize * 2).map(|i| if loud { next(i) } else { 0 }).flat_map(i16::to_le_bytes));
     fs::write(&path, wav).unwrap();
     path
 }
 
 /// Noise in a file of another rate.
-fn rated(rate: u32, seconds: u32, seed: u32) -> (Song, Decoding) {
-    let path = write(rate, seconds, seed);
+fn rated(rate: u32, seconds: u32, seed: u32, loud: bool) -> (Song, Decoding) {
+    let path = write(rate, seconds, seed, loud);
     let file = deck_decode::open(&path).unwrap();
     while file.track.len().is_none() {
         std::thread::yield_now();
@@ -804,7 +806,7 @@ fn rated(rate: u32, seconds: u32, seed: u32) -> (Song, Decoding) {
 fn e1_the_slowest_block() {
     let mut t = Trial::new(&[("fast", 8, 192_000)]);
     for deck in 0..2 {
-        t.load(deck, rated(96_000, 8, 1 + deck as u32), grid(120.0, 0.0));
+        t.load(deck, rated(96_000, 8, 1 + deck as u32, true), grid(120.0, 0.0));
         t.press(deck, "tempo", json!(0.16));
         t.press(deck, "play", Value::Null);
         t.turn("low", deck, 0.7);
@@ -836,6 +838,7 @@ fn e1_the_slowest_block() {
 
 /// Up to the last song on both decks, only the names count, and nothing comes from a song that was replaced.
 #[test]
+#[allow(clippy::type_complexity)]
 fn e2_wishes_corrections_and_presses_in_any_order() {
     for seed in 0..40 {
         let mut dice = Dice(77 + seed);
