@@ -655,8 +655,16 @@ fn a_killed_fill_goes_on() {
             let filled = mac.fill(&stick, &new, limit).unwrap();
             assert!(same_without_number(&filled.library, &wanted.library), "round {round}");
             let files = long_files(&stick);
+            // Which of its two names a new waveform gets, depends on what the killed program had begun.
+            let [files, wanted_files] = [&files, &wanted_files].map(|files| {
+                let one_name = |(name, bytes): (&PathBuf, &Option<Vec<u8>>)| {
+                    let wave = name.extension().is_some_and(|ending| ending == "WV2");
+                    (if wave { name.with_extension("WVF") } else { name.clone() }, bytes.clone())
+                };
+                files.iter().map(one_name).collect::<Vec<_>>()
+            });
             // On a full stick, the number of small libraries that were published depends on the moment.
-            assert!(files == wanted_files || limit.is_some(), "round {round}: {:?}", files.keys());
+            assert!(files == wanted_files || limit.is_some(), "round {round}: {files:?}");
             assert_good(&stick, &filled, &new);
         }
         println!("{middle} of {many} killed in the middle, {before} with the old library, {after} with the new one");

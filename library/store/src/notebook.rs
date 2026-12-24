@@ -18,8 +18,14 @@ pub struct Notebook {
     device: Device,
     /// The largest count that was saved. It can be larger than the largest one that was used.
     count: u64,
-    /// Holds the lock.
-    _lock: File,
+    lock: File,
+}
+
+/// Closing the file isn't enough: a program that this one starts at the same moment has it open too, for a moment.
+impl Drop for Notebook {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 fn problem(what: &str, err: impl std::fmt::Display) -> Problem {
@@ -45,9 +51,9 @@ impl Notebook {
             if version > VERSION {
                 return Err(problem("used", "a newer version of this program wrote it. Please update this one"));
             }
-            return Ok(Notebook { folder: folder.into(), device, count, _lock: lock });
+            return Ok(Notebook { folder: folder.into(), device, count, lock });
         }
-        let new = Notebook { folder: folder.into(), device: Device(by_chance()? as u32), count: 0, _lock: lock };
+        let new = Notebook { folder: folder.into(), device: Device(by_chance()? as u32), count: 0, lock };
         new.save()?;
         Ok(new)
     }

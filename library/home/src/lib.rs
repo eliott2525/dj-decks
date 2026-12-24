@@ -14,11 +14,11 @@ mod waves;
 
 pub use busy::Busy;
 
+use busy::Lock;
 use decks_types::{AudioId, Damage, Device, Heads, Library, Shown, Song};
 use rusqlite::Connection;
 use std::cell::RefCell;
 use std::fmt;
-use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Weak;
 
@@ -35,7 +35,7 @@ pub struct Home {
     decoder: u32,
     /// The day of which we know that it has a backup.
     backed_up: Option<u32>,
-    busy: RefCell<Weak<File>>,
+    busy: RefCell<Weak<Lock>>,
 }
 
 /// The text is for the owner, in plain English.

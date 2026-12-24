@@ -8,7 +8,17 @@ use std::sync::Arc;
 /// Holds the right to analyse or to write a stick. Dropping it gives it back. The system does that too when the program
 /// dies.
 #[derive(Debug)]
-pub struct Busy(#[allow(dead_code)] Arc<File>);
+pub struct Busy(Arc<Lock>);
+
+#[derive(Debug)]
+pub(crate) struct Lock(File);
+
+/// Closing the file isn't enough: a program that this one starts at the same moment has it open too, for a moment.
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 impl Home {
     /// Takes the right to analyse or to write a stick, or says at once that another program has it. The same [`Home`]
@@ -28,7 +38,7 @@ impl Home {
 pub(crate) fn take(folder: &Path) -> Result<Busy, Problem> {
     let file = lock_file(&folder.join("busy.lock"))?;
     match file.try_lock() {
-        Ok(()) => Ok(Busy(Arc::new(file))),
+        Ok(()) => Ok(Busy(Arc::new(Lock(file)))),
         Err(TryLockError::WouldBlock) => {
             Err(Problem("Another program is analysing or writing a stick now. Wait until it is finished.".into()))
         }

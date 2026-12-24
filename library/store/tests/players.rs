@@ -366,3 +366,19 @@ fn a_giant_file_of_corrections() {
         assert!(begin.elapsed() < Duration::from_secs(20), "{:?}", begin.elapsed());
     }
 }
+
+/// Another program that begins just when a player ends has its files open for a moment. That must not keep the lock.
+#[test]
+fn a_new_program_doesnt_keep_the_notebook() {
+    let own = Folder::new("notebook");
+    std::thread::scope(|scope| {
+        let others = scope.spawn(|| {
+            for _ in 0..200 {
+                assert!(std::process::Command::new("true").status().unwrap().success());
+            }
+        });
+        while !others.is_finished() {
+            drop(Notebook::open(&own).unwrap());
+        }
+    });
+}

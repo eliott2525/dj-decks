@@ -192,7 +192,8 @@ fn stop_reaches_a_song_that_waits_for_memory() {
     assert!(start.elapsed() < Duration::from_secs(2));
     let id = jobs[0].id;
     assert_eq!(all, [News::Begun(id), News::Unpacked(id, Damage::default()), News::Ended(id, false)]);
-    assert_eq!(waits.0.into_inner(), 1);
+    // The stop can come before the first song gets to it.
+    assert!(waits.0.into_inner() <= 1);
     remove(&files[0]);
 }
 
