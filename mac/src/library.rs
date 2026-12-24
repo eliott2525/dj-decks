@@ -4,7 +4,7 @@ mod prepare;
 #[cfg(test)]
 mod tests;
 
-pub use prepare::prepare;
+pub use prepare::{folders, prepare};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
 use decks_analyse::DECODER;

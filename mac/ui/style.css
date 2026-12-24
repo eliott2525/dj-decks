@@ -226,11 +226,16 @@ kbd:last-of-type { margin-right: 3px }
 dialog { border: 1px solid var(--edge); border-radius: 12px; background: var(--paper); color: inherit; width: 540px; padding: 0; box-shadow: 0 12px 40px #0003 }
 dialog::backdrop { background: #0003 }
 dialog h1 { margin-right: auto }
-#report { padding: var(--gutter); max-height: 65vh; overflow: auto; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text }
+dialog .body { padding: var(--gutter); max-height: 65vh; overflow: auto; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text }
 #drives { width: 100%; margin: 12px 0; -webkit-appearance: menulist; appearance: auto }
-#report ul { padding-left: 20px }
-#report li { margin: 5px 0 }
-#report h2 { margin: 10px 0 }
+dialog ul { padding-left: 20px }
+dialog li { margin: 5px 0 }
+dialog h2 { margin: 10px 0 }
+.choice { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: center; margin: 16px 0 6px }
+.choice > :last-child { justify-self: start; max-width: 100% }
+.choice select { min-width: 220px; -webkit-appearance: menulist; appearance: auto }
+#exportScope, #exportFolder { margin-left: 58px; min-height: 1.35em }
+#exportFolder.problem::before { display: none }
 @media (max-width: 1080px) {
   .columns { gap: 12px; grid-template-columns: 22% minmax(0, 1fr) 52px 36px 116px }
   #editor { --gutter: 20px }
