@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use symphonia::core::io::MediaSource;
 
@@ -8,23 +7,23 @@ const SOX_UNKNOWN: u32 = 0x7fff_f000;
 /// Maximum WAV chunks scanned before `data` when checking for crashed-recorder zero sizes.
 const MAX_CHUNKS: usize = 64;
 
-/// A `File` with up to two 4-byte WAV size fields patched to `u32::MAX` on read.
+/// A file with up to two 4-byte WAV size fields patched to `u32::MAX` on read.
 /// Used for WAV files left with size 0 by a crashed recorder, without copying the file.
-pub(crate) struct PatchedWav {
-    file: File,
+pub(crate) struct PatchedWav<S> {
+    file: S,
     len: u64,
     pos: u64,
     patches: [Option<u64>; 2],
 }
 
-impl PatchedWav {
+impl<S: MediaSource + 'static> PatchedWav<S> {
     /// Inspects a `RIFF....WAVE` file and wraps it if `RIFF` size is 0 or `data` size is 0 with audio after it.
     /// Always rewinds the file to byte 0.
-    pub(crate) fn wrap_if_zero_sized(mut file: File) -> Box<dyn MediaSource> {
+    pub(crate) fn wrap_if_zero_sized(mut file: S) -> Box<dyn MediaSource> {
         let patches = find_zero_size_patches(&mut file);
         let _ = file.seek(SeekFrom::Start(0));
         if patches.iter().any(Option::is_some) {
-            let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+            let len = file.byte_len().unwrap_or(0);
             Box::new(Self { file, len, pos: 0, patches })
         } else {
             Box::new(file)
@@ -32,7 +31,7 @@ impl PatchedWav {
     }
 }
 
-impl Read for PatchedWav {
+impl<S: MediaSource> Read for PatchedWav<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let start = self.pos;
         let n = self.file.read(buf)?;
@@ -53,7 +52,7 @@ impl Read for PatchedWav {
     }
 }
 
-impl Seek for PatchedWav {
+impl<S: MediaSource> Seek for PatchedWav<S> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         let next = self.file.seek(pos)?;
         self.pos = next;
@@ -61,7 +60,7 @@ impl Seek for PatchedWav {
     }
 }
 
-impl MediaSource for PatchedWav {
+impl<S: MediaSource> MediaSource for PatchedWav<S> {
     fn is_seekable(&self) -> bool {
         true
     }
@@ -71,11 +70,10 @@ impl MediaSource for PatchedWav {
     }
 }
 
-fn find_zero_size_patches(file: &mut File) -> [Option<u64>; 2] {
-    let Ok(meta) = file.metadata() else {
+fn find_zero_size_patches(file: &mut impl MediaSource) -> [Option<u64>; 2] {
+    let Some(file_len) = file.byte_len() else {
         return [None, None];
     };
-    let file_len = meta.len();
     if file_len < 20 {
         return [None, None];
     }

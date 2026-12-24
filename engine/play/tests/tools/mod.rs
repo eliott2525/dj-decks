@@ -3,6 +3,8 @@
 // Each test file uses only some of these.
 #![allow(dead_code)]
 
+pub mod stick;
+
 use deck_bench::tracks::place;
 use deck_core::Frame;
 use serde_json::Value;

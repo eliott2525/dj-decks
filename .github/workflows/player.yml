@@ -1,5 +1,5 @@
 name: Player
-# Everything about deck-play, and nothing else of the engine: 2 jobs instead of 8. To try work in progress:
+# Everything about deck-play and its loader, and nothing else of the engine: 2 jobs instead of 8. To try work in progress:
 #   git push origin HEAD:refs/heads/player-check/NAME
 # The commit is public from then on. Delete the branch afterwards.
 on:
@@ -40,12 +40,12 @@ jobs:
       - run: cargo fmt --check
       - name: Install sound tools
         run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev lame
-      - run: cargo clippy --locked -p deck-play --all-targets -- -D warnings
+      - run: cargo clippy --locked -p deck-load -p deck-play --all-targets -- -D warnings
       - run: cargo clippy --locked -p deck-play --features card --all-targets -- -D warnings
         if: ${{ !cancelled() }}
       - name: Test the player
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p deck-play --no-fail-fast
+        run: cargo test --locked -p deck-load -p deck-play --no-fail-fast
       - name: From a folder of music to the sound of the player
         if: ${{ !cancelled() }}
         working-directory: library

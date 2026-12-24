@@ -11,7 +11,8 @@
 # --busy N        threads that keep the processor busy meanwhile (default 0)
 # --out FOLDER    where the reports go, a new or an empty one (default: engine/target/before-after/DATE)
 #
-# It builds the old engine in engine/target/before-after/, puts today's deck-play next to it, and changes nothing else.
+# It builds the old engine in engine/target/before-after/, puts today's deck-play next to it, with the loader and
+# the decoder that it needs, and changes nothing else. So the time to open a track is that of today in both.
 # Every round waits until the processor is as cool as before the first one. Only one of these can run at a time.
 old=61c5302 track=made-up rounds=2 minutes=0 card= busy=0 out=
 here=$(cd "$(dirname "$0")/.." && pwd) || exit 2
@@ -72,7 +73,10 @@ rm -rf "$work/library" || exit 2
 if [ -d "$here/../library" ]; then
   mkdir "$work/library" && (cd "$here/../library" && tar -cf - --exclude=./target .) | tar -xf - -C "$work/library" || exit 2
 fi
-rm -rf "$work/engine/play" && cp -R "$here/play" "$work/engine/play" && cp "$here/Cargo.lock" "$work/engine/Cargo.lock" || exit 2
+for part in play load decode; do
+  rm -rf "$work/engine/$part" && cp -R "$here/$part" "$work/engine/$part" || exit 2
+done
+cp "$here/Cargo.lock" "$work/engine/Cargo.lock" || exit 2
 grep -q '"play"' "$work/engine/Cargo.toml" || sed -i.bak 's/^members = \[/members = ["play", /' "$work/engine/Cargo.toml"
 export DECK_VERSION_AS="$old"
 before=$work/deck-play-old

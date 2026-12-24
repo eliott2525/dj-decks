@@ -26,6 +26,8 @@ pub const LONGEST: f64 = 86_400.0;
 
 /// Each section keeps 40 kB of times.
 const MOST_SECTIONS: usize = 200;
+/// With `nowhere`, all of them are in memory at once.
+const MOST_SONGS: usize = 20;
 /// A shorter script would only load tracks.
 const SHORTEST: Nanos = 10_000_000;
 /// A hand that 'end' interrupts lets go this long before.
@@ -33,7 +35,8 @@ const HANDS_OFF: Nanos = 20_000_000;
 
 #[derive(Debug, Clone)]
 pub enum Action {
-    Load,
+    /// The same track again, or another one: its place in [`Script::songs`].
+    Load(Option<usize>),
     Press(Press),
     /// A hand on top of the wheel.
     Scratch(Turns),
@@ -76,12 +79,20 @@ pub struct Script {
     changes: Vec<(Nanos, usize)>,
     /// Never 0.
     pub length: Nanos,
+    /// The other songs that it loads, as somebody would name them after the options.
+    pub songs: Vec<String>,
 }
 
 impl Script {
     /// No action, one section, and no end: for the keyboard.
     pub fn without_end(name: &str) -> Script {
-        Script { steps: Vec::new(), names: vec![name.into()], changes: vec![(0, 0)], length: Nanos::MAX }
+        Script {
+            steps: Vec::new(),
+            names: vec![name.into()],
+            changes: vec![(0, 0)],
+            length: Nanos::MAX,
+            songs: Vec::new(),
+        }
     }
 
     /// The section at this time since the start, also after the script has started again.
@@ -91,9 +102,9 @@ impl Script {
         self.changes[next.saturating_sub(1)].1
     }
 
-    /// Whether the script itself puts the track on the deck at its start.
+    /// Whether the script itself puts its first track on the deck at its start.
     pub fn loads_at_start(&self) -> bool {
-        self.steps.iter().take_while(|step| step.at == 0).any(|step| matches!(step.action, Action::Load))
+        self.steps.iter().take_while(|step| step.at == 0).any(|step| matches!(step.action, Action::Load(None)))
     }
 
     /// Reads a script. The error says in which line the mistake is, and what to write instead.
@@ -101,7 +112,7 @@ impl Script {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut lines = Vec::new();
         for (index, line) in text.lines().enumerate() {
-            let line = line.split('#').next().unwrap_or_default().trim();
+            let line = without_comment(line).trim();
             if !line.is_empty() {
                 let (at, what) = read_line(line).map_err(|err| format!("line {}: {err}", index + 1))?;
                 lines.push((at, index + 1, what));
@@ -112,15 +123,33 @@ impl Script {
     }
 }
 
+/// A comment starts at the beginning of a line or after a space. The name of a song can have the sign inside, as in
+/// "day #1.wav", so after `load` a comment also needs a space after the sign.
+fn without_comment(line: &str) -> &str {
+    let mut words = line.split_whitespace();
+    let is_load = words.next().is_some_and(|time| !time.starts_with('#')) && words.next() == Some("load");
+    let mut before = ' ';
+    for (at, sign) in line.char_indices() {
+        let alone = || line[at + 1..].chars().next().is_none_or(char::is_whitespace);
+        if sign == '#' && before.is_whitespace() && (!is_load || alone()) {
+            return &line[..at];
+        }
+        before = sign;
+    }
+    line
+}
+
 enum Line {
     Section(String),
     Action(Action),
+    /// Loads another song.
+    Load(String),
     End,
 }
 
 /// `lines` are in the order of time, each with the number of its line.
 fn put_together(lines: Vec<(Nanos, usize, Line)>) -> Result<Script, String> {
-    let mut script = Script { steps: Vec::new(), names: Vec::new(), changes: Vec::new(), length: 0 };
+    let mut script = Script { steps: Vec::new(), names: Vec::new(), changes: Vec::new(), length: 0, songs: Vec::new() };
     let mut end: Option<Nanos> = None;
     let mut last = 0;
     // Until when the top and the edge of the wheel are in use, and by which line.
@@ -148,6 +177,16 @@ fn put_together(lines: Vec<(Nanos, usize, Line)>) -> Result<Script, String> {
                     return Err(format!("line {number}: a script can have at most {MOST_SECTIONS} sections"));
                 }
                 script.changes.push((at, place));
+            }
+            Line::Load(song) => {
+                let place = script.songs.iter().position(|known| *known == song).unwrap_or_else(|| {
+                    script.songs.push(song);
+                    script.songs.len() - 1
+                });
+                if script.songs.len() > MOST_SONGS {
+                    return Err(format!("line {number}: a script can load at most {MOST_SONGS} other songs"));
+                }
+                script.steps.push(Step { at, action: Action::Load(Some(place)) });
             }
             Line::Action(action) => {
                 if let Action::Scratch(turns) | Action::Edge(turns) = &action {
@@ -199,6 +238,11 @@ fn read_line(line: &str) -> Result<(Nanos, Line), String> {
         format!("it must start with a time in seconds, from 0 to {LONGEST}, and not with '{}'", short(time))
     })?;
     let action = words.next().ok_or("there is a time, but no action after it. For example: '2.5 play'")?;
+    // The name of a song stays as it is, also with two spaces in it.
+    let song = line[time.len()..].trim_start()[action.len()..].trim();
+    if action == "load" && !song.is_empty() {
+        return Ok((nanos(at), Line::Load(song.into())));
+    }
     let rest: Vec<&str> = words.collect();
     Ok((nanos(at), read_action(action, &rest)?))
 }
@@ -233,8 +277,7 @@ fn read_action(action: &str, rest: &[&str]) -> Result<Line, String> {
         }
         "end" if rest.is_empty() => Ok(Line::End),
         "end" => Err("'end' stands alone: its time is the length of the script".into()),
-        "load" if rest.is_empty() => Ok(Line::Action(Action::Load)),
-        "load" => Err("'load' stands alone: it loads the same track again".into()),
+        "load" => Ok(Line::Action(Action::Load(None))),
         "play" => bare(Press::Play),
         "cue-down" => bare(Press::CueDown),
         "cue-up" => bare(Press::CueUp),

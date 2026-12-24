@@ -4,7 +4,6 @@
 //! for packets in there, and a picture can look like one. A FLAC has no tags at its end by its own rules, but old
 //! programs put some there, and then the reader left out the last packet.
 
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use symphonia::core::io::MediaSource;
 
@@ -14,8 +13,8 @@ fn has_an_end(head: &[u8]) -> bool {
 }
 
 /// The place after the last byte that can be sound, and leaves the file at its start.
-pub(crate) fn sound_end(file: &mut File) -> io::Result<u64> {
-    let length = file.metadata()?.len();
+pub(crate) fn sound_end(file: &mut impl MediaSource) -> io::Result<u64> {
+    let length = file.byte_len().ok_or(io::ErrorKind::Unsupported)?;
     let head = read_at(file, 0, length)?;
     let end = if has_an_end(&head) { length } else { before_tags(file, length, head.starts_with(b"fLaC"))? };
     file.seek(SeekFrom::Start(0))?;
@@ -30,7 +29,7 @@ fn is_text(tag: &[u8; 128]) -> bool {
 
 /// Where the tags at the end begin: ID3v1, ID3v2, APE and Lyrics3, in any order. A FLAC has no tags there by its own
 /// rules, so the three letters TAG can as well be sound. Then the rest has to look like a tag too.
-fn before_tags(file: &mut File, length: u64, is_flac: bool) -> io::Result<u64> {
+fn before_tags(file: &mut impl MediaSource, length: u64, is_flac: bool) -> io::Result<u64> {
     let mut end = length;
     loop {
         let mut last = [0; 128];
@@ -68,7 +67,7 @@ fn before_tags(file: &mut File, length: u64, is_flac: bool) -> io::Result<u64> {
 }
 
 /// The 12 bytes from this place on. What lies after `end` is 0.
-fn read_at(file: &mut File, place: u64, end: u64) -> io::Result<[u8; 12]> {
+fn read_at(file: &mut impl MediaSource, place: u64, end: u64) -> io::Result<[u8; 12]> {
     let mut bytes = [0; 12];
     let there = (end - place).min(12) as usize;
     file.seek(SeekFrom::Start(place))?;
@@ -77,20 +76,20 @@ fn read_at(file: &mut File, place: u64, end: u64) -> io::Result<[u8; 12]> {
 }
 
 /// The first bytes of a file, as if it ended there.
-pub(crate) struct Until {
-    file: File,
+pub(crate) struct Until<S> {
+    file: S,
     end: u64,
     place: u64,
 }
 
-impl Until {
+impl<S: MediaSource> Until<S> {
     /// The file must be at its start.
-    pub(crate) fn new(file: File, end: u64) -> Until {
+    pub(crate) fn new(file: S, end: u64) -> Until<S> {
         Until { file, end, place: 0 }
     }
 }
 
-impl Read for Until {
+impl<S: MediaSource> Read for Until<S> {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
         let left = self.end.saturating_sub(self.place).min(to.len() as u64) as usize;
         let got = self.file.read(&mut to[..left])?;
@@ -99,7 +98,7 @@ impl Read for Until {
     }
 }
 
-impl Seek for Until {
+impl<S: MediaSource> Seek for Until<S> {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         let to = match to {
             SeekFrom::End(back) => SeekFrom::Start(self.end.saturating_add_signed(back)),
@@ -110,7 +109,7 @@ impl Seek for Until {
     }
 }
 
-impl MediaSource for Until {
+impl<S: MediaSource> MediaSource for Until<S> {
     fn is_seekable(&self) -> bool {
         true
     }

@@ -341,3 +341,26 @@ mod no_terminal {
 
 #[cfg(not(unix))]
 pub use no_terminal::*;
+
+/// Asks the system to forget what it has in memory of a file, so that the next reading comes from the disk. It only forgets
+/// what is safe on the disk already, and [`read_from_disk`] says whether it did.
+#[cfg(target_os = "linux")]
+pub fn forget_file(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(path)?;
+    match unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) } {
+        0 => Ok(()),
+        code => Err(std::io::Error::from_raw_os_error(code)),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn forget_file(_: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "only Linux can do that"))
+}
+
+/// How many bytes this program has got from disks, and not from memory. `None` when the system doesn't say.
+pub fn read_from_disk() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/io").ok()?;
+    text.lines().find_map(|line| line.strip_prefix("read_bytes: "))?.trim().parse().ok()
+}

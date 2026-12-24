@@ -1,7 +1,7 @@
 //! A pretend card with a pretend clock. The deck never sees the real time, so the sound is the same each time, and only
 //! the measuring depends on the computer.
 
-use crate::feeder::Feeder;
+use crate::feeder::{Feeder, Placed};
 use crate::hash::Hash;
 use crate::os;
 use crate::script::Script;
@@ -20,10 +20,15 @@ const WAS_LATE: u32 = 1 << 31;
 /// The start of the pretend clock. Any moment will do, except those close to 0.
 const START: Nanos = 1_000_000_000;
 
+/// The other songs of the script. `None` for one that can't be played.
+pub type Ready = Arc<[Option<Loaded>]>;
+/// Beats that the deck only gets while it plays, and how long after the start.
+pub type Coming = Option<(Nanos, Arc<Beats>)>;
+
 pub struct Plan {
     pub loaded: Loaded,
-    /// Beats that the deck only gets while it plays, and how long after the start.
-    pub coming: Option<(Nanos, Arc<Beats>)>,
+    pub ready: Ready,
+    pub coming: Coming,
     pub script: Arc<Script>,
     pub rate: u32,
     pub block: u32,
@@ -60,6 +65,8 @@ pub struct Played {
     pub priority_got: u32,
     /// Why the sound isn't in its file.
     pub not_saved: Option<String>,
+    /// When each song was on the deck. The same in each run.
+    pub placed: Vec<Placed>,
 }
 
 /// How many blocks one run has, or why that is too much.
@@ -104,14 +111,16 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         deck_bytes: 0,
         priority_got,
         not_saved: None,
+        placed: Vec::new(),
     };
 
     for run in 0..plan.runs {
         let (mut remote, player, bytes) = deck(plan.rate);
         let mut sound = Sound::new(player);
-        let mut feeder = Feeder::new(Arc::clone(&plan.script), plan.loaded.clone(), START);
+        let mut feeder =
+            Feeder::new(Arc::clone(&plan.script), plan.loaded.clone(), START).with(Arc::clone(&plan.ready));
         if let Some((after, beats)) = &plan.coming {
-            feeder.beats_at(START.saturating_add(*after), Arc::clone(beats));
+            feeder.beats_at(START.saturating_add(*after), &plan.loaded.track, Arc::clone(beats));
         }
         let mut out = vec![SILENCE; plan.block as usize];
         let mut hash = Hash::default();
@@ -150,6 +159,7 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         if let Some(Err(err)) = save.take().map(Writer::finish) {
             played.not_saved = Some(not_saved(&err));
         }
+        played.placed = feeder.placed();
         let report = remote.report(START + at(count));
         played.late_presses = played.late_presses.max(report.late_presses);
         played.late_hands = played.late_hands.max(report.late_hands);

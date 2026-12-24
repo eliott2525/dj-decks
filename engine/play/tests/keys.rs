@@ -24,6 +24,7 @@ fn keys_checks_its_options_too() {
 /// `script` is on every Ubuntu machine. It gives a program a terminal, and types what comes on its own input.
 #[cfg(target_os = "linux")]
 mod terminal {
+    use super::tools::stick::{SONG, Stick};
     use super::*;
     use deck_bench::tracks::{kicks, places};
     use serde_json::Value;
@@ -125,6 +126,40 @@ mod terminal {
         assert!(report["search"]["came_at"].as_f64().unwrap() >= 1.5);
         let (before, after) = screen.split_once("Beats: 125.00 BPM").unwrap();
         assert!(!before.contains("LOOP") && !after.contains("looking for"), "{screen}");
+    }
+
+    #[test]
+    fn the_next_song_of_a_stick_replaces_one_that_plays_only_after_a_second_press() {
+        let stick = Stick::new(&[("Night", 20), ("Day", 20)]);
+        let doing = [
+            Do::See("Song:  Night"),
+            Do::Type(0.3, " "),
+            Do::See("playing"),
+            Do::Type(0.3, "."),
+            Do::See("Press the same key again to replace it"),
+            // The computer repeats a key that is held. This is too soon for a second press.
+            Do::Type(0.01, "."),
+            Do::Type(0.5, "."),
+            Do::See("Loads: Day"),
+            Do::See("Song:  Day"),
+            Do::See("paused  0:00.0"),
+            Do::Type(0.2, " "),
+            Do::See("playing 0:00."),
+            Do::Type(0.3, "\x1b"),
+        ];
+        let options = format!("--stick '{}'", stick.folder.path("stick"));
+        let saved = stick.folder.path("keys.wav");
+        let (report, screen) = sit(&stick.folder, "night", &saved, &options, &doing);
+        assert_eq!(report["loads"].as_array().unwrap().len(), 2, "{screen}");
+        let (_, sound) = read_wav(&std::fs::read(&saved).unwrap());
+        let songs: Vec<u64> = pieces(&sound)
+            .iter()
+            .filter(|piece| piece.frames > u64::from(RATE) / 20)
+            .map(|piece| piece.place / SONG)
+            .collect();
+        assert_eq!(songs, [0, 1], "{screen}");
+        // Night has played on until Day was there, also while the question was on the screen.
+        assert!(pieces(&sound)[0].frames > u64::from(RATE) / 2, "{screen}");
     }
 
     #[test]
