@@ -17,7 +17,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A computer with songs. Each number is one song, and always the same one.
 struct Mac {
@@ -486,6 +486,32 @@ fn an_unreadable_library_stops_the_fill() {
     }
 }
 
+/// When the stick is full, a damaged waveform that can't be drawn again goes away. Then the stick is only full, and nobody
+/// thinks that it is bad. One of an older drawing stays.
+#[test]
+fn a_full_stick_keeps_no_damaged_waveform() {
+    let (mut mac, stick) = (Mac::new(3_000), Folder::new("full"));
+    let songs = [1, 2, 3];
+    mac.fill(&stick, &songs, None).unwrap();
+    let place = |number| {
+        let id = song(number).id.to_string();
+        stick.join(format!("DECKS/WAVES/{}/{id}.WVF", id[..2].to_uppercase()))
+    };
+    let bytes = fs::read(place(2)).unwrap();
+    fs::write(place(2), &bytes[..bytes.len() / 2]).unwrap();
+    // One waveform is missing for a while, so not every step has all of them.
+    (mac.drawing, mac.quick) = (2, true);
+    let filled = mac.fill(&stick, &songs, Some(1_000)).unwrap();
+    assert!(filled.missing > 0 && filled.failed.is_empty() && filled.library.songs.len() == 3);
+    let checked = look(&stick);
+    assert!(checked.is_good(), "{:?}", checked.waves);
+    assert_eq!(checked.without_wave, [song(2).id]);
+    assert!(place(1).exists() && !place(2).exists());
+    // With room again, everything comes.
+    let filled = mac.fill(&stick, &songs, None).unwrap();
+    assert_good(&stick, &filled, &songs);
+}
+
 /// Two songs with the same name, the same first signs of the id, and once the same song twice.
 #[test]
 fn songs_that_look_the_same() {
@@ -628,7 +654,9 @@ fn a_killed_fill_goes_on() {
         mac.quick = true;
         let (mut middle, mut before, mut after) = (0, 0, 0);
         let many = rounds(25, 250);
-        for round in 0..many {
+        // How long it takes on this computer when nobody kills it. The first round finds it out.
+        let mut whole_time = None;
+        for round in 0..=many {
             put_back();
             let mut child = Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", "child", "--nocapture"]).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -640,9 +668,13 @@ fn a_killed_fill_goes_on() {
             while !text.contains("@go") {
                 assert!(said.read_line(&mut text).unwrap() > 0, "the child never began: {text}");
             }
-            std::thread::sleep(Duration::from_micros(rng.below(40_000) as u64));
-            child.kill().unwrap();
+            let begun = Instant::now();
+            if let Some(time) = whole_time {
+                std::thread::sleep(Duration::from_micros(rng.below(time) as u64));
+                child.kill().unwrap();
+            }
             child.wait().unwrap();
+            whole_time.get_or_insert(begun.elapsed().as_micros() as usize);
             said.read_to_string(&mut text).unwrap();
             assert_all_files_are_there(&stick);
             let now = read(&stick).unwrap_or_else(|problem| panic!("round {round}: {problem:?}")).library;
@@ -651,7 +683,7 @@ fn a_killed_fill_goes_on() {
                 12 => after += 1,
                 _ => {}
             }
-            middle += usize::from(!text.contains("@ok"));
+            middle += u64::from(!text.contains("@ok"));
             let filled = mac.fill(&stick, &new, limit).unwrap();
             assert!(same_without_number(&filled.library, &wanted.library), "round {round}");
             let files = long_files(&stick);
@@ -668,6 +700,6 @@ fn a_killed_fill_goes_on() {
             assert_good(&stick, &filled, &new);
         }
         println!("{middle} of {many} killed in the middle, {before} with the old library, {after} with the new one");
-        assert!(middle as u64 > many / 4, "{middle}");
+        assert!(middle > many / 4, "{middle}");
     }
 }

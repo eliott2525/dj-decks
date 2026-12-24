@@ -345,8 +345,7 @@ impl Work<'_, '_> {
             if let Some(free) = free.filter(|free| *free < needed) {
                 let rest: u64 = jobs[number..].iter().map(|job| self.needs(job)).sum();
                 self.filled.missing = rest + self.reserve() - free;
-                self.no_room(&jobs[number..]);
-                return Ok(());
+                return self.no_room(&jobs[number..]);
             }
             if let Some((place, size)) = &job.music {
                 let step = |bytes| Step::Copying {
@@ -390,13 +389,30 @@ impl Work<'_, '_> {
         Ok(())
     }
 
-    /// Nothing more is copied. A song that only misses its new waveform stays.
-    fn no_room(&mut self, rest: &[Job]) {
+    /// Nothing more is copied. A song that only misses its new waveform stays, with the old one when that is whole. A
+    /// damaged one goes: nobody can draw it, and the stick would look as if it was bad, when it is only full.
+    fn no_room(&mut self, rest: &[Job]) -> Result<(), Problem> {
         let missing = (self.filled.missing as f64 / 1e6).ceil();
         let why =
             format!("There is no room for it. {missing} MB more must be free on the stick for everything to fit.");
-        let rest = rest.iter().filter(|job| job.music.is_some());
-        self.filled.failed.extend(rest.map(|job| (self.load.library.songs[job.song].id, why.clone())));
+        for job in rest {
+            let id = self.load.library.songs[job.song].id;
+            if job.music.is_some() {
+                self.filled.failed.push((id, why.clone()));
+                continue;
+            }
+            for place in names::waves(id) {
+                let path = self.stick.top().join(FOLDER).join(&place);
+                let whole = |bytes: Vec<u8>| decks_wave::Wave::from_bytes(&bytes).is_ok();
+                if self.here.contains_key(&names::key(&place)) && std::fs::read(path).is_ok_and(|bytes| !whole(bytes)) {
+                    self.stick.remove(&place)?;
+                    self.changed.extend(folder_of(&place));
+                    self.here.remove(&names::key(&place));
+                    self.filled.removed += 1;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Copies one song, or finds out that all of it is there already.
