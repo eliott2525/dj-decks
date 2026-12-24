@@ -28,7 +28,9 @@ words() {
     within 60 osascript 2>&1 <<'APPLE'
 set seen to ""
 tell application "System Events" to tell process "Decks"
-    repeat with e in (entire contents of window 1)
+    -- First into a variable. A loop over the property itself runs over nothing, without an error.
+    set everything to entire contents of window 1
+    repeat with e in everything
         try
             if role of e is "AXStaticText" then set seen to seen & " | " & ((value of e) as text)
         end try
@@ -57,7 +59,8 @@ on run {verb, kind, wanted}
     set seen to ""
     tell application "System Events" to tell process "Decks"
         set frontmost to true
-        repeat with e in (entire contents of window 1)
+        set everything to entire contents of window 1
+        repeat with e in everything
             try
                 if role of e is kind then
                     set called to ""
@@ -80,7 +83,7 @@ on run {verb, kind, wanted}
             end try
         end repeat
     end tell
-    return "nothing like that among" & seen
+    return "nothing like that among " & (count of everything) & seen
 end run
 APPLE
 }
@@ -146,6 +149,11 @@ open "$app" || stop "macOS doesn't open the app"
 sleep 6
 alive || stop "the app isn't running after 6 seconds"
 shot start
+# WebKit tells what is on its page once somebody asks for it like this.
+within 20 osascript -e 'tell application "System Events" to tell process "Decks"' \
+    -e 'set value of attribute "AXEnhancedUserInterface" to true' -e 'end tell' || echo "NOT DONE: AXEnhancedUserInterface"
+echo "It has $(within 60 osascript -e 'tell application "System Events" to tell process "Decks"' \
+    -e 'set everything to entire contents of window 1' -e 'return count of everything' -e 'end tell' 2>&1) elements"
 reads "Add your music" 30
 
 echo "== A small folder"
