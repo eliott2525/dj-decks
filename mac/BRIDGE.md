@@ -165,11 +165,16 @@ sounds.
   how many milliseconds ago the hand moved. bend holds until a bend of 0.
 - `"mixTurn", {control,deck,value}`: gain, low, mid, high from -1 to 1, and
   fader, cue, blend, phones, main from 0 to 1.
-- `"mixOutputs"` lists the outputs, `"mixOutput", {id}` chooses one ("" follows
-  the system), and `"mixListen", {to}` chooses "room", "phones", "split" or
-  "separate". The program goes back to "room" by itself when the output changes
-  or loses channels. A device that changes what it plays on without becoming
-  another device can only be noticed afterwards.
+- `"mixOutputs"` lists the outputs, and `"mixOutput", {id}` opens one. "" is the
+  one that the system uses at that moment. Every output starts with "room".
+- `"mixListen", {to,alone}` chooses "room", "phones", "split" or "separate".
+  "phones" and "split" take the place of the room on a shared output, so they
+  need `alone: true` once: the owner has said that only their headphones play
+  it. output.alone says whether that still counts, and output.never why this
+  output can't have them, or null.
+- When output is null and trouble isn't, an output was lost or didn't open.
+  Both decks are paused, and only `"mixOutput"` opens one again.
+  [What counts as lost](README.md#when-an-output-changes).
 
 [One thread](src/mix.rs) owns [the desk](src/mix/desk.rs). Files open on threads
 of their own. The card's callback runs [the rig](src/mix/rig.rs): the decks and

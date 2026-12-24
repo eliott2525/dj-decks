@@ -33,10 +33,11 @@ const columns = (() => {
 const pair = n => [n, n]
 const desk = window.desk = {
   open: false, decks: [null, null], trouble: null, follows: true, listen: 'room', note: {number: 0, text: ''},
-  output: {id:'ears', name:'Headphones', channels:2, default:true, rate:48000, block:256},
+  output: {id:'ears', name:'Headphones', channels:2, default:true, rate:48000, block:256, alone:false, never:null},
   controls: {gain:pair(0), low:pair(0), mid:pair(0), high:pair(0), fader:[1,0], cue:pair(0), blend:0, phones:.8, main:1},
   meters: {channels:pair(0), room:0, phones:0, roomHeld:1, phonesHeld:1}, late:0, slowest:0, blocks:0
 }
+window.plugged = [{id:'ears',name:'Headphones',channels:2,default:true},{id:'card',name:'Sound card',channels:4,default:false}]
 window.asks = []
 window.states = 0
 window.loads = []
@@ -66,15 +67,27 @@ const mixes = (op, args) => {
   if (op === 'mixClose' && window.closing === 'dead') throw Error('The decks stopped. Reopen Decks to continue.')
   if (op === 'mixClose' && window.closing) return new Promise(done => { window.endClose = done })
   if (op === 'mixRest' || op === 'mixClose') return null
-  if (op === 'mixOutputs') return [{id:'ears',name:'Headphones',channels:2,default:true},{id:'card',name:'Sound card',channels:4,default:false}]
+  if (op === 'mixOutputs') return window.plugged
   if (op === 'mixOutput') {
-    if (args.id === 'card') desk.output = {...desk.output, id:'card', name:'Sound card', channels:4}
-    else desk.output = {...desk.output, id:'ears', name:'Headphones', channels:2}
+    const found = window.plugged.find(o => args.id ? o.id === args.id : o.default)
+    if (!found) throw Error('This sound output isn’t connected any more.')
+    const never = found.channels > 3 ? `On ${found.name}, outputs 1 and 2 are for the room.`
+      : found.id === 'speakers' ? 'Speakers is a loudspeaker. Connect headphones to hear Cue.' : null
+    desk.output = {...found, rate:48000, block:256, alone:false, never}
+    desk.trouble = null
     desk.follows = !args.id
     desk.listen = 'room'
     return mixes('mixState')
   }
-  if (op === 'mixListen') { desk.listen = args.to; return null }
+  if (op === 'mixListen') {
+    if (['phones', 'split'].includes(args.to)) {
+      if (desk.output.never) throw Error(desk.output.never)
+      if (!desk.output.alone && args.alone !== true) throw Error('First say that only your headphones play this output.')
+      desk.output.alone = true
+    }
+    desk.listen = args.to
+    return null
+  }
   if (op === 'mixTurn') {
     const {control, deck, value} = args
     if (Array.isArray(desk.controls[control])) desk.controls[control][deck] = value
@@ -1019,7 +1032,19 @@ def mixing(browser, theme):
     shots('limiter')
     page.evaluate('Object.assign(desk.meters, {channels: [.8, .55], roomHeld: 1})')
     expect(named('Main volume')).to_contain_text('Main')
-    page.get_by_role('button', name='Headphones mix', exact=True).click()
+    # One question before the headphones mix takes the place of the room, and none after that.
+    phones, sure = page.get_by_role('button', name='Headphones mix', exact=True), loc('#sure')
+    phones.click()
+    expect(sure).to_contain_text('everyone hears your next track')
+    expect(hearing).to_be_hidden()
+    assert page.evaluate('desk.listen') == 'room'
+    shots('only-headphones')
+    page.get_by_role('button', name='Cancel', exact=True).click()
+    expect(sure).to_be_hidden()
+    expect(phones).to_have_attribute('aria-pressed', 'false')
+    phones.click()
+    page.get_by_role('button', name='Only my headphones', exact=True).click()
+    expect(sure).to_be_hidden()
     expect(hearing).to_have_text('Everyone on this output hears the headphones mix. Choose Room before you unplug anything.')
     shots('headphones-warning')
     page.get_by_role('button', name='Split', exact=True).click()
@@ -1031,33 +1056,56 @@ def mixing(browser, theme):
     expect(apart).to_have_attribute('title', 'Needs an output with 4 channels. This one has 2.')
     loc('#output').select_option('card')
     expect(apart).to_be_enabled()
+    expect(phones).to_be_disabled()
+    expect(phones).to_have_attribute('title', 'On Sound card, outputs 1 and 2 are for the room.')
     expect(hearing).to_contain_text('while you hear the room')
     apart.click()
     expect(hearing).to_have_text('Room on 1–2, headphones on 3–4.')
     shots('separate')
     page.evaluate("""() => {
-        Object.assign(desk, {output: {...desk.output, id: 'ears', name: 'Headphones', channels: 2}, listen: 'room',
-            note: {number: 1, text: 'Sound moved from Sound card to Headphones. You hear the room again, without Cue.'}})
+        Object.assign(desk, {output: {...desk.output, id: 'ears', name: 'Headphones', channels: 2, never: null}, listen: 'room',
+            note: {number: 1, text: 'This computer slept. You hear the room again, without Cue.'}})
     }""")
     expect(loc('#note')).to_contain_text('You hear the room again')
     loc('#note button').click()
     page.wait_for_timeout(100)
     expect(loc('#note')).to_be_hidden()
     page.evaluate("""() => {
-        Object.assign(desk, {output: null, trouble: 'No sound output is connected.', note: {number: 2,
-            text: 'The sound output is gone, so both decks are paused. No sound output is connected.'}})
+        window.plugged = []
+        Object.assign(desk, {output: null, listen: 'room', trouble: 'Headphones was disconnected or changed.', note: {number: 2,
+            text: 'Headphones was disconnected or changed. Both decks are paused. Choose where the sound goes.'}})
         go(0, false); go(1, false)
     }""")
     expect(hearing).to_contain_text('Connect or choose another one.')
+    expect(loc('#hear')).to_be_hidden()
+    expect(loc('#hearLabel')).to_be_hidden()
+    expect(loc('#choose')).to_be_hidden()
+    # What is plugged in appears by itself, and doesn't play by itself. The one of the system comes first.
+    page.evaluate("""() => { window.plugged = [
+        {id:'card', name:'Sound card', channels:4, default:false},
+        {id:'long', name:'An output with a very long name that somebody gave it', channels:2, default:false},
+        {id:'speakers', name:'Speakers', channels:2, default:true}, {id:'ears', name:'Headphones', channels:2, default:false}]
+    }""")
+    choices = loc('#choose button')
+    expect(choices).to_have_count(3)
+    expect(choices.first).to_have_text('Speakers')
+    expect(loc('#output')).to_have_value('')
+    assert loc('#output').evaluate('select => select.selectedIndex') == -1 and page.evaluate('desk.output') is None
     for width, height in [(1200, 740), (960, 560)]:
         page.set_viewport_size({'width': width, 'height': height})
         page.wait_for_timeout(150)
         picture(page, f'{theme}-no-output-{width}')
         layout(2)
+    choices.first.click()
+    expect(loc('#choose')).to_be_hidden()
+    expect(hearing).to_contain_text('while you hear the room')
+    expect(loc('#output')).to_have_value('speakers')
+    expect(phones).to_be_disabled()
+    expect(phones).to_have_attribute('title', 'Speakers is a loudspeaker. Connect headphones to hear Cue.')
     print(browser.browser_type.name, 'every listening choice, its warning, a lost output and the layout in both sizes')
 
     # The decks go on in Prepare, with a way back.
-    page.evaluate("Object.assign(desk, {output: {id:'ears', name:'Headphones', channels:2}, trouble: null}); go(0, true)")
+    page.evaluate("Object.assign(desk, {output: {id:'ears', name:'Headphones', channels:2, alone:false}, trouble: null}); go(0, true)")
     loc('#prepareView').click()
     assert asks('mixRest')
     expect(loc('#playingDecks')).to_be_visible()
@@ -1202,6 +1250,7 @@ def hands(browser):
     expect(loc('#note')).to_be_visible()
     page.get_by_role('button', name='Headphones mix', exact=True).click()
     expect(loc('#note')).to_be_hidden()
+    page.get_by_role('button', name='Only my headphones', exact=True).click()
     expect(loc('#hearing')).to_contain_text('It is silent: no cued deck plays.')
     named('Cue deck B in the headphones').click()
     expect(loc('#hearing')).to_have_text('Everyone on this output hears the headphones mix. Choose Room before you unplug anything.')

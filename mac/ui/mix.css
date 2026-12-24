@@ -142,11 +142,15 @@
 #output { padding-right: 28px; text-overflow: ellipsis }
 #hearLabel { margin-left: 6px; white-space: nowrap }
 #hear button { flex: none; padding: 0 10px }
+#choose { flex: 0 1 auto; min-width: 0 }
+#choose button { flex: 0 1 auto; min-width: 0; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #hearing { min-height: 18px; line-height: 18px; margin-top: calc(4px - var(--gap)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #hearing.warn { font-weight: 600; white-space: normal }
 #hearing.warn::before { content: ''; display: inline-block; vertical-align: 1px; margin-right: 6px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
-#note { display: flex; align-items: center; gap: 12px; color: var(--flag) }
-#note button { --control: 24px; margin-left: auto; color: var(--ink) }
+#note, #sure { display: flex; align-items: center; gap: 12px; color: var(--flag) }
+#note button, #sure button { --control: 24px; flex: none; color: var(--ink) }
+#note button, #sure span + button { margin-left: auto }
+#sure { margin-top: calc(4px - var(--gap)); font-weight: 600 }
 .wide { display: none !important }
 
 @media (min-width: 1081px) {

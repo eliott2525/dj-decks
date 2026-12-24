@@ -98,7 +98,7 @@ A trial of two decks in the same window. It is there to try one transition with 
 2. Press **A** on the row of the first track and **B** on the row of the second. Each deck waits on the first beat.
 3. Play deck A. You hear the room: what an audience would hear.
 4. Press **Match tempo** on deck B. Now both have the same tempo.
-5. Turn **Cue/Room** to the middle, to hear both decks. Press the headphone button **Cue B** in the mixer. With **Room** chosen you can't hear it yet. Choose **Headphones mix**, and only do that when nobody else is listening: everyone on that output hears it.
+5. Turn **Cue/Room** to the middle, to hear both decks. Press the headphone button **Cue B** in the mixer. With **Room** chosen you can't hear it yet. Choose **Headphones mix**. Decks asks once if only your headphones play this output, because everyone on it hears that mix.
 6. Start deck B on a beat of deck A. Hold **−** or **+** until the beat lines stand above each other. When they are far apart, pause deck B, press its **Cue** and start again: that is faster. Go back to **Room**.
 7. Raise the fader of deck B, turn the low of deck A down, then lower the fader of deck A. Pause deck A, turn its low back to the middle, and load the next track.
 8. Tell us about clicks, the feel of Play and Cue, and anything that you looked for and didn't find.
@@ -107,15 +107,41 @@ What you hear depends on the output:
 
 - One pair of headphones or speakers has one sound for everybody. **Room** is the start. **Headphones mix** and **Split** (cue left, room right) replace it for everyone on that output, and the window says so all the time.
 - **Separate outputs** needs a sound card with four outputs: the room on 1 and 2, the headphones on 3 and 4. An Aggregate Device from Audio MIDI Setup also counts as one, but nobody has tried that.
-- When Decks moves to another output, or when one loses channels, you hear the room again, without Cue. When no output is left, both decks pause and stay paused.
-- Go back to **Room** before you pull a cable. Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. Decks can't prevent that, only react. When macOS says that it happened, Decks goes silent and then back to the room. When macOS doesn't say so but shows it, Decks sees it within about half a second. When nothing shows it, Decks can't know, and the speakers go on playing the headphones mix. Nobody has tried this on a real Mac yet.
+- With four outputs or more, 1 and 2 always play the room, so only **Room** and **Separate outputs** can be chosen there. The speakers of the Mac, and a device that plays on several others at once, never get the headphones mix either.
 - A headset in a call runs at 16 kHz. Decks refuses it and stays on the output before.
+
+### When an output changes
+
+This is a proposal. The owner hasn't tried it.
+
+| What happens | What Decks does |
+|---|---|
+| The output is gone, was gone for a moment, plays on another socket, or has another number of channels | Silent at once. Both decks pause. No output opens until you choose one, also when the same one comes back. |
+| You choose an output | It starts with **Room**, without Cue. Until Decks has seen that it is the one you chose, it is silent. |
+| The Mac takes another output, for example new headphones | Decks stays where it is and tells you. |
+| The same output runs at another rate, or stops asking for sound | Decks opens it again by itself. **Room** and **Separate outputs** go on. **Headphones mix** and **Split** go back to **Room**. |
+| The Mac slept | The same: the room, without Cue. |
+
+This prints what came out of each pretend output in 13 such stories, with two decks that differ only in the cued track. The last story breaks the rule on purpose, to show that the measurement sees a leak:
+
+```sh
+cargo test --locked pull_the_cable -- --nocapture
+```
+
+**What Decks can't see.** Go back to **Room** before you pull a cable or plug something in.
+
+- **A change that nobody tells.** Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. When macOS says that it happened, Decks is silent from the next block on. When macOS only shows it, Decks looks every tenth of a second while the headphones mix is on. When nothing shows it, the speakers play the headphones mix until you choose **Room**.
+- **What is on the cable.** Loudspeakers on a headphone socket, a splitter with headphones and loudspeakers, and a Bluetooth or USB device that is a loudspeaker all look like any other output. That is why Decks asks.
+- **What a sound card does inside.** Some play outputs 1 and 2 on the headphone socket too, or have a knob or a switch that mixes 3 and 4 into the main outputs. Decks sends the right numbers, and the card can still mix them. Listen to each output before anyone else does.
+- **The preview in Prepare.** It goes through the output of the Mac, and none of this guards it.
+
+Nobody has tried any of this with real outputs. It was tested with pretend ones only, on Linux.
 
 Effects, filter, hot cues, sync and recording aren't in this view.
 
 If you hear nothing, run `Decks.app/Contents/MacOS/Decks --sound-check` in Terminal. It opens each output for two seconds, in silence, and shows what came back.
 
-[The tests](tests/mix.py) follow one transition with the real program on Linux and measure each output channel of a pretend sound card. [Another one](tests/on_a_mac.sh) starts the app on a Mac of GitHub, where the sound outputs exist only in software. There Decks opened an output, moved along when macOS changed to another one, and came back after the sound service of macOS had stopped. That script loads no track. Loudspeakers, headphones, a USB sound card, Bluetooth and sleep still need a real Mac.
+[The tests](tests/mix.py) follow one transition with the real program on Linux and measure each output channel of a pretend sound card. [Another one](tests/on_a_mac.sh) starts the app on a Mac of GitHub, where the sound outputs exist only in software. There an earlier version opened an output, and came back after the sound service of macOS had stopped. It also moved along when macOS changed to another output, which Decks doesn't do any more. The script expects the new way, and hasn't run on a Mac since. It loads no track. Loudspeakers, headphones, a USB sound card, Bluetooth and sleep still need a real Mac.
 
 ## Build locally
 
