@@ -106,7 +106,7 @@ A WAV of 6 minutes has 63.5 MB. In 2 seconds, only a stick with 32 MB per second
 | AAC, 256 kbit/s | 12.2 | 118 ms, 1.2 s | 9 ms, 0.6 s | 9 ms, 0.4 s | 8 ms, 0.4 s |
 | MP3, 320 kbit/s | 14.4 | 104 ms, 1.4 s | 90 ms, 0.8 s | 93 ms, 0.6 s | 12 ms, 0.5 s |
 
-- **The first sound always came within 0.5 s.** These numbers are a little too good. The limit lets the first 0.1 s of reading through at once, so on a stick of 10 MB/s, the first sound can come up to 0.1 s later.
+- **The first sound came within 0.5 s for each kind of file and each speed.** The slowest single one that we wrote down took 0.28 s, on GitHub's other kind of processor. These numbers are a little too good. The limit lets the first 0.1 s of reading through at once, so on a stick of 10 MB/s, the first sound can come up to 0.1 s later.
 - **All of the song came within 2 s when the stick was fast enough for the file.** 35 MB/s is enough for every kind. At 20 MB/s, WAV is too big, and FLAC and ALAC are at the limit. At 10 MB/s, only AAC and MP3 make it.
 - **The beats come when the last byte was read,** a moment before all of it is unpacked.
 
