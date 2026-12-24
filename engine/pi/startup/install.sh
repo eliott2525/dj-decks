@@ -47,63 +47,59 @@ if [ -z "$root" ]; then
 fi
 
 umask 022
-# Every file and folder is written down in this list the moment it is there, so that `deck remove` also works after an
-# installation that broke off. A folder that was there already is not on it, and stays when the deck goes.
+wanted=/etc/systemd/system/multi-user.target.wants/deck.service
+units="deck.service deck-ended.service deck-stick@.service"
+files="/opt/deck/deck /opt/deck/files /usr/local/bin/deck /opt/deck/pi.sh /opt/deck/deck-screen /etc/deck.conf
+  /etc/issue.d/deck.issue /etc/udev/rules.d/90-deck.rules $(printf '/etc/systemd/system/%s ' $units) $wanted"
+folders="/opt /opt/deck /usr /usr/local /usr/local/bin /etc /etc/issue.d /etc/systemd /etc/systemd/system
+  /etc/systemd/system/multi-user.target.wants /etc/udev /etc/udev/rules.d"
+
+# All that belongs to the deck. `deck remove` takes away what is on this list, and nothing else.
 list=$root/opt/deck/files
 is_noted() { grep -qx "$1" "$list" 2>/dev/null; }
-note() { is_noted "$1" || echo "$1" >>"$list" || stop "$list can't be written."; }
-folder() {
-  [ ! -d "$root$1" ] || return 0
-  mkdir "$root$1" || exit 2
-  note "folder $1"
-}
-# put MODE FROM TO. A new file takes the place of the old one in one step, also when the old one is running.
-put() {
-  note "file $3"
-  install -m "$1" "$2" "$root$3.new" && mv -f "$root$3.new" "$root$3" || stop "$root$3 can't be written."
-}
-link() {
-  note "file $2"
-  ln -sfn "$1" "$root$2" || stop "$root$2 can't be written."
-}
-
-units="deck.service deck-ended.service deck-stick@.service"
-wanted=/etc/systemd/system/multi-user.target.wants/deck.service
+is_there() { [ -e "$root$1" ] || [ -L "$root$1" ]; }
 # Another program can have a command or a service with this name. It stays as it is.
-for one in /opt/deck /usr/local/bin/deck /etc/deck.conf /etc/issue.d/deck.issue /etc/udev/rules.d/90-deck.rules \
-  $(printf '/etc/systemd/system/%s ' $units) $wanted; do
-  [ ! -e "$root$one" ] && [ ! -L "$root$one" ] || is_noted "file $one" || is_noted "folder $one" ||
-    stop "$root$one is there already and isn't ours, so nothing was changed."
+theirs() { stop "$root$1 is there already and isn't ours, so nothing was changed."; }
+# When an installation broke off at its first step, the folder is there with an empty list, or with none.
+is_noted "folder /opt/deck" || [ -z "$(ls -A "$root/opt/deck" 2>/dev/null | grep -vx -e files -e files.new)" ] || theirs /opt/deck
+for one in $files; do
+  [ $one != /opt/deck/files ] || continue
+  ! is_there $one || is_noted "file $one" || theirs $one
 done
 
-opt=
-[ -d "$root/opt" ] || opt=ours
-mkdir -p "$root/opt/deck" || exit 2
-[ -z "$opt" ] || note "folder /opt"
-note "folder /opt/deck"
+# The list is on the disk before anything else, so that `deck remove` also works after an installation that broke off, or
+# after a power cut. A folder that was there already is not on it, and stays when the deck goes.
+new=$({
+  cat "$list" 2>/dev/null
+  for one in $folders; do [ $one != /opt/deck ] && [ -d "$root$one" ] || echo "folder $one"; done
+  for one in $files; do echo "file $one"; done
+} | awk '!seen[$0]++')
+mkdir -p "$root/opt/deck" && echo "$new" >"$list.new" && mv -f "$list.new" "$list" && sync || stop "$list can't be written."
+
+# put MODE FROM TO. A new file takes the place of the old one in one step, also when the old one is running.
+put() { install -m "$1" "$2" "$root$3.new" && mv -f "$root$3.new" "$root$3" || stop "$root$3 can't be written."; }
+link() { ln -sfn "$1" "$root$2" || stop "$root$2 can't be written."; }
+for one in $folders; do [ -d "$root$one" ] || mkdir "$root$one" || exit 2; done
 put 755 "$here/deck" /opt/deck/deck
-note "file /opt/deck/files"
-for one in /usr /usr/local /usr/local/bin /etc /etc/issue.d /etc/systemd /etc/systemd/system \
-  /etc/systemd/system/multi-user.target.wants /etc/udev /etc/udev/rules.d; do
-  folder $one
-done
 link /opt/deck/deck /usr/local/bin/deck
 put 755 "$here/../pi.sh" /opt/deck/pi.sh
 put 755 "$program" /opt/deck/deck-screen
-[ -e "$root/etc/deck.conf" ] || put 644 "$here/files/deck.conf" /etc/deck.conf
+is_there /etc/deck.conf || put 644 "$here/files/deck.conf" /etc/deck.conf
 put 644 "$here/files/deck.issue" /etc/issue.d/deck.issue
 put 644 "$here/files/90-deck.rules" /etc/udev/rules.d/90-deck.rules
 for unit in $units; do put 644 "$here/files/$unit" /etc/systemd/system/$unit; done
-# The last step: from here on it starts by itself.
+# The last step: from here on it starts by itself. The power of a player can be cut at any moment.
+sync
 link /etc/systemd/system/deck.service $wanted
-# The power of a player can be cut at any moment.
 sync
 
 if [ -z "$root" ]; then
-  systemctl daemon-reload && udevadm control --reload || stop "Linux didn't take the new files. Restart it."
+  # The last one gives the deck its right to a button board that is plugged in already.
+  systemctl daemon-reload && udevadm control --reload && udevadm trigger --subsystem-match=hidraw || stop "Linux didn't take the new files. Restart it."
   now="sudo deck start"
   ! systemctl -q is-active deck.service || now="sudo deck stop; sudo deck start"
   echo "The deck opens by itself when this computer is switched on again. To open it now: $now"
+  echo "Is a USB stick in already? Then pull it out once and put it in again."
 else
   echo "The deck is in $root"
 fi

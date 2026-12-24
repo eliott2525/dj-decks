@@ -12,6 +12,8 @@ First do steps 1 and 2 of [the first start](../README.md#the-first-start) on a R
     sudo engine/pi/startup/install.sh         # lets it start by itself
     sudo deck start                           # opens it now, without switching the Pi off
 
+Is a USB stick in already? Then pull it out once and put it in again. After the next switch-on this isn't needed any more.
+
 To see first what it would write, let it write into an empty folder: `engine/pi/startup/install.sh --into FOLDER`.
 
 It changes no setting of the system. When a file of another program already has one of its names, it stops and changes nothing. `sudo deck remove` takes every file away again.
@@ -94,6 +96,7 @@ What only a real Pi can say:
 - Whether your sound card is chosen, and how it sounds.
 - How warm the Pi gets, and whether it plays for two hours without a late block.
 - Whether a stick and `deck-off` from a real Mac are read.
+- Whether the deck may open the button board. The rule for it is there, and only its spelling was checked.
 
 Two things that you should know:
 

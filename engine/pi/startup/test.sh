@@ -152,10 +152,12 @@ said=$(tree "$pi" | diff "$box/before" -); is ''
 deck 2 remove; has "I don't know what belongs to the deck"
 
 name="an installation that broke off"
-printf '#!/bin/sh\ncase "$*" in *90-deck*) exit 1 ;; esac\nexec /usr/bin/install "$@"\n' | pretend install
-install 2 "$pi"; has "90-deck.rules can't be written"
-[ ! -e "$pi/etc/systemd/system/multi-user.target.wants/deck.service" ] || fail "it would start"
-deck 0 remove; said=$(tree "$pi" | diff "$box/before" -); is ''
+for last in startup/deck pi.sh deck-screen deck.conf 90-deck.rules deck.service deck-stick@.service; do
+  printf '#!/bin/sh\ncase "$3" in *%s) exit 1 ;; esac\nexec /usr/bin/install "$@"\n' "$last" | pretend install
+  install 2 "$pi"; has "can't be written"
+  [ ! -L "$pi/etc/systemd/system/multi-user.target.wants/deck.service" ] || fail "it would start"
+  deck 0 remove; said=$(tree "$pi" | diff "$box/before" -); is ''
+done
 rm "$box/bin/install"
 
 echo 'half a program' | put root/opt/deck/deck-screen.new
@@ -171,6 +173,15 @@ for theirs in usr/local/bin/deck etc/deck.conf etc/systemd/system/deck.service o
   rm "$pi/$theirs"
 done
 rmdir "$pi/opt/deck"
+
+name="an installation that broke off at its first step"
+for left in nothing empty half; do
+  mkdir -p "$pi/opt/deck"
+  [ $left = nothing ] || : >"$pi/opt/deck/files"
+  [ $left != half ] || echo 'folder /op' >"$pi/opt/deck/files.new"
+  deck 2 remove; has "First: install.sh"
+  install 0 "$pi"; deck 0 remove; said=$(tree "$pi" | diff "$box/before" -); is ''
+done
 
 name="wrong use of install.sh"
 run 2 sh "$here/install.sh" --program "$box/nothing"; has 'First: engine/pi/pi.sh build screen'
@@ -227,7 +238,14 @@ deck 0 check; has 'LOOK  Another program uses a sound card: aplay (process 800'
 name="no stick"
 new_pi
 deck 0 stick-out sda1
-deck 0 check; has 'LOOK  No USB stick is in'
+deck 0 check; has "LOOK  No USB stick is in, or Linux can't read it"
+
+name="somebody switched it off with the command of Linux"
+new_pi
+mv "$pi/etc/systemd/system/multi-user.target.wants/deck.service" "$box/link"
+deck 0 check; has "LOOK  The deck doesn't start by itself. To change that:"
+deck 0 on; said=$(cat "$box/asked"); has 'systemctl -q enable deck.service'
+mv "$box/link" "$pi/etc/systemd/system/multi-user.target.wants/deck.service"
 
 name="how the deck is"
 new_pi
