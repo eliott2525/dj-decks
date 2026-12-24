@@ -159,6 +159,10 @@ impl Memory {
             if let Some(at) = inside.wanted
                 && inside.blocks[at].is_none()
             {
+                // It gets this one also when nothing can go. That only happens after it went back.
+                if inside.held >= self.most {
+                    inside.make_room(next);
+                }
                 return Work::Fetch(at);
             }
             match inside.blocks.get(next) {
@@ -292,5 +296,112 @@ impl Drop for Source {
         inside.tidy();
         drop(inside);
         self.memory.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    /// More than 40 blocks, with an end that is no whole one.
+    const LENGTH: usize = 40 * BLOCK + 1234;
+    const MOST: usize = 10;
+
+    fn byte(place: usize) -> u8 {
+        (place.wrapping_mul(0x9E37_79B9) >> 13) as u8
+    }
+
+    /// A long file, and what it sees of the memory while it is read.
+    struct Long {
+        memory: Arc<Memory>,
+        most_held: Arc<AtomicUsize>,
+        /// From this many readings on, each byte is another one.
+        changes_after: usize,
+        readings: usize,
+    }
+
+    impl Bytes for Long {
+        fn length(&mut self) -> io::Result<u64> {
+            Ok(LENGTH as u64)
+        }
+
+        fn read_at(&mut self, place: u64, to: &mut [u8]) -> io::Result<usize> {
+            self.most_held.fetch_max(self.memory.inside().held, Ordering::Relaxed);
+            self.readings += 1;
+            let other = u8::from(self.readings > self.changes_after);
+            let place = place as usize;
+            for (at, to) in to.iter_mut().enumerate() {
+                *to = byte(place + at) ^ other;
+            }
+            Ok(to.len())
+        }
+    }
+
+    /// Reads a long file with little memory, while `decoder` does what it does.
+    fn read(changes_after: usize, decoder: impl FnOnce(Source)) -> (Option<[u8; 16]>, usize) {
+        let memory = Arc::new(Memory::new(MOST * BLOCK));
+        let most_held = Arc::new(AtomicUsize::new(0));
+        let mut long =
+            Long { memory: Arc::clone(&memory), most_held: Arc::clone(&most_held), changes_after, readings: 0 };
+        let source = memory.open(LENGTH as u64);
+        let own = Arc::clone(&memory);
+        let reader = thread::spawn(move || own.read(&mut long, LENGTH as u64));
+        decoder(source);
+        let sum = reader.join().unwrap();
+        assert!(memory.inside().blocks.is_empty(), "the bytes stay in memory");
+        (sum, most_held.load(Ordering::Relaxed))
+    }
+
+    #[track_caller]
+    fn hears(source: &mut Source, from: usize, count: usize) {
+        source.seek(SeekFrom::Start(from as u64)).unwrap();
+        let mut heard = vec![0; count];
+        source.read_exact(&mut heard).unwrap();
+        assert!(heard.iter().enumerate().all(|(at, heard)| *heard == byte(from + at)), "other bytes from {from} on");
+    }
+
+    fn sum() -> Option<[u8; 16]> {
+        let all: Vec<u8> = (0..LENGTH).map(byte).collect();
+        let mut sum = blake3::Hasher::new();
+        sum.update(&all);
+        Some(half(&sum))
+    }
+
+    #[test]
+    fn a_file_that_is_longer_than_the_memory_is_read_as_fast_as_it_is_decoded() {
+        let (read, held) = read(usize::MAX, |mut source| hears(&mut source, 0, LENGTH));
+        assert_eq!(read, sum());
+        assert!(held <= MOST, "{held} blocks were in memory");
+    }
+
+    #[test]
+    fn what_was_dropped_is_read_again_and_must_be_the_same() {
+        // Some files have at their end what the decoder needs first.
+        let (read_all, held) = read(usize::MAX, |mut source| {
+            hears(&mut source, LENGTH - 5000, 5000);
+            hears(&mut source, 0, 20 * BLOCK);
+            hears(&mut source, 3 * BLOCK + 7, 100);
+            hears(&mut source, 20 * BLOCK, LENGTH - 20 * BLOCK);
+        });
+        assert_eq!(read_all, sum());
+        // After it went back, a few more, because those that come later are needed too.
+        assert!(held <= MOST + BEHIND + 1, "{held} blocks were in memory");
+
+        let (read_all, _) = read(21, |mut source| {
+            hears(&mut source, 0, 20 * BLOCK);
+            source.seek(SeekFrom::Start(0)).unwrap();
+            let problem = source.read(&mut [0; 10]).unwrap_err();
+            assert_eq!(problem.kind(), ErrorKind::InvalidData, "{problem}");
+        });
+        assert_eq!(read_all, None);
+    }
+
+    #[test]
+    fn a_long_file_that_nobody_decodes_any_more_is_still_compared() {
+        let (read, held) = read(usize::MAX, |mut source| hears(&mut source, 0, 100));
+        assert_eq!(read, sum());
+        assert!(held <= MOST, "{held} blocks were in memory");
     }
 }

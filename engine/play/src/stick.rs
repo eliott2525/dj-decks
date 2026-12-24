@@ -213,6 +213,11 @@ impl Shelf {
         Ok(Chosen { library_ms, ..self.song(at) })
     }
 
+    /// All songs, in the order of the list.
+    pub fn all(&self) -> impl Iterator<Item = Chosen> {
+        (0..self.library.songs.len()).map(|at| self.song(at))
+    }
+
     /// The song so many places after this one in the list, or before it. After the last one comes the first.
     pub fn beside(&self, at: usize, by: isize) -> Chosen {
         self.song((at as isize + by).rem_euclid(self.library.songs.len() as isize) as usize)

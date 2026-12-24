@@ -8,6 +8,7 @@ mod grid;
 mod hash;
 mod keys;
 mod machine;
+mod measure;
 mod music;
 mod nowhere;
 mod options;
@@ -45,6 +46,7 @@ deck-play plays a track on the engine without a window, and measures it.
   deck-play run  [options] TRACK             plays a script and reports
   deck-play keys [options] TRACK             plays with the keyboard, and reports at the end
   deck-play run  --stick STICK [options] SONG   plays a song from a stick that the Mac has written, and so does keys
+  deck-play load [--cold] [--stick STICK] SONG...   measures how soon songs can play, without playing them
   deck-play find STICK [WORDS]               lists the songs on such a stick
   deck-play compare BEFORE.json AFTER.json   puts two reports next to each other
   deck-play diff A.wav B.wav                 compares two sounds that --save wrote
@@ -113,6 +115,7 @@ fn run(args: Vec<OsString>) -> Result<bool, String> {
     match (command.to_str().unwrap_or_default(), rest.as_slice()) {
         ("run", _) => play::play(&Options::read(false, rest)?, false),
         ("keys", _) => play::play(&Options::read(true, rest)?, true),
+        ("load", _) => measure::load(rest),
         ("find", [top, words @ ..]) => {
             let words: Vec<_> = words.iter().map(|word| word.to_string_lossy()).collect();
             say(false, &stick::find(Path::new(top), &words.join(" "))?);
@@ -128,7 +131,7 @@ fn run(args: Vec<OsString>) -> Result<bool, String> {
         ("cards", []) => cards(),
         ("scripts" | "cards", _) => Err("there is too much behind the command. 'deck-play help' explains it".into()),
         ("", _) => {
-            Err("it needs a command: run, keys, find, compare, diff, scripts or cards. 'deck-play help' explains them"
+            Err("it needs a command: run, keys, load, find, compare, diff, scripts or cards. 'deck-play help' explains them"
                 .into())
         }
         _ => Err(format!(

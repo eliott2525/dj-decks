@@ -56,7 +56,7 @@ enum From {
 
 impl Wanted {
     /// Says what is wrong with the name, or with what is known about the beats. It doesn't look at the music.
-    fn read(name: &OsStr, shelf: Option<&Shelf>, given: (Option<f64>, Option<f64>)) -> Result<Wanted, String> {
+    pub fn read(name: &OsStr, shelf: Option<&Shelf>, given: (Option<f64>, Option<f64>)) -> Result<Wanted, String> {
         let from = match shelf {
             Some(shelf) => From::Stick(Box::new(shelf.choose(&name.to_string_lossy())?)),
             None => match made_up(name)? {
@@ -80,6 +80,21 @@ impl Wanted {
             From::Stick(chosen) => chosen.place.file.clone(),
         };
         Ok(Wanted { file, from, given })
+    }
+
+    /// All songs of a stick, in its order.
+    pub fn all(shelf: &Shelf) -> Vec<Wanted> {
+        shelf.all().map(Wanted::of_stick).collect()
+    }
+
+    fn of_stick(chosen: Chosen) -> Wanted {
+        Wanted { file: chosen.place.file.clone(), from: From::Stick(Box::new(chosen)), given: (None, None) }
+    }
+
+    /// For the screen.
+    pub fn name(&self) -> String {
+        let file = || self.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.title().map_or_else(file, String::from)
     }
 
     fn title(&self) -> Option<&str> {
@@ -151,7 +166,7 @@ pub struct Song {
 
 impl Song {
     /// Begins to load it.
-    fn choose(wanted: Wanted, at: Option<Nanos>) -> Song {
+    pub fn choose(wanted: Wanted, at: Option<Nanos>) -> Song {
         let load = match &wanted.from {
             From::MadeUp(_) => None,
             From::File(_) => Some(Load::start(&wanted.file, None)),
@@ -242,7 +257,7 @@ impl Song {
     }
 
     /// Waits until it can play. `whole` waits until nothing about it can change any more.
-    fn wait(&mut self, whole: bool) -> Result<(), String> {
+    pub fn wait(&mut self, whole: bool) -> Result<(), String> {
         let begun = Instant::now();
         loop {
             while self.turn().is_some() {}
@@ -354,8 +369,14 @@ impl Song {
         })
     }
 
+    /// How long the music is. `None` while nobody knows.
+    pub fn seconds(&self) -> Option<f64> {
+        let track = self.track.as_ref()?;
+        Some(track.expected_len()? as f64 / f64::from(track.rate()))
+    }
+
     /// For the report. Nothing in it says which song it is.
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         let seconds = |time: Option<Nanos>| time.map(|time| rounded(time as f64 / 1e9));
         let outcome = self.outcome();
         let mut json = json!({
@@ -510,10 +531,8 @@ impl Songs {
         };
         let chosen = shelf.beside(last, by);
         self.words += &format!("Loads: {}\n", chosen.place.title);
-        let wanted =
-            Wanted { file: chosen.place.file.clone(), from: From::Stick(Box::new(chosen)), given: (None, None) };
         self.leave();
-        self.all.push(Song::choose(wanted, Some(since)));
+        self.all.push(Song::choose(Wanted::of_stick(chosen), Some(since)));
     }
 
     fn leave(&mut self) {
