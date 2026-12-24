@@ -40,6 +40,15 @@ body > .try button:hover { background: var(--panel); }
 .finger.on { opacity: 1; }
 .finger.down { background: rgba(255, 255, 255, .4); }
 
+/* The row of buttons that sits above the screen of a CDJ */
+.above { display: flex; justify-content: center; gap: 8px; margin: 0 auto 14px; user-select: none; -webkit-user-select: none; }
+.above:empty { display: none; }
+.above .control { display: flex; align-items: center; gap: 10px; min-width: 116px; justify-content: space-between; height: 34px; padding: 0 12px; border: 1px solid var(--panel-line); border-radius: 7px; background: var(--panel-2); cursor: pointer; box-shadow: 0 2px 0 #0006; }
+.above .control:hover { border-color: var(--panel-quiet); }
+.above .control.down { transform: translateY(2px); box-shadow: none; }
+.above .control[data-lamp="ink"] { background: var(--panel-ink); color: #111; }
+.above .control[data-lamp="ink"] kbd { color: #333; border-color: #999; }
+
 .bench { user-select: none; -webkit-user-select: none; display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin: 0 auto; padding: 12px 16px; width: fit-content; max-width: calc(100vw - 40px); background: var(--panel); border-radius: 14px; }
 .bench .group { display: flex; gap: 8px; align-items: center; }
 .bench .rest { display: grid; grid-auto-flow: column; grid-template-rows: repeat(3, auto); gap: 5px; }

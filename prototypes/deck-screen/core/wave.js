@@ -40,12 +40,14 @@ const loopOf = (v) => v.loop ?? (v.would && { start: v.would.start, length: v.wo
  *   head       where that line lies, from 0 (past) to 1 (future)
  *   seconds    how much time fits on the canvas. It is time on the clock: at the same BPM, two players show the same distance
  *              between beats, whatever the tempo of the files. Can be changed at any moment
+ *   real       the track in its own order, as on a CDJ: a loop is coloured where it lies, and the picture goes back with the sound.
+ *              Otherwise the laps to come stand one after the other
  *   flag       height of the flags with the bar numbers, in mm. 0 leaves them out
  *   overlay    (ctx, map) called at the end. map.u(seconds of track from now), map.size, map.length, map.now, map.mm, map.v,
  *              map.pieces, map.text(words, u, w, { px, colour, align, weight })
  */
 export class Tape extends Drawing {
-  constructor(canvas, options = {}) { super(canvas); Object.assign(this, { vertical: false, head: .32, seconds: 8, flag: 5.4, overlay: null }, options) }
+  constructor(canvas, options = {}) { super(canvas); Object.assign(this, { vertical: false, head: .32, seconds: 8, flag: 5.4, real: false, overlay: null }, options) }
 
   draw(player, v) {
     const { ctx, mm, vertical } = this, W = this.canvas.width, H = this.canvas.height, c = colours()
@@ -64,7 +66,7 @@ export class Tape extends Drawing {
     ctx.fillStyle = c.ground; ctx.fillRect(0, 0, W, H)
     along()
     // Flags lie above a waveform that goes sideways, and on the left of one that falls.
-    const pieces = player.tape(v, before, after), top = this.flag * mm * (vertical ? 1.5 : 1)
+    const pieces = this.real ? [{ from: -before, to: after, place: v.place - before, lap: false }] : player.tape(v, before, after), top = this.flag * mm * (vertical ? 1.5 : 1)
     const map = this.map = { u, size, length, now, scale, top, middle: top + (size - top) / 2, half: (size - top) / 2 * .94, mm, v, pieces, text, colours: c }
 
     const loop = loopOf(v), parts = []
@@ -72,21 +74,27 @@ export class Tape extends Drawing {
       const from = Math.max(p.from, p.from + loop.start - p.place), to = Math.min(p.to, p.from + loop.start + loop.length - p.place)
       if (to > from) parts.push({ from, to, starts: Math.abs(p.place + from - p.from - loop.start) < 1e-4, ends: Math.abs(p.place + to - p.from - loop.start - loop.length) < 1e-4 })
     }
-    ctx.fillStyle = c.loop; ctx.globalAlpha = v.loop ? .2 : .1
+    ctx.fillStyle = c.loop; ctx.globalAlpha = (v.loop ? .2 : .1) * (this.real ? 1.7 : 1)
     for (const p of parts) ctx.fillRect(u(p.from), 0, u(p.to) - u(p.from), size)
     ctx.globalAlpha = 1
 
     const lines = this.#lines(player, v, map)
-    for (const l of lines) if (!l.first && lines.near > 1.6 * mm) { ctx.fillStyle = c.quiet; ctx.globalAlpha = .5; ctx.fillRect(l.at - mm * .1, top, mm * .2, size - top) }
+    if (!this.real) for (const l of lines) if (!l.first && lines.near > 1.6 * mm) { ctx.fillStyle = c.quiet; ctx.globalAlpha = .5; ctx.fillRect(l.at - mm * .1, top, mm * .2, size - top) }
     ctx.globalAlpha = 1
     this.#waves(player, map)
     // What you have heard is a little darker than what comes.
     ctx.fillStyle = c.ground; ctx.globalAlpha = .42; ctx.fillRect(0, 0, now, size); ctx.globalAlpha = 1
-    this.#bars(player, v, map, lines)
+    if (this.real) this.#marks(player, v, map, lines); else this.#bars(player, v, map, lines)
 
     const edge = Math.max(2, .7 * mm), rail = 1.5 * mm, on = Boolean(v.loop)
     ctx.fillStyle = c.loop
-    for (const p of parts) {
+    // As on a CDJ: colour over the loop, a triangle at its start, and no lines.
+    if (this.real) for (const p of parts) {
+      const a = u(p.from), b = u(p.to), r = 2.2 * mm
+      ctx.globalAlpha = on ? .3 : .14; ctx.fillRect(a, 0, b - a, size); ctx.globalAlpha = 1
+      if (p.starts) for (const [w, tip] of [[0, r * 1.5], [size, size - r * 1.5]]) { ctx.beginPath(); ctx.moveTo(a - r, w); ctx.lineTo(a + r, w); ctx.lineTo(a, tip); ctx.fill() }
+    }
+    else for (const p of parts) {
       const a = u(p.from), b = u(p.to), tiny = b - a < edge * 3
       ctx.fillRect(a, size - rail, b - a, rail)
       ctx.fillRect(a, top, b - a, on ? rail : rail / 3)
@@ -144,6 +152,22 @@ export class Tape extends Drawing {
     })
     out.near = player.beat * scale
     return out
+  }
+
+  /** Short marks at both edges, red for the first beat of a bar. Close up, the red ones go right through. Broken when it isn't certain. */
+  #marks(player, v, { size, mm }, lines) {
+    const { ctx } = this, c = colours(), firm = v.grid === 'sure' || v.grid === 'set', near = lines.near
+    for (const l of lines) {
+      if (!l.first && near < 1.5 * mm) continue
+      const tall = (l.first ? 3.4 : 2.2) * mm, wide = Math.max(2, (l.first ? .5 : .28) * mm)
+      ctx.fillStyle = l.first ? c.first : c.ink
+      ctx.globalAlpha = l.first ? 1 : .75
+      ctx.fillRect(l.at - wide / 2, 0, wide, tall); ctx.fillRect(l.at - wide / 2, size - tall, wide, tall)
+      if (!l.first || near * 4 < 6 * mm) continue
+      ctx.globalAlpha = firm ? .55 : 1
+      if (firm) ctx.fillRect(l.at - wide / 2, 0, wide, size); else for (let w = tall; w < size; w += 3.4 * mm) ctx.fillRect(l.at - wide / 2, w, wide, 1.6 * mm)
+    }
+    ctx.globalAlpha = 1
   }
 
   /** The first beat of each bar: a thick red line from edge to edge, with a flag. Broken and hollow when it isn't certain. */

@@ -20,6 +20,23 @@ const CONTROLS = {
   double: { label: '2×', key: 'D', down: (p, v) => { if (v.loop) p.press('double'); else p.loopSize = Math.min(64, p.loopSize * 2) } },
   back: { label: (p) => `◀ ${p.jumpSize}`, key: '←', code: 'ArrowLeft', down: (p, v, e) => { if (e.shift) p.jumpSize = Math.max(1, p.jumpSize / 2); else p.press('jump', -p.jumpSize) } },
   ahead: { label: (p) => `${p.jumpSize} ▶`, key: '→', code: 'ArrowRight', down: (p, v, e) => { if (e.shift) p.jumpSize = Math.min(64, p.jumpSize * 2); else p.press('jump', p.jumpSize) } },
+  // Loop out with an Exit button next to it. On a CDJ it moves the end of a loop that is on, which our engine can't do yet.
+  end: { label: 'Loop out', key: 'O', down: (p, v) => { if (!v.loop) p.press('loopOut') }, lamp: (v) => v.loop && 'loop' },
+  // The loop buttons of a CDJ: 4 and 8 beats start a loop, and make it shorter or longer while it is on.
+  exit: { label: 'Exit', key: 'E', down: (p) => p.press('loopExit'), lamp: (v) => v.loop && 'loop' },
+  four: { label: '4 beat   ½×', key: '4', code: 'Digit4', down: (p, v) => v.loop ? p.press('halve') : p.press('loopBeats', 4), lamp: (v) => v.loop && 'loop' },
+  eight: { label: '8 beat   2×', key: '8', code: 'Digit8', down: (p, v) => v.loop ? p.press('double') : p.press('loopBeats', 8), lamp: (v) => v.loop && 'loop' },
+  // One knob for loops, as on Denon, Traktor and the CDJ-1500X: push to start or leave, turn for the size.
+  loopknob: {
+    turn: (p, v, e) => { const more = e.steps > 0; if (v.loop) p.press(more ? 'double' : 'halve'); else p.loopSize = Math.max(1 / 32, Math.min(64, p.loopSize * (more ? 2 : .5))) },
+    up: (p, v, e) => { if (!e.turned) p.press(v.loop ? 'loopExit' : 'loopBeats', p.loopSize) },
+  },
+  browse: { label: 'Browse', key: 'B' },
+  playlist: { label: 'Playlist', key: 'P' },
+  search: { label: 'Search', key: 'F' },
+  tags: { label: 'Tag list', key: 'T' },
+  tag: { label: 'Tag track', key: 'Y' },
+  up: { label: 'Back', key: '⌫', code: 'Backspace' },
   find: { label: 'Find', key: 'F' },
   wave: { label: 'Waveform', key: 'W', also: 'Escape' },
   bar: { label: 'First beat', key: 'G' },
@@ -37,18 +54,20 @@ const save = (name, value) => { try { localStorage.setItem(`deck-screen:${name}`
  * name, line     the name of the direction and what it is, in one line
  * mount          (screen, { player, touch }) => { frame(v, t), input(e) }. `screen` is an empty element of the panel's size
  * controls       the ids that this direction needs, in groups: [['cue', 'play'], ['in', 'out'], ['find', 'wave', 'knob']]
+ * top            ids of the buttons above the screen, in one row
+ * hidden         ids that only have a key
  * knob           what is written under the knob
  * touch          true when a finger can touch the screen
  * tries          things to try, one sentence each
  */
-export function stage({ name, line, mount, controls, knob = 'Knob', touch = false, tries = [] }) {
+export function stage({ name, line, mount, controls, top = [], hidden = [], knob = 'Knob', touch = false, tries = [] }) {
   const ask = new URLSearchParams(location.search), state = {
     panel: ask.get('panel') ?? saved('panel', '9'), scale: ask.get('scale') ?? saved('scale', 'true'), two: ask.has('two'), active: 0,
     // Css pixels in one real millimetre. A guess until it is measured with a bank card.
     ppm: Number(saved('ppm', 0)) || (window.devicePixelRatio >= 2 ? 5 : 3.78),
   }
   document.title = `${name} | Deck screen`
-  const decks = [], room = el('main', { className: 'room' }), bench = el('section', { className: 'bench' }), tryLine = el('p', { className: 'try' })
+  const decks = [], room = el('main', { className: 'room' }), bench = el('section', { className: 'bench' }), bar = el('div', { className: 'above' }), tryLine = el('p', { className: 'try' })
 
   const choice = (label, options, get, set) => {
     const box = el('div', { className: 'choice', role: 'group', ariaLabel: label }, options.map(([value, words, title]) => {
@@ -81,11 +100,11 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
     tryLine.replaceChildren(el('b', { textContent: `Try ${now + 1} of ${tries.length}` }), el('span', { textContent: tries[now] }), el('button', { type: 'button', textContent: now + 1 < tries.length ? 'Next' : 'Again', onclick: (e) => { now = (now + 1) % tries.length; showTry(); e.currentTarget.blur() } }))
   }
   showTry()
-  document.body.append(head, tryLine, room, bench, card)
+  document.body.append(head, tryLine, bar, room, bench, card)
 
   function size() {
     const p = PANELS[state.panel], many = decks.length || 1, wide = window.innerWidth - 40 - (many - 1) * 24
-    const large = Math.max(state.ppm * 1.02, Math.min(wide / many / p.w, (window.innerHeight - 110) / p.h))
+    const large = Math.min(wide / many / p.w, Math.max(state.ppm * 1.02, (window.innerHeight - 110) / p.h))
     // Two screens of true size often don't fit next to each other. Then both are smaller, and the page says so.
     const mm = state.scale === 'true' ? Math.min(state.ppm, wide / many / p.w) : large, part = Math.round(mm / state.ppm * 100)
     room.dataset.size = state.scale === 'true' && part < 100 ? `Shown at ${part}% of true size: this window is too narrow for more.` : ''
@@ -140,31 +159,35 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
     b.onpointerup = b.onpointercancel = () => press(id, false)
     b.tabIndex = -1
     paints.push((v, p) => {
+      const face = active().face.lamp?.(id)
       const text = c.other?.(v) || (typeof c.label === 'function' ? c.label(p) : c.label)
       if (words.textContent !== text) words.textContent = text
-      b.dataset.lamp = c.lamp?.(v) || ''
+      b.dataset.lamp = face || c.lamp?.(v) || ''
     })
     return buttons[id] = b
   }
 
-  const dial = el('div', { className: 'dial', title: 'Scroll or drag here to turn it. Click to press it' }, el('i'))
-  let turned = 0, speed = 0, lastTurn = 0
-  /** One step of the knob. `rate` is how many steps a second the hand makes: a screen can go further on a fast turn. */
-  const turn = (steps) => {
-    const t = performance.now(), gap = Math.max(8, t - lastTurn)
-    speed = gap > 260 ? 0 : speed * .7 + Math.abs(steps) * 1000 / gap * .3; lastTurn = t
-    turned += steps; dial.style.setProperty('--turn', `${turned * 15}deg`)
-    send({ id: 'knob', kind: 'turn', steps, rate: speed })
+  /** A knob that turns and pushes. `rate` is how many steps a second the hand makes: a screen can go further on a fast turn. */
+  function knobOf(id) {
+    const dial = el('div', { className: 'dial', title: 'Scroll or drag here to turn it. Click to press it' }, el('i'))
+    let turned = 0, speed = 0, lastTurn = 0, rest = 0
+    const turn = (steps) => {
+      const t = performance.now(), gap = Math.max(8, t - lastTurn)
+      speed = gap > 260 ? 0 : speed * .7 + Math.abs(steps) * 1000 / gap * .3; lastTurn = t
+      turned += steps; dial.style.setProperty('--turn', `${turned * 15}deg`)
+      send({ id, kind: 'turn', steps, rate: speed })
+    }
+    dial.onwheel = (e) => { e.preventDefault(); rest += e.deltaY / 26; const steps = Math.trunc(rest); if (steps) { rest -= steps; turn(steps) } }
+    dial.onpointerdown = (e) => {
+      wake(); dial.setPointerCapture(e.pointerId)
+      let y = e.clientY, moved = 0
+      press(id, true, { drag: true })
+      dial.onpointermove = (m) => { const steps = Math.trunc((y - m.clientY) / 9); if (steps) { y -= steps * 9; moved += Math.abs(steps); turn(steps) } }
+      dial.onpointerup = dial.onpointercancel = () => { dial.onpointermove = null; press(id, false, { turned: moved }) }
+    }
+    return { dial, turn }
   }
-  let rest = 0
-  dial.onwheel = (e) => { e.preventDefault(); rest += e.deltaY / 26; const steps = Math.trunc(rest); if (steps) { rest -= steps; turn(steps) } }
-  dial.onpointerdown = (e) => {
-    wake(); dial.setPointerCapture(e.pointerId)
-    let y = e.clientY, moved = 0
-    press('knob', true, { drag: true })
-    dial.onpointermove = (m) => { const steps = Math.trunc((y - m.clientY) / 9); if (steps) { y -= steps * 9; moved += Math.abs(steps); turn(steps) } }
-    dial.onpointerup = dial.onpointercancel = () => { dial.onpointermove = null; press('knob', false, { turned: moved }) }
-  }
+  const { dial, turn } = knobOf('knob'), loops = knobOf('loopknob')
 
   const jog = el('div', { className: 'jog', title: 'Drag the middle to scratch, the edge to push. Scroll to push' }, el('i'), el('span', { textContent: 'Wheel' }))
   let angle = 0
@@ -196,7 +219,9 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
   tempo.oninput = () => { wake(); setTempo(Number(tempo.value) / 100) }
   tempo.onchange = () => tempo.blur()
   paints.push((v) => { if (document.activeElement !== tempo) tempo.value = v.tempo * 100; const text = `Tempo ${percent(v.tempo)}`; if (tempoWords.textContent !== text) tempoWords.textContent = text })
-  const parts = { knob: () => el('div', { className: 'turning' }, dial, el('span', { className: 'words', textContent: knob }), el('div', {}, el('kbd', { textContent: '↑' }), el('kbd', { textContent: '↓' }), ' ', el('kbd', { textContent: 'Enter' }))) }
+  const parts = { knob: () => el('div', { className: 'turning' }, dial, el('span', { className: 'words', textContent: knob }), el('div', {}, el('kbd', { textContent: '↑' }), el('kbd', { textContent: '↓' }), ' ', el('kbd', { textContent: 'Enter' }))),
+    loopknob: () => el('div', { className: 'turning' }, loops.dial, el('span', { className: 'words', textContent: 'Loop' }), el('div', {}, el('kbd', { textContent: 'Z' }), el('kbd', { textContent: 'X' }), ' ', el('kbd', { textContent: 'L' }))) }
+  bar.append(...top.map((id) => button(id)))
   bench.append(jog, ...controls.map((group) => el('div', { className: 'group' }, group.map((id) => (parts[id] ?? (() => button(id)))()))),
     el('div', { className: 'group rest' }, ['keylock', 'quantize', 'slip', 'slower', 'faster'].map(button)),
     el('label', { className: 'tempo' }, tempoWords, tempo, el('div', {}, el('kbd', { textContent: '−' }), el('kbd', { textContent: '+' }), ' ', el('kbd', { textContent: 'R' }))))
@@ -204,13 +229,14 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
 
   // The keyboard. Each control has one key, whatever the screen shows.
   const byKey = new Map()
-  for (const id of [...controls.flat(), 'keylock', 'quantize', 'slip', 'slower', 'faster']) { const c = CONTROLS[id]; if (c) { byKey.set(c.code ?? `Key${c.key}`, id); if (c.also) byKey.set(c.also, id) } }
+  for (const id of [...top, ...hidden, ...controls.flat().filter((id) => !parts[id]), 'keylock', 'quantize', 'slip', 'slower', 'faster']) { const c = CONTROLS[id]; if (c) { byKey.set(c.code ?? `Key${c.key}`, id); if (c.also) byKey.set(c.also, id) } }
   addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey || card.open) return
     wake()
     if (e.code === 'Tab' && state.two) { e.preventDefault(); if (!e.repeat) activate(1 - state.active); return }
     if (e.code === 'ArrowUp' || e.code === 'ArrowDown') { e.preventDefault(); turn(e.code === 'ArrowUp' ? -1 : 1); return }
     if (e.code === 'Enter') { e.preventDefault(); if (!e.repeat) press('knob', true); return }
+    if (controls.flat().includes('loopknob') && ['KeyZ', 'KeyX', 'KeyL'].includes(e.code)) { e.preventDefault(); if (e.code !== 'KeyL') loops.turn(e.code === 'KeyZ' ? -1 : 1); else if (!e.repeat) press('loopknob', true); return }
     const step = { Minus: -1, NumpadSubtract: -1, Equal: 1, NumpadAdd: 1 }[e.code]
     if (step) { e.preventDefault(); setTempo(tempoNow() + step * (e.shiftKey ? .01 : .001)); return }
     if (e.code === 'KeyR') { setTempo(0); return }
@@ -219,7 +245,7 @@ export function stage({ name, line, mount, controls, knob = 'Knob', touch = fals
     e.preventDefault()
     if (!e.repeat) press(id, true, { shift: e.shiftKey })
   })
-  addEventListener('keyup', (e) => { const id = e.code === 'Enter' ? 'knob' : byKey.get(e.code); if (id && held.has(id)) press(id, false, id === 'knob' ? { turned: 0 } : {}) })
+  addEventListener('keyup', (e) => { const id = e.code === 'Enter' ? 'knob' : byKey.get(e.code) ?? (e.code === 'KeyL' ? 'loopknob' : undefined); if (id && held.has(id)) press(id, false, id.endsWith('knob') ? { turned: 0 } : {}) })
   // A window that loses the keyboard never hears the release.
   addEventListener('blur', () => { for (const id of [...held.keys()]) press(id, false) })
   addEventListener('resize', size)

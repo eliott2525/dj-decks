@@ -1,6 +1,6 @@
 # The deck screen: what others do
 
-Read on 2026-12-23. Every fact links to the page it comes from. "Take" and "Leave" are our conclusions. Page numbers are PDF pages.
+Read on 2026-12-23, and on 2026-12-24 for part 7. Every fact links to the page it comes from. "Take" and "Leave" are our conclusions. Page numbers are PDF pages.
 
 ## 1. Beat lines
 
@@ -108,6 +108,32 @@ All are touch screens. DSI is the flat screen cable of the Raspberry Pi. Sizes a
 
 **Take:** design first for 1280 x 720 on 197 x 115 mm. It is the closest to the CDJ-3000. Check the same design at 7 inches.
 **Leave:** the bar as the only screen. It is as wide as the 10.1 inch panel, but only 56 mm high.
+
+## 7. A CDJ-3000 in detail, and what people say about it
+
+For the second round of Strip.
+
+| What it does | Source |
+|---|---|
+| Above the screen, a row of buttons: Source, Browse, Tag list, Playlist, Search, Menu. | [p. 14 to 16](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) |
+| On the waveform screen, a bar on top with the title and three things to touch: Beat loop, Key shift, Beat jump. Each opens a row of keys below the waveform. | [p. 21 to 23](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) |
+| On the waveform, turning the knob zooms. Holding it goes to Grid Adjust: turning then moves the beat lines. Holding it again goes back. | [p. 22, 68](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) |
+| Beat loop: sizes from 1/4 to 32 beats. The one that is on is orange, and touching it again leaves the loop. | [p. 54 to 57](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) |
+| Beat jump: touch it, then touch a number of beats, back or forward. During a loop, the loop moves too. | [p. 62, 63](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) |
+| While browsing: the kinds of lists on the left, a table with a title row to sort it, and a line with the time and the BPM at the bottom. | [p. 19, 20](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) |
+| OpenDeck, a free copy of the CDJ-3000 screen, describes and measures the real one: a loop is a coloured zone with a triangle at its start and its length below the playhead, and about 71 beats are visible at the usual zoom. | [OpenDeck](https://github.com/audiodestrukt/freedj-3000) |
+
+What people say:
+
+- A knob for loops is better than buttons: DJ TechTools about the CDJ-3000 ([review](https://djtechtools.com/2020/10/19/cdj-3000-vs-2020-review-analysis-of-pioneer-djs-new-player)), and MusicTech praises the one on the CDJ-1500X ([review](https://musictech.com/reviews/dj/alphatheta-cdj-1500x-review/)).
+- A user of Engine DJ asks to zoom with the knob, and to zoom out further ([forum](https://community.enginedj.com/t/67385)).
+- DJ TechTools likes the waveform of the other player above one's own (same review).
+
+**Take:** all of the table, the waveform that stays while browsing, and a loop knob to compare with the buttons.
+**Leave:** Key shift, Source and Menu: we have no key shift, one stick and no settings yet.
+
+**Different from a CDJ on purpose:** Exit pressed again doesn't go back into the loop. Loading while a track plays needs a hold. The search lights only the letters that lead to a track.
+**Missing:** on a CDJ, Loop in and Loop out also move the ends of a loop that is on. Our engine can't do that yet.
 
 ## Could not confirm
 
