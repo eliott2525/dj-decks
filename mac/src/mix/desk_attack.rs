@@ -367,19 +367,19 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
         29..=31 => ("mixPress", json!({"deck": deck, "press": "bend", "value": (value - 0.5) * 0.1})),
         32..=33 => ("mixPress", json!({"deck": deck, "press": "bend", "value": 0.0})),
         34..=35 => ("mixPress", json!({"deck": deck, "press": "tempo", "value": (value - 0.5) * 0.3})),
-        36..=38 => ("mixPress", json!({"deck": deck, "press": "loop", "value": [0.25, 1.0, 4.0][dice.next(3)]})),
+        36..=38 => ("mixPress", json!({"deck": deck, "press": "loop", "value": ([0.25, 1.0, 4.0][dice.next(3)])})),
         39..=40 => ("mixPress", json!({"deck": deck, "press": "loopExit"})),
-        41..=43 => ("mixPress", json!({"deck": deck, "press": "jump", "value": [-1.0, 1.0, 4.0][dice.next(3)]})),
+        41..=43 => ("mixPress", json!({"deck": deck, "press": "jump", "value": ([-1.0, 1.0, 4.0][dice.next(3)])})),
         44..=47 => ("mixPress", json!({"deck": deck, "press": "seek", "value": value * 3.0})),
         48 => ("mixPress", json!({"deck": deck, "press": "keyLock", "value": value > 0.5})),
         49..=53 => ("mixTurn", json!({"deck": deck, "control": "cue", "value": f64::from(u8::from(value > 0.3))})),
         54..=57 => (
             "mixTurn",
-            json!({"deck": deck, "control": ["gain", "low", "mid", "high"][dice.next(4)], "value": value * 2.0 - 1.0}),
+            json!({"deck": deck, "control": (["gain", "low", "mid", "high"][dice.next(4)]), "value": value * 2.0 - 1.0}),
         ),
         58 => (
             "mixTurn",
-            json!({"deck": 0, "control": ["fader", "blend", "main", "phones"][dice.next(4)], "value": value}),
+            json!({"deck": 0, "control": (["fader", "blend", "main", "phones"][dice.next(4)]), "value": value}),
         ),
         59..=66 => {
             // Another track, if the deck is free.
@@ -391,8 +391,8 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
             log.push(format!("load {deck}: {done:?}"));
             return started;
         }
-        67..=73 => ("mixListen", json!({"to": ["room", "phones", "split", "separate"][dice.next(4)]})),
-        74..=78 => ("mixOutput", json!({"id": ["", "headphones", "speakers", "interface"][dice.next(4)]})),
+        67..=73 => ("mixListen", json!({"to": (["room", "phones", "split", "separate"][dice.next(4)])})),
+        74..=78 => ("mixOutput", json!({"id": (["", "headphones", "speakers", "interface"][dice.next(4)])})),
         79..=84 => {
             let rows = [
                 &[PHONES, SPEAKERS, FOUR][..],
@@ -568,7 +568,7 @@ fn c3_random_hands_never_click() {
                     9 => ("mixTurn", json!({"deck": deck, "control": "low", "value": value * 2.0 - 1.0})),
                     10 => ("mixTurn", json!({"deck": deck, "control": "cue", "value": value})),
                     11 => ("mixPress", json!({"deck": deck, "press": "bend", "value": 0.02})),
-                    _ => ("mixListen", json!({"to": ["room", "phones", "split"][dice.next(3)]})),
+                    _ => ("mixListen", json!({"to": (["room", "phones", "split"][dice.next(3)])})),
                 };
                 let _ = t.ask(op, args.clone());
                 log.push(format!("{op} {args}"));
