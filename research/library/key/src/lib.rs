@@ -34,7 +34,11 @@ pub fn find(track: &Track) -> Option<FoundKey> {
     if track.decoded() < 2 * u64::from(track.rate()) {
         return None;
     }
-    let heard = notes::of(track)?;
+    judge(&notes::of(track)?)
+}
+
+/// The second half of [`find`]: the key from the notes alone. `examples/exam.rs` uses it on numbers that were kept.
+pub fn judge(heard: &notes::Heard) -> Option<FoundKey> {
     if heard.clear < FEWEST {
         return None;
     }
