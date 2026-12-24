@@ -1,6 +1,7 @@
 """Prepare, Mix, the test export and the player in one run of the real program: a corrected track loops on a deck while
 all tracks are exported, the player finds and plays the copy with the same beats, and Decks quits in the middle of
-another export, and in the middle of saving a correction, while the deck plays.
+another export, and in the middle of saving a correction, while the deck plays. When that correction can't be saved,
+it doesn't quit.
 
 DECK_PLAY says where the built `deck-play` is. KEEP=FOLDER keeps the export, so that another computer can play it too.
 All sound is calculated, and the sound card is a pretend one."""
@@ -8,6 +9,7 @@ import asyncio
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import tempfile
 import time
 from export import Window, correct
@@ -135,8 +137,19 @@ async def whole(browser, root, out):
     print('Decks quit while it exported and played. The first export is whole, and nothing else is left')
 
 
+async def correct_and_quit(w):
+    """In one go, so that nothing is saved yet when Decks is told to quit. Says whether it may."""
+    saving, may = await w.page.evaluate("""() => {
+        document.querySelector('#plus').click()
+        const saving = document.querySelector('#saved').textContent
+        return window.decksBeforeQuit().then(may => [saving, may])
+    }""")
+    assert saving == 'Saving…', ('there was nothing left to save', saving)
+    return may
+
+
 async def saving(browser, root):
-    """Decks quits right after a correction, while a deck plays. The correction is there at the next start."""
+    """Decks is told to quit right after a correction, while a deck plays."""
     async def load(w):
         await expect(w.at('#total')).to_have_text('4')
         await w.page.set_viewport_size({'width': 1200, 'height': 740})
@@ -149,18 +162,31 @@ async def saving(browser, root):
         assert await load(w) == GRID
         await named(w.page, 'Play deck A').click()
         await expect(named(w.page, 'Pause deck A')).to_be_visible()
+        # The track is short, and in a loop it never ends.
+        await named(w.page, 'Loop 4 beats, deck A').click()
+        await expect(named(w.page, 'Loop 4 beats, deck A')).to_have_attribute('aria-pressed', 'true')
         await w.at('#prepareView').click()
         await w.at('#search').fill('numbered')
         await w.at('#search').press('Enter')
         await w.page.keyboard.press('Enter')
         await expect(w.at('#title')).to_contain_text('Numbered')
         await expect(w.at('#plus')).to_be_enabled()
-        # In one go, so that nothing is saved yet when Decks is told to quit.
-        assert await w.page.evaluate("""() => {
-            document.querySelector('#plus').click()
-            const saving = document.querySelector('#saved').textContent
-            return window.decksBeforeQuit().then(quit => quit && saving === 'Saving…')
-        }"""), 'Decks did not quit, or had nothing left to save'
+
+        # Another program holds the library, so the correction can't be saved. Decks waits 10 seconds for it.
+        other = sqlite3.connect(root / 'catalog/library.sqlite', isolation_level=None)
+        other.execute('BEGIN IMMEDIATE')
+        try:
+            assert not await correct_and_quit(w), 'Decks quits with a correction that was not saved'
+        finally:
+            other.execute('ROLLBACK')
+            other.close()
+        await expect(w.at('#message')).to_contain_text('Another program uses the library now')
+        deck = (await w.ask('mixState'))['decks'][0]
+        assert deck['state'] == 'playing' and deck['grid'] == GRID, deck
+        print('With a correction that could not be saved, Decks stays open, says why, and the deck plays on')
+
+        await expect(w.at('#plus')).to_be_enabled()
+        assert await correct_and_quit(w), 'Decks did not quit'
     async with Decks(browser, root) as w:
         grid = await load(w)
         assert abs(grid['first'] - GRID['first'] - .001) < 1e-6 and grid['bpm'] == GRID['bpm'], grid
