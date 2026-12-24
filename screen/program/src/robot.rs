@@ -289,6 +289,15 @@ impl Robot {
                 words.end()?;
                 self.world.order(Order::Pull);
             }
+            "card" => {
+                let there = match words.next("gone or there")? {
+                    "gone" => false,
+                    "there" => true,
+                    _ => return Err("write gone or there after card".into()),
+                };
+                words.end()?;
+                self.deck.set_silent(!there);
+            }
             "other" => {
                 let other = other(&mut words)?;
                 words.end()?;

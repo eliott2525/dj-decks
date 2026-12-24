@@ -8,7 +8,10 @@ use deck_face::{Deck, OnDeck};
 use deck_live::{Player, Remote, Report, Weight};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// A lost stick: this many beats before the end of what was read, the deck starts a loop of [`LOST_LOOP`] beats (D10).
@@ -34,7 +37,11 @@ pub fn engine(rate: u32) -> (Remote, Player<Engine>) {
     deck_live::connect(Engine::with_key_lock_state(rate, Some(stretch_own::make), true), rate)
 }
 
-pub struct DeckHandle(Mutex<Inside>);
+pub struct DeckHandle {
+    inside: Mutex<Inside>,
+    /// No sound card plays. The deck goes on, and nobody hears it.
+    silent: AtomicBool,
+}
 
 struct Inside {
     remote: Remote,
@@ -153,7 +160,7 @@ impl DeckHandle {
     /// Quantize is on at the start, as on the approved screen.
     pub fn new(mut remote: Remote, now: Nanos) -> DeckHandle {
         remote.press(Press::Quantize(true), now);
-        DeckHandle(Mutex::new(Inside {
+        let inside = Mutex::new(Inside {
             remote,
             controls: Controls::default(),
             sent: 0,
@@ -173,12 +180,22 @@ impl DeckHandle {
             jumps: VecDeque::new(),
             went: None,
             kept: Kept { quantize: true, key_lock: true, tempo: 0.0, wheel: Wheel::default() },
-        }))
+        });
+        DeckHandle { inside, silent: AtomicBool::new(false) }
+    }
+
+    /// Whoever looks after the sound card says whether one plays.
+    pub fn set_silent(&self, silent: bool) {
+        self.silent.store(silent, Ordering::Relaxed);
+    }
+
+    pub fn silent(&self) -> bool {
+        self.silent.load(Ordering::Relaxed)
     }
 
     /// A thread that panicked in here left nothing half done that matters more than the sound.
     fn inside(&self) -> MutexGuard<'_, Inside> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inside.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A hand did this at the moment `when`.

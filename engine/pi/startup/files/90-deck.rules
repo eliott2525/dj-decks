@@ -1,0 +1,6 @@
+# A USB stick with files on it is opened for the deck, so that nobody has to. Installed by engine/pi/startup/install.sh.
+# The long number is the small hidden part that a Mac puts on some sticks. It never holds music.
+ACTION!="remove", SUBSYSTEM=="block", SUBSYSTEMS=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_PART_ENTRY_TYPE}!="c12a7328-f81f-11d2-ba4b-00a0c93ec93b", TAG+="systemd", ENV{SYSTEMD_WANTS}+="deck-stick@%k.service"
+
+# The board with the buttons and the wheel. The deck may open it, although it isn't root.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", GROUP="input", MODE="0660"

@@ -9,7 +9,7 @@ on:
   pull_request:
     branches: [main]
     # The app is built from all of these.
-    paths: ['mac/**', 'engine/**', 'library/**', 'mixer/Cargo.toml', 'mixer/core/**', 'screen/**',
+    paths: ['mac/**', 'engine/**', 'library/**', 'mixer/Cargo.toml', 'mixer/core/**', 'screen/**', 'board/**',
             'research/library/Cargo.toml', 'research/library/key/**', 'research/library/types/**', '.github/workflows/decks-prep.yml']
   workflow_dispatch:
 permissions:

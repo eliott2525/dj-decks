@@ -264,19 +264,19 @@ impl Play {
         }
     }
 
-    /// What to do on a deck without a track (rules D11 and N1 to N6).
+    /// What to do on a deck without a track (rules D11, N1 to N6 and N11).
     fn nothing(&mut self, scene: &Scene, paint: &mut Paint, at: Area) {
         let says = source_says(&self.source, self.songs);
         let can_open = scene.can_open && says.is_some() && !matches!(self.source, Source::Reading { .. });
         let (first, second) = says.unwrap_or(("Press Browse and choose a track", String::new()));
-        let high = 34.0 + if second.is_empty() { 0.0 } else { 34.0 } + if can_open { 88.0 } else { 0.0 };
+        let lines = [if scene.silent { "No sound card" } else { "" }, first, &second];
+        let lines = lines.iter().filter(|line| !line.is_empty());
+        let high = 34.0 * lines.clone().count() as f32 + if can_open { 88.0 } else { 0.0 };
         let mut y = at.y + (at.h - high) / 2.0;
         let style = Style::new(24.0, theme::QUIET);
-        for line in [first, &second] {
-            if !line.is_empty() {
-                paint.words(area(at.x + 40.0, y, at.w - 80.0, 34.0), Align::Middle, style, line);
-                y += 34.0;
-            }
+        for line in lines {
+            paint.words(area(at.x + 40.0, y, at.w - 80.0, 34.0), Align::Middle, style, line);
+            y += 34.0;
         }
         if can_open {
             let key = area(at.x + (at.w - 340.0) / 2.0, y + 20.0, 340.0, 68.0);

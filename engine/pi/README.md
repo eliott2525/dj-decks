@@ -92,7 +92,7 @@ You can share these files. They have no serial numbers and no name of the comput
     sudo rm /etc/security/limits.d/99-deck.conf            # the right to go first
     sudo reboot                                            # the clock of the processor is as before
 
-We wrote no service that starts it by itself. For a test, `nohup` does the same and leaves nothing behind. The real player will need one, and that is for chapter 5.
+`deck-play` doesn't start by itself. For a test, `nohup` does the same and leaves nothing behind. The real player, with its screen, does: [the deck starts by itself](startup/README.md).
 
 ## Tested and not tested
 

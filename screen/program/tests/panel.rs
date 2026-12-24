@@ -80,6 +80,13 @@ fn finger(panel: &mut VirtualDevice, x: f64, y: f64) {
     sleep(Duration::from_millis(500));
 }
 
+/// The threads of this program that read the button board. Two would give each press to the deck twice.
+fn readers_of_the_board(program: u32) -> usize {
+    let threads = std::fs::read_dir(format!("/proc/{program}/task")).unwrap().flatten();
+    let names = threads.filter_map(|one| std::fs::read_to_string(one.path().join("comm")).ok());
+    names.filter(|name| name.trim() == "buttons").count()
+}
+
 #[test]
 #[ignore]
 fn it_draws_and_hears_the_touch_and_the_keys() {
@@ -103,6 +110,7 @@ fn it_draws_and_hears_the_touch_and_the_keys() {
         // A touch on the track at the top opens the details (W12).
         let (x, y) = on_the_panel(&first, turn, 500.0, 45.0);
         finger(&mut panel, x, y);
+        assert_eq!(readers_of_the_board(program.id()), 1);
         let mut rest = String::new();
         said.read_to_string(&mut rest).unwrap();
         println!("{rest}");

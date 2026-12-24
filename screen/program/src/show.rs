@@ -404,6 +404,7 @@ impl Show {
             other: self.other,
             can_open: self.setup.can_open,
             fault: self.fault(),
+            silent: self.deck.silent(),
         }
     }
 

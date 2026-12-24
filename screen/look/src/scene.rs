@@ -19,6 +19,8 @@ pub struct Scene {
     pub can_open: bool,
     /// Something is wrong with the button board: these words, for as long as they are true or a moment.
     pub fault: Option<Arc<str>>,
+    /// No sound card plays, so nobody hears the deck.
+    pub silent: bool,
 }
 
 /// The deck, as the engine tells it.

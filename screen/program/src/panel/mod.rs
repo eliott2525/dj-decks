@@ -30,13 +30,47 @@ mod kms;
 /// Somebody or the system wants the program to end.
 static STOP: AtomicBool = AtomicBool::new(false);
 
+/// How often it looks for a screen.
+const LOOK: Duration = Duration::from_secs(1);
+
 extern "C" fn stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
+/// The panel. With `--wait` it is looked for until it is there, or until the program must end, and then there is none.
+fn open(options: &Options) -> Result<Option<kms::Display>, String> {
+    let mut said = String::new();
+    while !STOP.load(Ordering::Relaxed) {
+        match kms::Display::open(options.display.as_deref()) {
+            Ok(display) => return Ok(Some(display)),
+            Err(dark) if options.wait && dark.can_come => {
+                if said != dark.why {
+                    eprintln!("No screen: {}. The deck looks again every second.", dark.why);
+                    said = dark.why;
+                }
+            }
+            Err(dark) => return Err(dark.why),
+        }
+        let next = Instant::now() + LOOK;
+        while !STOP.load(Ordering::Relaxed) && Instant::now() < next {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Ok(None)
+}
+
 pub fn run(options: &Options) -> Result<(), String> {
     let feel = board::feel(options.feel.as_deref())?;
-    let display = kms::Display::open(options.display.as_deref())?;
+    // SAFETY: the handler only writes to an atomic number, which a signal may do at any moment.
+    #[allow(unsafe_code)]
+    unsafe {
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            libc::signal(signal, stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
+    }
+    let Some(display) = open(options)? else {
+        return Ok(());
+    };
     let (wide, high) = display.size();
     let turn = options.turn.unwrap_or_else(|| Turn::for_panel(wide, high));
     let mut setup = Setup {
@@ -50,19 +84,12 @@ pub fn run(options: &Options) -> Result<(), String> {
     setup.scale = fit.scale;
     println!("{}, {wide} x {high}, {:?}", display.name(), turn);
 
-    // SAFETY: the handler only writes to an atomic number, which a signal may do at any moment.
-    #[allow(unsafe_code)]
-    unsafe {
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            libc::signal(signal, stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        }
-    }
-
     let failed = |err| format!("can't start a thread: {err}");
-    let (remote, player) = deck::engine(sound::rate(options.card.as_deref()));
+    let card = options.card.clone().unwrap_or_else(|| sound::AUTO.into());
+    let (remote, player) = deck::engine(sound::rate(Some(&card)));
     let deck = Arc::new(DeckHandle::new(remote, clock::now()));
     let _watch = Watch::start(deck.clone()).map_err(failed)?;
-    let _sound = Sound::start(player, deck.clone(), options.card.clone()).map_err(failed)?;
+    let _sound = Sound::start(player, deck.clone(), Some(card)).map_err(failed)?;
 
     let settings = settings::file().as_deref().map(Settings::read).unwrap_or_default();
     let (orders, taken) = channel();

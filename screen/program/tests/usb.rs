@@ -317,6 +317,36 @@ fn hands_on_a_board_on_the_real_clock() {
     player.gets(State::Playing);
 }
 
+/// The player ends while a hand is still on the board and the cable is in. Nothing stays down on the deck.
+#[test]
+fn when_the_player_ends_the_hands_let_go() {
+    for held in [Button::Cue, Button::Hand] {
+        let (wire, port) = sockets(true);
+        let board = Board::new(wire);
+        let mut player = Player::new(slot(port).1);
+        player.says(None);
+        player.loads(&board);
+        let place = |player: &Player| player.deck.deck(clock::now()).0.place / f64::from(RATE);
+        if held == Button::Cue {
+            board.finger(held, true);
+            player.gets(State::Previewing);
+            player.usb = None;
+            player.gets(State::Paused);
+        } else {
+            board.tap(Button::Play);
+            player.gets(State::Playing);
+            board.finger(held, true);
+            wait(300);
+            let stopped = place(&player);
+            wait(200);
+            assert!((place(&player) - stopped).abs() < 0.02, "the record stands still under the hand");
+            player.usb = None;
+            wait(500);
+            assert!(place(&player) > stopped + 0.2, "it plays on: {stopped} and {}", place(&player));
+        }
+    }
+}
+
 /// Plugged in and out, quickly and often: no thread and no file stays behind.
 #[test]
 fn many_boards_leave_nothing_behind() {
