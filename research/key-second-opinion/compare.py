@@ -19,6 +19,7 @@ The rules:
 """
 import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -260,11 +261,12 @@ def main():
         for name, result in results.items():
             show(name, result)
         print("kept:", rule["rule"], np.round(rule["learned"], 3).tolist())
-        with open(args.rule, "w") as file:
-            json.dump(rule, file)
+        Path(args.rule).write_text(json.dumps(rule | {"sure": SURE, "second": Path(args.second).name}))
     else:
-        with open(args.rule) as file:
-            rule = json.load(file)
+        rule = json.loads(Path(args.rule).read_text())
+        if rule["sure"] != SURE:
+            raise ValueError(f"the rule was learned with SURE {rule['sure']}, and now it is {SURE}")
+        print("the rule was learned with", rule["second"])
         base, result = run_exam(rule, data)
         show("first", base)
         show(rule["rule"], result)

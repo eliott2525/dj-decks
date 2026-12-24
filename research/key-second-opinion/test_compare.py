@@ -110,6 +110,28 @@ class Rules(unittest.TestCase):
         self.assertEqual(C.choose(results | {"blend all": {"right": 0.680, "asked": 1.0}}), "blend all")
 
 
+    def test_several_rounds_count_as_one_piece(self):
+        keys, _, p, theirs, trust = made_up(400)
+        for rule in C.RULES:
+            one, three = (C.fit(rule, keys, q, theirs, trust) for q in (p, np.concatenate([p] * 3)))
+            np.testing.assert_allclose(one, three, atol=1e-6)
+
+    def test_what_a_rule_for_unsure_pieces_learns_from(self):
+        keys, _, p, theirs, trust = made_up(400)
+        other = np.where(p[0].max(1) >= C.SURE, (keys + 1) % 24, keys)  # the truth changes only where the first is sure
+        same = lambda rule: np.allclose(C.fit(rule, keys, p, theirs, trust), C.fit(rule, other, p, theirs, trust), atol=1e-6)
+        self.assertEqual([same(rule) for rule in C.RULES], [True, True, False])
+
+    def test_swap_keeps_to_its_limit(self):
+        p = np.full((4, 24), 0.7 / 23)
+        p[:, 0] = 0.3
+        p[3] = np.eye(24)[0]  # sure
+        answer = lambda limit: C.ask("swap", [limit], p, np.array([5, 6, -1, 7]), np.array([0.4, 0.6, 0.9, 0.9]))
+        self.assertEqual(answer(0.5)[0].tolist(), [0, 6, 0, 0])
+        self.assertEqual(answer(0.4)[0].tolist(), [5, 6, 0, 0])
+        self.assertEqual((answer(0.5)[2].tolist(), answer(1.01)[2].tolist()), ([True] * 3 + [False], [False] * 4))
+
+
 class Judging(unittest.TestCase):
     def test_no_group_is_learned_and_judged(self):
         keys, groups, p, theirs, _ = made_up(200, rounds=2)
@@ -144,16 +166,52 @@ class Judging(unittest.TestCase):
         self.assertEqual((a["wrong but sure, same number"], b["wrong but sure, same number"]), (0.25, 0))
         self.assertEqual(b["change, right"][0], 0.5)
 
+    def test_counting_two_rounds_by_hand(self):
+        """Six pieces, all C but the last one, Am. Each kind of mistake comes up a different number of times."""
+        keys, groups, no = np.array([0, 0, 0, 0, 0, 21]), np.array([0, 0, 1, 1, 2, 2]), np.zeros((2, 6), bool)
+        base = [np.array([[0, 0, 7, 5, 2, 9], [0, 2, 7, 21, 2, 21]]), np.array([[0.9, 0.8, 0.7, 0.2, 0.3, 0.1]] * 2), no]
+        ours = [np.array([[2, 0, 0, 0, 2, 21], [2, 0, 0, 0, 2, 21]]), np.array([[0.9, 0.8, 0.7, 0.2, 0.3, 0.1]] * 2), no]
+        a, b = C.judge(base, base, keys, groups, 200), C.judge(ours, base, keys, groups, 200)
+        for name, times in {"right": 4, "fifth": 3, "relative": 1, "parallel": 1, "other": 3}.items():
+            self.assertAlmostEqual(a[name], times / 12)
+        self.assertAlmostEqual(a["score"], (4 + 3 * 0.5 + 0.3 + 0.2) / 12)
+        self.assertAlmostEqual(a["right, major"], 3 / 10)
+        self.assertAlmostEqual(a["right, minor"], 1 / 2)
+        self.assertAlmostEqual(a["wrong but sure"], 3 / 12)
+        self.assertAlmostEqual(b["right"], 8 / 12)
+        self.assertEqual((b["became right"], b["became wrong"]), (6 / 2, 2 / 2))
+        self.assertAlmostEqual(b["changed"], 8 / 12)
+        self.assertAlmostEqual(b["change, right"][0], 4 / 12)
+        self.assertAlmostEqual(b["change, score"][0], (8 - 6) / 12)
+        self.assertAlmostEqual(b["change, wrong but sure, same number"][0], (2 - 3) / 12)
+
     def test_the_range_holds_the_truth(self):
-        """The first finder is a coin, and the second is right 10 points more often. 95 of 100 ranges should hold that."""
-        r, inside = np.random.RandomState(3), 0
-        for _ in range(100):
-            keys, groups = np.zeros(300, int), np.arange(300) // 3
-            one, two = (np.where(r.rand(1, 300) < q, 0, 2) for q in (0.5, 0.6))
-            half, no = np.full((1, 300), 0.6), np.zeros((1, 300), bool)
-            _, low, high = C.judge([two, half, no], [one, half, no], keys, groups, 300)["change, right"]
+        """The first finder is a coin, and the second is right 10 points more often. The three pieces of a group always
+        get the same answers. About 95 of 100 ranges should hold the 10 points: not many fewer, and not all."""
+        r, inside, tries = np.random.RandomState(3), 0, 400
+        keys, groups, no = np.zeros(300, int), np.arange(300) // 3, np.zeros((1, 300), bool)
+        for _ in range(tries):
+            one, two = (np.where(r.rand(1, 100) < q, 0, 2).repeat(3, 1) for q in (0.5, 0.6))
+            _, low, high = C.judge([two, no + 0.6, no], [one, no + 0.6, no], keys, groups, 300)["change, right"]
             inside += low <= 0.1 <= high
-        self.assertGreaterEqual(inside, 87)
+        self.assertTrue(0.92 <= inside / tries <= 0.98, inside / tries)
+
+    def test_the_exam_learns_nothing(self):
+        keys, groups, p, theirs, trust = made_up(400, second=0.1)  # a bad second finder: nobody would learn this rule
+        base, result = C.run_exam({"rule": "swap", "learned": [0.0]}, (keys, groups, p, theirs, trust))
+        wanted = np.where(p[0].max(1) < C.SURE, theirs, p[0].argmax(1))
+        self.assertAlmostEqual(result["right"], (wanted == keys).mean())
+        self.assertAlmostEqual(base["right"], (p[0].argmax(1) == keys).mean())
+        self.assertLess(result["change, right"][2], -0.05)
+
+    def test_the_numbers_of_fit_come_from_left_out_pieces(self):
+        data = made_up(300, rounds=2)
+        keys, groups, p, theirs, trust = data
+        rule, base, results = C.run_fit(data)
+        first = C.together([C.ask("first", None, q, theirs, trust) for q in p])
+        self.assertEqual(base, C.judge(first, first, keys, groups))
+        self.assertEqual(results["blend all"], C.judge(C.left_out("blend all", *data), first, keys, groups))
+        self.assertEqual(rule["learned"], C.fit(rule["rule"], keys, p, theirs, trust))
 
     def test_where_there_is_something_to_win(self):
         p = np.full((1, 5, 24), 0.02)
@@ -179,7 +237,7 @@ class Files(unittest.TestCase):
         text = {
             "truth": [f"p{i}\t{NAMES[keys[i]]}\tg{groups[i]}" for i in n],
             "first": [f"p{i}\t" + "\t".join(f"{v:.6f}" for v in p[0, i]) for i in reversed(n)],
-            "second": [f"p{i}\t{NAMES[theirs[i]]}\t{trust[i]:.4f}" for i in n],
+            "second": [f"p{i}\t{NAMES[theirs[i]]}\t{trust[i]:.4f}" for i in [*n[7:], *n[:7]]],
         }
         for what, rows in text.items():
             (self.at / f"{name}.{what}").write_text("\n".join(rows) + "\n")
@@ -201,12 +259,16 @@ class Files(unittest.TestCase):
         said = self.run_it("exam", self.write(made_up(600, 2, second=0.8), "exam"))
         self.assertEqual((self.at / "rule.json").read_bytes(), rule)
         self.assertIn("change: right +", said)
+        self.assertIn("learned with learn.second", said)
+        with mock.patch.object(C, "SURE", 0.6), self.assertRaises(ValueError):
+            self.run_it("exam", self.write(made_up(600, 2, second=0.8), "exam"))
 
     def test_files_that_dont_fit_are_refused(self):
         good = made_up(20)
         truth, first, second = self.write(good)
         C.load(truth, [first], second)  # the order of the lines doesn't matter
-        np.testing.assert_allclose(C.load(truth, [first], second)[2], good[2], atol=1e-5)
+        for ours, wanted in zip(C.load(truth, [first], second), good):
+            np.testing.assert_allclose(ours, wanted, atol=1e-4)
 
         def broken(path, change):
             text = path.read_text()
