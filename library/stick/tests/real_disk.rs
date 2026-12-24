@@ -58,7 +58,7 @@ fn dirty(device: &str, format: &Format, place: &Path) {
     run("sync", &[]);
     fs::write(place.join("half.jpg"), vec![2; 300_000]).unwrap();
     let copy = Path::new("/dev/shm/decks-real-copy");
-    fs::copy(device, copy).unwrap();
+    run("dd", &[&format!("if={device}"), &format!("of={}", copy.display()), "bs=1M"]);
     run("umount", &[to]);
     run("dd", &[&format!("if={}", copy.display()), &format!("of={device}"), "bs=1M", "conv=fsync"]);
     fs::remove_file(copy).unwrap();
