@@ -1,10 +1,11 @@
 use super::path::{Path, REST_MS};
 use deck_core::{
-    Deck, Frame, GONE_MAX, HAND_ROOM, HEARD_MAX, Hand, KEY_LOCK_BLEND_MS, Loaded, Press, RELEASE_MS, ROOM, SILENCE,
-    START_MS, STOP_MS, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, TOUCH_MS, Track, Wheel, frames_in, hand_volume,
-    rise, soft,
+    Beats, Deck, Frame, GONE_MAX, HAND_ROOM, HEARD_MAX, Hand, KEY_LOCK_BLEND_MS, Loaded, Press, RELEASE_MS, ROOM,
+    SILENCE, START_MS, STOP_MS, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, TOUCH_MS, Track, Wheel, frames_in,
+    hand_volume, rise, soft,
 };
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 /// Room for the lists. They are reserved at once, because the bench stops a deck that reserves memory while it plays.
 const FRAMES: usize = 1 << 20;
@@ -467,6 +468,10 @@ pub struct HandDeck {
     last_report: u64,
     /// Every track ever loaded. `None` once it is given back.
     tracks: Vec<Option<Loaded>>,
+    /// Rule 23a: the beats that were replaced and aren't given back yet, each with the number of tracks loaded before.
+    old_beats: VecDeque<Loaded>,
+    /// What beats come back with when no track is on the deck.
+    empty: Arc<Track>,
     falls: Vec<Fall>,
     state: State,
     /// Rule 58: the place is `anchor`, plus what the deck has played by itself, plus what the path has gone since `way`.
@@ -587,6 +592,8 @@ impl HandDeck {
             last_press: 0,
             last_report: 0,
             tracks: Vec::with_capacity(TRACKS),
+            old_beats: VecDeque::with_capacity(TRACKS),
+            empty: Track::from_frames(rate.max(1), &[]),
             falls: Vec::with_capacity(TRACKS),
             state: State::Empty,
             anchor: 0.0,
@@ -978,6 +985,7 @@ impl HandDeck {
         self.note_button(&stamped.press);
         match stamped.press {
             Press::Load(loaded) => self.load(loaded),
+            Press::Beats(beats) => self.new_beats(beats),
             Press::Play if !deaf => self.play(heard),
             Press::CueDown if !deaf => self.cue_down(heard),
             Press::LoopIn if !deaf => self.loop_in(heard),
@@ -990,6 +998,17 @@ impl HandDeck {
             Press::Tempo(to) => self.move_tempo(to),
             Press::LoopOut => panic!("the reference deck of the hand has no loops"),
         }
+    }
+
+    /// Rule 23a: only the list changes.
+    fn new_beats(&mut self, beats: Arc<Beats>) {
+        let old = match self.tracks.last_mut() {
+            Some(Some(on_deck)) => {
+                Loaded { track: on_deck.track.clone(), beats: std::mem::replace(&mut on_deck.beats, beats) }
+            }
+            _ => Loaded { track: self.empty.clone(), beats },
+        };
+        self.old_beats.push_back(old);
     }
 
     fn note_button(&mut self, press: &Press) {
@@ -1869,8 +1888,12 @@ impl Deck for HandDeck {
         }
     }
 
-    /// Rule 23.
+    /// Rules 23 and 23a.
     fn take_back(&mut self) -> Option<Loaded> {
+        // Beats have no fall, so they wait for nothing.
+        if let Some(beats) = self.old_beats.pop_front() {
+            return Some(beats);
+        }
         let old = self.tracks.len().saturating_sub(1);
         let falls = &self.falls;
         let done = |i: usize| !falls.iter().any(|fall| fall.track == i);

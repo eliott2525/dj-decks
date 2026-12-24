@@ -14,8 +14,9 @@ use crate::voice::{BlendWeight, Reader, SOUNDS, Source, Voice};
 use crate::{
     Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_LONG_MS, LOOP_MS,
     LOOP_SHORT_MS, Loaded, Loop, MAX_FRAMES, MakeStretch, Press, ROOM, SILENCE, Stamped, State, Status, TEMPO_MAX,
-    TEMPO_MS, TOUCH_MS, Wheel, rise,
+    TEMPO_MS, TOUCH_MS, Track, Wheel, rise,
 };
+use std::sync::Arc;
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
 pub const START_MS: f64 = 2.0;
@@ -121,7 +122,11 @@ pub struct Engine {
     last_press_at: u64,
     queue: RingQueue<QueuedPress>,
     pending_loads: usize,
+    /// Presses in `queue` with new beats. Each of them needs a place in `returned` (rule 23a).
+    pending_beats: usize,
     returned: RingQueue<Loaded>,
+    /// Goes back with new beats that came without a track (rule 23a).
+    no_track: Arc<Track>,
 
     pub(crate) start_frames: u64,
     pub(crate) stop_frames: usize,
@@ -198,7 +203,9 @@ impl Engine {
             last_press_at: 0,
             queue: RingQueue::with_capacity(ROOM),
             pending_loads: 0,
+            pending_beats: 0,
             returned: RingQueue::with_capacity(ROOM),
+            no_track: Track::empty(),
             start_frames,
             stop_frames,
             max_fall_frames,
@@ -1294,6 +1301,15 @@ impl Engine {
                 self.ended_while_playing = None;
                 self.history.clear_shifts();
             }
+            Press::Beats(new) => {
+                self.pending_beats = self.pending_beats.saturating_sub(1);
+                let back = match &mut self.track {
+                    Some(on) => Loaded { track: on.track.clone(), beats: std::mem::replace(&mut on.beats, new) },
+                    None => Loaded { track: self.no_track.clone(), beats: new },
+                };
+                // `press` kept a free place for it.
+                let _ = self.returned.push(back);
+            }
             Press::Play => {
                 if heard < self.ignore_before {
                     return;
@@ -2055,16 +2071,20 @@ impl Deck for Engine {
         if self.queue.is_full() {
             return Err(press);
         }
-        if matches!(press.press, Press::Load(_)) {
-            // Rule 23: reserve a return slot for every track that queued loads plus this one will displace.
-            let displaced =
-                usize::from(self.track.is_some()) + usize::from(self.falls.has_leaving()) + self.pending_loads;
-            if self.returned.len() + displaced > self.returned.capacity() {
+        let is_load = matches!(press.press, Press::Load(_));
+        let is_beats = matches!(press.press, Press::Beats(_));
+        if is_load || is_beats {
+            // Rules 23 and 23a: reserve a return slot for every track that the loads displace, and for all beats. The
+            // last track that is loaded stays.
+            let loads = self.pending_loads + usize::from(is_load);
+            let displaced = (usize::from(self.track.is_some()) + loads).saturating_sub(1).min(loads);
+            let beats = self.pending_beats + usize::from(is_beats);
+            let back = usize::from(self.falls.has_leaving()) + displaced + beats;
+            if self.returned.len() + back > self.returned.capacity() {
                 return Err(press);
             }
         }
 
-        let is_load = matches!(press.press, Press::Load(_));
         let effective_at = press.at.max(self.frame).max(self.last_press_at);
         let raw_heard = press.heard.min(press.at);
         let queued = QueuedPress { press: press.press, at: effective_at, heard: raw_heard };
@@ -2073,6 +2093,9 @@ impl Deck for Engine {
             self.last_press_at = effective_at;
             if is_load {
                 self.pending_loads += 1;
+            }
+            if is_beats {
+                self.pending_beats += 1;
             }
         }
         Ok(())

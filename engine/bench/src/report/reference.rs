@@ -839,6 +839,7 @@ impl ReferenceDeck {
                 }
                 self.gc_slots();
             }
+            Press::Beats(_) => panic!("the reference deck of the report has no new beats"),
             Press::Quantize(on) => self.quantize = on,
             Press::Tempo(t) => {
                 if !t.is_finite() {

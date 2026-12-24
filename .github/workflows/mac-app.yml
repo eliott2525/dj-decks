@@ -34,7 +34,7 @@ jobs:
         working-directory: engine
         run: |
           cargo fmt --check
-          cargo clippy --locked -p deck-app --all-targets -- -D warnings
+          cargo clippy --locked -p deck-app -p bar-finder --all-targets -- -D warnings
       - name: Build app tests
         working-directory: engine
         run: cargo test --locked -p deck-app --no-run
@@ -51,6 +51,17 @@ jobs:
           test "$(lipo -archs dist/dj-decks)" = arm64
           codesign --force -s - dist/dj-decks
           codesign --verify --verbose dist/dj-decks
+      # The model that knows the first beat of the bar. It is not in git. A changed file stops the build.
+      - name: Get the model
+        run: |
+          curl -sSfL --retry 3 -o dist/beat_this.onnx https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
+          echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  dist/beat_this.onnx" | shasum -a 256 -c
+          cp engine/bar-finder/beat_this-LICENSE.txt dist/
+      - name: Test the model
+        working-directory: engine
+        run: |
+          cargo run --locked --release -p bar-finder --example exam -- random 1 2 --model ../dist/beat_this.onnx | tee exam.txt
+          grep -q 'SUM first beat, with a good grid: sure 1 right' exam.txt
       # GitHub's shared Mac sometimes stops its own sound for a moment. macOS then reports an overload, and the check of
       # the play speed can't be fair. Only in that case we try again. Each try is printed.
       - name: Test playback
@@ -81,7 +92,7 @@ jobs:
       - name: Pack dj-decks-mac.zip
         if: startsWith(github.ref, 'refs/tags/try-')
         run: |
-          (cd dist && zip -9 ../dj-decks-mac.zip dj-decks)
+          (cd dist && zip -9 ../dj-decks-mac.zip dj-decks beat_this.onnx beat_this-LICENSE.txt)
       - name: Upload release zip
         if: startsWith(github.ref, 'refs/tags/try-')
         uses: actions/upload-artifact@v4

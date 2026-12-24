@@ -6,6 +6,11 @@ use std::sync::Arc;
 pub enum Press {
     /// Put this track on the deck, instead of the one that is there.
     Load(Loaded),
+    /// New beats for the track that is on the deck (rule 23a). Nothing else changes: not the sound, the place, the cue
+    /// point, the marked start or the loop. From then on each press uses these beats. The old ones come back through
+    /// [`Deck::take_back`](crate::Deck::take_back), together with the track, which stays on the deck. Without a track, the
+    /// press does nothing, and the new beats come back with an empty track.
+    Beats(Arc<Beats>),
     /// The Play button goes down.
     Play,
     /// The Cue button goes down.

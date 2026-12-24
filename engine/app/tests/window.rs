@@ -1,9 +1,9 @@
 use deck_app::beats_file::{BeatsFile, parse, path_for, write};
 use deck_app::buttons::{Buttons, Key, MAX_TEMPO_TENTHS, WheelMode, loop_out_or_exit, tenths_to_tempo};
 use deck_app::helpers::{
-    DeckInput, MouseTarget, OverloadLog, PendingBeats, PointerMoveKind, Timeline, WheelDrag, WheelPointerEvent,
-    effective_bpm_at, format_loop_info, format_tempo_info, format_tempo_percent, loop_labels_outside,
-    loop_length_beats, silence_probe_capacity,
+    DeckInput, MouseTarget, OverloadLog, PointerMoveKind, Timeline, WheelDrag, WheelPointerEvent, effective_bpm_at,
+    format_loop_info, format_tempo_info, format_tempo_percent, loop_labels_outside, loop_length_beats,
+    silence_probe_capacity,
 };
 use deck_app::shape::{COLUMN, Shape};
 use deck_app::{KEY_LOCK_STRETCH, make_engine, protect};
@@ -78,7 +78,7 @@ fn losing_focus_releases_cue_once_and_keeps_the_quantize_setting() {
 fn the_beats_file_keeps_the_folder_accents_spaces_and_earlier_dots() {
     for name in ["Été 1.2.MP3", "Été 1.2.m4a"] {
         let folder = Path::new("Ma musique/Édits.2026");
-        assert_eq!(path_for(&folder.join(name)), folder.join("Été 1.2.beats.txt"));
+        assert_eq!(path_for(&folder.join(name)), folder.join(format!("{name}.beats.txt")));
     }
     assert_eq!(path_for(Path::new("Song")), Path::new("Song.beats.txt"));
 }
@@ -87,18 +87,18 @@ fn the_beats_file_keeps_the_folder_accents_spaces_and_earlier_dots() {
 fn a_handwritten_file_accepts_french_decimals_comments_and_any_line_ending() {
     for end in ["\r", "\n", "\r\n"] {
         let text = [" # début", " FiRst\t= 0,35# secondes", "", "\tBPM :124,5  # tempo", " "].join(end);
-        assert_eq!(parse(&text).unwrap(), BeatsFile { bpm: 124.5, first: 0.35 });
+        assert_eq!(parse(&text).unwrap(), BeatsFile::new(124.5, 0.35));
     }
-    assert_eq!(parse("bpm 1\nfirst 0").unwrap(), BeatsFile { bpm: 1.0, first: 0.0 });
-    assert_eq!(parse("bpm=1000\nfirst:2.5").unwrap(), BeatsFile { bpm: 1000.0, first: 2.5 });
+    assert_eq!(parse("bpm 1\nfirst 0").unwrap(), BeatsFile::new(1.0, 0.0));
+    assert_eq!(parse("bpm=1000\nfirst:2.5").unwrap(), BeatsFile::new(1000.0, 2.5));
 }
 
 #[test]
 fn writing_and_reading_preserves_even_the_last_decimal() {
     for beats in [
-        BeatsFile { bpm: 124.12345678901234, first: 0.00000000000123 },
-        BeatsFile { bpm: 1.0, first: 86_400.0 },
-        BeatsFile { bpm: 1000.0, first: f64::from_bits(1) },
+        BeatsFile::new(124.12345678901234, 0.00000000000123),
+        BeatsFile::new(1.0, 86_400.0),
+        BeatsFile::new(1000.0, f64::from_bits(1)),
     ] {
         assert_eq!(parse(&write(&beats)).unwrap(), beats);
     }
@@ -669,30 +669,6 @@ fn wheel_pointer_events_ignore_non_drag_moves_keep_drag_outside_window_and_use_r
     let (rel_c, tc) = drag.handle_event(WheelPointerEvent::WindowClosed { when: 310 * ms }).unwrap();
     assert_eq!((rel_c.touch, rel_c.on, tc), (3, false, 310 * ms));
     assert!(!drag.is_active());
-}
-
-#[test]
-fn pending_beats_keeps_engine_beats_until_pause_and_load() {
-    let old_beats = Arc::new(Beats::steady(120.0, 0.0, 48_000, 48_000 * 60));
-    let new_beats = Arc::new(Beats::steady(60.0, 0.0, 48_000, 48_000 * 60));
-    let mut active = Arc::clone(&old_beats);
-    let mut pending = PendingBeats::default();
-
-    // Save during playback: active beats stay the old ones while playing.
-    pending.queue_for_pause(Arc::clone(&new_beats));
-    assert!(pending.take_ready_for_pause(State::Playing).is_none());
-    assert!(pending.take_loaded(1, true).is_none());
-    assert_eq!(active.places(), old_beats.places());
-
-    // Once paused, beats are sent to the engine, but active beats still wait until the engine loads track 2.
-    let to_send = pending.take_ready_for_pause(State::Paused).unwrap();
-    pending.mark_sent(2, to_send);
-    assert!(pending.take_loaded(1, true).is_none());
-    assert_eq!(active.places(), old_beats.places());
-
-    // Once the engine reports track 2, active beats switch over.
-    active = pending.take_loaded(2, true).unwrap();
-    assert_eq!(active.places(), new_beats.places());
 }
 
 #[test]
