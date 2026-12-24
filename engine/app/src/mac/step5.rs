@@ -117,15 +117,19 @@ impl Step5 {
                 let ok = status.loop_beats == Some(4.0);
                 self.check_engine("loop double", ok, format!("loop_beats={:?}", status.loop_beats));
                 self.loop_start = status.looping.map_or(0, |on| on.start);
-                tap(ctrl, Key::JumpBack);
+                // Forwards: on a slow machine the loop begins before the fourth beat, and a jump back does nothing there
+                // (rule 80).
+                tap(ctrl, Key::JumpForward);
             }
             6 => {
                 let start = status.looping.map_or(0, |on| on.start);
                 let moved = (start as f64 - self.loop_start as f64) / beat;
-                self.check_engine("beat jump of a loop", (moved + 4.0).abs() < 0.01, format!("moved {moved:.2} beats"));
+                self.check_engine("beat jump of a loop", (moved - 4.0).abs() < 0.01, format!("moved {moved:.2} beats"));
                 if status.looping.is_some() {
                     tap(ctrl, Key::O);
                 }
+                // Back again, or the track ends before the last checks.
+                tap(ctrl, Key::JumpBack);
             }
             7 => {
                 let ok = ctrl.loop_size() == 4.0 && ctrl.jump_size() == 4.0;
