@@ -15,6 +15,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
+/// More memory than this, in MB, between the second and the last quarter of a night, is a fault. In a night of 400 songs,
+/// that is 0.2 MB for each.
+const GROWS: f64 = 40.0;
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub seed: u64,
@@ -32,6 +36,8 @@ pub enum Fault {
     SilentBlock,
     /// Somebody keeps each song that was played.
     KeptSongs,
+    /// Somebody keeps one MB more after each song.
+    KeptMemory,
     /// Somebody keeps each file open.
     KeptFiles,
     /// The stick comes back without the corrections of the player.
@@ -61,10 +67,13 @@ impl Report {
         self.counts.get(what).copied().unwrap_or(0)
     }
 
-    /// The most memory in one quarter of the night, from 0 to 3.
-    fn most(&self, quarter: usize) -> Option<f64> {
+    /// The memory in one quarter of the night, from 0 to 3: half of the time it was less, and half of the time more. The
+    /// most in a quarter says little, because one long song on the deck takes 40 MB.
+    fn memory(&self, quarter: usize) -> Option<f64> {
         let part = self.memory.len() / 4;
-        self.memory.iter().skip(quarter * part).take(part).copied().reduce(f64::max)
+        let mut all: Vec<f64> = self.memory.iter().skip(quarter * part).take(part).copied().collect();
+        all.sort_by(f64::total_cmp);
+        all.get(part / 2).copied()
     }
 }
 
@@ -79,8 +88,12 @@ impl fmt::Display for Report {
             self.took / 60.0
         )?;
         self.counts.iter().try_for_each(|(what, count)| writeln!(f, "  {count:6} {what}"))?;
-        let most: Vec<_> = (0..4).filter_map(|quarter| self.most(quarter)).map(|mb| format!("{mb:.0}")).collect();
-        writeln!(f, "  the most memory in each quarter: {} MB", most.join(", "))
+        let memory: Vec<_> = (0..4).filter_map(|quarter| self.memory(quarter)).map(|mb| format!("{mb:.0}")).collect();
+        writeln!(
+            f,
+            "  the usual memory in each quarter: {} MB, most of it for the songs of this test",
+            memory.join(", ")
+        )
     }
 }
 
@@ -105,6 +118,7 @@ struct Night {
     fault: Option<Fault>,
     kept: Vec<Arc<Track>>,
     kept_files: Vec<std::fs::File>,
+    kept_memory: Vec<Vec<u8>>,
     report: Report,
 }
 
@@ -138,6 +152,7 @@ pub fn night(plan: &Plan) -> Result<Report, String> {
         fault: plan.fault,
         kept: Vec::new(),
         kept_files: Vec::new(),
+        kept_memory: Vec::new(),
     };
     let (begin, files) = (Instant::now(), look::files());
     for change in 0..plan.changes {
@@ -156,8 +171,8 @@ pub fn night(plan: &Plan) -> Result<Report, String> {
         return Err(format!("most of the night was silent, so it proves little:\n{report}"));
     }
     // The first quarter gets all songs into memory once.
-    if let (true, Some(before), Some(after)) = (plan.changes >= 100, report.most(1), report.most(3))
-        && after > 1.2 * before + 30.0
+    if let (true, Some(before), Some(after)) = (plan.changes >= 100, report.memory(1), report.memory(3))
+        && after > before + GROWS
     {
         return Err(format!("the memory grows:\n{report}"));
     }
@@ -348,8 +363,11 @@ impl Night {
         Ok(())
     }
 
-    /// The stick goes. It can be while its song is still being read, or long after.
+    /// The stick goes, most often after its song was read. A file that is open can still be read here.
     fn pull(&mut self) {
+        if self.deck.is_reading() {
+            self.count("times it was pulled out while its song was being read");
+        }
         // What a player still holds of the old stick must not write anywhere.
         let old = Ready::test_folder(self.stick.top()).unwrap();
         self.stick.pull();
@@ -420,6 +438,10 @@ impl Night {
             && now > before + 4
         {
             return Err(format!("{now} files are open, and {before} at the start"));
+        }
+        if self.fault == Some(Fault::KeptMemory) {
+            // Not zeros: Linux gives no memory for those.
+            self.kept_memory.push(vec![1; 1 << 20]);
         }
         self.report.memory.extend(look::memory_mb());
         Ok(())

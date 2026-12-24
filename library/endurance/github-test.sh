@@ -3,7 +3,8 @@
 #   library/endurance/github-test.sh         the tests
 #   library/endurance/github-test.sh long    also hours of sound on a pretend clock, and 15 minutes on the real one
 #
-# The commit is public while it runs, on a branch library-endurance/... that is deleted afterwards.
+# The commit goes on a branch library-endurance/... that is deleted afterwards, but it stays public for good, with all
+# commits before it.
 cd "$(dirname "$0")/../.." || exit 1
 [ -z "$(git status --porcelain -- .)" ] || echo "Only what is committed is tested, and not all of this checkout is."
 # This looks at all the commits that would go along: the repo is public.
@@ -13,9 +14,14 @@ if git log --format='%ae%n%ce' HEAD | grep -qv '[@.]noreply\.github\.com$\|^nore
 fi
 commit=$(git rev-parse HEAD)
 branch=library-endurance/${1:-quick}/$(git rev-parse --short HEAD)-$$
-git push --quiet origin "$commit:refs/heads/$branch" || exit 1
-trap 'git push --quiet origin --delete "$branch"' EXIT
+run= over=
+clean() {
+  [ -z "$run" ] || [ -n "$over" ] || gh run cancel "$run"
+  [ -z "$(git ls-remote --heads origin "$branch")" ] || git push --quiet origin --delete "$branch"
+}
+trap clean EXIT
 trap 'exit 1' HUP INT TERM
+git push --quiet origin "$commit:refs/heads/$branch" || exit 1
 
 tries=0
 until run=$(gh run list --workflow library-endurance.yml --branch "$branch" --limit 1 --json databaseId --jq '.[0].databaseId') && [ -n "$run" ]; do
@@ -26,6 +32,7 @@ done
 echo "Running: $(gh run view "$run" --json url --jq .url)"
 gh run watch "$run" --exit-status --interval 15 >/dev/null
 code=$?
-gh run view "$run" --log | cut -f1,3- | grep -aE '^[^	]*	[^ ]* (  |Night|On the real|error|.*panicked|test |Diff)' | cut -c1-220 | grep -av 'Compiling\|Downloaded' | head -200
+[ "$(gh run view "$run" --json status --jq .status)" != completed ] || over=yes
+gh run view "$run" --log | cut -f1,3- | grep -aE '^[^	]*	[^ ]* (  |Night|Disk|On the real|error|.*panicked|test |Diff)' | cut -c1-220 | grep -av 'Compiling\|Downloaded' | head -200
 [ "$code" = 0 ] && echo "Everything passes on GitHub for $commit." || echo "Something fails on GitHub for $commit."
 exit $code

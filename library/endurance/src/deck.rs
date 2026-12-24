@@ -16,8 +16,9 @@ pub const SECOND: Nanos = 1_000_000_000;
 /// The start of the pretend clock.
 const START: Nanos = SECOND;
 /// The decoder is always at least this far ahead of the deck, in seconds. The pretend clock runs much faster than a real
-/// one, and must not outrun a decoder that would be fast enough on a real evening.
-const AHEAD: f64 = 60.0;
+/// one, and must not outrun a decoder that would be fast enough on a real evening. A hand can go this far, but no press
+/// can: those that jump further wait for the end of the file.
+const AHEAD: f64 = 10.0;
 /// A decoder that needs longer than this hangs.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -177,6 +178,11 @@ impl Pair {
             self.both(what, when.min(self.now()));
         }
         Ok(())
+    }
+
+    /// The song on the deck is still being read from its file.
+    pub fn is_reading(&self) -> bool {
+        self.track.upgrade().is_some_and(|track| track.len().is_none())
     }
 
     /// Waits until the decoder is this far, or has read the whole file.

@@ -98,7 +98,7 @@ impl Mac {
 }
 
 /// A stick that can be pulled out: then its whole folder is gone. A program that has a file of it open can still read that
-/// file, which a real stick doesn't allow. `decks-torture playing` does it with a disk that really gives errors.
+/// file, which a real stick doesn't allow. `decks-endurance pulled` has a disk that really gives errors.
 #[derive(Debug)]
 pub struct Stick {
     slot: PathBuf,

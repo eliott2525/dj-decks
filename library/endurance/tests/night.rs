@@ -33,7 +33,9 @@ fn songs_play_on_whatever_happens_to_the_stick() {
 }
 
 fn notices(fault: Fault, what: &str) {
-    let found = play(2, 80, Some(fault)).expect_err("nobody noticed it");
+    // Whether the memory grows can only be seen after some time.
+    let changes = if fault == Fault::KeptMemory { 120 } else { 80 };
+    let found = play(2, changes, Some(fault)).expect_err("nobody noticed it");
     assert!(found.contains(what), "{fault:?} looks like something else: {found}");
 }
 
@@ -45,6 +47,12 @@ fn one_silent_block_is_noticed() {
 #[test]
 fn a_song_that_stays_in_memory_is_noticed() {
     notices(Fault::KeptSongs, "songs are in memory");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_that_grows_is_noticed() {
+    notices(Fault::KeptMemory, "the memory grows");
 }
 
 #[cfg(target_os = "linux")]

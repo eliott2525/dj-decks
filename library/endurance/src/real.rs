@@ -22,9 +22,15 @@ const RATE: u32 = 48_000;
 const BLOCK: usize = 256;
 /// Silence for longer than this is a hole.
 const HOLE: u64 = RATE as u64 / 50;
+/// The sound may never be this late, in milliseconds. A real card has room for a few milliseconds only, but this machine
+/// is shared, and sometimes stands still by itself. So this finds a deck that waits for something, and no late block.
+const LATEST: f64 = 250.0;
+/// How long the deck may take to answer, on a machine that stands still for a moment.
+const ANSWER: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Default)]
 pub struct Report {
+    pub seed: u64,
     pub seconds: f64,
     /// Sound that was made, in seconds. The same as `seconds`, or the machine didn't keep up.
     pub sound: f64,
@@ -33,6 +39,8 @@ pub struct Report {
     pub late_blocks: u64,
     /// The slowest block against its length.
     pub slowest: f64,
+    /// How long a block was ready after its moment, in milliseconds: the longest of all.
+    pub latest_ms: f64,
     pub missing: u64,
     pub holes: u64,
     /// Until a song could be played, and until it was in memory, in milliseconds: the longest of all.
@@ -44,11 +52,13 @@ pub struct Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "On the real clock, without a sound card, {RATE} Hz in blocks of {BLOCK} frames:")?;
+        let seed = self.seed;
+        writeln!(f, "On the real clock, seed {seed}, without a sound card, {RATE} Hz in blocks of {BLOCK} frames:")?;
         writeln!(f, "  {:.1} minutes of sound in {:.1} real minutes", self.sound / 60.0, self.seconds / 60.0)?;
         self.counts.iter().try_for_each(|(what, count)| writeln!(f, "  {count:6} {what}"))?;
         writeln!(f, "  {} holes, {} frames that weren't decoded in time", self.holes, self.missing)?;
         writeln!(f, "  {} late blocks, and the slowest took {:.2} of its time", self.late_blocks, self.slowest)?;
+        writeln!(f, "  the latest block was ready {:.1} ms after its moment", self.latest_ms)?;
         let (first, whole) = (self.first_ms, self.whole_ms);
         writeln!(
             f,
@@ -66,6 +76,7 @@ struct Shared {
     must_sound: AtomicBool,
     holes: AtomicU64,
     blocks: AtomicU64,
+    latest_ns: AtomicU64,
 }
 
 pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
@@ -82,7 +93,7 @@ pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
     let shared = Shared::default();
     let begin = Instant::now();
     let clock = move || SECOND + begin.elapsed().as_nanos() as Nanos;
-    let mut report = Report::default();
+    let mut report = Report { seed, ..Report::default() };
     let done = std::thread::scope(|scope| {
         scope.spawn(|| {
             let mut out = [SILENCE; BLOCK];
@@ -96,6 +107,8 @@ pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
                 // Two blocks are in the card.
                 let leaves = SECOND + (number + 2) * BLOCK as u64 * SECOND / u64::from(RATE);
                 player.fill(&mut out, Some(leaves), clock);
+                let late = begin.elapsed().saturating_sub(due).as_nanos() as u64;
+                shared.latest_ns.fetch_max(late, Ordering::Relaxed);
                 let quiet = out.iter().all(|frame| *frame == SILENCE) && shared.must_sound.load(Ordering::Relaxed);
                 silent = if quiet { silent + BLOCK as u64 } else { 0 };
                 // Each hole counts once.
@@ -130,11 +143,16 @@ pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
                 loads += 1;
                 std::thread::sleep(Duration::from_millis(100));
                 remote.press(Press::Play, clock());
-                std::thread::sleep(Duration::from_millis(100));
-                let status = remote.report(clock()).status;
-                if status.track != loads || status.state != deck_core::State::Playing {
+                let mut status = deck_core::Status::default();
+                let starts = look::until(ANSWER, || {
+                    status = remote.report(clock()).status;
+                    status.track == loads && status.state == deck_core::State::Playing
+                });
+                if !starts {
                     return Err(format!("the new song doesn't start: {status:?}"));
                 }
+                // The start rises from silence.
+                std::thread::sleep(Duration::from_millis(100));
                 shared.must_sound.store(true, Ordering::Relaxed);
                 count("songs put on the deck");
                 opened.wait();
@@ -200,7 +218,11 @@ pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
     (report.late_blocks, report.slowest) = (last.late_blocks, last.slowest);
     (report.missing, report.holes) = (last.status.missing, shared.holes.into_inner());
     report.sound = (shared.blocks.into_inner() * BLOCK as u64) as f64 / f64::from(RATE);
+    report.latest_ms = shared.latest_ns.into_inner() as f64 / 1e6;
     done.map_err(|why| format!("{why}\n{report}"))?;
+    if report.latest_ms > LATEST || report.sound < report.seconds - 1.0 {
+        return Err(format!("the sound came too late:\n{report}"));
+    }
     if report.missing > 0 || report.holes > 0 {
         return Err(format!("the sound had holes:\n{report}"));
     }
