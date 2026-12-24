@@ -116,6 +116,16 @@ fn differ<'a>(a: &'a Value, b: &'a Value, places: &'a [(&str, &str)]) -> impl It
         .map(|(place, name)| format!("{name}: {} before, {} after", show(a.pointer(place)), show(b.pointer(place))))
 }
 
+/// Whether a report doesn't know this about the song of the command line, because another one took its place before all of
+/// it was read. How soon that happens depends on the stick.
+fn not_known(report: &Value, place: &str) -> bool {
+    match place {
+        "/track/mark" => report.pointer(place).is_some_and(|mark| mark == ""),
+        "/track/beats" => report.pointer("/stick/why_no_grid").is_some_and(|why| why == "not_in_time"),
+        _ => false,
+    }
+}
+
 /// The songs behind a `load`, in the order in which they were chosen. That is the same order in both, because the script is
 /// the same. `certain` asks for songs that are other ones for sure. Otherwise, it asks for what one report says about a
 /// song and the other one doesn't: a song that wasn't read to its end has no mark, and on another day, a slow stick can
@@ -167,7 +177,9 @@ fn rows(text: &mut String, before: &Value, after: &Value, places: &[(&str, &str)
 }
 
 fn both(before: &Value, after: &Value) -> Result<String, String> {
-    let mut why: Vec<String> = differ(before, after, &SAME).collect();
+    let (vague, same): (Vec<_>, Vec<_>) =
+        SAME.into_iter().partition(|(place, _)| [before, after].iter().any(|report| not_known(report, place)));
+    let mut why: Vec<String> = differ(before, after, &same).collect();
     why.extend(other_songs(before, after, true));
     if !as_long(before, after) {
         why.extend(differ(before, after, &[("/seconds", "how many seconds of sound were made")]));
@@ -191,7 +203,8 @@ fn both(before: &Value, after: &Value) -> Result<String, String> {
             show(after.pointer(governor)),
         );
     }
-    for difference in differ(before, after, &BETTER_SAME).chain(other_songs(before, after, false)) {
+    let less = differ(before, after, &vague).chain(differ(before, after, &BETTER_SAME));
+    for difference in less.chain(other_songs(before, after, false)) {
         let _ = writeln!(text, "Warning: not the same is {difference}.");
     }
 

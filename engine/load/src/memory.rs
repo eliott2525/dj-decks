@@ -142,24 +142,29 @@ impl Memory {
         let mut sum = blake3::Hasher::new();
         // The checksum has all the blocks before this one.
         let mut next = 0;
-        // One for each of them, when some may have to be read a second time.
-        let mut sums = Vec::new();
+        // The checksum of each block that was read, when some may have to be read a second time.
+        let mut sums = vec![None; if count > self.most { count } else { 0 }];
         loop {
             match self.work(next) {
                 Work::Over => return (next == count).then(|| half(&sum)),
                 Work::Add(block) => {
                     sum.update(&block);
-                    if count > self.most {
-                        sums.push(blake3::hash(&block));
-                    }
                     next += 1;
                 }
                 Work::Fetch(at) => match fetch(from, at, length) {
-                    // It was dropped from memory. What comes now must be what the checksum has seen.
-                    Ok(block) if at < next && sums.get(at) != Some(&blake3::hash(&block)) => {
-                        self.fail_to_read(ErrorKind::InvalidData, "the file has changed while it was read".into());
-                    }
                     Ok(block) => {
+                        if let Some(before) = sums.get_mut(at) {
+                            // When it was dropped from memory, what comes now must be what the decoder and the checksum
+                            // have seen.
+                            let now = blake3::hash(&block);
+                            if *before.get_or_insert(now) != now {
+                                self.fail_to_read(
+                                    ErrorKind::InvalidData,
+                                    "the file has changed while it was read".into(),
+                                );
+                                continue;
+                            }
+                        }
                         let mut inside = self.inside();
                         inside.held += 1;
                         inside.blocks[at] = Some(Arc::new(block));
@@ -193,9 +198,7 @@ impl Memory {
                 Some(Some(block)) => return Work::Add(Arc::clone(block)),
                 Some(None) => {}
             }
-            // Without a decoder, nobody makes room any more. All that is left is what it has read before its turn, so one
-            // block more is enough to go on.
-            if inside.held < self.most || inside.make_room(next) || !inside.decoding {
+            if inside.held < self.most || inside.make_room(next) {
                 return Work::Fetch(next);
             }
             // The decoder has to go on first.
@@ -205,11 +208,13 @@ impl Memory {
 }
 
 impl Inside {
-    /// Drops a block that the checksum has and the decoder has passed.
+    /// Drops a block that the decoder has passed. If possible, one that the checksum has too. Otherwise the last one of
+    /// them, because the checksum needs that one latest. It is read again then.
     fn make_room(&mut self, next: usize) -> bool {
-        // Without a decoder, only the checksum needs what is left of the file.
-        let passed = if self.decoding { self.place.saturating_sub(BEHIND).min(next) } else { next };
-        let Some(old) = self.blocks[..passed].iter_mut().find(|block| block.is_some()) else { return false };
+        let passed = if self.decoding { self.place.saturating_sub(BEHIND) } else { self.blocks.len() };
+        let (done, ahead) = self.blocks[..passed].split_at_mut(passed.min(next));
+        let old = done.iter_mut().find(|block| block.is_some());
+        let Some(old) = old.or_else(|| ahead.iter_mut().rev().find(|block| block.is_some())) else { return false };
         *old = None;
         self.held -= 1;
         true

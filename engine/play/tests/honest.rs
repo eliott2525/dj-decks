@@ -578,7 +578,7 @@ while [ $# -gt 0 ]; do [ "$1" != --json ] || echo "{\"build\": $number}" >"$2"; 
     impl Project {
         fn new() -> Project {
             let folder = Folder::new();
-            for name in ["bin", "engine", "engine/play"] {
+            for name in ["bin", "engine", "engine/play", "engine/load", "engine/decode"] {
                 fs::create_dir(folder.path(name)).unwrap();
             }
             folder.write("engine/Cargo.toml", "[workspace]\nmembers = [\"play\"]\n");

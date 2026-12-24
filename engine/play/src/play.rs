@@ -133,7 +133,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     #[cfg(not(all(feature = "card", target_os = "linux")))]
     let card = None;
 
-    let again = !keys && seconds.is_some_and(|seconds| seconds * 1e9 > named.script.length as f64);
+    let again = !keys && options.seconds.is_some_and(|seconds| (seconds * 1e9).round() as Nanos > named.script.length);
     let mut songs = Songs::open(options, &named.script.songs, options.to == To::Nowhere, again)?;
     let mut files = songs.files();
     files.extend(options.script.iter().map(|name| if name == "-" { "/dev/stdin".into() } else { name.into() }));
@@ -158,8 +158,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     let writer = options.save.as_deref().map(|path| Writer::create(path, options.rate)).transpose()?;
 
     let track = Arc::clone(&loaded.track);
-    let track_seconds = || track.expected_len().unwrap_or(0) as f64 / f64::from(track.rate());
-    if named.name == "plain" && track_seconds() < total as f64 / f64::from(options.rate) {
+    if named.name == "plain" && songs.first().seconds().unwrap_or(0.0) < total as f64 / f64::from(options.rate) {
         report::say(true, "Note: the track is shorter than the time to play. After its end, there is only silence.\n");
     }
 
@@ -254,7 +253,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "asked_seconds": seconds,
         "seconds": rounded(facts.frames as f64 / f64::from(options.rate)),
         "track": {
-            "seconds": rounded(track_seconds()),
+            "seconds": rounded(first.seconds().unwrap_or(0.0)),
             "rate": track.rate(),
             "made_up": first.is_made_up(),
             "mark": first.mark(),

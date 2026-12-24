@@ -210,7 +210,8 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                                                            // "disagreement" (two devices, and you haven't chosen)
       "stick": {"older": false,            // the newest library was damaged, so this is the one before. null without --stick
                 "lost_corrections": 0,     // of a player, and damaged
-                "file": "whole",           // or "changed", "unreadable", or "not_finished" when the run was over first
+                "file": "whole",           // or "changed", "unreadable", or "not_finished" when the run was over first, or
+                                           // another song took its place
                 "disagreement": false,     // two devices said different things about the beats
                 "why_no_grid": null,       // or "not_prepared", "none_found", "owner_says_none", "file_changed",
                                            // "file_unreadable", "unusable" (no beat of it is in the track) or
@@ -237,7 +238,8 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
       "cpu": {"sound_percent": 0, "process_percent": 0},
       "decode": {"first_sound_ms": 0,      // null for made-up. After the choice of the song: when it could sound,
                  "read_ms": 0,             // when its last byte was read and compared,
-                 "whole_ms": 0},           // and when all of it was unpacked. null when the run ended before
+                 "whole_ms": 0},           // and when all of it was unpacked. null when the run ended before,
+                                           // or another song took its place
       "loads": [{"at": 30.0,               // each song that was chosen, the first 100. When, in seconds since the start.
                                            // null for the song of the command line, and for all songs with nowhere
                  "on_deck_at": 30.2,       // when it was on the deck for the first time. null when it never was
@@ -255,7 +257,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 
 - **`late.blocks`** with `clock` and `card` is the count of `live`, the same as in the Mac window. With `nowhere` nothing can really be late: it counts blocks that took longer than they last in every run. `once` counts those that did in at least one run, and `once_max_us` is the slowest block of any run. The engine does the same work in each run, so such a block usually comes from the computer, but not always. The end code stays 0, and the text says it instead of "nothing was late". `events` lists the first 100: `{"at", "in", "kind", "blocks", "took_us"}`, where `kind` is `took_too_long`, `ready_too_late` or `left_out`.
 - **`stood_still_ms`** is time without any sound that isn't in `blocks`: a hole of more than 2 seconds, which `live` takes for a sleeping computer, or one at the very start or end. It must be 0. With `card` it needs more than a tenth of a second to count, because a card isn't that exact.
-- **`mark`** and **`beats`** are four letters calculated from the file of the track (for a made-up one, from its sound) and from its beats. `mark` is empty when the file wasn't read to its end. Reports from before 24 December 2026 calculated it in another way, so `compare` takes the same file for another track. `compare` uses them to notice another track or other beats. They are too short to find out which song it is.
+- **`mark`** and **`beats`** are four letters calculated from the file of the track (for a made-up one, from its sound) and from its beats. `mark` is empty when the file wasn't read to its end. Reports from before 24 December 2026 calculated it in another way, so `compare` takes the same file for another track. `compare` uses them to notice another track or other beats. They are too short to find out which song it is. When another song took the place of the first one before all of it was read, there is no `mark`, and `compare` only warns.
 - **`card_errors.xruns`** is how often the card itself said that it ran out of sound. It is counted apart from `late`, because one can happen without the other. `other` counts every other error of the card.
 - **`card.refused`** is why the card didn't take our size of block. Then it plays with its own size, which is in `block`. **`card.said`** has the first 20 errors with their time. The same kind comes at most once a second. When 1000 errors come with no block of sound between them, the run stops. Xruns don't count for that.
 - **`missing_frames`** is sound that wasn't decoded yet when it was needed ([rule 24](../SPEC.md)).

@@ -514,7 +514,7 @@ impl Keyboard {
         let mut again = false;
         for event in self.events.drain(..) {
             if let Event::Down(name, _) = event {
-                again |= self.choice.key(name, report.heard.state != State::Paused, report.now);
+                again |= self.choice.key(name, !matches!(report.heard.state, State::Empty | State::Paused), report.now);
             }
             self.hands.event(event, &report, &mut self.presses);
         }

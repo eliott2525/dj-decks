@@ -153,6 +153,8 @@ pub struct Song {
     /// When the deck got its beats. `None` when it has none.
     beats_at: Option<Nanos>,
     first_sound_ms: Option<f64>,
+    /// How long the music is, for a track that was stopped before its end and doesn't know it any more.
+    whole_seconds: Option<f64>,
     refused: Option<String>,
     bytes: Option<Bytes>,
     end: Option<(f64, Outcome)>,
@@ -186,6 +188,7 @@ impl Song {
             on_deck_at: None,
             beats_at: None,
             first_sound_ms: None,
+            whole_seconds: None,
             refused: None,
             bytes: None,
             end: None,
@@ -327,6 +330,7 @@ impl Song {
     }
 
     fn stop(&mut self) {
+        self.whole_seconds = self.seconds();
         if let Some(load) = self.load.take() {
             load.stop();
         }
@@ -413,6 +417,9 @@ impl Song {
 
     /// How long the music is. `None` while nobody knows.
     pub fn seconds(&self) -> Option<f64> {
+        if self.whole_seconds.is_some() {
+            return self.whole_seconds;
+        }
         let track = self.track.as_ref()?;
         Some(track.expected_len()? as f64 / f64::from(track.rate()))
     }
@@ -736,7 +743,8 @@ impl Songs {
                 notes.push(format!("{which} can't be played: {why}. What was on the deck stayed there.{help}"));
             }
             // The text says it about the first one.
-            if let Some(why) = song.checked.as_ref().filter(|_| number > 0).and_then(Checked::not_right) {
+            let behind = number > 0 && song.refused.is_none();
+            if let Some(why) = song.checked.as_ref().filter(|_| behind).and_then(Checked::not_right) {
                 notes.push(format!("{which} plays without beats. {why}."));
             }
             if let Some(outcome) = song.outcome() {
