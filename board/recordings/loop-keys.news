@@ -1,0 +1,16 @@
+58000 here again=false waiting=none simulated=true wheel=false hung=false
+58000 tempo 32766 made=58000
+101000 down loop-in made=100800
+165000 up loop-in made=160500 why=finger
+221000 down loop-out made=220500
+285000 up loop-out made=280500 why=finger
+341000 down four made=340500
+405000 up four made=400400 why=finger
+461000 down eight made=460400
+525000 up eight made=520400 why=finger
+581000 down loop-out made=580400
+645000 up loop-out made=640400 why=finger
+701000 down four made=700200
+765000 up four made=760200 why=finger
+821000 down eight made=820200
+885000 up eight made=880200 why=finger

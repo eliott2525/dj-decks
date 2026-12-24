@@ -1,0 +1,6 @@
+58000 here again=false waiting=none simulated=true wheel=false hung=false
+58000 tempo 32767 made=58000
+101000 down cue made=100800
+411000 up cue made=411000 why=gone
+411000 gone silent
+558000 here again=true waiting=cue simulated=true wheel=false hung=false

@@ -1,0 +1,24 @@
+58000 here again=false waiting=none simulated=true wheel=false hung=false
+58000 tempo 32765 made=58000
+122000 browse +1 made=122000
+164000 browse +1 made=164000
+206000 browse +1 made=206000
+248000 browse +1 made=248000
+290000 browse +1 made=290000
+432000 browse -1 made=432000
+474000 browse -1 made=474000
+516000 browse -1 made=516000
+706000 browse +1 made=705700
+717000 browse +1 made=716400
+728000 browse +1 made=727400
+737000 browse +1 made=736900
+748000 browse +1 made=747400
+759000 browse +1 made=758400
+768000 browse +1 made=768000
+779000 browse +1 made=778400
+790000 browse +1 made=789300
+799000 browse +1 made=799000
+810000 browse +1 made=809400
+821000 browse +1 made=820100
+1002000 down knob made=1000100
+1105000 up knob made=1100100 why=finger
