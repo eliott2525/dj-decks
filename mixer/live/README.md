@@ -83,7 +83,7 @@ It sees numbers. It doesn't see sockets, knobs or switches. These are the ones o
 | The volume of the headphones or of the speakers | Too loud or silent | Nothing |
 | Cable A in the sockets of B | The wrong slider moves the wrong player | Levels on the wrong inputs. It doesn't know which player is which |
 | White and red changed over | Left and right are changed over | Nothing |
-| A plug that is out, a player that is off, or a pause | Silence | Silence. All three are the same |
+| A plug that is out, a player that is off, or a pause | Silence | Silence. All three are the same. An open cable can also hum. Above -60 dB the program takes that for sound, and says nothing |
 
 So these checks belong to a person, with a test tone, in the order of the study: the headphones first, then the room, then one player after the other.
 
