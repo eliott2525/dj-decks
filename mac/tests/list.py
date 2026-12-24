@@ -645,14 +645,15 @@ def mixing(browser, theme):
         assert not page.evaluate("window.asks.some(([op]) => op === 'mixClose')")
         page.evaluate("""() => {
             window.unsaved = false
-            window.quit = 'waits'
-            window.decksBeforeQuit().then(yes => { window.quit = yes })
+            const start = performance.now()
+            window.quit = window.decksBeforeQuit().then(yes => [yes, performance.now() - start])
         }""")
         if closing == 'slow':
             page.wait_for_timeout(1000)
-            assert page.evaluate('window.quit') == 'waits'
+            assert page.evaluate("Promise.race([window.quit, 'waits'])") == 'waits'
             page.evaluate('window.endClose(null)')
-        page.wait_for_function('window.quit === true', timeout=500 if closing != 'hanging' else 5000)
+        yes, took = page.evaluate('window.quit')
+        assert yes and took < {'slow': 2500, 'dead': 500, 'hanging': 4000}[closing], (closing, yes, took)
         page.close()
 
     # WebKit starts its page again while a deck plays.
