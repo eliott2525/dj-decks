@@ -8,7 +8,7 @@ const LOUD: f64 = 300.0;
 /// The logarithm brings loud and quiet notes nearer together. The third of a chord is often quiet.
 pub fn nearer(notes: &Notes) -> Notes {
     let all = notes.iter().flatten().sum::<f64>().max(f64::MIN_POSITIVE);
-    notes.map(|octave| octave.map(|x| (LOUD * x / all).ln_1p()))
+    notes.map(|octave| octave.map(|x| (LOUD * (x / all)).ln_1p()))
 }
 
 /// How the numbers of a track are made ready for the profiles.
@@ -39,9 +39,12 @@ pub fn chances(notes: &Notes) -> [f64; 24] {
     fits.map(|fit| fit / sum)
 }
 
-// `profiles.py` made these two tables from 1155 tracks with a clear key. The keys come from the Beatport EDM Key Dataset by
-// Ángel Faraldo and Eduard Mas Marín (https://zenodo.org/records/1101082, CC BY-SA 4.0). Each line is an octave, the lowest one first. Each column is a note, from the tonic up in semitones: the fourth one is the minor
-// third, the fifth one the major third. A negative number speaks against the key.
+// `profiles.py` made these two tables from 1155 tracks. When a track has several keys, the first one named counts
+// (24 tracks). The keys come from the Beatport EDM Key Dataset by Ángel Faraldo and Eduard Mas Marín (CC BY-SA 4.0,
+// see `../SOURCES.md`). Each line is an octave, the lowest one first. Each column is a note, from the tonic up in
+// semitones: the fourth one is the minor third, the fifth one the major third. A negative number speaks against the
+// key.
+
 const OFFSET: [f64; 2] = [-0.47, 0.47];
 #[rustfmt::skip]
 const PROFILES: [[[f64; 12]; OCTAVES]; 2] = [

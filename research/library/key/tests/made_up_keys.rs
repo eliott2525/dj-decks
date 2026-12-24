@@ -96,8 +96,9 @@ fn two_seconds_are_enough() {
     assert!(find(&song.track()).is_some());
 }
 
-/// One note alone has no major or minor. We say its minor key, because most of the real tracks are in minor, and we are
-/// never sure of it.
+/// One note alone has no major or minor. We say its minor key, because most of the real tracks are in minor. We aren't
+/// sure of a pure tone. A low note with overtones can still pass for a chord: with four of them, 24 of 84 notes were
+/// "sure".
 #[test]
 fn one_note_alone_gives_its_minor_key() {
     for semitone in 0..12 {

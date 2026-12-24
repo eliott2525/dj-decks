@@ -9,7 +9,7 @@ use crate::profiles::nearer;
 use library_types::Key;
 
 // `profiles.py` learned these three from the same tracks as the profiles, with chances from profiles that hadn't seen
-// the track.
+// the track. The source and its licence are in `../SOURCES.md`.
 const CHANCE: f64 = 1.12;
 const THIRD: f64 = 1.56;
 const OFFSET: f64 = -0.32;

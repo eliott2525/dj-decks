@@ -57,6 +57,7 @@ fn main() {
             _ => words.push(arg),
         }
     }
+    assert!(!(sums && (rules || words.is_empty())), "exam --sums FILE [FILE ...] [--answers FILE]");
     let mut done = if sums { from_sums(&words) } else { from_music(&words, threads, rules) };
     done.sort_by(|a, b| a.name.cmp(&b.name));
 
@@ -134,6 +135,11 @@ fn from_sums(files: &[String]) -> Vec<Answer> {
         let words: Vec<&str> = line.split('\t').collect();
         let numbers: Vec<f64> = words[1..].iter().map(|n| n.parse().expect("a number")).collect();
         assert_eq!(numbers.len(), 3 + 84, "{}", words[0]);
+        assert!(
+            (0..12).any(|tonic| f64::from(tonic) == numbers[0]) && [0.0, 1.0].contains(&numbers[1]),
+            "{}",
+            words[0]
+        );
         let mut notes = Notes::default();
         notes.as_flattened_mut().copy_from_slice(&numbers[3..]);
         Answer {
