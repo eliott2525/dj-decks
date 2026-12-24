@@ -52,6 +52,21 @@ The tests also break six things on purpose, one at a time, to prove that a night
 
 What both decks do wrong in the same way can't be seen here either. That is the work of the [engine's own tests](../../engine/SPEC.md#how-we-measure).
 
+## What was measured
+
+On 2026-12-24, on GitHub's Linux and Linux ARM machines ([the nights and the disk](https://github.com/eliott2525/dj-decks/actions/runs/51590001666), [the real clock](https://github.com/eliott2525/dj-decks/actions/runs/51595863333)):
+
+| | Sound | Real time |
+|---|---|---|
+| 18 nights of 400 songs, two decks compared | 30.9 hours | 15 minutes on two machines |
+| The disk that gives errors, 240 rounds on FAT32 and exFAT | 98 minutes | 5 minutes on two machines |
+| The real clock, one evening on each machine | 30 minutes | 30 minutes |
+
+- **The sound** was the same as that of the deck without a stick, in every bit, while the stick was pulled out 2,066 times and the hands pressed 149,000 buttons.
+- **The memory** that the program holds grew by at most 0.1 MB from the second quarter of a night to the last one, which is 200 songs.
+- **The corrections** that a player had saved were all there: 2,037 in the nights, and 61 on the disk that stopped while they were being saved. 19 others gave an error, as they should. One of those was on the disk after all, whole.
+- **The real clock:** no hole, no frame that came too late from the decoder, and no late block. The slowest block took 12% of its time. 248 songs went on the deck. Their files were on the fast disk of the machine, so this says nothing about how long a stick needs.
+
 ## What we found
 
 - **Half an AIFF is refused** as "not a supported audio file". Half a WAV or FLAC plays what is there. The library that reads AIFF first looks for what comes after the sound, and the file has ended there.
