@@ -364,6 +364,11 @@ impl Drop for Terminal {
     }
 }
 
+/// Whether somebody hears the song on the deck. Not before its first sound, and not while it waits.
+fn is_heard(state: State) -> bool {
+    !matches!(state, State::Empty | State::Paused)
+}
+
 /// The keys that choose another song. While one plays, only the second press counts, because it ends what everybody hears.
 #[derive(Debug, Default)]
 struct Choice {
@@ -514,7 +519,7 @@ impl Keyboard {
         let mut again = false;
         for event in self.events.drain(..) {
             if let Event::Down(name, _) = event {
-                again |= self.choice.key(name, !matches!(report.heard.state, State::Empty | State::Paused), report.now);
+                again |= self.choice.key(name, is_heard(report.heard.state), report.now);
             }
             self.hands.event(event, &report, &mut self.presses);
         }
@@ -604,6 +609,17 @@ mod tests {
         hands.time(report.now, &mut presses);
         hands.event(event, &report, &mut presses);
         format!("{presses:?}")
+    }
+
+    #[test]
+    fn another_song_is_only_asked_about_twice_while_one_is_heard() {
+        for (state, asks) in
+            [(State::Empty, false), (State::Paused, false), (State::Playing, true), (State::Previewing, true)]
+        {
+            let mut choice = Choice::default();
+            assert_eq!(choice.key('.', is_heard(state), 5000 * MS), asks, "{state:?}");
+            assert_eq!(choice.sure, (!asks).then_some(1), "{state:?}");
+        }
     }
 
     #[test]

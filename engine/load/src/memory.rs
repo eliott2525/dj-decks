@@ -332,6 +332,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
+    use std::time::Duration;
 
     /// More than 40 blocks, with an end that is no whole one.
     const LENGTH: usize = 40 * BLOCK + 1234;
@@ -347,6 +348,8 @@ mod tests {
         most_held: Arc<AtomicUsize>,
         /// From this many readings on, each byte is another one.
         changes_after: Arc<AtomicUsize>,
+        /// What nobody has asked for only comes when the decoder waits for something else, or when it has ended.
+        in_step: bool,
         readings: usize,
     }
 
@@ -356,6 +359,12 @@ mod tests {
         }
 
         fn read_at(&mut self, place: u64, to: &mut [u8]) -> io::Result<usize> {
+            let goes_on = |inside: &Inside| {
+                !inside.decoding || inside.wanted.is_some_and(|wanted| inside.blocks[wanted].is_none())
+            };
+            while self.in_step && !goes_on(&self.memory.inside()) {
+                thread::sleep(Duration::from_micros(20));
+            }
             self.most_held.fetch_max(self.memory.inside().held, Ordering::Relaxed);
             self.readings += 1;
             let other = u8::from(self.readings > self.changes_after.load(Ordering::Relaxed));
@@ -369,14 +378,23 @@ mod tests {
 
     /// Reads a long file with little memory, while `decoder` does what it does.
     fn read(changes_after: usize, decoder: impl FnOnce(Source)) -> (Option<[u8; 16]>, usize) {
-        read_until(Arc::new(AtomicUsize::new(changes_after)), decoder)
+        read_so(Arc::new(AtomicUsize::new(changes_after)), false, decoder)
     }
 
-    fn read_until(changes_after: Arc<AtomicUsize>, decoder: impl FnOnce(Source)) -> (Option<[u8; 16]>, usize) {
+    fn read_so(
+        changes_after: Arc<AtomicUsize>,
+        in_step: bool,
+        decoder: impl FnOnce(Source),
+    ) -> (Option<[u8; 16]>, usize) {
         let memory = Arc::new(Memory::new(MOST * BLOCK));
         let most_held = Arc::new(AtomicUsize::new(0));
-        let mut long =
-            Long { memory: Arc::clone(&memory), most_held: Arc::clone(&most_held), changes_after, readings: 0 };
+        let mut long = Long {
+            memory: Arc::clone(&memory),
+            most_held: Arc::clone(&most_held),
+            changes_after,
+            in_step,
+            readings: 0,
+        };
         let source = memory.open(LENGTH as u64);
         let own = Arc::clone(&memory);
         let reader = thread::spawn(move || own.read(&mut long, LENGTH as u64));
@@ -432,18 +450,19 @@ mod tests {
 
     #[test]
     fn a_decoder_that_is_far_ahead_of_the_checksum_needs_no_more_memory() {
-        // Some files have a long piece before their sound that the decoder jumps over.
+        // Some files have a long piece before their sound that the decoder jumps over. In step, the checksum can't catch
+        // up, however busy the computer is: the decoder has heard block 40 when the checksum has 18 of the first 25.
         let ahead = |source: &mut Source| {
             hears(source, 0, 100);
             hears(source, 25 * BLOCK, LENGTH - 25 * BLOCK);
         };
-        let (read_all, held) = read(usize::MAX, |mut source| ahead(&mut source));
+        let changes_after = Arc::new(AtomicUsize::new(usize::MAX));
+        let (read_all, held) = read_so(Arc::clone(&changes_after), true, |mut source| ahead(&mut source));
         assert_eq!(read_all, sum());
         assert!(held <= MOST, "{held} blocks were in memory");
 
         // Some of what the decoder has heard was dropped before the checksum had it. Now the file is another one.
-        let changes_after = Arc::new(AtomicUsize::new(usize::MAX));
-        let (read_all, _) = read_until(Arc::clone(&changes_after), |mut source| {
+        let (read_all, _) = read_so(Arc::clone(&changes_after), true, |mut source| {
             ahead(&mut source);
             changes_after.store(0, Ordering::Relaxed);
         });
