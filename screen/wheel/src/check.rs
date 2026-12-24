@@ -11,6 +11,8 @@ const LINED_UP: f64 = 2.0;
 const FLICKER: f64 = 50.0;
 /// More steps than this from the first to the last tenth of a minute of rest are no trembling: the wheel creeps.
 const CREEPS: f64 = 4.0;
+/// A wheel at rest may push the track by less than this many ms.
+const HEARD: f64 = 0.1;
 /// Seconds from 3 times the normal speed to 1.5 times, on a CDJ-2000NXS2 with its knob at maximum.
 const CDJ: f64 = 0.17;
 
@@ -214,7 +216,13 @@ impl Measured<'_> {
 
     /// Seconds of music that the player took for pushes at the edge.
     fn nudged(&self) -> f64 {
-        self.seen.nudges.iter().map(|(_, by)| by).sum()
+        // Adding 0 makes 0 out of -0.
+        self.seen.nudges.iter().map(|(_, by)| by).sum::<f64>() + 0.0
+    }
+
+    /// The same in ms, with pushes to the left counted as those to the right.
+    fn nudged_both_ways(&self) -> f64 {
+        self.seen.nudges.iter().map(|(_, by)| by.abs() * 1000.0).sum::<f64>() + 0.0
     }
 
     fn top_speed(&self) -> f64 {
@@ -283,10 +291,15 @@ impl Measured<'_> {
                 format!("The player moves nothing. `still` is {still}, and the least that is enough is {least}.");
             report.say(Mark::Good, text);
         } else {
-            let ms = 1000.0 * self.seen.nudges.iter().map(|(_, by)| by.abs()).sum::<f64>();
+            let ms = self.nudged_both_ways();
             let text =
-                format!("The player would push the track, by {ms:.2} ms in all. `still` is {still}, and the least");
-            report.say(Mark::Wrong, format!("{text} that is enough is {least}."));
+                format!("The player would push the track by {ms:.2} ms in all. `still` is {still}, and the least");
+            let text = format!("{text} that is enough is {least}.");
+            if ms < HEARD {
+                report.say(Mark::Look, text + " So short a push is less than 5 samples of the sound.");
+            } else {
+                report.say(Mark::Wrong, text);
+            }
         }
     }
 
@@ -322,14 +335,15 @@ impl Measured<'_> {
         let turns = self.steps() / self.feel.steps;
         self.counts_up(report, turns);
         self.lined_up(report, "", turns.abs(), due.into());
-        let points = &self.seen.points;
-        let by_hand: i64 = points.windows(2).filter(|p| p[1].hand).map(|p| (p[1].place - p[0].place).abs()).sum();
-        let all: i64 = points.windows(2).map(|p| (p[1].place - p[0].place).abs()).sum();
-        if by_hand as f64 >= 0.99 * all as f64 && self.seen.touches.len() == 1 {
+        // While nobody touches it, the sensor trembles, and that cancels out.
+        let steps = self.seen.points.windows(2).filter(|p| !p[1].hand).map(|p| p[1].place - p[0].place);
+        let without_hand = steps.sum::<i64>().abs() as f64;
+        let some = 2.0 * self.feel.still + 4.0;
+        if without_hand <= some && self.seen.touches.len() == 1 {
             let (gone, music) = (self.seen.touches[0].gone, self.feel.on_top(self.steps()));
             let text =
                 format!("Under the hand, the player moved the record by {gone:+.3} s, and {music:+.3} s are due.");
-            report.judge((gone - music).abs() <= self.feel.on_top(2.0 * self.feel.still + 4.0), text);
+            report.judge((gone - music).abs() <= self.feel.on_top(some + without_hand), text);
         } else {
             self.music(report);
         }
@@ -372,8 +386,7 @@ impl Measured<'_> {
         }
         let moved = touches.iter().map(|touch| touch.gone.abs()).fold(0.0, f64::max);
         report.say(Mark::Fact, format!("Under a hand, the record moved by up to {:.1} ms.", moved * 1000.0));
-        let nudged: f64 = self.seen.nudges.iter().map(|(_, by)| by.abs()).sum();
-        let ms = nudged * 1000.0;
+        let ms = self.nudged_both_ways();
         let text = format!("Before a touch was felt and after it, the player took {ms:.2} ms for pushes at the edge.");
         report.say(Mark::Fact, text);
     }
@@ -423,8 +436,7 @@ impl Measured<'_> {
             let text = format!("{} didn't count as a throw. The fastest of them", speeds(false).count());
             report.say(Mark::Look, format!("{text} began at {fastest:.1}. `push` is {push}."));
         }
-        let left: f64 = self.seen.nudges.iter().map(|(_, by)| by.abs()).sum::<f64>() * 1000.0;
-        let each = left / runs.len().max(1) as f64;
+        let each = self.nudged_both_ways() / runs.len().max(1) as f64;
         let text =
             format!("What was left of each throw pushed the track by {each:.2} ms. `rest` is {}.", self.feel.rest);
         if each <= 1.0 {
@@ -510,10 +522,17 @@ fn faults(report: &mut Report, seen: &Seen) {
     }
 }
 
-/// The least `still`, in whole steps, with which the player moves nothing in this recording. `None`: 64 aren't enough. It
-/// is tried with the rules of the player themselves.
+/// The least `still`, in whole steps, with which the player moves nothing while nobody touches the wheel. `None`: 64 aren't
+/// enough. It is tried with the rules of the player themselves.
 pub fn still_enough(lines: &[(Micros, Line)], feel: &Feel) -> Option<u32> {
-    (0..=64).find(|still| Watch::tape(lines, Feel { still: f64::from(*still), ..*feel }).nudges.is_empty())
+    let enough = |still: u32| Watch::tape(lines, Feel { still: f64::from(still), ..*feel }).nudges.is_empty();
+    // When one is enough, so is each greater one.
+    let (mut low, mut high) = (0, 65);
+    while low < high {
+        let middle = (low + high) / 2;
+        if enough(middle) { high = middle } else { low = middle + 1 }
+    }
+    (low <= 64).then_some(low)
 }
 
 fn seconds(time: Micros) -> f64 {

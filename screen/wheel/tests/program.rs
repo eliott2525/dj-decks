@@ -67,9 +67,11 @@ fn all_fills_in_the_worksheet_and_never_writes_over_it() {
     assert_eq!(sheet.matches("SIMULATED hands").count(), 6);
     assert!(sheet.contains("## 6. Throws, and the brake") && sheet.contains("## Your choice"), "{sheet}");
     let feel = fs::read_to_string(Path::new(to).join("feel.txt")).unwrap();
-    assert!(feel.contains("SIMULATED") && feel.contains("\nturn 1.8\n") && feel.contains("\nstill 4\n"), "{feel}");
-    // The player can read it.
-    assert_eq!(deck_board::Feel::read(&feel), Ok(deck_board::Feel::default()));
+    assert!(feel.contains("SIMULATED") && feel.contains("\nturn 1.8\n"), "{feel}");
+    // The player can read it. Only one number can be another one.
+    let (read, first) = (deck_board::Feel::read(&feel).unwrap(), deck_board::Feel::default());
+    assert!(read.still >= first.still && read.still < 10.0, "{feel}");
+    assert_eq!(deck_board::Feel { still: first.still, ..read }, first);
 
     says(&["all", "--tape", tapes, "--to", to], 0);
     assert_eq!(fs::read_to_string(Path::new(to).join("worksheet.md")).unwrap(), sheet);

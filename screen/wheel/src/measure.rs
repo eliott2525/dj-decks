@@ -88,13 +88,14 @@ pub struct Push {
     pub turns: f64,
 }
 
-/// Each time that the wheel turned faster than [`Feel::rest`] without a hand on top.
+/// Each time that the wheel turned faster than [`Feel::rest`] without a hand on top. It is over when the wheel is slower
+/// than half of that, so that a speed that trembles around it is one push.
 pub fn pushes(seen: &Seen, speeds: &[Option<f64>], feel: &Feel) -> Vec<Push> {
     let mut all: Vec<Push> = Vec::new();
     let mut from: Option<i64> = None;
     for (point, speed) in seen.points.iter().zip(speeds) {
-        let speed = speed.filter(|speed| !point.hand && speed.abs() > feel.rest);
-        let Some(speed) = speed else {
+        let slowest = if from.is_some() { feel.rest / 2.0 } else { feel.rest };
+        let Some(speed) = speed.filter(|speed| !point.hand && speed.abs() > slowest) else {
             from = None;
             continue;
         };

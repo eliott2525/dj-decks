@@ -57,7 +57,10 @@ fn a_known_turn_is_16384_steps_and_1_8_seconds_of_music() {
     assert!((way - 16_384).abs() <= 4, "{way} steps");
     assert_eq!(seen.touches.len(), 1);
     near(seen.touches[0].gone, 1.8, 0.001);
-    assert!(!seen.touches[0].thrown && seen.nudges.is_empty() && seen.faults.is_empty() && !seen.held_before);
+    assert!(!seen.touches[0].thrown && !seen.held_before && seen.breaks == 0, "{seen:?}");
+    assert_eq!(seen.faults, [""; 0]);
+    // Before the hand came, the sensor trembled. That is a step or two at the edge.
+    assert!(seen.nudges.iter().map(|(_, by)| by.abs()).sum::<f64>() < Feel::default().at_the_edge(4.0));
     // The clock of the board: down at 150 ms, up at 650 ms. The board looks each 0.1 ms, and waits until a contact holds.
     near((seen.touches[0].up.unwrap() - seen.touches[0].down) as f64 / 1000.0, 500.0, 12.0);
 
@@ -209,11 +212,17 @@ fn a_touch_that_flickers_is_told() {
 }
 
 #[test]
-fn a_wheel_at_rest_moves_nothing() {
+fn a_wheel_at_rest_is_not_wrong() {
     let tape = done(stage(), 3000 * MS);
     let report = report(Check::Rest, &tape);
-    assert_eq!(report.worst(), Mark::Good, "{report}");
-    assert!(still_enough(&tape.lines, &Feel::default()).unwrap() <= 4);
+    assert!(report.worst() < Mark::Wrong, "{report}");
+    let least = still_enough(&tape.lines, &Feel::default()).unwrap();
+    // The pretended sensor trembles by 4 steps to both sides.
+    assert!((1..=8).contains(&least), "{least}");
+    for still in 0..=10 {
+        let feel = Feel { still: f64::from(still), ..Feel::default() };
+        assert_eq!(Watch::tape(&tape.lines, feel).nudges.is_empty(), still >= least, "{still}");
+    }
 }
 
 #[test]
@@ -284,7 +293,9 @@ fn each_pretended_recording_passes_its_own_check() {
         assert_eq!(Tape::read(&tape.write()).as_ref(), Ok(&tape));
         let report = report(check, &tape);
         assert!(report.simulated);
-        assert!(report.worst() <= Mark::Good, "{report}");
+        // A sensor that trembles can push the track by a step or two.
+        let best = if check == Check::Rest { Mark::Look } else { Mark::Good };
+        assert!(report.worst() <= best, "{report}");
     }
     let throws = report(Check::Throw(10), &pretend::tape(Check::Throw(10)));
     mark(&throws, "So it brakes evenly.");

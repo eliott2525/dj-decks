@@ -62,7 +62,7 @@ fn by_hand(check: Check) -> &'static [&'static str] {
         Check::Look => &[],
         Check::Rest => &[
             "the wheel stands on the table, or sits in the box",
-            "drift again after half an hour, in steps",
+            "drift after half an hour, with `wheel-check rest --for 1800`, in steps",
             "drift while loud music plays beside it, in steps",
         ],
         Check::Turns(_) => &["the tape is beside the mark by, in mm"],
