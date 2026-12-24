@@ -137,7 +137,7 @@ What people say:
 
 **The third round** goes further away from a CDJ in four places. A loop knob takes the place of Exit, 4 beat, 8 beat and the row of sizes. The loop and the jumps have one size together. There is no tag list. The arrows jump at once, without a row of keys that opens first.
 
-**The fourth round** starts from the CDJ and goes back on most of that. What we read again for it:
+**The fourth round** starts from the CDJ and goes back on most of that, also on the loop knob. What we read again for it:
 
 | What it does | Source |
 |---|---|

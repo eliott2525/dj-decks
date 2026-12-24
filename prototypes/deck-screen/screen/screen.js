@@ -63,17 +63,11 @@ function mount(screen, { player }) {
     if (Number.isInteger(steps)) for (let i = 0; i < Math.abs(steps); i++) player.press(steps > 0 ? 'double' : 'halve')
     else { player.press('loopExit'); player.press('loopBeats', n) }
   }
-  function loopKnob(e, v) {
-    if (e.kind === 'turn') {
-      if (!v.loop) player.loopSize = Math.max(SMALLEST, Math.min(LARGEST, player.loopSize * 2 ** e.steps))
-      else for (let i = 0, n = v.loop.beats ?? 1; i < Math.abs(e.steps); i++) { n *= e.steps > 0 ? 2 : .5; if (n <= LARGEST) player.press(e.steps > 0 ? 'double' : 'halve') }
-    } else {
-      // Push: leaves the loop that is on, or the one that Loop in began. Without one, it starts a loop.
-      const push = () => { const t = performance.now(); if (t - s.pushedAt < BOUNCE) return; s.pushedAt = t; player.press(v.loop || v.would ? 'loopExit' : 'loopBeats', player.loopSize) }
-      // It counts from the moment the knob goes down. Only the mouse must wait: it may still turn.
-      if (e.kind === 'down') { s.pushed = !e.drag; if (s.pushed) push() } else { if (!s.pushed && !e.turned) push(); s.pushed = false }
-    }
-    return true
+  /** The two loop buttons, as on a CDJ. Without a loop they start one of 4 or 8 beats. During a loop they make it half or double as long. */
+  function loopButton(v, more) {
+    if (!v.loop) { player.press('loopBeats', more ? 8 : 4); return }
+    const next = (v.loop.beats ?? 1) * (more ? 2 : .5)
+    if (next >= SMALLEST && next <= LARGEST) player.press(more ? 'double' : 'halve')
   }
   function loopOut(v) {
     const t = performance.now()
@@ -91,8 +85,8 @@ function mount(screen, { player }) {
       if (e.id === 'browse' || e.id === 'search') { if (e.kind === 'down') go(e.id === s.on ? 'wave' : e.id); return true }
       if (e.id === 'wave') { if (e.kind === 'down') go('wave'); return true }
       if (e.id === 'up') { if (e.kind === 'down') s.on === 'wave' ? s.open = '' : lists.up(); return true }
-      if (e.id === 'loopknob') return loopKnob(e, v)
-      if (e.id === 'end') return e.kind === 'down' ? loopOut(v) : true
+      if (e.id === 'four' || e.id === 'eight') { if (e.kind === 'down') loopButton(v, e.id === 'eight'); return true }
+      if (e.id === 'leave') return e.kind === 'down' ? loopOut(v) : true
       if (e.id === 'back' || e.id === 'ahead') { if (e.kind === 'down') player.press('jump', (e.id === 'back' ? -1 : 1) * player.jumpSize); return true }
       if (e.id !== 'knob') return false
       if (s.on !== 'wave') return lists.knob(e, v)
@@ -130,8 +124,8 @@ function mount(screen, { player }) {
       lit(loopKey, s.open === 'loop'); lit(jumpKey, s.open === 'jump'); lit(zoom, s.open !== 'grid'); lit(grid, s.open === 'grid')
       put(mine, `Player ${id}`)
       if (mate) put(theirs, `Player ${numberOf(mate)}`)
-      const size = v.loop ? v.loop.beats ? beatsText(v.loop.beats) : `${v.loop.lap.toFixed(1)} s` : v.would?.beats ? beatsText(v.would.beats) : beatsText(player.loopSize)
-      put(loopWords, size); lit(loopMark, v.loop)
+      const size = v.loop ? v.loop.beats ? beatsText(v.loop.beats) : `${v.loop.lap.toFixed(1)} s` : v.would?.beats ? beatsText(v.would.beats) : ''
+      put(loopWords, size); lit(loopMark, v.loop); loopMark.hidden = !size
       loopKeys.forEach((b, i) => lit(b, v.loop && v.loop.beats === LOOPS[i]))
       put(number, String(id)); lit(slip, v.slip); lit(quantize, v.quantize); lit(mt, v.keyLock); put(jumpSize, String(player.jumpSize))
       const shown = s.gone ? v.place / (1 + v.tempo) : v.left
@@ -144,15 +138,15 @@ function mount(screen, { player }) {
 stage({
   name: 'The screen', line: 'Laid out like a CDJ-3000, in our own colours', mount, touch: true, rest: [],
   top: ['browse', 'search'], hidden: ['up', 'wave'],
-  controls: [['cue', 'play'], ['in', 'end'], ['back', 'ahead'], ['loopknob'], ['knob']],
+  controls: [['cue', 'play'], ['in', 'leave'], ['four', 'eight'], ['back', 'ahead'], ['knob']],
   knob: 'Zoom, browse', below: 260,
   tries: [
     'Press Browse (B) above the screen and turn the big knob (↑ ↓). The right side follows: cover, BPM, key and the rest of the track you are on.',
     'Touch Info or Preview on top: one hides the right side, the other shows the small waveforms.',
     'On the left, touch Artist, BPM, Key or Playlist. Push the knob (Enter) to open one, touch the arrow to go back.',
-    'Push the knob on a track to load it. While a track plays, hold it. B again, or a touch on the line at the bottom, goes back to the waveform.',
+    'Push the knob on a track to load it. While a track plays, hold it for a moment: the screen asks if you are sure. B again, or a touch on the line at the bottom, goes back to the waveform.',
     'Press Search (F) and touch 1, 2, 8: the tracks of 128 BPM. Or the first letters of a title or an artist.',
-    'On the waveform, touch Beat loop and then a size. Touch the orange one again to leave. The loop knob (L, Z, X) does the same.',
+    'On the waveform, touch Beat loop and then a size. Or press 4: a loop of 4 beats. Then 4 makes it half as long and 8 double. O leaves.',
     'Choose “2 players” and play both. The one that has played the longest is the master: its BPM is orange.',
   ],
 })

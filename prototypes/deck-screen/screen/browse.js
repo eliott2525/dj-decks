@@ -6,9 +6,10 @@ import { el, reach } from '../core/stage.js'
 import { mini } from '../core/wave.js'
 import { card, cover } from './cover.js'
 import { icon } from './icons.js'
-import { $, K, masterOf, T } from './parts.js'
+import { $, K, masterOf, numberOf, T } from './parts.js'
 
-const HOLD = 600
+/** How long to hold before the screen asks. Short, because the question already protects the track that plays. */
+const HOLD = 350
 /** Two pushes for one, from a contact that bounces or a nervous hand, must not open a list and load from it. */
 const BOUNCE = 300
 const between = (x, least, most) => Math.max(least, Math.min(most, x))
@@ -52,7 +53,10 @@ export function browser({ player, onload, onleave }) {
   // Search
   const keys = new Map(), cell = (c, words = c.toUpperCase(), name = '') => { const k = K(`type ${name}`, T('', words), () => { if (!k.classList.contains('dead')) type(c) }); keys.set(c, k); return k }
   const board = $('board', $('line', DIGITS.map((c) => cell(c)), cell('delete', 'Delete', 'word')), $('line', LETTERS.slice(0, 13).map((c) => cell(c))), $('line', LETTERS.slice(13).map((c) => cell(c)), cell(' ', 'Space', 'word')))
-  const root = $('browser', head, $('kinds', Object.values(side)), $('middle', titles, list, rail, letter, empty), side2, board)
+  // The question before a track that plays is replaced
+  const askArt = el('canvas', { className: 'art' }), askNow = T('ask-now'), askNext = T('ask-next'), no = K('answer', 'Cancel', () => answer(false)), yes = K('answer', 'Load', () => answer(true))
+  const box = $('box', askNow, $('ask-track', askArt, askNext), $('answers', no, yes)), question = $('question', box)
+  const root = $('browser', head, $('kinds', Object.values(side)), $('middle', titles, list, rail, letter, empty), side2, board, question)
   const rows = []
   const k = () => root.clientWidth / 1280
 
@@ -100,6 +104,23 @@ export function browser({ player, onload, onleave }) {
     keep(); played.add(id); s.history = [id, ...s.history.filter((x) => x !== id)].slice(0, 100); player.load(id); onload()
   }
 
+  /** Loads at once when nothing plays. Otherwise it asks first. */
+  function request(v) { if (v.playing) ask(); else load() }
+  function ask() {
+    const id = s.ids[s.at]; s.pressed = 0; s.load = false; s.finger = false
+    if (naming() || id === undefined) return
+    s.question = { id, at: performance.now(), yes: true }
+    question.classList.add('on'); put(askNow, `Player ${numberOf(player)} is playing. Replace the track?`); put(askNext, tracks[id].full); cover(askArt, tracks[id]); choose(true)
+  }
+  function choose(sure) { s.question.yes = sure; yes.classList.toggle('on', sure); no.classList.toggle('on', !sure) }
+  function answer(sure) {
+    // The end of the hold, or a contact that bounces, is no answer.
+    if (!s.question || performance.now() - s.question.at < BOUNCE) return
+    close(); if (sure) load()
+  }
+  function close() { s.question = null; question.classList.remove('on') }
+  question.addEventListener('pointerdown', (e) => { if (e.target === question) answer(false) })
+
   // The finger. A row works when the finger leaves it, so the same touch never presses what comes in its place.
   function touchRow(at) {
     if (s.dragged || at >= length()) return
@@ -108,7 +129,7 @@ export function browser({ player, onload, onleave }) {
     paint()
   }
   // A double tap must not load: the word takes a touch a moment after it came.
-  loadKey.onclick = () => { if (s.load && !s.dragged && performance.now() - s.loadAt > 350) load() }
+  loadKey.onclick = () => { if (s.load && !s.dragged && performance.now() - s.loadAt > 350) request(player.view()) }
   loadBig.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); s.pressed = performance.now(); s.finger = true }
   root.addEventListener('pointerdown', () => { s.pressed = 0; s.dragged = false }, true)
   list.addEventListener('pointerdown', (m) => { s.drag = { y: m.clientY, top: s.top, high: list.clientHeight / visible() } })
@@ -123,7 +144,7 @@ export function browser({ player, onload, onleave }) {
   })
   for (const e of ['pointerup', 'pointercancel', 'pointerleave']) root.addEventListener(e, () => { s.drag = null; s.erase = 0; if (s.finger) { release(player.view()); s.finger = false } })
 
-  /** The knob or the finger lets go of Load. While a track plays, only a hold loads. */
+  /** The knob or the finger lets go of Load. While a track plays, a push only says that it needs a hold. */
   function release(v) {
     if (!s.pressed) return
     s.pressed = 0
@@ -197,11 +218,11 @@ export function browser({ player, onload, onleave }) {
     root,
     // For tests: what is on the screen now.
     get seen() { return { ...s, id: naming() ? undefined : s.ids[s.at], sort: sort(), naming: naming(), visible: visible() } },
-    up,
+    up() { if (s.question) close(); else up() },
     open(on, v) {
       // The text stays when you only looked at the waveform. After a load, a new search begins empty.
       if (s.serial !== player.serial) { s.text = ''; delete s.places.search }
-      s.serial = player.serial; s.on = on; s.runs = 0; s.erase = 0
+      s.serial = player.serial; s.on = on; s.runs = 0; s.erase = 0; close()
       // The rows must be on the page to know how many fit.
       root.dataset.on = on
       if (!s.history.length) { s.history.push(player.track.id); played.add(player.track.id) }
@@ -209,6 +230,7 @@ export function browser({ player, onload, onleave }) {
     },
     knob(e, v) {
       const t = performance.now()
+      if (s.question) { if (e.kind === 'turn') choose(e.steps > 0); else if (e.kind === 'down') answer(s.question.yes); return true }
       if (e.kind === 'turn') {
         s.pressed = 0; s.load = false
         const many = length()
@@ -225,7 +247,9 @@ export function browser({ player, onload, onleave }) {
     },
     frame(v, t) {
       const held = s.pressed && !naming() && length() && v.playing ? between((t - s.pressed) / HOLD, 0, 1) : 0
-      if (held >= 1) { s.finger = false; load(); return }
+      if (held >= 1) { ask(); return }
+      // The track stopped by itself, or somebody paused it: nothing is left to protect.
+      if (s.question && !v.playing) close()
       if (s.erase && t > s.erase) { if (s.text) type('delete'); s.erase = s.text ? t + 110 : 0 }
       const mate = player.partner?.view(t), screen = root.closest('.screen'), looks = [player.serial, v.playing, v.with.track.id, v.with.bpm.toFixed(1), mate?.track.id, mate?.playing, screen?.dataset.panel, screen?.style.width].join()
       if (looks !== s.looks) { s.looks = looks; paint(v) }

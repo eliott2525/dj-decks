@@ -29,17 +29,21 @@ The first three rounds started from our own ideas and moved towards a CDJ. This 
 - **To move the red marks,** hold the big knob: Zoom changes to Grid, as on a CDJ. Reset puts them back.
 - **The kinds of lists** stand on the left: Track, Artist, BPM, Key, Playlist, Matching, History, Added. A touch on the title of a column sorts by it.
 - **The search** also takes a BPM: 1, 2, 8 finds the tracks of 128 BPM.
+- **Two buttons for loops,** as on a CDJ. Without a loop, `4 beat` and `8 beat` start one. During a loop they make it half or double as long, from 1/32 to 64 beats. Loop out also leaves the loop.
+- **A track that plays is protected.** A short hold (0.35 s) on another track asks “Player 1 is playing. Replace the track?”. A push loads it. Cancel, Browse, or a touch beside the question leaves everything as it was.
 - **The master** is the player that has played the longest. Its BPM is orange.
 
 Different from a CDJ on purpose:
 
 | Here | On a CDJ-3000 |
 |---|---|
-| A loop knob beside the screen, and the row of sizes | Loop buttons, and the row of sizes |
-| While a track plays, loading another one needs a hold | A push loads it, unless the setting Load lock is on |
+| While a track plays, loading another one needs a short hold and an answer | A push loads it, unless the setting Load lock is on |
+| Loop out also leaves the loop | A button of its own, Reloop/Exit |
 | A touch on the line at the bottom of a list goes back to the waveform | The Browse button does it |
 | The search lights only the letters that lead to a track | All letters are lit |
 | No hot cues, key shift or sync: our player doesn't have them | All three |
+
+![The question before a track that plays is replaced, with Cancel and Load](pictures/screen-question.webp)
 
 ### Tests of the screen
 
@@ -47,7 +51,7 @@ Different from a CDJ on purpose:
 
 | Script | Question |
 |---|---|
-| `screen/test/screen.py` | Does each part do what it should? 28 checks. Name a part to run it alone: `marks`, `lists`, `kinds`, `loops`, `pair`, `fit` |
+| `screen/test/screen.py` | Does each part do what it should? 40 checks. Name a part to run it alone: `marks`, `lists`, `kinds`, `loops`, `pair`, `fit` |
 | `screen/test/look.py` | It makes the pictures, for example `look.py OUT` |
 
 ## The third round of Strip

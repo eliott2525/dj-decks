@@ -22,6 +22,8 @@ const CONTROLS = {
   ahead: { label: (p) => `${p.jumpSize} ▶`, key: '→', code: 'ArrowRight', down: (p, v, e) => { if (e.shift) p.jumpSize = Math.min(64, p.jumpSize * 2); else p.press('jump', p.jumpSize) } },
   // Loop out with an Exit button next to it. On a CDJ it moves the end of a loop that is on, which our engine can't do yet.
   end: { label: 'Loop out', key: 'O', down: (p, v) => { if (!v.loop) p.press('loopOut') }, lamp: (v) => v.loop && 'loop' },
+  // Loop out that also leaves the loop, with both words on the button.
+  leave: { label: 'Loop out / Exit', key: 'O', down: (p, v) => p.press(v.loop ? 'loopExit' : 'loopOut'), lamp: (v) => v.loop && 'loop' },
   // The loop buttons of a CDJ: 4 and 8 beats start a loop, and make it shorter or longer while it is on.
   exit: { label: 'Exit', key: 'E', down: (p) => p.press('loopExit'), lamp: (v) => v.loop && 'loop' },
   four: { label: '4 beat   ½×', key: '4', code: 'Digit4', down: (p, v) => v.loop ? p.press('halve') : p.press('loopBeats', 4), lamp: (v) => v.loop && 'loop' },

@@ -1,4 +1,4 @@
-"""Takes the pictures of the screen, webp, 1200 pixels wide.   python look.py OUT [png]"""
+"""Takes the pictures of the screen, webp, 1200 pixels wide.   python look.py OUT [png]. With png it saves both kinds."""
 import asyncio, base64, sys
 from pathlib import Path
 sys.dont_write_bytecode = True
@@ -21,7 +21,7 @@ async def main(out, raw):
                 await page.mouse.move(2, 2); await page.wait_for_timeout(250)
                 png = await page.locator('.screen').nth(i).screenshot()
                 if raw: (out / f'{name}.png').write_bytes(png)
-                else: (out / f'{name}.webp').write_bytes(base64.b64decode(await page.evaluate(WEBP, [base64.b64encode(png).decode(), 1200])))
+                (out / f'{name}.webp').write_bytes(base64.b64decode(await page.evaluate(WEBP, [base64.b64encode(png).decode(), 1200])))
             async def one():
                 page = await open_page(b, f'{url}/screen/?panel=9&scale=large', view=(1512, 1000)); await fit(page); await all_there(page)
                 await to_beat(page, 126); await photo(page, 'wave')
@@ -37,7 +37,10 @@ async def main(out, raw):
                 for c in 'late': await page.locator('.type:not(.word)', has_text=c.upper()).first.click(); await page.wait_for_timeout(60)
                 await photo(page, 'search')
                 await page.keyboard.press('w'); await page.wait_for_timeout(200)
-                await page.locator('.opens').first.click(); await page.keyboard.press('Space'); await page.wait_for_timeout(400); await page.locator('.loops .key').nth(4).click(); await page.wait_for_timeout(2300); await photo(page, 'loop'); await page.keyboard.press('Space')
+                await page.locator('.opens').first.click(); await page.keyboard.press('Space'); await page.wait_for_timeout(400); await page.locator('.loops .key').nth(4).click(); await page.wait_for_timeout(2300); await photo(page, 'loop')
+                await page.keyboard.press('b'); await page.locator('.kind', has_text='Track').click(); await page.wait_for_timeout(150); await page.keyboard.press('ArrowDown'); await page.wait_for_timeout(100); await page.keyboard.down('Enter'); await page.wait_for_timeout(450); await page.keyboard.up('Enter'); await page.wait_for_timeout(100); await photo(page, 'question')
+                if raw: await page.screenshot(path=str(out / 'whole-page.png'))
+                await page.keyboard.press('b'); await page.wait_for_timeout(100); await page.keyboard.press('Space')
                 await page.locator('.track').click(); await photo(page, 'info')
                 print(page.errors)
                 # A track with a wrong first beat looks like any other

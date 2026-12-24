@@ -193,3 +193,15 @@
 .strip .pair-of { flex: none; display: grid; gap: calc(var(--u) * 12); font-size: calc(var(--u) * 24); } .strip .pair-of > div { display: flex; justify-content: space-between; align-items: center; gap: calc(var(--u) * 16); }
 .strip .mt-word { font-size: calc(var(--u) * 19); color: var(--faint); } .strip .mt-word.on { color: var(--first); }
 .strip .bpm-box { flex: none; width: calc(var(--u) * 132); height: calc(var(--u) * 66); } .strip .bpm-box .v { font-size: calc(var(--u) * 40); bottom: calc(var(--u) * 5); right: calc(var(--u) * 8); } .strip .bpm-box .part { font-size: calc(var(--u) * 25); } .strip .bpm-box .label { font-size: calc(var(--u) * 14); top: calc(var(--u) * 6); left: calc(var(--u) * 7); } .strip .master-word { font-size: calc(var(--u) * 13); padding: calc(var(--u) * 3) calc(var(--u) * 6); }
+
+/* The question before a track that plays is replaced */
+.browser .question { display: none; position: absolute; inset: 0; z-index: 3; place-items: center; background: rgb(0 0 0 / .62); }
+.browser .question.on { display: grid; }
+.question .box { width: calc(var(--u) * 660); padding: calc(var(--u) * 30); display: grid; gap: calc(var(--u) * 24); background: var(--raised-2); box-shadow: inset 0 0 0 calc(var(--u) * 2) var(--line); }
+.question .ask-now { font-size: calc(var(--u) * 30); font-weight: 700; line-height: 1.2; }
+.question .ask-track { display: flex; align-items: center; gap: calc(var(--u) * 18); min-width: 0; } .question .ask-next { font-size: calc(var(--u) * 26); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser .question .art { flex: none; width: calc(var(--u) * 72); height: calc(var(--u) * 72); }
+.question .answers { display: grid; grid-template-columns: 1fr 1fr; gap: calc(var(--u) * 14); }
+.question .answer { height: calc(var(--u) * 78); text-align: center; font-size: calc(var(--u) * 27); background: var(--raised); box-shadow: inset 0 0 0 calc(var(--u) * 2) var(--line); }
+.question .answer.on { background: var(--pick); box-shadow: none; font-weight: 700; }
+.deck .loop-mark[hidden] { display: none; }
