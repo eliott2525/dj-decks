@@ -10,13 +10,14 @@ const EQ_LEAST = 10 ** (-26 / 80)
 
 // ---- The controls: one list of numbers, and everybody who wants to hear about it
 
-const start = { sliderA: .85, sliderB: 0, main: .85, phones: .85, blend: 0, cueB: 1, echoAmount: .5, echoBeats: .5, reverbAmount: .4, reverbLength: .5, tempo: 125, resonance: .4, kill: 1 }
-const values = Object.fromEntries(Object.keys(NUMBER).map((name) => [name, start[name] ?? 0]))
+const start = { sliderA: .85, sliderB: 0, main: .85, phones: .85, blend: 0, cueB: 1, level: .5, time: .5, echoAmount: .5, echoBeats: .5, reverbAmount: .5, reverbLength: .5, tempo: 125, resonance: .4, kill: 1 }
+// `level` and `time` are knobs of this page. They turn controls of the mixer.
+const values = Object.fromEntries([...Object.keys(NUMBER), 'level', 'time'].map((name) => [name, start[name] ?? 0]))
 const shows = {}
 let node = null
 function turn(name, value) {
   values[name] = value
-  node?.port.postMessage({ turn: [[NUMBER[name], value]] })
+  if (name in NUMBER) node?.port.postMessage({ turn: [[NUMBER[name], value]] })
   for (const show of shows[name] ?? []) show(value)
   if (/^(gain|low|mid|high|filter|resonance|kill)/.test(name)) redraw()
 }
@@ -100,14 +101,25 @@ for (const strip of document.querySelectorAll('.strip')) {
   const go = make('button', { type: 'button', textContent: 'Play', disabled: true })
   const place = make('input', { type: 'range', min: 0, max: 1, step: .0001, value: 0, disabled: true, ariaLabel: `Place in track ${c}` })
   const p = players[c] = { audio, tests, gain: null, test: null }
+  const say = (words, fault = false) => { name.textContent = words; name.classList.toggle('bad', fault) }
+  const state = () => { const plays = !audio.paused; go.textContent = plays ? 'Pause' : 'Play'; go.setAttribute('aria-pressed', String(plays)) }
+  let title = ''
   file.onchange = () => {
     const f = file.files[0]; if (!f) return
     if (audio.src) URL.revokeObjectURL(audio.src)
-    audio.src = URL.createObjectURL(f); name.textContent = f.name; go.disabled = place.disabled = false; tests.value = ''; playTest(c)
-    wake().then(() => audio.play()).catch(() => {})
+    title = f.name; say(title); audio.src = URL.createObjectURL(f)
+    // So that the same file can be chosen again.
+    file.value = ''; go.disabled = place.disabled = false; tests.value = ''; playTest(c)
+    wake().then(() => audio.play()).catch(() => {}).finally(state)
   }
-  audio.onerror = () => { if (audio.src) name.textContent = 'This browser can\u2019t play that file. Try MP3, M4A or WAV.' }
-  audio.onplay = audio.onpause = () => { go.textContent = audio.paused ? 'Play' : 'Pause'; go.setAttribute('aria-pressed', String(!audio.paused)) }
+  audio.onerror = () => {
+    if (!audio.src) return
+    // A file that fails while it plays still counts as playing for the browser. Taking it out ends that.
+    URL.revokeObjectURL(audio.src); audio.removeAttribute('src'); audio.load()
+    go.disabled = place.disabled = true; place.value = 0; state()
+    say(`This browser can\u2019t play \u201c${title}\u201d. Choose another file. MP3, WAV and M4A with AAC work in most browsers.`, true)
+  }
+  audio.onplay = audio.onpause = audio.onemptied = state
   audio.ontimeupdate = () => { if (audio.duration && document.activeElement !== place) place.value = audio.currentTime / audio.duration }
   place.oninput = () => { if (audio.duration) audio.currentTime = place.value * audio.duration }
   place.onchange = () => place.blur()
@@ -125,7 +137,7 @@ for (const strip of document.querySelectorAll('.strip')) {
     make('div', { className: 'body' },
       make('div', { className: 'knobs' }, knob(`gain${c}`, 'Gain', (v) => db(knobDb(v, 9))), knob(`high${c}`, 'Treble', eqWords), knob(`mid${c}`, 'Middle', eqWords), knob(`low${c}`, 'Bass', eqWords), knob(`filter${c}`, 'Filter', filterWords)),
       make('div', { className: 'fader' }, make('div', { className: 'both' }, l.e, slider), level)),
-    make('div', { className: 'on' }, press(`cue${c}`, 'Cue', 'cue'), press(`echo${c}`, 'Echo'), press(`reverb${c}`, 'Reverb')),
+    make('div', { className: 'on' }, press(`cue${c}`, 'Cue', 'cue')),
   )
 }
 watch('kill', () => { for (const c of 'AB') for (const k of ['low', 'mid', 'high']) for (const show of shows[k + c] ?? []) show(values[k + c]) })
@@ -140,23 +152,69 @@ $('phones').append(
   knob('blend', 'Blend', (v) => { const p = slide(v); return !p ? 'only Cue' : p === 1 ? 'only room' : `${Math.round(100 * p)}% to room` }, false),
   knob('phones', 'Volume', volume, false), make('div', { className: 'wide' }, earLight.e, earHeld))
 
-const beats = make('div', { className: 'beats', role: 'group', ariaLabel: 'Time between two echoes, in beats' })
-for (const [n, word] of [[.25, '\u00bc'], [.5, '\u00bd'], [.75, '\u00be'], [1, '1'], [2, '2']]) {
-  const b = make('button', { type: 'button', textContent: word, ariaLabel: `${n} beats`, onclick: () => turn('echoBeats', n) })
-  watch('echoBeats', (v) => b.setAttribute('aria-pressed', v === n)); beats.append(b)
+// ---- The effect: one at a time, as on a DJM. First choose and set everything, then press ON/OFF.
+
+const BEATS = [[.0625, '1/16'], [.125, '1/8'], [.25, '1/4'], [.5, '1/2'], [.75, '3/4'], [1, '1'], [2, '2'], [4, '4']]
+const fx = { effect: 'echo', on: 'A', works: false }
+const placeOf = (beats) => (Math.log2(beats) + 4) / 6
+/** The knob goes from 1/16 of a beat to 4 beats. Near a beat number it takes exactly that one. */
+const beatsOf = (v) => { const b = 2 ** (6 * v - 4); return BEATS.find(([n]) => Math.abs(Math.log2(b / n)) < .07)?.[0] ?? b }
+const echoMs = (beats) => { let t = beats * 60000 / values.tempo; while (t > 4000) t /= 2; return Math.round(t) }
+const beatWord = (beats) => BEATS.find(([n]) => n === beats)?.[1]
+function effects() {
+  for (const kind of ['echo', 'reverb']) for (const c of 'AB') {
+    const v = fx.works && fx.effect === kind && (fx.on === c || fx.on === 'both') ? 1 : 0
+    if (values[kind + c] !== v) turn(kind + c, v)
+  }
+  for (const show of fxShows) show()
 }
+const fxShows = []
+function choice(key, title, picks) {
+  const row = make('div', { className: 'choice', role: 'group', ariaLabel: title })
+  for (const [value, word] of picks) {
+    const b = make('button', { type: 'button', textContent: word, onclick: () => { fx[key] = value; effects() } })
+    fxShows.push(() => b.setAttribute('aria-pressed', String(fx[key] === value))); row.append(b)
+  }
+  return make('div', { className: 'pickfx' }, make('b', { textContent: title }), row)
+}
+const time = knob('time', 'TIME', (v) => { const b = beatsOf(v), w = beatWord(b); return `${echoMs(b)} ms${w ? '' : ', off the beat'}` }, false)
+const ring = knob('reverbLength', 'TIME', (v) => `${seconds(v).toFixed(1)} s`, false)
+watch('time', (v) => { const b = beatsOf(v); if (values.echoBeats !== b) turn('echoBeats', b) })
+watch('level', (v) => { for (const name of ['echoAmount', 'reverbAmount']) if (values[name] !== v) turn(name, v) })
+const step = (by) => {
+  const now = Math.log2(beatsOf(values.time)), all = by > 0 ? BEATS : BEATS.toReversed()
+  const next = all.find(([n]) => (Math.log2(n) - now) * by > .01)
+  if (next) turn('time', placeOf(next[0]))
+}
+const beat = make('output'), down = make('button', { type: 'button', textContent: '\u25c0', ariaLabel: 'Shorter beat', onclick: () => step(-1) }), up = make('button', { type: 'button', textContent: '\u25b6', ariaLabel: 'Longer beat', onclick: () => step(1) })
+watch('time', (v) => { beat.textContent = beatWord(beatsOf(v)) ?? '\u2013' })
 const speed = make('input', { type: 'number', min: 40, max: 250, step: .1, ariaLabel: 'Tempo of the music in beats per minute' })
 speed.onchange = () => { const v = Number(speed.value); turn('tempo', v ? Math.min(250, Math.max(40, v)) : values.tempo) }
-watch('tempo', (v) => { speed.value = Math.round(v * 10) / 10 })
+watch('tempo', (v) => { speed.value = Math.round(v * 10) / 10; for (const show of shows.time) show(values.time) })
 let taps = []
-const tap = make('button', { type: 'button', textContent: 'Tap the beat', onclick: (e) => {
+const tap = make('button', { type: 'button', textContent: 'TAP', ariaLabel: 'Tap the beat', onclick: (e) => {
   const now = e.timeStamp
   taps = now - (taps.at(-1) ?? -1e9) > 2000 ? [now] : [...taps, now].slice(-9)
   if (taps.length > 2) turn('tempo', Math.min(250, Math.max(40, Math.round(600000 * (taps.length - 1) / (now - taps[0])) / 10)))
 } })
-const burst = (c) => make('button', { type: 'button', textContent: `One burst into ${c}`, title: 'A very short noise. You hear each echo of it.', onclick: () => wake().then(() => node.port.postMessage({ burst: c === 'A' ? 0 : 1 })).catch(() => {}) })
-$('echo').append(knob('echoAmount', 'Amount', amountWords, false), make('div', { className: 'wide' }, beats, make('div', { className: 'speed' }, speed, 'BPM', tap)))
-$('reverb').append(knob('reverbAmount', 'Amount', amountWords, false), knob('reverbLength', 'Length', (v) => `${seconds(v).toFixed(1)} s`, false), make('div', { className: 'wide' }, burst('A')))
+const works = make('button', { type: 'button', className: 'works', textContent: 'ON/OFF', onclick: () => { fx.works = !fx.works; effects() } })
+fxShows.push(() => {
+  works.setAttribute('aria-pressed', String(fx.works))
+  time.hidden = fx.effect !== 'echo'; ring.hidden = fx.effect !== 'reverb'
+  // It keeps its room, so ON/OFF never moves under the hand.
+  beatRow.inert = fx.effect !== 'echo'; beatRow.classList.toggle('away', beatRow.inert)
+  for (const c of 'AB') $('fx').classList.toggle(`on${c}`, fx.works && (fx.on === c || fx.on === 'both'))
+})
+const beatRow = make('div', { className: 'beatrow' },
+  make('div', { className: 'pickfx' }, make('b', { textContent: 'BEAT' }), make('div', { className: 'choice' }, down, beat, up)),
+  make('div', { className: 'pickfx' }, make('b', { textContent: 'BPM' }), make('div', { className: 'choice' }, speed, tap)))
+const burst = make('button', { type: 'button', className: 'quiet', textContent: 'Send one short noise into it', onclick: () => wake().then(() => node.port.postMessage({ burst: fx.on === 'B' ? 1 : 0 })).catch(() => {}) })
+$('fx').append(
+  make('div', { className: 'two-picks' }, choice('effect', 'Which one', [['echo', 'Echo'], ['reverb', 'Reverb']]), choice('on', 'Track', [['A', 'A'], ['B', 'B'], ['both', 'Both']])),
+  beatRow,
+  make('div', { className: 'turns' }, time, ring, knob('level', 'LEVEL/DEPTH', amountWords, false), works),
+  burst)
+effects()
 
 // ---- What the ear decides
 
@@ -170,7 +228,7 @@ function ask(title, text, name, picks) {
 }
 ask('Should an EQ knob remove its part completely?', 'Turn the bass of a track fully to the left and compare. Club mixers from Pioneer have a switch for this.', 'kill', [[1, 'Completely'], [0, 'Only to \u221226 dB']])
 ask('How strong is the edge of the filter?', 'Turn a filter slowly while you compare. A stronger edge sounds sharper and more electronic.', 'resonance', [[0, 'Flat'], [.4, 'Soft, +3 dB'], [.7, 'Strong, +7.5 dB'], [1, 'Hard, +12 dB']])
-ask('How long should a reverb ring?', 'Put reverb on a track, send one burst into it and compare. This sets where the length knob starts.', 'reverbLength', [[.255, '0.8 s'], [.5, '1.8 s'], [.735, '3.7 s'], [1, '8 s']])
+ask('How long should a reverb ring?', 'Choose Reverb, press ON/OFF, send one short noise into it and compare. This is what TIME does for the reverb.', 'reverbLength', [[.255, '0.8 s'], [.5, '1.8 s'], [.735, '3.7 s'], [1, '8 s']])
 
 // ---- The sound
 
@@ -184,7 +242,7 @@ function wake() {
     context.resume()
     const [bytes] = await Promise.all([code, context.audioWorklet.addModule('worklet.js')])
     node = new AudioWorkletNode(context, 'mixer', { numberOfInputs: 2, numberOfOutputs: 2, outputChannelCount: [2, 2], channelCount: 2, processorOptions: { bytes } })
-    node.port.postMessage({ turn: Object.entries(values).map(([name, v]) => [NUMBER[name], v]) })
+    node.port.postMessage({ turn: Object.entries(NUMBER).map(([name, n]) => [n, values[name]]) })
     node.port.onmessage = ({ data }) => hear(data)
     node.onprocessorerror = () => fail(Error('The mixer stopped. Load the page again.'))
     const out = [new GainNode(context, { gain: 1 }), new GainNode(context, { gain: 0 })]
@@ -273,4 +331,4 @@ function draw(c) {
   lines[c].setAttribute('d', d.map((v, i) => `${i ? 'L' : 'M'}${xOf(POINTS[i]).toFixed(1)} ${yOf(v).toFixed(1)}`).join(''))
 }
 $('late').textContent = 'The mixer is 1.5 ms late, always. Your browser and your sound card add more.'
-window.mixer = { values, turn }
+window.mixer = { values, turn, fx, players }
