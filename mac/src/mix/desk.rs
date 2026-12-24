@@ -1,0 +1,577 @@
+//! The window's side of the two decks and the mixer. One thread owns it, so presses stay in their order.
+use super::output::{Card, Device, Opened, Outputs};
+use super::rig::{Listen, RATES, Shared, Stage, rig};
+use crate::library::Song;
+use deck_core::{Beats, Loaded, MAX_FRAMES, Press, State, TEMPO_MAX};
+use deck_decode::Decoding;
+use deck_live::{Nanos, Remote, Report};
+use decks_types::Grid;
+use mixer_core::{Channel, Control};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The card is looked at this often, and tried again after it was lost.
+const LOOK: Nanos = 500_000_000;
+
+/// A press takes effect within this time, also on a slow card.
+const SOON: Nanos = 300_000_000;
+
+/// The longest jump of the engine, and the shortest one, in beats.
+const FAR: f64 = deck_core::BEATS_MAX;
+const NEAR: f64 = deck_core::BEATS_MIN;
+
+pub const NAMES: [&str; 2] = ["A", "B"];
+
+struct Deck {
+    remote: Remote,
+    on: Option<(Song, Decoding)>,
+    /// How many tracks were put on this deck, as the engine counts them.
+    loads: u64,
+    /// The newest wish to load. An older one that is ready later is forgotten.
+    wish: u64,
+    /// A start was asked for, and the deck may not say so yet.
+    starting: Nanos,
+    cue: bool,
+    bend: bool,
+}
+
+pub struct Desk {
+    decks: [Deck; 2],
+    stage: Arc<Stage>,
+    shared: Arc<Shared>,
+    outputs: Box<dyn Outputs>,
+    card: Option<(Opened, Box<dyn Card>)>,
+    /// The device that played last. Only on that one does the choice of what to hear stay.
+    last: Option<Device>,
+    /// The device that the owner chose. `None` follows the system.
+    chosen: Option<String>,
+    /// The Mix view is open. Without it, the card stops as soon as the decks are silent.
+    open: bool,
+    looked: Nanos,
+    trouble: Option<String>,
+    /// Something that the owner must know, with a number so that it is shown once.
+    note: (u64, String),
+    /// Whether a deck can be heard on the way to the mixer. The preview of the Prepare view waits for it.
+    sounding: Arc<AtomicBool>,
+    /// The songs on the decks, for corrections made in the Prepare view.
+    songs: Arc<Mutex<[Option<String>; 2]>>,
+}
+
+fn sounds(report: &Report) -> bool {
+    matches!(report.status.state, State::Playing | State::Previewing) || report.status.hand
+}
+
+/// Splits a way of any length into jumps that the engine takes. Whole jumps of 64 beats come first: they don't add up to an
+/// error. `None` for a way too short to go.
+pub fn jumps(beats: f64) -> Option<Vec<f64>> {
+    let far = beats.abs();
+    if !far.is_finite() || far < NEAR {
+        return None;
+    }
+    let mut all = vec![FAR; (far / FAR) as usize];
+    let rest = far % FAR;
+    if rest >= NEAR {
+        all.push(rest);
+    } else if rest > 0.0 {
+        // Too short alone, so the last long one is cut in two.
+        all.pop();
+        all.extend([FAR / 2.0, FAR / 2.0 + rest]);
+    }
+    Some(all.into_iter().map(|n| n.copysign(beats)).collect())
+}
+
+/// The length to count beats in: the real one, or more than the file says while it isn't known.
+fn frames(song: &Song, sound: &Decoding) -> u64 {
+    let track = &sound.track;
+    let guess = || track.expected_len().unwrap_or(0).max((song.seconds * f64::from(track.rate())) as u64);
+    track.len().unwrap_or_else(|| (guess() + 60 * u64::from(track.rate())).min(MAX_FRAMES))
+}
+
+fn beats(grid: Option<Grid>, song: &Song, sound: &Decoding) -> Arc<Beats> {
+    let steady = |g: Grid| Beats::steady(g.bpm, g.first, sound.track.rate(), frames(song, sound));
+    Arc::new(grid.map(steady).unwrap_or_default())
+}
+
+fn number(args: &Value, name: &str) -> Result<f64, String> {
+    args[name].as_f64().filter(|n| n.is_finite()).ok_or_else(|| "Give a number.".into())
+}
+
+fn control(name: &str, deck: Channel) -> Option<Control> {
+    Some(match name {
+        "gain" => Control::Gain(deck),
+        "low" => Control::Low(deck),
+        "mid" => Control::Mid(deck),
+        "high" => Control::High(deck),
+        "fader" => Control::Slider(deck),
+        "cue" => Control::Cue(deck),
+        "blend" => Control::Blend,
+        "phones" => Control::Phones,
+        "main" => Control::Main,
+        _ => return None,
+    })
+}
+
+impl Desk {
+    pub fn new(outputs: Box<dyn Outputs>) -> Self {
+        let ([a, b], rig) = rig(48_000);
+        let shared = rig.shared();
+        // Deck A can be heard as soon as it plays, and deck B waits behind its closed fader.
+        shared.turn(Control::Slider(Channel::A), 1.0);
+        shared.turn(Control::Main, 1.0);
+        shared.turn(Control::Phones, 0.8);
+        let now = outputs.now();
+        let deck = |mut remote: Remote| {
+            remote.press(Press::Quantize(true), now);
+            Deck { remote, on: None, loads: 0, wish: 0, starting: 0, cue: false, bend: false }
+        };
+        Self {
+            decks: [deck(a), deck(b)],
+            stage: Stage::new(rig),
+            shared,
+            outputs,
+            card: None,
+            last: None,
+            chosen: None,
+            open: false,
+            looked: 0,
+            trouble: None,
+            note: (0, String::new()),
+            sounding: Arc::default(),
+            songs: Arc::default(),
+        }
+    }
+
+    pub fn sounding(&self) -> Arc<AtomicBool> {
+        self.sounding.clone()
+    }
+
+    pub fn songs(&self) -> Arc<Mutex<[Option<String>; 2]>> {
+        self.songs.clone()
+    }
+
+    fn tell(&mut self, text: String) {
+        self.note = (self.note.0 + 1, text);
+    }
+
+    /// Opens the chosen output, or else the one `before`, or else the one of the system. Another device than the last one
+    /// always starts with the room alone, so the headphones can never move into the speakers by themselves. Gives the
+    /// first reason for which an output didn't open, also when another one did.
+    fn start(&mut self, before: Option<Option<String>>) -> Result<(), String> {
+        let asked = before.is_some();
+        // Two cards never run at the same time.
+        let ran = self.card.take().is_some();
+        let mut choices = vec![self.chosen.clone()];
+        for other in before.into_iter().chain([None]) {
+            if !choices.contains(&other) {
+                choices.push(other);
+            }
+        }
+        let mut trouble = None;
+        let mut opened = None;
+        for id in choices {
+            match self.outputs.open(id.as_deref(), &self.stage) {
+                Ok(card) => {
+                    self.chosen = id;
+                    opened = Some(card);
+                    break;
+                }
+                Err(why) => {
+                    trouble.get_or_insert(why);
+                }
+            }
+        }
+        self.looked = self.outputs.now();
+        let result = trouble.clone().map_or(Ok(()), Err);
+        let Some((opened, card)) = opened else {
+            let why = trouble.unwrap_or_default();
+            self.shared.set_listen(Listen::Room);
+            if ran {
+                self.silence();
+                self.tell(format!("The sound output is gone, so both decks are paused. {why}"));
+            }
+            self.trouble = Some(why);
+            return result;
+        };
+        let last = self.last.replace(opened.device.clone());
+        let moved = last.filter(|last| last.id != opened.device.id);
+        let had = self.shared.listen() != Listen::Room;
+        if moved.is_some() || !self.shared.listen().fits(opened.device.channels) {
+            self.shared.set_listen(Listen::Room);
+        }
+        let back = had && self.shared.listen() == Listen::Room;
+        let back = if back { " You hear the room again, without Cue." } else { "" };
+        match moved {
+            Some(last) if ran && !asked => {
+                self.tell(format!("Sound moved from {} to {}.{back}", last.name, opened.device.name));
+            }
+            _ if !back.is_empty() => self.tell(format!("Sound goes to {}.{back}", opened.device.name)),
+            _ => {}
+        }
+        self.trouble = None;
+        self.card = Some((opened, card));
+        result
+    }
+
+    /// Without an output, the decks pause. Otherwise they would start by themselves when one comes back.
+    fn silence(&mut self) {
+        let now = self.outputs.now();
+        self.release();
+        for deck in &mut self.decks {
+            if deck.remote.report(now).status.state == State::Playing {
+                deck.remote.press(Press::Play, now);
+            }
+        }
+        self.stage.settle(now);
+        self.look();
+    }
+
+    /// Lets go of everything that only counts while it is held.
+    pub fn release(&mut self) {
+        let now = self.outputs.now();
+        for deck in &mut self.decks {
+            if std::mem::take(&mut deck.cue) {
+                deck.remote.press(Press::CueUp, now);
+            }
+            if std::mem::take(&mut deck.bend) {
+                deck.remote.press(Press::Bend(0.0), now);
+            }
+        }
+    }
+
+    /// Whether a deck is playing, or was just asked to.
+    fn busy(&mut self, at: usize) -> bool {
+        let now = self.outputs.now();
+        let deck = &mut self.decks[at];
+        sounds(&deck.remote.report(now)) || deck.starting > now
+    }
+
+    fn look(&mut self) -> bool {
+        let sounding = self.busy(0) | self.busy(1);
+        self.sounding.store(sounding, Ordering::Release);
+        sounding
+    }
+
+    /// A few times each second while a card runs or is missing. Says whether it wants to be called again.
+    pub fn tick(&mut self) -> bool {
+        let sounding = self.look();
+        if !self.open && !sounding {
+            self.card = None;
+            return false;
+        }
+        let now = self.outputs.now();
+        if now.saturating_sub(self.looked) >= LOOK {
+            self.looked = now;
+            if self.card.as_mut().is_none_or(|(_, card)| card.changed()) {
+                let _ = self.start(None);
+            }
+        }
+        true
+    }
+
+    /// Whether a new track may come onto this deck.
+    fn free(&mut self, at: usize) -> Result<(), String> {
+        if self.card.is_none() {
+            return Err(self.missing());
+        }
+        if self.busy(at) {
+            return Err(format!("Deck {} is playing. Pause it before loading another track.", NAMES[at]));
+        }
+        Ok(())
+    }
+
+    fn missing(&self) -> String {
+        self.trouble.clone().unwrap_or_else(|| "Open Mix to connect the sound output.".into())
+    }
+
+    /// The owner wants a track on a deck. The number belongs to this wish.
+    pub fn wish(&mut self, at: usize) -> Result<u64, String> {
+        self.free(at)?;
+        self.decks[at].wish += 1;
+        Ok(self.decks[at].wish)
+    }
+
+    /// The file is open. `false` when a newer wish has replaced this one.
+    pub fn load(&mut self, at: usize, wish: u64, ready: Result<(Song, Decoding), String>) -> Result<bool, String> {
+        if self.decks[at].wish != wish {
+            return Ok(false);
+        }
+        let (song, sound) = ready?;
+        self.free(at)?;
+        let now = self.outputs.now();
+        let deck = &mut self.decks[at];
+        let grid = beats(song.grid, &song, &sound);
+        deck.remote.press(Press::Load(Loaded { track: sound.track.clone(), beats: grid }), now);
+        // The first beat becomes the cue point, as the Prepare view shows it.
+        if let Some(way) = song.grid.and_then(|g| jumps(g.first * g.bpm / 60.0)) {
+            for jump in way {
+                deck.remote.press(Press::Jump(jump), now);
+            }
+            deck.remote.press(Press::CueDown, now);
+            deck.remote.press(Press::CueUp, now);
+        }
+        deck.loads += 1;
+        self.songs.lock().unwrap()[at] = Some(song.id.clone());
+        deck.on = Some((song, sound));
+        Ok(true)
+    }
+
+    /// The beats of a song were corrected in the library. The sound, the place, the cue point and the loop stay.
+    pub fn regrid(&mut self, id: &str, grid: Option<Grid>) {
+        let now = self.outputs.now();
+        for deck in &mut self.decks {
+            if let Some((song, sound)) = deck.on.as_mut().filter(|(song, _)| song.id == id && song.grid != grid) {
+                song.grid = grid;
+                deck.remote.press(Press::Beats(beats(grid, song, sound)), now);
+            }
+        }
+    }
+
+    pub fn request(&mut self, op: &str, args: &Value, when: Nanos) -> Result<Value, String> {
+        match op {
+            "mixOpen" => {
+                self.open = true;
+                if self.card.is_none() {
+                    let _ = self.start(None);
+                }
+                Ok(self.state())
+            }
+            "mixRest" => {
+                self.open = false;
+                self.release();
+                self.tick();
+                Ok(Value::Null)
+            }
+            "mixClose" => {
+                self.open = false;
+                self.card = None;
+                Ok(Value::Null)
+            }
+            "mixState" => Ok(self.state()),
+            "mixOutputs" => {
+                let list = self.outputs.devices();
+                Ok(list.iter().map(device).collect())
+            }
+            "mixOutput" => {
+                let new = args["id"].as_str().filter(|id| !id.is_empty()).map(String::from);
+                let before = std::mem::replace(&mut self.chosen, new);
+                self.start(Some(before))?;
+                Ok(self.state())
+            }
+            "mixListen" => {
+                let to = Listen::ALL.iter().find(|(_, name)| args["to"] == *name).ok_or("Choose what to hear.")?.0;
+                let channels = self.card.as_ref().ok_or_else(|| self.missing())?.0.device.channels;
+                if !to.fits(channels) {
+                    return Err("This output has too few channels for that.".into());
+                }
+                self.shared.set_listen(to);
+                Ok(Value::Null)
+            }
+            "mixTurn" => {
+                let deck = if args["deck"] == 1 { Channel::B } else { Channel::A };
+                let control = control(args["control"].as_str().unwrap_or_default(), deck).ok_or("Unknown control.")?;
+                let (least, _, most) = control.range();
+                self.shared.turn(control, (number(args, "value")? as f32).clamp(least, most));
+                Ok(Value::Null)
+            }
+            "mixPress" => {
+                let at = args["deck"].as_u64().filter(|n| *n < 2).ok_or("Choose a deck.")? as usize;
+                self.press(at, args, when)?;
+                Ok(Value::Null)
+            }
+            _ => Err("Unknown request.".into()),
+        }
+    }
+
+    fn press(&mut self, at: usize, args: &Value, when: Nanos) -> Result<(), String> {
+        let name = args["press"].as_str().unwrap_or_default();
+        let missing = self.card.is_none().then(|| self.missing());
+        let now = self.outputs.now();
+        let deck = &mut self.decks[at];
+        // These two only end something. They always count.
+        match name {
+            "cueUp" => {
+                if std::mem::take(&mut deck.cue) {
+                    deck.remote.press(Press::CueUp, when);
+                }
+                return Ok(());
+            }
+            "bend" if number(args, "value")? == 0.0 => {
+                if std::mem::take(&mut deck.bend) {
+                    deck.remote.press(Press::Bend(0.0), when);
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        if let Some(why) = missing {
+            return Err(why);
+        }
+        let (song, sound) = deck.on.as_ref().ok_or_else(|| format!("Deck {} has no track.", NAMES[at]))?;
+        let playing = sounds(&deck.remote.report(now));
+        let press = match name {
+            "play" | "cueDown" => {
+                if !playing {
+                    deck.starting = now + SOON;
+                }
+                if name == "play" {
+                    Press::Play
+                } else {
+                    deck.cue = true;
+                    Press::CueDown
+                }
+            }
+            "bend" => {
+                deck.bend = true;
+                Press::Bend(number(args, "value")?)
+            }
+            "tempo" => Press::Tempo(number(args, "value")?.clamp(-TEMPO_MAX, TEMPO_MAX)),
+            "keyLock" => Press::KeyLock(args["value"] == true),
+            "quantize" => Press::Quantize(args["value"] == true),
+            "loopExit" => Press::LoopExit,
+            "loop" | "loopHalve" | "loopDouble" | "jump" if song.grid.is_none() => {
+                return Err(format!("Deck {} has no beat grid. Set its first beat in Prepare.", NAMES[at]));
+            }
+            "loop" => Press::LoopBeats(number(args, "value")?),
+            "loopHalve" => Press::LoopHalve,
+            "loopDouble" => Press::LoopDouble,
+            "jump" => Press::Jump(number(args, "value")?),
+            "seek" => {
+                let to = number(args, "value")?;
+                let status = deck.remote.report(now).status;
+                let end = frames(song, sound).min(sound.track.expected_len().unwrap_or(MAX_FRAMES)) as f64;
+                let rate = f64::from(sound.track.rate());
+                let way = seek(song.grid, status.position / rate, to, end / rate, playing);
+                let Some(way) = way else { return Ok(()) };
+                let target = status.position + way * rate;
+                if playing && target + rate > sound.track.decoded() as f64 && sound.track.len().is_none() {
+                    return Err("This part of the track is still loading.".into());
+                }
+                let mut send = |press| deck.remote.press(press, when);
+                // A loop would come along.
+                send(Press::LoopExit);
+                // Without a grid, count in seconds for a moment. All of it happens at the same frame.
+                let bpm = song.grid.map_or(60.0, |g| g.bpm);
+                if song.grid.is_none() {
+                    let second = Grid { bpm, first: 0.0, bar: false };
+                    send(Press::Beats(beats(Some(second), song, sound)));
+                }
+                for jump in jumps(way * bpm / 60.0).unwrap_or_default() {
+                    send(Press::Jump(jump));
+                }
+                if song.grid.is_none() {
+                    send(Press::Beats(Arc::default()));
+                }
+                return Ok(());
+            }
+            _ => return Err("Unknown button.".into()),
+        };
+        deck.remote.press(press, when);
+        self.look();
+        Ok(())
+    }
+
+    /// Everything that the page shows. Times are in seconds.
+    pub fn state(&mut self) -> Value {
+        let now = self.outputs.now();
+        let mut late = self.shared.late.load(Ordering::Relaxed);
+        let decks: Vec<Value> = (0..2)
+            .map(|at| {
+                let busy = self.busy(at);
+                let deck = &mut self.decks[at];
+                let report = deck.remote.report(now);
+                late = late.max(report.late_blocks);
+                let Some((song, sound)) = &deck.on else { return Value::Null };
+                let s = report.status;
+                let rate = f64::from(sound.track.rate());
+                // The engine hasn't seen the newest track yet, or the owner still hears the old one.
+                let here = s.track == deck.loads;
+                let place = if here && report.heard.track == s.track { report.heard.position } else { s.position };
+                let time = |frame: f64| if here { frame / rate } else { 0.0 };
+                let looping = s.looping.filter(|_| here).map(|l| {
+                    json!({"start": l.start as f64 / rate, "end": l.end() / rate, "beats": s.loop_beats})
+                });
+                json!({
+                    "id": song.id, "title": song.title, "artist": song.artist,
+                    "seconds": sound.track.expected_len().map_or(song.seconds, |n| n as f64 / rate),
+                    "grid": song.grid.map(|g| json!({"first": g.first, "bpm": g.bpm, "bar": g.bar})),
+                    "state": if !here { "paused" } else { match s.state {
+                        State::Empty | State::Paused => "paused",
+                        State::Playing => "playing",
+                        State::Previewing => "cueing",
+                    }},
+                    "busy": busy, "position": time(place), "cue": time(s.cue as f64), "speed": if here { s.speed } else { 0.0 },
+                    "tempo": s.tempo, "keyLock": s.key_lock, "quantize": s.quantize, "loop": looping,
+                    "decoded": sound.track.decoded() as f64 / rate, "missing": s.missing,
+                    "damaged": sound.outcome().is_some_and(|o| o.cut || o.damaged > 0),
+                })
+            })
+            .collect();
+        let value = |c| self.shared.value(c);
+        let both = |c: fn(Channel) -> Control| Channel::ALL.map(|deck| value(c(deck)));
+        let [a, b, room, phones, room_held, phones_held] = self.shared.meters();
+        let output = self.card.as_ref().map(|(opened, _)| {
+            let mut output = device(&opened.device);
+            output["rate"] = opened.rate.into();
+            output["block"] = opened.block.into();
+            output
+        });
+        let listen = Listen::ALL[self.shared.listen() as usize].1;
+        json!({
+            "decks": decks, "output": output, "trouble": self.trouble, "follows": self.chosen.is_none(),
+            "listen": listen, "note": {"number": self.note.0, "text": self.note.1},
+            "controls": {
+                "gain": both(Control::Gain), "low": both(Control::Low), "mid": both(Control::Mid),
+                "high": both(Control::High), "fader": both(Control::Slider), "cue": both(Control::Cue),
+                "blend": value(Control::Blend), "phones": value(Control::Phones), "main": value(Control::Main),
+            },
+            "meters": {
+                "channels": [a, b], "room": room, "phones": phones, "roomHeld": room_held, "phonesHeld": phones_held,
+            },
+            "late": late, "slowest": self.shared.slowest(), "blocks": self.shared.blocks.load(Ordering::Relaxed),
+        })
+    }
+}
+
+/// How far to go, in seconds, for a click at `to`. A playing deck moves by whole bars, so it stays in time. A paused one
+/// lands on the nearest beat, ready to start. `None` when that is where it is.
+fn seek(grid: Option<Grid>, from: f64, to: f64, end: f64, playing: bool) -> Option<f64> {
+    let to = to.clamp(0.0, end);
+    let way = match grid {
+        None => to.min(end - 0.1) - from,
+        Some(g) if playing => {
+            let bar = 240.0 / g.bpm;
+            let mut bars = ((to - from) / bar).round();
+            // Never before the start, and never onto the end.
+            bars = bars.min(((end - from) / bar - 0.01).floor()).max((-from / bar).ceil());
+            bars * bar
+        }
+        Some(g) => {
+            let beat = 60.0 / g.bpm;
+            let last = ((end - g.first) / beat - 0.01).floor();
+            let first = (-g.first / beat - 1e-9).ceil();
+            g.first + ((to - g.first) / beat).round().min(last).max(first) * beat - from
+        }
+    };
+    (way.abs() > 0.001).then_some(way)
+}
+
+fn device(d: &Device) -> Value {
+    json!({"id": d.id, "name": d.name, "channels": d.channels, "default": d.default})
+}
+
+/// Why a card with this rate can't be used, if so.
+pub fn check_rate(name: &str, rate: f64) -> Result<u32, String> {
+    let whole = rate.round() as u32;
+    if RATES.contains(&whole) {
+        return Ok(whole);
+    }
+    Err(format!(
+        "{name} runs at {} kHz, and the mixer needs 44.1 to 192. Headphones with a microphone do this during a call.",
+        rate / 1000.0
+    ))
+}
+
+#[cfg(test)]
+#[path = "desk_tests.rs"]
+mod tests;

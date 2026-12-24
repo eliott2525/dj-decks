@@ -33,6 +33,16 @@ struct Undo {
     previous: Option<Stamp>,
 }
 
+/// What a deck needs to know about a song, with the corrections of the owner.
+#[derive(Clone, Debug)]
+pub struct Song {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub seconds: f64,
+    pub grid: Option<Grid>,
+}
+
 fn message(problem: Problem) -> String {
     problem.0
 }
@@ -61,12 +71,7 @@ impl Catalog {
             "undo" => self.undo(),
             "wave" | "edit" => {
                 let id = song_id(args["id"].as_str().unwrap_or_default())?;
-                if self.entries.is_empty() {
-                    self.entries = self.home.entries().map_err(message)?.into_iter().map(|e| (e.song.id, e)).collect();
-                }
-                if !self.entries.contains_key(&id) {
-                    return Err(UNKNOWN.into());
-                }
+                self.known(id)?;
                 if op == "wave" { self.wave(id) } else { self.change(id, edit(args)?, None) }
             }
             _ => Err("Unknown library request.".into()),
@@ -109,6 +114,28 @@ impl Catalog {
 
     pub fn preview(&self, id: &str) -> Result<crate::audio::Source, String> {
         self.verified(song_id(id)?)
+    }
+
+    /// The file of a song, checked, and what the decks show and use of it.
+    pub fn song(&mut self, id: &str) -> Result<(crate::audio::Source, Song), String> {
+        let id = song_id(id)?;
+        self.known(id)?;
+        let source = self.verified(id)?;
+        let Entry { song, shown, .. } = &self.entries[&id];
+        let (title, artist) = (song.title.clone(), song.artist.clone());
+        Ok((source, Song { id: id.to_string(), title, artist, seconds: song.seconds, grid: shown.grid }))
+    }
+
+    /// The beats of a song as they are now, if the library has it.
+    pub fn grid(&self, id: &str) -> Option<Option<Grid>> {
+        self.entries.get(&AudioId::parse(id)?).map(|entry| entry.shown.grid)
+    }
+
+    fn known(&mut self, id: AudioId) -> Result<(), String> {
+        if self.entries.is_empty() {
+            self.entries = self.home.entries().map_err(message)?.into_iter().map(|e| (e.song.id, e)).collect();
+        }
+        if self.entries.contains_key(&id) { Ok(()) } else { Err(UNKNOWN.into()) }
     }
 
     fn verified(&self, id: AudioId) -> Result<crate::audio::Source, String> {

@@ -3,6 +3,7 @@
 use base64::prelude::*;
 use deck_decode::Decoding;
 use serde_json::{Value, json};
+use std::ops::RangeInclusive;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,6 +32,22 @@ impl Source {
     }
 }
 
+/// Opens the file that the library has checked. It must still be the same one afterwards.
+pub fn open(source: &Source, rates: RangeInclusive<u32>) -> Result<Decoding, String> {
+    source.check()?;
+    let audio = deck_decode::open(&source.path).map_err(|why| why.to_string())?;
+    source.check()?;
+    if !rates.contains(&audio.track.rate()) {
+        let (low, high) = (rates.start() / 1000, rates.end() / 1000);
+        return Err(format!("Only sample rates from {low} to {high} kHz can be played."));
+    }
+    // The decoder keeps the track in memory. Don't retain a multi-hour set.
+    if audio.track.expected_len().is_some_and(|frames| frames > 1 << 27) {
+        return Err("This file is too long to hold in memory.".into());
+    }
+    Ok(audio)
+}
+
 #[derive(Default)]
 pub struct Preview {
     stream: Option<(u64, Decoding)>,
@@ -43,17 +60,8 @@ impl Preview {
 
     pub fn open(&mut self, token: u64, source: &Source) -> Result<Value, String> {
         self.close();
-        source.check()?;
-        let audio = deck_decode::open(&source.path).map_err(|why| why.to_string())?;
-        source.check()?;
+        let audio = open(source, 8000..=96000)?;
         let rate = audio.track.rate();
-        if !(8000..=96000).contains(&rate) {
-            return Err("Preview supports sample rates from 8 to 96 kHz.".into());
-        }
-        // The decoder keeps the track in memory. Don't retain a multi-hour set just to audition a beat.
-        if audio.track.expected_len().is_some_and(|frames| frames > 1 << 27) {
-            return Err("This file is too long to preview in memory.".into());
-        }
         self.stream = Some((token, audio));
         Ok(json!({"rate": rate}))
     }
