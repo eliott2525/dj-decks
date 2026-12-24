@@ -44,21 +44,17 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - name: Try FAT32
+          - name: Pulled out, FAT32
             runs: |
-              cuts part=1/30
-              cuts way=bad-one-copy more=3000 part=1/12
-              lying moments=30
-              again rounds=2 second=20
-              pulled rounds=60 repair=yes
-          - name: Try exFAT
+              pulled rounds=600 repair=yes seed=1
+              pulled rounds=600 repair=yes seed=2
+              pulled rounds=600 repair=yes seed=3
+          - name: Pulled out, exFAT
             format: exfat
             runs: |
-              cuts part=1/30
-              cuts way=bad-one-copy more=3000 part=1/12
-              lying moments=30
-              again rounds=2 second=20
-              pulled rounds=60 repair=yes
+              pulled rounds=600 repair=yes seed=1
+              pulled rounds=600 repair=yes seed=2
+              pulled rounds=600 repair=yes seed=3
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

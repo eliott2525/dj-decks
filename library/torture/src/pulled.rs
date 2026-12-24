@@ -8,6 +8,7 @@ use crate::disk::{self, Lab, Loop, Mapped, Mounted};
 use crate::judge::{self, Class, Expect, New, Seen};
 use crate::ways;
 use decks_stick::Ready;
+use decks_types::{Library, Song};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -88,15 +89,21 @@ pub fn pulled(options: &Options) -> bool {
             let wait = usual[step].mul_f64(dice.below(1100) as f64 / 1000.0);
             let short = Duration::from_millis(5 + dice.below(60) as u64);
             let stick = mount().unwrap();
-            let begin = Instant::now();
+            let (begin, away) = (Instant::now(), Mutex::new(Vec::new()));
             let done = std::thread::scope(|scope| {
                 let (mapped, good, bad) = (&mapped, &good, if how == How::NoWrites { &no_writes } else { &error });
+                let away = &away;
                 scope.spawn(move || {
+                    let now = || away.lock().unwrap().push(begin.elapsed());
                     std::thread::sleep(wait);
+                    now();
                     mapped.change(bad);
+                    now();
                     if how != How::Pulled {
                         std::thread::sleep(short);
+                        now();
                         mapped.change(good);
+                        now();
                     }
                 });
                 // The error comes from `Ready`, and it writes nothing more (S5).
@@ -110,6 +117,8 @@ pub fn pulled(options: &Options) -> bool {
             let signs = ["corrupted", "Contains a free cluster", "share clusters", "cluster chain length"];
             hurt += usize::from(signs.iter().any(|sign| state.contains(sign)));
 
+            let at = |time: &Instant| time.saturating_duration_since(begin);
+            let said: Vec<String> = story.said.iter().map(|(time, text)| format!("{:?} {text}", at(time))).collect();
             let mut add = |seen: &Seen, when: &str| {
                 let mut worst = seen.all().into_iter().max_by_key(|(_, one)| one.0).unwrap();
                 let one = worst.1.clone();
@@ -120,6 +129,15 @@ pub fn pulled(options: &Options) -> bool {
                 if one.0 == Class::Broken {
                     println!("    Round {round}, step {step}, {how:?} after {wait:?}: {when}{text}. It said {done:?}.");
                     println!("      {}", state.replace('\n', "\n      "));
+                    println!("      The disk went and came at {:?}. What `fill` said:", away.lock().unwrap());
+                    said.iter().for_each(|text| println!("        {text}"));
+                    if let Some(library) = &seen.read {
+                        let one = |song: &Song| Library { songs: vec![song.clone()], ..Library::default() };
+                        let bad = |song: &&Song| judge::music_of(&day, &place, &one(song)).0 != Class::Right;
+                        let bad: Vec<_> = library.songs.iter().filter(bad).map(|song| (&song.title, song.id)).collect();
+                        println!("      Library {} of {} songs. Wrong: {bad:?}", library.number, library.songs.len());
+                    }
+                    println!("      {}", disk::kernel().replace('\n', "\n      "));
                 }
                 one.0 == Class::Broken
             };

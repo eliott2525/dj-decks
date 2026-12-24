@@ -13,6 +13,7 @@ use decks_wave::{Column, Wave};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 pub const PLAYERS: usize = 3;
 /// How many songs the owner has.
@@ -212,6 +213,8 @@ pub struct Story<'a> {
     /// Is called with each new promise, right after it was given.
     mark: Option<&'a dyn Fn(usize)>,
     pub promises: Vec<Promise>,
+    /// What `fill` said in the last step, and when.
+    pub said: Vec<(Instant, String)>,
 }
 
 fn text(what: &str, problem: Problem) -> String {
@@ -229,6 +232,7 @@ impl<'a> Story<'a> {
             books: books.to_owned(),
             mark: None,
             promises: Vec::new(),
+            said: Vec::new(),
         };
         for (player, bytes) in story.world.books.iter().enumerate() {
             let folder = story.book(player);
@@ -291,6 +295,7 @@ impl<'a> Story<'a> {
     /// Does the next step. After an error, `now` says what was being done.
     pub fn step(&mut self, stick: &Ready) -> Result<(), String> {
         let day = self.day;
+        self.said.clear();
         self.now.doing = true;
         self.note();
         match &day.steps[self.now.step] {
@@ -359,6 +364,14 @@ impl<'a> Story<'a> {
         let stop = AtomicBool::new(false);
         let filled = way.fill(stick, &load, &stop, &mut |step| {
             self.saw(top);
+            let of = |bytes| if bytes == 0 { "begin" } else { "go on" };
+            let short = match &step {
+                Tell::Copying { title, bytes, .. } => format!("copying {title}, {}", of(*bytes)),
+                other => format!("{other:?}"),
+            };
+            if self.said.last().is_none_or(|(_, last)| *last != short) {
+                self.said.push((Instant::now(), short));
+            }
             match step {
                 Tell::Publishing => {
                     self.now.next = true;

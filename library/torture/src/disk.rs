@@ -138,6 +138,13 @@ pub fn diagnose(image: &Path, format: Format) -> String {
     text.trim().chars().take(900).collect()
 }
 
+/// The last things that Linux said about its disks.
+pub fn kernel() -> String {
+    let text = run("dmesg", &[]).unwrap_or_else(|err| err);
+    let lines: Vec<&str> = text.lines().filter(|line| !line.contains("loop")).collect();
+    lines[lines.len().saturating_sub(25)..].join("\n")
+}
+
 /// An image file as a disk.
 pub struct Loop {
     pub device: String,
