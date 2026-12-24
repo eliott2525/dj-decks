@@ -24,8 +24,8 @@ pub struct FoundKey {
     pub sure: f64,
 }
 
-/// From here on, 84 of 100 keys were right on music that the finder hadn't learned from. Whoever keeps the answers also
-/// keeps whether they were sure, so a new number here needs a new [`VERSION`] too.
+/// From here on, 83 of 100 keys were right in the final exam on dance music, and 76 of 100 on open music of other kinds.
+/// Whoever keeps the answers also keeps whether they were sure, so a new number here needs a new [`VERSION`] too.
 pub const SURE: f64 = 0.7;
 
 /// With fewer clear tones than this in an average piece, there are no notes. Made-up noise and drums have at most 0.03.

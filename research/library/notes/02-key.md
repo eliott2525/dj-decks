@@ -2,7 +2,7 @@
 
 **Take our own small finder in chapter 3.** It is [`key`](../key), about 300 lines of Rust without AI. The rules are in [SPEC.md](../SPEC.md) (1 to 5). On 604 pieces that it had never heard, it was right for 67.5%, with a score of 74.3. No program that we ran did better.
 
-**Version 2, of 24 December, doesn't find more right keys.** It was made to make fewer mistakes, above all in major. That didn't work: 408 of the 604 pieces are right, exactly as many as before. Two things are better. When it says "sure", it is right for 82.6% in place of 79.4%, because we made the limit stricter. And its numbers now come from [labels that a product may use](#licences).
+**Version 2, of 24 December, doesn't find more right keys.** It was made to make fewer mistakes, above all in major. That didn't work: 408 of the 604 pieces are right, exactly as many as before. On [open music](#a-third-set-open-music) it is about as good as version 1 too, and a little worse on one half. We advise version 2 for another reason: its numbers come from [labels that a product may use](#licences), and those of version 1 don't. When it says "sure", it is right for 82.6% in place of 79.4%, but only because we made the limit stricter.
 
 How sure we are:
 
@@ -46,10 +46,24 @@ It is the chance that the key is right. The app calls a key sure from 0.7 on (`S
 | **Version 2, from 0.7** | **357 of 604** | **82.6%** | 7.3% | 112 |
 | Version 1, its 358 surest | 358 of 604 | 82.4% | | |
 
-- **On this set, the stricter limit makes the whole difference.** Version 1 would have been just as good with a stricter limit. On set 2, the new formula alone gave 1.7 points more. Here it gave 0.3, and among the 232 surest it lost 2.1.
+- **The stricter limit makes the whole difference.** Version 1 would have been just as good with a stricter limit. On set 2, the new formula alone gave 1.7 points more. Here it gave 0.3, among the 232 surest it lost 2.1, and on the open exam it lost 2.6. So the formula isn't proven.
 - **The number itself is more honest.** Version 1 promised 73% for its sure keys, and 79% were right. Version 2 promises 85%, and 83% are right.
 - **For songs that really are in major, "sure" is still weak:** 19 of 40 are right (version 1: 17 of 45).
 - Other limits, on set 2: from 0.6 on, 78% are right, on 64% of the pieces. From 0.8 on, 89%, on 28%.
+
+## A third set: open music
+
+Nobody had used this set for our finder before. The keys come from [FMAKv2](https://zenodo.org/records/12759100) (Stella Wong and Gandalf Hernandez, changed by the authors of STONE, CC BY 4.0). The music comes from the [Free Music Archive](https://github.com/mdeff/fma), 30 seconds of each track. We took only the 530 tracks whose artists allow use in a product that is sold (CC BY, CC BY-SA, CC0 or public domain), out of 5,489. Half of the artists were for trying things out. The other half was a sealed exam, and ran once.
+
+| Open music | Tracks | Right, version 1 | Right, version 2 | Change, with whole artists drawn |
+|---|---|---|---|---|
+| Sealed exam | 262 by 50 artists | 67.6% | 65.6% | -1.9 (-5.0 to -0.3) |
+| For trying out | 268 by 38 artists | 57.1% | 58.2% | +1.1 (0.0 to +2.6) |
+| Both | 530 by 88 artists | 62.3% | 61.9% | -0.4 (-1.8 to +0.7) |
+
+- **In the exam, version 2 is a little worse,** above all in minor (69.5% to 65.2%). Nine tracks changed between right and wrong, by 5 artists. In major it is 65.3% and 66.1%.
+- **Sure keys:** 74.3% right with version 1 (136 tracks), 75.6% with version 2 (119 tracks). On as many tracks, version 1 has 78.2%. Version 2 promises 81% here, so it says too much on such music.
+- **This set is far from house and techno.** Only 10 of the 530 tracks have a tag like that. Three artists made a third of them, and 22 are parts of one work by Bach. So it says little about the music of the owner.
 
 ## How it works
 
