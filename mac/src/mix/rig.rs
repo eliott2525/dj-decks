@@ -316,15 +316,11 @@ impl Stage {
     }
 
     /// Lets the presses that still wait take effect without any sound, after the last card has gone. The decks go on for
-    /// 50 ms: longer than the fall of a pause.
+    /// 50 ms: longer than the wait of any press, and than the fall of a pause.
     pub fn settle(&self, from: Nanos) {
         const BLOCK: usize = 256;
         let mut rig = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        // With long blocks a press can wait for longer than that. This takes the ones that a deck already has at once.
-        let rate = rig.rate;
-        for deck in &mut rig.decks {
-            deck.set_rate(rate);
-        }
+        rig.woke();
         let mut out = [0.0; 2 * BLOCK];
         for block in 0..(rig.rate as usize / 20).div_ceil(BLOCK) {
             let now = from + nanos(block * BLOCK, rig.rate);
