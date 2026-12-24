@@ -30,21 +30,17 @@
       ]
     },
     {
-      "part": "Holes and edges of the grey metal",
+      "part": "Laser for the grey metal",
       "first": [
-        450,
-        1500
+        59,
+        256
       ],
       "second": [
         75,
-        173
+        227
       ],
-      "how": "First: a milling machine cuts 3 thick plates. Second: a laser cuts 6 thin sheets, 11.4 m in total.",
+      "how": "First: 3 thick plates, 10.4 m to cut. Second: 6 thin sheets, 11.4 m to cut.",
       "sources": [
-        [
-          "Milling prices, Germany 2026, clean-invoice.com",
-          "https://www.clean-invoice.com/feinwerkmechanik/kosten-und-kalkulation-feinwerkmechanik"
-        ],
         [
           "Laser price per metre, zemlaser.com",
           "https://zemlaser.com/laser-cutting-cost-per-meter/"
@@ -78,14 +74,54 @@
       ]
     },
     {
-      "part": "Black body",
+      "part": "Milling after the bend",
       "first": [
-        194,
-        455
+        0,
+        450
       ],
       "second": [
-        240,
-        568
+        0,
+        0
+      ],
+      "how": "First: large holes lie close to the bend and can lose their shape. Low: the shop bends the finished plate. High: it cuts these holes after the bend. Second: nothing is milled.",
+      "sources": [
+        [
+          "Rule for holes near a bend, 3ds.com",
+          "https://www.3ds.com/de/make/solutions/blog/bending-sheet-metals-basics"
+        ],
+        [
+          "Workshop prices, Germany 2026, clean-invoice.com",
+          "https://www.clean-invoice.com/feinwerkmechanik/kosten-und-kalkulation-feinwerkmechanik"
+        ]
+      ]
+    },
+    {
+      "part": "Soft edges on the grey metal",
+      "first": [
+        45,
+        155
+      ],
+      "second": [
+        68,
+        232
+      ],
+      "how": "My estimate of the time: 10 to 20 minutes for each metre. First 3.9 m, second 5.8 m.",
+      "sources": [
+        [
+          "Workshop prices, Germany 2026, clean-invoice.com",
+          "https://www.clean-invoice.com/feinwerkmechanik/kosten-und-kalkulation-feinwerkmechanik"
+        ]
+      ]
+    },
+    {
+      "part": "Black body",
+      "first": [
+        198,
+        539
+      ],
+      "second": [
+        243,
+        674
       ],
       "how": "Flat pieces from the laser: 15 for the first, 18 for the second.",
       "sources": [
@@ -108,19 +144,19 @@
       ]
     },
     {
-      "part": "Threads and handwork",
+      "part": "Blocks and threads",
       "first": [
-        70,
-        240
+        188,
+        696
       ],
       "second": [
-        105,
-        360
+        214,
+        792
       ],
-      "how": "My estimate of the time: 1 to 2 hours for the first, 1.5 to 3 for the second, because its sheets still need soft edges.",
+      "how": "My estimate of the time: 1.5 to 3 minutes for each screw with its thread, 1 to 3 minutes to saw each block or bracket. First 90 screws and 26 blocks, second 102 and 30.",
       "sources": [
         [
-          "Milling prices, Germany 2026, clean-invoice.com",
+          "Workshop prices, Germany 2026, clean-invoice.com",
           "https://www.clean-invoice.com/feinwerkmechanik/kosten-und-kalkulation-feinwerkmechanik"
         ]
       ]
@@ -157,7 +193,7 @@
         162,
         300
       ],
-      "how": "Two colours, so two orders. The smallest order often costs more than the metal in it. Bent and milled plates cost up to half more.",
+      "how": "Two colours, so two orders. The smallest order of the shop costs more than the metal in it.",
       "sources": [
         [
           "Price list for anodising 2024, AGRU",
@@ -176,10 +212,10 @@
         27
       ],
       "second": [
-        13,
-        27
+        26,
+        54
       ],
-      "how": "One box of 100 small steel screws.",
+      "how": "Boxes of 100 small steel screws.",
       "sources": [
         [
           "100 screws M4 x 10, RS",
@@ -194,13 +230,34 @@
   ],
   "total": {
     "first": [
-      1000,
-      3220
+      770,
+      3130
     ],
     "second": [
-      650,
-      1830
+      850,
+      2680
     ]
   },
-  "not": "Not counted: sales tax (19 to 20 %), postage, the wheel, the knobs and keys, the screens, all electronics, the feet, the printed words, and pieces that go wrong."
+  "oneShop": {
+    "first": null,
+    "second": [
+      1650,
+      3430
+    ]
+  },
+  "later": {
+    "first": [
+      180,
+      850
+    ],
+    "second": [
+      140,
+      360
+    ]
+  },
+  "wheels": [
+    500,
+    1880
+  ],
+  "not": "Not counted: the turned wheels, sales tax (19 to 20 %), postage, the knobs and keys, the screens, all electronics, the feet, the printed words, and pieces that go wrong."
 }

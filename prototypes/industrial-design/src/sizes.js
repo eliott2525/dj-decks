@@ -118,7 +118,7 @@ export const SIZES = {
     coolerHeight: 13.7, // B2
   },
   inside: {
-    // What stands and hangs in the boxes of the second round. Rows N1 to N16 in SIZES.md.
+    // What stands and hangs in the boxes of the second round. Rows N1 to N23 in SIZES.md.
     air: 8, // N16 free air above the cooler, estimate
     // N1 the 9 inch panel from behind. `at`: how far the middle of a part is from the middle of the glass, seen from the front: to the right, towards you.
     panel: { glass: 0.7, back: 8.9, plate: { w: 213.38, d: 131.88, at: [1.32, 4.04] }, pillars: { w: 196, d: 121.45, at: [1.18, 6.28], deep: 13.1 }, bumps: { deep: 13.2, z: 2.2, list: [[66.46, 40.46, 6.2], [40.49, 80.46, 82.2]] }, computer: { w: 58, d: 49.02, at: [-8.82, 2.2], deep: 16.1 } },
@@ -134,13 +134,18 @@ export const SIZES = {
     reader: { w: 70, d: 30, h: 9 }, // N7 estimate, around a board of 51 x 21
     bearing: { shaft: 15, ball: 21, r: 26, foot: 36 }, // N8 radius. The ball bearing is read, the holder is an estimate
     sensor: { w: 22, h: 5 }, // N9 the board is read, the thickness is an estimate
-    // Bodies behind the wall. `deep` counts from the outside of the wall, `behind` is room for wires.
+    flat: { w: 50.8, t: 0.9, base: 2.5, plug: { w: 56, d: 6.5, h: 8 }, pins: 7, bend: 3, turn: 8 }, // N17 the flat cable between the computer and the sound card, estimate. `plug`: on the pins of the computer. `pins`: height of the plug below the sound card. `turn`: how far the cable comes out before it is flat
+    screw: { d: 3, head: 2.85, high: 1.65, hold: 4, wall: 0.9 }, // N18 M3, button head: radius and height. `hold`: least thread in the metal. `wall`: least metal around it
+    small: { d: 2.5, head: 2.35, high: 1.4, hold: 3 }, // N19 M2.5, into the pillars of the panel, estimate
+    bracket: { strip: 2, wide: 12, block: 8, free: 1.8 }, // N19 the strip and the small block that hold the panel. `free`: between the block and the hole for the glass
+    nut: { r: 5.8, wall: 1.5, free: 0.5 }, keyBoard: 6, netBend: 20, usbBend: 10, // N20 to N22 room for what is not drawn, estimate. `nut`: under a knob, with the wall of the knob and the air around the nut
+    // Bodies behind the wall. `deep` counts from the outside of the wall, `behind` is room for wires. `face`: what you see outside, wide and high.
     socket: {
-      power: { r: 9.6, deep: 28, behind: 8 }, // N10 estimate
-      jack: { w: 16, h: 16, deep: 26, behind: 8 }, // N11 estimate
-      ethernet: { w: 17, h: 15, deep: 21.2, behind: 12 }, // N12 estimate. The cable is soldered on: a plug would need about 25
-      rca: { w: 33.5, h: 15.5, deep: 28.3, behind: 8 }, // N13 a pair, 18 centre to centre
-      xlr: { r: 12, deep: 22, behind: 10 }, // O3
+      power: { r: 9.6, deep: 28, behind: 8, face: [17.6, 17.6] }, // N10 estimate
+      jack: { w: 16, h: 16, deep: 26, behind: 8, face: [12.8, 12.8] }, // N11 estimate
+      ethernet: { w: 17, h: 15, deep: 21.2, behind: 12, face: [15.4, 13] }, // N12 estimate. The cable is soldered on: a plug would need about 25
+      rca: { w: 33.5, h: 15.5, deep: 28.3, behind: 8, pitch: 18, face: [29.2, 11.2] }, // N13 a pair, 18 centre to centre
+      xlr: { r: 12, deep: 22, behind: 10, face: [26, 31] }, // O3
     },
   },
   desk: {

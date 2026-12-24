@@ -140,7 +140,7 @@ D3, D4 and D5 are made to stand upright (400 x 1280, 480 x 1920, 720 x 1280). Th
 
 ## Inside the boxes of the second round
 
-Used by [src/designs/body-parts.js](src/designs/body-parts.js) and checked by [scripts/inside.js](scripts/inside.js). These are the real boards I measured. They are examples: nothing is chosen or bought.
+Used by [src/designs/body-parts.js](src/designs/body-parts.js) and checked by [scripts/inside.js](scripts/inside.js). The nut of N20 is checked by [scripts/fit.js](scripts/fit.js). These are the real boards I measured. They are examples: nothing is chosen or bought.
 
 | What | Size in mm | Source | Status |
 |---|---|---|---|
@@ -160,8 +160,20 @@ Used by [src/designs/body-parts.js](src/designs/body-parts.js) and checked by [s
 | N12 Ethernet socket, depth | 21.2 | none | my estimate, plus 12 for a cable that is soldered on. A plug would need about 25, and then it hits the free air of the cooler |
 | N13 Two RCA sockets, depth | 28.3 | O3 | read for another RCA socket. 18 centre to centre. The nut is 15.5 across: [REAN NYS367](https://canford.co.uk/Products/43-5066_REAN-NYS367-6-RCA-PHONO-PANEL-SOCKET-Gold-contacts-blue-ring), shop page |
 | N14 Room for the plugs inside | RCA pair 30 x 12 x 38, small jacks 52 x 9 x 28, USB 30 long, screen cable 18 x 12 x 12 | none | my estimate, from memory. USB-C is 16 x 10 (O2), 25 long is my estimate |
-| N15 Between two parts | at least 2 | none | my choice. Hand made boxes are easily 0.5 to 1 wrong |
+| N15 Between two parts | at least 2 | none | my choice. Hand made boxes are easily 0.5 to 1 wrong. To a corner block 1.5 is enough, because the block is screwed in its place. To a screw 0.5 is enough |
 | N16 Free air above the cooler | at least 8 | none | my estimate. Air enters the fan (28 across, 615 mm²) through the ring around it. At 8 high that ring is 700 mm², so the fan opening stays the narrowest point |
+| N17 Flat cable with 40 wires, from the computer to the sound card | 50.8 wide, 0.9 thick | none | the width is 40 wires with 1.27 between them, the normal cable. The thickness is my estimate |
+| N17 Its two plugs | 56 x 6.5, 8 high on the computer, 7 high under the sound card. The cable needs 3 more above the plug to bend | none | my estimate, from memory. I found no drawing. Measure a real cable before you cut metal |
+| N17 Its length, along the middle wire | player 180, 182 and 224 (wheel of 124, 190 and 238). Mixer 254 | none | calculated from the drawing. Nobody has tested the sound through a cable of this length |
+| N18 M3 screw with a round head | head 5.7 across, 1.65 high | [ISO 7380-1 table of a seller](https://www.aspenfasteners.com/content/pdf/Metric_ISO_7380_spec.pdf) | read |
+| N18 Thread in the metal | at least 4 deep, with 0.9 of metal around it | none | my choice. 4 is 8 turns of an M3 thread. In the 4 mm sheet only 2.9 is possible |
+| N19 Brackets for the panel | strip 12 wide and 2 thick, block 8 x 10 | none | my choice. They use the four corner pillars of the panel: 196 x 121.45 apart, 13.1 under the glass (the drawing of N1, read) |
+| N19 Thread in those pillars | M2.5, screw 3 deep, head 4.7 across and 1.4 high | none | my estimate. The drawing of the maker doesn't say the thread. Measure it on the real panel |
+| N20 Nut under a knob | 11.6 across its corners, then 0.5 of air and 1.5 for the wall of the knob | none | my estimate. The thread M7 is read (P4). So a knob needs a radius of 7.8. The smallest one here has 8.5 |
+| N21 Circuit board under a key | 6 high | none | my estimate: 1.6 for the board, the rest for solder and wires |
+| N22 Room to bend a cable | network cable 20 behind its own room, power cable of the computer 10 behind its plug | none | my estimate |
+| N23 Corner blocks | 10 x 10, six in each box | none | my choice. The bar under the joint is 19.3 x 7, also my choice |
+| N23 Wedge under the wheel bearing | 0.6 at its thin side, over the 72 of the foot | none | my choice. The sheet leans 3 degrees and the floor doesn't, so the foot needs a wedge |
 
 ## Table and screen angle
 
