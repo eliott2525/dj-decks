@@ -24,12 +24,14 @@ shot() { screencapture -x "$to/$1.png" || echo "NOT DONE: no picture $1"; }
 
 stop() {
     echo "FAILED: $1"
-    shot failed
+    shot "failed${extra:+-$extra}"
     echo "On the screen: $(words)"
     echo "macOS says: $(told)"
     echo "Beside it: $(cat "$TMPDIR/beside")"
     log show --last 3m --style compact --predicate 'process == "Decks"' > "$to/log.txt" 2>&1
     find ~/Library/Logs/DiagnosticReports -iname 'Decks*' -exec cp {} "$to/" \; 2> /dev/null
+    # An extra part ends alone, and the app goes on.
+    [[ ${extra:-} ]] && exit 1
     # The next check starts the app itself. Only the one that is tested here is stopped.
     pkill -f "^$app/Contents/MacOS/Decks"
     exit 1
@@ -233,6 +235,37 @@ shot exported
 ls -R "$desk/out" | head -40
 [[ $(ls "$desk/out") == "Decks test" ]] || stop "there is something else than one new folder"
 
+# This part presses a menu that macOS draws. When a script can't do that here, it says so, and the rest still counts.
+echo "== An own playlist"
+own() {
+    extra=playlist
+    mkdir -p "$desk/out-playlist"
+    press "Numbered"
+    press "Add to playlist"
+    type_in "New"
+    key 36 2
+    # The new playlist is open, and its name is chosen.
+    type_in "Tonight"
+    key 36 1
+    reads "Tonight" 5
+    reads "take" 5
+    shot playlist
+    press "Test export"
+    reads "1 track," 5
+    pick "Choose where" "$desk/out-playlist" "may create" out-playlist
+    reads "Creates"
+    press "Create folder"
+    reads "exported to" 60
+    [[ $(ls "$desk/out-playlist") == "Decks test" ]] || stop "there is something else than one new folder"
+}
+if (own); then
+    playlist=yes
+else
+    echo "NOT DONE: an own playlist on a Mac"
+    # Out of a menu, a panel or a dialog that is still open.
+    key 53; key 53
+fi
+
 echo "== The app quits"
 within 20 osascript -e 'tell application "Decks" to quit' || echo "NOT DONE: macOS didn't pass on the wish to quit"
 for _ in $(seq 20); do alive || break; sleep 0.5; done
@@ -244,4 +277,8 @@ echo "== The player"
 "$player" find "$desk/out/Decks test" || stop "the player finds nothing"
 DECK_PLAY=$player python3 -B "$here/tests/sounds.py" play "$desk/out/Decks test" "$desk/work" \
     || stop "the player doesn't play it"
+if [[ ${playlist:-} ]]; then
+    "$player" find "$desk/out-playlist/Decks test" || stop "the player doesn't find the own playlist"
+    echo "RESULT: an own playlist was made and exported"
+fi
 echo "RESULT: prepared, corrected, exported, found and played on $(sw_vers -productVersion), $(sysctl -n hw.model)"

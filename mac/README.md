@@ -55,9 +55,9 @@ The Mac is a virtual one at GitHub, an Apple M1 with 3 cores, so 2 songs at once
 **Test export…** copies tracks into a new folder on this Mac, arranged as on a USB drive, with their beats, keys and your corrections. It is there to try the player before anyone writes to a real stick.
 
 1. Prepare a small folder and correct a beat. Choose **Test export…**.
-2. Choose all music or one playlist. The window shows how many tracks and bytes that is, and which tracks stay out because their file is gone or has changed.
+2. Choose all music or one playlist. One of your own keeps your order. The window shows how many tracks and bytes that is, and which tracks stay out because their file is gone or has changed.
 3. **Choose where…** opens the Mac's folder panel. The window then shows the name of the new folder: `Decks test`, or `Decks test 2` when that exists.
-4. **Create folder** starts. You can go on working and cancel at the top of the window.
+4. **Create folder** starts. You can go on working and cancel at the top of the window. The AI model stops for the export and goes on by itself afterwards. While Decks prepares new songs, the export has to wait.
 5. Search and play the copy with [`deck-play`](../engine/play/README.md#a-stick-from-the-mac). It has no sound output on a Mac yet, so it writes what it plays into a sound file. This plays 8 seconds, and then loops 4 beats that begin on your grid:
 
 ```sh
@@ -67,6 +67,13 @@ cargo run --release -p deck-play -- find "$copy"
 printf '0 play\n8 loop 4\n24 end\n' |
   cargo run --release -p deck-play -- run --stick "$copy" --runs 1 --script - --save ~/Desktop/heard.wav WORDS OF THE TITLE
 afplay ~/Desktop/heard.wav
+```
+
+6. Or open it in [the screen of the player](../screen/README.md), which finds the same playlists and plays through the sound output of the Mac:
+
+```sh
+cd screen
+cargo run --release -p deck-screen -- --stick "$HOME/Decks tests/Decks test"
 ```
 
 What it can't do to your files:
@@ -124,7 +131,7 @@ Packaging fetches the same checksum-verified Beat This! model as the library. Se
 
 ## Tests
 
-[The Linux workflow](../.github/workflows/decks-prep.yml) runs Rust checks, drives the local page in WebKit and Chromium, and connects it to the actual Rust program over pipes with temporary silent WAV files. [One test](tests/passes.py) takes made-up songs through [both passes](#two-passes) with the real AI model. It adds a folder, plays and corrects songs in between, and stops and kills the program in each pass. A separate job cross-compiles the bundle and checks the executable, model and archive permissions. [The interface](BRIDGE.md) describes the messages that cross the window boundary.
+[The Linux workflow](../.github/workflows/decks-prep.yml) runs Rust checks, drives the local page in WebKit and Chromium, and connects it to the actual Rust program over pipes with temporary silent WAV files. [One test](tests/passes.py) takes made-up songs through [both passes](#two-passes) with the real AI model. It adds a folder, plays and corrects songs in between, and stops and kills the program in each pass. [Another one](tests/journey.py) goes the whole way: it makes a playlist in the window, exports it while the AI model works, and lets a script press the buttons of the real [screen program](../screen/README.md). That finds the playlist in the same order, and loops the corrected song on its beats. A separate job cross-compiles the bundle and checks the executable, model and archive permissions. [The interface](BRIDGE.md) describes the messages that cross the window boundary.
 
 On 2026-12-24 the [first Linux run](https://github.com/eliott2525/dj-decks/actions/runs/51555502280) passed six Rust tests and both browser tests. In the integration test a beat set to 0.501 seconds at 120 BPM and a key of A minor survived closing the program, reopening it and analysing with the model. The two silent WAV files and a broken file stayed byte-for-byte identical.
 

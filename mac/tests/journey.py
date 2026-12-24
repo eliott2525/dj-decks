@@ -3,6 +3,7 @@ model, a new folder, and the real screen program of the player, which reads that
 
   journey.py                 all of it. DECKS_MODEL is the file of the model, DECK_SCREEN the built `deck-screen`
   journey.py player EXPORT   the second half, for another computer
+  journey.py corrected EXPORT [PLAYLIST]   only the corrected song, in any export that has it
 
 KEEP=FOLDER keeps the export for that. SHOTS=FOLDER keeps pictures. All sound is calculated. The player has no window and
 no sound card here: a script presses its buttons and reads what is on its screen."""
@@ -63,51 +64,80 @@ class Player:
         x, y, w, h = words[0]['at']
         return self.say(f'finger {x + w / 2} {y + h / 2}', 'wait 400')
 
+    def lists(self):
+        # On the lists, this button goes back to the waveform.
+        if self.say()['screen'] != 'browse':
+            self.say('tap browse')
+        return self.say('wait 400')
+
+    def open(self, playlist):
+        """Goes to a playlist, and gives the titles in it."""
+        self.lists()
+        state = self.touch('Playlist', left=90)
+        if state['list']['naming']:
+            state = self.say('turn -100', 'wait 400')
+            for _ in range(state['list']['many']):
+                if state['list']['name'] == playlist:
+                    break
+                state = self.say('tap knob', 'wait 400')
+                if state['list']['name'] == playlist:
+                    break
+                state = self.say('tap back', 'wait 400', 'turn 1', 'wait 400')
+        assert state['list']['name'] == playlist and not state['list']['naming'], state['list']
+        return self.titles()
+
+    def titles(self):
+        many = self.say('turn -100', 'wait 400')['list']['many']
+        songs = [self.say(*['turn 1'] * (n > 0), 'wait 100')['list']['song'] for n in range(many)]
+        return [song['title'] for song in songs]
+
     def load(self, title):
-        """Goes to a song of the open playlist and loads it."""
-        self.say('tap browse', 'wait 400', 'turn -20', 'wait 400')
-        state = self.say(*['turn 1'] * ORDER.index(title), 'wait 400')
-        assert state['list']['name'] == PLAYLIST and state['list']['song']['title'] == title, state['list']
+        """Loads a song of the list that was open last."""
+        self.lists()
+        at = self.titles().index(title)
+        state = self.say('turn -100', 'wait 400', *['turn 1'] * at, 'wait 400')
+        assert state['list']['song']['title'] == title, state['list']
         state = self.say('tap knob', 'wait 500')
         deck = state['deck']
         assert state['screen'] == 'wave' and deck['state'] == 'paused' and deck['track']['title'] == title, deck
         return deck
+
+    def corrected(self):
+        """Loads the corrected song. A loop of 4 beats has to begin on a beat that the owner has put there."""
+        deck = self.load(OWN)
+        assert deck['track']['bpm'] == 120 and deck['has_beats'] and deck['has_wave'], deck
+        cover = deck['has_cover']
+        deck = self.say('tap play', 'wait 1200')['deck']
+        assert deck['state'] == 'playing' and 1 < deck['place'] < 1.5, deck
+        loop = self.say('tap four', 'wait 700')['deck']['loop']
+        beats = (loop['start'] - .501) * 2
+        assert abs(beats - round(beats)) < 1e-3 and abs(loop['end'] - loop['start'] - 2) < 1e-3, loop
+        self.shot('player-loop')
+        # Without the loop, the song would have ended by then.
+        deck = self.say('wait 15000')['deck']
+        assert deck['state'] == 'playing' and loop['start'] <= deck['place'] <= loop['end'], deck
+        self.say('tap play', 'wait 100')
+        print(f'The player loops {OWN} from {loop["start"]:.3f} s, on the corrected beats')
+        return cover
 
     def shot(self, name):
         if folder := os.environ.get('SHOTS'):
             self.say(f'picture {Path(folder).resolve() / name}.png')
 
 
+def ready(player, songs=None):
+    source = player.say('wait 200')['source']
+    assert source['is'] == 'ready' and source['kind'] == 'prepared' and songs in (None, source['songs']), source
+
+
 def play(export):
     """The playlist is on the player in the owner's order, with the owner's beats and with covers, and it plays."""
     with Player(export) as player:
-        state = player.say('wait 200')
-        assert state['source']['is'] == 'ready' and state['source']['kind'] == 'prepared', state['source']
-        assert state['source']['songs'] == len(ORDER), state['source']
-        player.say('tap browse', 'wait 400')
-        state = player.touch('Playlist', left=90)
-        assert state['list']['kind'] == 'Playlist' and state['list']['naming'], state['list']
-        assert state['list']['many'] == 1 and any(one['text'] == PLAYLIST for one in state['said']), state['said']
-        state = player.say('tap knob', 'wait 400')
-        assert state['list']['name'] == PLAYLIST and state['list']['many'] == len(ORDER), state['list']
-        songs = [state['list']['song']] + [player.say('turn 1', 'wait 100')['list']['song'] for _ in ORDER[1:]]
-        assert [song['title'] for song in songs] == ORDER, songs
+        ready(player, len(ORDER))
+        titles = player.open(PLAYLIST)
+        assert titles == ORDER, titles
         player.shot('player-playlist')
-
-        # The corrected song. A loop of 4 beats has to begin on a beat that the owner has put there.
-        deck = player.load(OWN)
-        assert deck['track']['bpm'] == 120 and deck['has_beats'] and deck['has_wave'] and deck['has_cover'], deck
-        deck = player.say('tap play', 'wait 1200')['deck']
-        assert deck['state'] == 'playing' and 1 < deck['place'] < 1.5, deck
-        loop = player.say('tap four', 'wait 700')['deck']['loop']
-        beats = (loop['start'] - .501) * 2
-        assert abs(beats - round(beats)) < 1e-3 and abs(loop['end'] - loop['start'] - 2) < 1e-3, loop
-        player.shot('player-loop')
-        state = player.say('wait 5000')
-        deck = state['deck']
-        assert deck['state'] == 'playing' and loop['start'] <= deck['place'] <= loop['end'], deck
-        player.say('tap play', 'wait 100')
-
+        assert player.corrected(), 'the cover is gone'
         # The others: beats that a program found and no cover, and a cover without beats.
         deck = player.load(DRUMS)
         assert deck['has_beats'] and deck['has_wave'] and not deck['has_cover'], deck
@@ -116,8 +146,16 @@ def play(export):
         player.say('tap play', 'wait 100')
         deck = player.load(SILENT)
         assert deck['has_cover'] and not deck['has_beats'], deck
-    print(f'The player shows “{PLAYLIST}” in the owner\'s order. {OWN} loops from {loop["start"]:.3f} s, on the '
-          'corrected beats, and the covers are there')
+    print(f'The player shows “{PLAYLIST}” in the owner\'s order, with the covers')
+
+
+def corrected(export, playlist=None):
+    """Any export with the corrected song, loaded from the list of all songs or from this playlist."""
+    with Player(export) as player:
+        ready(player)
+        if playlist:
+            print(f'“{playlist}” on the player:', player.open(playlist))
+        player.corrected()
 
 
 async def window(root, out):
@@ -238,6 +276,8 @@ async def window(root, out):
 def main():
     if sys.argv[1:2] == ['player']:
         return play(sys.argv[2])
+    if sys.argv[1:2] == ['corrected']:
+        return corrected(*sys.argv[2:4])
     from sounds import everything
     with tempfile.TemporaryDirectory() as root:
         root = Path(root).resolve()
