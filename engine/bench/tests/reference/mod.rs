@@ -723,6 +723,12 @@ impl Reference {
             // Rule 40: a slider is not meant for one track, so rule 22 doesn't touch it.
             Press::Tempo(to) => self.set_tempo(to),
             Press::KeyLock(on) => self.set_key_lock(on),
+            Press::LoopBeats(_)
+            | Press::LoopHalve
+            | Press::LoopDouble
+            | Press::Jump(_)
+            | Press::Bend(_)
+            | Press::Slip(_) => todo!("step 5"),
             // Rule 39: rule 22 holds for loops too.
             Press::LoopIn if !deaf => self.loop_in(heard),
             Press::LoopOut if !deaf => self.loop_out(heard),
@@ -919,6 +925,9 @@ impl Deck for Reference {
             hand: false,
             mark: self.mark.map(|mark| mark.start),
             looping: self.looping.map(|on| on.shape),
+            loop_beats: self.looping.and_then(|on| on.beats),
+            slip: false,
+            ghost: None,
             missing: self.missing,
         }
     }

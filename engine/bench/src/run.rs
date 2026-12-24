@@ -1,7 +1,7 @@
 //! Plays a script on a deck and keeps everything that came out.
 
 use crate::guard;
-use deck_core::{Beats, Deck, Frame, Hand, Loaded, Press, Stamped, Status, Track, Wheel};
+use deck_core::{Beats, Deck, Frame, Hand, Loaded, Nudge, Press, Stamped, Status, Track, Wheel};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -15,6 +15,8 @@ pub struct Script {
     pub presses: Vec<Stamped>,
     /// Where the hand on the wheel is, in the order it was reported.
     pub hands: Vec<Hand>,
+    /// How far the edge of the wheel has gone, in the order it was reported.
+    pub nudges: Vec<Nudge>,
     /// What the hand is on, told to the deck before the first block. `None` tells it nothing.
     pub wheel: Option<Wheel>,
     /// Sample-rate changes: `(at, rate)` calls [`Deck::set_rate`] just before output frame `at`.
@@ -49,6 +51,12 @@ impl Script {
     /// The hand of touch `touch` lets go at output frame `at`, `gone` seconds of music from where the touch began.
     pub fn release(mut self, at: u64, touch: u64, gone: f64) -> Script {
         self.hands.push(Hand { touch, at, gone, on: false });
+        self
+    }
+
+    /// Reports that the edge of the wheel wants the track moved by `gone` seconds of music in all, at output frame `at`.
+    pub fn nudge(mut self, at: u64, gone: f64) -> Script {
+        self.nudges.push(Nudge { at, gone });
         self
     }
 
@@ -110,9 +118,15 @@ enum PressKind {
     LoopIn,
     LoopOut,
     LoopExit,
-    /// Its bits, so that two values can be compared.
+    /// Its bits, so that two values can be compared. The same goes for the numbers below.
     Tempo(u64),
     KeyLock(bool),
+    LoopBeats(u64),
+    LoopHalve,
+    LoopDouble,
+    Jump(u64),
+    Bend(u64),
+    Slip(bool),
 }
 
 impl PressKind {
@@ -131,6 +145,12 @@ impl PressKind {
             Press::LoopExit => PressKind::LoopExit,
             Press::Tempo(to) => PressKind::Tempo(to.to_bits()),
             Press::KeyLock(on) => PressKind::KeyLock(*on),
+            Press::LoopBeats(beats) => PressKind::LoopBeats(beats.to_bits()),
+            Press::LoopHalve => PressKind::LoopHalve,
+            Press::LoopDouble => PressKind::LoopDouble,
+            Press::Jump(beats) => PressKind::Jump(beats.to_bits()),
+            Press::Bend(to) => PressKind::Bend(to.to_bits()),
+            Press::Slip(on) => PressKind::Slip(*on),
         }
     }
 }
@@ -140,7 +160,8 @@ impl PressKind {
 /// Output frames are counted since the deck was made, starting from `deck.status().frame`.
 /// Each press is handed over just before the block that contains its `at`, the way a sound card's callback would do it.
 /// A press that the deck gives back must be unchanged; it is offered again before the next block, and the presses
-/// after it wait their turn. Reports of the hand go the same way, in a line of their own, after the presses of the block.
+/// after it wait their turn. Reports of the hand and of the edge go the same way, each in a line of their own, after the
+/// presses of the block.
 /// Memory reserved or freed by the deck stops the run with an error, as [`crate::guard::forbid`] does. Each `Load`
 /// gives the deck its own track handle and beats copy, and both must be the sole reference when returned. `Beats` gives
 /// it its own copy too. In a script with one, the deck may still have the track of beats that come back.
@@ -175,6 +196,7 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
     let mut next_press = 0usize;
     let mut next_rate = 0usize;
     let mut next_hand = 0usize;
+    let mut next_nudge = 0usize;
     let mut pos = 0usize;
     let mut cycle_index = 0usize;
 
@@ -248,6 +270,17 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
                     }
                 }
             }
+            while let Some(&nudge) = script.nudges.get(next_nudge)
+                && nudge.at < block_end
+            {
+                match deck.nudge(nudge) {
+                    Ok(()) => next_nudge += 1,
+                    Err(back) => {
+                        mutated |= back.at != nudge.at || back.gone.to_bits() != nudge.gone.to_bits();
+                        break;
+                    }
+                }
+            }
             deck.render(out);
             let status = deck.status();
             let first_back = deck.take_back();
@@ -289,6 +322,11 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
         && lost.at < script_end
     {
         panic!("deck still refused the hand at frame {} when the script ended at {script_end}", lost.at);
+    }
+    if let Some(lost) = script.nudges.get(next_nudge)
+        && lost.at < script_end
+    {
+        panic!("deck still refused the edge at frame {} when the script ended at {script_end}", lost.at);
     }
 
     Recording { sound, blocks: recorded_blocks, returned }

@@ -681,7 +681,7 @@ impl SincTable {
         &self,
         track: &Track,
         line: &Line,
-        behind: u64,
+        behind: i64,
         frame0: u64,
         start_frames: u64,
         card_rate: u32,
@@ -827,7 +827,7 @@ impl SincTable {
         &self,
         track: &Track,
         line: &Line,
-        behind: u64,
+        behind: i64,
         frame0: u64,
         start_frames: u64,
         card_rate: u32,
@@ -854,8 +854,7 @@ impl SincTable {
             Some(r) if r.len > 0 => line.anchor_frame.saturating_add(r.len),
             _ => line.anchor_frame,
         };
-        let ratio_dd = crate::place::ExactPos::from_f64(f64::from(file_rate))
-            .div(crate::place::ExactPos::from_f64(f64::from(card_rate.max(1))));
+        let ratio_dd = crate::place::ExactPos::ratio(file_rate, card_rate);
         let behind_dd = crate::place::ExactPos::from_f64(behind as f64);
         // Bounded by `out.len()` because `chunk >= 1`.
         while done < out.len() {
@@ -883,8 +882,8 @@ impl SincTable {
                         pt.step = abs_step;
                     }
                 } else if f0 < line.anchor_frame {
-                    let speed = line.speed;
-                    let base = line.anchor_pos.sub(behind_dd);
+                    let speed = line.speed_at(f0);
+                    let base = line.pos_exact_at(line.anchor_frame, file_rate, card_rate).sub(behind_dd);
                     let step_dd = crate::place::ExactPos::from_f64(speed).mul(ratio_dd);
                     let abs_step = (speed * rate_ratio).abs();
                     for (i, pt) in pts.iter_mut().enumerate() {
@@ -1621,7 +1620,7 @@ impl SincTable {
     pub fn read_material(
         &self,
         track: &Track,
-        behind: u64,
+        behind: i64,
         m0: i64,
         card_rate: u32,
         out: &mut [Frame],
@@ -1671,7 +1670,7 @@ impl SincTable {
         &self,
         track: &Track,
         start_pos: f64,
-        behind: u64,
+        behind: i64,
         k0: u64,
         start_frames: u64,
         card_rate: u32,
@@ -1732,7 +1731,7 @@ impl SincTable {
         track: &Track,
         spec: FilterSpec,
         start_pos: f64,
-        behind: u64,
+        behind: i64,
         k0: u64,
         start_frames: u64,
         file_rate: u32,
@@ -2114,7 +2113,7 @@ fn read_exact_poly_rel(
     track: &Track,
     bank: &PolyBank,
     start_pos: i64,
-    behind: u64,
+    behind: i64,
     rel_base: i128,
     out: &mut [Frame],
     scratch: &mut SincScratch,
@@ -2242,7 +2241,7 @@ fn read_interp_poly(
     track: &Track,
     bank: &InterpBank,
     start_pos: f64,
-    behind: u64,
+    behind: i64,
     k0: u64,
     start_frames: u64,
     file_rate: u32,
@@ -2337,7 +2336,7 @@ pub fn track_pos(start_pos: f64, k: u64, start_frames: u64, file_rate: u32, card
 
 /// Exact track position at offset `k` from a start at `start_pos`, moved back by `behind` whole track frames
 /// (rule 30). Always calculated from `start_pos`, never accumulated, so laps never touch the fraction.
-pub fn track_pos_lap(start_pos: f64, behind: u64, k: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
+pub fn track_pos_lap(start_pos: f64, behind: i64, k: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
     if behind == 0 {
         return track_pos(start_pos, k, start_frames, file_rate, card_rate);
     }
@@ -2353,7 +2352,7 @@ pub fn track_pos_lap(start_pos: f64, behind: u64, k: u64, start_frames: u64, fil
     }
 }
 
-fn read_exact(track: &Track, start_pos: i64, behind: u64, k0: u64, start_frames: u64, out: &mut [Frame]) {
+fn read_exact(track: &Track, start_pos: i64, behind: i64, k0: u64, start_frames: u64, out: &mut [Frame]) {
     let rel = i128::from(k0) - i128::from(start_frames) - i128::from(behind);
     let first = (i128::from(start_pos) + rel).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
     let _ = track.read(first, out);

@@ -26,6 +26,17 @@ pub trait Stretch: Send {
     /// doesn't play what they give.
     fn lead(&self) -> usize;
 
+    /// How many of the lead grains, from the first one on, only show the machine the sound before the start. The deck puts
+    /// each of them two hops before the next one, the longest way that `moved` allows, also when the track is slower. So
+    /// they bring enough earlier sound at any speed.
+    ///
+    /// Leave it at 0 when the machine needs no more earlier sound than the other lead grains bring at the slowest speed.
+    /// That is so when each grain gets its whole window in `material`. A machine that puts its window together out of many
+    /// small grains needs some.
+    fn run_up(&self) -> usize {
+        0
+    }
+
     /// Forgets everything. The next grain is the first one of a new sound.
     fn begin(&mut self);
 

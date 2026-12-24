@@ -1,5 +1,6 @@
 //! Measures a real [`Deck`] (such as `deck_core::Engine`) on every step-1 target of `engine/SPEC.md`.
 
+use super::jumps::measure_jump_rows;
 use super::loops::{
     measure_loop_bass, measure_loop_beat, measure_loop_clicks_and_thump, measure_loop_hold, measure_loop_laps,
     measure_loop_position, measure_loop_smooth,
@@ -114,7 +115,7 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
-fn catch<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+pub(super) fn catch<T>(work: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(work)).map_err(panic_message)
 }
 
@@ -490,6 +491,8 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
         (epm, clicks, beat, pitch, rates, press, loop_a, loop_b, loop_c, tempo_a, tempo_b, kl, wheel_a, wheel_b)
     });
 
+    let jump_rows = measure_jump_rows(make);
+
     let (exact_row, pos_row, mem_row) = exact_pos_mem;
     let (loop_laps_row, loop_pos_row, loop_bass_row, loop_smooth_row, loop_hold_row) = loop_a;
     let mut out = Vec::with_capacity(52);
@@ -512,6 +515,7 @@ pub fn measure_real_deck(skip_time: bool, make: &(dyn Fn(u32) -> Box<dyn Deck> +
     out.extend(kl_rows);
     out.extend(wheel_a);
     out.extend(wheel_b);
+    out.extend(jump_rows);
     out.extend(time_rows);
     out.push(mem_row);
     out

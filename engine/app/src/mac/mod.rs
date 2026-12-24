@@ -2,6 +2,7 @@
 
 mod audio;
 mod clock;
+mod step5;
 mod ui;
 
 use crate::mac::ui::{DeckController, TestWindowApp};
@@ -59,8 +60,8 @@ pub fn run() -> Result<(), String> {
     let mut native_options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("dj-decks")
-            .with_inner_size([920.0, 670.0])
-            .with_min_inner_size([720.0, 610.0]),
+            .with_inner_size([920.0, 700.0])
+            .with_min_inner_size([900.0, 640.0]),
         persist_window: false,
         ..Default::default()
     };
@@ -118,6 +119,16 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
         match &event {
             WindowEvent::ModifiersChanged(new_mods) => {
                 self.modifiers = *new_mods;
+                let when = clock::modifier_event_nanos(clock::now_nanos());
+                self.controller.borrow_mut().handle_shift(new_mods.state().shift_key(), when);
+            }
+            WindowEvent::MouseWheel { .. } => {
+                // `winit` doesn't tell the momentum of the Mac from the fingers, so the event of the system is asked.
+                if let Some(event) = clock::finger_event(clock::now_nanos()) {
+                    self.controller.borrow_mut().handle_fingers(event);
+                }
+                // Nothing in this window scrolls.
+                return;
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale_factor = *scale_factor;
@@ -206,12 +217,14 @@ impl ApplicationHandler<UserEvent> for DeckEventWrapper<'_> {
     }
 }
 
-/// Maps logical keys (so AZERTY and QWERTY both work) for Space, C, Q, I, O, K, R, B, V, W, Up and Down.
+/// Maps logical keys, so AZERTY and QWERTY both work.
 fn map_deck_key(event: &KeyEvent, shift: bool) -> Option<Key> {
     match &event.logical_key {
         WinitKey::Named(NamedKey::Space) => Some(Key::Space),
         WinitKey::Named(NamedKey::ArrowUp) => Some(if shift { Key::TempoUpBig } else { Key::TempoUp }),
         WinitKey::Named(NamedKey::ArrowDown) => Some(if shift { Key::TempoDownBig } else { Key::TempoDown }),
+        WinitKey::Named(NamedKey::ArrowLeft) => Some(if shift { Key::JumpHalve } else { Key::JumpBack }),
+        WinitKey::Named(NamedKey::ArrowRight) => Some(if shift { Key::JumpDouble } else { Key::JumpForward }),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("c") => Some(Key::C),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("q") => Some(Key::Q),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("i") => Some(Key::I),
@@ -219,6 +232,12 @@ fn map_deck_key(event: &KeyEvent, shift: bool) -> Option<Key> {
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("k") => Some(Key::K),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("r") => Some(Key::R),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("w") => Some(Key::W),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("l") => Some(Key::L),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("h") => Some(Key::H),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("d") => Some(Key::D),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("n") => Some(Key::N),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("m") => Some(Key::M),
+        WinitKey::Character(ch) if ch.eq_ignore_ascii_case("s") => Some(Key::S),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("b") => Some(Key::B),
         WinitKey::Character(ch) if ch.eq_ignore_ascii_case("v") => Some(Key::V),
         _ => None,

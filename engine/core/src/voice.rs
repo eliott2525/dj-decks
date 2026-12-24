@@ -65,12 +65,12 @@ impl Weights {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Source {
     /// The track on one lap along the line of the deck, so the pitch follows the speed.
-    Direct { behind: u64 },
+    Direct { behind: i64 },
     /// The same for a sound that falls after a hand moved it. It can be as fast as a hand, and gets the filters of one
     /// (rule 62).
-    Hand { behind: u64 },
+    Hand { behind: i64 },
     /// The track on one lap at normal speed, along a line of its own.
-    Natural { line: Line, behind: u64 },
+    Natural { line: Line, behind: i64 },
     /// A grain machine. It plays the laps that it has in its material.
     Machine { slot: usize },
 }
@@ -102,17 +102,41 @@ impl Voice {
         voice
     }
 
+    /// A sound that comes in during `fade`, or that is there at once.
+    pub fn rising(source: Source, fade: Option<Fade>) -> Voice {
+        let mut voice = Voice::default();
+        let weights = Weights::default();
+        voice.push(source, fade.map_or(weights, |fade| weights.with(BlendWeight::New(fade))));
+        voice
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sounds().next().is_none()
+    }
+
+    /// Whether this is only direct reading that comes in during `fade`.
+    pub fn is_rising_direct(&self, fade: Fade) -> bool {
+        let mut sounds = self.sounds();
+        let right = sounds.next().is_some_and(|sound| {
+            let mut weights = sound.weights.0.iter().flatten();
+            matches!(sound.source, Source::Direct { .. })
+                && weights.next() == Some(&BlendWeight::New(fade))
+                && weights.next().is_none()
+        });
+        right && sounds.next().is_none()
+    }
+
     /// Direct reading on lap `behind`, or on both laps of a jump that goes on.
-    pub fn direct(behind: u64, jump: Option<(Fade, u64)>) -> Voice {
+    pub fn direct(behind: i64, jump: Option<(Fade, i64)>) -> Voice {
         Voice::of_laps(|behind| Source::Direct { behind }, behind, jump)
     }
 
     /// The same for the sound of a hand that falls.
-    pub fn of_hand(behind: u64, jump: Option<(Fade, u64)>) -> Voice {
+    pub fn of_hand(behind: i64, jump: Option<(Fade, i64)>) -> Voice {
         Voice::of_laps(|behind| Source::Hand { behind }, behind, jump)
     }
 
-    fn of_laps(source: impl Fn(u64) -> Source, behind: u64, jump: Option<(Fade, u64)>) -> Voice {
+    fn of_laps(source: impl Fn(i64) -> Source, behind: i64, jump: Option<(Fade, i64)>) -> Voice {
         let Some((jump, new_behind)) = jump else {
             return Voice::only(source(behind));
         };
@@ -124,8 +148,8 @@ impl Voice {
 
     /// Whether this sounds exactly like `Voice::direct`. An old lap can have left early, or a switch of key lock can still
     /// go on, and then it doesn't.
-    pub fn is_same_as_direct(&self, behind: u64, jump: Option<(Fade, u64)>) -> bool {
-        let is = |sound: &Sound, lap: u64, weight: Option<BlendWeight>| {
+    pub fn is_same_as_direct(&self, behind: i64, jump: Option<(Fade, i64)>) -> bool {
+        let is = |sound: &Sound, lap: i64, weight: Option<BlendWeight>| {
             let mut weights = sound.weights.0.iter().flatten();
             matches!(sound.source, Source::Direct { behind } if behind == lap)
                 && weights.next().copied() == weight
@@ -168,7 +192,7 @@ impl Voice {
     }
 
     /// The track on lap `behind`, when that is a sound that stays.
-    fn staying_on(&self, behind: u64) -> Option<Source> {
+    fn staying_on(&self, behind: i64) -> Option<Source> {
         self.staying().map(|s| s.source).find(|source| match source {
             Source::Direct { behind: lap } | Source::Natural { behind: lap, .. } => *lap == behind,
             Source::Hand { .. } | Source::Machine { .. } => false,
@@ -217,7 +241,7 @@ impl Voice {
     }
 
     /// Everything that plays falls, and direct reading rises. With a jump that goes on, that is both of its laps.
-    pub fn cross_to_direct(&mut self, fade: Fade, behind: u64, jump: Option<(Fade, u64)>) {
+    pub fn cross_to_direct(&mut self, fade: Fade, behind: i64, jump: Option<(Fade, i64)>) {
         self.fall(fade);
         let rising = Weights::default().with(BlendWeight::New(fade));
         let Some((jump, new_behind)) = jump else {
@@ -236,13 +260,31 @@ impl Voice {
 
     /// Each sound that reads the track goes over to lap `behind`. A new natural sound reads along `line`. A machine stays:
     /// it has the jump in its material.
-    pub fn jump(&mut self, fade: Fade, behind: u64, line: Line) {
+    pub fn jump(&mut self, fade: Fade, behind: i64, line: Line) {
         let before = self.0;
         for (i, sound) in before.into_iter().enumerate() {
             match sound.map(|s| s.source) {
                 Some(Source::Direct { .. }) => self.replace(i, fade, Source::Direct { behind }),
                 Some(Source::Natural { .. }) => self.replace(i, fade, Source::Natural { line, behind }),
                 Some(Source::Hand { .. } | Source::Machine { .. }) | None => {}
+            }
+        }
+    }
+
+    /// The line of the natural sound that stays on lap `behind`.
+    pub fn natural_line(&self, behind: i64) -> Option<Line> {
+        self.staying_on(behind)
+            .and_then(|source| if let Source::Natural { line, .. } = source { Some(line) } else { None })
+    }
+
+    /// The natural sounds of lap `behind` go over to `line`. All other sounds keep their volumes.
+    pub fn change_line(&mut self, fade: Fade, behind: i64, line: Line) {
+        let before = self.0;
+        for (i, sound) in before.into_iter().enumerate() {
+            if sound.is_some_and(|s| {
+                s.end_frame().is_none() && matches!(s.source, Source::Natural { behind: lap, .. } if lap == behind)
+            }) {
+                self.replace(i, fade, Source::Natural { line, behind });
             }
         }
     }
@@ -259,7 +301,7 @@ impl Voice {
     /// An Exit goes back to lap `behind` during the blend `first`, which left it (rule 29): the second blend multiplies
     /// the first one. Gives `false`, and changes nothing, when that would leave another lap: a machine can have the jump
     /// in its material, and an old lap that runs out of decoded file is gone early.
-    pub fn turn_back(&mut self, first: Fade, back: (u64, usize), behind: u64) -> bool {
+    pub fn turn_back(&mut self, first: Fade, back: (u64, usize), behind: i64) -> bool {
         let second = Fade { back: Some(back), ..first };
         let mut turned = *self;
         for weight in turned.0.iter_mut().flatten().flat_map(|s| &mut s.weights.0).flatten() {
@@ -283,7 +325,7 @@ impl Voice {
     }
 
     /// A track that never left 0% is the same read directly and at normal speed. This names it the other way.
-    pub fn rename(&mut self, name: impl Fn(u64) -> Source) {
+    pub fn rename(&mut self, name: impl Fn(i64) -> Source) {
         for sound in self.0.iter_mut().flatten() {
             if let Source::Direct { behind } | Source::Natural { behind, .. } = sound.source {
                 sound.source = name(behind);
@@ -309,7 +351,7 @@ impl Voice {
 
     /// Sound `i` is about to read past the decoded part, and leaves before. What takes its place is the lap `behind` that
     /// already plays, or else a natural sound along `line`.
-    pub fn leave_early(&mut self, i: usize, fade: Fade, behind: u64, line: Line) {
+    pub fn leave_early(&mut self, i: usize, fade: Fade, behind: i64, line: Line) {
         let staying = if self.get(i).is_some_and(|s| s.end_frame().is_none()) { None } else { self.staying_on(behind) };
         self.replace(i, fade, staying.unwrap_or(Source::Natural { line, behind }));
     }
@@ -393,7 +435,7 @@ impl Reader<'_> {
 mod tests {
     use super::*;
 
-    const NEW: u64 = 7;
+    const NEW: i64 = 7;
 
     fn line() -> Line {
         Line::steady_one(0, 0.0)
@@ -403,7 +445,7 @@ mod tests {
         voice.sounds().map(|s| s.weights.gain_at(frame)).sum()
     }
 
-    fn natural(behind: u64) -> Source {
+    fn natural(behind: i64) -> Source {
         Source::Natural { line: line(), behind }
     }
 

@@ -378,26 +378,32 @@ fn loop_length_formats_beats_and_milliseconds_for_steady_live_and_missing_beats(
     let steady = Beats::steady(120.0, 0.5, rate, rate as u64 * 60);
     let one_beat = Loop { start: 24_000, length: 24_000.0 };
     assert!((loop_length_beats(one_beat, &steady).unwrap() - 1.0).abs() < 1e-9);
-    assert_eq!(format_loop_info(None, Some(one_beat), rate, &steady), "Loop: 1 beat (500.0 ms)");
+    assert_eq!(format_loop_info(None, Some(one_beat), None, rate, &steady), "Loop: 1 beat (500.0 ms)");
 
     let four_beats = Loop { start: 24_000, length: 96_000.0 };
-    assert_eq!(format_loop_info(None, Some(four_beats), rate, &steady), "Loop: 4 beats (2000.0 ms)");
+    assert_eq!(format_loop_info(None, Some(four_beats), None, rate, &steady), "Loop: 4 beats (2000.0 ms)");
 
     let odd = Loop { start: 24_000, length: 30_000.0 };
-    assert_eq!(format_loop_info(None, Some(odd), rate, &steady), "Loop: 1.25 beats (625.0 ms)");
+    assert_eq!(format_loop_info(None, Some(odd), None, rate, &steady), "Loop: 1.25 beats (625.0 ms)");
 
     // Live drums with unequal gaps: 20000 then 30000 frames -> loop spanning both is still 2 beats.
     let live_beats = Beats::new([10_000.0, 30_000.0, 60_000.0]);
     let live_loop = Loop { start: 10_000, length: 50_000.0 };
     assert!((loop_length_beats(live_loop, &live_beats).unwrap() - 2.0).abs() < 1e-9);
-    assert_eq!(format_loop_info(None, Some(live_loop), rate, &live_beats), "Loop: 2 beats (1041.7 ms)");
+    assert_eq!(format_loop_info(None, Some(live_loop), None, rate, &live_beats), "Loop: 2 beats (1041.7 ms)");
+
+    // After a correction of the beats, the loop keeps the number that the deck gave it.
+    let others = Beats::steady(118.0, 0.5, rate, rate as u64 * 60);
+    assert_eq!(format_loop_info(None, Some(four_beats), Some(4.0), rate, &others), "Loop: 4 beats (2000.0 ms)");
+    let short = Loop { start: 24_000, length: 3_000.0 };
+    assert_eq!(format_loop_info(None, Some(short), Some(0.125), rate, &others), "Loop: 0.12 beats (62.5 ms)");
 
     // No beat grid, marked start only, and off.
     let empty = Beats::default();
     assert_eq!(loop_length_beats(one_beat, &empty), None);
-    assert_eq!(format_loop_info(None, Some(one_beat), rate, &empty), "Loop: no beats (500.0 ms)");
-    assert_eq!(format_loop_info(Some(24_000), None, rate, &steady), "Loop in: 00:00.500 (press O for Loop out)");
-    assert_eq!(format_loop_info(None, None, rate, &steady), "Loop: off");
+    assert_eq!(format_loop_info(None, Some(one_beat), None, rate, &empty), "Loop: no beats (500.0 ms)");
+    assert_eq!(format_loop_info(Some(24_000), None, None, rate, &steady), "Loop in: 00:00.500 (press O for Loop out)");
+    assert_eq!(format_loop_info(None, None, None, rate, &steady), "Loop: off");
 }
 
 #[test]
@@ -448,9 +454,17 @@ fn tempo_keys_repeat_keep_exact_tenths_clamp_and_reset_to_zero() {
     }
     assert_eq!(input.tempo_tenths(), 10);
 
-    // Shift pressed mid-hold switches repeat to +1.0%, 3 times -> +4.0% (+40 tenths).
-    for _ in 0..3 {
+    // Shift pressed mid-hold changes nothing: a repeat stays the key that it began with.
+    for _ in 0..10 {
         let (_, p) = input.handle_key_with_report(126, Some(Key::TempoUpBig), true, true, true, &rep);
+        assert!(p.is_some());
+    }
+    assert_eq!(input.tempo_tenths(), 20);
+    let _ = input.handle_key_with_report(126, Some(Key::TempoUpBig), false, false, true, &rep);
+
+    // Pressed with Shift, it goes by 1.0%: 2 times -> +4.0% (+40 tenths).
+    for is_repeat in [false, true] {
+        let (_, p) = input.handle_key_with_report(126, Some(Key::TempoUpBig), true, is_repeat, true, &rep);
         assert!(p.is_some());
     }
     assert_eq!(input.tempo_tenths(), 40);

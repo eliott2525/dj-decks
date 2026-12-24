@@ -1,3 +1,4 @@
+use crate::laps::Laps;
 use crate::{Beats, LOOP_LONG_MS, LOOP_SHORT_MS, Loop, blend_at};
 
 /// Places closer than this, in frames, are the same place (matches `beats.rs`).
@@ -56,18 +57,17 @@ impl Fade {
     }
 }
 
-/// An active two-voice blend between two laps (rules 29, 31 and 35).
+/// An active blend of two places of the track: the jump of a loop, a way back, or a jump that nobody could foresee (rules 29,
+/// 31, 35 and 72).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ActiveBlend {
-    pub old_behind: u64,
-    pub new_behind: u64,
-    pub old_lap: u64,
-    pub new_lap: u64,
-    /// Loop session id that created this blend (`0` for an Exit-return blend).
+    pub old_behind: i64,
+    pub new_behind: i64,
+    /// Loop session id that created this blend (`0` for the others).
     pub loop_id: u32,
     pub fade: Fade,
-    /// Start of the loop for a loop jump (rule 32), or `None` for an Exit-return blend (rule 29).
-    pub guard_start: Option<u64>,
+    /// It is the jump of a loop, so the position goes over where the new lap reaches the start (rule 32).
+    pub of_loop: bool,
     /// When `Some((new_id, new_lp))`, the loop was shortened mid-blend (rule 37), so laps rebase with the new id once
     /// this blend ends.
     pub rebase_on_end: Option<(u32, Loop)>,
@@ -81,7 +81,7 @@ impl ActiveBlend {
     }
 
     /// The behind offset that stays active once this blend finishes.
-    pub fn dest_behind(&self) -> u64 {
+    pub fn dest_behind(&self) -> i64 {
         if self.fade.back.is_some() { self.old_behind } else { self.new_behind }
     }
 }
@@ -89,8 +89,11 @@ impl ActiveBlend {
 /// An Exit-return blend waiting for the current loop blend to finish (rule 29).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PendingExit {
-    pub target_behind: u64,
+    /// The lap that was heard, with what was left there (rule 77).
+    pub to: Laps,
     pub blend_len: usize,
+    /// The loop that was on. What is heard until then still counts as its laps.
+    pub loop_id: u32,
 }
 
 /// Blend length for `lp` in whole output frames: `ms` or half the loop, rounded down (rule 31).
@@ -131,28 +134,21 @@ pub(crate) fn min_loop_frames(file_rate: u32) -> f64 {
 /// A position in beat units along a beat list: integer beat `index` plus fraction `frac` in `[0.0, 1.0)`.
 /// Keeping `index` and `frac` separate preserves exact beat hits and full fraction precision over hours of music.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct BeatNumber {
-    pub index: i64,
-    pub frac: f64,
+struct BeatNumber {
+    index: i64,
+    frac: f64,
 }
 
 impl BeatNumber {
     /// Shifts by `beats` whole beats while preserving the exact fractional offset within a beat.
-    pub fn add(self, beats: i64) -> BeatNumber {
+    fn add(self, beats: i64) -> BeatNumber {
         BeatNumber { index: self.index.saturating_add(beats), frac: self.frac }
     }
 }
 
-/// Beats up to and including `end` (to `SAME`), for Loop out (rule 28).
-pub(crate) fn beats_inclusive(beats: &Beats, end: Option<u64>) -> &[f64] {
-    let places = beats.places();
-    let count = places.partition_point(|b| end.is_none_or(|e| *b <= e as f64 + SAME));
-    places.get(..count).unwrap_or(&[])
-}
-
 /// Maps a track `place` to its beat number along `slice` (which must have at least two beats, rule 28).
 /// Before the first beat the list continues with its first gap; after the last beat with its last gap.
-pub(crate) fn place_to_beat(slice: &[f64], place: f64) -> Option<BeatNumber> {
+fn place_to_beat(slice: &[f64], place: f64) -> Option<BeatNumber> {
     if slice.len() < 2 || !place.is_finite() {
         return None;
     }
@@ -221,7 +217,7 @@ pub(crate) fn place_to_beat(slice: &[f64], place: f64) -> Option<BeatNumber> {
 
 /// Maps a `beat` number back to a track place along `slice` (at least two beats, rule 28).
 /// When `beat.frac == 0.0` and `beat.index` is inside `slice`, returns the exact value from `slice`.
-pub(crate) fn beat_to_place(slice: &[f64], beat: BeatNumber) -> Option<f64> {
+fn beat_to_place(slice: &[f64], beat: BeatNumber) -> Option<f64> {
     if slice.len() < 2 {
         return None;
     }
@@ -248,11 +244,12 @@ pub(crate) fn beat_to_place(slice: &[f64], beat: BeatNumber) -> Option<f64> {
     Some(a + beat.frac * (b - a))
 }
 
-/// Quantized whole-beat loop length for `mark` and heard `place` along `slice` (at least two beats, rule 28).
-/// Picks the whole number of beats `>= 1` whose end is nearest to `place` (smaller on a tie within `SAME`).
-/// When `len` is known, caps to the largest whole number of beats whose end is at most `len + 1.0`; returns `None`
-/// if not even one beat fits.
-pub(crate) fn whole_beat_length(slice: &[f64], mark: Mark, place: f64, len: Option<u64>) -> Option<f64> {
+/// The number of beats of a loop from `mark` to the heard `place`, and its length (rules 28 and 74). It is the whole number,
+/// at least 1, whose end is nearest to `place`: the smaller one on a tie, to a thousandth of a frame. When the length of the
+/// track is known, it is at most the biggest number whose end is one frame after it. `None` when not even one beat fits,
+/// or with fewer than two beats.
+pub(crate) fn whole_beat_length(beats: &Beats, mark: Mark, place: f64, len: Option<u64>) -> Option<(f64, f64)> {
+    let slice = beats.until(len)?;
     let start_beat = place_to_beat(slice, mark.exact)?;
     let heard_beat = place_to_beat(slice, place)?;
 
@@ -303,40 +300,16 @@ pub(crate) fn whole_beat_length(slice: &[f64], mark: Mark, place: f64, len: Opti
 
     let end_exact = beat_to_place(slice, start_beat.add(n))?;
     let length = end_exact - mark.exact;
-    length.is_finite().then_some(length)
-}
-
-/// Largest lap `k >= 0` that has begun at `straight_place`: `start + O(k) <= straight_place` (rule 30).
-/// Computed in O(1) so a press many laps late never loops over laps.
-pub(crate) fn lap_at_place(lp: Loop, straight_place: f64) -> u64 {
-    let start = lp.start as f64;
-    if !straight_place.is_finite() || !lp.length.is_finite() || lp.length < 1.0 || straight_place < start {
-        return 0;
-    }
-    let delta = straight_place - start;
-    let est = ((delta.floor() + 0.5) / lp.length).floor().max(0.0);
-    let mut k = if est >= (u64::MAX / 2) as f64 { u64::MAX / 2 } else { est as u64 };
-    // `O(k)` is within 0.5 of `k * length`, so the estimate is at most 1 lap away. 8 steps is fixed and ample.
-    for _ in 0..8 {
-        let next = k.saturating_add(1);
-        if start + lp.behind(next) as f64 <= straight_place {
-            k = next;
-        } else if k > 0 && start + lp.behind(k) as f64 > straight_place {
-            k -= 1;
-        } else {
-            break;
-        }
-    }
-    k
+    length.is_finite().then_some((n as f64, length))
 }
 
 /// Wraps a paused whole track frame back into `lp` if it is at or past `start + O(1)`, or at the very end of the track,
-/// because a loop may end one frame after it (rules 28 and 33).
+/// because a loop may end one frame after it (rules 28 and 33). The rest is 0, because the next start begins with that.
 pub(crate) fn wrap_paused_pos(pos: u64, lp: Loop, len: Option<u64>) -> u64 {
     let place = if pos < lp.start.saturating_add(lp.behind(1)) {
         pos
     } else {
-        pos.saturating_sub(lp.behind(lap_at_place(lp, pos as f64)))
+        pos.saturating_sub(lp.behind(Laps::default().last_begun(&lp, pos as f64)))
     };
     // Two laps can differ by one frame, so this can still be the first frame of the next one.
     let next_lap = place >= lp.start.saturating_add(lp.behind(1));
@@ -346,19 +319,6 @@ pub(crate) fn wrap_paused_pos(pos: u64, lp: Loop, len: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lap_at_place_matches_linear_scan_for_fractional_lengths() {
-        let lp = Loop { start: 100, length: 441.37 };
-        for k_expected in [0u64, 1, 2, 10, 99, 1_000, 100_000] {
-            let edge = (lp.start + lp.behind(k_expected)) as f64;
-            assert_eq!(lap_at_place(lp, edge), k_expected);
-            assert_eq!(lap_at_place(lp, edge + 0.99), k_expected);
-            if k_expected > 0 {
-                assert_eq!(lap_at_place(lp, edge - 1e-6), k_expected - 1);
-            }
-        }
-    }
 
     #[test]
     fn jump_blend_len_ends_at_j_but_never_below_the_shortest() {
@@ -383,67 +343,44 @@ mod tests {
     }
 
     #[test]
-    fn place_and_beat_round_trip_and_stay_exact_on_beats() {
-        let beats = Beats::new([1000.3, 1500.7, 2100.1, 2900.9]);
-        let slice = beats_inclusive(&beats, None);
-
-        // Exact beat hits return frac == 0 and map back bit-for-bit to the list value.
-        for (i, &b) in slice.iter().enumerate() {
-            let bn = place_to_beat(slice, b).unwrap();
-            assert_eq!(bn, BeatNumber { index: i as i64, frac: 0.0 });
-            assert_eq!(beat_to_place(slice, bn).unwrap().to_bits(), b.to_bits());
-        }
-
-        // Before the first beat continues with the first gap (500.4).
-        let before = place_to_beat(slice, 1000.3 - 0.6 * 500.4).unwrap();
-        assert_eq!(before.index, -1);
-        assert!((before.frac - 0.4).abs() < 1e-12);
-        assert!((beat_to_place(slice, before).unwrap() - (1000.3 - 0.6 * 500.4)).abs() < 1e-9);
-        assert!((beat_to_place(slice, before.add(3)).unwrap() - (2100.1 + 0.4 * (2900.9 - 2100.1))).abs() < 1e-9);
-
-        // After the last beat continues with the last gap (800.8).
-        let after = place_to_beat(slice, 2900.9 + 2.25 * 800.8).unwrap();
-        assert_eq!(after.index, 5);
-        assert!((after.frac - 0.25).abs() < 1e-12);
-        assert!((beat_to_place(slice, after).unwrap() - (2900.9 + 2.25 * 800.8)).abs() < 1e-9);
-    }
-
-    #[test]
     fn whole_beat_length_handles_off_beat_starts_ties_and_eof_cap() {
         // Intro start before first beat (first beat at 14400, gap 24000): loop from frame 0 to 110400 -> 5 beats.
         let beats = Beats::steady(120.0, 0.3, 48_000, 24 * 24_000);
-        let slice = beats_inclusive(&beats, Some(24 * 24_000));
         let mark = Mark { start: 0, exact: 0.0 };
-        assert_eq!(whole_beat_length(slice, mark, 14_400.0 + 4.0 * 24_000.0, Some(24 * 24_000)), Some(5.0 * 24_000.0));
+        assert_eq!(
+            whole_beat_length(&beats, mark, 14_400.0 + 4.0 * 24_000.0, Some(24 * 24_000)),
+            Some((5.0, 5.0 * 24_000.0))
+        );
 
         // Uneven beats: tie-breaking in frames picks the smaller number of beats within SAME.
         let uneven = Beats::new([0.0, 1000.0, 3000.0, 4000.0]);
-        let uslice = beats_inclusive(&uneven, Some(10_000));
         let mid_mark = Mark { start: 500, exact: 500.0 }; // beat (0, 0.5): 1 beat -> 2000, 2 beats -> 3500, midpoint 2750
-        assert_eq!(whole_beat_length(uslice, mid_mark, 2750.0, Some(10_000)), Some(1500.0));
-        assert_eq!(whole_beat_length(uslice, mid_mark, 2750.0004, Some(10_000)), Some(1500.0));
-        assert_eq!(whole_beat_length(uslice, mid_mark, 2750.001, Some(10_000)), Some(3000.0));
+        assert_eq!(whole_beat_length(&uneven, mid_mark, 2750.0, Some(10_000)), Some((1.0, 1500.0)));
+        assert_eq!(whole_beat_length(&uneven, mid_mark, 2750.0004, Some(10_000)), Some((1.0, 1500.0)));
+        assert_eq!(whole_beat_length(&uneven, mid_mark, 2750.001, Some(10_000)), Some((2.0, 3000.0)));
 
         // Track length caps to the largest whole number of beats that fits (up to +1 frame), or None if 0 fit.
         let steady = Beats::new([0.0, 24_000.0, 48_000.0]);
-        let sslice = beats_inclusive(&steady, Some(65_000));
-        assert_eq!(whole_beat_length(sslice, Mark { start: 0, exact: 0.0 }, 62_000.0, Some(65_000)), Some(48_000.0));
-        assert_eq!(whole_beat_length(sslice, Mark { start: 48_000, exact: 48_000.0 }, 49_000.0, Some(65_000)), None);
+        assert_eq!(
+            whole_beat_length(&steady, Mark { start: 0, exact: 0.0 }, 62_000.0, Some(65_000)),
+            Some((2.0, 48_000.0))
+        );
+        assert_eq!(whole_beat_length(&steady, Mark { start: 48_000, exact: 48_000.0 }, 49_000.0, Some(65_000)), None);
 
         // Beat on the very end stays exact even when start rounded up by up to 0.5 frame.
         let end_beats = Beats::new([23_999.2, 47_999.6, 72_000.0]);
-        let eslice = beats_inclusive(&end_beats, Some(72_000));
-        let len = whole_beat_length(eslice, Mark { start: 48_000, exact: 47_999.6 }, 68_000.0, Some(72_000)).unwrap();
+        let (_, len) =
+            whole_beat_length(&end_beats, Mark { start: 48_000, exact: 47_999.6 }, 68_000.0, Some(72_000)).unwrap();
         assert_eq!(len.to_bits(), (72_000.0_f64 - 47_999.6).to_bits());
 
         // Exactness over 3 hours of beats.
         let long_beats = Beats::steady(127.0, 0.123, 44_100, 3 * 3600 * 44_100);
-        let lslice = beats_inclusive(&long_beats, None);
         let i0 = 20_000;
-        let start_b = lslice[i0];
-        let end_b = lslice[i0 + 4];
-        let len = whole_beat_length(lslice, Mark { start: start_b.round() as u64, exact: start_b }, end_b - 5.0, None)
-            .unwrap();
+        let start_b = long_beats.places()[i0];
+        let end_b = long_beats.places()[i0 + 4];
+        let (_, len) =
+            whole_beat_length(&long_beats, Mark { start: start_b.round() as u64, exact: start_b }, end_b - 5.0, None)
+                .unwrap();
         assert_eq!(len.to_bits(), (end_b - start_b).to_bits());
     }
 }

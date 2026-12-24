@@ -72,7 +72,7 @@ The risk is the wheel: scratching that feels natural takes many tries. If our en
 
 ## What we built
 
-We build the engine in six steps. [The plan](../../engine/SPEC.md) says what each one adds.
+We build the engine in seven steps. [The plan](../../engine/SPEC.md) says what each one adds.
 
 ### Step 0: a judge for the engine
 
@@ -160,6 +160,94 @@ We also recorded two free DJ programs on the same track, with the same loop of f
 **No drift.** At 127 BPM, one beat is 20,834.65 numbers. Round it to 20,835, and after 100 laps the loop is 35 numbers late. So each lap is a whole number, and the fraction is kept for the next one. After 100 laps we measured less than half a number.
 
 **Two other models tried to break it, three times.** Most of what they found hides in the few milliseconds around the jump. In the last round, an Exit at the jump could make the next kick quieter. Now the way back takes only 5 ms, and that kick loses 0.7 dB, or 1.5 dB when Exit takes effect just after the jump. A Cue in the very last beat of a track could land 32 ms off, and doesn't any more. Then one of them played a whole hour by ear: 759 loops, each press up to 40 ms early or late. No beat was lost or doubled. One small limit stays for now: each loop that you leave can move the track by 0.01 ms.
+
+### Step 3: tempo and key lock
+
+How does the deck change the speed without changing the notes, and why is the first kick still sharp? It cuts the track into short pieces and moves them, but it copies the attack of a drum as it is.
+
+**Without key lock, speed and pitch are one thing.** Bigger steps make the track faster and its notes higher.
+
+**With key lock, the deck moves grains.** That is the usual name for the [short slices](#why-key-lock-is-different). To play faster, it lays them closer together. To play slower, it lays them further apart. Each grain is still read with normal steps, so the notes stay.
+
+**A kick is too short for that.** Its attack lasts a few milliseconds and comes only once. Where two grains overlap, both can contain it, at two different places. Then you hear it twice, or it gets soft. So our machine looks for the sudden rise of a drum, copies the attack as it is, and stretches only what lasts.
+
+![The same kick, with every piece treated the same, and with drums copied as they are](grains.svg)
+
+**After Play, you hear the track itself first.** The grains need up to 60 ms to get ready. Until then the deck reads the track with normal steps, and then it blends to the stretched sound in 10 ms. So the first kick is whole, and Play is as quick as without key lock. The price: at +6%, the sound is 3 ms off its place after 50 ms. The blend takes that back.
+
+**What we measured.** Our own machine and two free libraries took two exams. The second one was harder, with drums close together, rolls and dense mixes. All the music was calculated, and none of the three had met it before:
+
+| | All faults together in the second exam (0 is perfect) |
+|---|---|
+| Our own | 11.0 |
+| Bungee | 17.2 |
+| Signalsmith Stretch | 23.0 |
+
+**Then the owner listened.** Five songs that the owner knows, each in four versions without names. One version had no key lock at all. Every version got 23 or 24 of 25 points. So the ear found no winner, and the measures decide: we keep our own.
+
+**One kick stays soft.** The owner heard it in our version, in a dense song at +8%, and the measures confirmed it. We repaired it, but the repair took held bass notes for kicks and put them out of tune. A wrong note is worse than a soft kick, so we took the repair out. The table is from just before that, and without the repair our total is slightly better. [All the numbers](../../engine/notes/03-key-lock-measures.md#the-second-exam) are in the note, also where the other two are better.
+
+**Fast sound cards needed their own repair.** With 96,000 numbers per second or more, our machine looked back too short a time to see one whole wave of a low bass. So it bent that bass. Now it looks back equally far on every card. Only the very lowest notes, from 32 to 36 Hz, are still a little off.
+
+### Step 4: the hand on the wheel
+
+How can a finger that reports its place only every 10 ms make a smooth sound? The deck doesn't run after the last report. It follows an average of the last few milliseconds, a short time later.
+
+**The wheel sends places, and never a speed.** Each report says how far the hand has gone since it touched the wheel, and when. That is a total. If one report is lost, the next one puts everything right, so no error can add up.
+
+**Straight lines have corners.** Between two reports, nobody knows where the hand was. The simplest guess is a straight line. But at each report the line turns, so the speed jumps, and the volume of the deck jumps with it. You hear each jump as a small click, about a hundred times per second.
+
+**An average has no corners.** So the sound follows the average of a short piece of those lines, 14 ms on a trackpad. The middle of that time counts most, and that matters. When every moment counted the same, a scratch still clicked at -46 dB. Now ordinary scratches stay below -80 dB, our limit for a click.
+
+![The reports of a hand, the straight lines between them, and the average that the sound follows](hand.svg)
+
+**The price is a delay.** On a trackpad, the sound comes 24 ms after the hand, on top of the delay of every press. With the 20 ms of our first version, the track stood still between two slow reports. On a wheel that reports every 1 ms, it will be less than 5 ms. The delay is the same for a slow hand and a fast one, so your hand can learn it.
+
+**A hand that stands still is silent.** The volume follows the speed. Below 0.6 of the normal speed the sound gets softer, and at a standstill there is none. So it is also silent for an instant each time your hand turns around.
+
+**A hand can let go while it moves.** If the track stopped at once, that would be one more corner. So the speed of the hand goes to zero over 20 ms. If the deck was playing, its own speed comes back meanwhile. At first we added the two. When you pushed along with the music and let go, the track ran at twice its speed for 25 ms, and you heard a chirp. Now the deck gives back only what the hand doesn't already have, and the rest as the hand's speed goes away. So a hand that moves with the music lets go without any change.
+
+**After a hard push, a record goes on turning.** A real wheel does that by itself, and reports it. A finger that leaves a trackpad reports nothing more. So for the trackpad, a small program turns a disc with a weight and goes on sending reports. The engine doesn't know the difference. You can choose the weight, or switch the disc off. One fault stays: if your finger turns around and leaves within 10 ms, the disc can still go the old way, because the trackpad hasn't reported the turn yet.
+
+The rules for all this are in [the plan](../../engine/SPEC.md#exact-rules-the-hand-on-the-wheel).
+
+### Step 5: loop sizes, jumps, nudge and slip
+
+How can a track jump, loop or stand still, and still be in time afterwards? The engine counts every jump in beats, and with slip on it also calculates where the track would be without you.
+
+| Control | What it does |
+|---|---|
+| Halve, Double | Makes the loop half or twice as long. Its start never moves |
+| Automatic loop | Turns on a loop of 4 beats, or another number, in one press |
+| Beat jump | Jumps by a number of beats, forwards or backwards. A loop that is on moves along |
+| Nudge | Moves the track a little with the edge of the wheel, to line up its kicks with another track |
+| Slip | A switch. While it is on, the track runs on in secret during a loop, a scratch or a pause. At the end, you hear the place where it would have been |
+
+![A loop, a scratch and a pause with slip on: the place that you hear, and the hidden place that goes on](slip.svg)
+
+**The hard part of slip is the hidden place.** It has to follow every move of the tempo and every nudge, or the track comes back late. And one action can begin inside another. If you scratch during a loop, letting go brings you back into the loop. Exit then brings you to the hidden place.
+
+**The hard part of a jump is the press after it.** Every press counts from what you heard. If you press Pause just after a jump, you may still have heard the old place. The engine would then stop there, and so undo the jump. So it remembers each jump and when you heard it.
+
+**What we took from Mixxx and OpenDeck, and what we do differently.** We read both before we wrote our rules:
+
+| | They | We |
+|---|---|---|
+| Halve, when the track is already past the new end | Mixxx goes back by whole loop lengths, with a cut. OpenDeck goes to the start, and loses the beat | Whole lengths too, with a blend of 5 ms |
+| Automatic loop | OpenDeck starts on the beat before your press. Press a little early, and the loop is a whole beat early. Mixxx had to repair that | The nearest beat, as Mixxx does today. The track can play into the loop |
+| Beat jump | OpenDeck once took the place from the screen, and landed about 23 ms off. Now it sends a distance | A distance too |
+| Nudge | In Mixxx, its strength depends on the sound card's blocks. In OpenDeck, a slow push moves the track more | The same turn, the same distance. A quarter turn is 22 ms |
+| Slip, when the tempo moves meanwhile | Mixxx keeps the old speed. A move of 1% during four beats brings the track back 19 ms off | The hidden place follows the tempo |
+
+The milliseconds of the other two are calculated from their code, or come from their own notes. [Our note](../../engine/notes/05-loops-jumps-slip-nudge.md) has the sources. Where the manual of the CDJ-3000 says what happens, we do the same: Pause works with slip, and a new track switches slip off.
+
+**What we measured.** Two decks again got the same random presses, and had to agree: 80,000 scripts with jumps, and 20,000 with slip. The first attack on it found nothing wrong in slip, and five faults in the rest. Two of them were clicks with key lock. All are repaired, except one small click that we accept: it comes when you press Play in the middle of a nudge. The second attack found nothing serious. It did find kicks that were a few milliseconds off around very short loops with key lock, and that is repaired too.
+
+**What stays imperfect.** With key lock on, a nudge may click a little louder than our limit of -80 dB. [The exact limits](../../engine/SPEC.md#how-we-measure) are in the plan. And if you leave a slip loop in the middle of a bar, the track is in time, but it can still sound jerky. Only your ear can judge that. The 22 ms of the nudge are also a first guess for your hand. With key lock on, the laps of a loop of 1/16 or 1/32 of a beat can be up to 15 ms off. After Double or Exit, the next kick is in time again.
+
+**The beats come by themselves now.** Loops and jumps need to know where the beats are. The test window finds the tempo, the beats and the first beat of each bar when you load a track. New beats come onto the deck at once, also while it plays, and the place, the cue point and the loop stay. [The note](../../engine/notes/06-beat-finder.md) says how well it works and where it fails. How it works is the subject of chapter 3.
+
+**Try it on a Mac.** The newest version on [the releases page](https://github.com/eliott2525/dj-decks/releases) has all five steps, with one command to download and start it. The window shows the keys.
 
 ## This chapter is finished when
 

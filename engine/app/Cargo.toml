@@ -29,7 +29,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["default_fo
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 mach2 = "0.6"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSWindow", "objc2-core-foundation"] }
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware"] }
 winit = { version = "0.30.13", default-features = false }
 

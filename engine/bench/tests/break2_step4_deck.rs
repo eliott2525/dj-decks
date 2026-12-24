@@ -292,6 +292,8 @@ struct Model {
     heard_from: u64,
     base: f64,
     lap: u64,
+    /// The fraction of rule 77.
+    left: f64,
     looping: Option<(f64, f64)>,
     mark: Option<(f64, f64)>,
     /// Rule 22: presses for the track before.
@@ -339,6 +341,7 @@ impl Model {
             heard_from: 0,
             base: 0.0,
             lap: 0,
+            left: 0.0,
             looping: None,
             mark: None,
             ignore: 0,
@@ -392,7 +395,20 @@ impl Model {
         self.at = n;
     }
 
-    /// `O(k)` of rule 30.
+    /// How far lap `lap` of the track that plays is behind lap 0: `O(k)` of rule 77.
+    fn gone(&self, lap: u64) -> f64 {
+        self.looping.map_or(0.0, |(_, length)| (lap as f64 * length + self.left + 0.5).floor())
+    }
+
+    /// The laps count from 0 again, from lap `lap`, and what is left of it is carried on (rule 77).
+    fn count_from(&mut self, lap: u64) {
+        let gone = self.gone(lap);
+        self.left += lap as f64 * self.looping.map_or(0.0, |(_, length)| length) - gone;
+        self.base += gone;
+        self.lap = 0;
+    }
+
+    /// The same without a rest, as for a deck that is paused (rule 33).
     fn behind(&self, lap: u64) -> f64 {
         self.looping.map_or(0.0, |(_, length)| (lap as f64 * length + 0.5).floor())
     }
@@ -405,7 +421,7 @@ impl Model {
         if !self.under && n < self.sounds {
             return self.from;
         }
-        let place = self.straight(n) - self.base - self.behind(self.lap);
+        let place = self.straight(n) - self.base - self.gone(self.lap);
         match self.jump {
             Some((end, start, ahead)) if n < end && place < start => place + ahead,
             _ => place,
@@ -478,7 +494,7 @@ impl Model {
             self.turn(n, to);
         }
         if let Some((start, _)) = self.looping {
-            while self.straight(n) - self.base >= start + self.behind(self.lap + 1) - 1e-9 {
+            while self.straight(n) - self.base >= start + self.gone(self.lap + 1) - 1e-9 {
                 self.lap += 1;
             }
         } else if self.place(n) >= self.len {
@@ -534,6 +550,7 @@ impl Model {
         (self.a, self.b) = (1.0 + self.tempo, 1.0 + self.tempo);
         (self.base, self.lap, self.wait, self.ended, self.held) = (0.0, 0, None, None, false);
         self.session += 1;
+        self.left = 0.0;
     }
 
     fn go_to_cue(&mut self) {
@@ -785,12 +802,11 @@ impl Model {
                     for x in n.saturating_sub(len as u64 - 1).max(self.sounds)..n {
                         let (place, session, lap) = self.ring[x as usize % len];
                         if session == self.session && lap > to {
-                            let back = self.behind(lap) - self.behind(to);
+                            let back = self.gone(lap) - self.gone(to);
                             self.ring[x as usize % len] = (place + back, 0, 0);
                         }
                     }
-                    self.base += self.behind(to);
-                    self.lap = 0;
+                    self.count_from(to);
                 }
                 self.looping = None;
             }
@@ -851,8 +867,8 @@ impl Model {
             if let Some((start, length)) = self.looping
                 && n >= self.sounds
             {
-                let ahead = self.behind(self.lap + 1) - self.behind(self.lap);
-                let left = start + self.behind(self.lap + 1) - (self.line(n) - self.base);
+                let ahead = self.gone(self.lap + 1) - self.gone(self.lap);
+                let left = start + self.gone(self.lap + 1) - (self.line(n) - self.base);
                 let end = n + (left / self.ratio / self.b - 1e-9).ceil() as u64;
                 let blend = self.ramp.min((length / self.ratio / 2.0).floor()) as u64;
                 if end - n < blend {
@@ -860,18 +876,17 @@ impl Model {
                     self.lap += 1;
                 }
             }
-            self.base += self.behind(self.lap);
+            self.count_from(self.lap);
         } else {
             (self.pos, self.at, self.a, self.b) = (self.rest, n, 0.0, 0.0);
-            (self.base, self.heard_from) = (0.0, 0);
+            (self.base, self.lap, self.left, self.heard_from) = (0.0, 0, 0.0, 0);
         }
-        self.lap = 0;
         self.under = true;
     }
 
     /// The output frame of the next jump, or of `place` when no loop is on.
     fn when(&self, n: u64, place: f64) -> u64 {
-        let place = self.looping.map_or(place, |(start, _)| start + self.behind(self.lap + 1));
+        let place = self.looping.map_or(place, |(start, _)| start + self.gone(self.lap + 1));
         n + ((place - (self.straight(n) - self.base)) / self.ratio / self.b.max(0.5)).clamp(0.0, 1e9) as u64
     }
 }
@@ -1219,7 +1234,7 @@ fn rooms() -> [Room; 6] {
     ]
 }
 
-/// Rules 55 to 60, 63 and 65 to 69, with 27 to 34 and 41. The model above knows nothing of the engine. The deck must say
+/// Rules 55 to 60, 63 and 65 to 69, with 27 to 34, 41 and 77. The model above knows nothing of the engine. The deck must say
 /// the place, the cue point and the loop that it calculates, and the sound must come from that place.
 #[test]
 fn the_place_follows_the_rules_with_a_hand_and_loops() {

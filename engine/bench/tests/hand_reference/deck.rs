@@ -997,6 +997,12 @@ impl HandDeck {
             Press::KeyLock(on) => self.lock(on),
             Press::Tempo(to) => self.move_tempo(to),
             Press::LoopOut => panic!("the reference deck of the hand has no loops"),
+            Press::LoopBeats(_)
+            | Press::LoopHalve
+            | Press::LoopDouble
+            | Press::Jump(_)
+            | Press::Bend(_)
+            | Press::Slip(_) => todo!("step 5"),
         }
     }
 
@@ -1884,6 +1890,9 @@ impl Deck for HandDeck {
             key_lock: self.key_lock,
             mark: self.mark,
             looping: None,
+            loop_beats: None,
+            slip: false,
+            ghost: None,
             missing: self.missing,
         }
     }

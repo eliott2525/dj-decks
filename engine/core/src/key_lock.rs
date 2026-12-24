@@ -1,4 +1,5 @@
-use crate::loops::{BLEND_CHUNK, blend_frames, lap_at_place};
+use crate::laps::Laps;
+use crate::loops::{BLEND_CHUNK, blend_frames};
 use crate::place::{ExactPos, Line};
 use crate::sinc::{SincScratch, SincTable};
 use crate::{Frame, Loop, MakeStretch, SILENCE, Stretch, TEMPO_MAX, Track, blend_at};
@@ -18,14 +19,19 @@ pub(crate) struct GrainSession {
     pub buf_start_frame: u64,
     /// Loop joined in the material stream of this session.
     pub looping: Option<Loop>,
-    /// Straight-line `base_behind` offset of this session's material stream.
-    pub base_behind: u64,
+    /// How the laps of that loop count, seen from lap 0. Without a loop, the material goes straight on from there.
+    pub laps: Laps,
     /// The longest blend at a jump of that loop, in milliseconds (rule 31).
     pub blend_ms: f64,
     /// The last lap that was in the grains when the setting changed, and the length that it and the ones before it keep.
     pub begun: (u64, f64),
     /// The deck doesn't make the jump to this lap any more, but the grains have it. So the machine leaves there.
     pub cancelled: Option<u64>,
+}
+
+/// Without a loop there is no rest to look at: the material goes straight on.
+fn laps_of(looping: Option<Loop>, laps: Laps) -> Laps {
+    if looping.is_some() { laps } else { Laps::straight(laps.base) }
 }
 
 impl GrainSession {
@@ -43,6 +49,7 @@ pub(crate) struct StretchSlot {
     pub reach: usize,
     pub behind: usize,
     pub lead: usize,
+    run_up: u64,
     /// Contiguous material window `[win_start, win_start + 2 * reach)` passed to `Stretch::grain`.
     mat_buf: Box<[Frame]>,
     win_start: i64,
@@ -73,12 +80,14 @@ impl StretchSlot {
         let reach = machine.reach();
         let behind = machine.behind();
         let lead = machine.lead();
+        let run_up = machine.run_up().min(lead) as u64;
         StretchSlot {
             machine,
             hop,
             reach,
             behind,
             lead,
+            run_up,
             mat_buf: vec![SILENCE; reach.saturating_mul(2)].into_boxed_slice(),
             win_start: 0,
             valid_end: 0,
@@ -89,14 +98,7 @@ impl StretchSlot {
     }
 
     /// Starts a fresh preparation session at `prep_at`, finishing at `prep_at + ready_frames`.
-    pub fn start_session(
-        &mut self,
-        prep_at: u64,
-        ready_frames: u64,
-        looping: Option<Loop>,
-        base_behind: u64,
-        blend_ms: f64,
-    ) {
+    pub fn start_session(&mut self, prep_at: u64, ready_frames: u64, looping: Option<Loop>, laps: Laps, blend_ms: f64) {
         self.busy = true;
         self.win_start = 0;
         self.valid_end = 0;
@@ -108,7 +110,7 @@ impl StretchSlot {
             last_center: 0,
             buf_start_frame: ready_at,
             looping,
-            base_behind,
+            laps: laps_of(looping, laps),
             blend_ms,
             begun: (0, blend_ms),
             cancelled: None,
@@ -117,15 +119,20 @@ impl StretchSlot {
 
     /// This machine gets ready, and a jump changed that its grains already contain. So it begins again. The grains come as
     /// close together as while it plays, if that is what it takes to be ready when it would have been.
-    pub fn restart(&mut self, now: u64, ready_frames: u64, looping: Option<Loop>, base_behind: u64, blend_ms: f64) {
+    pub fn restart(&mut self, now: u64, ready_frames: u64, looping: Option<Loop>, laps: Laps, blend_ms: f64) {
         let shortest = (self.lead as u64).saturating_mul(self.hop as u64).min(ready_frames);
         let ready_at = self.session.ready_at.max(now.saturating_add(shortest));
-        self.start_session(now, ready_at.saturating_sub(now), looping, base_behind, blend_ms);
+        self.start_session(now, ready_at.saturating_sub(now), looping, laps, blend_ms);
     }
 
-    /// Whether the material of this machine has the laps of `looping` in it and no other jump, counted from `base_behind`.
-    pub fn plays(&self, looping: Option<Loop>, base_behind: u64) -> bool {
-        self.session.looping == looping && self.session.base_behind == base_behind && self.session.cancelled.is_none()
+    /// Whether the material of this machine has the laps of `looping` in it and no other jump, counted as `laps`.
+    pub fn plays(&self, looping: Option<Loop>, laps: Laps) -> bool {
+        self.goes_round(looping, laps) && self.session.cancelled.is_none()
+    }
+
+    /// The same, also when the deck has cancelled a jump that is in the material.
+    pub fn goes_round(&self, looping: Option<Loop>, laps: Laps) -> bool {
+        self.session.looping == looping && self.session.laps == laps_of(looping, laps)
     }
 
     /// Whether a grain has already read material frame `mat` or a later one.
@@ -134,14 +141,15 @@ impl StretchSlot {
     }
 
     /// Changes the loop of the material that no grain has read yet, from `from_mat` on.
-    pub fn set_loop(&mut self, looping: Option<Loop>, base_behind: u64, blend_ms: f64, from_mat: i64) {
-        self.session = GrainSession { looping, base_behind, blend_ms, begun: (0, blend_ms), ..self.session };
+    pub fn set_loop(&mut self, looping: Option<Loop>, laps: Laps, blend_ms: f64, from_mat: i64) {
+        self.session =
+            GrainSession { looping, laps: laps_of(looping, laps), blend_ms, begun: (0, blend_ms), ..self.session };
         self.invalidate_from(from_mat);
     }
 
     /// Changes the length of the blends that no grain has read yet (rule 52).
     pub fn set_blend(&mut self, ms: f64, file_rate: u32, card_rate: u32) {
-        let (Some(lp), base) = (self.session.looping, self.session.base_behind) else {
+        let (Some(lp), laps) = (self.session.looping, self.session.laps) else {
             return;
         };
         let longest = blend_frames(self.session.blend_ms.max(ms), lp, file_rate, card_rate) as i64;
@@ -149,10 +157,10 @@ impl StretchSlot {
             0
         } else {
             let end = self.session.last_center.saturating_add(self.reach as i64).saturating_add(longest);
-            lap_at_place(lp, straight_at_mat(end, base, file_rate, card_rate))
+            laps.last_begun(&lp, straight_at_mat(end, laps.base, file_rate, card_rate))
         };
-        let next = lp.start.saturating_add(lp.behind(read.saturating_add(1))) as f64;
-        let from_mat = first_mat_for_straight(next, base, file_rate, card_rate).saturating_sub(longest);
+        let next = laps.start_of(&lp, read.saturating_add(1));
+        let from_mat = first_mat_for_straight(next, laps.base, file_rate, card_rate).saturating_sub(longest);
         self.session.begun = (read, self.session.blend_ms_of(read));
         self.session.blend_ms = ms;
         self.invalidate_from(from_mat);
@@ -223,21 +231,22 @@ impl StretchSlot {
         }
         let file_rate = track.rate();
         // First complete frame after `begin` is `n_0 - behind + lead * hop = ready_at`, so grain `g`'s middle
-        // belongs at `ready_at + behind + (g - lead) * hop`, which can be before the start itself.
+        // belongs at `ready_at + behind + (g - lead) * hop`, which can be before the start itself. The grains of the run-up
+        // lie two hops apart before the first one that comes after them.
+        let first = self.session.grains_done.max(self.run_up);
+        let before = (first - self.session.grains_done).saturating_mul(2 * self.hop as u64) as i64;
         let n_g_128 = i128::from(self.session.ready_at)
             + i128::from(self.behind as u64)
-            + (i128::from(self.session.grains_done) - i128::from(self.lead as u64)) * i128::from(self.hop as u64);
+            + (i128::from(first) - i128::from(self.lead as u64)) * i128::from(self.hop as u64);
         let n_g = n_g_128.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
 
         let raw_track = line.pos_exact_at_signed(n_g, file_rate, card_rate);
         let u_g = if file_rate == card_rate {
             raw_track.to_f64()
         } else {
-            let inv_ratio =
-                ExactPos::from_f64(f64::from(card_rate.max(1))).div(ExactPos::from_f64(f64::from(file_rate.max(1))));
-            raw_track.mul(inv_ratio).to_f64()
+            raw_track.mul(ExactPos::ratio(card_rate.max(1), file_rate)).to_f64()
         };
-        let target_m = if u_g.is_finite() { u_g.round().clamp(-1e15, 1e15) as i64 } else { 0 };
+        let target_m = if u_g.is_finite() { u_g.round().clamp(-1e15, 1e15) as i64 - before } else { 0 };
 
         // Enforce the Stretch contract: `moved` is in `0..=2*hop` and always equals `m_center - last_center`.
         let (m_center, moved) = if self.session.grains_done == 0 {
@@ -407,7 +416,7 @@ impl StretchPool {
 }
 
 /// Straight track position (relative to `base_behind`) of material frame `m` at normal pitch and `card_rate`.
-pub(crate) fn straight_at_mat(m: i64, base_behind: u64, file_rate: u32, card_rate: u32) -> f64 {
+pub(crate) fn straight_at_mat(m: i64, base_behind: i64, file_rate: u32, card_rate: u32) -> f64 {
     if file_rate == card_rate {
         (i128::from(m) - i128::from(base_behind)) as f64
     } else {
@@ -420,7 +429,7 @@ pub(crate) fn straight_at_mat(m: i64, base_behind: u64, file_rate: u32, card_rat
 }
 
 /// Smallest material frame `m` whose straight track position is at or after `target_straight`.
-pub(crate) fn first_mat_for_straight(target_straight: f64, base_behind: u64, file_rate: u32, card_rate: u32) -> i64 {
+pub(crate) fn first_mat_for_straight(target_straight: f64, base_behind: i64, file_rate: u32, card_rate: u32) -> i64 {
     let raw_target = target_straight + base_behind as f64;
     if file_rate == card_rate {
         return raw_target.ceil().clamp(-1e15, 1e15) as i64;
@@ -455,7 +464,8 @@ fn fill_material(
     if dst.is_empty() {
         return;
     }
-    let base_behind = session.base_behind;
+    let laps = session.laps;
+    let base_behind = laps.base;
     let Some(lp) = session.looping else {
         sinc.read_material(track, base_behind, m_start, card_rate, dst, read_scratch);
         return;
@@ -472,9 +482,9 @@ fn fill_material(
             break;
         }
         let s_cur = straight_at_mat(cur, base_behind, file_rate, card_rate);
-        let k = lap_at_place(lp, s_cur);
+        let k = laps.last_begun(&lp, s_cur);
         let next_lap = k.saturating_add(1);
-        let target_next = lp.start.saturating_add(lp.behind(next_lap)) as f64;
+        let target_next = laps.start_of(&lp, next_lap);
         let j_next = first_mat_for_straight(target_next, base_behind, file_rate, card_rate);
         let b_mat = blend_frames(session.blend_ms_of(next_lap), lp, file_rate, card_rate) as i64;
         let blend_start = j_next.saturating_sub(b_mat);
@@ -482,7 +492,7 @@ fn fill_material(
         if cur < blend_start {
             let seg_end = end.min(blend_start).max(cur.saturating_add(1));
             let seg_len = usize::try_from(seg_end - cur).unwrap_or(1).min(total - done);
-            let behind_k = base_behind.saturating_add(lp.behind(k));
+            let behind_k = laps.behind_at(lp.length, k);
             if let Some(out_slice) = dst.get_mut(done..done + seg_len) {
                 sinc.read_material(track, behind_k, cur, card_rate, out_slice, read_scratch);
             }
@@ -491,8 +501,8 @@ fn fill_material(
         } else {
             let seg_end = end.min(j_next).max(cur.saturating_add(1));
             let seg_len = usize::try_from(seg_end - cur).unwrap_or(1).min(total - done);
-            let old_behind = base_behind.saturating_add(lp.behind(k));
-            let new_behind = base_behind.saturating_add(lp.behind(next_lap));
+            let old_behind = laps.behind_at(lp.length, k);
+            let new_behind = laps.behind_at(lp.length, next_lap);
             if b_mat <= 0 {
                 if let Some(out_slice) = dst.get_mut(done..done + seg_len) {
                     sinc.read_material(track, new_behind, cur, card_rate, out_slice, read_scratch);

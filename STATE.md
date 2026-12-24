@@ -4,7 +4,7 @@
 
 ## Next step
 
-Finish steps 3 (tempo and key lock) and 4 (scratching) of [the engine plan](engine/SPEC.md), with what the owner asked for after trying the Mac window: the tempo and the beats found by themselves, and a disc that goes on turning after a push. Steps 1 and 2 are in `main`. The next ones wait for the owner's try of the new Mac version.
+The owner tries steps 3 (tempo and key lock) and 4 (scratching) of [the engine plan](engine/SPEC.md) in the new Mac version, with the tempo and the beats found by themselves and a disc that goes on turning after a push. Steps 1 and 2 are in `main`. Step 5 (loop sizes, automatic loop, beat jump, nudge and slip) is in the newest Mac version too.
 
 ## Waiting for the owner
 
@@ -14,6 +14,7 @@ Finish steps 3 (tempo and key lock) and 4 (scratching) of [the engine plan](engi
 
 ## Last things done
 
+- Built step 5: halve and double a loop, an automatic loop, beat jump, a nudge with the edge of the wheel, and slip. The first attack found nothing wrong in slip, and five faults in the rest, two of them clicks with key lock. They are repaired, except for a small click when Play is pressed in the middle of a nudge, which we accept. The second attack found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-5-loop-sizes-jumps-nudge-and-slip). 80,000 random scripts of jumps and 20,000 of slip follow the rules. Not tried by the owner yet.
 - The owner tried the Mac window, in an early version with steps 1 to 4: "really good". Steps 1 and 2 are merged.
 - The test window finds the tempo, the beats and the first beat of the bar by itself. The lines come first, and the strong ones when the AI model is done. The rest works without the model. Someone who didn't build it attacked it, and most of the faults are repaired. [How well it works, and where it fails](engine/notes/06-beat-finder.md). Beats that are found or corrected come onto the deck at once, also while it plays, and the place, the cue point and the loop stay ([rule 23a](engine/SPEC.md)). Not tried on the Mac yet.
 - Updated the [Mac checks](engine/SPEC.md#how-we-measure). Compare the first run with the next one to see how much time reusing compiled libraries saves.
@@ -21,7 +22,6 @@ Finish steps 3 (tempo and key lock) and 4 (scratching) of [the engine plan](engi
 - Built the disc that goes on turning after a hard push on a trackpad ([rule 70a](engine/SPEC.md)). Someone who didn't build it attacked it: nothing serious, and two annoying faults are repaired. A finger that turns round and leaves within 10 ms can still push the wrong way, because the trackpad hasn't said so yet. Not tried on the Mac yet.
 - Took a repair out of our key lock that put held basses and chords out of tune. [What it changed](engine/notes/03-key-lock-measures.md#with-held-pads-and-without-the-kick-repair).
 - Finished the tests of tempo and key lock (step 3): 20,000 random button scripts in each of four tests found no fault in the deck. [What key lock still does badly](engine/notes/03-key-lock-measures.md).
-- Joined the final loops of step 2 (after three rounds of attacks) with tempo and key lock (step 3), and repaired the faults that a second breaker found in the deck around the grain machine.
 - The owner chose the blend of a loop by ear, in two blind tests: [10 ms](engine/notes/02-loop-blend.md#what-the-owner-heard).
 - Built step 2: loops, with a blend that ends on the beat. Three rounds of attacks by two models from different companies: the last one found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
 - Built step 1: the engine reads a track, plays, pauses and cues it, in a plain window for the Mac. Three rounds of attacks by two models from different companies. [What we built and measured](chapters/02-the-sound-engine/README.md#step-1-play-pause-and-cue).
@@ -36,4 +36,4 @@ Finish steps 3 (tempo and key lock) and 4 (scratching) of [the engine plan](engi
 
 ## What exists
 
-The sound engine with Play, Pause, Cue, loops, tempo, key lock and scratching, its test bench, and a test window for the Mac, all in `engine/`. No wheel yet, and no parts bought. Buying starts in chapter 5.
+The sound engine with Play, Pause, Cue, loops, tempo, key lock, scratching, beat jump, nudge and slip, its test bench, and a test window for the Mac, all in `engine/`. No wheel yet, and no parts bought. Buying starts in chapter 5.

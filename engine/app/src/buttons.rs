@@ -1,6 +1,6 @@
 //! Turns keys into presses.
 
-use deck_core::{Press, TEMPO_MAX};
+use deck_core::{BEATS_MAX, BEATS_MIN, Press, TEMPO_MAX};
 use deck_live::{Nanos, Report, Weight};
 
 /// Maximum tempo magnitude in whole tenths of a percent (`160` = 16.0%).
@@ -11,6 +11,10 @@ pub const TEMPO_STEP_SMALL: i32 = 1;
 
 /// Large tempo step in tenths of a percent (1.0%, with Shift).
 pub const TEMPO_STEP_BIG: i32 = 10;
+
+/// How much a nudge key changes the speed: 2%, and 4% with Shift.
+pub const BEND_SMALL: f64 = 0.02;
+pub const BEND_BIG: f64 = 0.04;
 
 /// Turns whole tenths of a percent into the engine's tempo fraction, so 0 is always exact `0.0`.
 pub fn tenths_to_tempo(tenths: i32) -> f64 {
@@ -45,6 +49,26 @@ pub enum Key {
     TempoDownBig,
     /// Switch wheel drag feel (Waveform 1:1 vs fixed CDJ turn).
     W,
+    /// Automatic loop, with the size on the screen.
+    L,
+    /// Half the loop, or half the size on the screen.
+    H,
+    /// Twice the loop, or twice the size on the screen.
+    D,
+    /// Beat jump backwards (Left).
+    JumpBack,
+    /// Beat jump forwards (Right).
+    JumpForward,
+    /// Half the number of beats of a jump (Shift + Left).
+    JumpHalve,
+    /// Twice the number of beats of a jump (Shift + Right).
+    JumpDouble,
+    /// Nudge: slower while held.
+    N,
+    /// Nudge: faster while held.
+    M,
+    /// Slip, on and off.
+    S,
     /// The next length of the blend at the jump of a loop.
     B,
     /// The next weight of the disc that goes on turning after a push.
@@ -54,7 +78,56 @@ pub enum Key {
 impl Key {
     /// Whether holding this key repeats its press.
     pub fn repeats(self) -> bool {
-        matches!(self, Key::TempoUp | Key::TempoDown | Key::TempoUpBig | Key::TempoDownBig)
+        matches!(
+            self,
+            Key::TempoUp
+                | Key::TempoDown
+                | Key::TempoUpBig
+                | Key::TempoDownBig
+                | Key::JumpBack
+                | Key::JumpForward
+                | Key::JumpHalve
+                | Key::JumpDouble
+        )
+    }
+}
+
+/// A number of beats that the owner can halve and double: the size of an automatic loop, or of a beat jump.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Size(f64);
+
+impl Default for Size {
+    fn default() -> Size {
+        Size(4.0)
+    }
+}
+
+impl Size {
+    /// The size of a loop that was on. One that was doubled past the longest automatic loop is halved until L can make it
+    /// again.
+    fn of_loop(mut beats: f64) -> Size {
+        while beats > BEATS_MAX && beats.is_finite() {
+            beats /= 2.0;
+        }
+        Size(if (BEATS_MIN..=BEATS_MAX).contains(&beats) { beats } else { Size::default().0 })
+    }
+
+    pub fn beats(self) -> f64 {
+        self.0
+    }
+
+    /// Stays as it is when the half would be too small.
+    pub fn halve(&mut self) {
+        if self.0 / 2.0 >= BEATS_MIN {
+            self.0 /= 2.0;
+        }
+    }
+
+    /// Stays as it is when the double would be too big.
+    pub fn double(&mut self) {
+        if self.0 * 2.0 <= BEATS_MAX {
+            self.0 *= 2.0;
+        }
     }
 }
 
@@ -142,19 +215,27 @@ struct LockedLoopDecision {
     track: u64,
 }
 
-/// Which keys are down, quantize, key lock, wheel drag mode, and tempo in whole tenths of a percent.
+/// What is known about an Exit that is on its way, while the report still shows the loop.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    #[default]
+    No,
+    Yes,
+    /// H or D has already changed the size of the next loop.
+    WithNewSize,
+}
+
+/// Which keys are down, and everything that a button changes and that the window keeps: quantize, key lock, wheel drag
+/// mode, the length of a loop's blend, tempo in whole tenths of a percent, the two sizes and the nudge keys.
 #[derive(Debug, Default)]
 pub struct Buttons {
-    space_down: bool,
-    c_down: bool,
-    q_down: bool,
-    i_down: bool,
-    o_down: bool,
-    k_down: bool,
-    r_down: bool,
-    w_down: bool,
-    b_down: bool,
-    v_down: bool,
+    /// The keys that are down, without those that repeat.
+    down: Vec<Key>,
+    /// The nudge button that the mouse holds: [`Key::N`] or [`Key::M`].
+    mouse_nudge: Option<Key>,
+    shift: bool,
+    /// The last [`Press::Bend`] that was sent.
+    bend: f64,
     disc_weight: Weight,
     /// The place in [`LOOP_BLENDS`].
     blend: usize,
@@ -162,7 +243,10 @@ pub struct Buttons {
     key_lock_off: bool,
     wheel_mode: WheelMode,
     tempo_tenths: i32,
+    loop_size: Size,
+    jump_size: Size,
     locked_o: Option<LockedLoopDecision>,
+    leaving: Leaving,
 }
 
 impl Buttons {
@@ -172,99 +256,113 @@ impl Buttons {
     }
 
     /// A key went down. `None` when it was down already: a computer repeats a key that is held.
-    /// For [`Key::O`], use [`Buttons::down_for`] so the decision between Loop out and Exit comes from [`Report`].
+    /// For the keys that depend on the deck ([`Key::O`], [`Key::L`], [`Key::H`], [`Key::D`], [`Key::S`]), use
+    /// [`Buttons::down_for`].
     pub fn down(&mut self, key: Key) -> Option<Press> {
         self.down_for(key, &Report::default())
     }
 
-    /// A key went down, with the newest [`Report`] so [`Key::O`] sends Loop out or Exit.
+    /// A key went down, with the newest [`Report`] to know if a loop or slip is on.
     pub fn down_for(&mut self, key: Key, report: &Report) -> Option<Press> {
+        if !key.repeats() {
+            if self.down.contains(&key) {
+                return None;
+            }
+            self.down.push(key);
+        }
+        self.act(key, report)
+    }
+
+    /// What a key does on the way down. A button on the screen does the same.
+    pub fn act(&mut self, key: Key, report: &Report) -> Option<Press> {
+        self.follow(report);
         match key {
-            Key::Space => {
-                if self.space_down {
-                    return None;
-                }
-                self.space_down = true;
-                Some(Press::Play)
-            }
-            Key::C => {
-                if self.c_down {
-                    return None;
-                }
-                self.c_down = true;
-                Some(Press::CueDown)
-            }
-            Key::Q => {
-                if self.q_down {
-                    return None;
-                }
-                self.q_down = true;
-                self.quantize = !self.quantize;
-                Some(Press::Quantize(self.quantize))
-            }
-            Key::I => {
-                if self.i_down {
-                    return None;
-                }
-                self.i_down = true;
-                Some(Press::LoopIn)
-            }
-            Key::O => {
-                if self.o_down {
-                    return None;
-                }
-                self.o_down = true;
-                Some(self.loop_out_or_exit_for(report))
-            }
-            Key::K => {
-                if self.k_down {
-                    return None;
-                }
-                self.k_down = true;
-                Some(self.toggle_key_lock())
-            }
-            Key::R => {
-                if self.r_down {
-                    return None;
-                }
-                self.r_down = true;
-                Some(self.reset_tempo())
-            }
+            Key::Space => Some(Press::Play),
+            Key::C => Some(Press::CueDown),
+            Key::Q => Some(self.toggle_quantize()),
+            Key::I => Some(Press::LoopIn),
+            Key::O => Some(self.loop_out_or_exit_for(report)),
+            Key::K => Some(self.toggle_key_lock()),
+            Key::R => Some(self.reset_tempo()),
             Key::TempoUp => Some(self.step_tempo(TEMPO_STEP_SMALL)),
             Key::TempoDown => Some(self.step_tempo(-TEMPO_STEP_SMALL)),
             Key::TempoUpBig => Some(self.step_tempo(TEMPO_STEP_BIG)),
             Key::TempoDownBig => Some(self.step_tempo(-TEMPO_STEP_BIG)),
             Key::W => {
-                if self.w_down {
-                    return None;
-                }
-                self.w_down = true;
-                self.wheel_mode = self.wheel_mode.toggle();
+                self.toggle_wheel_mode();
                 None
             }
+            Key::L => {
+                let size = match std::mem::take(&mut self.leaving) {
+                    Leaving::WithNewSize => None,
+                    _ => report.status.loop_beats,
+                };
+                Some(Press::LoopBeats(size.unwrap_or(self.loop_size.beats())))
+            }
+            // The press goes out without a loop too, and does nothing then. But an L or O that still waits for its moment
+            // has turned the loop on by the time this one counts.
+            Key::H => {
+                if self.sizes_next_loop(report) {
+                    self.loop_size.halve();
+                }
+                Some(Press::LoopHalve)
+            }
+            Key::D => {
+                if self.sizes_next_loop(report) {
+                    self.loop_size.double();
+                }
+                Some(Press::LoopDouble)
+            }
+            Key::JumpBack => Some(Press::Jump(-self.jump_size.beats())),
+            Key::JumpForward => Some(Press::Jump(self.jump_size.beats())),
+            Key::JumpHalve => {
+                self.jump_size.halve();
+                None
+            }
+            Key::JumpDouble => {
+                self.jump_size.double();
+                None
+            }
+            Key::N | Key::M => self.bend_change(),
             // Not a press for the deck: the window reads [`Buttons::loop_blend`].
             Key::B => {
-                if !self.b_down {
-                    self.b_down = true;
-                    self.blend = (self.blend + 1) % LOOP_BLENDS.len();
-                }
+                self.blend = (self.blend + 1) % LOOP_BLENDS.len();
                 None
             }
+            // From the deck, because a new track switches slip off. Pressed twice while the first press still waits, it
+            // sends the same press twice, like O.
+            Key::S => Some(Press::Slip(!report.status.slip)),
             // Not a press for the deck either: each push carries the weight.
             Key::V => {
-                if !self.v_down {
-                    self.v_down = true;
-                    self.change_disc_weight();
-                }
+                self.change_disc_weight();
                 None
             }
         }
+    }
+
+    /// Whether H and D change the size on the screen: without a loop, and also right after O, when the report still shows
+    /// a loop that is over by the time their press counts.
+    fn sizes_next_loop(&mut self, report: &Report) -> bool {
+        if self.leaving != Leaving::No {
+            self.leaving = Leaving::WithNewSize;
+        }
+        report.status.looping.is_none() || self.leaving != Leaving::No
     }
 
     /// Decides between Loop out and Exit for key `O` or the on-screen button, keeping the first decision until that
     /// press is heard at the speaker (`report.now + report.delay`) so two taps during the wait cannot toggle a loop on
     /// and off again.
     pub fn loop_out_or_exit_for(&mut self, report: &Report) -> Press {
+        let press = self.locked_loop_out_or_exit(report);
+        self.leaving = match press {
+            Press::LoopExit if self.leaving == Leaving::No => Leaving::Yes,
+            Press::LoopExit => self.leaving,
+            _ => Leaving::No,
+        };
+        press
+    }
+
+    fn locked_loop_out_or_exit(&mut self, report: &Report) -> Press {
         if let Some(lock) = self.locked_o
             && lock.track == report.status.track
             && report.now >= lock.since
@@ -287,75 +385,82 @@ impl Buttons {
         if exit { Press::LoopExit } else { Press::LoopOut }
     }
 
-    /// A key came up. Only Cue does something then. `None` when it wasn't down.
+    /// A key came up. Only Cue and the nudge keys do something then. `None` when it wasn't down.
     pub fn up(&mut self, key: Key) -> Option<Press> {
+        let place = self.down.iter().position(|down| *down == key)?;
+        self.down.swap_remove(place);
         match key {
-            Key::Space => {
-                self.space_down = false;
-                None
-            }
-            Key::C => {
-                if self.c_down {
-                    self.c_down = false;
-                    Some(Press::CueUp)
-                } else {
-                    None
-                }
-            }
-            Key::Q => {
-                self.q_down = false;
-                None
-            }
-            Key::I => {
-                self.i_down = false;
-                None
-            }
-            Key::O => {
-                self.o_down = false;
-                None
-            }
-            Key::K => {
-                self.k_down = false;
-                None
-            }
-            Key::R => {
-                self.r_down = false;
-                None
-            }
-            Key::W => {
-                self.w_down = false;
-                None
-            }
-            Key::TempoUp | Key::TempoDown | Key::TempoUpBig | Key::TempoDownBig => None,
-            Key::B => {
-                self.b_down = false;
-                None
-            }
-            Key::V => {
-                self.v_down = false;
-                None
-            }
+            Key::C => Some(Press::CueUp),
+            Key::N | Key::M => self.bend_change(),
+            _ => None,
         }
     }
 
     /// The window lost the keyboard, so we won't hear about keys that come up from now on. All keys count as up: a held
-    /// Cue is released.
+    /// Cue is released. The nudge keys need a press of their own: [`Buttons::bend_change`] or [`Buttons::stop_bend`].
     pub fn focus_lost(&mut self) -> Option<Press> {
-        self.space_down = false;
-        self.q_down = false;
-        self.i_down = false;
-        self.o_down = false;
-        self.k_down = false;
-        self.r_down = false;
-        self.w_down = false;
-        self.b_down = false;
-        self.v_down = false;
-        if self.c_down {
-            self.c_down = false;
-            Some(Press::CueUp)
-        } else {
-            None
+        let cue = self.down.contains(&Key::C);
+        self.down.clear();
+        cue.then_some(Press::CueUp)
+    }
+
+    /// Shift went down or came up. It counts for a nudge key that is held already.
+    pub fn set_shift(&mut self, shift: bool) -> Option<Press> {
+        self.shift = shift;
+        self.bend_change()
+    }
+
+    /// The mouse holds this nudge button, or none.
+    pub fn set_mouse_nudge(&mut self, button: Option<Key>) -> Option<Press> {
+        self.mouse_nudge = button;
+        self.bend_change()
+    }
+
+    /// The nudge that is held now, as a change of speed. Both ways together cancel each other.
+    pub fn bend(&self) -> f64 {
+        let held = |key| self.down.contains(&key) || self.mouse_nudge == Some(key);
+        let step = if self.shift { BEND_BIG } else { BEND_SMALL };
+        match (held(Key::N), held(Key::M)) {
+            (true, false) => -step,
+            (false, true) => step,
+            _ => 0.0,
         }
+    }
+
+    /// The press for the nudge that is held now, if the deck doesn't have it yet.
+    pub fn bend_change(&mut self) -> Option<Press> {
+        let bend = self.bend();
+        (bend != std::mem::replace(&mut self.bend, bend)).then_some(Press::Bend(bend))
+    }
+
+    /// Lets go of both nudges. The press comes always, also when none was held: a deck that keeps a nudge would run away
+    /// from the other one.
+    pub fn stop_bend(&mut self) -> Press {
+        self.down.retain(|key| !matches!(key, Key::N | Key::M));
+        self.mouse_nudge = None;
+        self.bend = 0.0;
+        Press::Bend(0.0)
+    }
+
+    /// Keeps the size of the loop that is on, so that it is still there after the loop.
+    pub fn follow(&mut self, report: &Report) {
+        if report.status.looping.is_none() {
+            self.leaving = Leaving::No;
+        } else if self.leaving != Leaving::WithNewSize
+            && let Some(beats) = report.status.loop_beats
+        {
+            self.loop_size = Size::of_loop(beats);
+        }
+    }
+
+    /// The size of the next automatic loop, in beats.
+    pub fn loop_size(&self) -> f64 {
+        self.loop_size.beats()
+    }
+
+    /// The size of a beat jump, in beats.
+    pub fn jump_size(&self) -> f64 {
+        self.jump_size.beats()
     }
 
     /// How long the blend at the jump of a loop lasts at most, in milliseconds.
@@ -432,6 +537,7 @@ impl Buttons {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deck_core::Loop;
 
     #[test]
     fn key_repeats_are_ignored_until_key_up() {
@@ -520,5 +626,113 @@ mod tests {
         assert!(b.quantize());
         assert!(matches!(b.down(Key::Q), Some(Press::Quantize(false))));
         assert!(!b.quantize());
+    }
+
+    fn report(loop_beats: Option<Option<f64>>, slip: bool) -> Report {
+        let mut report = Report::default();
+        report.status.looping = loop_beats.map(|_| Loop { start: 0, length: 1000.0 });
+        report.status.loop_beats = loop_beats.flatten();
+        report.status.slip = slip;
+        report
+    }
+
+    fn tap(b: &mut Buttons, key: Key, report: &Report) -> Option<Press> {
+        let press = b.down_for(key, report);
+        assert!(b.down_for(key, report).is_none() || key.repeats(), "{key:?} repeats");
+        assert!(b.up(key).is_none());
+        press
+    }
+
+    #[test]
+    fn sizes_go_from_a_thirty_second_to_64_and_stop_there() {
+        let mut b = Buttons::new();
+        let none = Report::default();
+        assert_eq!((b.loop_size(), b.jump_size()), (4.0, 4.0));
+        for _ in 0..20 {
+            tap(&mut b, Key::H, &none);
+        }
+        assert_eq!((b.loop_size(), b.jump_size()), (BEATS_MIN, 4.0));
+        assert!(matches!(tap(&mut b, Key::L, &none), Some(Press::LoopBeats(beats)) if beats == BEATS_MIN));
+        for _ in 0..20 {
+            tap(&mut b, Key::D, &none);
+        }
+        assert_eq!(b.loop_size(), BEATS_MAX);
+        for _ in 0..20 {
+            assert!(b.down(Key::JumpDouble).is_none());
+        }
+        assert!(matches!(b.down(Key::JumpBack), Some(Press::Jump(-64.0))));
+        for _ in 0..20 {
+            assert!(b.down(Key::JumpHalve).is_none());
+        }
+        assert!(matches!(b.down(Key::JumpForward), Some(Press::Jump(beats)) if beats == BEATS_MIN));
+        assert_eq!(b.loop_size(), BEATS_MAX);
+    }
+
+    #[test]
+    fn a_loop_that_is_on_sets_the_size_and_leaves_it_behind() {
+        let mut b = Buttons::new();
+        // The keys change the loop, and the size on the screen comes from the deck.
+        let eight = report(Some(Some(8.0)), false);
+        assert!(matches!(tap(&mut b, Key::H, &eight), Some(Press::LoopHalve)));
+        assert_eq!(b.loop_size(), 8.0);
+        b.follow(&report(Some(Some(4.0)), false));
+        b.follow(&Report::default());
+        assert_eq!(b.loop_size(), 4.0);
+        assert!(matches!(tap(&mut b, Key::D, &Report::default()), Some(Press::LoopDouble)));
+        assert_eq!(b.loop_size(), 8.0);
+
+        // A loop set by hand has no number of beats: the size stays, and L gives it that one.
+        let by_hand = report(Some(None), false);
+        assert!(matches!(tap(&mut b, Key::D, &by_hand), Some(Press::LoopDouble)));
+        assert!(matches!(tap(&mut b, Key::L, &by_hand), Some(Press::LoopBeats(8.0))));
+
+        // A loop can be doubled past the biggest automatic one. L never makes it shorter while it is on, and works after it.
+        let long = report(Some(Some(256.0)), false);
+        assert!(matches!(tap(&mut b, Key::L, &long), Some(Press::LoopBeats(256.0))));
+        assert!(matches!(tap(&mut b, Key::L, &Report::default()), Some(Press::LoopBeats(64.0))));
+        b.follow(&report(Some(Some(3.0)), false));
+        assert_eq!(b.loop_size(), 3.0);
+        b.follow(&report(Some(Some(f64::NAN)), false));
+        assert_eq!(b.loop_size(), 4.0);
+    }
+
+    #[test]
+    fn slip_follows_the_deck() {
+        let mut b = Buttons::new();
+        assert!(matches!(tap(&mut b, Key::S, &Report::default()), Some(Press::Slip(true))));
+        assert!(matches!(tap(&mut b, Key::S, &report(None, true)), Some(Press::Slip(false))));
+        // A new track switched it off.
+        assert!(matches!(tap(&mut b, Key::S, &Report::default()), Some(Press::Slip(true))));
+    }
+
+    #[test]
+    fn a_nudge_is_held_and_follows_shift() {
+        fn bend(press: Option<Press>) -> Option<f64> {
+            press.map(|press| if let Press::Bend(bend) = press { bend } else { panic!("{press:?}") })
+        }
+        let mut b = Buttons::new();
+        assert_eq!(bend(b.down(Key::M)), Some(0.02));
+        assert_eq!(bend(b.down(Key::M)), None);
+        assert_eq!(bend(b.set_shift(true)), Some(0.04));
+        assert_eq!(bend(b.down(Key::N)), Some(0.0));
+        assert_eq!(bend(b.set_shift(false)), None);
+        assert_eq!(bend(b.up(Key::M)), Some(-0.02));
+        assert_eq!(bend(b.up(Key::N)), Some(0.0));
+        assert_eq!(bend(b.up(Key::N)), None);
+        assert_eq!(bend(b.set_shift(true)), None);
+        assert_eq!(bend(b.down(Key::N)), Some(-0.04));
+
+        // The mouse on the same button changes nothing, and holds it when the key comes up.
+        assert_eq!(bend(b.set_mouse_nudge(Some(Key::N))), None);
+        assert_eq!(bend(b.up(Key::N)), None);
+        assert_eq!(bend(b.set_mouse_nudge(None)), Some(0.0));
+
+        // The press comes with nothing held too, and a key that is still down doesn't count any more.
+        assert!(matches!(b.stop_bend(), Press::Bend(0.0)));
+        assert!(b.down(Key::M).is_some());
+        assert!(matches!(b.stop_bend(), Press::Bend(0.0)));
+        assert_eq!(bend(b.up(Key::M)), None);
+        assert_eq!(bend(b.set_shift(false)), None);
+        assert_eq!(bend(b.down(Key::M)), Some(0.02));
     }
 }
