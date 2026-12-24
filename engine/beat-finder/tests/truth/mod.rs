@@ -109,9 +109,14 @@ impl Truth {
             (found.first + line * gap - time) * 1000.0
         };
         // At half the tempo, only every second beat has a line. Which ones, the finder can't know.
-        let near = |time: &&f64| times > 0.75 || off(time).abs() < 250.0 * gap;
+        // Lines exactly halfway between two beats are as far from both, and then both count. The last number is for rounding.
+        let near = |time: &&f64| times > 0.75 || off(time).abs() <= 250.0 * gap + 1e-6;
         let all: Vec<f64> = self.beats.iter().filter(near).map(off).collect();
         let kicks: Vec<f64> = self.kicks.iter().filter(near).map(off).collect();
+        // Only a few beats are known, and none of them has a line.
+        if all.is_empty() && kicks.is_empty() {
+            return verdict(Grade::TempoOnly, f64::NAN);
+        }
         let far = |list: &[f64]| list.iter().fold(0.0_f64, |a, b| if b.abs() > a.abs() { *b } else { a });
         let middle = |list: &[f64]| {
             let mut list: Vec<f64> = list.iter().map(|x| x.abs()).collect();
