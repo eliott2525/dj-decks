@@ -8,7 +8,7 @@ Download the **Decks-Apple-Silicon** artifact from a successful [Linux build](..
 
 1. Choose **Add folder** and pick a small folder of music you can use. Decks reads the files and saves each result in the [library on the Mac](../library/README.md#where-things-are). Cancel during analysis and choose **Rescan & resume**. It also works after quitting.
 2. Open **To check**. Search by title, artist or album. The red line in each row marks the first beat of a bar. A dashed line means the bar is unknown. Drag the waveform until a different beat lines up. Left and Right move by one beat. Hold Option for milliseconds.
-3. Double-click a row or press Return for **Focus**. Click the overview to seek. Zoom in and check the attack against the beat lines. Space plays or pauses. **Loop 4 beats** repeats a bar from the marked beat. Set the first beat at the playhead, correct tempo or key, or create a missing grid by entering BPM.
+3. Double-click a row or press Return for **Focus**. Click the overview to seek. Zoom in and check the attack against the beat lines. Space plays or pauses. During playback press T on beat one to mark the nearest grid line as the start of a bar. **Loop 4 beats** repeats a bar from the marked beat. Set the first beat at the playhead, correct tempo or key, or create a missing grid by entering BPM.
 4. Edits save as you make them. Command-Z undoes the last correction in this session. Reset a field to use the analyser's answer again. **Next to check** stays in Focus. Escape or Back returns to the list. Checked rows stay in place until the next search or filter change.
 5. Quit, reopen and rescan. Check the same beat at the beginning and end of the track. Tell us where the grid first drifts off the kick.
 
@@ -36,3 +36,7 @@ Packaging fetches the same checksum-verified Beat This! model as the library. Se
 ## Tests
 
 [The Linux workflow](../.github/workflows/decks-prep.yml) runs Rust checks, drives the local page in WebKit and Chromium, and connects it to the actual Rust program over pipes with temporary silent WAV files. A separate job cross-compiles the bundle and checks the executable, model and archive permissions. [The interface](BRIDGE.md) describes the messages that cross the window boundary.
+
+On 2026-12-24 the [first Linux run](https://github.com/eliott2525/dj-decks/actions/runs/51555502280) passed six Rust tests and both browser tests. In the integration test a beat set to 0.501 seconds at 120 BPM and a key of A minor survived closing the program, reopening it and analysing with the model. The two silent WAV files and a broken file stayed byte-for-byte identical.
+
+In a separate Chromium run at 960 × 560 with 2,000 test rows, nine search changes took 1.3 to 6.1 ms each, with a median of 3.2 ms. That measures the input handler and layout on Linux. It excludes painting and the time to load an uncached waveform.

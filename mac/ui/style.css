@@ -190,3 +190,12 @@ dialog h1 { margin-right: auto }
   .field h2 { width: 84px }
   #workspace { padding-inline: 16px }
 }
+@media (max-height: 630px) {
+  #editor header { min-height: 46px }
+  #workspace { padding-bottom: 6px }
+  #identity { padding: 9px 0 }
+  #identity h1 { font-size: 19px }
+  #detail { flex-basis: 135px }
+  #transport { padding: 10px 0 12px }
+  .field { min-height: 46px; padding: 7px 0 }
+}

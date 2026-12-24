@@ -333,7 +333,7 @@
     }
     if (document.activeElement !== $('tempo')) $('tempo').value = g ? +g.bpm.toFixed(5) : ''
     $('apply').textContent = g ? 'Apply' : 'Create grid at playhead'
-    $('seekHint').textContent = g ? 'Click to seek · Drag to move the beat' : 'Seek to the first beat, then enter the tempo'
+    seekHint()
     $('set').hidden = !g
     $('key').value = t.key || ''
     $('confirmKey').disabled = !t.key
@@ -392,7 +392,15 @@
   $('out').onclick = () => { zoom--; center = position; drawEditor() }
   $('locate').onclick = () => seek(current().grid.first, true)
 
+  function seekHint() {
+    if (focused === null) return
+    $('seekHint').textContent = !current()?.grid ? 'Seek to the first beat, then enter the tempo'
+      : playing ? 'Press T on beat one to mark the nearest beat'
+        : 'Click to seek · Drag to move the beat'
+  }
+
   function transport() {
+    seekHint()
     for (const id of ['listen', 'play']) {
       $(id).querySelector('use').setAttribute('href', playing ? '#pauseIcon' : '#playIcon')
       $(id).setAttribute('aria-label', playing ? 'Pause' : 'Play')
@@ -541,6 +549,18 @@
 
   function nudge(steps, fine) {
     if (current()?.grid) save('grid', t => move(t, steps, fine))
+  }
+
+  // A tap changes which beat starts a bar without moving the kicks off-grid.
+  function tap() {
+    if (!current()?.grid || !playing || saves) return
+    const time = position
+    save('grid', t => {
+      const beat = 60 / t.grid.bpm
+      const steps = Math.round((time - t.grid.first) / beat)
+      const grid = move(t, steps, false) || t.grid
+      return { ...grid, bar: true }
+    })
   }
 
   $('earlier').onclick = () => nudge(-1, false)
@@ -885,6 +905,8 @@
     else if (e.target.matches?.('button') && ['Enter', ' '].includes(e.key)) {
       if (e.repeat) e.preventDefault()
       return
+    } else if (editing && e.key.toLowerCase() === 't' && !e.altKey) {
+      if (!e.repeat) tap()
     } else if (e.key === ' ' && !e.altKey) {
       if (!e.repeat) $('play').onclick()
     } else if (!editing && e.key === 'Enter') {

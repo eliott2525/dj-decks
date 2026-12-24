@@ -97,15 +97,16 @@ window.decks = (() => {
           s.next = s.end
           break
         }
+        if (result.last && s.loop && first + audio.length < s.end) {
+          throw Error('The loop extends past the audio.')
+        }
         const source = context.createBufferSource()
         source.buffer = audio
         source.connect(context.destination)
         const offset = first / s.rate
         const when = Math.max(s.tail, context.currentTime + .012)
-        s.queue.push({ source, offset, when })
         s.tail = when + audio.duration
         s.next += audio.length
-        if (result.last && s.loop && s.next < s.end) throw Error('The loop extends past the audio.')
         if (result.last) s.next = s.end
         if (s.next === s.end && s.loop) s.next = s.first
         source.onended = () => {
@@ -117,6 +118,7 @@ window.decks = (() => {
           else refill(s)
         }
         source.start(when)
+        s.queue.push({ source, offset, when })
       }
     } finally {
       s.filling = false

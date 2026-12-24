@@ -113,6 +113,19 @@ def exercise(browser, theme):
     page.set_viewport_size({'width':960, 'height':560})
     loc('#focus').click()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    assert loc('#key').bounding_box()['y'] + loc('#key').bounding_box()['height'] <= 560
+    # Seek between beats and freeze playback there without opening an audio device.
+    wave = loc('#wave')
+    wave.click(position={'x': int(wave.bounding_box()['width'] * .46), 'y': 35})
+    expect(loc('#position')).not_to_have_text('0:02.000')
+    page.evaluate('''() => {
+        const original = window.decks.player.play
+        window.decks.player.play = async () => {}
+        document.querySelector('#play').click()
+        window.decks.player.play = original
+    }''')
+    page.keyboard.press('t')
+    expect(loc('#locate')).to_have_text('0:02.500')
     loc('#back').click()
     loc('#playlists button').click()
     loc('#focus').click()
