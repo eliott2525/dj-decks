@@ -2,7 +2,9 @@
 //! rules are in `../SPEC.md`.
 #![forbid(unsafe_code)]
 
+pub mod card;
 pub mod icons;
+pub mod parts;
 mod scene;
 mod seen;
 pub mod theme;
