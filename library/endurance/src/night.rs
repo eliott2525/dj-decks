@@ -252,7 +252,7 @@ impl Night {
     }
 
     /// The same from memory.
-    fn from_memory(&self, song: usize) -> Loaded {
+    fn in_memory(&self, song: usize) -> Loaded {
         let sound = &self.mac.songs[song].sound;
         let seconds = self.mac.songs[song].frames() as f64 / f64::from(sound.rate());
         Loaded { track: sound.another(), beats: beats(Some(self.truth[song]), sound.rate(), seconds).into() }
@@ -265,14 +265,14 @@ impl Night {
             let song = self.dice.below(self.mac.songs.len());
             let (track, beats) = self.open(song)?;
             self.tracks.push(Arc::downgrade(&track));
-            self.deck.load(Loaded { track, beats: beats.into() }, self.from_memory(song))?;
+            self.deck.load(Loaded { track, beats: beats.into() }, self.in_memory(song))?;
             self.loads += 1;
             self.count("songs replaced before they played");
         }
         let song = self.dice.below(self.mac.songs.len());
         let (track, beats) = self.open(song)?;
         self.playing = Some(song);
-        self.load(Loaded { track, beats: beats.into() }, self.from_memory(song), true)
+        self.load(Loaded { track, beats: beats.into() }, self.in_memory(song), true)
     }
 
     fn load_hurt(&mut self) -> Result<(), String> {
@@ -339,7 +339,7 @@ impl Night {
             let (on_stick, shown) = reader.song(id)?;
             let rate = self.mac.songs[song].sound.rate();
             let real = Arc::new(beats(shown.grid, rate, on_stick.seconds));
-            let twin = self.from_memory(song).beats;
+            let twin = self.in_memory(song).beats;
             if real != twin {
                 return Err("the stick gives other beats than those that were just said".into());
             }

@@ -123,6 +123,12 @@ impl Pair {
         self.frame as f64 / f64::from(self.rate)
     }
 
+    /// How long the song on the deck is, when it is whole.
+    pub fn length(&self) -> Option<f64> {
+        let track = self.track.upgrade()?;
+        Some(track.len()? as f64 / f64::from(track.rate()))
+    }
+
     pub fn is_playing(&self) -> bool {
         self.status.state == State::Playing
     }

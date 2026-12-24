@@ -18,7 +18,6 @@ decks-home = { path = "home" }
 decks-stick = { path = "stick" }
 decks-store = { path = "store" }
 decks-library = { path = "cli" }
-decks-endurance = { path = "endurance" }
 beat-finder = { path = "../engine/beat-finder" }
 bar-finder = { path = "../engine/bar-finder" }
 deck-core = { path = "../engine/core" }
