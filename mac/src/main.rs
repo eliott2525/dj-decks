@@ -59,6 +59,11 @@ struct Request {
 }
 
 impl Request {
+    fn new(number: u64, session: u64, op: &str, args: Value, deliver: Deliver) -> Self {
+        let asker = Asker { number, session, deliver, waits: true };
+        Self { asker, op: op.into(), args, source: None, folder: None, turn: None }
+    }
+
     fn token(&self) -> u64 {
         self.args["token"].as_u64().unwrap_or_default()
     }
@@ -247,19 +252,9 @@ impl App {
     fn request(&self, message: &str, folder: Option<PathBuf>) {
         let Ok(value) = serde_json::from_str::<Value>(message) else { return };
         let Some(number) = value["number"].as_u64() else { return };
-        let request = Request {
-            asker: Asker {
-                number,
-                session: value["session"].as_u64().unwrap_or_default(),
-                deliver: self.deliver,
-                waits: true,
-            },
-            op: value["op"].as_str().unwrap_or_default().into(),
-            args: value["args"].clone(),
-            source: None,
-            folder: None,
-            turn: None,
-        };
+        let session = value["session"].as_u64().unwrap_or_default();
+        let op = value["op"].as_str().unwrap_or_default();
+        let request = Request::new(number, session, op, value["args"].clone(), self.deliver);
         match request.op.as_str() {
             "choose" if folder.is_none() => request.reply(Ok(Value::Null)),
             "choose" | "resume" => self.prepare(request, folder),
