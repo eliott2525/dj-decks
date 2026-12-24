@@ -4,7 +4,7 @@
 // It calculates. It says nothing about hum, clicks or a real sound card.
 import { drawing } from "./draw.ts";
 import { lists } from "./lists.ts";
-import { BASKETS, type Cable, type Design, DESIGNS, INPUTS, insides, LEVELS, OUTPUTS, PARTS, part, STEPS, total } from "./plan.ts";
+import { BASKETS, type Basket, type Cable, type Design, DESIGNS, INPUTS, insides, LEVELS, OUTPUTS, PARTS, part, STEPS, total } from "./plan.ts";
 
 const SOUNDS = ["A.L", "A.R", "B.L", "B.R"];
 const EARS = ["room.L", "room.R", "phones.L", "phones.R"];
@@ -74,8 +74,8 @@ const WANTED = SOUNDS.flatMap((s) => ["room", "phones"].map((to) => `${s} > ${to
 /** For each cable and each box: which pairs are still heard when it is gone. */
 export function losses(design: Design) {
   const things = [
-    ...design.cables.map((c) => ({ id: `cable ${c.no}`, name: `Cable ${c.no}, ${c.name.toLowerCase()}`, side: c.side as string })),
-    ...design.boxes.filter((b) => b.side !== "out").map((b) => ({ id: b.id, name: b.name, side: b.side as string })),
+    ...design.cables.map((c) => ({ id: `cable ${c.no}`, name: `Cable ${c.no}: ${c.name}`, side: c.side as string, doubt: !!c.doubt })),
+    ...design.boxes.filter((b) => b.side !== "out").map((b) => ({ id: b.id, name: b.name, side: b.side as string, doubt: false })),
   ];
   return things.map((thing) => {
     const still = heard(design, gone(design, thing.id));
@@ -99,7 +99,6 @@ export function faults(design: Design): string[] {
     { socket: base(w.to), plug: boxOf(w.to) === boxOf(cable.wires[0]!.to) ? cable.to : cable.from },
   ]);
   for (const cable of design.cables) for (const end of new Map(ends(cable).map((e) => [e.socket, e])).values()) {
-    if (end.socket === "headphones") continue;
     const socket = sockets.get(end.socket);
     say(!!socket, `cable ${cable.no} goes to ${end.socket}, which doesn't exist`);
     say(!socket || socket.takes.includes(end.plug), `cable ${cable.no} has a plug ${end.plug} that doesn't fit ${end.socket}`);
@@ -115,14 +114,24 @@ export function faults(design: Design): string[] {
     say(design.cables.some((c) => c.kind === kind && c.wires.some((w) => [boxOf(w.from), boxOf(w.to)].sort().join() === [need, box.id].sort().join())), `${box.id} gets no cable from ${need}`);
   }
 
-  // The right sound in the right ear, and nothing else. Everything goes through the mix.
+  // The settings are the ones that the guide asks for, and the ways inside the card were made from them.
+  const made = insides(design.settings, design.id === "analogue" ? 4 : 0);
+  say(JSON.stringify(design.inside.slice(0, made.length)) === JSON.stringify(made), "the ways inside the card don't fit its settings");
+  say(design.settings.mix === "playback", "MIX must be on PB");
+  say(design.settings.monitor === "B", "MONITOR must be on B");
+
+  // The right sound in the right ear, and nothing else. Everything goes through the mix, over the sockets of the two lists.
   const ways = heard(design);
   for (const want of WANTED) say(ways.has(want), `nobody hears ${want}`);
   for (const [name, all] of ways) {
     say(WANTED.includes(name), `the wrong sound: ${name}`);
     for (const way of all) {
       say(way.some((p) => p.startsWith("mix.")), `${name} goes around the mix, over ${way.slice(1, -1).join(" and ")}`);
-      const to = name.split(" > ")[1]!;
+      const [sound, to] = name.split(" > ") as [string, string];
+      const other = way.find((p) => SOUNDS.some((s) => s !== sound && p === `mix.${s}`));
+      say(!other, `the program takes ${sound} for ${other?.slice(4)}`);
+      if (design.id === "analogue") say(way.includes(INPUTS.find((x) => x.name === sound)!.at), `${sound} doesn't come in where the list of inputs says`);
+      say(way.includes(OUTPUTS.find((x) => x.name === to)!.at), `${to} doesn't leave where the list of outputs says`);
       say(way.includes(`mix.${to}`) || !way.some((p) => p.startsWith("mix.")), `${name} carries the mix of ${to.startsWith("room") ? "the headphones" : "the room"}`);
     }
     say(all.length === 1, `${name} arrives by ${all.length} ways`);
@@ -144,6 +153,8 @@ export function faults(design: Design): string[] {
   say(design.settings.line, "the inputs must be on LINE");
 
   // One side can go away, with everything that belongs to it.
+  const [a, b] = ["A", "B"].map((id) => design.boxes.find((x) => x.id === id)!);
+  for (const need of a!.needs) say(!b!.needs.includes(need), `A and B both hang on ${need}`);
   for (const loss of losses(design)) {
     const other = loss.side === "A" ? "B" : loss.side === "B" ? "A" : "";
     if (!other) continue;
@@ -154,24 +165,39 @@ export function faults(design: Design): string[] {
   return bad;
 }
 
-function rest(): string[] {
+type Lists = { inputs: typeof INPUTS; outputs: typeof OUTPUTS; baskets: Basket[]; designs: Design[]; order: number[] };
+const LISTS: Lists = { inputs: INPUTS, outputs: OUTPUTS, baskets: BASKETS, designs: DESIGNS, order: STEPS.flatMap((s) => s.cables) };
+
+function rest({ inputs, outputs, baskets, designs, order }: Lists): string[] {
   const bad: string[] = [];
-  for (const [i, x] of INPUTS.entries()) if (x.channel !== i + 1 || x.name !== SOUNDS[i]) bad.push(`input ${i + 1} is ${x.name}`);
-  for (const [i, x] of OUTPUTS.entries()) if (x.channel !== i + 1 || x.name !== EARS[i]) bad.push(`output ${i + 1} is ${x.name}`);
+  for (const [i, x] of inputs.entries()) if (x.channel !== i + 1 || x.name !== SOUNDS[i]) bad.push(`input ${i + 1} is ${x.name}`);
+  for (const [i, x] of outputs.entries()) if (x.channel !== i + 1 || x.name !== EARS[i]) bad.push(`output ${i + 1} is ${x.name}`);
+  // The names in the two lists are the ones that stand on the card.
+  const sockets = designs[0]!.boxes.flatMap((b) => b.sockets);
+  for (const x of [...inputs, ...outputs]) {
+    const says = sockets.find((s) => s.id === base(x.at))?.says;
+    if (!says || !x.socket.startsWith(says)) bad.push(`${x.what} is on "${x.socket}" in the list, and on "${says}" in the plan`);
+  }
 
   // The loudest player fits into the inputs on LINE, and would not on INST.
   for (const g of LEVELS.gives) if (g.dBu > LEVELS.line - 6) bad.push(`${g.what} is too loud for LINE`);
 
-  for (const b of BASKETS) {
+  // Every part exists, and each basket holds all that its way needs.
+  for (const d of designs) for (const x of [...d.cables, ...d.boxes]) if (x.part && !part(x.part)) bad.push(`${d.id}: ${x.name} is an unknown part ${x.part}`);
+  for (const b of baskets) {
     for (const id of Object.keys(b.parts)) if (!part(id)) bad.push(`the basket ${b.id} has an unknown part ${id}`);
     if (!Number.isFinite(total(b))) bad.push(`the basket ${b.id} has no sum`);
+    const design = designs.find((d) => d.id === b.builds);
+    for (const x of design ? [...design.cables, ...design.boxes] : []) {
+      if (x.part && !b.parts[x.part] && !b.borrows?.includes(x.part)) bad.push(`the basket ${b.id} lacks ${x.part}, for ${x.name}`);
+    }
+    const plugs = design?.cables.filter((c) => c.part === "netCable").length ?? 0;
+    if (plugs > (b.parts.netCable ?? 0)) bad.push(`the basket ${b.id} has too few network cables`);
   }
-  for (const p of PARTS) if (!BASKETS.some((b) => b.parts[p.id])) bad.push(`${p.id} is in no basket`);
-  for (const c of DESIGNS[0]!.cables) if (c.part && !part(c.part)) bad.push(`cable ${c.no} has no part`);
+  for (const p of PARTS) if (!baskets.some((b) => b.parts[p.id])) bad.push(`${p.id} is in no basket`);
 
   // The order: each cable once, power first, the headphones before the speakers, the outputs before the players.
-  const order = STEPS.flatMap((s) => s.cables);
-  if (order.join() !== DESIGNS[0]!.cables.map((c) => c.no).join()) bad.push(`the order of plugging is ${order.join(", ")}`);
+  if (order.join() !== designs[0]!.cables.map((c) => c.no).join()) bad.push(`the order of plugging is ${order.join(", ")}`);
   return bad;
 }
 
@@ -201,6 +227,25 @@ const MISTAKES: Mistake[] = [
   ["the speed of player B isn't corrected", 1, (d) => { d.corrects.pop(); }, /nobody corrects it/],
   ["player B plugged into player A", 1, (d) => { d.boxes.find((b) => b.id === "B")!.needs = ["A"]; }, /without Player A, B is gone too/],
   ["both players in one socket of the switch", 1, (d) => { cable(d, 7).wires[0]!.to = "switch.1"; }, /same socket/],
+  ["player A in the inputs of B, and B in those of A", 0, (d) => {
+    cable(d, 6).wires.forEach((w, i) => { w.to = `card.in${i + 3}`; });
+    cable(d, 7).wires.forEach((w, i) => { w.to = `card.in${i + 1}`; });
+  }, /takes A\.L for B\.L/],
+  ["the program mixes up A and B", 1, (d) => {
+    d.inside = d.inside.map(([from, to, kind]) => [from, from.startsWith("computer.correct.") ? to.replace(/^mix\.(.)/, (_, x) => `mix.${x === "A" ? "B" : "A"}`) : to, kind]);
+  }, /takes A\.L for B\.L/],
+  ["a small plug on the headphones", 0, (d) => { cable(d, 4).from = "jack 3.5"; }, /doesn't fit card\.phones/],
+  ["one charger for both players", 0, (d) => { for (const b of d.boxes) if (b.side === "A" || b.side === "B") b.needs = ["charger"]; }, /both hang on charger/],
+  ["MIX in the middle, with the room on the right sockets", 0, (d) => { d.settings.mix = "between"; d.inside = insides(d.settings, 4); }, /MIX must be on PB/],
+];
+const WRONG_LISTS: [name: string, make: (l: Lists) => void, mustSay: RegExp][] = [
+  ["the list of outputs names MAIN OUT", (l) => { l.outputs[0]!.socket = "MAIN OUT, L"; }, /Room, left is on "MAIN OUT, L"/],
+  ["two inputs change places in the list", (l) => { [l.inputs[0], l.inputs[1]] = [l.inputs[1]!, l.inputs[0]!]; }, /input 1 is A\.R/],
+  ["the first try without the card", (l) => { delete l.baskets[0]!.parts.card; }, /basket try lacks card/],
+  ["the first try without a cable", (l) => { delete l.baskets[0]!.parts.cableB; }, /basket try lacks cableB/],
+  ["one network cable too few", (l) => { l.baskets.find((b) => b.id === "network")!.parts.netCable = 2; }, /too few network cables/],
+  ["a cable of way 2 that no shop has", (l) => { cable(l.designs[1]!, 6).part = "string"; }, /unknown part string/],
+  ["the speakers before the headphones", (l) => { l.order = [1, 2, 3, 5, 4, 6, 7]; }, /order of plugging/],
 ];
 
 function itself(): string[] {
@@ -208,9 +253,15 @@ function itself(): string[] {
     const d = copy(DESIGNS[n]!);
     make(d);
     const said = faults(d);
-    return said.some((s) => mustSay.test(s)) ? [] : [`the check doesn't notice: ${name}. It said: ${said.join("; ") || "nothing"}`];
-  });
+    return missed(name, said, mustSay);
+  }).concat(WRONG_LISTS.flatMap(([name, make, mustSay]) => {
+    const l = structuredClone(LISTS);
+    make(l);
+    return missed(name, rest(l), mustSay);
+  }));
 }
+const missed = (name: string, said: string[], mustSay: RegExp) =>
+  said.some((s) => mustSay.test(s)) ? [] : [`the check doesn't notice: ${name}. It said: ${said.join("; ") || "nothing"}`];
 
 // ---- files ----------------------------------------------------------------------------------------------------------------------
 
@@ -239,7 +290,7 @@ const channels = `${JSON.stringify({
 if (import.meta.main) {
   const text = await Bun.file(readme).text();
   const files: [string, string][] = [[readme, filled(text)], [`${here}/connections.svg`, drawing()], [`${here}/channels.json`, channels]];
-  const bad = [...DESIGNS.flatMap(faults), ...rest(), ...itself()];
+  const bad = [...DESIGNS.flatMap(faults), ...rest(LISTS), ...itself()];
   if (process.argv.includes("--write")) for (const [path, body] of files) await Bun.write(path, body);
   for (const [path, body] of files) {
     const now = await Bun.file(path).text().catch(() => "");
@@ -249,5 +300,5 @@ if (import.meta.main) {
   if (bad.length) process.exit(1);
   const ways = DESIGNS.reduce((n, d) => n + heard(d).size, 0);
   const pulled = DESIGNS.reduce((n, d) => n + losses(d).length, 0);
-  console.log(`Fine: ${ways} ways of sound followed, ${pulled} cables and boxes taken away, ${MISTAKES.length} mistakes on purpose found.`);
+  console.log(`Fine: ${ways} ways of sound followed, ${pulled} cables and boxes taken away, ${MISTAKES.length + WRONG_LISTS.length} mistakes on purpose found.`);
 }

@@ -10,7 +10,7 @@ const boxName = (design: Design, socket: string) => {
 };
 const socketName = (design: Design, socket: string) =>
   design.boxes.flatMap((b) => b.sockets).find((s) => s.id === socket.split("#")[0])?.says;
-const plugs: Record<string, string> = { RCA: "RCA", "jack 6.3": "jack 6.3 mm", "jack 3.5": "small jack 3.5 mm", DC: "round power plug", mains: "wall plug", RJ45: "network plug" };
+const plugs: Record<string, string> = { RCA: "RCA", "jack 6.3": "jack 6.3 mm", "jack 3.5": "small jack 3.5 mm", DC: "round power plug", mains: "wall plug", RJ45: "network plug", "own cable": "their own cable" };
 
 function end(design: Design, cable: Cable, which: "from" | "to") {
   const wires = cable.kind === "numbers" ? cable.wires.slice(0, 1) : cable.wires;
@@ -25,12 +25,12 @@ const cables = (design: Design) => table(["No.", "Cable", "From", "To", "Carries
   { voltage: "sound, as a voltage", numbers: "sound, as numbers", power: "power" }[c.kind],
 ]));
 
-type Loss = { id: string; name: string; side: string; still: Record<string, boolean> };
+type Loss = { id: string; name: string; side: string; doubt: boolean; still: Record<string, boolean> };
 const heard = (still: Record<string, boolean>, to: string) => ["A", "B"].filter((s) => still[`${s} ${to}`]).join(" and ") || "nothing";
 
 export function lists(losses: (design: Design) => Loss[]): Record<string, string> {
   const lost = (design: Design) => table(["Taken away", "The room still gets", "The headphones can still get"],
-    losses(design).map((l) => [l.name, heard(l.still, "room"), heard(l.still, "phones")]));
+    losses(design).map((l) => l.doubt ? [l.name, "not known", "not known"] : [l.name, heard(l.still, "room"), heard(l.still, "phones")]));
   return {
     inputs: table(["In", "What", "Socket on the card"], INPUTS.map((i) => [i.channel, i.what, i.socket])),
     outputs: table(["Out", "What", "Socket on the card"], OUTPUTS.map((o) => [o.channel, o.what, o.socket])),

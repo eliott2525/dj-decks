@@ -1,14 +1,14 @@
 // The first mixer on a table: every box, socket, cable, price and step. Nothing is bought.
 // The lists in README.md, the drawing and the check all come from this file.
 
-export type Plug = "RCA" | "jack 6.3" | "jack 3.5" | "USB-A" | "USB-B" | "USB-C" | "RJ45" | "DC" | "mains";
+export type Plug = "RCA" | "jack 6.3" | "jack 3.5" | "USB-A" | "USB-B" | "USB-C" | "RJ45" | "DC" | "mains" | "own cable";
 export type Kind = "voltage" | "numbers" | "power";
 
 /** A socket and the plugs that fit into it. */
 export type Socket = { id: string; takes: Plug[]; says?: string };
 
-/** `clock` is the name of the clock that this box counts with. `needs` are the boxes that give it power. */
-export type Box = { id: string; name: string; sockets: Socket[]; needs: string[]; clock?: string; side: "A" | "B" | "mixer" | "out" };
+/** `clock` is the name of the clock that this box counts with. `needs` are the boxes that give it power. `part` is what to buy. */
+export type Box = { id: string; name: string; sockets: Socket[]; needs: string[]; clock?: string; side: "A" | "B" | "mixer" | "out"; part?: string };
 
 /** One cable. Each wire goes from a socket to a socket, and carries the named sides. A cable has a plug at both ends. */
 export type Cable = {
@@ -20,6 +20,8 @@ export type Cable = {
   wires: { from: string; to: string; carries: string[] }[];
   part?: string;
   side: "A" | "B" | "mixer";
+  /** Nobody knows for sure what stops without this cable. */
+  doubt?: boolean;
 };
 
 /** What happens inside a box: `[from, to, kind]`. A `via` is a point that the check asks for by name. */
@@ -42,17 +44,18 @@ const SIDES = ["L", "R"] as const;
 
 // ---- the numbers of the mixer ------------------------------------------------------------------------------------------
 
+/** `at` is the place in the plan. The check compares it with the way of the sound. */
 export const INPUTS = [
-  { channel: 1, what: "Player A, left", name: "A.L", socket: "INPUT 1" },
-  { channel: 2, what: "Player A, right", name: "A.R", socket: "INPUT 2" },
-  { channel: 3, what: "Player B, left", name: "B.L", socket: "INPUT 3" },
-  { channel: 4, what: "Player B, right", name: "B.R", socket: "INPUT 4" },
+  { channel: 1, what: "Player A, left", name: "A.L", at: "card.in1", socket: "INPUT 1" },
+  { channel: 2, what: "Player A, right", name: "A.R", at: "card.in2", socket: "INPUT 2" },
+  { channel: 3, what: "Player B, left", name: "B.L", at: "card.in3", socket: "INPUT 3" },
+  { channel: 4, what: "Player B, right", name: "B.R", at: "card.in4", socket: "INPUT 4" },
 ];
 export const OUTPUTS = [
-  { channel: 1, what: "Room, left", name: "room.L", socket: "PLAYBACK OUTPUTS A, 1/L (white)" },
-  { channel: 2, what: "Room, right", name: "room.R", socket: "PLAYBACK OUTPUTS A, 2/R (red)" },
-  { channel: 3, what: "Headphones, left", name: "phones.L", socket: "PHONES, left ear, with MONITOR on B" },
-  { channel: 4, what: "Headphones, right", name: "phones.R", socket: "PHONES, right ear, with MONITOR on B" },
+  { channel: 1, what: "Room, left", name: "room.L", at: "card.play1", socket: "PLAYBACK OUTPUTS A, 1/L (white)" },
+  { channel: 2, what: "Room, right", name: "room.R", at: "card.play2", socket: "PLAYBACK OUTPUTS A, 2/R (red)" },
+  { channel: 3, what: "Headphones, left", name: "phones.L", at: "card.phones#L", socket: "PHONES, left ear, with MONITOR on B" },
+  { channel: 4, what: "Headphones, right", name: "phones.R", at: "card.phones#R", socket: "PHONES, right ear, with MONITOR on B" },
 ];
 
 // ---- the boxes ---------------------------------------------------------------------------------------------------------
@@ -62,7 +65,7 @@ const strip: Box = {
   sockets: [1, 2, 3, 4].map((n) => ({ id: `strip.${n}`, takes: ["mains"] as Plug[] })),
 };
 const computer: Box = {
-  id: "computer", name: "Computer of the mixer (Raspberry Pi 5)", side: "mixer", needs: ["strip"],
+  id: "computer", name: "Computer of the mixer (Raspberry Pi 5)", side: "mixer", needs: ["strip"], part: "pi",
   sockets: [
     { id: "computer.power", takes: ["USB-C"], says: "USB-C, for power only" },
     { id: "computer.usb", takes: ["USB-A"], says: "USB 2, lower" },
@@ -74,12 +77,12 @@ const speakers: Box = {
   id: "speakers", name: "Speakers with their own power", side: "out", needs: [],
   sockets: SIDES.map((s) => ({ id: `speakers.${s}`, takes: ["RCA"] as Plug[], says: "check what your speakers have" })),
 };
-const headphones: Box = { id: "headphones", name: "Your headphones", side: "out", needs: [], sockets: [] };
+const headphones: Box = { id: "headphones", name: "Your headphones", side: "out", needs: [], sockets: [{ id: "headphones", takes: ["own cable"] }] };
 
 /** The two sound cards of Behringer's U-Phoria row that send outputs 3 and 4 to the headphones. */
 const card = (inputs: 2 | 4): Box => ({
   id: "card", name: inputs === 4 ? "Sound card (Behringer UMC404HD)" : "Sound card (Behringer UMC204HD)", side: "mixer",
-  needs: inputs === 4 ? ["strip", "computer"] : ["computer"], clock: "the sound card",
+  needs: inputs === 4 ? ["strip", "computer"] : ["computer"], clock: "the sound card", part: inputs === 4 ? "card" : "card2",
   sockets: [
     ...Array.from({ length: inputs }, (_, i) => ({ id: `card.in${i + 1}`, takes: ["jack 6.3"] as Plug[], says: `INPUT ${i + 1}` })),
     { id: "card.phones", takes: ["jack 6.3"], says: "PHONES" },
@@ -129,14 +132,14 @@ const powerOfComputer: Cable = {
   wires: [{ from: "strip.1", to: "computer.power", carries: ["power"] }],
 };
 const usb = (inputs: 0 | 4): Cable => ({
-  no: 3, name: "Sound card to computer", kind: "numbers", from: "USB-B", to: "USB-A", side: "mixer", part: "card",
+  no: 3, name: "Sound card to computer", kind: "numbers", from: "USB-B", to: "USB-A", side: "mixer", part: inputs === 4 ? "card" : "card2",
   wires: [
     { from: "card.usb", to: "computer.usb", carries: Array.from({ length: inputs }, (_, i) => `#in${i + 1}`) },
     { from: "computer.usb", to: "card.usb", carries: ["#out1", "#out2", "#out3", "#out4"] },
   ],
 });
 const phones: Cable = {
-  no: 4, name: "Headphones", kind: "voltage", from: "jack 6.3", to: "jack 6.3", side: "mixer",
+  no: 4, name: "Headphones", kind: "voltage", from: "jack 6.3", to: "own cable", side: "mixer",
   wires: [{ from: "card.phones", to: "headphones", carries: ["#L", "#R"] }],
 };
 const room: Cable = {
@@ -161,14 +164,14 @@ export const analogue: Design = {
       ],
     },
     {
-      id: "B", name: "Another source: a phone, the Mac, later player B", side: "B", needs: [], clock: "source B",
+      id: "B", name: "Another source: a phone, later player B", side: "B", needs: [], clock: "source B",
       sockets: [{ id: "B.out", takes: ["jack 3.5"], says: "headphones socket" }],
     },
   ],
   cables: [
     powerOfComputer,
     {
-      no: 2, name: "Power of the sound card", kind: "power", from: "mains", to: "DC", side: "mixer", part: "card",
+      no: 2, name: "Power of the sound card", kind: "power", from: "mains", to: "DC", side: "mixer", part: "card", doubt: true,
       wires: [{ from: "strip.2", to: "card.dc", carries: ["power"] }],
     },
     usb(4), phones, room,
@@ -192,7 +195,7 @@ export const analogue: Design = {
 // ---- way 2: a network cable for each player --------------------------------------------------------------------------------
 
 const switchBox: Box = {
-  id: "switch", name: "Network switch, 5 sockets", side: "mixer", needs: ["strip"],
+  id: "switch", name: "Network switch, 5 sockets", side: "mixer", needs: ["strip"], part: "switch",
   sockets: [1, 2, 3].map((n) => ({ id: `switch.${n}`, takes: ["RJ45"] as Plug[] })).concat({ id: "switch.dc", takes: ["DC"] }),
 };
 const player = (id: "A" | "B"): Box => ({
@@ -263,7 +266,7 @@ export const PARTS: Part[] = [
   { id: "card", name: "Behringer UMC404HD, with its supply and its USB cable", euros: 95, shop: "Thomann", url: `${thomann}behringer_umc404hd.htm`, stock: "in stock", maker: "https://www.behringer.com/en/products/0805-AAT" },
   { id: "cableA", name: "Cordial EU 1 PC, two RCA to two jacks 6.3, 1 m", euros: 6.6, shop: "Thomann", url: `${thomann}cordial_eu_1_pc_elements.htm`, stock: "in stock" },
   { id: "cableB", name: "the sssnake YPK2030, one small jack 3.5 to two jacks 6.3, 3 m", euros: 3.85, shop: "Thomann", url: `${thomann}the_sssnake_ypk2030.htm`, stock: "in stock" },
-  { id: "roomCable", name: "the sssnake SRR2010, two RCA to two RCA, 1 m", euros: 3.85, shop: "Thomann", url: `${thomann}the_sssnake_cck1.htm`, stock: "in stock" },
+  { id: "roomCable", name: "the sssnake SRR2030, two RCA to two RCA, 3 m", euros: 5.6, shop: "Thomann", url: `${thomann}the_sssnake_cck3.htm`, stock: "in stock" },
   { id: "card2", name: "Behringer UMC204HD, 2 in and 4 out", euros: 69, shop: "Thomann", url: `${thomann}behringer_u_phoria_umc204hd.htm`, stock: "**in 5 to 7 weeks**" },
   { id: "switch", name: "TP-Link LS1005G, 5 sockets, with its supply", euros: 16.95, shop: "LDLC", url: "https://www.ldlc.com/fiche/PB00389134.html", stock: "**not online**, in 10 shops", maker: "https://www.tp-link.com/us/home-networking/5-port-switch/ls1005g/" },
   { id: "netCable", name: "Network cable, category 6, 1 m", euros: 1.5, shop: "LDLC", url: "https://www.ldlc.com/fiche/PB00183933.html", stock: "in stock" },
@@ -274,11 +277,12 @@ export const PARTS: Part[] = [
 ];
 
 const COMPUTER = { pi: 1, supply: 1, cooler: 1, sd: 1 };
-export type Basket = { id: string; name: string; parts: Record<string, number>; missing?: string };
+/** `builds` is the way that it is for. What it borrows from the first player is not in the sum. */
+export type Basket = { id: string; name: string; parts: Record<string, number>; missing?: string; builds?: Design["id"]; borrows?: string[] };
 export const BASKETS: Basket[] = [
-  { id: "try", name: "First try, with the computer of the first player", parts: { card: 1, cableA: 1, cableB: 1, roomCable: 1 } },
-  { id: "analogue", name: "Way 1: red and white cables, with its own computer", parts: { ...COMPUTER, card: 1, cableA: 1, cableB: 1, roomCable: 1 } },
-  { id: "network", name: "Way 2: network cables, with its own computer", parts: { ...COMPUTER, card2: 1, roomCable: 1, switch: 1, netCable: 3 }, missing: "shipping from LDLC. The program that sends the sound doesn't exist" },
+  { id: "try", name: "First try, with parts of the first player", builds: "analogue", borrows: Object.keys(COMPUTER), parts: { card: 1, cableA: 1, cableB: 1, roomCable: 1 }, missing: "the computer and the small sound card of the first player, a Mac and a phone. The program for live sound isn't written" },
+  { id: "analogue", name: "Way 1: red and white cables, with its own computer", builds: "analogue", parts: { ...COMPUTER, card: 1, cableA: 1, cableB: 1, roomCable: 1 }, missing: "the same program" },
+  { id: "network", name: "Way 2: network cables, with its own computer", builds: "network", parts: { ...COMPUTER, card2: 1, roomCable: 1, switch: 1, netCable: 3 }, missing: "shipping from LDLC. The program that sends the sound doesn't exist" },
   { id: "boards", name: "Way 1 later, inside a box: two boards on the computer", parts: { ...COMPUTER, dac8x: 1, adc8x: 1, amp: 1, smallCable: 3 }, missing: "shipping from HiFiBerry, and a cable from a small jack to the stereo jack 6.3 of the amplifier" },
 ];
 export const part = (id: string) => PARTS.find((p) => p.id === id);
@@ -291,8 +295,8 @@ export type Step = { title: string; cables: number[]; doing: string; check: stri
 export const STEPS: Step[] = [
   {
     title: "Set the card before anything has power", cables: [],
-    doing: "+48 V off. LINE for the four inputs. MIX all the way to PB. MONITOR pressed, so on B. The four GAIN knobs, PHONES and the speakers all the way down.",
-    check: "Look at each one twice. The program can't see these switches.",
+    doing: "+48 V off. LINE for the four inputs, with no PAD and no MONO pressed. MIX all the way to PB. MONITOR pressed, so on B. The four GAIN knobs, PHONES and the speakers all the way down.",
+    check: "Everything is right when you look a second time. The program can't see these switches.",
   },
   {
     title: "Computer and card", cables: [1, 2, 3],
@@ -301,27 +305,27 @@ export const STEPS: Step[] = [
   },
   {
     title: "Your headphones", cables: [4],
-    doing: "Hold them in your hand, not on your ears. A quiet test tone goes to output 3, then 4, then 1 and 2.",
+    doing: "Hold them near your ears, not on them. A quiet test tone plays on output 3. Turn PHONES up until you hear it well, and leave the knob there. Then the tone on 4, 1 and 2.",
     check: "3 is the left ear, 4 the right ear. 1 and 2 are silent. If you hear 1 and 2, MONITOR is on A.",
   },
   {
     title: "The room", cables: [5],
-    doing: "Plug the cable in while the speakers are off. Switch them on last, turned down. The same tone again.",
+    doing: "Plug the cable in while the speakers are off. Switch them on, still turned down. The tone plays on output 1. Turn them up until you hear it well. Then the tone on 2, 3 and 4.",
     check: "1 is the left speaker, 2 the right one. 3 and 4 are silent in the room.",
   },
   {
     title: "Player A", cables: [6],
-    doing: "Both sliders closed. Player A plays a test tone. Turn up GAIN 1 and 2 until both show the same number.",
-    check: "Only inputs 1 and 2 move. White moves 1, red moves 2.",
+    doing: "Both sliders closed, no Cue, headphones in your hand. Player A plays a test tone. Turn up GAIN 1 and 2 until the program shows the same number for both. Then turn MIX to the middle, and back to PB.",
+    check: "Only inputs 1 and 2 move: white moves 1, red moves 2. The room and the headphones stay silent, also while MIX turns.",
   },
   {
     title: "The other source", cables: [7],
-    doing: "The same with a phone or the Mac, and GAIN 3 and 4.",
-    check: "Only inputs 3 and 4 move.",
+    doing: "The same with a phone, and GAIN 3 and 4.",
+    check: "Only inputs 3 and 4 move. The room and the headphones stay silent.",
   },
   {
     title: "Now pull one out", cables: [],
-    doing: "Both sources play, both sliders up, Cue on B, speakers low. Pull out cable 6. Put it back. Then cut the power of player A. Then the same with B.",
-    check: "The other source never stops, in the room and in the headphones. Write down every click and hum.",
+    doing: "Headphones in your hand, speakers low. Both play, both sliders up, Cue on B. Pull cable 6 out of the card, and put it back. Then switch player A off. Switch it on again and put Cue on A. Now the same with cable 7 and source B.",
+    check: "The other source never stops, in the room and in the headphones, and Linux still shows the card. Write down every click and hum.",
   },
 ];

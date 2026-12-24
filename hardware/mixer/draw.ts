@@ -27,7 +27,7 @@ function boxes() {
   let s = "";
   // player A, from behind, and the other source
   s += `<rect class="box" x="6" y="6" width="210" height="104" rx="10"/>` + text(20, 34, "Player A, back") + rca(62, 76, false) + rca(134, 76, true) + text(83, 83, "L") + text(155, 83, "R");
-  s += `<rect class="box" x="262" y="6" width="104" height="104" rx="14"/>` + text(314, 40, "Phone,", "m") + text(314, 62, "Mac, B", "m") + `<circle cx="314" cy="92" r="8" class="metal"/><circle cx="314" cy="92" r="4" class="hole"/>`;
+  s += `<rect class="box" x="262" y="6" width="104" height="104" rx="14"/>` + text(314, 40, "Phone,", "m") + text(314, 62, "later B", "m") + `<circle cx="314" cy="92" r="8" class="metal"/><circle cx="314" cy="92" r="4" class="hole"/>`;
   s += `<path d="M440 96V72A46 46 0 0 1 532 72V96" class="c"/><rect class="plain" x="428" y="74" width="24" height="44" rx="8"/><rect class="plain" x="520" y="74" width="24" height="44" rx="8"/>`;
   // the front of the card
   s += `<rect class="panel" x="6" y="232" width="548" height="134" rx="10"/>`;
