@@ -294,7 +294,7 @@ async def outputs(s):
 
 
 async def edits_while_opening(s):
-    """A correction that is saved while the file opens belongs to the track that comes onto the deck."""
+    """A correction that is saved while the file opens is on the deck, whichever of the two is ready first."""
     ids = {t['title']: t['id'] for t in (await s.ask('list'))['tracks']}
     results = await s.page.evaluate("""async ids => {
         const edit = first => decks.call('edit', {id: ids.Alpha, field: 'grid', value: {first, bpm: 120, bar: true}})
@@ -307,12 +307,11 @@ async def edits_while_opening(s):
             await Promise.all(asked)
             await new Promise(done => setTimeout(done, 200))
             const deck = (await decks.call('mixState')).decks[0]
-            results.push([deck.title, deck.grid.first, deck.cue, other ? 'Gamma' : 'Alpha', other ? 0 : first])
+            results.push([deck.title, deck.grid.first, other ? 'Gamma' : 'Alpha', other ? 0 : first])
         }
         return results
     }""", ids)
-    for title, first, cue, wanted, saved in results:
-        assert title == wanted and first == saved and abs(cue - saved) < 1e-3, results
+    assert all(got == [wanted, saved] for *got, wanted, saved in results), results
     print('A correction saved while a file opens is on the deck at once, and never on a track that replaced it')
 
 

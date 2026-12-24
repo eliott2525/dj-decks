@@ -13,7 +13,7 @@ with zipfile.ZipFile(Path(__file__).parents[1] / 'target/Decks.zip') as archive:
     assert archive.getinfo(binary).external_attr >> 16 & 0o111 == 0o111
     model = archive.read(root + 'Resources/beat_this.onnx')
     assert sha256(model).hexdigest() == '5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02'
-    for name in ['ui/index.html', 'ui/app.js', 'ui/bridge.js', 'ui/wave.js', 'ui/style.css',
+    for name in ['ui/index.html', 'ui/app.js', 'ui/bridge.js', 'ui/wave.js', 'ui/style.css', 'ui/mix.js', 'ui/mix.css',
                  'beat_this-LICENSE.txt', info['CFBundleIconFile']]:
         assert archive.read(root + 'Resources/' + name)
     exe = archive.read(binary)
