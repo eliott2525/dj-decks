@@ -8,7 +8,7 @@ use crate::script::Script;
 use crate::sound::{Signs, Sound, deck, frames_to_nanos};
 use crate::times::{Times, ready_zeros};
 use crate::wav::{Writer, not_saved};
-use deck_core::{Loaded, SILENCE};
+use deck_core::{Beats, Loaded, SILENCE};
 use deck_live::Nanos;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -22,6 +22,8 @@ const START: Nanos = 1_000_000_000;
 
 pub struct Plan {
     pub loaded: Loaded,
+    /// Beats that the deck only gets while it plays, and how long after the start.
+    pub coming: Option<(Nanos, Arc<Beats>)>,
     pub script: Arc<Script>,
     pub rate: u32,
     pub block: u32,
@@ -69,6 +71,11 @@ pub fn blocks(total: u64, block: u32) -> Result<u64, String> {
     })
 }
 
+/// When the last block begins, since the start. A press after that never reaches the deck.
+pub fn last_press(total: u64, block: u32, rate: u32) -> Nanos {
+    frames_to_nanos(total.div_ceil(u64::from(block)).saturating_sub(1) * u64::from(block), rate)
+}
+
 /// Plays it all, on this thread. The first run is saved.
 pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
     let priority_got = if plan.priority > 0 { os::ask_priority(plan.priority) } else { 0 };
@@ -103,6 +110,9 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         let (mut remote, player, bytes) = deck(plan.rate);
         let mut sound = Sound::new(player);
         let mut feeder = Feeder::new(Arc::clone(&plan.script), plan.loaded.clone(), START);
+        if let Some((after, beats)) = &plan.coming {
+            feeder.beats_at(START.saturating_add(*after), Arc::clone(beats));
+        }
         let mut out = vec![SILENCE; plan.block as usize];
         let mut hash = Hash::default();
         let mut left = plan.total;

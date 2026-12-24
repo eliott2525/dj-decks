@@ -2,7 +2,7 @@
 
 It loads a track, plays it with a script or with the keyboard, and reports how long each block took, what came late, and what the computer was doing. We use it to compare two versions of the engine on the same machine, first here and later on the Raspberry Pi 5.
 
-It uses the same engine, key lock, decoder and [`live`](../live) as the Mac window, so it measures what one hears. It doesn't look for beats.
+It uses the same engine, key lock, decoder and [`live`](../live) as the Mac window, so it measures what one hears. It only looks for beats when you [ask for it](#a-track-that-nobody-prepared).
 
 ## Where the sound goes
 
@@ -40,6 +40,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 | `--runs N` | Only with `nowhere`: play it all N times, 1 to 100. Each block keeps its fastest time, so other work on the machine counts little | 3 |
 | `--stick STICK` | Plays a song from a stick, with the beats that the Mac put there: [see below](#a-stick-from-the-mac) | `TRACK` is a file |
 | `--bpm N --first S` | The beats: N per minute, the first one at S seconds | From the library on the stick, from `TRACK.beats.txt`, or 120 and 0 for `made-up` |
+| `--beats known\|find` | `find` looks for the beats of a track without any, while it plays: [see below](#a-track-that-nobody-prepared). `find:SECONDS` gives them to the deck at this time at the earliest | `known`: it doesn't look |
 | `--busy N` | N more threads that use the processor and the memory as much as they can, 0 to 64 | 0 |
 | `--priority N` | Asks Linux for a real-time priority for the thread that makes the sound, 1 to 95. The report says what it got. 0 doesn't ask | 0 for `nowhere`, 70 otherwise |
 | `--save FILE.wav` | Writes the sound as 32-bit floats | No file |
@@ -49,7 +50,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 
 - `--runs` above 1 only goes with `--to nowhere`, and `--card` only with `--to card`. `keys` needs a terminal or `--keyboard`, and never goes `nowhere`.
 - A card that asks for nothing for 5 seconds, or that needs more than twice the time, ends the run early. That counts as an error of the card.
-- A track without beats plays. Loops of beats and beat jumps then do nothing, and a note says so. `--bpm` alone puts the first beat at the one of the beats file, or at 0. `--first` alone needs a tempo from the beats file.
+- A track without beats plays. Loops of beats and beat jumps then do nothing, and a note says so. [`--beats find`](#a-track-that-nobody-prepared) looks for them. `--bpm` alone puts the first beat at the one of the beats file, or at 0. `--first` alone needs a tempo from the beats file.
 - A damaged file, or one that stops early, plays as far as it goes, with a note. The end code stays 0.
 - `--save` and `--json` never write over the track, its beats, the script, the text of the same run or each other, also when one file has two names. They write to an ordinary file, or `--json` to the output or a pipe that somebody reads.
 - When one of the two can't be written, the other one and the text still come, and it ends with 2.
@@ -63,7 +64,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
     deck-play find /media/me/DECKS-1 night
     deck-play keys --stick /media/me/DECKS-1 night drive
 
-- **It looks for no beats itself.** The tempo, the first beat and the bar come from the library, exactly as they stand there. Your correction counts before what the Mac found, also one that a player wrote on the stick later. `--bpm` and `--first` count before both.
+- **It takes the beats of the Mac.** The tempo, the first beat and the bar come from the library, exactly as they stand there. Your correction counts before what the Mac found, also one that a player wrote on the stick later. `--bpm` and `--first` count before both.
 - **It says which beats it took:** on the screen before it plays, and in the report as `grid`. While you play with the keyboard, the line on the screen counts bars and beats: `bar 12.3` is the third beat of bar 12. When nobody knows where the bars begin, it counts beats.
 - **Beats only go with their own music.** While the file is unpacked, all of it is compared with the checksum in the library. When it is damaged, or another track lies there under its name, it plays without beats, and a note says so. The note also comes when `--bpm` and `--first` say where the beats are. Two WAV files of the same duration have the same length, so the length alone proves nothing.
 - **A song that wasn't prepared plays too.** Loops of beats and beat jumps then do nothing. Before it plays, it says whether the Mac hasn't looked yet, found no steady beat, or heard from you that there is none.
@@ -72,6 +73,22 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 - Without a library, or when all three copies of it are damaged, it ends with 2. You can still play the file itself, with its path as `TRACK`.
 
 The beats wait until the whole file was read, which takes as long as the stick needs for it. The sound doesn't have to wait for that in the finished player: the engine takes new beats while it plays. This tool waits, so that each run is the same.
+
+## A track that nobody prepared
+
+With `--beats find`, the player looks for the beats itself. The track plays at once. When the beats are there, loops of beats and beat jumps use them from the next press on.
+
+    deck-play keys --beats find Song.mp3
+    deck-play keys --stick /media/me/DECKS-1 --beats find night drive
+
+- **It is our own [beat finder](../notes/06-beat-finder.md), without the AI model.** It gives the tempo and the lines of the beats. It doesn't say where the bars begin, so the line on the screen counts beats: `beat 47`.
+- **The sound never waits for it.** The finder works on its own thread, and lets the thread of the sound go first. It starts when the whole track is decoded, because the tempo must be right to the end.
+- **New beats change nothing by themselves** ([rule 23a](../SPEC.md)). The music, the cue point and a loop that plays stay as they are.
+- **It doesn't guess.** The deck only gets beats that the finder is sure of. Otherwise it stays without beats, and a note says why. A sure answer can still be wrong: [how often](../notes/06-beat-finder.md).
+- **What somebody said counts more.** It doesn't look when there are beats already: from `--bpm`, a beats file, the Mac or your correction, also with a doubt about them. On a stick, it only looks when the Mac hasn't looked yet. It doesn't when the Mac found no steady beat, when you said that there is none, when two devices disagree, or when the file isn't the one that the Mac wrote. It also doesn't when a part of the library or a correction on the stick is damaged, because your word about this song could have been in there.
+- **It saves nothing.** The beats are gone at the end, and the next run looks again.
+
+With `--to nowhere`, looking takes no time: the deck gets the beats exactly at the time after `find:`, or at the start. So each run is the same, and two reports can be compared. With `clock` and `card`, they come when the finder is ready.
 
 ## Scripts
 
@@ -126,7 +143,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                 "grid": {"bpm": 124.5, "first": 0.35,      // null when the deck had no beats
                          "bar": true,                      // `first` is the first beat of a bar
                          "from": "owner",                  // your correction, "program" (found by the Mac), "beats_file",
-                                                           // "options" or "made_up"
+                                                           // "options", "made_up" or "player" (found while it played)
                          "doubts": []}},                   // "beats", "bar", "decoder" (another version made them) or
                                                            // "disagreement" (two devices, and you haven't chosen)
       "stick": {"older": false,            // the newest library was damaged, so this is the one before. null without --stick
@@ -136,6 +153,13 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                 "why_no_grid": null,       // or "not_prepared", "none_found", "owner_says_none", "file_changed",
                                            // "file_unreadable" or "unusable" (no beat of it is in the track)
                 "library_ms": 0, "check_ms": 0},   // to find the song, and to read the whole file
+      "search": {"answer": "sure",         // null without --beats find. Or "unsure", "nothing" (no steady beat), "failed",
+                                           // "not_finished", "known" (there were beats) or "left_out" (it may not guess)
+                 "not_before": 0,          // the SECONDS of --beats find:SECONDS
+                 "took_ms": 0,             // the finder alone, after the whole track was decoded
+                 "came_at": 0,             // when the deck got the beats, in seconds. null when it got none, also
+                                           // because the run was over first
+                 "found": {"bpm": 125.0, "first": 0.3, "sure": 0.98}},   // also when it wasn't sure. null for nothing
       "priority": {"asked": 0, "got": 0, "memory_locked": false},
       "late": {"blocks": 0, "took_too_long": 0, "ready_too_late": 0, "left_out": 0, "once": 0,
                "once_max_us": 0, "stood_still_ms": 0, "presses": 0, "hands": 0, "events": []},

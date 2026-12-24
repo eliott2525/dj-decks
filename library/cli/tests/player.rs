@@ -103,6 +103,18 @@ impl Desk {
         text
     }
 
+    /// Writes the stick when one song isn't analysed. It ends with 1 then.
+    #[track_caller]
+    fn write_unfinished(&self) {
+        let done = Command::new(env!("CARGO_BIN_EXE_decks-library"))
+            .args(["write", "stick", "--test-folder"])
+            .current_dir(&self.0)
+            .env("DECKS_LIBRARY", self.at("library"))
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&done.stdout).contains("Not analysed completely: 1 song"));
+    }
+
     /// Types a command of the player.
     fn deck(&self, words: &[&str]) -> (i32, String) {
         let done = Command::new(deck_play()).args(words).current_dir(&self.0).output().unwrap();
@@ -287,14 +299,7 @@ fn a_song_without_beats_plays_and_says_why() {
     // Only looked for, and never analysed.
     desk.mac(&["scan", "music"]);
     desk.mac(&["correct", "numbered", "--key", "8A"]);
-    // `write` ends with 1 then, because not everything is analysed.
-    let done = Command::new(env!("CARGO_BIN_EXE_decks-library"))
-        .args(["write", "stick", "--test-folder"])
-        .current_dir(&desk.0)
-        .env("DECKS_LIBRARY", desk.at("library"))
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&done.stdout).contains("Not analysed completely: 1 song"));
+    desk.write_unfinished();
     let plays = |why: &str, words: &str| {
         let played = desk.play_stick("numbered");
         assert_eq!((played.grid(), &played.report["stick"]["why_no_grid"]), (&json!(null), &json!(why)));
@@ -310,6 +315,40 @@ fn a_song_without_beats_plays_and_says_why() {
     desk.mac(&["correct", "numbered", "--no-beat"]);
     desk.mac(&["write", "stick", "--test-folder"]);
     plays("owner_says_none", "You said that this song has no steady beat");
+}
+
+/// The player finds the same beats as the Mac, because it is the same finder.
+#[test]
+fn a_song_that_was_never_analysed_gets_its_beats_from_the_player() {
+    let desk = Desk::new("unprepared");
+    desk.song("1.wav", "Clicks", &clicks(125.0));
+    // Only looked for, and written with something else that is known about it.
+    desk.mac(&["scan", "music"]);
+    desk.mac(&["correct", "clicks", "--key", "8A"]);
+    desk.write_unfinished();
+    let before = desk.everything();
+    let find = |more: &[&str]| desk.play(&[more, &["--beats", "find:1.2", "--stick", "stick", "clicks"]].concat());
+    let played = find(&[]);
+    assert_eq!(played.report["search"]["came_at"], json!(1.2), "{}", played.text);
+    assert_eq!(played.report["stick"]["why_no_grid"], json!("not_prepared"));
+    assert_eq!((&played.grid()["from"], &played.grid()["doubts"]), (&json!("player"), &json!(["bar"])));
+    // Beats that the owner types count more.
+    assert_eq!(find(&["--bpm", "100", "--first", "0"]).report["search"]["answer"], "known");
+    assert_eq!(desk.everything(), before, "the player only reads the stick");
+
+    desk.mac(&["prepare"]);
+    desk.mac(&["write", "stick", "--test-folder"]);
+    let mac = desk.on_stick("Clicks").found_grid.unwrap();
+    let grid = |played: &Played| (played.grid()["bpm"].as_f64().unwrap(), played.grid()["first"].as_f64().unwrap());
+    assert_eq!(grid(&played), (mac.bpm, mac.first));
+    // Now the Mac has said it, and the same presses give the same sound.
+    let prepared = find(&[]);
+    assert_eq!((&prepared.report["search"]["answer"], &prepared.grid()["from"]), (&json!("known"), &json!("program")));
+    assert_eq!(prepared.hash(), played.hash());
+    desk.mac(&["correct", "clicks", "--no-beat"]);
+    desk.mac(&["write", "stick", "--test-folder"]);
+    let none = find(&[]);
+    assert_eq!((&none.report["search"]["answer"], none.grid()), (&json!("left_out"), &json!(null)));
 }
 
 /// Two tracks that last as long are two WAV files of the same length. A name and a length don't say which one it is.

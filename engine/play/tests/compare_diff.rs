@@ -66,6 +66,34 @@ fn another_sound_is_said_and_is_no_error() {
     assert_ne!(same.all(), other.all(), "it says nothing about the sound");
 }
 
+/// Reports from before `--beats find` don't have this part, and later ones have nothing in it without the option.
+#[test]
+fn another_search_for_the_beats_is_told_and_none_is_not() {
+    let folder = Folder::new();
+    let with = |search: Value| {
+        let mut report = made_report(&folder);
+        report["search"] = search;
+        report
+    };
+    let mut old = with(json!(null));
+    old.as_object_mut().unwrap().remove("search");
+    let sure = |at: f64| with(json!({"answer": "sure", "came_at": at}));
+    let told = |before: &Value, after: &Value| {
+        let done = compare(&folder, before, after);
+        assert_eq!(done.code, Some(0), "{}", done.all());
+        let warnings = done.out.lines().filter(|line| line.starts_with("Warning") && line.contains("beats"));
+        warnings.map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(told(&old, &with(json!(null))), Vec::<String>::new());
+    assert_eq!(told(&sure(1.5), &sure(1.5)), Vec::<String>::new());
+    let known = with(json!({"answer": "known", "came_at": null}));
+    let unsure = with(json!({"answer": "unsure", "came_at": null}));
+    let warned = told(&known, &unsure);
+    assert!(warned.len() == 1 && warned[0].contains("'known' before, 'unsure' after"), "{warned:?}");
+    let warned = told(&sure(1.5), &sure(2.0));
+    assert!(warned.len() == 1 && warned[0].contains("1.5 before, 2.0 after"), "{warned:?}");
+}
+
 #[test]
 fn slower_is_shown_in_percent_and_is_no_error() {
     let folder = Folder::new();

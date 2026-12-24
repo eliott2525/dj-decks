@@ -12,6 +12,8 @@ publish.workspace = true
 card = ["dep:cpal"]
 
 [dependencies]
+# For `--beats find`. The same finder as in the window, without the AI model.
+beat-finder.workspace = true
 # The tracks it can make up, and the counter of memory.
 deck-bench = { path = "../bench" }
 deck-core.workspace = true

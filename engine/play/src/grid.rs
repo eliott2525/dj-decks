@@ -16,6 +16,8 @@ pub enum Source {
     Owner,
     /// The library on a stick: a program on the Mac found them.
     Program,
+    /// `--beats find`: the player found them while the track played.
+    Player,
 }
 
 /// A steady tempo.
@@ -43,6 +45,7 @@ impl Grid {
             Source::BeatsFile => "beats_file",
             Source::Owner => "owner",
             Source::Program => "program",
+            Source::Player => "player",
         };
         json!({"bpm": self.bpm, "first": self.first, "bar": self.bar, "from": from, "doubts": self.doubts})
     }
@@ -56,6 +59,7 @@ impl Grid {
             Source::BeatsFile => "from the beats file",
             Source::Owner => "your correction",
             Source::Program => "found by the Mac",
+            Source::Player => "found by the player",
         };
         let doubts: Vec<&str> = self
             .doubts

@@ -365,6 +365,8 @@ impl Drop for Terminal {
 pub struct Keyboard {
     /// Counts the bars on the screen.
     grid: Option<Grid>,
+    /// The player still looks for the beats.
+    searching: bool,
     terminal: Option<Terminal>,
     device: Option<Device>,
     hands: Hands,
@@ -378,8 +380,8 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-    /// With `grid`, the line on the screen counts bars and beats.
-    pub fn open(options: &Options, grid: Option<Grid>) -> Result<Keyboard, String> {
+    /// With `grid`, the line on the screen counts bars and beats. `searching` when it can still come.
+    pub fn open(options: &Options, grid: Option<Grid>, searching: bool) -> Result<Keyboard, String> {
         use std::io::IsTerminal;
         let device = options.keyboard.as_deref().map(Device::open).transpose()?;
         // Before the terminal changes, so that it always gets its old ways back.
@@ -412,6 +414,7 @@ impl Keyboard {
         let screen = if to_errors { std::io::stderr().is_terminal() } else { std::io::stdout().is_terminal() };
         Ok(Keyboard {
             grid,
+            searching,
             terminal,
             device,
             hands: Hands::new(releases),
@@ -421,6 +424,14 @@ impl Keyboard {
             events: Vec::new(),
             presses: Vec::new(),
         })
+    }
+
+    /// The search for the beats is over. `text` says what came of it, and stays on the screen above the other line.
+    pub fn searched(&mut self, grid: Option<Grid>, text: &str) {
+        self.grid = grid;
+        self.searching = false;
+        let start = if self.screen { "\r\x1b[K" } else { "" };
+        say(self.to_errors, &format!("{start}Beats: {text}.\n"));
     }
 
     /// Waits for keys, at most for `room`, and presses them. `Break` ends it, sometimes with a word about why.
@@ -476,7 +487,11 @@ impl Keyboard {
             State::Previewing => "cue    ",
             _ => "paused ",
         };
-        let count = self.grid.as_ref().map(|grid| format!("  {}", grid.count(seconds))).unwrap_or_default();
+        let count = match &self.grid {
+            Some(grid) => format!("  {}", grid.count(seconds)),
+            None if self.searching => "  looking for the beats".into(),
+            None => String::new(),
+        };
         let mut line = format!(
             "{state} {}:{:04.1}{count}  {:+.1}%  jump {}",
             (seconds / 60.0) as u64,

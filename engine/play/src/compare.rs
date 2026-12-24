@@ -30,7 +30,9 @@ const SAME: [(&str, &str); 15] = [
 const LOST: f64 = 0.01;
 
 /// What changes the numbers without making them useless.
-const BETTER_SAME: [(&str, &str); 9] = [
+const BETTER_SAME: [(&str, &str); 11] = [
+    ("/search/answer", "what came of the search for the beats"),
+    ("/search/came_at", "when the deck got its beats"),
     ("/machine/allowed_cores", "how many cores it could use"),
     ("/busy", "the number of busy threads"),
     ("/runs", "the number of runs"),
@@ -103,10 +105,14 @@ fn show(value: Option<&Value>) -> String {
     }
 }
 
+/// In an older report, a place can be missing. That is the same as a place with nothing in it.
 fn differ<'a>(a: &'a Value, b: &'a Value, places: &'a [(&str, &str)]) -> impl Iterator<Item = String> + 'a {
     places
         .iter()
-        .filter(|(place, _)| a.pointer(place) != b.pointer(place))
+        .filter(move |(place, _)| {
+            let [x, y] = [a, b].map(|report| report.pointer(place).filter(|value| !value.is_null()));
+            x != y
+        })
         .map(|(place, name)| format!("{name}: {} before, {} after", show(a.pointer(place)), show(b.pointer(place))))
 }
 

@@ -465,6 +465,7 @@ dependencies = [
 name = "deck-play"
 version = "0.0.0"
 dependencies = [
+ "beat-finder",
  "blake3",
  "cpal",
  "deck-bench",

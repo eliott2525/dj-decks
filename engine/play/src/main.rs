@@ -15,6 +15,7 @@ mod os;
 mod play;
 mod report;
 mod script;
+mod search;
 mod sound;
 mod stick;
 mod times;
@@ -60,6 +61,7 @@ STICK is the folder with DECKS in it. SONG is the start of a song's number, or w
   --seconds N              play this long (once through the script)
   --runs N                 only nowhere: play it N times and keep the fastest times (3)
   --bpm N --first S        the beats: N per minute, the first one at S seconds
+  --beats known|find       find: look for the beats of a track without any, while it plays (known)
   --busy N                 N threads that keep the processor busy (0)
   --priority N             ask for a real-time priority, 0 doesn't ask (nowhere: 0, else 70)
   --save FILE.wav          write the sound

@@ -92,6 +92,14 @@ mod linux {
         }
     }
 
+    /// This thread gives way to the ordinary ones from now on. When there is a core for each, it is as fast as before.
+    pub fn give_way() {
+        // When somebody started the whole program with a real-time priority, this thread has it too.
+        ask_priority(0);
+        // SAFETY: only changes a number of the thread that asks: on Linux, the others of the program keep theirs.
+        unsafe { libc::nice(10) };
+    }
+
     /// Asks Linux to keep the memory of the program in place. Later memory only counts when there is no limit, because
     /// with one the program would stop as soon as it reaches it.
     pub fn lock_memory() -> bool {
@@ -156,6 +164,8 @@ mod other {
     pub fn ask_priority(_priority: u32) -> u32 {
         0
     }
+
+    pub fn give_way() {}
 
     pub fn lock_memory() -> bool {
         false
