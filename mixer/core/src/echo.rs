@@ -19,7 +19,9 @@
 //! written down as 0. A note at full volume, in the echo's own band, is exactly 0 after 32 echoes. With the longest time
 //! that is 128 seconds.
 //!
-//! **A longer time looks further back.** Then sound comes back that is up to 4 seconds old and was not repeated yet.
+//! **Each moment is read once.** A longer time looks further back, at sound that was already repeated and has died away. So
+//! the echo then pauses until its new time is over, and goes on exactly where it stopped. Without this pause, an old track
+//! would come back at full volume when somebody turns the time up, long after its echo had ended.
 
 use crate::math::warp;
 use crate::mixer::LONGEST_ECHO;
@@ -71,9 +73,13 @@ pub(crate) struct Echo {
     /// 0 before the first step.
     from: usize,
     to: usize,
-    /// The frames of this blend that are done, of `length`.
+    /// The frames of this blend that are done. The old place goes away in the first `length` of them. The new one waits for
+    /// `wait` frames, until it is where the old one stopped, and then comes in `length` frames.
     done: usize,
+    wait: usize,
     length: usize,
+    /// The volume of the old place when the blend began: 0 when it began in a pause, else 1.
+    open: f64,
     /// How much the two places of this blend sound the same, from 0 to 1.
     alike: f64,
     /// The time that was asked last, and for how many frames it has been the same.
@@ -112,7 +118,9 @@ impl Echo {
             from: 0,
             to: 0,
             done: length,
+            wait: 0,
             length,
+            open: 1.0,
             alike: 0.0,
             wanted: 0,
             still: 0,
@@ -140,10 +148,13 @@ impl Echo {
             // Nothing has sounded yet, so there is nothing to blend.
             (self.from, self.to) = (self.wanted, self.wanted);
         }
-        if self.done < self.length {
+        // A new blend can start when the last one has ended, or in its pause, when nothing is heard.
+        let ended = self.done >= self.wait + self.length;
+        if ended {
+            self.from = self.to;
+        } else if self.done < self.length || self.done > self.wait {
             return;
         }
-        self.from = self.to;
         self.since = self.since.saturating_add(frames);
         let long = |frames: usize, seconds: f64| frames as f64 >= seconds * self.rate;
         let change = self.wanted.abs_diff(self.to);
@@ -155,7 +166,11 @@ impl Echo {
             change > 0 && long(self.still, RESTED)
         };
         if counts && long(self.since, PAUSE) {
-            self.to = self.wanted;
+            // How far back the first frame is that wasn't read yet.
+            let unread = self.to.saturating_sub(self.wait.saturating_sub(self.done));
+            self.wait = self.wanted.saturating_sub(unread);
+            self.open = if ended { 1.0 } else { 0.0 };
+            (self.from, self.to) = (self.to, self.wanted);
             self.alike = (1.0 - change as f64 / (ALIKE * self.rate)).max(0.0);
             (self.done, self.away, self.since) = (0, 0, 0);
         }
@@ -180,8 +195,10 @@ impl Echo {
         const UNDER: f64 = 1.0 - DRY;
         for (((x, o), w), kept) in sound.iter_mut().zip(&old).zip(&new).zip(&mut loops) {
             // Outside of a blend this gives exactly 0 and 1. It is calculated all the same, so each block takes as long.
-            let (a, b) = Self::weights(self.done as f64 / self.length as f64, self.alike);
-            self.done = (self.done + 1).min(self.length);
+            let part = |frames: usize| frames.min(self.length) as f64 / self.length as f64;
+            let (gone, come) = (part(self.done), part(self.done.saturating_sub(self.wait)));
+            let (a, b) = Self::weights(gone, come, self.open, self.alike);
+            self.done = (self.done + 1).min(self.wait + self.length);
             let echo = [f64::from(o[0]) * a + f64::from(w[0]) * b, f64::from(o[1]) * a + f64::from(w[1]) * b];
             // What is heard in a blend is also what is repeated.
             let s = [clean(x[0]) + AGAIN * echo[0], clean(x[1]) + AGAIN * echo[1]];
@@ -197,16 +214,19 @@ impl Echo {
         self.write(loops.get(..n).unwrap_or_default());
     }
 
-    /// The volumes of the old and the new place, when a part `t` of the blend is done.
+    /// The volumes of the old and the new place, when a part `gone` of the old one's way out is done, and a part `come` of
+    /// the new one's way in.
     ///
     /// Two places with different sound need volumes whose squares add up to 1. Two places with the same sound need volumes
     /// that add up to 1 themselves. This does both, and what is in between. The way from 0 to 1 starts and ends without a
     /// corner, also in its bend, because a corner is a click.
     #[inline(always)]
-    fn weights(t: f64, alike: f64) -> (f64, f64) {
-        let new = t * t * t * (10.0 - t * (15.0 - 6.0 * t));
-        let old = 1.0 - new;
-        let even = 1.0 / (1.0 - 2.0 * old * new * (1.0 - alike)).sqrt();
+    fn weights(gone: f64, come: f64, open: f64, alike: f64) -> (f64, f64) {
+        let way = |t: f64| t * t * t * (10.0 - t * (15.0 - 6.0 * t));
+        let (old, new) = (open * (1.0 - way(gone)), way(come));
+        let power = old * old + new * new + 2.0 * old * new * alike;
+        // In a pause both are 0.
+        let even = if power > 0.0 { (old + new) / power.sqrt() } else { 0.0 };
         (old * even, new * even)
     }
 
@@ -335,13 +355,15 @@ mod tests {
         }
         for i in 0..=1_000 {
             for alike in [0.0, 0.3, 1.0] {
-                let (a, b) = Echo::weights(f64::from(i) / 1_000.0, alike);
+                let (a, b) = Echo::weights(f64::from(i) / 1_000.0, f64::from(i) / 1_000.0, 1.0, alike);
                 assert!(a >= 0.0 && b >= 0.0 && AGAIN * (a + b) < 0.8486);
                 assert!((a * a + b * b + 2.0 * alike * a * b - 1.0).abs() < 1e-14);
             }
         }
-        assert_eq!(Echo::weights(0.0, 0.0), (1.0, 0.0));
-        assert_eq!(Echo::weights(1.0, 0.0), (0.0, 1.0));
+        assert_eq!(Echo::weights(0.0, 0.0, 1.0, 0.0), (1.0, 0.0));
+        assert_eq!(Echo::weights(1.0, 1.0, 1.0, 0.0), (0.0, 1.0));
+        // In a pause.
+        assert_eq!(Echo::weights(1.0, 0.0, 1.0, 0.0), (0.0, 0.0));
     }
 
     #[test]
@@ -409,7 +431,7 @@ mod tests {
                 assert!(loud < -80.0, "to {to} s at {rate}: {loud} dB");
             }
             // Half a beat, while a hand moves the tempo by 0.2, by 2 and by 20 BPM per second.
-            for speed in [0.2, 2.0, 20.0] {
+            for speed in [0.2, 2.0, 20.0, -0.2, -2.0, -20.0] {
                 let creep = |t: f64| 30.0 / (120.0 + speed * (t - 0.5).max(0.0));
                 let loud = clicks(&play(&mut Echo::new(rate), creep, note(r), 2 * frames), 0.7, r);
                 assert!(loud < -80.0, "{speed} BPM per second at {rate}: {loud} dB");
@@ -429,11 +451,13 @@ mod tests {
     #[test]
     fn a_new_time_is_exact_soon_and_blends_stay_rare() {
         let r = 48_000.0;
-        // A jump: 5 ms to be sure, and 20 ms of blend.
+        // A jump: 5 ms to be sure, and 20 ms of blend. To a longer time, the pause comes on top.
         let mut e = Echo::new(48_000);
-        play(&mut e, |_| 0.25, noise, 24_000);
-        play(&mut e, |_| 0.5, noise, 1_300);
-        assert_eq!((e.from, e.to, e.done), (24_000, 24_000, e.length));
+        play(&mut e, |_| 0.5, noise, 24_000);
+        play(&mut e, |_| 0.25, noise, 1_300);
+        assert_eq!((e.from, e.to, e.done), (12_000, 12_000, e.length));
+        play(&mut e, |_| 0.5, noise, 17_200);
+        assert_eq!((e.from, e.to, e.done), (24_000, 24_000, 12_000 + e.length));
         // During a blend the next times wait, and only the last one counts.
         play(&mut e, |_| 0.25, noise, 8_000);
         play(&mut e, |t| if t < 0.003 { 0.3 } else { 0.4 }, noise, 800);
@@ -473,7 +497,7 @@ mod tests {
             (db(mean), spread / mean)
         };
         let (still, still_spread) = volume(&|_| 0.25);
-        for speed in [0.2, 2.0, 20.0] {
+        for speed in [0.2, 2.0, 20.0, -0.2, -2.0, -20.0] {
             let (moving, spread) = volume(&|t| 30.0 / (100.0 + speed * t));
             assert!((moving - still).abs() < 0.5 && spread < 1.3 * still_spread);
         }
@@ -546,5 +570,56 @@ mod tests {
             e.run(&mut []);
             e.run(&mut vec![[f64::NAN; 2]; 1_000]);
         }
+    }
+    #[test]
+    fn what_has_died_away_never_comes_back() {
+        for rate in [44_100, 96_000] {
+            let r = f64::from(rate);
+            // A second of noise with short echoes. Two seconds later they have ended, and then the time moves.
+            let time = |t: f64| match t {
+                t if t < 3.0 => 0.03,
+                t if t < 3.3 => 4.0,
+                t if t < 3.5 => 0.25,
+                t if t < 6.0 => 1.0 + 0.5 * (t * 3.0).sin(),
+                t if t < 6.4 => 0.03,
+                _ => 2.0,
+            };
+            let out =
+                play(&mut Echo::new(rate), time, |i| if (i as f64) < r { noise(i) } else { 0.0 }, 12 * rate as usize);
+            let quiet = 3 * rate as usize;
+            assert!(out[..quiet].iter().any(|x| x.abs() > 0.5));
+            assert!(out[quiet..].iter().all(|&x| x == 0.0), "at {rate}");
+        }
+    }
+
+    #[test]
+    fn a_longer_time_pauses_and_then_goes_on() {
+        // One impulse at 0.5 s, echoes every 0.2 s. At 0.6 s the time becomes 1 s: the echo of 0.7 s isn't read yet.
+        let out =
+            play(&mut Echo::new(48_000), |t| if t < 0.6 { 0.2 } else { 1.0 }, |i| f64::from(i == 24_000), 5 * 48_000);
+        let mut starts = Vec::new();
+        let mut last = 0;
+        for (i, x) in out.iter().enumerate().filter(|(_, x)| x.abs() > 0.02) {
+            if starts.is_empty() || i > last + 9_600 {
+                starts.push((i, x.abs()));
+            }
+            last = i;
+        }
+        let at: Vec<usize> = starts.iter().map(|s| s.0).collect();
+        assert_eq!(at, [72_000, 120_000, 168_000, 216_000], "{starts:?}");
+        assert!(starts.windows(2).all(|w| w[1].1 < 0.7 * w[0].1));
+    }
+
+    #[test]
+    fn a_new_time_counts_also_in_the_pause() {
+        // From short to the longest time, and back 0.3 s later: the echo doesn't stay away for 4 seconds.
+        let time = |t: f64| if (1.0..1.3).contains(&t) { 4.0 } else { 0.25 };
+        let out = play(&mut Echo::new(48_000), time, noise, 3 * 48_000);
+        let loud = |from: f64, to: f64| {
+            out[(from * 48e3) as usize..(to * 48e3) as usize].iter().fold(0.0f64, |m, x| m.max(x.abs()))
+        };
+        assert!(loud(0.5, 1.0) > 0.5);
+        assert_eq!(loud(1.05, 1.3), 0.0);
+        assert!(loud(1.4, 3.0) > 0.5);
     }
 }

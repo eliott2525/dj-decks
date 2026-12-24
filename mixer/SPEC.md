@@ -120,7 +120,7 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 62. **Time of the echo.** The number of beats times 60, divided by the tempo. When that is over 4 seconds, half of it, until it fits.
 63. **The first echo** comes exactly after that time, to the nearest frame, as loud as the track when the amount is in the middle. Counted at the first frame that isn't 0.
 64. **Each next echo** is 4.4 dB quieter (times 0.6) and has less bass and less treble. The bass is cut by 12 dB per octave below 200 Hz from the first echo on, so that two kicks don't add up. The treble loses 3 dB each time, from about 5 kHz. In between, from 950 to 1,300 Hz, only the 4.4 dB count. (ours. Mixxx: 3 dB for each echo. The Model 1 cuts its returns at 320 Hz)
-65. **When the time changes,** the echo blends from the old place to the new one, in 20 ms. It doesn't glide, so the pitch never moves. A time that keeps moving starts at most one blend every 100 ms, and only when it is 2 ms away. A smaller change counts after half a second of rest.
+65. **When the time changes,** the echo blends from the old place to the new one, in 20 ms. It doesn't glide, so the pitch never moves. Each moment of the sound is repeated from its place in the memory only once. So when the time gets longer, the echo pauses until the new time is over, and then goes on where it stopped. Sound that has died away never comes back. A time that keeps moving starts at most one blend every 100 ms, and only when it is 2 ms away. A smaller change counts after half a second of rest.
 66. **The reverb** has no beat. It starts after 5 ms, is dense, and dies away evenly. Its length is the time until it is 60 dB quieter: from 0.4 s to 8 s, and 1.8 s in the middle. High notes die sooner: at 8 kHz in a bit more than half the time. Below 250 Hz and above 12 kHz less and less goes in, by 12 dB per octave. A steady noise comes back as loud as it went in, at every length. The left and right side differ. (ours)
 67. **It always ends.** Neither effect can get louder by itself, at any setting. After the last sound went in, the output becomes exactly 0 in a limited time: the longest reverb in 40 s, and the echo after 32 to 34 echoes, which is 8.5 s for echoes of a quarter of a second and 128 s for the longest ones of 4 s.
 
@@ -146,7 +146,7 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 
 An effect has a memory, so this needs exact words. Say that channel B was open, its echo was on, and you close the slider. Two different things can now be in the room:
 
-- **The tail.** Sound of B that went through the slider **while it was open**, and comes back from the echo or the reverb a little later. The room already heard this sound. It is allowed, it only gets quieter, and it ends (rule 67).
+- **The tail.** Sound of B that went through the slider **while it was open**, and comes back from the echo or the reverb a little later. The room already heard this sound. It is allowed, it only gets quieter, and it ends (rule 67), also when somebody moves the time of the echo meanwhile.
 - **A leak.** Anything of B that came in **after** the slider had closed. It is never allowed, in any amount.
 
 A meter can't tell them apart. So the test doesn't ask how loud it is. It asks where it comes from:
@@ -202,7 +202,7 @@ Test sounds are single notes, noise and single impulses. They are made to be mea
 | Leaks between headphones and room | The same, the other way round | Not one bit |
 | Curve of the EQ | An impulse for each place of the knobs, and its spectrum | Within 0.5 dB of the calculated curve, from 20 Hz to 20 kHz at 96 kHz and more, and up to 8 kHz at 44.1 and 48 kHz. Rules 22 to 27 |
 | Curve of the filter | The same | Edge within 3% of rule 31, slope and lift within 0.5 dB |
-| Clicks | Notes of 50 and 100 Hz at full volume, while one control jumps from end to end, and while a hand moves it. What appears above 3 kHz was made by the mixer. The engine's own measure | Below -80 dB with a hand that needs at least 50 ms from end to end. A jump in no time, which only a computer can do, is measured and shown |
+| Clicks | Notes of 50 and 100 Hz at full volume, while one control jumps from end to end, and while a hand moves it. What appears above 3 kHz was made by the mixer. The engine's own measure. 0 dB is one track at full volume in the room, so what comes out is doubled first | Below -80 dB with a hand that needs at least 50 ms from end to end. The filter may be louder, but at most 3 dB louder than a perfect filter with the same hand. A jump in no time, which only a computer can do, is measured and shown |
 | Added noise and distortion | A note of 1 kHz at full volume, with every knob at some place, below the limiter | Below -120 dB |
 | Echo | One impulse. When and how loud each echo comes | The nearest frame. Within 0.1 dB in its own band |
 | Reverb | One impulse. Time to -60 dB in each octave, how dense, how even, left against right | Within 10% of the asked length at 500 Hz to 2 kHz. Echo density 0.9 or more at 80 ms, and on average from there on ([Abel and Huang](https://arxiv.org/pdf/2404.00082), p. 8). The loudest single note of the late part stays below the rest of the notes around it |
