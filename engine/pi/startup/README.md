@@ -24,7 +24,7 @@ It changes no setting of the system. When a file of another program already has 
 |---|---|
 | The screen | It looks for one every second, and comes up when the cable is in |
 | The sound card | It opens, and says `No sound card` as long as no track is loaded. The sound comes when the card is plugged in. It never uses the sound of the screen |
-| The stick | It says `No USB stick`, and finds one when it is plugged in |
+| The stick | It says `No USB stick` or `The stick was pulled out`, and finds one when it is plugged in |
 | The deck itself: it stops with an error | It starts again after a second. After five times in a minute it gives up, and the screen shows why, above the login |
 
 A stick must be FAT32 or exFAT, with the library that our Mac app writes. The deck only reads it, so you can pull it out at any moment without breaking it.

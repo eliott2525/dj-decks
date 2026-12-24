@@ -36,4 +36,13 @@ tap knob
 wait 1500
 picture loaded.png
 END
+pictures --stick stick <<'END'
+wait 1500
+pull
+wait 1500
+picture pulled.png
+card gone
+wait 200
+picture pulled-silent.png
+END
 ls -l pictures
