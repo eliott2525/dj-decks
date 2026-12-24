@@ -46,6 +46,8 @@ pub struct Options {
     /// `-` is the output.
     pub json: Option<PathBuf>,
     pub keyboard: Option<PathBuf>,
+    /// The top folder of a stick that the Mac has written. Then `track` says which song.
+    pub stick: Option<PathBuf>,
     pub track: OsString,
 }
 
@@ -59,7 +61,7 @@ impl Options {
     pub fn read(keys: bool, args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
         let mut args = args.into_iter();
         let (mut to, mut runs, mut priority) = (None, None, None);
-        let mut track: Option<OsString> = None;
+        let mut tracks: Vec<OsString> = Vec::new();
         let mut only_tracks = false;
         let mut o = Options {
             to: To::Nowhere,
@@ -76,6 +78,7 @@ impl Options {
             save: None,
             json: None,
             keyboard: None,
+            stick: None,
             track: OsString::new(),
         };
 
@@ -86,12 +89,7 @@ impl Options {
                 continue;
             }
             if only_tracks || !text.starts_with('-') {
-                if track.replace(arg.clone()).is_some() {
-                    return Err(format!(
-                        "there are two tracks, and '{}' is the second one",
-                        short(&arg.to_string_lossy())
-                    ));
-                }
+                tracks.push(arg);
                 continue;
             }
             // Both '--rate 48000' and '--rate=48000'.
@@ -129,6 +127,7 @@ impl Options {
                 "--save" if value == "-" => return Err("'--save' needs the name of a file".into()),
                 "--save" => o.save = Some(value.into()),
                 "--json" => o.json = Some(value.into()),
+                "--stick" => o.stick = Some(value.into()),
                 "--keyboard" if !keys => return Err("'--keyboard' only works with 'keys'".into()),
                 _ => o.keyboard = Some(value.into()),
             }
@@ -140,7 +139,20 @@ impl Options {
                 o.block, o.rate
             ));
         }
-        o.track = track.ok_or("it needs a track: a music file, or 'made-up'")?;
+        o.track = match (&o.stick, &tracks[..]) {
+            (None, []) => return Err("it needs a track: a music file, or 'made-up'".into()),
+            (Some(_), []) => {
+                return Err("it needs a song of the stick: the start of its number, or words of its name".into());
+            }
+            (None, [_, second, ..]) => {
+                return Err(format!(
+                    "there are two tracks, and '{}' is the second one",
+                    short(&second.to_string_lossy())
+                ));
+            }
+            // Several words can say which song it is.
+            _ => tracks.join(OsStr::new(" ")),
+        };
         o.to = to.unwrap_or(match (keys, CARD) {
             (false, _) => To::Nowhere,
             (true, true) => To::Card,
@@ -167,7 +179,7 @@ impl Options {
     }
 }
 
-const KNOWN: [&str; 14] = [
+const KNOWN: [&str; 15] = [
     "--to",
     "--card",
     "--rate",
@@ -182,6 +194,7 @@ const KNOWN: [&str; 14] = [
     "--save",
     "--json",
     "--keyboard",
+    "--stick",
 ];
 
 fn whole(name: &str, value: &OsStr, least: u32, most: u32) -> Result<u32, String> {
@@ -221,6 +234,13 @@ mod tests {
     }
 
     #[test]
+    fn a_song_on_a_stick_can_have_several_words() {
+        let o = read(false, "night --stick /media/deck --rate 44100 drive").unwrap();
+        assert_eq!((o.stick, o.track.to_str()), (Some("/media/deck".into()), Some("night drive")));
+        assert_eq!(read(false, "made-up").unwrap().stick, None);
+    }
+
+    #[test]
     fn mistakes_are_told() {
         for line in [
             "",
@@ -248,6 +268,8 @@ mod tests {
             "made-up --keyboard x",
             "made-up --save -",
             "made-up --save=",
+            "made-up --stick",
+            "--stick /media/deck",
         ] {
             assert!(read(false, line).is_err(), "{line}");
         }

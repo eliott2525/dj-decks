@@ -181,11 +181,13 @@ dependencies = [
 name = "decks-library"
 version = "0.0.0"
 dependencies = [
+ "deck-bench",
  "decks-analyse",
  "decks-home",
  "decks-stick",
  "decks-store",
  "decks-types",
+ "serde_json",
  "signal-hook",
 ]
 

@@ -214,6 +214,12 @@ mod terminal {
         Some((about.dev(), about.ino()))
     }
 
+    /// The same for a folder.
+    pub fn folder_id(path: &Path) -> Option<(u64, u64)> {
+        let about = path.metadata().ok().filter(|about| about.is_dir())?;
+        Some((about.dev(), about.ino()))
+    }
+
     pub fn is_pipe(path: &Path) -> bool {
         path.metadata().is_ok_and(|about| about.file_type().is_fifo())
     }
@@ -285,6 +291,10 @@ mod no_terminal {
     }
 
     pub fn file_id(_path: &Path) -> Option<(u64, u64)> {
+        None
+    }
+
+    pub fn folder_id(_path: &Path) -> Option<(u64, u64)> {
         None
     }
 

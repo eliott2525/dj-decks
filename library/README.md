@@ -27,6 +27,8 @@ After a night of playing, put the stick in again. `write` first takes over what 
 
 **A long run:** `caffeinate -i decks-library prepare FOLDER` keeps the Mac awake.
 
+**To hear what is on it** without a Mac window, on Linux or a Mac: [`deck-play`](../engine/play/README.md#a-stick-from-the-mac) finds a song on the stick and plays it with its beats.
+
 ## How it works
 
 1. **A song is its sound.** We calculate a number from the packed sound in the file, without the tags. So a new name, a new folder or a new cover changes nothing. Another file format is another song, and the program tells you when two look alike.

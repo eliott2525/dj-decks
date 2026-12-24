@@ -18,6 +18,9 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 
     deck-play run  [options] TRACK     plays a script and reports
     deck-play keys [options] TRACK     plays with the keyboard, and reports at the end
+    deck-play run  --stick STICK [options] SONG      plays a song from a stick that the Mac has written
+    deck-play keys --stick STICK [options] SONG      the same with the keyboard
+    deck-play find STICK [WORDS]...    lists the songs on such a stick
     deck-play compare BEFORE.json AFTER.json     puts two reports next to each other
     deck-play diff A.wav B.wav         compares two sounds that `--save` wrote
     deck-play scripts                  lists the built-in scripts
@@ -35,7 +38,8 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 | `--script NAME\|FILE` | A built-in script or a file. `-` reads it from the input | `everything` |
 | `--seconds N` | Play this long. A shorter script starts again from its beginning | Once through the script |
 | `--runs N` | Only with `nowhere`: play it all N times, 1 to 100. Each block keeps its fastest time, so other work on the machine counts little | 3 |
-| `--bpm N --first S` | The beats: N per minute, the first one at S seconds | From `TRACK.beats.txt`, or 120 and 0 for `made-up` |
+| `--stick STICK` | Plays a song from a stick, with the beats that the Mac put there: [see below](#a-stick-from-the-mac) | `TRACK` is a file |
+| `--bpm N --first S` | The beats: N per minute, the first one at S seconds | From the library on the stick, from `TRACK.beats.txt`, or 120 and 0 for `made-up` |
 | `--busy N` | N more threads that use the processor and the memory as much as they can, 0 to 64 | 0 |
 | `--priority N` | Asks Linux for a real-time priority for the thread that makes the sound, 1 to 95. The report says what it got. 0 doesn't ask | 0 for `nowhere`, 70 otherwise |
 | `--save FILE.wav` | Writes the sound as 32-bit floats | No file |
@@ -51,6 +55,22 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 - When one of the two can't be written, the other one and the text still come, and it ends with 2.
 - A block lasts at most a quarter of a second, and a script at least 10 ms.
 - Memory is kept in place (locked) only together with a priority. `run` can't be stopped halfway with a report: Ctrl-C just ends it. `keys` always leaves the terminal as it was and gives its report, also when the terminal is closed or something else stops the program.
+
+## A stick from the Mac
+
+[`decks-library`](../../library/README.md) writes a stick with your music and what is known about it. `STICK` is the folder that has `DECKS` in it. `SONG` is the start of the song's number, at least 4 signs, or words from its title, artist or album that no other song has. When several songs fit, it lists them with their numbers.
+
+    deck-play find /media/me/DECKS-1 night
+    deck-play keys --stick /media/me/DECKS-1 night drive
+
+- **It looks for no beats itself.** The tempo, the first beat and the bar come from the library, exactly as they stand there. Your correction counts before what the Mac found, also one that a player wrote on the stick later. `--bpm` and `--first` count before both.
+- **It says which beats it took:** on the screen before it plays, and in the report as `grid`. While you play with the keyboard, the line on the screen counts bars and beats: `bar 12.3` is the third beat of bar 12. When nobody knows where the bars begin, it counts beats.
+- **Beats only go with their own music.** While the file is unpacked, all of it is compared with the checksum in the library. When it is damaged, or another track lies there under its name, it plays without beats, and a note says so. Two WAV files of the same duration have the same length, so the length alone proves nothing.
+- **A song that wasn't prepared plays too.** Loops of beats and beat jumps then do nothing. A note says whether the Mac hasn't looked yet, found no steady beat, or heard from you that there is none.
+- **It only reads the stick.** `--save` and `--json` can't write into `DECKS`.
+- Without a library, or when all three copies of it are damaged, it ends with 2. You can still play the file itself, with its path as `TRACK`.
+
+The beats wait until the whole file was read, which takes as long as the stick needs for it. The sound doesn't have to wait for that in the finished player: the engine takes new beats while it plays. This tool waits, so that each run is the same.
 
 ## Scripts
 
@@ -101,7 +121,19 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
       "seconds": 108.0,                    // how much sound was made in one run
       "track": {"seconds": 60.0, "rate": 44100, "made_up": true,    // never its name. For some files, the length is a
                                                                     // guess until all is decoded
-                "mark": "a41f", "beats": "09c2"},
+                "mark": "a41f", "beats": "09c2",
+                "grid": {"bpm": 124.5, "first": 0.35,      // null when the deck had no beats
+                         "bar": true,                      // `first` is the first beat of a bar
+                         "from": "owner",                  // your correction, "program" (found by the Mac), "beats_file",
+                                                           // "options" or "made_up"
+                         "doubts": []}},                   // "beats", "bar", "decoder" (another version made them) or
+                                                           // "disagreement" (two devices, and you haven't chosen)
+      "stick": {"older": false,            // the newest library was damaged, so this is the one before. null without --stick
+                "lost_corrections": 0,     // of a player, and damaged
+                "file": "whole",           // or "changed" or "unreadable"
+                "why_no_grid": null,       // or "not_prepared", "none_found", "owner_says_none", "file_changed" or
+                                           // "file_unreadable"
+                "library_ms": 0, "check_ms": 0},   // to find the song, and to read the whole file
       "priority": {"asked": 0, "got": 0, "memory_locked": false},
       "late": {"blocks": 0, "took_too_long": 0, "ready_too_late": 0, "left_out": 0, "once": 0,
                "once_max_us": 0, "stood_still_ms": 0, "presses": 0, "hands": 0, "events": []},
@@ -169,6 +201,6 @@ The first command lists the sound cards. NAME is a part of a name from that list
 
 ## What it does not do
 
-- It never writes a track's name or path into the JSON, so a report can be shared.
+- It never writes a track's name, path or number into the JSON, so a report can be shared. With `--stick`, the name is in the text.
 - It changes nothing on the computer: no governor, no limits. It says what it found, and warns when the governor isn't `performance`.
 - It doesn't print, open files or wait on the thread that makes the sound.

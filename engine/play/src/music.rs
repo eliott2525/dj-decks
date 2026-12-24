@@ -1,9 +1,11 @@
 //! The track: a file, or one that the tool makes up. And where its beats are.
 
-use crate::beats_file::{self, BeatsFile};
+use crate::beats_file;
+use crate::grid::{Grid, Source};
 use crate::hash::Hash;
 use crate::options::Options;
 use crate::script::{number, short};
+use crate::stick::Checked;
 use deck_bench::tracks;
 use deck_core::{Beats, Loaded, MAX_FRAMES, SILENCE, Track};
 use deck_decode::Outcome;
@@ -79,28 +81,48 @@ impl Music {
         self.decoding.take_if(|thread| thread.is_finished())?.join().ok()
     }
 
-    /// With its beats: from the options, else from the file next to it. Also says when there are none, and gives four letters
-    /// for them, to notice other beats.
-    pub fn with_beats(&self, options: &Options) -> Result<(Loaded, bool, String), String> {
+    /// With its beats: from the options, else from the library on the stick or from the file next to it. The grid is `None`
+    /// when the deck has no beats. Also gives four letters for them, to notice other beats.
+    pub fn with_beats(
+        &self,
+        options: &Options,
+        checked: Option<&Checked>,
+    ) -> Result<(Loaded, Option<Grid>, String), String> {
         let known = match (self.made_up, options.bpm, options.first) {
-            (_, Some(bpm), Some(first)) => Some(BeatsFile::new(bpm, first)),
-            (true, ..) => Some(BeatsFile::new(120.0, 0.0)),
-            (false, ..) => beats_file::read(Path::new(&options.track))?,
+            // Then nobody needs to know more, and a mistake in the beats file doesn't matter.
+            (_, Some(_), Some(_)) => None,
+            (true, ..) => Some(Grid::made_up()),
+            (false, ..) => match checked {
+                Some(checked) => checked.grid.clone(),
+                None => beats_file::read(Path::new(&options.track))?.map(Grid::from),
+            },
+        };
+        let grid = match (options.bpm, options.first, known) {
+            (None, None, known) => known,
+            (None, Some(_), None) => {
+                return Err("'--first' needs '--bpm' too, because this track has no known beats".into());
+            }
+            (bpm, first, known) => {
+                let (old_bpm, old_first) = known.as_ref().map_or((0.0, 0.0), |grid| (grid.bpm, grid.first));
+                Some(Grid {
+                    bpm: bpm.unwrap_or(old_bpm),
+                    first: first.unwrap_or(old_first),
+                    // `--first` can be any beat.
+                    bar: first.is_none() && known.is_some_and(|grid| grid.bar),
+                    from: Source::Options,
+                    doubts: Vec::new(),
+                })
+            }
         };
         let mut hash = Hash::default();
-        let beats = match (options.bpm.or(known.map(|beats| beats.bpm)), options.first) {
-            (Some(bpm), first) => {
-                let first = first.or(known.map(|beats| beats.first)).unwrap_or(0.0);
-                let frames = self.track.len().unwrap_or(MAX_FRAMES);
-                hash.bits(bpm.to_bits());
-                hash.bits(first.to_bits());
-                Beats::steady(bpm, first, self.track.rate(), frames)
-            }
-            (None, Some(_)) => return Err("'--first' needs '--bpm' too, because this track has no known beats".into()),
-            (None, None) => Beats::default(),
-        };
-        let none = beats.places().is_empty();
-        Ok((Loaded { track: Arc::clone(&self.track), beats: Arc::new(beats) }, none, hash.mark()))
+        let beats = grid.as_ref().map_or_else(Beats::default, |grid| {
+            let frames = self.track.len().unwrap_or(MAX_FRAMES);
+            hash.bits(grid.bpm.to_bits());
+            hash.bits(grid.first.to_bits());
+            Beats::steady(grid.bpm, grid.first, self.track.rate(), frames)
+        });
+        let grid = grid.filter(|_| !beats.places().is_empty());
+        Ok((Loaded { track: Arc::clone(&self.track), beats: Arc::new(beats) }, grid, hash.mark()))
     }
 }
 
@@ -191,7 +213,7 @@ mod tests {
         let marks = |line: &str| {
             let options = Options::read(false, line.split(' ').map(Into::into)).unwrap();
             let music = Music::open(&options.track, true).unwrap();
-            (music.mark(&options.track), music.with_beats(&options).unwrap().2)
+            (music.mark(&options.track), music.with_beats(&options, None).unwrap().2)
         };
         let (track, beats) = marks("made-up:3");
         assert_eq!(marks("made-up:3 --bpm 120 --first 0"), (track.clone(), beats.clone()));
