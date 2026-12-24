@@ -12,7 +12,8 @@ export function colours() {
   return look
 }
 
-class Drawing {
+/** A canvas that knows its real size. `fit` runs by itself when the size changes. */
+export class Drawing {
   constructor(canvas) {
     this.canvas = canvas
     this.ctx = canvas.getContext('2d')
@@ -32,7 +33,7 @@ class Drawing {
 }
 
 /** What a loop covers: the one that is on, or the one that Loop out would make now. */
-const loopOf = (v) => v.loop ?? (v.would && { start: v.would.start, length: v.would.end - v.would.start })
+export const loopOf = (v) => v.loop ?? (v.would && { start: v.would.start, length: v.would.end - v.would.start })
 
 /**
  * The moving waveform. `u` runs along the time, `w` across it, both in pixels of the display.
@@ -78,10 +79,10 @@ export class Tape extends Drawing {
     for (const p of parts) ctx.fillRect(u(p.from), 0, u(p.to) - u(p.from), size)
     ctx.globalAlpha = 1
 
-    const lines = this.#lines(player, v, map)
+    const lines = beatLines(player, v, map)
     if (!this.real) for (const l of lines) if (!l.first && lines.near > 1.6 * mm) { ctx.fillStyle = c.quiet; ctx.globalAlpha = .5; ctx.fillRect(l.at - mm * .1, top, mm * .2, size - top) }
     ctx.globalAlpha = 1
-    this.#waves(player, map)
+    waves(ctx, player, map)
     // What you have heard is a little darker than what comes.
     ctx.fillStyle = c.ground; ctx.globalAlpha = .42; ctx.fillRect(0, 0, now, size); ctx.globalAlpha = 1
     if (this.real) this.#marks(player, v, map, lines); else this.#bars(player, v, map, lines)
@@ -117,41 +118,6 @@ export class Tape extends Drawing {
     for (const [w, tip] of [[0, 2.6 * mm], [size, size - 2.6 * mm]]) { ctx.beginPath(); ctx.moveTo(now - 2 * mm, w); ctx.lineTo(now + 2 * mm, w); ctx.lineTo(now, tip); ctx.fill() }
     this.overlay?.(ctx, map)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
-  }
-
-  #waves(player, { pieces, u, scale, middle, half, size }) {
-    const { ctx } = this, c = colours(), { data, ready } = player.bands, step = Math.max(1, Math.ceil(COLUMNS / scale))
-    for (const p of pieces) {
-      // Steps belong to the track, so a peak keeps its height while it moves.
-      const from = Math.floor(p.place * COLUMNS / step) - 1, to = Math.ceil((p.place + p.to - p.from) * COLUMNS / step) + 1
-      const at = (i) => u(p.from + (i + .5) * step / COLUMNS - p.place)
-      ctx.save(); ctx.beginPath(); ctx.rect(u(p.from), 0, u(p.to) - u(p.from), size); ctx.clip()
-      for (const [band, colour, tall] of BANDS) {
-        const up = []
-        for (let i = from; i <= to; i++) {
-          let high = 0
-          for (let k = Math.max(0, i * step), end = Math.min(ready, (i + 1) * step); k < end; k++) if (data[k * 3 + band] > high) high = data[k * 3 + band]
-          up.push(high / 255 * half * tall + .5)
-        }
-        ctx.beginPath()
-        for (let i = from; i <= to; i++) ctx.lineTo(at(i), middle - up[i - from])
-        for (let i = to; i >= from; i--) ctx.lineTo(at(i), middle + up[i - from])
-        ctx.fillStyle = c[colour]; ctx.fill()
-      }
-      ctx.restore()
-    }
-  }
-
-  /** Every beat that can be seen, with its place on the canvas. */
-  #lines(player, v, { pieces, u, scale }) {
-    const out = []
-    pieces.forEach((p, i) => {
-      // Between two pieces the place jumps. The beat at the end of the first one was never heard, the one at the start of the next was.
-      const near = .02 / player.beat, from = Math.max(0, Math.ceil(player.beatAt(p.place) - (i ? near : 1e-4))), to = player.beatAt(Math.min(p.place + p.to - p.from, v.length)) - (pieces[i + 1] ? near : 1e-4)
-      for (let n = from; n <= to; n++) { const { bar, beat } = player.barOf(n); out.push({ n, bar, first: beat === 1, at: u(p.from + player.placeOf(n) - p.place) }) }
-    })
-    out.near = player.beat * scale
-    return out
   }
 
   /** Short marks at both edges, red for the first beat of a bar. Close up, the red ones go right through. Broken when it isn't certain. */
@@ -194,6 +160,42 @@ export class Tape extends Drawing {
       ctx.fillRect(at - mm * .2, top, mm * .4, size - top)
     }
   }
+}
+
+/** Draws the sound itself: low, middle and high notes over each other. `map` is what `Tape` makes. */
+export function waves(ctx, player, { pieces, u, scale, middle, half, size }) {
+  const c = colours(), { data, ready } = player.bands, step = Math.max(1, Math.ceil(COLUMNS / scale))
+  for (const p of pieces) {
+    // Steps belong to the track, so a peak keeps its height while it moves.
+    const from = Math.floor(p.place * COLUMNS / step) - 1, to = Math.ceil((p.place + p.to - p.from) * COLUMNS / step) + 1
+    const at = (i) => u(p.from + (i + .5) * step / COLUMNS - p.place)
+    ctx.save(); ctx.beginPath(); ctx.rect(u(p.from), 0, u(p.to) - u(p.from), size); ctx.clip()
+    for (const [band, colour, tall] of BANDS) {
+      const up = []
+      for (let i = from; i <= to; i++) {
+        let high = 0
+        for (let k = Math.max(0, i * step), end = Math.min(ready, (i + 1) * step); k < end; k++) if (data[k * 3 + band] > high) high = data[k * 3 + band]
+        up.push(high / 255 * half * tall + .5)
+      }
+      ctx.beginPath()
+      for (let i = from; i <= to; i++) ctx.lineTo(at(i), middle - up[i - from])
+      for (let i = to; i >= from; i--) ctx.lineTo(at(i), middle + up[i - from])
+      ctx.fillStyle = c[colour]; ctx.fill()
+    }
+    ctx.restore()
+  }
+}
+
+/** Every beat that can be seen, with its place on the canvas. `near`: the distance between two beats. */
+export function beatLines(player, v, { pieces, u, scale }) {
+  const out = []
+  pieces.forEach((p, i) => {
+    // Between two pieces the place jumps. The beat at the end of the first one was never heard, the one at the start of the next was.
+    const near = .02 / player.beat, from = Math.max(0, Math.ceil(player.beatAt(p.place) - (i ? near : 1e-4))), to = player.beatAt(Math.min(p.place + p.to - p.from, v.length)) - (pieces[i + 1] ? near : 1e-4)
+    for (let n = from; n <= to; n++) { const { bar, beat } = player.barOf(n); out.push({ n, bar, first: beat === 1, at: u(p.from + player.placeOf(n) - p.place) }) }
+  })
+  out.near = player.beat * scale
+  return out
 }
 
 const BANDS = [[0, 'low', 1], [1, 'mid', .8], [2, 'high', .62]]

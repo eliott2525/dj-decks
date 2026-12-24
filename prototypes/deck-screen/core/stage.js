@@ -56,11 +56,12 @@ const save = (name, value) => { try { localStorage.setItem(`deck-screen:${name}`
  * controls       the ids that this direction needs, in groups: [['cue', 'play'], ['in', 'out'], ['find', 'wave', 'knob']]
  * top            ids of the buttons above the screen, in one row
  * hidden         ids that only have a key
+ * rest           ids of the small buttons. A screen that shows these itself gives []: their keys go on working
  * knob           what is written under the knob
  * touch          true when a finger can touch the screen
  * tries          things to try, one sentence each
  */
-export function stage({ name, line, mount, controls, top = [], hidden = [], knob = 'Knob', touch = false, tries = [] }) {
+export function stage({ name, line, mount, controls, top = [], hidden = [], rest = ['keylock', 'quantize', 'slip', 'slower', 'faster'], knob = 'Knob', touch = false, tries = [] }) {
   const ask = new URLSearchParams(location.search), state = {
     panel: ask.get('panel') ?? saved('panel', '9'), scale: ask.get('scale') ?? saved('scale', 'true'), two: ask.has('two'), active: 0,
     // Css pixels in one real millimetre. A guess until it is measured with a bank card.
@@ -223,7 +224,7 @@ export function stage({ name, line, mount, controls, top = [], hidden = [], knob
     loopknob: () => el('div', { className: 'turning' }, loops.dial, el('span', { className: 'words', textContent: 'Loop' }), el('div', {}, el('kbd', { textContent: 'Z' }), el('kbd', { textContent: 'X' }), ' ', el('kbd', { textContent: 'L' }))) }
   bar.append(...top.map((id) => button(id)))
   bench.append(jog, ...controls.map((group) => el('div', { className: 'group' }, group.map((id) => (parts[id] ?? (() => button(id)))()))),
-    el('div', { className: 'group rest' }, ['keylock', 'quantize', 'slip', 'slower', 'faster'].map(button)),
+    ...(rest.length ? [el('div', { className: 'group rest' }, rest.map(button))] : []),
     el('label', { className: 'tempo' }, tempoWords, tempo, el('div', {}, el('kbd', { textContent: '−' }), el('kbd', { textContent: '+' }), ' ', el('kbd', { textContent: 'R' }))))
   document.body.append(el('p', { className: 'about' }, 'The sound comes from the real engine of this project (steps 1 to 5), running in your browser. The music, the 5,000 tracks and their waveforms are calculated. The controls above only stand in for real ones: this page says nothing about their place or look. In 2-player mode, there is no mixer: you hear both.'))
 
