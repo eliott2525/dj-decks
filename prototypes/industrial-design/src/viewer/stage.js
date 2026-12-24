@@ -15,17 +15,22 @@ import { text } from '../kit/text.js'
 import { ring4 } from '../kit/solid.js'
 import { SIZES } from '../sizes.js'
 import { makeMaterial } from './materials.js'
+import { arrange, bend, capture, joints, place, within } from './moves.js'
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 /** One click of a knob without an end, as a part of its value: 24 clicks make a full turn. */
 const CLICK = (2 * Math.PI) / 24 / TURN
 /** A finger that moves less than this many pixels is a tap. */
 const TAP = 6
+/** What belongs to one model. With `keep`, a model that was shown once waits here for the next time. */
+const MODEL = ['design', 'finishId', 'root', 'size', 'bounds', 'materials', 'controls', 'proxies', 'screens', 'shades', 'lids', 'walls', 'covers', 'joints', 'soil']
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 const ease = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2)
 
 export class Stage {
-  constructor(canvas, { onHover, onChange, small = false } = {}) {
-    this.small = small; this.canvas = canvas; this.onHover = onHover; this.onChange = onChange
+  /** `keep`: models stay in memory, one grows into the next, and the page scrolls when a finger moves up or down beside the boxes. */
+  constructor(canvas, { onHover, onChange, onTurn, small = false, keep = false } = {}) {
+    this.small = small; this.keep = keep; this.models = new Map(); this.openness = 0; this.onTurn = onTurn; this.canvas = canvas; this.onHover = onHover; this.onChange = onChange
     const renderer = (this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' }))
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, small ? 2 : 2))
     renderer.toneMapping = NeutralToneMapping
@@ -35,7 +40,8 @@ export class Stage {
     this.orbit = new OrbitControls(this.camera, canvas)
     Object.assign(this.orbit, { enableDamping: true, dampingFactor: 0.09, minDistance: 160, maxDistance: 4200, maxPolarAngle: Math.PI * 0.497, zoomSpeed: 0.8, rotateSpeed: 0.75 })
     this.orbit.addEventListener('change', () => this.draw())
-    this.orbit.addEventListener('start', () => { this.tween = null })
+    this.orbit.addEventListener('start', () => { this.tween = null; this.from = this.camera.position.clone() })
+    this.orbit.addEventListener('end', () => { if (this.from && this.camera.position.distanceTo(this.from) > 4) { this.free = true; this.onTurn?.() } })
 
     this.sun = new DirectionalLight('#fff6ea', 1.5)
     this.sun.position.set(-520, 1150, -420); this.sun.castShadow = true
@@ -106,7 +112,7 @@ export class Stage {
   /** Lays the hand on the wheel of player A. While it is there, it is not on the table. */
   handOnWheel(on) { this.handOn = !!on; this.layScale(); this.update() }
   layScale() {
-    if (this.scale) { this.scene.remove(this.scale); this.scale.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); if (!o.userData.role) { o.material.map.dispose(); o.material.dispose() } } }); this.scale = this.scaleBox = null }
+    if (this.scale) { this.scene.remove(this.scale); this.scale.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); if (!o.userData.role) { o.material.map.dispose(); o.material.dispose() } } }); this.scale = this.scaleBox = this.spot = null }
     const a = this.bounds?.get('A'), wheel = this.controls?.get('A/wheel')
     if (!this.root || !a || !(this.besideOn || this.handOn)) return
     const g = (this.scale = new Group()), table = new Group(); g.add(table)
@@ -119,13 +125,20 @@ export class Stage {
       table.add(this.softShade(outlines, this.scaleBox))
     }
     if (this.handOn && wheel) { // Square to the sheet, one hair above the highest part of the wheel, with the fingers over its middle.
-      const h = hand(), spot = new Group(), c = wheel.userData.control; let top = 0
+      const h = hand(), spot = (this.spot = new Group()), c = wheel.userData.control; let top = 0
       for (const m of wheel.children) if (m.isMesh && !m.userData.proxy) { m.geometry.computeBoundingBox(); top = Math.max(top, m.geometry.boundingBox.max.y + m.position.y) }
-      h.position.set(c.x, c.y + top + 0.3, c.z + HAND.length * 0.27); spot.add(h)
-      const shade = this.softShade([[handOutline(), h.position, 5]], new Box3().setFromObject(h), { x: c.x, z: c.z, r: c.r - 2 }); shade.position.y = h.position.y - 0.15; spot.add(shade)
-      wheel.parent.updateWorldMatrix(true, false); wheel.parent.matrixWorld.decompose(spot.position, spot.quaternion, spot.scale); g.add(spot)
+      h.position.set(0, top + 0.3, HAND.length * 0.27); spot.add(h)
+      const shade = this.softShade([[handOutline(), h.position, 5]], new Box3().setFromObject(h), { x: 0, z: 0, r: c.r - 2 }); shade.position.y = h.position.y - 0.15; spot.add(shade)
+      g.add(spot); this.follow()
     }
     this.scene.add(g); this.paintScale()
+  }
+  /** Puts the hand where the wheel of player A is now, also while the wheel grows or its sheet moves. */
+  follow() {
+    const wheel = this.spot && this.controls.get('A/wheel')
+    if (!wheel) return
+    wheel.parent.updateWorldMatrix(true, false)
+    this.spot.position.set(wheel.position.x, wheel.userData.control.y, wheel.position.z).applyMatrix4(wheel.parent.matrixWorld); wheel.parent.getWorldQuaternion(this.spot.quaternion)
   }
   /** The soft shade under the things on the table: only the shadow of each outline, drawn from far outside the canvas. `round`: a circle that it must not leave. */
   softShade(outlines, box, round) {
@@ -155,8 +168,18 @@ export class Stage {
 
   // ---- building
   show(design, finishId) {
+    if (this.keep) return this.change(design, finishId)
     if (this.root) { this.scene.remove(this.root); this.root.traverse((o) => { if (o.isMesh && !o.userData.shared) o.geometry.dispose() }); for (const m of this.materials.values()) m.dispose() }
-    this.design = design; this.materials.clear(); this.controls = new Map(); this.proxies = []; this.screens = []; this.moving.clear(); this.shades = []
+    this.materials.clear(); this.moving.clear(); this.assemble(design)
+    this.scene.add(this.root)
+    if (this.live) this.wake()
+    this.finish(finishId ?? design.finishes[0].id)
+    this.shadeAll()
+    this.compare(this.comparing); this.layScale()
+    this.update()
+  }
+  assemble(design) {
+    this.design = design; this.controls = new Map(); this.proxies = []; this.screens = []; this.shades = []
     const { boxes, size } = design.build()
     this.size = size
     this.root = new Group()
@@ -166,12 +189,111 @@ export class Stage {
       made.set(b.id, group); group.position.x = b.x; group.name = b.id
       this.root.add(group); group.updateMatrixWorld(true); this.bounds.set(b.id, new Box3().setFromObject(group)); this.wire(group, b.id)
     }
-    this.scene.add(this.root)
-    if (this.live) this.wake()
-    this.finish(finishId ?? design.finishes[0].id)
-    this.shadeAll()
-    this.compare(this.comparing); this.layScale()
-    this.update()
+  }
+
+  // ---- keeping models, and changing from one to the next
+  get model() { return Object.fromEntries(MODEL.map((k) => [k, this[k]])) }
+  /** Builds a model that isn't on the stage yet. */
+  build(design, finishId) {
+    this.materials = new Map(); this.assemble(design)
+    this.lids = []; this.walls = []; this.covers = []
+    for (const box of this.root.children) {
+      this.lids.push(...arrange(box))
+      // Simple shapes in place of the sheets and the walls, so you can't point at a part through them.
+      for (const o of [...box.children.filter((x) => x.name !== 'rest'), ...box.getObjectByName('rest').children.filter((x) => /^(wall|side)-/.test(x.name))]) {
+        const face = o.children.find((x) => x.userData.plan), plate = face ? face.children.find((x) => x.userData.role === face.userData.faceRole) : o, b = within(plate), s = b.getSize(new Vector3())
+        const m = new Mesh(new BoxGeometry(s.x, s.y, s.z), new MeshBasicMaterial()); b.getCenter(m.position); m.visible = false; m.userData = { proxy: true }
+        plate.add(m); this.walls.push(m)
+        if (o.name.startsWith('lid-')) { // While a box grows, the keys move to new places. This plain metal hides their holes until they are there.
+          const [x, z, w, d] = face.userData.plan, cover = new Mesh(new PlaneGeometry(w - 14, d - 14).rotateX(-Math.PI / 2).translate(x, -0.15, z), plate.material)
+          cover.userData.role = plate.userData.role; cover.userData.cover = true; face.add(cover)
+          this.covers.push([cover, true], ...face.children.filter((x) => x.userData.role === 'gap').map((x) => [x, false]))
+        }
+      }
+    }
+    this.joints = joints(this)
+    this.finishId = finishId; this.shadeAll() // This also gives every part its material.
+  }
+  /** Gets a model ready while nothing else happens. The first picture sends its shapes to the graphics chip. */
+  prepare(design) {
+    if (this.models.has(design.id) || this.design === design) return
+    const now = this.model, { renderer } = this, above = new PerspectiveCamera(50, 1, 60, 8000)
+    this.build(design, this.finishId); this.models.set(design.id, this.model)
+    above.position.set(0, 1600, 1); above.lookAt(0, 0, 0)
+    this.scene.remove(now.root); this.scene.add(this.root)
+    renderer.setScissorTest(true); renderer.setScissor(0, 0, 1, 1); renderer.render(this.scene, above); renderer.setScissorTest(false)
+    this.scene.remove(this.root); this.scene.add(now.root); Object.assign(this, now); this.lay(); this.update() // The shadows of now, not those of the new model.
+    renderer.render(this.scene, this.camera)
+  }
+  /** Shows another model, and lets the old one grow into it. The camera, the tracks and every knob stay where they are. */
+  change(design, finishId = this.finishId ?? design.finishes[0].id) {
+    if (this.design === design && this.root) return this.finishId === finishId || this.finish(finishId)
+    const old = this.root && this.model, from = old && !calm() && !this.paused ? this.now() : null, ready = this.models.get(design.id)
+    if (old) { this.models.set(old.design.id, old); this.mark(null); this.scene.remove(old.root); this.moving.clear(); if (this.held) this.held.c.held = this.held.c.down = false; this.held = this.tap = null }
+    ready ? Object.assign(this, ready) : this.build(design, finishId)
+    this.scene.add(this.root); this.wake()
+    if (old) this.carry(old.controls)
+    this.finishId === finishId ? this.setMood(this.mood, true) : this.finish(finishId)
+    this.lay(); this.lamps(); this.setLids(); this.layScale(); this.joints = joints(this)
+    this.turning = from && { from, t: 0, k: 0 }
+    this.hovered = null; this.update()
+  }
+  /** Where every part is in the picture of now. */
+  now() { return capture(this.pieces(), this.turning) }
+  /** The parts that can grow: those of the model, and the things on the table. */
+  pieces() { return [...this.joints, { key: 'soil', list: [this.ground], size: new Vector3(1, 1, 1) }, ...(this.besideOn ? this.scale.children[0].children.map((o, i) => ({ key: `table/${i}`, list: [o], slide: true })) : [])] }
+  /** Knobs, sliders and keys of the mixer keep their places. The players follow their tracks. */
+  carry(controls) {
+    const slid = new Set()
+    for (const [key, o] of this.controls) {
+      const c = o.userData.control, was = controls.get(key)?.userData.control
+      if (!was || was.type !== c.type) continue
+      if (c.type === 'push') { if (c.latch && !strip.PRESSES.includes(c.id)) c.on = was.on }
+      if (c.type === 'turn') { c.value = was.value; c.click = was.click; o.rotation.y = -c.value * TURN }
+      if (c.type === 'slide') { const goal = was.goal ?? was.value; if (Math.abs(c.value - goal) > 1e-4) { c.value = goal; this.shift(o) } if (c.shown !== c.value) { c.shown = c.value; slid.add(o.parent) } }
+      if (c.type === 'spin') { c.turned = was.turned; c.speed = was.speed; c.free = was.free; o.rotation.y = -c.turned; if (c.speed) this.moving.add(o) }
+    }
+    for (const s of this.shades) if (slid.has(s.face)) this.drawShade(s)
+  }
+  /** The shade of the boxes on the table belongs to the model too. */
+  lay() { this.ground.material.map = this.soil.map; this.ground.scale.set(...this.soil.scale) }
+
+  // ---- opening the boxes
+  /** Takes the sheets off, or puts them back. A second press turns the movement around. */
+  open(on) { this.opening = on ? 1 : 0; if (calm()) this.openness = this.opening; this.hover(null); this.setLids(); this.update() }
+  get isOpen() { return this.opening === 1 }
+  setLids() {
+    if (!this.lids) return
+    for (const l of this.lids) { place(l, this.openness); for (const o of l.hidden) o.visible = this.openness > 0; for (const o of l.strip) o.visible = this.openness < 0.05 }
+    const c = this.sun.shadow.camera, wide = this.openness ? 700 : 420
+    if (c.top !== wide) { c.top = wide; c.bottom = -wide; c.updateProjectionMatrix() }
+    this.shadeLids()
+  }
+  /** The soft shade under the sheets that lie on the table. */
+  shadeLids() {
+    const k = Math.max(0, this.openness - 0.55) / 0.45
+    for (const l of this.lids) {
+      if (!l.field || (!k && !l.shade)) continue
+      if (!l.shade) {
+        const w = l.face.userData.plan[2] - 4, d = l.half * 2, flat = [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]]
+        l.shade = this.softShade([[flat, new Vector3(), 7]], new Box3(new Vector3(-w / 2, 0, -d / 2), new Vector3(w / 2, 0, d / 2)))
+        l.shade.position.z = l.away.z; l.shade.userData.proxy = true; l.lid.parent.add(l.shade)
+      }
+      l.shade.visible = k > 0; l.shade.material.opacity = k
+    }
+  }
+  /** Lights up a part inside the box while you point at it. */
+  mark(part) {
+    for (const [m, was] of this.lit ?? []) { m.material.dispose(); m.material = was }
+    this.lit = null
+    if (part?.userData.control.type !== 'thing') return
+    this.lit = []
+    part.traverse((m) => {
+      if (!m.isMesh || m.userData.proxy) return
+      const lit = makeMaterial(m.material.userData.spec); lit.emissive = new Color('#ffffff'); lit.emissiveIntensity = 0.16
+      this.lit.push([m, m.material]); m.material = lit
+    })
+    this.draw()
   }
   /** Designs with `screen.strip` have a screen that works. The others show a drawing that stands in for one. */
   get live() { return !!this.design?.screen.strip }
@@ -197,7 +319,9 @@ export class Stage {
     group.traverse((o) => {
       const c = o.userData.control
       if (!c || o.userData.proxy) return
-      const key = `${box}/${c.id}`
+      let key = `${box}/${c.id}`
+      for (let i = 2; c.type === 'thing' && this.controls.has(key); i++) key = `${box}/${c.id}-${i}`
+      if (this.keep && c.type === 'slide') { const off = (c.value - 0.5) * c.travel; if (c.along === 'x') c.x -= off; else c.z += off; c.shown = c.value; c.snap = c.id === 'effect-kind' } // c.x and c.z become the middle of the way
       o.userData.key = key; c.box = box; c.turned = 0; c.speed = 0; c.base = o.position.clone()
       this.controls.set(key, o)
       if (c.type === 'screen') this.screens.push(o)
@@ -205,9 +329,10 @@ export class Stage {
     for (const o of this.controls.values()) {
       const c = o.userData.control
       if (c.box !== box) continue
-      const b = new Box3()
-      for (const m of o.children) { if (!m.geometry) continue; m.geometry.computeBoundingBox(); b.union(m.geometry.boundingBox) }
-      const s = b.getSize(new Vector3()), mid = b.getCenter(new Vector3()), low = Math.max(b.min.y, -1)
+      const b = c.type === 'thing' ? within(o) : new Box3()
+      if (c.type !== 'thing') for (const m of o.children) { if (!m.geometry) continue; m.geometry.computeBoundingBox(); b.union(m.geometry.boundingBox) }
+      const s = b.getSize(new Vector3()), mid = b.getCenter(new Vector3()), low = c.type === 'thing' ? b.min.y : Math.max(b.min.y, -1)
+      if (c.snap) { s.x += 2 * c.travel; s.z += 5 } // A small switch: you can press anywhere on it.
       const round = c.type === 'spin' || c.type === 'turn'
       const p = new Mesh(round ? new CylinderGeometry(s.x / 2, s.x / 2, b.max.y - low, 32) : new BoxGeometry(s.x, Math.max(1, b.max.y - low), s.z), new MeshBasicMaterial())
       p.position.set(round ? 0 : mid.x, (b.max.y + low) / 2, round ? 0 : mid.z); p.visible = false; p.userData = { proxy: true, key: o.userData.key }
@@ -216,6 +341,7 @@ export class Stage {
   }
 
   finish(id) {
+    if (this.lit) this.mark(null)
     this.finishId = id
     const table = palette(this.design, id)
     for (const m of this.materials.values()) m.dispose()
@@ -233,11 +359,12 @@ export class Stage {
         // The browser hands a canvas over four times faster when it needn't change its colours. So a working screen lets the shader do that, as three.js does for video.
         if (spec.picture && this.live) m.defines.DECODE_VIDEO_TEXTURE_EMISSIVE = ''
         if (shade) Object.assign(m.userData.uniforms, { uShade: { value: shade.texture }, uShadeBox: { value: shade.box }, uShadeOn: { value: 1 } })
+        if (shade && this.keep) { const cook = m.onBeforeCompile; m.onBeforeCompile = (s) => { cook(s); s.vertexShader = s.vertexShader.replace('vPlan = uv;', 'vPlan = normal.y < 0.0 ? vec2(1e5) : uv;') } } // no shade of the keys on the back of a sheet
         this.materials.set(key, m)
       }
       o.material = this.materials.get(key)
       const thin = /^mark|^led|^lamp|screen|gap|dark/.test(role)
-      o.castShadow = !thin; o.receiveShadow = !/^led|^lamp|screen/.test(role)
+      o.castShadow = !thin && !o.userData.cover; o.receiveShadow = !/^led|^lamp|screen/.test(role) && !o.userData.cover
     })
     this.setMood(this.mood, true); this.lamps(); this.paintScale(); this.update()
   }
@@ -273,7 +400,7 @@ export class Stage {
   shadeAll() {
     const seen = new Map()
     this.root.traverse((o) => {
-      if (!o.isMesh || !o.parent || o.userData.role !== (o.parent.userData.faceRole ?? 'body') || !o.parent.userData.fit?.length) return
+      if (!o.isMesh || o.userData.cover || !o.parent || o.userData.role !== (o.parent.userData.faceRole ?? 'body') || !o.parent.userData.fit?.length) return
       const face = o.parent, id = face.name
       let shade = seen.get(o.geometry)
       if (!shade) {
@@ -322,9 +449,10 @@ export class Stage {
         ctx.beginPath(); ctx.roundRect((m.x + dx - s.x / 2 - grow + W / 2) * k - far, (m.z + dz - s.z / 2 - grow + D / 2) * k, (s.x + grow * 2) * k, (s.z + grow * 2) * k, 14 * k); ctx.fill()
       }
     }
-    this.ground.material.map?.dispose(); this.ground.material.map = new CanvasTexture(canvas); this.ground.material.needsUpdate = true
+    if (!this.keep) this.ground.material.map?.dispose()
+    this.ground.material.map = new CanvasTexture(canvas); this.ground.material.needsUpdate = true
     this.ground.material.color.set('#ffffff')
-    this.ground.scale.set(W, 1, D)
+    this.ground.scale.set(W, 1, D); this.soil = { map: this.ground.material.map, scale: [W, 1, D] }
   }
 
   // ---- light
@@ -364,8 +492,13 @@ export class Stage {
   pick(e) {
     const r = this.canvas.getBoundingClientRect()
     this.ray.setFromCamera(new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera)
-    const hit = this.ray.intersectObjects(this.proxies, false)[0]
-    return hit ? { part: this.controls.get(hit.object.userData.key), point: hit.point } : null
+    const thing = (p) => p.parent.userData.control?.type === 'thing', hits = this.ray.intersectObjects(this.openness ? [...this.proxies, ...this.walls] : this.keep ? this.proxies.filter((p) => !thing(p)) : this.proxies, false)
+    let hit = hits[0]
+    if (this.openness && hits.length > 1 && thing(hit.object)) { // Parts stand close together: take the one that is really under the pointer.
+      const end = hits.findIndex((h) => !thing(h.object)), near = (end < 0 ? hits : hits.slice(0, end)).map((h) => [this.ray.intersectObject(h.object.parent, true).find((x) => x.object !== h.object)?.distance ?? Infinity, h])
+      const best = near.reduce((a, b) => (b[0] < a[0] ? b : a)); if (best[0] < Infinity) hit = best[1]
+    }
+    return hit?.object.userData.key ? { part: this.controls.get(hit.object.userData.key), point: hit.point } : null
   }
   /** Where the pointer is on the face of a control, in the control's own millimetres. */
   onFace(part, e) {
@@ -375,18 +508,28 @@ export class Stage {
     const t = -o.y / d.y
     return new Vector3(o.x + d.x * t, 0, o.z + d.z * t)
   }
+  /** Is there a box, or a sheet that lies on the table, under this point of the window? */
+  onModel(e) {
+    const r = this.canvas.getBoundingClientRect(), { ray } = this.ray, spot = new Vector3()
+    this.ray.setFromCamera(new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera)
+    return [...this.bounds.keys()].some((id) => ray.intersectBox(this.room(id), spot))
+  }
   touch() {
     const el = this.canvas
+    if (this.keep) { // One finger on the boxes turns or touches them. Beside them it scrolls the page, up and down.
+      el.style.touchAction = 'pan-y'
+      el.addEventListener('touchstart', (e) => { if (e.touches.length > 1 || document.fullscreenElement || !this.root || this.onModel(e.touches[0])) e.preventDefault() }, { passive: false })
+    }
     // Two fingers on a trackpad scroll the page. Pinching, or full screen, zooms the model.
     el.addEventListener('wheel', (e) => { if (!e.ctrlKey && !document.fullscreenElement) e.stopImmediatePropagation() }, { capture: true, passive: true })
     el.addEventListener('pointerdown', (e) => {
       const hit = this.pick(e)
       this.hover(hit?.part); this.tap = null
-      if (!hit || hit.part.userData.control.type === 'screen') { if (hit && this.live && e.button === 0 && e.isPrimary) this.tap = { part: hit.part, x: e.clientX, y: e.clientY }; return } // A tap or a drag? That is clear when the finger has moved, or leaves.
+      if (!hit || ['screen', 'thing'].includes(hit.part.userData.control.type)) { if (hit?.part.userData.control.type === 'screen' && this.live && e.button === 0 && e.isPrimary) this.tap = { part: hit.part, x: e.clientX, y: e.clientY }; return } // A tap or a drag? That is clear when the finger has moved, or leaves.
       e.stopImmediatePropagation(); el.setPointerCapture(e.pointerId)
       const part = hit.part, c = part.userData.control, p = this.onFace(part, e)
       this.held = { part, c, from: p, y: e.clientY, x: e.clientX, value: c.value ?? 0, angle: Math.atan2(p.z - part.position.z, p.x - part.position.x), at: performance.now(), moved: 0 }
-      c.held = true; c.speed = 0
+      c.held = true; c.speed = 0; c.goal = undefined
       if (c.type === 'push') this.press(part)
       if (c.type === 'spin' && Math.hypot(p.x - part.position.x, p.z - part.position.z) < c.r * 0.84) c.down = true
       this.moving.add(part); this.draw()
@@ -394,7 +537,7 @@ export class Stage {
     el.addEventListener('pointermove', (e) => {
       const h = this.held
       if (this.tap) { if (Math.hypot(e.clientX - this.tap.x, e.clientY - this.tap.y) < TAP) return e.stopImmediatePropagation(); this.tap = null }
-      if (!h) { if (e.pointerType === 'mouse' && e.buttons === 0) { const hit = this.pick(e); this.hover(hit?.part); el.style.cursor = hit && (hit.part.userData.control.type !== 'screen' || this.onGlass(hit.part, e)) ? 'pointer' : 'grab' } return }
+      if (!h) { if (e.pointerType === 'mouse' && e.buttons === 0) { const hit = this.pick(e); this.hover(hit?.part); const type = hit?.part.userData.control.type; el.style.cursor = type === 'thing' ? 'help' : hit && (type !== 'screen' || this.onGlass(hit.part, e)) ? 'pointer' : 'grab' } return }
       e.stopImmediatePropagation()
       const { c, part } = h, p = this.onFace(part, e)
       h.moved += Math.abs(e.clientX - h.x) + Math.abs(e.clientY - h.y)
@@ -421,7 +564,8 @@ export class Stage {
       h.c.held = false; h.c.down = false; if (h.c.type === 'spin') h.c.free = true
       if (h.c.push && h.moved < 5) this.press(h.part) // A knob you can push: a tap without turning.
       if (h.c.type === 'spin' && performance.now() - h.at > 80) h.c.speed = 0
-      if (h.c.type === 'slide') { for (const s of this.shades) if (`${h.part.parent.name}`.startsWith(s.face.name)) this.drawShade(s) }
+      if (h.c.snap) h.c.goal = h.moved < 5 ? 1 - Math.round(h.value) : Math.round(h.c.value) // It has two places and nothing between them.
+      if (h.c.type === 'slide') { h.c.shown = h.c.value; for (const s of this.shades) if (`${h.part.parent.name}`.startsWith(s.face.name)) this.drawShade(s) }
       this.moving.add(h.part); this.held = null; this.update()
     }
     el.addEventListener('pointerup', up, { capture: true }); el.addEventListener('pointercancel', up, { capture: true })
@@ -440,6 +584,7 @@ export class Stage {
   hover(part) {
     if (this.hovered === part) return
     this.hovered = part
+    if (this.keep) this.mark(part)
     this.onHover?.(part ? { ...part.userData.control, part } : null)
   }
   set(part, value) {
@@ -512,26 +657,34 @@ export class Stage {
     let distance = Math.max(width / 2 / (half * this.camera.aspect), depth / 2 / half), target = new Vector3(...at)
     if (fit) [target, distance] = this.around(turn, tilt, fov, fit)
     const to = target.clone().addScaledVector(towards(turn, tilt), distance)
-    this.last = { at, turn, tilt, width, depth, fov, fit }
+    this.last = { at, turn, tilt, width, depth, fov, fit }; this.free = false
     this.camera.fov = fov; this.camera.updateProjectionMatrix()
-    if (!seconds || matchMedia('(prefers-reduced-motion: reduce)').matches) { this.camera.position.copy(to); this.orbit.target.copy(target); this.orbit.update(); this.tween = null; return this.draw() }
+    if (!seconds || calm()) { this.camera.position.copy(to); this.orbit.target.copy(target); this.orbit.update(); this.tween = null; return this.draw() }
     const s0 = this.camera.position.clone().sub(this.orbit.target), s1 = to.clone().sub(target)
     this.tween = { t: 0, seconds, a: { target: this.orbit.target.clone(), dir: s0.clone().normalize(), r: s0.length() }, b: { target, dir: s1.clone().normalize(), r: s1.length() } }
   }
   /** What must be in the picture: one box, or all of them, and the comparison lines when they are on. */
   around(turn, tilt, fov, which) {
     const all = new Box3(), height = this.canvas.clientHeight || 600
-    for (const [id, b] of this.bounds) if (which === 'all' || which === id) all.union(b)
+    for (const id of this.bounds.keys()) if (which === 'all' || which === id) all.union(this.room(id))
     if (this.comparing && which === 'all') { const front = this.bounds.get('A').max.z; all.max.z += 40; all.min.z = Math.min(all.min.z, front - SIZES.wheel.cdj3000Box.depth - 26) }
-    if (this.scaleBox && which === 'all') all.union(this.scaleBox)
+    if (this.scaleBox && (which === 'all' || (this.keep && which === 'A'))) all.union(this.scaleBox)
     return around(all, { turn, tilt, fov, aspect: this.camera.aspect, top: (this.margin?.top ?? 10) / height, bottom: (this.margin?.bottom ?? 20) / height })
   }
-  zoom(factor) { const d = this.camera.position.clone().sub(this.orbit.target); this.tween = { t: 0, seconds: 0.35, a: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: d.length() }, b: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: clamp(d.length() * factor, this.orbit.minDistance, this.orbit.maxDistance) } } }
+  /** The room of one box. With `reach` it is the room of the largest model, so the camera stays where it is when the box grows. An open box needs more. */
+  room(id) {
+    const b = this.reach?.get(id) ?? this.bounds.get(id)
+    if (!this.keep || !this.isOpen) return b
+    const out = b.clone()
+    for (const l of this.lids) if (l.lid.parent.name === id) { if (l.field) out.max.z = Math.max(out.max.z, l.away.z + l.half + 2 * (b.max.z - this.bounds.get(id).max.z)); else { out.max.y += l.half * 2; out.min.z -= l.half * 0.6 } }
+    return out
+  }
+  zoom(factor) { this.free = true;  const d = this.camera.position.clone().sub(this.orbit.target); this.tween = { t: 0, seconds: 0.35, a: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: d.length() }, b: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: clamp(d.length() * factor, this.orbit.minDistance, this.orbit.maxDistance) } } }
   resize() {
     const { clientWidth: w, clientHeight: h } = this.canvas.parentElement
     if (!w || !h) return
     this.renderer.setSize(w, h, false); this.camera.aspect = w / h; this.camera.updateProjectionMatrix()
-    if (this.last) this.look(this.last, 0)
+    if (this.last && !(this.keep && this.free)) this.look(this.last, 0)
     this.draw()
   }
 
@@ -563,9 +716,15 @@ export class Stage {
         if (!c.held && !playing && Math.abs(c.speed) < 0.02 && Math.abs(part.position.y - c.y) < 0.01) { c.speed = 0; this.moving.delete(part) }
       } else if (c.dip) { // A knob that is pushed goes down for a moment.
         c.dip = Math.max(0, c.dip - dt / 0.16); part.position.y = c.y - 0.9 * Math.sin(c.dip * Math.PI)
+      } else if (c.goal !== undefined) {
+        const left = c.goal - c.value, there = Math.abs(left) < 0.01
+        this.set(part, there ? c.goal : c.value + left * Math.min(1, dt * 24))
+        if (there) { c.goal = undefined; c.shown = c.value; for (const s of this.shades) if (s.face === part.parent) this.drawShade(s) }
       } else if (!c.held) this.moving.delete(part)
       c.type === 'spin' ? this.draw() : this.update() // A round wheel that turns keeps the same shadow.
     }
+    if (this.lids && this.openness !== (this.opening ?? 0)) { this.openness = clamp(this.openness + Math.sign(this.opening - this.openness) * (dt / 0.75), 0, 1); this.setLids(); this.update() }
+    if (this.turning) { const g = this.turning; g.t = Math.min(1, g.t + dt / 0.45); g.k = 1 - (1 - g.t) ** 3; if (g.t >= 1) this.turning = null; this.update() }
     if (this.live) this.play(dt, now)
     else for (const box of Object.keys(this.states ?? {})) {
       const s = this.states[box]
@@ -574,6 +733,6 @@ export class Stage {
       if ((s.wait = (s.wait ?? 0) + dt) > 1 / 30) { s.wait = 0; this.repaint(box); this.dirty = true }
       const wheel = this.controls.get(`${box}/wheel`); if (wheel?.userData.control.motor) this.moving.add(wheel)
     }
-    if (this.dirty) { this.dirty = false; this.renderer.render(this.scene, this.camera); this.drawn = (this.drawn ?? 0) + 1 }
+    if (this.dirty) { this.dirty = false; const back = this.turning && bend(this.pieces(), this.turning); for (const [o, on] of this.covers ?? []) o.visible = on === (!!back && this.turning.k < 0.93); if (this.spot && this.keep) this.follow(); this.renderer.render(this.scene, this.camera); back?.(); this.drawn = (this.drawn ?? 0) + 1 }
   }
 }

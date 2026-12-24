@@ -1,0 +1,206 @@
+{
+  "read": "2026-12-24",
+  "currency": "EUR",
+  "for": "all three boxes, one of each part",
+  "rows": [
+    {
+      "part": "Grey metal",
+      "first": [
+        42,
+        53
+      ],
+      "second": [
+        23,
+        65
+      ],
+      "how": "First: 0.32 m² of 8 mm plate. Second: 0.34 m² of 4 mm sheet.",
+      "sources": [
+        [
+          "Price per kilo and smallest order, laserteile-online.eu",
+          "https://laserteile-online.eu/en/laser-cutting-cost"
+        ],
+        [
+          "4 mm sheet cut to size, metallshopper.de",
+          "https://metallshopper.de/Aluminiumblech-4mm"
+        ],
+        [
+          "Stock list without 7 mm, Kerschgens",
+          "https://kerschgens.de/app/uploads/2024/01/Kerschgens_Liste_2022_DE_03_Bleche.pdf"
+        ]
+      ]
+    },
+    {
+      "part": "Holes and edges of the grey metal",
+      "first": [
+        450,
+        1500
+      ],
+      "second": [
+        75,
+        173
+      ],
+      "how": "First: a milling machine cuts 3 thick plates. Second: a laser cuts 6 thin sheets, 11.4 m in total.",
+      "sources": [
+        [
+          "Milling prices, Germany 2026, clean-invoice.com",
+          "https://www.clean-invoice.com/feinwerkmechanik/kosten-und-kalkulation-feinwerkmechanik"
+        ],
+        [
+          "Laser price per metre, zemlaser.com",
+          "https://zemlaser.com/laser-cutting-cost-per-meter/"
+        ],
+        [
+          "Example prices, Simone Blechtechnik",
+          "https://konfigurator.simone.ch/wissen/laserzuschnitt-preis"
+        ]
+      ]
+    },
+    {
+      "part": "Bending",
+      "first": [
+        32,
+        315
+      ],
+      "second": [
+        0,
+        0
+      ],
+      "how": "First: one bend in each of the three plates. Second: nothing is bent.",
+      "sources": [
+        [
+          "Bending prices, futronika.de",
+          "https://www.futronika.de/news/abkanten-blech/"
+        ],
+        [
+          "Setup and programming, blechbearbeitung-online.de",
+          "https://blechbearbeitung-online.de/fertigungsbeispiele/abkanten/"
+        ]
+      ]
+    },
+    {
+      "part": "Black body",
+      "first": [
+        194,
+        455
+      ],
+      "second": [
+        240,
+        565
+      ],
+      "how": "Flat pieces from the laser: 15 for the first, 18 for the second.",
+      "sources": [
+        [
+          "Price per kilo and smallest order, laserteile-online.eu",
+          "https://laserteile-online.eu/en/laser-cutting-cost"
+        ],
+        [
+          "4 mm sheet cut to size, metallshopper.de",
+          "https://metallshopper.de/Aluminiumblech-4mm"
+        ],
+        [
+          "Laser price per metre, zemlaser.com",
+          "https://zemlaser.com/laser-cutting-cost-per-meter/"
+        ],
+        [
+          "Example prices, Simone Blechtechnik",
+          "https://konfigurator.simone.ch/wissen/laserzuschnitt-preis"
+        ]
+      ]
+    },
+    {
+      "part": "Threads and handwork",
+      "first": [
+        70,
+        240
+      ],
+      "second": [
+        105,
+        360
+      ],
+      "how": "My estimate of the time: 1 to 2 hours for the first, 1.5 to 3 for the second, because its sheets still need soft edges.",
+      "sources": [
+        [
+          "Milling prices, Germany 2026, clean-invoice.com",
+          "https://www.clean-invoice.com/feinwerkmechanik/kosten-und-kalkulation-feinwerkmechanik"
+        ]
+      ]
+    },
+    {
+      "part": "Blasting",
+      "first": [
+        39,
+        330
+      ],
+      "second": [
+        39,
+        330
+      ],
+      "how": "My estimate of the time: half an hour to one and a half hours for the grey metal.",
+      "sources": [
+        [
+          "Blasting by the hour, prad-metall.com",
+          "http://prad-metall.com/Preise.html"
+        ],
+        [
+          "Blasting by the hour, strahlzentrum.de",
+          "https://www.strahlzentrum.de/preis-wert"
+        ]
+      ]
+    },
+    {
+      "part": "Anodising",
+      "first": [
+        162,
+        300
+      ],
+      "second": [
+        162,
+        300
+      ],
+      "how": "Two colours, so two orders. The smallest order often costs more than the metal in it. Bent and milled plates cost up to half more.",
+      "sources": [
+        [
+          "Price list for anodising 2024, AGRU",
+          "https://agru.net/fileadmin/user_upload/OBERFLAECHENTECHNIK/service/downloads/datenblaetter/Preisliste.pdf"
+        ],
+        [
+          "Anodising prices, clean-invoice.com",
+          "https://www.clean-invoice.com/galvanik/kosten-und-kalkulation-galvanik"
+        ]
+      ]
+    },
+    {
+      "part": "Screws",
+      "first": [
+        13,
+        27
+      ],
+      "second": [
+        13,
+        27
+      ],
+      "how": "One box of 100 small steel screws.",
+      "sources": [
+        [
+          "100 screws M4 x 10, RS",
+          "https://de.rs-online.com/web/p/maschinenschrauben/0190490"
+        ],
+        [
+          "100 screws M4 x 10, SFS",
+          "https://www.sfs.ch/CH/en/dl/p/130922"
+        ]
+      ]
+    }
+  ],
+  "total": {
+    "first": [
+      1000,
+      3220
+    ],
+    "second": [
+      650,
+      1820
+    ]
+  },
+  "not": "Not counted: sales tax (19 to 20 %), postage, the wheel, the knobs and keys, the screens, all electronics, the feet, the printed words, and pieces that go wrong."
+}

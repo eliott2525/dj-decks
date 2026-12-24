@@ -117,6 +117,32 @@ export const SIZES = {
     pi5HeightWithCooler: 20, // B2 estimate
     coolerHeight: 13.7, // B2
   },
+  inside: {
+    // What stands and hangs in the boxes of the second round. Rows N1 to N16 in SIZES.md.
+    air: 8, // N16 free air above the cooler, estimate
+    // N1 the 9 inch panel from behind. `at`: how far the middle of a part is from the middle of the glass, seen from the front: to the right, towards you.
+    panel: { glass: 0.7, back: 8.9, plate: { w: 213.38, d: 131.88, at: [1.32, 4.04] }, pillars: { w: 196, d: 121.45, at: [1.18, 6.28], deep: 13.1 }, bumps: { deep: 13.2, z: 2.2, list: [[66.46, 40.46, 6.2], [40.49, 80.46, 82.2]] }, computer: { w: 58, d: 49.02, at: [-8.82, 2.2], deep: 16.1 } },
+    computer: { w: 85, d: 56, board: 1.4, sockets: 16, pins: 3, over: 3, cooler: 13.7, usbC: 11.2, ribbon: 52, holes: 32.5, header: { w: 51, d: 5, x: 32.5, y: 52.5 }, fins: { w: 60, d: 42, x: 35, y: 27 } }, // N2. `holes`: from the left end to the middle of the four holes. `over`: how far the USB sockets stick out. `ribbon`: estimate
+    plug: { w: 16, h: 10, long: 25 }, // O2 a USB-C plug and the start of its cable, `long` is an estimate
+    ribbon: { w: 18, h: 12, long: 12 }, // N14 estimate: the flat cable of the screen
+    leads: 30, // N14 estimate: plugs in the USB sockets of the computer
+    sound: { w: 65, d: 65.7, h: 21.7, below: 7.1, edge: 56, barrel: 9.7, rca: 10.35, axis: 9.64 }, // N3. `rca`: the two sockets are this far from the middle of the board
+    stack: { w: 65, d: 59, h: 32.3, below: 8.6, between: 12 }, // N4 one board is read, the pair is an estimate
+    phonoPlug: { w: 30, h: 12, long: 38 }, // N14 estimate
+    miniPlug: { w: 52, h: 9, long: 28 }, // N14 estimate
+    power: { w: 40.6, d: 20.3, h: 12 }, // N5 the board is read, the height with its cable clamps is an estimate
+    reader: { w: 70, d: 30, h: 9 }, // N7 estimate, around a board of 51 x 21
+    bearing: { shaft: 15, ball: 21, r: 26, foot: 36 }, // N8 radius. The ball bearing is read, the holder is an estimate
+    sensor: { w: 22, h: 5 }, // N9 the board is read, the thickness is an estimate
+    // Bodies behind the wall. `deep` counts from the outside of the wall, `behind` is room for wires.
+    socket: {
+      power: { r: 9.6, deep: 28, behind: 8 }, // N10 estimate
+      jack: { w: 16, h: 16, deep: 26, behind: 8 }, // N11 estimate
+      ethernet: { w: 17, h: 15, deep: 21.2, behind: 12 }, // N12 estimate. The cable is soldered on: a plug would need about 25
+      rca: { w: 33.5, h: 15.5, deep: 28.3, behind: 8 }, // N13 a pair, 18 centre to centre
+      xlr: { r: 12, deep: 22, behind: 10 }, // O3
+    },
+  },
   desk: {
     boothHeight: 1000, // T1
     boothHeightMin: 900, // T1

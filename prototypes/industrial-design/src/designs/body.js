@@ -3,6 +3,7 @@
 // The field sheet lies almost flat under your hands. The screen sheet leans back. They meet in one straight open joint, and that line runs on through all three boxes.
 import { Group } from 'three'
 import { Face, at, button, circle, flat, merge, mesh, move, onBackWall, onFrontWall, poly, rect, sideways, slab, text, turned } from '../kit/face.js'
+import { draw, hanging, parts, SOCKET } from './body-parts.js'
 
 /** Every size in one place, in millimetres. Provisional. Everything else follows from these by the rules in `measure`. */
 export const P = {
@@ -12,12 +13,11 @@ export const P = {
   field: { tilt: 3, front: 33 }, // `front`: height of the front edge above the table
   lean: { tilt: 22 },
   body: { back: 7, plate: 4, wall: 3, low: 4 }, // `back`: how far the black body is set back. `low`: height of the feet
-  screen: { w: 222.51, d: 139.95, r: 3, aw: 197.21, ah: 114.65, deep: 13.1, pi: 16.1 }, // 9 inch, 1280 x 720. `pi`: how far under the glass the computer starts
-  pi: { w: 85, d: 56, h: 20 }, // Raspberry Pi 5 with its cooler
+  screen: { w: 222.51, d: 139.95, r: 3, aw: 197.21, ah: 114.65, deep: 13.1 }, // 9 inch, 1280 x 720. Its back is in sizes.js
   widths: { 124: 324, 190: 324, 238: 366 },
   wheel: { high: 10, gap: 1.3, seam: 1.5 },
   keys: { w: 40, d: 17, r: 4, big: 20, loop: 15, gap: 13, group: 17 }, // `big`, `loop`: radius of Cue and Play, and of the loop knob. `group`: between the loop and Cue
-  browse: { r: 23, h: 17, jump: { w: 22, gap: 13 }, usb: 65 }, // `usb`: from the middle of the glass back to the sockets
+  browse: { r: 23, h: 17, jump: { w: 22, gap: 13 }, usb: 56 }, // `usb`: from the middle of the glass back to the sockets
   tempo: { travel: 100, cap: { w: 26, l: 15, h: 12, dip: 2.2 } },
   gaps: { wheelKey: 8, wheelSlider: 13, knob: 25 }, // the free space we want, see SIZES.md
   mixer: { w: 240, eqAt: 92, faderAt: 46, r: 8.5, filter: 14, master: 18, key: 26, travel: 60, cap: { w: 22, l: 14, h: 12, dip: 2.2 }, glass: 50, kind: { w: 21, d: 9.5, deep: 1.6 } },
@@ -102,8 +102,7 @@ function tab(w, d, frontIsOut) {
   return [...back.filter(([x, z]) => z < 0 && x > 0), ...front.filter(([, z]) => z > 0), ...back.filter(([x, z]) => z < 0 && x < 0)]
 }
 function sheet(id, w, d, frontIsOut) {
-  const f = new Face({ id, outline: tab(w, d, frontIsOut), h: P.sheet.thick, edge: P.sheet.edge, foot: 0.4, role: 'body', floor: 0, look: LOOK }), s = P.sheet.screw, x = w / 2 - s, z = d / 2 - s
-  f.solid('dark', slab({ outline: rect(w - 2 * (P.body.back + P.body.plate) - 2, d - 26, 2), h: 0.4, edge: 0.05, foot: 0 }), 0, -9, 0) // so you never look into the box through a slot
+  const f = new Face({ id, outline: tab(w, d, frontIsOut), h: P.sheet.thick, edge: P.sheet.edge, foot: 0.4, role: 'body', floor: 0, look: LOOK }), s = P.sheet.screw, x = w / 2 - s, z = d / 2 - s // below every hole hangs a black tray, see body-parts.js: you never look into the box
   for (const m of screws([[-x, 0, -z], [x, 0, -z], [-x, 0, z], [x, 0, z]])) f.solid(m.userData.role, m.geometry)
   return f
 }
@@ -125,14 +124,15 @@ function box(M, w, field, lean, front, back) {
   // Air holes in the side plates, under the high part, on lines that follow the slope of the screen.
   const holes = []
   for (let i = 0; i < 15; i++) for (let j = 0; j < 4; j++) { const z = R + 22 + i * 6.5; if (z < meet[0] - 24) holes.push([z, under(M.sheets.screen, P.sheet.thick, z) - 13 - j * 6.5]) }
+  const sidePlate = { outline: poly(out.map(([z, y]) => [z, y, 0.6])), holes: holes.filter(([, y]) => y > 16).map(([z, y]) => move(circle(1.7, 20), z, y)) }, base = rect(room, F - R - 2 * B.wall, 0.5)
   const side = (s) => named(s < 0 ? 'side-left' : 'side-right',
-    mesh('plinth', at(sideways(level(slab({ outline: poly(out.map(([z, y]) => [z, y, 0.6])), holes: holes.filter(([, y]) => y > 16).map(([z, y]) => move(circle(1.7, 20), z, y)), h: B.plate, edge: 0.3, foot: 0.3, holeEdge: 0.2 }), B.plate), B.plate), s * x, 0, 0)),
+    mesh('plinth', at(sideways(level(slab({ ...sidePlate, h: B.plate, edge: 0.3, foot: 0.3, holeEdge: 0.2 }), B.plate), B.plate), s * x, 0, 0)),
     mesh('dark', at(sideways(slab({ outline: [[R + 8, 14], [meet[0] - 12, 14], [meet[0] - 12, meet[1]], [R + 8, out[3][1] - 8]], h: 0.4, edge: 0, foot: 0 }), 0.4), s * (x - B.plate / 2 - 0.3), 0, 0)),
     ...screws([[F - 9, 12], [meet[0], 12], [R + 9, 12], [R + 9, out[3][1] - 14]].map(([z, y]) => [s * (x + B.plate / 2 - 0.05), y, z, s]), 2.2, 'screwBody'))
   g.add(side(-1), side(1))
 
   const ground = B.low + B.wall
-  g.add(named('floor', mesh('plinth', at(slab({ outline: rect(room, F - R - 2 * B.wall, 0.5), h: B.wall, edge: 0.2 }), 0, ground, (F + R) / 2))))
+  g.add(named('floor', mesh('plinth', at(slab({ outline: base, h: B.wall, edge: 0.2 }), 0, ground, (F + R) / 2))))
   g.add(named('feet', mesh('foot', merge([-1, 1].flatMap((a) => [F - 20, R + 20].map((z) => at(button({ outline: circle(10, 40), h: B.low + 0.2, edge: 0.7 }), a * (w / 2 - 34), 0, z)))))))
   // A thin black strip lies in the joint, so the line stays dark right to its ends, where the metal hangs over.
   const lean_ = Math.tan(((P.field.tilt + P.lean.tilt) / 2) * RAD), seam = (deep, half) => [M.crease.z - deep * lean_ + half, M.crease.y - deep], half = P.sheet.joint / 2
@@ -145,7 +145,9 @@ function box(M, w, field, lean, front, back) {
     lid.position.set(0, s.y, s.z); lid.rotation.x = s.tilt * RAD
     g.add(lid)
   }
-  return { group: g, profile: inside }
+  // Every flat piece of the black body, for the cost: `n` equal pieces, `t` thick.
+  const plates = [{ id: 'side', n: 2, t: B.plate, ...sidePlate }, { id: 'floor', n: 1, t: B.wall, outline: base, holes: [] }, ...[front, back].map((f) => ({ id: f.id.split('-')[1], n: 1, t: B.wall, outline: f.outline, holes: f.cuts.map((c) => c.outline) })), { id: 'bar', n: 1, t: 7, outline: rect(room, 18), holes: [] }]
+  return { group: g, profile: inside, plates }
 }
 /** The front or back wall, with its middle height remembered. */
 function wall(id, M, w, isBack) {
@@ -157,11 +159,12 @@ function wall(id, M, w, isBack) {
 }
 
 /** The body of a socket behind the wall. You see it when the lids are off, and it closes the hole. */
-const HOUSING = { power: [circle(9.6, 48), 3.6, 16], jack: [rect(13, 13, 1), 3.2, 14], ethernet: [rect(17, 15, 0.6), 9.2, 12], xlr: [circle(11.8, 48), 9.2, 12] } // outline, where it closes, how much further it goes
+const HOUSING = { power: [circle(9.6, 48), 3.6], jack: [rect(13, 13, 1), 3.2], ethernet: [rect(17, 15, 0.6), 9.2], xlr: [circle(11.8, 48), 9.2], rca: [circle(5.6, 24), 3] } // outline, and where it closes. How deep it goes: `socket` in sizes.js
 function housing(f, kind, x, z) {
-  const [shape, from, more] = HOUSING[kind], t = P.body.wall - 0.05
+  const [shape, from] = HOUSING[kind], t = P.body.wall - 0.05, h = SOCKET[kind].deep - from
   if (from > 5) f.solid('trim', slab({ outline: shape, holes: [kind === 'xlr' ? circle(10.6, 48) : rect(13, 12, 0.4)], h: from - t + 0.2, edge: 0, foot: 0 }), x, -t, z)
-  f.solid('trim', slab({ outline: shape, h: more, edge: 0, foot: 0.4 }), x, -from, z)
+  if (kind === 'rca') return f.solid('steel', slab({ outline: circle(7.7, 6), h: 2.4, edge: 0.2, foot: 0 }), x, -t, z).solid('trim', slab({ outline: shape, h: h - 9, edge: 0, foot: 0.4 }), x, -t, z).solid('steel', slab({ outline: circle(1.6, 12), h: 9, edge: 0, foot: 0.3 }), x, -from - h + 9, z)
+  f.solid('trim', slab({ outline: shape, h, edge: 0, foot: 0.4 }), x, -from, z)
 }
 
 // ---- parts that belong to the family
@@ -182,6 +185,14 @@ const reshape = (f, meshes) => { const g = f.parts.at(-1); g.clear(); g.add(...m
 
 const BELOW = 6.4 // from the edge of a knob to the middle of its word. The word is in front of the knob: behind it, the knob would hide it
 const word = (f, string, x, z, o = {}) => f.text(string, x, z, o.size ?? LOOK.size, o)
+
+/** Puts the electronics into a finished box. What stands on the floor goes into the group `inside`, what hangs under a sheet into the group `under` of its lid. */
+function filled(M, kind, made, faces) {
+  const list = [...parts(M, P, kind), ...faces.flatMap((f) => hanging(M, P, kind, f))], drawn = draw(M, P, kind, list)
+  made.group.add(drawn.inside)
+  for (const s of ['field', 'screen']) made.group.getObjectByName(`lid-${s}`).add(drawn[s])
+  return { ...made, faces, parts: list }
+}
 
 // ---- the player
 
@@ -232,7 +243,8 @@ function player(M) {
   back.ethernet({ x: e - 78, z }).text('Link', e - 78, t)
   back.rca({ x: e - 44, z }).rca({ x: e - 26, z, ringRole: 'rcaRed' }).text('Sound out', e - 35, t)
   housing(back, 'power', -e + 26, z); housing(back, 'jack', -e + 54, z); housing(back, 'ethernet', e - 78, z)
-  return { ...box(M, M.w, f, s, wall('player-front', M, M.w), back), faces: [f, s] }
+  for (const x of [e - 44, e - 26]) housing(back, 'rca', x, z)
+  return filled(M, 'player', box(M, M.w, f, s, wall('player-front', M, M.w), back), [f, s])
 }
 
 // ---- the mixer
@@ -283,7 +295,7 @@ function mixer(M) {
   s.cut(rect(X.glass + 0.5, G + 0.5, 3.25), 0, 0, 0.3); s.solid('glass', slab({ outline: rect(X.glass, G, 3), h: 2, edge: 0.35, foot: 0.1 }), 0, -0.05, 0)
   for (const [x, level] of [[-15, 0.74], [-3.6, 0.82], [3.6, 0.78], [15, 0.48]]) for (let i = 0; i < n; i++) s.solid(i < Math.round(n * level) ? (i >= n - 2 ? 'ledClip' : 'ledGood') : i >= n - 2 ? 'ledRed' : 'ledOff', flat(rect(5.6, 1.7, 0.4)), x, 0, first - i * step)
   for (const [t, x] of [['1', -15], ['Room', 0], ['2', 15]]) s.solid('markLight', text(t, { font: LOOK.font, track: LOOK.track, size: 2.4 }), x, 0.02, G / 2 - 10)
-  s.foot_({ id: 'meters', kind: 'meter', shape: 'rect', corner: 3, w: X.glass, d: G, x: 0, z: 0, high: 0, under: { w: X.glass, d: G, h: 8 } })
+  s.foot_({ id: 'meters', kind: 'meter', shape: 'rect', corner: 3, w: X.glass, d: G, x: 0, z: 0, high: 0, under: { w: X.glass, d: G - 14, h: 8 } })
 
   s.knob({ id: 'master', name: 'Master', help: 'The volume in the room.', x: X.eqAt, z: C.master, r: X.master, value: 0.2, style: { ...KNOB, h: 16 } })
   reshape(s, [...disc({ r: X.master, ring: 4.6, high: 16, seam: 0.8, count: 40, depth: 0.75, low: 0.01 }), mesh('pointerDark', at(slab({ outline: rect(1.2, 8.4, 0.3), h: 0.5, edge: 0.08, foot: 0, bottom: false }), 0, 16.08, -8.4))])
@@ -298,17 +310,18 @@ const K = X.kind, z = C.master // a small slide switch: a metal button in a dark
   front.jack({ id: 'phones', x: 0, z: 0, r: 3.4, nut: 6.4, name: 'Headphones', help: 'The headphones plug in here.' })
   const back = wall('mixer-back', M, w, true), e = back.width / 2, y = back.up(36), t = y - 13
   back.power({ x: -e + 22, z: y, r: 8.5 }).jack({ x: -e + 46, z: y, r: 3, nut: 6, high: 2, name: 'Power', help: 'The power goes in here.' }).text('Power', -e + 46, t)
-  for (const [i, k] of ['2', '1'].entries()) { const x = -e + 76 + i * 38; back.rca({ x: x - 8, z: y }).rca({ x: x + 8, z: y, ringRole: 'rcaRed' }).text(`Player ${k}`, x, t) }
+  for (const [i, k] of ['2', '1'].entries()) { const x = -e + 76 + i * 38; back.rca({ x: x - 8, z: y }).rca({ x: x + 8, z: y, ringRole: 'rcaRed' }).text(`Player ${k}`, x, t); housing(back, 'rca', x - 8, y); housing(back, 'rca', x + 8, y) }
   back.xlr({ x: e - 62, z: y }).xlr({ x: e - 28, z: y }).text('Room', e - 45, y - 20)
   housing(front, 'jack', 0, 0); housing(back, 'power', -e + 22, y); housing(back, 'jack', -e + 46, y); housing(back, 'xlr', e - 62, y); housing(back, 'xlr', e - 28, y)
-  return { ...box(M, w, f, s, front, back), faces: [f, s] }
+  return filled(M, 'mixer', box(M, w, f, s, front, back), [f, s])
 }
 
-/** The mixer has no screen, so its computer stands on the floor under the high part. This tells where it is, seen from the screen sheet. */
-function onFloor(M) {
-  const { w, d, h } = P.pi, ground = P.body.low + P.body.wall + 4, rear = M.back + P.body.back + P.body.wall + 44, S = M.sheets.screen
-  const [a, b, low] = [[rear + d, ground + h], [rear, ground + h], [rear + d, ground]].map(([z, y]) => onSheet(S, [0, y, z]))
-  return { id: 'Raspberry Pi 5', x: 0, z: (a[2] + b[2]) / 2, w, d: a[2] - b[2], top: -a[1], h: a[1] - low[1], floor: { y: ground, z: rear + d / 2 } }
+/** Where a computer is, seen from the screen sheet: for scripts/fit.js. In the player it hangs there, in the mixer it stands on the floor below. */
+function computerIn(M, list) {
+  const { solids: [{ box: [w, h, d], at: [x, y, z], sheet }] } = list.find((p) => p.id === 'computer'), S = M.sheets.screen
+  if (sheet) return { id: 'Raspberry Pi 5', x, z, w, d, top: -y - h / 2, h }
+  const [a, b, low] = [[z + d / 2, y + h / 2], [z - d / 2, y + h / 2], [z + d / 2, y - h / 2]].map(([z, y]) => onSheet(S, [0, y, z]))
+  return { id: 'Raspberry Pi 5', x, z: (a[2] + b[2]) / 2, w, d: a[2] - b[2], top: -a[1], h: a[1] - low[1] }
 }
 
 // ---- the design
@@ -325,9 +338,9 @@ export function make(wheel) {
         faces: [...a.faces, ...m.faces],
         // Free depth under the metal, measured square to each sheet, down to the floor of the box.
         room: (id, x, z) => { const s = /screen$/.test(id) ? S.screen : S.field; return (inBox(s, [0, 0, z])[1] - P.body.low - P.body.wall) / Math.cos(s.tilt * RAD) - s.thick },
-        inside: { 'player-screen': [{ id: 'Raspberry Pi 5', x: M.glass, z: 0, w: P.pi.w, d: P.pi.d, top: P.screen.pi, h: P.pi.h }], 'mixer-screen': [onFloor(M)] },
-        // To put parts inside later: `inBox(sheets.screen, [x, y, z])` gives the place in the box. `profile` is the free room from the side, as [z, y].
-        sheets: S, profile: a.profile,
+        inside: { 'player-screen': [computerIn(M, a.parts)], 'mixer-screen': [computerIn(M, m.parts)] },
+        // What is inside: scripts/inside.js checks these places. `inBox(sheets.screen, [x, y, z])` gives the place in the box. `profile` is the free room from the side, as [z, y].
+        parts: { player: a.parts, mixer: m.parts }, plates: { player: a.plates, mixer: m.plates }, sheets: S, profile: a.profile,
         size: { w: M.w * 2 + P.mixer.w + P.between * 2, d: M.size.d, h: M.size.h },
       }
     },
@@ -341,6 +354,10 @@ export function make(wheel) {
       tongue: { color: '#2a2b2e' },
       ledRed: { color: '#3a1512', metal: 0, rough: 0.35 },
       pointerDark: { color: '#1f2022', metal: 0, rough: 0.6 },
+      // Inside the box. Boards are dark green, everything on them is black, white or metal.
+      board: { color: '#12402c', rough: 0.5 }, boardLight: { color: '#1d5a3c', rough: 0.5 }, ic: { color: '#141517', rough: 0.55 }, pin: { color: '#d3b467', metal: 1, rough: 0.35 },
+      port: { color: '#a3a7ab', metal: 1, rough: 0.32 }, cooler: { color: '#a9adb1', metal: 1, rough: 0.36 }, post: { color: '#c2a866', metal: 1, rough: 0.4 }, holder: { color: '#bfc2c5', metal: 1, rough: 0.34, grain: 'lathe', aniso: 0.5 },
+      panelBack: { color: '#1b1c1f', metal: 0.6, rough: 0.5 }, plugWhite: { color: '#e6e4dc', rough: 0.5 }, plugGreen: { color: '#2f7d4e', rough: 0.5 }, ribbon: { color: '#d9d6c8', rough: 0.55 },
     },
     finishes: [
       { id: 'grey', name: 'Matte grey', swatch: '#b4b6b8', roles: {} },

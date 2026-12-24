@@ -138,6 +138,31 @@ D3, D4 and D5 are made to stand upright (400 x 1280, 480 x 1920, 720 x 1280). Th
 | B2 Official cooler, height | 13.7 | [Maker's drawing](https://pip-assets.raspberrypi.com/categories/993-raspberry-pi-active-cooler/documents/RP-008187-DS-1-raspberry-pi-active-cooler-mechanical-drawing.pdf) | read |
 | B2 Total height with the cooler | 20 | [Case maker](https://raspberry.tips/en/3d-druck/raspberry-pi-5-case-3d-print) | my estimate, because it adds the board (1.4), the USB sockets (about 16) and the pins below (about 3). The cooler is lower than the USB sockets. Add free space for air |
 
+## Inside the boxes of the second round
+
+Used by [src/designs/body-parts.js](src/designs/body-parts.js) and checked by [scripts/inside.js](scripts/inside.js). These are the real boards I measured. They are examples: nothing is chosen or bought.
+
+| What | Size in mm | Source | Status |
+|---|---|---|---|
+| N1 9 inch screen, seen from behind | glass 222.51 x 139.95, 0.7 thick. Back plate 213.38 x 131.88, its back 8.9 under the glass. Two raised parts reach 13.2 | [Maker's drawing](https://www.waveshare.com/img/devkit/LCD/9-DSI-TOUCH-B/9-DSI-TOUCH-B-details-size.jpg) | read. The back plate starts 8.08 below the upper edge of the glass, so it stays away from the back wall |
+| N1 Pillars for the computer | 58 x 49.02, 16.1 under the glass, 8.8 beside the middle | the same drawing | read. How far they are below the middle (2.2) is measured on the picture. The corner pillars don't match between the picture and its numbers: I used the numbers |
+| N2 Computer | board, holes and cooler: B1 and B2. The row of pins is 51 x 5 | [Maker's drawing](https://datasheets.raspberrypi.com/rpi5/raspberry-pi-5-mechanical-drawing.pdf) | my estimate for the pins below (3), the USB sockets that stick out (3) and the place of the screen cable (52 from the end) |
+| N3 Sound card with two RCA sockets, player | 65 x 65.7 x 21.7 | [HiFiBerry DAC+, 3D model](https://www.hifiberry.com/wp-content/uploads/2019/07/hifiberry-dac-plus-rca-2.6.step.zip) | measured, with the sockets. The [Raspberry Pi DAC+](https://farnell.com/datasheets/4378307.pdf) has a board of 65 x 57, so it also fits |
+| N4 Sound card with 8 outputs, mixer | 65 x 59 x 17.1 | [HiFiBerry DAC8x, 3D model](https://www.hifiberry.com/wp-content/uploads/2024/03/hifiberry-dac-8x.zip) | measured |
+| N4 The same with a second board for 8 inputs on top | 65 x 59 x 32.3 | [HiFiBerry ADC8x](https://www.hifiberry.com/docs/data-sheets/datasheet-adc8x/) | my estimate: twice the first board, with 12 between the two. Posts of 12 are the normal length for these boards |
+| N5 Power part, 12 V to 5 V, 9 A | 40.6 x 20.3 x 7.7 | [Pololu D24V90F5](https://www.pololu.com/file/0J1581/step-down-voltage-regulator-d24vxf5-dimensions.pdf) | read. I use a height of 12, my estimate with the clamps for the cables |
+| N6 Power part, USB-C input | 24.5 x 20.2 x 4.9 | [HUSB238 board](https://shop.pimoroni.com/products/adafruit-usb-type-c-power-delivery-dummy-i2c-or-switchable-husb238) | shop page. It is smaller than N5, so N5 is in the model |
+| N7 Board that reads the keys | 70 x 30 x 9 | [Raspberry Pi Pico](https://datasheets.raspberrypi.com/pico/pico-datasheet.pdf), 51 x 21 | my estimate: a Pico with a row of plugs around it |
+| N8 Bearing of the wheel | 42 across, hole 30, 7 thick | [Bearing 61806](https://uk.rs-online.com/web/p/ball-bearings/2076957) | shop page. The holder around it (52 across, foot 72) is my estimate: 5 of metal around the bearing, and room for four screws |
+| N9 Sensor of the wheel | 22 x 22 x 5 | [AS5600 board](https://docs.soldered.com/as5600/hardware/) | read. The thickness is my estimate |
+| N10 Power switch, depth | 28 | none | my estimate, plus 8 for the wires |
+| N11 Power socket and 6.35 jack, depth | 26 | none | my estimate, plus 8 for the wires |
+| N12 Ethernet socket, depth | 21.2 | none | my estimate, plus 12 for a cable that is soldered on. A plug would need about 25, and then it hits the free air of the cooler |
+| N13 Two RCA sockets, depth | 28.3 | O3 | read for another RCA socket. 18 centre to centre. The nut is 15.5 across: [REAN NYS367](https://canford.co.uk/Products/43-5066_REAN-NYS367-6-RCA-PHONO-PANEL-SOCKET-Gold-contacts-blue-ring), shop page |
+| N14 Room for the plugs inside | RCA pair 30 x 12 x 38, small jacks 52 x 9 x 28, USB 30 long, screen cable 18 x 12 x 12 | none | my estimate, from memory. USB-C is 16 x 10 (O2), 25 long is my estimate |
+| N15 Between two parts | at least 2 | none | my choice. Hand made boxes are easily 0.5 to 1 wrong |
+| N16 Free air above the cooler | at least 8 | none | my estimate. Air enters the fan (28 across, 615 mm²) through the ring around it. At 8 high that ring is 700 mm², so the fan opening stays the narrowest point |
+
 ## Table and screen angle
 
 | What | Size | Source | Status |

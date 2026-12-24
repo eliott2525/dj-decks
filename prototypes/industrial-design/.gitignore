@@ -3,3 +3,4 @@ dist/
 renders/
 *.blend
 *.glb
+dist-body/
