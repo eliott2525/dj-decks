@@ -163,8 +163,10 @@ pub fn pulled(options: &Options) -> bool {
             }
             // The step again, or what is left of the day. This time nobody pulls the stick out.
             story = story_of(story.world_now(), &story.now, &seen);
-            if story.now.step == step && !lost {
+            // After a loss too: the next write has to bring everything back from the Mac.
+            if story.now.step == step && (!lost || repair && seen.read.is_some()) {
                 again += 1;
+                let when = if lost { "after a loss, and the same step again: " } else { "after the same step again: " };
                 let done = catch(|| story.step(&Ready::test_folder(&stick.place).map_err(|problem| problem.0)?));
                 drop(stick);
                 stick = mount().unwrap();
@@ -172,7 +174,7 @@ pub fn pulled(options: &Options) -> bool {
                     Ok(()) => look(&story, &stick),
                     Err(text) => Seen::only(Class::Broken, format!("the step can't be done again: {text}")),
                 };
-                lost |= add(&seen, "after the same step again: ");
+                lost |= add(&seen, when);
             }
             drop(stick);
             // After a loss we begin with a new disk, so that one loss isn't counted in each later round.

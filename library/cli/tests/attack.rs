@@ -897,3 +897,105 @@ fn restore_doesnt_count_what_the_backup_has() {
     // The backup has the first 15 of them.
     has(&text, &[&format!("\n{} corrections from after that day", rows - 15)]);
 }
+
+/// Takes away the list of blocks of this folder on a FAT32 image. That is what the driver of Linux leaves when it can't
+/// read the folder for a moment. All names are short ones.
+fn spoil_folder(image: &Path, folder: &str) {
+    let mut disk = std::fs::read(image).unwrap();
+    let small = |disk: &[u8], at: usize| usize::from(u16::from_le_bytes([disk[at], disk[at + 1]]));
+    let large = |disk: &[u8], at: usize| small(disk, at) + (small(disk, at + 2) << 16);
+    let (sector, cluster) = (small(&disk, 11), usize::from(disk[13]) * small(&disk, 11));
+    let (first, tables, long) = (small(&disk, 14) * sector, usize::from(disk[16]), large(&disk, 36) * sector);
+    let chain = |disk: &[u8], start: usize| {
+        let next = |at: &usize| Some(large(disk, first + at * 4) & 0x0fff_ffff);
+        std::iter::successors(Some(start), next).take_while(|at| (2..0x0fff_fff7).contains(at)).collect::<Vec<_>>()
+    };
+    let mut start = large(&disk, 44);
+    for name in folder.split('/') {
+        let name = format!("{:<11}", name.to_uppercase());
+        let entries = chain(&disk, start).into_iter().flat_map(|at| {
+            let begin = first + tables * long + (at - 2) * cluster;
+            (begin..begin + cluster).step_by(32)
+        });
+        let is_it = |at: &usize| disk[*at..][..11] == *name.as_bytes() && disk[at + 11] & 0x10 != 0;
+        let at = entries.into_iter().find(is_it).unwrap_or_else(|| panic!("{folder} isn't on the disk"));
+        start = small(&disk, at + 26) + (small(&disk, at + 20) << 16);
+    }
+    for at in chain(&disk, start) {
+        (0..tables).for_each(|table| disk[first + table * long + at * 4..][..4].fill(0));
+    }
+    std::fs::write(image, disk).unwrap();
+}
+
+fn shell(line: &str) -> String {
+    let done = Command::new("sh").args(["-c", line]).output().unwrap();
+    let text = [done.stdout, done.stderr].map(|text| String::from_utf8_lossy(&text).trim().to_owned()).join(" ");
+    assert!(done.status.success(), "{line}: {text}");
+    text.trim().to_owned()
+}
+
+/// The torture found it: when a FAT32 stick can't be read for a moment, the driver of Linux can throw away whole folders.
+/// The command has to notice it, repair the stick before it writes, and bring everything back from the Mac.
+#[test]
+#[ignore = "makes and mounts disks, so it only runs on GitHub's machines"]
+fn a_fat32_stick_that_lost_folders_comes_back() {
+    let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|now| now == value);
+    assert!(is("GITHUB_ACTIONS", "true") && is("RUNNER_ENVIRONMENT", "github-hosted"), "only on GitHub's own machines");
+    for lost in ["one of the waveforms", "one of the music", "both", "everything"] {
+        println!("\n=== Lost: {lost}");
+        let place = Place::new("fat32");
+        let (image, stick) = (place.0.join("image"), place.0.join("stick").canonicalize().unwrap());
+        std::fs::File::create(&image).unwrap().set_len(300 << 20).unwrap();
+        shell(&format!("mkfs.vfat -F 32 -n 'MY STICK' '{}'", image.display()));
+        let mount = || {
+            let device = shell(&format!("losetup --find --show '{}'", image.display()));
+            shell(&format!("mount -t vfat -o utf8=1 {device} '{}'", stick.display()));
+            device
+        };
+        let mut device = mount();
+        std::fs::write(stick.join("holiday.jpg"), vec![7; 300_000]).unwrap();
+        place.good(&["prepare", "music"]);
+        place.good(&["correct", "one", "--bpm", "121"]);
+        place.good(&["write", "stick", "--test-image", "--keep-in"]);
+        place.player_says("Two", 126.0, false);
+        let first = |folder: &str| {
+            let inside = std::fs::read_dir(stick.join("DECKS").join(folder)).unwrap().map(|one| one.unwrap());
+            let name = inside.filter(|one| one.path().is_dir()).map(|one| one.file_name().into_string().unwrap()).min();
+            format!("DECKS/{folder}/{}", name.unwrap())
+        };
+        let folders = match lost {
+            "one of the waveforms" => vec![first("WAVES")],
+            "one of the music" => vec![first("MUSIC")],
+            "both" => vec![first("WAVES"), first("MUSIC")],
+            _ => vec!["DECKS".into()],
+        };
+        shell(&format!("umount '{}' && losetup -d {device}", stick.display()));
+        folders.iter().for_each(|folder| spoil_folder(&image, folder));
+        let found = Command::new("fsck.fat").arg("-n").arg(&image).output().unwrap();
+        let found = String::from_utf8_lossy(&found.stdout).into_owned();
+        println!("{folders:?}. The repair program finds: {found}");
+        has(&found, &["Contains a free cluster"]);
+        device = mount();
+
+        // It is noticed, and nothing is said to be good.
+        let (code, text) = place.run(&["check", "stick", "--test-image"]);
+        println!("--- check ends with {code}:\n{text}");
+        assert!(code != 0 && !text.contains("Everything is there"), "{text}");
+        // One command repairs the stick and brings everything back.
+        let (code, text) = place.run(&["write", "stick", "--test-image", "--keep-in"]);
+        println!("--- write ends with {code}:\n{text}");
+        assert_eq!(code, 0, "{text}");
+        let text = place.good(&["check", "stick", "--test-image", "--deep"]);
+        println!("--- check --deep:\n{text}");
+        has(&text, &["3 songs", "Everything is there"]);
+        assert_eq!(std::fs::read(stick.join("holiday.jpg")).unwrap(), vec![7; 300_000], "a file of the owner");
+        // What the owner said on the Mac is still there. What a player said is there when its file could still be read.
+        has(&place.good(&["show", "one"]), &["121"]);
+        let from_player = place.good(&["show", "two"]).contains("126");
+        println!("--- the correction of the player came back: {from_player}");
+        assert!(from_player || lost == "everything");
+        shell(&format!("umount '{}' && losetup -d {device}", stick.display()));
+        let clean = Command::new("fsck.fat").arg("-n").arg(&image).output().unwrap();
+        assert!(clean.status.success(), "{}", String::from_utf8_lossy(&clean.stdout));
+    }
+}

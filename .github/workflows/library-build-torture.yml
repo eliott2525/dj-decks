@@ -34,6 +34,12 @@ jobs:
           program=$(jq -r 'select(.executable != null and .target.name == "real_disk") | .executable' "$RUNNER_TEMP/build.json")
           sudo TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             "$program" --ignored --nocapture
+      - name: The command, on a FAT32 stick that lost folders
+        run: |
+          cargo test -p decks-library --test attack --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          program=$(jq -r 'select(.executable != null and .target.name == "attack") | .executable' "$RUNNER_TEMP/build.json")
+          sudo GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            "$program" --ignored --nocapture
 
   torture:
     name: ${{ matrix.name }}
