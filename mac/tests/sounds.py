@@ -78,9 +78,13 @@ def play(folder, root):
     heard = [a for a, b in zip(heard, heard[1:]) if b == a + 1]
     back = [(a, b) for a, b in zip(heard, heard[1:]) if b < a]
     assert back, 'the loop never went back'
-    for _, to in back:
-        assert (to - round(.501 * RATE)) % (RATE // 2) == 0, back
-    print(f'deck-play looped from frame {back[0][0]} back to frame {back[0][1]}, on the corrected grid')
+    beat, blend = RATE // 2, RATE // 100
+    for last, to in back:
+        # The blend of 10 ms ends at the jump. Its last frame has so little of the old lap that it can arrive whole,
+        # so the end of the lap also has to fit: that shows a loop that is one frame off.
+        start = to + 1 if (to + 1 - round(.501 * RATE)) % beat == 0 else to
+        assert (start - round(.501 * RATE)) % beat == 0 and last == start + 4 * beat - blend - 1, back
+    print(f'deck-play looped 4 beats from frame {start}, on the corrected grid, {len(back)} times')
 
 
 def make(folder, large=0):
