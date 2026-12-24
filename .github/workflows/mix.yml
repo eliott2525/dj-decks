@@ -51,13 +51,15 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/window"
           "$RUNNER_TEMP/window/bin/pip" install --quiet playwright==1.56.0
           "$RUNNER_TEMP/window/bin/playwright" install --with-deps webkit chromium
-      - name: Prepare with a pretend library
-        run: '"$RUNNER_TEMP/window/bin/python" tests/list.py'
+      - name: Prepare and Mix with a pretend library
+        env:
+          DECKS_PICTURES: ${{ runner.temp }}/pictures
+        run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" -u tests/list.py
       - name: Mix with the real program
         if: ${{ !cancelled() }}
         env:
           DECKS_PICTURES: ${{ runner.temp }}/pictures
-        run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" tests/mix.py
+        run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" -u tests/mix.py
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

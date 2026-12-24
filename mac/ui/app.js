@@ -958,7 +958,9 @@
     } else if (mix.isOpen() && [' ', 'Enter', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       // Nothing here opens, plays or corrects a track by accident.
       const deck = e.key === 'ArrowLeft' ? 0 : 1
-      if (e.shiftKey && !e.altKey && !e.repeat && e.key.startsWith('Arrow') && current()) mix.load(deck, current())
+      if (e.shiftKey && !e.altKey && !e.repeat && e.key.startsWith('Arrow') && current() && !reveal()) {
+        mix.load(deck, current())
+      }
     } else if (editing && e.key.toLowerCase() === 't' && !e.altKey) {
       if (!e.repeat) tap()
     } else if (e.key === ' ' && !e.altKey) {

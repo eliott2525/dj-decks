@@ -15,7 +15,7 @@ function mixView({ notice, quiet, loaded }) {
   const SETTLE = 150
 
   let open = false, gone = false, state = null, asking = false, timer = 0, frame = 0
-  let noteSeen = 0, outputs = '', shown = ''
+  let noteSeen = null, outputs = '', shown = ''
 
   function text(element, value) {
     if (element.textContent !== value) element.textContent = value
@@ -608,10 +608,10 @@ function mixView({ notice, quiet, loaded }) {
     const at = now()
     state = next
     sides.forEach((side, deck) => side.take(state.decks[deck], asked, at))
-    if (state.note.number !== noteSeen) {
-      noteSeen = state.note.number
-      if (state.note.text) tell(state.note.text)
-    }
+    // Each note once. A page that starts again doesn't repeat an old one.
+    const { number, text: words } = state.note
+    if (noteSeen !== null && number !== noteSeen && words) tell(words)
+    noteSeen = number
     $('playingDecks').hidden = open || !state.decks.some(d => d?.busy)
     if (open) show(asked)
   }

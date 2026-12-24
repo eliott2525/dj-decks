@@ -389,22 +389,24 @@ def mixing(browser, theme):
     expect(loc('#listen')).to_have_attribute('aria-label', 'Pause')
     assert page.evaluate('window.states') == 1, 'nothing is asked while no deck is loaded'
 
-    def same():
+    def same(chosen=True):
         expect(loc('#search')).to_have_value('etude')
         expect(loc('#review')).to_have_attribute('aria-current', 'true')
-        expect(loc('.row[aria-selected=true]')).to_have_attribute('data-id', '24')
+        # The list is shorter in Mix, and the chosen row can be further down.
+        if chosen:
+            expect(loc('.row[aria-selected=true]')).to_have_attribute('data-id', '24')
         assert loc('#list').evaluate('el => el === window.before && el.scrollTop') == top
 
     page.get_by_role('button', name='Mix', exact=True).click()
     expect(loc('#mix')).to_be_visible()
     expect(loc('#mixView')).to_have_attribute('aria-pressed', 'true')
     assert page.evaluate('window.stops') == 1
-    same()
+    same(False)
     for key in [' ', 'Enter', 'ArrowLeft', 'ArrowRight']:
         page.keyboard.press(key)
     expect(loc('#editor')).to_be_hidden()
     shots('empty')
-    same()
+    same(False)
     page.get_by_role('button', name='Prepare', exact=True).click()
     expect(loc('#mix')).to_be_hidden()
     same()
@@ -417,6 +419,9 @@ def mixing(browser, theme):
 
     # In Mix, a waveform only selects.
     loc('#mixView').click()
+    page.keyboard.press('Shift+ArrowLeft')
+    expect(loc('.row[aria-selected=true]')).to_have_attribute('data-id', '24')
+    assert not asks('mixLoad'), 'a track that is out of sight is shown before it is loaded'
     canvas = loc('#list .row[data-id="23"] canvas')
     box = canvas.bounding_box()
     page.mouse.move(box['x'] + 200, box['y'] + 25)
