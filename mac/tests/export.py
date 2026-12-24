@@ -12,6 +12,27 @@ from sounds import SECONDS, everything, make, play
 from playwright.async_api import async_playwright, expect
 
 APP = Path(__file__).resolve().parents[1]
+# WebKit says this once when the list gets another height in the middle of a frame, and draws it with the next one.
+# `Window.still` proves that it ends there. Every other error of the page fails the test.
+LATE = 'ResizeObserver loop completed with undelivered notifications.'
+# Whether every part keeps its place and size for 30 frames, after two frames to get there.
+STILL = """() => new Promise(done => {
+  const parts = Array.from(document.querySelectorAll('dialog, dialog *, #notice, #progress, #browser, #columns, #list'))
+  const sizes = () => JSON.stringify(parts.map(part => {
+    const { x, y, width, height } = part.getBoundingClientRect()
+    return [x, y, width, height]
+  }))
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const first = sizes()
+    let frames = 0
+    const next = () => {
+      if (sizes() !== first) done(false)
+      else if (++frames === 30) done(true)
+      else requestAnimationFrame(next)
+    }
+    next()
+  }))
+})"""
 TRANSPORT = """
 const port = {postMessage: raw => window.postToLibrary(raw)}
 Object.defineProperty(window, 'webkit', {value:{messageHandlers:{library:port, choose:port, exportTo:port}}})
@@ -49,9 +70,7 @@ class Window:
         code = await self.child.wait()
         await self.page.close()
         if kind is None:
-            # WebKit says this when the list gets another height, and draws it one frame later.
-            harmless = 'ResizeObserver loop completed with undelivered notifications.'
-            assert not [error for error in self.errors if error != harmless], self.errors
+            assert not [error for error in self.errors if error != LATE], self.errors
             assert code == (-signal.SIGKILL if self.trap else 0), code
 
     async def send(self, message):
@@ -71,6 +90,13 @@ class Window:
 
     async def idle(self):
         await expect(self.at('#progress')).to_be_hidden(timeout=120000)
+
+    async def still(self):
+        """The layout has settled: nothing moves any more, and no notice of a late size keeps coming."""
+        assert await self.page.evaluate(STILL), 'the layout keeps moving'
+        before = len(self.errors)
+        assert await self.page.evaluate(STILL), 'the layout keeps moving'
+        assert len(self.errors) == before, self.errors[before:]
 
     async def shot(self, name):
         if folder := os.environ.get('SHOTS'):
@@ -145,9 +171,21 @@ async def first(browser, root, out):
         assert box['x'] >= 0 and box['y'] >= 0 and box['y'] + box['height'] <= 560, box
         assert await at('#export .body').evaluate('e => e.scrollWidth <= e.clientWidth')
         await w.shot('dialog')
+        # The window gets larger and smaller around the open dialog. Each time it settles, and its buttons still work.
+        for width, height in [(1400, 900), (960, 560), (1100, 640), (960, 560)]:
+            await w.page.set_viewport_size({'width': width, 'height': height})
+            await w.still()
+            box = await at('#export').bounding_box()
+            assert box['y'] >= 0 and box['y'] + box['height'] <= height and box['x'] + box['width'] <= width, box
+            await at('#exportTracks').select_option(label='Set' if width > 960 else 'All music')
+            await expect(at('#exportScope')).to_contain_text('3 tracks, ')
+            await w.choose(out, 'Creates “Decks test”')
+            await expect(at('#exportStart')).to_be_enabled()
+            await w.still()
         # A refused place also takes back the one before.
         await w.choose(source, 'is a music folder of your library')
         await expect(at('#exportStart')).to_be_disabled()
+        await w.still()
         await w.shot('refused')
         await w.choose(root / 'catalog', 'Decks keeps its own files')
         await w.choose(root / 'nowhere', 'can\'t be used')
@@ -167,6 +205,7 @@ async def first(browser, root, out):
         await expect(at('#choose')).to_be_disabled()
         await at('#search').fill('quiet')
         await expect(at('#quantity')).to_have_text('1 track')
+        await w.still()
         await w.shot('copying')
         assert left.exists() and not any(out.iterdir())
         await at('#cancel').click()
@@ -177,7 +216,12 @@ async def first(browser, root, out):
         assert not any(out.iterdir()) and not left.exists()
 
         await w.export(out, 'Decks test', '3 tracks')
+        await w.still()
         await w.shot('done')
+        await at('#dismiss').click()
+        await w.still()
+        late = w.errors.count(LATE)
+        print(f'The layout settled after every change. WebKit told of a late size {late} times in all')
         assert {'Checking', 'Comparing'} <= set(w.stages) and not left.exists()
         before = everything(out)
         assert [p.name for p in out.iterdir()] == ['Decks test'] and any('LIBRARY' in name for name in before), before
