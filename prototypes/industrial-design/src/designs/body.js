@@ -14,10 +14,10 @@ export const P = {
   body: { back: 7, plate: 4, wall: 3, low: 4 }, // `back`: how far the black body is set back. `low`: height of the feet
   screen: { w: 222.51, d: 139.95, r: 3, aw: 197.21, ah: 114.65, deep: 13.1, pi: 16.1 }, // 9 inch, 1280 x 720. `pi`: how far under the glass the computer starts
   pi: { w: 85, d: 56, h: 20 }, // Raspberry Pi 5 with its cooler
-  widths: { 124: 324, 190: 324, 238: 362 },
+  widths: { 124: 324, 190: 324, 238: 366 },
   wheel: { high: 10, gap: 1.3, seam: 1.5 },
   keys: { w: 40, d: 17, r: 4, big: 20, loop: 15, gap: 13, group: 17 }, // `big`, `loop`: radius of Cue and Play, and of the loop knob. `group`: between the loop and Cue
-  browse: { r: 23, h: 17, jump: { w: 22, gap: 8 }, usb: 65 }, // `usb`: from the middle of the glass back to the sockets
+  browse: { r: 23, h: 17, jump: { w: 22, gap: 13 }, usb: 65 }, // `usb`: from the middle of the glass back to the sockets
   tempo: { travel: 100, cap: { w: 26, l: 15, h: 12, dip: 2.2 } },
   gaps: { wheelKey: 8, wheelSlider: 13, knob: 25 }, // the free space we want, see SIZES.md
   mixer: { w: 240, eqAt: 92, faderAt: 46, r: 8.5, filter: 14, master: 18, key: 26, travel: 60, cap: { w: 22, l: 14, h: 12, dip: 2.2 }, glass: 50, kind: { w: 21, d: 9.5, deep: 1.6 } },
@@ -211,7 +211,7 @@ function player(M) {
 
   // The right line: the speed on the field, finding a track on the screen sheet.
   const X = M.axis, T = P.tempo.travel
-  f.slider({ id: 'tempo', name: 'Tempo', help: 'The speed of the track. 0 is its own speed.', x: X, z: 0, travel: T, value: 0.56, detent: true, cap: P.tempo.cap })
+  f.slider({ id: 'tempo', name: 'Tempo', help: 'The speed of the track. 0 is its own speed.', x: X, z: 0, travel: T, value: 0.5, detent: true, cap: P.tempo.cap })
   f.scale({ x: X, z: 0, travel: T, count: 21, length: 2, gap: 14.6, sides: [1], long: [0, 10, 20] })
   word(f, 'Tempo', X, T / 2 + 14)
   for (const [t, z] of [['−', -T / 2], ['0', 0], ['+', T / 2]]) word(f, t, X + 21, z, { size: 2.6 })
@@ -254,8 +254,8 @@ function mixer(M) {
   const below = (face, x, z, r, string) => word(face, string, x, z + r + BELOW)
   const zFader = C.base - 5.2 - 4.4 - (X.travel + X.cap.l) / 2
 
-  for (const [name, side, volume] of [['A', -1, 0.86], ['B', 1, 0.12]]) {
-    const id = name.toLowerCase(), x = side * X.eqAt, y = side * X.faderAt
+  for (const [name, id, side, volume] of [['1', 'a', -1, 0.86], ['2', 'b', 1, 0.12]]) { // the number is the one on the screen of that player
+    const x = side * X.eqAt, y = side * X.faderAt
     const knob = (face, k, string, help, z, r, value) => {
       face.knob({ id: `${k}-${id}`, name: `${string} ${name}`, help, x, z, r, value, style: r > 10 ? { ...KNOB, h: 16, grip: { ...KNOB.grip, count: 60 } } : KNOB })
       face.ticksAround(x, z, r + 2.7, { count: 3, length: 1.6 }); below(face, x, z, r, string)
@@ -282,7 +282,7 @@ function mixer(M) {
   const G = P.screen.d, n = 27, step = 4.2, first = G / 2 - 18
   s.cut(rect(X.glass + 0.5, G + 0.5, 3.25), 0, 0, 0.3); s.solid('glass', slab({ outline: rect(X.glass, G, 3), h: 2, edge: 0.35, foot: 0.1 }), 0, -0.05, 0)
   for (const [x, level] of [[-15, 0.74], [-3.6, 0.82], [3.6, 0.78], [15, 0.48]]) for (let i = 0; i < n; i++) s.solid(i < Math.round(n * level) ? (i >= n - 2 ? 'ledClip' : 'ledGood') : i >= n - 2 ? 'ledRed' : 'ledOff', flat(rect(5.6, 1.7, 0.4)), x, 0, first - i * step)
-  for (const [t, x] of [['A', -15], ['Room', 0], ['B', 15]]) s.solid('markLight', text(t, { font: LOOK.font, track: LOOK.track, size: 2.4 }), x, 0.02, G / 2 - 10)
+  for (const [t, x] of [['1', -15], ['Room', 0], ['2', 15]]) s.solid('markLight', text(t, { font: LOOK.font, track: LOOK.track, size: 2.4 }), x, 0.02, G / 2 - 10)
   s.foot_({ id: 'meters', kind: 'meter', shape: 'rect', corner: 3, w: X.glass, d: G, x: 0, z: 0, high: 0, under: { w: X.glass, d: G, h: 8 } })
 
   s.knob({ id: 'master', name: 'Master', help: 'The volume in the room.', x: X.eqAt, z: C.master, r: X.master, value: 0.2, style: { ...KNOB, h: 16 } })
@@ -298,7 +298,7 @@ const K = X.kind, z = C.master // a small slide switch: a metal button in a dark
   front.jack({ id: 'phones', x: 0, z: 0, r: 3.4, nut: 6.4, name: 'Headphones', help: 'The headphones plug in here.' })
   const back = wall('mixer-back', M, w, true), e = back.width / 2, y = back.up(36), t = y - 13
   back.power({ x: -e + 22, z: y, r: 8.5 }).jack({ x: -e + 46, z: y, r: 3, nut: 6, high: 2, name: 'Power', help: 'The power goes in here.' }).text('Power', -e + 46, t)
-  for (const [i, k] of ['B', 'A'].entries()) { const x = -e + 76 + i * 38; back.rca({ x: x - 8, z: y }).rca({ x: x + 8, z: y, ringRole: 'rcaRed' }).text(`Player ${k}`, x, t) }
+  for (const [i, k] of ['2', '1'].entries()) { const x = -e + 76 + i * 38; back.rca({ x: x - 8, z: y }).rca({ x: x + 8, z: y, ringRole: 'rcaRed' }).text(`Player ${k}`, x, t) }
   back.xlr({ x: e - 62, z: y }).xlr({ x: e - 28, z: y }).text('Room', e - 45, y - 20)
   housing(front, 'jack', 0, 0); housing(back, 'power', -e + 22, y); housing(back, 'jack', -e + 46, y); housing(back, 'xlr', e - 62, y); housing(back, 'xlr', e - 28, y)
   return { ...box(M, w, f, s, front, back), faces: [f, s] }
@@ -317,7 +317,7 @@ export function make(wheel) {
   const M = measure(wheel), step = M.w / 2 + P.mixer.w / 2 + P.between, S = M.sheets
   const spot = (sheet_, x, z) => { const [a, b, c] = inBox(sheet_, [x, 4, z]); return [a - step, b, c] } // a point on player A, in the whole setup
   return {
-    id: `body${wheel}`, name: 'Second round', number: 4, wheel, params: { ...P, ...M },
+    id: `body${wheel}`, name: `Second round, wheel of ${wheel} mm`, number: 4, wheel, strict: true, params: { ...P, ...M },
     build() {
       const a = player(M), m = mixer(M)
       return {

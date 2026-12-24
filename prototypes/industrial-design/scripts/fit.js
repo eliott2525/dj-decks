@@ -12,6 +12,8 @@ const RULES = {
   'key wheel': [5, 8], 'knob wheel': [8, 13], 'slider wheel': [10, 13], 'port wheel': [8, 10],
   'key port': [6, 10], 'knob port': [8, 13], 'port slider': [8, 13], 'port port': [4, 6],
 }
+/** For a design with `strict: true`: what the sources prefer, for the controls that are used while mixing. */
+const STRICT = { ...RULES, 'key key': [S.buttonGapPreferred, S.buttonGapPreferred], 'knob knob': [S.knobGapPreferred, S.knobGapPreferred], 'key knob': [S.buttonToKnobGap, S.buttonToKnobGap], 'key slider': [S.buttonToKnobGap, S.buttonToKnobGap], 'knob slider': [S.buttonToKnobGap, S.buttonToKnobGap], 'key wheel': [8, 8], 'slider wheel': [13, 13], 'knob port': [13, 13] }
 const EDGE = { key: 4, knob: 5, slider: 5, wheel: 0, port: 5, screen: 3, meter: 3 }
 const half = (f) => (f.shape === 'round' ? [f.r, f.r] : [f.w / 2, f.d / 2])
 
@@ -42,13 +44,13 @@ const mm = (v) => `${v.toFixed(1)} mm`
 
 let failed = 0
 for (const design of await load(process.argv.slice(2))) {
-  const { faces, room, inside = {}, allow = [] } = design.build(), bad = [], tight = []
+  const { faces, room, inside = {}, allow = [] } = design.build(), rules = design.strict ? STRICT : RULES, bad = [], tight = []
   let pairs = 0, least = {}
   for (const face of faces) {
     const list = face.fit.filter((f) => !f.hidden), say = (a, b) => `${face.id}: ${a.id} and ${b.id}`
     const ok = (a, b) => allow.some(([x, y]) => (x === a.id && y === b.id) || (x === b.id && y === a.id))
     for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-      const a = list[i], b = list[j], kind = [a.kind, b.kind].sort().join(' '), g = gap(a, b), [min, good] = RULES[kind] ?? [2, 3]
+      const a = list[i], b = list[j], kind = [a.kind, b.kind].sort().join(' '), g = gap(a, b), [min, good] = rules[kind] ?? [2, 3]
       pairs++; if (!(least[kind]?.[0] < g)) least[kind] = [g, say(a, b)]
       if (g < min - 0.01) { if (!ok(a, b)) bad.push(`${say(a, b)} are ${mm(g)} apart, at least ${min} is needed`) } else if (g < good - 0.01) tight.push(`${say(a, b)} are ${mm(g)} apart, ${good} is better`)
       if (a.under && b.under) { // The parts below the metal.
