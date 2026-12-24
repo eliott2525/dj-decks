@@ -1,0 +1,58 @@
+// What is not known yet. A step that names one of these may not go on before it is answered.
+//   hole   the answer can add, move or change a hole or a part of the box. So it is due before the metal is ordered (step 4.1), also when the stop itself comes later
+//   kind   connection: something can break when you guess. drawing: a part or a program does not exist yet. open: it works without, but nobody has decided or tried it
+export type Stop = { no: number; kind: 'connection' | 'drawing' | 'open'; hole?: string; title: string; unknown: string; answer: string; free: string }
+export const STOPS: Stop[] = [
+  { no: 1, kind: 'connection', title: '5 V at the screen', unknown: 'Which of the two contacts at the screen is 5 V, and if the plug can go in the wrong way round. The maker shows it only on a picture that carries the name of another model.',
+    answer: 'Read the names beside the socket. Then the beep: the ground contact beeps with the metal of the screen. Plug the lead, already made longer, into the screen only: at its free end, the **black** wire must beep with that metal, and the red one must not.', free: 'Everything else on the table works with the borrowed screen.' },
+  { no: 2, kind: 'connection', title: 'Flat cable at the screen', unknown: 'How the clip opens, and to which side the metal contacts look.',
+    answer: 'Look into the socket: the small springs are on one side. The bare contacts of the cable go to that side. Lift or pull the clip with a nail, never with a tool.', free: 'The computer\'s end of this cable is known.' },
+  { no: 3, kind: 'connection', title: 'Tempo slider: contacts and screws', unknown: 'The maker\'s drawing that we found is the one of a sister part. And the maker warns that a screw that is too long damages the slider, but gives no length.',
+    answer: 'Contacts: measure as in step 2.2. Screws: measure the metal around the thread. The screw may be as long as the sheet (4 mm) plus that metal, not longer. M3 x 6 is only planned.', free: 'All other controls.' },
+  { no: 4, kind: 'drawing', hole: 'eight holes in the floor, and the room for the six plugs', title: 'The carrier of the button board', unknown: 'Nobody has drawn the small board that holds the Pico, the resistors and the six plugs. Its size (80 x 50) and its holes are agreed, not real.',
+    answer: 'It has to be designed, checked against the wiring diagram, and made. Then this manual gets its picture.', free: 'Parts 1, 2 and 3 on the breadboard, and the whole shell of the box. The box cannot be closed as a working player.' },
+  { no: 5, kind: 'open', title: 'A machine that presses 100,000 times', unknown: 'The program for the second Pico does not exist.', answer: 'Someone writes it, if you want that test.', free: '1,000 presses by hand work without it.' },
+  { no: 6, kind: 'connection', title: 'The sensor board that is sold', unknown: 'The board on the shop\'s photo is not the same as the published drawing.',
+    answer: 'Before any power, with the beep: the hole 3.3 beeps with **both** contacts 11 and 12 of the chip. It does not beep with GND. Contact 5 of the chip beeps with GND. If one is different, do not connect it.', free: 'The touch part of the wheel.' },
+  { no: 7, kind: 'drawing', hole: 'one bare spot with a thread for the ground wire', title: 'The metal of the box and ground', unknown: 'No part joins the sheets and the walls to the ground of the electronics. The touch chip compares a hand with that ground. The base plate of the wheel is joined, but it touches the field sheet only over four spacers and screws.',
+    answer: 'Choose one bare spot and one wire in the model. Until then, measure: does the field sheet beep with GND when all is screwed together?', free: 'All tests on the table.' },
+  { no: 8, kind: 'connection', title: 'No metal before the measuring page', unknown: 'The sizes of the sound card, the music sockets, the screen posts and the power cable come from photos and shop pages. No workshop has been asked about anything.',
+    answer: 'Fill in the table of step 4.1, change the model where a number differs, run its check, then ask for an offer.', free: 'Parts 1, 2 and 3.' },
+  { no: 9, kind: 'drawing', hole: 'two holes in the back wall, two openings in the screen sheet', title: 'The bracket of the music sockets', unknown: 'It is only a block of the right size in the model. How the sockets are held, and how strong it must be, is not worked out.',
+    answer: 'Draw it when the real sockets are on the table, print it, and push a stick in and out 100 times.', free: 'The two USB sockets of the hub can lie loose for a first test.' },
+  { no: 10, kind: 'connection', hole: 'larger round holes, if the sockets need a plastic washer', title: 'Sound sockets and the metal wall', unknown: 'The maker does not say that the outer ring of the sound sockets is separated from the wall.',
+    answer: 'Screw them in and use the beep: ring and wall must stay silent. If they beep, a plastic washer or another socket is needed.', free: 'All sound tests on the table.' },
+  { no: 11, kind: 'connection', title: 'Screws and spacers behind the screen', unknown: 'The thread of the posts (M2.5 or M3), how deep it is, and how deep the posts stand.',
+    answer: 'Measure the real screen: calliper into the thread, then a screw by hand. A screw that ends too deep presses on the glass. Cut the spacers (F9) after that.', free: 'The screen works on the table without them.' },
+  { no: 12, kind: 'drawing', hole: 'the three holes for Browse in the screen sheet', title: 'The small board under Browse', unknown: 'The knob (20) has no thread. It must be soldered to a small board (20b), and two screws hold that board. The model has its outline and its holes, but nobody has drawn its copper. Without copper, only the wires would hold the knob.',
+    answer: 'Have the board made with a ring of copper around each hole, also around the two for the legs that carry the knob. Measure the real knob first (step 4.1).', free: 'Browse works on the breadboard.' },
+  { no: 13, kind: 'open', hole: 'the openings of the keys, the screws of both trays, and a place for two lights', title: 'Printed trays under the keys', unknown: 'The keys need a plate of 1.5 ± 0.1 mm with holes of 14.0 mm. Nobody has printed one. The stabilisers of the four wide caps are a guess, and the lights of Play and Cue have no place yet.',
+    answer: 'Print one corner of the tray first (basket 5), and click in one key and one stabiliser.', free: 'The keys work on the breadboard.' },
+  { no: 14, kind: 'open', title: 'Current and heat', unknown: 'Computer, screen, sound card and two sticks may need 4.2 to 4.8 of the 5 A of the supply, by calculation. The hub gives 0.9 A to all its sockets together. How warm the closed box becomes is unknown.',
+    answer: 'Measure in steps 1.10 and 5.5. The limits: `throttled=0x0` and less than 80 °C.', free: 'Everything, as long as you watch both numbers.' },
+  { no: 15, kind: 'open', hole: 'one hole in the back wall for a button, if you want one', title: 'There is no power switch', unknown: 'No plan has one. Pulling the plug while it runs can damage the system card.',
+    answer: 'The computer has two holes (J2) for a button of our own. A small button in the back wall would do. That is for the owner to decide.', free: '`sudo poweroff` works from your own computer (step 1.11).' },
+  { no: 16, kind: 'drawing', title: 'The clip of the flat cable', unknown: 'The plan folds the spare length of the flat cable in layers of 45 mm and holds it with a clip that opens by hand. No clip is chosen or drawn, and nobody knows what it is fixed to.',
+    answer: 'With the real cable and the power out: fold it without a sharp edge, away from the fan, and try a small plastic clip there. Then turn the sheet up and down ten times.', free: 'Everything with the screen sheet open.' },
+]
+
+/** Sizes to fill in at step 4.1, before any metal is ordered: what the model counts with, and what may not be passed. */
+export const MEASURE: { part: string; what: string; plan: string; limit: string }[] = [
+  { part: '5', what: 'Sound card: height without knobs', plan: '47.5', limit: 'not more than 47.5' },
+  { part: '5', what: 'Sound card: width', plan: '128', limit: 'not more than 129' },
+  { part: '5', what: 'Sound card: depth of the body', plan: '110', limit: 'not more than 110' },
+  { part: '5', what: 'Sound card: height with knobs', plan: '55', limit: 'not more than 55' },
+  { part: '5', what: 'Sound card: how round its corners are', plan: 'radius 2', limit: 'a sharper corner touches the window' },
+  { part: '13', what: 'USB-A socket: width x height x length', plan: '16.3 x 9.5 x 34', limit: 'opening 16.8 x 10' },
+  { part: '13', what: 'USB-C socket: width x height x length', plan: '13 x 7 x 30', limit: 'opening 13.8 x 7.8' },
+  { part: '4', what: 'Power plug and its cable', plan: '12.3 x 7.3, cable 4', limit: 'opening 14 x 9, clamp for 4 to 5' },
+  { part: '7', what: 'Sound socket: round part behind the plate', plan: '24', limit: 'hole 24.1, depth 28' },
+  { part: '9', what: 'Screen: glass, width x depth', plan: '222.5 x 140', limit: 'opening 223 x 140.5' },
+  { part: '9', what: 'Screen: from the glass to the end of its posts', plan: '16.1', limit: 'the spacers F9 are this minus 4' },
+  { part: '19', what: 'Key in the printed corner of the tray (basket 5), 1.5 thick, hole 14.0', plan: 'clicks in', limit: 'both hooks hold' },
+  { part: 'K13', what: 'One round cap of 40 on a key and two stabilisers', plan: 'goes down straight', limit: 'also when pressed at its edge' },
+  { part: '20', what: 'Browse: round collar, and its shaft above the board', plan: '6.8 across, 20 long', limit: 'hole 8. See stop 12' },
+  { part: '21', what: 'Slider: between its two threads', plan: '120', limit: '119.7 to 120.3' },
+  { part: '16', what: 'Carrier of the button board', plan: '80 x 50, 20 high', limit: 'see stop 4' },
+  { part: 'W2', what: 'Printed wheel, across', plan: '190', limit: 'hole 192.6' },
+]

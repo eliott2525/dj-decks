@@ -1,0 +1,699 @@
+{
+ "model": "d83f2c317fe3",
+ "revision": "3a4aa8f1",
+ "parts": {
+  "C9": {
+   "name": "Corner block, front left",
+   "count": 2,
+   "module": "shell",
+   "source": "ours",
+   "note": ""
+  },
+  "C10": {
+   "name": "Corner block, middle left",
+   "count": 2,
+   "module": "shell",
+   "source": "ours",
+   "note": ""
+  },
+  "C11": {
+   "name": "Corner block, back left",
+   "count": 2,
+   "module": "shell",
+   "source": "ours",
+   "note": ""
+  },
+  "C8": {
+   "name": "Bar under the joint",
+   "count": 1,
+   "module": "shell",
+   "source": "ours",
+   "note": "two slopes on top: milled, or printed for the first rough player"
+  },
+  "C4": {
+   "name": "Left side",
+   "count": 1,
+   "module": "shell",
+   "source": "ours",
+   "note": ""
+  },
+  "C5": {
+   "name": "Right side",
+   "count": 1,
+   "module": "shell",
+   "source": "ours",
+   "note": ""
+  },
+  "C3": {
+   "name": "Front wall",
+   "count": 1,
+   "module": "shell",
+   "source": "ours",
+   "note": ""
+  },
+  "C2": {
+   "name": "Back wall",
+   "count": 1,
+   "module": "shell",
+   "source": "ours",
+   "note": ""
+  },
+  "C1": {
+   "name": "Floor, the base that comes off",
+   "count": 1,
+   "module": "base",
+   "source": "ours",
+   "note": ""
+  },
+  "C12": {
+   "name": "Foot, stuck on",
+   "count": 4,
+   "module": "base",
+   "source": "guess",
+   "note": "any rubber foot 22 across and 4 high"
+  },
+  "F1": {
+   "name": "Screw M3 x 8, button head",
+   "count": 16,
+   "module": "shell",
+   "source": "drawing",
+   "note": ""
+  },
+  "F2": {
+   "name": "Screw M3 x 8, button head, for the floor",
+   "count": 6,
+   "module": "base",
+   "source": "drawing",
+   "note": ""
+  },
+  "F3": {
+   "name": "Screw M3 x 16, countersunk",
+   "count": 4,
+   "module": "field",
+   "source": "drawing",
+   "note": ""
+  },
+  "F4": {
+   "name": "Spacer for M3, 7 long, 6 across",
+   "count": 4,
+   "module": "shell",
+   "source": "drawing",
+   "note": ""
+  },
+  "F5": {
+   "name": "Screw M3 x 8, countersunk, at the joint",
+   "count": 4,
+   "module": "field",
+   "source": "drawing",
+   "note": ""
+  },
+  "C13": {
+   "name": "Cover of the spare round hole",
+   "count": 1,
+   "module": "back",
+   "source": "ours",
+   "note": ""
+  },
+  "F18": {
+   "name": "Screw M3 x 8 with a nut, for the cover",
+   "count": 2,
+   "module": "back",
+   "source": "drawing",
+   "note": ""
+  },
+  "1": {
+   "name": "Computer, Raspberry Pi 5",
+   "count": 1,
+   "module": "base",
+   "source": "drawing",
+   "note": "outline only"
+  },
+  "2": {
+   "name": "Cooler",
+   "count": 1,
+   "module": "base",
+   "source": "drawing",
+   "note": "outline only"
+  },
+  "22": {
+   "name": "Spacer M2.5, 6 long",
+   "count": 8,
+   "module": "base",
+   "source": "guess",
+   "note": "5.5 across is a guess, the length is from the shop"
+  },
+  "F12": {
+   "name": "Screw M2.5 x 6, button head, from below",
+   "count": 8,
+   "module": "base",
+   "source": "drawing",
+   "note": ""
+  },
+  "F13": {
+   "name": "Screw M2.5 x 4, button head, on top",
+   "count": 8,
+   "module": "base",
+   "source": "drawing",
+   "note": ""
+  },
+  "16": {
+   "name": "Button board: Pico 2 H on a carrier",
+   "count": 1,
+   "module": "base",
+   "source": "guess",
+   "note": "nobody has drawn the carrier. Its size, holes and plugs are agreed, not real"
+  },
+  "24": {
+   "name": "Clamp of the power cable, on a spacer of 5",
+   "count": 1,
+   "module": "base",
+   "source": "guess",
+   "note": "the thickness of the cable is from a photo. One screw holds it, so a pull can turn it: a drop of glue under it stops that"
+  },
+  "F17": {
+   "name": "Screw M4 x 16 with a nut, for the power clamp",
+   "count": 1,
+   "module": "base",
+   "source": "drawing",
+   "note": ""
+  },
+  "5": {
+   "name": "Test sound card, Behringer UM2",
+   "count": 1,
+   "module": "above",
+   "source": "photo",
+   "note": "height, depth and sockets from a photo, 1 to 2 more or less. Measure it before anything is cut"
+  },
+  "25": {
+   "name": "Strap over the sound card",
+   "count": 1,
+   "module": "above",
+   "source": "guess",
+   "note": "thickness"
+  },
+  "F15": {
+   "name": "Screw M3 x 8 with a nut, for the angles",
+   "count": 2,
+   "module": "above",
+   "source": "drawing",
+   "note": ""
+  },
+  "13": {
+   "name": "Small USB hub",
+   "count": 4,
+   "module": "above",
+   "source": "photo",
+   "note": "its size comes from one photo. Tape holds it on the strap"
+  },
+  "14": {
+   "name": "Joint in the cable of the hub",
+   "count": 2,
+   "module": "above",
+   "source": "guess",
+   "note": "two plugs in each other"
+  },
+  "15": {
+   "name": "Bracket of the music sockets",
+   "count": 1,
+   "module": "back",
+   "source": "guess",
+   "note": "a room that holds the sockets. Draw it after they are measured. Its strength is not calculated"
+  },
+  "F16": {
+   "name": "Screw M3 x 10 with a nut, for the bracket",
+   "count": 2,
+   "module": "back",
+   "source": "drawing",
+   "note": ""
+  },
+  "7": {
+   "name": "Two sound sockets for the mixer",
+   "count": 1,
+   "module": "back",
+   "source": "drawing",
+   "note": "outline only"
+  },
+  "F14": {
+   "name": "Screw M3 x 12, countersunk, with a nut, for the sound sockets",
+   "count": 4,
+   "module": "back",
+   "source": "drawing",
+   "note": ""
+  },
+  "9": {
+   "name": "Screen, Waveshare 9-DSI-TOUCH-B, 9 inch",
+   "count": 1,
+   "module": "screen",
+   "source": "drawing",
+   "note": "outline only. The size of the screen is still open. The depth of the threads in its posts is a guess"
+  },
+  "12": {
+   "name": "Steel bar behind the screen, back",
+   "count": 2,
+   "module": "screen",
+   "source": "ours",
+   "note": ""
+  },
+  "F9": {
+   "name": "Spacer with an M3 thread, 12.1 long",
+   "count": 4,
+   "module": "screen",
+   "source": "guess",
+   "note": "cut to length after the posts of the real screen are measured"
+  },
+  "F8": {
+   "name": "Screw M3 x 8, countersunk, for the screen",
+   "count": 4,
+   "module": "screen",
+   "source": "drawing",
+   "note": ""
+  },
+  "F10": {
+   "name": "Screw M3 x 8, button head, bar onto its spacer",
+   "count": 4,
+   "module": "screen",
+   "source": "drawing",
+   "note": ""
+  },
+  "F11": {
+   "name": "Screw M2.5 x 6, bar onto the screen",
+   "count": 4,
+   "module": "screen",
+   "source": "guess",
+   "note": "M2.5 or M3, as the maker of the screen says"
+  },
+  "10": {
+   "name": "Flat cable of the screen",
+   "count": 4,
+   "module": "cable",
+   "source": "guess",
+   "note": "its way is a plan"
+  },
+  "K1": {
+   "name": "Cap, Cue",
+   "count": 1,
+   "module": "field",
+   "source": "ours",
+   "note": "no legend and no light drawn yet"
+  },
+  "19": {
+   "name": "Switch under Cue",
+   "count": 8,
+   "module": "field",
+   "source": "drawing",
+   "note": "simple outline"
+  },
+  "K13": {
+   "name": "Stabiliser under Cue",
+   "count": 4,
+   "module": "field",
+   "source": "guess",
+   "note": "a cap wider than two keys tilts on one switch. This is how keyboards solve it. Try it before anything is made"
+  },
+  "K2": {
+   "name": "Cap, Play",
+   "count": 1,
+   "module": "field",
+   "source": "ours",
+   "note": "no legend and no light drawn yet"
+  },
+  "K3": {
+   "name": "Cap, Loop In",
+   "count": 1,
+   "module": "field",
+   "source": "ours",
+   "note": "no legend drawn yet"
+  },
+  "K4": {
+   "name": "Cap, Loop Out / Exit",
+   "count": 1,
+   "module": "field",
+   "source": "ours",
+   "note": "no legend drawn yet"
+  },
+  "K5": {
+   "name": "Cap, 4 beat / halve",
+   "count": 1,
+   "module": "field",
+   "source": "ours",
+   "note": "no legend drawn yet"
+  },
+  "K6": {
+   "name": "Cap, 8 beat / double",
+   "count": 1,
+   "module": "field",
+   "source": "ours",
+   "note": "no legend drawn yet"
+  },
+  "K7": {
+   "name": "Cap, Jump back",
+   "count": 1,
+   "module": "screen",
+   "source": "ours",
+   "note": "no legend drawn yet"
+  },
+  "K8": {
+   "name": "Cap, Jump ahead",
+   "count": 1,
+   "module": "screen",
+   "source": "ours",
+   "note": "no legend drawn yet"
+  },
+  "K11": {
+   "name": "Tray under the six left keys",
+   "count": 1,
+   "module": "field",
+   "source": "ours",
+   "note": "the switches click into square holes of 14.0 in a floor of 1.5. Print one hole and try one switch first"
+  },
+  "K12": {
+   "name": "Tray under the two jump keys",
+   "count": 1,
+   "module": "screen",
+   "source": "ours",
+   "note": "the switches click into square holes of 14.0 in a floor of 1.5. Print one hole and try one switch first"
+  },
+  "F6": {
+   "name": "Screw M3 x 10, countersunk, for the trays",
+   "count": 11,
+   "module": "field",
+   "source": "drawing",
+   "note": ""
+  },
+  "21": {
+   "name": "Tempo slider, ALPS RSA0N12, travel 100",
+   "count": 1,
+   "module": "field",
+   "source": "drawing",
+   "note": "what is under its frame at the two screws is not in the drawing: look before you put in longer screws"
+  },
+  "F7": {
+   "name": "Screw M3 x 6, countersunk, for the slider",
+   "count": 2,
+   "module": "field",
+   "source": "guess",
+   "note": "the maker warns that a long screw blocks the lever, and gives no length. Measure the metal with the thread on the real slider"
+  },
+  "K10": {
+   "name": "Tempo cap",
+   "count": 1,
+   "module": "field",
+   "source": "ours",
+   "note": ""
+  },
+  "20": {
+   "name": "Turn and push knob inside Browse, ALPS EC12E",
+   "count": 1,
+   "module": "screen",
+   "source": "drawing",
+   "note": "it has no thread and no nut: it must be soldered to 20b. One with a thread of its own would need no board, but another hole"
+  },
+  "20b": {
+   "name": "Small board under Browse",
+   "count": 1,
+   "module": "screen",
+   "source": "ours",
+   "note": "circuit board 1.6 thick, holes as in the drawing of the maker. Its copper is not drawn: solder the five wires to the pins"
+  },
+  "F20": {
+   "name": "Spacer for M3, 7 long, 6 across",
+   "count": 2,
+   "module": "screen",
+   "source": "drawing",
+   "note": ""
+  },
+  "F19": {
+   "name": "Screw M3 x 16, countersunk, with a nut, for the board of Browse",
+   "count": 2,
+   "module": "screen",
+   "source": "drawing",
+   "note": ""
+  },
+  "K9": {
+   "name": "Browse knob, 46 across",
+   "count": 1,
+   "module": "screen",
+   "source": "ours",
+   "note": ""
+  },
+  "C6": {
+   "name": "Field sheet",
+   "count": 1,
+   "module": "field",
+   "source": "ours",
+   "note": ""
+  },
+  "C7": {
+   "name": "Screen sheet",
+   "count": 1,
+   "module": "screen",
+   "source": "ours",
+   "note": ""
+  },
+  "W1": {
+   "name": "Top, the part you touch",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "W2": {
+   "name": "Carrier with the edge",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "W3": {
+   "name": "Cap over the screw",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "W4": {
+   "name": "Clamp disc",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "W5": {
+   "name": "Screw M5 x 12, countersunk",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "A1": {
+   "name": "Axle with its flange",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "A2": {
+   "name": "Upper bearing 61901, inner ring",
+   "count": 0,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "A3": {
+   "name": "Lower bearing 61901, inner ring",
+   "count": 0,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "A4": {
+   "name": "Circlip 12 x 1",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "A5": {
+   "name": "Magnet 6 x 2.5, across",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "B1": {
+   "name": "Housing of the bearings",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "B2": {
+   "name": "Wave spring for a 24 mm ring",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "B3": {
+   "name": "Base plate",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "B4": {
+   "name": "Screws M3 x 8 for the housing",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "B5": {
+   "name": "Brake: spring plunger M4 with a plastic nose",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "B6": {
+   "name": "Thin nut M4, holds the brake where you set it",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "T1": {
+   "name": "Touch ring",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "T2": {
+   "name": "Copper on the touch ring",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "T3": {
+   "name": "Screws M3 x 10 for the touch ring",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "T4": {
+   "name": "Touch board",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "T5": {
+   "name": "Spacers under the touch board, 3 long",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "T6": {
+   "name": "Screws M3 x 8 for the touch board",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "S1": {
+   "name": "Holder of the sensor",
+   "count": 1,
+   "module": "wheel",
+   "source": "ours",
+   "note": ""
+  },
+  "S2": {
+   "name": "Sensor board, AS5048A",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "S3": {
+   "name": "Sensor chip",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "S5": {
+   "name": "Screws M3 x 5 with thin nuts, for the board",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "S4": {
+   "name": "Screws M3 x 16 for the holder",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "M1": {
+   "name": "Spacer M4, 5 long",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "M2": {
+   "name": "Screws M4 x 14, countersunk",
+   "count": 1,
+   "module": "wheel",
+   "source": "drawing",
+   "note": ""
+  },
+  "4": {
+   "name": "Cable: power cable",
+   "count": 1,
+   "module": "cable",
+   "source": "guess",
+   "note": "its way is a plan, its smallest bend is a guess"
+  },
+  "6": {
+   "name": "Cable: sound 1",
+   "count": 2,
+   "module": "cable",
+   "source": "guess",
+   "note": "its way is a plan, its smallest bend is a guess"
+  },
+  "8": {
+   "name": "Cable: USB of the sound card",
+   "count": 1,
+   "module": "cable",
+   "source": "guess",
+   "note": "its way is a plan, its smallest bend is a guess"
+  },
+  "17": {
+   "name": "Cable: USB of the control board",
+   "count": 1,
+   "module": "cable",
+   "source": "guess",
+   "note": "its way is a plan, its smallest bend is a guess"
+  },
+  "23": {
+   "name": "Cable: keys, front",
+   "count": 7,
+   "module": "cable",
+   "source": "guess",
+   "note": "its way is a plan, its smallest bend is a guess"
+  },
+  "11": {
+   "name": "Cable: 5 V for the screen",
+   "count": 1,
+   "module": "cable",
+   "source": "guess",
+   "note": "its way is a plan, its smallest bend is a guess"
+  }
+ }
+}

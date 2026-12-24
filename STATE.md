@@ -14,6 +14,7 @@ The owner tries steps 3 (tempo and key lock) and 4 (scratching) of [the engine p
 
 ## Last things done
 
+- Wrote the [manual for one rough player](hardware/manual/README.md), ahead of chapters 5 to 8: 56 steps with drawings, the wiring and a shopping list. Nobody has built it. It says stop in 16 places, because an answer or a drawing is missing there. The cheapest check is a box of paper and card.
 - Planned the inside of the first box, ahead of chapters 5 to 8: the place of every part, every hole and cable, and a numbered parts list, for three sizes of screen. Everything fits, but the test sound card makes the front edge 45 mm high in place of 33. Checked by calculation only: nothing is bought, measured or decided. [The plan](hardware/inside/README.md).
 - Added the [performance audit](engine/SPEC.md#performance-audit) to the plan for step 6.
 - Built step 5: halve and double a loop, an automatic loop, beat jump, a nudge with the edge of the wheel, and slip. The first attack found nothing wrong in slip, and five faults in the rest, two of them clicks with key lock. They are repaired, except for a small click when Play is pressed in the middle of a nudge, which we accept. The second attack found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-5-loop-sizes-jumps-nudge-and-slip). 80,000 random scripts of jumps and 20,000 of slip follow the rules. Not tried by the owner yet.
@@ -28,8 +29,7 @@ The owner tries steps 3 (tempo and key lock) and 4 (scratching) of [the engine p
 - Built step 2: loops, with a blend that ends on the beat. Three rounds of attacks by two models from different companies: the last one found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
 - Built step 1: the engine reads a track, plays, pauses and cues it, in a plain window for the Mac. Three rounds of attacks by two models from different companies. [What we built and measured](chapters/02-the-sound-engine/README.md#step-1-play-pause-and-cue).
 - Finished step 0 of the engine: the interface, the test bench and the test tracks. Read [how Mixxx and OpenDeck do it](engine/notes/01-play-and-cue.md).
-- Wrote the plan for building the engine, and chose to write our own.
-- Wrote the lesson of chapter 2, with an engine you can play.
+- Chose to write our own engine, and wrote its plan and the lesson of chapter 2, with an engine you can play.
 - Decided to prepare tracks in our own Mac app. The player finds only the beat lines when a track was not prepared.
 - Put key lock, scratching, filter and effects in version 1, and left sync and the crossfader for later.
 - Tried a beat finder on ten songs and chose it as the first candidate for chapter 3.
@@ -37,4 +37,4 @@ The owner tries steps 3 (tempo and key lock) and 4 (scratching) of [the engine p
 
 ## What exists
 
-The sound engine with Play, Pause, Cue, loops, tempo, key lock, scratching, beat jump, nudge and slip, its test bench, and a test window for the Mac, all in `engine/`. A plan for the inside of the first box in `hardware/inside/`. No wheel yet, and no parts bought. Buying starts in chapter 5.
+The sound engine with Play, Pause, Cue, loops, tempo, key lock, scratching, beat jump, nudge and slip, its test bench, and a test window for the Mac, all in `engine/`. A plan for the inside of the first box in `hardware/inside/`, and a build manual in `hardware/manual/`. No wheel yet, and no parts bought. Buying starts in chapter 5.
