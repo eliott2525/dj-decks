@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Each song has another length, so that an analyser knows which one it is.
 const LENGTH: u64 = 1000;
@@ -41,7 +41,8 @@ fn the_program_that_dies() {
     let begun = OpenOptions::new().create(true).append(true).open(folder.join("begun")).unwrap();
     let beats = Fake::new("beats", 1, move |track| {
         let song = track.len().unwrap() - LENGTH;
-        writeln!(&begun, "{song}").unwrap();
+        // In one piece: `writeln!` writes the end of the line alone, and then two songs can be in one line.
+        (&begun).write_all(format!("{song}\n").as_bytes()).unwrap();
         // The others are in progress too when it dies.
         std::thread::sleep(Duration::from_millis(30));
         if deadly.contains(&song) {
@@ -79,8 +80,13 @@ fn kill_at(folder: &Path, song: u32) {
     let _ = begun(folder);
     let mut child = command(folder, "HANG", &song.to_string()).spawn().unwrap();
     let log = || std::fs::read_to_string(folder.join("begun")).unwrap_or_default();
+    let start = Instant::now();
     while !log().lines().any(|line| line == song.to_string()) {
         assert!(child.try_wait().unwrap().is_none(), "it ended before song {song}");
+        if start.elapsed() > Duration::from_secs(60) {
+            child.kill().unwrap();
+            panic!("song {song} never began: {:?}", log());
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
     child.kill().unwrap();
