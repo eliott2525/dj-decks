@@ -51,22 +51,15 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/window"
           "$RUNNER_TEMP/window/bin/pip" install --quiet playwright==1.56.0
           "$RUNNER_TEMP/window/bin/playwright" install --with-deps webkit chromium
-      - name: Prepare and Mix with a pretend library
+      - name: Attack the page
         env:
           DECKS_PICTURES: ${{ runner.temp }}/pictures
-        run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" -u tests/list.py
-      - name: Prepare with the real program
-        if: ${{ !cancelled() }}
-        run: |
-          export DECKS_MODEL="$RUNNER_TEMP/beat_this.onnx"
-          curl -fsSL --retry 3 -o "$DECKS_MODEL" https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
-          echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  $DECKS_MODEL" | sha256sum -c
-          "$RUNNER_TEMP/window/bin/python" -u tests/window.py
-      - name: Mix with the real program
+        run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" -u tests/attack_page.py
+      - name: Attack with the real program
         if: ${{ !cancelled() }}
         env:
           DECKS_PICTURES: ${{ runner.temp }}/pictures
-        run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" -u tests/mix.py
+        run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" -u tests/attack_program.py
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
