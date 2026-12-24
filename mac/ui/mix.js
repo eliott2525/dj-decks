@@ -728,7 +728,10 @@ function mixView({ notice, quiet, loaded }) {
 
     async close() {
       letGo(new Event('close'))
-      await call('mixClose')
+      // Quitting ends the sound anyway. Decks that have died have nothing left to stop, and ones that hang must not
+      // keep the window open.
+      const stopped = call('mixClose').catch(() => {})
+      await Promise.race([stopped, new Promise(done => setTimeout(done, 3000))])
       gone = true
       clearTimeout(timer)
     },

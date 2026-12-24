@@ -24,7 +24,7 @@ use crate::{Request, audio};
 use deck_decode::Decoding;
 use deck_live::Nanos;
 use decks_types::Grid;
-use desk::Desk;
+use desk::{Desk, Songs};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -53,7 +53,7 @@ enum Ask {
 pub struct Mix {
     asks: mpsc::Sender<Ask>,
     sounding: Arc<AtomicBool>,
-    songs: Arc<Mutex<[Option<String>; 2]>>,
+    songs: Arc<Mutex<Songs>>,
 }
 
 fn deck(request: &Request) -> Result<usize, String> {
@@ -100,13 +100,18 @@ impl Mix {
         self.send(Ask::Page(request, when));
     }
 
+    /// Called by the thread that also saves corrections, so none can fall between this and [`Mix::regrid`].
     pub fn song(&self, request: Request, found: Result<(audio::Source, Song), String>) {
+        if let (Ok(at), Ok((_, song))) = (deck(&request), &found) {
+            self.songs.lock().unwrap().coming[at] = Some(song.id.clone());
+        }
         self.send(Ask::Song(request, found));
     }
 
-    /// After anything that can change the beats of a song: the decks that have it take the new ones.
+    /// After anything that can change the beats of a song: the decks that have it, or wait for it, take the new ones.
     pub fn regrid(&self, grid: impl Fn(&str) -> Option<Option<Grid>>) {
-        for id in self.songs.lock().unwrap().iter().flatten() {
+        let songs = self.songs.lock().unwrap();
+        for id in songs.on.iter().chain(&songs.coming).flatten() {
             if let Some(grid) = grid(id) {
                 self.send(Ask::Grid(id.clone(), grid));
             }
@@ -131,7 +136,8 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>) {
             request.reply(result);
         }
         Ask::Song(request, found) => {
-            let wish = deck(&request).and_then(|at| desk.wish(at));
+            let song = found.as_ref().ok().map(|(_, song)| song);
+            let wish = deck(&request).and_then(|at| desk.wish(at, song));
             let (wish, (source, song)) = match wish.and_then(|wish| Ok((wish, found?))) {
                 Ok(both) => both,
                 Err(why) => return request.reply(Err(why)),

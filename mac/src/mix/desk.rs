@@ -23,6 +23,14 @@ const NEAR: f64 = deck_core::BEATS_MIN;
 
 pub const NAMES: [&str; 2] = ["A", "B"];
 
+/// The songs that need a correction from the Prepare view: for each deck the one that it has, and the one that it waits
+/// for.
+#[derive(Default)]
+pub struct Songs {
+    pub on: [Option<String>; 2],
+    pub coming: [Option<String>; 2],
+}
+
 struct Deck {
     remote: Remote,
     on: Option<(Song, Decoding)>,
@@ -30,6 +38,8 @@ struct Deck {
     loads: u64,
     /// The newest wish to load. An older one that is ready later is forgotten.
     wish: u64,
+    /// Its song, while the file opens, with the beats as they were saved last.
+    opening: Option<(String, Option<Grid>)>,
     /// A start was asked for, and the deck may not say so yet.
     starting: Nanos,
     cue: bool,
@@ -54,8 +64,7 @@ pub struct Desk {
     note: (u64, String),
     /// Whether a deck can be heard on the way to the mixer. The preview of the Prepare view waits for it.
     sounding: Arc<AtomicBool>,
-    /// The songs on the decks, for corrections made in the Prepare view.
-    songs: Arc<Mutex<[Option<String>; 2]>>,
+    songs: Arc<Mutex<Songs>>,
 }
 
 fn sounds(report: &Report) -> bool {
@@ -123,7 +132,7 @@ impl Desk {
         let now = outputs.now();
         let deck = |mut remote: Remote| {
             remote.press(Press::Quantize(true), now);
-            Deck { remote, on: None, loads: 0, wish: 0, starting: 0, cue: false, bend: false }
+            Deck { remote, on: None, loads: 0, wish: 0, opening: None, starting: 0, cue: false, bend: false }
         };
         Self {
             decks: [deck(a), deck(b)],
@@ -146,7 +155,7 @@ impl Desk {
         self.sounding.clone()
     }
 
-    pub fn songs(&self) -> Arc<Mutex<[Option<String>; 2]>> {
+    pub fn songs(&self) -> Arc<Mutex<Songs>> {
         self.songs.clone()
     }
 
@@ -217,7 +226,12 @@ impl Desk {
     fn silence(&mut self) {
         let now = self.outputs.now();
         self.release();
+        // A start that still waits comes first. Otherwise the pause would be the start.
+        if self.decks.iter().any(|deck| deck.starting > 0) {
+            self.stage.settle(now);
+        }
         for deck in &mut self.decks {
+            deck.starting = 0;
             if deck.remote.report(now).status.state == State::Playing {
                 deck.remote.press(Press::Play, now);
             }
@@ -243,7 +257,11 @@ impl Desk {
     fn busy(&mut self, at: usize) -> bool {
         let now = self.outputs.now();
         let deck = &mut self.decks[at];
-        sounds(&deck.remote.report(now)) || deck.starting > now
+        let sounds = sounds(&deck.remote.report(now));
+        if sounds {
+            deck.starting = 0;
+        }
+        sounds || deck.starting > now
     }
 
     fn look(&mut self) -> bool {
@@ -255,7 +273,8 @@ impl Desk {
     /// A few times each second while a card runs or is missing. Says whether it wants to be called again.
     pub fn tick(&mut self) -> bool {
         let sounding = self.look();
-        if !self.open && !sounding {
+        // Only the Mix view opens an output. Outside it, one that is gone stays gone.
+        if !self.open && (!sounding || self.card.is_none()) {
             self.card = None;
             return false;
         }
@@ -284,11 +303,13 @@ impl Desk {
         self.trouble.clone().unwrap_or_else(|| "Open Mix to connect the sound output.".into())
     }
 
-    /// The owner wants a track on a deck. The number belongs to this wish.
-    pub fn wish(&mut self, at: usize) -> Result<u64, String> {
+    /// The owner wants a track on a deck, if the library has it. The number belongs to this wish.
+    pub fn wish(&mut self, at: usize, song: Option<&Song>) -> Result<u64, String> {
         self.free(at)?;
-        self.decks[at].wish += 1;
-        Ok(self.decks[at].wish)
+        let deck = &mut self.decks[at];
+        deck.opening = song.map(|song| (song.id.clone(), song.grid));
+        deck.wish += 1;
+        Ok(deck.wish)
     }
 
     /// The file is open. `false` when a newer wish has replaced this one.
@@ -296,10 +317,13 @@ impl Desk {
         if self.decks[at].wish != wish {
             return Ok(false);
         }
-        let (song, sound) = ready?;
+        let (mut song, sound) = ready?;
         self.free(at)?;
         let now = self.outputs.now();
         let deck = &mut self.decks[at];
+        if let Some((_, grid)) = deck.opening.take() {
+            song.grid = grid;
+        }
         let grid = beats(song.grid, &song, &sound);
         deck.remote.press(Press::Load(Loaded { track: sound.track.clone(), beats: grid }), now);
         // The first beat becomes the cue point, as the Prepare view shows it.
@@ -311,15 +335,19 @@ impl Desk {
             deck.remote.press(Press::CueUp, now);
         }
         deck.loads += 1;
-        self.songs.lock().unwrap()[at] = Some(song.id.clone());
+        self.songs.lock().unwrap().on[at] = Some(song.id.clone());
         deck.on = Some((song, sound));
         Ok(true)
     }
 
-    /// The beats of a song were corrected in the library. The sound, the place, the cue point and the loop stay.
+    /// The beats of a song were corrected in the library. The sound, the place, the cue point and the loop stay. A song
+    /// that is still being opened gets them when it is ready.
     pub fn regrid(&mut self, id: &str, grid: Option<Grid>) {
         let now = self.outputs.now();
         for deck in &mut self.decks {
+            if let Some((_, saved)) = deck.opening.as_mut().filter(|(opening, _)| opening == id) {
+                *saved = grid;
+            }
             if let Some((song, sound)) = deck.on.as_mut().filter(|(song, _)| song.id == id && song.grid != grid) {
                 song.grid = grid;
                 deck.remote.press(Press::Beats(beats(grid, song, sound)), now);
@@ -344,7 +372,10 @@ impl Desk {
             }
             "mixClose" => {
                 self.open = false;
-                self.card = None;
+                // The decks pause too. One that still counts as playing would ask for an output again.
+                if self.card.take().is_some() {
+                    self.silence();
+                }
                 Ok(Value::Null)
             }
             "mixState" => Ok(self.state()),

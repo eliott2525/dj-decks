@@ -60,11 +60,15 @@ sound() {
     measure "$1"
     local second=$?
     echo "exit code $second"
+    # Without any output nothing was tried. That says nothing about the app, and it isn't a pass either.
     if ((second == 2)); then
-        echo "RESULT: this machine has no output at all, so the sound output was never opened"
-        return 0
+        result "the sound outputs run" "NOT TRIED, this machine has none"
+    elif ((first == 1 || second != 0)); then
+        result "the sound outputs run" "NO, see the lines above"
+    else
+        result "the sound outputs run" yes
     fi
-    ((first != 1 && second == 0))
+    return $missed
 }
 
 # Whether the app has a window on the screen, and its number for the picture.
@@ -79,43 +83,59 @@ for window in all where window[kCGWindowOwnerName as String] as? String == "Deck
 SWIFT
 }
 
-press_mix() {
-    within 60 osascript <<'APPLE'
-tell application "System Events" to tell process "Decks"
-    set seen to {}
-    repeat with e in (entire contents of window 1)
-        try
-            set what to role of e
-            if what is in {"AXButton", "AXRadioButton", "AXCheckBox", "AXTab"} then
-                set called to {name of e, title of e, description of e}
-                set end of seen to what & " " & (item 1 of called as text) & "/" & (item 3 of called as text)
-                if called contains "Mix" then
-                    perform action "AXPress" of e
-                    return "pressed " & what
-                end if
-            end if
-        end try
-    end repeat
-end tell
-set text item delimiters to ", "
-return "no Mix switch among: " & (seen as text)
-APPLE
+# A click at a place in the window, as a hand makes it. The page doesn't show its buttons to System Events here.
+click() {
+    within 60 swift - "$@" <<'SWIFT'
+import CoreGraphics
+import Foundation
+let n = CommandLine.arguments.dropFirst().compactMap { Double($0) }
+let all = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(n[0])) as? [[String: Any]] ?? []
+guard let box = all.first?[kCGWindowBounds as String] as? [String: Double] else { print("no window"); exit(1) }
+let at = CGPoint(x: box["X"]! + n[1], y: box["Y"]! + n[2])
+for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+    CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(80_000)
+}
+print("clicked at \(at)")
+SWIFT
 }
 
-# Everything that can be read in the window.
-words() {
-    within 60 osascript <<'APPLE'
-tell application "System Events" to tell process "Decks"
-    set seen to {}
-    repeat with e in (entire contents of window 1)
-        try
-            if role of e is in {"AXStaticText", "AXPopUpButton"} then set end of seen to (value of e) as text
-        end try
-    end repeat
-end tell
-set text item delimiters to " | "
-return seen as text
-APPLE
+# How much of two pictures is different, in percent.
+changed() {
+    within 60 swift - "$@" <<'SWIFT'
+import AppKit
+let pictures = CommandLine.arguments.dropFirst().map { path -> [UInt32] in
+    guard let image = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
+    var pixels = [UInt32](repeating: 0, count: 600 * 400)
+    let space = CGColorSpaceCreateDeviceRGB(), kind = CGImageAlphaInfo.noneSkipLast.rawValue
+    CGContext(data: &pixels, width: 600, height: 400, bitsPerComponent: 8, bytesPerRow: 2400, space: space, bitmapInfo: kind)?
+        .draw(image, in: CGRect(x: 0, y: 0, width: 600, height: 400))
+    return pixels
+}
+guard pictures.count == 2, !pictures[0].isEmpty, !pictures[1].isEmpty else { print(0); exit(1) }
+print(zip(pictures[0], pictures[1]).filter { $0 != $1 }.count * 100 / pictures[0].count)
+SWIFT
+}
+
+# The output that the app has open: what macOS keeps the computer awake for, and the device that its sound unit
+# connected in the last seconds and didn't leave again. Two sources, because neither is promised by Apple.
+output() {
+    local app
+    app=$(pgrep -x Decks) || return
+    pmset -g assertions | grep -B1 "Created for PID: $app\\." | grep -o 'com\.apple\.audio\.[^"]*' | sort -u
+    log show --last "$1" --style compact --predicate "processID == $app AND category == 'AUHAL'" 2> /dev/null |
+        grep -oE '(dis)?connecting device [0-9]+' | tail -1 | grep '^connecting'
+}
+
+# One line per thing that the app must do. Everything except "yes" makes the job fail, also what could not be tried.
+missed=0
+result() {
+    echo "RESULT: $1: $2"
+    [[ -n ${GITHUB_STEP_SUMMARY:-} ]] && echo "- $1: **$2**" >> "$GITHUB_STEP_SUMMARY"
+    if [[ $2 != yes* ]]; then
+        echo "::error title=Decks on a Mac::$1: $2"
+        missed=1
+    fi
 }
 
 # Makes the virtual output the one of the system, as the owner does in the settings.
@@ -137,67 +157,98 @@ SWIFT
 alive() { pgrep -x Decks > /dev/null; }
 
 window() {
-    local app=$1 to=$2 number said failed=0
+    local app=$1 to=$2 number said on after share
+    local view="the Mix view opened" output="the app opened a sound output"
+    local another="it followed the system to another output" service="it came back after the sound service stopped"
     mkdir -p "$to"
-    open "$app" || return 1
+    # The page only opens an output when it shows Mix, and its own player belongs to another process of WebKit.
+    open "$app"
     sleep 8
-    alive || { echo "FAILED: the app isn't running after 8 seconds"; failed=1; }
     number=$(window_number)
-    if [[ -n $number ]]; then
-        echo "The app runs and has a window"
-        screencapture -x -o -l "$number" "$to/prepare.png" || echo "NOT DONE: no picture of the window"
+    if ! alive; then
+        result "the app started" "NO, it isn't running after 8 seconds"
+    elif [[ -z $number ]]; then
+        result "the app started" "NO, it has no window"
     else
-        echo "FAILED: the app has no window"
-        failed=1
+        result "the app started" yes
     fi
-    screencapture -x "$to/screen.png" || echo "NOT DONE: no picture of the screen"
-    # The page needs a moment before it can be read from outside.
-    for _ in 1 2 3; do
-        said=$(press_mix 2>&1)
-        [[ $said == pressed* ]] && break
-        sleep 4
-    done
-    echo "Mix switch: $said"
-    if [[ $said == pressed* ]]; then
+    screencapture -x "$to/screen.png"
+    if ! alive || [[ -z $number ]]; then
+        for name in "$view" "$output" "$another" "$service"; do result "$name" "NOT TRIED, there is no window"; done
+    else
+        screencapture -x -o -l "$number" "$to/prepare.png"
+        # The middle of the Mix button in the smallest screen of these machines. Look at the picture when it moves.
+        echo "Mix button: $(click "$number" 648 55 2>&1)"
         sleep 5
-        alive || { echo "FAILED: the app stopped after pressing Mix"; failed=1; }
-        screencapture -x -o -l "$number" "$to/mix.png" || echo "NOT DONE: no picture of Mix"
-        echo "In the window: $(words 2>&1)"
-        echo "The system takes another output: $(choose_virtual 2>&1)"
-        sleep 3
-        echo "In the window: $(words 2>&1)"
-        screencapture -x -o -l "$number" "$to/moved.png"
-        echo "The sound service of macOS stops and starts again"
-        sudo killall coreaudiod
-        sleep 10
-        alive || { echo "FAILED: the app stopped with the sound service"; failed=1; }
-        echo "In the window: $(words 2>&1)"
-        screencapture -x -o -l "$number" "$to/again.png"
-    else
-        echo "NOT DONE: Mix was not opened, so the app itself never opened the sound output here"
-        log show --last 2m --style compact --predicate 'process == "Decks" OR process CONTAINS "WebKit"' > "$to/log.txt"
+        screencapture -x -o -l "$number" "$to/mix.png"
+        share=$(changed "$to/prepare.png" "$to/mix.png")
+        on=$(output 15s)
+        echo "Part of the window that changed: $share%"
+        echo "Open: ${on:-no output}"
+        # The panel with the decks is much larger than anything else that a click there can change.
+        if ((${share:-0} >= 15)); then result "$view" yes; else result "$view" "NO, see mix.png"; fi
+        if [[ -n $on ]]; then
+            result "$output" yes
+            ((${share:-0} >= 15)) && echo "Mix switch: pressed"
+        else
+            result "$output" "NO, see mix.png"
+        fi
+        if [[ -z $on ]]; then
+            for name in "$another" "$service"; do result "$name" "NOT TRIED, no output was open"; done
+        else
+            said=$(choose_virtual 2>&1)
+            echo "The system takes another output: $said"
+            sleep 3
+            screencapture -x -o -l "$number" "$to/moved.png"
+            after=$(output 6s)
+            echo "Open: ${after:-no output}"
+            if [[ $said != *"error 0"* ]]; then
+                result "$another" "NOT TRIED, there is no second output"
+            elif [[ -n $after && $after != "$on" ]]; then
+                result "$another" yes
+            else
+                result "$another" "NO, see moved.png"
+            fi
+            sudo killall coreaudiod
+            sleep 10
+            screencapture -x -o -l "$number" "$to/again.png"
+            after=$(output 10s)
+            echo "Open: ${after:-no output}"
+            if ! alive; then
+                result "$service" "NO, the app stopped with it"
+            elif [[ -n $after ]]; then
+                result "$service" yes
+            else
+                result "$service" "NO, see again.png"
+            fi
+        fi
     fi
-    within 20 osascript -e 'tell application "Decks" to quit' || echo "NOT DONE: macOS didn't pass on the wish to quit"
-    for _ in $(seq 20); do alive || break; sleep 0.5; done
+    log show --last 2m --style compact --predicate 'process == "Decks"' > "$to/log.txt"
+    log show --last 3m --style compact --predicate 'process == "tccd" AND eventMessage CONTAINS "Microphone"' > "$to/microphone.txt"
+    echo "Lines about the microphone from the guard of macOS: $(grep -c kTCCServiceMicrophone "$to/microphone.txt")"
     if alive; then
-        echo "FAILED: the app was still running 10 seconds after the wish to quit"
-        failed=1
-        sample Decks 1 -file "$to/hanging.txt" > /dev/null 2>&1
-        pkill -x Decks
+        within 20 osascript -e 'tell application "Decks" to quit'
+        for _ in $(seq 20); do alive || break; sleep 0.5; done
+        if alive; then
+            result "it quit" "NO, it was still running after 10 seconds"
+            sample Decks 1 -file "$to/hanging.txt" > /dev/null 2>&1
+            pkill -x Decks
+        else
+            result "it quit" yes
+        fi
     else
-        echo "The app has quit"
+        result "it quit" "NOT TRIED, it wasn't running any more"
     fi
     sleep 3
     local reports
     reports=$(find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -iname 'Decks*' 2> /dev/null)
     if [[ -n $reports ]]; then
-        echo "FAILED: crash reports"
         while read -r report; do cp "$report" "$to/"; head -c 6000 "$report"; done <<< "$reports"
-        failed=1
+        result "it never crashed" "NO, see the reports"
     else
-        echo "No crash report"
+        result "it never crashed" yes
     fi
-    return $failed
+    return $missed
 }
 
 "$@"

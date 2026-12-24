@@ -163,7 +163,7 @@ impl Trial {
 
     fn load(&mut self, deck: usize, (mut song, sound): (Song, Decoding), grid: Option<Grid>) {
         song.grid = grid;
-        let wish = self.desk.wish(deck).unwrap();
+        let wish = self.desk.wish(deck, Some(&song)).unwrap();
         assert_eq!(self.desk.load(deck, wish, Ok((song, sound))), Ok(true));
         self.run(0.1);
     }
@@ -309,6 +309,43 @@ fn without_any_output_the_decks_pause_and_stay_paused() {
 }
 
 #[test]
+fn a_play_on_a_dead_output_does_not_start_later() {
+    let mut t = Trial::new(&[PHONES]);
+    t.load(0, sound("a", 4.0, noise(1)), grid(120.0, 0.5));
+    // The cable is already out, and nobody has noticed yet.
+    t.plug(&[]);
+    t.press(0, "play", Value::Null);
+    t.bench.clock.fetch_add(LOOK, Ordering::Relaxed);
+    t.desk.tick();
+    assert_eq!((&t.desk.state()["output"], &t.deck(0)["state"]), (&Value::Null, &json!("paused")));
+    t.plug(&[SPEAKERS]);
+    t.bench.clock.fetch_add(LOOK, Ordering::Relaxed);
+    t.desk.tick();
+    assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
+}
+
+#[test]
+fn after_closing_no_output_opens_again() {
+    for heard in [0.0, 0.2] {
+        let mut t = Trial::new(&[SPEAKERS]);
+        t.load(0, sound("a", 4.0, noise(1)), grid(120.0, 0.5));
+        t.press(0, "play", Value::Null);
+        t.run(heard);
+        t.ask("mixClose", json!({})).unwrap();
+        for _ in 0..30 {
+            assert!(t.bench.runs.lock().unwrap().is_none());
+            t.bench.clock.fetch_add(100_000_000, Ordering::Relaxed);
+            t.desk.tick();
+        }
+        assert!(!t.desk.tick() && !t.desk.sounding().load(Ordering::Acquire));
+        // The decks don't go on by themselves either.
+        let state = t.ask("mixOpen", json!({})).unwrap();
+        assert_eq!((&state["output"]["id"], &state["decks"][0]["state"]), (&json!("speakers"), &json!("paused")));
+        assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
+    }
+}
+
+#[test]
 fn an_output_that_does_not_open_leaves_the_music_alone() {
     let mut t = cueing(&[PHONES, ("call", 1, 16_000)], noise(2));
     let why = t.ask("mixOutput", json!({"id": "call"})).unwrap_err();
@@ -403,8 +440,8 @@ fn long_ways_are_cut_into_jumps_that_the_engine_takes() {
 #[test]
 fn a_playing_deck_keeps_its_track_and_the_newest_wish_wins() {
     let mut t = Trial::new(&[SPEAKERS]);
-    let old = t.desk.wish(0).unwrap();
-    let new = t.desk.wish(0).unwrap();
+    let old = t.desk.wish(0, None).unwrap();
+    let new = t.desk.wish(0, None).unwrap();
     assert_eq!(t.desk.load(0, new, Ok(sound("new", 2.0, noise(1)))), Ok(true));
     assert_eq!(t.desk.load(0, old, Ok(sound("old", 2.0, noise(2)))), Ok(false));
     assert_eq!(t.desk.load(0, old, Err("late".into())), Ok(false));
@@ -412,14 +449,14 @@ fn a_playing_deck_keeps_its_track_and_the_newest_wish_wins() {
     assert_eq!(t.deck(0)["id"], "new");
     t.press(0, "play", Value::Null);
     // At once, before the engine has seen the press.
-    assert!(t.desk.wish(0).unwrap_err().contains("Deck A is playing"));
+    assert!(t.desk.wish(0, None).unwrap_err().contains("Deck A is playing"));
     assert!(t.desk.sounding().load(Ordering::Acquire));
-    assert!(t.desk.wish(1).is_ok());
+    assert!(t.desk.wish(1, None).is_ok());
     t.run(0.5);
-    assert!(t.desk.wish(0).is_err());
+    assert!(t.desk.wish(0, None).is_err());
     t.press(0, "play", Value::Null);
     t.run(0.1);
-    assert!(t.desk.wish(0).is_ok() && !t.desk.sounding().load(Ordering::Acquire));
+    assert!(t.desk.wish(0, None).is_ok() && !t.desk.sounding().load(Ordering::Acquire));
 }
 
 #[test]
@@ -459,6 +496,39 @@ fn a_correction_in_the_library_changes_the_next_loop_and_nothing_else() {
     t.run(0.1);
     let on = t.deck(0)["loop"].clone();
     assert!((on["end"].as_f64().unwrap() - on["start"].as_f64().unwrap() - 1.0).abs() < 0.001, "{on}");
+}
+
+#[test]
+fn a_correction_while_the_file_opens_comes_with_the_track() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    let song = |name| {
+        let (mut song, file) = sound(name, 30.0, noise(1));
+        song.grid = grid(120.0, 0.5);
+        (song, file)
+    };
+    let (a, file) = song("a");
+    let wish = t.desk.wish(0, Some(&a)).unwrap();
+    t.desk.regrid("a", grid(100.0, 0.1));
+    t.desk.regrid("a", grid(100.0, 0.25));
+    t.desk.regrid("b", grid(90.0, 0.7));
+    assert_eq!(t.desk.load(0, wish, Ok((a, file))), Ok(true));
+    t.run(0.1);
+    let deck = t.deck(0);
+    assert_eq!((&deck["grid"]["bpm"], &deck["grid"]["first"]), (&json!(100.0), &json!(0.25)));
+    assert!((deck["cue"].as_f64().unwrap() - 0.25).abs() < 0.001, "{deck}");
+
+    // Another wish takes the place of the first one, and doesn't get the correction of its song.
+    let (a, old) = song("a");
+    let (b, new) = song("b");
+    let first = t.desk.wish(0, Some(&a)).unwrap();
+    t.desk.regrid("a", grid(70.0, 0.3));
+    let second = t.desk.wish(0, Some(&b)).unwrap();
+    t.desk.regrid("a", grid(80.0, 0.4));
+    assert_eq!(t.desk.load(0, first, Ok((a, old))), Ok(false));
+    assert_eq!(t.desk.load(0, second, Ok((b, new))), Ok(true));
+    t.run(0.1);
+    let deck = t.deck(0);
+    assert_eq!((&deck["id"], &deck["grid"]["bpm"]), (&json!("b"), &json!(120.0)));
 }
 
 #[test]
