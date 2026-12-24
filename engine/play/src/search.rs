@@ -252,7 +252,7 @@ impl Finding {
         let answer = match &self.stage {
             Stage::Known | Stage::LeftOut => return None,
             Stage::Waiting | Stage::Searching(_) => {
-                return Some("The run was over before the player had found the beats.".into());
+                return Some("The run was over before the player had found the beats, or another song took the place of this one.".into());
             }
             Stage::Over(answer) => answer,
         };

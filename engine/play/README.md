@@ -94,6 +94,40 @@ This loads every song of the stick, one after the other, and puts the times next
 
 A WAV of 6 minutes has 63.5 MB. In 2 seconds, only a stick with 32 MB per second can give that, whatever the program does. [What we measured](#how-soon-a-song-can-play).
 
+### How soon a song can play
+
+**Only simulated so far.** [A test on GitHub's ARM machines](loading-on-images.sh) puts songs of 6 minutes on sticks that are files: FAT32 and exFAT, with a speed that Linux limits. Nothing of a song is in memory before. Each cell has the time until the first sound can play, and until all of the song is unpacked. It is the middle one of three tries, on the slower one of the two file systems.
+
+| 6 minutes of | MB | 10 MB/s | 20 MB/s | 35 MB/s | 100 MB/s |
+|---|---|---|---|---|---|
+| WAV | 63.5 | 55 ms, 6.4 s | 20 ms, 3.1 s | 7 ms, 1.8 s | 7 ms, 0.6 s |
+| FLAC | 41.5 | 50 ms, 4.2 s | 41 ms, 2.1 s | 7 ms, 1.2 s | 7 ms, 0.4 s |
+| ALAC | 41.5 | 7 ms, 4.1 s | 8 ms, 2.0 s | 7 ms, 1.1 s | 7 ms, 0.9 s |
+| AAC, 256 kbit/s | 12.2 | 118 ms, 1.2 s | 9 ms, 0.6 s | 9 ms, 0.4 s | 8 ms, 0.4 s |
+| MP3, 320 kbit/s | 14.4 | 104 ms, 1.4 s | 90 ms, 0.8 s | 93 ms, 0.6 s | 12 ms, 0.5 s |
+
+- **The first sound always came within 0.5 s.** These numbers are a little too good. The limit lets the first 0.1 s of reading through at once, so on a stick of 10 MB/s, the first sound can come up to 0.1 s later.
+- **All of the song came within 2 s when the stick was fast enough for the file.** 35 MB/s is enough for every kind. At 20 MB/s, WAV is too big, and FLAC and ALAC are at the limit. At 10 MB/s, only AAC and MP3 make it.
+- **The beats come when the last byte was read,** a moment before all of it is unpacked.
+
+The player before this one waited for the whole file. Until the first sound of a song of a stick:
+
+| | 10 MB/s, before | 10 MB/s, now | 35 MB/s, before | 35 MB/s, now |
+|---|---|---|---|---|
+| WAV | 6.35 s | 0.01 s | 1.80 s | 0.01 s |
+| FLAC | 4.11 s | 0.01 s | 1.08 s | 0.01 s |
+| ALAC | 4.10 s | 0.01 s | 1.11 s | 0.01 s |
+| AAC | 1.21 s | 0.12 s | 0.31 s | 0.01 s |
+| MP3 | 1.40 s | 0.01 s | 0.39 s | 0.01 s |
+
+In the same test, one bit of a file was changed: the song played, without beats. A stick was pulled out before the next song: the song before played on. And one was pulled out while a song was loading: what was read played on, without beats. No frame was missing in any of them.
+
+| | First sound | All of it |
+|---|---|---|
+| Raspberry Pi 5 with a real stick | not measured | not measured |
+
+A real stick also makes pauses of its own, and the processor of the Pi is slower. The command above measures both.
+
 ## A track that nobody prepared
 
 With `--beats find`, the player looks for the beats itself. The track plays at once. When the beats are there, loops of beats and beat jumps use them from the next press on.
