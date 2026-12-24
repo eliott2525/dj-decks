@@ -42,7 +42,7 @@ fn save_pending(dir: &Path, paths: &[PathBuf]) -> Result<(), String> {
     save().map_err(|err| format!("Can't save the folders waiting for a scan. {err}"))
 }
 
-pub(super) fn folders(dir: &Path, home: &Home) -> Result<Vec<PathBuf>, String> {
+pub fn folders(dir: &Path, home: &Home) -> Result<Vec<PathBuf>, String> {
     let mut folders = home.folders().map_err(message)?;
     for folder in pending(dir)? {
         if !folders.contains(&folder) {

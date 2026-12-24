@@ -34,7 +34,7 @@ fn cross_links(out: &Path) {
     for (name, version, classes) in [
         ("AppKit", "C", "NSApplication NSMenu NSMenuItem NSOpenPanel NSWindow"),
         ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld"),
-        ("Foundation", "C", "NSString NSBundle"),
+        ("Foundation", "C", "NSString NSBundle NSFileManager NSURL"),
         ("CoreFoundation", "A", ""),
     ] {
         let mut symbols: Vec<_> = classes.split_whitespace().map(|class| format!("_OBJC_CLASS_$_{class}")).collect();

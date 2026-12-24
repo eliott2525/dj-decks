@@ -2,10 +2,12 @@
 // disk inspection and preview run independently, with their own connections.
 mod audio;
 mod drives;
+mod export;
 mod library;
 
 use library::Catalog;
 use serde_json::{Value, json};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -20,6 +22,9 @@ struct Request {
     op: String,
     args: Value,
     source: Option<audio::Source>,
+    // Only from the Mac's own panel, never from the page.
+    folder: Option<PathBuf>,
+    turn: Option<Turn>,
     deliver: Deliver,
 }
 
@@ -30,6 +35,10 @@ impl Request {
 
     fn id(&self) -> &str {
         self.args["id"].as_str().unwrap_or_default()
+    }
+
+    fn progress(&self, progress: Value) {
+        (self.deliver)(json!({"progress": progress, "session": self.session}));
     }
 
     fn reply(self, answer: Answer) {
@@ -54,7 +63,30 @@ struct Analysis {
     idle: Condvar,
 }
 
+// The one long job that can run: a preparation or an export. Dropping it lets the next one start.
+struct Turn {
+    jobs: Arc<Analysis>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *self.jobs.running.lock().unwrap() = None;
+        self.jobs.idle.notify_all();
+    }
+}
+
 impl Analysis {
+    fn begin(self: &Arc<Self>) -> Result<Turn, String> {
+        let mut current = self.running.lock().unwrap();
+        if current.is_some() {
+            return Err("Decks is still preparing or exporting. Wait or cancel it first.".into());
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        *current = Some(stop.clone());
+        Ok(Turn { jobs: self.clone(), stop })
+    }
+
     fn cancel(&self) {
         if let Some(stop) = self.running.lock().unwrap().as_ref() {
             stop.store(true, Ordering::Release);
@@ -129,11 +161,22 @@ impl App {
         let data = dir.clone();
         thread::spawn(move || {
             let mut drives = drives::Drives::default();
-            for request in inspections {
-                let result = if request.op == "drives" {
-                    drives.list()
-                } else {
-                    check(&data).and_then(|_| drives.preview(&data, request.id()))
+            let mut exports = export::Exports::new(&data);
+            export::recover(&data);
+            for mut request in inspections {
+                let result = match request.op.as_str() {
+                    "drives" => drives.list(),
+                    "preview" => check(&data).and_then(|_| drives.preview(&data, request.id())),
+                    "exportTracks" => check(&data).and_then(|_| exports.tracks(&request.args)),
+                    "exportTo" => exports.choose(request.folder.as_deref()),
+                    _ => match request.turn.take() {
+                        Some(turn) => catch_unwind(AssertUnwindSafe(|| {
+                            check(&data)?;
+                            exports.start(&request.args, &turn.stop, &mut |progress| request.progress(progress))
+                        }))
+                        .unwrap_or_else(|_| Err("The export stopped unexpectedly. Nothing was created.".into())),
+                        None => Err("Unknown request.".into()),
+                    },
                 };
                 request.reply(result);
             }
@@ -171,6 +214,8 @@ impl App {
             op: value["op"].as_str().unwrap_or_default().into(),
             args: value["args"].clone(),
             source: None,
+            folder: None,
+            turn: None,
             deliver: self.deliver,
         };
         match request.op.as_str() {
@@ -186,32 +231,31 @@ impl App {
                 }
                 send(if request.op == "audio" { &self.catalog } else { &self.preview }, request);
             }
-            "drives" | "preview" => send(&self.disks, request),
+            "drives" | "preview" | "exportTracks" => send(&self.disks, request),
+            "exportTo" => send(&self.disks, Request { folder, ..request }),
+            "exportStart" => match self.analysis.begin() {
+                Ok(turn) => send(&self.disks, Request { turn: Some(turn), ..request }),
+                Err(why) => request.reply(Err(why)),
+            },
             _ => send(&self.catalog, request),
         }
     }
 
     fn prepare(&self, request: Request, folder: Option<PathBuf>) {
-        let mut current = self.analysis.running.lock().unwrap();
-        if current.is_some() {
-            drop(current);
-            request.reply(Err("Preparation is already running.".into()));
-            return;
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        *current = Some(stop.clone());
-        drop(current);
-        let (dir, model, analysis) = (self.dir.clone(), self.model.clone(), self.analysis.clone());
+        let turn = match self.analysis.begin() {
+            Ok(turn) => turn,
+            Err(why) => return request.reply(Err(why)),
+        };
+        let (dir, model) = (self.dir.clone(), self.model.clone());
         thread::spawn(move || {
-            let result = std::panic::catch_unwind(|| {
+            let result = catch_unwind(AssertUnwindSafe(|| {
                 check(&dir)?;
-                library::prepare(&dir, model.as_deref(), folder.as_deref(), &stop, &mut |progress| {
-                    (request.deliver)(json!({"progress":progress, "session":request.session}));
+                library::prepare(&dir, model.as_deref(), folder.as_deref(), &turn.stop, &mut |progress| {
+                    request.progress(progress);
                 })
-            })
+            }))
             .unwrap_or_else(|_| Err("Preparation stopped unexpectedly. Resume to try again.".into()));
-            *analysis.running.lock().unwrap() = None;
-            analysis.idle.notify_all();
+            drop(turn);
             request.reply(result);
         });
     }
@@ -279,7 +323,12 @@ fn main() {
     let app = App::start(root.join("catalog"), model, |value| println!("{value}"));
     for line in std::io::stdin().lines().map_while(Result::ok) {
         let message: Value = serde_json::from_str(&line).unwrap();
-        let folder = (message["op"] == "choose").then(|| root.join("source"));
+        // What a test picks in the panel. Without the file, the panel was dismissed.
+        let folder = match message["op"].as_str() {
+            Some("choose") => Some(root.join("source")),
+            Some("exportTo") => std::fs::read_to_string(root.join("picked")).ok().map(PathBuf::from),
+            _ => None,
+        };
         app.request(&line, folder);
     }
 }
