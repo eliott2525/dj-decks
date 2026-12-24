@@ -170,8 +170,8 @@ sounds.
 - `"mixListen", {to,alone}` chooses "room", "phones", "split" or "separate".
   "phones" and "split" take the place of the room on a shared output. So they
   need alone once, when the owner has said that only their headphones play it:
-  the number output.opened of that output. A late answer about an earlier one
-  is refused. output.alone says whether the word still counts, and
+  the number output.opened. It changes with each opening and each sleep of the
+  Mac, so a late answer is refused. output.alone says whether the word still counts, and
   output.never.phones and so on why this output can't do it, or null.
 - When output is null and trouble isn't, an output was lost or didn't open.
   Both decks are paused, and only `"mixOutput"` opens one again.

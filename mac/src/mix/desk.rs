@@ -62,7 +62,7 @@ pub struct Desk {
     shared: Arc<Shared>,
     outputs: Box<dyn Outputs>,
     card: Option<(Opened, Box<dyn Card>)>,
-    /// How many outputs were opened. What the owner says about an output counts for that one only.
+    /// Goes up when an output opens, and after a sleep. What the owner says about an output counts for this number only.
     opened: u64,
     /// The device that the owner chose. `None` is the one that the system uses when an output opens.
     chosen: Option<String>,
@@ -341,6 +341,7 @@ impl Desk {
         if !self.shared.slept() {
             return;
         }
+        self.opened += 1;
         if self.alone {
             self.room();
             self.tell("This computer slept. You hear the room, without Cue.".into());

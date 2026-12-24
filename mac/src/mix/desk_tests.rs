@@ -517,6 +517,7 @@ fn after_a_sleep_the_headphones_mix_is_gone_from_the_first_number_on() {
         t.press(0, "play", Value::Null);
         t.hear(to);
         t.run(0.2);
+        let late = t.said(to);
         let (row, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
         let now = t.bench.now();
         let mut out = vec![1.0; BLOCK * row.channels];
@@ -528,6 +529,8 @@ fn after_a_sleep_the_headphones_mix_is_gone_from_the_first_number_on() {
         stage.fill(&mut out, row.channels, false, None, || now);
         assert_eq!(loudest(&out), 0.0);
         // The owner presses before the desk has looked. They have to say it again.
+        // What they said before the sleep comes late, and counts no more.
+        assert!(t.ask("mixListen", late).is_err());
         assert!(t.ask("mixListen", json!({"to": to})).is_err());
         assert!(t.note().contains("slept"), "{}", t.note());
         assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
