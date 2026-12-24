@@ -2,10 +2,11 @@
 
 use crate::deck::{Do, PATIENCE, Pair, SECOND};
 use crate::dice::Dice;
+use crate::held;
 use crate::hurt::{self, Hurt};
 use crate::look;
 use crate::world::{Folder, Mac, Reader, Stick, correct};
-use deck_core::{Beats, Loaded, Press, Track};
+use deck_core::{Beats, Frame, Loaded, Press, Track};
 use deck_live::Nanos;
 use decks_store::{Notebook, Ready};
 use decks_types::Grid;
@@ -15,9 +16,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-/// More memory than this, in MB, between the second and the last quarter of a night, is a fault. In a night of 400 songs,
-/// that is 0.2 MB for each.
-const GROWS: f64 = 40.0;
+/// What the Rust parts hold may grow by so many MB from the second quarter of a night to the last one, the song on the deck
+/// left out. In a night of 400 songs, that is 15 KB for each.
+const GROWS: f64 = 3.0;
+/// And the memory of the whole program, as Linux sees it. This one also has SQLite in it, and memory that is free but
+/// wasn't given back yet.
+const ALL_GROWS: f64 = 100.0;
 
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -36,7 +40,7 @@ pub enum Fault {
     SilentBlock,
     /// Somebody keeps each song that was played.
     KeptSongs,
-    /// Somebody keeps one MB more after each song.
+    /// Somebody keeps 100 KB more after each song.
     KeptMemory,
     /// Somebody keeps each file open.
     KeptFiles,
@@ -58,7 +62,9 @@ pub struct Report {
     /// How long the night took on the real clock, without its preparation.
     pub took: f64,
     pub counts: BTreeMap<&'static str, usize>,
-    /// The memory after each change, in MB.
+    /// What the Rust parts hold after each change, in MB, without the song on the deck.
+    pub held: Vec<f64>,
+    /// The memory of the whole program after each change, in MB.
     pub memory: Vec<f64>,
 }
 
@@ -67,12 +73,11 @@ impl Report {
         self.counts.get(what).copied().unwrap_or(0)
     }
 
-    /// The least memory in one quarter of the night, from 0 to 3. One long song on the deck takes 40 MB, and the system
-    /// takes back what is free when it likes, so all other values go up and down. What is never given back is in each of
-    /// them, also in the least one.
-    fn memory(&self, quarter: usize) -> Option<f64> {
-        let part = self.memory.len() / 4;
-        self.memory.iter().skip(quarter * part).take(part).copied().reduce(f64::min)
+    /// The least of these numbers in each quarter of the night. What is never given back is in each of them, also in the
+    /// least one.
+    fn quarters(all: &[f64]) -> [f64; 4] {
+        let part = (all.len() / 4).max(1);
+        [0, 1, 2, 3].map(|quarter| all.iter().skip(quarter * part).take(part).copied().fold(f64::INFINITY, f64::min))
     }
 }
 
@@ -87,12 +92,13 @@ impl fmt::Display for Report {
             self.took / 60.0
         )?;
         self.counts.iter().try_for_each(|(what, count)| writeln!(f, "  {count:6} {what}"))?;
-        let memory: Vec<_> = (0..4).filter_map(|quarter| self.memory(quarter)).map(|mb| format!("{mb:.0}")).collect();
+        let four = |all: &[f64]| Report::quarters(all).map(|mb| format!("{mb:.1}")).join(", ");
         writeln!(
             f,
-            "  the least memory in each quarter: {} MB, most of it for the songs of this test",
-            memory.join(", ")
-        )
+            "  the memory that is held in each quarter, without the song on the deck: {} MB",
+            four(&self.held)
+        )?;
+        writeln!(f, "  the memory of the whole program in each quarter: {} MB", four(&self.memory))
     }
 }
 
@@ -170,9 +176,8 @@ pub fn night(plan: &Plan) -> Result<Report, String> {
         return Err(format!("most of the night was silent, so it proves little:\n{report}"));
     }
     // The first quarter gets all songs into memory once.
-    if let (true, Some(before), Some(after)) = (plan.changes >= 100, report.memory(1), report.memory(3))
-        && after > before + GROWS
-    {
+    let grown = |all: &[f64]| Report::quarters(all)[3] - Report::quarters(all)[1];
+    if plan.changes >= 100 && (grown(&report.held) > GROWS || grown(&report.memory) > ALL_GROWS) {
         return Err(format!("the memory grows:\n{report}"));
     }
     Ok(report)
@@ -439,9 +444,10 @@ impl Night {
             return Err(format!("{now} files are open, and {before} at the start"));
         }
         if self.fault == Some(Fault::KeptMemory) {
-            // Not zeros: Linux gives no memory for those.
-            self.kept_memory.push(vec![1; 1 << 20]);
+            self.kept_memory.push(vec![1; 100 << 10]);
         }
+        let song = self.tracks[0].upgrade().and_then(|track| track.len()).unwrap_or(0) as usize;
+        self.report.held.push(held::mb() - (song * size_of::<Frame>()) as f64 / f64::from(1 << 20));
         self.report.memory.extend(look::memory_mb());
         Ok(())
     }

@@ -5,11 +5,11 @@
 //!   deck that never hears of a stick.
 //! - [`real::real`] does the same on the real clock, without a sound card, and looks for holes and late blocks.
 //!
-//! A disk that really gives errors is in `decks-torture playing`. What each of them can't see is said where it is made.
-#![forbid(unsafe_code)]
+//! A disk that really gives errors is in `decks-endurance pulled`. What each of them can't see is said where it is made.
 
 pub mod deck;
 pub mod dice;
+pub mod held;
 pub mod hurt;
 pub mod look;
 pub mod night;
