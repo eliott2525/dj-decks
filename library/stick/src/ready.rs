@@ -1,6 +1,6 @@
 //! A stick that may be written to. There is no other way to write on one.
 
-use crate::{FOLDER, Problem};
+use crate::{About, FOLDER, Problem, Stick};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -13,13 +13,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// that we write on the disk of the computer. After the first error, nothing more is written: the stick must be repaired
 /// first (rule S5).
 ///
+/// While it exists, its top folder is held open. So the system can't give its number to another disk that comes in its
+/// place, and says that the stick is in use to anyone who wants to take it off.
+///
 /// All places are inside the folder `DECKS`, with `/` between folders: `LIBRARY.1` or `MUSIC/3F/a.mp3`.
 #[derive(Debug)]
 pub struct Ready {
     top: PathBuf,
     /// The number of the disk that the folder was on when it was made ready.
     disk: u64,
-    test: bool,
+    /// The top folder itself, held open.
+    here: File,
+    /// `None` for a folder that is a test.
+    stick: Option<Stick>,
     failed: AtomicBool,
 }
 
@@ -28,11 +34,47 @@ impl Ready {
     pub fn test_folder(folder: &Path) -> Result<Ready, Problem> {
         let cant = |err| Problem(format!("The test folder {} can't be used: {err}.", folder.display()));
         let top = folder.canonicalize().map_err(cant)?;
-        let about = std::fs::metadata(&top).map_err(cant)?;
-        if !about.is_dir() {
+        if !std::fs::metadata(&top).map_err(cant)?.is_dir() {
             return Err(Problem(format!("{} is no folder.", folder.display())));
         }
-        Ok(Ready { top, disk: about.dev(), test: true, failed: AtomicBool::new(false) })
+        Ready::open_top(top, None).map_err(cant)
+    }
+
+    /// Only called right after a repair, or after a clean unmount of a stick that was ready.
+    pub(crate) fn repaired(stick: Stick) -> Result<Ready, Problem> {
+        let about = stick.about();
+        let cant = |err| Problem(format!("\"{}\" can't be opened after the repair: {err}.", about.name));
+        let ready = Ready::open_top(about.folder.clone(), Some(stick.clone())).map_err(cant)?;
+        // It could have been pulled out just before the folder was opened. Then that is a folder of the computer.
+        stick.is_here()?;
+        Ok(ready)
+    }
+
+    fn open_top(top: PathBuf, stick: Option<Stick>) -> std::io::Result<Ready> {
+        let here = File::open(&top)?;
+        Ok(Ready { disk: here.metadata()?.dev(), top, here, stick, failed: AtomicBool::new(false) })
+    }
+
+    /// What the owner sees of the stick, as it was when it was made ready. `None` for a test folder.
+    pub fn about(&self) -> Option<&About> {
+        self.stick.as_ref().map(Stick::about)
+    }
+
+    /// Takes the stick off and mounts it again. Then everything that is read comes from the stick, and not from the
+    /// memory of the computer (rule S7). After an error while writing, it is also repaired (rule S5). Its folder can be
+    /// another one afterwards. A test folder stays as it is.
+    pub fn again(self) -> Result<Ready, Problem> {
+        let failed = self.has_failed();
+        let Some(stick) = self.stick.clone() else { return Ok(self) };
+        // Held open, it couldn't be taken off.
+        drop(self.here);
+        Ready::repaired(stick.off_and_on(failed)?)
+    }
+
+    /// Takes the stick off, so that it can be pulled out. A test folder stays as it is.
+    pub fn eject(self) -> Result<(), Problem> {
+        drop(self.here);
+        self.stick.map_or(Ok(()), Stick::eject)
     }
 
     /// The top folder of the stick, for everything that only reads.
@@ -41,7 +83,7 @@ impl Ready {
     }
 
     pub fn is_test(&self) -> bool {
-        self.test
+        self.stick.is_none()
     }
 
     /// Something went wrong while writing, so nothing more is written.
@@ -128,17 +170,21 @@ impl Ready {
     /// Takes a file away. One that isn't there is fine.
     pub fn remove(&self, place: &str) -> Result<(), Problem> {
         self.change(place, |path| {
-            self.is_here(path.parent().unwrap_or(&self.top))?;
-            match std::fs::remove_file(path) {
-                Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
-                _ => Ok(()),
+            self.is_here(&self.top)?;
+            let removed = self.is_here(path.parent().unwrap_or(&self.top)).and_then(|()| std::fs::remove_file(path));
+            match removed {
+                // Not even its folder is there, or only the file is gone. The stick itself is here.
+                Err(err) if err.kind() == ErrorKind::NotFound => self.is_here(&self.top),
+                done => done,
             }
         })
     }
 
-    /// Bytes that are free.
+    /// Bytes that are free. Each file needs a little more than its length: up to one block of the stick, which can be
+    /// 128 KB or more.
     pub fn free(&self) -> Result<u64, Problem> {
-        todo!("free space of {}", self.top.display())
+        let free = self.is_here(&self.top).and_then(|()| crate::stick::free(&self.top));
+        free.map_err(|err| Problem(format!("The stick doesn't say how much room it has: {err}.")))
     }
 
     fn change<T>(&self, place: &str, work: impl FnOnce(&Path) -> std::io::Result<T>) -> Result<T, Problem> {
@@ -154,7 +200,13 @@ impl Ready {
         }
         work(&self.top.join(FOLDER).join(place)).map_err(|err| {
             self.failed.store(true, Ordering::Relaxed);
-            Problem(format!("The stick can't be written: {err}."))
+            let hint = if cfg!(target_os = "macos") && err.kind() == ErrorKind::PermissionDenied {
+                " Allow it in System Settings, Privacy & Security, Files and Folders: switch on Removable Volumes for the \
+                 program that you use."
+            } else {
+                ""
+            };
+            Problem(format!("The stick can't be written: {err}.{hint}"))
         })
     }
 
@@ -169,7 +221,9 @@ impl Ready {
     }
 
     fn is_here(&self, folder: &Path) -> std::io::Result<()> {
-        if std::fs::metadata(folder)?.dev() == self.disk { Ok(()) } else { Err(gone()) }
+        // The first one fails when the stick was pulled out, even if another one has its folder now.
+        let same = self.here.metadata()?.dev() == self.disk && std::fs::metadata(folder)?.dev() == self.disk;
+        if same { Ok(()) } else { Err(gone()) }
     }
 }
 

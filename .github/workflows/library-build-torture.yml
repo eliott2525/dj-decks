@@ -1,0 +1,36 @@
+# The music library on disks that the test makes itself: a pretend USB stick, power cuts, a stick that lies, a stick that
+# is pulled out, and damaged files. What it does: library/torture/src/main.rs
+#
+# A branch library-build-torture/stick/... only runs the pretend stick, and library-build-torture/all/... runs everything.
+name: Music library torture
+on:
+  workflow_dispatch:
+  push:
+    branches: ['library-build-torture/**']
+permissions:
+  contents: read
+concurrency:
+  group: library-build-torture-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: library
+jobs:
+  stick:
+    name: A pretend USB stick
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy exfatprogs dosfstools "linux-modules-extra-$(uname -r)"
+          sudo modprobe -a loop vfat exfat
+          uname -r; fsck.fat -V || true; fsck.exfat -V || true
+      - run: cargo test -p decks-stick
+      - run: |
+          cargo test -p decks-stick --test real_disk --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          program=$(jq -r 'select(.executable != null and .target.name == "real_disk") | .executable' "$RUNNER_TEMP/build.json")
+          sudo TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            "$program" --ignored --nocapture
