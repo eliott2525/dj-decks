@@ -4,6 +4,7 @@ mod audio;
 mod drives;
 mod export;
 mod library;
+mod mix;
 
 use library::Catalog;
 use serde_json::{Value, json};
@@ -106,6 +107,7 @@ struct App {
     catalog: mpsc::Sender<Request>,
     disks: mpsc::Sender<Request>,
     preview: mpsc::Sender<Request>,
+    mix: mix::Mix,
     playing: Arc<AtomicU64>,
     analysis: Arc<Analysis>,
 }
@@ -132,6 +134,8 @@ impl App {
         let resolved = preview.clone();
         let analysis = Arc::new(Analysis::default());
         let jobs = analysis.clone();
+        let mix = mix::Mix::start();
+        let decks = mix.clone();
         thread::spawn(move || {
             let mut catalog = check(&data).and_then(|_| Catalog::open(&data, beat_model.as_deref()));
             for mut request in incoming {
@@ -152,7 +156,18 @@ impl App {
                         }
                         Err(why) => Err(why),
                     },
-                    Ok(catalog) => catalog.request(&request.op, &request.args),
+                    Ok(catalog) if request.op == "mixLoad" => {
+                        let found = catalog.song(request.id());
+                        decks.song(request, found);
+                        continue;
+                    }
+                    Ok(catalog) => {
+                        let result = catalog.request(&request.op, &request.args);
+                        if matches!(request.op.as_str(), "list" | "edit" | "undo") {
+                            decks.regrid(|id| catalog.grid(id));
+                        }
+                        result
+                    }
                     Err(message) => Err(message.clone()),
                 };
                 request.reply(result);
@@ -202,7 +217,7 @@ impl App {
                 request.reply(result);
             }
         });
-        Self { dir, model, deliver, catalog, disks, preview, playing, analysis }
+        Self { dir, model, deliver, catalog, disks, preview, mix, playing, analysis }
     }
 
     fn request(&self, message: &str, folder: Option<PathBuf>) {
@@ -225,6 +240,21 @@ impl App {
                 self.analysis.cancel();
                 request.reply(Ok(Value::Null));
             }
+            // The decks and the preview never sound together.
+            "audio" if self.mix.sounding() => {
+                request.reply(Err("A deck is playing. Pause it in Mix to listen here.".into()));
+            }
+            "mixPress" if matches!(request.args["press"].as_str(), Some("play" | "cueDown")) => {
+                self.playing.store(0, Ordering::Release);
+                self.mix.page(request);
+            }
+            #[cfg(not(target_os = "macos"))]
+            "mixTest" => {
+                let heard = mix::test(&request.args);
+                request.reply(Ok(heard));
+            }
+            "mixLoad" => send(&self.catalog, request),
+            op if op.starts_with("mix") => self.mix.page(request),
             "audio" | "stop" | "frames" => {
                 if request.op != "frames" {
                     self.playing.store(request.token(), Ordering::Release);
@@ -286,6 +316,7 @@ mod native {
     extern "C" fn decks_interrupt() {
         let app = APP.get().unwrap();
         app.analysis.cancel();
+        app.mix.interrupt();
         app.request(r#"{"op":"stop","number":0}"#, None);
     }
 
@@ -309,6 +340,10 @@ mod native {
 
 #[cfg(target_os = "macos")]
 fn main() {
+    // In Terminal: what each sound output does, without a window and without a sound.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--sound-check") {
+        std::process::exit(mix::check());
+    }
     native::run();
 }
 

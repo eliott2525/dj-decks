@@ -1,0 +1,570 @@
+//! The decks, the mixer and the ways out, with a card that only goes on when a test says so. The sounds are ticks and
+//! noise, made here.
+use super::*;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+
+const RATE: usize = 44_100;
+const BLOCK: usize = 256;
+
+/// Counts the times that this thread asks for memory.
+struct Counting;
+thread_local!(static ASKED: Cell<usize> = const { Cell::new(0) });
+
+// SAFETY: hands everything to the system's allocator.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = ASKED.try_with(|n| n.set(n.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        let _ = ASKED.try_with(|n| n.set(n.get() + 1));
+        unsafe { System.dealloc(at, layout) }
+    }
+}
+#[global_allocator]
+static MEMORY: Counting = Counting;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    id: &'static str,
+    channels: usize,
+    rate: u32,
+}
+
+/// The outputs of a pretend computer. The first row is the one of the system.
+#[derive(Default)]
+struct Bench {
+    clock: AtomicU64,
+    rows: Mutex<Vec<Row>>,
+    runs: Mutex<Option<(Row, Arc<Stage>)>>,
+}
+
+struct Pulled(Arc<Bench>, bool);
+
+impl Outputs for Arc<Bench> {
+    fn now(&self) -> Nanos {
+        self.clock.load(Ordering::Relaxed)
+    }
+
+    fn devices(&self) -> Vec<Device> {
+        let row = |(i, r): (usize, &Row)| Device {
+            id: r.id.into(),
+            name: r.id.into(),
+            channels: r.channels,
+            default: i == 0,
+        };
+        self.rows.lock().unwrap().iter().enumerate().map(row).collect()
+    }
+
+    fn open(&self, id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Box<dyn Card>), String> {
+        let row = self.rows.lock().unwrap().iter().find(|r| id.is_none_or(|id| id == r.id)).cloned();
+        let row = row.ok_or("No sound output is connected.")?;
+        check_rate(row.id, f64::from(row.rate))?;
+        stage.restart(row.rate);
+        let mut runs = self.runs.lock().unwrap();
+        assert!(runs.is_none(), "two cards at the same time");
+        *runs = Some((row.clone(), stage.clone()));
+        let device = Device { id: row.id.into(), name: row.id.into(), channels: row.channels, default: true };
+        Ok((Opened { device, rate: row.rate, block: BLOCK as u32 }, Box::new(Pulled(self.clone(), id.is_none()))))
+    }
+}
+
+impl Card for Pulled {
+    fn changed(&mut self) -> bool {
+        let runs = self.0.runs.lock().unwrap();
+        let now = &runs.as_ref().unwrap().0;
+        let rows = self.0.rows.lock().unwrap();
+        rows.iter().find(|r| self.1 || r.id == now.id) != Some(now)
+    }
+}
+
+impl Drop for Pulled {
+    fn drop(&mut self) {
+        *self.0.runs.lock().unwrap() = None;
+    }
+}
+
+struct Trial {
+    bench: Arc<Bench>,
+    desk: Desk,
+}
+
+/// A stereo file of 16 bits with the same number on both sides.
+fn sound(name: &str, seconds: f64, number: impl FnMut(usize) -> i16) -> (Song, Decoding) {
+    let frames = (seconds * RATE as f64) as usize;
+    let data: Vec<u8> = (0..frames).map(number).flat_map(|n| [n.to_le_bytes(), n.to_le_bytes()]).flatten().collect();
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wav.extend((RATE as u32).to_le_bytes());
+    wav.extend((RATE as u32 * 4).to_le_bytes());
+    wav.extend(b"\x04\0\x10\0data");
+    wav.extend((data.len() as u32).to_le_bytes());
+    wav.extend(data);
+    static FILES: AtomicU64 = AtomicU64::new(0);
+    let file = format!("decks-mix-{}-{}.wav", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
+    let path: PathBuf = std::env::temp_dir().join(file);
+    fs::write(&path, wav).unwrap();
+    let decoding = deck_decode::open(&path).unwrap();
+    while decoding.track.len().is_none() {
+        std::thread::yield_now();
+    }
+    fs::remove_file(path).unwrap();
+    let song = Song { id: name.into(), title: name.into(), artist: String::new(), seconds, grid: None };
+    (song, decoding)
+}
+
+fn noise(mut seed: u32) -> impl FnMut(usize) -> i16 {
+    move |_| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as i16
+    }
+}
+
+fn silence(_: usize) -> i16 {
+    0
+}
+
+fn grid(bpm: f64, first: f64) -> Option<Grid> {
+    Some(Grid { bpm, first, bar: true })
+}
+
+impl Trial {
+    fn new(rows: &[(&'static str, usize, u32)]) -> Self {
+        let bench = Arc::new(Bench::default());
+        bench.clock.store(1_000_000_000, Ordering::Relaxed);
+        let mut trial = Self { desk: Desk::new(Box::new(bench.clone())), bench };
+        trial.plug(rows);
+        trial.ask("mixOpen", json!({})).unwrap();
+        trial
+    }
+
+    fn plug(&self, rows: &[(&'static str, usize, u32)]) {
+        *self.bench.rows.lock().unwrap() =
+            rows.iter().map(|&(id, channels, rate)| Row { id, channels, rate }).collect();
+    }
+
+    fn ask(&mut self, op: &str, args: Value) -> Result<Value, String> {
+        let now = self.bench.now();
+        self.desk.request(op, &args, now)
+    }
+
+    fn press(&mut self, deck: usize, press: &str, value: Value) {
+        self.ask("mixPress", json!({"deck": deck, "press": press, "value": value})).unwrap();
+    }
+
+    fn turn(&mut self, control: &str, deck: usize, value: f64) {
+        self.ask("mixTurn", json!({"deck": deck, "control": control, "value": value})).unwrap();
+    }
+
+    fn load(&mut self, deck: usize, (mut song, sound): (Song, Decoding), grid: Option<Grid>) {
+        song.grid = grid;
+        let wish = self.desk.wish(deck).unwrap();
+        assert_eq!(self.desk.load(deck, wish, Ok((song, sound))), Ok(true));
+        self.run(0.1);
+    }
+
+    /// Lets the card ask for so many seconds of sound. Gives each channel.
+    fn run(&mut self, seconds: f64) -> Vec<Vec<f32>> {
+        let Some((row, stage)) = self.bench.runs.lock().unwrap().clone() else { return Vec::new() };
+        let mut out = vec![0.0; BLOCK * row.channels];
+        let mut all = vec![Vec::new(); row.channels];
+        let length = BLOCK as u64 * 1_000_000_000 / u64::from(row.rate);
+        for _ in 0..(seconds * f64::from(row.rate) / BLOCK as f64).ceil() as usize {
+            let now = self.bench.now();
+            stage.fill(&mut out, row.channels, false, Some(now + length), || now);
+            for (channel, all) in all.iter_mut().enumerate() {
+                all.extend(out.iter().skip(channel).step_by(row.channels));
+            }
+            self.bench.clock.fetch_add(length, Ordering::Relaxed);
+            self.desk.tick();
+        }
+        all
+    }
+
+    fn deck(&mut self, deck: usize) -> Value {
+        self.desk.state()["decks"][deck].clone()
+    }
+
+    fn place(&mut self, deck: usize) -> f64 {
+        // From the engine and not from the speaker, because these tests ask while the deck stands still.
+        self.desk.decks[deck].remote.report(0).status.position
+    }
+
+    fn listen(&self) -> Listen {
+        self.desk.shared.listen()
+    }
+}
+
+fn loudest(sound: &[f32]) -> f32 {
+    sound.iter().fold(0.0, |m, n| m.max(n.abs()))
+}
+
+const PHONES: (&str, usize, u32) = ("headphones", 2, 48_000);
+const SPEAKERS: (&str, usize, u32) = ("speakers", 2, 44_100);
+const FOUR: (&str, usize, u32) = ("interface", 4, 48_000);
+
+/// Deck A plays noise into the room. Deck B plays `next` behind a closed fader, with Cue on.
+fn cueing(rows: &[(&'static str, usize, u32)], next: impl FnMut(usize) -> i16) -> Trial {
+    let mut t = Trial::new(rows);
+    t.load(0, sound("a", 4.0, noise(1)), grid(120.0, 0.5));
+    t.load(1, sound("b", 4.0, next), grid(120.0, 0.5));
+    t.turn("phones", 0, 1.0);
+    t.turn("cue", 1, 1.0);
+    t.press(0, "play", Value::Null);
+    t.press(1, "play", Value::Null);
+    t.run(0.2);
+    t
+}
+
+#[test]
+fn cue_never_reaches_the_room() {
+    // Twins: the same hands, but deck B has noise in one and silence in the other. The room can't tell them apart.
+    let twins = |listen: &str, rows| {
+        [cueing(rows, noise(2)), cueing(rows, silence)].map(|mut t| {
+            t.ask("mixListen", json!({"to": listen})).unwrap();
+            t.run(0.1);
+            t.run(0.5)
+        })
+    };
+    let [one, two] = twins("room", &[PHONES]);
+    assert!(loudest(&one[0]) > 0.4, "deck A is heard");
+    assert_eq!(one, two);
+
+    let [one, two] = twins("separate", &[FOUR]);
+    assert_eq!(one[..2], two[..2], "outputs 1 and 2 are the room");
+    assert!(loudest(&one[2]) > 0.4 && loudest(&two[2]) == 0.0, "outputs 3 and 4 have only the cued deck");
+
+    let [one, two] = twins("split", &[PHONES]);
+    assert_eq!(one[1], two[1], "the right side is the room");
+    assert!(loudest(&one[0]) > 0.4 && loudest(&two[0]) == 0.0, "the left side is the cued deck");
+
+    let [one, two] = twins("phones", &[PHONES]);
+    assert!(loudest(&one[0]) > 0.4 && loudest(&two[0]) == 0.0);
+}
+
+#[test]
+fn another_output_or_fewer_channels_bring_back_the_room() {
+    for to in ["phones", "split"] {
+        // The headphones are pulled out, and the system goes on with the speakers.
+        let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+        t.ask("mixListen", json!({"to": to})).unwrap();
+        t.run(0.1);
+        t.press(0, "play", Value::Null);
+        t.run(0.1);
+        t.plug(&[SPEAKERS]);
+        t.run(0.6);
+        assert_eq!(t.listen(), Listen::Room);
+        let state = t.desk.state();
+        assert_eq!(state["output"]["id"], "speakers");
+        assert!(state["note"]["text"].as_str().unwrap().contains("room again"), "{state}");
+        // Deck A is paused, and deck B plays with Cue on: the speakers must be silent.
+        assert_eq!(state["decks"][1]["state"], "playing");
+        assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
+    }
+
+    // The same interface comes back with two outputs. Even the blocks before anyone looks are the room alone.
+    let mut t = cueing(&[FOUR], noise(2));
+    t.ask("mixListen", json!({"to": "separate"})).unwrap();
+    t.press(0, "play", Value::Null);
+    t.run(0.1);
+    let stage = t.desk.stage.clone();
+    let clock = t.bench.now();
+    for channels in [1, 2, 3] {
+        // At full volume on four outputs, and in the next block there are fewer.
+        for _ in 0..4 {
+            stage.fill(&mut [0.0; 4 * BLOCK], 4, false, None, || clock);
+        }
+        let mut narrow = vec![1.0; BLOCK * channels];
+        stage.fill(&mut narrow, channels, false, None, || clock);
+        assert!(narrow.iter().all(|n| *n == 0.0), "{channels}");
+    }
+    t.plug(&[("interface", 2, 48_000)]);
+    t.run(0.6);
+    assert_eq!(t.listen(), Listen::Room);
+    assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
+    assert!(t.ask("mixListen", json!({"to": "separate"})).is_err());
+}
+
+#[test]
+fn without_any_output_the_decks_pause_and_stay_paused() {
+    let mut t = cueing(&[PHONES], noise(2));
+    t.plug(&[]);
+    t.run(0.6);
+    assert!(t.desk.state()["output"].is_null());
+    assert_eq!(t.deck(0)["state"], "paused");
+    assert_eq!(t.deck(1)["state"], "paused");
+    assert!(t.ask("mixPress", json!({"deck": 0, "press": "play"})).is_err());
+    t.plug(&[SPEAKERS]);
+    t.bench.clock.fetch_add(LOOK, Ordering::Relaxed);
+    assert!(t.desk.tick());
+    let heard = t.run(0.5);
+    assert_eq!(loudest(&heard[0]), 0.0);
+    t.press(0, "play", Value::Null);
+    assert!(loudest(&t.run(0.3)[0]) > 0.4);
+}
+
+#[test]
+fn an_output_that_does_not_open_leaves_the_music_alone() {
+    let mut t = cueing(&[PHONES, ("call", 1, 16_000)], noise(2));
+    let why = t.ask("mixOutput", json!({"id": "call"})).unwrap_err();
+    assert!(why.contains("16 kHz"), "{why}");
+    let state = t.desk.state();
+    assert_eq!((&state["output"]["id"], &state["decks"][0]["state"]), (&json!("headphones"), &json!("playing")));
+    assert!(loudest(&t.run(0.2)[0]) > 0.4);
+    // An output that the owner chose stays, also when the system takes another one.
+    t.plug(&[PHONES, SPEAKERS]);
+    t.ask("mixOutput", json!({"id": "headphones"})).unwrap();
+    t.plug(&[SPEAKERS, PHONES]);
+    t.run(0.6);
+    assert_eq!(t.desk.state()["output"]["id"], "headphones");
+}
+
+#[test]
+fn a_track_waits_on_its_first_beat() {
+    let gap = |bpm: f64| 60.0 / bpm;
+    // At the start, less than the shortest jump after it, between beats, and more than one long jump away.
+    let firsts = [0.0, 0.005, 0.4321, 1.234, 70.3 * gap(174.0), 64.0 * gap(174.0), 64.01 * gap(174.0)];
+    for first in firsts {
+        let mut t = Trial::new(&[SPEAKERS]);
+        t.load(0, sound("a", 40.0, noise(1)), grid(174.0, first));
+        let expected = if first < gap(174.0) / 32.0 { 0.0 } else { (first * RATE as f64).round() };
+        assert!((t.place(0) - expected).abs() <= 1.0, "{first}: {} and not {expected}", t.place(0));
+        let deck = t.deck(0);
+        assert_eq!((&deck["cue"], &deck["state"]), (&json!(t.place(0) / RATE as f64), &json!("paused")), "{first}");
+        assert_eq!(loudest(&t.run(0.3)[0]), 0.0, "no sound before Play");
+    }
+}
+
+#[test]
+fn a_click_on_the_overview_goes_there_in_time() {
+    let beat = 60.0 / 128.0;
+    let mut t = Trial::new(&[SPEAKERS]);
+    t.load(0, sound("a", 200.0, noise(1)), grid(128.0, 0.3));
+    let on = |t: &mut Trial| (t.place(0) / RATE as f64 - 0.3) / beat;
+    // Paused: the nearest beat, also hundreds of beats away, and always inside the track.
+    for (to, beats) in [(150.1, None), (0.0, Some(0.0)), (199.99, None), (-5.0, Some(0.0)), (1e9, None), (97.0, None)] {
+        t.press(0, "seek", json!(to));
+        t.run(0.1);
+        let number = on(&mut t);
+        assert!((number - number.round()).abs() < 0.001, "{to}: beat {number}");
+        let wanted = beats.unwrap_or(((f64::min(to, 199.9) - 0.3) / beat).round());
+        assert!((number - wanted).abs() < 1.5, "{to}: beat {number} and not {wanted}");
+    }
+    // Playing: whole bars, with the same distance to the beat, and a loop is left behind.
+    t.press(0, "play", Value::Null);
+    t.run(0.217);
+    t.press(0, "loop", json!(4.0));
+    t.run(0.3);
+    assert_eq!(t.deck(0)["loop"]["beats"], 4.0);
+    for to in [180.0, 20.0, 0.0, 199.9] {
+        // Twins again, because time goes on between the two looks.
+        let before = on(&mut t);
+        t.press(0, "seek", json!(to));
+        let ran = t.run(0.05)[0].len() as f64 / RATE as f64 / beat;
+        let bars = (on(&mut t) - before - ran) / 4.0;
+        assert!((bars - bars.round()).abs() < 0.001 && bars.round() != 0.0, "{to}: {bars} bars");
+        assert!(t.deck(0)["loop"].is_null());
+        assert_eq!(t.deck(0)["state"], "playing");
+    }
+}
+
+#[test]
+fn without_a_grid_a_click_still_works_and_a_loop_says_why_not() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    t.load(0, sound("a", 200.0, noise(1)), None);
+    assert_eq!(t.place(0), 0.0);
+    for to in [150.123, 7.7, 0.0] {
+        t.press(0, "seek", json!(to));
+        t.run(0.1);
+        assert!((t.place(0) / RATE as f64 - to).abs() < 0.001, "{to}: {}", t.place(0));
+    }
+    let why = t.ask("mixPress", json!({"deck": 0, "press": "loop", "value": 4.0})).unwrap_err();
+    assert!(why.contains("no beat grid"));
+    assert!(t.ask("mixPress", json!({"deck": 1, "press": "play"})).unwrap_err().contains("no track"));
+}
+
+#[test]
+fn long_ways_are_cut_into_jumps_that_the_engine_takes() {
+    for beats in [0.04, 1.0, 63.99, 64.0, 64.01, 64.5, 128.0, 128.001, 1234.567, -64.01, -900.0] {
+        let all = jumps(beats).unwrap();
+        assert!(all.iter().all(|n| (NEAR..=FAR).contains(&n.abs()) && n.signum() == beats.signum()), "{all:?}");
+        assert!((all.iter().sum::<f64>() - beats).abs() < 1e-9, "{all:?}");
+    }
+    for beats in [0.0, 0.03, -0.01, f64::NAN, f64::INFINITY] {
+        assert_eq!(jumps(beats), None);
+    }
+}
+
+#[test]
+fn a_playing_deck_keeps_its_track_and_the_newest_wish_wins() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    let old = t.desk.wish(0).unwrap();
+    let new = t.desk.wish(0).unwrap();
+    assert_eq!(t.desk.load(0, new, Ok(sound("new", 2.0, noise(1)))), Ok(true));
+    assert_eq!(t.desk.load(0, old, Ok(sound("old", 2.0, noise(2)))), Ok(false));
+    assert_eq!(t.desk.load(0, old, Err("late".into())), Ok(false));
+    t.run(0.1);
+    assert_eq!(t.deck(0)["id"], "new");
+    t.press(0, "play", Value::Null);
+    // At once, before the engine has seen the press.
+    assert!(t.desk.wish(0).unwrap_err().contains("Deck A is playing"));
+    assert!(t.desk.sounding().load(Ordering::Acquire));
+    assert!(t.desk.wish(1).is_ok());
+    t.run(0.5);
+    assert!(t.desk.wish(0).is_err());
+    t.press(0, "play", Value::Null);
+    t.run(0.1);
+    assert!(t.desk.wish(0).is_ok() && !t.desk.sounding().load(Ordering::Acquire));
+}
+
+#[test]
+fn two_loud_tracks_fit_and_one_leaves_at_half() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    let square = |i: usize| if (i / 100).is_multiple_of(2) { i16::MAX } else { -i16::MAX };
+    for deck in 0..2 {
+        t.load(deck, sound("loud", 5.0, square), None);
+        t.turn("fader", deck, 1.0);
+    }
+    t.press(0, "play", Value::Null);
+    let one = loudest(&t.run(0.5)[0]);
+    assert!((one - 0.5).abs() < 0.001, "{one}");
+    t.press(1, "play", Value::Null);
+    for deck in 0..2 {
+        t.turn("gain", deck, 1.0);
+        t.turn("low", deck, 1.0);
+    }
+    let both = loudest(&t.run(1.0)[0]);
+    assert!(both > 0.8 && both < 0.9, "{both}");
+    assert!(t.desk.state()["meters"]["roomHeld"].as_f64().unwrap() < 0.9, "the limiter works");
+}
+
+#[test]
+fn a_correction_in_the_library_changes_the_next_loop_and_nothing_else() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    t.load(0, sound("a", 30.0, noise(1)), grid(120.0, 0.5));
+    t.press(0, "play", Value::Null);
+    t.run(0.4);
+    t.desk.regrid("another", grid(100.0, 0.0));
+    let twin = t.deck(0);
+    t.desk.regrid("a", grid(60.0, 0.5));
+    assert_eq!(t.deck(0)["position"], twin["position"]);
+    assert_eq!(t.deck(0)["cue"], twin["cue"]);
+    t.run(0.05);
+    t.press(0, "loop", json!(1.0));
+    t.run(0.1);
+    let on = t.deck(0)["loop"].clone();
+    assert!((on["end"].as_f64().unwrap() - on["start"].as_f64().unwrap() - 1.0).abs() < 0.001, "{on}");
+}
+
+#[test]
+fn when_the_page_goes_nothing_stays_held() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    t.load(0, sound("a", 30.0, noise(1)), grid(120.0, 0.5));
+    let cue = t.place(0);
+    t.press(0, "cueDown", Value::Null);
+    t.press(0, "bend", json!(0.02));
+    t.run(0.3);
+    assert_eq!(t.deck(0)["state"], "cueing");
+    t.desk.release();
+    t.run(0.1);
+    assert_eq!((t.deck(0)["state"].clone(), t.place(0)), (json!("paused"), cue));
+    t.press(0, "play", Value::Null);
+    t.run(0.2);
+    assert_eq!(t.deck(0)["speed"], 1.0);
+}
+
+#[test]
+fn outside_the_mix_view_the_card_stops_after_the_music() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    t.load(0, sound("a", 1.0, noise(1)), grid(120.0, 0.5));
+    t.press(0, "play", Value::Null);
+    t.run(0.2);
+    t.ask("mixRest", json!({})).unwrap();
+    assert!(loudest(&t.run(0.2)[0]) > 0.4, "the music goes on");
+    t.run(2.0);
+    assert!(t.bench.runs.lock().unwrap().is_none());
+    // Back again: the same track at the same place, silent.
+    let state = t.ask("mixOpen", json!({})).unwrap();
+    assert_eq!((&state["decks"][0]["id"], &state["decks"][0]["state"]), (&json!("a"), &json!("paused")));
+    assert_eq!(loudest(&t.run(0.2)[0]), 0.0);
+}
+
+#[test]
+fn the_callback_never_asks_for_memory() {
+    let mut t = cueing(&[FOUR], noise(2));
+    t.press(1, "tempo", json!(0.03));
+    t.press(0, "loop", json!(1.0));
+    t.ask("mixListen", json!({"to": "separate"})).unwrap();
+    let (row, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
+    // Longer than a piece too.
+    for frames in [1, 64, 256, 5000] {
+        let mut out = vec![0.0; frames * row.channels];
+        for i in 0..200 {
+            t.desk.shared.turn(Control::Low(Channel::A), (i as f32 / 30.0).sin());
+            let now = t.bench.now();
+            let before = ASKED.get();
+            stage.fill(&mut out, row.channels, i == 100, Some(now + 5_000_000), || now);
+            assert_eq!(ASKED.get(), before, "{frames} frames, block {i}");
+            t.bench.clock.fetch_add(frames as u64 * 1_000_000_000 / 48_000, Ordering::Relaxed);
+        }
+    }
+}
+
+#[test]
+fn a_panic_in_the_callback_ends_with_the_next_card() {
+    let (_decks, rig) = rig(48_000);
+    let shared = rig.shared();
+    let stage = Stage::new(rig);
+    let mut out = [1.0; 512];
+    let bug = || stage.fill(&mut out, 2, false, None, || panic!("a bug"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(bug)).is_err());
+    let before = shared.blocks.load(Ordering::Relaxed);
+    let clock = || 0;
+    stage.fill(&mut out, 2, false, None, clock);
+    assert_eq!((shared.blocks.load(Ordering::Relaxed), out), (before, [0.0; 512]), "silent until then");
+    stage.restart(48_000);
+    stage.fill(&mut out, 2, false, None, clock);
+    assert_eq!(shared.blocks.load(Ordering::Relaxed), before + 1);
+}
+
+/// What the Mac's outputs decide without a Mac.
+mod cards {
+    use crate::mix::output::{SleepWatch, block, device_id, same_device};
+
+    #[test]
+    fn a_block_lasts_as_long_at_every_rate_if_the_card_takes_it() {
+        let at = |rate| block(rate, 15, 4096);
+        assert_eq!([44_100, 48_000, 88_200, 96_000, 176_400, 192_000].map(at), [256, 256, 512, 512, 1024, 1024]);
+        assert_eq!([block(48_000, 512, 4096), block(192_000, 32, 512), block(48_000, 0, 0)], [512, 512, 256]);
+    }
+
+    #[test]
+    fn another_plug_is_another_output_but_the_same_device() {
+        let (speakers, phones) = (device_id("a:1", 0x6973_706b), device_id("a:1", 0x6864_706e));
+        assert_ne!(speakers, phones);
+        assert!(same_device(&speakers, "a:1") && same_device("a:1", "a:1"));
+        assert!(!same_device("a:12", "a:1") && !same_device("a:1#2", "a:1") && !same_device("b", "a:1"));
+        assert_eq!(device_id("a:1", 0), "a:1");
+    }
+
+    #[test]
+    fn a_sleep_counts_once() {
+        const MS: u64 = 1_000_000;
+        let watch = SleepWatch::default();
+        // Asleep for an hour before the first block, which says nothing.
+        let hour = 3_600_000 * MS;
+        assert!(!watch.slept(hour + 10 * MS, 10 * MS));
+        // The thread waited between the two clocks, and then not.
+        assert!(!watch.slept(hour + 15 * MS, 35 * MS) && !watch.slept(hour + 40 * MS, 40 * MS));
+        assert!(watch.slept(hour + 2_050 * MS, 50 * MS));
+        assert!(!watch.slept(hour + 2_055 * MS, 55 * MS));
+        // Never slept since the start: both clocks say the same.
+        let fresh = SleepWatch::default();
+        assert!(!fresh.slept(5 * MS, 5 * MS) && !fresh.slept(10 * MS, 10 * MS) && fresh.slept(215 * MS, 15 * MS));
+    }
+}

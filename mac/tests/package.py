@@ -13,8 +13,8 @@ with zipfile.ZipFile(Path(__file__).parents[1] / 'target/Decks.zip') as archive:
     assert archive.getinfo(binary).external_attr >> 16 & 0o111 == 0o111
     model = archive.read(root + 'Resources/beat_this.onnx')
     assert sha256(model).hexdigest() == '5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02'
-    for name in ['ui/index.html', 'ui/app.js', 'ui/bridge.js', 'ui/export.js', 'ui/wave.js', 'ui/style.css',
-                 'beat_this-LICENSE.txt', info['CFBundleIconFile']]:
+    for name in ['ui/index.html', 'ui/app.js', 'ui/bridge.js', 'ui/export.js', 'ui/mix.js', 'ui/wave.js',
+                 'ui/style.css', 'ui/mix.css', 'beat_this-LICENSE.txt', info['CFBundleIconFile']]:
         assert archive.read(root + 'Resources/' + name)
     exe = archive.read(binary)
 
@@ -43,6 +43,6 @@ for _ in range(commands):
 assert signed
 # The first 8 bytes of every object say of which class it is. A field of ours there stops the app when it starts.
 assert fields and min(fields) >= 8, fields
-for name in ['AppKit', 'WebKit', 'Foundation', 'libobjc.A.dylib']:
+for name in ['AppKit', 'WebKit', 'Foundation', 'CoreFoundation', 'CoreAudio', 'AudioToolbox', 'libobjc.A.dylib']:
     assert any(lib.endswith('/' + name) for lib in libraries), libraries
 print('Apple Silicon executable, system dependencies, signature slot, resources and permissions checked')

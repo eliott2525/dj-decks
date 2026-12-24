@@ -140,6 +140,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "deck-live"
+version = "0.0.0"
+dependencies = [
+ "deck-core",
+ "rtrb",
+]
+
+[[package]]
 name = "decks-analyse"
 version = "0.0.0"
 dependencies = [
@@ -183,7 +191,9 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "cc",
+ "deck-core",
  "deck-decode",
+ "deck-live",
  "decks-analyse",
  "decks-home",
  "decks-library",
@@ -191,8 +201,10 @@ dependencies = [
  "decks-store",
  "decks-types",
  "decks-wave",
+ "mixer-core",
  "rustix",
  "serde_json",
+ "stretch-own",
 ]
 
 [[package]]
@@ -391,6 +403,10 @@ name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+
+[[package]]
+name = "mixer-core"
+version = "0.0.0"
 
 [[package]]
 name = "num-complex"
@@ -643,6 +659,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtrb"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5974e397833d890f2f74963408e0d4a6cd8eda2f6a445ae06750291b5d7a997e"
+
+[[package]]
 name = "rusqlite"
 version = "0.44.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -784,6 +806,13 @@ name = "strength_reduce"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
+
+[[package]]
+name = "stretch-own"
+version = "0.0.0"
+dependencies = [
+ "deck-core",
+]
 
 [[package]]
 name = "symphonia"

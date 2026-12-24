@@ -1,4 +1,4 @@
-"""Isolate list navigation and dragging with a large, in-memory catalog. No audio."""
+"""Isolate list navigation, dragging and the Mix view with a large, in-memory catalog. No audio."""
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 import os
@@ -18,10 +18,84 @@ tracks[4].issues = ['No steady beat found.']
 tracks[6].title = 'Étude with a long title '.repeat(24)
 tracks[6].artist = 'Artist with a long name '.repeat(24)
 tracks[6].issues = ['Check the first beat.', 'The key may be wrong.']
+const columns = (() => {
+  let raw = ''
+  for (let n = 0; n < 150 * 180; n++) {
+    const quiet = n % 9000 < 2400 ? .4 : 1
+    const peak = quiet * (24 + 180 * Math.exp(-(n%75)/22) + 40 * Math.exp(-((n+37)%75)/9))
+    raw += String.fromCharCode(peak, peak/2, 0, 0)
+  }
+  return btoa(raw)
+})()
+
+// The decks as the program describes them, without any sound.
+const pair = n => [n, n]
+const desk = window.desk = {
+  decks: [null, null], trouble: null, follows: true, listen: 'room', note: {number: 0, text: ''},
+  output: {id:'ears', name:'Headphones', channels:2, default:true, rate:48000, block:256},
+  controls: {gain:pair(0), low:pair(0), mid:pair(0), high:pair(0), fader:[1,0], cue:pair(0), blend:0, phones:.8, main:1},
+  meters: {channels:pair(0), room:0, phones:0, roomHeld:1, phonesHeld:1}, late:0, slowest:0, blocks:0
+}
+window.asks = []
+window.states = 0
+window.loads = []
+window.holdLoads = false
+const place = d => d.position + d.speed * (performance.now() - d.at) / 1000
+const put = window.put = (deck, id, extra = {}) => {
+  const t = tracks[id]
+  desk.decks[deck] = {id, title:t.title, artist:t.artist, seconds:180, grid:t.grid, state:'paused', busy:false,
+    position:t.grid?.first ?? 0, cue:t.grid?.first ?? 0, speed:0, tempo:0, keyLock:false, quantize:true, loop:null,
+    decoded:180, missing:0, damaged:false, at:performance.now(), ...extra}
+}
+const go = window.go = (deck, on) => {
+  const d = desk.decks[deck]
+  Object.assign(d, {position:place(d), at:performance.now(), speed:on ? 1 + d.tempo : 0,
+    state:on ? 'playing' : 'paused', busy:on})
+}
+if (window.restarted) { put(1, '30'); go(1, true) }
+const mixes = (op, args) => {
+  if (op === 'mixState') {
+    window.states++
+    return JSON.parse(JSON.stringify({...desk, decks:desk.decks.map(d => d && {...d, position:place(d)})}))
+  }
+  window.asks.push([op, args])
+  if (op === 'mixOpen') return mixes('mixState')
+  if (op === 'mixRest' || op === 'mixClose') return null
+  if (op === 'mixOutputs') return [{id:'ears',name:'Headphones',channels:2,default:true},{id:'card',name:'Sound card',channels:4,default:false}]
+  if (op === 'mixOutput') {
+    if (args.id === 'card') desk.output = {...desk.output, id:'card', name:'Sound card', channels:4}
+    else desk.output = {...desk.output, id:'ears', name:'Headphones', channels:2}
+    desk.follows = !args.id
+    desk.listen = 'room'
+    return mixes('mixState')
+  }
+  if (op === 'mixListen') { desk.listen = args.to; return null }
+  if (op === 'mixTurn') {
+    const {control, deck, value} = args
+    if (Array.isArray(desk.controls[control])) desk.controls[control][deck] = value
+    else desk.controls[control] = value
+    return null
+  }
+  if (op === 'mixLoad') {
+    if (desk.decks[args.deck]?.busy) throw Error('Deck ' + 'AB'[args.deck] + ' is playing. Pause it before loading another track.')
+    if (!window.holdLoads) { put(args.deck, args.id); return true }
+    return new Promise(done => window.loads.push(ok => { if (ok) put(args.deck, args.id); done(ok) }))
+  }
+  const d = desk.decks[args.deck], {press, value} = args
+  if (press === 'seek' && value > d.decoded) throw Error('This part of the track is still loading.')
+  if (press === 'play') go(args.deck, d.state !== 'playing')
+  else if (press === 'tempo') { d.tempo = value; if (d.speed) go(args.deck, true) }
+  else if (press === 'keyLock') d.keyLock = value
+  else if (press === 'loop') d.loop = {start:d.cue, end:d.cue + value * 60 / d.grid.bpm, beats:value}
+  else if (press === 'loopExit') d.loop = null
+  return null
+}
 let edits = []
 window.drained = false
 const response = ({op, args}) => {
-  if (op === 'cancel') return null
+  if (op.startsWith('mix')) return mixes(op, args)
+  if (['audio', 'edit'].includes(op)) window.asks.push([op, args])
+  if (op === 'cancel' || op === 'stop') return null
   if (op === 'drain') {
     window.drained = tracks[2].grid.first === 2
     return null
@@ -29,12 +103,7 @@ const response = ({op, args}) => {
   if (op === 'list') return {tracks, playlists: [{name:'Repeats', ids:['0','1','0','2']}], folders: ['Music'], model:true, canUndo: false}
   if (op === 'wave') {
     // Drawing columns, never audio samples.
-    const columns = new Uint8Array(150 * 12 * 4)
-    for (let n = 0; n < columns.length; n+=4) {
-      columns[n] = 24 + 180 * Math.exp(-((n/4)%75)/22)
-      columns[n+1] = columns[n]/2
-    }
-    return {rate:150, data:btoa(String.fromCharCode(...columns))}
+    return {rate:150, data:columns}
   }
   if (op === 'edit') {
     const t = tracks[args.id]
@@ -54,10 +123,14 @@ const response = ({op, args}) => {
 }
 const transport = {postMessage(raw) {
   const request = JSON.parse(raw)
-  const message = {session:request.session, number:request.number, result:response(request)}
+  const message = {session:request.session, number:request.number}
   // A stale reply with the same sequence number must never settle our request.
   decks.receive({...message,session:0,error:'Previous page'})
-  queueMicrotask(() => decks.receive(JSON.parse(JSON.stringify(message))))
+  const answer = more => decks.receive(JSON.parse(JSON.stringify({...message, ...more})))
+  let result
+  try { result = response(request) } catch (error) { queueMicrotask(() => answer({error:error.message})); return }
+  if (result instanceof Promise) result.then(result => answer({result}))
+  else queueMicrotask(() => answer({result}))
 }}
 Object.defineProperty(window, 'webkit', {value:{messageHandlers:{library:transport}}})
 """
@@ -235,6 +308,341 @@ def exercise(browser, theme):
     page.close()
 
 
+MIX_LAYOUT = """rows => {
+    const issues = []
+    const shown = Array.from(document.querySelectorAll(
+        '#mix button, #mix [role=slider], #mix select, #views button, #find, #hearing, #hearLabel, .deckInfo'))
+        .filter(el => el.getClientRects().length)
+    const name = el => el.getAttribute('aria-label') || el.id || el.textContent
+    const boxes = shown.map(el => el.getBoundingClientRect())
+    shown.forEach((el, i) => {
+        const a = boxes[i]
+        if (a.left < 0 || a.top < 0 || a.right > innerWidth + 1 || a.bottom > innerHeight + 1) issues.push(['outside', name(el)])
+        if (el.tagName === 'BUTTON' && (a.width < 24 || a.height < 24)) issues.push(['small', name(el), a.width, a.height])
+        const free = el.matches('.deckInfo, [role=slider]')
+        if (!free && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)) issues.push(['clipped', name(el)])
+        for (let j = 0; j < i; j++) {
+            const b = boxes[j]
+            const x = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+            const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+            if (x > 1 && y > 1) issues.push(['overlap', name(el), name(shown[j])])
+        }
+    })
+    for (const el of document.querySelectorAll('.deckInfo p, .keys > div, #ways, #desk, #mix, .group > span')) {
+        if (el.getClientRects().length && el.scrollWidth > el.clientWidth + 1) issues.push(['too wide', el.className || el.id || el.textContent])
+    }
+    const panel = document.querySelector('#mix'), list = document.querySelector('#list')
+    if (panel.scrollHeight > panel.clientHeight + 1) issues.push(['panel scrolls'])
+    if (list.clientHeight < rows * 52) issues.push(['rows', list.clientHeight / 52])
+    if (document.documentElement.scrollHeight > innerHeight) issues.push(['page scrolls'])
+    return issues
+}"""
+
+
+def picture(page, name):
+    if folder := os.getenv('DECKS_PICTURES'):
+        page.screenshot(path=str(Path(folder) / f'{name}.png'))
+
+
+def mixing(browser, theme):
+    """The Mix view with a pretend program: what the page keeps, sends and says."""
+    page = browser.new_page(viewport={'width': 960, 'height': 560}, color_scheme=theme)
+    page.set_default_timeout(4000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script(STUB)
+    page.goto(PAGE)
+    loc = page.locator
+
+    def named(label):
+        return loc(f'[aria-label="{label}"]')
+
+    def asks(op, press=None):
+        return page.evaluate("""([op, press]) => window.asks
+            .filter(a => a[0] === op && (!press || a[1].press === press)).map(a => a[1])""", [op, press])
+
+    def layout(rows=3):
+        problems = page.evaluate(MIX_LAYOUT, rows)
+        assert not problems, problems
+
+    def shots(name, least=3):
+        """Both sizes of the window. The smallest one stays."""
+        for width, height, rows in [(1200, 740, 4), (960, 560, least)]:
+            page.set_viewport_size({'width': width, 'height': height})
+            page.wait_for_timeout(150)
+            picture(page, f'{theme}-{name}-{width}')
+            layout(rows)
+
+    # The preview plays, and the list has a filter, a search, a selection and a place.
+    loc('#review').click()
+    loc('#search').fill('etude')
+    loc('#search').press('ArrowDown')
+    for _ in range(24):
+        page.keyboard.press('ArrowDown')
+    page.evaluate("""() => {
+        window.before = document.querySelector('#list')
+        window.stops = 0
+        decks.player.play = async () => {}
+        decks.player.stop = () => { window.stops++ }
+    }""")
+    top = loc('#list').evaluate('el => el.scrollTop')
+    loc('#listen').click()
+    expect(loc('#listen')).to_have_attribute('aria-label', 'Pause')
+    assert page.evaluate('window.states') == 1, 'nothing is asked while no deck is loaded'
+
+    def same(chosen=True):
+        expect(loc('#search')).to_have_value('etude')
+        expect(loc('#review')).to_have_attribute('aria-current', 'true')
+        # The list is shorter in Mix, and the chosen row can be further down.
+        if chosen:
+            expect(loc('.row[aria-selected=true]')).to_have_attribute('data-id', '24')
+        assert loc('#list').evaluate('el => el === window.before && el.scrollTop') == top
+
+    page.get_by_role('button', name='Mix', exact=True).click()
+    expect(loc('#mix')).to_be_visible()
+    expect(loc('#mixView')).to_have_attribute('aria-pressed', 'true')
+    assert page.evaluate('window.stops') == 1
+    same(False)
+    for key in [' ', 'Enter', 'ArrowLeft', 'ArrowRight']:
+        page.keyboard.press(key)
+    expect(loc('#editor')).to_be_hidden()
+    shots('empty')
+    same(False)
+    page.get_by_role('button', name='Prepare', exact=True).click()
+    expect(loc('#mix')).to_be_hidden()
+    same()
+    page.wait_for_timeout(100)
+    page.evaluate('window.states = 0')
+    page.wait_for_timeout(700)
+    assert page.evaluate('window.states') == 0, 'nothing is asked after Mix is closed without a track'
+    assert page.evaluate('window.stops') == 1 and not asks('audio')
+    print(browser.browser_type.name, 'Prepare, Mix and back: same list, filter, search, selection and place, no preview')
+
+    # In Mix, a waveform only selects.
+    loc('#mixView').click()
+    page.keyboard.press('Shift+ArrowLeft')
+    expect(loc('.row[aria-selected=true]')).to_have_attribute('data-id', '24')
+    assert not asks('mixLoad'), 'a track that is out of sight is shown before it is loaded'
+    canvas = loc('#list .row[data-id="23"] canvas')
+    box = canvas.bounding_box()
+    page.mouse.move(box['x'] + 200, box['y'] + 25)
+    page.mouse.down()
+    page.mouse.move(box['x'] + 80, box['y'] + 25, steps=4)
+    page.mouse.up()
+    expect(loc('.row[aria-selected=true]')).to_have_attribute('data-id', '23')
+    canvas.dblclick()
+    page.keyboard.press('Control+z')
+    expect(loc('#editor')).to_be_hidden()
+    assert not asks('edit')
+
+    # Loading with the buttons and the keys. The newest wish counts.
+    named('Load Étude 0024 on deck A').click()
+    expect(loc('.deckInfo strong').first).to_have_text('Étude 0024')
+    expect(named('Load Étude 0024 on deck A')).to_have_class('there')
+    shots('one-deck')
+    page.keyboard.press('ArrowDown')
+    page.keyboard.press('Shift+ArrowRight')
+    expect(loc('.deckInfo strong').last).to_have_text('Étude 0025')
+    page.evaluate('window.holdLoads = true')
+    page.keyboard.press('Shift+ArrowLeft')
+    page.keyboard.press('ArrowDown')
+    page.keyboard.press('Shift+ArrowLeft')
+    say = loc('.say').first
+    expect(say).to_have_text('Loading Étude 0026…')
+    page.evaluate('window.loads[0](false)')
+    page.wait_for_timeout(100)
+    expect(say).to_have_text('Loading Étude 0026…')
+    page.evaluate('window.loads[1](true)')
+    expect(say).to_be_hidden()
+    expect(loc('.deckInfo strong').first).to_have_text('Étude 0026')
+    page.evaluate('window.holdLoads = false')
+    assert [(a['deck'], a['id']) for a in asks('mixLoad')] == [(0, '23'), (1, '24'), (0, '24'), (0, '25')]
+    print(browser.browser_type.name, 'loads by button and by key, and the newest one wins')
+
+    # Play and Cue count when the hand goes down. What is held is let go with the window.
+    named('Play deck A').dispatch_event('pointerdown', {'button': 0, 'pointerId': 1})
+    page.wait_for_function("window.asks.some(a => a[1]?.press === 'play')")
+    expect(named('Pause deck A')).to_be_visible()
+    assert 0 <= asks('mixPress', 'play')[0]['age'] <= 100
+    for label, down, up in [('Cue, deck B', 'cueDown', 'cueUp'), ('Nudge deck B faster', 'bend', 'bend')]:
+        named(label).hover()
+        page.mouse.down()
+        page.wait_for_function('press => window.asks.some(a => a[1]?.press === press)', arg=down)
+        if down != up:
+            assert not asks('mixPress', up)
+        page.evaluate("window.dispatchEvent(new Event('blur'))")
+        page.mouse.up()
+        page.wait_for_timeout(50)
+        assert len(asks('mixPress', up)) == (1 if down != up else 2), (label, asks('mixPress'))
+    assert [a['value'] for a in asks('mixPress', 'bend')] == [.02, 0]
+    named('Cue, deck B').focus()
+    page.keyboard.down(' ')
+    page.keyboard.down(' ')
+    page.keyboard.up(' ')
+    page.wait_for_timeout(50)
+    assert [len(asks('mixPress', p)) for p in ['cueDown', 'cueUp']] == [2, 2]
+    print(browser.browser_type.name, 'Play, Cue and nudge by hand and by key, released when the window loses focus')
+
+    # The tempo: fine steps, Match, and what is played.
+    slider = named('Tempo of deck B')
+    slider.focus()
+    for _ in range(3):
+        page.keyboard.press('ArrowUp')
+    expect(loc('.keys output').last).to_have_text('+0.30%')
+    page.keyboard.press('Alt+ArrowUp')
+    expect(loc('.keys output').last).to_have_text('+0.31%')
+    expect(loc('.deckInfo p b').last).to_have_text('120.37 BPM')
+    named('Match tempo of deck A').click()
+    expect(loc('.deckInfo p b').first).to_have_text('120.37 BPM')
+    slider.dblclick()
+    expect(loc('.keys output').last).to_have_text('0.00%')
+    named('Loop 4 beats, deck A').click()
+    expect(named('Loop 4 beats, deck A')).to_have_attribute('aria-pressed', 'true')
+    named('Jump back 4 beats, deck B').click()
+    named('Double the loop, deck A').click()
+    named('Key lock, deck A').click()
+    expect(named('Key lock, deck A')).to_have_attribute('aria-pressed', 'true')
+    whole = named('Deck B, place in the track')
+    whole.click(position={'x': whole.bounding_box()['width'] / 2, 'y': 8})
+    page.wait_for_timeout(50)
+    assert [a['value'] for a in asks('mixPress', 'jump')] == [-4] and asks('mixPress', 'loopDouble')
+    assert abs(asks('mixPress', 'seek')[0]['value'] - 90) < 1
+
+    # A knob in the hand follows the hand and not an older answer, and sends once per frame at most.
+    low = named('Low, deck A')
+    box = low.bounding_box()
+    x, y = box['x'] + box['width'] / 2, box['y'] + 14
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.evaluate("""() => {
+        window.frames = 0
+        const count = () => { window.frames++; window.counting = requestAnimationFrame(count) }
+        count()
+    }""")
+    for step in range(60):
+        page.mouse.move(x, y + step)
+    shown = float(low.get_attribute('aria-valuenow'))
+    page.evaluate('desk.controls.low[0] = 1')
+    page.wait_for_timeout(120)
+    assert float(low.get_attribute('aria-valuenow')) == shown < -.85, shown
+    page.mouse.move(x, y + 61)
+    page.mouse.up()
+    page.wait_for_timeout(100)
+    shown = float(low.get_attribute('aria-valuenow'))
+    turned = [a['value'] for a in asks('mixTurn') if a['control'] == 'low']
+    assert abs(turned[-1] - shown) < .001 and len(turned) <= page.evaluate('window.frames') + 1, turned
+    low.dblclick()
+    expect(low).to_have_attribute('aria-valuetext', 'Middle')
+    print(browser.browser_type.name, 'tempo, Match, loops, jumps, seek and a knob that stays in the hand')
+
+    # A track without a grid, and words that say why.
+    page.evaluate("put(1, '4')")
+    expect(loc('.say').last).to_contain_text('No beat grid')
+    for label in ['Loop 4 beats, deck B', 'Jump on 4 beats, deck B', 'Match tempo of deck B', 'Match tempo of deck A']:
+        expect(named(label)).to_be_disabled()
+    expect(named('Play deck B')).to_be_enabled()
+    page.evaluate("put(1, '6')")
+    page.wait_for_timeout(100)
+    shots('long-title')
+    named('Load Étude 0026 on deck A').click()
+    expect(say).to_have_text('Deck A is playing. Pause it before loading another track.')
+    shots('refused')
+
+    page.evaluate("put(1, '26', {decoded: 40, damaged: true})")
+    expect(loc('.say').last).to_have_text('Damaged parts of this file are silent.')
+    whole.click(position={'x': whole.bounding_box()['width'] / 2, 'y': 8})
+    expect(loc('.say').last).to_have_text('This part of the track is still loading.')
+    shots('still-loading')
+    # A headset in a call as the output of the system: nothing opens, and the words say what to do.
+    why = 'Headset runs at 16 kHz, and the mixer needs 44.1 to 192. Headphones with a microphone do this during a call.'
+    page.evaluate('why => { window.output = desk.output; Object.assign(desk, {output: null, trouble: why}) }', why)
+    expect(loc('#hearing')).to_have_text(why + ' Connect or choose another one.')
+    shots('headset', 2)
+    page.evaluate('Object.assign(desk, {output: window.output, trouble: null})')
+
+    # Every choice of what to hear, and how the page warns.
+    page.evaluate("""() => {
+        put(1, '26', {position: 41.5, cue: 41.5}); go(1, true)
+        Object.assign(desk.meters, {channels: [.8, .55], room: .4, phones: .3})
+        desk.controls.cue[1] = 1
+    }""")
+    hearing = loc('#hearing')
+    expect(hearing).to_contain_text('can’t be heard')
+    shots('both-playing')
+    page.evaluate('Object.assign(desk.meters, {channels: [1.6, 1.2], roomHeld: .7})')
+    expect(named('Main volume')).to_contain_text('Limiter')
+    shots('limiter')
+    page.evaluate('Object.assign(desk.meters, {channels: [.8, .55], roomHeld: 1})')
+    expect(named('Main volume')).to_contain_text('Main')
+    page.get_by_role('button', name='Headphones mix', exact=True).click()
+    expect(hearing).to_have_text('Everyone on this output hears the headphones mix.')
+    shots('headphones-warning')
+    page.get_by_role('button', name='Split', exact=True).click()
+    expect(hearing).to_have_text('Left ear: cued decks. Right ear: room. Speakers on this output play both.')
+    shots('split')
+    apart = page.get_by_role('button', name='Separate outputs', exact=True)
+    expect(apart).to_be_disabled()
+    expect(apart).to_have_attribute('title', 'Needs an output with 4 channels. This one has 2.')
+    loc('#output').select_option('card')
+    expect(apart).to_be_enabled()
+    expect(hearing).to_contain_text('while you hear the room')
+    apart.click()
+    expect(hearing).to_have_text('Room on 1–2, headphones on 3–4.')
+    shots('separate')
+    page.evaluate("""() => {
+        Object.assign(desk, {output: {...desk.output, id: 'ears', name: 'Headphones', channels: 2}, listen: 'room',
+            note: {number: 1, text: 'Sound moved from Sound card to Headphones. You hear the room again, without Cue.'}})
+    }""")
+    expect(loc('#note')).to_contain_text('You hear the room again')
+    loc('#note button').click()
+    page.wait_for_timeout(100)
+    expect(loc('#note')).to_be_hidden()
+    page.evaluate("""() => {
+        Object.assign(desk, {output: null, trouble: 'No sound output is connected.', note: {number: 2,
+            text: 'The sound output is gone, so both decks are paused. No sound output is connected.'}})
+        go(0, false); go(1, false)
+    }""")
+    expect(hearing).to_contain_text('Connect or choose another one.')
+    for width, height in [(1200, 740), (960, 560)]:
+        page.set_viewport_size({'width': width, 'height': height})
+        page.wait_for_timeout(150)
+        picture(page, f'{theme}-no-output-{width}')
+        layout(2)
+    print(browser.browser_type.name, 'every listening choice, its warning, a lost output and the layout in both sizes')
+
+    # The decks go on in Prepare, with a way back.
+    page.evaluate("Object.assign(desk, {output: {id:'ears', name:'Headphones', channels:2}, trouble: null}); go(0, true)")
+    loc('#prepareView').click()
+    assert asks('mixRest')
+    expect(loc('#playingDecks')).to_be_visible()
+    for width, height in [(1200, 740), (960, 560)]:
+        page.set_viewport_size({'width': width, 'height': height})
+        page.wait_for_timeout(100)
+        check_layout(page)
+        picture(page, f'{theme}-prepare-while-playing-{width}')
+    page.evaluate('window.states = 0')
+    page.wait_for_timeout(1500)
+    assert 1 <= page.evaluate('window.states') <= 4
+    loc('#backToMix').click()
+    expect(loc('.deckInfo strong').first).to_have_text('Étude 0026')
+    expect(loc('#playingDecks')).to_be_hidden()
+    assert page.evaluate('window.decksBeforeQuit()') and asks('mixClose')
+    assert not errors, errors
+    page.close()
+
+    # WebKit starts its page again while a deck plays.
+    page = browser.new_page(viewport={'width': 1200, 'height': 740}, color_scheme=theme)
+    page.set_default_timeout(4000)
+    page.add_init_script('window.restarted = true')
+    page.add_init_script(STUB)
+    page.goto(PAGE)
+    expect(page.locator('#mix')).to_be_visible()
+    expect(page.locator('.deckInfo strong').last).to_have_text('Étude 0031')
+    expect(page.locator('[aria-label="Pause deck B"]')).to_be_visible()
+    page.close()
+    print(browser.browser_type.name, 'seldom asked in Prepare, a way back, a quiet end and a page that starts again')
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         for engine, theme in [(pw.webkit, 'light'), (pw.chromium, 'dark')]:
@@ -242,5 +650,6 @@ if __name__ == '__main__':
                 continue
             browser = engine.launch(executable_path=os.getenv("DECKS_CHROMIUM") if engine == pw.chromium else None)
             exercise(browser, theme)
+            mixing(browser, theme)
             browser.close()
             print(engine.name, '2,000 tracks, layout, click, drag, keyboard, back, review and undo passed')
