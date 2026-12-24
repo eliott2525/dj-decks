@@ -1,6 +1,6 @@
 //! Makes a picture of each state of the lists, from the calculated songs:
 //!
-//!     cargo run -p deck-browse --example look -- MUSIC OUT [NAME]
+//!     cargo run -p deck-browse --example list_pictures -- MUSIC OUT [NAME]
 //!
 //! MUSIC holds `songs.tsv` and `covers/`, made by `bun screen/test/music.js`. NAME makes only the pictures whose name
 //! begins with it.

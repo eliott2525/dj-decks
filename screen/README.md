@@ -50,3 +50,13 @@ cargo run --release -p deck-screen -- bench                                     
 cargo test --release -p deck-screen --test robot -- --ignored --nocapture              # a minute of sound while the drawing stands still
 screen/github-test.sh                                                                  # from the top folder: all of it on GitHub, Linux, Linux ARM and a Mac
 ```
+
+Two more tests need music. All of it is calculated, and `test/music.js` makes it:
+
+```sh
+bun test/music.js MUSIC
+cargo run --release -p deck-shelf --example make_stick -- MUSIC STICK
+test/slow_stick.sh target/release/deck-screen STICK                                    # a stick that answers late, and then not at all
+uv run --with playwright python test/reference.py REFERENCE                            # pictures of the prototype
+python3 test/compare.py target/release/deck-screen STICK REFERENCE OUT                 # the program in the same 26 states
+```

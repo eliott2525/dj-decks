@@ -9,11 +9,12 @@ The owner plays for 30 minutes with the newest Mac version, `try-6a`. That test 
 ## Waiting for the owner
 
 - Play for 30 minutes. "late blocks" and "Mac overloads" in the window must both stay at 0.
-- Choose a screen, a body, and what the agents build next.
+- Try the screen program with your own music. Choose a body, and what the agents build next.
 - On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?
 
 ## Last things done
 
+- Built [the screen of the player](screen/README.md) as a real program, ahead of chapter 4: the approved design with the engine behind it, in a window on a Mac, and on a panel without a desktop. [What it must do](screen/SPEC.md). The chapter test passes with a robot: search during a track, and back to the waveform in one press. With the drawing frozen, and with a stick that stops answering, no sound was late. Not tried on a real panel, a real touch screen or a Raspberry Pi.
 - Updated the [Mac preparation app](mac/README.md) ahead of chapter 3. Try clicking and dragging the same waveform on a Mac trackpad, then check the first beat by ear. It can now also [export tracks into a new folder](mac/README.md#test-export), to try the player before anyone writes to a real stick. And it has [a Mix view](mac/README.md#mix), a trial that decides nothing: two decks of the engine and the mixer above the list. One test on Linux joins all of it, with calculated sound and a pretend sound card: a beat corrected in the window is on the deck, the deck plays on during an export, and the player plays the copy on the exact frame. The app also passed [one run on a Mac of GitHub](mac/README.md#limits), without a person: a corrected beat, an export, and Mix with an output that exists only in software. No track was played on a deck there. Not tried by the owner, nor with real loudspeakers, headphones or a real stick.
 - Prepared [the first start of a Raspberry Pi 5](engine/pi/README.md): one script checks the Pi, builds `deck-play` without `sudo`, finds the sound card, and keeps a record of each try, also when it fails. Tested on GitHub's ARM machines with pretend sound cards, never on a real Pi.
 - Tried out the music library ahead of chapter 3, with throwaway programs beside the engine: the key, the waveform, a night of analysis, and a stick with 50,000 made-up songs. [What we advise, and what nobody has tried yet](research/library/README.md). Nothing is decided. That waits for chapter 3.

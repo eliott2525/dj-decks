@@ -1,6 +1,6 @@
 //! Pictures of the waveform screen in every state, to look at:
 //!
-//!     cargo run -p deck-play-view --example look -- MUSIC OUT [SCALE]
+//!     cargo run -p deck-play-view --example wave_pictures -- MUSIC OUT [SCALE]
 //!
 //! MUSIC is what `bun screen/test/music.js` writes. The states with a picture of the prototype have its name.
 mod common;

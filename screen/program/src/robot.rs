@@ -166,7 +166,7 @@ impl Robot {
                         self.world.pass((SECOND as f32 / rate) as Nanos)?;
                     }
                     let turn = deck_face::Input::Turn { steps: steps.signum(), rate: rate.unwrap_or(0.0) };
-                    self.give(vec![Hand::Input(turn)], self.world.now());
+                    self.give(vec![Hand::Turned(steps.signum()), Hand::Input(turn)], self.world.now());
                 }
             }
             "touch" => {
