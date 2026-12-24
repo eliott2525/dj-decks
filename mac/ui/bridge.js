@@ -9,7 +9,7 @@ window.decks = (() => {
   function call(op, args = {}) {
     return new Promise((resolve, reject) => {
       const number = ++serial
-      const handler = window.webkit?.messageHandlers?.[op === 'choose' ? 'choose' : 'library']
+      const handler = window.webkit?.messageHandlers?.[['choose', 'exportTo'].includes(op) ? op : 'library']
       if (!handler) throw Error('Open Decks on your Mac to connect to the music library.')
       pending.set(number, { resolve, reject })
       try {

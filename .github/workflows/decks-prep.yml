@@ -1,7 +1,8 @@
 name: Decks preparation
 on:
   push:
-    branches: ['t3/mac-music-prep-app', main]
+    # A branch export-check/window/... runs only the first job, and export-check/app/... only the second one.
+    branches: ['t3/mac-music-prep-app', main, 'export-check/**']
     paths: ['mac/**', '.github/workflows/decks-prep.yml']
   pull_request:
     branches: [main]
@@ -18,14 +19,17 @@ defaults:
 jobs:
   test:
     name: Library and window on Linux
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          workspaces: mac
+          workspaces: |
+            mac
+            engine
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -40,8 +44,21 @@ jobs:
           curl -fsSL --retry 3 -o "$DECKS_MODEL" https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
           echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  $DECKS_MODEL" | sha256sum -c
           "$RUNNER_TEMP/window/bin/python" tests/window.py
+      - name: Export from the window to a new folder and play it
+        run: |
+          cargo build --locked -p deck-play --manifest-path ../engine/Cargo.toml
+          export DECK_PLAY="$PWD/../engine/target/debug/deck-play" SHOTS="$RUNNER_TEMP/shots"
+          mkdir "$SHOTS"
+          "$RUNNER_TEMP/window/bin/python" tests/export.py
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Test-export-pictures
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
   package:
     name: Apple Silicon bundle on Linux
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/app/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

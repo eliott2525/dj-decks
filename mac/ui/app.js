@@ -16,7 +16,13 @@
   let work = Promise.resolve(), closing = false, quitFailed = false
   let snapshotPending = false, lastSnapshot = null
 
+  const openExport = exportView({
+    group, notice, begin, end, saved: () => work,
+    lists: () => ({ all: playlists.map(p => p.name), chosen: playlists[filter]?.name }),
+  })
+
   function current() { return tracks.get(focused ?? ids[selected]) }
+  function dialogOpen() { return !!document.querySelector('dialog[open]') }
 
   function clock(time) {
     const ms = Math.round(time * 1000)
@@ -751,18 +757,30 @@
     } else bar.removeAttribute('value')
   })
 
-  async function scan(op) {
-    if (scanning || sheet.open || closing) return
+  // One long job at a time, a preparation or an export, with the bar at the top and its Cancel.
+  function begin(stage) {
+    if (scanning || dialogOpen() || closing) return false
     lastSnapshot = null
     scanning = true
     notice('')
-    $('choose').disabled = $('resume').disabled = true
+    $('choose').disabled = $('resume').disabled = $('copy').disabled = true
     $('cancel').disabled = false
     $('cancel').textContent = 'Cancel'
-    $('stage').textContent = op === 'choose' ? 'Choose a folder' : 'Checking folders…'
+    $('stage').textContent = stage
     $('file').textContent = ''
     document.querySelector('progress').removeAttribute('value')
     $('progress').hidden = false
+    return true
+  }
+
+  function end() {
+    scanning = false
+    $('choose').disabled = $('resume').disabled = $('copy').disabled = false
+    $('progress').hidden = true
+  }
+
+  async function scan(op) {
+    if (!begin(op === 'choose' ? 'Choose a folder' : 'Checking folders…')) return
     if (!ids.length) renderList()
     try {
       const result = await decks.call(op)
@@ -776,9 +794,8 @@
       notice(error.message)
     } finally {
       scanning = false
-      $('choose').disabled = $('resume').disabled = false
       if (!closing) await refresh()
-      $('progress').hidden = true
+      end()
     }
   }
 
@@ -796,7 +813,7 @@
   }
 
   // Read-only reports. Long lists of file names are expanded in batches.
-  function group(title, items) {
+  function group(title, items, into = $('results')) {
     if (!items.length) return
     const heading = document.createElement('h2'), ul = document.createElement('ul')
     const more = document.createElement('button')
@@ -812,7 +829,7 @@
       }
       more.hidden = i === items.length
     }
-    $('results').append(heading, ul, more)
+    into.append(heading, ul, more)
     more.onclick()
   }
 
@@ -866,6 +883,10 @@
     }
   }
   $('usb').onclick = () => report(true)
+  $('copy').onclick = () => {
+    stop()
+    openExport()
+  }
   $('warnings').onclick = () => report(false)
   $('close').onclick = () => sheet.close()
   sheet.onclose = () => { reportNumber++ }
@@ -873,7 +894,7 @@
   $('drives').onchange = preview
 
   function find() {
-    if (sheet.open) return
+    if (dialogOpen()) return
     back()
     search.focus()
     search.select()
@@ -883,11 +904,11 @@
   window.addEventListener('decks-audio-error', e => notice(e.detail))
   window.addEventListener('decks-find', find)
   window.addEventListener('decks-undo', () => {
-    if (!sheet.open && !document.activeElement.matches('input, select')) save('undo')
+    if (!dialogOpen() && !document.activeElement.matches('input, select')) save('undo')
   })
 
   window.addEventListener('keydown', e => {
-    if (sheet.open || e.isComposing || e.defaultPrevented) return
+    if (dialogOpen() || e.isComposing || e.defaultPrevented) return
     const input = e.target.matches?.('input, select')
     const mod = e.metaKey || e.ctrlKey
     if (drag) {

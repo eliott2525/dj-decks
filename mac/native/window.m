@@ -27,14 +27,16 @@ static Decks *app;
     if (!message.frameInfo.isMainFrame || ![message.frameInfo.request.URL isEqual:self.page]
         || ![message.body isKindOfClass:[NSString class]]) return;
     NSString *json = message.body;
-    if ([message.name isEqualToString:@"choose"]) {
+    BOOL export = [message.name isEqualToString:@"exportTo"];
+    if (export || [message.name isEqualToString:@"choose"]) {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
         panel.canChooseDirectories = YES;
         panel.canChooseFiles = NO;
         panel.allowsMultipleSelection = NO;
-        panel.canCreateDirectories = NO;
-        panel.prompt = @"Add Folder";
-        panel.message = @"Choose a folder of music to analyse on this Mac.";
+        panel.canCreateDirectories = export;
+        panel.prompt = export ? @"Choose" : @"Add Folder";
+        panel.message = export ? @"Choose where Decks may create a new folder for the test export."
+                               : @"Choose a folder of music to analyse on this Mac.";
         [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
             decks_request(json.UTF8String, result == NSModalResponseOK ? panel.URL.path.UTF8String : NULL);
         }];
@@ -95,10 +97,12 @@ static Decks *app;
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [self menus];
     NSURL *ui = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"ui" isDirectory:YES];
-    self.page = [ui URLByAppendingPathComponent:@"index.html" isDirectory:NO];
+    // The bundle gives a relative address. WebKit asks with the absolute one, and the two never count as equal.
+    self.page = [ui URLByAppendingPathComponent:@"index.html" isDirectory:NO].absoluteURL;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [config.userContentController addScriptMessageHandler:self name:@"choose"];
+    [config.userContentController addScriptMessageHandler:self name:@"exportTo"];
     [config.userContentController addScriptMessageHandler:self name:@"library"];
     NSRect frame = {{0, 0}, {1200, 740}};
     self.window = [[NSWindow alloc] initWithContentRect:frame

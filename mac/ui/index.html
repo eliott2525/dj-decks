@@ -46,6 +46,7 @@
         <p id="model" hidden>Bar detection unavailable. Click a waveform to set the first beat.</p>
         <button id="warnings" hidden></button>
         <button id="usb"><svg viewBox="0 0 22 22"><path d="M3 14L6 5H16L19 14V18H3ZM3 14H19M15 16H16"/></svg>USB preview…</button>
+        <button id="copy"><svg viewBox="0 0 22 22"><path d="M2 5Q2 3 4 3H8L10 6H18Q20 6 20 8V16Q20 18 18 18H4Q2 18 2 16ZM11 9V15M8 12L11 15L14 12"/></svg>Test export…</button>
       </div>
     </aside>
     <main>
@@ -145,7 +146,7 @@
 
   <dialog id="sheet" aria-labelledby="sheetTitle">
     <header><h1 id="sheetTitle"></h1><button id="refresh">Refresh</button><button id="close" class="primary">Done</button></header>
-    <div id="report">
+    <div id="report" class="body">
       <div id="drivePanel">
         <p>Read-only preview for the entire library. Nothing will be written.</p>
         <select id="drives" aria-label="USB drive"></select>
@@ -153,7 +154,20 @@
       <div id="results" role="status"></div>
     </div>
   </dialog>
+
+  <dialog id="export" aria-labelledby="exportTitle">
+    <header><h1 id="exportTitle">Test export</h1><button id="exportClose">Cancel</button><button id="exportStart" class="primary">Create folder</button></header>
+    <div class="body">
+      <p>Copies tracks with their beats, keys and your corrections into a new folder on this Mac, arranged as on a USB drive. Your original files stay untouched.</p>
+      <div class="choice"><label for="exportTracks">Tracks</label><select id="exportTracks" aria-describedby="exportScope"></select></div>
+      <p id="exportScope" role="status"></p>
+      <div class="choice"><span>Place</span><button id="exportPlace" aria-describedby="exportFolder">Choose where…</button></div>
+      <p id="exportFolder" role="status"></p>
+      <div id="exportMissing"></div>
+    </div>
+  </dialog>
   <script src="bridge.js"></script>
+  <script src="export.js"></script>
   <script src="wave.js"></script>
   <script src="app.js"></script>
 </body>
