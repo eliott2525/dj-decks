@@ -23,6 +23,15 @@ You can add a folder at any moment. The AI model waits until the new songs are r
 
 When a deck starts during the quick pass, each song that is being worked on first ends the step it is in. So for a moment there are still more than two.
 
+Measured on 2026-12-24 with 32 made-up tracks of 5 to 7 minutes, half MP3 and half AAC, twice on each machine. Nothing played. "Before" is the version where every song waited for the AI model.
+
+| | Mac, before | Mac, now | Linux ARM, before | Linux ARM, now |
+|---|---|---|---|---|
+| All songs have BPM, beat lines, key and waveform | 558 and 590 s | 41 and 33 s | 693 and 691 s | 19 and 19 s |
+| The AI model has heard all songs | 558 and 590 s | 635 and 542 s | 693 and 691 s | 679 and 678 s |
+
+The Mac is a virtual one at GitHub, an Apple M1 with 3 cores, so 2 songs at once. The Linux machine has 4 cores, so 3 at once. With 11 at once, on a Linux server, the quick pass took up to 1.2 GB of memory. Nobody has timed the new version on a real Mac yet. To do it, run `cargo run --release --example speed -- MODEL FOLDER` in this folder.
+
 ## Limits
 
 - One steady tempo and one bar alignment per track. A single grid cannot correct a tempo change or an extra beat partway through.
