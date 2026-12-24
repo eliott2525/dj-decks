@@ -11,6 +11,8 @@ use deck_catalogue::{Cover, Square};
 use deck_core::{Frame, Track};
 use deck_decode::Outcome;
 use decks_wave::Wave;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
@@ -271,9 +273,11 @@ fn too_much(track: &Track, file: &Path) -> Option<String> {
         return Some(format!("It says that it has {rate} samples a second."));
     }
     let frames = track.expected_len().unwrap_or_else(|| {
-        // Nothing says how long it is. Packed sound has at least about 16 kB a second.
-        let seconds = file.metadata().map_or(0, |about| about.len()) / 16_000;
-        seconds * u64::from(rate)
+        // Nothing says how long it is. An MP3 or AAC has at least about 16 kB a second, and FLAC half of what it packs.
+        let mut begins = [0; 4];
+        let flac = File::open(file).and_then(|mut file| file.read_exact(&mut begins)).is_ok() && begins == *b"fLaC";
+        let a_second = if flac { u64::from(rate) * 2 } else { 16_000 };
+        file.metadata().map_or(0, |about| about.len()) / a_second * u64::from(rate)
     });
     let bytes = frames.saturating_mul(size_of::<Frame>() as u64);
     // The track before it is there too for a moment, and the rest of the program and the computer need the third part.

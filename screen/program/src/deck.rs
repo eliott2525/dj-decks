@@ -47,9 +47,11 @@ struct Inside {
     hand: VecDeque<(Nanos, f64)>,
     /// The whole way of the edge of the wheel, in seconds of music.
     edge: f64,
-    /// When another track was chosen that isn't there yet, and whether it plays when it lands (D4).
+    /// When another track was chosen that isn't there yet, and whether Play was pressed for it (D4).
     coming: Option<Nanos>,
     play: bool,
+    /// When Play was pressed the last time to start the track that is on the deck.
+    began: Option<Nanos>,
     /// The number of the track that landed and must play as soon as it is heard.
     starts: Option<u64>,
     /// The last jumps that the deck may not have done yet: when, and how many beats.
@@ -83,6 +85,17 @@ struct One {
 }
 
 impl One {
+    /// The last place that a jump or a finger can go to: a little before the end of what was read. When the rest never
+    /// comes, the loop of D10 must fit behind it.
+    fn last(&self) -> f64 {
+        let read = self.track.decoded() as f64;
+        let room = self.lost.then(|| {
+            let beats = self.beats()?;
+            beats.place(beats.number(read, None)? - LOST_LOOP - 1.0, None)
+        });
+        room.flatten().unwrap_or(read - f64::from(self.track.rate()) * AHEAD)
+    }
+
     fn beats(&self) -> Option<&Beats> {
         (self.beats.places().len() >= 2).then_some(&*self.beats)
     }
@@ -104,6 +117,7 @@ impl DeckHandle {
             edge: 0.0,
             coming: None,
             play: false,
+            began: None,
             starts: None,
             jumps: VecDeque::new(),
             went: None,
@@ -169,16 +183,19 @@ impl DeckHandle {
     /// presses that were meant for it (rules 21 and 22 of `engine/SPEC.md`). Gives back the number of this load.
     pub fn load(&self, track: Arc<Track>, beats: Option<Arc<Beats>>, on: OnDeck, when: Nanos) -> u64 {
         let mut inside = self.inside();
+        let playing = inside.remote.report(when).heard.state == State::Playing;
+        let since = inside.coming.take();
         inside.loads += 1;
         inside.controls.new_track();
         let (beats, load) = (beats.unwrap_or_default(), inside.loads);
         let on = Arc::new(OnDeck { load, ..on });
         inside.put(One { number: 0, load, track, beats, on, lost: false, saved: false, stopped: false }, when);
-        inside.coming = None;
         inside.jumps.clear();
         inside.went = None;
+        // The old one was started since the choice, and still plays: the music goes on with the new one.
+        let goes_on = playing && since.zip(inside.began).is_some_and(|(since, began)| began >= since);
         // The engine leaves out a press from before the new track is heard.
-        inside.starts = std::mem::take(&mut inside.play).then_some(inside.sent);
+        inside.starts = (std::mem::take(&mut inside.play) || goes_on).then_some(inside.sent);
         load
     }
 
@@ -248,6 +265,7 @@ impl DeckHandle {
     pub fn replace(&self, remote: Remote, now: Nanos) {
         let mut inside = self.inside();
         let Kept { quantize, key_lock, tempo } = inside.kept;
+        let starts = inside.starts.take().is_some();
         inside.remote = remote;
         (inside.sent, inside.edge) = (0, 0.0);
         inside.hand.clear();
@@ -257,6 +275,7 @@ impl DeckHandle {
         if let Some(newest) = inside.tracks.pop() {
             inside.tracks.clear();
             inside.put(newest, now);
+            inside.starts = starts.then_some(inside.sent);
         }
     }
 }
@@ -294,10 +313,13 @@ impl Inside {
                 self.play ^= play;
                 return;
             }
-            // The stick is slow or hangs, and the DJ needs music now. Play still counts for what lands.
+            // The stick is slow or hangs, and the DJ needs music now.
             if play {
-                self.play = !playing;
+                self.play = false;
             }
+        }
+        if act == Act::Down(Button::Play) && report.heard.state == State::Paused {
+            self.began = Some(when);
         }
         if let Act::Place(part) = act {
             if report.heard.state == State::Paused && report.heard.track == self.sent {
@@ -330,8 +352,9 @@ impl Inside {
         let Some(one) = self.tracks.last() else { return };
         let read = one.track.decoded() as f64;
         let all = (one.on.frames as f64).max(read);
-        let to = (part.clamp(0.0, 1.0) * all).min(read - f64::from(one.track.rate()) * AHEAD).max(0.0).round();
-        let gap = all / BEATS_MAX;
+        let to = (part.clamp(0.0, 1.0) * all).min(one.last()).max(0.0).round();
+        // As far as it was read: beats after the end of a file that was cut don't exist.
+        let gap = read / BEATS_MAX;
         // Where the finger was a moment ago, the deck may not have told yet.
         let from = self.went.filter(|(at, _)| when.saturating_sub(*at) < DOES).map_or(status.position, |(_, to)| to);
         let by = (to - from) / gap;
@@ -358,7 +381,7 @@ impl Inside {
         let from = status.looping.map_or(status.position, |on| on.end().max(status.position));
         let by = by + self.jumps.iter().map(|(_, by)| by.max(0.0)).sum::<f64>();
         let to = one.beats().and_then(|beats| beats.place(beats.number(from, None)? + by, None));
-        to.is_none_or(|to| to + f64::from(one.track.rate()) * AHEAD < one.track.decoded() as f64)
+        to.is_none_or(|to| to < one.last())
     }
 
     fn put(&mut self, mut one: One, when: Nanos) {

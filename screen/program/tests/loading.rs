@@ -3,7 +3,7 @@
 use deck_catalogue::{Catalogue, News, Song, SongId, Source, SourceKind};
 use deck_controls::{Act, Button};
 use deck_core::{Beats, Engine, State, Track, TrackWriter};
-use deck_face::{Input, Screen};
+use deck_face::{Input, OnDeck, Screen};
 use deck_live::Player;
 use deck_screen::{
     clock::{MS, Nanos, SECOND},
@@ -265,6 +265,57 @@ fn when_the_stick_hangs_the_old_track_can_be_played_again() {
 }
 
 #[test]
+fn an_old_track_that_was_started_and_stopped_again_leaves_the_new_one_paused() {
+    let mut test = playing();
+    let ticket = test.choose();
+    test.wait(100);
+    test.tap(Button::Play);
+    test.wait(2300);
+    test.tap(Button::Play);
+    test.wait(300);
+    assert_eq!(test.state(), State::Playing);
+    test.tap(Button::Cue);
+    test.wait(300);
+    assert_eq!(test.state(), State::Paused);
+    test.feed.step(ticket, open("New", whole(60), None));
+    test.wait(500);
+    assert_eq!((test.heard().unwrap().0.as_str(), test.state()), ("New", State::Paused));
+}
+
+#[test]
+fn play_right_after_the_choice_counts_for_the_new_track_also_when_the_deck_hears_it_first() {
+    // The deck gets a press at once, and the choice only with the next picture.
+    for (play, does) in [(5, State::Playing), (0, State::Paused)] {
+        let mut test = playing();
+        test.tap(Button::Play);
+        test.wait(200);
+        let chosen = test.now + 2 * MS;
+        test.deck.act(Act::Down(Button::Play), test.now + play * MS);
+        test.deck.coming(Some(chosen));
+        test.wait(100);
+        let on = OnDeck { song: song("New"), rate: RATE, ..OnDeck::default() };
+        test.deck.load(whole(60), None, on, test.now);
+        test.wait(500);
+        assert_eq!((test.heard().unwrap().1, test.state()), (2, does));
+    }
+}
+
+#[test]
+fn a_new_sound_card_gets_the_track_and_still_starts_it() {
+    let mut test = Test::new();
+    test.wait(100);
+    let on = OnDeck { song: song("One"), rate: RATE, ..OnDeck::default() };
+    test.deck.coming(Some(test.now));
+    test.deck.act(Act::Down(Button::Play), test.now);
+    test.deck.load(whole(60), None, on, test.now);
+    let (remote, player): (_, Player<Engine>) = deck::engine(RATE);
+    test.deck.replace(remote, test.now);
+    test.card = Steps::new(player, test.now);
+    test.wait(500);
+    assert_eq!(test.state(), State::Playing);
+}
+
+#[test]
 fn play_on_an_empty_deck_is_for_the_track_that_comes_and_a_refused_one_forgets_it() {
     let mut test = Test::new();
     test.wait(100);
@@ -414,6 +465,94 @@ fn a_stick_that_comes_back_or_another_one_doesnt_bring_the_rest() {
     test.feed.source(ready("B"));
     test.wait(15_000);
     assert_eq!(test.deck.deck(test.now).0.status.loop_beats, Some(4.0));
+}
+
+#[test]
+fn a_stick_that_hangs_gives_a_loop_too_and_a_damaged_file_plays_to_its_end() {
+    // Nobody says that anything is wrong, or another source was put in.
+    for other in [false, true] {
+        let mut test = Test::new();
+        test.wait(100);
+        let ticket = test.choose();
+        let (_writer, track) = partly(10);
+        test.feed.step(ticket, open("One", track, Some(beats(60))));
+        test.wait(100);
+        test.tap(Button::Play);
+        if other {
+            test.feed.source(ready("B"));
+        }
+        test.wait(15_000);
+        let status = test.deck.deck(test.now).0.status;
+        assert_eq!((test.state(), status.loop_beats, status.missing), (State::Playing, Some(4.0), 0), "{other}");
+    }
+    // All of it was read long ago, and something in it is broken. Then its stick goes.
+    for then in [gone("A"), ready("B")] {
+        let mut test = Test::new();
+        test.wait(100);
+        let ticket = test.choose();
+        let (writer, track) = partly(10);
+        writer.finish();
+        test.feed.step(ticket, open("One", track, Some(beats(60))));
+        test.feed.step(ticket, Step::End { whole: false });
+        test.wait(4000);
+        test.tap(Button::Play);
+        test.feed.source(then);
+        test.wait(12_000);
+        let (deck, _) = test.deck.deck(test.now);
+        assert_eq!((deck.state, deck.status.looping, deck.place), (State::Paused, None, 10.0 * f64::from(RATE)));
+    }
+}
+
+#[test]
+fn a_stick_that_goes_and_comes_back_between_two_pictures_is_noticed() {
+    let mut test = Test::new();
+    test.wait(100);
+    let ticket = test.choose();
+    let (_writer, track) = partly(10);
+    test.feed.step(ticket, open("One", track, Some(beats(60))));
+    test.wait(100);
+    test.tap(Button::Play);
+    test.feed.step(ticket, Step::End { whole: false });
+    test.feed.source(gone("A"));
+    test.feed.source(ready("A"));
+    test.wait(15_000);
+    assert_eq!(test.deck.deck(test.now).0.status.loop_beats, Some(4.0));
+}
+
+#[test]
+fn without_the_rest_a_finger_leaves_room_for_the_loop() {
+    let (mut test, _writer) = Test::pulled(Some(beats(60)));
+    test.tap(Button::Play);
+    test.wait(100);
+    test.deck.act(Act::Place(0.9), test.now);
+    test.wait(100);
+    // Nearly 20 beats were read, and 5 of them are left.
+    assert!((14.7..=15.0).contains(&(test.heard().unwrap().2 * 2.0)), "{:?}", test.heard());
+    test.tap(Button::Play);
+    test.wait(5000);
+    let status = test.deck.deck(test.now).0.status;
+    assert_eq!((test.state(), status.loop_beats, status.missing), (State::Playing, Some(4.0), 0));
+    let long = status.looping.unwrap().length / BEAT as f64;
+    assert!((long - 4.0).abs() < 0.01, "{long}");
+}
+
+#[test]
+fn a_finger_works_on_a_file_of_which_only_a_small_part_is_there() {
+    let mut test = Test::new();
+    test.wait(100);
+    let ticket = test.choose();
+    let (mut writer, track) = Track::new(RATE, Some(600 * u64::from(RATE)));
+    writer.push(&vec![[0.1, 0.1]; 4 * RATE as usize]).unwrap();
+    test.feed.step(ticket, open("One", track, None));
+    test.wait(100);
+    writer.finish();
+    test.feed.step(ticket, Step::End { whole: false });
+    test.wait(100);
+    for (part, seconds) in [(0.005, 3.0), (0.5, 3.8), (0.0025, 1.5)] {
+        test.deck.act(Act::Place(part), test.now);
+        test.wait(100);
+        assert!((test.heard().unwrap().2 - seconds).abs() < 0.001, "{part}: {:?}", test.heard());
+    }
 }
 
 #[test]

@@ -41,7 +41,7 @@ impl Play {
         self.keys.add(area(0.0, 651.0, 120.0, 69.0), Key::Opens(Open::Jumps));
 
         self.whole.draw(paint, WHOLE, Size::Big, scene);
-        self.keys.add(area(122.0, 588.0, 1034.0, 132.0), Key::Whole);
+        self.keys.add(area(122.0, 597.0, 1034.0, 123.0), Key::Whole);
         let lock = area(1172.0, 601.0, 88.0, 34.0);
         flag(paint, lock, "MT", status.key_lock);
         self.keys.add(area(1158.0, 588.0, 122.0, 74.0), Key::Sound(Button::KeyLock));

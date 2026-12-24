@@ -42,7 +42,7 @@ assert first["deck"]["state"] == "playing"
 assert [one["deck"]["state"] for one in middle] == ["playing", "paused", "playing", "playing", "playing"]
 assert middle[3]["deck"]["loop"]["beats"] == 4.0
 assert middle[-1]["deck"]["load"] == first["deck"]["load"] < last["deck"]["load"], "the new track comes when it was read, and not before"
-assert last["deck"]["state"] == "paused"
+assert last["deck"]["state"] == "playing", "the old one was started again meanwhile, so the music goes on (D4)"
 for what in ("late_blocks", "late_presses"):
     assert last["sound"][what] == first["sound"][what], what
 P

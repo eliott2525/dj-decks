@@ -17,6 +17,10 @@ use std::{
 
 /// How long the screen says that a file can't be played (D3).
 const REFUSED: Nanos = 4 * SECOND;
+/// A stick that gives nothing for this long hangs.
+const HANGS: Nanos = SECOND;
+/// A stick that was pulled out breaks a reading off, and its news comes within this time.
+const BROKE_OFF: Nanos = 3 * SECOND;
 
 /// How this show is set up.
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +77,20 @@ struct Landed {
     done: bool,
     /// Its stick went away before all of it was read. When that comes back, this reading doesn't go on (D10).
     lost: bool,
+    /// When more of it was read the last time, and when the shelf said that this is all.
+    grew: Nanos,
+    ended: Option<Nanos>,
+}
+
+impl Landed {
+    /// Its source isn't there any more. A reading that broke off just before was broken off by that: the news of the two
+    /// come in any order. One that ended long before is a damaged file, and nothing more would have come.
+    fn source_went(&mut self, now: Nanos) {
+        self.lost |= match self.whole {
+            None => true,
+            Some(whole) => !whole && self.ended.is_some_and(|ended| now.saturating_sub(ended) < BROKE_OFF),
+        };
+    }
 }
 
 pub struct Show {
@@ -170,9 +188,9 @@ impl Show {
     }
 
     /// For a test: from here on the source counts as pulled out, as when the shelf says so.
-    pub fn pull(&mut self) {
+    pub fn pull(&mut self, now: Nanos) {
         if let Some((name, kind)) = name_of(&self.source) {
-            self.news(News::Source(Source::Gone { name, kind }));
+            self.news(News::Source(Source::Gone { name, kind }), now);
         }
     }
 
@@ -236,21 +254,24 @@ impl Show {
     pub fn hear(&mut self, now: Nanos) {
         for told in self.music.told() {
             match told {
-                Told::News(news) => self.news(news),
+                Told::News(news) => self.news(news, now),
                 Told::Load { ticket, step } => self.step(ticket, step, now),
             }
         }
         if self.refused.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.refused = None;
         }
-        self.keep_up();
+        self.keep_up(now);
     }
 
-    fn news(&mut self, news: News) {
+    fn news(&mut self, news: News, now: Nanos) {
         match &news {
             News::Songs(songs) => self.songs = songs.clone(),
             News::Source(source) => {
                 self.source = source.clone();
+                if matches!(source, Source::Gone { .. }) {
+                    self.landed.iter_mut().for_each(|landed| landed.source_went(now));
+                }
                 // Another stick in place of the one that was there. The same one can go and come back (N4).
                 if let Some(new) = name_of(source)
                     && self.name.as_ref() != Some(&new)
@@ -306,6 +327,7 @@ impl Show {
             Step::End { whole } => {
                 if let Some(landed) = self.landed.iter_mut().find(|landed| landed.ticket == ticket) {
                     landed.whole = Some(whole);
+                    landed.ended = Some(now);
                     landed.done = false;
                 }
             }
@@ -313,13 +335,21 @@ impl Show {
     }
 
     /// Tells the deck how much of the newest track was read, as long as that grows.
-    fn keep_up(&mut self) {
+    fn keep_up(&mut self, now: Nanos) {
         let gone = matches!(self.source, Source::Gone { .. });
         for landed in &mut self.landed {
-            // Without its number, it belongs to a source that isn't there any more.
-            landed.lost |= gone || landed.whole == Some(false) && landed.on.id.is_none();
-            self.deck.lost(landed.load, landed.lost && landed.whole != Some(true));
             let read = landed.track.decoded();
+            if read != landed.on.read {
+                landed.grew = now;
+            }
+            // Without its number, it belongs to a source that isn't there any more. While it is still being read, it is
+            // only another folder that was opened.
+            if gone || landed.on.id.is_none() && landed.whole.is_some() {
+                landed.source_went(now);
+            }
+            // A stick that hangs says nothing at all.
+            let hangs = landed.whole.is_none() && now.saturating_sub(landed.grew) > HANGS;
+            self.deck.lost(landed.load, (landed.lost || hangs) && landed.whole != Some(true));
             if landed.done && read == landed.on.read {
                 continue;
             }
@@ -398,7 +428,17 @@ fn land(deck: &DeckHandle, ticket: Ticket, id: SongId, opened: Opened, now: Nano
         song,
     };
     let load = deck.load(track.clone(), beats, on.clone(), now);
-    Landed { ticket, load, track, on: OnDeck { load, ..on }, whole: None, done: false, lost: false }
+    Landed {
+        ticket,
+        load,
+        track,
+        on: OnDeck { load, ..on },
+        whole: None,
+        done: false,
+        lost: false,
+        grew: now,
+        ended: None,
+    }
 }
 
 /// How long the track is, or how long it says it is as long as it is being read.

@@ -90,7 +90,7 @@ impl Reading {
                 self.visit().is_none_or(|old| old.top != *top || old.can_be_read(TRIES))
             });
             let Some(top) = there else {
-                if std::mem::take(&mut first) {
+                if std::mem::take(&mut first) | refused.take().is_some() {
                     let none = match place {
                         Place::Folder(path) => self.unreadable(path, kind, "It isn't there."),
                         _ => Source::None,

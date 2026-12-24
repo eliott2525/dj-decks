@@ -53,7 +53,7 @@ pub fn obey(show: &mut Show, order: Order, now: Nanos) -> After {
     match order {
         Order::Hand(hand, when) => show.hand(hand, when),
         Order::Open(place) => show.open(Some(place)),
-        Order::Pull => show.pull(),
+        Order::Pull => show.pull(now),
         Order::Fonts(fonts) => show.add_fonts(fonts),
         Order::Other(other) => show.set_other(other),
         Order::Freeze(time) => return After::Freeze(time),

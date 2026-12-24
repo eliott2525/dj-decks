@@ -200,6 +200,8 @@ impl Play {
         let load = on.map(|on| on.load);
         if self.load != load {
             (self.load, self.first, self.open) = (load, None, Open::Nothing);
+            // A finger that slides along the last track means nothing on this one.
+            self.held.take_if(|key| *key == Key::Whole);
         }
         self.known = on.and_then(|on| on.bars.as_ref()?.first);
         if self.knob.is_some_and(|since| scene.now.saturating_sub(since) >= HOLD) {

@@ -313,6 +313,14 @@ fn a_finger_on_the_whole_track_goes_there_only_on_a_deck_that_stands_still() {
     h.input(&scene, Input::Touch(Finger::Up, 1279.0, 650.0));
     h.input(&scene, Input::Touch(Finger::Move, 383.5, 650.0));
     assert_eq!(sounds(&mut h), [Act::Place(0.25), Act::Place(1.0)]);
+    // The time above it has its own key.
+    h.finger(&scene, 540.0, 592.0);
+    assert!(sounds(&mut h).is_empty());
+    // Another track lands under the finger that slides.
+    h.input(&scene, Input::Touch(Finger::Down, 639.0, 650.0));
+    scene = with(&scene, |on| on.load += 1);
+    h.input(&scene, Input::Touch(Finger::Move, 300.0, 650.0));
+    assert_eq!(sounds(&mut h), [Act::Place(0.5)]);
     scene.deck.state = State::Playing;
     h.finger(&scene, 639.0, 650.0);
     h.finger(&at_nothing(), 639.0, 650.0);
