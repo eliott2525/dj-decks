@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The sound of the mixer</title>
+<link rel="stylesheet" href="page.css">
+<main>
+  <header>
+    <h1>The sound of the mixer</h1>
+    <p class="lede">Two tracks go in. One sound comes out for the room, and another one for your headphones. This is the first program that does it. Turn everything and listen.</p>
+    <p>This page is only for your ears. It says nothing about how the real mixer will look.</p>
+  </header>
+
+  <section id="bench" aria-label="The mixer">
+    <div class="start"><button id="start" class="big">Start the sound</button><p id="fault" role="alert" hidden></p></div>
+    <div class="desk">
+      <div class="strip" data-c="A"></div>
+      <div class="mid">
+        <fieldset class="hear"><legend>What do you hear now?</legend>
+          <label><input type="radio" name="hear" value="room" checked><span>The room</span></label>
+          <label class="ears"><input type="radio" name="hear" value="phones"><span>The headphones</span></label>
+        </fieldset>
+        <div class="group room"><h2>Room</h2><div class="row" id="room"></div></div>
+        <div class="group ears"><h2>Headphones</h2><div class="row" id="phones"></div></div>
+        <div class="group"><h2>Echo</h2><div class="row" id="echo"></div></div>
+        <div class="group"><h2>Reverb</h2><div class="row" id="reverb"></div></div>
+      </div>
+      <div class="strip" data-c="B"></div>
+    </div>
+    <p class="hint">Drag a knob up or down. Press it twice and it goes back to its start. Your tracks stay on this computer: the page sends them nowhere.</p>
+  </section>
+
+  <section class="two">
+    <div>
+      <h2>Does the next track leak into the room?</h2>
+      <p>Close the slider of B and press its <b>Cue</b>. Then switch between the room and the headphones. You hear B only in the headphones.</p>
+      <p>Your ear can miss a very quiet sound. So this page also checks it with numbers. While a slider is closed, it runs the mixer a second time, and the closed track is replaced by silence there. Both rooms must be the same in every single number.</p>
+    </div>
+    <div class="proof" id="proof" aria-live="off"><p class="count" id="count">Close a slider to start.</p><p id="verdict"></p></div>
+  </section>
+
+  <section class="two flip">
+    <div>
+      <h2>What the knobs do to the sound</h2>
+      <p>Low notes are on the left, high notes on the right. The line shows how much of each note is left.</p>
+      <p>With every knob in the middle, the line is flat, and the sound is exactly what came in. The bass knob works below 200 Hz, the treble knob above 2,500 Hz.</p>
+      <p class="small">The line is no drawing of what should happen. The page sends one tiny click through the same mixer and measures the answer.</p>
+    </div>
+    <figure><svg id="curve" viewBox="0 0 640 380" role="img" aria-label="The curve of EQ and filter for both channels"></svg>
+      <figcaption><span class="key a"></span>A <span class="key b"></span>B</figcaption></figure>
+  </section>
+
+  <section>
+    <h2>Three things that your ear decides</h2>
+    <div class="ask" id="ask"></div>
+  </section>
+
+  <section>
+    <h2>Five things to try with your own tracks</h2>
+    <ol class="tries">
+      <li><b>Change the bass.</b> Two tracks play, both sliders are up. Turn the bass of B fully down before you open it. Then turn A's bass down and B's bass up at the same moment.</li>
+      <li><b>Leave with the filter.</b> Turn the filter of A slowly to the right until only hiss is left, then close the slider.</li>
+      <li><b>Leave with an echo.</b> Set the tempo of your track. Press Echo on A, turn the amount to the middle, and close A's slider quickly. The echo goes on alone and gets quieter.</li>
+      <li><b>Drown it.</b> Press Reverb on A and turn the amount from the middle to the right. The track goes away, and the reverb stays.</li>
+      <li><b>Too loud.</b> Turn the gain of both tracks to the right. The light of the limiter says how much it holds back. Do you hear it work?</li>
+    </ol>
+  </section>
+  <footer><p id="late"></p></footer>
+</main>
+<script type="module" src="page.js"></script>
+</html>
