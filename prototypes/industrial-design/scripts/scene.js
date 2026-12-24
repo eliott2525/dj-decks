@@ -8,6 +8,7 @@ import { FONTS } from '../src/kit/fonts.js'
 import { around, FIT, towards } from '../src/kit/frame.js'
 import { palette, STUDIO } from '../src/kit/finishes.js'
 import { drawRound, drawStandIn, starting } from '../src/kit/standin.js'
+import * as strip from '../src/kit/strip.js'
 import { load } from './bundle.js'
 
 const [id, finish, folder, views = 'setup', size = '2000x1125'] = process.argv.slice(2), out = resolve(folder), [width, height] = size.split('x').map(Number)
@@ -28,6 +29,13 @@ const bounds = new Map()
 for (const b of boxes) {
   const group = b.group ?? made.get(b.copyOf); made.set(b.id, group)
   group.position.x = b.x; group.updateMatrixWorld(true); bounds.set(b.id, new Box3().setFromObject(group))
+  // A design with a working screen shows the same start as the viewer: the tempo of its slider, and the lamps that belong to it.
+  const player = design.screen.strip && group.getObjectByName('screen') ? strip.starting(b.id) : null
+  if (player) {
+    const c = group.getObjectByName('tempo')?.userData.control, on = strip.lamps(player)
+    if (c) strip.slide(player, c.value, c.along)
+    group.traverse((o) => { const k = o.userData.control; if (k && k.id in on) k.on = on[k.id] })
+  }
   const lit = [] // Which key owns which lamp.
   group.traverse((o) => { const c = o.userData.control; if (c?.lamp) lit.push({ role: c.lamp, on: c.on, own: o.children.some((x) => x.userData.role === c.lamp) }) })
   group.traverse((o) => {
@@ -38,7 +46,8 @@ for (const b of boxes) {
     if (spec.glow) part.on = c ? c.on !== false : (lit.find((l) => l.role === role && !l.own)?.on ?? true)
     if (spec.picture) {
       const k = 1920 / Math.max(c.aw, c.ah), canvas = createCanvas(Math.round(c.aw * k), Math.round(c.ah * k)), ctx = canvas.getContext('2d'), file = `screen-${pictures.length}.png`
-      c.round ? drawRound(ctx, canvas.width, design.screen, starting(b.id)) : drawStandIn(ctx, canvas.width, canvas.height, design.screen, starting(b.id))
+      if (player) strip.draw(ctx, canvas.width, canvas.height, design.screen, player)
+      else c.round ? drawRound(ctx, canvas.width, design.screen, starting(b.id)) : drawStandIn(ctx, canvas.width, canvas.height, design.screen, starting(b.id))
       writeFileSync(join(out, file), canvas.toBuffer('image/png')); pictures.push(file)
       Object.assign(part, { picture: file, across: [c.aw, c.ah] })
     }

@@ -42,6 +42,11 @@ export const BASE = {
   ledOff: { color: '#1a1b1d', metal: 0, rough: 0.35 },
   rcaWhite: { color: '#ecebe6', metal: 0, rough: 0.45 },
   rcaRed: { color: '#c0271f', metal: 0, rough: 0.45 },
+
+  // Only for the things that lie beside the boxes to show their size.
+  card: { color: '#66727d', metal: 0, rough: 0.46, grain: 'soft' },
+  chip: { color: '#d2ba82', metal: 1, rough: 0.34 },
+  hand: { color: '#d6cec2', metal: 0, rough: 0.82, grain: 'soft' },
 }
 
 /** The full table for one finish of one design. `like: 'body'` copies another role first. */

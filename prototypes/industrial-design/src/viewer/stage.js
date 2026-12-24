@@ -1,13 +1,15 @@
 // Shows one direction: builds the boxes, gives them materials, light and shade, and lets you touch the controls.
 import {
   NeutralToneMapping, Float32BufferAttribute, Box3, BoxGeometry, CanvasTexture, Color, CylinderGeometry, DirectionalLight, Group, HemisphereLight, LinearFilter, LinearMipmapLinearFilter,
-  Mesh, MeshBasicMaterial, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Raycaster, Scene, ShadowMaterial, SRGBColorSpace,
+  Mesh, MeshBasicMaterial, NoColorSpace, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Raycaster, Scene, ShadowMaterial, SRGBColorSpace,
   Vector2, Vector3, WebGLRenderer, DoubleSide, BackSide, AdditiveBlending, SphereGeometry,
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { palette, STUDIO } from '../kit/finishes.js'
 import { around, towards } from '../kit/frame.js'
 import { drawRound, drawStandIn, starting } from '../kit/standin.js'
+import * as strip from '../kit/strip.js'
+import { card, hand, HAND, handOutline } from '../kit/beside.js'
 import { TURN } from '../kit/face.js'
 import { text } from '../kit/text.js'
 import { ring4 } from '../kit/solid.js'
@@ -15,6 +17,10 @@ import { SIZES } from '../sizes.js'
 import { makeMaterial } from './materials.js'
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
+/** One click of a knob without an end, as a part of its value: 24 clicks make a full turn. */
+const CLICK = (2 * Math.PI) / 24 / TURN
+/** A finger that moves less than this many pixels is a tap. */
+const TAP = 6
 const ease = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2)
 
 export class Stage {
@@ -94,6 +100,59 @@ export class Stage {
     this.update()
   }
 
+  // ---- things that show the scale
+  /** Lays a bank card and a hand on the table, left of player A. */
+  beside(on) { this.besideOn = !!on; this.layScale(); this.update() }
+  /** Lays the hand on the wheel of player A. While it is there, it is not on the table. */
+  handOnWheel(on) { this.handOn = !!on; this.layScale(); this.update() }
+  layScale() {
+    if (this.scale) { this.scene.remove(this.scale); this.scale.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); if (!o.userData.role) { o.material.map.dispose(); o.material.dispose() } } }); this.scale = this.scaleBox = null }
+    const a = this.bounds?.get('A'), wheel = this.controls?.get('A/wheel')
+    if (!this.root || !a || !(this.besideOn || this.handOn)) return
+    const g = (this.scale = new Group()), table = new Group(); g.add(table)
+    if (this.besideOn) {
+      const x = a.min.x - 92, outlines = [] // The hand is 52 wide on its right side: 40 mm stay free.
+      if (!this.handOn) { const h = hand(); h.position.set(x, 0.3, a.max.z - HAND.length / 2); table.add(h); outlines.push([handOutline(), h.position, HAND.board]) }
+      const c = card(); c.position.set(x - 14, 0.3, a.max.z - (this.handOn ? 27 : HAND.length + 54)); table.add(c)
+      outlines.push([[[-42.8, -27], [42.8, -27], [42.8, 27], [-42.8, 27]], c.position, 1])
+      this.scaleBox = new Box3().setFromObject(table)
+      table.add(this.softShade(outlines, this.scaleBox))
+    }
+    if (this.handOn && wheel) { // Square to the sheet, one hair above the highest part of the wheel, with the fingers over its middle.
+      const h = hand(), spot = new Group(), c = wheel.userData.control; let top = 0
+      for (const m of wheel.children) if (m.isMesh && !m.userData.proxy) { m.geometry.computeBoundingBox(); top = Math.max(top, m.geometry.boundingBox.max.y + m.position.y) }
+      h.position.set(c.x, c.y + top + 0.3, c.z + HAND.length * 0.27); spot.add(h)
+      const shade = this.softShade([[handOutline(), h.position, 5]], new Box3().setFromObject(h), { x: c.x, z: c.z, r: c.r - 2 }); shade.position.y = h.position.y - 0.15; spot.add(shade)
+      wheel.parent.updateWorldMatrix(true, false); wheel.parent.matrixWorld.decompose(spot.position, spot.quaternion, spot.scale); g.add(spot)
+    }
+    this.scene.add(g); this.paintScale()
+  }
+  /** The soft shade under the things on the table: only the shadow of each outline, drawn from far outside the canvas. `round`: a circle that it must not leave. */
+  softShade(outlines, box, round) {
+    const s = box.getSize(new Vector3()), m = box.getCenter(new Vector3()), w = s.x + 120, d = s.z + 120, k = 2, far = 4000, canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')
+    canvas.width = Math.round(w * k); canvas.height = Math.round(d * k); ctx.fillStyle = '#000'; ctx.shadowOffsetX = far
+    if (round) { ctx.beginPath(); ctx.arc((round.x - m.x + w / 2) * k, (round.z - m.z + d / 2) * k, round.r * k, 0, 7); ctx.clip() } // Only on the wheel.
+    for (const [outline, at, high] of outlines) for (const [blur, dark, dx, dz] of [[1.5 + high, 0.5, 0.3 * high, 0.4 * high], [4 + 4 * high, 0.26, 1.2 * high, 1.5 * high]]) {
+      ctx.shadowBlur = blur * k; ctx.shadowColor = `rgba(0,0,0,${dark})`; ctx.beginPath()
+      for (const [x, z] of outline) ctx.lineTo((x + at.x + dx - m.x + w / 2) * k - far, (z + at.z + dz - m.z + d / 2) * k)
+      ctx.fill()
+    }
+    const shade = new Mesh(new PlaneGeometry(w, d).rotateX(-Math.PI / 2), new MeshBasicMaterial({ map: new CanvasTexture(canvas), transparent: true, depthWrite: false }))
+    shade.position.set(m.x, 0.25, m.z); shade.renderOrder = 2
+    return shade
+  }
+  /** Gives the card and the hand their colours. They belong to no control, so nothing can be pressed on them. */
+  paintScale() {
+    if (!this.scale || !this.design) return
+    const table = palette(this.design, this.finishId)
+    this.scale.traverse((o) => {
+      if (!o.isMesh || !o.userData.role) return
+      if (o.material.userData.scale) o.material.dispose()
+      o.material = makeMaterial(table[o.userData.role]); o.material.userData.scale = true
+      o.castShadow = o.receiveShadow = this.handOn && o.userData.role === 'hand'
+    })
+  }
+
   // ---- building
   show(design, finishId) {
     if (this.root) { this.scene.remove(this.root); this.root.traverse((o) => { if (o.isMesh && !o.userData.shared) o.geometry.dispose() }); for (const m of this.materials.values()) m.dispose() }
@@ -108,11 +167,28 @@ export class Stage {
       this.root.add(group); group.updateMatrixWorld(true); this.bounds.set(b.id, new Box3().setFromObject(group)); this.wire(group, b.id)
     }
     this.scene.add(this.root)
+    if (this.live) this.wake()
     this.finish(finishId ?? design.finishes[0].id)
     this.shadeAll()
-    this.compare(this.comparing)
+    this.compare(this.comparing); this.layScale()
     this.update()
   }
+  /** Designs with `screen.strip` have a screen that works. The others show a drawing that stands in for one. */
+  get live() { return !!this.design?.screen.strip }
+  /** Puts the controls of a new model where the two tracks are now. The first time, the tracks take the tempo of the sliders. */
+  wake() {
+    this.stale = new Set(); this.due = {}
+    for (const { userData: { control: { box } } } of this.screens) {
+      const tempo = this.controls.get(`${box}/tempo`), c = tempo?.userData.control, s = this.strips?.[box]
+      for (const id of strip.TURNS) { const k = this.controls.get(`${box}/${id}`)?.userData.control; if (k) Object.assign(k, { endless: true, push: true, value: 0, click: 0 }) }
+      if (!s) { if (c) strip.slide(this.state(box), c.value, c.along) } else if (c) { c.value = strip.slideOf(s, c.along); this.shift(tempo) }
+      this.light(box)
+    }
+    Promise.all(strip.LETTERS.map((f) => document.fonts.load(f))).then(() => { if (this.live) for (const o of this.screens) this.repaint(o.userData.control.box) }, () => {})
+  }
+  /** The lamps of a player follow its track. */
+  light(box) { for (const [id, on] of Object.entries(strip.lamps(this.state(box)))) { const o = this.controls.get(`${box}/${id}`); if (o) o.userData.control.on = on } }
+  shift(part) { const c = part.userData.control, p = (c.value - 0.5) * c.travel; if (c.along === 'x') part.position.x = c.x + p; else part.position.z = c.z - p }
   copy(group) { const g = group.clone(true); g.traverse((o) => { if (o.isMesh) o.userData = { ...o.userData, shared: true }; if (o.userData.control) o.userData = { ...o.userData, control: { ...o.userData.control } } }); return g }
 
   /** Finds the controls of a box and gives each one an invisible simple shape to catch the pointer. */
@@ -154,6 +230,8 @@ export class Stage {
       const key = shade ? `${own}#${shade.id}` : own
       if (!this.materials.has(key)) {
         const m = makeMaterial(spec, spec.picture ? this.picture(o) : null)
+        // The browser hands a canvas over four times faster when it needn't change its colours. So a working screen lets the shader do that, as three.js does for video.
+        if (spec.picture && this.live) m.defines.DECODE_VIDEO_TEXTURE_EMISSIVE = ''
         if (shade) Object.assign(m.userData.uniforms, { uShade: { value: shade.texture }, uShadeBox: { value: shade.box }, uShadeOn: { value: 1 } })
         this.materials.set(key, m)
       }
@@ -161,24 +239,32 @@ export class Stage {
       const thin = /^mark|^led|^lamp|screen|gap|dark/.test(role)
       o.castShadow = !thin; o.receiveShadow = !/^led|^lamp|screen/.test(role)
     })
-    this.setMood(this.mood, true); this.lamps(); this.update()
+    this.setMood(this.mood, true); this.lamps(); this.paintScale(); this.update()
   }
   ownerOf(o) { let p = o; while (p && !p.userData.control) p = p.parent; let b = o; while (b.parent && b.parent !== this.root) b = b.parent; return p ? p.userData.key : `${b.name}/still` }
 
   picture(o) {
     const c = o.parent.userData.control, key = o.parent.userData.key
-    if (this.pictures.has(key) && this.pictures.get(key).design === this.design.id) return this.pictures.get(key).texture
-    const canvas = document.createElement('canvas'), k = (this.small ? 860 : 1180) / Math.max(c.aw, c.ah)
+    const old = this.pictures.get(key)
+    if (old?.design === this.picturesOf) { old.c = c; return old.texture }
+    old?.texture.dispose()
+    const canvas = document.createElement('canvas'), k = (this.live ? (this.small ? 1100 : 1600) : this.small ? 860 : 1180) / Math.max(c.aw, c.ah)
     canvas.width = Math.round(c.aw * k); canvas.height = Math.round(c.ah * k)
-    const texture = new CanvasTexture(canvas); texture.colorSpace = SRGBColorSpace; texture.anisotropy = 8; texture.minFilter = LinearMipmapLinearFilter; texture.magFilter = LinearFilter
-    const p = { design: this.design.id, canvas, texture, c }
+    const texture = new CanvasTexture(canvas); texture.colorSpace = this.live ? NoColorSpace : SRGBColorSpace; texture.anisotropy = 8; texture.minFilter = LinearMipmapLinearFilter; texture.magFilter = LinearFilter
+    const p = { design: this.picturesOf, canvas, texture, c }
     this.pictures.set(key, p); this.paint(p, c.box)
     return texture
   }
-  state(box) { this.states ??= {}; return (this.states[box] ??= starting(box)) }
+  /** Every design has its own pictures, but all designs with a working screen share theirs. */
+  get picturesOf() { return this.live ? 'strip' : this.design.id }
+  state(box) {
+    if (this.live) { this.strips ??= {}; return (this.strips[box] ??= strip.starting(box)) }
+    this.states ??= {}; return (this.states[box] ??= starting(box))
+  }
   paint(p, box) {
     const ctx = p.canvas.getContext('2d'), look = this.design.screen, s = this.state(box)
-    p.c.round ? drawRound(ctx, p.canvas.width, look, s) : drawStandIn(ctx, p.canvas.width, p.canvas.height, look, s)
+    if (this.live) strip.draw(ctx, p.canvas.width, p.canvas.height, look, s)
+    else p.c.round ? drawRound(ctx, p.canvas.width, look, s) : drawStandIn(ctx, p.canvas.width, p.canvas.height, look, s)
     p.texture.needsUpdate = true
   }
 
@@ -295,8 +381,8 @@ export class Stage {
     el.addEventListener('wheel', (e) => { if (!e.ctrlKey && !document.fullscreenElement) e.stopImmediatePropagation() }, { capture: true, passive: true })
     el.addEventListener('pointerdown', (e) => {
       const hit = this.pick(e)
-      this.hover(hit?.part)
-      if (!hit || hit.part.userData.control.type === 'screen') return
+      this.hover(hit?.part); this.tap = null
+      if (!hit || hit.part.userData.control.type === 'screen') { if (hit && this.live && e.button === 0 && e.isPrimary) this.tap = { part: hit.part, x: e.clientX, y: e.clientY }; return } // A tap or a drag? That is clear when the finger has moved, or leaves.
       e.stopImmediatePropagation(); el.setPointerCapture(e.pointerId)
       const part = hit.part, c = part.userData.control, p = this.onFace(part, e)
       this.held = { part, c, from: p, y: e.clientY, x: e.clientX, value: c.value ?? 0, angle: Math.atan2(p.z - part.position.z, p.x - part.position.x), at: performance.now(), moved: 0 }
@@ -307,7 +393,8 @@ export class Stage {
     }, { capture: true })
     el.addEventListener('pointermove', (e) => {
       const h = this.held
-      if (!h) { if (e.pointerType === 'mouse' && e.buttons === 0) { const hit = this.pick(e); this.hover(hit?.part); el.style.cursor = hit && hit.part.userData.control.type !== 'screen' ? 'pointer' : 'grab' } return }
+      if (this.tap) { if (Math.hypot(e.clientX - this.tap.x, e.clientY - this.tap.y) < TAP) return e.stopImmediatePropagation(); this.tap = null }
+      if (!h) { if (e.pointerType === 'mouse' && e.buttons === 0) { const hit = this.pick(e); this.hover(hit?.part); el.style.cursor = hit && (hit.part.userData.control.type !== 'screen' || this.onGlass(hit.part, e)) ? 'pointer' : 'grab' } return }
       e.stopImmediatePropagation()
       const { c, part } = h, p = this.onFace(part, e)
       h.moved += Math.abs(e.clientX - h.x) + Math.abs(e.clientY - h.y)
@@ -316,7 +403,9 @@ export class Stage {
         if (step > Math.PI) step -= 2 * Math.PI; if (step < -Math.PI) step += 2 * Math.PI
         const now = performance.now(), dt = Math.max(4, now - h.at) / 1000
         c.turned += step; c.speed = c.speed * 0.6 + (step / dt) * 0.4; h.angle = a; h.at = now
-        const s = this.state(c.box); if (part.userData.control.id === 'wheel') s.beat = Math.max(0, s.beat + (step / (2 * Math.PI)) * 3.8)
+        const s = this.state(c.box)
+        if (this.live) { if (c.id === 'wheel') { strip.spin(s, step, c.down); this.repaint(c.box) } }
+        else if (part.userData.control.id === 'wheel') s.beat = Math.max(0, s.beat + (step / (2 * Math.PI)) * 3.8)
       }
       if (c.type === 'turn') this.set(part, c.endless ? (c.value ?? 0) + (h.y - e.clientY + (e.clientX - h.x)) / 160 : clamp(c.value + (h.y - e.clientY + (e.clientX - h.x)) / 130, -1, 1))
       if (c.type === 'slide') this.set(part, clamp(h.value + (c.along === 'x' ? p.x - h.from.x : h.from.z - p.z) / c.travel, 0, 1))
@@ -324,10 +413,12 @@ export class Stage {
       this.draw()
     }, { capture: true })
     const up = (e) => {
-      const h = this.held
+      const h = this.held, tap = this.tap
+      this.tap = null
+      if (tap && e.type === 'pointerup') { const spot = this.onGlass(tap.part, e); if (spot) this.touchGlass(tap.part.userData.control.box, ...spot) }
       if (!h) return
       e.stopImmediatePropagation()
-      h.c.held = false; h.c.down = false
+      h.c.held = false; h.c.down = false; if (h.c.type === 'spin') h.c.free = true
       if (h.c.push && h.moved < 5) this.press(h.part) // A knob you can push: a tap without turning.
       if (h.c.type === 'spin' && performance.now() - h.at > 80) h.c.speed = 0
       if (h.c.type === 'slide') { for (const s of this.shades) if (`${h.part.parent.name}`.startsWith(s.face.name)) this.drawShade(s) }
@@ -336,6 +427,16 @@ export class Stage {
     el.addEventListener('pointerup', up, { capture: true }); el.addEventListener('pointercancel', up, { capture: true })
     el.addEventListener('pointerleave', (e) => { if (!this.held && e.pointerType === 'mouse') this.hover(null) }) // A finger has no hover: the last help text stays.
   }
+  /** Where the pointer is on a working screen, in mm from the upper left corner of the picture, or null when there is nothing to touch. */
+  onGlass(part, e) {
+    if (!this.live) return null
+    const c = part.userData.control, p = this.onFace(part, e), k = strip.PANEL.w / c.aw, spot = [(p.x - part.position.x + c.aw / 2) * k, (p.z - part.position.z + c.ah / 2) * k]
+    return strip.under(this.state(c.box), ...spot) ? spot : null
+  }
+  /** A finger on the glass of player 'A' or 'B', in mm from the upper left corner of the picture. */
+  touchGlass(box, x, y) { const did = this.live && strip.touch(this.state(box), x, y); if (did) { this.repaint(box); this.onChange?.(this.controls.get(`${box}/screen`)?.userData.control) } return did }
+  /** Turns a knob without an end by whole clicks, for example turn('A/loop-size', -1). */
+  turn(key, clicks) { const part = this.controls.get(key); if (part) this.set(part, ((part.userData.control.click ?? 0) + clicks) * CLICK) }
   hover(part) {
     if (this.hovered === part) return
     this.hovered = part
@@ -345,7 +446,13 @@ export class Stage {
     const c = part.userData.control
     c.value = value
     if (c.type === 'turn') part.rotation.y = -value * TURN
-    if (c.id === 'loop-size') { // Every click of the loop knob doubles or halves the loop.
+    const own = this.live && this.strips?.[c.box] // Only a player has a track. The mixer has none.
+    if (own && strip.TURNS.includes(c.id)) { // It clicks a little after the middle between two places, so a hand that trembles changes nothing.
+      const now = value / CLICK, before = c.click ?? 0
+      if (Math.abs(now - before) > 0.6) { c.click = Math.round(now); strip.turn(c.id, own, c.click - before); this.repaint(c.box) }
+    }
+    if (own && c.id === 'tempo') { strip.slide(own, value, c.along); this.repaint(c.box) }
+    if (!own && c.id === 'loop-size') { // Every click of the loop knob doubles or halves the loop.
       const s = this.state(c.box), click = Math.round(value / 0.2), before = c.click ?? 0
       if (s.loop && click !== before) { const l = clamp((s.loop[1] - s.loop[0]) * (click > before ? 2 : 0.5), 1, 32); s.loop = [s.loop[0], s.loop[0] + l]; this.repaint(c.box) }
       c.click = click
@@ -353,12 +460,13 @@ export class Stage {
     if (c.type === 'slide') {
       const p = (value - 0.5) * c.travel
       if (c.along === 'x') part.position.x = c.x + p; else part.position.z = c.z - p
-      if (c.id === 'tempo') { this.state(c.box).tempo = (c.box === 'B' ? 127 : 126) * (1 + (c.along === 'x' ? 1 : -1) * (value - 0.5) * 0.16); this.repaint(c.box) }
+      if (!own && c.id === 'tempo') { this.state(c.box).tempo = (c.box === 'B' ? 127 : 126) * (1 + (c.along === 'x' ? 1 : -1) * (value - 0.5) * 0.16); this.repaint(c.box) }
     }
     this.moving.add(part)
     this.onChange?.(c)
   }
   press(part) {
+    if (this.live && this.strips?.[part.userData.control.box] && strip.PRESSES.includes(part.userData.control.id)) return this.pressLive(part)
     const c = part.userData.control, s = this.state(c.box), box = [...this.controls.values()].filter((o) => o.userData.control.box === c.box).map((o) => o.userData.control), other = (id) => box.find((o) => o.id === id) ?? {}
     if (c.latch) c.on = !c.on
     if (c.id === 'play') { s.playing = !s.playing; c.on = s.playing; other('cue').on = !s.playing }
@@ -372,7 +480,30 @@ export class Stage {
     for (const id of ['loop-auto', 'loop-in', 'loop-out', 'loop-size']) if (other(id).id) other(id).on = !!s.loop
     this.repaint(c.box); this.lamps(); this.onChange?.(c)
   }
-  repaint(box) { for (const [key, p] of this.pictures) if (p.c.box === box && p.design === this.design.id && key.startsWith(`${box}/`)) this.paint(p, box) }
+  pressLive(part) {
+    const c = part.userData.control, wheel = this.controls.get(`${c.box}/wheel`)
+    strip.press(c.id, this.state(c.box)); this.light(c.box); if (wheel) wheel.userData.control.free = false
+    if (c.type === 'turn') { c.dip = 1; this.moving.add(part) }
+    this.repaint(c.box); this.lamps(); this.onChange?.(c)
+  }
+  /** A working screen waits for its turn in `tick`: it is drawn at most 30 times a second. */
+  repaint(box) { if (this.live) this.stale?.add(box); else for (const [key, p] of this.pictures) if (p.c.box === box && p.design === this.design.id && key.startsWith(`${box}/`)) this.paint(p, box) }
+  /** Time goes by for the two tracks. */
+  play(dt, now) {
+    for (const { userData: { control: { box } } } of this.screens) {
+      const s = this.state(box), wheel = this.controls.get(`${box}/wheel`), w = wheel?.userData.control, was = s.playing
+      if (strip.advance(s, dt, w?.down)) this.stale.add(box)
+      if (was && !s.playing) { this.light(box); this.lamps() }
+      if (w?.free && !w.held && !s.playing) { if (Math.abs(w.speed) < 0.05) w.free = false; else { strip.spin(s, w.speed * dt, true); this.stale.add(box) } } // A wheel that runs out takes the track with it.
+      if (s.playing && w?.motor) this.moving.add(wheel)
+    }
+    // One screen in a frame, so two playing tracks never cost twice at the same moment.
+    const box = [...this.stale].find((b) => now >= (this.due[b] ?? 0))
+    if (!box) return
+    this.stale.delete(box); this.due[box] = Math.max((this.due[box] ?? 0) + 1000 / 30, now + 1000 / 60)
+    for (const [key, p] of this.pictures ?? []) if (key.startsWith(`${box}/`) && p.design === 'strip') this.paint(p, box)
+    this.dirty = true
+  }
 
   // ---- camera
   /** Looks at a point from a direction. `turn` and `tilt` in degrees, `width` is how many mm must fit across. */
@@ -392,6 +523,7 @@ export class Stage {
     const all = new Box3(), height = this.canvas.clientHeight || 600
     for (const [id, b] of this.bounds) if (which === 'all' || which === id) all.union(b)
     if (this.comparing && which === 'all') { const front = this.bounds.get('A').max.z; all.max.z += 40; all.min.z = Math.min(all.min.z, front - SIZES.wheel.cdj3000Box.depth - 26) }
+    if (this.scaleBox && which === 'all') all.union(this.scaleBox)
     return around(all, { turn, tilt, fov, aspect: this.camera.aspect, top: (this.margin?.top ?? 10) / height, bottom: (this.margin?.bottom ?? 20) / height })
   }
   zoom(factor) { const d = this.camera.position.clone().sub(this.orbit.target); this.tween = { t: 0, seconds: 0.35, a: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: d.length() }, b: { target: this.orbit.target.clone(), dir: d.clone().normalize(), r: clamp(d.length() * factor, this.orbit.minDistance, this.orbit.maxDistance) } } }
@@ -429,10 +561,13 @@ export class Stage {
         part.rotation.y = -c.turned
         const y = c.down ? -c.press : 0; part.position.y += (c.y + y - part.position.y) * Math.min(1, dt * 30)
         if (!c.held && !playing && Math.abs(c.speed) < 0.02 && Math.abs(part.position.y - c.y) < 0.01) { c.speed = 0; this.moving.delete(part) }
+      } else if (c.dip) { // A knob that is pushed goes down for a moment.
+        c.dip = Math.max(0, c.dip - dt / 0.16); part.position.y = c.y - 0.9 * Math.sin(c.dip * Math.PI)
       } else if (!c.held) this.moving.delete(part)
       c.type === 'spin' ? this.draw() : this.update() // A round wheel that turns keeps the same shadow.
     }
-    for (const box of Object.keys(this.states ?? {})) {
+    if (this.live) this.play(dt, now)
+    else for (const box of Object.keys(this.states ?? {})) {
       const s = this.states[box]
       if (!s.playing) continue
       s.beat += (dt * s.tempo) / 60; if (s.loop && s.beat > s.loop[1]) s.beat -= s.loop[1] - s.loop[0]
