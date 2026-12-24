@@ -553,6 +553,27 @@ def correcting(browser, theme):
         keys.press('Escape')
     saved = len(w.edits())
 
+    # An update of an export also brings what a player had corrected. A hand that hasn't seen it doesn't undo it.
+    at('#resume').evaluate('button => button.click()')
+    w.run("say({progress:{stage:'Analysing', done:1, total:2, name:'A song'}})")
+    w.until(lambda: not at('#progress').is_hidden(), 'no preparation')
+    w.page.wait_for_timeout(50)
+    keys.press('e')
+    w.drag(.6, .6 - 1 / 8, up=False)
+    w.run('''tracks[24].grid = {...tracks[24].grid, first:1.62}; tracks[24].gridEdited = true
+        endScan({stopped:false, warnings:[]})''')
+    w.page.wait_for_timeout(100)
+    w.mouse.up()
+    expect(at('#notice')).to_contain_text('corrected somewhere else')
+    expect(at('#locate')).to_have_text('0:01.620')
+    assert len(w.edits()) == saved, 'the correction of a player was undone'
+    # Now it is on the screen, so a hand counts again.
+    w.drag(.6, .6 - 1 / 8)
+    expect(at('#locate')).to_have_text('0:02.120')
+    assert len(w.edits()) == saved + 1
+    saved += 1
+    keys.press('Escape')
+
     # The next song begins without it. A song without beats has nothing to edit.
     at('#edit').click()
     at('#next').click()

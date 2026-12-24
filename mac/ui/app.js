@@ -768,7 +768,7 @@
     // distinguish a click from a pull, including one that snaps back to zero.
     const span = focused !== null ? tape.span() : t.grid ? 16 * 60 / t.grid.bpm : 0
     drag = {
-      id: t.id, pointer: e.pointerId, canvas, x: e.clientX, y: e.clientY,
+      id: t.id, pointer: e.pointerId, canvas, x: e.clientX, y: e.clientY, from: t.grid,
       adjustable: !!t.grid && !saves,
       scale: span / rect.width, fine: e.altKey, center: tape.center(),
       time: focused !== null ? tape.timeAt(e) : 0,
@@ -822,9 +822,14 @@
   window.addEventListener('pointerup', e => {
     if (drag?.pointer !== e.pointerId) return
     pull(e)
-    const { grid, time, moved } = drag
+    const { grid, from, time, moved } = drag
     cancelDrag()
-    if (grid) save('grid', () => grid)
+    if (grid) save('grid', t => {
+      // Beats that somebody else corrected meanwhile, such as on a player. The hand hasn't seen them.
+      if (!t.gridEdited || JSON.stringify(t.grid) === JSON.stringify(from)) return grid
+      notice('This beat was corrected somewhere else meanwhile, so yours was not saved. Look at it, and move it again if it is wrong.')
+      return null
+    })
     else if (!moved && focused === null) openFocus(selected)
     else if (!moved && focused !== null) seek(time)
     settle()
