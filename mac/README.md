@@ -28,7 +28,9 @@ Playlists of folders and M3U files stand under **From your folders**. They follo
 
 The covers come out of the music files, each time that a row is shown. JPEG and PNG pictures work, up to 16 MB and 6000 pixels on a side. While a disk isn't connected, its tracks show no cover.
 
-[This test](tests/playlists.py) sorts silent tracks in the real page with the real program, kills the program, and looks for the same order and covers.
+[This test](tests/playlists.py) sorts silent tracks in the real page with the real program, while the AI model works. Then it kills the program, and looks for the same order and covers. It passes in WebKit and Chromium on Linux. Nobody has tried it on a Mac or with real music yet.
+
+Times on a busy server, usually: in a library of 50,000 made-up songs with 100 playlists, 23 ms to save a moved song and 98 ms to read all playlists again (`cargo run --release -p decks-home --example sorting` in `library/`). A cover takes 9 ms with 600 pixels on a side, 36 ms with 1400, and 107 ms with 3000.
 
 ## Two passes
 
