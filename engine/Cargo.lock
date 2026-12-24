@@ -351,6 +351,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-audio",
+ "stretch-own",
  "winit",
 ]
 
@@ -361,6 +362,7 @@ dependencies = [
  "deck-core",
  "deck-decode",
  "serde_json",
+ "stretch-own",
 ]
 
 [[package]]
@@ -1921,6 +1923,13 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stretch-own"
+version = "0.0.0"
+dependencies = [
+ "deck-core",
+]
 
 [[package]]
 name = "symphonia"

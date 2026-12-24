@@ -710,7 +710,7 @@ impl ThumpFilter {
     }
 }
 
-/// Measures `Loop clicks` (> 3 kHz, target < -80 dB) and `Loop thump` (300..3,000 Hz, info, against no jump)
+/// Measures `Loop clicks` (> 3 kHz, target < -80 dB, also with key lock) and `Loop thump` (300..3,000 Hz, info, against no jump)
 /// on the same rendered `low_notes` recordings across all 5 rate pairs and all press timings of point 2.
 pub(super) fn measure_loop_clicks_and_thump(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Vec<RealMeasurement> {
     let mut worst_click_db = f64::NEG_INFINITY;
@@ -870,6 +870,29 @@ pub(super) fn measure_loop_clicks_and_thump(make: &dyn Fn(u32) -> Box<dyn Deck>)
                 .press(in_at, Press::LoopIn)
                 .press(out_at, Press::LoopOut);
             scenarios.push(("20ms loop", script, BLOCK, false));
+        }
+
+        // 6. Loop out long after Loop in, with key lock. The first two come shortly before the jump: the grain machine has
+        //    read past the end of the loop by then, so another sound takes over there (rule 51). The last one jumps at once.
+        {
+            let play_at = ms(20.0);
+            let origin = play_at + s;
+            let beats = Beats::steady(127.0, 0.5, file_rate, track_len as u64);
+            for (lbl, quantize, tempo, out_ms) in [
+                ("KL late +6%", true, 0.06, 1_320.0),
+                ("KL late -6%", true, -0.06, 1_496.0),
+                ("KL late no Q", false, 0.06, 1_320.0),
+            ] {
+                let script = Script::new(origin + ms(1_800.0))
+                    .press(0, Press::Load(loaded_with_beats(track.clone(), beats.clone())))
+                    .press(0, Press::Quantize(quantize))
+                    .press(0, Press::KeyLock(true))
+                    .press(0, Press::Tempo(tempo))
+                    .press(play_at, Press::Play)
+                    .press(origin + ms(500.0), Press::LoopIn)
+                    .press(origin + ms(out_ms), Press::LoopOut);
+                scenarios.push((lbl, script, BLOCK, false));
+            }
         }
 
         let start_margin = ms(170.0) as usize;

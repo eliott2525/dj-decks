@@ -1,8 +1,8 @@
 //! Platform-independent helpers for the test window, tested on Linux and macOS.
 
 use crate::beats_file::{BeatsFile, MAX_FIRST_SECONDS, parse_number};
-use crate::buttons::{Buttons, Key};
-use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, State, Track};
+use crate::buttons::{Buttons, Key, TEMPO_STEP_BIG, TEMPO_STEP_SMALL};
+use deck_core::{Beats, Frame, Loop, MAX_FRAMES, Press, START_MS, State, TEMPO_MAX, Track};
 use deck_decode::{Outcome, Problem};
 use deck_live::{LateEvent, LateKind, Nanos, Report};
 use std::path::{Path, PathBuf};
@@ -427,6 +427,60 @@ pub fn format_loop_info(mark: Option<u64>, looping: Option<Loop>, rate: u32, bea
     }
 }
 
+/// Formats a tempo fraction (`0.04` -> `+4.0%`, `0.0` -> `0.0%`) without `-0.0%` or float noise.
+pub fn format_tempo_percent(tempo: f64) -> String {
+    if !tempo.is_finite() {
+        return "0.0%".into();
+    }
+    let tenths = (tempo.clamp(-TEMPO_MAX, TEMPO_MAX) * 1000.0).round() as i32;
+    if tenths == 0 {
+        "0.0%".into()
+    } else if tenths > 0 {
+        format!("+{}.{}%", tenths / 10, tenths % 10)
+    } else {
+        let abs = tenths.unsigned_abs();
+        format!("-{}.{}%", abs / 10, abs % 10)
+    }
+}
+
+/// Computes the resulting BPM at `position` given the track rate, tempo, and beat list.
+/// Returns `None` when the beat list is missing, too short, frozen (zero/invalid gap), or out of range.
+pub fn effective_bpm_at(position: f64, rate: u32, tempo: f64, beats: &Beats) -> Option<f64> {
+    if !position.is_finite() || rate == 0 || !tempo.is_finite() {
+        return None;
+    }
+    let places = beats.places();
+    if places.len() < 2 {
+        return None;
+    }
+    let hi = places.partition_point(|&b| b <= position);
+    let (b0, b1) = if hi == 0 {
+        (places[0], places[1])
+    } else if hi >= places.len() {
+        (places[places.len() - 2], places[places.len() - 1])
+    } else {
+        (places[hi - 1], places[hi])
+    };
+    let gap = b1 - b0;
+    if !gap.is_finite() || gap < 1.0 {
+        return None;
+    }
+    let speed = 1.0 + tempo.clamp(-TEMPO_MAX, TEMPO_MAX);
+    let bpm = (60.0 * f64::from(rate) / gap) * speed;
+    (bpm.is_finite() && (0.5..=2000.0).contains(&bpm)).then_some(bpm)
+}
+
+/// Formats the tempo, resulting BPM at the playhead, and key-lock state for the window.
+pub fn format_tempo_info(tempo: f64, key_lock: bool, bpm: Option<f64>) -> String {
+    let pct = format_tempo_percent(tempo);
+    let bpm_str = match bpm {
+        Some(v) => format!("{v:.1}"),
+        None => "--".into(),
+    };
+    let kl = if key_lock { "On" } else { "Off" };
+    format!("Tempo: {pct} | BPM: {bpm_str} | Key lock: {kl}")
+}
+
 /// Minimum pixel distance between loop start and end lines for `IN` and `OUT` labels to sit inside the loop.
 const LOOP_LABELS_MIN_GAP_PX: f32 = 48.0;
 
@@ -495,6 +549,12 @@ pub enum MouseTarget {
     Quantize,
     LoopIn,
     LoopOut,
+    KeyLock,
+    TempoDownBig,
+    TempoDown,
+    TempoReset,
+    TempoUp,
+    TempoUpBig,
 }
 
 /// Screen bounds of the transport buttons from the last draw pass.
@@ -505,6 +565,12 @@ pub struct ButtonRects {
     pub quantize: Option<Rect2>,
     pub loop_in: Option<Rect2>,
     pub loop_out: Option<Rect2>,
+    pub key_lock: Option<Rect2>,
+    pub tempo_down_big: Option<Rect2>,
+    pub tempo_down: Option<Rect2>,
+    pub tempo_reset: Option<Rect2>,
+    pub tempo_up: Option<Rect2>,
+    pub tempo_up_big: Option<Rect2>,
 }
 
 impl ButtonRects {
@@ -519,6 +585,18 @@ impl ButtonRects {
             Some(MouseTarget::LoopIn)
         } else if self.loop_out.is_some_and(|r| r.contains(x, y)) {
             Some(MouseTarget::LoopOut)
+        } else if self.key_lock.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::KeyLock)
+        } else if self.tempo_down_big.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoDownBig)
+        } else if self.tempo_down.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoDown)
+        } else if self.tempo_reset.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoReset)
+        } else if self.tempo_up.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoUp)
+        } else if self.tempo_up_big.is_some_and(|r| r.contains(x, y)) {
+            Some(MouseTarget::TempoUpBig)
         } else {
             None
         }
@@ -553,6 +631,18 @@ impl<P: Copy + Eq> DeckInput<P> {
 
     pub fn quantize(&self) -> bool {
         self.keys.quantize()
+    }
+
+    pub fn key_lock(&self) -> bool {
+        self.keys.key_lock()
+    }
+
+    pub fn tempo(&self) -> f64 {
+        self.keys.tempo()
+    }
+
+    pub fn tempo_tenths(&self) -> i32 {
+        self.keys.tempo_tenths()
     }
 
     /// See [`Buttons::loop_blend`].
@@ -631,6 +721,12 @@ impl<P: Copy + Eq> DeckInput<P> {
                 }
                 Some(MouseTarget::LoopIn) => Some(Press::LoopIn),
                 Some(MouseTarget::LoopOut) => Some(self.keys.loop_out_or_exit(report)),
+                Some(MouseTarget::KeyLock) => Some(self.keys.toggle_key_lock()),
+                Some(MouseTarget::TempoDownBig) => Some(self.keys.step_tempo(-TEMPO_STEP_BIG)),
+                Some(MouseTarget::TempoDown) => Some(self.keys.step_tempo(-TEMPO_STEP_SMALL)),
+                Some(MouseTarget::TempoReset) => Some(self.keys.reset_tempo()),
+                Some(MouseTarget::TempoUp) => Some(self.keys.step_tempo(TEMPO_STEP_SMALL)),
+                Some(MouseTarget::TempoUpBig) => Some(self.keys.step_tempo(TEMPO_STEP_BIG)),
                 None => None,
             }
         } else {
@@ -678,6 +774,30 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
         self.buttons.quantize()
     }
 
+    pub fn key_lock(&self) -> bool {
+        self.buttons.key_lock()
+    }
+
+    pub fn tempo(&self) -> f64 {
+        self.buttons.tempo()
+    }
+
+    pub fn tempo_tenths(&self) -> i32 {
+        self.buttons.tempo_tenths()
+    }
+
+    pub fn toggle_key_lock(&mut self) -> Press {
+        self.buttons.toggle_key_lock()
+    }
+
+    pub fn step_tempo(&mut self, delta_tenths: i32) -> Press {
+        self.buttons.step_tempo(delta_tenths)
+    }
+
+    pub fn reset_tempo(&mut self) -> Press {
+        self.buttons.reset_tempo()
+    }
+
     pub fn loop_blend(&self) -> u32 {
         self.buttons.loop_blend()
     }
@@ -721,6 +841,14 @@ impl<P: Copy + Eq> PhysicalKeyTracker<P> {
     ) -> (bool, Option<Press>) {
         if is_down {
             if is_repeat {
+                // Held tempo keys repeat only when their initial key-down happened inside this window.
+                if allow_press
+                    && let Some(key) = mapped_key
+                    && key.repeats()
+                    && self.held.iter().any(|(p, _)| *p == physical)
+                {
+                    return (true, self.buttons.down_for(key, report));
+                }
                 let consumed = self.held.iter().any(|(p, _)| *p == physical) || (allow_press && mapped_key.is_some());
                 return (consumed, None);
             }
@@ -803,6 +931,51 @@ pub fn smoke_track(rate: u32) -> (Arc<Track>, BeatsFile) {
     }
 
     (Track::from_frames(rate, &frames), beats)
+}
+
+/// How far the sound may be from its right place in the smoke test, in seconds.
+const SPEED_SLACK: f64 = 0.05;
+
+/// One end of a measurement of the play speed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeedPoint {
+    /// The computer's clock.
+    pub now: Nanos,
+    /// How many frames the sound card has asked for.
+    pub frame: u64,
+    /// How often the Mac has stopped its sound because it was too busy.
+    pub overloads: u64,
+    /// The place in the track that is heard, in seconds.
+    pub place: f64,
+}
+
+impl SpeedPoint {
+    /// Did the track move at `speed` from here to `end`? Also gives the numbers as text.
+    ///
+    /// The computer's clock decides. After an overload it can't, because the Mac asked for no sound for a while and the
+    /// track rightly stood still. Then the sound that the card did ask for decides, at `card_rate` frames per second.
+    pub fn speed_until(&self, end: &SpeedPoint, card_rate: u32, speed: f64) -> (bool, String) {
+        let passed = end.now.saturating_sub(self.now) as f64 / 1e9;
+        let asked = end.frame.saturating_sub(self.frame) as f64 / f64::from(card_rate.max(1));
+        let overloads = end.overloads.saturating_sub(self.overloads);
+        let by = if overloads == 0 { passed } else { asked };
+        let moved = end.place - self.place;
+        let diff = (moved - by * speed).abs();
+        // With less than half of the sound, nothing is measured.
+        let ok = diff <= SPEED_SLACK && asked >= passed / 2.0;
+        let ms = |seconds: f64| seconds * 1000.0;
+        let text = format!(
+            "moved {:.1} ms vs expected {:.1} ms, diff {:.1} ms, by the {} ({:.1} ms passed, {:.1} ms of sound asked for, \
+             {overloads} overloads)",
+            ms(moved),
+            ms(by * speed),
+            ms(diff),
+            if overloads == 0 { "clock" } else { "sound" },
+            ms(passed),
+            ms(asked),
+        );
+        (ok, text)
+    }
 }
 
 /// Maximum overload timestamps kept for the startup timeline.
@@ -972,6 +1145,29 @@ mod tests {
     use deck_core::{CHUNK, SILENCE};
 
     #[test]
+    fn the_play_speed_is_measured_by_the_clock_and_after_an_overload_by_the_sound() {
+        let start = SpeedPoint { now: 1_000_000_000, frame: 44_100, overloads: 3, place: 2.0 };
+        let after = |frames: u64, overloads: u64, moved: f64| SpeedPoint {
+            now: 6_000_000_000,
+            frame: 44_100 + frames,
+            overloads: 3 + overloads,
+            place: 2.0 + moved,
+        };
+        let ok = |end: &SpeedPoint, speed| start.speed_until(end, 44_100, speed).0;
+        assert!(ok(&after(220_500, 0, 5.0), 1.0));
+        assert!(ok(&after(220_500, 0, 5.2), 1.04));
+        assert!(!ok(&after(220_500, 0, 5.0), 1.04), "wrong speed");
+        // Without an overload, a track that stands still for 0.3 s is a fault, whatever the card asked for.
+        assert!(!ok(&after(207_270, 0, 4.7), 1.0));
+        assert!(ok(&after(207_270, 9, 4.7), 1.0), "the Mac asked for 4.7 s of sound");
+        assert!(!ok(&after(207_270, 9, 5.0), 1.04), "wrong speed, with overloads");
+        assert!(!ok(&after(207_270, 9, 4.6), 1.0), "0.1 s lost by ourselves, with overloads");
+        assert!(!ok(&after(44_100, 9, 1.0), 1.0), "too little sound to measure");
+        let text = start.speed_until(&after(207_270, 9, 4.7), 44_100, 1.0).1;
+        assert!(text.contains("by the sound") && text.contains("9 overloads"), "{text}");
+    }
+
+    #[test]
     fn format_time_handles_normal_and_edge_cases() {
         assert_eq!(format_time(0.0), "00:00.000");
         assert_eq!(format_time(-1.5), "00:00.000");
@@ -1138,12 +1334,24 @@ mod tests {
             quantize: Some(Rect2 { min_x: 230.0, min_y: 20.0, max_x: 350.0, max_y: 56.0 }),
             loop_in: Some(Rect2 { min_x: 360.0, min_y: 20.0, max_x: 460.0, max_y: 56.0 }),
             loop_out: Some(Rect2 { min_x: 470.0, min_y: 20.0, max_x: 590.0, max_y: 56.0 }),
+            key_lock: Some(Rect2 { min_x: 10.0, min_y: 70.0, max_x: 140.0, max_y: 106.0 }),
+            tempo_down_big: Some(Rect2 { min_x: 150.0, min_y: 70.0, max_x: 200.0, max_y: 106.0 }),
+            tempo_down: Some(Rect2 { min_x: 210.0, min_y: 70.0, max_x: 260.0, max_y: 106.0 }),
+            tempo_reset: Some(Rect2 { min_x: 270.0, min_y: 70.0, max_x: 330.0, max_y: 106.0 }),
+            tempo_up: Some(Rect2 { min_x: 340.0, min_y: 70.0, max_x: 390.0, max_y: 106.0 }),
+            tempo_up_big: Some(Rect2 { min_x: 400.0, min_y: 70.0, max_x: 450.0, max_y: 106.0 }),
         };
         assert_eq!(rects.hit_test(60.0, 38.0), Some(MouseTarget::Play));
         assert_eq!(rects.hit_test(170.0, 38.0), Some(MouseTarget::Cue));
         assert_eq!(rects.hit_test(290.0, 38.0), Some(MouseTarget::Quantize));
         assert_eq!(rects.hit_test(410.0, 38.0), Some(MouseTarget::LoopIn));
         assert_eq!(rects.hit_test(530.0, 38.0), Some(MouseTarget::LoopOut));
+        assert_eq!(rects.hit_test(75.0, 88.0), Some(MouseTarget::KeyLock));
+        assert_eq!(rects.hit_test(175.0, 88.0), Some(MouseTarget::TempoDownBig));
+        assert_eq!(rects.hit_test(235.0, 88.0), Some(MouseTarget::TempoDown));
+        assert_eq!(rects.hit_test(300.0, 88.0), Some(MouseTarget::TempoReset));
+        assert_eq!(rects.hit_test(365.0, 88.0), Some(MouseTarget::TempoUp));
+        assert_eq!(rects.hit_test(425.0, 88.0), Some(MouseTarget::TempoUpBig));
         assert_eq!(rects.hit_test(0.0, 0.0), None);
     }
 

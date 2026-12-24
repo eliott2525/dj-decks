@@ -129,9 +129,16 @@ fn round_for_key(key: &str, value: f64) -> f64 {
         | "false_notes_db"
         | "loop_click_db"
         | "loop_first_shape_db"
-        | "loop_shape_db" => round_digits(value.max(DB_ZERO_FLOOR), 1),
-        "slow_us" => round_digits(value, 1),
-        "slow_pct" => round_digits(value, 2),
+        | "loop_shape_db"
+        | "tempo_noise_db"
+        | "tempo_false_db"
+        | "tempo_click_db"
+        | "tempo_loop_click_db"
+        | "kl_first_kick_db"
+        | "kl_switch_db"
+        | "kl_loop_clk_db" => round_digits(value.max(DB_ZERO_FLOOR), 1),
+        "slow_us" | "kl_slow_us" => round_digits(value, 1),
+        "slow_pct" | "kl_slow_pct" => round_digits(value, 2),
         "beat_ms"
         | "level_db"
         | "high_notes_db"
@@ -143,9 +150,14 @@ fn round_for_key(key: &str, value: f64) -> f64 {
         | "loop_first_level_db"
         | "loop_beat_ms"
         | "loop_level_db"
-        | "loop_pos_frames" => round_digits(value, 3),
-        "pitch_cents" | "loop_hold_db" => round_digits(value, 4),
-        "speed_pct" => round_digits(value, 6),
+        | "loop_pos_frames"
+        | "tempo_high_db"
+        | "tempo_moves_ms"
+        | "tempo_loop_beat_ms"
+        | "kl_beat_ms"
+        | "kl_loop_beat_ms" => round_digits(value, 3),
+        "pitch_cents" | "kl_pitch_cents" | "loop_hold_db" => round_digits(value, 4),
+        "speed_pct" | "tempo_speed_pct" => round_digits(value, 6),
         _ => round_digits(value, 4),
     }
 }
@@ -178,21 +190,34 @@ pub fn is_worse(key: &str, accepted: f64, current: f64) -> bool {
         | "false_notes_db"
         | "loop_click_db"
         | "loop_first_shape_db"
-        | "loop_shape_db" => {
+        | "loop_shape_db"
+        | "tempo_noise_db"
+        | "tempo_false_db"
+        | "tempo_click_db"
+        | "tempo_loop_click_db"
+        | "kl_first_kick_db"
+        | "kl_switch_db"
+        | "kl_loop_clk_db" => {
             let a = accepted.max(DB_ZERO_FLOOR);
             let c = current.max(DB_ZERO_FLOOR);
             if a <= -120.0 && c <= -120.0 { false } else { c > a + 1.0 }
         }
-        "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" => current > accepted + 0.01,
-        "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" => current > accepted + 0.01,
+        "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" | "tempo_moves_ms" | "tempo_loop_beat_ms" => {
+            current > accepted + 0.01
+        }
+        "kl_beat_ms" | "kl_loop_beat_ms" => current > accepted + 0.05,
+        "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" | "tempo_high_db" => {
+            current > accepted + 0.01
+        }
         "loop_hold_db" => current > accepted + 0.002,
         "pitch_cents" => current > accepted + 0.001,
-        "speed_pct" => current > accepted + 0.0001,
+        "kl_pitch_cents" => current > accepted + 0.05,
+        "speed_pct" | "tempo_speed_pct" => current > accepted + 0.0001,
         "press_max_ms" => current > accepted + 0.05,
         "press_min_ms" => (current - START_MS).abs() > (accepted - START_MS).abs() + 0.05,
         "memory_mb" => current > accepted + 0.5,
-        "slow_us" => current > accepted * 1.15 + 5.0,
-        "slow_pct" => current > accepted * 1.15 + 0.10,
+        "slow_us" | "kl_slow_us" => current > accepted * 1.15 + 5.0,
+        "slow_pct" | "kl_slow_pct" => current > accepted * 1.15 + 0.10,
         _ => current > accepted * 1.05 + 1e-6,
     }
 }

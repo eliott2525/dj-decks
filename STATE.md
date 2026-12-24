@@ -14,6 +14,10 @@ Finish steps 3 (tempo and key lock) and 4 (scratching) of [the engine plan](engi
 ## Last things done
 
 - The owner tried the Mac window, in an early version with steps 1 to 4: "really good". Steps 1 and 2 are merged.
+- Updated the [Mac checks](engine/SPEC.md#how-we-measure). Compare the first run with the next one to see how much time reusing compiled libraries saves.
+- Took a repair out of our key lock that put held basses and chords out of tune. [What it changed](engine/notes/03-key-lock-measures.md#with-held-pads-and-without-the-kick-repair).
+- Finished the tests of tempo and key lock (step 3): 20,000 random button scripts in each of four tests found no fault in the deck. [What key lock still does badly](engine/notes/03-key-lock-measures.md).
+- Joined the final loops of step 2 (after three rounds of attacks) with tempo and key lock (step 3), and repaired the faults that a second breaker found in the deck around the grain machine.
 - The owner chose the blend of a loop by ear, in two blind tests: [10 ms](engine/notes/02-loop-blend.md#what-the-owner-heard).
 - Built step 2: loops, with a blend that ends on the beat. Three rounds of attacks by two models from different companies: the last one found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-2-loops).
 - Built step 1: the engine reads a track, plays, pauses and cues it, in a plain window for the Mac. Three rounds of attacks by two models from different companies. [What we built and measured](chapters/02-the-sound-engine/README.md#step-1-play-pause-and-cue).
@@ -28,4 +32,4 @@ Finish steps 3 (tempo and key lock) and 4 (scratching) of [the engine plan](engi
 
 ## What exists
 
-The sound engine with Play, Pause, Cue and loops, its test bench, and a test window for the Mac, all in `engine/`. No tempo or wheel yet, and no parts bought. Buying starts in chapter 5.
+The sound engine with Play, Pause, Cue, loops, tempo and key lock, its test bench, and a test window for the Mac, all in `engine/`. No wheel yet, and no parts bought. Buying starts in chapter 5.

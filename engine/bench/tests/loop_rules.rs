@@ -37,11 +37,13 @@
 //! - **Rules 28 and 29, a new loop before the way back has begun, set with what was heard since the jump.** The loop is
 //!   where rule 29 puts it, on the lap of the Exit. But the way back is cancelled, so the lap that plays first goes on
 //!   from the old start to the new loop. It takes an Exit two laps late and both presses during one blend.
+//!   What was heard before still counts on the lap of the Exit.
 //! - **Rule 34, inside the loop.** From the start to the frame before the next lap. A deck that is paused before the start
 //!   follows the ordinary rule, also when the nearest beat is the end.
 //! - **Rule 32, the first frame of a blend.** The position that belongs to it already follows the blend, also in the
 //!   status just before it. So after a late Exit the position never shows the start of the loop for one frame.
 //! - **Rules 11 and 32, a blend during a start.** For 2 ms the position is the starting point, whatever the laps do.
+//!   An Exit heard then goes back to the lap of that point.
 //! - **Rules 27 and 28, a track that has just ended while the owner still heard it.** The deck is paused at the end. Loop
 //!   in does nothing. Loop out ends the loop at the end of the track, and the deck waits at the start of the loop.
 //! - **Rule 28, beats past the end of the track.** They don't exist, as in rule 18: not for the end of the loop, not for
@@ -109,12 +111,15 @@ on_both_decks! {
     rule_29_exit_heard_before_the_loop_was_on_goes_back_to_the_straight_track,
     rule_29_a_way_back_past_the_end_of_the_track_lets_the_old_lap_fall,
     rule_29_play_heard_before_a_way_back_past_the_end_pauses_where_it_was_heard,
+    rule_29_the_same_when_the_way_back_waited_and_the_loop_ends_after_the_track,
     rule_29_a_way_back_lasts_5_ms_whatever_length_is_set,
     rule_29_what_a_kick_after_the_loop_loses,
     rule_29_a_way_back_begins_before_a_pause_at_the_same_frame,
     rule_29_a_new_loop_cancels_a_way_back_that_has_not_begun,
+    rule_28_what_was_heard_before_a_cancelled_way_back_counts_on_the_old_lap,
     rule_29_what_was_heard_since_the_jump_counts_on_the_lap_the_exit_goes_back_to,
     rule_29_what_was_heard_before_a_way_back_that_waits_counts_on_that_lap_too,
+    rule_29_an_exit_heard_during_a_start_goes_back_to_the_lap_of_the_starting_point,
     rule_30_every_lap_begins_on_the_start_and_the_fraction_is_carried,
     rule_30_half_a_frame_goes_to_the_higher_one,
     rule_31_the_blend_length_can_be_changed,
@@ -784,6 +789,23 @@ fn rule_29_play_heard_before_a_way_back_past_the_end_pauses_where_it_was_heard(m
     }
 }
 
+fn rule_29_the_same_when_the_way_back_waited_and_the_loop_ends_after_the_track(make: Make) {
+    // The loop goes from 7600 to 9000.25, and the track has 9000 frames. The first jump is at 9088. The Exit was heard on
+    // lap 0 and comes in the blend before the second jump, so the way back begins when that blend is over. Lap 0 is past
+    // the end by then. What was heard after the first jump counts on lap 0, so Play pauses on the last frame.
+    let script = playing(12_000, 9000, &[4799.75, 6200.0, 7600.25, 9000.5])
+        .press(0, Press::Quantize(true))
+        .press(7680, Press::LoopIn)
+        .press(8145, Press::LoopOut)
+        .press_heard(10_049, 8510, Press::LoopExit);
+    for (heard, place) in [(8600, 8512.0), (9087, 8999.0), (9150, 8999.0), (9900, 8999.0)] {
+        for at in [10_487, 10_490, 10_700] {
+            let played = play(make, &script.clone().press_heard(at, heard, Press::Play));
+            stands(&played, at + 1, State::Paused, place);
+        }
+    }
+}
+
 /// The usual loop with an Exit that takes effect 700 frames after the jump and goes back to lap 0, so that the straight
 /// track goes on: track frame `END + k` belongs to output frame `jump + k`.
 fn exit_after_the_jump(more: u64) -> (Script, u64) {
@@ -917,6 +939,39 @@ fn rule_29_a_new_loop_cancels_a_way_back_that_has_not_begun(make: Make) {
     plays_exactly(&played.sound, zero + 2000, &track, 10_000, 1600 - second);
     blends(&played.sound, zero + 3600 - second, second, &track, 11_600 - second, 11_100 - second as i64);
     plays_exactly(&played.sound, zero + 3600, &track, 11_100, 500 - second);
+}
+
+fn rule_28_what_was_heard_before_a_cancelled_way_back_counts_on_the_old_lap(make: Make) {
+    // As above, and then a pause. Lap 0 would be at 11,300 after 1300 frames. What was heard after the new loop was set
+    // counts on the lap that plays. That is lap 2 from `zero + 2000` on.
+    let (script, zero, at, _) = exit_two_laps_late(5000);
+    let script =
+        script.press_heard(at + 1, zero + 1100, Press::LoopIn).press_heard(at + 2, zero + 1600, Press::LoopOut);
+    for (heard, place) in [(900, 10_900.0), (1000, 11_000.0), (1300, 11_300.0), (1700, 11_200.0), (2300, 10_300.0)] {
+        let played = play(make, &script.clone().press_heard(zero + 2400, zero + heard, Press::Play));
+        stands(&played, zero + 2401, State::Paused, place);
+    }
+}
+
+fn rule_29_an_exit_heard_during_a_start_goes_back_to_the_lap_of_the_starting_point(make: Make) {
+    // The loop goes from 6000 to 17,600, and the card changes at track frame 16,402. Only then the length becomes known. The
+    // loop ends at 16,385 now, so the next lap begins at output frame 16,561, before the start is over at 16,578.
+    let steps = [(0, CHUNK), (16_490, CHUNK + 1)];
+    let script = Script::new(18_000)
+        .press(0, Press::Quantize(true))
+        .press(0, Press::Play)
+        .press(5000, Press::LoopIn)
+        .press(14_900, Press::LoopOut)
+        .rate(16_490, R);
+    let track = soft_low_notes(R, CHUNK + 1, 0);
+    let beats = [200.0, 6000.0, 11_800.0, 17_600.0];
+    for heard in [16_560, 16_561, 16_577, 16_578] {
+        let script = script.clone().press_heard(17_400, heard, Press::LoopExit);
+        let played = play_fed(make, &track, &beats, &steps, true, script);
+        // The lap of the starting point is past the end of the track by then. The next one is at 6839.
+        let (state, place) = if heard < 16_578 { (State::Paused, 16_385.0) } else { (State::Playing, 6839.0 + 100.0) };
+        stands(&played, 17_500, state, place);
+    }
 }
 
 fn rule_30_every_lap_begins_on_the_start_and_the_fraction_is_carried(make: Make) {

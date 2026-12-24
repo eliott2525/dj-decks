@@ -130,9 +130,10 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 _ => ("-".to_string(), false),
             }
         }
-        "slow_pct" => {
-            let us = baseline.values.get("slow_us").copied();
-            let pct = baseline.values.get("slow_pct").copied();
+        "slow_pct" | "kl_slow_pct" => {
+            let us_key = if m.key == "kl_slow_pct" { "kl_slow_us" } else { "slow_us" };
+            let us = baseline.values.get(us_key).copied();
+            let pct = baseline.values.get(m.key).copied();
             match (us, pct) {
                 (Some(u), Some(p)) => {
                     let worse = m
@@ -158,12 +159,23 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 | "false_notes_db"
                 | "loop_click_db"
                 | "loop_first_shape_db"
-                | "loop_shape_db" => format_accepted_db(acc),
-                "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" => format!("{acc:.3} ms"),
-                "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" => format!("{acc:.3} dB"),
+                | "loop_shape_db"
+                | "tempo_noise_db"
+                | "tempo_false_db"
+                | "tempo_click_db"
+                | "tempo_loop_click_db"
+                | "kl_first_kick_db"
+                | "kl_switch_db"
+                | "kl_loop_clk_db" => format_accepted_db(acc),
+                "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" | "tempo_moves_ms" | "tempo_loop_beat_ms"
+                | "kl_beat_ms" | "kl_loop_beat_ms" => format!("{acc:.3} ms"),
+                "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" | "tempo_high_db" => {
+                    format!("{acc:.3} dB")
+                }
                 "loop_hold_db" => format!("{acc:.4} dB"),
                 "pitch_cents" => format!("{acc:.4} c"),
-                "speed_pct" => format!("{acc:.5}%"),
+                "kl_pitch_cents" => format!("{acc:.3} c"),
+                "speed_pct" | "tempo_speed_pct" => format!("{acc:.5}%"),
                 "memory_mb" => format!("{acc:.2} MB"),
                 _ => format!("{acc:.3}"),
             };
@@ -316,7 +328,8 @@ fn main() -> ExitCode {
     };
 
     QUIET_PANICS.store(true, Ordering::Relaxed);
-    let mut real = measure_real_deck(args.skip_time, &|rate| Box::new(Engine::new(rate)));
+    let mut real =
+        measure_real_deck(args.skip_time, &|rate| Box::new(Engine::with_key_lock(rate, Some(stretch_own::make))));
     if let Some(path) = &args.file {
         real.extend(measure_open_file(path));
     }

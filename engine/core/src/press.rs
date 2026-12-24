@@ -1,7 +1,7 @@
 use crate::{Beats, Track};
 use std::sync::Arc;
 
-/// What the owner can do. Later steps of the plan add tempo, key lock and the wheel.
+/// What the owner can do. The next step of the plan adds the wheel.
 #[derive(Debug, Clone)]
 pub enum Press {
     /// Put this track on the deck, instead of the one that is there.
@@ -21,7 +21,18 @@ pub enum Press {
     /// Turns the loop off (rule 29). A button of its own: if one button did both, a contact that bounces would turn the
     /// loop on and off again.
     LoopExit,
+    /// Moves the tempo slider: 0.04 is 4% faster. More than [`TEMPO_MAX`] either way counts as that much, and a value
+    /// that isn't a number does nothing (rules 40 to 47).
+    Tempo(f64),
+    /// Keeps the pitch of the track when the tempo changes, or lets it follow (rules 48 to 54).
+    KeyLock(bool),
 }
+
+/// The biggest change of tempo, either way.
+pub const TEMPO_MAX: f64 = 0.16;
+
+/// How long the speed takes to get to a new tempo, in milliseconds (rule 41).
+pub const TEMPO_MS: f64 = 10.0;
 
 /// A track with its beats.
 #[derive(Debug, Clone)]

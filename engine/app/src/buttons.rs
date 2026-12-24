@@ -1,7 +1,22 @@
 //! Turns keys into presses.
 
-use deck_core::Press;
+use deck_core::{Press, TEMPO_MAX};
 use deck_live::{Nanos, Report};
+
+/// Maximum tempo magnitude in whole tenths of a percent (`160` = 16.0%).
+pub const MAX_TEMPO_TENTHS: i32 = (TEMPO_MAX * 1000.0 + 0.5) as i32;
+
+/// Small tempo step in tenths of a percent (0.1%).
+pub const TEMPO_STEP_SMALL: i32 = 1;
+
+/// Large tempo step in tenths of a percent (1.0%, with Shift).
+pub const TEMPO_STEP_BIG: i32 = 10;
+
+/// Turns whole tenths of a percent into the engine's tempo fraction, so 0 is always exact `0.0`.
+pub fn tenths_to_tempo(tenths: i32) -> f64 {
+    let clamped = tenths.clamp(-MAX_TEMPO_TENTHS, MAX_TEMPO_TENTHS);
+    if clamped == 0 { 0.0 } else { f64::from(clamped) / 1000.0 }
+}
 
 /// The keys that do something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,8 +31,27 @@ pub enum Key {
     I,
     /// Loop out, or Exit when a loop is on.
     O,
+    /// Key lock, on and off.
+    K,
+    /// Reset tempo to 0%.
+    R,
+    /// Tempo up by 0.1%.
+    TempoUp,
+    /// Tempo down by 0.1%.
+    TempoDown,
+    /// Tempo up by 1.0% (Shift + Up).
+    TempoUpBig,
+    /// Tempo down by 1.0% (Shift + Down).
+    TempoDownBig,
     /// The next length of the blend at the jump of a loop.
     B,
+}
+
+impl Key {
+    /// Whether holding this key repeats its press.
+    pub fn repeats(self) -> bool {
+        matches!(self, Key::TempoUp | Key::TempoDown | Key::TempoUpBig | Key::TempoDownBig)
+    }
 }
 
 /// The lengths that B goes round, in milliseconds. The first is the one of a new deck.
@@ -41,7 +75,7 @@ struct LockedLoopDecision {
     track: u64,
 }
 
-/// Which keys are down, and whether quantize is on.
+/// Which keys are down, quantize, key lock, and tempo in whole tenths of a percent.
 #[derive(Debug, Default)]
 pub struct Buttons {
     space_down: bool,
@@ -49,15 +83,19 @@ pub struct Buttons {
     q_down: bool,
     i_down: bool,
     o_down: bool,
+    k_down: bool,
+    r_down: bool,
     b_down: bool,
     /// The place in [`LOOP_BLENDS`].
     blend: usize,
     quantize: bool,
+    key_lock_off: bool,
+    tempo_tenths: i32,
     locked_o: Option<LockedLoopDecision>,
 }
 
 impl Buttons {
-    /// Nothing is down. Quantize starts off, as in a new deck.
+    /// Nothing is down. Key lock starts on and quantize starts off.
     pub fn new() -> Buttons {
         Buttons::default()
     }
@@ -107,6 +145,24 @@ impl Buttons {
                 self.o_down = true;
                 Some(self.loop_out_or_exit_for(report))
             }
+            Key::K => {
+                if self.k_down {
+                    return None;
+                }
+                self.k_down = true;
+                Some(self.toggle_key_lock())
+            }
+            Key::R => {
+                if self.r_down {
+                    return None;
+                }
+                self.r_down = true;
+                Some(self.reset_tempo())
+            }
+            Key::TempoUp => Some(self.step_tempo(TEMPO_STEP_SMALL)),
+            Key::TempoDown => Some(self.step_tempo(-TEMPO_STEP_SMALL)),
+            Key::TempoUpBig => Some(self.step_tempo(TEMPO_STEP_BIG)),
+            Key::TempoDownBig => Some(self.step_tempo(-TEMPO_STEP_BIG)),
             // Not a press for the deck: the window reads [`Buttons::loop_blend`].
             Key::B => {
                 if !self.b_down {
@@ -171,6 +227,15 @@ impl Buttons {
                 self.o_down = false;
                 None
             }
+            Key::K => {
+                self.k_down = false;
+                None
+            }
+            Key::R => {
+                self.r_down = false;
+                None
+            }
+            Key::TempoUp | Key::TempoDown | Key::TempoUpBig | Key::TempoDownBig => None,
             Key::B => {
                 self.b_down = false;
                 None
@@ -185,6 +250,8 @@ impl Buttons {
         self.q_down = false;
         self.i_down = false;
         self.o_down = false;
+        self.k_down = false;
+        self.r_down = false;
         self.b_down = false;
         if self.c_down {
             self.c_down = false;
@@ -208,6 +275,39 @@ impl Buttons {
     pub fn toggle_quantize(&mut self) -> Press {
         self.quantize = !self.quantize;
         Press::Quantize(self.quantize)
+    }
+
+    /// Whether key lock is on.
+    pub fn key_lock(&self) -> bool {
+        !self.key_lock_off
+    }
+
+    /// Flips key lock from an on-screen button so keyboard and mouse stay in sync.
+    pub fn toggle_key_lock(&mut self) -> Press {
+        self.key_lock_off = !self.key_lock_off;
+        Press::KeyLock(self.key_lock())
+    }
+
+    /// Current tempo in whole tenths of a percent (`-160..=160`).
+    pub fn tempo_tenths(&self) -> i32 {
+        self.tempo_tenths
+    }
+
+    /// Current tempo as the engine's fraction (`-0.16..=0.16`).
+    pub fn tempo(&self) -> f64 {
+        tenths_to_tempo(self.tempo_tenths)
+    }
+
+    /// Moves tempo by `delta_tenths`, clamped to `[-160, 160]`.
+    pub fn step_tempo(&mut self, delta_tenths: i32) -> Press {
+        self.tempo_tenths = self.tempo_tenths.saturating_add(delta_tenths).clamp(-MAX_TEMPO_TENTHS, MAX_TEMPO_TENTHS);
+        Press::Tempo(self.tempo())
+    }
+
+    /// Resets tempo to exact `0.0`.
+    pub fn reset_tempo(&mut self) -> Press {
+        self.tempo_tenths = 0;
+        Press::Tempo(0.0)
     }
 }
 

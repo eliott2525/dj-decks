@@ -2,9 +2,10 @@ name: Mac app
 on:
   push:
     tags: ['try-*']
-    branches: ['mac/**']
+    branches: [main, 'mac/**']
   pull_request:
-    paths: ['engine/app/**', 'engine/live/**', '.github/workflows/mac-app.yml']
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths: [engine/**, .github/workflows/engine.yml, .github/workflows/mac-app.yml, .github/workflows/timings.yml]
 permissions:
   contents: read
 concurrency:
@@ -13,51 +14,53 @@ concurrency:
 jobs:
   build:
     name: Build and smoke test (Mac)
-    # An Intel Mac, because GitHub rarely has a free one with an M chip. The app is built for both.
-    runs-on: macos-15-intel
-    timeout-minutes: 25
+    runs-on: macos-15
+    timeout-minutes: 50
     permissions:
       contents: read
     env:
       DJ_DECKS_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.sha }}
     steps:
       - uses: actions/checkout@v5
-      - name: Install Rust toolchain and Apple targets
+      - name: Install Rust on Apple Silicon
         run: |
+          test "$(uname -m)" = arm64
           rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
           rustup default 1.100.1
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
       - name: Check formatting and lints
         working-directory: engine
         run: |
           cargo fmt --check
           cargo clippy --locked -p deck-app --all-targets -- -D warnings
-          cargo test --locked -p deck-app
-      - name: Build Apple Silicon and Intel releases
+      - name: Build app tests
         working-directory: engine
-        run: |
-          cargo build --locked --release -p deck-app --target aarch64-apple-darwin
-          cargo build --locked --release -p deck-app --target x86_64-apple-darwin
-      - name: Join universal binary and sign ad hoc
+        run: cargo test --locked -p deck-app --no-run
+      - name: Test app
+        working-directory: engine
+        run: cargo test --locked -p deck-app
+      - name: Build for Apple Silicon
+        working-directory: engine
+        run: cargo build --locked --release -p deck-app
+      - name: Check the architecture and sign ad hoc
         run: |
           mkdir -p dist
-          lipo -create \
-            engine/target/aarch64-apple-darwin/release/dj-decks \
-            engine/target/x86_64-apple-darwin/release/dj-decks \
-            -output dist/dj-decks
-          chmod +x dist/dj-decks
+          cp engine/target/release/dj-decks dist/dj-decks
+          test "$(lipo -archs dist/dj-decks)" = arm64
           codesign --force -s - dist/dj-decks
           codesign --verify --verbose dist/dj-decks
       # GitHub's shared Mac sometimes stops its own sound for a moment. macOS then reports an overload, and the check of
       # the play speed can't be fair. Only in that case we try again. Each try is printed.
-      - name: Run smoke test
+      - name: Test playback
         run: |
           status=1
           for try in 1 2 3; do
             rm -rf smoke-out
             mkdir -p smoke-out
             status=0
-            perl -e 'alarm 25; exec @ARGV' ./dist/dj-decks --smoke smoke-out || status=$?
+            perl -e 'alarm 32; exec @ARGV' ./dist/dj-decks --smoke smoke-out || status=$?
             echo "Try $try ended with status $status"
             /bin/cat smoke-out/numbers.txt || true
             if [ "$status" -eq 0 ]; then break; fi
@@ -76,6 +79,7 @@ jobs:
           path: smoke-out
           if-no-files-found: warn
       - name: Pack dj-decks-mac.zip
+        if: startsWith(github.ref, 'refs/tags/try-')
         run: |
           (cd dist && zip -9 ../dj-decks-mac.zip dj-decks)
       - name: Upload release zip
@@ -84,6 +88,14 @@ jobs:
         with:
           name: dj-decks-mac
           path: dj-decks-mac.zip
+
+  timings:
+    name: App durations
+    needs: build
+    if: ${{ !cancelled() }}
+    permissions:
+      actions: read
+    uses: ./.github/workflows/timings.yml
 
   release:
     name: Publish prerelease
@@ -108,7 +120,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           {
-            printf 'Mac test window for `%s`.\n\n' "$TAG"
+            printf 'Mac test window for `%s`. Requires Apple Silicon.\n\n' "$TAG"
             printf 'Download and start on your Mac:\n\n'
             printf '```sh\n'
             printf 'curl -L https://github.com/%s/releases/download/%s/dj-decks-mac.zip -o dj-decks-mac.zip && unzip -o dj-decks-mac.zip && ./dj-decks\n' "$REPO" "$TAG"

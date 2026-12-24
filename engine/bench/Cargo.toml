@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 deck-core.workspace = true
 deck-decode.workspace = true
+# The key lock that the app uses, so the report measures what one hears.
+stretch-own = { path = "../stretch/own" }
 serde_json = "1.0"
 
 [lints]

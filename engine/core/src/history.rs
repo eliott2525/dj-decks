@@ -18,7 +18,8 @@ pub(crate) struct HeardFrame {
 /// Stored alongside the history ring instead of rewriting up to a second of entries in one block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ExitShift {
-    /// Output frames `< until` (all of them while a way back still waits) that belonged to `loop_id` with `lap > target_lap` shift back to `target_lap`.
+    /// Output frames `< until` (all of them while a way back still waits) that belonged to `loop_id` with
+    /// `lap > target_lap` shift back to `target_lap`.
     pub until: u64,
     pub loop_id: u32,
     pub lp: Loop,
@@ -85,13 +86,18 @@ impl HistoryRing {
         }
     }
 
+    /// What was heard at `frame`, as a press means it: after an Exit, on the lap that the Exit goes back to (rule 29).
     pub fn get(&self, frame: u64) -> HeardFrame {
+        self.corrected(frame, self.recorded(frame))
+    }
+
+    /// Where the deck really was at `frame`, whatever an Exit made of it later.
+    pub fn recorded(&self, frame: u64) -> HeardFrame {
         let len = self.slots.len() as u64;
         if len == 0 {
             return HeardFrame::default();
         }
-        let idx = (frame % len) as usize;
-        self.corrected(frame, self.slots.get(idx).copied().unwrap_or_default())
+        self.slots.get((frame % len) as usize).copied().unwrap_or_default()
     }
 
     /// Reads `entry`, heard at `frame`, on the lap that an Exit goes back to (rule 29).
