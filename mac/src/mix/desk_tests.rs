@@ -41,6 +41,10 @@ struct Bench {
     clock: AtomicU64,
     rows: Mutex<Vec<Row>>,
     runs: Mutex<Option<(Row, Arc<Stage>)>>,
+    /// Blocks that the card asks for before `open` returns, as a real one may, and the first channel of them.
+    early: AtomicU64,
+    first: Mutex<Vec<f32>>,
+    opens: AtomicU64,
 }
 
 struct Pulled(Arc<Bench>, bool);
@@ -68,6 +72,17 @@ impl Outputs for Arc<Bench> {
         let mut runs = self.runs.lock().unwrap();
         assert!(runs.is_none(), "two cards at the same time");
         *runs = Some((row.clone(), stage.clone()));
+        self.opens.fetch_add(1, Ordering::Relaxed);
+        let mut first = self.first.lock().unwrap();
+        first.clear();
+        for _ in 0..self.early.load(Ordering::Relaxed) {
+            let mut out = vec![0.0; BLOCK * row.channels];
+            let now = self.now();
+            let length = BLOCK as u64 * 1_000_000_000 / u64::from(row.rate);
+            stage.fill(&mut out, row.channels, false, Some(now + length), || now);
+            self.clock.fetch_add(length, Ordering::Relaxed);
+            first.extend(out.iter().step_by(row.channels));
+        }
         let device = Device { id: row.id.into(), name: row.id.into(), channels: row.channels, default: true };
         Ok((Opened { device, rate: row.rate, block: BLOCK as u32 }, Box::new(Pulled(self.clone(), id.is_none()))))
     }
@@ -601,6 +616,9 @@ fn a_panic_in_the_callback_ends_with_the_next_card() {
     stage.fill(&mut out, 2, false, None, clock);
     assert_eq!(shared.blocks.load(Ordering::Relaxed), before + 1);
 }
+
+#[path = "desk_attack.rs"]
+mod attack;
 
 /// What the Mac's outputs decide without a Mac.
 mod cards {
