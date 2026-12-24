@@ -96,11 +96,28 @@ export function makePlaylists() {
   })
 }
 const plain = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
-/** Tracks where each typed word begins a word of the title, the artist, the genre or the key. */
+/** Is this word at most one slip away: a letter too many, too few, another one, or two that changed places? Only the beginning of `whole` counts. */
+function close(typed, whole) {
+  if (typed.length < 4) return whole.startsWith(typed)
+  for (const n of [typed.length, typed.length - 1, typed.length + 1]) {
+    const w = whole.slice(0, n)
+    if (w.length !== n) continue
+    let i = 0; while (i < Math.min(typed.length, n) && typed[i] === w[i]) i++
+    const a = typed.slice(i), b = w.slice(i)
+    if (a.slice(1) === b.slice(1) || a.slice(1) === b || a === b.slice(1) || (a[0] === b[1] && a[1] === b[0] && a.slice(2) === b.slice(2))) return true
+  }
+  return false
+}
+/**
+ * Tracks where each typed word begins a word of the title, the artist or the genre, or is the key or the tempo.
+ * When there are none, tracks with one slip in each word: then the list has `near` set to true, and the design says so.
+ */
 export function search(list, text) {
   const want = plain(text).split(' ').filter(Boolean)
-  if (!want.length) return list
-  return list.filter((t) => { t.words ??= plain(`${t.name} ${t.artist} ${t.genre}`).split(' '); const k = keyOf(t).toLowerCase(); return want.every((w) => k === w || String(bpmOf(t)) === w || t.words.some((x) => x.startsWith(w))) })
+  if (!want.length) return text.trim() ? [] : list
+  const find = (fits) => list.filter((t) => { t.words ??= plain(`${t.name} ${t.artist} ${t.genre}`).split(' '); const k = keyOf(t).toLowerCase(); return want.every((w) => k === w || String(bpmOf(t)) === w || t.words.some((x) => fits(w, x))) })
+  const hits = find((w, x) => x.startsWith(w))
+  return hits.length ? hits : Object.assign(find(close), { near: true })
 }
 export const keyOf = (t) => t.key.yours ?? t.key.heard
 export const keySure = (t) => t.key.yours !== null || t.key.sure

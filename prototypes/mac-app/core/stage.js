@@ -22,10 +22,12 @@ const typing = (e) => /^(input|textarea|select)$/i.test(e.target.tagName ?? '') 
  */
 export function keys(map) {
   addEventListener('keydown', (e) => {
-    if (document.querySelector('dialog[open].outside')) return
+    if (stageOf.win?.hidden) return // the window is closed
     const name = `${e.metaKey || e.ctrlKey ? 'mod+' : ''}${e.altKey ? 'alt+' : ''}${e.shiftKey && e.key.length > 1 ? 'shift+' : ''}${e.key.length === 1 ? e.key.toLowerCase() : e.key}`
     const f = typing(e) ? map[`!${name}`] : map[name] ?? map[`!${name}`]
     if (!f) return
+    // A key that stays down only repeats for moving and for undo. Otherwise one long press would answer many tracks.
+    if (e.repeat && !/^(Arrow|Page)/.test(e.key) && name !== 'mod+z') { if (!typing(e)) e.preventDefault(); return }
     // A button that has the focus keeps Space and Enter for itself.
     if ((e.key === ' ' || e.key === 'Enter') && e.target.closest?.('button, a, [role=button]') && !e.target.closest('[data-keys=pass]')) return
     if (f(e) !== false) e.preventDefault()
@@ -51,22 +53,25 @@ export function stage({ name, line, mount, tries = {} }) {
   app.still = ask.has('still')
 
   const win = el('div', { id: 'window', className: 'window' }), room = el('main', { className: 'room' }, win)
-  const shutWords = el('p'), shut = el('div', { className: 'shut', hidden: true }, shutWords, el('button', { type: 'button', textContent: 'Open it again', onclick: () => { shut.hidden = true; win.hidden = false } }))
+  const shutWords = el('p'), shut = el('div', { className: 'around-shut', hidden: true }, shutWords, el('button', { type: 'button', textContent: 'Open it again', onclick: () => { shut.hidden = true; win.hidden = false } }))
   room.append(shut)
+  stageOf.win = win
   stageOf.shut = (words) => { shutWords.textContent = words; shut.hidden = false; win.hidden = true }
   stageOf.large = () => { root.classList.toggle('bare'); size() }
 
-  const tabs = el('nav', { className: 'moments', aria: { label: 'Moments' } }, MOMENTS.map(([id, words]) => el('button', { type: 'button', textContent: words, data: { id }, onclick: () => go(id) })))
-  const theme = el('button', { type: 'button', className: 'quiet', onclick: () => { root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'; save('theme', root.dataset.theme); paint(); app.tell('theme') } })
+  const tabs = el('nav', { className: 'around-moments moments', aria: { label: 'Moments' } }, MOMENTS.map(([id, words]) => el('button', { type: 'button', textContent: words, data: { id }, onclick: () => go(id) })))
+  const theme = el('button', { type: 'button', className: 'around-theme', onclick: () => { root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'; save('theme', root.dataset.theme); paint(); app.tell('theme') } })
   const kind = el('select', { aria: { label: 'Which stick' } }, [['good', 'Stick, 64 GB'], ['small', 'Stick, 32 GB'], ['player', 'Stick from the player'], ['hurt', 'Damaged stick']].map(([value, textContent]) => el('option', { value, textContent })))
   const stick = el('button', { type: 'button', onclick: () => { if (inPort()) app.pull(); else app.putIn(kind.value) } })
   const inPort = () => ['check', 'repair', 'ready', 'writing', 'done'].includes(app.stick.state)
   const file = el('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: () => { if (file.files[0]) own(file.files[0]); file.value = '' } })
   const mine = el('button', { type: 'button', textContent: 'Your own track…', title: 'Take a track from this Mac. It stays in this browser. You hear it, and you can repair its first beat', onclick: () => file.click() })
-  const say = el('span', { className: 'say' }), verdict = el('span', { className: 'verdict', role: 'status' }), count = el('span', { className: 'count' })
-  const bar = el('header', { className: 'around' }, el('div', { className: 'row' }, el('a', { href: '../index.html', textContent: '‹ All three' }), el('h1', {}, el('b', { textContent: name }), ` ${line}`), kind, stick, mine, file, theme),
-    el('div', { className: 'row' }, tabs), el('div', { className: 'row note' }, say, verdict, count))
+  const say = el('span', { className: 'around-say' }), verdict = el('span', { className: 'around-verdict', role: 'status' }), count = el('span', { className: 'around-count count' })
+  const bar = el('header', { className: 'around' }, el('div', { className: 'around-row' }, el('a', { href: '../index.html', textContent: '‹ All three' }), el('h1', {}, el('b', { textContent: name }), ` ${line}`), kind, stick, mine, file, theme),
+    el('div', { className: 'around-row' }, tabs), el('div', { className: 'around-row around-note' }, say, verdict, count))
   document.body.append(bar, room)
+  // After a click the keys belong to the window again. Who uses Tab keeps the focus.
+  bar.addEventListener('click', (e) => { if (e.detail) e.target.closest('button')?.blur() }); kind.addEventListener('change', () => kind.blur())
 
   function size() {
     const h = root.classList.contains('bare') ? 0 : bar.offsetHeight
@@ -79,14 +84,14 @@ export function stage({ name, line, mount, tries = {} }) {
     stick.textContent = inPort() ? 'Pull the stick out' : app.stick.state === 'pulled' ? 'Put it back' : 'Put the stick in'; kind.disabled = inPort() || app.stick.state === 'pulled'
     for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.id === app.now))
   }
-  let acts = 0
+  let acts = 0, opened = 0
   const act = () => { acts++; count.textContent = `${acts} ${acts === 1 ? 'action' : 'actions'}` }
   win.addEventListener('pointerdown', act, true); addEventListener('keydown', (e) => { if (!e.repeat && !/^(Shift|Meta|Alt|Control)$/.test(e.key) && !bar.contains(e.target)) act() }, true)
 
   const said = () => { say.textContent = [tries[app.now], TIME[app.now] ? `(Here the time runs ${FASTER} times faster.)` : ''].filter(Boolean).join(' ') }
   function go(id) {
     if (!MOMENTS.some(([m]) => m === id)) id = 'empty'
-    document.activeElement?.blur?.()
+    document.activeElement?.blur?.(); opened++
     shut.hidden = true; win.hidden = false; verdict.textContent = ''; acts = 0; count.textContent = ''
     app.scene(id); design.moment?.(id); said(); paint()
     history.replaceState(null, '', `${location.pathname}${location.search}#${id}`)
@@ -100,8 +105,9 @@ export function stage({ name, line, mount, tries = {} }) {
     }
   })
   async function own(f) {
-    try { say.textContent = 'Reading your track'; const t = await (await import('./ownfile.js')).readFile(f, (s) => { say.textContent = s }); addOwn(t); design.own?.(t.id); say.textContent = `Your own track: ${t.bpm} BPM. This page uses a simple beat finder, so its first beat may be wrong. Repair it and listen.` }
-    catch (e) { say.textContent = /short/.test(e.message) ? e.message : 'This browser can’t read that file. Try an MP3, AIFF, WAV or M4A.' }
+    const now = ++opened // when you open something else in the meantime, the file is forgotten
+    try { say.textContent = 'Reading your track'; const t = await (await import('./ownfile.js')).readFile(f, (s) => { if (now === opened) say.textContent = s }); if (now !== opened) return; addOwn(t); design.own?.(t.id); say.textContent = `Your own track: ${t.bpm} BPM. This page uses a simple beat finder, so its first beat may be wrong. Repair it and listen.` }
+    catch (e) { if (now === opened) say.textContent = /short/.test(e.message) ? e.message : 'This browser can’t read that file. Try an MP3, AIFF, WAV or M4A.' }
   }
   addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); root.classList.add('over') } })
   addEventListener('dragleave', (e) => { if (!e.relatedTarget) root.classList.remove('over') })

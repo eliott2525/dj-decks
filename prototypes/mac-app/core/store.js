@@ -1,6 +1,6 @@
 // Everything the app knows and does. The three designs share it, and each draws it in its own way.
 // Listen with app.on((what) => ...). `what` says what changed: 'tracks', 'grid', 'key', 'lists', 'stick', 'work', 'scan', 'play', 'undo' or 'scene'.
-import { SAMPLE, library, makePlaylists, reset } from './library.js'
+import { SAMPLE, keyOf, library, makePlaylists, reset } from './library.js'
 import { copy, nudge, same, setOne, setOneFrom, setTempo, shift } from './grid.js'
 
 /** The analysis takes about 7 seconds for a track on a recent Mac. Calculated from published numbers, not measured. */
@@ -128,11 +128,13 @@ export const app = {
 
   // ---- The stick ----
   // state: none, check, repair, ready, writing, done, pulled, out
+  // `have` remembers which tracks are really on the stick, and with which answers. `written` of `total` counts the chosen ones.
+  // `unfinished` is true when something was begun and not completed: then never say that the stick is ready for the player.
   /** kind: 'good' (64 GB), 'small' (32 GB: too small for everything), 'player' (comes back with 3 repairs), 'hurt' (was pulled out while something wrote) */
   putIn(kind = 'good') {
     const old = app.stick, again = old.state === 'pulled'
     if (!['none', 'pulled', 'out'].includes(old.state)) return
-    app.stick = again ? { ...old, state: 'check', hurt: true } : { state: 'check', name: kind === 'small' ? 'OLD 32' : 'DECKS', size: kind === 'small' ? 32 : 64, other: kind === 'small' ? 3.1 : 6.4, chosen: new Set(app.playlists.map((p) => p.id)), all: true, written: 0, hurt: kind === 'hurt', onIt: kind === 'player' }
+    app.stick = again ? { ...old, state: 'check', hurt: true } : { state: 'check', name: kind === 'small' ? 'OLD 32' : 'DECKS', size: kind === 'small' ? 32 : 64, other: kind === 'small' ? 3.1 : 6.4, chosen: new Set(app.playlists.map((p) => p.id)), all: true, written: 0, have: new Map(), unfinished: false, hurt: kind === 'hurt', onIt: kind === 'player' }
     app.stick.kind = kind; app.stick.since = performance.now(); app.tell('stick')
   },
   /** What goes on the stick: everything, or the chosen playlists. */
@@ -149,20 +151,29 @@ export const app = {
   write() {
     const s = app.stick
     if (s.state !== 'ready' || app.tooMuch > 0 || !app.toWrite.length) return false
-    s.ids = app.toWrite; s.total = s.ids.length; s.state = 'writing'; s.step = 'music'; s.since = performance.now(); app.tell('stick')
+    s.ids = app.toWrite; s.total = s.ids.length; s.state = 'writing'; s.unfinished = true; onward(s); app.tell('stick')
     return true
   },
   stopWriting() { const s = app.stick; if (s.state === 'writing') { s.state = 'ready'; app.tell('stick') } },
-  /** Pulls the stick out. While it writes, that is an accident. */
+  /** Pulls the stick out. While it writes or repairs a half written stick, that is an accident. */
   pull() {
     const s = app.stick
     if (['none', 'out', 'pulled'].includes(s.state)) return
-    app.stick = s.state === 'writing' ? { ...s, state: 'pulled' } : { state: s.state === 'done' || s.state === 'ready' ? 'out' : 'none' }
+    const job = s.unfinished && s.ids && s.state !== 'ready'
+    app.stick = job ? { ...s, state: 'pulled' } : s.state === 'done' || s.state === 'ready' ? { state: 'out', gone: true, unfinished: s.unfinished, name: s.name, written: s.written, total: s.total } : { state: 'none' }
     app.tell('stick')
   },
-  eject() { if (['ready', 'done'].includes(app.stick.state)) { app.stick = { state: 'out' }; app.tell('stick') } },
+  /** Makes it safe. After this the state is `out`, with `unfinished` when the writing was stopped halfway. `gone`: it is no longer in the port. */
+  eject() { const s = app.stick; if (['ready', 'done'].includes(s.state)) { app.stick = { state: 'out', gone: false, unfinished: s.unfinished, name: s.name, written: s.written, total: s.total }; app.tell('stick') } },
   forgetStick() { app.stick = { state: 'none' }; app.tell('stick') },
-  undoBack(i) { const b = app.back[i]; if (b.undone) return; b.undone = true; const t = byId.get(b.id); if (b.grid) t.grid = b.grid; else t.key.yours = b.key; app.tell('grid', { id: b.id }); app.tell('stick') },
+  /** Takes one correction of the player back. Undo brings it in again. */
+  undoBack(i) {
+    const b = app.back[i], t = byId.get(b.id), now = { grid: copy(t.grid), key: t.key.yours, checked: t.checked }
+    if (b.undone) return
+    const tell = () => { app.tell(b.grid ? 'grid' : 'key', { id: b.id }); app.tell('stick') }
+    b.undone = true; if (b.grid) { t.grid = copy(b.grid); t.checked = b.checked } else t.key.yours = b.key
+    app.did('Correction from the player taken back', () => { b.undone = false; t.grid = now.grid; t.key.yours = now.key; t.checked = now.checked; tell() }, { id: b.id }); tell()
+  },
 
   tick(now) {
     const s = app.stick
@@ -177,12 +188,16 @@ export const app = {
     } else if (s.state === 'repair' && gone > 2200) {
       s.hurt = false; s.repaired = true; s.since = now
       // After an accident it goes on by itself, where it stopped.
-      if (s.total && s.written < s.total) { s.state = 'writing' } else s.state = 'ready'
+      if (s.unfinished && s.ids) { s.state = 'writing'; onward(s) } else s.state = 'ready'
       app.tell('stick')
     } else if (s.state === 'writing') {
-      if (s.step === 'music') { s.written = Math.min(s.total, s.written + Math.max(1, Math.round(s.total / 70))); if (s.written >= s.total) { s.step = 'library'; s.since = now } }
-      else if (s.step === 'library' && gone > 900) { s.step = 'read'; s.since = now }
-      else if (s.step === 'read' && gone > 1600) { s.state = 'done'; s.onIt = true }
+      if (s.step === 'music') { copyTo(s, Math.max(1, Math.round(s.total / 70))); if (!s.queue.length) { s.step = 'library'; s.since = now } }
+      else if (s.step === 'library' && gone > 900) { for (const id of s.ids) s.have.set(id, answers(id)); s.step = 'read'; s.since = now }
+      else if (s.step === 'read' && gone > 1600) {
+        // Something was repaired while it was writing: then the answers are written once more.
+        if (s.ids.some((id) => s.have.get(id) !== answers(id))) { s.step = 'library'; s.since = now }
+        else { s.state = 'done'; s.onIt = true; s.unfinished = false }
+      }
       app.tell('stick')
     }
   },
@@ -193,7 +208,8 @@ export const app = {
   scene(name) {
     quiet = true // nobody hears of the steps in between
     stop(); for (const t of library) reset(t)
-    if (app.own) app.own = null
+    if (app.own) { byId.delete(app.own.id); app.own = null }
+    app.playing = { id: null, on: false }
     undos = []; app.playlists = []; app.scan = null; app.imported = null; app.back = []; app.stick = { state: 'none' }; app.added = false; app.list = []
     app.work = { running: false, paused: false, done: 0, total: 0, queue: [] }
     if (name === 'adding') { app.addFolder(); app.scan.files = 1180 }
@@ -202,18 +218,26 @@ export const app = {
       if (name === 'analysing') { app.playlists = []; app.finishScan(); app.finishSome(640) }
       else for (const t of library) t.state = 'ready'
     }
-    if (name === 'write' || name === 'pulled') { app.putIn('good'); app.stick.state = 'ready'; if (name === 'pulled') { app.write(); app.stick.written = 612; app.stick.state = 'pulled' } }
+    if (name === 'write' || name === 'pulled') { app.putIn('good'); app.stick.state = 'ready'; if (name === 'pulled') { app.write(); copyTo(app.stick, 612); app.stick.state = 'pulled' } }
     if (name === 'full') { app.putIn('small'); app.stick.state = 'ready' }
     if (name === 'back') { app.putIn('player'); app.stick.state = 'ready'; fromPlayer() }
     app.now = name; quiet = false
     app.tell('scene', { name })
   },
 }
+/** What the app says about a track. When this changes, the stick has an old answer. */
+const answers = (id) => { const t = byId.get(id); return t ? `${keyOf(t)} ${JSON.stringify(t.grid)}` : '' }
+/** Begins or goes on: only the tracks that aren't on the stick yet are copied. */
+function onward(s) {
+  s.queue = s.ids.filter((id) => !s.have.has(id)); s.written = s.total - s.queue.length
+  s.step = s.queue.length ? 'music' : 'library'; s.since = performance.now()
+}
+function copyTo(s, n) { for (const id of s.queue.splice(0, n)) s.have.set(id, answers(id)); s.written = s.total - s.queue.length }
 // Three repairs that you made on the player come home with the stick.
 function fromPlayer() {
   if (app.back.length) return
   const a = byId.get(SAMPLE.hidden), b = byId.get(SAMPLE.key), c = byId.get(1501)
-  app.back = [{ id: a.id, what: 'First beat', grid: copy(a.grid) }, { id: c.id, what: 'First beat', grid: copy(c.grid) }, { id: b.id, what: 'Key', key: null }]
+  app.back = [{ id: a.id, what: 'First beat', grid: copy(a.grid), checked: a.checked }, { id: c.id, what: 'First beat', grid: copy(c.grid), checked: c.checked }, { id: b.id, what: 'Key', key: b.key.yours }]
   a.grid = copy(a.truth); a.checked = true; c.grid = copy(c.truth); c.checked = true; b.key.yours = b.key.true
   app.tell('grid', {}); app.tell('key', {})
 }
@@ -253,5 +277,11 @@ function stop() {
   app.playing.on = false; source?.stop(); source = null
 }
 /** Puts your own file into the app. It is never sent anywhere. */
-export function addOwn(track) { byId.set(track.id, track); app.own = track; track.state = 'ready'; app.tell('tracks'); app.tell('own', { id: track.id }) }
+export function addOwn(track) {
+  // A new number for each file, so that nothing old is taken for it: no kept picture, no step of undo.
+  const old = app.own?.id
+  if (old !== undefined) { if (app.playing.id === old) play.stop(); undos = undos.filter((u) => u.id !== old); byId.delete(old); for (const p of app.playlists) p.ids = p.ids.filter((id) => id !== old) }
+  track.id = 90000 + ++owns; byId.set(track.id, track); app.own = track; track.state = 'ready'; app.tell('tracks'); app.tell('own', { id: track.id })
+}
+let owns = 0
 app.todoIds = () => app.todo.map((t) => t.id)

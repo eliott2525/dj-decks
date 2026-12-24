@@ -93,3 +93,34 @@ test('the simple beat finder: tempo and place of even ticks', () => {
     expect(rows[0].length).toBe(200 * RATE); expect(changesIn(rows, f, 400).some((c) => Math.abs(c.beat - 201) <= 1)).toBe(true)
   }
 })
+// ---- Faults that an attacker found ----
+const clock = (f) => { let now = 0; const real = performance.now; performance.now = () => now; try { f((ms) => { for (let i = 0; i < ms / 250; i++) app.tick(now += 250) }) } finally { performance.now = real } }
+test('stick: another choice after a stop is really copied, and never counts what isn’t there', () => clock((pass) => {
+  app.scene('write'); app.write(); pass(4000); app.stopWriting(); const had = new Set(app.stick.have.keys()); expect(had.size).toBeGreaterThan(100)
+  app.choose({ all: false }); app.write(); const s = app.stick
+  expect(s.written).toBe(s.ids.filter((id) => had.has(id)).length); expect(s.written).toBeLessThan(s.total)
+  pass(60000); expect(s.state).toBe('done'); expect(s.ids.every((id) => s.have.has(id))).toBe(true); expect(s.unfinished).toBe(false)
+}))
+test('stick: taken out halfway is never called finished', () => clock((pass) => {
+  app.scene('write'); app.write(); pass(3000); app.stopWriting(); app.eject(); expect(app.stick.state).toBe('out'); expect(app.stick.unfinished).toBe(true)
+  app.scene('write'); app.write(); pass(60000); app.eject(); expect(app.stick.unfinished).toBe(false)
+}))
+test('stick: a repair during the writing is written too', () => clock((pass) => {
+  app.scene('write'); app.write(); pass(18600); expect(app.stick.step).not.toBe('music'); expect(app.stick.state).toBe('writing')
+  app.shiftOne(3, 1); pass(20000); expect(app.stick.state).toBe('done'); expect(app.stick.have.get(3)).toContain(JSON.stringify(library[3].grid))
+}))
+test('stick: pulled out during the repair, and during the last step, it still goes on', () => clock((pass) => {
+  app.scene('pulled'); app.putIn(); pass(1200); expect(app.stick.state).toBe('repair'); app.pull(); expect(app.stick.state).toBe('pulled')
+  app.putIn(); pass(60000); expect(app.stick.state).toBe('done')
+  app.scene('write'); app.write(); while (app.stick.step === 'music') pass(250); app.pull(); expect(app.stick.state).toBe('pulled'); app.putIn(); pass(3600); expect(app.stick.state).toBe('writing'); pass(9000); expect(app.stick.state).toBe('done')
+}))
+test('a correction from the player: undo, and undo of the undo, with its question', () => {
+  app.scene('back'); const t = library[1501]
+  expect(app.isRight(t)).toBe(true); expect(app.needs(t)).toBe(false)
+  app.undoBack(1); expect(app.isRight(t)).toBe(false); expect(app.needs(t)).toBe(true); app.undo(); expect(app.isRight(t)).toBe(true); expect(app.back[1].undone).toBe(false)
+})
+test('search: a slip is forgiven, and signs find nothing', () => {
+  const hits = search(library, 'crooked statoin'); expect(hits.near).toBe(true); expect(hits.some((t) => t.id === SAMPLE.one)).toBe(true); expect(hits.length).toBeLessThan(20)
+  for (const s of ['holow engine', 'hollow engin', 'hollow enginee', 'hollow emgine']) expect(search(library, s).some((t) => t.id === SAMPLE.hidden)).toBe(true)
+  expect(search(library, '"\'').length).toBe(0); expect(search(library, 'zzzzzz').length).toBe(0); expect(search(library, '').length).toBe(2000); expect(search(library, 'late').near).toBe(undefined)
+})

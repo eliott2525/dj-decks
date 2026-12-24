@@ -5,7 +5,7 @@ html[data-theme=dark] { background: #2a2c2e; color: #eceded; }
 body { margin: 0; min-height: 100%; overflow: hidden; font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
 [hidden] { display: none !important; }
 .around { padding: 8px 14px 6px; display: grid; gap: 5px; }
-.around .row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.around-row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
 .around h1 { font-size: 13px; font-weight: 400; margin: 0 auto 0 6px; }
 .around a { color: inherit; }
 .around button, .around select { font: inherit; color: inherit; height: 26px; padding: 0 10px; border: 1px solid rgb(0 0 0 / .18); border-radius: 6px; background: rgb(255 255 255 / .45); cursor: default; }
@@ -14,20 +14,20 @@ html[data-theme=dark] .around button, html[data-theme=dark] .around select { bac
 html[data-theme=dark] .around button:hover { background: rgb(255 255 255 / .16); }
 .around button:focus-visible, .around select:focus-visible, .around a:focus-visible { outline: 2px solid #0a6cff; outline-offset: 1px; }
 .around select:disabled { opacity: .5; }
-.moments { display: flex; flex-wrap: wrap; gap: 4px; }
+.around-moments { display: flex; flex-wrap: wrap; gap: 4px; }
 .around .moments button[aria-pressed=true] { background: #1b1d1f; color: #fff; border-color: #1b1d1f; }
 html[data-theme=dark] .around .moments button[aria-pressed=true] { background: #eceded; color: #1b1d1f; }
-.note { min-height: 20px !important; }
-.note .say { flex: 1; }
-.verdict { font-weight: 600; }
-.verdict[data-right=true] { color: #0b5d2e; } html[data-theme=dark] .verdict[data-right=true] { color: #7fdca2; }
-.count { opacity: .7; font-variant-numeric: tabular-nums; min-width: 70px; text-align: right; }
+.around-row.around-note { min-height: 20px; }
+.around-say { flex: 1; }
+.around-verdict { font-weight: 600; }
+.around-verdict[data-right=true] { color: #0b5d2e; } html[data-theme=dark] .around-verdict[data-right=true] { color: #7fdca2; }
+.around-count { opacity: .7; font-variant-numeric: tabular-nums; min-width: 70px; text-align: right; }
 .room { position: relative; }
 .window { position: absolute; left: var(--left, 0); top: 0; width: 1512px; height: 860px; transform-origin: 0 0; overflow: hidden; border-radius: 10px; box-shadow: 0 0 0 1px rgb(0 0 0 / .22), 0 12px 34px rgb(0 0 0 / .28); user-select: none; -webkit-user-select: none; cursor: default; }
 html.bare .around { display: none; } html.bare .window { border-radius: 0; box-shadow: none; }
 html.over .window::after { content: ""; position: absolute; inset: 0; border: 4px solid #0a6cff; border-radius: inherit; pointer-events: none; z-index: 99; }
-.shut { display: grid; place-content: center; justify-items: center; gap: 10px; height: 100%; }
-.shut button { font: inherit; height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid rgb(0 0 0 / .3); }
+.around-shut { display: grid; place-content: center; justify-items: center; gap: 10px; height: 100%; }
+.around-shut button { font: inherit; height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid rgb(0 0 0 / .3); }
 .lights { display: flex; gap: 8px; }
 .light { width: 12px; height: 12px; border-radius: 50%; border: 0; padding: 0; position: relative; }
 .light::after { content: ""; position: absolute; inset: -6px -4px; }
