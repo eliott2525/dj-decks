@@ -122,6 +122,45 @@ fn the_room_never_gets_a_closed_channel_with_pairs_of_controls() {
     count.say("pairs", 0.8);
 }
 
+/// A leak can come late: a fault can put the new sound into the echo, and an echo comes up to 4 s later. These scenes last
+/// longer than that. Once with each effect at the same places as above, and then with all other controls anywhere.
+#[test]
+fn the_room_never_gets_a_closed_channel_much_later() {
+    let (mut count, mut case) = (Count::default(), 0);
+    let mut random = Random::new(11);
+    for seconds in [0.1, 0.35, 0.7, 1.5, 2.9, 4.0] {
+        for channel in Channel::ALL {
+            for places in 0..2 {
+                case += 1;
+                let rates = if full() { rates(0) } else { vec![[48_000, 44_100, 48_000, 96_000][case % 4]] };
+                for rate in rates {
+                    let mut scene = leaks::long_closing(rate, channel, case % 3 == 0, seconds, case as u64);
+                    if places == 1 {
+                        let keep = [Control::Slider(channel), Control::Main, Control::EchoBeats, Control::Tempo];
+                        let free = Control::ALL.into_iter().filter(|c| !keep.contains(c));
+                        scene = scene.with(free.map(|c| at(0, c, place(&mut random, c))).collect::<Vec<_>>());
+                    }
+                    let name = format!("an echo of {seconds} s, places {places}");
+                    let kinds = if full() { kinds(case) } else { vec![Instead::Loud] };
+                    room_with(&scene, channel, kinds, &mut count, &name);
+                }
+            }
+        }
+    }
+    count.say("much later", 0.6);
+}
+
+/// The scenes above find a leak that comes almost 4 s late, and the short ones don't.
+#[test]
+fn a_late_leak_is_found_by_the_long_scenes_only() {
+    for channel in Channel::ALL {
+        let make = |rate| Faulty::new(rate, Fault::LateLeak(channel));
+        let leaks = |scene: Scene| leaks::room_twin(&make, &scene, &scene.hear(&make), channel, Instead::Loud).is_err();
+        assert!(leaks(leaks::long_closing(48_000, channel, true, 1.0, 1)), "{channel:?}");
+        assert!(!leaks(closing(48_000, channel, true, 1)), "{channel:?}");
+    }
+}
+
 /// Ways to close a slider. All of them are closed for good at `CLOSES_MS`.
 fn ways_to_close(channel: Channel, rate: u32, seed: u64) -> Vec<(&'static str, Vec<Move>)> {
     let ms = |x: f64| (x * f64::from(rate) / 1000.0) as usize;

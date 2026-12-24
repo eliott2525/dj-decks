@@ -461,6 +461,8 @@ pub fn limits<M: Mix>(make: impl Fn(u32) -> M) -> Vec<Row> {
     rows.push(Row::new(what, "50 Hz, 6 dB too loud", bad(&[], 0.0), "dB", Target::Most(-60.0)));
     rows.push(Row::new(what, "each peak a millionth quieter", bad(&[], 1e-6), "dB", Target::Most(-60.0)));
     rows.push(Row::new(what, "with the treble knob off", bad(&[(High(A), -1.0)], 0.0), "dB", Target::Most(-60.0)));
+    let bass = most([40.0, 50.0, 55.0].map(|hz| limiter::overtone(&mut make(rate), hz, 2.0, 0.4)));
+    rows.push(Row::new(what, "40 to 55 Hz with an overtone", bass, "dB", Target::Most(-60.0)));
     let mut loud = vec![0.0; frames(4.0, rate)];
     loud[4800] = 7.0;
     let held = limiter::held(&mut make(rate), &[], &loud).volume;
@@ -469,7 +471,7 @@ pub fn limits<M: Mix>(make: impl Fn(u32) -> M) -> Vec<Row> {
     rows.push(Row::new("Limiter, looks ahead", "one impulse", first, "ms", Target::Near(1.5, 0.05)));
     let low = held[4800];
     let up = held[4800..].iter().position(|v| *v > low * 1.000_01).map_or(f64::NAN, ms);
-    rows.push(Row::new("Limiter, stays down", "one impulse", up, "ms", Target::Near(15.5, 0.5)));
+    rows.push(Row::new("Limiter, stays down", "one impulse", up, "ms", Target::Near(30.5, 0.5)));
     let back = held[4800..].iter().position(|v| (v - low) / (1.0 - low) > 0.632).map_or(f64::NAN, ms) - up;
     rows.push(Row::new("Limiter, comes back", "63% of the way", back, "ms", Target::Near(150.0, 15.0)));
     let whole = held[4800..].iter().position(|v| *v == 1.0).map_or(f64::INFINITY, ms) - up;

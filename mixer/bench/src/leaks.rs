@@ -362,6 +362,23 @@ pub fn closing(rate: u32, channel: Channel, both: bool, seed: u64) -> Scene {
     open(rate, channel, both, seed).with([at(moment, Control::Slider(channel), 0.0)])
 }
 
+/// How long a scene of [`long_closing`] lasts, in seconds. The longest echo is 4 s. So what comes in after the slider has
+/// closed has the time to come back from any place in the echo's memory.
+pub const LONG: f64 = 4.6;
+
+/// [`closing`], long enough for a leak that comes late. The time of the echo is `seconds`.
+pub fn long_closing(rate: u32, channel: Channel, both: bool, seconds: f64, seed: u64) -> Scene {
+    let frames = (LONG * f64::from(rate)) as usize;
+    let mut scene = closing(rate, channel, both, seed);
+    for (i, sound) in scene.sound.iter_mut().enumerate() {
+        let silent = !both && i != usize::from(channel == Channel::B);
+        *sound = if silent { vec![[0.0; 2]; frames] } else { noise(seed + i as u64, 0.7, frames) };
+    }
+    // As many beats of the slowest tempo that fits.
+    let beats = [0.25, 1.0, 4.0].into_iter().find(|b| 60.0 * b / seconds <= 250.0).unwrap_or(4.0);
+    scene.with([at(0, Control::EchoBeats, beats as f32), at(0, Control::Tempo, (60.0 * beats / seconds) as f32)])
+}
+
 /// `MIXER_FULL=1` in the environment: every combination at every rate, in place of taking turns. For GitHub's computers.
 pub fn full() -> bool {
     std::env::var("MIXER_FULL").is_ok_and(|x| x == "1")

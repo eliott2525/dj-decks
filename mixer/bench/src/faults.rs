@@ -15,6 +15,8 @@ pub enum Fault {
     Leak(Channel, f32),
     /// The echo of this channel takes a part of its sound, 120 dB down, before the slider. It comes back after 20 ms.
     EchoBeforeSlider(Channel),
+    /// This channel is in the room 60 dB down, but only 3.9 s after it came in.
+    LateLeak(Channel),
     /// The slider of this channel ends at -100 dB.
     SliderStaysOpen(Channel),
     /// A Cue button that is pressed makes the room louder by one part in a million.
@@ -29,6 +31,16 @@ pub enum Fault {
     Uncued(Channel),
     /// A Cue button that is pressed makes the headphones louder by one part in a million, also at the end of the blend.
     CueAtBlendOne,
+
+    // One of two is different.
+    /// The filter of channel B turns the wrong way.
+    FilterBackwards,
+    /// The middle knob of channel A turns the one of channel B too.
+    MiddleTurnsBoth,
+    /// The right side of the room is a ten-thousandth louder.
+    RightLouder,
+    /// The headphones are a ten-thousandth louder than the room.
+    PhonesLouder,
 
     // The sound itself.
     /// One bit is wrong, once in a million frames.
@@ -111,12 +123,13 @@ fn tame(x: f32) -> f32 {
 
 impl Faulty {
     pub fn new(rate: u32, fault: Fault) -> Self {
+        let late = matches!(fault, Fault::LateLeak(_));
         let mut faulty = Self {
             mix: Mixer::new(rate),
             fault,
             made: 0,
             places: Control::ALL.map(|c| c.range().1),
-            line: vec![0.0; rate as usize / 50],
+            line: vec![0.0; if late { rate as usize * 39 / 10 } else { rate as usize / 50 }],
             before: SILENCE,
             waiting: Vec::new(),
             was_used: false,
@@ -155,6 +168,13 @@ impl Faulty {
                 }
                 *room = room.map(|v| v + late);
             }
+            Fault::LateLeak(c) => {
+                let place = self.made as usize % self.line.len();
+                let late = std::mem::replace(&mut self.line[place], of(c)[0] * 1e-3);
+                *room = room.map(|v| v + late);
+            }
+            Fault::RightLouder => room[1] *= 1.0001,
+            Fault::PhonesLouder => *phones = phones.map(|v| v * 1.0001),
             Fault::CueInRoom if self.cued() => louder(room),
             Fault::BlendInRoom if self.place(Control::Blend) > 0.1 => louder(room),
             Fault::PhonesInRoom if self.place(Control::Phones) > 0.1 => louder(room),
@@ -193,6 +213,10 @@ impl Mix for Faulty {
         match self.fault {
             // 0.0131 on the slider is a volume of about -100 dB.
             Fault::SliderStaysOpen(c) if m.control == Control::Slider(c) => m.value = m.value.max(0.0131),
+            Fault::FilterBackwards if m.control == Control::Filter(Channel::B) => m.value = -m.value,
+            Fault::MiddleTurnsBoth if m.control == Control::Mid(Channel::A) => {
+                let _ = self.mix.turn(Move { control: Control::Mid(Channel::B), ..m });
+            }
             Fault::MoveEarly => m.at = m.at.saturating_sub(16),
             Fault::BadMoveCounts if m.value.is_nan() => m.value = 0.0,
             Fault::FarMoveForgotten if m.value < low || m.value > high => m.value = start,

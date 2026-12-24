@@ -76,7 +76,9 @@ pub fn scene(seed: u64) -> Scene {
     let mut random = Random::new(seed.wrapping_mul(0x5851_f42d_4c95_7f2d));
     let rate = RATES[random.below(RATES.len())];
     let ms = |x: f32| (x * rate as f32 / 1000.0) as usize;
-    let frames = ms(200.0 + 200.0 * random.unit());
+    // Every tenth script is longer than the longest echo, for faults that come late.
+    let length = if seed % 10 == 9 { 4200.0 } else { 200.0 };
+    let frames = ms(length + 200.0 * random.unit());
     let mut moves = Vec::new();
 
     // A new mixer is silent. So most volumes are opened first, or there would be little to test.
@@ -223,6 +225,39 @@ pub fn good_numbers(name: &str, sound: &[Frame]) -> Result<(), String> {
     }
 }
 
+/// The same control of the other channel. What is there once stays what it is.
+pub fn swapped(control: Control) -> Control {
+    let of = |make: fn(Channel) -> Control, channel| make(leaks::other(channel));
+    match control {
+        Control::Gain(c) => of(Control::Gain, c),
+        Control::Low(c) => of(Control::Low, c),
+        Control::Mid(c) => of(Control::Mid, c),
+        Control::High(c) => of(Control::High, c),
+        Control::Filter(c) => of(Control::Filter, c),
+        Control::Slider(c) => of(Control::Slider, c),
+        Control::Cue(c) => of(Control::Cue, c),
+        Control::Echo(c) => of(Control::Echo, c),
+        Control::Reverb(c) => of(Control::Reverb, c),
+        once => once,
+    }
+}
+
+/// Both channels are built the same. So when both sounds and all hands change places, the same comes out in every bit.
+pub fn channels_alike<M: Mix>(make: &impl Fn(u32) -> M, scene: &Scene, base: &(Heard, Meters)) -> Result<(), String> {
+    let mut other = scene.clone();
+    other.sound.swap(0, 1);
+    other.moves.iter_mut().for_each(|m| m.control = swapped(m.control));
+    let (heard, meters) = other.hear(make);
+    leaks::same("the room with A and B changed over", &base.0.room, &heard.room, 0..scene.frames())?;
+    leaks::same("the headphones with A and B changed over", &base.0.phones, &heard.phones, 0..scene.frames())?;
+    let [a, b] = meters.channels;
+    if [b, a].map(f32::to_bits) == base.1.channels.map(f32::to_bits) {
+        Ok(())
+    } else {
+        Err(format!("the lights with A and B changed over: {:?} and {:?}", base.1.channels, meters.channels))
+    }
+}
+
 /// Every rule that always holds, for one script.
 pub fn check<M: Mix>(make: &impl Fn(u32) -> M, scene: &Scene, seed: u64) -> Result<(), String> {
     let mut watched = Watched::new(make(scene.rate));
@@ -241,6 +276,7 @@ pub fn check<M: Mix>(make: &impl Fn(u32) -> M, scene: &Scene, seed: u64) -> Resu
     leaks::same("the headphones in other blocks", &heard.phones, &again.phones, 0..scene.frames())?;
 
     let base = (heard, meters);
+    channels_alike(make, scene, &base)?;
     let mut random = Random::new(seed);
     for channel in Channel::ALL {
         let kind = Instead::ALL[random.below(Instead::ALL.len())];

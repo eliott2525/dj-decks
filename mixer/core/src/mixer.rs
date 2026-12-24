@@ -155,8 +155,12 @@ impl Mixer {
 
     /// Moves a control. A number outside its range becomes the nearest one inside, and something that isn't a number is
     /// ignored. Gives the move back when too many are waiting.
+    ///
+    /// A move waits for one second at most. Moves happen in the order in which they were sent, so one with a wrong moment
+    /// would otherwise stop all later ones, and no slider could be closed any more.
     pub fn turn(&mut self, m: Move) -> Result<(), Move> {
-        self.waiting.add(m)
+        let last = self.frame.saturating_add(u64::from(self.rate));
+        self.waiting.add(Move { at: m.at.min(last), ..m }).map_err(|_| m)
     }
 
     /// How loud it is now.

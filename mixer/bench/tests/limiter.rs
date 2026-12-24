@@ -1,7 +1,7 @@
 //! The limiter against rules 70 to 75 of `mixer/SPEC.md`.
 
 use mixer_bench::measure::hands::long_note;
-use mixer_bench::measure::limiter::{held, true_peak};
+use mixer_bench::measure::limiter::{held, overtone, true_peak};
 use mixer_bench::measure::{both_through, db, frames, noise, open, open_with, peak, through};
 use mixer_bench::signals;
 use mixer_core::{CEILING, Channel, Control, Frame, Mixer};
@@ -92,7 +92,7 @@ fn left_and_right_get_the_same_volume() {
 }
 
 #[test]
-fn it_stays_down_for_15_ms_and_comes_back_in_about_150() {
+fn it_stays_down_for_30_ms_and_comes_back_in_about_150() {
     for rate in RATES {
         let place = frames(0.1, rate);
         let mut loud = vec![0.0; frames(4.0, rate)];
@@ -101,8 +101,8 @@ fn it_stays_down_for_15_ms_and_comes_back_in_about_150() {
         let low = v[place];
         let ms = |i: usize| (i as f64 - place as f64) * 1000.0 / f64::from(rate);
         let up = (place..v.len()).find(|&i| v[i] > low * 1.000_01).expect("it comes back");
-        // Rule 73 asks for at least 15 ms.
-        assert!((15.0..16.0).contains(&ms(up)), "{rate}: up after {} ms", ms(up));
+        // Rule 73 asks for at least 30 ms.
+        assert!((30.0..31.0).contains(&ms(up)), "{rate}: up after {} ms", ms(up));
         assert!(v[up..].windows(2).all(|w| w[1] >= w[0] - 1e-6), "{rate}: it only comes back");
         // "In about 150 ms" is read as the usual time of such a curve: 63% of the way.
         let most = (up..v.len()).find(|&i| (v[i] - low) / (1.0 - low) > 0.632).expect("it comes back");
@@ -174,6 +174,18 @@ fn a_loud_note_that_gets_quieter_very_slowly_stays_clean() {
         let bad = noise(&out[48_000..], rate).expect("a clear note");
         println!("{hz} Hz: {bad:.1}");
         assert!(bad < -60.0, "{hz} Hz: {bad}");
+    }
+}
+
+/// The limiter once held a peak for 15 ms only. Notes below 60 Hz with an overtone were 37 to 59 dB above their own dirt.
+#[test]
+fn a_loud_bass_note_with_an_overtone_stays_clean() {
+    for hz in [35.0, 40.0, 50.0, 55.0, 60.0, 80.0, 110.0] {
+        for (times, loud) in [(2.0, 0.4), (2.0, 1.0), (3.0, 0.4)] {
+            let bad = overtone(&mut Mixer::new(48_000), hz, times, loud);
+            println!("{hz} Hz and {loud} of {times} times that: {bad:.1} dB");
+            assert!(bad < -60.0, "{hz} Hz and {loud} of {times} times that: {bad}");
+        }
     }
 }
 

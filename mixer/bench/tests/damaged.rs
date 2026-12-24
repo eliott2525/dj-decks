@@ -220,6 +220,34 @@ fn a_late_move_counts_from_the_next_step() {
     late_moves(&Mixer::new).unwrap();
 }
 
+/// Rule 4: a move waits for one second at most. A move with a wrong moment would otherwise stop all later ones, and the slider
+/// that closes after it would stay open.
+fn far_moves<M: Mix>(make: &impl Fn(u32) -> M) -> Result<(), String> {
+    let run = |moment: u64| {
+        let mut mix = ready(make);
+        mix.turn(Move { control: Control::Main, value: 0.9, at: moment }).unwrap();
+        for channel in Channel::ALL {
+            mix.turn(Move { control: Control::Slider(channel), value: 0.0, at: 2500 }).unwrap();
+        }
+        mix.turn(Move { control: Control::EchoAmount, value: 0.0, at: 2500 }).unwrap();
+        mix.turn(Move { control: Control::ReverbAmount, value: 0.0, at: 2500 }).unwrap();
+        feed(&mut mix, &noise(3, 0.5, 60_000), &noise(4, 0.5, 60_000), 60_000).room
+    };
+    let last = run(2400 + 48_000);
+    for moment in [2400 + 48_001, 10_000_000, u64::MAX] {
+        same(&format!("a move for {moment}"), &last, &run(moment), 0..60_000)?;
+    }
+    if loudest(&last[..48_000]) == 0.0 || loudest(&last[52_000..]) != 0.0 {
+        return Err("both sliders close after one second".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_move_for_a_far_moment_waits_one_second() {
+    far_moves(&Mixer::new).unwrap();
+}
+
 /// Rule 4: moves act in the order in which they were sent.
 fn order<M: Mix>(make: &impl Fn(u32) -> M) -> Result<(), String> {
     let run = |moves: [(Control, f32, u64); 3]| {

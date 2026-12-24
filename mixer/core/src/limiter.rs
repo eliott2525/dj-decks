@@ -13,8 +13,9 @@ pub const CEILING: f32 = 0.890_625;
 /// How far the limiter looks ahead, and so how late the whole mixer is, in milliseconds.
 pub const LOOK_AHEAD_MS: f64 = 1.5;
 
-/// How long a peak counts. It is longer than half a wave of 35 Hz, so a held bass note keeps its shape.
-const HOLD_MS: f64 = 15.0;
+/// How long a peak counts. It is longer than a whole wave of 34 Hz. Half a wave isn't enough: with an overtone, the wave of
+/// a bass note is higher on one side than on the other.
+const HOLD_MS: f64 = 30.0;
 /// How long it takes to come back most of the way.
 const RELEASE_MS: f64 = 150.0;
 
@@ -45,10 +46,10 @@ impl Window {
     }
 }
 
-/// The lowest number of the last 15 ms.
+/// The lowest number of the last 30 ms.
 ///
 /// Remembering only the lowest peak until its time is over isn't enough. When each peak is a hair quieter than the one
-/// before, the volume would come up after 15 ms and be pulled down again by the next peak, over and over, and a steady bass
+/// before, the volume would come up after 30 ms and be pulled down again by the next peak, over and over, and a steady bass
 /// note would sound rough.
 #[derive(Debug, Clone)]
 struct Lowest {
@@ -191,6 +192,7 @@ mod tests {
             assert_eq!(quiet.last(), Some(&[0.5, -0.5]));
         }
     }
+
     #[test]
     fn a_loud_note_that_slowly_gets_quieter_is_not_pumped() {
         for hz in [40.0, 50.0, 100.0, 1_000.0] {
