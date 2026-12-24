@@ -1,7 +1,8 @@
 # The music library on disks that the test makes itself: a pretend USB stick, power cuts, a stick that lies, a stick that
 # is pulled out, and damaged files. What it does: library/torture/src/main.rs
 #
-# A branch library-build-torture/stick/... only runs the pretend stick, and library-build-torture/all/... runs everything.
+# A branch library-build-torture/stick/... only runs the pretend stick, library-build-torture/whole/... only a part of the
+# cuts with the way that is all or nothing (rule S10a), and library-build-torture/all/... runs everything.
 name: Music library torture
 on:
   workflow_dispatch:
@@ -18,6 +19,7 @@ defaults:
 jobs:
   stick:
     name: A pretend USB stick
+    if: ${{ !contains(github.ref, 'library-build-torture/whole/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -44,7 +46,7 @@ jobs:
   torture:
     name: ${{ matrix.name }}
     needs: stick
-    if: ${{ !contains(github.ref, 'library-build-torture/stick/') }}
+    if: ${{ !contains(github.ref, 'library-build-torture/stick/') && !contains(github.ref, 'library-build-torture/whole/') }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -106,7 +108,7 @@ jobs:
           - { name: 'Pulled out, exFAT', format: exfat, runs: *pulled }
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    steps:
+    steps: &torture
       - uses: actions/checkout@v5
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -141,3 +143,22 @@ jobs:
             [ "$code" = 0 ] || { bad=1; echo "::error::$line"; }
           done <<< "$RUNS"
           exit $bad
+
+  whole:
+    name: All or nothing, ${{ matrix.name }}
+    if: ${{ contains(github.ref, 'library-build-torture/whole/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'cuts, FAT32', runs: cuts way=whole part=1/6 }
+          - { name: 'cuts, exFAT', format: exfat, runs: cuts way=whole part=1/10 }
+          - name: cut twice and pulled out
+            runs: |
+              again way=whole format=fat32 rounds=4
+              again way=whole format=exfat rounds=4
+              pulled way=whole format=fat32 rounds=300 repair=yes
+              pulled way=whole format=exfat rounds=300 repair=yes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps: *torture

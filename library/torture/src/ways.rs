@@ -3,7 +3,7 @@
 
 use decks_stick::Ready;
 use decks_store::corrections::{self, Corrections};
-use decks_store::{Filled, Load, Notebook, Problem, Read, Step, fill, music, publish, read};
+use decks_store::{Filled, Load, Notebook, Problem, Read, Step, fill, fill_whole, music, publish, read};
 use decks_types::{AudioId, Correction, Device, Library, What};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -25,6 +25,10 @@ pub trait Way: Sync {
     fn clears_early(&self) -> bool {
         false
     }
+    /// All or nothing (rule S10a).
+    fn is_whole(&self) -> bool {
+        false
+    }
     /// A player with its notebook in this folder says something about a song.
     fn correct(
         &self,
@@ -38,11 +42,18 @@ pub trait Way: Sync {
 
 pub const BAD: [&str; 5] = ["bad-one-copy", "bad-no-flush", "bad-rename", "bad-one-flush", "bad-music-last"];
 
+/// One of our own ways, where nothing may be broken.
+pub fn is_right(name: &str) -> bool {
+    ["own", "whole"].contains(&name)
+}
+
 pub fn way(name: &str) -> Box<dyn Way> {
     match name {
-        "own" => Box::new(Own { early: false }),
+        "own" => Box::new(Own { early: false, whole: false }),
+        // As our program does it. `own` is the same with --in-parts.
+        "whole" => Box::new(Own { early: false, whole: true }),
         // Only one damaged library shows what is wrong with it.
-        "bad-early" => Box::new(Own { early: true }),
+        "bad-early" => Box::new(Own { early: true, whole: false }),
         "bad-one-copy" => Box::new(Bad::OneCopy),
         "bad-no-flush" => Box::new(Bad::NoFlush),
         "bad-rename" => Box::new(Bad::Rename),
@@ -69,6 +80,7 @@ fn open(book: &Path) -> Result<Notebook, Problem> {
 /// `decks-store`, as the Mac and the player use it.
 pub struct Own {
     early: bool,
+    whole: bool,
 }
 
 impl Way for Own {
@@ -87,7 +99,7 @@ impl Way for Own {
         stop: &AtomicBool,
         tell: &mut dyn FnMut(Step),
     ) -> Result<Filled, Problem> {
-        fill(stick, load, stop, tell)
+        if self.whole { fill_whole(stick, load, &[], stop, tell) } else { fill(stick, load, stop, tell) }
     }
 
     fn clear(&self, stick: &Ready, device: Device, known: &[Correction]) -> Result<(), Problem> {
@@ -96,6 +108,10 @@ impl Way for Own {
 
     fn clears_early(&self) -> bool {
         self.early
+    }
+
+    fn is_whole(&self) -> bool {
+        self.whole
     }
 
     fn correct(
@@ -365,7 +381,7 @@ mod tests {
     /// Without a power cut, the wrong ways are right too. So what the cuts find is only about the cuts.
     #[test]
     fn every_way_is_right_without_a_cut() {
-        for name in ["own", "bad-early"].iter().chain(&BAD) {
+        for name in ["own", "whole", "bad-early"].iter().chain(&BAD) {
             let (way, folder) = (way(name), Aside::new());
             fs::remove_dir(folder.0.join("DECKS")).unwrap();
             let (stick, music) = (folder.0.join("stick"), folder.0.join("music"));

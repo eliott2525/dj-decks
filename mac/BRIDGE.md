@@ -63,7 +63,8 @@ program tells without being asked:
 - `"drives"` returns [{id,name,path,format}] with string values.
   `"preview", {id}` returns {add,remove,keep,warnings}, add and remove are
   arrays of names, keep is a number. Read-only, whole library, no write.
-- Test export. `"exportTracks", {playlist}` (a name, or null for all music)
+- Test export. `"exportTracks", {playlists}` (names, or null for all music; one
+  name as `{playlist}` works too)
   returns {number,tracks,bytes,missing,withoutBeats}: how many tracks and bytes
   an export would copy, and the names of those that stay out because their file
   is gone or has changed. It only reads. `"exportTo"` takes no arguments and
@@ -71,7 +72,15 @@ program tells without being asked:
   folder and the name of the new one in it, or null when the panel was
   dismissed. `"exportStart", {tracks,place}` takes the two numbers and copies.
   It returns {stopped:true}, or {stopped:false,folder,tracks,bytes,playlists,
-  failed}. The page never sends a path. Progress and `"cancel"` work as for a
+  failed}. When the picked folder is an earlier export of this Mac, `exportTo`
+  also has `update`: {tracks,playlists}, what is in it now. Then
+  `"exportChanges", {tracks,place}` returns {number,copy,bytes,stay,going}: how
+  many tracks are new and their bytes, how many stay, and the names of those
+  that will go. `exportStart` needs that number too, as `changes`. It returns
+  {stopped:true,kept} with the name of the export that has what it had before,
+  or the answer above with updated:true, new, went, corrections (how many new
+  ones a player had written) and unchecked (it was cancelled while it was read
+  again). The page never sends a path. Progress and `"cancel"` work as for a
   preparation. It rejects while a folder is prepared that somebody asked for, and
   those two reject while it runs. The AI model and `"continue"` give way to it and
   go on afterwards, and `"cancel"` then stops the export alone. `"cancel",

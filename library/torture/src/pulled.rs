@@ -198,7 +198,7 @@ pub fn pulled(options: &Options) -> bool {
     println!("    The usual time of a step: {:?} for the longest.", usual.iter().max());
     println!("    {errors} steps gave an error, {again} steps were done again. The longest took {longest:?}.");
     println!("    {hurt} times the file system itself was damaged when the stick came back.");
-    fine || options.way() != "own"
+    fine || !ways::is_right(options.way())
 }
 
 /// Every folder and every file is read once. Errors are expected.
