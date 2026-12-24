@@ -5,10 +5,12 @@ import { el } from '../core/stage.js'
 const gb = (n) => `${n < 10 ? n.toFixed(1) : Math.round(n)} GB`, count = (n) => n.toLocaleString('en-US')
 const tracks = (n) => `${count(n)} ${n === 1 ? 'track' : 'tracks'}`
 const IN = ['check', 'repair', 'ready', 'writing', 'done']
+/** The chosen tracks that are on the stick already, after a stop. */
+const onIt = () => app.toWrite.filter((id) => app.stick.have?.has(id))
 /** How much of the stick is used: [other files, already written, still to write]. */
 function parts() {
   const s = app.stick, all = s.ids && s.state !== 'ready' ? app.gb(s.ids) : s.size ? app.gb(app.toWrite) : 0
-  const done = s.state === 'done' ? all : s.total && s.state !== 'ready' ? all * s.written / s.total : 0
+  const done = s.state === 'done' ? all : s.state === 'ready' ? app.gb(onIt()) : s.total ? all * s.written / s.total : 0
   return { other: s.other ?? 0, done, plan: all - done, size: (s.size ?? 64) * .93 }
 }
 /** A stick, seen from above. What doesn't fit stands outside its end. */
@@ -29,8 +31,8 @@ export function drawing(w, h, big = false) {
 /** One line for the sidebar. */
 export function stickLine() {
   const s = app.stick
-  return { none: ['No stick', 'Put one in'], out: ['Taken out', 'Pull it out now'], check: [s.name, 'Looking at it'], repair: [s.name, 'Being repaired'], ready: [s.name, app.tooMuch > 0 ? `${gb(app.tooMuch)} too much` : 'Ready to write'],
-    writing: [s.name, s.step === 'music' ? `${count(s.written)} of ${count(s.total ?? 0)}` : 'Nearly done'], done: [s.name, 'Safe to take out'], pulled: [s.name, 'Pulled out too early'] }[s.state]
+  return { none: ['No stick', 'Put one in'], out: s.gone ? ['No stick', s.unfinished ? 'Not finished' : 'Put one in'] : [s.name, 'Take it out now'], check: [s.name, 'Looking at it'], repair: [s.name, 'Being repaired'], ready: [s.name, app.tooMuch > 0 ? `${gb(app.tooMuch)} too much` : 'Ready to write'],
+    writing: [s.name, s.step === 'music' ? `${count(s.written)} of ${count(s.total ?? 0)}` : 'Nearly done'], done: [s.name, 'Safe to take out'], pulled: [s.name, 'Taken out too early'] }[s.state]
 }
 
 /** The page of the stick. */
@@ -43,17 +45,17 @@ export function stickPage(open) {
 
   let right
   if (s.state === 'none') right = say('There is no stick in the port', 'Put a stick in. The app looks at it first and writes nothing by itself.')
-  else if (s.state === 'out') right = say('Pull the stick out now', 'The stick is closed. It is ready for the player.')
+  else if (s.state === 'out') right = say(s.gone ? 'The stick is out' : 'Take the stick out now', s.unfinished ? `Only ${count(s.written)} of ${tracks(s.total)} are on it. Put it in again to go on.` : s.total ? `${tracks(s.total)} are on it. It is ready for the player.` : 'Nothing was written on it this time.')
   else if (s.state === 'check') right = say('Looking at the stick', 'This takes a few seconds.')
-  else if (s.state === 'repair') right = say('The stick is being repaired', 'It was pulled out while something wrote on it. The music on this Mac is safe.', s.total ? 'Then the writing goes on where it stopped.' : 'Leave it in.')
+  else if (s.state === 'repair') right = say('The stick is being repaired', 'It was taken out while something wrote on it. The music on this Mac is safe.', s.total ? 'Then the writing goes on where it stopped.' : 'Leave it in.')
   else if (s.state === 'ready') {
-    const n = app.toWrite.length, much = app.tooMuch, waiting = app.tracks.filter((t) => t.state !== 'ready').length, lists = app.gb([...new Set(app.playlists.flatMap((l) => l.ids))])
+    const n = app.toWrite.length, on = onIt().length, much = app.tooMuch, waiting = app.tracks.filter((t) => t.state !== 'ready').length, lists = app.gb([...new Set(app.playlists.flatMap((l) => l.ids))])
     right = much > 0
       ? say(`${gb(much)} too much`, `This stick has room for ${gb(app.room)}. Your choice needs ${gb(app.gb(app.toWrite))}.`, s.all ? 'Choose the playlists you need. All other tracks stay on this Mac.' : 'Leave out one more playlist.', el('div', { className: 'do' }, s.all && app.playlists.length ? button(`Only my ${app.playlists.length} playlists, ${gb(lists)}`, () => app.choose({ all: false }), 'chief') : null, button('Take it out', () => app.eject())))
-      : say(n ? `${tracks(n)}, ${gb(app.gb(app.toWrite))}` : 'Nothing is chosen', s.repaired ? 'The stick was damaged. It is repaired.' : '', !s.all && n ? `${tracks(app.tracks.length - n)} stay on this Mac only.` : '', waiting ? `${tracks(waiting)} still wait for the analysis. They are left out now. Write again later.` : '', app.todo.length && n ? el('p', {}, `${tracks(app.todo.length)} still need you. `, el('button', { type: 'button', className: 'link', textContent: 'Look at them first', onclick: () => open('need') })) : '', el('div', { className: 'do' }, button('Write the stick', () => app.write(), 'chief', { disabled: !n }), button('Take it out', () => app.eject())))
+      : say(n ? `${tracks(n)}, ${gb(app.gb(app.toWrite))}` : 'Nothing is chosen', s.repaired ? 'The stick was damaged. It is repaired.' : '', s.unfinished && n ? `The writing was stopped. ${count(on)} of ${tracks(n)} are on the stick.` : '', !s.all && n ? `${tracks(app.tracks.length - n)} stay on this Mac only.` : '', waiting ? `${tracks(waiting)} still wait for the analysis. They are left out now. Write again later.` : '', app.todo.length && n ? el('p', {}, `${tracks(app.todo.length)} ${app.todo.length === 1 ? 'is' : 'are'} still to check. `, el('button', { type: 'button', className: 'link', textContent: 'Look at them first', onclick: open })) : '', el('div', { className: 'do' }, button(s.unfinished && on ? 'Go on writing' : 'Write the stick', () => app.write(), 'chief', { disabled: !n }), button('Take it out', () => app.eject())))
   } else if (s.state === 'writing') right = say('Leave the stick in', steps(s), el('div', { className: 'do' }, button('Stop', () => app.stopWriting())))
   else if (s.state === 'done') right = say('The stick is ready', `${tracks(s.total)} are on it. All were read back and are right.`, el('div', { className: 'do' }, button('Take it out safely', () => app.eject(), 'chief')))
-  else right = say('The stick was pulled out too early', `Nothing is lost on this Mac. ${count(s.written)} of ${tracks(s.total)} are on the stick. Put it back: it is repaired first, then the writing goes on where it stopped.`, el('div', { className: 'do' }, button('Forget this stick', () => app.forgetStick())))
+  else right = say('The stick was taken out too early', `Nothing is lost on this Mac. ${count(s.written)} of ${tracks(s.total)} are on the stick. Put it back: it is repaired first, then the writing goes on where it stopped.`, el('div', { className: 'do' }, button('Forget this stick', () => app.forgetStick())))
 
   const free = s.state === 'ready', fixed = s.state === 'writing' || s.state === 'pulled' || s.state === 'done'
   const line = (kind, on, name, ids, f) => el('button', { type: 'button', className: `pick ${kind}`, role: kind === 'list' ? 'checkbox' : 'radio', aria: { checked: String(on) }, disabled: !free, onclick: f }, el('i'), el('span', { textContent: name }), el('em', { textContent: ids ? tracks(ids.length) : '' }), el('b', { textContent: ids ? gb(app.gb(ids)) : '' }))

@@ -3,6 +3,7 @@ import { el } from '../core/stage.js'
 import { pointer } from '../core/draw.js'
 import { partAt } from '../core/grid.js'
 
+const calm = matchMedia('(prefers-reduced-motion: reduce)') // then the wheel only moves with your hand
 const FULL = 2 * Math.PI, wrap = (a) => a - FULL * Math.round(a / FULL), svg = 'http://www.w3.org/2000/svg'
 const shape = (tag, at) => { const e = document.createElementNS(svg, tag); for (const k in at) e.setAttribute(k, at[k]); return e }
 /** The angle of the wheel at a place in the music: one turn is one bar. */
@@ -35,19 +36,21 @@ export function wheel({ grab, turn, release, follow, press }) {
     const a = angle(e), now = performance.now(), by = wrap(a - held.a), dt = Math.max(1, now - held.t)
     speed = speed * .6 + by / dt * .4; held = { a, t: now }; if (by) go(by)
   })
-  const end = () => { if (!held) return; if (performance.now() - held.t > 60) speed = 0; held = null; box.classList.remove('held'); if (release() || Math.abs(speed) < .0006) speed = 0 }
+  const end = () => { if (!held) return; if (performance.now() - held.t > 60) speed = 0; held = null; box.classList.remove('held'); if (release() || calm.matches || Math.abs(speed) < .0006) speed = 0 }
   box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end)
   box.addEventListener('wheel', (e) => { e.preventDefault(); speed = 0; go(Math.max(-.5, Math.min(.5, (e.deltaY || e.deltaX) * .0035)), true) }, { passive: false })
-  function go(by, scrolled) { if (follow() === null) shown += by; else last += by; turn(by, scrolled) }
+  function go(by, scrolled) { if (calm.matches || follow() === null) shown += by; else last += by; turn(by, scrolled) }
 
   return {
     box, label(text, title) { word.textContent = text; hub.title = title },
     /** done: 0 to 1 while the analysis runs, or null */
     lamps(done) { [...ring.children].forEach((c, i) => c.classList.toggle('on', done !== null && i / 72 < done)) ; box.classList.toggle('counts', done !== null) },
     stop() { speed = 0 },
+    /** The hand is gone, and nothing that it did counts. */
+    cancel() { speed = 0; held = null; box.classList.remove('held') },
     frame(dt) {
       if (speed && !held) { go(speed * dt); speed *= Math.exp(-dt / 320); if (Math.abs(speed) < .0002) speed = 0 }
-      const a = follow()
+      const a = calm.matches ? null : follow()
       if (a !== null) {
         // The lines moved, or the music jumped: the wheel turns to its new place and doesn't snap.
         if (Math.abs(wrap(a - last)) > .6 || drawn === null) off = drawn === null ? 0 : wrap(shown - a)

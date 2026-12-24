@@ -124,3 +124,9 @@ test('search: a slip is forgiven, and signs find nothing', () => {
   for (const s of ['holow engine', 'hollow engin', 'hollow enginee', 'hollow emgine']) expect(search(library, s).some((t) => t.id === SAMPLE.hidden)).toBe(true)
   expect(search(library, '"\'').length).toBe(0); expect(search(library, 'zzzzzz').length).toBe(0); expect(search(library, '').length).toBe(2000); expect(search(library, 'late').near).toBe(undefined)
 })
+test('stick: put in again after it was taken out halfway, it goes on where it stopped', () => clock((pass) => {
+  app.scene('write'); app.write(); pass(3000); app.stopWriting(); const n = app.stick.have.size; app.eject()
+  app.putIn('good'); pass(1500); expect(app.stick.state).toBe('ready'); expect(app.stick.unfinished).toBe(true)
+  app.write(); expect(app.stick.written).toBe(n); pass(60000); expect(app.stick.state).toBe('done')
+  app.eject(); app.putIn('small'); pass(1500); expect(app.stick.have.size).toBe(0)
+}))

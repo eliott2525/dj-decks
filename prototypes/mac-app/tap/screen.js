@@ -26,9 +26,10 @@ export function running(canvas, t, at, { taps = [] } = {}) {
     c.fillStyle = l.count === 1 ? C.red : C.tick
     if (l.count === 1) c.fillRect(l.x - 1, top - 6, 2, h + 12); else { c.fillRect(l.x - .5, top - 6, 1, 8); c.fillRect(l.x - .5, top + h - 2, 1, 8) }
   }
-  // A new sound: its name stands above the place where it starts, and moves with the music.
+  // A new sound: its name stands above the place where it starts, and moves with the music. Without room on the right it stands on the left.
   c.font = font(12); c.textBaseline = 'alphabetic'; c.fillStyle = C.text
-  for (const k of t.changes) { const x = (k.beat - from) * PER; if (x > -190 && x < W + 4) { c.fillRect(x - .5, 7, 1, 11); c.fillRect(x, 7, 17, 1); c.fillText(k.what, x + 22, 12) } }
+  for (const k of t.changes) { const x = (k.beat - from) * PER; if (x < -190 || x > W) continue; const side = x + 30 + c.measureText(k.what).width > W ? -1 : 1; c.fillRect(x - .5, 7, 1, 11); c.fillRect(x, 7, 17 * side, 1); c.textAlign = side < 0 ? 'right' : 'left'; c.fillText(k.what, x + 22 * side, 12) }
+  c.textAlign = 'left'
   c.fillStyle = C.tap
   for (const b of new Set(taps)) { const x = (b - from) * PER; if (x > -9 && x < W + 9) { c.beginPath(); c.moveTo(x - 7, H); c.lineTo(x + 7, H); c.lineTo(x, H - 11); c.fill() } }
   // The needle, with a light for the high sounds (clap) on top and one for the low sounds (kick) below. Both jump with the music.

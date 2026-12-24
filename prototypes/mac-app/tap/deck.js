@@ -16,7 +16,7 @@ export const deck = {
     if (!slow || !play.on) return play.at()
     let b = slow.beat + (performance.now() - slow.since) * t.bpm / 120000
     if (slow.loop && b >= slow.loop[1]) b = slow.loop[0] + (b - slow.loop[0]) % (slow.loop[1] - slow.loop[0])
-    if (b >= t.beats) { deck.stop(); return t.beats }
+    if (b >= t.beats) { slow = null; play.stop(); return app.playing.beat = t.beats }
     return b
   },
   start(id, beat, loop = null) {
@@ -43,8 +43,9 @@ export const beatOfTap = (place) => Math.floor(place + .4)
  * All taps at one place of a track are one group, and one step for undo.
  *   taps   the beats you tapped     sure   the last answer that you gave twice, or null
  *   base   the lines before the first tap
+ *   quiet  nothing asked about this track: one tap only counts, and the second one on the same beat of the bar moves the line
  */
-export const newGroup = (t, place) => ({ id: t.id, place, base: copy(t.grid), was: t.checked, taps: [], sure: null, kept: false })
+export const newGroup = (t, place, quiet = false) => ({ id: t.id, place, quiet, base: copy(t.grid), was: t.checked, taps: [], sure: null, kept: false })
 /** One more tap. Gives what it means: 'first', 'sure', 'faster' (sure, and the lines ran at half speed) or 'apart' (the taps don't agree). */
 export function addTap(g, beat, still) {
   const bar = barLength(g.base), before = g.taps.at(-1)

@@ -135,6 +135,9 @@ export const app = {
     const old = app.stick, again = old.state === 'pulled'
     if (!['none', 'pulled', 'out'].includes(old.state)) return
     app.stick = again ? { ...old, state: 'check', hurt: true } : { state: 'check', name: kind === 'small' ? 'OLD 32' : 'DECKS', size: kind === 'small' ? 32 : 64, other: kind === 'small' ? 3.1 : 6.4, chosen: new Set(app.playlists.map((p) => p.id)), all: true, written: 0, have: new Map(), unfinished: false, hurt: kind === 'hurt', onIt: kind === 'player' }
+    // The same stick again: what was copied before is still on it.
+    const known = !again && app.known?.kind === kind ? app.known : null
+    if (known) Object.assign(app.stick, { have: known.have, unfinished: known.unfinished, written: known.written, total: known.total, onIt: known.onIt })
     app.stick.kind = kind; app.stick.since = performance.now(); app.tell('stick')
   },
   /** What goes on the stick: everything, or the chosen playlists. */
@@ -159,12 +162,13 @@ export const app = {
   pull() {
     const s = app.stick
     if (['none', 'out', 'pulled'].includes(s.state)) return
+    app.known = s
     const job = s.unfinished && s.ids && s.state !== 'ready'
     app.stick = job ? { ...s, state: 'pulled' } : s.state === 'done' || s.state === 'ready' ? { state: 'out', gone: true, unfinished: s.unfinished, name: s.name, written: s.written, total: s.total } : { state: 'none' }
     app.tell('stick')
   },
   /** Makes it safe. After this the state is `out`, with `unfinished` when the writing was stopped halfway. `gone`: it is no longer in the port. */
-  eject() { const s = app.stick; if (['ready', 'done'].includes(s.state)) { app.stick = { state: 'out', gone: false, unfinished: s.unfinished, name: s.name, written: s.written, total: s.total }; app.tell('stick') } },
+  eject() { const s = app.stick; if (['ready', 'done'].includes(s.state)) { app.known = s; app.stick = { state: 'out', gone: false, unfinished: s.unfinished, name: s.name, written: s.written, total: s.total }; app.tell('stick') } },
   forgetStick() { app.stick = { state: 'none' }; app.tell('stick') },
   /** Takes one correction of the player back. Undo brings it in again. */
   undoBack(i) {
@@ -210,7 +214,7 @@ export const app = {
     stop(); for (const t of library) reset(t)
     if (app.own) { byId.delete(app.own.id); app.own = null }
     app.playing = { id: null, on: false }
-    undos = []; app.playlists = []; app.scan = null; app.imported = null; app.back = []; app.stick = { state: 'none' }; app.added = false; app.list = []
+    undos = []; app.playlists = []; app.scan = null; app.imported = null; app.back = []; app.stick = { state: 'none' }; app.known = null; app.added = false; app.list = []
     app.work = { running: false, paused: false, done: 0, total: 0, queue: [] }
     if (name === 'adding') { app.addFolder(); app.scan.files = 1180 }
     else if (name !== 'empty') {
