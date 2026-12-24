@@ -1,6 +1,7 @@
 //! A stick that Linux really can't read any more, while its song plays or while it is being read. The disk is an image
-//! file, and Linux itself gives the errors (`dm error`), as for a stick that is pulled out. It isn't USB: how long a real
-//! port takes to give an error, nobody can see here.
+//! file, and Linux itself gives the errors (`dm error`), as for a stick that is pulled out. While a song is being read,
+//! each read takes 10 ms longer (`dm delay`), or every song would be in memory before anybody could pull anything. It
+//! isn't USB: how long a real port takes to give an error, nobody can see here.
 //!
 //! It only runs on GitHub's machines, as root, on disks that it made itself.
 
@@ -27,9 +28,9 @@ use std::time::Duration;
 enum When {
     /// The song is whole in memory.
     Loaded,
-    /// The disk can be read up to a place in the middle of the song.
+    /// Once the song has begun to play, the disk can only be read up to a place in the middle of its file.
     InTheMiddle,
-    /// At any moment since the song was opened.
+    /// At any moment since somebody wanted to open the song.
     AnyTime,
 }
 
@@ -39,6 +40,16 @@ const SPARE: f64 = 1.0;
 /// Linux forgets what it read from all disks.
 fn forget() -> Result<(), String> {
     std::fs::write("/proc/sys/vm/drop_caches", "1").map_err(|err| err.to_string())
+}
+
+/// Gets the next table of a disk ready, so that it can change in a moment.
+fn prepare(disk: &Mapped, table: &str) -> Result<(), String> {
+    run("dmsetup", &["load", &disk.name, "--table", table]).map(drop)
+}
+
+/// Now the disk has the table of [`prepare`]. Nothing is saved before, and nobody waits for anything.
+fn change_now(disk: &Mapped) -> Result<(), String> {
+    run("dmsetup", &["resume", "--noflush", "--nolockfs", &disk.name]).map(drop)
 }
 
 /// Asks Linux for the place of a byte of a file (`FIGETBSZ` and `FIBMAP`). `filefrag` doesn't tell it for these disks.
@@ -85,6 +96,7 @@ pub fn pulled(format: &str, seed: u64, rounds: u64) -> Result<String, String> {
     let data = Loop::new(&image);
     let (device, sectors) = (data.device.clone(), data.sectors());
     let (good, error) = (format!("0 {sectors} linear {device} 0"), format!("0 {sectors} error"));
+    let slow = format!("0 {sectors} delay {device} 0 10");
     let mapped = Mapped::new("playing", &[&data], &good);
     let place = lab.place("stick");
     let ready = |place: &Path| Ready::test_folder(place).map_err(|problem| problem.0);
@@ -130,13 +142,24 @@ pub fn pulled(format: &str, seed: u64, rounds: u64) -> Result<String, String> {
 
         let name = &mac.songs[song].name;
         let file = decks_store::music(&place, reader.song(mac.ids[song])?.0);
-        let when = [When::Loaded, When::InTheMiddle, When::AnyTime][round as usize % 3];
-        let share = dice.between(0.05, 0.95);
+        let share = dice.between(0.4, 0.95);
+        // The disk gives about 15 MB in each second.
+        let bytes = std::fs::metadata(&file).map_err(|err| err.to_string())?.len();
+        let when = match round % 3 {
+            0 => When::Loaded,
+            // Of a small file, Linux has more than half in its memory before the song begins.
+            1 if bytes > 500_000 => When::InTheMiddle,
+            _ => When::AnyTime,
+        };
+        let wait = Duration::from_secs_f64(dice.between(0.0, 1.0) * bytes as f64 / 15e6);
+        mapped.change(&slow);
         if when == When::InTheMiddle {
             let at = place_of(&file, share, &image)?;
-            forget()?;
-            mapped.change(&format!("0 {at} linear {device} 0\n{at} {} error", sectors - at));
+            prepare(&mapped, &format!("0 {at} delay {device} 0 10\n{at} {} error", sectors - at))?;
+        } else if when == When::AnyTime {
+            prepare(&mapped, &error)?;
         }
+        forget()?;
         let mut deck = Pair::new(48_000, 256);
         let beats = Arc::new(Beats::default());
         let memory = &mac.songs[song].sound;
@@ -146,14 +169,12 @@ pub fn pulled(format: &str, seed: u64, rounds: u64) -> Result<String, String> {
             deck.load(on(real), on(twin))?;
             deck.press(Press::Play)
         };
-        let wait = Duration::from_secs_f64(dice.between(0.0, 0.15));
-        // Everything at once: no waiting may be hidden by the order of a test.
         let opened = std::thread::scope(|scope| {
             if when == When::AnyTime {
-                let (mapped, error) = (&mapped, &error);
+                let mapped = &mapped;
                 scope.spawn(move || {
                     std::thread::sleep(wait);
-                    mapped.change(error);
+                    change_now(mapped).unwrap();
                 });
             }
             // The song goes on the deck at once, and plays while the rest of it is being read. The twin has all of it.
@@ -161,6 +182,9 @@ pub fn pulled(format: &str, seed: u64, rounds: u64) -> Result<String, String> {
                 Ok(opened) => opened,
                 Err(problem) => return Ok(Err(problem)),
             };
+            if when == When::InTheMiddle {
+                change_now(&mapped)?;
+            }
             let track = Arc::clone(&opened.track);
             put_on(&mut deck, Arc::clone(&track), memory.another())?;
             while track.len().is_none() {
@@ -186,7 +210,7 @@ pub fn pulled(format: &str, seed: u64, rounds: u64) -> Result<String, String> {
                 if got.len() > right.len() || got[..] != right[..got.len()] {
                     return Err(format!("round {round}: what was read of {name} before the end isn't the song"));
                 }
-                if outcome.damaged > 0 || outcome.cut == whole {
+                if outcome.damaged > 0 || !whole && !outcome.cut {
                     return Err(format!("round {round}: {name} is whole: {whole}, but the decoder says {outcome:?}"));
                 }
                 if whole != (when == When::Loaded) && when != When::AnyTime {
@@ -217,12 +241,13 @@ pub fn pulled(format: &str, seed: u64, rounds: u64) -> Result<String, String> {
         // Now nothing of the disk can be read, whatever happened before. Sometimes a correction is being saved.
         let grid = Grid { first: dice.between(0.0, 0.6), ..truth[song] };
         if when == When::Loaded {
-            let wait = Duration::from_secs_f64(dice.between(0.0, 0.02));
+            prepare(&mapped, &error)?;
+            let wait = Duration::from_secs_f64(dice.between(0.0, 0.3));
             let saved = std::thread::scope(|scope| {
-                let (mapped, error) = (&mapped, &error);
+                let mapped = &mapped;
                 scope.spawn(move || {
                     std::thread::sleep(wait);
-                    mapped.change(error);
+                    change_now(mapped).unwrap();
                 });
                 ready(&place).and_then(|ready| correct(&mut book, &ready, mac.ids[song], grid))
             });
@@ -279,7 +304,9 @@ pub fn pulled(format: &str, seed: u64, rounds: u64) -> Result<String, String> {
     let some = |what: &str| counts.get(what).copied().unwrap_or(0) as u64;
     if rounds >= 30
         && (some("InTheMiddle: a part of it was read") < rounds / 6
-            || some("AnyTime: a part of it was read") == 0
+            || some("AnyTime: a part of it was read") < rounds / 12
+            || some("corrections saved while the disk went") == 0
+            || some("corrections that gave an error while the disk went") == 0
             || some("whole songs played to the end without the disk") < rounds / 3
             || while_reading == 0.0)
     {

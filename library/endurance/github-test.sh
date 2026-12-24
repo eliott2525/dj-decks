@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs the endurance tests on GitHub's machines, for the last commit of this checkout:
 #   library/endurance/github-test.sh         the tests
-#   library/endurance/github-test.sh long    also hours of sound on a pretend clock, and 15 minutes on the real one
+#   library/endurance/github-test.sh disk    only the disk that gives errors
+#   library/endurance/github-test.sh long    all of it, with hours of sound on a pretend clock, and 15 minutes on the real one
 #
 # The commit goes on a branch library-endurance/... that is deleted afterwards, but it stays public for good, with all
 # commits before it.

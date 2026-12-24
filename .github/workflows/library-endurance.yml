@@ -1,7 +1,8 @@
 # Whole nights on the real deck, with the real decoder and library, and a stick that is pulled out.
 # library/endurance/github-test.sh starts it. What it shows: library/endurance/README.md
 #
-# A branch library-endurance/quick/... runs the tests, and library-endurance/long/... also the long nights.
+# A branch library-endurance/quick/... runs the tests, library-endurance/disk/... only the disk that gives errors, and
+# library-endurance/long/... all of it.
 name: Endurance
 on:
   workflow_dispatch:
@@ -39,12 +40,12 @@ jobs:
       - run: cargo clippy --locked -p decks-endurance --all-targets -- -D warnings
         if: ${{ !cancelled() }}
       - run: cargo test --locked -p decks-endurance --no-fail-fast -- --show-output
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !contains(github.ref, '/disk/') }}
       - run: cargo build --locked --release -p decks-endurance
         if: ${{ !cancelled() && !contains(github.ref, '/quick/') }}
       # Each one looks at its own memory, so they can run side by side.
       - name: Nights on a pretend clock
-        if: ${{ !cancelled() && !contains(github.ref, '/quick/') }}
+        if: ${{ !cancelled() && !contains(github.ref, '/quick/') && !contains(github.ref, '/disk/') }}
         run: |
           for part in 0 1 2; do
             target/release/decks-endurance night seed=$((${{ matrix.seed }} + 10 * part)) nights=3 changes=400 &
@@ -58,12 +59,12 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy exfatprogs dosfstools
-          sudo modprobe -a loop vfat exfat dm-mod
+          sudo modprobe -a loop vfat exfat dm-mod dm-delay
           for format in fat32 exfat; do
             sudo TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
               target/release/decks-endurance pulled format=$format seed=${{ matrix.seed }} rounds=60 || bad=1
           done
           exit ${bad:-0}
       - name: An evening on the real clock
-        if: ${{ !cancelled() && !contains(github.ref, '/quick/') }}
+        if: ${{ !cancelled() && !contains(github.ref, '/quick/') && !contains(github.ref, '/disk/') }}
         run: target/release/decks-endurance real seed=${{ matrix.seed }} seconds=900
