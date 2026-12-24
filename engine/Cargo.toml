@@ -15,7 +15,6 @@ beat-finder = { path = "beat-finder" }
 deck-core = { path = "core" }
 deck-decode = { path = "decode" }
 deck-live = { path = "live" }
-deck-load = { path = "load" }
 
 [workspace.lints.rust]
 unused_must_use = "deny"

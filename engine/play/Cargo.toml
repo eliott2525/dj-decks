@@ -19,7 +19,8 @@ deck-bench = { path = "../bench" }
 deck-core.workspace = true
 deck-decode.workspace = true
 deck-live.workspace = true
-deck-load.workspace = true
+# With its place, because before-after.sh puts both next to an engine that doesn't know this part yet.
+deck-load = { path = "../load" }
 # The library that the Mac puts on a stick. These are the same crates that wrote it.
 decks-stick = { path = "../../library/stick" }
 decks-store = { path = "../../library/store" }
