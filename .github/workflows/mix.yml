@@ -105,13 +105,14 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
-      - run: tests/on_a_mac.sh declarations
       - uses: actions/download-artifact@v4
         with:
           name: Decks-Apple-Silicon
           path: ${{ runner.temp }}/app
       - run: cd "$RUNNER_TEMP/app" && unzip -q Decks.zip
+      - run: tests/on_a_mac.sh declarations
       - name: Sound outputs
+        if: ${{ !cancelled() }}
         run: tests/on_a_mac.sh sound "$RUNNER_TEMP/app/Decks.app"
       - name: The app
         if: ${{ !cancelled() }}

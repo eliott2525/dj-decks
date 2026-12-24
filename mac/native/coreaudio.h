@@ -51,6 +51,8 @@ typedef OSStatus (*AURenderCallback)(void *context, UInt32 *flags, const AudioTi
                                      AudioBufferList *data);
 typedef struct { AURenderCallback inputProc; void *inputProcRefCon; } AURenderCallbackStruct;
 
+extern void *memset(void *to, int value, unsigned long bytes);
+
 #define NUMBER(name, value) enum { name = value };
 #else
 #include <AudioToolbox/AudioToolbox.h>
@@ -149,7 +151,6 @@ PLACE(AURenderCallbackStruct, inputProcRefCon, 8)
 #undef PLACE
 
 // C allows a function to be declared twice only when both say the same.
-extern void *memset(void *to, int value, unsigned long bytes);
 extern UInt64 mach_absolute_time(void);
 extern UInt64 mach_continuous_time(void);
 extern void CFRelease(CFTypeRef object);

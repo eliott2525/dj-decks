@@ -6,7 +6,7 @@ use super::desk::check_rate;
 use super::output::{Card, Device, Opened, Outputs, SleepWatch, block, device_id, same_device};
 use super::rig::{Stage, rig};
 use deck_live::Nanos;
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -56,7 +56,7 @@ unsafe extern "C" {
         rate: f64,
         channels: u32,
         block: *mut u32,
-        context: *const Context,
+        context: *const c_void,
         made: *mut *mut Unit,
         step: *mut *const c_char,
     ) -> i32;
@@ -122,7 +122,7 @@ impl Context {
 /// Called by `sound.c` for each block. `out` holds zeros.
 #[unsafe(no_mangle)]
 extern "C" fn decks_sound_fill(
-    context: *const Context,
+    context: *const c_void,
     out: *mut f32,
     frames: u32,
     channels: u32,
@@ -131,7 +131,7 @@ extern "C" fn decks_sound_fill(
     stands_still: u64,
 ) {
     // SAFETY: a context is never freed after its unit has started.
-    let context = unsafe { &*context };
+    let context = unsafe { &*context.cast::<Context>() };
     if channels as usize != context.channels {
         return;
     }
@@ -273,7 +273,7 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
     let (mut unit, mut step) = (std::ptr::null_mut(), c"".as_ptr());
     // SAFETY: all places are valid for the call, and `step` always points to a text that is part of the program.
     let error =
-        unsafe { decks_sound_open(number, look.rate, look.channels, &mut block, context, &mut unit, &mut step) };
+        unsafe { decks_sound_open(number, look.rate, look.channels, &mut block, context.cast(), &mut unit, &mut step) };
     if error != 0 {
         // SAFETY: nothing has started, so nobody else has it.
         drop(unsafe { Box::from_raw(context) });
