@@ -53,7 +53,7 @@ After those 30 minutes, the last line of this list is the result. A run that you
 
     cat engine/target/pi/reports/all.txt
 
-**8. Compare** the engine from before step 6 with today's. [How to read the answer](../play/README.md#two-versions-on-a-raspberry-pi-5):
+**8. Compare** today's engine with the one from before we [made it faster](../../chapters/02-the-sound-engine/README.md#step-6-faster-and-lighter). [How to read the answer](../play/README.md#two-versions-on-a-raspberry-pi-5):
 
     engine/pi/pi.sh compare --card hw:CARD=Device,DEV=0 --minutes 30
 
