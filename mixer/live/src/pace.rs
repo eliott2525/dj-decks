@@ -37,7 +37,13 @@ impl Pace {
         }
         let rate = f64::from(rate);
         self.far += (far - self.far) * seconds / (CALM + seconds);
-        self.clock = (self.clock + QUICK * QUICK / rate * self.far * seconds).clamp(-FASTEST, FASTEST);
-        self.now = (self.clock + 2.0 * QUICK / rate * self.far).clamp(-FASTEST, FASTEST);
+        let clock = (self.clock + QUICK * QUICK / rate * self.far * seconds).clamp(-FASTEST, FASTEST);
+        let wish = clock + 2.0 * QUICK / rate * self.far;
+        self.now = wish.clamp(-FASTEST, FASTEST);
+        // At its limit the speed says nothing about the clock. Learning from it would go too far, and seconds later the
+        // reserve would be too small.
+        if self.now == wish {
+            self.clock = clock;
+        }
     }
 }

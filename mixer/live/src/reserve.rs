@@ -4,7 +4,7 @@ use crate::Nanos;
 use mixer_core::{Frame, LOUDEST};
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 fn pack(frame: Frame) -> u64 {
     let [l, r] = frame.map(|x| u64::from(clean(x).to_bits()));
@@ -35,6 +35,8 @@ pub(crate) struct Reserve {
     open: AtomicBool,
     lost: AtomicU64,
     longest: AtomicU64,
+    /// The rate of a player that was refused, or 0.
+    refused: AtomicU32,
 }
 
 /// What the reader finds at one moment.
@@ -43,6 +45,7 @@ pub(crate) struct Look {
     pub(crate) written: u64,
     pub(crate) start: u64,
     pub(crate) open: bool,
+    pub(crate) refused: u32,
     /// How many frames there were after the last piece, and when, in microseconds.
     count: u64,
     moment: u32,
@@ -70,6 +73,7 @@ impl Reserve {
             open: AtomicBool::new(false),
             lost: AtomicU64::new(0),
             longest: AtomicU64::new(0),
+            refused: AtomicU32::new(0),
         }
     }
 
@@ -87,6 +91,7 @@ impl Reserve {
             written,
             start,
             open: self.open.load(Ordering::Relaxed),
+            refused: self.refused.load(Ordering::Relaxed),
             count: written.saturating_sub(u64::from(behind)),
             moment: mark as u32,
         }
@@ -141,8 +146,10 @@ impl Feed {
     pub fn start(&mut self, rate: u32) -> Result<(), WrongRate> {
         if rate != self.rate {
             self.stop();
+            self.reserve.refused.store(rate, Ordering::Relaxed);
             return Err(WrongRate { player: rate, mixer: self.rate });
         }
+        self.reserve.refused.store(0, Ordering::Relaxed);
         self.reserve.start.store(self.at, Ordering::Release);
         self.reserve.open.store(true, Ordering::Relaxed);
         Ok(())

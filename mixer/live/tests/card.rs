@@ -139,11 +139,109 @@ fn a_lost_card_is_not_a_lost_player() {
             // B is back in the room, without a step.
             let room = output(&all, 4, 1);
             let first = (143_000..room.len()).find(|&i| room[i] != 0.0).unwrap();
-            assert!(first < 144_000 + 1_500, "{first}");
+            // The outputs stay closed for 40 ms.
+            assert!((144_000 + 1_700..144_000 + 2_600).contains(&first), "{first}");
+            assert_eq!((at(1.9).losses, at(3.1).losses), (0, 1));
             assert!(room[first..first + 48].iter().all(|x| x.abs() < 0.05), "it rises");
             assert!(room[170_000..].iter().any(|x| x.abs() > 0.2));
         }
     }
+}
+
+/// A hand closes something while the card is away. When it is back, nothing of it is heard, not even for a moment.
+#[test]
+fn what_was_closed_meanwhile_is_closed() {
+    let close = [vec![A, CUE_A], vec![Control::Main, Control::Phones]];
+    for (wires, told, close) in [Wires::Own, Wires::Card]
+        .into_iter()
+        .flat_map(|w| [(w, true, &close[0]), (w, false, &close[0]), (w, true, &close[1])])
+    {
+        let players = [Player::new(50.0, numbers(1)), Player::new(0.0, |_| SILENCE)];
+        let mut scene = Scene::new(wires, players, 2.5).away(&[(1.0, 2.0)]);
+        scene.told = told;
+        scene.hands = on(&[A, CUE_A, Control::Main, Control::Phones]);
+        scene.hands.extend(close.iter().map(|&c| (1.5, c, 0.0)));
+        let all = play(&scene, |_, _, _| ());
+        assert!(all[..4 * 47_000].iter().filter(|x| **x != 0.0).count() > 100_000, "it was open before");
+        let after = all[4 * 48_000..].iter().filter(|x| **x != 0.0).count();
+        assert_eq!(after, 0, "{wires:?}, told: {told}, {close:?}");
+    }
+}
+
+/// The card and a player go together, and only the card comes back, after more than an hour. The moments are counted in 32
+/// bits of microseconds, and those begin again after 71.6 minutes. The old sound must not look new then.
+#[test]
+fn an_hour_later_nothing_old_looks_new() {
+    for phase in 0..32 {
+        let (mut feed, inlet) = input(48_000, Blocks::default());
+        feed.start(48_000).unwrap();
+        let mut mixer = LiveMixer::new(48_000, [Source::Own(Box::new(inlet)), Source::Card { first: 3 }]);
+        let shared = mixer.shared();
+        for c in [A, Control::Main] {
+            shared.turn(c, 1.0);
+        }
+        let (mut out, mut last) = ([0.0; 512], 0);
+        for k in 1..100 {
+            last = k * 128 * 1_000_000 / 48;
+            feed.push(&[[0.5; 2]; 128], last);
+            mixer.fill(&[], 0, &mut out, 4, last + 1_000);
+        }
+        assert!(out[0] > 0.2);
+        shared.card_gone();
+        // 80 ms before that moment, until 30 ms after it.
+        let begin = last + (1 << 32) * 1_000 - 80_000_000 + phase * 83_333;
+        for k in 0..42 {
+            mixer.fill(&[], 0, &mut out, 4, begin + k * 128 * 1_000_000 / 48);
+            assert!(out.iter().all(|x| *x == 0.0), "phase {phase}, block {k}");
+        }
+    }
+}
+
+/// Every sentence fits what really happened.
+#[test]
+fn the_sentences_are_true() {
+    let steady = || Player::new(0.0, |_| [0.25; 2]);
+    let goes = || steady().there(&[(0.0, 1.0)]);
+    let at_the_end = |wires, players: [Player; 2]| {
+        let mut says = Vec::new();
+        play(&Scene::new(wires, players, 7.0), |_, view, _| says = view.says());
+        says
+    };
+    assert_eq!(at_the_end(Wires::Own, [steady(), steady()]), Vec::<String>::new());
+    let one = at_the_end(Wires::Own, [steady(), goes()]);
+    assert_eq!(one, ["Player B sends nothing any more. Player A isn't touched by it."]);
+    let both = at_the_end(Wires::Own, [goes(), goes()]);
+    assert_eq!(both, ["Neither player sends anything any more. The mixer and its sound card still run."]);
+    let never = at_the_end(Wires::Own, [goes(), steady().there(&[])]);
+    assert_eq!(never, ["Player A sends nothing any more.", "Player B hasn't come yet."]);
+    let cable = at_the_end(Wires::Card, [steady(), goes()]);
+    assert!(cable.len() == 1 && cable[0].starts_with("Nothing comes in on inputs 3 and 4 (player B)."), "{cable:?}");
+    let plug = at_the_end(Wires::Card, [Player::new(0.0, |_| [0.25, 0.0]), steady()]);
+    assert!(plug.len() == 1 && plug[0].starts_with("Nothing comes in on input 2, and input 1 has sound"), "{plug:?}");
+
+    // The card runs and brings nothing. That is not the fault of a player.
+    let mut mixer = LiveMixer::new(48_000, Source::card());
+    let shared = mixer.shared();
+    let (mut watch, mut out) = (Watch::default(), [0.0; 512]);
+    for k in 1..2_500 {
+        mixer.fill(&[], 4, &mut out, 4, k * 2_666_667);
+    }
+    let says = shared.look(&mut watch, 2_500 * 2_666_667).says();
+    assert!(says.len() == 1 && says[0].starts_with("The sound card runs, but it brings too little"), "{says:?}");
+    assert_eq!(shared.short(), 2_499 * 128, "each frame counts once");
+
+    // A player at another rate.
+    let (mut feed, inlet) = input(48_000, Blocks::default());
+    let mut mixer = LiveMixer::new(48_000, [Source::Own(Box::new(inlet)), Source::Card { first: 1 }]);
+    let shared = mixer.shared();
+    assert!(feed.start(44_100).is_err());
+    mixer.fill(&[0.25; 512], 4, &mut out, 4, 1);
+    let says = shared.look(&mut Watch::default(), 1).says();
+    assert_eq!(says, ["Player A sends 44100 frames per second, and the mixer needs 48000. It can't be heard."]);
+    feed.start(48_000).unwrap();
+    feed.push(&[[0.25; 2]; 128], 2);
+    mixer.fill(&[0.25; 512], 4, &mut out, 4, 3);
+    assert_eq!(shared.look(&mut Watch::default(), 3).players[0].state, State::Filling);
 }
 
 /// What a player sent before is never heard after the card is back. The left side is always equally loud, and the right side

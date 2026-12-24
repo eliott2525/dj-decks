@@ -1,6 +1,6 @@
 # Two live players into the mixer
 
-**This is the part between two real players and the mix. When one player goes away, the other one keeps every single number, in the room and in the headphones.**
+**This is the part between two real players and the mix. When one player goes away, the other one plays on as if nothing had happened.**
 
 It was tested with pretend players and a pretend sound card, on Linux. No real card, cable or player was ever connected, and nothing was played. The exact rules are 100 to 116 in [the mixer's plan](../SPEC.md#live-sounds).
 
@@ -13,24 +13,25 @@ cargo run --release -p mixer-live              # each player has a clock of its 
 cargo run --release -p mixer-live -- --card    # both are plugged into the mixer's sound card
 ```
 
-It prints one line for each second: whether the card runs, what each player does, the level of the four inputs, and how loud the room and the headphones are. Player A comes late, goes, and comes back. Then the sound card goes and comes back. At the end it compares the numbers. If one of them is wrong, the line says `NO` and the program ends with an error. It takes some seconds and opens no sound card.
+It prints one line for each second: whether the card runs, what each player does, the level of the four inputs, and how loud the room and the headphones are. Player A comes late, goes, and comes back. Then the sound card goes and comes back. At the end it compares the numbers with an evening in which A never came. If something is wrong, a line says `NO` and the program ends with an error. It takes some seconds and opens no sound card.
 
 The tests: `cargo test -p mixer-live`.
 
 ## What was measured
 
-On GitHub's Linux, with version `mixer-live` as it is here. Everything runs in calculated time, so each run gives the same numbers.
+On GitHub's Linux. Everything runs in calculated time, so each run gives the same numbers.
 
 | Question | Measured |
 |---|---|
-| Does B change when A comes late, goes, or has a loose plug? | Not one bit, in 16 planned cases and 60 random ones |
-| Is it silent with both sliders closed and no Cue? | Yes, exactly 0 on all four outputs. Also while players and the card come and go |
+| Does B change when A comes late, goes, or has a loose plug? | Not one bit in the headphones that play B, in 16 planned cases and 60 random ones. In the room both share one limiter: when it isn't working, not a bit of A is left half a second after its end |
+| Is it silent with both sliders closed and no Cue? | Yes, exactly 0 on all four outputs. Also while players and the card come and go, and when a slider was closed while the card was away |
 | Does the reserve last when the clocks differ? | Yes, for a minute with differences of up to 300 millionths. It is at most 44 frames away from where it should be, and never so low that the sound begins to fade |
 | How exact is the sound after the correction? | The error is -103 dB or less up to 10 kHz, and -97 dB at 18 kHz |
 | What does a player's end sound like? A note of 50 or 100 Hz, and what appears above 3 kHz | With a connection of its own: -75 dB. That is a little more than the -80 dB that we allow for a hand on a knob. A cable pulled out of the card: -8 to -11 dB, so a clear click |
 | And its return? | -125 dB, so nothing |
 | A connection that stands still for 20 ms | One gap of 26 ms, and then the same delay as before |
-| Memory | 3.3 MB in all, and nothing is reserved while it plays |
+| The card stands still for 3 to 160 ms and says nothing | Up to 8 ms: nothing is heard of it later. Longer: one gap |
+| Memory | 3.5 MB in all, and nothing is reserved while it plays |
 
 ## How long a sound waits
 
@@ -61,8 +62,11 @@ One player can come in one way and one in the other.
 | What goes | What the program says | What still plays |
 |---|---|---|
 | A player with a connection of its own | "Player A sends nothing any more. Player B isn't touched by it." | The other player |
+| Both players, each with a connection of its own | "Neither player sends anything any more. The mixer and its sound card still run." | Nothing |
 | A player on the mixer's card | After 5 s: "Nothing comes in on inputs 1 and 2 (player A)." It names the possible reasons | The other player |
-| The whole sound card | "The sound card of the mixer is gone. Neither player can be heard until it is back." It shows no levels | Nothing. Everything goes through this card |
+| One plug of a pair | After 5 s: "Nothing comes in on input 2, and input 1 has sound (player A)." | The other player, and one side of this one |
+| The inputs of a card that still runs | "The sound card runs, but it brings too little sound in, or none." | Players with a connection of their own |
+| The whole sound card | "The sound card of the mixer is gone. Neither player can be heard until it is back." It shows no levels, and counts the times | Nothing. Everything goes through this card |
 | Inputs 3 and 4 don't exist on this card | "This sound card has no inputs 3 and 4. Player B can't be heard." | Player A |
 | Outputs 3 and 4 don't exist | "This sound card has no outputs 3 and 4. The room plays, and there are no headphones." | The room |
 
@@ -72,7 +76,7 @@ It sees numbers. It doesn't see sockets, knobs or switches. These are the ones o
 
 | On the card | When it is wrong | What the program sees |
 |---|---|---|
-| `MIX` not on `PB` | The inputs go straight to some outputs. The next track can be heard in the room with its slider closed | Nothing. Its own outputs are exactly 0 |
+| `MIX` not on `PB` | The inputs go straight to the `MAIN OUT` sockets, past the mixer. There the next track can be heard with its slider closed. The plan uses other sockets for the room, and nobody has tried whether those stay clean | Nothing. Its own outputs are exactly 0 |
 | `MONITOR` on A | The headphones play the room, not the track with Cue | Nothing |
 | `MONO` pressed | Left and right are mixed, or the inputs reach both ears | Nothing |
 | `PAD` pressed on one input | One side of a player is too quiet | A lower level. A quiet recording looks the same |
@@ -104,9 +108,11 @@ So these checks belong to a person, with a test tone, in the order of the study:
 
 - **Open the card,** and call `LiveMixer::fill` for each block, with the inputs and the outputs of the same moment. Nothing here does that yet.
 - **Say `card_gone()`** when the driver says so. Keep looking for the same card, and never take another one, not even the HDMI socket. The outputs come from [`Outputs`](../core/src/outputs.rs).
-- **Give each player `Blocks`** that are true. When its pieces are longer than it said, the reserve is too small, and each piece can end in a gap. `Inlet::longest` shows it.
+- **Give each player `Blocks`** that are true. When its pieces are longer than it said, the reserve is too small, and each piece can end in a gap. `Inlet::longest` shows it. A block of the card that is longer, up to 4,096, costs one gap, and then the delay is longer.
 - **Use one clock for `now`,** the same for the card and for every player.
 - **Send the place of every control at the start.** The sliders and all volumes of a new mixer are at 0, whatever the real knobs say.
+
+- **Decide what happens when the card is back.** As it is here, the room plays again by itself after 40 ms, as loud as before. That is good at a party, and bad for somebody who holds the headphones or a cable just then. So before anybody touches the card's cables, the speakers and the headphones go down.
 
 Two things to know. When the card comes back, an echo that was ringing goes on ringing. And a player that isn't at the mixer's rate is refused, because nothing here changes one rate into another.
 

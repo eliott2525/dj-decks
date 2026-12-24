@@ -17,6 +17,12 @@ const FADE_MS: u32 = 2;
 /// How long the first sound of a player that comes takes to rise.
 const RISE_MS: u32 = 10;
 
+/// For this long after a start, a reserve that is much too full starts again at its line. See [`Inlet::jump`].
+const FRESH_MS: u32 = 200;
+
+/// The fewest frames that there is room for, so that a card may ask for up to 4,096 at once.
+const ROOM: usize = 16_384;
+
 /// After this time without a piece, the player counts as gone.
 const LATE: Nanos = 100_000_000;
 
@@ -25,7 +31,7 @@ const LATE: Nanos = 100_000_000;
 pub struct Blocks {
     /// The longest piece that the player sends in one go.
     pub piece: usize,
-    /// The longest block that the mixer's card asks for.
+    /// The longest block that the mixer's card asks for. When a longer one comes, the reserve grows with it, up to 4,096.
     pub card: usize,
     /// How much later than usual a piece may come before the player starts to fade.
     pub late: usize,
@@ -64,6 +70,7 @@ pub struct Inlet {
     between: Between,
     pace: Pace,
     rate: u32,
+    blocks: Blocks,
     line: usize,
     /// The place that is read now: a frame, and a part of the way to the next one.
     at: u64,
@@ -78,12 +85,19 @@ pub struct Inlet {
     /// From 0 to 1. It falls to 0 in the last 2 ms that there are.
     volume: f64,
     playing: bool,
+    /// The sound ends only to go on at another place: the reserve isn't where it should be, but nothing is missing.
+    jump: bool,
+    /// Frames since the first start after the player was gone.
+    age: u64,
+    /// The sound ended, and no piece has come since.
+    gap: bool,
     /// How far the reserve is above its line.
     far: f64,
     /// Whether something has ever come, and when the last piece was noticed.
     came: bool,
     news: Nanos,
     open: bool,
+    refused: u32,
     stops: u64,
     window: Vec<Frame>,
 }
@@ -91,13 +105,14 @@ pub struct Inlet {
 /// Makes the two ends of one player. All memory is reserved here.
 pub fn input(rate: u32, blocks: Blocks) -> (Feed, Inlet) {
     let line = blocks.line(rate);
-    let room = (4 * line).max(8192).next_power_of_two();
+    let room = (4 * line).max(ROOM).next_power_of_two();
     let reserve = Arc::new(Reserve::new(room));
     let inlet = Inlet {
         reserve: reserve.clone(),
         between: Between::new(),
         pace: Pace::default(),
         rate,
+        blocks,
         line,
         at: 0,
         part: 0.0,
@@ -107,10 +122,14 @@ pub fn input(rate: u32, blocks: Blocks) -> (Feed, Inlet) {
         end: None,
         volume: 0.0,
         playing: false,
+        jump: false,
+        age: 0,
+        gap: false,
         far: 0.0,
         came: false,
         news: 0,
         open: false,
+        refused: 0,
         stops: 0,
         window: vec![SILENCE; PART + PART / 256 + TAPS],
     };
@@ -120,6 +139,12 @@ pub fn input(rate: u32, blocks: Blocks) -> (Feed, Inlet) {
 impl Inlet {
     /// The next frames of this player, at the pace of the mixer's card. What isn't there is silence: it never waits.
     pub fn read(&mut self, out: &mut [Frame], now: Nanos) {
+        if out.len() > self.blocks.card {
+            // Otherwise there would never be enough for a whole block, and the player would stay silent.
+            self.blocks.card = out.len();
+            self.line = self.blocks.line(self.rate);
+            self.jump = self.playing && self.end.is_none();
+        }
         let mut done = 0;
         for out in out.chunks_mut(PART) {
             self.read_part(out, now + nanos(done, self.rate));
@@ -129,15 +154,16 @@ impl Inlet {
 
     fn read_part(&mut self, out: &mut [Frame], now: Nanos) {
         let look = self.reserve.look();
-        self.open = look.open;
+        (self.open, self.refused) = (look.open, look.refused);
         if look.written != self.seen {
-            self.came = true;
+            (self.came, self.gap) = (true, false);
             self.news = now;
         }
         if look.start != self.start {
             // The old stream ends where it was at the last look, at the latest. That is always enough for the fade.
             if self.playing && self.end.is_none() {
                 self.end = Some(look.start.min(self.seen));
+                self.jump = false;
             }
             self.start = look.start;
         }
@@ -179,11 +205,14 @@ impl Inlet {
         let fade = fade(self.rate);
         let (count, since) = look.sent(now, self.rate);
         self.far = count + since.clamp(-line, line) - (self.at as f64 + self.part) - line;
-        // The card stood still for a while and the reserve is much too full. Correcting that with the speed would take
-        // minutes, so it fades out and starts again at the line.
-        if self.end.is_none() && self.far > line {
+        // The card stood still for a while and the reserve is much too full, or what had come late came one after the other
+        // while it began. Correcting that with the speed would take seconds, so it fades out and starts again at the line.
+        let fresh = self.age < u64::from(self.rate * FRESH_MS / 1000);
+        self.jump |= self.end.is_none() && (self.far > line || fresh && self.far > (self.blocks.late + fade) as f64);
+        if self.end.is_none() && self.jump {
             self.end = Some(look.written.min(self.at + (HALF + fade) as u64));
         }
+        self.age += out.len() as u64;
         if self.end.is_none() {
             self.pace.see(self.far, out.len() as f64 / f64::from(self.rate), self.rate);
         }
@@ -228,14 +257,17 @@ impl Inlet {
         self.from = self.start.max(self.at);
         (self.playing, self.volume, self.end) = (false, 0.0, None);
         self.stops += 1;
+        if !std::mem::take(&mut self.jump) {
+            (self.age, self.gap) = (0, true);
+        }
     }
 
     /// The mixer's card was away. Silent at once, and the reserve fills again: what is in it is old.
     pub(crate) fn rest(&mut self) {
-        if self.playing {
-            self.from = self.start.max(self.at);
-            (self.playing, self.volume, self.end) = (false, 0.0, None);
-        }
+        let look = self.reserve.look();
+        (self.seen, self.start, self.from) = (look.written, look.start, look.written);
+        (self.playing, self.volume, self.end) = (false, 0.0, None);
+        (self.jump, self.age, self.gap) = (false, 0, false);
     }
 
     /// What the mixer knows about this player.
@@ -243,7 +275,9 @@ impl Inlet {
         let late = now.saturating_sub(self.news) > LATE;
         match self {
             Self { playing: true, .. } => State::Playing,
+            Self { refused: 1.., .. } => State::Refused,
             Self { came: false, .. } => State::Never,
+            Self { open: true, gap: true, .. } if !late => State::Late,
             Self { open: true, .. } if !late => State::Filling,
             _ => State::Stopped,
         }
@@ -262,6 +296,11 @@ impl Inlet {
     /// How much faster than the mixer's card the player's clock is, as far as it is known.
     pub fn pace(&self) -> f64 {
         self.pace.now()
+    }
+
+    /// The rate of a player that can't be used, or 0.
+    pub(crate) fn refused(&self) -> u32 {
+        self.refused
     }
 
     /// How often its sound came to an end.

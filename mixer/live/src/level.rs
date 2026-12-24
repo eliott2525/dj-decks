@@ -5,8 +5,11 @@ use crate::reserve::clean;
 /// The most that one input can be turned up: 12 dB. More than that belongs on the knob of the sound card.
 pub const MOST_TRIM: f32 = 4.0;
 
-/// From here on the sound card has probably cut the top of the wave off.
+/// From here on a sound card has probably cut the top of the wave off.
 const FULL: f32 = 0.999;
+
+/// Below this, an input counts as silent: -60 dB.
+const SILENT: f32 = 0.001;
 
 /// One of the four inputs.
 #[derive(Debug, Clone)]
@@ -17,17 +20,19 @@ pub(crate) struct Level {
     trim: f32,
     step: f32,
     full: u64,
+    /// Frames since the last one that wasn't silent.
+    quiet: u64,
 }
 
 impl Level {
     pub(crate) fn new(rate: u32) -> Self {
         let rate = rate.max(1) as f32;
-        Self { now: 0.0, fall: 10.0_f32.powf(-1.0 / (1.7 * rate)), trim: 0.0, step: 100.0 / rate, full: 0 }
+        Self { now: 0.0, fall: 10.0_f32.powf(-1.0 / (1.7 * rate)), trim: 1.0, step: 100.0 / rate, full: 0, quiet: 0 }
     }
 
-    /// The card is back. The next sound rises from silence, and the light forgets the one from before.
+    /// The card is back, and the light forgets the sound from before.
     pub(crate) fn rest(&mut self) {
-        (self.now, self.trim) = (0.0, 0.0);
+        (self.now, self.quiet) = (0.0, 0);
     }
 
     /// One number on its way in. The factor follows its knob: from 0 to 1 it needs 10 ms. At exactly 1 it changes no bit.
@@ -40,11 +45,17 @@ impl Level {
             if self.trim < trim { (self.trim + self.step).min(trim) } else { (self.trim - self.step).max(trim) };
         let x = x * self.trim;
         self.now = (self.now * self.fall).max(x.abs());
+        self.quiet = if x.abs() < SILENT { self.quiet.saturating_add(1) } else { 0 };
         x
     }
 
     pub(crate) fn now(&self) -> f32 {
         if self.now < 1e-6 { 0.0 } else { self.now }
+    }
+
+    /// For how many frames it has been silent.
+    pub(crate) fn quiet(&self) -> u64 {
+        self.quiet
     }
 
     /// How many numbers came in at full volume.
@@ -57,18 +68,9 @@ impl Level {
 mod tests {
     use super::*;
 
-    /// 10 ms after the start, and a frame for rounding.
-    fn open() -> Level {
-        let mut it = Level::new(48_000);
-        for _ in 0..481 {
-            it.pass(0.0, 1.0);
-        }
-        it
-    }
-
     #[test]
     fn at_one_it_changes_no_bit_and_shows_the_peak() {
-        let mut it = open();
+        let mut it = Level::new(48_000);
         for x in [0.1, -0.7, 0.33, 1e-30, 0.0] {
             assert_eq!(it.pass(x, 1.0).to_bits(), x.to_bits());
         }
@@ -81,7 +83,7 @@ mod tests {
 
     #[test]
     fn a_trim_has_no_step() {
-        let mut it = open();
+        let mut it = Level::new(48_000);
         let mut last = it.pass(0.5, 1.0);
         for _ in 0..2_000 {
             let x = it.pass(0.5, MOST_TRIM);
@@ -94,8 +96,10 @@ mod tests {
         it.pass(-1.0, 1.0);
         assert_eq!(it.full(), 1);
         // After a rest nothing is left of it, except the count.
+        // -60 dB, also when the factor is still on its way down from 4.
+        it.pass(0.0002, 1.0);
+        assert_eq!(it.quiet(), 1);
         it.rest();
-        assert_eq!((it.now(), it.full()), (0.0, 1));
-        assert!(it.pass(0.5, 1.0) < 0.0011);
+        assert_eq!((it.now(), it.quiet(), it.full()), (0.0, 0, 1));
     }
 }

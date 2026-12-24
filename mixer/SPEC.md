@@ -188,26 +188,26 @@ A **piece** is what a player sends in one go. A **block** is what the mixer's ca
 
 It comes over a network, from another card or from another program.
 
-101. **The reserve.** Some of its sound waits before it is played: one piece, one block, 24 frames for rule 104, 2 ms for the fade of rule 106, and 1 ms for a piece that comes late. With 128 and 128 that is 424 frames, 8.8 ms.
-102. **The clock.** The mixer reads a player up to 1 part in 1,000 faster or slower, so that the reserve stays as full as it should be. That is less than 2 hundredths of a semitone. With clocks that differ by up to 300 millionths, the reserve never runs empty.
-103. **The delay is the reserve and the limiter** (rule 70), and it is the same after each return.
+101. **The reserve.** Some of its sound waits before it is played: one piece, one block, 24 frames for rule 104, 2 ms for the fade of rule 106, and 1 ms for a piece that comes late. With 128 and 128 that is 424 frames, 8.8 ms. When the card asks for a longer block than somebody promised, the reserve grows once, with one short gap.
+102. **The clock.** The mixer reads a player up to 1 part in 1,000 faster or slower, so that the reserve stays as full as it should be. That is less than 2 hundredths of a semitone. With clocks that differ by up to 300 millionths, the reserve never runs empty. After the card stood still for some milliseconds, no player gets quieter later on.
+103. **The delay is the reserve and the limiter** (rule 70), and it is the same after each return. When late pieces come one after the other, it may be up to 3 ms too long for about 2 seconds.
 104. **Between two frames** the wave is calculated from the 48 frames around the place. The error is below -95 dB up to 10 kHz, and below -90 dB at 18 kHz.
 
 ### Exact rules: a player goes and comes back
 
-105. **The mixer waits for nobody.** Whatever one player does, the other one keeps every bit.
+105. **The mixer waits for nobody.** Whatever one player does, the other one keeps every bit on its way to its channel, and in headphones that play only that one. In the room both share one limiter (rule 70), as on every mixer. While it holds the sound back, a player that goes also lets the other one come up again.
 106. **A player with a connection of its own fades out** in the last 2 ms that it sent. When it comes back, its reserve fills first, and then it rises in 10 ms.
-107. **A piece that comes too late** is a short gap with the same fade. Afterwards the delay is again what it was.
+107. **A piece that comes too late** is a short gap with the same fade. Afterwards the delay is again what it was (rule 103).
 108. **Two connections never mix.** When a player starts again at once, the old sound ends before the new one begins.
-109. **After 100 ms without a piece** the player counts as stopped, also when nobody said so.
+109. **After 100 ms without a piece** the player counts as stopped, also when nobody said so. Until then the program only speaks of a gap. A player that sends at another rate is refused, and the program names both rates.
 
 ### Exact rules: the card of the mixer
 
-110. **Four levels,** one for each input. They show what goes into the mix, and fall as rule 83 says. A number that came in at full volume is counted, because the card has then probably cut the wave.
+110. **Four levels,** one for each input. They show what goes into the mix, and fall as rule 83 says. Numbers at full volume are counted. For a player on the card's own inputs they mean that the card has probably cut the wave.
 111. **A factor for each input,** from 0 to 4, makes left and right equal. At 1 it changes no bit.
-112. **A player on an input of this card has the clock of the card.** Nothing is corrected and nothing waits. But the card can't tell a pulled cable from a pause: both are silence. After 5 s below -60 dB, the program says that nothing comes in, and names both reasons. A cable that comes out is a hard cut, and nothing can fade it.
-113. **The card itself goes.** Then nothing can come in or out. The program says that the card is gone, and not that the players are. It shows no levels. Without a word from the driver, it notices after 200 ms.
-114. **The card is back.** No old piece of a player comes out, and the sound rises from silence. An echo or a reverb that was ringing goes on where it was. Whether that needs a press is a question for the program around it.
+112. **A player on an input of this card has the clock of the card.** Nothing is corrected and nothing waits. But the card can't tell a pulled cable from a pause: both are silence. After 5 s below -60 dB, the program says which inputs are silent, one or both, and names the possible reasons. A cable that comes out is a hard cut, and nothing can fade it.
+113. **The card itself goes.** Then nothing can come in or out. The program says that the card is gone, and not that the players are. It shows no levels. Without a word from the driver, it notices after 200 ms. It counts how often that happened. A card that runs and brings nothing in is something else, and has its own sentence.
+114. **The card is back.** For 40 ms its outputs stay closed. In that time every control gets to where the hand has put it meanwhile. Then the sound rises. No old piece of a player comes out. An echo or a reverb that was ringing goes on where it was. Whether that needs a press is a question for the program around it.
 115. **Too few inputs or outputs.** What is missing is silent, and nothing takes its place. With fewer than four outputs there are no headphones.
 116. **Closed is closed.** With both sliders closed and no Cue, all outputs are exactly 0, whatever the players and the card do.
 

@@ -63,6 +63,12 @@ fn the_other_player_keeps_every_bit() {
                 let real = run(there, 1);
                 assert_eq!(differ(&real, &never, &[3, 4]), 0, "{wires:?}, {one_that_goes:?} goes, {there:?}");
                 assert!(differ(&real, &never, &[1, 2]) > 1_000, "it was in the room");
+                // In the room the two share one limiter, and here it has nothing to do. Half a second after the end of
+                // the one, not a bit of the room remembers it.
+                if there.last().is_some_and(|last| last.1 <= 1.0) {
+                    let end = |all: &[f32]| all[4 * 72_000..].to_vec();
+                    assert_eq!(differ(&end(&real), &end(&never), &[1, 2]), 0, "{wires:?}, {one_that_goes:?} has gone");
+                }
             }
         }
     }
@@ -126,7 +132,9 @@ fn the_states_tell_the_story() {
     println!("{story:?}");
     use State::*;
     let states: Vec<State> = story.iter().map(|s| s.0).collect();
-    assert_eq!(states, [Never, Filling, Playing, Filling, Stopped, Filling, Playing]);
+    assert_eq!(states, [Never, Filling, Playing, Late, Stopped, Filling, Playing]);
+    // 100 ms after the last piece it counts as gone.
+    assert!((0.89..0.91).contains(&story[4].1), "{story:?}");
     // It can be heard within 20 ms after it came, and is gone within 20 ms after it went.
     assert!(story[2].1 < 0.32 && story[3].1 < 0.82 && story[6].1 < 1.42, "{story:?}");
 }
@@ -137,7 +145,7 @@ fn one_very_late_piece() {
     let (mut feed, mut inlet) = input(48_000, Blocks::default());
     feed.start(48_000).unwrap();
     let mut out = [SILENCE; 128];
-    let (mut silent, mut stops) = (0, Vec::new());
+    let (mut silent, mut stops, mut waits) = (0, Vec::new(), Vec::new());
     for k in 1..1_000_u64 {
         let now = k * 128 * 1_000_000 / 48;
         // For 20 ms nothing comes. Then everything comes at once.
@@ -154,12 +162,44 @@ fn one_very_late_piece() {
             silent += out.iter().filter(|x| x[0] < 0.24).count();
         }
         stops.push(inlet.stops());
+        waits.push((k * 128) as f64 - inlet.place());
         assert!(out.iter().all(|x| (0.0..0.2501).contains(&x[0])));
     }
     println!("{silent} frames too quiet");
     assert_eq!(*stops.last().unwrap(), 1);
     assert!((500..2_500).contains(&silent), "{silent} frames too quiet");
     assert_eq!(inlet.state(0), State::Playing);
+    assert!((waits[400] - waits[998]).abs() < 1.0, "the delay was {} and is {}", waits[400], waits[998]);
+}
+
+/// Nothing comes for 20 ms, and then the missing pieces come one after the other, a little faster than the sound. So the sound
+/// may begin while some are still missing. The delay must not stay too long because of that.
+#[test]
+fn late_pieces_that_come_one_by_one() {
+    for apart in [0.02, 0.3, 0.7, 1.0, 1.5, 2.0] {
+        let (mut feed, mut inlet) = input(48_000, Blocks::default());
+        feed.start(48_000).unwrap();
+        let (mut made, mut next, mut out, mut most) = (0_u64, 0.0_f64, [SILENCE; 128], 0.0_f64);
+        for k in 1..=3_000_u64 {
+            let seconds = (k * 128) as f64 / 48e3 + 1e-6;
+            loop {
+                let ready = (made + 1) as f64 * 128.0 / 48e3;
+                let comes =
+                    if (2.0..2.02).contains(&ready) { 2.02 } else { ready }.max(if ready > 2.0 { next } else { 0.0 });
+                if comes > seconds {
+                    break;
+                }
+                feed.push(&[[0.25; 2]; 128], (comes * 1e9) as u64);
+                (made, next) = (made + 1, comes + apart / 1e3);
+            }
+            inlet.read(&mut out, (seconds * 1e9) as u64);
+            if seconds > 2.12 {
+                most = most.max(((k * 128) as f64 - inlet.place() - (inlet.line() - 128) as f64).abs());
+            }
+        }
+        println!("{apart} ms apart: at most {most:.0} frames off, {} gaps", inlet.stops());
+        assert!(most < 150.0 && (1..=5).contains(&inlet.stops()), "{apart} ms: {most} frames, {} gaps", inlet.stops());
+    }
 }
 
 /// The driver says that the player is gone, and the connection starts again at once. Nothing of the old stream comes after

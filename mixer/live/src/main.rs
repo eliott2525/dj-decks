@@ -38,7 +38,7 @@ fn line(seconds: f64, view: &View, out: &[f32]) -> String {
     let player = |i: usize| {
         let p = view.players[i];
         let more = match p.state {
-            State::Playing if !p.on_card => format!("{:>4.0}/{} {:>+5.0}", p.reserve, p.line, p.ppm),
+            State::Playing if !p.on_card() => format!("{:>4.0}/{} {:>+5.0}", p.reserve, p.line, p.ppm),
             _ => String::new(),
         };
         format!("{:<9} {more:<14}", p.state)
@@ -83,10 +83,10 @@ fn main() -> ExitCode {
     println!(
         " time  card     A                        B                          in 1  in 2  in 3  in 4   room phones"
     );
-    let (mut next, mut said, mut wrong) = (1.0, Vec::<String>::new(), 0);
+    let (mut next, mut said) = (1.0, Vec::<String>::new());
     let real = play(&scene(wires, &a_is_there, &away, &mix), |seconds, view, out| {
         let says = view.says();
-        let coming = view.players.iter().any(|p| p.state == State::Filling);
+        let coming = view.players.iter().any(|p| matches!(p.state, State::Filling | State::Late));
         if says != said && !coming {
             for line in says.iter().filter(|line| !said.contains(line)) {
                 println!("       {seconds:.2} s: {line}");
@@ -97,8 +97,6 @@ fn main() -> ExitCode {
             println!("{}", line(seconds, view, out));
             next += 1.0;
         }
-        let gone = (17.0..20.0).contains(&seconds);
-        wrong += usize::from(gone != (view.card == Card::Gone));
     });
 
     // The same evening in which A never comes. The headphones have only B, so nothing in them may tell the two apart.
@@ -109,11 +107,22 @@ fn main() -> ExitCode {
             .sum::<usize>()
     };
     let (headphones, room) = (differ([3, 4]), differ([1, 2]));
-    // Everything plays, and nothing is open.
-    let closed = play(
-        &scene(wires, &a_is_there, &away, &[(0.0, Control::Main, 1.0), (0.0, Control::Phones, 1.0)]),
-        |_, _, _| (),
-    );
+    let heard = output(&alone, OUTS, 3).iter().filter(|x| **x != 0.0).count();
+    // Everything plays, and nothing is open. This time nobody says that the card goes: it only stops asking, and that is
+    // noticed after 200 ms. Until then nothing is judged.
+    let mut hidden = scene(wires, &a_is_there, &away, &[(0.0, Control::Main, 1.0), (0.0, Control::Phones, 1.0)]);
+    hidden.told = false;
+    let (mut wrong, mut playing) = (0, 0);
+    let closed = play(&hidden, |seconds, view, _| {
+        let lost =
+            view.card == Card::Gone && view.levels.is_none() && view.players.iter().all(|p| p.state == State::Unknown);
+        wrong += usize::from(match seconds {
+            17.0..17.25 => false,
+            17.25..20.0 => !lost,
+            _ => view.card != Card::Running || view.levels.is_none(),
+        });
+        playing += usize::from(view.levels.is_some_and(|l| l.iter().all(|x| *x > 0.05)));
+    });
     let loud = closed.iter().filter(|x| **x != 0.0).count();
 
     let mut good = true;
@@ -123,6 +132,7 @@ fn main() -> ExitCode {
     };
     println!();
     let all = real.len() / 2;
+    check(format!("B can be heard in the headphones: {heard} numbers"), heard > all / 3);
     check(
         format!(
             "B is the same in the headphones, whether A comes and goes or not: {headphones} of {all} numbers differ"
@@ -130,8 +140,9 @@ fn main() -> ExitCode {
         headphones == 0,
     );
     check(format!("and the test can see A at all: {room} numbers of the room differ"), room > all / 4);
-    check(format!("both sliders closed and no Cue: {loud} of {} numbers aren't 0", closed.len()), loud == 0);
-    check("a lost card is never mistaken for a lost player".into(), wrong == 0);
+    check(format!("both players come in on all four inputs, in {playing} blocks"), playing > 3_000);
+    check(format!("with both sliders closed and no Cue, {loud} of {} numbers aren't 0", closed.len()), loud == 0);
+    check("a lost card is never mistaken for a lost player, also when nobody says that it is gone".into(), wrong == 0);
 
     println!("\nFrom the player to the moment for which the card gets the sound, without the way out of the card:");
     println!("  piece  block   one card for all   a clock of its own");

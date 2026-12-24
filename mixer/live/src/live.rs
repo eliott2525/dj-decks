@@ -18,8 +18,9 @@ pub const OUT: [[usize; 2]; 2] = [[1, 2], [3, 4]];
 /// The longest part of a block that is made in one go.
 const PART: usize = 4096;
 
-/// Below this, an input counts as silent: -60 dB.
-const SILENT: f32 = 0.001;
+/// How long nothing is heard after the card is back. A control that was moved meanwhile needs 30 ms to arrive, and a slider
+/// that was closed must be closed before the first sound.
+const SHUT_MS: u32 = 40;
 
 const CONTROLS: usize = Control::ALL.len();
 
@@ -44,12 +45,13 @@ impl Source {
 #[derive(Debug, Default)]
 struct Side {
     state: AtomicU8,
-    on_card: AtomicBool,
-    quiet: AtomicU32,
+    first: AtomicU32,
+    quiet: [AtomicU32; 2],
     reserve: AtomicU32,
     line: AtomicU32,
     ppm: AtomicU32,
     stops: AtomicU64,
+    refused: AtomicU32,
 }
 
 /// What a window, a panel or a log may turn and see, from any thread, while the card's callback runs.
@@ -64,9 +66,13 @@ pub struct Shared {
     sides: [Side; 2],
     outs: AtomicU32,
     blocks: AtomicU64,
-    /// Frames that the card had promised and didn't bring.
+    /// Frames that the card had promised and didn't bring, and for how many seconds it has been so in every block.
     short: AtomicU64,
+    unfed: AtomicU32,
     gone: AtomicBool,
+    /// How often the card came back.
+    losses: AtomicU64,
+    rate: u32,
 }
 
 fn set(to: &AtomicU32, x: f32) {
@@ -78,7 +84,7 @@ fn get(from: &AtomicU32) -> f32 {
 }
 
 impl Shared {
-    fn new() -> Self {
+    fn new(rate: u32) -> Self {
         Self {
             controls: Control::ALL.map(|c| AtomicU32::new(c.range().1.to_bits())),
             trims: std::array::from_fn(|_| AtomicU32::new(1.0_f32.to_bits())),
@@ -89,7 +95,10 @@ impl Shared {
             outs: AtomicU32::new(0),
             blocks: AtomicU64::new(0),
             short: AtomicU64::new(0),
+            unfed: AtomicU32::new(0),
             gone: AtomicBool::new(false),
+            losses: AtomicU64::new(0),
+            rate,
         }
     }
 
@@ -138,15 +147,19 @@ impl Shared {
                 .copied()
                 .filter(|_| running)
                 .unwrap_or(State::Unknown),
-            on_card: s.on_card.load(Ordering::Relaxed),
-            quiet: get(&s.quiet),
+            first: s.first.load(Ordering::Relaxed),
+            quiet: s.quiet.each_ref().map(get),
             reserve: get(&s.reserve),
             line: s.line.load(Ordering::Relaxed),
             ppm: get(&s.ppm),
             stops: s.stops.load(Ordering::Relaxed),
+            refused: s.refused.load(Ordering::Relaxed),
         });
         View {
             card,
+            rate: self.rate,
+            losses: self.losses.load(Ordering::Relaxed),
+            unfed: get(&self.unfed),
             outs: self.outs.load(Ordering::Relaxed),
             players,
             levels: running.then(|| self.levels.each_ref().map(get)),
@@ -168,8 +181,6 @@ struct Way {
     from: Source,
     levels: [Level; 2],
     sound: Vec<Frame>,
-    /// Frames since the last one that wasn't silent.
-    quiet: u64,
 }
 
 /// The mixer with two live players. It belongs to the callback of the mixer's card. After it was made, nothing in it reserves
@@ -185,6 +196,10 @@ pub struct LiveMixer {
     room: Vec<Frame>,
     phones: Vec<Frame>,
     last: Option<Nanos>,
+    /// Frames for which the outputs stay closed.
+    shut: usize,
+    /// Frames since the card last brought as many as it asked for.
+    unfed: u64,
     shared: Arc<Shared>,
 }
 
@@ -210,8 +225,7 @@ fn take(input: &[f32], ins: usize, first: usize, done: usize, sound: &mut [Frame
 impl LiveMixer {
     /// A silent mixer for a card of this rate, with the sounds of player A and player B. All memory is reserved here.
     pub fn new(rate: u32, from: [Source; 2]) -> Self {
-        let way =
-            |from| Way { from, levels: [Level::new(rate), Level::new(rate)], sound: vec![SILENCE; PART], quiet: 0 };
+        let way = |from| Way { from, levels: [Level::new(rate), Level::new(rate)], sound: vec![SILENCE; PART] };
         Self {
             rate,
             ways: from.map(way),
@@ -221,7 +235,9 @@ impl LiveMixer {
             room: vec![SILENCE; PART],
             phones: vec![SILENCE; PART],
             last: None,
-            shared: Arc::new(Shared::new()),
+            shut: 0,
+            unfed: 0,
+            shared: Arc::new(Shared::new(rate)),
         }
     }
 
@@ -266,17 +282,22 @@ impl LiveMixer {
         for out in out.chunks_mut(PART * outs) {
             let n = out.len() / outs;
             let [a, b, c, d] = trims;
+            let mut missing = 0;
             for ((way, trims), side) in self.ways.iter_mut().zip([[a, b], [c, d]]).zip(&shared.sides) {
                 let now = now + nanos(done, self.rate);
                 let short = way.fetch(input, ins, done, n, trims, now);
-                shared.short.fetch_add(short.unwrap_or(0) as u64, Ordering::Relaxed);
+                missing = missing.max(short.unwrap_or(0));
                 way.show(side, short.is_some(), now, self.rate);
             }
+            shared.short.fetch_add(missing as u64, Ordering::Relaxed);
+            self.unfed = if missing > 0 { self.unfed.saturating_add(n as u64) } else { 0 };
             let [a, b] = self.ways.each_ref().map(|w| w.sound.get(..n).unwrap_or_default());
             let (room, phones) =
                 (self.room.get_mut(..n).unwrap_or_default(), self.phones.get_mut(..n).unwrap_or_default());
             self.mixer.render([a, b], room, phones);
-            self.outputs.write(Some(Listen::Separate), room, phones, out, outs);
+            let listen = (self.shut == 0).then_some(Listen::Separate);
+            self.outputs.write(listen, room, phones, out, outs);
+            self.shut = self.shut.saturating_sub(n);
             done += n;
         }
         let [a, b] = &self.ways;
@@ -286,18 +307,19 @@ impl LiveMixer {
             full.store(level.full(), Ordering::Relaxed);
         }
         shared.show(self.mixer.meters());
+        set(&shared.unfed, self.unfed as f32 / self.rate.max(1) as f32);
         shared.outs.store(outs as u32, Ordering::Relaxed);
         shared.blocks.fetch_add(1, Ordering::Release);
     }
 
-    /// The card was away and is back. What was on its way then is old, so it goes nowhere. The sound rises from silence. The
-    /// inputs see to that too, because the outputs already open while the limiter still holds the silence from here.
+    /// The card was away and is back. What was on its way then is old, so it goes nowhere. The outputs stay closed until every
+    /// control is where it is now, and then the sound rises.
     fn back(&mut self) {
         self.outputs.close();
-        let held = self.mixer.delay();
-        let (room, phones) =
-            (self.room.get_mut(..held).unwrap_or_default(), self.phones.get_mut(..held).unwrap_or_default());
-        self.mixer.render([&[], &[]], room, phones);
+        self.shut = (self.rate * SHUT_MS / 1000) as usize;
+        if self.last.is_some() {
+            self.shared.losses.fetch_add(1, Ordering::Relaxed);
+        }
         for way in &mut self.ways {
             way.levels.iter_mut().for_each(Level::rest);
             if let Source::Own(inlet) = &mut way.from {
@@ -329,7 +351,6 @@ impl Way {
         let [left, right] = &mut self.levels;
         for x in sound {
             *x = [left.pass(x[0], trims[0]), right.pass(x[1], trims[1])];
-            self.quiet = if x[0].abs().max(x[1].abs()) < SILENT { self.quiet.saturating_add(1) } else { 0 };
         }
         short
     }
@@ -341,13 +362,17 @@ impl Way {
                 side.line.store(inlet.line() as u32, Ordering::Relaxed);
                 set(&side.ppm, (inlet.pace() * 1e6) as f32);
                 side.stops.store(inlet.stops(), Ordering::Relaxed);
+                side.refused.store(inlet.refused(), Ordering::Relaxed);
                 inlet.state(now)
             }
-            Source::Card { .. } if there => State::Playing,
-            Source::Card { .. } => State::NoInput,
+            Source::Card { first } => {
+                side.first.store(*first as u32, Ordering::Relaxed);
+                if there { State::Playing } else { State::NoInput }
+            }
         };
-        side.on_card.store(matches!(self.from, Source::Card { .. }), Ordering::Relaxed);
-        set(&side.quiet, self.quiet as f32 / rate.max(1) as f32);
+        for (to, level) in side.quiet.iter().zip(&self.levels) {
+            set(to, level.quiet() as f32 / rate.max(1) as f32);
+        }
         side.state.store(state as u8, Ordering::Relaxed);
     }
 }
