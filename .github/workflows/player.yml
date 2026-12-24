@@ -52,6 +52,7 @@ jobs:
         run: cargo fmt -p decks-library --check && cargo test --locked -p decks-library --test player --no-fail-fast
       # 7 minutes of kicks, notes and noise that the tool calculates itself. These machines are shared, and they aren't a
       # Raspberry Pi: the times only say whether the search holds the sound up.
+      # The plays go one after the other, because two at once would disturb each other's times.
       - name: Time the search for the beats of a raw track
         if: ${{ !cancelled() }}
         run: |
@@ -64,7 +65,7 @@ jobs:
           play() {
             name=$1 track=$2
             shift 2
-            "$@" run --to clock --script plain --seconds 20 --beats find --json "$name.json" "$track" >"$name.txt" || [ $? -eq 1 ]
+            "$@" run --to clock --script plain --seconds 8 --beats find --json "$name.json" "$track" >"$name.txt" || [ $? -eq 1 ]
             jq -c --arg name "$name" '{$name, search, first_sound_ms: .decode.first_sound_ms, decoded_ms: .decode.whole_ms,
               priority: .priority.got, late: .late.blocks, presses: .late.presses, missing: .missing_frames,
               mean_us: .time.mean_us, p99_us: .time.p99_us, max_us: .time.max_us, peak_mb: .memory.peak_mb,
