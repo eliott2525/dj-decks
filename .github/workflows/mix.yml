@@ -60,11 +60,13 @@ jobs:
         run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" -u tests/list.py
       - name: Prepare with the real program
         if: ${{ !cancelled() }}
+        env:
+          DECKS_MODEL: ${{ runner.temp }}/beat_this.onnx
         run: |
-          export DECKS_MODEL="$RUNNER_TEMP/beat_this.onnx"
           curl -fsSL --retry 3 -o "$DECKS_MODEL" https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
           echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  $DECKS_MODEL" | sha256sum -c
           "$RUNNER_TEMP/window/bin/python" -u tests/window.py
+          python3 -u tests/passes.py
       - name: Mix with the real program
         if: ${{ !cancelled() }}
         env:
