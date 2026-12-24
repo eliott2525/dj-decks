@@ -1,7 +1,7 @@
 # The music library: a workspace of its own, beside the engine. It only reads `../engine` and `../research/library/key`.
 [workspace]
 resolver = "3"
-members = ["types", "wave", "analyse", "home", "stick", "store", "cli", "torture"]
+members = ["types", "wave", "analyse", "home", "stick", "store", "cli", "torture", "endurance"]
 
 [workspace.package]
 version = "0.0.0"
@@ -17,10 +17,14 @@ decks-analyse = { path = "analyse" }
 decks-home = { path = "home" }
 decks-stick = { path = "stick" }
 decks-store = { path = "store" }
+decks-library = { path = "cli" }
+decks-endurance = { path = "endurance" }
 beat-finder = { path = "../engine/beat-finder" }
 bar-finder = { path = "../engine/bar-finder" }
 deck-core = { path = "../engine/core" }
 deck-decode = { path = "../engine/decode" }
+deck-live = { path = "../engine/live" }
+stretch-own = { path = "../engine/stretch/own" }
 # Another team works on this folder. We only use what it offers to everybody: `find`, `VERSION` and `SURE`.
 library-key = { path = "../research/library/key" }
 blake3 = "1.8.9"

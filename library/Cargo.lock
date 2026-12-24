@@ -150,6 +150,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "deck-live"
+version = "0.0.0"
+dependencies = [
+ "deck-core",
+ "rtrb",
+]
+
+[[package]]
 name = "decks-analyse"
 version = "0.0.0"
 dependencies = [
@@ -162,6 +170,22 @@ dependencies = [
  "decks-wave",
  "library-key",
  "symphonia",
+]
+
+[[package]]
+name = "decks-endurance"
+version = "0.0.0"
+dependencies = [
+ "deck-core",
+ "deck-decode",
+ "deck-live",
+ "decks-analyse",
+ "decks-home",
+ "decks-library",
+ "decks-stick",
+ "decks-store",
+ "decks-types",
+ "stretch-own",
 ]
 
 [[package]]
@@ -647,6 +671,12 @@ dependencies = [
  "rten-base",
  "rten-simd",
 ]
+
+[[package]]
+name = "rtrb"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5974e397833d890f2f74963408e0d4a6cd8eda2f6a445ae06750291b5d7a997e"
 
 [[package]]
 name = "rusqlite"
