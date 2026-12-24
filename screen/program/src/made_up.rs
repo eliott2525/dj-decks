@@ -128,8 +128,8 @@ pub struct MadeUp {
 impl MadeUp {
     pub fn new(many: usize, today: u32) -> MadeUp {
         let made = MadeUp { many, songs: Arc::new(catalogue(many, today)), told: Mutex::default(), ticket: 0 };
-        made.tell(Told::News(News::Songs(made.songs.clone())));
         made.tell(Told::News(News::Source(Source::Ready { name: "Made up".into(), kind: SourceKind::Prepared })));
+        made.tell(Told::News(News::Songs(made.songs.clone())));
         made
     }
 
