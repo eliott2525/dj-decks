@@ -8,7 +8,7 @@ export const SECONDS_EACH = 7
 /** In the prototype, the time of the analysis runs faster. */
 export const FASTER = 90
 const heard = new Set(), byId = new Map(library.map((t) => [t.id, t]))
-let undos = []
+let undos = [], quiet = false
 
 export const app = {
   library, playlists: [], own: null,
@@ -20,7 +20,7 @@ export const app = {
   playing: { id: null, on: false },
 
   on(f) { heard.add(f); return () => heard.delete(f) },
-  tell(what, more) { for (const f of heard) f(what, more) },
+  tell(what, more) { if (!quiet) for (const f of heard) f(what, more) },
   track: (id) => byId.get(id),
   /** All tracks that are in the app. */
   get tracks() { return app.added ? (app.own ? [app.own, ...app.list] : app.list) : app.own ? [app.own] : [] },
@@ -191,6 +191,7 @@ export const app = {
 
   // ---- Moments that you can choose above the window ----
   scene(name) {
+    quiet = true // nobody hears of the steps in between
     stop(); for (const t of library) reset(t)
     if (app.own) app.own = null
     undos = []; app.playlists = []; app.scan = null; app.imported = null; app.back = []; app.stick = { state: 'none' }; app.added = false; app.list = []
@@ -204,7 +205,7 @@ export const app = {
     if (name === 'write' || name === 'pulled') { app.putIn('good'); app.stick.state = 'ready'; if (name === 'pulled') { app.write(); app.stick.written = 612; app.stick.state = 'pulled' } }
     if (name === 'full') { app.putIn('small'); app.stick.state = 'ready' }
     if (name === 'back') { app.putIn('player'); app.stick.state = 'ready'; fromPlayer() }
-    app.now = name
+    app.now = name; quiet = false
     app.tell('scene', { name })
   },
 }
