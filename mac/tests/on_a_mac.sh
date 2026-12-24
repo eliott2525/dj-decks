@@ -11,6 +11,8 @@ within() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 
 declarations() {
     xcrun clang -fsyntax-only -Wall -Werror -std=c11 -target arm64-apple-macos13.0 "$here/native/sound.c" || return 1
+    xcrun clang -fsyntax-only -Wall -Werror -Wno-undeclared-selector -fobjc-arc -target arm64-apple-macos13.0 \
+        "$here/native/window.m" || return 1
     # The check itself must notice a mistake.
     sed "s/'dOut'/'dout'/" "$here/native/coreaudio.h" > "$TMPDIR/coreaudio.h"
     cp "$here/native/sound.c" "$TMPDIR/"
@@ -28,10 +30,12 @@ measure() {
     said=$(within 90 "$1/Contents/MacOS/Decks" --sound-check 2>&1)
     code=$?
     echo "$said"
-    local real virtual
+    local real virtual own="a real CoreAudio device"
     real=$(grep ' callbacks in ' <<< "$said" | grep -cv '\[virt')
     virtual=$(grep ' callbacks in ' <<< "$said" | grep -c '\[virt')
-    if ((real > 0)); then echo "RESULT: callbacks counted on a real CoreAudio device: $real"; fi
+    # It says that it is built in, but there is no loudspeaker behind it.
+    [[ $(sysctl -n hw.model) == VirtualMac* ]] && own="the CoreAudio device of a virtual Mac, with Apple's driver"
+    if ((real > 0)); then echo "RESULT: callbacks counted on $own: $real"; fi
     if ((virtual > 0)); then echo "RESULT: callbacks counted on a virtual device: $virtual"; fi
     if ((real + virtual == 0)); then echo "RESULT: nothing measured"; fi
     return $code
@@ -98,6 +102,38 @@ end tell
 APPLE
 }
 
+# Everything that can be read in the window.
+words() {
+    within 60 osascript <<'APPLE'
+tell application "System Events" to tell process "Decks"
+    set seen to {}
+    repeat with e in (entire contents of window 1)
+        try
+            if role of e is in {"AXStaticText", "AXPopUpButton"} then set end of seen to (value of e) as text
+        end try
+    end repeat
+    set text item delimiters to " | "
+    return seen as text
+end tell
+APPLE
+}
+
+# Makes the virtual output the one of the system, as the owner does in the settings.
+choose_virtual() {
+    within 60 swift - <<'SWIFT'
+import CoreAudio
+var at = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+    mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+var uid = "BlackHole16ch_UID" as CFString
+var id = AudioDeviceID(0)
+var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+let system = AudioObjectID(kAudioObjectSystemObject)
+AudioObjectGetPropertyData(system, &at, UInt32(MemoryLayout<CFString>.size), &uid, &size, &id)
+at.mSelector = kAudioHardwarePropertyDefaultOutputDevice
+print(id == 0 ? "no virtual output" : "device \(id), error \(AudioObjectSetPropertyData(system, &at, 0, nil, size, &id))")
+SWIFT
+}
+
 alive() { pgrep -x Decks > /dev/null; }
 
 window() {
@@ -121,6 +157,17 @@ window() {
         sleep 5
         alive || { echo "FAILED: the app stopped after pressing Mix"; failed=1; }
         screencapture -x -o -l "$number" "$to/mix.png" || echo "NOT DONE: no picture of Mix"
+        echo "In the window: $(words 2>&1)"
+        echo "The system takes another output: $(choose_virtual 2>&1)"
+        sleep 3
+        echo "In the window: $(words 2>&1)"
+        screencapture -x -o -l "$number" "$to/moved.png"
+        echo "The sound service of macOS stops and starts again"
+        sudo killall coreaudiod
+        sleep 10
+        alive || { echo "FAILED: the app stopped with the sound service"; failed=1; }
+        echo "In the window: $(words 2>&1)"
+        screencapture -x -o -l "$number" "$to/again.png"
     else
         echo "NOT DONE: Mix was not opened, so the app itself never opened the sound output here"
     fi
