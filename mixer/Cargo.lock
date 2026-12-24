@@ -85,6 +85,15 @@ name = "mixer-core"
 version = "0.0.0"
 
 [[package]]
+name = "mixer-live"
+version = "0.0.0"
+dependencies = [
+ "deck-bench",
+ "mixer-bench",
+ "mixer-core",
+]
+
+[[package]]
 name = "num-complex"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
