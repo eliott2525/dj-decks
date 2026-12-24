@@ -50,6 +50,7 @@ class Keys(unittest.TestCase):
         }.items():
             for ours, wanted in table.items():
                 self.assertEqual(int(C.kind(C.key(ours), C.key(right))), wanted, (ours, right))
+        self.assertEqual(C.POINTS.tolist(), [1, 0.5, 0.3, 0.2, 0, 0])  # in the order of KINDS, as MIREX counts
 
 
 class Rules(unittest.TestCase):
@@ -165,6 +166,9 @@ class Judging(unittest.TestCase):
         # Two sure ones at the start. The two surest of the second list are pieces 0 and 3, both right.
         self.assertEqual((a["wrong but sure, same number"], b["wrong but sure, same number"]), (0.25, 0))
         self.assertEqual(b["change, right"][0], 0.5)
+        # The same answers, but now the two wrong ones at the end are the surest: 2 of 4 in place of 1 of 4.
+        c = C.judge([base[0], np.array([[0.2, 0.3, 0.8, 0.9]]), base[2]], base, keys, np.arange(4), 200)
+        self.assertEqual(c["change, wrong but sure, same number"][0], 0.25)
 
     def test_counting_two_rounds_by_hand(self):
         """Six pieces, all C but the last one, Am. Each kind of mistake comes up a different number of times."""
@@ -195,6 +199,14 @@ class Judging(unittest.TestCase):
             _, low, high = C.judge([two, no + 0.6, no], [one, no + 0.6, no], keys, groups, 300)["change, right"]
             inside += low <= 0.1 <= high
         self.assertTrue(0.92 <= inside / tries <= 0.98, inside / tries)
+
+    def test_how_wide_the_range_is(self):
+        """For many groups of one piece, the range is 1.96 standard errors to each side."""
+        r, no = np.random.RandomState(4), np.zeros((1, 2000), bool)
+        one, two = (np.where(r.rand(1, 2000) < q, 0, 2) for q in (0.5, 0.6))
+        middle, low, high = C.judge([two, no + 0.6, no], [one, no + 0.6, no], np.zeros(2000, int), np.arange(2000))["change, right"]
+        error = ((two == 0) * 1.0 - (one == 0)).std() / 2000**0.5
+        self.assertAlmostEqual((high - low) / (2 * 1.96 * error), 1, delta=0.05)
 
     def test_the_exam_learns_nothing(self):
         keys, groups, p, theirs, trust = made_up(400, second=0.1)  # a bad second finder: nobody would learn this rule
