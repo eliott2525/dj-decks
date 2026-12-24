@@ -217,10 +217,12 @@ deck 1 check; has 'STOP  No sound card is plugged in'
 name="the sound card is in use"
 new_pi
 printf 'state: RUNNING\nowner_pid   : 812\n' | put root/proc/asound/card1/pcm0p/sub0/status
-echo deck-screen | put root/proc/812/comm
+# Linux names the thread that has the card. Its program is number 800.
+echo sound | put root/proc/812/comm; printf 'Name:\tsound\nTgid:\t800\nPid:\t812\n' | put root/proc/812/status
+echo deck-screen | put root/proc/800/comm
 deck 0 check; hasnt 'Another program'
-echo aplay | put root/proc/812/comm
-deck 0 check; has 'LOOK  Another program uses a sound card: aplay'
+echo aplay | put root/proc/800/comm
+deck 0 check; has 'LOOK  Another program uses a sound card: aplay (process 800'
 
 name="no stick"
 new_pi

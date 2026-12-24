@@ -260,6 +260,8 @@ remove() {
     esac
   done
   sync
+  rm -f "${notes:?}/.lock"
+  rmdir "${notes:?}" "${sticks:?}" 2>/dev/null
   if [ -z "$root" ]; then
     systemctl daemon-reload
     systemctl reset-failed 'deck*' 2>/dev/null
