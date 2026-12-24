@@ -7,9 +7,9 @@ use deck_core::Track;
 use decks_types::{Grid, Key};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The usual name of the file with the AI model.
@@ -91,6 +91,44 @@ impl Analyser for Simple {
 
 struct Beats {
     model: Option<Arc<Model>>,
+    turns: Arc<Turns>,
+}
+
+/// So many songs at once can be with the AI model. They share its threads, so more of them would only need more memory:
+/// about 150 MB each.
+struct Turns {
+    free: Mutex<usize>,
+    changed: Condvar,
+}
+
+/// One turn. It ends when this is dropped, also after a panic.
+struct Turn(Arc<Turns>);
+
+impl Turns {
+    fn lock(&self) -> MutexGuard<'_, usize> {
+        self.free.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for a turn. `None` when `stop` became true first.
+    fn take(self: Arc<Turns>, stop: &AtomicBool) -> Option<Turn> {
+        let mut free = self.lock();
+        while *free == 0 {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            free = self.changed.wait_timeout(free, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        *free -= 1;
+        drop(free);
+        Some(Turn(self))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *self.0.lock() += 1;
+        self.0.changed.notify_one();
+    }
 }
 
 impl Analyser for Beats {
@@ -104,9 +142,13 @@ impl Analyser for Beats {
 
     fn run(&self, track: &Track, stop: &AtomicBool) -> Result<Option<Answer>, String> {
         check(track)?;
-        let model = self.model.clone();
+        let (model, turns) = (self.model.clone(), self.turns.clone());
         let work = move |track: &Track, stop: &AtomicBool| {
-            let heard = model.map(|model| model.listen(track, stop)).transpose();
+            let listen = |model: Arc<Model>| {
+                let Some(_turn) = turns.take(stop) else { return Ok(None) };
+                model.listen(track, stop)
+            };
+            let heard = model.map(listen).transpose();
             match heard.map_err(|why| format!("The AI model can't listen to this track: {why}."))? {
                 // It was stopped.
                 Some(None) => Ok(None),
@@ -151,17 +193,19 @@ fn answer(found: Option<Found>) -> Answer {
 }
 
 /// The tempo and the beats, from the engine's beat finder. With the file of the AI model it also finds the first beat of
-/// the bar. The error is a text for the owner.
-pub fn beats(model: Option<&Path>) -> Result<Box<dyn Analyser>, String> {
+/// the bar, and then so many threads work on the model, for all songs together. The error is a text for the owner.
+pub fn beats(model: Option<&Path>, threads: usize) -> Result<Box<dyn Analyser>, String> {
     let open = |file: &Path| {
         // The file can hold anything.
-        let model = catch_unwind(AssertUnwindSafe(|| Model::open(file))).unwrap_or(Err("it is damaged".into()));
+        let model =
+            catch_unwind(AssertUnwindSafe(|| Model::open_with(file, threads))).unwrap_or(Err("it is damaged".into()));
         model.map_err(|why| {
             let file = file.display();
             format!("The file of the AI model can't be used: {why}. Download it again, or take it away. ({file})")
         })
     };
-    Ok(Box::new(Beats { model: model.map(open).transpose()?.map(Arc::new) }))
+    let turns = Arc::new(Turns { free: Mutex::new(threads.div_ceil(4).max(1)), changed: Condvar::new() });
+    Ok(Box::new(Beats { model: model.map(open).transpose()?.map(Arc::new), turns }))
 }
 
 pub fn key() -> Box<dyn Analyser> {

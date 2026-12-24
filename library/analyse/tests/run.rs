@@ -371,7 +371,7 @@ fn a_silent_file_and_a_very_short_one() {
     let silent = put(&folder, "silent.wav", &wav(44_100, &[0; 88_200], &[], &[]));
     let short = put(&folder, "short.wav", &wav(44_100, &[7, 7], &[], &[]));
     let jobs = [silent, short, slow].map(|file| job(&file, 3));
-    let all = [beats(None).unwrap(), key(), wave()];
+    let all = [beats(None, 1).unwrap(), key(), wave()];
     let all: Vec<&dyn Analyser> = all.iter().map(|one| &**one).collect();
     let news = all_news(&jobs, &all, 2);
     for job in &jobs[..2] {

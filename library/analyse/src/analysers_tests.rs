@@ -107,7 +107,7 @@ fn doubts_come_from_the_finder() {
 #[test]
 fn an_answer_with_the_model_is_never_replaced_by_one_without() {
     assert_eq!((version(false), version(true)), (BEATS, LISTENED + BEATS));
-    assert_eq!(beats(None).unwrap().version(), BEATS);
+    assert_eq!(beats(None, 1).unwrap().version(), BEATS);
     const { assert!(BEATS < LISTENED) }
 }
 
@@ -123,14 +123,14 @@ fn a_file_that_is_no_model_is_refused_with_a_text() {
         .collect();
     for bytes in [&b""[..], b"This is no model.", &noise] {
         std::fs::write(&file, bytes).unwrap();
-        let why = beats(Some(&file)).err().unwrap();
+        let why = beats(Some(&file), 1).err().unwrap();
         assert!(
             why.starts_with("The file of the AI model can't be used: ") && why.contains("Download it again"),
             "{why}"
         );
     }
     std::fs::remove_file(&file).unwrap();
-    assert!(beats(Some(&file)).is_err());
+    assert!(beats(Some(&file), 1).is_err());
 }
 
 /// Rule A6, for the analyses that can't look at `stop` themselves.
@@ -157,4 +157,30 @@ fn a_slow_analysis_is_left_alone_after_a_stop() {
     // A panic keeps its text.
     let panic = catch_unwind(AssertUnwindSafe(|| until(&AtomicBool::new(false), &track, |_, _| panic!("it broke"))));
     assert_eq!(panic.unwrap_err().downcast_ref::<&str>(), Some(&"it broke"));
+}
+
+/// Only so many songs are with the AI model at once. One that waits hears of a stop, and a panic gives the turn back.
+#[test]
+fn turns_are_never_lost() {
+    let turns = Arc::new(Turns { free: Mutex::new(1), changed: Condvar::new() });
+    let go = AtomicBool::new(false);
+    let first = turns.clone().take(&go).unwrap();
+    let stopped = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| turns.clone().take(&stopped).is_none());
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!waits.is_finished());
+        stopped.store(true, Ordering::Relaxed);
+        assert!(waits.join().unwrap());
+        let next = scope.spawn(|| turns.clone().take(&go).is_some());
+        drop(first);
+        assert!(next.join().unwrap());
+    });
+    let again = turns.clone();
+    let panicked = catch_unwind(AssertUnwindSafe(move || {
+        let _turn = again.take(&AtomicBool::new(false));
+        panic!("on purpose");
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(*turns.lock(), 1);
 }

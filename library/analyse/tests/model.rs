@@ -1,4 +1,4 @@
-//! Rule A6 and A9 with the real AI model. They need its file: `DECKS_MODEL=/place/of/n.onnx cargo test ...`.
+//! Rule A6 and A9 with the real AI model. They need its file: `DECKS_MODEL=/place/of/beat_this.onnx cargo test ...`.
 
 mod common;
 
@@ -12,7 +12,7 @@ fn model() -> Option<Box<dyn Analyser>> {
         println!("Skipped: DECKS_MODEL doesn't say where the AI model is.");
         return None;
     };
-    Some(beats(Some(file.as_ref())).unwrap())
+    Some(beats(Some(file.as_ref()), 2).unwrap())
 }
 
 #[test]
@@ -34,7 +34,7 @@ fn the_model_finds_the_first_beat_of_the_bar() {
     let bar = 4.0 * 60.0 / 124.0;
     let off = (grid.first - 0.7).rem_euclid(bar);
     assert!(off.min(bar - off) < 0.02, "{off}");
-    assert!(beats.version() > decks_analyse::beats(None).unwrap().version());
+    assert!(beats.version() > decks_analyse::beats(None, 1).unwrap().version());
 }
 
 /// It takes at most a few seconds, also in the middle of the model.

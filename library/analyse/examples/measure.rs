@@ -48,7 +48,7 @@ fn main() {
     let threads: usize = first.parse().expect("the number of threads");
     let start = Instant::now();
     let model = (second != "none").then(|| PathBuf::from(second));
-    let analysers = [beats(model.as_deref()).unwrap(), key(), wave()].map(|one| Timed(one, AtomicU64::new(0)));
+    let analysers = [beats(model.as_deref(), threads).unwrap(), key(), wave()].map(|one| Timed(one, AtomicU64::new(0)));
     println!("Ready after {:.2} s", start.elapsed().as_secs_f64());
 
     let start = Instant::now();
