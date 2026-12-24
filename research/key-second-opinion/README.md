@@ -102,7 +102,7 @@ The top of the file says what the lists look like. The lists of this test aren't
 
 - The first step gives the same key as the finder in the library, for 604 of 604 pieces.
 - An AI agent that didn't build it wrote the calculation again from nothing, before the exam. All numbers on the 1,159 pieces came out the same. Learning our finder again without any trace of the judged pieces changed the gain by 0.1 points.
-- They planted 35 mistakes in the program, and the first tests found 7. The tests now find all that would change a result here. What they don't notice are other settings and changes that make no difference.
+- They planted 35 mistakes in the program, and the first tests found 7. With more tests, they now find 30 of 36. The six others change a setting or a detail of the rule, such as leaving out how sure S-KEY is, which made no difference here.
 - **Choices that matter:** the gain on the 1,159 pieces is between +0.4 and +1.0 for 24 ways to divide them. With another limit than 0.5 for "not sure", it can fall to +0.1. Choosing the best of three rules made it look 0.2 to 0.3 points too good. The exam doesn't have that problem.
 - The three other partners were run on the 604 pieces a few minutes after S-KEY, because a typing mistake had stopped them. The result with S-KEY was already there, and didn't run again.
 
