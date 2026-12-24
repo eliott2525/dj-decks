@@ -2,10 +2,14 @@
 
 use crate::notes::{Notes, OCTAVES};
 
+/// A note with this part of all notes, one in 300, counts `ln 2`. Quieter ones count nearly as much as they are loud.
+const LOUD: f64 = 300.0;
+
 /// How the numbers of a track are made ready for the profiles.
 fn ready(notes: &Notes) -> Notes {
-    // The root brings loud and quiet notes nearer together.
-    let mut out = notes.map(|octave| octave.map(f64::sqrt));
+    // The logarithm brings loud and quiet notes nearer together.
+    let all = notes.iter().flatten().sum::<f64>().max(f64::MIN_POSITIVE);
+    let mut out = notes.map(|octave| octave.map(|x| (LOUD * x / all).ln_1p()));
     for octave in &mut out {
         let mean = octave.iter().sum::<f64>() / 12.0;
         octave.iter_mut().for_each(|x| *x -= mean);
@@ -31,28 +35,28 @@ pub fn chances(notes: &Notes) -> [f64; 24] {
     fits.map(|fit| fit / sum)
 }
 
-// `profiles.py` made these two tables from the 1159 tracks of the GiantSteps MTG key set with one clear key. Each line is
-// an octave, the lowest one first. Each column is a note, from the tonic up in semitones: the fourth one is the minor
+// `profiles.py` made these two tables from 1131 tracks with one clear key. The keys come from the Beatport EDM Key Dataset by
+// Ángel Faraldo and Eduard Mas Marín (https://zenodo.org/records/1101082, CC BY-SA 4.0). Each line is an octave, the lowest one first. Each column is a note, from the tonic up in semitones: the fourth one is the minor
 // third, the fifth one the major third. A negative number speaks against the key.
 const OFFSET: [f64; 2] = [-0.49, 0.49];
 #[rustfmt::skip]
 const PROFILES: [[[f64; 12]; OCTAVES]; 2] = [
     [
-        [ 1.02, -0.16, -0.30, -0.34,  0.05, -0.24, -0.03, -0.25, -0.05, -0.06,  0.30,  0.05],
-        [ 2.00, -0.25, -0.50, -0.58,  0.28,  0.16, -0.34,  0.63, -0.03, -0.12, -0.85, -0.39],
-        [ 2.57, -0.42, -0.32, -0.89,  0.79, -0.34, -0.36,  1.26, -0.64, -0.45, -0.95, -0.25],
-        [ 3.12, -1.08, -0.07, -1.81,  1.93, -0.19, -1.29,  1.88, -1.14, -0.44, -0.98,  0.06],
-        [ 2.24, -1.30,  0.41, -1.50,  1.95, -0.17, -1.26,  1.73, -1.66, -0.26, -0.86,  0.69],
-        [ 1.73, -0.93,  0.71, -1.51,  1.48, -0.82, -0.73,  1.67, -0.90, -0.43, -0.71,  0.43],
-        [ 0.54, -0.70,  0.72, -0.96,  0.58, -0.68, -0.65,  0.91,  0.09,  0.02, -0.43,  0.56],
+        [ 0.94, -0.12, -0.16, -0.24,  0.04, -0.37, -0.01, -0.32,  0.00, -0.13,  0.30,  0.06],
+        [ 1.98, -0.25, -0.46, -0.45,  0.12,  0.06, -0.26,  0.66,  0.08, -0.15, -0.88, -0.45],
+        [ 2.52, -0.28, -0.39, -0.73,  0.66, -0.30, -0.33,  1.31, -0.55, -0.44, -1.03, -0.46],
+        [ 3.06, -1.07, -0.15, -1.82,  1.96, -0.05, -1.21,  1.78, -1.07, -0.40, -1.03,  0.01],
+        [ 2.17, -1.36,  0.41, -1.44,  2.01, -0.17, -1.33,  1.65, -1.58, -0.31, -0.90,  0.86],
+        [ 1.86, -1.01,  0.73, -1.49,  1.37, -0.86, -0.72,  1.57, -0.74, -0.55, -0.67,  0.51],
+        [ 0.49, -0.61,  0.72, -0.94,  0.53, -0.58, -0.58,  1.03, -0.03, -0.03, -0.52,  0.51],
     ],
     [
-        [ 1.42,  0.33, -0.04,  0.24, -0.47, -0.46, -0.06, -0.22,  0.02, -0.49,  0.09, -0.36],
-        [ 2.92, -0.17, -0.59,  0.19, -0.79, -0.75, -0.40,  0.02, -0.23, -0.63,  0.26,  0.18],
-        [ 2.68, -0.63, -0.43,  0.24, -0.15, -0.87, -0.44,  2.12, -0.44, -1.26, -0.24, -0.59],
-        [ 2.81, -1.06, -0.08,  0.48,  0.60, -0.82, -1.01,  2.47, -1.26, -2.17,  0.67, -0.61],
-        [ 2.15, -1.27,  0.11,  1.01, -0.54, -0.27, -0.79,  2.34, -0.59, -1.51,  0.88, -1.52],
-        [ 1.72, -0.35,  0.44,  0.24, -0.14, -0.59, -0.48,  1.58, -1.31, -0.85,  0.54, -0.81],
-        [ 0.61, -0.10,  0.40,  0.40,  0.31, -0.09, -0.10,  1.12, -0.72, -0.67, -0.30, -0.87],
+        [ 1.29,  0.44, -0.13,  0.02, -0.28, -0.42,  0.01, -0.22,  0.11, -0.51,  0.15, -0.45],
+        [ 2.79, -0.09, -0.63,  0.08, -0.74, -0.73, -0.34,  0.01, -0.26, -0.58,  0.27,  0.23],
+        [ 2.66, -0.69, -0.33,  0.02, -0.20, -0.83, -0.32,  2.10, -0.37, -1.18, -0.34, -0.53],
+        [ 2.87, -1.09, -0.07,  0.60,  0.44, -0.87, -1.01,  2.48, -1.37, -2.05,  0.64, -0.56],
+        [ 2.06, -1.18,  0.03,  1.13, -0.60, -0.24, -0.87,  2.50, -0.55, -1.49,  0.68, -1.47],
+        [ 1.62, -0.48,  0.43,  0.25,  0.01, -0.54, -0.54,  1.58, -1.26, -0.74,  0.49, -0.82],
+        [ 0.74, -0.20,  0.33,  0.47,  0.34, -0.09, -0.09,  1.12, -0.60, -0.83, -0.40, -0.78],
     ],
 ];
