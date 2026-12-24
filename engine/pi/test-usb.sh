@@ -94,7 +94,7 @@ step "Pull the card out while it plays"
 (sleep 25; qemu 'device_del card') &
 play 1 --card "$card" --block 1024 --seconds 120
 has report.json 'disconnected'
-has report.json 'The card stopped asking for sound'
+has text.txt 'The card stopped asking for sound'
 has kernel.txt 'USB disconnect'
 
 step "Play without a card"
