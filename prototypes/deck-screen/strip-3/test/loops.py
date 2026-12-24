@@ -107,7 +107,10 @@ class Judge:
         # The edges may step aside for the line, so 2 mm less is allowed. One beat is 5 mm.
         for a, b in zip(seen, seen[1:]):
             if a.get('wide') and b.get('wide') and a['shown'] and b['wide'] < a['wide'] - 2 * b['mm']: self.fail('the zone after Loop in gets smaller', f'{a["wide"]} to {b["wide"]} px at {b["place"]:.3f}')
-        if seen[-1].get('wide', 0) < 2.5 * seen[0].get('wide', 1e9) and seen[0]['loop'] is None and seen[-1]['shown'] < 100: self.fail('the zone after Loop in does not grow', f'{seen[0].get("wide")} to {seen[-1].get("wide")} px')
+        wide = [r['wide'] for r in seen if r.get('wide')]
+        if len(wide) < 30: self.fail('too few pictures where the zone after Loop in can be measured', len(wide))
+        elif wide[-1] < 2.5 * wide[0]: self.fail('the zone after Loop in does not grow', f'{wide[0]} to {wide[-1]} px')
+        else: print(f'      after Loop in: {len(wide)} of {len(seen)} pictures measured, {wide[0]} to {wide[-1]} px wide')
 
     def line(self, was=''):
         top = lambda x, form='{:.0f}': form.format(max(x)) if x else '-'

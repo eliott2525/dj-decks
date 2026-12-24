@@ -28,7 +28,7 @@ async def main():
                     print(f'  {len(seen):3} keys on the screen, {state}: {", ".join(seen)[:150]}')
                     if state == 'waveform':
                         await page.evaluate(f'for (const e of [...{SCREEN}, ...{BOX}]) {{ const r = e.getBoundingClientRect(), f = document.createElement("div"); f.className = "count-frame"; f.style.cssText = `position:fixed;left:${{r.left - 2}}px;top:${{r.top - 2}}px;width:${{r.width + 4}}px;height:${{r.height + 4}}px;border:3px solid #35d07f;border-radius:6px;z-index:9;pointer-events:none`; document.body.append(f) }}')
-                        await page.screenshot(path=str(OUT / f'count-{name}.png'), clip={'x': 340, 'y': 40, 'width': 832, 'height': 790})
+                        await page.screenshot(path=str(OUT / f'count-{name}.png'), full_page=True)
                         await page.evaluate('document.querySelectorAll(".count-frame").forEach((e) => e.remove())')
                 await page.close()
 

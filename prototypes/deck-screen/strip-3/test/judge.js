@@ -5,8 +5,8 @@
 // So a loud wave or a tick inside the loop never cuts the zone in two, and a change of the look doesn't break the test.
 {
   const ROWS = [.16, .24, .32, .4, .46, .6, .72, .84], WHOLE_ROWS = [.12, .3, .5, .7, .88]
-  /** Millimetres around the line, and around the edges of the loop, where marks may lie over the picture. */
-  const LINE = 1, MARK = 2.9
+  /** Millimetres around the line, and around the edges of the loop, where marks may lie over the picture. EDGE: how wide a drawn edge is. */
+  const LINE = 1, MARK = 2.9, EDGE = .8
   const light = (r, g, b) => .3 * r + .59 * g + .11 * b
   /** 1 amber, -1 background, 0 anything else. Red (a first beat) has a lower hue than amber. */
   function kind(r, g, b) {
@@ -47,9 +47,10 @@
     }
     for (const z of out) {
       z.high = z.to; while (z.high < W && cols[z.high] === 0) z.high++
-      // The outermost column is only partly covered, so it can look weaker.
-      z.inFrom = z.from; if (cols[z.inFrom + 1] === 2) z.inFrom++; while (z.inFrom < z.to && cols[z.inFrom] === 2) z.inFrom++
-      z.inTo = z.to; if (cols[z.inTo - 2] === 2) z.inTo--; while (z.inTo > z.from && cols[z.inTo - 1] === 2) z.inTo--
+      // The outermost column is only partly covered, so it can look weaker. A broken line is an edge too.
+      const drawn = (x) => cols[x] === 2 || cols[x] === 3
+      z.inFrom = z.from; if (drawn(z.inFrom + 1)) z.inFrom++; while (z.inFrom < z.to && drawn(z.inFrom)) z.inFrom++
+      z.inTo = z.to; if (drawn(z.inTo - 2)) z.inTo--; while (z.inTo > z.from && drawn(z.inTo - 1)) z.inTo--
       // A zone of strong amber alone, or an edge wider than an edge can be.
       if (z.inFrom - z.from > 10 || z.inFrom >= z.to) z.inFrom = z.from
       if (z.to - z.inTo > 10 || z.inTo <= z.from) z.inTo = z.to
@@ -156,7 +157,12 @@
       r.shown = Math.max(0, Math.min(W, xt) - Math.max(0, xf))
       const a = seen[0], b = seen.at(-1)
       if (a) {
-        r.ef = edge(a.low, a.from, a.inFrom, xf, W, over); r.et = edge(b.to, b.high, b.inTo, xt, W, over); r.wide = b.to - a.from
+        // An edge stands outside the loop. The line covers a part of it when the true end is just beside the line. Then nobody can measure it.
+        const part = (from) => from < line + LINE * mm && from + EDGE * mm > line - LINE * mm
+        r.ef = part(xf - EDGE * mm) ? null : edge(a.low, a.from, a.inFrom, xf, W, over); r.et = part(xt) ? null : edge(b.to, b.high, b.inTo, xt, W, over)
+        // The width counts only when both ends can be seen. Without quantize the open end always stands beside the line.
+        const beside = !v.loop && v.would?.beats === null
+        r.wide = part(xf - EDGE * mm) || part(xt) && !beside ? null : b.to - a.from
         // The start of the zone hides behind the line: at most 2 mm away.
         r.hides = Math.abs(a.from - line) <= 2 * mm
         // Where the line is in the loop, from the picture alone: by the left edge, or by the right one when the left one can't be seen.

@@ -18,7 +18,7 @@ export function stretch(v, width, seconds) {
 
 /**
  * Where the loop lies on the canvas, or null when none of it is in view. Never more than one.
- *   on      the loop is on     open   only Loop in was pressed: the end isn't fixed yet
+ *   on      the loop is on     open   only Loop in was pressed: the end isn't fixed yet     free   and it isn't on a beat either, but always at the line
  *   starts, ends   that end of the loop is really in view, and isn't only the edge of the canvas
  */
 export function zoneOf(v, { width, x }) {
@@ -26,7 +26,7 @@ export function zoneOf(v, { width, x }) {
   if (!loop) return null
   const a = x(loop.start), b = x(loop.start + loop.length)
   if (b < 0 || a > width) return null
-  return { from: Math.max(0, a), to: Math.min(width, b), on: Boolean(v.loop), open: !v.loop, starts: a >= 0, ends: b <= width }
+  return { from: Math.max(0, a), to: Math.min(width, b), on: Boolean(v.loop), open: !v.loop, free: !v.loop && v.would.beats === null, starts: a >= 0, ends: b <= width }
 }
 
 /** The sizes of a beat mark in pixels. Both rows use the same, so that two marks in time make one straight stroke. */
@@ -103,12 +103,13 @@ export class Track extends Drawing {
   }
 
   /** The edges stand outside the loop, so that they take nothing away from it. */
-  #edges({ from, to, on, starts, ends }, now, top, bottom, H, c) {
+  #edges({ from, to, on, free, starts, ends }, now, top, bottom, H, c) {
     const { ctx, mm } = this, wide = Math.max(2, .8 * mm), r = Math.min(3 * mm, (bottom - top) * .16, (to - from) / 2), clear = lineOf(mm).half + lineOf(mm).dark
     // A loop that is shorter than the line of now is wide would hide behind it. Its edges stand right beside the line.
     if (to - from < 3 * mm && from < now + clear && to > now - clear) { from = Math.min(from, now - clear); to = Math.max(to, now + clear) }
-    // Without quantize, the open end moves with the line. It stands beside it too.
-    if (!on && Math.abs(to - now) < clear) to = now + clear
+    // Without quantize the open end is always at the line. It stands beside it, or nobody would see it. With quantize it is on a beat,
+    // and there it stays while the line goes over it.
+    if (free) to = Math.max(to, now + clear)
     ctx.fillStyle = c.loop
     if (starts) {
       ctx.fillRect(from - wide, 0, wide, H)
