@@ -1,0 +1,163 @@
+/* Matte aluminium, black ink, and one dark band across the window that holds the pictures. Two sizes of type: 52 and 15. */
+:root {
+  --ground: #d2d4d5; --key: #dadcdd; --key-on: #e9ebeb; --key-down: #c4c7c8; --ink: #16181a; --soft: #474b4e; --line: rgb(0 0 0 / .17); --light: rgb(255 255 255 / .6); --row-on: rgb(255 255 255 / .5); --focus: #0a5bd8;
+  --panel: #17191b; --loop: #24272a; --beat: #34383b; --p-low: #798287; --p-mid: #c0c7ca; --p-high: #ffffff; --d-low: #363b3e; --d-mid: #4c5256; --d-high: #666d71; --panel-ink: #f1f2f2; --panel-soft: #a9afb2;
+  --g-low: #9ba1a4; --g-mid: #676d70; --g-high: #26292b; --one: #ff3b2f;
+}
+html[data-theme=dark] {
+  --ground: #232628; --key: #2a2d30; --key-on: #373b3f; --key-down: #1d1f21; --ink: #f0f1f1; --soft: #a8aeb1; --line: rgb(255 255 255 / .13); --light: rgb(0 0 0 / .55); --row-on: rgb(255 255 255 / .07); --focus: #6aa5ff;
+  --panel: #0c0d0e; --loop: #17191a; --beat: #272a2c; --p-low: #6d767b; --p-mid: #b3babd; --d-low: #2a2e30; --d-mid: #3d4245; --d-high: #555b5f;
+  --g-low: #555b5f; --g-mid: #888f93; --g-high: #e2e4e5; --one: #ff4a3d;
+}
+.window { background: var(--ground); color: var(--ink); font-size: 15px; line-height: 22px; }
+.window button, .window input { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: default; text-align: left; letter-spacing: inherit; }
+.window p, .window h1, .window h2 { margin: 0; }
+.window :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.window strong { font-weight: 600; }
+.soft { color: var(--soft); }
+.num { font-variant-numeric: tabular-nums; }
+
+/* The top line */
+.top { position: absolute; inset: 0 0 auto; height: 52px; display: flex; align-items: center; padding: 0 40px 0 20px; }
+.nav { margin-left: auto; display: flex; gap: 4px; margin-right: 20px; }
+.nav button { height: 30px; padding: 0 10px; color: var(--soft); border-radius: 6px; }
+.nav button:hover { color: var(--ink); }
+.nav button:active { background: var(--key-down); }
+.nav button[aria-current=page] { color: var(--ink); font-weight: 600; }
+.find { position: relative; width: 264px; }
+.window .find input { width: 100%; height: 30px; padding: 0 34px 0 12px; border-radius: 7px; background: var(--key); box-shadow: inset 0 0 0 1px var(--line); cursor: text; user-select: text; -webkit-user-select: text; }
+.window .find input:focus { background: var(--key-on); outline: 2px solid var(--focus); outline-offset: 0; }
+.find input::placeholder { color: var(--soft); opacity: 1; }
+.find button { position: absolute; right: 2px; top: 1px; width: 28px; height: 28px; text-align: center !important; color: var(--soft) !important; }
+
+/* Every page: a sentence, a band, what you can do */
+.page { position: absolute; inset: 52px 0 64px; }
+.head { position: absolute; left: 40px; right: 40px; top: 22px; height: 126px; display: flex; justify-content: space-between; gap: 40px; }
+.head > .left { min-width: 0; flex: 1; }
+.window h1 { font-size: 52px; line-height: 60px; font-weight: 600; letter-spacing: -.037em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-left: -3px; padding: 0 3px; }
+.sub { margin-top: 8px !important; max-width: 900px; }
+.one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.right { width: 420px; flex: none; text-align: right; }
+.right canvas { display: block; }
+.left-over { height: 22px; margin: 10px 0 6px; display: flex; justify-content: flex-end; align-items: center; gap: 14px; }
+.marks { display: flex; align-items: center; justify-content: flex-end; }
+.marks i { width: 3px; height: 14px; margin-left: 5px; background: var(--ink); opacity: .38; transition: width .18s ease-out, margin .18s ease-out, height .18s ease-out, opacity .18s; }
+.marks i.here { opacity: 1; height: 20px; }
+.marks i.gone { width: 0; margin-left: 0; height: 0; opacity: 0; }
+.place { display: block; width: 420px; height: 42px; position: relative; }
+.place:hover { background: var(--row-on) !important; }
+.place i { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--ink); }
+.right .soft { display: block; }
+
+.answers { position: absolute; left: 0; top: 160px; width: 1512px; height: 584px; display: grid; }
+.answer { display: grid !important; grid-template-rows: 452px 132px; position: relative; min-width: 0; overflow: hidden; }
+.pic { display: block; position: relative; overflow: hidden; background: var(--panel); color: var(--panel-ink); }
+.pic canvas { display: block; position: absolute; left: 0; top: 0; }
+.line { position: absolute; z-index: 1; top: 0; height: 452px; width: 3px; margin-left: -1px; background: var(--one); transition: height .13s cubic-bezier(.2, .8, .3, 1); }
+.now { position: absolute; left: 0; top: 0; height: 452px; width: 2px; background: var(--p-high); opacity: 0; will-change: transform; }
+.keyface { position: relative; display: flex; gap: 20px; padding: 26px 20px 0 36px; background: var(--key); box-shadow: inset 0 -1px 0 var(--line); min-width: 0; }
+.digit { font-size: 52px; line-height: 60px; font-weight: 600; letter-spacing: -.037em; min-width: 30px; font-variant-numeric: tabular-nums; text-shadow: 0 1px 0 var(--light); }
+.words { padding-top: 9px; min-width: 0; }
+.words strong, .words span { display: block; }
+.words span { color: var(--soft); }
+.answers:not(:has(.on)) .answer:hover .keyface, .answer.on .keyface { background: var(--key-on); }
+.answer:active .keyface { background: var(--key-down); }
+.answer:active .digit, .answer:active .words { transform: translateY(1px); }
+.window .answer:focus-visible { outline-offset: -3px; }
+.answer[aria-pressed=false] .pic > * { opacity: .28; }
+.answer.was .words span { color: var(--ink); }
+.answer.was .keyface { box-shadow: inset 0 -5px 0 var(--ink); }
+/* The page that leaves: the chosen picture stays an instant, its line lands on the key, and the rest is already the next question */
+.page.leaving { pointer-events: none; z-index: 3; animation: away .15s .13s ease-in forwards; }
+.page.leaving .answer:not(.picked) { opacity: 0; transition: opacity .09s; }
+.page.leaving .answer.picked .line { height: 478px; }
+.page.leaving .answer.picked .keyface { background: var(--key-on); }
+.page.leaving .head { opacity: 0; }
+@keyframes away { to { opacity: 0; transform: translateY(-14px); } }
+
+/* The band when it is one picture */
+.band { position: absolute; left: 0; top: 160px; width: 1512px; height: 452px; background: var(--panel); color: var(--panel-ink); overflow: hidden; }
+.band canvas { display: block; position: absolute; left: 0; top: 0; }
+.slim { display: flex; gap: 3px; }
+.slim button { position: relative; flex: none; height: 452px; overflow: hidden; }
+.slim button:hover::after { content: ""; position: absolute; inset: 0; background: rgb(255 255 255 / .07); }
+.window .slim button:focus-visible { outline-offset: -3px; }
+.under { position: absolute; left: 40px; right: 40px; top: 612px; height: 132px; display: flex; align-items: center; gap: 44px; }
+.under .fact { min-width: 0; }
+.window .main { height: 48px; padding: 0 22px; border-radius: 8px; background: var(--ink); color: var(--ground); font-weight: 600; white-space: nowrap; flex: none; }
+.window .main:hover { opacity: .86; } .window .main:active { transform: translateY(1px); }
+.window .plain { height: 28px; padding: 0 8px; margin: 0 -8px; border-radius: 6px; color: var(--ink); white-space: nowrap; }
+.window .plain { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; text-decoration-color: color-mix(in srgb, currentColor 38%, transparent); }
+.plain kbd { display: inline-block; }
+.window .plain:hover { background: var(--key-on); } .window .plain:active { background: var(--key-down); }
+.plain kbd, .main kbd { font: inherit; font-weight: 400; opacity: .72; margin-left: 7px; }
+.tip { position: absolute; left: 0; top: 0; padding: 3px 9px; background: var(--ink); color: var(--ground); border-radius: 5px; white-space: nowrap; pointer-events: none; z-index: 2; }
+
+/* The last line: what was done, and the way back */
+.foot { position: absolute; left: 40px; right: 40px; bottom: 0; height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 40px; z-index: 4; }
+.foot > div { display: flex; align-items: center; gap: 26px; min-width: 0; }
+.foot .said { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Pictures made of words */
+.say-in { position: absolute; inset: 44px 44px auto; font-size: 15px; line-height: 24px; }
+.say-in p + p { margin-top: 14px; }
+.say-in .path { display: grid; width: 330px; margin-top: 26px; background: var(--loop); padding: 8px 0; }
+.say-in .path span { padding: 5px 18px; color: var(--panel-soft); }
+.say-in .path span.pick { background: var(--p-high); color: #16181a; }
+.say-in .path span:first-child { color: var(--panel-ink); font-weight: 600; }
+.hole { position: absolute; inset: 44px; border: 2px dashed var(--d-high); display: grid; place-content: center; text-align: center; }
+.keys24 { position: absolute; left: 0; top: 160px; width: 1512px; height: 584px; display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; }
+.window .keys24 button { background: var(--panel); color: var(--panel-ink); display: grid; place-content: center; justify-items: center; gap: 4px; }
+.keys24 button b { font-size: 34px; line-height: 40px; font-weight: 600; letter-spacing: -.03em; } .keys24 button span { color: var(--panel-soft); }
+.window .keys24 button:hover { background: var(--loop); } .window .keys24 button:active { background: var(--beat); } .window .keys24 button:focus-visible { outline-offset: -3px; }
+.window .keys24 button[aria-pressed=true] { background: var(--p-high); color: #16181a; } .keys24 button[aria-pressed=true] span { color: #3c4144; }
+
+/* Lists of tracks */
+.sorts { display: flex; gap: 22px; align-items: center; margin-top: -3px; }
+.window .sorts .plain, .window .act { text-decoration: none; }
+.sorts .plain { color: var(--soft); } .sorts .plain[aria-pressed=true] { color: var(--ink); font-weight: 600; }
+.rows { position: absolute; left: 0; right: 0; top: 160px; bottom: 0; overflow-y: auto; overflow-x: hidden; border-top: 1px solid var(--line); outline: none; }
+.row-t { display: grid; grid-template-columns: 190px minmax(0, 1fr) 54px 74px 50px 430px; column-gap: 20px; align-items: center; padding: 0 24px 0 40px; border-bottom: 1px solid var(--line); }
+.row-t:hover { background: var(--row-on); }
+.row-t.on { background: var(--key-on); }
+.wavebox { position: relative; height: 30px; }
+.wavebox i { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); left: 0; }
+.who { min-width: 0; line-height: 20px; }
+.who strong, .who span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who span { color: var(--soft); font-size: 13px; line-height: 18px; }
+.row-t .num { text-align: right; }
+.window .keyof { height: 30px; padding: 0 10px; border-radius: 6px; font-variant-numeric: tabular-nums; } .window .keyof:hover { background: var(--key-down); }
+.keyof i { font-style: normal; color: var(--soft); margin-left: 3px; }
+.does { display: flex; justify-content: flex-end; gap: 22px; }
+.does .act { display: none; } .row-t:hover .act, .row-t.on .act { display: block; } .row-t:hover .state, .row-t.on .state { display: none; }
+/* A letter works for the chosen track only, so only that one shows it. */
+.row-t:not(.on) .act kbd { display: none; }
+.does .state { color: var(--soft); }
+.two .rows { left: 340px; } .two .row-t { grid-template-columns: 24px 130px minmax(0, 1fr) 40px 66px 44px 270px; column-gap: 16px; padding: 0 24px 0 20px; }
+.place-in { position: absolute; left: 0; right: 0; height: 3px; margin-top: -2px; background: var(--ink); z-index: 2; pointer-events: none; }
+.side { position: absolute; left: 0; top: 160px; bottom: 0; width: 340px; border-top: 1px solid var(--line); border-right: 1px solid var(--line); overflow-y: auto; }
+.window .side button { display: flex; justify-content: space-between; gap: 12px; width: 100%; height: 48px; align-items: center; padding: 0 20px 0 40px; border-bottom: 1px solid var(--line); }
+.side button span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.window .side button:hover { background: var(--row-on); } .window .side button[aria-current=true] { background: var(--key-on); font-weight: 600; } .window .side button.over { background: var(--ink); color: var(--ground); }
+.side button:focus-visible { outline-offset: -3px !important; }
+.window .named { font-size: 52px; line-height: 60px; height: 60px; font-weight: 600; letter-spacing: -.037em; width: 100%; margin-left: -3px; padding: 0 3px; border-radius: 6px; text-overflow: ellipsis; user-select: text; -webkit-user-select: text; }
+.window .named:hover { background: var(--row-on); } .window .named:focus { background: var(--key-on); outline: 2px solid var(--focus); }
+.nothing { position: absolute; left: 380px; right: 40px; top: 200px; }
+.nothing.wide { left: 40px; }
+
+/* The question that comes up from below: which playlist? */
+.shelf { position: absolute; left: 0; right: 0; bottom: 0; height: 262px; background: var(--ground); z-index: 6; box-shadow: 0 -1px 0 var(--line), 0 -14px 30px rgb(0 0 0 / .16); animation: up .16s ease-out; }
+@keyframes up { from { transform: translateY(40px); opacity: 0; } }
+.shelf h2 { font-size: 15px; line-height: 22px; font-weight: 600; position: absolute; left: 40px; top: 17px; }
+.shelf .shut-it { position: absolute; right: 40px; top: 14px; }
+.shelf .to { position: absolute; left: 0; right: 0; top: 56px; bottom: 0; display: grid; grid-auto-flow: column; gap: 3px; overflow-x: auto; }
+.window .shelf .to button { background: var(--panel); color: var(--panel-ink); padding: 30px 14px 0 26px; min-width: 0; display: block; align-self: stretch; }
+.window .shelf .to button:hover, .window .shelf .to button.over { background: var(--p-high); color: #16181a; }
+.shelf .to b { display: block; font-size: 52px; line-height: 60px; font-weight: 600; letter-spacing: -.037em; margin-bottom: 14px; } .shelf .to span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shelf .to button:focus-visible { outline-offset: -4px !important; }
+.held { position: absolute; left: 0; top: 0; z-index: 9; pointer-events: none; padding: 7px 14px; background: var(--ink); color: var(--ground); border-radius: 7px; white-space: nowrap; max-width: 380px; overflow: hidden; text-overflow: ellipsis; }
+
+/* Two tracks, one above the other, on the same beat lines */
+.names { position: absolute; left: 30px; width: 300px; padding: 6px 10px; background: var(--panel); }
+.names > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.names span { color: var(--panel-soft); }
