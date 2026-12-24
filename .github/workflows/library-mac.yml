@@ -28,6 +28,8 @@ jobs:
           echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - name: Build for Apple Silicon
         working-directory: library
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
         run: cargo zigbuild --locked --release --target aarch64-apple-darwin -p decks-library
       - name: Put it together with the AI model
         run: |
