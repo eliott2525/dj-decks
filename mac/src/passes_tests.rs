@@ -574,13 +574,15 @@ fn an_export_at_the_very_end_of_a_pass_loses_nothing() {
     let mut now = room.passes.lock();
     (now.doing, now.yields, now.stop) = (Doing::Quick, true, stop.clone());
     now.next = Some((Look::All, send("folder")));
+    // The end is made by hand, so the thread of the passes must not begin with the folder before it.
+    now.export = Some(stop.clone());
+    let turn = Turn { passes: room.passes.clone(), stop: stop.clone() };
     drop(now);
     room.passes.ended(Ok(json!({"stopped": true, "warnings": ["Four broke."]})), send("start"), &stop);
-    // The folder can be done before the first one has answered.
-    let replies = [room.next_reply(), room.next_reply()];
-    assert!(replies.contains(&Told::Reply("start", Ok(json!({"stopped": true, "warnings": []})))), "{replies:?}");
+    assert_eq!(room.next(), Told::Reply("start", Ok(json!({"stopped": true, "warnings": []}))));
+    drop(turn);
     let folder = Told::Reply("folder", Ok(json!({"stopped": false, "warnings": ["Four broke."]})));
-    assert!(replies.contains(&folder), "{replies:?}");
+    assert_eq!(room.next_reply(), folder);
 }
 
 /// The first export can be gone before the model has stopped for it.
