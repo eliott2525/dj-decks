@@ -69,6 +69,11 @@ jobs:
       # Each one also runs when another one failed, so that one run says everything.
       - name: The page with a pretend library
         run: python -u tests/list.py
+      - name: Look, listen and correct in the moving waveform
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          DECKS_PICTURES: ${{ runner.temp }}/shots
+        run: python -u tests/scroll.py
       - name: The window with the real program and temporary files
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
