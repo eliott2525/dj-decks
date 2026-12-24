@@ -268,20 +268,29 @@ impl System for Linux {
         self.unmount_device(&found.about.device, &found.about.name)
     }
 
-    /// `fsck.fat` ends with 1 when it repaired something, but also when it couldn't even open the disk. `fsck.exfat` ends
-    /// with 1 when it repaired all, and with 4 when errors are left. So after a 1 we look again, without changing
-    /// anything, and only a 0 is good.
+    /// Both programs end with 0 only when nothing is wrong. With 1 they repaired something, but `fsck.fat` also ends
+    /// with 1 when it couldn't even open the disk. And one pass isn't always enough for it: it first gives a half made
+    /// folder an end, and only the next pass takes this folder away. So it runs until it finds nothing any more.
     fn repair(&self, found: &Found) -> Result<(), Problem> {
+        const PASSES: usize = 4;
         let About { name, device, format, .. } = &found.about;
         let (program, repair) = if *format == Format::Fat32 { ("fsck.fat", "-a") } else { ("fsck.exfat", "-y") };
-        let first = self.run(program, &[repair, device])?;
-        if first.good() || (first.code == 1 && self.run(program, &["-n", device])?.good()) {
+        let mut last = self.run(program, &[repair, device])?;
+        for _ in 1..PASSES {
+            if last.code != 1 || last.no_right() {
+                break;
+            }
+            // Another program can have mounted it in between, and a disk in use must not be repaired.
+            self.unmount(found)?;
+            last = self.run(program, &[repair, device])?;
+        }
+        if last.good() {
             return Ok(());
         }
-        if !first.no_right() {
-            return Err(stick::not_repaired(name, &first.short()));
+        if !last.no_right() {
+            return Err(stick::not_repaired(name, &last.short()));
         }
-        if self.ask_service(device, "Repair") && self.ask_service(device, "Check") {
+        if (0..PASSES).any(|_| self.ask_service(device, "Repair") && self.ask_service(device, "Check")) {
             return Ok(());
         }
         Err(stick::no_right(name, device))

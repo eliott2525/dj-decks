@@ -13,8 +13,10 @@ use std::sync::{Arc, Mutex};
 enum Trouble {
     /// Another program uses the stick.
     Busy,
-    /// Errors are left after the repair.
+    /// Errors are left after the repair, however often it runs.
     Broken,
+    /// The first pass of the repair makes a new error, and the second one takes it away.
+    TwoPasses,
     /// This user may not write on the device.
     NoRight,
     /// Nor may the service that repairs it for him.
@@ -49,6 +51,8 @@ struct Disk {
     volume: &'static str,
     media_writable: bool,
     writable: bool,
+    /// The next pass of the repair finds nothing.
+    clean: bool,
     trouble: Vec<Trouble>,
     /// What was run, in short.
     log: Vec<String>,
@@ -262,12 +266,13 @@ impl Disk {
                 self.unmount();
                 good("")
             }
-            ("fsck.fat" | "fsck.exfat", ["-n", _]) => {
-                // The first look has already failed.
-                if self.has(Trouble::Broken) || self.has(Trouble::NoRight) { bad(1, "", "") } else { good("") }
-            }
             ("fsck.fat" | "fsck.exfat", ["-a" | "-y", "/dev/sda1"]) => match self.repair() {
-                Ok(()) => bad(1, "Dirty bit is set.\n*** Filesystem was changed ***\n", ""),
+                Ok(()) if self.clean => good("/dev/sda1: 3 files\n"),
+                Ok(()) => {
+                    self.clean = !self.has(Trouble::TwoPasses);
+                    self.trouble.retain(|trouble| *trouble != Trouble::TwoPasses);
+                    bad(1, "Dirty bit is set.\n*** Filesystem was changed ***\n", "")
+                }
                 // Yes, it gives a 1 here too.
                 Err(Trouble::NoRight) => bad(1, "", "open: Permission denied\n"),
                 Err(_) => bad(1, "/dev/sda1: 3 files\n", ""),
@@ -389,6 +394,7 @@ fn computer(name: &str, linux: bool, change: impl FnOnce(&mut Disk)) -> (Arc<Pla
         volume: "83FFC12E-67E1-307F-91AD-E584C2E01E87",
         media_writable: true,
         writable: true,
+        clean: false,
         trouble: Vec::new(),
         log: Vec::new(),
     };
@@ -528,11 +534,17 @@ fn it_is_repaired_in_another_way() {
         at(&played, &system).unwrap().make_ready().unwrap();
         let log = played.log();
         let wanted: &[&str] = if linux {
-            &["udisksctl unmount", "fsck.fat", "fsck.fat", "busctl", "busctl", "udisksctl mount"]
+            &["udisksctl unmount", "fsck.fat", "busctl", "busctl", "udisksctl mount"]
         } else {
             &["diskutil unmount", "fsck_msdos", "diskutil repairVolume", "diskutil mount"]
         };
         assert_eq!(log, wanted);
+
+        if linux {
+            let (played, system) = computer("passes", linux, |disk| disk.trouble = vec![Trouble::TwoPasses]);
+            at(&played, &system).unwrap().make_ready().unwrap();
+            assert_eq!(played.log(), ["umount", "fsck.fat", "fsck.fat", "fsck.fat", "mount"]);
+        }
 
         let (played, system) = computer("twice", linux, |disk| disk.trouble = vec![Trouble::MountedOnce]);
         at(&played, &system).unwrap().make_ready().unwrap();
