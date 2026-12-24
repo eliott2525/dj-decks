@@ -1,9 +1,10 @@
 name: Decks preparation
 on:
   push:
-    # A branch export-check/window/... runs only the first job, export-check/app/... only the second one, and
-    # export-check/mac/... the second one and then a real Mac. After the first and the last, the player on Linux ARM plays
-    # what the window exported. No `paths` here: a new branch with a commit that GitHub has already would start nothing.
+    # A branch export-check/window/... runs the two jobs on Linux, export-check/app/... builds the Mac app, and
+    # export-check/mac/... builds it and then starts it on a real Mac. After the first and the last, the player on
+    # Linux ARM plays what the window exported. No `paths` here: a new branch with a commit that GitHub has already
+    # would start nothing.
     branches: ['t3/mac-music-prep-app', main, 'export-check/**']
   pull_request:
     branches: [main]
@@ -21,21 +22,33 @@ defaults:
     working-directory: mac
 jobs:
   test:
-    name: Library and window on Linux
+    name: Library on Linux
     if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          workspaces: |
-            mac
-            engine
+          workspaces: mac
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+  # Beside the job above, because neither needs the other.
+  window:
+    name: Window on Linux
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: |
+            mac
+            engine
       - run: cargo build --locked
       - name: Exercise the UI with the Rust program and temporary files
         run: |
@@ -186,8 +199,8 @@ jobs:
           if-no-files-found: ignore
   player:
     name: The export on the player, Linux ARM
-    needs: [test, mac]
-    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.mac.result == 'success') }}
+    needs: [window, mac]
+    if: ${{ !cancelled() && (needs.window.result == 'success' || needs.mac.result == 'success') }}
     # The Raspberry Pi 5 has the same kind of processor.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
