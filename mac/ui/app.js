@@ -416,7 +416,7 @@
     if (focused === null) return
     const span = spanOf(current())
     const x = .375 + (position - center) / span
-    const [overview, detail] = document.querySelectorAll('.cursor')
+    const [overview, detail] = $('editor').querySelectorAll('.cursor')
     overview.style.left = 100 * position / (current().seconds || 1) + '%'
     const grid = previewGrid(current())
     detail.classList.toggle('onBeat', !!grid?.bar && Math.abs(grid.first - position) < .000001)
