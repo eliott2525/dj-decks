@@ -43,7 +43,11 @@
             <svg viewBox="0 0 22 22"><path d="M18 8A8 8 0 1 0 18 15M18 3V8H13"/></svg>Rescan &amp; resume
           </button>
         </section>
-        <section id="collections" hidden><h2>Playlists</h2><div id="playlists"></div></section>
+        <section><h2>Playlists</h2><div id="ownLists"></div>
+          <button id="makeList"><svg viewBox="0 0 22 22"><path d="M11 4V18M4 11H18"/></svg>New playlist</button>
+          <select id="bringBack" aria-label="Bring back a deleted playlist" hidden></select>
+        </section>
+        <section id="collections" hidden><h2>From your folders</h2><div id="playlists"></div></section>
       </nav>
       <div id="tools">
         <div id="listening" title="Your songs are ready to play. The AI listens to each one to find the first beat of the bar." hidden><p></p><button></button></div>
@@ -58,7 +62,7 @@
         <div class="group" id="views" role="group" aria-label="View">
           <button id="prepareView" aria-pressed="true">Prepare</button><button id="mixView" aria-pressed="false">Mix</button>
         </div>
-        <button id="undo" class="quiet" title="Undo last correction (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg><span>Undo</span></button>
+        <button id="undo" class="quiet" title="Undo last change (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg><span>Undo</span></button>
         <button id="listen" class="primary" aria-label="Play" title="Play or pause (Space)"><svg viewBox="0 0 22 22"><use href="#playIcon"/></svg><span>Play</span></button>
         <label id="find"><svg viewBox="0 0 22 22"><circle cx="9" cy="9" r="6"/><path d="M14 14L20 20"/></svg>
           <input type="search" id="search" placeholder="Search" aria-label="Search tracks" spellcheck="false" autocomplete="off">
@@ -85,11 +89,17 @@
         <div id="note" role="alert" hidden><span></span><button>Dismiss</button></div>
         <span id="mixHints" hidden>Shift and the left arrow load the selected track on deck A, Shift and the right arrow on deck B.</span>
       </section>
+      <div id="arrange">
+        <input id="listName" aria-label="Name of the playlist" maxlength="200" spellcheck="false" autocomplete="off" hidden>
+        <button id="deleteList" class="quiet" hidden>Delete playlist</button>
+        <span id="arrangeHint" class="cut"></span>
+        <select id="addTo" aria-label="Add the chosen track to a playlist"></select>
+      </div>
       <div id="columns" class="columns">
         <span>Title &amp; artist</span><span class="anchor">First beat</span>
         <span class="number">BPM</span><span>Key</span><span>Review</span>
       </div>
-      <div id="list" tabindex="0" role="listbox" aria-label="Tracks" aria-describedby="hints"><div id="rows"></div></div>
+      <div id="list" tabindex="0" role="listbox" aria-label="Tracks" aria-describedby="hints"><div id="rows"></div><div id="insert" hidden></div></div>
       <div id="empty" hidden>
         <svg viewBox="0 0 22 22"><use href="#folder"/></svg>
         <h1 id="emptyTitle"></h1><p id="emptyText"></p><button class="primary" id="emptyAction"></button>
@@ -104,7 +114,7 @@
 
   <template id="row">
     <div role="option" class="row columns">
-      <div class="track"><strong class="cut"></strong><small class="cut"></small></div>
+      <div class="track"><img alt=""><strong class="cut"></strong><small class="cut"></small></div>
       <div class="strip"><canvas aria-hidden="true"></canvas><small></small>
         <svg viewBox="0 0 22 22" aria-hidden="true"><path d="M12 4h6v6m0-6-6 6M10 18H4v-6m0 6 6-6"/></svg>
       </div>
@@ -228,6 +238,7 @@
   </dialog>
   <script src="bridge.js"></script>
   <script src="wave.js"></script>
+  <script src="library.js"></script>
   <script src="mix.js"></script>
   <script src="app.js"></script>
 </body>

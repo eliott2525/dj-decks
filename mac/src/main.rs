@@ -2,6 +2,7 @@
 // of the analysis, disk inspection and preview run independently, with their own
 // connections.
 mod audio;
+mod covers;
 mod drives;
 mod library;
 mod mix;
@@ -25,6 +26,8 @@ struct Request {
     op: String,
     args: Value,
     source: Option<audio::Source>,
+    /// Where the cover may be.
+    files: Vec<PathBuf>,
     deliver: Deliver,
 }
 
@@ -80,6 +83,7 @@ impl App {
         let (catalog, incoming) = mpsc::channel::<Work>();
         let (disks, inspections) = mpsc::channel::<Request>();
         let (preview, controls) = mpsc::channel::<Request>();
+        let (covers, wanted) = mpsc::channel::<Request>();
         let playing = Arc::new(AtomicU64::new(0));
         let active = playing.clone();
         let data = dir.clone();
@@ -139,6 +143,14 @@ impl App {
                         }
                         Err(why) => Err(why),
                     },
+                    Ok(catalog) if request.op == "cover" => match catalog.files(request.id()) {
+                        Ok(files) => {
+                            request.files = files;
+                            send(&covers, request);
+                            continue;
+                        }
+                        Err(why) => Err(why),
+                    },
                     Ok(catalog) if request.op == "mixLoad" => {
                         let found = catalog.song(request.id());
                         decks.song(request, found);
@@ -154,6 +166,12 @@ impl App {
                     Err(message) => Err(message.clone()),
                 };
                 request.reply(result);
+            }
+        });
+        thread::spawn(move || {
+            for request in wanted {
+                let cover = covers::read(&request.files, &request.args["side"]);
+                request.reply(cover);
             }
         });
         let data = dir.clone();
@@ -207,6 +225,7 @@ impl App {
             op: value["op"].as_str().unwrap_or_default().into(),
             args: value["args"].clone(),
             source: None,
+            files: Vec::new(),
             deliver: self.deliver,
         };
         if request.session != 0 {

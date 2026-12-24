@@ -12,9 +12,10 @@ async function fetchWave(id) {
   }
 }
 
-// One request per track, even when a playlist contains it twice. Scrolling
-// replaces the waiting list so old rows never build up on the native worker.
-function waveCache(redraw) {
+// Waveforms or covers. One request per track, even when a playlist contains it
+// twice. Scrolling replaces the waiting list so old rows never build up on the
+// native worker.
+function songCache(fetchOne, redraw, most = 64) {
   const cache = new Map(), pending = new Set()
   const queue = new Set()
   let generation = 0, bytes = 0
@@ -22,14 +23,14 @@ function waveCache(redraw) {
 
   async function load(id, version) {
     pending.add(id)
-    const result = await fetchWave(id)
+    const result = await fetchOne(id)
     pending.delete(id)
     if (version === generation) {
       queue.delete(id)
       cache.set(id, result)
       bytes += result.data?.length || 0
       // Keep at least the last result, even for an unusually long recording.
-      while (cache.size > 64 || (bytes > capacity && cache.size > 1)) {
+      while (cache.size > most || (bytes > capacity && cache.size > 1)) {
         const oldest = cache.keys().next().value
         bytes -= cache.get(oldest).data?.length || 0
         cache.delete(oldest)

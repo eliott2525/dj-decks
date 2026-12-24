@@ -785,8 +785,15 @@ fn d5_the_preview_waits_for_a_deck_that_was_asked_first() {
     fn deliver(_: Value) {
         ANSWERS.fetch_add(1, Ordering::Relaxed);
     }
-    let request =
-        |op: &str, args: Value| crate::Request { number: 1, session: 1, op: op.into(), args, source: None, deliver };
+    let request = |op: &str, args: Value| crate::Request {
+        number: 1,
+        session: 1,
+        op: op.into(),
+        args,
+        source: None,
+        files: Vec::new(),
+        deliver,
+    };
     let answers = |n: u64| {
         while ANSWERS.load(Ordering::Relaxed) < n {
             std::thread::yield_now();

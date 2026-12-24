@@ -20,9 +20,8 @@ program tells without being asked:
 - `listening({on,warnings,error})` when the AI model begins, stops, or gives way
   to a first pass. warnings is a list of strings, error a string or null.
 
-- `"list"` returns {tracks, playlists, folders, model, canUndo}.
-  folders is a list of strings. model is a boolean. Each playlist is
-  {name, ids} in playlist order, possibly with duplicate ids.
+- `"list"` returns {tracks, folders, model} and the answer of `"playlists"`.
+  folders is a list of strings. model is a boolean.
 - A track is {id,title,artist,album,seconds,grid,key,wheel,review,issues,gridEdited,
   keyEdited,available,waiting}. id is a string. grid is null or {first,bpm,bar},
   bar means first is a downbeat in a bar of 4. key is null or "Am" etc,
@@ -47,7 +46,18 @@ program tells without being asked:
 - `"edit", {id,field,value}` returns {track,canUndo}. field is "grid" (value
   is a grid object), "key" (string), "resetGrid" or "resetKey" (no value).
   Sending the shown grid with bar true confirms its downbeat.
-  `"undo"` takes no args and returns the same shape. Undo is per session.
+  `"undo"` takes no args and takes back the last correction or change of a
+  playlist. It returns the same shape, or the answer of `"playlists"` without a
+  track. Undo is per session.
+- `"cover", {id,side}` returns null or the address of a square PNG for the `src`
+  of an image, with side pixels at most (16 to 1024). It is read from the music
+  file each time, so fetch it like a waveform. A missing disk has no covers.
+- `"search", {words,playlist,bpm,goesWith,sort}` returns {ids,items}, found by
+  the code of the player ([rules F1 to F4](../library/SPEC.md#the-search)). All
+  arguments are optional. playlist is a key, bpm is [slowest,fastest], goesWith a
+  key like "Am", sort is "artist", "title", "bpm" or "added". Inside a playlist,
+  the order is that of the playlist when sort is missing. The page has the same
+  rules for words in JavaScript, and a test compares both.
 - `"drives"` returns [{id,name,path,format}] with string values.
   `"preview", {id}` returns {add,remove,keep,warnings}, add and remove are
   arrays of names, keep is a number. Read-only, whole library, no write.
@@ -58,6 +68,33 @@ program tells without being asked:
 - Dispatch window events "decks-open", "decks-find", "decks-undo" for Mac
   menu commands. UI listens and handles keyboard equivalents as well.
 
+## Playlists
+
+None of this knows how the page looks. [library.js](ui/library.js) is a plain
+first version of the page's side.
+
+- `"playlists"` returns {playlists, deleted, canUndo}. Each command below returns
+  the same, with everything as it is now. So replace what you had.
+- A playlist is {key,name,kind,ids,items}, and they come in the order to show. key
+  stays the same after a new name or another order, and after a restart. kind is
+  "own", "folder" or "file". Only "own" can be changed. ids are the songs in their
+  order, possibly with duplicates, and in "own" also songs whose files are gone.
+  items has the number of each place in "own", and is null otherwise. A number
+  never changes, and no other place of the playlist ever gets it.
+- deleted has {key,name,count}, the last deleted one first.
+- `"playlistMake", {name,ids}` also returns made, the key of the new one. When the
+  name is taken, it gets a number. ids can be missing.
+- `"playlistName", {id,name}` refuses a name that is taken. `"playlistDelete", {id}`
+  and `"playlistBack", {id}` delete one and bring it back.
+  `"playlistPlace", {id,before}` moves the playlist before another one.
+- `"playlistAdd", {id,ids,before,twice}` puts songs into it. A song that is there
+  already stays where it is, unless twice is true.
+- `"playlistMove", {id,items,before}` moves places together, in the order that they
+  have. `"playlistRemove", {id,items}` takes them out.
+- id is the key of an own playlist. before is the number of a place, or the key in
+  `"playlistPlace"`, and missing or null means the end. A command with a number
+  that isn't there any more changes nothing and rejects.
+
 ## Rust workers
 
 [The dispatcher](src/main.rs) serializes edits and undo on one catalog
@@ -67,6 +104,9 @@ thread. [Each of them](src/library/prepare.rs) and [USB comparison](src/drives.r
 use their own connections. Cancelling sets a flag immediately. On quit, AppKit
 waits for the page to send its queued edits. The final `drain` request waits
 until the analyser has saved completed work and cleared its in-progress record.
+
+[One more worker](src/covers.rs) reads covers, one after the other, because a large
+one can need 200 MB while it is unpacked.
 
 [The catalog](src/library.rs) resolves a track ID against the library and checks
 the file. [The preview worker](src/audio.rs) checks the identity again before and

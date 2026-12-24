@@ -40,6 +40,7 @@ jobs:
           curl -fsSL --retry 3 -o "$DECKS_MODEL" https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
           echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  $DECKS_MODEL" | sha256sum -c
           "$RUNNER_TEMP/window/bin/python" tests/window.py
+          "$RUNNER_TEMP/window/bin/python" tests/playlists.py
           python3 -u tests/passes.py
   package:
     name: Apple Silicon bundle on Linux

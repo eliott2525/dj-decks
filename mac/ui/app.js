@@ -5,11 +5,13 @@
   const list = $('list'), search = $('search'), sheet = $('sheet')
   const rowHeight = 52
   const rows = new Map(), tracks = new Map(), index = new Map()
-  const waves = waveCache(waveReady)
+  const waves = songCache(fetchWave, waveReady)
+  const covers = songCache(fetchCover, coverReady, 400)
   const count = n => n.toLocaleString()
   const clamp = (x, max) => Math.min(max, Math.max(x, 0))
 
-  let playlists = [], filter = 'all', ids = [], selected = 0, reviewCount = 0
+  // 'all', 'review' or the key of a playlist. `places` has the number of each row in a playlist of the owner.
+  let filter = 'all', ids = [], places = [], selected = 0, reviewCount = 0
   let focused = null, returnTop = 0, canUndo = false, loading = true, failed = false
   let drag = null, center = 0, zoom = 0, position = 0, playing = false, looping = false
   let scanning = false, scans = 0, warnings = [], reportNumber = 0, saves = 0
@@ -21,6 +23,15 @@
   const arrived = new Map()
   const mix = mixView({
     notice, quiet: () => stop(), loaded: () => drawRows(true), unfinished: id => !!tracks.get(id)?.waiting,
+  })
+
+  const lists = playlistView({
+    browse, notice, command, select: () => select(selected),
+    rows: {
+      height: rowHeight, open: () => filter, ordered: () => !search.value,
+      count: () => ids.length, place: n => places[n],
+      chosen: () => current() && { id: current().id, title: current().title, n: selected, place: places[selected] },
+    },
   })
 
   function current() { return tracks.get(focused ?? ids[selected]) }
@@ -64,53 +75,46 @@
     $('undo').disabled = $('undoFocus').disabled = !canUndo && !saves
   }
 
-  function sidebar() {
-    $('collections').hidden = !playlists.length
-    $('playlists').replaceChildren(...playlists.map(({ name, ids }, i) => {
-      const button = document.createElement('button')
-      button.append($('all').firstElementChild.cloneNode(true), document.createElement('span'), document.createElement('span'))
-      button.firstChild.firstChild.setAttribute('href', '#listIcon')
-      button.children[1].className = 'cut'
-      label(button.children[1], name)
-      button.lastChild.textContent = count(ids.length)
-      button.onclick = () => browse(i)
-      return button
-    }))
-  }
-
   function browse(view, keepSearch = false, preserve = false) {
-    const chosen = ids[selected], oldIndex = selected, oldTop = list.scrollTop
+    const chosen = ids[selected], place = places[selected], oldIndex = selected, oldTop = list.scrollTop
     const reviewed = preserve && view === 'review' ? new Set(ids) : null
     cancelDrag()
     if (!preserve) stop()
     filter = view
     if (!keepSearch) search.value = ''
-    const playlist = playlists[view]
+    const playlist = lists.get(view)
     label($('heading'), playlist?.name ?? (view === 'review' ? 'To check' : 'All music'))
 
     const terms = words(search.value)
-    ids = (playlist ? playlist.ids : Array.from(tracks.keys())).filter(id => {
+    const fits = id => {
       if (!tracks.has(id) || (view === 'review' && !tracks.get(id).issues.length && !reviewed?.has(id))) return false
       return terms.every(term => index.get(id).some(word => word.startsWith(term)))
-    })
-    const match = preserve ? (ids[oldIndex] === chosen ? oldIndex : ids.indexOf(chosen)) : -1
-    selected = Math.max(0, match)
+    }
+    const all = playlist ? playlist.ids : Array.from(tracks.keys())
+    ids = all.filter(fits)
+    places = (playlist?.items ?? []).filter((_, n) => fits(all[n]))
+    const same = place ? places[oldIndex] === place : ids[oldIndex] === chosen
+    const match = !preserve ? -1 : same ? oldIndex : place ? places.indexOf(place) : ids.indexOf(chosen)
+    // In a playlist, only the owner moves rows. When one is taken out, the next one is chosen.
+    const mine = preserve && place && playlist?.items
+    selected = match < 0 && mine ? Math.max(0, Math.min(oldIndex, ids.length - 1)) : Math.max(0, match)
     if (match < 0) {
       stop()
       position = current()?.grid?.first ?? 0
     }
     renderList()
     // The chosen row stays where it is, also when others come in above it.
-    list.scrollTop = match < 0 ? 0 : oldTop + (match - oldIndex) * rowHeight
+    list.scrollTop = mine ? oldTop : match < 0 ? 0 : oldTop + (match - oldIndex) * rowHeight
     drawRows()
   }
 
   function renderList() {
     updateCounts()
     for (const id of ['all', 'review']) $(id).setAttribute('aria-current', filter === id)
-    Array.from($('playlists').children).forEach((el, i) => el.setAttribute('aria-current', filter === i))
+    lists.show()
     $('listen').disabled = !current()?.available || !current().seconds
     list.hidden = $('columns').hidden = $('hints').hidden = !ids.length
+    $('arrange').hidden = !tracks.size
     $('empty').hidden = !!ids.length
     $('rows').style.height = ids.length * rowHeight + 'px'
     if (ids.length) {
@@ -128,6 +132,7 @@
     else if (loading) empty('Opening library', '')
     else if (search.value) empty('No matches', 'Try another title, artist or album.', 'Clear search', () => browse(filter))
     else if (filter === 'review') empty('Nothing to check', 'Tracks with uncertain results appear here.', 'All music', () => browse('all'))
+    else if (lists.get(filter)?.kind === 'own') empty('Empty playlist', 'Drag tracks here from All music.', 'All music', () => browse('all'))
     else if (filter !== 'all') empty('Empty playlist', 'No tracks from this playlist are in your library.', 'All music', () => browse('all'))
     else if (scanning) empty('Preparing music', 'Tracks appear as the folder is scanned and results arrive.')
     else empty('Add your music', 'Choose a folder to find the beats and key of each track. Your original files stay untouched.', 'Add folder…', () => scan('choose'))
@@ -155,7 +160,9 @@
           if (e.button !== 0 || drag) return
           select(i, false)
           list.focus({ preventScroll: true })
-          if (e.target.tagName === 'CANVAS' && !mix.isOpen()) startDrag(e, e.target)
+          if (mix.isOpen()) return
+          if (e.target.tagName === 'CANVAS') startDrag(e, e.target)
+          else lists.grab(e, { id: ids[i], place: places[i], title: tracks.get(ids[i]).title })
         }
         row.lastElementChild.onclick = e => {
           const deck = Array.from(row.lastElementChild.children).indexOf(e.target)
@@ -174,6 +181,7 @@
     if (rows.has(selected)) list.setAttribute('aria-activedescendant', 'row-' + selected)
     else list.removeAttribute('aria-activedescendant')
     waves.show(ids.slice(start, end))
+    covers.show(ids.slice(start, end))
   }
 
   function fillRow(row, i) {
@@ -182,7 +190,8 @@
     row.setAttribute('aria-posinset', i + 1)
     row.setAttribute('aria-setsize', ids.length)
     const [info, strip, tempo, key, status, loads] = row.children
-    label(info.firstElementChild, t.title)
+    drawCover(info.firstElementChild, t.id, covers.get(t.id))
+    label(info.children[1], t.title)
     label(info.lastElementChild, t.artist || t.album)
     tempo.textContent = t.grid ? String(+t.grid.bpm.toFixed(2)) : '–'
     key.textContent = t.key || '–'
@@ -233,6 +242,12 @@
     if (focused !== null) return
     for (const row of rows.values()) {
       if (row.dataset.id === id) drawStrip(row.children[1], tracks.get(id))
+    }
+  }
+
+  function coverReady(id) {
+    for (const row of rows.values()) {
+      if (row.dataset.id === id) drawCover(row.querySelector('img'), id, covers.get(id))
     }
   }
 
@@ -304,7 +319,9 @@
     $('browser').hidden = false
     $('editor').hidden = true
     list.scrollTop = returnTop
-    renderList()
+    if (behind) browse(filter, true, true)
+    else renderList()
+    behind = false
     list.focus({ preventScroll: true })
   }
   $('back').onclick = back
@@ -331,7 +348,7 @@
     // Follow the playlist or search first. When it's exhausted, allow review
     // of the rest of the library without discarding the original list.
     // Review each sound once even when a playlist uses it more than once.
-    const queue = playlists[filter] ? [...new Set(ids)] : ids
+    const queue = lists.get(filter) ? [...new Set(ids)] : ids
     const start = queue.indexOf(focused)
     if (start >= 0) {
       for (let n = 1; n < queue.length; n++) {
@@ -547,6 +564,41 @@
     return false
   }
 
+  // The list behind the editor isn't up to date.
+  let behind = false
+
+  function takeLists(answer) {
+    canUndo = answer.canUndo
+    lists.take(answer)
+    if (filter !== 'all' && filter !== 'review' && !lists.get(filter)) filter = 'all'
+    if (focused === null) browse(filter, true, true)
+    else behind = true
+  }
+
+  function command(op, args, then) {
+    if (closing || mix.isOpen() || focused !== null) return
+    saves++
+    updateCounts()
+    enqueue(async () => {
+      try {
+        const now = args()
+        if (!now) return
+        const answer = await decks.call(op, now)
+        takeLists(answer)
+        then?.(answer)
+      } catch (error) {
+        if (closing) quitFailed = true
+        // It can have changed somewhere else.
+        await decks.call('playlists').then(takeLists, () => {})
+        throw error
+      } finally {
+        saves--
+        updateCounts()
+        settle()
+      }
+    })
+  }
+
   function save(field, change) {
     if (closing || mix.isOpen()) return
     const id = current()?.id
@@ -562,6 +614,12 @@
         const value = change?.(tracks.get(id))
         if (value === null) return
         const result = undo ? await decks.call('undo') : await decks.call('edit', { id, field, value })
+        if (!result.track) {
+          takeLists(result)
+          status = 'Undone in your playlists'
+          if (focused !== null) notice(status)
+          return
+        }
         const t = result.track, old = tracks.get(t.id)
         arrived.delete(t.id)
         canUndo = result.canUndo
@@ -581,6 +639,8 @@
         if (!undo && current()?.id !== t.id) status = ''
       } catch (error) {
         if (closing) quitFailed = true
+        // A step that can't be taken back any more is gone.
+        if (undo) await decks.call('playlists').then(takeLists, () => {})
         throw error
       } finally {
         saves--
@@ -737,7 +797,6 @@
       // All of it is older than this list.
       arrived.clear()
       const chosen = ids[selected]
-      const oldPlaylist = playlists[filter]
       tracks.clear()
       index.clear()
       reviewCount = 0
@@ -747,8 +806,7 @@
         if (t.issues.length) reviewCount++
       }
       canUndo = library.canUndo
-      playlists = library.playlists
-      sidebar()
+      lists.take(library)
       $('sources').hidden = !library.folders.length
       $('folders').replaceChildren(...library.folders.map(path => {
         const li = document.createElement('li')
@@ -763,14 +821,13 @@
       $('model').hidden = library.model
       showListening()
       waves.reset()
+      covers.reset()
       loading = false
-      if (oldPlaylist && playlists[filter]?.name !== oldPlaylist.name) {
-        filter = playlists.findIndex(p => p.name === oldPlaylist.name)
-        if (filter < 0) filter = 'all'
-      }
+      if (filter !== 'all' && filter !== 'review' && !lists.get(filter)) filter = 'all'
       if (focused !== null && tracks.has(focused)) {
         // Preserve the review session even if preparation finished behind it.
-        ids = ids.filter(id => tracks.has(id))
+        behind ||= !!places.length
+        if (!places.length) ids = ids.filter(id => tracks.has(id))
         selected = ids[selected] === chosen ? selected : Math.max(0, ids.indexOf(chosen))
         updateCounts()
         renderEditor()
@@ -1066,6 +1123,10 @@
       return
     }
     const editing = focused !== null
+    if (!editing && !mix.isOpen() && lists.key(e)) {
+      e.preventDefault()
+      return
+    }
     if (e.key === 'Escape' && editing) back()
     else if (e.target.matches?.('button') && ['Enter', ' '].includes(e.key)) {
       if (e.repeat) e.preventDefault()

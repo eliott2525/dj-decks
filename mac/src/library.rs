@@ -2,6 +2,7 @@
 //! connection and the Undo history. Preparation opens its own connection.
 #[cfg(test)]
 pub mod fixture;
+mod playlists;
 mod prepare;
 #[cfg(test)]
 mod tests;
@@ -10,7 +11,7 @@ pub use prepare::{Look, News, listen, quick};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
 use decks_analyse::{DECODER, beats_version};
-use decks_home::{Entry, Home, Problem};
+use decks_home::{Edit, Entry, Home, Problem};
 use decks_types::{AudioId, Field, Grid, Heads, Key, Stamp, What, settle};
 use decks_wave::{PER_SECOND, Wave};
 use serde_json::{Value, json};
@@ -23,7 +24,15 @@ pub struct Catalog {
     model: Option<PathBuf>,
     // Refreshed on list. A waveform, play or correction needs just one song.
     entries: HashMap<AudioId, Entry>,
-    undo: Vec<Undo>,
+    undo: Vec<Step>,
+    /// Made by the first search after a change.
+    search: Option<playlists::Search>,
+}
+
+/// What Undo takes back.
+enum Step {
+    Correction(Undo),
+    Playlists(Edit),
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +83,7 @@ impl Catalog {
             model: model.map(PathBuf::from),
             entries: HashMap::new(),
             undo: Vec::new(),
+            search: None,
         })
     }
 
@@ -81,6 +91,9 @@ impl Catalog {
         match op {
             "list" => self.list(),
             "undo" => self.undo(),
+            "search" => self.search(args),
+            "playlists" => self.playlists(),
+            _ if op.starts_with("playlist") => self.playlist_request(op, args),
             "wave" | "edit" => {
                 let id = song_id(args["id"].as_str().unwrap_or_default())?;
                 self.known(id)?;
@@ -95,29 +108,20 @@ impl Catalog {
         let model = self.has_model();
         let mut tracks = Vec::with_capacity(entries.len());
         self.entries.clear();
+        self.search = None;
         for entry in entries {
             tracks.push(track(&entry, available(&entry), model));
             self.entries.insert(entry.song.id, entry);
         }
-        let playlists = self
-            .home
-            .playlists()
-            .map_err(message)?
-            .into_iter()
-            .map(|(name, ids)| {
-                let ids: Vec<_> =
-                    ids.iter().filter(|&id| self.entries.contains_key(id)).map(ToString::to_string).collect();
-                json!({"name": name, "ids": ids})
-            })
-            .collect::<Vec<_>>();
         let folders: Vec<_> = prepare::folders(&self.dir, &self.home)?
             .into_iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        // Move the two large arrays directly into the response.
-        let mut list = json!({"folders": folders, "model": model, "canUndo": !self.undo.is_empty()});
+        // Move the large arrays directly into the response.
+        let mut list = self.playlists()?;
+        list["folders"] = json!(folders);
+        list["model"] = model.into();
         list["tracks"] = Value::Array(tracks);
-        list["playlists"] = Value::Array(playlists);
         Ok(list)
     }
 
@@ -130,6 +134,7 @@ impl Catalog {
         let Some(entry) = self.home.entry(id).map_err(message)? else { return Ok(None) };
         let track = track(&entry, available(&entry), self.has_model());
         self.entries.insert(id, entry);
+        self.search = None;
         Ok(Some(track))
     }
 
@@ -188,8 +193,18 @@ impl Catalog {
     }
 
     fn undo(&mut self) -> Result<Value, String> {
-        let last = *self.undo.last().ok_or("There is no correction to undo.")?;
-        self.change(last.id, last.before, Some(last))
+        let edit = match self.undo.last().ok_or("There is nothing to undo.")? {
+            Step::Correction(last) => {
+                let last = *last;
+                return self.change(last.id, last.before, Some(last));
+            }
+            Step::Playlists(edit) => edit,
+        };
+        let done = self.home.take_back(edit).map_err(message)?;
+        // Also when it can't be taken back any more. Otherwise nothing before it ever could.
+        self.undo.pop();
+        done.ok_or("This playlist was changed somewhere else since then. It stays as it is.")?;
+        self.playlists()
     }
 
     fn change(&mut self, id: AudioId, what: What, undo: Option<Undo>) -> Result<Value, String> {
@@ -240,19 +255,24 @@ impl Catalog {
             // Undo writes a fresh correction. An earlier Undo for this same
             // field must now recognize its replacement, even across other edits.
             if let Some(prior) = last.previous
-                && let Some(step) = self.undo.iter_mut().rev().find(|step| step.stamp == prior)
+                && let Some(stamp) = self.undo.iter_mut().rev().find_map(|step| match step {
+                    Step::Correction(step) if step.stamp == prior => Some(&mut step.stamp),
+                    _ => None,
+                })
             {
-                step.stamp = saved.stamp;
+                *stamp = saved.stamp;
             }
         } else {
-            self.undo.push(Undo {
+            self.remember(Step::Correction(Undo {
                 id,
                 stamp: saved.stamp,
                 before,
                 decoder: old_decoder,
                 previous: previous.map(|one| one.stamp),
-            });
+            }));
         }
+        self.search = None;
+        let entry = self.entries.get_mut(&id).ok_or(UNKNOWN)?;
 
         let changed = settle([&saved]);
         entry.shown = entry.song.shown(

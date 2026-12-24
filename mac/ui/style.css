@@ -122,6 +122,19 @@ header { min-height: 64px; padding: 0 var(--gutter); border-bottom: 1px solid va
 #search::placeholder { color: var(--soft) }
 #search:focus { background: var(--raised) }
 
+/* Playlists, for now as plain as they can be. */
+#arrange { display: flex; align-items: center; gap: 8px; padding: 6px var(--gutter); border-bottom: 1px solid var(--line); font-size: 12px; --control: 28px }
+#listName { width: 200px; min-width: 90px }
+#arrangeHint { color: var(--soft); flex: 1 }
+#addTo, #bringBack { -webkit-appearance: menulist; appearance: auto }
+#addTo { width: 150px }
+#bringBack { width: calc(100% - 20px); margin: 6px 10px 0; font-size: 12px }
+#ghost { position: fixed; left: 0; top: 0; z-index: 9; padding: 5px 10px; max-width: 260px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; background: var(--raised); border: 1px solid var(--edge); border-radius: var(--radius); font-size: 12px }
+#insert { position: absolute; left: 0; right: 0; height: 2px; background: var(--blue); pointer-events: none }
+aside button.into { box-shadow: inset 0 0 0 2px var(--blue) }
+aside button.before { box-shadow: inset 0 2px var(--blue) }
+aside button.after { box-shadow: inset 0 -2px var(--blue) }
+
 /* Keep each row and its header on the same grid, even with a scrollbar. */
 .columns {
   display: grid;
@@ -140,6 +153,8 @@ header { min-height: 64px; padding: 0 var(--gutter); border-bottom: 1px solid va
 .row:hover { background: var(--hover) }
 .row[aria-selected=true] { background: var(--active) }
 .track, .strip { min-width: 0 }
+.track { position: relative; padding-left: 50px }
+.track img { position: absolute; left: 0; top: calc(50% - 20px); width: 40px; height: 40px; border-radius: 4px; background: var(--line) }
 .cut, .tonic small { display: block }
 .row small { font-size: 12px; line-height: 16px; margin-top: 1px }
 .status { color: var(--soft); font-size: 12px }

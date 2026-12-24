@@ -13,6 +13,7 @@ decks-wave = { path = "../library/wave" }
 decks-analyse = { path = "../library/analyse" }
 decks-store = { path = "../library/store" }
 decks-stick = { path = "../library/stick" }
+decks-cover = { path = "../library/cover" }
 deck-core = { path = "../engine/core" }
 deck-decode = { path = "../engine/decode" }
 deck-live = { path = "../engine/live" }
@@ -20,6 +21,8 @@ stretch-own = { path = "../engine/stretch/own" }
 mixer-core = { path = "../mixer/core" }
 base64 = "0.23.1"
 serde_json = "1"
+# Sends a cover to the page. MIT or Apache 2.0. `decks-cover` reads covers with it.
+png = "0.18.1"
 
 [build-dependencies]
 cc = "1"

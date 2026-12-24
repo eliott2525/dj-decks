@@ -115,7 +115,9 @@ const response = ({op, args}) => {
     window.drained = tracks[2].grid.first === 2
     return null
   }
-  if (op === 'list') return {tracks, playlists: [{name:'Repeats', ids:['0','1','0','2']}], folders: ['Music'], model:true, canUndo: false}
+  if (op === 'list') return {tracks, playlists: [{key:'mine', name:'Mine', kind:'own', ids:['5','6','5'], items:[1,2,3]},
+    {key:'file:Repeats', name:'Repeats', kind:'file', ids:['0','1','0','2'], items:null}], deleted:[{key:'old', name:'Old', count:2}], folders: ['Music'], model:true, canUndo: false}
+  if (op === 'cover') return null
   if (op === 'wave') {
     // Drawing columns, never audio samples.
     return {rate:150, data:columns}

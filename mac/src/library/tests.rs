@@ -44,7 +44,9 @@ fn cancel_before_registration_and_again_at_analysis_then_resume_after_reopening(
     let mut catalog = f.open();
     let before = list(&mut catalog);
     let id = &before["tracks"][0]["id"];
-    assert_eq!(before["playlists"], json!([{"name":"Set","ids":[id]}, {"name":"Twice","ids":[id,id]}]));
+    let lists = before["playlists"].as_array().unwrap().iter();
+    let lists: Vec<_> = lists.map(|list| json!([list["name"], list["kind"], list["ids"]])).collect();
+    assert_eq!(lists, [json!(["Set", "folder", [id]]), json!(["Twice", "file", [id, id]])]);
     assert_eq!(catalog.request("wave", &json!({"id":id})).unwrap(), Value::Null);
 
     stop.store(false, Ordering::Relaxed);

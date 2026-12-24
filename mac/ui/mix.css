@@ -9,7 +9,7 @@
 #playingDecks button { --control: 26px; margin-left: auto; color: var(--ink) }
 
 /* The same list, with less around it. */
-.mixing #columns, .mixing #hints, .mixing #listen, .mixing #undo, .mixing .row .status { display: none }
+.mixing #columns, .mixing #arrange, .mixing #hints, .mixing #listen, .mixing #undo, .mixing .row .status { display: none }
 .mixing .columns { grid-template-columns: 22% minmax(0, 1fr) 56px 44px 66px }
 .mixing .strip canvas { cursor: default }
 .mixing .strip canvas:hover { background: none }

@@ -9,10 +9,26 @@ Download the **Decks-Apple-Silicon** artifact from a successful [Linux build](..
 1. Choose **Add folder** and pick a small folder of music you can use. Decks reads the files and saves each result in the [library on the Mac](../library/README.md#where-things-are). [First every song gets its BPM, beat lines, key and waveform](#two-passes), and you can use it at once. Cancel during analysis and choose **Rescan & resume**. After quitting, Decks goes on by itself.
 2. Open **To check**. Search by title, artist or album. Click a title to select its row. The red line marks the first beat of a bar. A dashed line means the bar is unknown. Drag the waveform to line up a different beat while staying in the list. Left and Right move by one beat. Hold Option for milliseconds.
 3. **Click any waveform** to open that track, or press Return on a selected row. Click the overview to seek. Zoom in and check the attack against the beat lines. Space plays or pauses. During playback press T on beat one to mark the nearest grid line as the start of a bar. **Loop 4 beats** repeats a bar from the marked beat. Set the first beat at the playhead, correct tempo or key, or create a missing grid by entering BPM.
-4. Edits save as you make them. Command-Z undoes the last correction in this session. Reset a field to use the analyser's answer again. **Next to check** stays in the editor. Escape or the back arrow restores your place in the list. Checked rows stay in place until the next search or filter change.
+4. Edits save as you make them. Command-Z undoes the last correction or the last change of a playlist in this session. Reset a field to use the analyser's answer again. **Next to check** stays in the editor. Escape or the back arrow restores your place in the list. Checked rows stay in place until the next search or filter change.
 5. Quit, reopen and rescan. Check the same beat at the beginning and end of the track. Tell us where the grid first drifts off the kick.
 
-Folder and M3U playlists come from the library. **USB preview** compares the entire Mac library with the selected drive. It lists proposed track additions and removals. It does not import, repair, write, eject or format anything. Review the [disconnect risk on FAT32](../library/README.md#your-first-evening-with-it) before using a stick.
+**USB preview** compares the entire Mac library with the selected drive. It lists proposed track additions and removals. It does not import, repair, write, eject or format anything. Review the [disconnect risk on FAT32](../library/README.md#your-first-evening-with-it) before using a stick.
+
+## Playlists and covers
+
+The window for this is as plain as possible, and it decides nothing about how the library will look. [The messages](BRIDGE.md#playlists) stay the same with another window.
+
+1. Choose **New playlist** and type its name.
+2. Go to **All music** and drag tracks by their title onto the playlist. Or select a track and choose **Add to playlist…** at the top right. A track that is there already stays where it is.
+3. Open the playlist. Drag a track to another place, or press Option with Up or Down. Backspace takes it out. The track stays in your library.
+4. Drag a playlist in the sidebar to put it before another one. Its name is a field at the top. **Deleted playlists…** brings one back.
+5. Command-Z takes back each of these steps.
+
+Playlists of folders and M3U files stand under **From your folders**. They follow your files, so you can't change them here. When a file is gone, its track keeps its place in your own playlist and says **File missing**.
+
+The covers come out of the music files, each time that a row is shown. JPEG and PNG pictures work, up to 16 MB and 6000 pixels on a side. While a disk isn't connected, its tracks show no cover.
+
+[This test](tests/playlists.py) sorts silent tracks in the real page with the real program, kills the program, and looks for the same order and covers.
 
 ## Two passes
 
