@@ -10,17 +10,7 @@ What is marked **ours** below is our own choice, because no maker publishes it. 
 
 The order matters more than any single control. It decides who can hear what.
 
-```
-player A ─ gain ─ EQ ─ filter ─┬─ slider ─┬─ itself ───────────┐
-                               │          ├─ echo ─────────────┤
-                               │          └─ reverb ───────────┤
-player B ─ (the same) ─────────┼───────────────────────────────┤
-                               │                               │
-                        Cue button                         room mix ─┬─ main volume ─ limiter ─ ROOM
-                               │                                     │
-                               └──────────── blend ──────────────────┘
-                                               └─ headphones volume ─ limiter ─ HEADPHONES
-```
+![Each player goes through gain, EQ and filter. Then the way splits: over Cue to the headphones, and over the slider to the room](way.svg)
 
 1. The Cue button takes the sound after the EQ and the filter, and **before** the slider. So you hear a track that the room can't, and you hear your EQ on it.
 2. The effects take the sound **after** the slider. A closed slider sends nothing into them.
@@ -77,7 +67,7 @@ There is no crossfader and no sync, [as decided](../DECISIONS.md#decided).
 2. **The middle and the ends.** For a knob with a middle, everything within 0.02 of the middle is exactly the middle. The last 0.01 at each end of a knob or a slider is exactly the end. A hand can't aim better, and a worn slider that shakes at the bottom would leak. In between, the way is spread evenly. (ours)
 3. **Steps.** The mixer looks at its controls once per step: every 16 frames up to 48 kHz, 32 up to 96 kHz, 64 above. That is about a third of a millisecond. Steps are counted from the first frame ever made, so the size of a block never changes the sound.
 4. **Moments.** A move carries the frame from which it counts. It takes effect at the first step that starts at that frame or later. A move that comes too late counts from the next step. Moves act in the order in which they were sent.
-5. **Following the hand.** A control runs after the hand through three equal followers of 1.5 ms. After a sudden move, half of the way is done in 4 ms, and 99% in 13 ms. After 30 ms it is exactly where the hand is, in every bit. Volumes go in straight lines from step to step. (ours: a published time for DJ mixers was not found. The browser Chrome once used 4.5 ms for its volume, [says its maker](https://lists.w3.org/Archives/Public/public-audio/2013OctDec/0321.html))
+5. **Following the hand.** A control runs after the hand through three equal followers of 1.5 ms. After a sudden move, half of the way is done in 4 ms, and 99% in 13 ms. After 30 ms it is exactly where the hand is, in every bit. The three EQ knobs need 15 ms more, because short followers also sit behind their calculation. Between two steps every volume goes in a curve without a corner. (ours: a published time for DJ mixers was not found. The browser Chrome once used 4.5 ms for its volume, [says its maker](https://lists.w3.org/Archives/Public/public-audio/2013OctDec/0321.html))
 6. **Buttons** follow the same way, so a Cue button never clicks. The echo time and the tempo don't: the echo has its own way to change (rule 65).
 7. **The queue** holds 256 moves. One more is given back to the sender, who tries again. Nothing is lost silently.
 
@@ -91,7 +81,7 @@ There is no crossfader and no sync, [as decided](../DECISIONS.md#decided).
 
 20. Three knobs: bass below 200 Hz, treble above 2,500 Hz, middle in between. (ours. The makers don't publish these places. The Xone:96 names 180 Hz and 3 kHz)
 21. **All three in the middle:** the sound is unchanged, in every bit, with no delay.
-22. **One knob.** Right end: +6 dB for its part. Halfway to the left: -12 dB. Left end: its part is off, with 24 dB per octave from its edge. At the edge itself it is then -3 dB.
+22. **One knob.** Right end: +6 dB for its part. Halfway to the left: -12 dB. Left end: its part is off, with 24 dB per octave from its edge. At the edge itself it is then -3 dB. Next to a part that is halfway down itself, a knob is at most half a dB from its number.
 23. **All three at the same place:** the whole sound gets that volume, and nothing else changes. All three at the left end: exact silence.
 24. **Two knobs at the left end:** only the third part is left, with the same slopes, and nothing sticks out at the edges.
 25. **Never louder than asked.** At no frequency is the EQ louder than its loudest knob.

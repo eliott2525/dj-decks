@@ -83,14 +83,18 @@ impl Limiter {
         self.late.len()
     }
 
-    /// The volume that it gives now. 1 is nothing.
+    /// Starts a step: the light forgets the last one.
+    pub(crate) fn step(&mut self) {
+        self.lowest = 1.0;
+    }
+
+    /// The lowest volume that it gave in this step. 1 is nothing.
     pub(crate) fn held(&self) -> f32 {
         self.lowest as f32
     }
 
     pub(crate) fn run(&mut self, sound: &mut [Wide]) {
         let ceiling = f64::from(CEILING);
-        self.lowest = 1.0;
         for x in sound {
             let peak = x[0].abs().max(x[1].abs());
             let need = if peak > ceiling { ceiling / peak } else { 1.0 };

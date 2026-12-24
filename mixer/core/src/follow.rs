@@ -48,24 +48,38 @@ impl Follow {
     }
 }
 
-/// A number that goes in a straight line from one step to the next.
+/// A number that goes from step to step without a corner.
+///
+/// Straight lines from one step to the next would have a corner at each step. In a volume that moves fast, these corners
+/// are a quiet tone of 3,000 Hz: as many as there are steps in a second. So each step is a piece of a parabola. It starts
+/// and ends halfway between two targets and has the same slope there as its neighbour. That costs half a step of time.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Ramp {
     now: f64,
     by: f64,
+    bend: f64,
+    /// Where the last step was told to go.
+    last: f64,
+    /// Where it ended: halfway between its target and the one before.
     end: f64,
 }
 
 impl Ramp {
     pub(crate) fn at(value: f64) -> Self {
-        Self { now: value, by: 0.0, end: value }
+        Self { now: value, by: 0.0, bend: 0.0, last: value, end: value }
     }
 
-    /// Starts a step of `frames` frames that ends at `to`. A number that stays is exactly the same in each frame.
+    /// Starts a step of `frames` frames. It goes halfway from the last target to this one, so a new number is reached one
+    /// step later. A number that stays is exactly the same in each frame.
     pub(crate) fn aim(&mut self, to: f64, frames: usize) {
-        self.now = self.end;
-        self.by = (to - self.end) / frames as f64;
-        self.end = to;
+        let part = 1.0 / frames as f64;
+        let (from, corner) = (self.end, self.last);
+        self.end = 0.5 * (corner + to);
+        self.last = to;
+        let curve = ((from - corner) + (self.end - corner)) * part * part;
+        self.now = from;
+        self.by = 2.0 * (corner - from) * part + curve;
+        self.bend = 2.0 * curve;
     }
 
     /// The number for the next frame.
@@ -73,6 +87,7 @@ impl Ramp {
     pub(crate) fn next(&mut self) -> f64 {
         let now = self.now;
         self.now += self.by;
+        self.by += self.bend;
         now
     }
 }
@@ -98,11 +113,28 @@ mod tests {
     #[test]
     fn a_ramp_that_stays_is_exact() {
         let mut r = Ramp::at(0.3);
-        r.aim(0.7, 16);
-        for _ in 0..16 {
-            r.next();
+        for _ in 0..2 {
+            r.aim(0.7, 16);
+            for _ in 0..16 {
+                r.next();
+            }
         }
         r.aim(0.7, 16);
         assert!((0..16).all(|_| r.next() == 0.7));
+    }
+
+    #[test]
+    fn a_ramp_has_no_corner_and_never_overshoots() {
+        let mut r = Ramp::at(0.0);
+        let mut way = Vec::new();
+        for to in [0.0, 1.0, 1.0, 0.2, 0.2, 0.2] {
+            r.aim(to, 16);
+            way.extend((0..16).map(|_| r.next()));
+        }
+        assert!(way.iter().all(|x| (-1e-12..=1.0 + 1e-12).contains(x)));
+        // From one frame to the next, the slope changes by no more than the bend of the steepest piece.
+        for w in way.windows(3) {
+            assert!((w[2] - 2.0 * w[1] + w[0]).abs() < 1.01 / 256.0);
+        }
     }
 }

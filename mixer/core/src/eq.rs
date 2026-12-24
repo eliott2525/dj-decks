@@ -8,10 +8,10 @@
 //! In the words of filter design: a Butterworth low shelf and high shelf of order 4 and a band stop of order 8, whose
 //! zeros move and whose poles stay. The rules are 20 to 26 in `mixer/SPEC.md`.
 
-use crate::Wide;
-use crate::follow::Ramp;
+use crate::follow::{Follow, Ramp};
 use crate::math::warp;
 use crate::section::{Section, Tuning};
+use crate::{Wide, step_frames};
 
 /// Where bass becomes middle, and middle becomes treble, in Hz.
 pub(crate) const BASS: f64 = 200.0;
@@ -21,10 +21,22 @@ pub(crate) const TREBLE: f64 = 2_500.0;
 /// of order 4.
 const DAMP: [f64; 2] = [1.847_759_065_022_573_5, 0.765_366_864_730_179_5];
 
-/// When two parts are both off, their ratio means nothing. A little on both sides makes it go to 1 without a jump. It is so
-/// small that a part that is off stays more than 120 dB down in one shelf, and 80 dB in the band.
-const SHELF: f64 = 0.02;
-const BAND: f64 = 0.1;
+/// When two parts are both off, their ratio means nothing. A little on both sides makes it go to 1 without a jump. The
+/// little one is for a shelf, the bigger one for the band.
+const SHELF: f64 = 0.2;
+const BAND: f64 = 0.4;
+
+/// The time of the followers behind the calculation in [`Eq::step`], in milliseconds. A hand moves without a corner, but
+/// where one part gets louder than another, the calculation makes a new one.
+const AFTER_MS: f64 = 0.7;
+
+/// How loud a part is next to a louder one. The little number on both sides is there only while the louder one is far down
+/// itself. Next to a part that isn't turned down, a knob gives exactly what it says.
+fn share(part: f64, of: f64, little: f64) -> f64 {
+    let down = (1.0 - of).max(0.0);
+    let little = little * (down * down * down) * (down * down * down);
+    (part + little) / (of + little)
+}
 
 /// One shelf: what is under the edge gets another volume than what is over it.
 #[derive(Debug, Clone)]
@@ -180,10 +192,13 @@ pub(crate) struct Eq {
     treble: Shelf,
     middle: Middle,
     volume: Ramp,
+    /// Behind the six numbers that [`Eq::step`] calculates.
+    after: [Follow; 6],
 }
 
 impl Eq {
     pub(crate) fn new(rate: u32) -> Self {
+        let after = Follow::new(1.0, AFTER_MS, step_frames(rate) as f64 / f64::from(rate));
         let rate = f64::from(rate);
         let (from, to) = (warp(BASS, rate), warp(TREBLE, rate));
         Self {
@@ -191,6 +206,7 @@ impl Eq {
             treble: Shelf::new(TREBLE, rate),
             middle: Middle { halves: DAMP.map(|d| Half::new(from, to, d)) },
             volume: Ramp::at(1.0),
+            after: std::array::from_fn(|_| after.clone()),
         }
     }
 
@@ -200,21 +216,34 @@ impl Eq {
         // the middle with the valley filled up to the lower neighbour. The band then digs the valley.
         let floor = mid.max(low.min(high));
         let (bass, treble) = (low.max(floor), high.max(floor));
-        let share = |part: f64, of: f64| (part + SHELF) / (of + SHELF);
-        self.bass.aim(share(low, bass), share(floor, bass), frames);
-        self.treble.aim(share(floor, treble), share(high, treble), frames);
-        let band = (mid + BAND) / (floor + BAND);
+        // The volume of the loudest part. The filters only ever take away.
+        let top = low.max(mid).max(high);
+        let mut now = [
+            share(low, bass, SHELF),
+            share(floor, bass, SHELF),
+            share(floor, treble, SHELF),
+            share(high, treble, SHELF),
+            share(mid, floor, BAND),
+            top,
+        ];
+        for (n, after) in now.iter_mut().zip(&mut self.after) {
+            after.go(*n);
+            *n = after.step();
+        }
+        let [under_bass, over_bass, under_treble, over_treble, band, top] = now;
+        self.bass.aim(under_bass, over_bass, frames);
+        self.treble.aim(under_treble, over_treble, frames);
         for half in &mut self.middle.halves {
             half.aim(band, frames);
         }
-        // The volume of the loudest part. The filters only ever take away.
-        let top = low.max(mid).max(high);
         self.volume.aim(top * top * top * top, frames);
     }
 
     pub(crate) fn run(&mut self, sound: &mut [Wide]) {
-        self.bass.run(sound);
+        // The treble comes first. When the bass is off and the middle opens, this shelf already keeps the bass away from the
+        // next one, whose numbers move fast then. A fast volume on a loud bass note would be a click.
         self.treble.run(sound);
+        self.bass.run(sound);
         for half in &mut self.middle.halves {
             half.run(sound);
         }
@@ -233,8 +262,10 @@ mod tests {
     /// The volume at some frequencies, in dB, from the answer to one single number.
     fn curve(roots: [f64; 3], rate: u32, hz: &[f64]) -> Vec<f64> {
         let mut eq = Eq::new(rate);
-        eq.step(roots[0], roots[1], roots[2], 16);
-        eq.run(&mut [[0.0; 2]; 16]);
+        for _ in 0..200 {
+            eq.step(roots[0], roots[1], roots[2], 16);
+            eq.run(&mut [[0.0; 2]; 16]);
+        }
         let mut sums = vec![[0.0f64; 2]; hz.len()];
         for n in 0..rate as usize / 16 {
             eq.step(roots[0], roots[1], roots[2], 16);
@@ -284,9 +315,26 @@ mod tests {
     }
 
     #[test]
+    fn half_way_is_exactly_half_way() {
+        // Each part in its own middle. The neighbours are open, half open, or off.
+        for half in [0.5, 0.25] {
+            let want = 80.0 * f64::log10(half);
+            for other in [1.0, 0.5] {
+                let near = |roots, hz: f64| {
+                    let got = curve(roots, 48_000, &[hz])[0];
+                    assert!((got - want).abs() < 0.1 || other == 0.5 && (got - want).abs() < 0.5, "{roots:?}: {got}");
+                };
+                near([half, other, other], 20.0);
+                near([other, half, other], 707.0);
+                near([other, other, half], 18_000.0);
+            }
+        }
+    }
+
+    #[test]
     fn all_three_off_is_silence() {
         let mut eq = Eq::new(48_000);
-        for _ in 0..2 {
+        for _ in 0..200 {
             eq.step(0.0, 0.0, 0.0, 16);
             eq.run(&mut [[0.5; 2]; 16]);
         }

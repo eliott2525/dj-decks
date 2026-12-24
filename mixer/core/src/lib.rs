@@ -13,7 +13,7 @@
 //! - a **frame** is one number for the left speaker and one for the right;
 //! - an **output frame** counts the frames that the mixer has made since it exists;
 //! - a **step** is a short piece of 16 to 64 frames, about a third of a millisecond. The mixer looks at its controls once
-//!   per step, and moves every volume in a straight line in between.
+//!   per step, and moves every volume without a corner in between.
 #![forbid(unsafe_code)]
 // Code that makes sound must never panic (rule 3 of the engine's rules), so the usual ways to do it are errors here.
 #![cfg_attr(

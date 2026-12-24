@@ -92,6 +92,11 @@ fn clean(n: f32) -> f64 {
     if n.is_finite() && n.abs() >= QUIETEST { f64::from(n.clamp(-LOUDEST, LOUDEST)) } else { 0.0 }
 }
 
+/// A number for the converter. Adding 0 turns "minus zero" into plain zero, so silence always has the same bits.
+fn number(n: f64) -> f32 {
+    n as f32 + 0.0
+}
+
 impl Mixer {
     /// A silent mixer for a sound card of this rate, from 44,100 to 192,000. All memory is reserved here.
     pub fn new(rate: u32) -> Self {
@@ -185,10 +190,10 @@ impl Mixer {
             let (mut to_room, mut to_phones) = ([[0.0; 2]; LONGEST_STEP], [[0.0; 2]; LONGEST_STEP]);
             self.piece(from, cut(&mut to_room, n), cut(&mut to_phones, n));
             for (out, x) in room.iter_mut().skip(done).zip(cut(&mut to_room, n)) {
-                *out = [x[0] as f32, x[1] as f32];
+                *out = x.map(number);
             }
             for (out, x) in phones.iter_mut().take(frames).skip(done).zip(cut(&mut to_phones, n)) {
-                *out = [x[0] as f32, x[1] as f32];
+                *out = x.map(number);
             }
             done += n;
             self.left -= n;
@@ -252,6 +257,8 @@ impl Mixer {
         room.aim(phones * in_room, n);
         self.room_peak.step();
         self.phones_peak.step();
+        self.room_limiter.step();
+        self.phones_limiter.step();
 
         let mut seconds = at(Control::EchoBeats) * 60.0 / at(Control::Tempo);
         while seconds > LONGEST_ECHO {
