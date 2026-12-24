@@ -60,6 +60,8 @@ const mixes = (op, args) => {
   }
   window.asks.push([op, args])
   if (op === 'mixOpen') return mixes('mixState')
+  if (op === 'mixClose' && window.closing === 'dead') throw Error('The decks stopped. Reopen Decks to continue.')
+  if (op === 'mixClose' && window.closing) return new Promise(done => { window.closed = done })
   if (op === 'mixRest' || op === 'mixClose') return null
   if (op === 'mixOutputs') return [{id:'ears',name:'Headphones',channels:2,default:true},{id:'card',name:'Sound card',channels:4,default:false}]
   if (op === 'mixOutput') {
@@ -97,6 +99,7 @@ const response = ({op, args}) => {
   if (['audio', 'edit'].includes(op)) window.asks.push([op, args])
   if (op === 'cancel' || op === 'stop') return null
   if (op === 'drain') {
+    if (window.unsaved) throw Error('The last correction was not saved.')
     window.drained = tracks[2].grid.first === 2
     return null
   }
@@ -629,6 +632,28 @@ def mixing(browser, theme):
     assert page.evaluate('window.decksBeforeQuit()') and asks('mixClose')
     assert not errors, errors
     page.close()
+
+    # Quitting waits for the decks to stop, but not for ones that have died or hang. Unsaved work still comes first.
+    for closing in ['slow', 'dead', 'hanging']:
+        page = browser.new_page()
+        page.set_default_timeout(6000)
+        page.add_init_script(f'window.restarted = true; window.closing = "{closing}"')
+        page.add_init_script(STUB)
+        page.goto(PAGE)
+        expect(page.locator('#mix')).to_be_visible()
+        assert not page.evaluate('window.unsaved = true, window.decksBeforeQuit()')
+        assert not page.evaluate("window.asks.some(([op]) => op === 'mixClose')")
+        page.evaluate("""() => {
+            window.unsaved = false
+            window.quit = 'waits'
+            window.decksBeforeQuit().then(yes => { window.quit = yes })
+        }""")
+        if closing == 'slow':
+            page.wait_for_timeout(1000)
+            assert page.evaluate('window.quit') == 'waits'
+            page.evaluate('window.closed(null)')
+        page.wait_for_function('window.quit === true', timeout=500 if closing != 'hanging' else 5000)
+        page.close()
 
     # WebKit starts its page again while a deck plays.
     page = browser.new_page(viewport={'width': 1200, 'height': 740}, color_scheme=theme)

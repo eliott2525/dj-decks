@@ -293,6 +293,29 @@ async def outputs(s):
     print('Without any output both decks pause, say so, and stay paused when one comes back')
 
 
+async def edits_while_opening(s):
+    """A correction that is saved while the file opens belongs to the track that comes onto the deck."""
+    ids = {t['title']: t['id'] for t in (await s.ask('list'))['tracks']}
+    results = await s.page.evaluate("""async ids => {
+        const edit = first => decks.call('edit', {id: ids.Alpha, field: 'grid', value: {first, bpm: 120, bar: true}})
+        const load = title => decks.call('mixLoad', {deck: 0, id: ids[title]})
+        const results = []
+        for (const first of [.25, .125, .375, .0625, .25, .125, .375, 0]) {
+            // Three requests in one go: the wish, a correction, and in every second round another wish.
+            const other = results.length % 2
+            const asked = [load('Alpha'), edit(first), ...other ? [load('Gamma')] : []]
+            await Promise.all(asked)
+            await new Promise(done => setTimeout(done, 200))
+            const deck = (await decks.call('mixState')).decks[0]
+            results.push([deck.title, deck.grid.first, deck.cue, other ? 'Gamma' : 'Alpha', other ? 0 : first])
+        }
+        return results
+    }""", ids)
+    for title, first, cue, wanted, saved in results:
+        assert title == wanted and first == saved and abs(cue - saved) < 1e-3, results
+    print('A correction saved while a file opens is on the deck at once, and never on a track that replaced it')
+
+
 async def prepare_again(s, folder):
     page, loc = s.page, s.page.locator
     # The preview keeps quiet while a deck plays, and a correction reaches the deck.
@@ -351,6 +374,7 @@ async def run():
             await prepare(s)
             await transition(s)
             await outputs(s)
+            await edits_while_opening(s)
             await prepare_again(s, folder)
             await s.quit()
             again = await Session().start(browser, root)

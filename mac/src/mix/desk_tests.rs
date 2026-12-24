@@ -309,6 +309,43 @@ fn without_any_output_the_decks_pause_and_stay_paused() {
 }
 
 #[test]
+fn a_play_on_a_dead_output_does_not_start_later() {
+    let mut t = Trial::new(&[PHONES]);
+    t.load(0, sound("a", 4.0, noise(1)), grid(120.0, 0.5));
+    // The cable is already out, and nobody has noticed yet.
+    t.plug(&[]);
+    t.press(0, "play", Value::Null);
+    t.bench.clock.fetch_add(LOOK, Ordering::Relaxed);
+    t.desk.tick();
+    assert_eq!((&t.desk.state()["output"], &t.deck(0)["state"]), (&Value::Null, &json!("paused")));
+    t.plug(&[SPEAKERS]);
+    t.bench.clock.fetch_add(LOOK, Ordering::Relaxed);
+    t.desk.tick();
+    assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
+}
+
+#[test]
+fn after_closing_no_output_opens_again() {
+    for heard in [0.0, 0.2] {
+        let mut t = Trial::new(&[SPEAKERS]);
+        t.load(0, sound("a", 4.0, noise(1)), grid(120.0, 0.5));
+        t.press(0, "play", Value::Null);
+        t.run(heard);
+        t.ask("mixClose", json!({})).unwrap();
+        for _ in 0..30 {
+            assert!(t.bench.runs.lock().unwrap().is_none());
+            t.bench.clock.fetch_add(100_000_000, Ordering::Relaxed);
+            t.desk.tick();
+        }
+        assert!(!t.desk.tick() && !t.desk.sounding().load(Ordering::Acquire));
+        // The decks don't go on by themselves either.
+        let state = t.ask("mixOpen", json!({})).unwrap();
+        assert_eq!((&state["output"]["id"], &state["decks"][0]["state"]), (&json!("speakers"), &json!("paused")));
+        assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
+    }
+}
+
+#[test]
 fn an_output_that_does_not_open_leaves_the_music_alone() {
     let mut t = cueing(&[PHONES, ("call", 1, 16_000)], noise(2));
     let why = t.ask("mixOutput", json!({"id": "call"})).unwrap_err();
