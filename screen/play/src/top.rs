@@ -77,8 +77,14 @@ impl Play {
         }
     }
 
-    /// The track on the deck, or the one that was chosen (rules D2 and D3).
+    /// The track on the deck, or the one that was chosen (rules D2 and D3). What is wrong with the buttons takes the place
+    /// of the line under the title (rule B11).
     fn track(&mut self, scene: &Scene, paint: &mut Paint) {
+        let line = |x: f32| area(x, 54.5, 776.0, 25.0);
+        let style = Style::new(25.0, theme::QUIET);
+        if let Some(fault) = &scene.fault {
+            paint.words(line(230.0), Align::Left, style.colour(theme::MASTER), fault);
+        }
         let on = scene.deck.on.as_ref();
         let other = scene.deck.coming.as_ref().map(|song| (song, "Loading", theme::QUIET));
         let refused = scene.deck.refused.as_ref().map(|song| (song, "This file can’t be played", theme::MASTER));
@@ -94,8 +100,9 @@ impl Play {
         paint.lines(&icons::NOTE, area(196.0, 12.0, 26.0, 26.0), icons::STROKE, theme::INK);
         paint.words(area(230.0, 9.0, 776.0, 32.0), Align::Left, Style::new(28.0, theme::INK), &song.title);
 
-        let line = |x: f32| area(x, 54.5, 776.0, 25.0);
-        let style = Style::new(25.0, theme::QUIET);
+        if scene.fault.is_some() {
+            return;
+        }
         if let Some((_, says, colour)) = instead {
             paint.words(line(230.0), Align::Left, style.colour(colour), says);
             return;

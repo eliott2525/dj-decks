@@ -1,6 +1,10 @@
 //! The robot: a test tells it what to do, one order a line, and it answers each with one line of JSON. It has no screen and
 //! no sound card. The orders are in `../../SPEC.md` and in `--help`.
 use crate::{
+    board::{
+        self, Link,
+        sim::{Move, Sim},
+    },
     clock::{self, MS, Nanos, SECOND},
     deck::{self, DeckHandle},
     drawing::{self, After, Order, Timer, Watch, obey},
@@ -11,6 +15,8 @@ use crate::{
     sound::{Pretend, RATE, Steps},
     told,
 };
+use board_tapes::Tape;
+use deck_board::Feel;
 use deck_catalogue::Key;
 use deck_controls::{Act, Button};
 use deck_core::Engine;
@@ -45,7 +51,8 @@ trait World {
     fn now(&self) -> Nanos;
     /// Gives an order to the show. It has no answer.
     fn order(&mut self, order: Order);
-    fn pass(&mut self, time: Nanos) -> Result<(), String>;
+    /// Lets time pass until this moment.
+    fn until(&mut self, end: Nanos) -> Result<(), String>;
     /// What is on the screen, and whether the drawing stands still now.
     fn tell(&mut self) -> (Map<String, Value>, bool);
     fn picture(&mut self, path: PathBuf) -> Result<(), String>;
@@ -55,6 +62,9 @@ pub struct Robot {
     world: Box<dyn World>,
     hands: Hands,
     deck: Arc<DeckHandle>,
+    /// A pretended button board, or a recording of one.
+    board: Option<Sim>,
+    feel: Feel,
     ended: bool,
 }
 
@@ -67,6 +77,7 @@ impl Robot {
             today: options.today.unwrap_or_else(clock::today),
             can_open: false,
         };
+        let feel = board::feel(options.feel.as_deref())?;
         let music = music::from(options, || None);
         let (remote, player) = deck::engine(RATE);
         let start = if options.real { clock::now() } else { START };
@@ -81,7 +92,8 @@ impl Robot {
         if options.fonts {
             world.order(Order::Fonts(fonts_of_the_computer()));
         }
-        Ok(Robot { world, hands: Hands::new(deck.clone(), options.body), deck, ended: false })
+        let hands = Hands::new(deck.clone(), options.body);
+        Ok(Robot { world, hands, deck, board: None, feel, ended: false })
     }
 
     /// Reads orders until there are no more.
@@ -114,10 +126,46 @@ impl Robot {
         Value::Object(told)
     }
 
+    /// Lets time pass. What the button board says meanwhile arrives at its own moments, as on a thread of its own.
+    fn pass(&mut self, time: Nanos) -> Result<(), String> {
+        let end = self.world.now() + time;
+        while let Some(board) = &mut self.board {
+            let next = board.next(end);
+            self.world.until(next)?;
+            board.hear(self.world.now(), next);
+            for order in board.link.orders() {
+                self.world.order(order);
+            }
+            if next >= end {
+                return Ok(());
+            }
+        }
+        self.world.until(end)
+    }
+
+    fn board(&mut self) -> &mut Sim {
+        let (deck, feel, now) = (&self.deck, self.feel, self.world.now());
+        self.board.get_or_insert_with(|| Sim::new(Link::new(deck.clone(), feel), now))
+    }
+
+    /// Hands on the pretended board.
+    fn moves(&mut self, what: Move) -> Result<(), String> {
+        let now = self.world.now();
+        self.board().does(what, now)?;
+        self.pass(Sim::lasts(what))
+    }
+
     fn give(&mut self, hands: Vec<Hand>, when: Nanos) {
         for hand in hands {
             self.world.order(Order::Hand(hand, when));
         }
+    }
+
+    fn told_board(&self) -> Value {
+        let Some(board) = &self.board else { return Value::Null };
+        let mut told = board.link.told();
+        told["shines"] = json!(board.shines());
+        told
     }
 
     fn button(&mut self, button: Button, down: bool) {
@@ -149,7 +197,7 @@ impl Robot {
                 let button = words.button()?;
                 words.end()?;
                 self.button(button, true);
-                self.world.pass(TAP)?;
+                self.pass(TAP)?;
                 self.button(button, false);
             }
             "turn" => {
@@ -163,7 +211,7 @@ impl Robot {
                     if step > 0
                         && let Some(rate) = rate
                     {
-                        self.world.pass((SECOND as f32 / rate) as Nanos)?;
+                        self.pass((SECOND as f32 / rate) as Nanos)?;
                     }
                     let turn = deck_face::Input::Turn { steps: steps.signum(), rate: rate.unwrap_or(0.0) };
                     self.give(vec![Hand::Turned(steps.signum()), Hand::Input(turn)], self.world.now());
@@ -185,7 +233,7 @@ impl Robot {
                 let (x, y) = (words.number("x")?, words.number("y")?);
                 words.end()?;
                 self.pointer(Finger::Down, x, y);
-                self.world.pass(TAP)?;
+                self.pass(TAP)?;
                 self.pointer(Finger::Up, x, y);
             }
             "scroll" => {
@@ -211,13 +259,32 @@ impl Robot {
                 if !(0.0..=36_000_000.0).contains(&ms) {
                     return Err("wait takes 0 to 36000000 milliseconds".into());
                 }
-                self.world.pass((ms * MS as f64) as Nanos)?;
+                self.pass((ms * MS as f64) as Nanos)?;
+            }
+            "board" => {
+                for what in on_board(&mut words)? {
+                    self.moves(what)?;
+                    if matches!(what, Move::Contact(_, true)) && rest.starts_with("tap") {
+                        self.pass(TAP)?;
+                    }
+                }
             }
             // A path can have spaces in it.
-            "stick" | "folder" | "picture" if rest.is_empty() => return Err(format!("write a path after {name}")),
+            "stick" | "folder" | "picture" | "tape" if rest.is_empty() => {
+                return Err(format!("write a path after {name}"));
+            }
             "stick" => self.world.order(Order::Open(Place::Stick(rest.into()))),
             "folder" => self.world.order(Order::Open(Place::Folder(rest.into()))),
             "picture" => self.world.picture(rest.into())?,
+            "tape" => {
+                let text = std::fs::read_to_string(rest).map_err(|err| format!("can't read {rest}: {err}"))?;
+                let tape = Tape::read(&text)?;
+                let now = self.world.now();
+                let long = self.board().tape(&tape, now)?;
+                told.insert("title".into(), json!(tape.title));
+                told.insert("simulated".into(), json!(tape.simulated));
+                self.pass(long)?;
+            }
             "pull" => {
                 words.end()?;
                 self.world.order(Order::Pull);
@@ -239,12 +306,14 @@ impl Robot {
                 told.extend(screen);
                 told.extend(told::deck(&deck, &report, self.deck.tempo()));
                 told.insert("frozen".into(), json!(frozen));
+                told.insert("board".into(), self.told_board());
             }
             // The drawing isn't asked, so the answer comes at once even when that stands still.
             "deck" => {
                 words.end()?;
                 let (deck, report) = self.deck.deck(self.world.now());
                 told.extend(told::deck(&deck, &report, self.deck.tempo()));
+                told.insert("board".into(), self.told_board());
             }
             "quit" => {
                 words.end()?;
@@ -254,6 +323,57 @@ impl Robot {
         }
         Ok(())
     }
+}
+
+/// What a hand does on the pretended button board, one after the other.
+fn on_board(words: &mut Words) -> Result<Vec<Move>, String> {
+    let what = words.next("what happens on the button board")?;
+    let moves = match what {
+        "plug" => vec![Move::Plug],
+        "unplug" => vec![Move::Unplug],
+        "hang" => vec![Move::Hang],
+        "start" => vec![Move::Start],
+        "down" | "up" | "tap" => {
+            let name = words.next("the name of a button, or hand")?;
+            let button = board_message::Button::ALL.into_iter().find(|button| button.name() == name);
+            let button = button.ok_or_else(|| format!("the button board has no '{name}'"))?;
+            match what {
+                "tap" => vec![Move::Contact(button, true), Move::Contact(button, false)],
+                _ => vec![Move::Contact(button, what == "down")],
+            }
+        }
+        "turn" => {
+            let clicks: i32 = words.number("how many clicks")?;
+            let rate = words.maybe::<f64>("clicks a second")?.unwrap_or(25.0);
+            if !(-10_000..=10_000).contains(&clicks) {
+                return Err("that is too many clicks".into());
+            }
+            // The contacts of a knob need some time to be seen.
+            vec![Move::Browse(clicks, if rate.is_finite() { rate.clamp(1.0, 100.0) } else { 25.0 })]
+        }
+        "tempo" => {
+            let to: f64 = words.number("a place from 0 to 100")?;
+            if !(0.0..=100.0).contains(&to) {
+                return Err("the slider goes from 0 to 100".into());
+            }
+            vec![Move::Slide(to)]
+        }
+        "wheel" => {
+            let to = words.next("turns a second, or off, or on")?;
+            match to {
+                "off" | "on" => vec![Move::Sensor(to == "on")],
+                _ => {
+                    let speed: Option<f64> = to.parse().ok().filter(|speed: &f64| (-20.0..=20.0).contains(speed));
+                    let speed = speed.ok_or("the wheel takes -20 to 20 turns a second")?;
+                    let ms: u64 = words.maybe("milliseconds")?.unwrap_or(0);
+                    vec![Move::Wheel(speed, ms.min(60_000))]
+                }
+            }
+        }
+        other => return Err(format!("the button board can't do '{other}'. 'deck-screen --help' lists it")),
+    };
+    words.end()?;
+    Ok(moves)
 }
 
 /// The words of one order.
@@ -365,8 +485,7 @@ impl World for Stepped {
         }
     }
 
-    fn pass(&mut self, time: Nanos) -> Result<(), String> {
-        let end = self.now + time;
+    fn until(&mut self, end: Nanos) -> Result<(), String> {
         while self.next <= end {
             self.now = self.next;
             self.next += PICTURE;
@@ -379,8 +498,8 @@ impl World for Stepped {
             self.settle()?;
             self.show.picture(self.now);
         }
-        self.now = end;
-        self.card.until(end);
+        self.now = end.max(self.now);
+        self.card.until(self.now);
         Ok(())
     }
 
@@ -435,8 +554,8 @@ impl World for Real {
         let _ = self.orders.send(order);
     }
 
-    fn pass(&mut self, time: Nanos) -> Result<(), String> {
-        clock::sleep_until(clock::now() + time);
+    fn until(&mut self, end: Nanos) -> Result<(), String> {
+        clock::sleep_until(end);
         Ok(())
     }
 

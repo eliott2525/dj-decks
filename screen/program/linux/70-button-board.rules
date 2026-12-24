@@ -1,0 +1,5 @@
+# Lets the player open the button board. Without it, only root may.
+# Put it in /etc/udev/rules.d/, then: sudo udevadm control --reload && sudo udevadm trigger -s hidraw
+# "input" is the group that may read the touch panel too. "uaccess" is for whoever sits in front of a desktop.
+# 1209:0001 is a number that anybody may use for tests at home. Another one goes here before a board leaves the house.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", GROUP="input", MODE="0660", TAG+="uaccess"

@@ -1,6 +1,7 @@
 //! The show: everything between the hands and one picture, without a window. It belongs to one thread, the one that draws.
 //! What it asks of the deck and of the shelf never waits, and neither of them waits for it.
 use crate::{
+    board::Said,
     clock::{Nanos, SECOND},
     deck::DeckHandle,
     music::Music,
@@ -15,8 +16,10 @@ use std::{
     sync::Arc,
 };
 
-/// How long the screen says that a file can't be played (D3).
+/// How long the screen says that a file can't be played (D3), or that something went wrong with the buttons (B11).
 const REFUSED: Nanos = 4 * SECOND;
+/// While the button board is gone.
+const NO_BUTTONS: &str = "The buttons don’t answer";
 /// A stick that gives nothing for this long hangs.
 const HANGS: Nanos = SECOND;
 /// A stick that was pulled out breaks a reading off, and its news comes within this time.
@@ -107,6 +110,10 @@ pub struct Show {
     chosen: Option<Chosen>,
     landed: Vec<Landed>,
     refused: Option<(Song, Nanos)>,
+    /// The button board was there, and is gone.
+    no_buttons: bool,
+    /// What went wrong with it, and until when that is on the screen.
+    fault: Option<(Arc<str>, Nanos)>,
     other: Option<Other>,
     asks_for_folder: bool,
     /// A part of the screen broke this many times. The music never notices.
@@ -129,6 +136,8 @@ impl Show {
             chosen: None,
             landed: Vec::new(),
             refused: None,
+            no_buttons: false,
+            fault: None,
             other: None,
             asks_for_folder: false,
             panics: 0,
@@ -175,6 +184,21 @@ impl Show {
     /// What the other player does. Until there is a cable, only a test says it.
     pub fn set_other(&mut self, other: Option<Other>) {
         self.other = other;
+    }
+
+    /// News of the button board.
+    pub fn board(&mut self, said: Said, now: Nanos) {
+        match said {
+            Said::Here => self.no_buttons = false,
+            Said::Gone => self.no_buttons = true,
+            Said::Fault(fault) => self.fault = Some((fault.to_string().replace('\'', "’").into(), now + REFUSED)),
+        }
+    }
+
+    /// The words about the button board that are on the screen.
+    pub fn fault(&self) -> Option<Arc<str>> {
+        let words = self.fault.as_ref().map(|(words, _)| words.clone());
+        words.or_else(|| self.no_buttons.then(|| NO_BUTTONS.into()))
     }
 
     /// Another source of music.
@@ -261,6 +285,7 @@ impl Show {
         if self.refused.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.refused = None;
         }
+        self.fault.take_if(|(_, until)| now >= *until);
         self.keep_up(now);
     }
 
@@ -378,6 +403,7 @@ impl Show {
             deck,
             other: self.other,
             can_open: self.setup.can_open,
+            fault: self.fault(),
         }
     }
 

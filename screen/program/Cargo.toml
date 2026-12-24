@@ -25,6 +25,10 @@ deck-catalogue.workspace = true
 deck-controls.workspace = true
 deck-face.workspace = true
 deck-shelf.workspace = true
+deck-board.workspace = true
+board-message.workspace = true
+# The robot plays the recordings of the button board, and pretends to be one.
+board-tapes.workspace = true
 deck-core.workspace = true
 deck-live.workspace = true
 decks-wave.workspace = true
