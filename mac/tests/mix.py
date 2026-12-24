@@ -60,12 +60,17 @@ class Session:
         self.page = await browser.new_page(viewport={'width': 1200, 'height': 740})
         self.page.set_default_timeout(10000)
         self.errors, self.states, self.waiting, self.most = [], 0, set(), 0
-        self.page.on('pageerror', lambda error: (self.errors.append(str(error)), print('Page error:', error)))
+        self.page.on('pageerror', self.wrong)
         await self.page.expose_function('postToLibrary', self.send)
         await self.page.add_init_script(TRANSPORT)
         self.receiver = asyncio.create_task(self.receive())
         await self.open()
         return self
+
+    def wrong(self, error):
+        # WebKit says this when the first rows appear while the list is measured. It measures again in the next frame.
+        if 'ResizeObserver loop' not in str(error):
+            self.errors.append(str(error))
 
     async def open(self):
         self.waiting.clear()
@@ -208,7 +213,7 @@ async def transition(s):
     await s.picture('both-playing')
 
     both = await s.heard()
-    assert both[0] > .45 and both[2] == 0, both
+    assert both[0] > room[0] + .02 and both[2] == 0, both
     low = named(page, 'Low, deck A')
     box = await low.bounding_box()
     await page.mouse.move(box['x'] + 20, box['y'] + 14)

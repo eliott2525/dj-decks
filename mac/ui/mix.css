@@ -77,7 +77,8 @@
 .keys > div { display: flex; align-items: center; gap: 6px }
 .keys > div > button { flex: 1; padding: 0 4px }
 #mix [data-key=lock][aria-pressed=true] { color: var(--blue); background: var(--active); border-color: transparent; box-shadow: none }
-.keys .group { flex: 1.6 }
+.keys > div:first-child .group { flex: 0 0 94px }
+.keys > div:first-child .group button { flex: 0 0 27px }
 .keys > div:last-child .group { flex: 1 }
 .keys > div:last-child .group:last-child { flex: 1.7 }
 .group > span { height: 100%; display: grid; place-items: center; background: var(--bar); color: var(--soft); flex: 1.4; font-size: 12px }
@@ -149,6 +150,8 @@
   .keys > div { gap: 8px }
   .wide { display: grid !important }
   .keys b.wide { display: block !important }
+  .keys > div:first-child .group { flex-basis: 116px }
+  .keys > div:first-child .group button { flex-basis: 34px }
   .channel { column-gap: 6px }
 }
 @media (max-width: 1080px) {
