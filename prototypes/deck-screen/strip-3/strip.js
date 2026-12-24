@@ -82,7 +82,7 @@ function mount(screen, { player }) {
 
   return {
     // For tests: what is on the screen now.
-    get seen() { return { ...s, zone: track.zone, now: track.now, width: tapeCanvas.width, seconds: track.seconds } },
+    get seen() { return { ...s, zone: track.zone, now: track.now, width: tapeCanvas.width, seconds: track.seconds, list: lists.seen } },
     input(e, v) {
       if (e.id in tabs) { if (e.kind === 'down') go(e.id === s.on ? 'wave' : e.id); return true }
       if (e.id === 'loopknob') return loopKnob(e, v)
@@ -117,7 +117,7 @@ function mount(screen, { player }) {
       put(title, v.track.full); put(artist, v.track.artist); put(key, Math.abs(v.bend) < .05 ? v.track.key : `${v.track.key} ${v.bend > 0 ? '+' : '−'}${Math.abs(v.bend).toFixed(1)}`)
       lit(slip, v.slip); lit(quantize, v.quantize); lit(lock, v.keyLock)
       const words = loop || (v.would ? beatsText(v.would.beats) || '…' : beatsText(player.loopSize))
-      put(size, words); size.dataset.long = String(words.length > 3)
+      put(size, words); size.dataset.long = String(words.length > 2)
       put(jumpWords, s.grid ? 'Red lines' : `Jump ${beatsText(beats(v))}`)
       put(time, clock(v.left)); time.classList.toggle('soon', v.playing && v.left < 30)
       put(tempo, percent(v.tempo)); put(bpm, v.bpm.toFixed(1))

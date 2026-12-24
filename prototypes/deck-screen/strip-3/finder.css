@@ -1,1 +1,106 @@
+/* Browse and Search, under the small waveform. Sizes are millimetres of the panel: calc(var(--mm) * n). Colours come from ../look.css. */
+.finder {
+  --heads: 10; --foot: 7; --key: 10.5; --digits: 5; --columns: minmax(0, 1.75fr) minmax(0, 1fr) calc(var(--mm) * 13) calc(var(--mm) * 14) calc(var(--mm) * 12);
+  grid-template-columns: calc(var(--mm) * var(--l)) minmax(0, 1fr); grid-template-rows: calc(var(--mm) * var(--heads)) minmax(0, 1fr) calc(var(--mm) * var(--foot));
+}
+.strip:not([data-on="wave"]) .finder { display: grid; }
+.finder > * { min-width: 0; min-height: 0; }
+
+/* The column on the left */
+.finder .side { grid-area: 1 / 1 / 3 / 2; display: flex; flex-direction: column; gap: calc(var(--mm) * 1.2); }
+.finder .entry { flex: 1; max-height: calc(var(--mm) * 16); display: flex; flex-direction: column; justify-content: center; align-items: center; gap: calc(var(--mm) * 1); font-size: calc(var(--mm) * 4.2); line-height: 1; box-shadow: inset calc(var(--mm) * .9) 0 0 var(--line); }
+.finder .entry.on { background: var(--raised-2); color: var(--ink); font-weight: 700; box-shadow: inset calc(var(--mm) * .9) 0 0 var(--ink); }
+.finder .entry:last-child { max-height: calc(var(--mm) * 22); }
+.finder .of { font-weight: 400; font-size: var(--t-least); line-height: 1.1; white-space: normal; padding-left: calc(var(--mm) * .9); }
+.finder .of:empty { display: none; }
+
+/* What sorts the list */
+.finder .heads { grid-area: 1 / 2; display: grid; grid-template-columns: var(--columns); gap: var(--gap); padding: 0 calc(var(--mm) * 3.4) 0 calc(var(--mm) * 2.4); }
+.finder .heads .key { background: none; text-align: left; font-size: var(--t-least); }
+.finder .heads .by-bpm { grid-column: 3 / 5; padding-left: calc(var(--mm) * 3.4); }
+.finder .heads .by-key { text-align: center; }
+.finder .heads .on { color: var(--ink); font-weight: 700; box-shadow: inset 0 calc(var(--mm) * -.9) 0 var(--ink); }
+.finder .heads .key:active { background: var(--raised-2); color: var(--ink); }
+
+/* The rows */
+.finder .tracks, .finder .names { grid-area: 2 / 2; position: relative; overflow: hidden; }
 .finder .list { height: 100%; overflow: hidden; }
+.finder .row { position: relative; display: grid; grid-template-columns: var(--columns); gap: var(--gap); align-items: center; padding: 0 calc(var(--mm) * 3.4) 0 calc(var(--mm) * 2.4); white-space: nowrap; box-shadow: inset 0 1px 0 var(--raised-2); }
+.finder .row[hidden] { display: none; }
+.finder .row.none { visibility: hidden; }
+.finder .row > span { overflow: hidden; text-overflow: ellipsis; }
+.finder .row .title { font-weight: 700; }
+.finder .row .mix { margin-left: calc(var(--mm) * 2); font-weight: 400; font-size: var(--t-least); color: var(--quiet); }
+.finder .row .artist { font-size: calc(var(--mm) * 4.4); color: var(--quiet); }
+.finder .row .mini { display: none; }
+/* The frame has a big BPM and a big tempo of its own: here they are small, and never cut. */
+.finder .list .row :is(.bpm, .tempo, .key) { overflow: visible; font-weight: 400; font-size: calc(var(--mm) * var(--digits)); line-height: 1.15; text-align: right; }
+.finder .list .row .tempo { font-size: var(--t-least); color: var(--quiet); }
+.finder .list .row.far .tempo { color: var(--faint); }
+.finder .list .row .key { background: none; color: var(--quiet); text-align: center; }
+.finder .list .row.fits .key { color: var(--go); font-weight: 700; }
+.finder .title[data-mark]:not([data-mark=""]) { color: var(--go); }
+.finder .title[data-mark]:not([data-mark=""])::before { content: attr(data-mark); margin-right: calc(var(--mm) * 1.6); }
+/* The chosen row. While the knob is held it fills up: green is go. */
+.finder .row.on { background: linear-gradient(90deg, var(--go) calc(100% * var(--held, 0)), var(--ink) 0); color: var(--ground); box-shadow: none; }
+.finder .row.on :is(.title, .mix, .artist, .tempo, .many) { color: var(--ground) !important; }
+.finder .list .row.on:not(.fits) .key { color: var(--ground); }
+.finder .list .row.on.fits .key { background: var(--go-ink); padding: calc(var(--mm) * .8) 0; }
+/* The place in the list */
+.finder .more::after { content: ""; position: absolute; right: 0; width: calc(var(--mm) * 1.2); top: calc(100% * var(--from, 0)); height: max(calc(100% * var(--seen, 1)), calc(var(--mm) * 3)); background: var(--faint); }
+/* The word Load stands on the artist, so that the title, the BPM and the key stay */
+.finder .load-box { position: absolute; left: 0; right: 0; display: none; grid-template-columns: var(--columns); gap: var(--gap); padding: 0 calc(var(--mm) * 3.4) 0 calc(var(--mm) * 2.4); pointer-events: none; }
+.finder .load-box.on { display: grid; }
+.finder .load { grid-column: 2; background: var(--go); color: var(--go-ink); font-weight: 700; pointer-events: auto; }
+.finder .letter { position: absolute; right: calc(var(--mm) * 5); bottom: calc(var(--mm) * 2); padding: calc(var(--mm) * 1) calc(var(--mm) * 5); font-weight: 700; font-size: calc(var(--mm) * 18); line-height: 1.1; background: var(--raised-2); opacity: 0; pointer-events: none; }
+.finder .letter.on { opacity: 1; }
+.finder .letter.high { bottom: auto; top: calc(var(--mm) * 2); }
+.finder .empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--quiet); pointer-events: none; }
+
+/* The names of the playlists */
+.finder .names { display: none; grid-row: 1 / 3; flex-direction: column; }
+.finder.naming .names { display: flex; }
+.finder.naming :is(.heads, .tracks) { display: none; }
+.finder .names .row { flex: 1; grid-template-columns: minmax(0, 1fr) auto; font-size: calc(var(--mm) * 6); }
+.finder .names .title { font-weight: 400; }
+.finder .names .on .title { font-weight: 700; }
+.finder .many { font-size: var(--t-least); color: var(--quiet); }
+
+/* The quiet line */
+.finder .foot { grid-area: 3 / 1 / 4 / 3; display: flex; align-items: center; gap: var(--gap-big); padding: 0 calc(var(--mm) * 3.4) 0 calc(var(--mm) * 2.4); font-size: var(--t-least); line-height: 1.2; color: var(--quiet); white-space: nowrap; box-shadow: inset 0 1px 0 var(--raised-2); }
+.finder .where { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.finder .foot.alarm { background: var(--ink); color: var(--ground); font-weight: 700; }
+.finder .foot.alarm :is(.where, .many) { display: none; }
+.finder .text { display: none; }
+
+/* Search: the results, what you typed, the keys */
+.finder .board { display: none; }
+.finder[data-on="search"] { --foot: 9; grid-template-rows: minmax(0, 1fr) calc(var(--mm) * var(--foot)) auto; }
+.finder[data-on="search"] :is(.side, .heads) { display: none; }
+.finder[data-on="search"] .tracks { grid-area: 1 / 1 / 2 / 3; }
+.finder[data-on="search"] .foot { grid-area: 2 / 1 / 3 / 3; }
+.finder[data-on="search"] .text { display: flex; align-items: center; gap: var(--gap-big); min-width: 0; }
+.finder[data-on="search"] .where { display: none; }
+.finder[data-on="search"] .help { margin-left: auto; }
+.finder .typed { font-weight: 700; font-size: calc(var(--mm) * 7); line-height: 1; color: var(--ink); white-space: pre; border-right: calc(var(--mm) * .7) solid var(--ink); padding-right: calc(var(--mm) * .8); min-height: 1em; }
+.finder .foot.alarm .typed { color: var(--ground); border-color: var(--ground); }
+.finder[data-on="search"] .board { grid-area: 3 / 1 / 4 / 3; display: grid; grid-auto-rows: calc(var(--mm) * var(--key)); }
+.finder .line { display: grid; grid-template-columns: repeat(13, 1fr); }
+.finder .line.last { grid-template-columns: repeat(10, 1fr) 2.6fr 2.4fr; }
+/* The place to touch goes on between the keys. Only the drawing has gaps. */
+.finder .board .key { display: grid; padding: calc(var(--mm) * .4); background: none; color: var(--ink); font-weight: 700; font-size: calc(var(--mm) * 5.6); }
+.finder .board .key span { display: grid; place-items: center; background: var(--raised-2); }
+.finder .board .key:active span { background: var(--ink); color: var(--ground); }
+.finder .board .word { font-size: calc(var(--mm) * 4.4); }
+.finder .board .key.dead { color: var(--line); font-weight: 400; }
+.finder .board .key.dead span { background: none; color: var(--line); }
+
+/* 7 inch */
+.screen[data-panel="7"] .finder { --foot: 6; --key: 9.5; --digits: 4.4; --columns: minmax(0, 1.6fr) minmax(0, 1fr) calc(var(--mm) * 12.6) calc(var(--mm) * 13) calc(var(--mm) * 9.6); --gap: calc(var(--mm) * 1.4); }
+.screen[data-panel="7"] .finder[data-on="search"] { --foot: 7.6; }
+.screen[data-panel="7"] .finder .entry { font-size: var(--t-least); }
+.screen[data-panel="7"] .finder .list .title { font-size: calc(var(--mm) * 4.6); }
+.screen[data-panel="7"] .finder .row .artist { font-size: var(--t-least); }
+.screen[data-panel="7"] .finder .heads .by-bpm { padding-left: calc(var(--mm) * 1.4); }
+.screen[data-panel="7"] .finder .typed { font-size: calc(var(--mm) * 6); }
+.screen[data-panel="7"] .finder .letter { font-size: calc(var(--mm) * 12); }
