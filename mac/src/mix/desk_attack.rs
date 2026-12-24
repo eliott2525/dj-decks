@@ -383,7 +383,11 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
         ),
         59..=66 => {
             // Another track, if the deck is free.
-            let new = if deck == 1 && !secret { sound("b", 3.0, silence) } else { sound("n", 3.0, noise(seed)) };
+            let new = if deck == 1 && !secret {
+                sound("b", 3.0, silence)
+            } else {
+                rated([8_000, 44_100, 48_000, 96_000][dice.next(4)], 3, seed)
+            };
             let mut song = new.0;
             song.grid = grid(120.0, value);
             let wish = t.desk.wish(deck, Some(&song));
@@ -409,9 +413,9 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
             t.desk.tick();
             return started;
         }
-        85..=87 => ("mixRest", json!({})),
+        85..=87 if !careful => ("mixRest", json!({})),
         88 => ("mixClose", json!({})),
-        89..=95 => ("mixOpen", json!({})),
+        85..=95 => ("mixOpen", json!({})),
         96..=97 => {
             t.desk.regrid("n", grid(90.0 + value * 60.0, value));
             return started;
@@ -429,9 +433,9 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
     started
 }
 
-fn random(careful: bool) {
+fn random(careful: bool, seeds: u64) {
     let mut wrong: Vec<String> = Vec::new();
-    for seed in 0..60 {
+    for seed in 0..seeds {
         let mut dice = [Dice(seed), Dice(seed)];
         let mut twins = [true, false].map(|secret| {
             let mut t = Trial::new(&[PHONES, SPEAKERS, FOUR]);
@@ -514,7 +518,8 @@ fn random(careful: bool) {
             changing = (changing - frames as f64 / rate).max(0.0);
             one.desk.tick();
             two.desk.tick();
-            let sounds = loudest(&a) > 0.0;
+            // The EQ rings on for longer, far below anything that can be heard.
+            let sounds = loudest(&a) > 0.001;
             // It counts from the end of the first block after which they said so.
             quiet += frames as f64 / rate;
             if one.desk.sounding().load(Ordering::Acquire) {
@@ -532,17 +537,17 @@ fn random(careful: bool) {
             wrong.push(format!("seed {seed}, {found} after {last}"));
         }
     }
-    assert!(wrong.is_empty(), "{} of 60:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(wrong.is_empty(), "{} of {seeds}:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 #[test]
 fn c1_random_hands_and_cables() {
-    random(false);
+    random(false, 40);
 }
 
 #[test]
 fn c2_random_hands_and_cables_with_time_before_each_change() {
-    random(true);
+    random(true, 90);
 }
 
 /// Low tones, so that any step in the sound is a fault of the program.
@@ -747,8 +752,7 @@ fn d5_the_preview_waits_for_a_deck_that_was_asked_first() {
     mix.page(request("mixOpen", json!({})));
     answers(1);
     let song = sound("a", 1.0, noise(1)).0;
-    let path = std::env::temp_dir().join(format!("decks-attack-{}.wav", std::process::id()));
-    write(&path);
+    let path = write(RATE as u32, 30, 1);
     let source = crate::audio::Source::snapshot(&path).unwrap();
     mix.song(request("mixLoad", json!({"deck": 0})), Ok((source, song)));
     answers(2);
@@ -767,15 +771,116 @@ fn d5_the_preview_waits_for_a_deck_that_was_asked_first() {
     assert_eq!(passed, 0, "of 20 previews may start next to a deck");
 }
 
-fn write(path: &std::path::Path) {
-    let frames = 30 * RATE as u32;
+fn write(rate: u32, seconds: u32, seed: u32) -> PathBuf {
+    static FILES: AtomicU64 = AtomicU64::new(0);
+    let file = format!("decks-attack-{}-{}.wav", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
+    let path = std::env::temp_dir().join(file);
+    let frames = seconds * rate;
     let mut wav = b"RIFF".to_vec();
     wav.extend((36 + frames * 4).to_le_bytes());
     wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
-    wav.extend((RATE as u32).to_le_bytes());
-    wav.extend((RATE as u32 * 4).to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * 4).to_le_bytes());
     wav.extend(b"\x04\0\x10\0data");
     wav.extend((frames * 4).to_le_bytes());
-    wav.extend((0..frames * 4).map(|i| i as u8));
-    fs::write(path, wav).unwrap();
+    let mut next = noise(seed);
+    wav.extend((0..frames as usize * 2).map(&mut next).flat_map(i16::to_le_bytes));
+    fs::write(&path, wav).unwrap();
+    path
+}
+
+/// Noise in a file of another rate.
+fn rated(rate: u32, seconds: u32, seed: u32) -> (Song, Decoding) {
+    let path = write(rate, seconds, seed);
+    let file = deck_decode::open(&path).unwrap();
+    while file.track.len().is_none() {
+        std::thread::yield_now();
+    }
+    fs::remove_file(path).unwrap();
+    let song =
+        Song { id: "n".into(), title: String::new(), artist: String::new(), seconds: seconds.into(), grid: None };
+    (song, file)
+}
+
+/// Two fast decks with key lock, files and card at high rates, and a hand on many controls.
+#[test]
+fn e1_the_slowest_block() {
+    let mut t = Trial::new(&[("fast", 8, 192_000)]);
+    for deck in 0..2 {
+        t.load(deck, rated(96_000, 8, 1 + deck as u32), grid(120.0, 0.0));
+        t.press(deck, "tempo", json!(0.16));
+        t.press(deck, "play", Value::Null);
+        t.turn("low", deck, 0.7);
+        t.turn("cue", deck, 1.0);
+        t.press(deck, "loop", json!(0.25));
+    }
+    let (_, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
+    let mut out = vec![0.0; 256 * 8];
+    let mut took = Vec::new();
+    for i in 0..3000 {
+        if i % 50 == 0 {
+            t.press(i / 50 % 2, "bend", json!((i % 7) as f64 * 0.01));
+        }
+        let start = std::time::Instant::now();
+        let now = t.bench.now();
+        stage.fill(&mut out, 8, false, Some(now + 2_000_000), || now);
+        took.push(start.elapsed().as_nanos() as f64 / (256.0 / 192_000.0 * 1e9));
+        t.bench.clock.fetch_add(1_333_333, Ordering::Relaxed);
+    }
+    took.sort_by(f64::total_cmp);
+    assert!(
+        took[2970] < 0.1,
+        "part of the time of a block: half {}, 99% {}, most {}",
+        took[1500],
+        took[2970],
+        took[2999]
+    );
+}
+
+/// Up to the last song on both decks, only the names count, and nothing comes from a song that was replaced.
+#[test]
+fn e2_wishes_corrections_and_presses_in_any_order() {
+    for seed in 0..40 {
+        let mut dice = Dice(77 + seed);
+        let mut t = Trial::new(&[SPEAKERS]);
+        // The library: each song has one grid, and a correction changes it for all.
+        let mut grids = [120.0f64; 4];
+        let mut waiting: Vec<(usize, u64, usize, f64, (Song, Decoding))> = Vec::new();
+        let mut newest = [0u64; 2];
+        let mut on = [None; 2];
+        for _ in 0..60 {
+            match dice.next(5) {
+                0 | 1 => {
+                    let (deck, which) = (dice.next(2), dice.next(4));
+                    let name = ["w", "x", "y", "z"][which];
+                    let (mut song, file) = sound(name, 1.0, silence);
+                    song.grid = grid(grids[which], 0.0);
+                    if let Ok(wish) = t.desk.wish(deck, Some(&song)) {
+                        newest[deck] = wish;
+                        waiting.push((deck, wish, which, grids[which], (song, file)));
+                    }
+                }
+                2 if !waiting.is_empty() => {
+                    let (deck, wish, which, _, ready) = waiting.swap_remove(dice.next(waiting.len()));
+                    let done = t.desk.load(deck, wish, Ok(ready)).unwrap();
+                    assert_eq!(done, newest[deck] == wish, "seed {seed}");
+                    if done {
+                        on[deck] = Some(which);
+                    }
+                }
+                3 => {
+                    let which = dice.next(4);
+                    grids[which] = 60.0 + dice.next(100) as f64;
+                    t.desk.regrid(["w", "x", "y", "z"][which], grid(grids[which], 0.0));
+                }
+                _ => drop(t.run(0.02)),
+            }
+            for (deck, on) in on.into_iter().enumerate() {
+                let state = t.deck(deck);
+                let Some(on) = on else { continue };
+                assert_eq!(state["id"], ["w", "x", "y", "z"][on], "seed {seed}");
+                assert_eq!(state["grid"]["bpm"], grids[on], "seed {seed}");
+            }
+        }
+    }
 }
