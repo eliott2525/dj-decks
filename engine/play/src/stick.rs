@@ -22,6 +22,10 @@ const DECODER: u32 = 1;
 const MOST_LISTED: usize = 100;
 const MOST_ASKED: usize = 10;
 
+/// For beats from anywhere.
+pub const UNUSABLE: &str =
+    "The beats are known, but the deck can't use them: none is inside the track, or they are too close to each other";
+
 /// Why the deck gets no beats from the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Without {
@@ -30,6 +34,8 @@ enum Without {
     OwnerSaysNone,
     FileChanged,
     FileUnreadable,
+    /// The library has beats, and the deck can't use them in this track.
+    Unusable,
 }
 
 impl Without {
@@ -40,9 +46,11 @@ impl Without {
             Without::OwnerSaysNone => "owner_says_none",
             Without::FileChanged => "file_changed",
             Without::FileUnreadable => "file_unreadable",
+            Without::Unusable => "unusable",
         }
     }
 
+    /// One or two sentences, without the last full stop.
     fn text(self) -> &'static str {
         match self {
             Without::NotPrepared => "The Mac hasn't looked for the beats of this song yet",
@@ -55,20 +63,29 @@ impl Without {
             Without::FileUnreadable => {
                 "The music on the stick can't be read to its end, so nobody knows whether the beats belong to it"
             }
+            Without::Unusable => UNUSABLE,
         }
     }
 }
 
-/// One song of a stick.
-#[derive(Debug)]
-pub struct Chosen {
+/// Where a song of a stick is.
+#[derive(Debug, Clone)]
+pub struct Place {
     pub file: PathBuf,
     /// Our folder on the stick. Nothing may be written there.
     pub folder: PathBuf,
     /// For the screen, and never for the JSON.
     pub title: String,
+}
+
+/// One song of a stick.
+#[derive(Debug)]
+pub struct Chosen {
+    pub place: Place,
     /// What the library says. It only counts when the file is what the Mac wrote.
     grid: Result<Grid, Without>,
+    /// Two devices said different things about the beats.
+    disagreement: bool,
     /// Reads the whole file, while the decoder does the same.
     checking: JoinHandle<std::io::Result<Content>>,
     size: u64,
@@ -92,14 +109,48 @@ struct Content {
 #[derive(Debug)]
 pub struct Checked {
     pub grid: Option<Grid>,
-    /// What the owner should know about the stick.
-    pub notes: Vec<String>,
     /// Why there are no beats from the library.
-    pub why_no_grid: Option<&'static str>,
+    without: Option<Without>,
+    /// What the owner should know before the song plays, whoever says where the beats are.
+    notes: Vec<String>,
     /// Four letters for the content of the file, like those of [`crate::music::Music::mark`].
     pub mark: String,
+    json: Value,
+}
+
+impl Checked {
+    /// The library has beats, but the deck can't use them.
+    pub fn unusable(&mut self) {
+        self.grid = None;
+        self.without = Some(Without::Unusable);
+    }
+
+    pub fn why_no_grid(&self) -> Option<&'static str> {
+        self.without.map(Without::text)
+    }
+
+    /// The lines before the song plays. `grid` is what the deck got.
+    pub fn text(&self, title: &str, grid: Option<&Grid>) -> String {
+        let beats = match (grid, self.why_no_grid()) {
+            (Some(grid), _) => grid.text(),
+            (None, why) => format!("none. {}", why.unwrap_or(UNUSABLE)),
+        };
+        let mut notes = self.notes.clone();
+        let file = matches!(self.without, Some(Without::FileChanged | Without::FileUnreadable));
+        // Beats from the options play with any file, and then nothing else says that it is a wrong one.
+        if let (true, Some(_), Some(why)) = (file, grid, self.why_no_grid()) {
+            notes.push(why.into());
+        }
+        let notes: String = notes.iter().map(|note| format!("Note:  {note}.\n")).collect();
+        format!("Song:  {title}\nBeats: {beats}.\n{notes}")
+    }
+
     /// For the report. Nothing in it says which song it is.
-    pub json: Value,
+    pub fn json(&self) -> Value {
+        let mut json = self.json.clone();
+        json["why_no_grid"] = json!(self.without.map(Without::name));
+        json
+    }
 }
 
 /// What a stick says about all of its songs.
@@ -202,6 +253,7 @@ impl Shelf {
                 };
                 format!("{:.2}{mark}", grid.bpm)
             }
+            Err(_) if self.shown[at].grid_disagrees => "-?".into(),
             Err(_) => "- ".into(),
         };
         let seconds = song.seconds.max(0.0) as u64;
@@ -209,10 +261,15 @@ impl Shelf {
     }
 }
 
-/// The artist and the title, or what there is of them. Without anything that a terminal would obey.
+/// The artist and the title, or what there is of them. Without anything that a terminal would obey, and without signs that
+/// nobody sees or that turn the direction of the text around.
 fn name(song: &Song) -> String {
     let parts = [&song.artist, &song.title].map(|text| {
-        let plain: String = text.chars().map(|sign| if sign.is_control() { ' ' } else { sign }).collect();
+        let hidden = |sign: &char| {
+            matches!(*sign, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        };
+        let seen = text.chars().filter(|sign| !hidden(sign));
+        let plain: String = seen.map(|sign| if sign.is_control() { ' ' } else { sign }).collect();
         plain.trim().to_string()
     });
     let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
@@ -223,7 +280,7 @@ fn name(song: &Song) -> String {
 pub fn find(top: &Path, words: &str) -> Result<String, String> {
     let shelf = Shelf::open(top)?;
     let songs = shelf.with_words(words)?;
-    let mut text: String = warnings(shelf.older, shelf.lost).iter().map(|note| format!("Note: {note}\n")).collect();
+    let mut text: String = warnings(shelf.older, shelf.lost).iter().map(|note| format!("Note: {note}.\n")).collect();
     text.extend(songs.iter().take(MOST_LISTED).map(|&at| format!("{}\n", shelf.line(at, false))));
     let count = if songs.len() == 1 { "1 song".into() } else { format!("{} songs", songs.len()) };
     let more =
@@ -231,14 +288,15 @@ pub fn find(top: &Path, words: &str) -> Result<String, String> {
     Ok(format!("{text}{count}{more}. ? is a doubt of the Mac, and * is your own word.\n"))
 }
 
-/// What is wrong with the whole stick. The owner must hear it.
+/// What is wrong with the whole stick. The owner must hear it. Without the last full stop.
 fn warnings(older: bool, lost: usize) -> Vec<String> {
     let mut notes = Vec::new();
     if older {
-        notes.push("The newest library on the stick is damaged. This is the one before it.".into());
+        notes.push("The newest library on the stick is damaged. This is the one before it".into());
     }
     if lost > 0 {
-        notes.push(format!("{lost} corrections of a player on this stick can't be read any more."));
+        let corrections = if lost == 1 { "correction" } else { "corrections" };
+        notes.push(format!("{lost} {corrections} of a player on this stick can't be read any more"));
     }
     notes
 }
@@ -272,17 +330,26 @@ impl Chosen {
             .spawn(move || content(&reading))
             .map_err(|err| format!("can't start a thread to check the music: {err}"))?;
         Ok(Chosen {
-            folder: shelf.top.join(decks_stick::FOLDER),
-            title: name(song),
+            place: Place { file, folder: shelf.top.join(decks_stick::FOLDER), title: name(song) },
             grid: shelf.grid(at),
+            disagreement: shelf.shown[at].grid_disagrees,
             checking,
             size: song.size,
             sum: song.sum,
             older: shelf.older,
             lost: shelf.lost,
             library_ms: begun.elapsed().as_secs_f64() * 1000.0,
-            file,
         })
+    }
+
+    /// Why the music can't be played, with what helps against it.
+    pub fn cant_play(self, err: &str) -> String {
+        let title = self.place.title.clone();
+        let help = match self.check().without {
+            Some(why @ Without::FileChanged) => format!(". {}", why.text()),
+            _ => String::new(),
+        };
+        format!("'{title}' on the stick: {err}{help}")
     }
 
     /// Waits until the whole file was read and compared. Beats that belong to another sound are worse than none, and two
@@ -295,20 +362,21 @@ impl Chosen {
             Ok(_) => ("whole", self.grid),
         };
         let without = grid.as_ref().err().copied();
+        let mut notes = warnings(self.older, self.lost);
+        // With beats, it is one of their doubts.
+        if self.disagreement && grid.is_err() {
+            notes.push(
+                "About the beats of this song, two devices said different things, and you haven't chosen yet".into(),
+            );
+        }
         let json = json!({
             "older": self.older,
             "lost_corrections": self.lost,
             "file": state,
-            "why_no_grid": without.map(Without::name),
+            "disagreement": self.disagreement,
             "library_ms": rounded(self.library_ms),
             "check_ms": content.as_ref().ok().map(|now| rounded(now.took_ms)),
         });
-        Checked {
-            grid: grid.ok(),
-            notes: warnings(self.older, self.lost),
-            why_no_grid: without.map(Without::text),
-            mark: content.map(|now| now.mark).unwrap_or_default(),
-            json,
-        }
+        Checked { grid: grid.ok(), without, notes, mark: content.map(|now| now.mark).unwrap_or_default(), json }
     }
 }

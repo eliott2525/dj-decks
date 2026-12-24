@@ -65,9 +65,10 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 
 - **It looks for no beats itself.** The tempo, the first beat and the bar come from the library, exactly as they stand there. Your correction counts before what the Mac found, also one that a player wrote on the stick later. `--bpm` and `--first` count before both.
 - **It says which beats it took:** on the screen before it plays, and in the report as `grid`. While you play with the keyboard, the line on the screen counts bars and beats: `bar 12.3` is the third beat of bar 12. When nobody knows where the bars begin, it counts beats.
-- **Beats only go with their own music.** While the file is unpacked, all of it is compared with the checksum in the library. When it is damaged, or another track lies there under its name, it plays without beats, and a note says so. Two WAV files of the same duration have the same length, so the length alone proves nothing.
-- **A song that wasn't prepared plays too.** Loops of beats and beat jumps then do nothing. A note says whether the Mac hasn't looked yet, found no steady beat, or heard from you that there is none.
-- **It only reads the stick.** `--save` and `--json` can't write into `DECKS`.
+- **Beats only go with their own music.** While the file is unpacked, all of it is compared with the checksum in the library. When it is damaged, or another track lies there under its name, it plays without beats, and a note says so. The note also comes when `--bpm` and `--first` say where the beats are. Two WAV files of the same duration have the same length, so the length alone proves nothing.
+- **A song that wasn't prepared plays too.** Loops of beats and beat jumps then do nothing. Before it plays, it says whether the Mac hasn't looked yet, found no steady beat, or heard from you that there is none.
+- **Doubts stay visible.** It says so when two devices disagree about the beats, also when the answer that counts first is that there are none. `--bpm` alone keeps the first beat of the library, and with it the warnings about that beat.
+- **It only reads the stick.** `--save` and `--json` can't write into `DECKS`, also not through a link.
 - Without a library, or when all three copies of it are damaged, it ends with 2. You can still play the file itself, with its path as `TRACK`.
 
 The beats wait until the whole file was read, which takes as long as the stick needs for it. The sound doesn't have to wait for that in the finished player: the engine takes new beats while it plays. This tool waits, so that each run is the same.
@@ -131,8 +132,9 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
       "stick": {"older": false,            // the newest library was damaged, so this is the one before. null without --stick
                 "lost_corrections": 0,     // of a player, and damaged
                 "file": "whole",           // or "changed" or "unreadable"
-                "why_no_grid": null,       // or "not_prepared", "none_found", "owner_says_none", "file_changed" or
-                                           // "file_unreadable"
+                "disagreement": false,     // two devices said different things about the beats
+                "why_no_grid": null,       // or "not_prepared", "none_found", "owner_says_none", "file_changed",
+                                           // "file_unreadable" or "unusable" (no beat of it is in the track)
                 "library_ms": 0, "check_ms": 0},   // to find the song, and to read the whole file
       "priority": {"asked": 0, "got": 0, "memory_locked": false},
       "late": {"blocks": 0, "took_too_long": 0, "ready_too_late": 0, "left_out": 0, "once": 0,

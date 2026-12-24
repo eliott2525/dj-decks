@@ -1,14 +1,14 @@
 //! One run from start to end: gets everything ready, plays, and puts together what was measured.
 
 use crate::feeder::Feeder;
-use crate::grid::Grid;
+use crate::grid::{Grid, Source};
 use crate::keys::Keyboard;
 use crate::machine::{self, Busy, Cpu, Watch, percent_of_core};
-use crate::music::Music;
+use crate::music::{Music, Ready};
 use crate::options::{Options, To};
 use crate::script::{BUILT_IN, Script};
 use crate::sound::{Live, Signs, deck, frames_to_nanos};
-use crate::stick::Chosen;
+use crate::stick::{Checked, Chosen, Place, UNUSABLE};
 use crate::times::{Times, micros, rounded};
 use crate::wav::{MOST_FRAMES, Tape, Writer};
 use crate::{beats_file, clock, nowhere, os, report};
@@ -103,25 +103,36 @@ fn read_script(name: &OsStr) -> Result<Named, String> {
 /// Whether this file is in this folder or below it, or would be. Asks for the numbers of the folders, because one folder
 /// can have several names, and FAT32 doesn't care about large and small letters.
 fn is_inside(file: &Path, folder: &Path) -> bool {
-    // A new file has no full path yet, but its folder has.
-    let real = file.canonicalize().or_else(|_| {
-        let file = std::path::absolute(file)?;
-        file.parent().unwrap_or(&file).canonicalize().map(|above| above.join("new"))
-    });
     let wanted = os::folder_id(folder);
-    wanted.is_some() && real.is_ok_and(|real| real.ancestors().skip(1).any(|above| os::folder_id(above) == wanted))
+    let is_it = |above: &Path| os::folder_id(above) == wanted;
+    wanted.is_some() && real_folder(file).is_some_and(|real| real.ancestors().any(is_it))
+}
+
+/// The folder in which a file is, or in which opening it to write would make it. A link can lead to a file that isn't
+/// there yet, so this follows links one by one. `None` when nothing can be written there.
+fn real_folder(file: &Path) -> Option<PathBuf> {
+    let mut file = std::path::absolute(file).ok()?;
+    // Linux follows at most 40, and macOS 32.
+    for _ in 0..=40 {
+        let folder = file.parent()?.canonicalize().ok()?;
+        match file.read_link() {
+            Ok(to) => file = folder.join(to),
+            Err(_) => return Some(folder),
+        }
+    }
+    None
 }
 
 /// Checks that what we write doesn't replace what we read, and that it can be written, before anybody waits for a run.
 /// Returns the file for the JSON. It stays open, because who reads a pipe stops when it closes.
-fn check_outputs(options: &Options, chosen: Option<&Chosen>) -> Result<Option<File>, String> {
+fn check_outputs(options: &Options, place: Option<&Place>) -> Result<Option<File>, String> {
     let full = |path: &Path| path.canonicalize().or_else(|_| std::path::absolute(path)).ok();
     // One file can have two names.
     let same = |a: &Path, b: &Path| full(a) == full(b) || os::file_id(a).is_some_and(|id| os::file_id(b) == Some(id));
     let json = options.json.as_deref().filter(|_| !options.json_to_output());
     let mut file = None;
-    let mut taken = match chosen {
-        Some(chosen) => vec![chosen.file.clone()],
+    let mut taken = match place {
+        Some(place) => vec![place.file.clone()],
         None => vec![Path::new(&options.track).to_path_buf(), beats_file::path_for(Path::new(&options.track))],
     };
     // The text can go to a file too.
@@ -132,7 +143,7 @@ fn check_outputs(options: &Options, chosen: Option<&Chosen>) -> Result<Option<Fi
         if taken.iter().any(|other| same(other, path)) {
             return Err(format!("'{name}' would write over '{}', which this run also uses", path.display()));
         }
-        if chosen.is_some_and(|chosen| is_inside(path, &chosen.folder)) {
+        if place.is_some_and(|place| is_inside(path, &place.folder)) {
             return Err(format!("'{name}' would write into the folder DECKS of the stick, which belongs to the Mac"));
         }
         let pipe = os::is_pipe(path);
@@ -184,20 +195,25 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         Some(top) => Some(Chosen::find(top, &options.track.to_string_lossy())?),
         None => None,
     };
-    let mut json_file = check_outputs(options, chosen.as_ref())?;
-    let file = chosen.as_ref().map_or(options.track.as_os_str(), |chosen| chosen.file.as_os_str());
-    let mut music = Music::open(file, options.to == To::Nowhere).map_err(|err| match &chosen {
-        Some(chosen) => format!("'{}' on the stick: {err}", chosen.title),
-        None => err,
-    })?;
-    // Only on the screen: a report never says which song it was.
-    let title = chosen.as_ref().map(|chosen| chosen.title.clone());
+    let place = chosen.as_ref().map(|chosen| chosen.place.clone());
+    let file = place.as_ref().map_or(options.track.as_os_str(), |place| place.file.as_os_str());
+    let mut music = match Music::open(file, options.to == To::Nowhere) {
+        Ok(music) => music,
+        Err(err) => return Err(if let Some(chosen) = chosen { chosen.cant_play(&err) } else { err }),
+    };
     // The beats wait until we know that the file is the one that they belong to.
-    let checked = chosen.map(Chosen::check);
-    let (loaded, grid, beats) = music.with_beats(options, checked.as_ref())?;
-    if let Some(title) = title {
-        let beats = grid.as_ref().map_or("none".into(), Grid::text);
-        report::say(options.json_to_output(), &format!("Song:  {title}\nBeats: {beats}\n"));
+    let mut checked = chosen.map(Chosen::check);
+    let Ready { loaded, grid, unusable, mark: beats } = music.with_beats(options, checked.as_ref())?;
+    let of_library = |grid: &Grid| matches!(grid.from, Source::Owner | Source::Program);
+    if unusable.as_ref().is_some_and(of_library)
+        && let Some(checked) = &mut checked
+    {
+        checked.unusable();
+    }
+    let mut json_file = check_outputs(options, place.as_ref())?;
+    if let (Some(place), Some(checked)) = (&place, &checked) {
+        // Only on the screen: a report never says which song it was.
+        report::say(options.json_to_output(), &checked.text(&place.title, grid.as_ref()));
     }
     let mut keyboard = if keys { Some(Keyboard::open(options, grid.clone())?) } else { None };
     let writer = options.save.as_deref().map(|path| Writer::create(path, options.rate)).transpose()?;
@@ -235,12 +251,16 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         json!({"first_sound_ms": rounded(first), "whole_ms": whole.map(|(millis, _)| rounded(millis))})
     });
     if grid.is_none() {
-        let why = checked.as_ref().and_then(|checked| checked.why_no_grid).unwrap_or("This track has no known beats");
+        let why = match (&checked, &unusable) {
+            // The reason was told before the song played.
+            (Some(_), _) => "The deck had no beats",
+            (None, Some(_)) => UNUSABLE,
+            (None, None) => "This track has no known beats",
+        };
         facts
             .notes
             .push(format!("{why}. So loops of beats and beat jumps did nothing. Give --bpm and --first to have them."));
     }
-    facts.notes.extend(checked.iter().flat_map(|checked| checked.notes.clone()));
 
     let memory = json!({
         "track_mb": rounded(music.track.decoded() as f64 * 8.0 / 1e6),
@@ -300,7 +320,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
             "beats": beats,
             "grid": grid.as_ref().map(Grid::json),
         },
-        "stick": checked.as_ref().map(|checked| &checked.json),
+        "stick": checked.as_ref().map(Checked::json),
         "priority": {"asked": options.priority, "got": facts.priority_got, "memory_locked": facts.memory_locked},
         "late": facts.late,
         "missing_frames": facts.missing,

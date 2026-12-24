@@ -62,7 +62,7 @@ impl Options {
         let mut args = args.into_iter();
         let (mut to, mut runs, mut priority) = (None, None, None);
         let mut tracks: Vec<OsString> = Vec::new();
-        let mut only_tracks = false;
+        let (mut only_tracks, mut dash) = (false, false);
         let mut o = Options {
             to: To::Nowhere,
             card: None,
@@ -88,7 +88,9 @@ impl Options {
                 only_tracks = true;
                 continue;
             }
-            if only_tracks || !text.starts_with('-') {
+            // 'Artist - Title' of a song on a stick.
+            dash |= !only_tracks && text == "-";
+            if only_tracks || text == "-" || !text.starts_with('-') {
                 tracks.push(arg);
                 continue;
             }
@@ -138,6 +140,9 @@ impl Options {
                 "a block of {} at {} Hz lasts longer than a quarter of a second. Use a smaller '--block'",
                 o.block, o.rate
             ));
+        }
+        if dash && o.stick.is_none() {
+            return Err("there is no option '-'".into());
         }
         o.track = match (&o.stick, &tracks[..]) {
             (None, []) => return Err("it needs a track: a music file, or 'made-up'".into()),
@@ -237,6 +242,7 @@ mod tests {
     fn a_song_on_a_stick_can_have_several_words() {
         let o = read(false, "night --stick /media/deck --rate 44100 drive").unwrap();
         assert_eq!((o.stick, o.track.to_str()), (Some("/media/deck".into()), Some("night drive")));
+        assert_eq!(read(false, "--stick /media/deck artist - title").unwrap().track, "artist - title");
         assert_eq!(read(false, "made-up").unwrap().stick, None);
     }
 
@@ -247,6 +253,8 @@ mod tests {
             "a b",
             "--loud made-up",
             "-x made-up",
+            "-",
+            "made-up -",
             "made-up --rate",
             "made-up --block --rate 48000",
             "made-up --rate 7999",
