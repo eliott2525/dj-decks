@@ -67,13 +67,12 @@ impl Report {
         self.counts.get(what).copied().unwrap_or(0)
     }
 
-    /// The memory in one quarter of the night, from 0 to 3: half of the time it was less, and half of the time more. The
-    /// most in a quarter says little, because one long song on the deck takes 40 MB.
+    /// The least memory in one quarter of the night, from 0 to 3. One long song on the deck takes 40 MB, and the system
+    /// takes back what is free when it likes, so all other values go up and down. What is never given back is in each of
+    /// them, also in the least one.
     fn memory(&self, quarter: usize) -> Option<f64> {
         let part = self.memory.len() / 4;
-        let mut all: Vec<f64> = self.memory.iter().skip(quarter * part).take(part).copied().collect();
-        all.sort_by(f64::total_cmp);
-        all.get(part / 2).copied()
+        self.memory.iter().skip(quarter * part).take(part).copied().reduce(f64::min)
     }
 }
 
@@ -91,7 +90,7 @@ impl fmt::Display for Report {
         let memory: Vec<_> = (0..4).filter_map(|quarter| self.memory(quarter)).map(|mb| format!("{mb:.0}")).collect();
         writeln!(
             f,
-            "  the usual memory in each quarter: {} MB, most of it for the songs of this test",
+            "  the least memory in each quarter: {} MB, most of it for the songs of this test",
             memory.join(", ")
         )
     }

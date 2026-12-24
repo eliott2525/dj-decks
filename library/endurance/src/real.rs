@@ -2,25 +2,27 @@
 //! the other one reads the stick, opens good and bad files, and pulls the stick out.
 //!
 //! Here the sound can't be compared with a twin, because two threads never meet at the same frame twice. So the hands only
-//! do what never makes a deck silent, and each silence is a hole.
+//! do what never makes a deck silent, and each silence is a hole. The MP3s have short silences of their own, so for them it
+//! has to be longer than those.
 
 use crate::deck::{SECOND, engine};
 use crate::dice::Dice;
 use crate::hurt;
 use crate::look;
+use crate::songs::frames;
 use crate::world::{Folder, Mac, Reader, Stick, correct};
-use deck_core::{Beats, Loaded, Press, SILENCE};
+use deck_core::{Beats, Loaded, Press, SILENCE, Track};
 use deck_live::Nanos;
 use decks_store::{Notebook, Ready};
 use decks_types::Grid;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 256;
-/// Silence for longer than this is a hole.
+/// Silence for longer than this is a hole, in a song that has no silence of its own.
 const HOLE: u64 = RATE as u64 / 50;
 /// The sound may never be this late, in milliseconds. A real card has room for a few milliseconds only, but this machine
 /// is shared, and sometimes stands still by itself. So this finds a deck that waits for something, and no late block.
@@ -43,6 +45,8 @@ pub struct Report {
     pub latest_ms: f64,
     pub missing: u64,
     pub holes: u64,
+    /// In which songs they were.
+    pub silent: Vec<String>,
     /// Until a song could be played, and until it was in memory, in milliseconds: the longest of all.
     pub first_ms: f64,
     pub whole_ms: f64,
@@ -57,6 +61,7 @@ impl fmt::Display for Report {
         writeln!(f, "  {:.1} minutes of sound in {:.1} real minutes", self.sound / 60.0, self.seconds / 60.0)?;
         self.counts.iter().try_for_each(|(what, count)| writeln!(f, "  {count:6} {what}"))?;
         writeln!(f, "  {} holes, {} frames that weren't decoded in time", self.holes, self.missing)?;
+        self.silent.iter().try_for_each(|song| writeln!(f, "         {song}"))?;
         writeln!(f, "  {} late blocks, and the slowest took {:.2} of its time", self.late_blocks, self.slowest)?;
         writeln!(f, "  the latest block was ready {:.1} ms after its moment", self.latest_ms)?;
         let (first, whole) = (self.first_ms, self.whole_ms);
@@ -74,9 +79,22 @@ struct Shared {
     over: AtomicBool,
     /// A song should be heard now.
     must_sound: AtomicBool,
-    holes: AtomicU64,
+    /// The song on the deck, how long it may be silent, in frames, and how often each song was silent for longer.
+    song: AtomicUsize,
+    quiet: AtomicU64,
+    holes: Vec<AtomicU64>,
     blocks: AtomicU64,
     latest_ns: AtomicU64,
+}
+
+/// The longest silence of a song, in frames of the card.
+fn silence(track: &Track) -> f64 {
+    let (mut now, mut longest) = (0u32, 0u32);
+    for frame in frames(track) {
+        now = if frame == SILENCE { now + 1 } else { 0 };
+        longest = longest.max(now);
+    }
+    f64::from(longest) * f64::from(RATE) / f64::from(track.rate())
 }
 
 pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
@@ -90,7 +108,9 @@ pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
     let mut truth: Vec<Grid> = mac.songs.iter().map(|song| song.grid).collect();
 
     let (mut remote, mut player) = deck_live::connect(engine(RATE), RATE);
-    let shared = Shared::default();
+    let shared = Shared { holes: mac.songs.iter().map(|_| AtomicU64::new(0)).collect(), ..Shared::default() };
+    // Two of its silences can meet, at the end of a loop or in a jump, and the slowest tempo makes them longer.
+    let quiet: Vec<u64> = mac.songs.iter().map(|song| HOLE + (2.0 * silence(&song.sound) / 0.84) as u64).collect();
     let begin = Instant::now();
     let clock = move || SECOND + begin.elapsed().as_nanos() as Nanos;
     let mut report = Report { seed, ..Report::default() };
@@ -112,8 +132,9 @@ pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
                 let quiet = out.iter().all(|frame| *frame == SILENCE) && shared.must_sound.load(Ordering::Relaxed);
                 silent = if quiet { silent + BLOCK as u64 } else { 0 };
                 // Each hole counts once.
-                if (HOLE..HOLE + BLOCK as u64).contains(&silent) {
-                    shared.holes.fetch_add(1, Ordering::Relaxed);
+                let hole = shared.quiet.load(Ordering::Relaxed);
+                if (hole..hole + BLOCK as u64).contains(&silent) {
+                    shared.holes[shared.song.load(Ordering::Relaxed)].fetch_add(1, Ordering::Relaxed);
                 }
                 shared.blocks.fetch_add(1, Ordering::Relaxed);
             }
@@ -153,6 +174,8 @@ pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
                 }
                 // The start rises from silence.
                 std::thread::sleep(Duration::from_millis(100));
+                shared.song.store(song, Ordering::Relaxed);
+                shared.quiet.store(quiet[song], Ordering::Relaxed);
                 shared.must_sound.store(true, Ordering::Relaxed);
                 count("songs put on the deck");
                 opened.wait();
@@ -216,7 +239,14 @@ pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
     report.seconds = begin.elapsed().as_secs_f64();
     let last = remote.report(clock());
     (report.late_blocks, report.slowest) = (last.late_blocks, last.slowest);
-    (report.missing, report.holes) = (last.status.missing, shared.holes.into_inner());
+    report.missing = last.status.missing;
+    for ((song, holes), quiet) in mac.songs.iter().zip(shared.holes).zip(&quiet) {
+        let (holes, ms) = (holes.into_inner(), quiet * 1000 / u64::from(RATE));
+        report.holes += holes;
+        if holes > 0 {
+            report.silent.push(format!("{holes} in {}, each longer than {ms} ms", song.name));
+        }
+    }
     report.sound = (shared.blocks.into_inner() * BLOCK as u64) as f64 / f64::from(RATE);
     report.latest_ms = shared.latest_ns.into_inner() as f64 / 1e6;
     done.map_err(|why| format!("{why}\n{report}"))?;
