@@ -305,13 +305,18 @@ fn a_folder_inside_another() {
     fs::remove_file(folder.music().join("in/deep/c.wav")).unwrap();
     assert_eq!(master.look(&folder.music().join("in")).unwrap().gone.len(), 1);
     assert_eq!(master.library().songs.len(), 3);
-    // Rule A7: an added folder with nothing left in it can be the place of a disk that isn't connected. So the last song
-    // stays until the owner says that the folder isn't needed any more.
-    fs::remove_file(folder.music().join("in/deep/d.wav")).unwrap();
+    // Rule A7: another empty folder in the place of an added one can be what is left where a disk was. So its song stays.
+    let (deep, disk) = (folder.music().join("in/deep"), folder.music().with_file_name("disk"));
+    fs::rename(&deep, &disk).unwrap();
+    fs::create_dir(&deep).unwrap();
     assert_eq!(master.look(&folder.music().join("in")).unwrap().gone.len(), 1);
-    assert!(master.is_away(&folder.music().join("in/deep")).unwrap());
+    assert!(master.is_away(&deep).unwrap());
     assert_eq!(master.pack(None).unwrap().away.len(), 1);
-    master.forget_folder(&folder.music().join("in/deep")).unwrap();
+    fs::remove_dir(&deep).unwrap();
+    fs::rename(&disk, &deep).unwrap();
+    // But a folder that the owner emptied is still the same one, and no disk is missing.
+    fs::remove_file(deep.join("d.wav")).unwrap();
+    assert!(!master.is_away(&deep).unwrap());
     assert_eq!(master.look(&folder.music().join("in")).unwrap().gone.len(), 2);
     assert_eq!((master.library().songs.len(), master.pack(None).unwrap().away.len()), (2, 0));
 }

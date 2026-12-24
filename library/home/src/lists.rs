@@ -211,6 +211,15 @@ fn follow(
 ) -> Result<(), Problem> {
     let mut there: HashSet<PathBuf> =
         known.iter().map(|(_, path)| path.clone()).filter(|path| path.is_file()).collect();
+    // Songs with a file that isn't on a missing disk.
+    let here: OnceCell<HashSet<AudioId>> = OnceCell::new();
+    let wait = |lines: &[Line]| {
+        let all = files.exact.iter().filter(|(path, _)| !away(path)).map(|(_, id)| *id);
+        let here = here.get_or_init(|| all.collect());
+        let songs = lines.iter().filter_map(|line| line.id).filter(|id| files.there.contains(id));
+        let (here, waiting): (Vec<_>, Vec<_>) = songs.partition(|id| here.contains(id));
+        !waiting.is_empty() && waiting.len() >= here.len()
+    };
     for (nr, old) in known {
         if there.contains(old) {
             continue;
@@ -220,9 +229,9 @@ fn follow(
             let beside = new.parent().unwrap_or(new);
             let led = lines.iter().filter_map(|line| Some(files.find(&line.bytes, beside)? == line.id?));
             let (same, other): (Vec<bool>, Vec<bool>) = led.partition(|same| *same);
-            // When none of them leads anywhere, only the memory knows the songs. The list may take it along when its old
-            // place is really gone, and not on a disk that isn't connected.
-            same.len() > other.len() || same.is_empty() && other.is_empty() && !away(old)
+            // When none of them leads anywhere, as with whole paths, only the memory knows the songs. The list may take it
+            // along, unless its old place is on a disk that isn't connected: then most of its songs are too.
+            same.len() > other.len() || same.is_empty() && other.is_empty() && !(away(old) && wait(&lines))
         };
         let same = |new: &&PathBuf| {
             let small = std::fs::metadata(new).is_ok_and(|about| about.len() <= LONGEST);

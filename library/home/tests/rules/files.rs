@@ -320,6 +320,12 @@ fn songs_of_a_disk_that_isnt_connected_stay() {
     std::fs::remove_dir(&disk).unwrap();
     std::fs::rename(folder.join("unplugged"), &disk).unwrap();
     assert_eq!(home.pack(None).unwrap().files.len(), 3);
+    // A Mac can say that a program may not look into a folder.
+    let may = |mode| std::fs::set_permissions(&disk, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    may(0);
+    let (gone, is_away) = (home.look(&other).unwrap().gone, home.is_away(&disk).unwrap());
+    may(0o755);
+    assert_eq!((gone, is_away), (vec![], true));
 
     // One file is gone, and its folder is there: then it is really gone.
     std::fs::remove_file(disk.join("b.wav")).unwrap();

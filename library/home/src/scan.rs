@@ -74,27 +74,39 @@ struct Fresh {
     found: Result<Identity, String>,
 }
 
-/// Whether this folder isn't there, or has nothing in it: that is what is left where a disk was.
+/// Whether this folder can't be read, or has nothing in it.
 fn is_empty(folder: &Path) -> bool {
     std::fs::read_dir(folder).map_or(true, |mut inside| inside.next().is_none())
 }
 
-/// Says whether a file is in an added folder that isn't there now, or is empty. Its disk may not be connected, so nobody
-/// knows whether the file still exists. That counts too when another added folder around that one is there.
-pub(crate) fn away(mut folders: Vec<PathBuf>) -> impl Fn(&Path) -> bool {
-    folders.retain(|folder| is_empty(folder));
-    move |file| folders.iter().any(|folder| file.starts_with(folder))
+/// The place of this folder on its disk.
+fn inode(folder: &Path) -> Option<i64> {
+    std::fs::metadata(folder).ok().map(|about| about.ino() as i64)
+}
+
+/// Says whether a file is in an added folder that isn't there now, or that is empty and isn't the folder that we know:
+/// that is what is left where a disk was. Its disk may not be connected, so nobody knows whether the file still exists.
+/// That counts too when another added folder around that one is there. A folder that the owner emptied is still the same.
+pub(crate) fn away(db: &Connection, but: Option<&Path>) -> Result<impl Fn(&Path) -> bool + use<>, Problem> {
+    let mut rows = db.prepare("SELECT path, inode FROM folders")?;
+    let rows = rows.query_map([], |row| Ok((path(row, 0)?, row.get::<_, Option<i64>>(1)?)))?;
+    let mut folders = rows.collect::<Result<Vec<_>, _>>()?;
+    folders.retain(|(folder, known)| {
+        let was_emptied = || std::fs::read_dir(folder).is_ok() && known.is_some() && inode(folder) == *known;
+        Some(folder.as_path()) != but && is_empty(folder) && !was_emptied()
+    });
+    Ok(move |file: &Path| folders.iter().any(|(folder, _)| file.starts_with(folder)))
 }
 
 impl Home {
-    /// Whether this folder was added, had songs at the last look, and isn't there now or is empty. Looking through it
-    /// would say that all of its songs are gone.
+    /// Whether this folder was added, had songs at the last look, and its disk may not be connected now. Looking through
+    /// it would say that all of its songs are gone.
     pub fn is_away(&self, folder: &Path) -> Result<bool, Problem> {
         let real = folder.canonicalize().unwrap_or_else(|_| whole(folder));
         if !is_empty(&real) {
             return Ok(false);
         }
-        let away = away(folders(&self.db)?);
+        let away = away(&self.db, None)?;
         Ok(self.files()?.values().flatten().any(|file| file.starts_with(&real) && away(file)))
     }
 
@@ -162,9 +174,7 @@ impl Home {
         scan.unreadable.sort();
 
         let change = self.write()?;
-        let mut others = folders(&change)?;
-        others.retain(|other| *other != folder);
-        let away = away(others);
+        let away = away(&change, Some(&folder))?;
         // Songs in files that weren't there at the last look.
         let was_there = |path: &Path, id| known.get(path).is_some_and(|file| file.there && file.id == id);
         let found = seen.iter().filter(|(path, id)| !was_there(path, **id)).map(|(_, id)| *id);
@@ -268,7 +278,10 @@ impl Home {
     fn save_files(&mut self, folder: &Path, fresh: &mut Vec<Fresh>, new: &mut Vec<AudioId>) -> Result<(), Problem> {
         let (decoder, today) = (self.decoder, today());
         let change = self.write()?;
-        change.execute("INSERT OR IGNORE INTO folders (path) VALUES (?)", [folder.as_os_str().as_bytes()])?;
+        let sql = "INSERT INTO folders (path, inode) VALUES (?, ?)
+                   ON CONFLICT (path) DO UPDATE SET inode = coalesce(excluded.inode, inode)";
+        let inode = inode(folder).filter(|_| !is_empty(folder));
+        change.execute(sql, params![folder.as_os_str().as_bytes(), inode])?;
         for Fresh { path, stamp, found } in fresh.drain(..) {
             let name = path.as_os_str().as_bytes();
             change.prepare_cached("DELETE FROM unreadable WHERE path = ?")?.execute([name])?;

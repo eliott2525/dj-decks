@@ -3,7 +3,7 @@
 use crate::backup::{copy_database, date, flush, journal, open_whole, remove};
 use crate::busy;
 use crate::corrections::{Torn, add, all_corrections, check, readable_corrections, saw};
-use crate::home::{NAME, before, new_device, number, remember_stick, sticks, today, was};
+use crate::home::{NAME, before, new_device, number, remember_stick, same_rows, sticks, today, was};
 use crate::scan::folders;
 use crate::{Home, Problem, Restored};
 use decks_types::{Correction, Device};
@@ -22,9 +22,10 @@ struct Rest {
     /// The rows that can't be read. `None` when nobody can say how many rows there were.
     damaged: Option<Vec<Torn>>,
     folders: Vec<PathBuf>,
-    /// The number of the Mac, and the ones that it had before.
+    /// The number of the Mac, and the ones that it had before: see [`before`].
     device: Option<Device>,
-    before: Vec<(Device, i64)>,
+    was: HashMap<Device, i64>,
+    rows: HashMap<Device, i64>,
     count: u64,
     sticks: HashMap<u64, u64>,
 }
@@ -86,6 +87,10 @@ fn open_present(file: &Path) -> Option<Connection> {
     usable.then_some(db)
 }
 
+fn device(db: &Connection) -> Option<Device> {
+    number(db, "device").ok().and_then(|device| u32::try_from(device).ok()).map(Device)
+}
+
 fn read_rest(db: &Connection, file: &Path) -> Rest {
     // A correction needs more than 50 bytes.
     let most = std::fs::metadata(file).map_or(0, |about| about.len() / 50);
@@ -100,8 +105,9 @@ fn read_rest(db: &Connection, file: &Path) -> Rest {
         corrections,
         damaged,
         folders: folders(db).unwrap_or_default(),
-        device: number(db, "device").ok().and_then(|device| u32::try_from(device).ok()).map(Device),
-        before: before(db).unwrap_or_default(),
+        device: device(db),
+        was: before(db, "was").unwrap_or_default(),
+        rows: before(db, "rows").unwrap_or_default(),
         count: number(db, "count").unwrap_or(0).max(0) as u64,
         sticks: sticks(db).unwrap_or_default(),
     }
@@ -131,7 +137,7 @@ fn read_without_start(present: &Path, backup: &Path, folder: &Path) -> Rest {
 }
 
 /// Takes over the rest of the present library. Returns how many corrections are lost, when anybody can know it.
-fn merge(new: &Path, rest: Rest) -> Result<Option<usize>, Problem> {
+fn merge(new: &Path, mut rest: Rest) -> Result<Option<usize>, Problem> {
     let mut db = Connection::open(new)?;
     crate::home::settings(&db)?;
     let change = db.transaction()?;
@@ -146,13 +152,13 @@ fn merge(new: &Path, rest: Rest) -> Result<Option<usize>, Problem> {
             saw(&change, one.stamp.count)?;
         }
     }
-    // Both files begin with the same rows, up to a day to which somebody went back before. From there on, they can have
-    // different ones. Going back always gives a new number, so with the same number there was no such day.
-    let same_row = |(nr, one): &&(i64, Correction)| usize::try_from(nr - 1).is_ok_and(|at| known.get(at) == Some(one));
-    let same_until = match rest.device.map(|device| i64::from(device.0)) == number(&change, "device").ok() {
-        true => known.len() as i64,
-        false => rest.corrections.iter().filter(same_row).map(|(nr, _)| *nr).max().unwrap_or(0),
-    };
+    // Rows are only ever added, so both files begin with the same ones, up to a day to which somebody went back before.
+    // Going back always gives a new number. So a number that both know says how many rows are surely the same.
+    let mut rows = before(&change, "rows")?;
+    rows.extend(device(&change).map(|device| (device, known.len() as i64)));
+    rest.rows.extend(rest.device.map(|device| (device, i64::MAX)));
+    let both = rest.rows.iter().filter_map(|(device, one)| Some(*one.min(rows.get(device)?)));
+    let same_until = both.max().unwrap_or(0);
     let sums: HashSet<i64> = known.iter().map(check).collect();
     let is_known = |(nr, torn): &Torn| {
         let has = |stamp, id| had.get(&stamp).is_some_and(|all| all.iter().any(|one| one.id == id));
@@ -166,8 +172,13 @@ fn merge(new: &Path, rest: Rest) -> Result<Option<usize>, Problem> {
     for (stick, number) in rest.sticks {
         remember_stick(&change, stick, number)?;
     }
-    for (device, count) in rest.before.into_iter().chain(rest.device.map(|device| (device, rest.count as i64))) {
+    for (device, count) in rest.was.into_iter().chain(rest.device.map(|device| (device, rest.count as i64))) {
         was(&change, device, count)?;
+    }
+    // Those of the backup first: they stay.
+    let present = rest.rows.into_iter().map(|(device, one)| (device, one.min(same_until)));
+    for (device, one) in rows.into_iter().chain(present) {
+        same_rows(&change, device, one)?;
     }
     // Counts that the present file used and that we couldn't read may be used again, so not with the same number.
     new_device(&change)?;

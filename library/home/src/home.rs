@@ -5,7 +5,7 @@
 
 use crate::backup::flush;
 use crate::corrections::{all_corrections, grid, key, saw};
-use crate::scan::{Stamp as FileStamp, away, folders};
+use crate::scan::{Stamp as FileStamp, away};
 use crate::waves;
 use crate::{Disagreement, Entry, Home, Pack, Problem, busy};
 use decks_analyse::{DECODER, identify};
@@ -29,12 +29,13 @@ const FORMAT: i32 = 2;
 
 const TABLES: &str = "
     -- `device`: the number of this Mac. `count`: the largest count that it ever used or saw, for any song. `inode` and
-    -- `born` say to which file the number belongs: see `claim`. `was N`: N was the number until this count.
+    -- `born` say to which file the number belongs: see `claim`. `was N`: N was the number until this count. `rows N`:
+    -- this many of the first corrections are the same, in the same rows, as in each library with the number N.
     CREATE TABLE numbers (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
     INSERT INTO numbers VALUES ('device', 0), ('count', 0), ('waves damaged', 0);
 
-    -- The folders that the owner added.
-    CREATE TABLE folders (nr INTEGER PRIMARY KEY, path BLOB NOT NULL UNIQUE) STRICT;
+    -- The folders that the owner added. `inode`: the place on the disk, from the last look at which it wasn't empty.
+    CREATE TABLE folders (nr INTEGER PRIMARY KEY, path BLOB NOT NULL UNIQUE, inode INTEGER) STRICT;
 
     -- Each song that was ever seen. The tags are those of its first file that is there, or was there last.
     CREATE TABLE songs (
@@ -238,10 +239,18 @@ pub(crate) fn was(change: &Connection, device: Device, count: i64) -> rusqlite::
     change.execute(sql, params![device.0, count]).map(drop)
 }
 
-/// The numbers that this Mac had before, and until which count.
-pub(crate) fn before(db: &Connection) -> rusqlite::Result<Vec<(Device, i64)>> {
-    let mut rows = db.prepare("SELECT CAST(substr(name, 5) AS INTEGER), value FROM numbers WHERE name LIKE 'was %'")?;
-    rows.query_map([], |row| Ok((Device(row.get(0)?), row.get(1)?)))?.collect()
+/// The numbers that this Mac had before. With `was`: until which count. With `rows`: how many of the first corrections
+/// are the same as in a library with that number.
+pub(crate) fn before(db: &Connection, what: &str) -> rusqlite::Result<HashMap<Device, i64>> {
+    let sql = "SELECT CAST(substr(name, length(?1) + 2) AS INTEGER), value FROM numbers WHERE name LIKE ?1 || ' %'";
+    db.prepare(sql)?.query_map([what], |row| Ok((Device(row.get(0)?), row.get(1)?)))?.collect()
+}
+
+/// Writes down that this library and those with this number have the same first corrections, up to this row. What is known
+/// already stays.
+pub(crate) fn same_rows(change: &Connection, device: Device, rows: i64) -> rusqlite::Result<()> {
+    let sql = "INSERT OR IGNORE INTO numbers SELECT 'rows ' || ?1, ?2 WHERE ?1 != 0";
+    change.execute(sql, params![device.0, rows]).map(drop)
 }
 
 /// Gives this Mac a new number by chance, that no correction has (rule C5).
@@ -257,6 +266,8 @@ pub(crate) fn new_device(change: &Connection) -> Result<Device, Problem> {
         if !used {
             let old = change.query_row("SELECT value FROM numbers WHERE name = 'device'", [], |row| row.get(0))?;
             was(change, Device(old), number(change, "count")?)?;
+            let rows = change.query_row("SELECT count(*) FROM corrections", [], |row| row.get(0))?;
+            same_rows(change, Device(old), rows)?;
             change.execute("UPDATE numbers SET value = ? WHERE name = 'device'", [device])?;
             return Ok(Device(device));
         }
@@ -357,7 +368,7 @@ impl Home {
         }
 
         let (mut pack, mut places) = (Pack::default(), HashMap::new());
-        let away = away(folders(&self.db)?);
+        let away = away(&self.db, None)?;
         for song in songs {
             if wanted.as_ref().is_some_and(|wanted| !wanted.contains(&song.id)) {
                 continue;

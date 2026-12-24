@@ -822,3 +822,78 @@ fn a_killed_program_isnt_another_mac() {
         place.good(&["write", "stick", "--test-folder"]);
     }
 }
+
+/// An added folder gets another name (or its disk does: macOS makes "DJ" into "DJ 1"). Its M3U has whole paths, as most
+/// programs write them. Its songs are found again, but the playlist in the new place is empty: `follow` asks whether the
+/// old place is really gone, and `away` says no for every added folder that is gone. After `forget`, the playlist is lost.
+/// Breaks P3 (one that has moved stays one playlist and still knows its songs). It worked in 3196667.
+#[test]
+fn a_playlist_with_whole_paths_moves_with_its_folder() {
+    let place = Place::new("whole-paths");
+    let set = place.0.canonicalize().unwrap().join("set");
+    std::fs::create_dir(&set).unwrap();
+    place.song("set/a.wav", 110.0, 11, "Aaa");
+    place.song("set/b.wav", 115.0, 12, "Bbb");
+    std::fs::write(set.join("evening.m3u8"), format!("{0}/b.wav\n{0}/a.wav\n", set.display())).unwrap();
+    place.good(&["prepare", "set"]);
+    has(&place.good(&["playlists"]), &["2  evening"]);
+    std::fs::rename(&set, place.0.join("set 1")).unwrap();
+    let text = place.good(&["prepare", "set 1"]);
+    has(&text, &["2 moved, 0 gone"]);
+    // What the program itself says that the owner should do with the old folder.
+    place.good(&["forget", "set"]);
+    place.good(&["prepare"]);
+    has(&place.good(&["playlists"]), &["2  evening"]);
+}
+
+/// The owner copies new songs from an added inbox into the collection, prepares, and then empties the inbox. No song is
+/// missing anywhere, but from now on each `prepare` warns about a disk and ends with 1, and the playlist of the empty
+/// folder stays, also on the stick. `found` only counts files that are new at this look, and the copies were seen before.
+/// The way out is to forget a folder that is used each day. Against the promise of no false alarm; worked in 3196667.
+#[test]
+fn an_inbox_that_was_emptied_is_no_missing_disk() {
+    let place = Place::new("inbox");
+    std::fs::create_dir_all(place.0.join("music/Inbox")).unwrap();
+    place.song("music/Inbox/new.wav", 110.0, 11, "New");
+    place.good(&["prepare", "music"]);
+    place.good(&["prepare", "music/Inbox"]);
+    std::fs::copy(place.0.join("music/Inbox/new.wav"), place.0.join("music/House/new.wav")).unwrap();
+    place.good(&["prepare"]);
+    std::fs::remove_file(place.0.join("music/Inbox/new.wav")).unwrap();
+    place.run(&["prepare"]);
+    let lists = place.good(&["playlists"]);
+    let (code, text) = place.run(&["prepare"]);
+    assert!(code == 0 && !lists.contains("Inbox"), "the second evening, {code}: {text}\n{lists}");
+}
+
+/// After a first `restore`, the present library and the older backups have different numbers of the Mac. When a page of
+/// the present one is damaged, all rows in it count as lost, also those that the backup has: `same_until` only sees rows
+/// that can still be read. The owner hears of 15 lost corrections too many. Breaks M3 (how many are lost).
+#[test]
+fn restore_doesnt_count_what_the_backup_has() {
+    let place = Place::new("too-many");
+    place.good(&["prepare", "music"]);
+    let say = |from: usize, to: usize| {
+        for nr in from..to {
+            place.good(&["correct", "one", "--first", "0.5", "--bpm", &format!("{}", 100.0 + nr as f64 / 8.0)]);
+        }
+    };
+    let file = place.0.join("library/library.sqlite");
+    say(1, 16);
+    std::fs::copy(&file, place.0.join("library/backups/library 2026-12-20.sqlite")).unwrap();
+    place.good(&["restore", "2026-12-20"]);
+    say(16, 70);
+    // The page with the first correction: a leaf of a table, with this tempo in it.
+    let mut bytes = std::fs::read(&file).unwrap();
+    let first = 100.125_f64.to_be_bytes();
+    let is_it = |page: &&mut [u8]| page[0] == 13 && page.windows(8).any(|eight| eight == first);
+    let mut pages: Vec<&mut [u8]> = bytes.chunks_mut(4096).filter(is_it).collect();
+    assert_eq!(pages.len(), 1);
+    let rows = usize::from(pages[0][4]);
+    assert!(rows > 16 && rows < 69, "{rows}");
+    pages[0].fill(0xff);
+    std::fs::write(&file, bytes).unwrap();
+    let (_, text) = place.run(&["restore", "2026-12-20"]);
+    // The backup has the first 15 of them.
+    has(&text, &[&format!("\n{} corrections from after that day", rows - 15)]);
+}

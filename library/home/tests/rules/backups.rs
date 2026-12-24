@@ -5,7 +5,7 @@ use decks_home::Home;
 use decks_types::{AudioId, Correction, Device, Field, Grid, Stamp, What};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 fn filled(name: &str, count: u32) -> (PathBuf, Home, Vec<AudioId>) {
     let folder = folder(name);
@@ -317,6 +317,17 @@ fn a_program_that_is_killed_leaves_no_bad_backup() {
     let mut home = Home::open(&library).unwrap();
     age(&home.backup_if_due().unwrap().unwrap(), 1);
     drop(home);
+    // Each time that somebody went back leaves the older file. Deletes them, and says how many there were.
+    let clear = || {
+        let files = std::fs::read_dir(&library).unwrap().map(|entry| entry.unwrap().path());
+        let old = files.filter(|file| name(file).starts_with("library before"));
+        old.map(|file| std::fs::remove_file(file).unwrap()).count()
+    };
+    // The kills have to fall into all of the work, also on a slow disk. Making a backup takes about as long as going back.
+    let start = Instant::now();
+    drop(Home::restore(&library, &Home::backups(&library).unwrap()[0]).unwrap());
+    let long = (3 * start.elapsed().as_micros() as u64).max(150_000);
+    assert_eq!(clear(), 1);
     let (mut unfinished, mut aside) = (0, 0);
     for round in 0..15 * times {
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -326,7 +337,7 @@ fn a_program_that_is_killed_leaves_no_bad_backup() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_micros(3_000 + (round * 7_919) % 150_000));
+        std::thread::sleep(Duration::from_micros(3_000 + (round * 7_919) % 10_007 * long / 10_007));
         assert!(child.try_wait().unwrap().is_none(), "it broke off by itself");
         child.kill().unwrap();
         child.wait().unwrap();
@@ -338,14 +349,9 @@ fn a_program_that_is_killed_leaves_no_bad_backup() {
         assert!(library.join("library.sqlite").exists());
         let home = Home::open(&library).unwrap();
         assert_eq!(home.history(ids[0], Field::Grid).unwrap().len(), 5000, "round {round}");
-        for file in std::fs::read_dir(&library).unwrap().map(|entry| entry.unwrap().path()) {
-            if name(&file).starts_with("library before") {
-                std::fs::remove_file(file).unwrap();
-                aside += 1;
-            }
-        }
+        aside += clear();
     }
-    println!("{unfinished} kills left something half finished, {aside} went back to a backup before");
+    println!("{unfinished} kills left something half finished, {aside} went back to a backup before, in {long} µs");
     assert!(unfinished > 0 && aside > 0);
 }
 
