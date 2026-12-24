@@ -69,7 +69,7 @@
   position: absolute; left: 0; max-width: calc(37.5% - 8px); padding: 1px 8px 1px 6px; line-height: 15px;
   background: var(--paper); border-radius: 0 6px 6px 0;
 }
-.say.free { max-width: 100% }
+.say.free { max-width: 100%; z-index: 2 }
 .side .say { top: 1px }
 .side ~ .side .say { top: auto; bottom: 1px }
 
