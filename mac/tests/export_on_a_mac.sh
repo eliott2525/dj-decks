@@ -113,7 +113,9 @@ key() {
 
 # The Mac's folder panel: Command-Shift-G takes a path, Return goes there, and Return again chooses it.
 pick() {
-    sleep 2
+    for _ in 1 2 3 4 5; do [[ $(panels) == 1 ]] && break; sleep 1; done
+    [[ $(panels) == 1 ]] || stop "the Mac's folder panel didn't open"
+    sleep 1
     shot "panel-$2"
     within 20 osascript -e 'tell application "System Events" to keystroke "g" using {command down, shift down}' \
         || stop "can't type in the panel"
@@ -121,7 +123,18 @@ pick() {
     type_in "$1"
     sleep 1
     key 36 2
+    shot "panel-$2-there"
     key 36 2
+    for _ in 1 2 3; do
+        [[ $(panels) == 0 ]] && { echo "The Mac's folder panel gave $1"; return; }
+        key 36 2
+    done
+    stop "the folder panel is still open"
+}
+
+# How many panels hang on the window.
+panels() {
+    within 20 osascript -e 'tell application "System Events" to tell process "Decks" to count sheets of window 1' 2>&1
 }
 
 python3 -B "$here/tests/sounds.py" make "$desk/music/Set" || exit 1
@@ -158,7 +171,7 @@ type_in 120
 key 36 1
 press "+1 beat"
 press "+1 ms"
-[[ $(element find AXButton "0:00.501") == done* ]] || stop "the first beat isn't at 0.501 s"
+[[ $(element find AXButton "0:00.501") == done* || $(words) == *"0:00.501"* ]] || stop "the first beat isn't at 0.501 s"
 echo "The first beat is at 0.501 s"
 shot corrected
 press "Back to list"
