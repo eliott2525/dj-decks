@@ -35,6 +35,9 @@ function read() {
 }
 function view(name, seconds = 0.9) { at.view = viewer.dataset.at = name; stage.look(viewOf(name), seconds); press($$('[data-view]'), (b) => b.dataset.view === name); write() }
 
+/** You turned or zoomed the model yourself, so none of the view buttons fits any more. */
+function moved() { viewer.dataset.at = 'free'; press($$('[data-view]'), () => false) }
+
 /** Another wheel. The camera stays: only the boxes change. */
 function wheel(w) {
   at.wheel = w; stage.change(design(w), at.finish)
@@ -85,7 +88,7 @@ const margins = () => { // The words and the buttons lie on the model. Leave the
 async function start() {
   try {
     await Promise.all(['500 20px "Hanken Grotesk"', '400 20px B612', '700 20px "B612 Bold"'].map((f) => document.fonts.load(f)))
-    stage = new Stage($('canvas'), { small, keep: true, onHover: (c) => say(c ? [c.name, c.help] : home), onTurn: () => press($$('[data-view]'), () => false) })
+    stage = new Stage($('canvas'), { small, keep: true, onHover: (c) => say(c ? [c.name, c.help] : home), onTurn: moved })
   } catch (e) {
     console.error(e); viewer.classList.add('flat'); $('.wait').textContent = 'The 3D model can’t be shown, because this browser has no WebGL. The drawings and the text below still work.'
     return
@@ -107,7 +110,7 @@ document.addEventListener('click', (e) => {
   if (d.show) { stage.paused = false; if (d.show === 'open') { if (!stage.isOpen) open(true) } else wheel(+d.show); top() }
   if (d.view) view(d.view)
   if (d.finish) finish(d.finish)
-  if (d.zoom) { stage.zoom(+d.zoom); press($$('[data-view]'), () => false) }
+  if (d.zoom) { stage.zoom(+d.zoom); moved() }
   if (d.tool === 'open') open(on)
   if (d.tool === 'beside') { stage.beside(on); press([b], () => on); say(on ? HINTS.beside(sizes) : home); again() }
   if (d.tool === 'hand') { stage.handOnWheel(on); press([b], () => on); say(on ? HINTS.handOn(sizes) : home) }

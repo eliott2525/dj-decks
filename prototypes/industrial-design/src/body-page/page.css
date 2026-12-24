@@ -22,7 +22,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .stage canvas { display: block; opacity: 0; transition: opacity 0.5s; cursor: grab; }
 .ready .stage canvas { opacity: 1; }
 .wait { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; color: var(--soft); }
-/* The words and the buttons lie on plain paper, so you can always read them. The floor has the same colour, so you only see the paper when the model goes behind it. */
+/* The buttons lie on plain paper, and so do the words when you look from near by. You can always read them. */
 .viewer::after { content: ''; position: absolute; inset: auto 0 0; height: calc(var(--deck, 150px) + 22px); background: var(--back); pointer-events: none; transition: background-color 0.4s; }
 /* No WebGL: only the title and one sentence, then the page. */
 .viewer.flat { display: flex; flex-direction: column; height: auto; min-height: 0; padding: 28px 0 0; }
@@ -31,7 +31,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .viewer.flat :is(canvas, .deck, .hint) { display: none; }
 .viewer.flat .stage { order: 1; position: static; height: auto; }
 .viewer.flat .wait { position: static; inset: auto; display: block; padding: 12px var(--pad) 0; max-width: 700px; text-align: left; color: var(--ink); font-size: 20px; }
-.viewer header { z-index: 1; position: absolute; left: var(--pad); top: clamp(18px, 2.6vw, 34px); max-width: 560px; pointer-events: none; padding: 12px 18px 14px; margin: -12px -18px; border-radius: 16px; background: var(--back); transition: background-color 0.4s; }
+.viewer header { z-index: 1; position: absolute; left: var(--pad); top: clamp(18px, 2.6vw, 34px); max-width: 560px; pointer-events: none; padding: 12px 18px 14px; margin: -12px -18px; border-radius: 16px; transition: background-color 0.4s; }
+.viewer:is([data-at=wheel], [data-at=screen], [data-at=free]) header { background: var(--back); }
 .hint { margin-top: 8px; font-size: 17px; line-height: 1.45; color: var(--soft); }
 .hint strong { color: var(--ink); }
 .deck { z-index: 1; position: absolute; left: var(--pad); right: var(--pad); bottom: clamp(16px, 2.2vw, 28px); display: flex; justify-content: space-between; align-items: end; gap: 20px 40px; pointer-events: none; }

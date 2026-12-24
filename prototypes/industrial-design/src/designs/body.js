@@ -64,7 +64,8 @@ function measure(wheel) {
   const back = crease.z - (lean + half) * Math.cos(b), high = crease.y + (lean + half) * Math.sin(b)
   const field = { tilt: P.field.tilt, w, d, thick: t, y: P.field.front + (d / 2) * Math.sin(a), z: front - (d / 2) * Math.cos(a) }
   const screen = { tilt: P.lean.tilt, w, d: lean, thick: t, y: crease.y + (half + lean / 2) * Math.sin(b), z: crease.z - (half + lean / 2) * Math.cos(b) }
-  return { wheel, r, w, d, lean, two, wide, left, glass, axis, cue, loopAt, wheelAt, rows, front, back, high, crease, sheets: { field, screen }, size: { d: deep, h: high } }
+  const ring = 7 + r * 0.074 // the outer ring that you push; the disc inside it is where you scratch
+  return { wheel, r, ring, disc: 2 * (r - ring), w, d, lean, two, wide, left, glass, axis, cue, loopAt, wheelAt, rows, front, back, high, crease, sheets: { field, screen }, size: { d: deep, h: high } }
 }
 
 /** From a point on a sheet (x, y out of the sheet, z towards you) to its place in the box. */
@@ -199,7 +200,7 @@ function filled(M, kind, made, faces) {
 function player(M) {
   const K = P.keys, B = P.browse, f = sheet('player-field', M.w, M.d, true), s = sheet('player-screen', M.w, M.lean, false), r = M.r
 
-  const ring = 7 + r * 0.074, top = r - ring
+  const { ring } = M, top = r - ring
   f.wheel({
     x: M.wheelAt, z: 0, r, gap: P.wheel.gap, high: P.wheel.high, help: 'Lay a hand on top to scratch or to search. Push the ring to nudge the track.',
     body: { w: Math.min(80, r), d: Math.min(80, r), h: 18 },
@@ -214,10 +215,10 @@ function player(M) {
   f.knob({ id: 'loop-size', name: 'Loop', help: 'Push it to start or leave a loop. Turn it for a loop half as long or twice as long.', x: L, z: zKnob, r: K.loop, endless: true, push: true, body: { w: 13.4, d: 13.4, h: 12 }, style: { ...KNOB, h: 13, edge: 1.1, dish: 1.1, grip: { count: 40, depth: 0.7, shape: 'flute' }, pointer: 'dot', dot: 1.5, dotAt: 0.68, roles: { cap: 'capLoop', pointer: 'dimpleLoop' } } })
   word(f, '½', L - K.w / 2 + 1, zKnob, { size: 2.8 }); word(f, '2×', L + K.w / 2 - 1.2, zKnob, { size: 2.5 })
   const loop = { x: L, outline: wide, size: 2.9, on: true, h: 2.4, lamp: { role: 'lampLoop', kind: 'bar', w: 7, d: 1.4, x: K.w / 2 - 7.5 } }
-  f.key({ ...loop, id: 'loop-in', name: 'Loop in', help: 'The loop starts here, exactly on the beat.', z: zIn, label: 'Loop in', labelAt: [-5.4, 0] })
-  f.key({ ...loop, id: 'loop-out', name: 'Loop out', help: 'The loop ends here, and it starts to play around.', z: zOut, label: 'Loop out', labelAt: [-4.6, 0] })
+  f.key({ ...loop, id: 'loop-in', name: 'Loop in', help: 'The loop starts here. With Quantize on, it starts exactly on the beat.', z: zIn, label: 'Loop in', labelAt: [-5.4, 0] })
+  f.key({ ...loop, id: 'loop-out', name: 'Loop out', help: 'The loop ends here, and it starts to play around. Push the orange knob to leave it.', z: zOut, label: 'Loop out', labelAt: [-4.6, 0] })
   const big = { x: M.cue, outline: circle(K.big, 96), h: 3, travel: 2, edge: 0.9, dish: 0.9, on: true }
-  f.key({ ...big, id: 'cue', name: 'Cue', help: 'Go back to the start point and wait. Hold it to listen from there.', z: zCue, label: 'Cue', size: 4, lamp: { role: 'lampCue', kind: 'halo', width: 1.5 } })
+  f.key({ ...big, id: 'cue', name: 'Cue', help: 'While the track plays: go back to the start point and wait. While it waits: put the start point here.', z: zCue, label: 'Cue', size: 4, lamp: { role: 'lampCue', kind: 'halo', width: 1.5 } })
   f.key({ ...big, id: 'play', name: 'Play', help: 'Start and pause.', z: zPlay, icon: { name: 'playPause', size: 5.4 }, lamp: { role: 'lampPlay', kind: 'halo', width: 1.5 }, latch: true })
 
   // The right line: the speed on the field, finding a track on the screen sheet.
@@ -231,12 +232,12 @@ function player(M) {
   const j = (B.jump.w + B.jump.gap) / 2, port = M.wide ? M.cue : X, zKeys = P.screen.d / 2 - K.d / 2
   if (M.wide) { s.usbA({ id: 'usb-a', x: port, z: -B.usb, help: 'A stick with your music goes in here.' }).usbC({ id: 'usb-c', x: port, z: -B.usb + 20, help: 'A stick or a disk with your music goes in here.' }); word(s, 'Music', port, -B.usb + 30) }
   else { s.usbA({ id: 'usb-a', x: port - j, z: -B.usb, help: 'A stick with your music goes in here.' }).usbC({ id: 'usb-c', x: port + j, z: -B.usb, help: 'A stick or a disk with your music goes in here.' }); word(s, 'Music', port, -B.usb) }
-  s.knob({ id: 'browse', name: 'Browse', help: 'Turn it to move through your tracks or to zoom the waveform. Push it to load a track.', x: X, z: 0, r: B.r, endless: true, push: true, body: { w: 13.4, d: 13.4, h: 12 }, style: { ...KNOB, h: B.h, pointer: 'none' } })
+  s.knob({ id: 'browse', name: 'Browse', help: 'On the waveform: turn it to zoom. In the list: turn it to choose a track, and push it to load.', x: X, z: 0, r: B.r, endless: true, push: true, body: { w: 13.4, d: 13.4, h: 12 }, style: { ...KNOB, h: B.h, pointer: 'none' } })
   reshape(s, disc({ r: B.r, ring: 5.4, high: B.h, seam: 0.9, dish: 6, dishAt: 9.6, count: 48, depth: 0.8, low: 0.01 }))
   word(s, 'Browse', X, B.r + BELOW)
   const jump = { z: zKeys, size: 2.9, outline: rect(B.jump.w, K.d, K.r), h: 2.4 }
-  s.key({ ...jump, id: 'jump-back', name: 'Jump back', help: 'Skip a few beats back, in time.', x: X - j, icon: { name: 'left', size: 3.2, x: -6.6 }, label: 'Jump', labelAt: [1.8, 0] })
-  s.key({ ...jump, id: 'jump-forward', name: 'Jump forward', help: 'Skip a few beats forward, in time.', x: X + j, icon: { name: 'right', size: 3.2, x: 6.6 }, label: 'Jump', labelAt: [-1.8, 0] })
+  s.key({ ...jump, id: 'jump-back', name: 'Jump back', help: 'Skip back in time, by as many beats as the orange knob says.', x: X - j, icon: { name: 'left', size: 3.2, x: -6.6 }, label: 'Jump', labelAt: [1.8, 0] })
+  s.key({ ...jump, id: 'jump-forward', name: 'Jump forward', help: 'Skip forward in time, by as many beats as the orange knob says.', x: X + j, icon: { name: 'right', size: 3.2, x: 6.6 }, label: 'Jump', labelAt: [-1.8, 0] })
 
   const back = wall('player-back', M, M.w, true), e = back.width / 2, z = back.up(36), t = z - 13
   back.power({ x: -e + 26, z, r: 8.5 }).jack({ x: -e + 54, z, r: 3, nut: 6, high: 2, name: 'Power', help: 'The power goes in here.' }).text('Power', -e + 54, t)
@@ -287,7 +288,7 @@ function mixer(M) {
   f.knob({ id: 'phones-mix', name: 'Headphones mix', help: 'Left you hear only the next track, right you hear what the room hears.', x: 0, z: C.row, r: X.r, value: -0.5, style: KNOB }).ticksAround(0, C.row, X.r + 2.7, { count: 3, length: 1.6 })
   word(f, 'Next', -10, C.row + X.r + BELOW); word(f, 'Room', 10, C.row + X.r + BELOW)
   f.knob({ id: 'phones-level', name: 'Headphones level', help: 'How loud your headphones are.', x: 0, z: C.level, r: X.r, value: 0, style: KNOB }).ticksAround(0, C.level, X.r + 2.7, { count: 3, length: 1.6 })
-  below(f, 0, C.level, X.r, 'Level')
+  f.icon('phones', -5.6, C.level + X.r + BELOW - 0.8, 3.4); word(f, 'Level', 2.2, C.level + X.r + BELOW)
   f.icon('phones', 0, C.base - 2.4, 5.2)
 
   // The level lights lie under one piece of glass, as high as the two screens and in line with them.
@@ -300,11 +301,11 @@ function mixer(M) {
   s.knob({ id: 'master', name: 'Master', help: 'The volume in the room.', x: X.eqAt, z: C.master, r: X.master, value: 0.2, style: { ...KNOB, h: 16 } })
   reshape(s, [...disc({ r: X.master, ring: 4.6, high: 16, seam: 0.8, count: 40, depth: 0.75, low: 0.01 }), mesh('pointerDark', at(slab({ outline: rect(1.2, 8.4, 0.3), h: 0.5, edge: 0.08, foot: 0, bottom: false }), 0, 16.08, -8.4))])
   s.ticksAround(X.eqAt, C.master, X.master + 2.7, { count: 11, length: 1.4, long: [0, 10] }); word(s, 'Master', X.eqAt, C.master + X.master + BELOW)
-const K = X.kind, z = C.master // a small slide switch: a metal button in a dark groove
+  const K = X.kind, z = C.master // a small slide switch: a metal button in a dark groove
   s.cut(rect(K.w, K.d, K.d / 2), -X.eqAt, z, 0.4).solid('gap', flat(rect(K.w + 0.4, K.d + 0.4, K.d / 2)), -X.eqAt, -K.deep, z)
   s.part('effect-kind', { type: 'slide', name: 'Echo or Reverb', help: 'Left the effect is an echo, right it is a reverb.', value: 0, travel: K.w - K.d, along: 'x', height: 2.4 }, -X.eqAt - (K.w - K.d) / 2, -K.deep, z, [mesh('key', button({ outline: circle(K.d / 2 - 0.5, 64), h: K.deep + 2.4, edge: 0.6, dish: 0.7 }))])
   s.foot_({ id: 'effect-kind', kind: 'slider', shape: 'rect', w: K.w, d: K.d, x: -X.eqAt, z, along: 'x', high: 2.4, under: { w: K.w, d: 8, h: 9 } })
-  word(s, 'Echo', -X.eqAt - 8, z + K.d / 2 + 5); word(s, 'Reverb', -X.eqAt + 8, z + K.d / 2 + 5)
+  word(s, 'Effect', -X.eqAt, z - K.d / 2 - 4); word(s, 'Echo', -X.eqAt - 8, z + K.d / 2 + 5); word(s, 'Reverb', -X.eqAt + 8, z + K.d / 2 + 5)
 
   const front = wall('mixer-front', M, w)
   front.jack({ id: 'phones', x: 0, z: 0, r: 3.4, nut: 6.4, name: 'Headphones', help: 'The headphones plug in here.' })

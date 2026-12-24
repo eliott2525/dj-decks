@@ -85,7 +85,7 @@ function sound(track) {
 export function starting(box) {
   const track = TRACKS.findIndex((t) => t.title === (box === 'B' ? 'Harbour Glass' : 'Tide 1')), a = box !== 'B'
   return {
-    player: a ? 1 : 2, on: 'wave', track, row: track, typed: '', beat: a ? 189.93 : 255.35, playing: false, cue: a ? 188 : 0,
+    player: a ? 1 : 2, on: 'wave', fits: false, track, row: track, typed: '', beat: a ? 189.93 : 255.35, playing: false, cue: a ? 188 : 0,
     loop: a ? [188, 192] : null, from: null, size: 4, pitch: 0, zoom: 5, seconds: ZOOMS[5], slip: false, quantize: true, keyLock: true,
   }
 }
@@ -106,12 +106,15 @@ const outAt = (s) => Math.min(trackOf(s).beats, Math.max(s.from + 1, near(s)))
 const inside = (s) => { if (s.loop && s.beat >= s.loop[1]) s.beat = s.loop[0] + mod(s.beat - s.loop[0], s.loop[1] - s.loop[0]) }
 const leave = (s) => { s.loop = null; s.from = null }
 
-/** The tracks in the list that is open: all of them, or those that go with the letters. */
-export const listOf = (s) => (s.on === 'search' ? found(s.typed) : TRACKS)
+/** A track fits when the tempo slider needs at most 6% to reach it. */
+export const FITS = 0.06
+const fits = (s) => TRACKS.filter((t) => Math.abs(bpmOf(s) / t.bpm - 1) <= FITS)
+/** The tracks in the list that is open: all of them, those that fit now, or those that go with the letters. */
+export const listOf = (s) => (s.on === 'search' ? found(s.typed) : s.fits ? fits(s) : TRACKS)
 const words = (t) => `${t.title} ${t.mix} ${t.artist}`.toUpperCase().split(/[^A-Z0-9]+/)
 const found = (typed) => { const want = typed.split(' ').filter(Boolean); return TRACKS.filter((t) => want.every((w) => words(t).some((x) => x.startsWith(w)))) }
 
-function go(s, on) { s.on = on; if (on === 'browse') s.row = s.track; if (on === 'search') { s.row = 0; s.typed = '' } }
+function go(s, on) { s.on = on; if (on === 'browse') s.row = Math.max(0, listOf(s).indexOf(trackOf(s))); if (on === 'search') { s.row = 0; s.typed = '' } }
 /** Puts a track on the player. It waits at its first beat. */
 export function load(s, track) { leave(s); Object.assign(s, { track, on: 'wave', beat: TRACKS[track].cue, cue: TRACKS[track].cue, playing: false, row: track }) }
 
@@ -119,9 +122,14 @@ export function load(s, track) { leave(s); Object.assign(s, { track, on: 'wave',
 export function press(id, s) {
   const end = trackOf(s).beats
   if (id === 'play') { if (!s.playing && s.beat >= end) s.beat = s.cue; s.playing = !s.playing }
-  if (id === 'cue') { if (s.loop && (s.cue < s.loop[0] || s.cue >= s.loop[1])) leave(s); s.beat = s.cue; s.playing = false }
-  if (id === 'loop-in') { s.loop = null; s.from = Math.min(near(s), Math.floor(end) - 1) }
-  if (id === 'loop-out') { if (s.loop) leave(s); else if (s.from !== null) { s.loop = [s.from, outAt(s)]; s.from = null; inside(s) } }
+  if (id === 'cue') { // While it plays: back to the cue point. While it waits somewhere else: the cue point moves here. See engine/SPEC.md.
+    if (!s.playing && Math.abs(s.beat - s.cue) > 0.01) s.cue = clamp(near(s), 0, end)
+    if (s.loop && (s.cue < s.loop[0] || s.cue >= s.loop[1])) leave(s)
+    s.beat = s.cue; s.playing = false
+  }
+  // Both do nothing during a loop, because a contact that bounces would switch the loop off again. The knob leaves it.
+  if (id === 'loop-in' && !s.loop) s.cue = s.from = Math.min(near(s), Math.floor(end) - 1)
+  if (id === 'loop-out') { if (!s.loop && s.from !== null) { s.loop = [s.from, outAt(s)]; s.from = null; inside(s) } }
   if (id === 'loop-size') { // Leaves the loop that is on, or forgets the one that Loop in began. Without one, it starts a loop.
     if (s.loop || s.from !== null) leave(s)
     else { const from = clamp(near(s, Math.min(1, s.size)), 0, end - s.size); s.loop = [from, from + s.size]; inside(s) }
@@ -146,7 +154,7 @@ export function turn(id, s, clicks) {
 }
 
 /** The tempo slider, from 0 to 1. `along` is how it lies: 'z' is 0 towards you, 'x' is 0 on the left. Faster is towards you, or right. The middle clicks in at 0. */
-export function slide(s, value, along = 'z') { const p = (along === 'x' ? 1 : -1) * (value - 0.5) * 2 * RANGE; s.pitch = Math.abs(p) < 0.0012 ? 0 : p }
+export function slide(s, value, along = 'z') { const p = (along === 'x' ? 1 : -1) * (value - 0.5) * 2 * RANGE; s.pitch = Math.abs(p) < 0.0012 ? 0 : p; if (s.on === 'browse') s.row = Math.min(s.row, Math.max(0, listOf(s).length - 1)) }
 /** Where the slider stands for the tempo of this state: the other way round. */
 export const slideOf = (s, along = 'z') => 0.5 + ((along === 'x' ? 1 : -1) * s.pitch) / (2 * RANGE)
 
@@ -170,6 +178,10 @@ const L = 23, R = 31, BAR = 12, NAME = 10, FACTS = 15, WHOLE = 13, GLANCE = 17, 
 const TABS = [['wave', 'Waveform'], ['browse', 'Browse'], ['search', 'Search']], TAB = (W - L - 1) / 3
 const SWITCHES = [['slip', 'Slip'], ['quantize', 'Quantize'], ['keyLock', 'Key lock']], switchAt = (i) => BAR + 1.2 + i * 17.2
 const HEADS = 10, FOOT = 7, KEY = 10.5, TYPED = 9
+/** The two lists at the left of Browse, as high as the switches. */
+const LISTS = [['all', 'All tracks'], ['fits', 'Fits now']], listAt = (i) => BAR + GLANCE + i * 17.2
+/** How many things you can press beside the waveform. */
+export const PRESSABLE = TABS.length + SWITCHES.length
 const LINES = ['ABCDEFGHIJKLM', 'NOPQRSTUVWXYZ', '0123456789'].map((l) => [...l])
 /** Where the keys of the search are: [what it types, x, y, w, h]. */
 const BOARD = LINES.flatMap((line, j) => { const w = j < 2 ? W / 13 : W / 15; return line.map((c, i) => [c, i * w, H - (3 - j) * KEY, w, KEY]) }).concat([['next', (W / 15) * 10, H - KEY, (W / 15) * 2.6, KEY], ['delete', (W / 15) * 12.6, H - KEY, (W / 15) * 2.4, KEY]])
@@ -181,13 +193,14 @@ function rows(s) {
   return { top, bottom, fit, n, high: (bottom - top) / fit, first: clamp(s.row - Math.floor(fit / 2), 0, Math.max(0, n - fit)) }
 }
 
-/** What lies under a finger, in mm from the upper left corner: ['tab', id], ['switch', id], ['row', number], ['letter', key], or null. */
+/** What lies under a finger, in mm from the upper left corner: ['tab', id], ['switch', id], ['list', id], ['row', number], ['letter', key], or null. */
 export function under(s, x, y) {
   if (x < 0 || y < 0 || x > W || y > H) return null
   if (y < BAR) return x < L ? null : ['tab', TABS[Math.min(2, Math.floor((x - L) / (TAB + 0.5)))][0]]
   if (s.on === 'wave') { const i = Math.floor((y - switchAt(0)) / 17.2); return x < L && i >= 0 && i < 3 ? ['switch', SWITCHES[i][0]] : null }
+  if (s.on === 'browse' && x < L) { const j = Math.floor((y - listAt(0)) / 17.2); return j >= 0 && j < LISTS.length ? ['list', LISTS[j][0]] : null }
   const r = rows(s), i = r.first + Math.floor((y - r.top) / r.high)
-  if (y >= r.top && y < r.bottom) return i < r.n && (s.on === 'search' || x > L) ? ['row', i] : null
+  if (y >= r.top && y < r.bottom) return i < r.n ? ['row', i] : null
   const key = s.on === 'search' && BOARD.find(([, a, b, w, h]) => x >= a && x < a + w && y >= b && y < b + h)
   return key && alive(s, key[0]) ? ['letter', key[0]] : null
 }
@@ -196,6 +209,7 @@ export function touch(s, x, y) {
   const [kind, id] = under(s, x, y) ?? []
   if (kind === 'tab') go(s, id === s.on ? 'wave' : id)
   if (kind === 'switch') s[id] = !s[id]
+  if (kind === 'list') { s.fits = id === 'fits'; s.row = Math.max(0, listOf(s).indexOf(trackOf(s))) }
   if (kind === 'row') s.row = id
   if (kind === 'letter') { s.typed = id === 'next' ? `${s.typed} ` : id === 'delete' ? s.typed.slice(0, -1) : s.typed + id; s.row = 0 }
   return !!kind
@@ -282,8 +296,8 @@ function listScreen(p, s) {
   // The columns: the track, the artist, its BPM, how far the tempo must go to match, and the key.
   const free = W - x - 3.4 - 39 - 8, artist = x + (free * 1.75) / 2.75 + 2, bpm = W - 3.4 - 12 - 2 - 14 - 2, bend = bpm + 16, key = W - 3.4 - 6
   if (!search) {
-    ;[['All tracks', 16], ['Fits now', 16], ['Playlists', 22]].forEach(([name, tall], i) => {
-      const y = BAR + GLANCE + i * 17.2, on = !i
+    LISTS.forEach(([id, name], i) => {
+      const y = listAt(i), tall = 16, on = s.fits === (id === 'fits')
       p.box(0, y, L, tall, on ? C.raised2 : C.raised); p.box(0, y, 0.9, tall, on ? C.ink : C.line); p.text(name, L / 2, y + tall / 2 + 1.5, 4.2, on ? 700 : 400, on ? C.ink : C.quiet, 'center')
     })
     const y = top - HEADS / 2 + 1.42
@@ -297,13 +311,13 @@ function listScreen(p, s) {
     if (t.mix && wide + 4 < most) p.text(t.mix, x + wide + 2, base, 4, 400, c(C.quiet), 'left', most - wide - 2)
     p.text(t.artist, artist, base, 4.4, 400, c(C.quiet), 'left', bpm - 11 - artist)
     p.text(String(t.bpm), bpm, base, 5, 400, c(C.ink), 'right')
-    p.text(percent(change, Math.abs(change) >= 0.0995 ? 0 : 1), bend, base, 4, 400, c(Math.abs(change) > 0.06 ? C.faint : C.quiet), 'right')
+    p.text(percent(change, Math.abs(change) >= 0.0995 ? 0 : 1), bend, base, 4, 400, c(Math.abs(change) > FITS ? C.faint : C.quiet), 'right')
     p.text(t.key, key, base, 5, 400, c(C.quiet), 'center')
   })
   if (n > fit) p.box(W - 1.2, top + ((bottom - top) * first) / n, 1.2, ((bottom - top) * fit) / n, C.faint) // The place in the list.
   p.box(0, bottom, W, 0.16, C.raised2)
   const tell = `Push the knob to load`
-  if (!search) { p.text(tell, PAD, H - 2.1, 4, 400, C.quiet); p.text(`All ${n} tracks`, W - 3.4, H - 2.1, 4, 400, C.quiet, 'right'); return }
+  if (!search) { p.text(tell, PAD, H - 2.1, 4, 400, C.quiet); p.text(s.fits ? `${n} of ${TRACKS.length} fit this tempo` : `All ${n} tracks`, W - 3.4, H - 2.1, 4, 400, C.quiet, 'right'); return }
   const y = bottom + TYPED / 2, typed = s.typed ? p.wide(s.typed, 7, 700) + 0.8 : 0
   p.text(s.typed, PAD, y + 2.5, 7, 700, C.ink); p.box(PAD + typed, bottom + 1, 0.7, 7, C.ink)
   p.text(n === 1 ? '1 track' : `${n || 'No'} tracks`, PAD + typed + 4.7, y + 1.4, 4, 400, C.quiet); p.text(tell, W - 3.4, y + 1.4, 4, 400, C.quiet, 'right')

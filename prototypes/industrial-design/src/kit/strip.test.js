@@ -10,12 +10,14 @@ test('player A starts inside a loop of 4 beats and waits, player B has no loop',
   expect(b.loop).toBe(null); expect([a.player, b.player]).toEqual([1, 2]); expect(trackOf(a)).not.toBe(trackOf(b))
   expect(lamps(a)).toMatchObject({ play: false, cue: true, 'loop-in': true, 'loop-out': true })
 })
-test('Loop in and Loop out by hand: the nearest beat, a zone that grows, and out again', () => {
+test('Loop in and Loop out by hand: the nearest beat, a zone that grows, and nothing more during the loop', () => {
   const s = at(63.8, { playing: true })
   press('loop-in', s); expect(zoneOf(s)).toEqual([64, 65])
   s.beat = 66.9; expect(zoneOf(s)).toEqual([64, 67])
   s.beat = 68.2; press('loop-out', s); expect(s.loop).toEqual([64, 68]); expect(s.beat).toBeCloseTo(64.2)
-  press('loop-out', s); expect(s.loop).toBe(null); expect(lamps(s)['loop-in']).toBe(false)
+  expect(s.cue).toBe(64) // Loop in moves the cue point too.
+  for (const id of ['loop-out', 'loop-in', 'loop-out']) { press(id, s); expect(s.loop).toEqual([64, 68]) } // A contact that bounces must not switch the loop off: see DECISIONS.md.
+  press('loop-size', s); expect(s.loop).toBe(null); expect(lamps(s)['loop-in']).toBe(false)
   press('loop-out', s); expect(s.loop).toBe(null) // Without Loop in, there is nothing to end.
 })
 test('a loop by hand is at least one beat long', () => { const s = at(64.1); press('loop-in', s); press('loop-out', s); expect(s.loop).toEqual([64, 65]) })
@@ -41,6 +43,9 @@ test('jumps go as far as the loop is long, and take the loop with them', () => {
   const start = at(1); press('jump-back', start); expect(start.beat).toBe(0)
 })
 test('Cue goes back and waits', () => { const s = at(90, { cue: 64, playing: true }); press('cue', s); expect([s.beat, s.playing]).toEqual([64, false]); expect(lamps(s)).toMatchObject({ play: false, cue: true }) })
+test('Cue while the track waits: the start point moves here, to the nearest beat', () => {
+  const s = at(90.2, { cue: 64 }); press('cue', s); expect([s.cue, s.beat, s.playing]).toEqual([90, 90, false]); press('cue', s); expect(s.cue).toBe(90)
+})
 test('the tempo slider: faster is towards you, 8% to each side', () => {
   const s = starting('A'); slide(s, 0); expect(bpmOf(s)).toBeCloseTo(136 * 1.08); slide(s, 1); expect(bpmOf(s)).toBeCloseTo(136 * 0.92); slide(s, 0.505); expect(bpmOf(s)).toBe(136)
   slide(s, 0.3); expect(slideOf(s)).toBeCloseTo(0.3); slide(s, 1, 'x'); expect(s.pitch).toBeCloseTo(0.08)
@@ -59,6 +64,12 @@ test('the glass: tabs, switches, and nothing elsewhere', () => {
   touch(s, 180, 5); expect(s.on).toBe('search')
   touch(s, 11 * 15.17 + 5, 88); expect(s.typed).toBe('L'); expect(listOf(s).every((t) => /\bL/i.test(`${t.title} ${t.artist}`))).toBe(true)
   touch(s, 5, 88); touch(s, 190, 110); expect(s.typed).toBe('L')
+})
+test('Fits now shows only the tracks that the tempo slider can reach', () => {
+  const s = starting('A'); touch(s, 100, 5); const all = listOf(s).length
+  touch(s, 10, 50); expect(s.fits).toBe(true); const some = listOf(s); expect(some.length > 0 && some.length < all).toBe(true); expect(some.every((t) => Math.abs(bpmOf(s) / t.bpm - 1) <= 0.06)).toBe(true); expect(some[s.row]).toBe(trackOf(s))
+  slide(s, 0); expect(s.row < Math.max(1, listOf(s).length)).toBe(true)
+  touch(s, 10, 32); expect([s.fits, listOf(s).length]).toEqual([false, all]); expect(under(s, 10, 75)).toBe(null)
 })
 test('a hand on the wheel: one turn is 1.8 seconds of music, and the edge only pushes', () => {
   const s = at(100); spin(s, 2 * Math.PI, true); expect(s.beat).toBeCloseTo(100 + (1.8 * 134) / 60)

@@ -2,6 +2,8 @@
 
 What could the finished decks look like? Three directions for the whole setup: two players and one mixer, three boxes that belong together. You can turn them, zoom in and touch the controls in a browser.
 
+**The second round** is one design in place of three: the calm grey metal of Plate, built from flat sheets and screws like Kit, with a wheel of 124, 190 or 238 mm. It lives in `src/designs/body.js` and has its own page in `src/body-page/`. The three first designs still work.
+
 **This is an exploration.** Nothing here is decided, and every size is provisional. The real choices belong to chapter 8 (the layout) and chapter 13 (the case). What is settled is in [DECISIONS.md](../../DECISIONS.md).
 
 ## Commands
@@ -10,10 +12,15 @@ What could the finished decks look like? Three directions for the whole setup: t
 |---|---|
 | `bun install` | Once, in this folder |
 | `bun scripts/build.js` | Builds the page into `dist/` |
-| `bun scripts/fit.js [design]` | Checks that hands fit and nothing collides, above and under the metal |
+| `bun scripts/build-body.js` | Builds the page of the second round into `dist-body/` |
+| `bun scripts/fit.js [design]` | Checks that hands fit and nothing collides, above and under the metal. The second round must also keep the preferred gaps |
+| `bun scripts/inside.js [design]` | Checks that the parts inside the boxes of the second round don't touch each other or the metal. `--move <part> x y z` puts a part in a wrong place, to see that the check notices |
+| `bun scripts/cost.js` | Measures the metal of the first Plate and the second round, and adds up the rough price: [COST.md](COST.md). `--check` compares the stored numbers |
+| `bun test src` | Tests the picture and the keys of the working screen |
 | `bun scripts/stats.js [design]` | Counts triangles and looks for broken numbers |
 | `bun scripts/shoot.js <folder> plate/setup plate/wheel/graphite/club` | Preview pictures from the real viewer. Needs Chrome |
 | `bun scripts/try.js <folder>` | Uses the built page at laptop and phone size, and measures how fast it draws. Needs Chrome |
+| `bun scripts/try-body.js <folder>` | The same for the page of the second round. `--only=laptop` or `--only=phone` does one of them |
 | `bun scripts/scene.js <design> <finish> <folder> <views>` | Writes a model as plain files for Blender |
 | `sh scripts/still.sh <design> <finish> <views>` | One small test still on your own computer. Set `BLENDER` to the program |
 | `sh scripts/stills.sh plate/grey/setup/2000x1125/64 ...` | The final stills, on GitHub. It pushes a temporary branch with only this folder, brings the pictures back into `renders/` and deletes the branch. Commit first |
@@ -28,6 +35,10 @@ What could the finished decks look like? Three directions for the whole setup: t
 | `src/designs/` | One file for each direction. All its sizes are in one list at the top |
 | `src/viewer/` | Light, materials, camera and touch |
 | `src/page/` | The page around the viewer. All its words are in `words.js` |
+| `src/body-page/` | The page of the second round, with its own `words.js`. The numbers in it are measured from the models when you build it |
+| `src/designs/body.js` | The second round. `P` holds every size, `measure(wheel)` holds the rules that turn a wheel into a box |
+| `src/designs/body-parts.js` | What is inside the second round: computer, sound card, power, bearing |
+| [COST.md](COST.md) | What the metal could cost, with every source |
 | [looks/](looks/README.md) | Look sheets, so the screens can match each direction |
 
 ## How a direction is built
@@ -42,7 +53,7 @@ A design file exports `{ id, name, number, params, build(), roles, finishes, vie
 
 Materials are names of roles (`body`, `key`, `knob`, `wheelTop`, `mark`, `lampPlay`). `src/kit/finishes.js` gives each role a colour and a surface, a design can change them in `roles`, and a finish can change them again. A new role only needs an entry in `roles`.
 
-Control names the viewer understands: `play`, `cue`, `loop-in`, `loop-out`, `loop-auto`, `loop-size`, `loop-exit`, `jump-back`, `jump-forward`, `tempo`, `wheel`, `screen`. A wheel made with `motor: true` turns while the track plays.
+Control names the viewer understands: `play`, `cue`, `loop-in`, `loop-out`, `loop-auto`, `loop-size`, `loop-exit`, `jump-back`, `jump-forward`, `tempo`, `wheel`, `screen`. A design with `screen.strip: true` gets a 9 inch screen that works (`src/kit/strip.js`). A design with `strict: true` must keep the preferred gaps of SIZES.md in place of the smallest ones. A wheel made with `motor: true` turns while the track plays.
 
 ## Pictures
 
