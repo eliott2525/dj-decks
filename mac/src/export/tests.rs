@@ -193,7 +193,8 @@ fn places_that_are_no_good_are_refused_before_anything_is_written() {
     let source = everything(&desk.music);
     symlink(desk.music.join("Set"), desk.root.join("link")).unwrap();
     let ours = desk.root.join("stick/DECKS/MUSIC");
-    let cloud = desk.root.join("Library/Mobile Documents/x");
+    // Not beside our own folder `library`, which is the same name for a Mac.
+    let cloud = desk.root.join("home/Library/Mobile Documents/x");
     let locked = desk.root.join("locked");
     for folder in [&ours, &cloud, &locked] {
         fs::create_dir_all(folder).unwrap();
