@@ -79,7 +79,7 @@ The song can play as soon as its first second is unpacked. The rest is read and 
 
 - **The file is read once.** The decoder and the checksum get the same bytes, from [`deck-load`](../load/src/lib.rs). So the beats can't come to another sound than the one that was compared, also when somebody exchanges the file or the stick in the meantime.
 - **The stick is needed until the last byte was read.** After that, the song is in memory. When the stick goes earlier, the song plays as far as it was read, without beats. A note says both.
-- **The next song never costs you the one that plays.** That one stays on the deck, and plays on, until the next one can sound. It stays when the next one is damaged, when the stick is gone, also within the first second of the next song, and when the stick never answers. When you choose another song meanwhile, only the newest choice comes, and the stick stops working for the others.
+- **The next song never costs you the one that plays.** That one stays on the deck, and plays on, until the next one can sound. It stays when the next one is damaged, when the stick is gone, also within the first second of the next song, and when the stick never answers. When you choose another song meanwhile, only the newest choice comes, and the stick stops working for the others. Only the first song of a script with more than one round is still read, because it comes back.
 - A file above 256 MB, about 25 minutes of WAV, isn't kept whole in memory. It is read as fast as it is unpacked, so its beats come late.
 
 With `--to nowhere`, loading takes no time: every song is read to its end before the first block, so each run is the same. With `clock` and `card`, it takes the time that it takes. Then the report says when each song was chosen, when it could sound, and when its beats came.
@@ -90,7 +90,7 @@ With `--to nowhere`, loading takes no time: every song is read to its end before
 
 This loads every song of the stick, one after the other, and puts the times next to the goals of [chapter 5](../../ROADMAP.md): sound within 0.5 s, and everything within 2 s. Name some songs to load only those, or leave `--stick` out for music files. It ends with 1 when a song was slower, was refused, or isn't what the Mac wrote.
 
-`--cold` asks Linux to forget the files first, and the table says how much then really came from the disk. It also ends with 1 when that was too little. Without `--cold`, a second try only measures the memory of the computer. `--json FILE` writes the numbers, without names, and never onto the stick or over a song.
+`--cold` asks Linux to forget the files first, and the table says how much then really came from the disk. It also ends with 1 when that was too little. Without `--cold`, a second try only measures the memory of the computer. `--json FILE` writes the numbers, without names, and never onto the stick of `--stick` or over a song.
 
 A WAV of 6 minutes has 63.5 MB. In 2 seconds, only a stick with 32 MB per second can give that, whatever the program does. [What we measured](#how-soon-a-song-can-play).
 
@@ -210,7 +210,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                  "beats_at": 31.9,         // when it had its beats there for the first time. null when it never did
                  "refused": null,          // why it can't be played
                  "left": false,            // another one was chosen before it could play
-                 "mark": "a41f", "file": "whole",          // as in "track" and in "stick"
+                 "mark": "a41f", "beats": "09c2", "file": "whole",   // as in "track" and in "stick"
                  "damaged_frames": 0, "cut": false,        // the file stops before its own end
                  "first_sound_ms": 0, "read_ms": 0, "whole_ms": 0}],
       "temperature": {"start": 0, "max": 0, "end": 0, "from": "cpu-thermal"},   // null when Linux doesn't say
@@ -232,7 +232,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 - **`hash`** depends on every bit of the sound. The same version, track, script, rate and block give the same hash on the same kind of processor, each time. The size of the block doesn't change the sound of the engine, but presses reach it once per block, so another `--block` can give another hash.
 - **`max_at`** is in seconds since the start.
 
-`compare` prints the two values of each number and the change in percent, for the whole and for each section. It warns when the clock of the processor could change between them, which is so with every governor but `performance`. It says so when the two reports can't be compared: another machine, card, rate, block, script, track, beats, length or place where the sound went, or another song behind a `load`. Then it ends with 2. It warns when something else differs that changes the numbers: busy threads, runs, priority, the cores it could use, the kind of build, the processor features it was built for, Rust or the kernel. It shows `throttled` and the broken numbers in the sound of both. With `nowhere`, it also says whether the two sounds are the same. It ends with 0 otherwise, also when the second one is slower.
+`compare` prints the two values of each number and the change in percent, for the whole and for each section. It warns when the clock of the processor could change between them, which is so with every governor but `performance`. It says so when the two reports can't be compared: another machine, card, rate, block, script, track, beats, length or place where the sound went, or another song or other beats behind a `load`. Then it ends with 2. It warns when something else differs that changes the numbers: busy threads, runs, priority, the cores it could use, the kind of build, the processor features it was built for, Rust or the kernel. It also warns when only one of them got a song behind a `load`, or its beats. It shows `throttled` and the broken numbers in the sound of both. With `nowhere`, it also says whether the two sounds are the same. It ends with 0 otherwise, also when the second one is slower.
 
 `diff` says that two files are the same in every bit, or gives the biggest difference in dB of full volume, where it is, and how loud the whole difference is. It ends with 0 when they are the same, with 1 when they differ, and with 2 when they can't be compared (another length or rate).
 

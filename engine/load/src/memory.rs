@@ -38,6 +38,8 @@ struct Inside {
     unreadable: bool,
     /// Somebody holds the [`crate::Load`].
     asked: bool,
+    /// Nobody wants to hear it any more.
+    stopped: bool,
     /// The thread that reads is at work, and somebody decodes.
     reading: bool,
     decoding: bool,
@@ -79,6 +81,7 @@ impl Memory {
             broken: None,
             unreadable: false,
             asked: true,
+            stopped: false,
             reading: true,
             decoding: false,
         };
@@ -113,7 +116,10 @@ impl Memory {
 
     /// Nobody asks about this file any more. With `stop`, nobody wants to hear it either.
     pub fn let_go(&self, stop: bool) {
-        self.inside().asked = false;
+        let mut inside = self.inside();
+        inside.asked = false;
+        inside.stopped |= stop;
+        drop(inside);
         self.changed.notify_all();
         if stop {
             self.fail(ErrorKind::Other, "nobody wants this song any more".into());
@@ -187,7 +193,9 @@ impl Memory {
                 Some(Some(block)) => return Work::Add(Arc::clone(block)),
                 Some(None) => {}
             }
-            if inside.held < self.most || inside.make_room(next) {
+            // Without a decoder, nobody makes room any more. All that is left is what it has read before its turn, so one
+            // block more is enough to go on.
+            if inside.held < self.most || inside.make_room(next) || !inside.decoding {
                 return Work::Fetch(next);
             }
             // The decoder has to go on first.
@@ -249,7 +257,7 @@ impl Source {
         let mut inside = self.memory.inside();
         inside.place = at;
         let block = loop {
-            if let Some(block) = &inside.blocks[at] {
+            if let Some(block) = inside.blocks[at].as_ref().filter(|_| !inside.stopped) {
                 break Arc::clone(block);
             }
             if let Some((kind, why)) = &inside.broken {

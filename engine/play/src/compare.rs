@@ -116,14 +116,28 @@ fn differ<'a>(a: &'a Value, b: &'a Value, places: &'a [(&str, &str)]) -> impl It
         .map(|(place, name)| format!("{name}: {} before, {} after", show(a.pointer(place)), show(b.pointer(place))))
 }
 
-/// Both loaded their songs in the same order, because the script is the same. A song without a mark wasn't read to its end,
-/// and tells nothing.
-fn other_songs(a: &Value, b: &Value) -> Option<String> {
+/// The songs behind a `load`, in the order in which they were chosen. That is the same order in both, because the script is
+/// the same. `certain` asks for songs that are other ones for sure. Otherwise, it asks for what one report says about a
+/// song and the other one doesn't: a song that wasn't read to its end has no mark, and on another day, a slow stick can
+/// bring it or its beats too late.
+fn other_songs(a: &Value, b: &Value, certain: bool) -> Option<String> {
     let loads = |report: &Value| report["loads"].as_array().cloned().unwrap_or_default();
-    let mark = |load: &Value| load["mark"].as_str().filter(|mark| !mark.is_empty()).map(String::from);
     loads(a).iter().zip(&loads(b)).enumerate().skip(1).find_map(|(number, (a, b))| {
-        let (a, b) = (mark(a)?, mark(b)?);
-        (a != b).then(|| format!("song {number} of those that were loaded: '{a}' before, '{b}' after"))
+        let differs = |a: Option<&str>, b: Option<&str>| a != b && certain == (a.is_some() && b.is_some());
+        let word = |load: &Value, key: &str| load[key].as_str().filter(|word| !word.is_empty()).map(String::from);
+        let [old, new] =
+            [a, b].map(|load| [word(load, "mark"), word(load, "beats").filter(|_| load["beats_at"].is_number())]);
+        let on_deck = [a, b].map(|load| load["on_deck_at"].is_number());
+        let what = if differs(old[0].as_deref(), new[0].as_deref()) {
+            "the track of"
+        } else if differs(old[1].as_deref(), new[1].as_deref()) {
+            "the beats of"
+        } else if !certain && on_deck[0] != on_deck[1] {
+            "whether the deck got"
+        } else {
+            return None;
+        };
+        Some(format!("{what} song {number} that was loaded"))
     })
 }
 
@@ -154,7 +168,7 @@ fn rows(text: &mut String, before: &Value, after: &Value, places: &[(&str, &str)
 
 fn both(before: &Value, after: &Value) -> Result<String, String> {
     let mut why: Vec<String> = differ(before, after, &SAME).collect();
-    why.extend(other_songs(before, after));
+    why.extend(other_songs(before, after, true));
     if !as_long(before, after) {
         why.extend(differ(before, after, &[("/seconds", "how many seconds of sound were made")]));
     }
@@ -177,7 +191,7 @@ fn both(before: &Value, after: &Value) -> Result<String, String> {
             show(after.pointer(governor)),
         );
     }
-    for difference in differ(before, after, &BETTER_SAME) {
+    for difference in differ(before, after, &BETTER_SAME).chain(other_songs(before, after, false)) {
         let _ = writeln!(text, "Warning: not the same is {difference}.");
     }
 

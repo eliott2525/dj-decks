@@ -262,7 +262,7 @@ impl Finding {
                 rounded(came as f64 / 1e9),
                 grid.text()
             ),
-            (Some(_), None) => "The run was over before the beats came.".into(),
+            (Some(_), None) => "The run was over before the beats came, or another song was on the deck then.".into(),
             _ => format!("Beats: {}.", answer.text()),
         })
     }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// What a run reads, so nothing may replace it.
 pub struct Taken {
     files: Vec<PathBuf>,
-    /// The folder of the Mac on a stick. Nothing may be written there.
+    /// The folder of the Mac on a stick, or the whole stick. Nothing may be written there.
     folder: Option<PathBuf>,
 }
 
@@ -29,8 +29,9 @@ impl Taken {
         if self.files.iter().any(|other| same(other, path)) {
             return Err(format!("'{name}' would write over '{}', which this run also uses", path.display()));
         }
-        if self.folder.as_ref().is_some_and(|folder| is_inside(path, folder)) {
-            return Err(format!("'{name}' would write into the folder DECKS of the stick, which belongs to the Mac"));
+        if let Some(folder) = self.folder.as_ref().filter(|folder| is_inside(path, folder)) {
+            let place = if folder.ends_with(decks_stick::FOLDER) { "into the folder DECKS of" } else { "onto" };
+            return Err(format!("'{name}' would write {place} the stick, which belongs to the Mac"));
         }
         // One of them can be in that folder.
         if self.folder.is_some() && os::has_several_names(path) {

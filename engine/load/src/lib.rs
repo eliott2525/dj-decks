@@ -91,7 +91,7 @@ impl Bytes for File {
 /// A song that is being loaded.
 ///
 /// Dropping it before it has told about `Open` stops everything. After that, the song goes on being read for as long as
-/// somebody holds the track.
+/// somebody holds the track. [`Load::stop`] stops it also then.
 #[derive(Debug)]
 pub struct Load {
     begun: Instant,
@@ -158,6 +158,12 @@ impl Load {
     /// The moment in which somebody chose the song.
     pub fn begun(&self) -> Instant {
         self.begun
+    }
+
+    /// Nobody will hear this song any more, also when somebody still holds its track for a moment. The stick is free for
+    /// the next one. What is decoded already stays in the track.
+    pub fn stop(self) {
+        self.memory.let_go(true);
     }
 
     /// The next step, if it has happened. It never waits.

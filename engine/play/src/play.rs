@@ -133,7 +133,8 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     #[cfg(not(all(feature = "card", target_os = "linux")))]
     let card = None;
 
-    let mut songs = Songs::open(options, &named.script.songs, options.to == To::Nowhere)?;
+    let again = !keys && seconds.is_some_and(|seconds| seconds * 1e9 > named.script.length as f64);
+    let mut songs = Songs::open(options, &named.script.songs, options.to == To::Nowhere, again)?;
     let mut files = songs.files();
     files.extend(options.script.iter().map(|name| if name == "-" { "/dev/stdin".into() } else { name.into() }));
     let mut taken = Taken::new(files, songs.folder());

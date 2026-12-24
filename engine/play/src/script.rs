@@ -126,7 +126,8 @@ impl Script {
 /// A comment starts at the beginning of a line or after a space. The name of a song can have the sign inside, as in
 /// "day #1.wav", so after `load` a comment also needs a space after the sign.
 fn without_comment(line: &str) -> &str {
-    let is_load = line.split_whitespace().nth(1) == Some("load");
+    let mut words = line.split_whitespace();
+    let is_load = words.next().is_some_and(|time| !time.starts_with('#')) && words.next() == Some("load");
     let mut before = ' ';
     for (at, sign) in line.char_indices() {
         let alone = || line[at + 1..].chars().next().is_none_or(char::is_whitespace);

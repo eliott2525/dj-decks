@@ -69,7 +69,8 @@ pub fn load(args: Vec<OsString>) -> Result<bool, String> {
         return Err("'load' needs a music file, because a track that is made up is always there".into());
     }
     let to_errors = asked.json.as_deref() == Some(Path::new("-"));
-    let mut taken = Taken::new(wanted.iter().flat_map(Wanted::files).collect(), shelf.as_ref().map(Shelf::folder));
+    let mut taken =
+        Taken::new(wanted.iter().flat_map(Wanted::files).collect(), shelf.as_ref().map(|shelf| shelf.top().into()));
     let json_path = asked.json.as_deref().filter(|_| !to_errors);
     let mut json_file = json_path.map(|path| taken.open("--json", path)).transpose()?;
     say(

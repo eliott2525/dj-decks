@@ -220,6 +220,9 @@ impl Song {
 
     /// What has happened to it since the last look. It never waits.
     fn turn(&mut self) -> Option<Change> {
+        if self.left {
+            return None;
+        }
         if let From::MadeUp(track) = &self.wanted.from {
             // It is always there.
             if self.track.is_some() || self.on_deck_at.is_some() {
@@ -317,10 +320,16 @@ impl Song {
         Some(Loaded { track, beats: Arc::new(beats) })
     }
 
-    /// Another song has taken its place, or nobody wants it any more. This is what lets the reading and the decoding end.
+    /// Another song has taken its place, or nobody wants it any more. This ends the reading and the decoding.
     fn let_go(&mut self) {
-        self.load = None;
+        self.stop();
         self.track = None;
+    }
+
+    fn stop(&mut self) {
+        if let Some(load) = self.load.take() {
+            load.stop();
+        }
     }
 
     /// Whether its file isn't the one that the Mac wrote.
@@ -419,6 +428,7 @@ impl Song {
             "refused": self.refused,
             "left": self.left,
             "mark": self.mark(),
+            "beats": self.beats_mark,
             "file": self.checked.as_ref().map(|checked| checked.file()),
             "damaged_frames": outcome.map(|outcome| outcome.damaged),
             "cut": outcome.map(|outcome| outcome.cut),
@@ -449,11 +459,13 @@ pub struct Songs {
     script: Vec<Wanted>,
     /// In the order in which they were chosen. Each round of the script begins with the first one.
     all: Vec<Song>,
+    /// The first one comes back, because the script has more than one round.
+    again: bool,
     /// The search for the beats of the first one.
     finding: Option<Finding>,
     words: String,
-    /// The tracks that are decoded to their end. Whoever lets go of a long track last needs some milliseconds to free its
-    /// memory, and that must not be the thread that presses the buttons. While a track is decoded, the decoder is the last.
+    /// The tracks that were on the deck. Whoever lets go of a long track last needs some milliseconds to free its memory,
+    /// and that must not be the thread that presses the buttons.
     held: Vec<Arc<Track>>,
     /// To the thread that frees them.
     away: Sender<Arc<Track>>,
@@ -461,8 +473,8 @@ pub struct Songs {
 
 impl Songs {
     /// Finds all songs of the options and of the script, begins to load the first one, and waits until it can play.
-    /// `whole` waits until nothing about it can change any more.
-    pub fn open(options: &Options, script: &[String], whole: bool) -> Result<Songs, String> {
+    /// `whole` waits until nothing about it can change any more, and `again` when the first one comes back later.
+    pub fn open(options: &Options, script: &[String], whole: bool, again: bool) -> Result<Songs, String> {
         let shelf = options.stick.as_deref().map(Shelf::open).transpose()?;
         let first = Wanted::read(&options.track, shelf.as_ref(), (options.bpm, options.first))?;
         let script = script.iter().map(|name| {
@@ -479,7 +491,7 @@ impl Songs {
             old.into_iter().for_each(drop);
         });
         frees.map_err(|err| format!("can't start a thread: {err}"))?;
-        Ok(Songs { shelf, script, all: vec![first], finding, words: String::new(), held: Vec::new(), away })
+        Ok(Songs { shelf, script, all: vec![first], again, finding, words: String::new(), held: Vec::new(), away })
     }
 
     pub fn first(&self) -> &Song {
@@ -582,10 +594,14 @@ impl Songs {
         if let Some(song) = self.all.last_mut().filter(|song| song.is_on_its_way()) {
             song.left = true;
         }
-        // Each round of the script begins with the first one, so that one stays.
-        for song in &mut self.all[1..] {
-            if !song.track.as_ref().is_some_and(|track| track.same(on_deck)) {
-                song.let_go();
+        for (number, song) in self.all.iter_mut().enumerate() {
+            match (number, song.track.as_ref().is_some_and(|track| track.same(on_deck))) {
+                (_, true) => {}
+                // Each round of the script begins with it.
+                (0, _) if self.again => {}
+                // The report needs its track.
+                (0, _) => song.stop(),
+                _ => song.let_go(),
             }
         }
     }
@@ -610,6 +626,9 @@ impl Songs {
                     let loaded = song.loaded()?;
                     song.beats_at = song.grid.as_ref().map(|_| since);
                     self.words += &song.text().unwrap_or_default();
+                    if !song.is_made_up() {
+                        self.held.push(Arc::clone(&loaded.track));
+                    }
                     self.leave(&loaded.track);
                     return Some(News::Song(at, loaded));
                 }
@@ -638,7 +657,7 @@ impl Songs {
                     }
                     return Some(news);
                 }
-                Change::End => self.held.extend(song.track.clone()),
+                Change::End => {}
             }
         }
         let answer = self.finding.as_mut()?.turn(on_deck, since)?;
@@ -715,6 +734,10 @@ impl Songs {
             if let Some(why) = &song.refused {
                 let help = if song.is_changed() { format!(" {}.", changed()) } else { String::new() };
                 notes.push(format!("{which} can't be played: {why}. What was on the deck stayed there.{help}"));
+            }
+            // The text says it about the first one.
+            if let Some(why) = song.checked.as_ref().filter(|_| number > 0).and_then(Checked::not_right) {
+                notes.push(format!("{which} plays without beats. {why}."));
             }
             if let Some(outcome) = song.outcome() {
                 if outcome.damaged > 0 {

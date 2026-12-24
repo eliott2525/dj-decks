@@ -72,6 +72,13 @@ impl Without {
     }
 }
 
+impl Checked {
+    /// What to say when the file isn't the one that the Mac wrote, or when nobody can know.
+    pub fn not_right(&self) -> Option<&'static str> {
+        self.without.filter(|why| matches!(why, Without::FileChanged | Without::FileUnreadable)).map(Without::text)
+    }
+}
+
 /// What to say about a file that isn't the one that the Mac wrote.
 pub fn changed() -> &'static str {
     Without::FileChanged.text()
@@ -207,6 +214,10 @@ impl Shelf {
     }
 
     /// Our folder on the stick. Nothing may be written there.
+    pub fn top(&self) -> &Path {
+        &self.top
+    }
+
     pub fn folder(&self) -> PathBuf {
         self.top.join(decks_stick::FOLDER)
     }
