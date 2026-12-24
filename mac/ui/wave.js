@@ -49,6 +49,8 @@ function waveCache(redraw) {
   return {
     reset() { generation++; cache.clear(); bytes = 0; queue.clear() },
     get(id) { return cache.get(id) },
+    // There was none, and now there may be one.
+    again(id) { if (cache.get(id)?.error) cache.delete(id) },
     show(ids) {
       queue.clear()
       for (const id of new Set(ids)) {

@@ -109,6 +109,9 @@ aside li svg { color: var(--soft) }
 #tools { border-top: 1px solid var(--line); padding: 9px 10px }
 #model, #warnings { color: var(--flag); font-size: 12px }
 #model { padding: 6px 9px }
+#listening { display: flex; align-items: center; gap: 8px; padding: 3px 0 7px 9px; font-size: 12px }
+#listening p { flex: 1; white-space: pre-line }
+#listening button { width: auto; height: 26px; padding-inline: 8px; font-size: 12px; color: var(--soft) }
 header { min-height: 64px; padding: 0 var(--gutter); border-bottom: 1px solid var(--line) }
 #collection { display: flex; gap: 10px; align-items: baseline; flex: 1; min-width: 0 }
 #quantity { font-size: 12px; flex: none; max-width: 65% }

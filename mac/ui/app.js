@@ -12,10 +12,16 @@
   let playlists = [], filter = 'all', ids = [], selected = 0, reviewCount = 0
   let focused = null, returnTop = 0, canUndo = false, loading = true, failed = false
   let drag = null, center = 0, zoom = 0, position = 0, playing = false, looping = false
-  let scanning = false, warnings = [], reportNumber = 0, saves = 0
+  let scanning = false, scans = 0, warnings = [], reportNumber = 0, saves = 0
+  // Whether the AI model works. null while nobody knows yet.
+  let listening = null
   let work = Promise.resolve(), closing = false, quitFailed = false
-  let snapshotPending = false, lastSnapshot = null
-  const mix = mixView({ notice, quiet: () => stop(), loaded: () => drawRows(true) })
+  // The songs of this scan are in the list. News about songs waits here while a hand is at work.
+  let listed = false
+  const arrived = new Map()
+  const mix = mixView({
+    notice, quiet: () => stop(), loaded: () => drawRows(true), unfinished: id => !!tracks.get(id)?.waiting,
+  })
 
   function current() { return tracks.get(focused ?? ids[selected]) }
 
@@ -94,7 +100,8 @@
       position = current()?.grid?.first ?? 0
     }
     renderList()
-    list.scrollTop = match < 0 ? 0 : oldTop
+    // The chosen row stays where it is, also when others come in above it.
+    list.scrollTop = match < 0 ? 0 : oldTop + (match - oldIndex) * rowHeight
     drawRows()
   }
 
@@ -187,7 +194,8 @@
     const messages = problems(t)
     status.classList.toggle('problem', !!messages.length)
     status.title = messages.join(' · ')
-    status.textContent = messages.length ? t.review || messages[0] : t.gridEdited || t.keyEdited ? 'Edited' : ''
+    status.textContent = messages.length ? t.review || messages[0] : t.waiting === 'analysis' ? 'Waiting'
+      : t.gridEdited || t.keyEdited ? 'Edited' : ''
     if (t.issues.length > 1) status.textContent += ' +' + (t.issues.length - 1)
     ;['A', 'B'].forEach((name, deck) => {
       const button = loads.children[deck]
@@ -205,6 +213,8 @@
     if (t.issues.length) return t.issues
     const messages = []
     if (!t.available) messages.push('Unavailable')
+    // What the program hasn't finished is no question for the owner.
+    if (t.waiting) return messages
     if (!t.grid) messages.push('No grid')
     else if (!t.grid.bar) messages.push('No bar')
     return messages
@@ -214,7 +224,7 @@
     const grid = previewGrid(t)
     const span = grid ? 16 * 60 / grid.bpm : Math.max(.001, t.seconds)
     const wave = waves.get(t.id)
-    strip.querySelector('small').textContent = wave ? (wave.error || '') : 'Loading…'
+    strip.querySelector('small').textContent = t.waiting === 'analysis' ? '' : wave ? (wave.error || '') : 'Loading…'
     drawWave(strip.firstElementChild, wave, grid ? grid.first - span * .375 : 0, span, grid)
   }
 
@@ -278,13 +288,18 @@
     $('editor').focus()
     renderEditor()
     waves.show([id])
+    look(id)
   }
+
+  // The open song goes first in what the program still has to find.
+  function look(id) { decks.call('focus', { id }).catch(() => {}) }
 
   function back() {
     if (focused === null) return
     cancelDrag()
     stop()
     focused = null
+    look('')
     position = current()?.grid?.first ?? 0
     $('browser').hidden = false
     $('editor').hidden = true
@@ -344,8 +359,9 @@
     const t = current(), g = t.grid
     label($('title'), t.title)
     label($('artist'), [t.artist, t.album].filter(Boolean).join(' · '))
-    $('issues').textContent = problems(t).join(' ')
-    $('issues').classList.toggle('problem', !!$('issues').textContent)
+    const messages = problems(t)
+    $('issues').textContent = messages.join(' ') || (t.waiting === 'analysis' ? 'Waiting for its analysis' : '')
+    $('issues').classList.toggle('problem', !!messages.length)
     $('duration').textContent = clock(t.seconds)
     $('play').disabled = !t.available || !t.seconds
     $('loop').disabled = !g || !t.available || g.first + 240 / g.bpm > t.seconds
@@ -527,6 +543,7 @@
     }
     closing = false
     document.body.inert = false
+    settle()
     return false
   }
 
@@ -546,6 +563,7 @@
         if (value === null) return
         const result = undo ? await decks.call('undo') : await decks.call('edit', { id, field, value })
         const t = result.track, old = tracks.get(t.id)
+        arrived.delete(t.id)
         canUndo = result.canUndo
         reviewCount += Number(!!t.issues.length) - Number(!!old.issues.length)
         tracks.set(t.id, t)
@@ -569,6 +587,7 @@
         updateCounts()
         $('saved').textContent = saves ? 'Saving…' : status
         if (focused !== null) renderEditor()
+        settle()
       }
     })
   }
@@ -695,9 +714,11 @@
     if (grid) save('grid', () => grid)
     else if (!moved && focused === null) openFocus(selected)
     else if (!moved && focused !== null) seek(time, false)
+    settle()
   })
   window.addEventListener('pointercancel', cancelDrag)
   window.addEventListener('lostpointercapture', cancelDrag)
+  document.addEventListener('focusout', () => setTimeout(settle))
   window.addEventListener('blur', cancelDrag)
 
   function refresh() {
@@ -713,6 +734,8 @@
       if (failed) notice('')
       failed = false
       cancelDrag()
+      // All of it is older than this list.
+      arrived.clear()
       const chosen = ids[selected]
       const oldPlaylist = playlists[filter]
       tracks.clear()
@@ -738,6 +761,7 @@
         return li
       }))
       $('model').hidden = library.model
+      showListening()
       waves.reset()
       loading = false
       if (oldPlaylist && playlists[filter]?.name !== oldPlaylist.name) {
@@ -762,56 +786,141 @@
     })
   }
 
-  decks.onProgress(({ stage, done, total, name }) => {
-    if (!scanning || closing) return
-    // Batch refreshes to avoid a whole-catalog read per song. Don't interrupt a
-    // drag, a queued edit or a field the user is currently typing into.
-    const now = performance.now()
-    const due = lastSnapshot === null || (done > 0 && now - lastSnapshot > 4000)
-    if (stage === 'Analysing' && due && !snapshotPending && !drag && !saves
-        && !document.activeElement.matches('#tempo, #key')) {
-      lastSnapshot = now
-      snapshotPending = true
-      refresh().finally(() => { snapshotPending = false })
-    }
-    $('stage').textContent = stage + (total ? ' · ' + count(done) + ' / ' + count(total) : '')
-    label($('file'), name || '')
-    const bar = document.querySelector('progress')
-    if (total) {
-      bar.max = total
-      bar.value = done
-    } else bar.removeAttribute('value')
-  })
+  // Not under a drag, a queued edit or a field in which the owner types.
+  function handsFree() {
+    return !drag && !saves && !closing && !document.activeElement.matches('#tempo, #key')
+  }
 
-  async function scan(op) {
-    if (scanning || sheet.open || closing) return
-    lastSnapshot = null
-    scanning = true
-    notice('')
+  // Take what was found about single songs, without reading the whole library again. Nothing that is on the screen
+  // moves or stops because of it.
+  function settle() {
+    if (!arrived.size || !handsFree()) return
+    let more = false
+    for (const [id, t] of arrived) {
+      const old = tracks.get(id)
+      if (!old) {
+        listed = false
+        continue
+      }
+      tracks.set(id, t)
+      reviewCount += Number(!!t.issues.length) - Number(!!old.issues.length)
+      more ||= filter === 'review' && !!t.issues.length && !ids.includes(id)
+      if (focused === null && !playing && id === ids[selected] && position === (old.grid?.first ?? 0)) {
+        position = t.grid?.first ?? 0
+      }
+      waves.again(id)
+    }
+    if (focused !== null) {
+      updateCounts()
+      renderEditor()
+      waves.show([focused])
+    } else if (more) browse(filter, true, true)
+    else {
+      updateCounts()
+      for (const [i, row] of rows) if (arrived.has(ids[i])) fillRow(row, i)
+      drawRows()
+    }
+    arrived.clear()
+    showListening()
+    mix.refresh()
+  }
+
+  // One quiet line for the whole library. A single song never asks for anything because it waits for the AI.
+  function showListening() {
+    let left = 0
+    for (const t of tracks.values()) if (t.waiting === 'model' && t.available) left++
+    const [text, button] = $('listening').children
+    $('listening').hidden = scanning || listening === null || !left
+    text.textContent = (listening ? 'Finding first beats' : 'First beats') + '\n' + count(left)
+      + (left === 1 ? ' song ' : ' songs ') + (listening ? 'left' : 'to go')
+    button.textContent = listening ? 'Stop' : 'Go on'
+    button.disabled = false
+  }
+
+  function showWarnings() {
+    $('warnings').hidden = !warnings.length
+    $('warnings').textContent = count(warnings.length) + (warnings.length === 1 ? ' warning…' : ' warnings…')
+  }
+
+  function working(words) {
     $('choose').disabled = $('resume').disabled = true
     $('cancel').disabled = false
     $('cancel').textContent = 'Cancel'
-    $('stage').textContent = op === 'choose' ? 'Choose a folder' : 'Checking folders…'
+    $('stage').textContent = words
     $('file').textContent = ''
     document.querySelector('progress').removeAttribute('value')
     $('progress').hidden = false
-    if (!ids.length) renderList()
-    try {
-      const result = await decks.call(op)
-      if (result) {
-        warnings = result.warnings
-        $('warnings').hidden = !warnings.length
-        $('warnings').textContent = count(warnings.length) + (warnings.length === 1 ? ' warning…' : ' warnings…')
-        if (result.stopped) notice('Preparation stopped. Use Rescan & resume to continue.')
+  }
+
+  decks.on({
+    song(track) {
+      arrived.set(track.id, track)
+      settle()
+    },
+    listening(now) {
+      // In a scan, the model only gives way.
+      listening = now.on || (scanning ? null : false)
+      showListening()
+      warnings = warnings.concat(now.warnings)
+      showWarnings()
+      if (now.error && !closing) notice(now.error)
+    },
+    progress({ stage, done, total, name }) {
+      if (!scanning || closing) return
+      if ($('progress').hidden) working('')
+      // The whole library once, when the new songs are in it. From then on each song comes by itself.
+      if (stage === 'Analysing' && !listed && handsFree()) {
+        listed = true
+        refresh()
       }
-    } catch (error) {
-      notice(error.message)
-    } finally {
-      scanning = false
-      $('choose').disabled = $('resume').disabled = false
-      if (!closing) await refresh()
-      $('progress').hidden = true
+      $('stage').textContent = stage + (total ? ' · ' + count(done) + ' / ' + count(total) : '')
+      label($('file'), name || '')
+      const bar = document.querySelector('progress')
+      if (total) {
+        bar.max = total
+        bar.value = done
+      } else bar.removeAttribute('value')
+    },
+  })
+
+  // 'choose' and 'resume' look for music. 'continue' only finishes what was begun, says nothing when there is nothing,
+  // and gives way to the other two.
+  async function scan(op) {
+    const asked = op !== 'continue', before = scanning
+    if (sheet.open || closing || before === 'asked' || before && !asked) return
+    const number = ++scans
+    listed = !asked
+    scanning = asked ? 'asked' : 'continue'
+    showListening()
+    if (asked) {
+      notice('')
+      working(op === 'choose' ? 'Choose a folder' : 'Checking folders…')
+      if (!ids.length) renderList()
     }
+    let result = null, error = null
+    try {
+      result = await decks.call(op)
+    } catch (e) {
+      error = e
+    }
+    if (number !== scans) return
+    if (error) notice(error.message)
+    if (result) {
+      warnings = asked ? result.warnings : warnings.concat(result.warnings)
+      showWarnings()
+      if (result.stopped) {
+        listening = false
+        notice('Preparation stopped. Use Rescan & resume to continue.')
+      } else listening ||= null
+    }
+    scanning = false
+    $('choose').disabled = $('resume').disabled = false
+    if (!closing && !$('progress').hidden) await refresh()
+    if (scanning) return
+    $('progress').hidden = true
+    showListening()
+    // No folder was chosen, so it goes on as before.
+    if (before && !result && !error) scan('continue')
   }
 
   $('choose').onclick = () => scan('choose')
@@ -825,6 +934,12 @@
       $('cancel').disabled = false
       $('cancel').textContent = 'Cancel'
     }
+  }
+
+  $('listening').lastElementChild.onclick = e => {
+    e.target.disabled = true
+    if (listening) decks.call('cancel').catch(error => notice(error.message))
+    else scan('continue')
   }
 
   // Read-only reports. Long lists of file names are expanded in batches.
@@ -996,7 +1111,8 @@
     mix.redraw()
   })
   renderList()
-  refresh()
+  // After quitting in the middle, it goes on where it was.
+  refresh().then(() => { if (!failed) scan('continue') })
   // WebKit can start this page again while the decks play on.
   mix.waiting().then(loaded => { if (loaded) view(true) })
 })()
