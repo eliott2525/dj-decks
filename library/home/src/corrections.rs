@@ -5,7 +5,7 @@ use crate::waves::sum;
 use crate::{Home, Problem};
 use decks_types::{AudioId, Correction, Device, Field, Grid, Key, Library, MOST_REPLACED, Stamp, What, settle};
 use rusqlite::{Connection, Row, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// A device adds one to the largest count that it ever saw, and there are only so many numbers. A stick that is damaged
 /// or was made in bad faith could bring one near the last number, and then nobody could correct anything any more. So a
@@ -85,38 +85,17 @@ impl Home {
     }
 
     /// Those of these corrections that a stick doesn't need any more (rule N3): `library`, which was on it before the
-    /// present one, had them already, themselves or one that replaces them, also over several steps. And we have them.
+    /// present one, had them already, and we have them too.
     pub fn taken(&self, library: &Library, corrections: &[Correction]) -> Result<Vec<Correction>, Problem> {
-        type Of = (AudioId, Field);
-        let of = |one: &Correction| -> Of { (one.id, one.what.field()) };
-        let mut ours: HashMap<Of, Vec<Correction>> = HashMap::new();
-        for one in all_corrections(&self.db)? {
-            ours.entry(of(&one)).or_default().push(one);
-        }
-        let mut theirs: HashMap<Of, Vec<&Correction>> = HashMap::new();
-        for one in &library.corrections {
-            theirs.entry(of(one)).or_default().push(one);
-        }
-        // What the library knew about each field: from its own corrections to those that they replace, and so on.
-        let mut replaced: HashMap<Of, HashSet<Stamp>> = HashMap::new();
-        for (of, heads) in &theirs {
-            let ours = ours.get(of).map_or(&[][..], |list| list);
-            let (seen, mut next) = (replaced.entry(*of).or_default(), heads.clone());
-            while let Some(one) = next.pop() {
-                for old in one.replaces.iter().filter(|old| **old < one.stamp) {
-                    if seen.insert(*old) {
-                        next.extend(ours.iter().chain(heads.iter().copied()).filter(|other| other.stamp == *old));
-                    }
-                }
-            }
-        }
-        let taken = corrections.iter().filter(|one| {
-            let of = of(one);
-            let had = theirs.get(&of).is_some_and(|list| list.contains(one))
-                || replaced.get(&of).is_some_and(|stamps| stamps.contains(&one.stamp));
-            had && ours.get(&of).is_some_and(|list| list.contains(one))
+        let of = |one: &Correction| (one.id, one.stamp);
+        let (ours, theirs) = (all_corrections(&self.db)?, &library.corrections);
+        let [ours, theirs] = [&ours, theirs].map(|all| {
+            let mut by_stamp: HashMap<_, Vec<&Correction>> = HashMap::new();
+            all.iter().for_each(|one| by_stamp.entry(of(one)).or_default().push(one));
+            by_stamp
         });
-        Ok(taken.cloned().collect())
+        let has = |all: &HashMap<_, Vec<&Correction>>, one| all.get(&of(one)).is_some_and(|list| list.contains(&one));
+        Ok(corrections.iter().filter(|one| has(&ours, *one) && has(&theirs, *one)).cloned().collect())
     }
 }
 

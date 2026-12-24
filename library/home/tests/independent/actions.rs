@@ -113,11 +113,9 @@ fn check(master: &Home, model: &Model, ids: &BTreeMap<i16, AudioId>, decoder: u3
         };
         assert_eq!((shown.key, shown.key_by_owner), (key, by_owner), "{why}: song {number}");
     }
-    // The heads of each song and field, also for songs whose file is gone.
-    let mut heads = vec![];
+    // Everything that was ever said, also about songs whose file is gone.
     let everyone: BTreeSet<_> = model.said.iter().map(|c| c.id).collect();
     for (&id, field) in everyone.iter().flat_map(|id| [(id, Field::Grid), (id, Field::Key)]) {
-        heads.extend(model.heads(id, field).into_iter().map(|c| format!("{c:?}")));
         let all = master.history(id, field).unwrap();
         let wanted = model.said.iter().filter(|c| c.id == id && c.what.field() == field);
         let text = |c: &Correction| format!("{c:?}");
@@ -126,7 +124,8 @@ fn check(master: &Home, model: &Model, ids: &BTreeMap<i16, AudioId>, decoder: u3
         assert!(own.is_sorted(), "{why}: the oldest comes first: {own:?}");
     }
     let got = library.corrections.iter().map(|c| format!("{c:?}"));
-    assert_eq!(sorted(got), sorted(heads), "{why}: the corrections that count");
+    let said = model.said.iter().map(|c| format!("{c:?}"));
+    assert_eq!(sorted(got), sorted(said), "{why}: a stick gets every correction (rule N2a)");
     let settled = |id| [Field::Grid, Field::Key].map(|field| model.heads(id, field));
     let disagree = |id| settled(id).iter().filter(|heads| heads.iter().any(|one| one.what != heads[0].what)).count();
     assert_eq!(master.disagreements().unwrap().len(), everyone.iter().map(|id| disagree(*id)).sum(), "{why}");

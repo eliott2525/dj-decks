@@ -110,7 +110,8 @@ pub struct Library {
     pub decoder: u32,
     pub songs: Vec<Song>,
     pub playlists: Vec<Playlist>,
-    /// All [`Heads`] that the Mac knew when it wrote this. Also those of songs that aren't on this stick.
+    /// Every correction that the Mac knew when it wrote this, also those that were replaced, and those of songs that
+    /// aren't on this stick. With only the newest ones, a player that still has an older one would show a disagreement.
     pub corrections: Vec<Correction>,
 }
 

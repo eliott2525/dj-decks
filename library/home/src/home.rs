@@ -247,7 +247,9 @@ impl Home {
         // All of it from the same moment. It ends before the files are looked at, because others wait for it.
         let moment = self.db.unchecked_transaction()?;
         let (mut lists, songs, mut files) = (self.playlists()?, self.songs()?, self.files_with_stamps()?);
-        let settled = settle(&all_corrections(&self.db)?);
+        // All that were ever made, and not only those that count. A player can still have one that was replaced since then,
+        // and has to see that it was (rule N2a). Also those of songs that aren't on this stick.
+        let corrections = all_corrections(&self.db)?;
         drop(moment);
 
         let mut wanted: Option<HashSet<AudioId>> = None;
@@ -282,8 +284,7 @@ impl Home {
                 songs: songs.iter().filter_map(|id| places.get(id).copied()).collect(),
             })
             .collect();
-        // Also those of songs that aren't on this stick: a player and another Mac may know them.
-        pack.library.corrections = settled.into_values().flat_map(|heads| heads.all().to_vec()).collect();
+        pack.library.corrections = corrections;
         Ok(pack)
     }
 

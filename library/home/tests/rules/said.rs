@@ -150,13 +150,12 @@ fn a_stick_keeps_what_its_older_library_didnt_have() {
     home.take(&all).unwrap();
     assert_eq!(home.taken(&library(&[]), &all).unwrap(), []);
     assert_eq!(home.taken(&library(&[&a]), &all).unwrap(), std::slice::from_ref(&a), "b came later");
-    // From c to b to a, although the library only has c.
-    assert_eq!(home.taken(&library(&[&c]), &all).unwrap(), all[..3]);
-    assert_eq!(home.taken(&library(&[&c, &key, &other]), &all).unwrap(), all);
+    // Only c itself, although it replaces the others: without them in the library, a player couldn't know that.
+    assert_eq!(home.taken(&library(&[&c]), &all).unwrap(), std::slice::from_ref(&c));
+    assert_eq!(home.taken(&home.pack(None).unwrap().library, &all).unwrap(), all);
     // A choice of the owner here replaces everything here. That is no reason to take c off a stick without it.
     let mine = home.correct(id, grid(110.0)).unwrap();
-    assert_eq!(home.taken(&library(&[&b]), &all).unwrap(), all[..2]);
-    assert_eq!(home.taken(&library(&[&mine]), &all).unwrap(), all[..3]);
+    assert_eq!(home.taken(&library(&[&mine]), &all).unwrap(), []);
     // The same stamp for another word is damage. It isn't the one that we have.
     let false_a = by(7, 1, id, grid(66.0), &[]);
     assert_eq!(home.taken(&library(&[&a, &false_a]), &[false_a]).unwrap(), []);

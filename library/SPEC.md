@@ -92,7 +92,8 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 
 - **N1.** A player writes only corrections, and each device only its own files. `add` is all or nothing, like S6. A power cut during `add` never damages an earlier correction. A damaged one is left out and counted, and all others are still read.
 - **N2.** Before the Mac writes a library, it takes over all corrections that it finds on the stick, also from a library that another Mac wrote.
-- **N3.** The Mac takes a correction off the stick one `publish` later: only when the library that was on the stick **before** this one had it already, itself or one that replaces it. So one damaged library never hides a correction.
+- **N2a.** The library on the stick holds **every** correction that the Mac knows, also the replaced ones. With only those that count, a player that still has an older one would show a disagreement that isn't there. One takes about 60 bytes. So each stick is also a copy of all that the owner said.
+- **N3.** The Mac takes a correction off the stick one `publish` later: only when the library that was on the stick **before** this one had it already. So one damaged library never hides a correction.
 - **N4.** A damaged correction is only cleared away after the owner was told.
 
 ## The search
