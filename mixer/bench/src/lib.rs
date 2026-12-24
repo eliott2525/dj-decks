@@ -5,6 +5,11 @@
 //! - [`play`]: runs a script in blocks of any size;
 //! - [`signals`]: single notes, noise and impulses, made to be measured.
 
+pub mod faults;
+pub mod hands;
+pub mod leaks;
+pub mod measure;
+pub mod report;
 pub mod signals;
 
 use mixer_core::{Control, Frame, Meters, Mixer, Move, SILENCE};

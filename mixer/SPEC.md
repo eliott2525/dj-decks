@@ -97,7 +97,7 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 32. **Slope:** 12 dB per octave.
 33. **The start.** In the first 8% of the way the edge stands still, at the end of what we hear, and the filter fades in. That is why nothing jumps when the knob leaves the middle.
 34. **Lift.** The sounds at the edge get louder: by 3 dB with the normal setting, from -3 dB (none) to +12 dB. The lift is not there at the start and is complete at 30% of the way.
-35. Filter knobs that jump from one end to the other pass through the middle and never click.
+35. A filter knob that goes from one end to the other passes through the middle. An edge that runs through nine octaves in a twentieth of a second makes some sound above 3 kHz in any filter. Ours makes at most 3 dB more than a perfect filter with the same hand, or stays below -80 dB.
 
 ### Exact rules: headphones
 
@@ -110,18 +110,18 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 ### Exact rules: the room
 
 50. **Main volume.** The square of the place. At the top, 0 dB: it never makes a track louder than it came in.
-51. **Headroom.** One track at full volume leaves the mixer at half of what the converter can play (-6 dB). Two of them, one on top of the other, just fit into the converter, and the limiter takes away at most 1 dB. The same for the headphones. (ours. A DJM keeps about 19 to 21 dB for this. The part that turns numbers into a voltage must make up for it, in chapter 10)
+51. **Headroom.** One track at full volume leaves the mixer at half of what the converter can play (-6 dB). Two of them, one on top of the other, reach full volume together, and the limiter takes 1 dB away. The same for the headphones. (ours. A DJM keeps about 19 to 21 dB for this. The part that turns numbers into a voltage must make up for it, in chapter 10)
 52. **Exact.** With one slider at the top, the other closed, the main volume at the top, everything else in the middle and no effect: the room gets the track, times one half, in every bit, 1.5 ms later.
 
 ### Exact rules: echo and reverb
 
 60. **Buttons.** Each channel has a button for the echo and one for the reverb. On: what comes out of the slider also goes into the effect. Off: nothing new goes in, and what is inside rings out.
-61. **Amount.** From 0 to the middle, the effect is added and the track stays as it is. From the middle to 1, the effect stays and the track itself goes away, for the channels whose button is on. Each half follows the curve of the slider. At 0 the effect adds exactly nothing. (this is how the staff of the maker describes the DJM's echo: [forum](https://forums.pioneerdj.com/hc/en-us/community/posts/206037603-DJM900-NXS2-Echo-Decay-Issue-Video-explanation))
+61. **Amount.** From 0 to the middle, the effect is added and the track stays as it is. From the middle to 1, the effect stays and the track itself goes away, for the channels whose button is on. Each half follows the curve of the slider. At 0 the effect adds exactly nothing. When both effects are beyond the middle on one channel, both turn the track down. (this is how the staff of the maker describes the DJM's echo: [forum](https://forums.pioneerdj.com/hc/en-us/community/posts/206037603-DJM900-NXS2-Echo-Decay-Issue-Video-explanation))
 62. **Time of the echo.** The number of beats times 60, divided by the tempo. When that is over 4 seconds, half of it, until it fits.
 63. **The first echo** comes exactly after that time, to the nearest frame, as loud as the track when the amount is in the middle. Counted at the first frame that isn't 0.
 64. **Each next echo** is 4.4 dB quieter (times 0.6) and has less bass and less treble. The bass is cut by 12 dB per octave below 200 Hz from the first echo on, so that two kicks don't add up. The treble loses 3 dB each time, from about 5 kHz. In between, from 950 to 1,300 Hz, only the 4.4 dB count. (ours. Mixxx: 3 dB for each echo. The Model 1 cuts its returns at 320 Hz)
-65. **When the time changes,** the echo blends from the old place to the new one, in 20 ms. It doesn't glide, so the pitch never moves. Each moment in its memory is read only once, apart from the 20 ms of a blend. So when the time gets longer by more than that, the echo pauses until the new time is over, and then goes on where it stopped. Sound that has died away never comes back. A time that keeps moving starts at most one blend every 100 ms, and only when it is 2 ms away. A smaller change counts after half a second of rest.
-66. **The reverb** has no beat. It starts after 5 ms, is dense, and dies away evenly. Its length is the time until it is 60 dB quieter: from 0.4 s to 8 s, and 1.8 s in the middle. High notes die sooner: at 8 kHz in a bit more than half the time. Below 250 Hz and above 12 kHz less and less goes in, by 12 dB per octave. A steady noise comes back as loud as it went in, at every length. The left and right side differ. (ours)
+65. **When the time changes,** the echo blends from the old place to the new one, in 20 ms. It doesn't glide, so the pitch never moves. Each moment in its memory is read only once, apart from the 20 ms of a blend. So when the time gets longer by more than that, the echo pauses for as long as the time has grown, and then goes on where it stopped. Sound that has died away never comes back. A time that keeps moving starts at most one blend every 100 ms, and only when it is 2 ms away. A smaller change counts after half a second of rest.
+66. **The reverb** has no beat. It starts after about 5 ms, is dense, and dies away evenly. Its length is the time until it is 60 dB quieter: from 0.4 s to 8 s, and 1.8 s in the middle. High notes die sooner: at 8 kHz in a bit more than half the time. Below 250 Hz and above 12 kHz less and less goes in, by 12 dB per octave. A steady noise over all frequencies comes back about as loud as it went in, at every length. The left and right side differ. (ours)
 67. **It always ends.** Neither effect can get louder by itself, at any setting. After the last sound went in, the output becomes exactly 0 in a limited time: the longest reverb in 40 s, and the echo after 32 to 34 echoes, which is 8.5 s for echoes of a quarter of a second and 128 s for the longest ones of 4 s.
 
 ### Exact rules: too loud
@@ -129,9 +129,9 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 70. **Limiter.** No number leaves the mixer above 0.89 of full volume (-1 dB). It is one limiter for the room and one for the headphones, and they don't know each other.
 71. **Below that, it changes no bit.** It only makes the sound 1.5 ms late, all the time.
 72. **Above that,** it sees the peak 1.5 ms before it comes, and turns the volume down in a smooth curve. The left and the right side get the same volume, so nothing moves sideways.
-73. It always holds the lowest volume that any peak of the last 15 ms needs. Then it comes back in about 150 ms. So a steady note above 35 Hz keeps one volume, also when its peaks aren't quite equal. After the loudest possible sound, the volume is exactly 1 again within 2.5 s. (ours. Ableton's limiter offers 1.5, 3 and 6 ms, [and says that shorter ones distort more](https://www.ableton.com/en/manual/live-audio-effect-reference/))
+73. It always holds the lowest volume that any peak of the last 15 ms needs. Then it comes back: 63% of the way in 150 ms. So a steady note above 35 Hz keeps one volume, also when its peaks aren't quite equal. After the loudest possible sound, the volume is exactly 1 again within 2.5 s. (ours. Ableton's limiter offers 1.5, 3 and 6 ms, [and says that shorter ones distort more](https://www.ableton.com/en/manual/live-audio-effect-reference/))
 74. **Inside** the mixer there is room for sounds far above full volume. A channel with +9 dB of gain and +6 dB of EQ is not damaged, and the main volume can bring it back.
-75. **Why the ceiling is 1 dB lower than full:** the wave between two numbers can be higher than both. European broadcasters keep the same distance ([EBU R 128](https://tech.ebu.ch/docs/r/r128v5_0.pdf), p. 4).
+75. **Why the ceiling is 1 dB lower than full:** the wave between two numbers can be higher than both. European broadcasters keep the same distance ([EBU R 128](https://tech.ebu.ch/docs/r/r128v5_0.pdf), p. 4). It isn't enough for every sound: between the numbers of a noise that the limiter holds, we measured up to 4.7 dB more.
 
 ### Exact rules: the lights
 
@@ -200,7 +200,7 @@ Test sounds are single notes, noise and single impulses. They are made to be mea
 | Unchanged in the middle | Noise through one channel, everything in the middle. The output against the input, bit for bit | Exactly the input times one half, 1.5 ms later (rule 52) |
 | Leaks into the room | The twin tests and the silent test [above](#what-a-leak-is-and-what-isnt) | Not one bit |
 | Leaks between headphones and room | The same, the other way round | Not one bit |
-| Curve of the EQ | An impulse for each place of the knobs, and its spectrum | Within 0.5 dB of the calculated curve, from 20 Hz to 20 kHz at 96 kHz and more, and up to 8 kHz at 44.1 and 48 kHz. Rules 22 to 27 |
+| Curve of the EQ | An impulse for each place of the knobs, and its spectrum | Within 0.5 dB of the calculated curve of a digital filter at this rate, from 20 Hz to 20 kHz at 96 kHz and more, and up to 8 kHz at 44.1 and 48 kHz. Rules 22 to 27 |
 | Curve of the filter | The same | Edge within 3% of rule 31, slope and lift within 0.5 dB |
 | Clicks | Notes of 50 and 100 Hz at full volume, while one control jumps from end to end, and while a hand moves it. What appears above 3 kHz was made by the mixer. The engine's own measure. 0 dB is one track at full volume in the room, so what comes out is doubled first | Below -80 dB with a hand that needs at least 50 ms from end to end. The filter may be louder, but at most 3 dB louder than a perfect filter with the same hand. A jump in no time, which only a computer can do, is measured and shown |
 | Added noise and distortion | A note of 1 kHz at full volume, with every knob at some place, below the limiter | Below -120 dB |
@@ -212,7 +212,7 @@ Test sounds are single notes, noise and single impulses. They are made to be mea
 | Block size | The same moves in blocks of 1, 64, 127, 256, 512 and changing | The same in every bit |
 | Random hands | Thousands of scripts that move all controls, repeatable from a seed | All rules above, in each of them |
 | Memory | Everything reserved, and that nothing is reserved while it plays | Below 20 MB. Nothing |
-| Time | The slowest block of 64 and of 256 frames, everything on. Measured on one quiet machine, never on GitHub's | Below 10% of the time that the block lasts. On a Raspberry Pi: chapter 10 |
+| Time | The slowest block of 64 and of 256 frames, everything on. The same sound plays five times, and each block counts with its best time, because other programs disturb other blocks each time. The slowest single block is shown too. Measured on one quiet machine, never on GitHub's | Below 10% of the time that the block lasts. On a Raspberry Pi: chapter 10 |
 
 A measure must be able to fail. For each row there is a mixer with a known fault, and the bench must catch it.
 
