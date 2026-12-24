@@ -144,13 +144,23 @@ jobs:
           printf '%s\n' 'wait 100' 'tap browse' 'wait 400' 'tap knob' 'wait 200' 'tap play' 'wait 5000' "picture $RUNNER_TEMP/shots/robot.png" state |
             "$RUNNER_TEMP/Deck Screen.app/Contents/MacOS/deck-screen" --robot --songs 500 | tee "$RUNNER_TEMP/shots/robot.txt" | tail -c 1200
           grep -q '"state":"playing"' "$RUNNER_TEMP/shots/robot.txt"
-      - name: The window, for a few seconds
+      - name: The window plays a track
         timeout-minutes: 2
         run: |
-          (sleep 4; screencapture -x "$RUNNER_TEMP/shots/display.png") &
-          "$RUNNER_TEMP/Deck Screen.app/Contents/MacOS/deck-screen" --songs 500 --close-after 8 "$RUNNER_TEMP/shots/window.png" | tee "$RUNNER_TEMP/shots/window.txt"
+          (sleep 8; screencapture -x "$RUNNER_TEMP/shots/display.png") &
+          "$RUNNER_TEMP/Deck Screen.app/Contents/MacOS/deck-screen" --songs 500 --tap browse,knob,play --close-after 14 "$RUNNER_TEMP/shots/window.png" | tee "$RUNNER_TEMP/shots/window.txt"
           wait
-          python3 -c "import json,sys; told=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); assert told['pictures'] > 2, told" "$RUNNER_TEMP/shots/window.txt"
+          python3 test/window_said.py "$RUNNER_TEMP/shots/window.txt"
+      # Not each of these machines lets a script press keys. So this says what happened, and fails nothing.
+      - name: The keys of the Mac
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          (sleep 3; for press in 'keystroke "b"' 'key code 36' 'key code 49' 'keystroke "4"'; do osascript -e "tell application \"System Events\" to $press"; sleep 1; done) &
+          "$RUNNER_TEMP/Deck Screen.app/Contents/MacOS/deck-screen" --songs 500 --close-after 11 "$RUNNER_TEMP/shots/keys.png" | tee "$RUNNER_TEMP/shots/keys.txt"
+          wait
+          python3 test/window_said.py "$RUNNER_TEMP/shots/keys.txt" 4
       - name: How long a picture takes on this Mac
         if: ${{ !cancelled() }}
         continue-on-error: true

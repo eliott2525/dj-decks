@@ -1,5 +1,6 @@
 //! Reads the command line. Each error says what to write instead.
 use crate::turned::Turn;
+use deck_controls::Button;
 use deck_shelf::Place;
 use std::{ffi::OsString, path::PathBuf};
 
@@ -82,6 +83,8 @@ pub struct Options {
     pub songs: Option<usize>,
     /// Closes the window by itself after so many seconds, and writes its last picture. For the test on a Mac.
     pub close: Option<(f64, PathBuf)>,
+    /// Buttons that the window taps by itself, for the same test.
+    pub taps: Vec<Button>,
 }
 
 impl Default for Options {
@@ -100,6 +103,7 @@ impl Default for Options {
             fonts: false,
             songs: None,
             close: None,
+            taps: Vec::new(),
         }
     }
 }
@@ -182,7 +186,13 @@ impl Options {
                     let songs: Option<usize> = songs.parse().ok().filter(|songs| (1..=1_000_000).contains(songs));
                     o.songs = Some(songs.ok_or("--songs can be 1 to 1000000")?);
                 }
-                // Not in the help: it is for the test on a Mac.
+                // These two are not in the help: they are for the test on a Mac.
+                "--tap" => {
+                    let names = text(value("the names of buttons, with commas")?);
+                    let taps = names.split(',').map(Button::from_name).collect::<Option<Vec<Button>>>();
+                    o.taps = taps.ok_or("--tap is one or more names of buttons, such as browse,knob,play")?;
+                    only.push(("--tap", &[Mode::Any]));
+                }
                 "--close-after" => {
                     let seconds = text(value("seconds")?);
                     let seconds: Option<f64> = seconds.parse().ok().filter(|x| (0.0..=600.0).contains(x));
@@ -256,6 +266,8 @@ mod tests {
             ("--songs 0", "1 to 1000000"),
             ("song.flac", "--help"),
             ("--robot --scale NaN", "0.1 to 8"),
+            ("--tap browse,nothing", "browse,knob,play"),
+            ("--robot --tap play", "doesn't work with"),
         ] {
             let why = read(args).expect_err(args);
             assert!(why.contains(part), "{args}: {why}");

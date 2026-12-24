@@ -52,6 +52,8 @@ enum Told {
     Open,
     /// The owner chose one.
     Chosen(PathBuf),
+    /// For a test: a button goes down or up.
+    Tap(Button, bool),
 }
 
 /// The size of the whole picture, in steps.
@@ -369,6 +371,18 @@ impl App {
     }
 }
 
+/// For a test: taps these buttons, one a second, as the keys would.
+fn tap_by_itself(proxy: EventLoopProxy<Told>, taps: Vec<Button>) {
+    let _ = thread::Builder::new().name("taps".into()).spawn(move || {
+        for button in taps {
+            thread::sleep(Duration::from_millis(900));
+            let _ = proxy.send_event(Told::Tap(button, true));
+            thread::sleep(Duration::from_millis(100));
+            let _ = proxy.send_event(Told::Tap(button, false));
+        }
+    });
+}
+
 fn refresh(window: &Window) -> f64 {
     let display = window.current_monitor().and_then(|display| display.refresh_rate_millihertz());
     display.map_or(60.0, |rate| f64::from(rate) / 1000.0)
@@ -396,6 +410,10 @@ impl ApplicationHandler<Told> for App {
             self.wrong = Some(why);
             event_loop.exit();
         }
+        let taps = std::mem::take(&mut self.options.taps);
+        if !taps.is_empty() {
+            tap_by_itself(self.proxy.clone(), taps);
+        }
         if let Some((seconds, _)) = &self.options.close {
             event_loop.set_control_flow(ControlFlow::WaitUntil(self.started + Duration::from_secs_f64(*seconds)));
         }
@@ -419,6 +437,11 @@ impl ApplicationHandler<Told> for App {
                 if !path.as_os_str().is_empty() {
                     self.choose(path);
                 }
+            }
+            Told::Tap(button, down) => {
+                let when = clock::now();
+                let hands = self.hands.button(button, down, when);
+                self.give(hands, when);
             }
         }
     }
