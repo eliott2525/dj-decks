@@ -77,7 +77,7 @@ struct Now {
     export: Option<Arc<AtomicBool>>,
     /// The pass that is done now was only stopped for the export, so it goes on after it.
     makes_way: bool,
-    /// What went wrong in a first pass that made way. The one that goes on tells it at its end.
+    /// What went wrong in a first pass that made way or gave way. The next one tells it at its end.
     warnings: Vec<Value>,
 }
 
@@ -196,7 +196,9 @@ impl Passes {
         now.listen = false;
         let waiting = now.next.take().map(|(_, reply)| reply).into_iter().chain(std::mem::take(&mut now.also));
         let waiting: Vec<Reply> = waiting.collect();
-        let stopped = json!({"stopped": true, "warnings": std::mem::take(&mut now.warnings)});
+        // When nobody waits, the pass that is done now tells them at its end.
+        let told = if waiting.is_empty() { Vec::new() } else { std::mem::take(&mut now.warnings) };
+        let stopped = json!({"stopped": true, "warnings": told});
         drop(now);
         for reply in waiting {
             reply(Ok(stopped.clone()));
@@ -251,9 +253,10 @@ impl Passes {
         // model waits for the export.
         let made_way = std::mem::take(&mut now.makes_way);
         let goes_on = made_way && result.as_ref().is_ok_and(|result| result["stopped"] == true);
+        let gave_way = now.next.is_some();
         if let Some(told) = result.as_mut().ok().and_then(|result| result["warnings"].as_array_mut()) {
             now.warnings.append(told);
-            if !goes_on {
+            if !goes_on && !gave_way {
                 *told = std::mem::take(&mut now.warnings);
             }
         }
@@ -266,7 +269,6 @@ impl Passes {
             self.0.change.notify_all();
             return;
         }
-        let gave_way = now.next.is_some();
         // A folder that can't be read is no reason for the model to stay away, when it gave way for it.
         now.listen = self.0.around.ears.is_some()
             && (result.is_ok() || now.listen)

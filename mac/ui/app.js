@@ -14,7 +14,7 @@
   let filter = 'all', ids = [], places = [], selected = 0, reviewCount = 0
   let focused = null, returnTop = 0, canUndo = false, loading = true, failed = false
   let drag = null, center = 0, zoom = 0, position = 0, playing = false, looping = false
-  let scanning = false, scans = 0, warnings = [], reportNumber = 0, saves = 0
+  let scanning = false, scans = 0, halted = null, warnings = [], reportNumber = 0, saves = 0
   // Whether the AI model works. null while nobody knows yet.
   let listening = null
   let exporting = false
@@ -1002,7 +1002,12 @@
     } catch (e) {
       error = e
     }
-    if (number !== scans) return
+    if (number !== scans) {
+      // Another one took its place. What went wrong here still counts.
+      warnings = warnings.concat(result?.warnings || [])
+      showWarnings()
+      return
+    }
     if (error) notice(error.message)
     if (result) {
       warnings = asked ? result.warnings : warnings.concat(result.warnings)
@@ -1017,9 +1022,11 @@
     if (!closing && !$('progress').hidden) await refresh()
     if (scanning || exporting) return
     idle()
+    // No folder was chosen, so it goes on as before. What the owner had just stopped stays stopped.
+    const back = before && !result && !error
+    if (back && halted === number - 1) listening = false
     showListening()
-    // No folder was chosen, so it goes on as before.
-    if (before && !result && !error) scan('continue')
+    if (back && halted !== number - 1) scan('continue')
   }
 
   $('choose').onclick = () => scan('choose')
@@ -1027,6 +1034,7 @@
   $('cancel').onclick = async () => {
     $('cancel').disabled = true
     $('cancel').textContent = 'Stopping…'
+    if (!exporting) halted = scans
     // An export that is about to begin, or has just ended, doesn't take the passes with it.
     try { await decks.call('cancel', { export: exporting }) }
     catch (error) {

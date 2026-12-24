@@ -252,6 +252,11 @@ def stops_and_kills(root):
 
     # Stopped in the AI pass, and killed there.
     p.until(lambda _: len(p.heard()) >= 1)
+    # A cancel that was meant for an export comes too late or too early. It stops nothing.
+    p.ask('cancel', export=True)
+    count = len(p.heard())
+    p.until(lambda _: len(p.heard()) > count)
+    assert p.listens()
     start = time.monotonic()
     p.ask('cancel')
     p.until(lambda _: not p.listens())

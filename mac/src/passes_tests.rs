@@ -552,6 +552,35 @@ fn an_export_at_the_very_end_of_a_pass_loses_nothing() {
     drop(turn);
     assert_eq!(room.next(), Told::Reply("half", Ok(json!({"stopped": false, "warnings": ["Two broke."]}))));
     room.until_begun(3);
+    room.passes.cancel();
+    room.until_quiet();
+    // The owner stops the one that goes on. Nobody else waits then, so that one tells it.
+    let turn = end(true, "Three broke.", "stopped");
+    let (_, reply) = room.passes.lock().next.take().unwrap();
+    drop(turn);
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut now = room.passes.lock();
+    (now.doing, now.yields, now.stop) = (Doing::Quick, true, stop.clone());
+    drop(now);
+    room.passes.cancel();
+    room.nothing_more();
+    room.passes.ended(Ok(json!({"stopped": true, "warnings": []})), reply, &stop);
+    assert_eq!(room.next(), Told::Reply("stopped", Ok(json!({"stopped": true, "warnings": ["Three broke."]}))));
+    // Or it gives way to a folder, which tells it then.
+    let send = |name| -> Reply {
+        let send = room.send.clone();
+        Box::new(move |answer| drop(send.send(Told::Reply(name, answer))))
+    };
+    let mut now = room.passes.lock();
+    (now.doing, now.yields, now.stop) = (Doing::Quick, true, stop.clone());
+    now.next = Some((Look::All, send("folder")));
+    drop(now);
+    room.passes.ended(Ok(json!({"stopped": true, "warnings": ["Four broke."]})), send("start"), &stop);
+    // The folder can be done before the first one has answered.
+    let replies = [room.next_reply(), room.next_reply()];
+    assert!(replies.contains(&Told::Reply("start", Ok(json!({"stopped": true, "warnings": []})))), "{replies:?}");
+    let folder = Told::Reply("folder", Ok(json!({"stopped": false, "warnings": ["Four broke."]})));
+    assert!(replies.contains(&folder), "{replies:?}");
 }
 
 /// The first export can be gone before the model has stopped for it.
@@ -559,15 +588,17 @@ fn an_export_at_the_very_end_of_a_pass_loses_nothing() {
 fn two_exports_in_a_row_dont_stop_the_model_for_good() {
     let room = Room::new(1, Ears::Good);
     room.choose("choose");
-    for time in 1..=50 {
-        room.until_begun(time);
+    let mut times = 1;
+    for _ in 0..50 {
+        room.until_begun(times);
         drop(room.passes.export().unwrap());
         let turn = room.passes.export().unwrap();
         turn.ready();
-        assert_eq!(room.ear.begun.lock().unwrap().len(), time);
+        // It can also have begun once more between the two.
+        times = room.ear.begun.lock().unwrap().len() + 1;
         drop(turn);
     }
-    room.until_begun(51);
+    room.until_begun(times);
 }
 
 /// Cancel means what the owner sees at the bottom of the window, the export. Quitting ends everything, and waits for it.

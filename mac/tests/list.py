@@ -549,7 +549,21 @@ def arriving(browser, theme):
     expect(loc('#message')).to_contain_text('Preparation stopped.')
     expect(quiet.locator('button')).to_have_text('Go on')
 
-    # An export goes before that too, and Cancel stops nothing but the export, even before it has begun or after its end.
+    # What was just stopped stays stopped, also when a folder window opens before the program has said so.
+    for early in [True, False]:
+        quiet.locator('button').click()
+        run("window.old = window.endScan; progress('Analysing', 1, 2)")
+        loc('#cancel').click()
+        loc('#choose').click()
+        times = len(asked('continue'))
+        end = "old({stopped:true, warnings:['It broke.']})"
+        run(f'{end}; endScan(null)' if early else f'endScan(null); {end}')
+        expect(loc('#warnings')).to_have_text('1 warning…' if early else '2 warnings…')
+        expect(quiet.locator('button')).to_have_text('Go on')
+        page.wait_for_timeout(50)
+        assert len(asked('continue')) == times
+
+    # An export goes before that too, and Cancel stops nothing but the export then.
     def export():
         loc('#copy').click()
         loc('#exportPlace').click()
@@ -575,6 +589,7 @@ def arriving(browser, theme):
     assert asked('cancel')[-1] == {'export': False}
     run("endScan({stopped:false, warnings:['Two broke.']}); say({listening:{on:true, warnings:[], error:null}})")
     expect(loc('#progress')).to_be_hidden()
+    expect(loc('#warnings')).to_have_text('3 warnings…')
     expect(quiet.locator('button')).to_have_text('Stop')
 
     # The model gives way to an export, and the page doesn't take that for a stop.
