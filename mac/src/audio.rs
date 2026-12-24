@@ -89,3 +89,7 @@ impl Preview {
         Ok(json!({"data": BASE64_STANDARD.encode(bytes), "last": track.len() == Some(end)}))
     }
 }
+
+#[cfg(test)]
+#[path = "audio_tests.rs"]
+mod tests;
