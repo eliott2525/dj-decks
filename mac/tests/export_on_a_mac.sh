@@ -67,6 +67,8 @@ APPLE
 reads() {
     local said
     for _ in $(seq "${2:-20}"); do
+        # GitHub ends this step after 11 minutes. Before that there must be time to say what was on the screen.
+        ((SECONDS < 540)) || stop "no time left while waiting for: $1"
         said=$(words)
         [[ $said == *"$1"* ]] || said=$(told)
         [[ $said == *"$1"* ]] && { echo "It says: $1"; return; }

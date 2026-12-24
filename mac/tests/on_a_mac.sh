@@ -183,6 +183,8 @@ window() {
     if alive; then
         echo "Decks still ran from an earlier check. It is stopped first, so that this one really starts it"
         stop_app "$app"
+        # macOS can refuse to open an app that has only just gone.
+        sleep 3
     fi
     # The page only opens an output when it shows Mix, and its own player belongs to another process of WebKit.
     open "$app"
