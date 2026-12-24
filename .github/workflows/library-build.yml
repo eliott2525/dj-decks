@@ -16,6 +16,7 @@ defaults:
 jobs:
   test:
     name: ${{ matrix.name }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/library-build/long/') }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,3 +54,26 @@ jobs:
         if: ${{ !cancelled() && runner.arch == 'X64' && (env.PACKAGES == '' || contains(env.PACKAGES, 'decks-analyse')) }}
       - run: cargo test --locked $PACKAGES --no-fail-fast
         if: ${{ !cancelled() }}
+
+  # `library/github-test.sh long`: the random tests with other numbers, and 100 times as many killed programs.
+  long:
+    name: Long search ${{ matrix.round }}
+    if: startsWith(github.ref, 'refs/heads/library-build/long/')
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      OWN_ROUND: ${{ matrix.round }}
+      KILLS: 100
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: library
+          key: ${{ runner.arch }}
+          save-if: false
+      - run: cargo test --locked -p decks-home -p decks-store --no-fail-fast -- --show-output

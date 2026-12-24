@@ -2,6 +2,7 @@
 # Runs the tests of the music library on GitHub's machines, for the last commit of this checkout:
 #   library/github-test.sh              everything
 #   library/github-test.sh home store   only these parts
+#   library/github-test.sh long         home and store with other random numbers, and 100 times as many killed programs
 #
 # The commit is public while it runs, on a branch library-build/... that is deleted afterwards. Times from there mean
 # nothing: the machines are shared.
