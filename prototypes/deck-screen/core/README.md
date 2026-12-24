@@ -7,7 +7,7 @@ A direction is one folder with `index.html`, one script and one style sheet. `st
 | `../look.css` | Every colour, size of type and gap. A direction uses only these |
 | `core/stage.js` | The page around the screen: panel sizes, true size, one or two players, the controls and their keys |
 | `core/player.js` | `Player`: the real engine, and everything a screen shows |
-| `core/wave.js` | `Tape` (the moving waveform), `Whole` (the whole track), `mini` (one small one in a list) |
+| `core/wave.js` | `Tape` (the moving waveform), `Whole` (the whole track), `mini` (one small one in a list). For a direction that draws its own: `Drawing` (a canvas that knows its size), `loopOf`, `waves`, `beatLines` |
 | `core/list.js` | `Rows`, a list of thousands that only makes the rows you see, and `put` |
 | `core/library.js` | 5,000 invented tracks, `find`, `nextLetters`, `letterOf`, `fitsKey`, `stretchTo` |
 
@@ -16,8 +16,10 @@ The rest makes the sound: `structure.js` and `maker.js` calculate the music, `wo
 ## The contract
 
 ```js
-stage({ name, line, mount, controls, knob, touch, tries })
+stage({ name, line, mount, controls, knob, touch, tries, rest, below })
 ```
+
+`rest` is the list of small buttons under the controls. `[]` hides them, and their keys go on working. `below` is how many pixels stay free under an enlarged screen, so that the controls fit in the window.
 
 `mount(screen, { player, touch })` fills an empty element and gives back:
 

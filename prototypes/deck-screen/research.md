@@ -135,9 +135,11 @@ What people say:
 **Different from a CDJ on purpose:** Exit pressed again doesn't go back into the loop. Loading while a track plays needs a hold. The search lights only the letters that lead to a track.
 **Missing:** on a CDJ, Loop in and Loop out also move the ends of a loop that is on. Our engine can't do that yet.
 
+**The third round** goes further away from a CDJ in four places. A loop knob takes the place of Exit, 4 beat, 8 beat and the row of sizes. The loop and the jumps have one size together. There is no tag list. The arrows jump at once, without a row of keys that opens first.
+
 ## Could not confirm
 
-- What the waveform does at the end of a loop, on any player.
+- What the waveform does at the end of a loop, on any player: no manual says it. The owner told us what it must do here: the line goes back to beat 1, and the track after the loop stays visible.
 - What the small 4, 8, 16 and 32 marks on the CDJ-3000 waveform mean. The manual shows them but doesn't explain them.
 - A faster way back to the waveform on the CDJ-3000. We found none in the manual, but we didn't test a player.
 - Changes in later CDJ-3000 software. The change list didn't open.
