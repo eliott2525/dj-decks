@@ -70,6 +70,7 @@ pub fn screen(show: &Show) -> Map<String, Value> {
         seen.question.map_or(Value::Null, |asked| json!({ "song": with_id(asked.song), "load": asked.load })),
     );
     put("said", said.collect());
+    put("fault", json!(show.fault().as_deref()));
     put("source", source(show.source(), show.songs().songs().len()));
     put("panics", json!(show.panics));
     told

@@ -26,7 +26,7 @@ pub struct Hands {
     on: Option<On>,
     /// Where the pointer was last.
     at: (f32, f32),
-    /// The buttons of the screen that are down.
+    /// The buttons that are down here. Another source of events can hold others.
     down: Vec<Button>,
     /// Steps a second of the knob, and when it turned last.
     rate: f32,
@@ -51,14 +51,14 @@ impl Hands {
             body.key(button, down);
         }
         let look = Hand::Key(button, down);
+        self.down.retain(|held| *held != button);
+        if down {
+            self.down.push(button);
+        }
         if button.is_sound() {
             let act = if down { deck_controls::Act::Down(button) } else { deck_controls::Act::Up(button) };
             self.deck.act(act, when);
             return vec![look];
-        }
-        self.down.retain(|held| *held != button);
-        if down {
-            self.down.push(button);
         }
         vec![look, Hand::Input(Input::Button(button, down))]
     }
@@ -135,19 +135,16 @@ impl Hands {
         hands
     }
 
-    /// The window lost the keyboard: no button, no finger and no hand is down any more.
+    /// This source is gone, or the window lost the keyboard: no button, no finger and no hand is down any more. What
+    /// somebody holds on another source stays down.
     pub fn let_go(&mut self, when: Nanos) -> Vec<Hand> {
         let (x, y) = self.at;
         let mut hands = self.pointer(Finger::Cancel, x, y, when);
         for button in std::mem::take(&mut self.down) {
             hands.extend(self.button(button, false, when));
         }
-        self.deck.let_go(when);
-        for button in Button::ALL.into_iter().filter(|button| button.is_sound()) {
-            if let Some((body, _)) = &mut self.body {
-                body.key(button, false);
-                hands.push(Hand::Key(button, false));
-            }
+        if self.body.is_some() {
+            self.deck.let_go(when);
         }
         hands
     }

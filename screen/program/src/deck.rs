@@ -2,7 +2,7 @@
 //! holds for longer than one short call (rule P1): nothing is drawn, read or waited for while it is held.
 use crate::clock::{MS, Nanos};
 use deck_controls::{Act, Button, Controls};
-use deck_core::{BEATS_MAX, BEATS_MIN, Beats, Engine, Loaded, Press, State, Status, Track};
+use deck_core::{BEATS_MAX, BEATS_MIN, Beats, Engine, Loaded, Press, State, Status, Track, Wheel};
 use deck_face::{Deck, OnDeck};
 use deck_live::{Player, Remote, Report, Weight};
 use std::{
@@ -40,11 +40,11 @@ struct Inside {
     loads: u64,
     /// The tracks that can still be heard: the newest one, and those before it for a moment.
     tracks: Vec<One>,
-    /// The sound buttons that are down.
-    down: Vec<Button>,
     touch: u64,
     /// The last reports of the hand on the wheel: when, and how far it went.
     hand: VecDeque<(Nanos, f64)>,
+    /// How far the hand on the real wheel went. `None`: there is none.
+    wheel: Option<f64>,
     /// The whole way of the edge of the wheel, in seconds of music.
     edge: f64,
     /// When another track was chosen that isn't there yet, and whether Play was pressed for it (D4).
@@ -67,6 +67,7 @@ struct Kept {
     quantize: bool,
     key_lock: bool,
     tempo: f64,
+    wheel: Wheel,
 }
 
 struct One {
@@ -111,9 +112,9 @@ impl DeckHandle {
             sent: 0,
             loads: 0,
             tracks: Vec::new(),
-            down: Vec::new(),
             touch: 0,
             hand: VecDeque::new(),
+            wheel: None,
             edge: 0.0,
             coming: None,
             play: false,
@@ -121,7 +122,7 @@ impl DeckHandle {
             starts: None,
             jumps: VecDeque::new(),
             went: None,
-            kept: Kept { quantize: true, key_lock: true, tempo: 0.0 },
+            kept: Kept { quantize: true, key_lock: true, tempo: 0.0, wheel: Wheel::default() },
         }))
     }
 
@@ -135,12 +136,9 @@ impl DeckHandle {
         self.inside().act(act, when);
     }
 
-    /// Nobody holds a button any more: the window lost the keyboard, or it closes.
+    /// The hand on the drawn wheel is gone, and that doesn't turn on: the window lost the keyboard, or it closes.
     pub fn let_go(&self, when: Nanos) {
         let mut inside = self.inside();
-        for button in std::mem::take(&mut inside.down) {
-            inside.act(Act::Up(button), when);
-        }
         inside.hand_off(None, when);
         inside.remote.stop_disc(when);
     }
@@ -150,9 +148,7 @@ impl DeckHandle {
     pub fn hand(&self, gone: f64, first: bool, on: bool, when: Nanos) {
         let mut inside = self.inside();
         if first {
-            inside.hand_off(None, when);
-            inside.touch += 1;
-            inside.hand.clear();
+            inside.new_touch(when);
         }
         if !on {
             inside.hand_off(Some(gone), when);
@@ -166,6 +162,37 @@ impl DeckHandle {
         inside.hand.push_back((when, gone));
         while inside.hand.len() > 256 {
             inside.hand.pop_front();
+        }
+    }
+
+    /// The same for a real wheel. When it was thrown, it goes on telling how it turns, so nothing is pretended here.
+    pub fn wheel(&self, gone: f64, first: bool, on: bool, when: Nanos) {
+        let mut inside = self.inside();
+        if first {
+            inside.new_touch(when);
+        } else if inside.wheel.is_none() {
+            return;
+        }
+        inside.wheel = on.then_some(gone);
+        let touch = inside.touch;
+        inside.remote.hand(touch, gone, on, when);
+    }
+
+    /// How often the thing under the hand reports. A trackpad and a real wheel are not the same.
+    pub fn set_wheel(&self, wheel: Wheel) {
+        let mut inside = self.inside();
+        if inside.kept.wheel != wheel {
+            inside.kept.wheel = wheel;
+            inside.remote.set_wheel(wheel);
+        }
+    }
+
+    /// The speed that the deck has by itself, without a hand: 0 when it stands still.
+    pub fn own_speed(&self, now: Nanos) -> f64 {
+        let report = self.inside().remote.report(now);
+        match report.heard.state {
+            State::Playing | State::Previewing => 1.0 + report.status.tempo,
+            State::Empty | State::Paused => 0.0,
         }
     }
 
@@ -264,11 +291,13 @@ impl DeckHandle {
     /// the switches as they were.
     pub fn replace(&self, remote: Remote, now: Nanos) {
         let mut inside = self.inside();
-        let Kept { quantize, key_lock, tempo } = inside.kept;
+        let Kept { quantize, key_lock, tempo, wheel } = inside.kept;
         let starts = inside.starts.take().is_some();
         inside.remote = remote;
         (inside.sent, inside.edge) = (0, 0.0);
         inside.hand.clear();
+        inside.wheel = None;
+        inside.remote.set_wheel(wheel);
         for press in [Press::Quantize(quantize), Press::KeyLock(key_lock), Press::Tempo(tempo)] {
             inside.remote.press(press, now);
         }
@@ -293,11 +322,6 @@ fn moves(act: Act) -> bool {
 
 impl Inside {
     fn act(&mut self, act: Act, when: Nanos) {
-        match act {
-            Act::Down(button) if !self.down.contains(&button) => self.down.push(button),
-            Act::Up(button) => self.down.retain(|held| *held != button),
-            _ => {}
-        }
         let report = self.remote.report(when);
         let status = report.status;
         if act == Act::Down(Button::Play) && self.starts.take().is_some() {
@@ -390,6 +414,15 @@ impl Inside {
         let loaded = Loaded { track: one.track.clone(), beats: one.beats.clone() };
         self.tracks.push(one);
         self.remote.press(Press::Load(loaded), when);
+    }
+
+    /// Another hand comes down. The one before it is gone.
+    fn new_touch(&mut self, when: Nanos) {
+        self.hand_off(None, when);
+        if let Some(gone) = self.wheel.take() {
+            self.remote.hand(self.touch, gone, false, when);
+        }
+        self.touch += 1;
     }
 
     fn hand_off(&mut self, gone: Option<f64>, when: Nanos) {

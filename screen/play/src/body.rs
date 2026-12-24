@@ -4,7 +4,7 @@ use crate::rows::arrow;
 use deck_controls::{Act, Button};
 use deck_core::State;
 use deck_look::{
-    Finger, Input, Scene, Screen,
+    Deck, Finger, Input, Scene, Screen,
     parts::{beats_text, percent},
     theme,
 };
@@ -428,24 +428,47 @@ fn slide(x: f32) -> Do {
 /// A lamp that blinks is on for this long, and off for as long, in nanoseconds.
 const BLINK: u64 = 400_000_000;
 
-/// The colour around a button, as the lamp in it would be.
-fn lamp(scene: &Scene, button: Button) -> Option<Colour> {
-    let deck = &scene.deck;
+/// The lamp in a button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glow {
+    Off,
+    On,
+    Blinks,
+}
+
+/// What the lamp of this button shows (rule C12), here and on the button board.
+pub fn glow(deck: &Deck, button: Button) -> Glow {
     let looped = deck.status.looping.is_some();
     let paused = deck.on.as_ref().filter(|_| deck.state == State::Paused);
-    let blinks = (scene.now / BLINK).is_multiple_of(2);
     let on = match button {
         // As on a CDJ: Play blinks on a deck that stands still, and Cue does when a push of it would make a new point.
-        Button::Play => (scene.playing() || paused.is_some() && blinks, theme::GO),
-        Button::Cue => {
-            let near = |rate: u32| (deck.place - deck.status.cue as f64).abs() < f64::from(rate) / 1000.0;
-            (paused.is_some_and(|on| near(on.rate) || blinks), theme::CUE)
-        }
-        Button::LoopIn => (looped || deck.status.mark.is_some(), theme::LOOP),
-        Button::LoopOut | Button::Four | Button::Eight => (looped, theme::LOOP),
-        _ => return None,
+        Button::Play if paused.is_some() => return Glow::Blinks,
+        Button::Play => matches!(deck.state, State::Playing | State::Previewing),
+        Button::Cue => match paused {
+            Some(on) if (deck.place - deck.status.cue as f64).abs() < f64::from(on.rate) / 1000.0 => true,
+            Some(_) => return Glow::Blinks,
+            None => false,
+        },
+        Button::LoopIn => looped || deck.status.mark.is_some(),
+        Button::LoopOut | Button::Four | Button::Eight => looped,
+        _ => false,
     };
-    on.0.then_some(on.1)
+    if on { Glow::On } else { Glow::Off }
+}
+
+/// The colour around a button, as the lamp in it would be.
+fn lamp(scene: &Scene, button: Button) -> Option<Colour> {
+    let colour = match button {
+        Button::Play => theme::GO,
+        Button::Cue => theme::CUE,
+        _ => theme::LOOP,
+    };
+    let on = match glow(&scene.deck, button) {
+        Glow::Off => false,
+        Glow::On => true,
+        Glow::Blinks => (scene.now / BLINK).is_multiple_of(2),
+    };
+    on.then_some(colour)
 }
 
 fn draw_tempo(paint: &mut Paint, tempo: f64) {

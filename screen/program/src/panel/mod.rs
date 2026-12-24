@@ -1,6 +1,7 @@
 //! Fills a panel without a desktop, on Linux: one thread draws and turns the pages of the display, another one takes the
 //! touch and the keys and gives the presses to the deck at once.
 use crate::{
+    board::{self, usb::Usb},
     clock,
     deck::{self, DeckHandle},
     drawing::{self, Order, Watch},
@@ -34,6 +35,7 @@ extern "C" fn stop(_: libc::c_int) {
 }
 
 pub fn run(options: &Options) -> Result<(), String> {
+    let feel = board::feel(options.feel.as_deref())?;
     let display = kms::Display::open(options.display.as_deref())?;
     let (wide, high) = display.size();
     let turn = options.turn.unwrap_or_else(|| Turn::for_panel(wide, high));
@@ -81,6 +83,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         input::run(hands, fit, (wide, high), &to, &STOP);
     });
     let reader = reader.map_err(failed)?;
+    let buttons = Usb::start(deck.clone(), feel, orders.clone()).map_err(failed)?;
 
     let since = Instant::now();
     let mut result = Ok(());
@@ -95,6 +98,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     }
     STOP.store(true, Ordering::Relaxed);
     let _ = reader.join();
+    drop(buttons);
     let _ = orders.send(Order::Stop);
     // The drawing gives the panel back as it was.
     if drawing.join().is_err() {

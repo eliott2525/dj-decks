@@ -98,6 +98,11 @@ struct App {
     #[cfg(target_os = "macos")]
     link: Option<mac::Link>,
     orders: Option<Sender<Order>>,
+    #[cfg(target_os = "linux")]
+    feel: deck_board::Feel,
+    /// Looks for the button board.
+    #[cfg(target_os = "linux")]
+    buttons: Option<crate::board::usb::Usb>,
     drawing: Option<JoinHandle<()>>,
     /// Where the mouse is, in pixels of the window.
     mouse: PhysicalPosition<f64>,
@@ -113,6 +118,12 @@ struct App {
 
 /// Runs the window until it is closed.
 pub fn run(options: Options) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let feel = crate::board::feel(options.feel.as_deref())?;
+    #[cfg(not(target_os = "linux"))]
+    if options.feel.is_some() {
+        return Err("--feel is for the button board, and that only works on Linux".into());
+    }
     let settings_file = settings::file();
     let settings = settings_file.as_deref().map(Settings::read).unwrap_or_default();
     let event_loop =
@@ -135,6 +146,10 @@ pub fn run(options: Options) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         link: None,
         orders: None,
+        #[cfg(target_os = "linux")]
+        feel,
+        #[cfg(target_os = "linux")]
+        buttons: None,
         drawing: None,
         mouse: PhysicalPosition::new(0.0, 0.0),
         modifiers: ModifiersState::empty(),
@@ -219,6 +234,11 @@ impl App {
         let _ = thread::Builder::new().name("fonts".into()).spawn(move || {
             let _ = later.send(Order::Fonts(fonts_of_the_computer()));
         });
+        #[cfg(target_os = "linux")]
+        {
+            let buttons = crate::board::usb::Usb::start(self.deck.clone(), self.feel, orders.clone());
+            self.buttons = Some(buttons.map_err(|err| format!("can't start a thread: {err}"))?);
+        }
         self.orders = Some(orders);
         self.window = Some(window);
         Ok(())
@@ -349,6 +369,8 @@ impl App {
             return;
         }
         self.let_go(clock::now());
+        #[cfg(target_os = "linux")]
+        drop(self.buttons.take());
         if self.options.close.is_none() {
             self.save();
         }
