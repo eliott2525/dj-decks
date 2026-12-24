@@ -549,7 +549,13 @@ impl Browse {
         paint.words(low, Align::Right, style, &tempo);
 
         let whole = area(end + 18.0, middle - 35.0, pair.x - end - 36.0, 70.0);
-        self.whole.draw(paint, whole, Size::Strip, scene);
+        match &scene.fault {
+            // What is wrong with the buttons (rule B11).
+            Some(fault) => {
+                let _ = paint.words(whole, Align::Middle, Style::new(24.0, theme::MASTER), fault);
+            }
+            None => self.whole.draw(paint, whole, Size::Strip, scene),
+        }
     }
 
     /// The question before a track that plays is replaced (rule Q3).

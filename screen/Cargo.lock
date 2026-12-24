@@ -151,6 +151,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "board-message"
+version = "0.1.0"
+
+[[package]]
+name = "board-tapes"
+version = "0.1.0"
+dependencies = [
+ "board-message",
+ "board-watch",
+]
+
+[[package]]
+name = "board-watch"
+version = "0.1.0"
+dependencies = [
+ "board-message",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -404,6 +423,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
+name = "deck-board"
+version = "0.0.0"
+dependencies = [
+ "board-message",
+ "board-tapes",
+ "deck-controls",
+ "deck-core",
+ "libc",
+]
+
+[[package]]
 name = "deck-browse"
 version = "0.0.0"
 dependencies = [
@@ -501,7 +531,10 @@ dependencies = [
 name = "deck-screen"
 version = "0.0.0"
 dependencies = [
+ "board-message",
+ "board-tapes",
  "cpal",
+ "deck-board",
  "deck-catalogue",
  "deck-controls",
  "deck-core",

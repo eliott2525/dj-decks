@@ -2,13 +2,16 @@
 //! and the rest is for the show (rule P1).
 use crate::{
     clock::{MS, Nanos, SECOND},
-    deck::DeckHandle,
+    deck::{DeckHandle, Source},
     show::Hand,
 };
-use deck_controls::Button;
+use deck_controls::{Act, Button};
 use deck_face::{BELOW, Body, Do, Finger, Input, OVER, Scene};
 use deck_paint::{HIGH, Paint, WIDE};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 
 /// Where a finger went down. It belongs there until it comes up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,13 +23,14 @@ enum On {
 /// One for each source of events.
 pub struct Hands {
     deck: Arc<DeckHandle>,
+    source: Source,
     /// The controls that are drawn around the screen, only in a window. The show has its own, which it draws. This one
     /// decides what a press does, so it never waits for a picture.
     body: Option<(Body, Paint)>,
     on: Option<On>,
     /// Where the pointer was last.
     at: (f32, f32),
-    /// The buttons of the screen that are down.
+    /// The buttons that are down here. Another source of events can hold others.
     down: Vec<Button>,
     /// Steps a second of the knob, and when it turned last.
     rate: f32,
@@ -38,7 +42,9 @@ impl Hands {
     pub fn new(deck: Arc<DeckHandle>, body: bool) -> Hands {
         // Its picture is never filled in: the keys on it are put in place by drawing.
         let body = body.then(|| (Body::new(), Paint::new(WIDE, OVER + HIGH + BELOW, 1.0 / 64.0)));
-        Hands { deck, body, on: None, at: (0.0, 0.0), down: Vec::new(), rate: 0.0, turned: 0 }
+        static SOURCES: AtomicU32 = AtomicU32::new(0);
+        let source = SOURCES.fetch_add(1, Ordering::Relaxed);
+        Hands { deck, source, body, on: None, at: (0.0, 0.0), down: Vec::new(), rate: 0.0, turned: 0 }
     }
 
     fn scene(&self, now: Nanos) -> Scene {
@@ -47,24 +53,37 @@ impl Hands {
 
     /// A button of the player, or the key of the keyboard that stands for it.
     pub fn button(&mut self, button: Button, down: bool, when: Nanos) -> Vec<Hand> {
+        // Another source still holds it.
+        if !self.deck.holds(self.source, button, down, when) {
+            self.down.retain(|held| *held != button);
+            return Vec::new();
+        }
         if let Some((body, _)) = &mut self.body {
             body.key(button, down);
         }
         let look = Hand::Key(button, down);
-        if button.is_sound() {
-            let act = if down { deck_controls::Act::Down(button) } else { deck_controls::Act::Up(button) };
-            self.deck.act(act, when);
-            return vec![look];
-        }
         self.down.retain(|held| *held != button);
         if down {
             self.down.push(button);
         }
+        if button.is_sound() {
+            return vec![look];
+        }
         vec![look, Hand::Input(Input::Button(button, down))]
     }
 
+    /// A button that was down is gone, and no finger let go of it.
+    pub fn lost(&mut self, button: Button, when: Nanos) -> Vec<Hand> {
+        let mut hands = self.button(button, false, when);
+        // The knob must not load the song that is chosen (rule L8). A knob that was turned is not a push.
+        if button == Button::Knob && !hands.is_empty() {
+            hands.insert(0, Hand::Input(Input::Turn { steps: 0, rate: 0.0 }));
+        }
+        hands
+    }
+
     /// Something that has no button, such as the slider.
-    pub fn act(&self, act: deck_controls::Act, when: Nanos) {
+    pub fn act(&self, act: Act, when: Nanos) {
         self.deck.act(act, when);
     }
 
@@ -135,19 +154,16 @@ impl Hands {
         hands
     }
 
-    /// The window lost the keyboard: no button, no finger and no hand is down any more.
+    /// This source is gone, or the window lost the keyboard: no button, no finger and no hand is down any more. What
+    /// somebody holds on another source stays down.
     pub fn let_go(&mut self, when: Nanos) -> Vec<Hand> {
         let (x, y) = self.at;
         let mut hands = self.pointer(Finger::Cancel, x, y, when);
         for button in std::mem::take(&mut self.down) {
-            hands.extend(self.button(button, false, when));
+            hands.extend(self.lost(button, when));
         }
-        self.deck.let_go(when);
-        for button in Button::ALL.into_iter().filter(|button| button.is_sound()) {
-            if let Some((body, _)) = &mut self.body {
-                body.key(button, false);
-                hands.push(Hand::Key(button, false));
-            }
+        if self.body.is_some() {
+            self.deck.let_go(when);
         }
         hands
     }
@@ -156,7 +172,10 @@ impl Hands {
         let mut hands = Vec::new();
         for one in done {
             match one {
+                Do::Sound(Act::Down(button)) => _ = self.deck.holds(self.source, button, true, when),
+                Do::Sound(Act::Up(button)) => _ = self.deck.holds(self.source, button, false, when),
                 Do::Sound(act) => self.deck.act(act, when),
+                Do::Screen(Input::Button(button, down)) if !self.deck.holds(self.source, button, down, when) => {}
                 Do::Screen(input) => hands.push(Hand::Input(input)),
                 Do::Hand { gone, first, on } => self.deck.hand(gone, first, on, when),
                 Do::Nudge(seconds) => self.deck.nudge(seconds, when),

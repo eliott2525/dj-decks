@@ -31,6 +31,22 @@ It needs the graphics card (`/dev/dri`) and the touch and the keys (`/dev/input`
 
 **Not tried yet: a real panel, a real touch screen, a Raspberry Pi.** The tests use a graphics card and a touch panel that exist only in the kernel of Linux, when the test machine has them.
 
+## With the button board
+
+On Linux, in the window and on the panel, the player finds [the button board](../board/README.md) by itself, also when it is plugged in later. What each button, the slider and the wheel do is in [the plan](SPEC.md#the-button-board).
+
+Linux lets only root open it. [`program/linux/70-button-board.rules`](program/linux/70-button-board.rules) says how to open it for the group `input`. Nobody has installed that file yet.
+
+Without a board, the robot pretends one. Only its hands are made up: its rules, its messages and their reader are the real ones.
+
+```sh
+printf '%s\n' 'board plug' 'wait 200' 'tap browse' 'wait 400' 'board tap knob' 'wait 300' 'board down cue' 'wait 500' \
+  'board unplug' 'wait 50' 'picture gone.png' state | deck-screen --robot --songs 500
+printf '%s\n' 'tape ../board/recordings/play-tap.tape' 'wait 3000' state | deck-screen --robot --songs 500
+```
+
+`--feel FILE` gives other numbers for the wheel and the slider, when a real one was measured.
+
 ## Tell it what to do from a program
 
 `--robot` has no window and no sound card. It reads one order a line and answers each with one line of JSON:
@@ -51,6 +67,14 @@ cargo test --release -p deck-screen --test robot -- --ignored --nocapture       
 screen/github-test.sh                                                                  # from the top folder: all of it on GitHub, Linux, Linux ARM and a Mac
 ```
 
+With root on Linux, a button board can exist only in the kernel, with a real `hidraw`. Don't run this on a computer where a real one is plugged in:
+
+```sh
+sudo modprobe uhid
+cargo test -p deck-screen --test usb --no-run                                          # says which file it made
+sudo target/debug/deps/usb-... --ignored --nocapture
+```
+
 Two more tests need music. All of it is calculated, and `test/music.js` makes it:
 
 ```sh
@@ -66,6 +90,10 @@ python3 test/compare.py target/release/deck-screen STICK REFERENCE OUT          
 Found by agents that attacked it and didn't build it, one of them as a DJ. The rest of what they found is repaired.
 
 - **Never tried** on a real panel, a real touch screen, a Raspberry Pi or a real stick. Loudspeakers, headphones and a real hand on a Mac haven't been tried either.
+- **The button board was never tried** with real buttons, a real slider, a real wheel or a real cable. The numbers of the wheel and the slider are first values.
+- **The button board can't open the lists.** It has no Browse button, and no Search, Waveform, Back, Quantize, Key lock or Slip either. On the waveform no touch opens the lists, so without a keyboard nobody gets there.
+- **The Mac program doesn't read the button board.** Only Linux does.
+- **A board that is plugged in for the first time brings its tempo.** The tempo goes to where the slider stands, also while a track plays.
 - **The sound on a Mac isn't proved.** A Mac of GitHub, a virtual machine without a real sound card, had 36 late blocks in 14 seconds, and in the next run 1. Making a block took at most 24% of its time, so that Mac asked for it too late. On Linux, no block was late.
 - **A track is held whole in memory** ([rule D12](SPEC.md)). A mix of more than about 2 hours can't be played with 8 GB, and the screen only says `This file can't be played`.
 - **Small letters.** On 7 inches, the smallest ones (15 of 720 steps) are 1.1 to 1.4 mm high: the names of the little boxes, the minutes under the whole track, the kinds on the left.

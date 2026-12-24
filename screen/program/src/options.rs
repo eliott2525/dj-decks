@@ -18,6 +18,7 @@ Options
   --turn 0|90|180|270            with --panel: turns the picture clockwise. Without it, a quarter turn when the panel is
                                  higher than wide
   --display PATH                 with --panel: draws on this graphics card, such as /dev/dri/card1
+  --feel FILE                    the numbers of the wheel and the tempo slider of the button board, see screen/SPEC.md
   --card NAME                    plays on the sound card with this in its name
   --clock steps|real             with --robot: time only passes in 'wait' and the same orders give the same answers (steps,
                                  the default), or the real time counts, and a pretend card asks for blocks of 5.3 ms
@@ -50,6 +51,13 @@ Orders of the robot
   state                          what is on the screen and on the deck
   deck                           only what is on the deck. It doesn't wait for the drawing
   picture FILE                   writes the picture as a PNG
+  board plug|unplug|hang|start   a pretended button board, with pretended hands. Its rules and its messages are the real ones
+  board down|up|tap NAME         a button on it, or hand: a hand on top of the wheel
+  board turn CLICKS [RATE]       its Browse knob, with this many clicks a second (25)
+  board tempo PLACE              its slider, from 0 to 100
+  board wheel SPEED [MS]         its wheel gets to this many turns a second, in so many milliseconds (0)
+  board wheel off|on             the sensor of its wheel doesn't answer, or does
+  tape FILE                      plays a recording of a button board, from board/recordings
   freeze MS                      the drawing stands still for this long, while everything else goes on
   quit                           the end of the input does it too
 ";
@@ -72,6 +80,8 @@ pub struct Options {
     pub turn: Option<Turn>,
     pub display: Option<PathBuf>,
     pub card: Option<String>,
+    /// The numbers of the wheel and the slider of the button board.
+    pub feel: Option<PathBuf>,
     /// The robot lives on the real clock.
     pub real: bool,
     pub slow: bool,
@@ -95,6 +105,7 @@ impl Default for Options {
             turn: None,
             display: None,
             card: None,
+            feel: None,
             real: false,
             slow: false,
             body: false,
@@ -149,6 +160,10 @@ impl Options {
                 "--card" => {
                     o.card = Some(text(value("a part of the name of a sound card")?));
                     only.push(("--card", &[Mode::Panel, Mode::Any]));
+                }
+                "--feel" => {
+                    o.feel = Some(PathBuf::from(value("a file")?));
+                    only.push(("--feel", &[Mode::Panel, Mode::Any, Mode::Robot]));
                 }
                 "--clock" => {
                     o.real = match text(value("steps or real")?).as_str() {
@@ -214,6 +229,7 @@ impl Options {
             Some((name, modes)) => Err(match modes[0] {
                 Mode::Robot => format!("{name} only works with --robot"),
                 Mode::Panel if modes.len() == 1 => format!("{name} only works with --panel"),
+                _ if modes.contains(&Mode::Robot) => format!("{name} doesn't work with bench"),
                 _ => format!("{name} doesn't work with --robot or bench"),
             }),
             None => Ok(o),
@@ -268,6 +284,8 @@ mod tests {
             ("--robot --scale NaN", "0.1 to 8"),
             ("--tap browse,nothing", "browse,knob,play"),
             ("--robot --tap play", "doesn't work with"),
+            ("bench --feel a", "doesn't work with bench"),
+            ("--feel", "write a file"),
         ] {
             let why = read(args).expect_err(args);
             assert!(why.contains(part), "{args}: {why}");

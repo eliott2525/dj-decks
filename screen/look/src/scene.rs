@@ -17,6 +17,8 @@ pub struct Scene {
     pub other: Option<Other>,
     /// The program can ask the owner for a folder: it runs in a window.
     pub can_open: bool,
+    /// Something is wrong with the button board: these words, for as long as they are true or a moment.
+    pub fault: Option<Arc<str>>,
 }
 
 /// The deck, as the engine tells it.

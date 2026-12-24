@@ -1,7 +1,7 @@
-# The screen of the player: a workspace of its own, beside the engine and the library. It reads `../engine` and `../library`.
+# The screen of the player: a workspace of its own, beside the engine and the library. It reads `../engine`, `../library` and `../board`.
 [workspace]
 resolver = "3"
-members = ["paint", "catalogue", "controls", "look", "play", "browse", "face", "shelf", "program"]
+members = ["paint", "catalogue", "controls", "look", "play", "browse", "face", "shelf", "board", "program"]
 
 [workspace.package]
 version = "0.0.0"
@@ -19,6 +19,9 @@ deck-play-view = { path = "play" }
 deck-browse = { path = "browse" }
 deck-face = { path = "face" }
 deck-shelf = { path = "shelf" }
+deck-board = { path = "board" }
+board-message = { path = "../board/message" }
+board-tapes = { path = "../board/tapes" }
 deck-core = { path = "../engine/core" }
 deck-live = { path = "../engine/live" }
 deck-decode = { path = "../engine/decode" }

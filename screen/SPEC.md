@@ -17,6 +17,7 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 | `play/` | The waveform screen, and the drawn controls around the screen in a window (`body.rs`) | The same |
 | `browse/` | The lists, the search and the question | The same |
 | `face/` | Goes from one screen to the other | The same |
+| `board/` | Turns what the [button board](../board/SPEC.md) says into what a hand does: a press, a tempo, a hand on the record, a nudge. Holds the numbers of the wheel and the slider (`Feel`), and finds the board on Linux (`port`) | Start threads, look at a clock, know the engine's state |
 | `shelf/` | Reads the stick or the folder: songs, covers, small waveforms, and the track that is being loaded. Has its own threads | Be waited for |
 | `program/` | `deck-screen`: joins the engine, the sound card, the window or the panel, the keys, and the robot for tests | Hold rules of its own |
 | `../library/cover/` | Reads the cover out of a music file that nobody can trust | Open anything else |
@@ -29,6 +30,8 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 |---|---|---|
 | Sound card | `Player::fill` | Nothing |
 | Keys, window, touch | Takes a press, and gives it to the deck at once with the moment it was made | The deck handle, which nobody holds for longer than one call |
+| Buttons | Reads the button board, and gives each press to the deck at once with the moment the finger made it | The deck handle |
+| Lights | Writes the lights of the button board | The cable, for up to 5 seconds. Nobody waits for this thread |
 | Drawing | Asks the deck where it is, draws one picture | The deck handle. The news of the shelf only when there is some |
 | Shelf | Reads the stick, the tags, the covers | The stick |
 | Loading | Decodes one track, draws its waveform, finds its beats | The stick |
@@ -53,6 +56,23 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 - **C10.** Without beats, the loop sizes, the jumps, and `4 beat` and `8 beat` without a loop do nothing.
 - **C11.** A jump to a part of the track that wasn't read yet does nothing: there would only be silence.
 - **C12.** The lamps of the drawn controls, as on a CDJ. Play is lit while the track plays, and blinks while it stands still. Cue is lit on the cue point, and blinks when a push would make a new one. Browse and Search are lit while they are open, and the loop buttons with a loop.
+
+## The button board
+
+What the board counts as a press, and what its messages mean, is in [board/SPEC.md](../board/SPEC.md). Here is what the player does with it. **No real board, wheel or slider was ever used: every number here is a first value.**
+
+- **B1.** Each button does what the button of the same name does on the drawn controls. Its press counts from the moment the finger made it, on the clock of the deck. The Browse knob is the knob: a click is one step, and its push is held and let go as in L8 and Q2.
+- **B2.** The slider goes from -10% to +10%, as the box beside the tempo says. Half a millimetre on both sides of its middle is exactly 0, and the last half millimetre at each end is the whole 10%. Which end is faster is open.
+- **B3.** A wheel that nobody touches does nothing: 4 of its 16,384 steps don't count, because its sensor trembles.
+- **B4.** With a hand on top, the record is under the hand. One turn is 1.8 seconds of music, as on a record.
+- **B5.** A wheel that the hand threw keeps the record until it is as slow as the deck, or stands still when it turned backwards. A throw is at least 1.5 times the normal speed away from that of the deck, and from standing still, as on the drawn wheel. Nothing is pretended: the wheel tells how it turns. A hand that comes back catches it. A throw also ends as on the drawn wheel: with Cue, which goes to the cue point, with a new track, and at both edges of the track. Thrown back over the start, the track begins at once, also when the record was already before it.
+- **B6.** What a wheel does after the record is with the deck again is no nudge, until it stands still or somebody pushes it. Otherwise each scratch would move the beat. Messages that were lost or came late change nothing in that, because each one says when the board made it. Neither does a sensor that was away for a moment.
+- **B7.** Without a hand on top, its way is a nudge: a twentieth of what it is on top, so a quarter turn moves the track by 22 ms.
+- **B8.** When the board is gone, for any reason, everything that was held on it is let go, and a throw ends. What is held on a keyboard stays down, also when it is the same button: a button comes up when the last one lets go of it. A knob that was held loads nothing. A track that was started with Play plays on. When it comes back, a button that is still down does nothing until it was let go.
+- **B9.** The lights show what the lamps of the drawn controls show (C12). They go out at each change, and at least every 80 ms, on a thread of their own: Linux lets a write wait for up to 5 seconds when a board hangs, and a held Cue must not wait for that. Lights that could not go out are tried again 10 ms later.
+- **B10.** The player looks for a board four times a second, from its start to its end. With more than one, it takes the first that opens. One that nobody may open is told once, in the log. The log has a thread of its own too: when nobody reads it, lines are lost, and no press waits.
+- **B11.** The screen says when something is wrong, in orange, where it stands on each screen: under the title on the waveform, and in the line at the bottom of the lists. `The buttons don't answer` stays for as long as that is true. A fault that the board or its reader found stays for 4 seconds, with the words of `Fault`. A player that never had a board says nothing.
+- **B12.** All numbers of B2 to B7 are in one file, `deck_board::Feel`. `--feel FILE` gives others: a name and a number on each line, such as `turn 1.8`. `Feel::write` makes the whole file. The drawn wheel keeps its own numbers: the engine has one set, and it changes with the wheel that moves. When one wheel takes the record out of the other's hand, the old numbers count until the record has rested, and until then its speed is less even.
 
 ## The waveform screen
 
@@ -160,6 +180,7 @@ deck-screen --stick PATH             # a stick, or a folder that our Mac app exp
 deck-screen --folder PATH            # music that nobody prepared
 deck-screen --panel [--turn 90]      # fills the panel, without the drawn controls
 deck-screen --robot                  # no screen and no sound card: a test tells it what to do
+deck-screen --feel FILE              # other numbers for the wheel and the slider (rule B12)
 deck-screen bench                    # times the drawing on this machine
 ```
 
@@ -182,6 +203,11 @@ deck-screen bench                    # times the drawing on this machine
 | `scroll X Y DOWN` | Two fingers on a trackpad. With `--body` |
 | `loop BEATS`, `jump BEATS` | As a key of the two rows, wherever the screen is |
 | `other NUMBER BEAT BPM KEY playing\|paused [master]`, `other none` | What the other player does |
+| `board plug`, `unplug`, `hang`, `start` | A pretended button board. Its hands are made up. Its rules, its messages and their reader are the real ones |
+| `board down NAME`, `up NAME`, `tap NAME` | A button on it, or `hand`: a hand on top of the wheel |
+| `board turn CLICKS [RATE]`, `board tempo PLACE` | Its Browse knob, and its slider from 0 to 100 |
+| `board wheel SPEED [MS]`, `board wheel off\|on` | Its wheel gets to this many turns a second in this time. Its sensor stops, or answers again |
+| `tape FILE` | Plays a recording of a button board, such as those in `board/recordings` |
 | `freeze MS` | The drawing stands still for this long, while everything else goes on |
 
 With `--clock steps` (the default) time only passes in `wait`, 1/60 second after 1/60 second, with a pretend sound card, so the same orders give the same answers. The shelf still works in real time: `wait` waits until it has nothing left to do, unless `--slow` is given. With `--clock real`, the pretend card asks for blocks on time from a thread of its own, and `state` counts late blocks.
@@ -195,6 +221,7 @@ A test counts when it was really run. Tests of the rules are written by someone 
 | The [chapter 4 test](../ROADMAP.md) | The robot plays, searches, and is back at the waveform in one press or one touch, from every list, a search and the question |
 | The prototype and the program look the same | The same songs in both, picture against picture at 1280 x 720, for the waveform, near and far, a loop, each row of keys, the details, each list, the search and the question |
 | The sound never waits | With the drawing frozen for 2 seconds, and with a stick that answers slowly or not at all (`test/slow_stick.sh`), on the real clock: no late block, and Play works |
+| The button board | Pretended hands and the recordings of the board drive the real deck: Cue, search, load, loops, tempo, scratch, throw, nudge, and the cable that comes out while each is held (`program/tests/board.rs`). On Linux, a board that exists only in the kernel goes through the real `hidraw` (`program/tests/usb.rs`) |
 | 60 pictures a second | `bench` on the ARM machine of GitHub: the slowest of 600 pictures takes less than 12 ms. A Raspberry Pi 5 is a guess until we have one |
 | Many songs | 50,000 made-up songs: open, sort, run through and search |
 | Nothing breaks it | Random presses and touches, damaged files, hostile covers and tags, a stick that goes at any moment |

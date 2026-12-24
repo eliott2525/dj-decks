@@ -1,6 +1,7 @@
 //! The thread that draws. It gets orders through a queue that nobody waits for, and makes one picture for each turn of the
 //! display. When it is too slow, pictures are left out and nothing is caught up (rule P4).
 use crate::{
+    board::Said,
     clock::{self, MS, Nanos, SECOND},
     deck::DeckHandle,
     music::MakesMusic,
@@ -26,6 +27,8 @@ use std::{
 /// What the drawing thread is told.
 pub enum Order {
     Hand(Hand, Nanos),
+    /// News of the button board.
+    Board(Said),
     Open(Place),
     /// For a test: the source counts as pulled out.
     Pull,
@@ -52,6 +55,7 @@ pub enum After {
 pub fn obey(show: &mut Show, order: Order, now: Nanos) -> After {
     match order {
         Order::Hand(hand, when) => show.hand(hand, when),
+        Order::Board(said) => show.board(said, now),
         Order::Open(place) => show.open(Some(place)),
         Order::Pull => show.pull(now),
         Order::Fonts(fonts) => show.add_fonts(fonts),

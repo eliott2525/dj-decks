@@ -2,6 +2,7 @@
 //! [`deck::DeckHandle`]. The rules are in `../SPEC.md`.
 
 pub mod bench;
+pub mod board;
 pub mod clock;
 pub mod deck;
 pub mod drawing;

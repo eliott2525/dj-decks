@@ -1,0 +1,22 @@
+[package]
+name = "deck-board"
+description = "What the button board says, as something that a hand does to the player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+board-message.workspace = true
+deck-controls.workspace = true
+deck-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+board-tapes.workspace = true
+
+[lints]
+workspace = true
