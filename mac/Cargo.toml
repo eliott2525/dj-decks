@@ -7,14 +7,14 @@ license = "MIT"
 publish = false
 
 [dependencies]
+# Its library is `decks_sync`: what `decks-library write` does, without the words around it.
+decks-library = { path = "../library/cli" }
 decks-home = { path = "../library/home" }
 decks-types = { path = "../library/types" }
 decks-wave = { path = "../library/wave" }
 decks-analyse = { path = "../library/analyse" }
 decks-store = { path = "../library/store" }
 decks-stick = { path = "../library/stick" }
-# Its library is `decks_sync`: what `decks-library write` does, without the words around it.
-decks-library = { path = "../library/cli" }
 deck-decode = { path = "../engine/decode" }
 base64 = "0.23.1"
 serde_json = "1"

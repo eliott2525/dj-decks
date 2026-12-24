@@ -14,6 +14,32 @@ Download the **Decks-Apple-Silicon** artifact from a successful [Linux build](..
 
 Folder and M3U playlists come from the library. **USB preview** compares the entire Mac library with the selected drive. It lists proposed track additions and removals. It does not import, repair, write, eject or format anything. Review the [disconnect risk on FAT32](../library/README.md#your-first-evening-with-it) before using a stick.
 
+## Test export
+
+**Test export…** copies tracks into a new folder on this Mac, arranged as on a USB drive, with their beats, keys and your corrections. It is there to try the player before anyone writes to a real stick.
+
+1. Prepare a small folder and correct a beat. Choose **Test export…**.
+2. Choose all music or one playlist. The window shows how many tracks and bytes that is, and which tracks stay out because their file is gone or has changed.
+3. **Choose where…** opens the Mac's folder panel. The window then shows the name of the new folder: `Decks test`, or `Decks test 2` when that exists.
+4. **Create folder** starts. You can go on working and cancel at the top of the window.
+5. Search and play the copy with [`deck-play`](../engine/play/README.md#a-stick-from-the-mac). It has no sound output on a Mac yet, so it writes what it plays into a sound file. This plays 8 seconds, and then loops 4 beats that begin on your grid:
+
+```sh
+cd engine
+copy="$HOME/Desktop/Decks test"
+cargo run --release -p deck-play -- find "$copy"
+printf '0 play\n8 loop 4\n24 end\n' |
+  cargo run --release -p deck-play -- run --stick "$copy" --runs 1 --script - --save ~/Desktop/heard.wav WORDS OF THE TITLE
+afplay ~/Desktop/heard.wav
+```
+
+What it can't do to your files:
+
+- It only makes one new folder. It never replaces, joins or deletes anything that is there. Your music is only read.
+- It works on the Mac's own disk only. A USB drive, another disk, a disk image and a network disk are refused. So are your music folders, where the copies would come back as new music, and folders that go to a cloud.
+- The export is made in Decks' own folder, read again and compared with the originals. Only then it moves to the chosen place, in one step. After a cancel, an error or a power cut there is no half folder. What is left in Decks' own folder goes at the next start.
+- 1 GB always stays free on the disk.
+
 ## Limits
 
 - One steady tempo and one bar alignment per track. A single grid cannot correct a tempo change or an extra beat partway through.
