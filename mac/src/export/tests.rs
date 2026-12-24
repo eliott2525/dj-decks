@@ -216,15 +216,26 @@ fn places_that_are_no_good_are_refused_before_anything_is_written() {
         cases.push(("/dev/shm".into(), "on this Mac's own disk"));
         cases.push(("/proc".into(), "on this Mac's own disk"));
     } else {
-        // The system itself is another disk on a Mac.
-        cases.push(("/".into(), "on this Mac's own disk"));
+        // The system has the same number as the disk of the owner's files, but nobody can write there.
+        cases.push(("/".into(), "Decks can't make a folder there: Read-only file system"));
         cases.push(("/dev".into(), "on this Mac's own disk"));
     }
+    // Everything there with a name that Decks could give.
+    let made = |folder: &Path| -> Vec<_> {
+        let names = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.file_name());
+        let mut ours: Vec<_> = names
+            .filter(|name| [".decks-", "Decks"].iter().any(|start| name.to_string_lossy().starts_with(start)))
+            .collect();
+        ours.sort();
+        ours
+    };
     let tracks = desk.exports.tracks(&Value::Null).unwrap();
     for (folder, says) in cases {
         let good = desk.exports.choose(Some(&desk.picked)).unwrap();
+        let before = made(&folder);
         let why = desk.exports.choose(Some(&folder)).unwrap_err();
         assert!(why.contains(says), "{}: {why}", folder.display());
+        assert_eq!(made(&folder), before, "{}", folder.display());
         // The folder from before doesn't count any more, whatever the page says.
         let args = json!({"tracks": tracks["number"], "place": good["number"]});
         assert!(desk.start(&args).unwrap_err().contains("choose a folder again"));
