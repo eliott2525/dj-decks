@@ -555,7 +555,7 @@ stage({
     adding: 'The files are counted. The double and broken files are named when it is finished.',
     analysing: 'Edges grow while it works. Choose a waiting track and press “Do this one first”. Open “To check” meanwhile.',
     list: 'Scroll, and look only at the red line. Search “hollow engine”: the app was sure of it, and it is wrong. Pull its waveform.',
-    doubt: 'Pull each waveform left or right until the grey part ends at the red line. Or use ← and →, then Return.',
+    doubt: 'Pull each waveform left or right until the dark part starts at the red line (in dark: the bright part). Or use ← and →, then Return.',
     key: 'Click on 8B? in the row, then on the right key: 8A.',
     playlist: 'Drag a row by its title to give it a new place, or onto a playlist. The + beside a row adds it to a playlist, Backspace takes it out.',
     write: 'Write the stick, and pull it out before it is finished with the button above.',

@@ -88,7 +88,7 @@ The key says which notes a track uses. DJs use it to choose tracks that sound go
 **What speaks against each design (we conclude):**
 
 - **Line:** it trusts the eye. The snare can look bigger than the one, and then the wrong edge fits best. Pulling is also easy to do by accident in a list.
-- **Ask:** it only helps where the app has a doubt. In our invented library, 1 track in 200 is wrong while the app is sure. That is 10 in 2,000 (calculated). Four choices also leave out half a beat, a wrong tempo and lines beside the kick.
+- **Ask:** it only helps where the app has a doubt. In our invented library, 13 of 2,000 tracks are wrong while the app is sure. How many it will be with real music, nobody knows. Four choices also leave out half a beat, a wrong tempo and lines beside the kick.
 - **Tap:** it is the slowest. Four taps, one per bar, take at least 5.5 seconds at 130 beats per minute (calculated), and a track with a break needs it twice. It also needs sound, so it doesn't work in a noisy or silent place without headphones.
 
 ## 7. What we couldn't check

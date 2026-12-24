@@ -373,7 +373,7 @@ function mount(win) {
     write(M.text, empty ? 'Choose a folder, or drop one on this window. The files stay where they are.' : counting ? `Counting the files in ${s.folder}. Then the app finds the beats, the first beat and the key by itself.`
       : !w.running ? 'New files in your folder are added by themselves.' : w.paused ? 'Paused. The tracks that are ready can be used.' : `About ${tracks.left()} left. You can play the ready ones now, or close the window. The work goes on.`)
     M.add.hidden = !empty; M.pause.hidden = empty || counting || !w.running; write(M.pause, w.paused ? 'Go on' : 'Pause')
-    M.start.hidden = empty || counting || !need; write(M.start, need === 1 ? 'Start with the one that needs you' : `Start with the ${need} that need you`)
+    M.start.hidden = empty || counting || !need; write(M.start, need === 1 ? 'Start with the one to check' : `Start with the ${need} to check`)
     M.broken.hidden = !s || counting; if (s && !counting) write(M.broken, `${s.copies} double files are left out. ${s.broken.length} files can’t be read: ${s.broken.join(', ')}.`)
     M.how.hidden = !!lists; M.here.hidden = !lists; if (lists) write(M.found, `${lists.playlists} playlists are here, on the keys below. ${lists.missing} of their tracks weren’t found.`)
   }
@@ -415,8 +415,8 @@ function mount(win) {
     if (S.view === 'track') {
       title.textContent = t.name; title.title = t.name; artist.textContent = t.artist; bpm.textContent = bpmOf(t)
       keyKey.firstChild.textContent = !keyKnown(t) ? 'Key' : `${keyOf(t)}${keySure(t) ? '' : '?'}`; keyKey.lastChild.textContent = keyKnown(t) ? keyName(keyOf(t)) : 'Not known'; keyKey.setAttribute('aria-expanded', String(!!S.keys))
-      const all = tracks.tab === 'need' ? tracks.items : app.tracks.filter((x) => app.needs(x) || x.id === t.id)
-      queue.parentNode.hidden = !S.guided; queue.textContent = all.length > 1 ? `${all.length} left` : 'The last one'
+      const n = app.todo.length
+      queue.parentNode.hidden = !S.guided; queue.textContent = n === 1 && app.needs(t) ? 'The last one' : n ? `${n} left` : 'None left'
       why.textContent = t.mine ? 'Your own track' : S.guided ? { one: 'Two beats fit equally well', pickup: 'It starts with a few beats before the first bar', turn: 'The first beat seems to move after the break', lines: 'The lines are beside the kick', tempo: 'It could also be twice as fast' }[t.why] ?? '' : ''
       const g = S.group, some = g && g.id === t.id && (g.sure || !g.quiet && g.taps.length === 1) && !S.lines
       reach.hidden = !some || S.phase === 'count'

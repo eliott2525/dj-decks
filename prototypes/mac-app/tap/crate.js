@@ -112,7 +112,7 @@ export function crate({ choose, play, keep, say, focus, drag, music, changed }) 
       near &&= items.length > 0; line.near = near
       me.items = items
       if (me.picked.size) { me.picked = new Set(items.filter((t) => me.picked.has(t.id)).map((t) => t.id)); if (me.picked.size < 2) me.picked.clear() }
-      const need = app.todo.length, numbers = { need, all: all.length, lists: app.playlists.length }, words = { need: 'Need you', all: 'All', lists: 'Playlists' }
+      const need = app.todo.length, numbers = { need, all: all.length, lists: app.playlists.length }, words = { need: 'To check', all: 'All', lists: 'Playlists' }
       for (const b of tabs) { const id = b.dataset.id; b.children[0].textContent = words[id]; b.children[1].textContent = n(numbers[id]); b.setAttribute('aria-pressed', String(id === me.tab)) }
       sorts.hidden = me.tab !== 'all' || near; for (const b of sorts.children) b.setAttribute('aria-pressed', String(b.dataset.id === me.sort))
       head.hidden = !p || near; if (p && document.activeElement !== name) name.value = p.name

@@ -12,7 +12,7 @@ test('2,000 tracks with different names, and 14 that need you', () => {
   expect(new Set(library.map((t) => t.name + t.artist)).size).toBe(2000)
   app.scene('list'); expect(app.todo.length).toBe(14)
   const hidden = library.filter((t) => !t.why && !app.isRight(t)).length
-  expect(hidden).toBeGreaterThan(3); expect(hidden).toBeLessThan(18)
+  expect(hidden).toBe(13) // the README names this number
 })
 test('a first beat moves in the whole track, and undo brings it back', () => {
   app.scene('doubt'); const t = at('one')

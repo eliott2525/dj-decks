@@ -23,7 +23,7 @@ A number of beats. 0 is the first kick, 16.5 is halfway between two kicks. The k
 
 - `app.needs(t)`: this track waits for you. `app.todo`: all of them. A key that isn't sure never counts.
 - Four in ten keys aren't sure. Show it quietly, with a `?`, and repair it with one click.
-- About one in 200 tracks is wrong while the app is sure. So every track can be repaired, from every list.
+- 13 tracks are wrong while the app is sure. So every track can be repaired, from every list.
 
 ## What a design must do
 
