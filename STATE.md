@@ -16,6 +16,7 @@ The owner plays for 30 minutes with the newest Mac version, `try-6a`. That test 
 
 - Updated the [Mac preparation app](mac/README.md) ahead of chapter 3. Try clicking and dragging the same waveform on a Mac trackpad, then check the first beat by ear.
 - Tried out the music library ahead of chapter 3, with throwaway programs beside the engine: the key, the waveform, a night of analysis, and a stick with 50,000 made-up songs. [What we advise, and what nobody has tried yet](research/library/README.md). Nothing is decided. That waits for chapter 3.
+- Played whole nights with the real deck, decoder and library together, while a pretend stick was pulled out and held damaged files: every song that was in memory played on, and no saved correction was lost. [What we measured, and what is pretended](library/endurance/README.md#what-was-measured). Not tried with a real stick, a sound card, a Mac or a Raspberry Pi.
 - Built step 6: the engine needs 40% less time for an average block and 35% less for the slowest one, and its sound is the same in every bit. The engine and its new player were each attacked twice, by agents that didn't build them. [What we measured](chapters/02-the-sound-engine/README.md#step-6-faster-and-lighter). It kept up in real time for 30 minutes on the server, without a sound card. Not tried on a Raspberry Pi: we have none yet.
 - Built [`deck-play`](engine/play/README.md), which plays and times a track without a window, and compares two versions of the engine with one command.
 - The test window finds the tempo, the beats and the first beat of the bar by itself, and the beats come onto the deck at once ([rule 23a](engine/SPEC.md)). We have now made the finder more accurate. On 720 hard made-up tracks that nobody had seen, it was wrong and "sure" 7 times without the AI model (38 before), and 649 answers were right (570 before). With the model, it is "sure" of more right answers, but its few wrong and "sure" ones stayed: 4 (3 before). On 79 real recordings there was 1 without the model (3 before) and none with it. A sure first beat is still wrong in 11 of 189 real pieces. [All results, and where it fails](engine/notes/06-beat-finder.md).
@@ -32,8 +33,7 @@ The owner plays for 30 minutes with the newest Mac version, `try-6a`. That test 
 - Read how Mixxx and OpenDeck do it: [the note](engine/notes/01-play-and-cue.md).
 - Wrote the lesson of chapter 2, with an engine you can play.
 - Decided to prepare tracks in our own Mac app. The player finds only the beat lines when a track was not prepared.
-- Put key lock, scratching, filter and effects in version 1, and left sync and the crossfader for later.
-- Chose loops with quantize for version 1, and left hot cues for later.
+- Chose version 1: loops with quantize, key lock, scratching, filter and effects. Hot cues, sync and the crossfader come later.
 
 ## What exists
 
