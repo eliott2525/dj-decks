@@ -288,4 +288,5 @@ async def run():
     print('Test export: scope, refusals, cancel, kill, three new folders, search and playback passed')
 
 
-asyncio.run(run())
+if __name__ == '__main__':
+    asyncio.run(run())

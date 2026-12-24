@@ -2,12 +2,14 @@ name: Decks preparation
 on:
   push:
     # A branch export-check/window/... runs only the first job, export-check/app/... only the second one, and
-    # export-check/mac/... the second one and then a real Mac.
+    # export-check/mac/... the second one and then a real Mac. After the first and the last, the player on Linux ARM plays
+    # what the window exported. No `paths` here: a new branch with a commit that GitHub has already would start nothing.
     branches: ['t3/mac-music-prep-app', main, 'export-check/**']
-    paths: ['mac/**', '.github/workflows/decks-prep.yml']
   pull_request:
     branches: [main]
-    paths: ['mac/**', '.github/workflows/decks-prep.yml']
+    # The app is built from all of these.
+    paths: ['mac/**', 'engine/**', 'library/**', 'mixer/core/**', 'research/library/key/**',
+            'research/library/types/**', '.github/workflows/decks-prep.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -51,6 +53,22 @@ jobs:
           export DECK_PLAY="$PWD/../engine/target/debug/deck-play" SHOTS="$RUNNER_TEMP/shots"
           mkdir "$SHOTS"
           "$RUNNER_TEMP/window/bin/python" tests/export.py
+      - name: Mix with the real program
+        if: ${{ !cancelled() }}
+        run: '"$RUNNER_TEMP/window/bin/python" -u tests/mix.py'
+      - name: Prepare, Mix, the export and the player together
+        if: ${{ !cancelled() }}
+        env:
+          KEEP: ${{ runner.temp }}/test-export
+          SHOTS: ${{ runner.temp }}/shots
+        run: DECK_PLAY="$PWD/../engine/target/debug/deck-play" "$RUNNER_TEMP/window/bin/python" -u tests/together.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Test-export
+          path: ${{ runner.temp }}/test-export
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -112,7 +130,7 @@ jobs:
     if: ${{ startsWith(github.ref, 'refs/heads/export-check/mac/') }}
     needs: package
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     # These machines are scarce. One at a time.
     concurrency:
       group: export-mac
@@ -128,10 +146,8 @@ jobs:
           name: Tests-Apple-Silicon
           path: ${{ runner.temp }}/app
       - run: cd "$RUNNER_TEMP/app" && for file in *.zip; do unzip -q "$file"; done
-      - name: The shell compiles with the real SDK
-        run: >
-          xcrun clang -fsyntax-only -Wall -Werror -Wno-undeclared-selector -fobjc-arc
-          -target arm64-apple-macos13.0 native/window.m
+      - name: The shell and the sound output compile with the real SDK
+        run: tests/on_a_mac.sh declarations
       - name: The tests of the export
         if: ${{ !cancelled() }}
         run: '"$RUNNER_TEMP/app/decks-tests" export::'
@@ -145,3 +161,57 @@ jobs:
           path: ${{ runner.temp }}/pictures
           retention-days: 7
           if-no-files-found: ignore
+      # After the export, which needs a Mac where Decks was never started. The outputs come before the window, because
+      # the window moves to the virtual one that they install.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Mac-test-export
+          path: ~/decks-check/out/Decks test
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Sound outputs
+        if: ${{ !cancelled() }}
+        run: tests/on_a_mac.sh sound "$RUNNER_TEMP/app/Decks.app"
+      - name: Mix in the same app
+        if: ${{ !cancelled() }}
+        run: tests/on_a_mac.sh window "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/mix"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Mac-Mix-pictures
+          path: ${{ runner.temp }}/mix
+          retention-days: 7
+          if-no-files-found: ignore
+  player:
+    name: The export on the player, Linux ARM
+    needs: [test, mac]
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.mac.result == 'success') }}
+    # The Raspberry Pi 5 has the same kind of processor.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: engine
+          key: ${{ runner.arch }}
+      - run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev
+      - run: cargo build --locked --release -p deck-play --features card
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.mac.result == 'success' && 'Mac-test-export' || 'Test-export' }}
+          path: ${{ runner.temp }}/export
+      - name: Find and play it
+        run: DECK_PLAY="$PWD/target/release/deck-play" python3 ../mac/tests/sounds.py play "$RUNNER_TEMP/export" "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deck-play-Linux-ARM
+          path: engine/target/release/deck-play
+          retention-days: 7
+          if-no-files-found: error

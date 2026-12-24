@@ -1,0 +1,134 @@
+"""Prepare, Mix, the test export and the player in one run of the real program: a corrected track loops on a deck while
+all tracks are exported, the player finds and plays the copy with the same beats, and Decks quits in the middle of
+another export while the deck plays.
+
+DECK_PLAY says where the built `deck-play` is. KEEP=FOLDER keeps the export, so that another computer can play it too.
+All sound is calculated, and the sound card is a pretend one."""
+import asyncio
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import time
+from export import Window, correct
+from mix import named
+from sounds import everything, make, play
+from playwright.async_api import async_playwright, expect
+
+GRID = {'first': .501, 'bpm': 120, 'bar': True}
+
+
+class Decks(Window):
+    def ask(self, op, **args):
+        return self.page.evaluate('([op, args]) => decks.call(op, args)', [op, args])
+
+    async def loudest(self):
+        """In the room, since the last question."""
+        return (await self.ask('mixTest'))[0]
+
+
+async def cursors(w):
+    """Going through a track in the editor moves the two playheads there, and never the one of Mix."""
+    left = 'e => parseFloat(e.style.left)'
+    await w.at('.row canvas').first.click()
+    wide = await w.at('#overview').evaluate('e => e.clientWidth')
+    for x in [300, 120]:
+        await w.at('#overview').click(position={'x': x, 'y': 10})
+        overview, detail = [await w.at('#editor .cursor').nth(n).evaluate(left) for n in range(2)]
+        assert abs(overview - 100 * x / wide) < .5, ('the overview shows another place', overview, x, wide)
+        # The place that was clicked stands where the first beat did.
+        assert abs(detail - 37.5) < .5, ('the waveform shows another place', detail)
+    assert not await w.at('#playhead .cursor').evaluate('e => e.style.left'), 'the playhead of Mix was moved'
+    await w.at('#back').click()
+
+
+async def looping(w):
+    """The deck plays its loop, on the owner's beats, and never waited for its track."""
+    state = await w.ask('mixState')
+    deck = state['decks'][0]
+    loop = deck['loop']
+    assert deck['state'] == 'playing' and deck['missing'] == 0 and deck['grid'] == GRID, deck
+    assert loop and loop['start'] - .05 <= deck['position'] <= loop['end'] + .05, deck
+    # A whole number of beats after the first one.
+    beats = (loop['start'] - GRID['first']) * GRID['bpm'] / 60
+    assert abs(beats - round(beats)) < .001 and abs(loop['end'] - loop['start'] - 2) < .001, loop
+    return state
+
+
+async def whole(browser, root, out):
+    async with Decks(browser, root) as w:
+        at, page = w.at, w.page
+        await at('#choose').click()
+        await w.idle()
+        await expect(at('#total')).to_have_text('4')
+        await correct(w)
+        await cursors(w)
+        await at('#all').click()
+
+        await page.set_viewport_size({'width': 1200, 'height': 740})
+        await at('#mixView').click()
+        await named(page, 'Load Numbered on deck A').click()
+        await expect(at('.deckInfo p b').first).to_have_text('120.00 BPM')
+        await named(page, 'Load Large on deck B').click()
+        await expect(at('.deckInfo strong').last).to_have_text('Large')
+        await named(page, 'Play deck A').click()
+        await expect(named(page, 'Pause deck A')).to_be_visible()
+        await named(page, 'Loop 4 beats, deck A').click()
+        await expect(named(page, 'Loop 4 beats, deck A')).to_have_attribute('aria-pressed', 'true')
+        await looping(w)
+        print('A correction from Prepare is on the deck, and its loop begins on that beat')
+
+        # The export copies, checks and compares everything, also the file on the other deck.
+        await at('#prepareView').click()
+        await expect(at('#playingDecks')).to_contain_text('Decks are playing')
+        await w.loudest()
+        before, start = await looping(w), time.monotonic()
+        await w.export(out, 'Decks test', '4 tracks')
+        after, seconds = await looping(w), time.monotonic() - start
+        assert {'Copying', 'Checking', 'Comparing'} <= set(w.stages), w.stages
+        assert await w.loudest() > .05
+        output = after['output']
+        blocks, due = after['blocks'] - before['blocks'], seconds * output['rate'] / output['block']
+        print(f'The deck played on through an export of {seconds:.1f} s: {blocks} blocks of {due:.0f}, '
+              f'{after["late"] - before["late"]} late, none missing')
+        # The clock of the pretend card may lose a little on a busy machine. A hole would lose more.
+        assert blocks > .9 * due, 'the sound stood still'
+        await expect(at('#playingDecks')).to_contain_text('Decks are playing')
+        await at('#dismiss').click()
+        await w.shot('together')
+        files = everything(out)
+        play(out / 'Decks test', root)
+
+        # Quit in the middle of the next one, with the deck still playing.
+        await w.open()
+        await w.choose(out, 'Creates “Decks test 2”')
+        w.stages.clear()
+        await at('#exportStart').click()
+        while 'Copying' not in w.stages:
+            await asyncio.sleep(.01)
+        await looping(w)
+        assert await page.evaluate('window.decksBeforeQuit()')
+        assert files == everything(out) and [p.name for p in out.iterdir()] == ['Decks test']
+        assert not (root / 'catalog/unfinished-export').exists()
+    print('Decks quit while it exported and played. The first export is whole, and nothing else is left')
+
+
+async def run():
+    with tempfile.TemporaryDirectory() as root:
+        root = Path(root).resolve()
+        source, out = root / 'source/Set', root / 'My exports'
+        source.mkdir(parents=True)
+        out.mkdir()
+        make(source, large=400 << 20)
+        kept = everything(source)
+        async with async_playwright() as pw:
+            browser = await pw.webkit.launch()
+            await whole(browser, root, out)
+            await browser.close()
+        assert kept == everything(source), 'the original files were changed'
+        if keep := os.environ.get('KEEP'):
+            shutil.copytree(out / 'Decks test', keep)
+
+
+if __name__ == '__main__':
+    asyncio.run(run())

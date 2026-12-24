@@ -364,4 +364,5 @@ async def run():
         print('Quit with both decks playing, opened again, and the corrections are still there')
 
 
-asyncio.run(run())
+if __name__ == '__main__':
+    asyncio.run(run())
