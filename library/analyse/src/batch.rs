@@ -25,8 +25,8 @@ const LOOK: Duration = Duration::from_millis(20);
 /// Works on these songs, `threads` at once, and tells everything on the thread that called it. It returns soon after
 /// `stop` becomes true, or when `tell` gives an error: then it gives that error.
 ///
-/// Songs begin in the order of the list. For each one that has [`News::Begun`], [`News::Ended`] comes last, unless
-/// `tell` gave an error.
+/// Songs begin in the order of the list. For each one that has [`News::Begun`], [`News::Ended`] comes last, also after
+/// [`News::NotNow`]: then it is `true`. Only an error of `tell` ends everything without it.
 pub fn run<E>(
     jobs: &[Job],
     analysers: &[&dyn Analyser],

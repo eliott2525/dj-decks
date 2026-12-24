@@ -7,6 +7,7 @@ use deck_core::Track;
 use decks_types::{Grid, Key};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::Duration;
@@ -33,16 +34,19 @@ fn check(track: &Track) -> Result<(), String> {
 }
 
 /// Works on another thread, and leaves it alone when `stop` becomes true: then this gives `None` at once, and the thread
-/// ends by itself. Most analyses can't be stopped in the middle, and for a mix of 2 hours they need many seconds.
+/// ends by itself. Most analyses can't be stopped in the middle, and for a mix of 2 hours they need many seconds. One
+/// that can be stopped looks at what `work` gets, which becomes true then.
 fn until<T: Send + 'static>(
     stop: &AtomicBool,
     track: &Track,
-    work: impl FnOnce(&Track) -> T + Send + 'static,
+    work: impl FnOnce(&Track, &AtomicBool) -> T + Send + 'static,
 ) -> Option<T> {
     let track = track.another();
     let (send, answer) = sync_channel(1);
+    let left = Arc::new(AtomicBool::new(false));
+    let alone = left.clone();
     let thread = std::thread::spawn(move || {
-        let answer = work(&track);
+        let answer = work(&track, &alone);
         // Its memory must be free when the others hear of the answer.
         drop(track);
         let _ = send.send(answer);
@@ -50,7 +54,10 @@ fn until<T: Send + 'static>(
     loop {
         match answer.recv_timeout(Duration::from_millis(50)) {
             Ok(answer) => return Some(answer),
-            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) => return None,
+            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) => {
+                left.store(true, Ordering::Relaxed);
+                return None;
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => match thread.join() {
                 Err(panic) => resume_unwind(panic),
@@ -77,12 +84,13 @@ impl Analyser for Simple {
 
     fn run(&self, track: &Track, stop: &AtomicBool) -> Result<Option<Answer>, String> {
         check(track)?;
-        Ok(until(stop, track, self.run))
+        let run = self.run;
+        Ok(until(stop, track, move |track, _| run(track)))
     }
 }
 
 struct Beats {
-    model: Option<Model>,
+    model: Option<Arc<Model>>,
 }
 
 impl Analyser for Beats {
@@ -96,15 +104,16 @@ impl Analyser for Beats {
 
     fn run(&self, track: &Track, stop: &AtomicBool) -> Result<Option<Answer>, String> {
         check(track)?;
-        let heard = match &self.model {
-            None => None,
-            Some(model) => match model.listen(track, stop) {
-                Ok(Some(heard)) => Some(heard),
-                Ok(None) => return Ok(None),
-                Err(why) => return Err(format!("The AI model can't listen to this track: {why}.")),
-            },
+        let model = self.model.clone();
+        let work = move |track: &Track, stop: &AtomicBool| {
+            let heard = model.map(|model| model.listen(track, stop)).transpose();
+            match heard.map_err(|why| format!("The AI model can't listen to this track: {why}."))? {
+                // It was stopped.
+                Some(None) => Ok(None),
+                heard => Ok(Some(found(track, heard.flatten().as_ref()))),
+            }
         };
-        Ok(until(stop, track, move |track| found(track, heard.as_ref())))
+        until(stop, track, work).unwrap_or(Ok(None))
     }
 }
 
@@ -152,7 +161,7 @@ pub fn beats(model: Option<&Path>) -> Result<Box<dyn Analyser>, String> {
             format!("The file of the AI model can't be used: {why}. Download it again, or take it away. ({file})")
         })
     };
-    Ok(Box::new(Beats { model: model.map(open).transpose()? }))
+    Ok(Box::new(Beats { model: model.map(open).transpose()?.map(Arc::new) }))
 }
 
 pub fn key() -> Box<dyn Analyser> {

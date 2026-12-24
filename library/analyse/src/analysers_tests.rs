@@ -138,17 +138,23 @@ fn a_file_that_is_no_model_is_refused_with_a_text() {
 fn a_slow_analysis_is_left_alone_after_a_stop() {
     let track = Track::from_frames(44_100, &[[0.5; 2]; 100]);
     let stop = AtomicBool::new(false);
-    assert_eq!(until(&stop, &track, |track| track.len()), Some(Some(100)));
+    assert_eq!(until(&stop, &track, |track, _| track.len()), Some(Some(100)));
     let start = Instant::now();
+    let (tell, told) = sync_channel(1);
+    let slow = move |_: &Track, left: &AtomicBool| {
+        std::thread::sleep(Duration::from_secs(2));
+        let _ = tell.send(left.load(Ordering::Relaxed));
+    };
     let answer = std::thread::scope(|scope| {
-        let work = scope.spawn(|| until(&stop, &track, |_| std::thread::sleep(Duration::from_secs(3))));
+        let work = scope.spawn(|| until(&stop, &track, slow));
         std::thread::sleep(Duration::from_millis(50));
         stop.store(true, Ordering::Relaxed);
         work.join().unwrap()
     });
     assert_eq!(answer, None);
     assert!(start.elapsed() < Duration::from_secs(1));
-    // An answer that is there counts, also after a stop, and a panic keeps its text.
-    let panic = catch_unwind(AssertUnwindSafe(|| until(&AtomicBool::new(false), &track, |_| panic!("it broke"))));
+    assert_eq!(told.recv(), Ok(true), "the thread hears that nobody waits any more");
+    // A panic keeps its text.
+    let panic = catch_unwind(AssertUnwindSafe(|| until(&AtomicBool::new(false), &track, |_, _| panic!("it broke"))));
     assert_eq!(panic.unwrap_err().downcast_ref::<&str>(), Some(&"it broke"));
 }
