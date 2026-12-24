@@ -7,7 +7,7 @@ on:
   pull_request:
     branches: [main]
     # The program is built from all of these.
-    paths: ['screen/**', 'engine/**', 'library/**', '.github/workflows/screen.yml']
+    paths: ['screen/**', 'engine/**', 'library/**', 'board/**', '.github/workflows/screen.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -84,6 +84,17 @@ jobs:
           fi
           test=$(cargo test --locked --release -p deck-screen --features card --test panel --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "panel") | .executable')
           sudo env DECK_SCREEN_PANEL="/dev/dri/$card" SHOTS="$PWD/shots" "$test" --ignored --nocapture
+      # A button board that exists only in the kernel, with a real hidraw that the player finds and reads.
+      - name: The button board, on a pretend USB
+        if: ${{ !cancelled() }}
+        run: |
+          sudo modprobe uhid || { sudo apt-get install -qy "linux-modules-extra-$(uname -r)" && sudo modprobe uhid; } || true
+          if [ ! -e /sys/devices/virtual/misc/uhid ]; then
+            echo "::warning::The button board wasn't tested: this machine has no uhid"
+            exit 0
+          fi
+          test=$(cargo test --locked --release -p deck-screen --features card --test usb --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "usb") | .executable')
+          sudo "$test" --ignored --nocapture
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
