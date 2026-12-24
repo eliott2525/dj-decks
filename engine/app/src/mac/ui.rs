@@ -3,17 +3,18 @@
 use crate::mac::audio::{AudioOutput, DevicePoll};
 use crate::mac::clock;
 use deck_app::beats_file::{self, BeatsFile};
-use deck_app::buttons::Key;
+use deck_app::buttons::{Key, WheelMode, weight_label};
 use deck_app::helpers::{
-    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, OverloadLog, PendingBeats, Rect2, SpeedPoint,
-    StartupArgs, TARGET_BLOCK_FRAMES, Timeline, describe_decode_outcome, describe_open_problem, effective_bpm_at,
-    format_clock_probe_lines, format_diagnostics, format_loop_info, format_tempo_info, format_tempo_percent,
-    format_time, loop_labels_outside, parse_beats_inputs, smoke_track, steady_beats_for_track,
+    ButtonRects, ClockProbe, CounterOffsets, DeckInput, DiagInfo, HandSample, OverloadLog, PendingBeats,
+    PointerMoveKind, Rect2, SpeedPoint, StartupArgs, TARGET_BLOCK_FRAMES, Timeline, WheelDrag, WheelPointerEvent,
+    describe_decode_outcome, describe_open_problem, effective_bpm_at, format_clock_probe_lines, format_diagnostics,
+    format_drag_step, format_loop_info, format_tempo_info, format_tempo_percent, format_time, loop_labels_outside,
+    parse_beats_inputs, smoke_track, steady_beats_for_track,
 };
 use deck_app::shape::Shape;
-use deck_core::{Beats, Engine, Loaded, Loop, Press, State, Track};
+use deck_core::{Beats, Engine, Loaded, Loop, Press, State, Track, Wheel};
 use deck_decode::{Decoding, Problem};
-use deck_live::{LateEvent, Nanos, Player, Remote, Report};
+use deck_live::{LateEvent, Nanos, Player, Remote, Report, Weight};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 const SHAPE_BUDGET_FRAMES: u64 = 65_536;
 
 /// Visible span of the zoomed waveform, in seconds.
-const DETAIL_WINDOW_SECS: f64 = 8.0;
+const DETAIL_WINDOW_SECS: f64 = WheelMode::DETAIL_WINDOW_SECS;
 
 /// Target redraw interval (~60 Hz) with vsync disabled.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -35,8 +36,11 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 /// The checks of the tempo and key lock (rules 40 to 54).
 const SMOKE_CHECK_TEMPO: bool = true;
 
+/// The checks of the hand on the wheel (rules 55 to 70).
+const SMOKE_CHECK_SCRATCH: bool = true;
+
 /// Hard watchdog limit for `--smoke` so CI never hangs.
-const SMOKE_TIMEOUT: Duration = if SMOKE_CHECK_TEMPO { Duration::from_secs(26) } else { Duration::from_secs(18) };
+const SMOKE_TIMEOUT: Duration = if SMOKE_CHECK_TEMPO { Duration::from_secs(31) } else { Duration::from_secs(23) };
 
 /// Window background fill (dark theme regardless of macOS light/dark mode).
 const BG_PANEL: Color32 = Color32::from_rgb(20, 22, 26);
@@ -54,10 +58,14 @@ const APP_VERSION: &str = match option_env!("DJ_DECKS_VERSION") {
 pub struct DeckController {
     remote: Remote,
     input: DeckInput<PhysicalKey>,
+    wheel_drag: WheelDrag,
+    hand_reports_sent: u64,
     editing_text: bool,
     button_rects: ButtonRects,
-    cursor_pos: Option<(f32, f32)>,
+    cursor_pos: Option<(f64, f64)>,
     scale_factor: f32,
+    /// Optional event recorder used only by `--probe-mouse`.
+    mouse_probe_log: Option<Vec<(f64, Nanos)>>,
 }
 
 impl DeckController {
@@ -65,10 +73,13 @@ impl DeckController {
         Self {
             remote,
             input: DeckInput::new(),
+            wheel_drag: WheelDrag::new(),
+            hand_reports_sent: 0,
             editing_text: false,
             button_rects: ButtonRects::default(),
             cursor_pos: None,
             scale_factor: 1.0,
+            mouse_probe_log: None,
         }
     }
 
@@ -88,6 +99,35 @@ impl DeckController {
         self.input.tempo_tenths()
     }
 
+    pub fn wheel_mode(&self) -> WheelMode {
+        self.input.wheel_mode()
+    }
+
+    pub fn disc_weight(&self) -> Weight {
+        self.input.disc_weight()
+    }
+
+    /// The smallest step of the pointer in all drags so far, in points.
+    pub fn drag_step(&self) -> Option<f64> {
+        self.wheel_drag.smallest_step()
+    }
+
+    pub fn is_hand_active(&self) -> bool {
+        self.wheel_drag.is_active()
+    }
+
+    pub fn hand_reports_sent(&self) -> u64 {
+        self.hand_reports_sent
+    }
+
+    pub fn start_mouse_probe_log(&mut self) {
+        self.mouse_probe_log = Some(Vec::with_capacity(256));
+    }
+
+    pub fn take_mouse_probe_log(&mut self) -> Vec<(f64, Nanos)> {
+        self.mouse_probe_log.take().unwrap_or_default()
+    }
+
     pub fn loop_blend(&self) -> u32 {
         self.input.loop_blend()
     }
@@ -96,6 +136,7 @@ impl DeckController {
         self.remote = remote;
         self.remote.set_loop_blend(f64::from(self.input.loop_blend()));
         let _ = self.input.focus_lost();
+        let _ = self.wheel_drag.release();
     }
 
     pub fn is_editing_text(&self) -> bool {
@@ -120,10 +161,6 @@ impl DeckController {
 
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
-    }
-
-    pub fn set_cursor_pos(&mut self, pos: Option<(f32, f32)>) {
-        self.cursor_pos = pos;
     }
 
     pub fn set_button_rects(&mut self, rects: ButtonRects) {
@@ -164,26 +201,95 @@ impl DeckController {
         }
     }
 
+    /// Sends a report of the hand. A release after a push also says how fast the hand was, for the disc.
+    fn send_hand(&mut self, sample: HandSample, when: Nanos) {
+        match sample.push {
+            Some(push) => {
+                let weight = self.input.disc_weight();
+                self.remote.push(sample.touch, sample.gone, push.speed, push.last_report, weight, when);
+            }
+            None => self.remote.hand(sample.touch, sample.gone, sample.on, when),
+        }
+        self.hand_reports_sent = self.hand_reports_sent.saturating_add(1);
+    }
+
     /// Handles a left-mouse event at the current cursor position immediately inside winit.
     pub fn handle_left_mouse_at_cursor(&mut self, is_down: bool, when: Nanos) {
         let pos = self.cursor_pos;
         self.handle_left_mouse_at(is_down, pos, when);
     }
 
-    /// Handles a left-mouse event at a given logical position (also used by `--smoke` without a real mouse).
-    pub fn handle_left_mouse_at(&mut self, is_down: bool, pos: Option<(f32, f32)>, when: Nanos) {
-        let target = pos.and_then(|(x, y)| self.button_rects.hit_test(x, y));
+    /// Handles a left-mouse event at a given logical `f64` position (also used by `--smoke` without a real mouse).
+    pub fn handle_left_mouse_at(&mut self, is_down: bool, pos: Option<(f64, f64)>, when: Nanos) {
+        let target = pos.and_then(|(x, y)| self.button_rects.hit_test(x as f32, y as f32));
+        if is_down {
+            if target.is_none()
+                && let Some((x, y)) = pos
+                && let Some(wave) = self.button_rects.detail_waveform
+                && wave.contains_f64(x, y)
+            {
+                let event = WheelPointerEvent::Down { x, width: wave.width_f64(), mode: self.input.wheel_mode(), when };
+                if let Some((sample, at_when)) = self.wheel_drag.handle_event(event) {
+                    self.send_hand(sample, at_when);
+                }
+                return;
+            }
+        } else if let Some((sample, at_when)) =
+            self.wheel_drag.handle_event(WheelPointerEvent::Up { x: pos.map(|p| p.0), when })
+        {
+            self.send_hand(sample, at_when);
+        }
+
         let report = self.remote.report(when);
         if let Some(press) = self.input.handle_left_mouse_with_report(is_down, target, &report) {
             self.remote.press(press, when);
         }
     }
 
-    /// Releases held keys and mouse Cue when the window loses focus.
+    /// Handles fractional-point pointer motion; sends a hand report only for real drag/move events.
+    pub fn handle_cursor_moved(&mut self, pos: (f64, f64), kind: PointerMoveKind, when: Nanos) {
+        self.cursor_pos = Some(pos);
+        if kind == PointerMoveKind::DragOrMove
+            && let Some(log) = self.mouse_probe_log.as_mut()
+        {
+            log.push((pos.0, when));
+        }
+        if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::Moved { x: pos.0, kind, when })
+        {
+            self.send_hand(sample, at_when);
+        }
+    }
+
+    /// Pointer left the window: an active drag keeps going until button up, focus loss, or close.
+    pub fn handle_cursor_left(&mut self) {
+        let _ = self.wheel_drag.handle_event(WheelPointerEvent::LeftWindow);
+        if !self.wheel_drag.is_active() {
+            self.cursor_pos = None;
+        }
+    }
+
+    /// Releases held keys, mouse Cue, and any active hand when the window loses focus. A turning disc stops too.
     pub fn handle_focus_lost(&mut self, when: Nanos) {
+        if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::FocusLost { when }) {
+            self.send_hand(sample, at_when);
+        }
+        self.remote.stop_disc(when);
         if let Some(press) = self.input.focus_lost() {
             self.remote.press(press, when);
         }
+    }
+
+    /// Releases any active hand when the window closes (rule 60). A turning disc stops too.
+    pub fn handle_window_close(&mut self, when: Nanos) {
+        if let Some((sample, at_when)) = self.wheel_drag.handle_event(WheelPointerEvent::WindowClosed { when }) {
+            self.send_hand(sample, at_when);
+        }
+        self.remote.stop_disc(when);
+        let _ = self.remote.report(when);
+    }
+
+    pub fn set_wheel(&mut self, wheel: Wheel) {
+        self.remote.set_wheel(wheel);
     }
 
     pub fn send_press(&mut self, press: Press, when: Nanos) {
@@ -283,6 +389,34 @@ enum SmokeStage {
         start: SpeedPoint,
         since: Instant,
     },
+    HandDrag {
+        step: usize,
+        start_x: f64,
+        y: f64,
+        base_pos: f64,
+        saw_hand_on: bool,
+        saw_moved_back: bool,
+        sent_before: u64,
+        last_step_at: Instant,
+    },
+    HandWaitRelease {
+        saw_hand_on: bool,
+        saw_moved_back: bool,
+        sent_count: u64,
+        since: Instant,
+    },
+    DiscPush {
+        step: usize,
+        start_x: f64,
+        y: f64,
+        last_step_at: Instant,
+    },
+    DiscTurns {
+        released_at: f64,
+        went_back: f64,
+        turned_on: bool,
+        since: Instant,
+    },
     Done,
 }
 
@@ -312,7 +446,7 @@ impl SmokeRunner {
     }
 
     fn all_passed(&self) -> bool {
-        let required = if SMOKE_CHECK_TEMPO { 14 } else { 12 };
+        let required = 14 + usize::from(SMOKE_CHECK_TEMPO) * 2;
         self.failed.is_none() && self.checks.len() >= required && self.checks.iter().all(|(_, ok, _)| *ok)
     }
 
@@ -358,6 +492,7 @@ pub struct TestWindowApp {
     notice_message: Option<String>,
     copied_until: Option<Instant>,
     smoke: Option<SmokeRunner>,
+    mouse_probe_stage: Option<(u8, Instant)>,
     smoke_exit_error: Rc<RefCell<Option<String>>>,
 }
 
@@ -371,11 +506,14 @@ impl TestWindowApp {
         initial_rate: u32,
         clock_probe: ClockProbe,
         initial_note: Option<String>,
-        timeline: Timeline,
+        mut timeline: Timeline,
         args: StartupArgs,
         smoke_exit_error: Rc<RefCell<Option<String>>>,
     ) -> Self {
         configure_dark_style(&cc.egui_ctx);
+        let (coal_before, coal_after) = clock::disable_mouse_coalescing();
+        timeline.mark(clock::now_nanos(), format!("mouse coalescing: before={coal_before} after={coal_after}"));
+        controller.borrow_mut().set_wheel(Wheel::TRACKPAD);
 
         let mut app = Self {
             controller,
@@ -401,6 +539,7 @@ impl TestWindowApp {
             notice_message: initial_note,
             copied_until: None,
             smoke: None,
+            mouse_probe_stage: args.probe_mouse.then(|| (0, Instant::now())),
             smoke_exit_error,
         };
 
@@ -620,6 +759,7 @@ impl TestWindowApp {
             DiagInfo::from_report(report, card_name, card_rate, card_block, self.mac_kind.clone(), APP_VERSION.into());
         info.mac_overloads = mac_overloads;
         info.old_key_events = clock::old_key_events();
+        info.drag_step = self.controller.borrow().drag_step();
         info.clock_probe = Some(self.clock_probe.clone());
         info
     }
@@ -707,7 +847,8 @@ impl TestWindowApp {
                 {
                     // Start playback with mouse Play DOWN alone (before releasing mouse button).
                     let mut ctrl = self.controller.borrow_mut();
-                    ctrl.handle_left_mouse_at(true, Some(play_rect.center()), clock::now_nanos());
+                    let (cx, cy) = play_rect.center();
+                    ctrl.handle_left_mouse_at(true, Some((f64::from(cx), f64::from(cy))), clock::now_nanos());
                     smoke.stage = SmokeStage::WaitMousePlayStart(Instant::now());
                 }
             }
@@ -716,7 +857,10 @@ impl TestWindowApp {
                     // Release mouse Play now that mouse-down already started playback.
                     self.controller.borrow_mut().handle_left_mouse_at(
                         false,
-                        rects.play.map(|r| r.center()),
+                        rects.play.map(|r| {
+                            let (cx, cy) = r.center();
+                            (f64::from(cx), f64::from(cy))
+                        }),
                         clock::now_nanos(),
                     );
                     smoke.record("check mouse play on down", true, "started before mouse release");
@@ -725,7 +869,10 @@ impl TestWindowApp {
                 } else if since.elapsed() >= Duration::from_secs(2) {
                     self.controller.borrow_mut().handle_left_mouse_at(
                         false,
-                        rects.play.map(|r| r.center()),
+                        rects.play.map(|r| {
+                            let (cx, cy) = r.center();
+                            (f64::from(cx), f64::from(cy))
+                        }),
                         clock::now_nanos(),
                     );
                     smoke.record("check mouse play on down", false, format!("state stayed {:?}", report.heard.state));
@@ -800,7 +947,14 @@ impl TestWindowApp {
                     );
                     // Hold Cue with the mouse at the cue point, then lose the focus: the deck must stop and stay paused.
                     let mut ctrl = self.controller.borrow_mut();
-                    ctrl.handle_left_mouse_at(true, rects.cue.map(|r| r.center()), clock::now_nanos());
+                    ctrl.handle_left_mouse_at(
+                        true,
+                        rects.cue.map(|r| {
+                            let (cx, cy) = r.center();
+                            (f64::from(cx), f64::from(cy))
+                        }),
+                        clock::now_nanos(),
+                    );
                     smoke.stage = SmokeStage::MouseCueFocusPreview { cue: report.status.cue, since: Instant::now() };
                 }
             }
@@ -822,7 +976,14 @@ impl TestWindowApp {
                     // Release the mouse button, then hold the C key for the next check: a mouse tap while C is held.
                     let mut ctrl = self.controller.borrow_mut();
                     let t = clock::now_nanos();
-                    ctrl.handle_left_mouse_at(false, rects.cue.map(|r| r.center()), t);
+                    ctrl.handle_left_mouse_at(
+                        false,
+                        rects.cue.map(|r| {
+                            let (cx, cy) = r.center();
+                            (f64::from(cx), f64::from(cy))
+                        }),
+                        t,
+                    );
                     ctrl.handle_physical_key(
                         PhysicalKey::Code(KeyCode::KeyC),
                         Some(Key::C),
@@ -854,8 +1015,12 @@ impl TestWindowApp {
                     // Tap mouse Cue while C key stays held.
                     let mut ctrl = self.controller.borrow_mut();
                     let t = clock::now_nanos();
-                    ctrl.handle_left_mouse_at(true, rects.cue.map(|r| r.center()), t);
-                    ctrl.handle_left_mouse_at(false, rects.cue.map(|r| r.center()), t + 20_000);
+                    let cue_pos = rects.cue.map(|r| {
+                        let (cx, cy) = r.center();
+                        (f64::from(cx), f64::from(cy))
+                    });
+                    ctrl.handle_left_mouse_at(true, cue_pos, t);
+                    ctrl.handle_left_mouse_at(false, cue_pos, t + 20_000);
                     tapped_mouse = true;
                 }
                 if tapped_mouse && since.elapsed() >= Duration::from_millis(320) {
@@ -1072,18 +1237,30 @@ impl TestWindowApp {
                             ctrl.handle_key_event(Key::TempoUpBig, false, at + 10_000);
                         }
                         smoke.stage = SmokeStage::TempoWaitActive(Instant::now());
+                    } else if let Some(wave) = rects.detail_waveform {
+                        // Start a pretend hand drag on the large waveform (down, fractional drag steps, leave).
+                        let (cx, cy) = wave.center();
+                        let (x0, y0) = (f64::from(cx), f64::from(cy));
+                        let mut ctrl = self.controller.borrow_mut();
+                        let sent_before = ctrl.hand_reports_sent();
+                        ctrl.handle_left_mouse_at(true, Some((x0, y0)), clock::now_nanos());
+                        smoke.stage = SmokeStage::HandDrag {
+                            step: 0,
+                            start_x: x0,
+                            y: y0,
+                            base_pos: report.heard.position,
+                            saw_hand_on: false,
+                            saw_moved_back: false,
+                            sent_before,
+                            last_step_at: Instant::now(),
+                        };
                     } else {
+                        smoke.record("check hand on wheel", false, "large waveform rect missing");
                         let timeline_text = self.timeline.format(&overloads);
                         let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                         print!("{text}");
-                        if let Err(err) = std::fs::write(smoke.folder.join("numbers.txt"), text) {
-                            *self.smoke_exit_error.borrow_mut() = Some(format!("Could not write numbers.txt: {err}"));
-                        } else if !smoke.all_passed() {
-                            let failed_names: Vec<&str> =
-                                smoke.checks.iter().filter(|(_, ok, _)| !*ok).map(|(n, _, _)| n.as_str()).collect();
-                            *self.smoke_exit_error.borrow_mut() =
-                                Some(format!("smoke checks failed: {}", failed_names.join(", ")));
-                        }
+                        let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
+                        *self.smoke_exit_error.borrow_mut() = Some("smoke checks failed: check hand on wheel".into());
                         smoke.stage = SmokeStage::Done;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -1113,6 +1290,175 @@ impl TestWindowApp {
                         && report.status.key_lock
                         && (report.status.tempo - 0.04).abs() < 1e-6;
                     smoke.record("check tempo 5s position", ok, numbers);
+                    if let Some(wave) = rects.detail_waveform {
+                        let (cx, cy) = wave.center();
+                        let (x0, y0) = (f64::from(cx), f64::from(cy));
+                        let mut ctrl = self.controller.borrow_mut();
+                        let sent_before = ctrl.hand_reports_sent();
+                        ctrl.handle_left_mouse_at(true, Some((x0, y0)), clock::now_nanos());
+                        smoke.stage = SmokeStage::HandDrag {
+                            step: 0,
+                            start_x: x0,
+                            y: y0,
+                            base_pos: report.heard.position,
+                            saw_hand_on: false,
+                            saw_moved_back: false,
+                            sent_before,
+                            last_step_at: Instant::now(),
+                        };
+                    } else {
+                        smoke.record("check hand on wheel", false, "large waveform rect missing");
+                        let timeline_text = self.timeline.format(&overloads);
+                        let text = smoke.format_report(&diag_line, &probe, &timeline_text);
+                        print!("{text}");
+                        let _ = std::fs::write(smoke.folder.join("numbers.txt"), text);
+                        *self.smoke_exit_error.borrow_mut() = Some("smoke checks failed: check hand on wheel".into());
+                        smoke.stage = SmokeStage::Done;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+            SmokeStage::HandDrag {
+                mut step,
+                start_x,
+                y,
+                base_pos,
+                mut saw_hand_on,
+                mut saw_moved_back,
+                sent_before,
+                mut last_step_at,
+            } => {
+                if report.status.hand {
+                    saw_hand_on = true;
+                }
+                if report.heard.position < base_pos - 100.0 {
+                    saw_moved_back = true;
+                }
+                // The hand stands still before it lets go, so it pushes nothing.
+                let wait = if step < 10 { 12 } else { 80 };
+                if last_step_at.elapsed() >= Duration::from_millis(wait) {
+                    step += 1;
+                    last_step_at = Instant::now();
+                    // Drag right by 10 fractional steps (+3.25 pt each = pull track backwards), verify leaving the
+                    // window keeps the drag alive, then release on mouse up.
+                    if step <= 10 {
+                        let x = start_x + (step as f64) * 3.25;
+                        self.controller.borrow_mut().handle_cursor_moved(
+                            (x, y),
+                            PointerMoveKind::DragOrMove,
+                            clock::now_nanos(),
+                        );
+                        smoke.stage = SmokeStage::HandDrag {
+                            step,
+                            start_x,
+                            y,
+                            base_pos,
+                            saw_hand_on,
+                            saw_moved_back,
+                            sent_before,
+                            last_step_at,
+                        };
+                    } else {
+                        let mut ctrl = self.controller.borrow_mut();
+                        let still_active = ctrl.is_hand_active();
+                        ctrl.handle_cursor_left();
+                        let kept_after_leave = ctrl.is_hand_active();
+                        let last_x = start_x + 10.0 * 3.25;
+                        ctrl.handle_left_mouse_at(false, Some((last_x, y)), clock::now_nanos());
+                        let released = !ctrl.is_hand_active();
+                        let sent_count = ctrl.hand_reports_sent().saturating_sub(sent_before);
+                        if !still_active || !kept_after_leave || !released {
+                            smoke.record(
+                                "check hand on wheel",
+                                false,
+                                format!(
+                                    "active_before_leave={still_active}, kept_after_leave={kept_after_leave}, released={released}, sent={sent_count}"
+                                ),
+                            );
+                        }
+                        smoke.stage = SmokeStage::HandWaitRelease {
+                            saw_hand_on: saw_hand_on && still_active && kept_after_leave && released,
+                            saw_moved_back,
+                            sent_count,
+                            since: Instant::now(),
+                        };
+                    }
+                } else {
+                    smoke.stage = SmokeStage::HandDrag {
+                        step,
+                        start_x,
+                        y,
+                        base_pos,
+                        saw_hand_on,
+                        saw_moved_back,
+                        sent_before,
+                        last_step_at,
+                    };
+                }
+            }
+            SmokeStage::HandWaitRelease { saw_hand_on, saw_moved_back, sent_count, since } => {
+                if since.elapsed() >= Duration::from_millis(120) {
+                    let ok = if SMOKE_CHECK_SCRATCH {
+                        sent_count == 12
+                            && saw_hand_on
+                            && saw_moved_back
+                            && !report.status.hand
+                            && report.late_hands == 0
+                    } else {
+                        sent_count == 12 && report.late_hands == 0
+                    };
+                    smoke.record(
+                        "check hand on wheel",
+                        ok,
+                        format!(
+                            "sent={sent_count}, late_hands={}, saw_hand_on={saw_hand_on}, saw_moved_back={saw_moved_back}",
+                            report.late_hands
+                        ),
+                    );
+                    let (x, y) = rects.detail_waveform.map_or((0.0, 0.0), |wave| wave.center());
+                    let (start_x, y) = (f64::from(x), f64::from(y));
+                    self.controller.borrow_mut().handle_left_mouse_at(true, Some((start_x, y)), clock::now_nanos());
+                    smoke.stage = SmokeStage::DiscPush { step: 0, start_x, y, last_step_at: Instant::now() };
+                }
+            }
+            // A hard push backwards that lets go while it moves: the disc goes on turning, and then the track plays on.
+            SmokeStage::DiscPush { step, start_x, y, last_step_at } => {
+                if last_step_at.elapsed() >= Duration::from_millis(12) {
+                    let step = step + 1;
+                    let x = start_x + step as f64 * 12.0;
+                    let when = clock::now_nanos();
+                    let mut ctrl = self.controller.borrow_mut();
+                    ctrl.handle_cursor_moved((x, y), PointerMoveKind::DragOrMove, when);
+                    smoke.stage = if step < 6 {
+                        SmokeStage::DiscPush { step, start_x, y, last_step_at: Instant::now() }
+                    } else {
+                        ctrl.handle_left_mouse_at(false, Some((x, y)), when + 1_000_000);
+                        SmokeStage::DiscTurns {
+                            released_at: report.heard.position,
+                            went_back: 0.0,
+                            turned_on: false,
+                            since: Instant::now(),
+                        }
+                    };
+                }
+            }
+            SmokeStage::DiscTurns { released_at, went_back, turned_on, since } => {
+                let went_back = went_back.max((released_at - report.heard.position) / rate_f);
+                let waited = since.elapsed();
+                // Without a turn, the hand would be off after about 50 ms.
+                let turned_on = turned_on || (report.status.hand && waited >= Duration::from_millis(250));
+                let over = waited >= Duration::from_millis(400) && !report.status.hand;
+                smoke.stage = SmokeStage::DiscTurns { released_at, went_back, turned_on, since };
+                if over || waited >= Duration::from_secs(4) {
+                    smoke.record(
+                        "check disc after a push",
+                        over && turned_on && went_back > 0.5 && report.status.state == State::Playing,
+                        format!(
+                            "turned for {:.0} ms, back by {went_back:.2} s, turned_on={turned_on}, late_hands={}",
+                            waited.as_secs_f64() * 1000.0,
+                            report.late_hands
+                        ),
+                    );
                     let timeline_text = self.timeline.format(&overloads);
                     let text = smoke.format_report(&diag_line, &probe, &timeline_text);
                     print!("{text}");
@@ -1228,6 +1574,7 @@ impl eframe::App for TestWindowApp {
 
         self.flush_pending_beats(&report);
         self.step_smoke(&ctx, now, &report);
+        self.step_mouse_probe(&ctx);
 
         let hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
@@ -1348,16 +1695,16 @@ impl eframe::App for TestWindowApp {
                 ui.label(egui::RichText::new("Opening track...").size(13.0).color(Color32::from_rgb(165, 200, 240)));
             }
 
-            // Zoomed waveform (~8 seconds around the heard position).
-            draw_detail_waveform(ui, self.track.as_ref(), &report, hovering_file);
+            // Zoomed waveform (~8 seconds around the heard position). Dragging here is the hand on the wheel.
+            let detail_rect = draw_detail_waveform(ui, self.track.as_ref(), &report, hovering_file);
 
             // Whole-track overview waveform.
             draw_overview_waveform(ui, self.track.as_ref(), &report);
 
             // On-screen transport buttons. Left-mouse presses act immediately on mouse down in winit (mac/mod.rs);
             // these widgets draw the buttons and record their hitboxes for winit.
-            let mut rects = ButtonRects::default();
-            ui.horizontal(|ui| {
+            let mut rects = ButtonRects { detail_waveform: Some(rect_to_rect2(detail_rect)), ..ButtonRects::default() };
+            ui.horizontal_wrapped(|ui| {
                 let play_text = if report.heard.state == State::Playing { "Pause (Space)" } else { "Play (Space)" };
                 let play_btn =
                     egui::Button::new(egui::RichText::new(play_text).size(15.0)).min_size(Vec2::new(125.0, 36.0));
@@ -1398,10 +1745,16 @@ impl eframe::App for TestWindowApp {
                     egui::Button::new(egui::RichText::new(q_label).size(15.0)).min_size(Vec2::new(148.0, 36.0));
                 let q_resp = ui.add(q_btn);
                 rects.quantize = Some(rect_to_rect2(q_resp.rect));
+
+                // How long the disc goes on turning after a push.
+                let v_label = format!("Disc: {} (V)", weight_label(self.controller.borrow().disc_weight()));
+                let v_btn =
+                    egui::Button::new(egui::RichText::new(v_label).size(15.0)).min_size(Vec2::new(130.0, 36.0));
+                rects.disc_weight = Some(rect_to_rect2(ui.add(v_btn).rect));
             });
 
             // Tempo and key lock buttons (also act on mouse down via winit).
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let dn_big =
                     egui::Button::new(egui::RichText::new("-1% (Shift+Down)").size(14.0)).min_size(Vec2::new(120.0, 32.0));
                 rects.tempo_down_big = Some(rect_to_rect2(ui.add(dn_big).rect));
@@ -1430,6 +1783,12 @@ impl eframe::App for TestWindowApp {
                     kl_btn = kl_btn.fill(Color32::from_rgb(30, 62, 86));
                 }
                 rects.key_lock = Some(rect_to_rect2(ui.add(kl_btn).rect));
+
+                let wheel_mode = self.controller.borrow().wheel_mode();
+                let w_label = format!("Wheel: {} (W)", wheel_mode.label());
+                let w_btn =
+                    egui::Button::new(egui::RichText::new(w_label).size(14.0)).min_size(Vec2::new(150.0, 32.0));
+                rects.wheel_mode = Some(rect_to_rect2(ui.add(w_btn).rect));
             });
             self.controller.borrow_mut().set_button_rects(rects);
 
@@ -1506,6 +1865,10 @@ impl eframe::App for TestWindowApp {
                     egui::RichText::new(format!("late presses: {}", diag.late_presses)).size(13.0).color(normal),
                 );
                 ui.label(egui::RichText::new("|").size(13.0).color(normal));
+                ui.label(egui::RichText::new(format!("late hands: {}", diag.late_hands)).size(13.0).color(normal));
+                ui.label(egui::RichText::new("|").size(13.0).color(normal));
+                ui.label(egui::RichText::new(format_drag_step(diag.drag_step)).size(13.0).color(normal));
+                ui.label(egui::RichText::new("|").size(13.0).color(normal));
                 ui.label(
                     egui::RichText::new(format!("old keys: {}", diag.old_key_events)).size(13.0).color(normal),
                 );
@@ -1552,10 +1915,67 @@ impl eframe::App for TestWindowApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.controller.borrow_mut().handle_window_close(clock::now_nanos());
         if let Some(audio) = self.audio.as_mut() {
             audio.shutdown();
         }
     }
+}
+
+impl TestWindowApp {
+    /// Drives `--probe-mouse` inside the real macOS window to verify `setMouseCoalescingEnabled`,
+    /// `NSEvent.timestamp` resolution, and fractional point preservation through AppKit + winit.
+    fn step_mouse_probe(&mut self, ctx: &egui::Context) {
+        let Some((stage, since)) = self.mouse_probe_stage else {
+            return;
+        };
+        if self.frames_drawn < 3 {
+            return;
+        }
+        match stage {
+            0 => {
+                // Burst 1: coalescing ON.
+                let enabled = clock::set_mouse_coalescing(true);
+                self.controller.borrow_mut().start_mouse_probe_log();
+                let base = clock::now_nanos().saturating_sub(25_000_000);
+                let posted = clock::post_synthetic_drag_burst(200.0, 200.0, 0.25, 20, base, 1_000_000);
+                println!("mouse probe coalescing=ON (actual={enabled}) posted={posted:?}");
+                self.mouse_probe_stage = Some((1, Instant::now()));
+            }
+            1 if since.elapsed() >= Duration::from_millis(120) => {
+                let events = self.controller.borrow_mut().take_mouse_probe_log();
+                print_mouse_probe_summary("coalescing=ON", &events);
+                // Burst 2: coalescing OFF.
+                let enabled = clock::set_mouse_coalescing(false);
+                self.controller.borrow_mut().start_mouse_probe_log();
+                let base = clock::now_nanos().saturating_sub(25_000_000);
+                let posted = clock::post_synthetic_drag_burst(200.0, 200.0, 0.25, 20, base, 1_000_000);
+                println!("mouse probe coalescing=OFF (actual={enabled}) posted={posted:?}");
+                self.mouse_probe_stage = Some((2, Instant::now()));
+            }
+            2 if since.elapsed() >= Duration::from_millis(120) => {
+                let events = self.controller.borrow_mut().take_mouse_probe_log();
+                print_mouse_probe_summary("coalescing=OFF", &events);
+                self.mouse_probe_stage = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn print_mouse_probe_summary(label: &str, events: &[(f64, Nanos)]) {
+    let mut dxs = Vec::new();
+    let mut dts = Vec::new();
+    for pair in events.windows(2) {
+        dxs.push(pair[1].0 - pair[0].0);
+        dts.push(pair[1].1.saturating_sub(pair[0].1) as f64 / 1_000_000.0);
+    }
+    let has_frac = events.iter().any(|(x, _)| (x - x.round()).abs() > 1e-4);
+    println!(
+        "mouse probe {label}: received={} has_fractional_points={has_frac} dxs={dxs:.3?} dt_ms={dts:.3?}",
+        events.len()
+    );
 }
 
 fn rect_to_rect2(r: Rect) -> Rect2 {
@@ -1595,7 +2015,7 @@ fn state_badge(state: State) -> (&'static str, Color32) {
     }
 }
 
-fn draw_detail_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report: &Report, hovering_file: bool) {
+fn draw_detail_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report: &Report, hovering_file: bool) -> Rect {
     let desired = Vec2::new(ui.available_width(), 160.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter_at(rect);
@@ -1619,7 +2039,7 @@ fn draw_detail_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report:
             FontId::proportional(15.0),
             Color32::from_rgb(170, 178, 190),
         );
-        return;
+        return rect;
     };
 
     let rate = f64::from(loaded.track.rate());
@@ -1754,6 +2174,7 @@ fn draw_detail_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report:
         [Pos2::new(playhead_x, rect.top()), Pos2::new(playhead_x, rect.bottom())],
         Stroke::new(2.0, Color32::from_rgb(242, 246, 250)),
     );
+    rect
 }
 
 fn draw_overview_waveform(ui: &mut egui::Ui, loaded: Option<&LoadedTrack>, report: &Report) {

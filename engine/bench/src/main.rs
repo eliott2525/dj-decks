@@ -130,8 +130,12 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 _ => ("-".to_string(), false),
             }
         }
-        "slow_pct" | "kl_slow_pct" => {
-            let us_key = if m.key == "kl_slow_pct" { "kl_slow_us" } else { "slow_us" };
+        "slow_pct" | "kl_slow_pct" | "wheel_slow_pct" => {
+            let us_key = match m.key {
+                "kl_slow_pct" => "kl_slow_us",
+                "wheel_slow_pct" => "wheel_slow_us",
+                _ => "slow_us",
+            };
             let us = baseline.values.get(us_key).copied();
             let pct = baseline.values.get(m.key).copied();
             match (us, pct) {
@@ -150,7 +154,9 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 return ("-".to_string(), false);
             };
             let text = match m.key {
-                "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" => format!("{}", acc.round() as u64),
+                "exact_wrong" | "ten_min_wrong" | "loop_laps_wrong" | "wheel_place_wrong" => {
+                    format!("{}", acc.round() as u64)
+                }
                 "pos_frames" | "loop_pos_frames" => format!("{acc:.2} fr"),
                 "click_db"
                 | "shape_db"
@@ -166,9 +172,12 @@ fn format_accepted(m: &RealMeasurement, baseline: &Baseline, current_cpu: &str) 
                 | "tempo_loop_click_db"
                 | "kl_first_kick_db"
                 | "kl_switch_db"
-                | "kl_loop_clk_db" => format_accepted_db(acc),
+                | "kl_loop_clk_db"
+                | "wheel_false_db"
+                | "wheel_click_db" => format_accepted_db(acc),
                 "beat_ms" | "loop_first_beat_ms" | "loop_beat_ms" | "tempo_moves_ms" | "tempo_loop_beat_ms"
-                | "kl_beat_ms" | "kl_loop_beat_ms" => format!("{acc:.3} ms"),
+                | "kl_beat_ms" | "kl_loop_beat_ms" | "wheel_pad_ms" | "wheel_jog_ms" | "wheel_scratch_ms"
+                | "wheel_touches_ms" => format!("{acc:.3} ms"),
                 "level_db" | "high_notes_db" | "loop_first_level_db" | "loop_level_db" | "tempo_high_db" => {
                     format!("{acc:.3} dB")
                 }

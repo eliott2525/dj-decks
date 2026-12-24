@@ -1473,8 +1473,8 @@ pub(super) fn measure_loop_position(make: &dyn Fn(u32) -> Box<dyn Deck>) -> Real
                     deck_core::Stamped { press: Press::LoopIn, at: in_at, heard: in_at },
                     deck_core::Stamped { press: Press::LoopOut, at: out_at, heard: out_at },
                 ],
-                rates: Vec::new(),
                 frames: j1 + 3,
+                ..Script::default()
             },
             &exact_blocks,
         );

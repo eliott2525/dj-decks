@@ -654,7 +654,8 @@ fn play(deck: &mut dyn Deck, plan: &Plan, blocks: &Blocks) -> Played {
         };
         Stamped { press: what, at: press.at, heard: press.heard }
     });
-    let script = Script { presses: presses.collect(), rates: plan.rates.clone(), frames: plan.frames };
+    let script =
+        Script { presses: presses.collect(), rates: plan.rates.clone(), frames: plan.frames, ..Script::default() };
     let lengths: Vec<_> = plan.blends.iter().map(|(at, ms)| (*at, ms.unwrap_or(f64::NAN))).collect();
     let mut deck = BlendLengths { deck, lengths: &lengths };
     let recording = run_with(&mut deck, &script, blocks, &mut |frame| {

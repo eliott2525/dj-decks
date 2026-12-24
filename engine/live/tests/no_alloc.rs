@@ -3,8 +3,8 @@
 
 #![allow(clippy::disallowed_macros)]
 
-use deck_core::{Beats, Deck, Frame, Loaded, Press, SILENCE, Stamped, State, Status, Track};
-use deck_live::connect;
+use deck_core::{Beats, Deck, Frame, HAND_ROOM, Hand, Loaded, Press, SILENCE, Stamped, State, Status, Track, Wheel};
+use deck_live::{Weight, connect};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -67,6 +67,10 @@ struct NoAllocDeck {
     track_id: u64,
     state: State,
     position: f64,
+    hand_on: bool,
+    hand_pending: usize,
+    max_hands: usize,
+    wheel: Wheel,
     current: Option<Loaded>,
     returns: VecDeque<Loaded>,
     max_returns: usize,
@@ -79,6 +83,10 @@ impl NoAllocDeck {
             track_id: 0,
             state: State::Empty,
             position: 0.0,
+            hand_on: false,
+            hand_pending: 0,
+            max_hands: 64,
+            wheel: Wheel::TRACKPAD,
             current: None,
             returns: VecDeque::with_capacity(max_returns),
             max_returns,
@@ -113,8 +121,22 @@ impl Deck for NoAllocDeck {
         }
     }
 
+    fn hand(&mut self, hand: Hand) -> Result<(), Hand> {
+        if self.hand_pending >= self.max_hands {
+            return Err(hand);
+        }
+        self.hand_pending += 1;
+        self.hand_on = hand.on;
+        Ok(())
+    }
+
+    fn set_wheel(&mut self, wheel: Wheel) {
+        self.wheel = wheel;
+    }
+
     fn render(&mut self, out: &mut [Frame]) {
         out.fill(SILENCE);
+        self.hand_pending = 0;
         if self.state == State::Playing {
             self.position += out.len() as f64;
         }
@@ -127,6 +149,7 @@ impl Deck for NoAllocDeck {
             state: self.state,
             track: self.track_id,
             position: self.position,
+            hand: self.hand_on,
             ..Status::default()
         }
     }
@@ -208,9 +231,48 @@ fn player_fill_never_allocates_or_frees_in_any_scenario() {
         now += block_dur;
     }
 
-    // 6. Program ending: Remote is dropped while Player::fill still runs with queued loads!
+    // 5b. Hand reports (including overflowing HAND_ROOM, deck refusal, set_wheel, and release).
+    remote.set_wheel(Wheel::JOG);
+    for i in 0..(HAND_ROOM + 200) {
+        remote.hand(1, i as f64 * 0.001, true, now);
+    }
+    remote.hand(1, 2.0, false, now);
+    for _ in 0..30 {
+        let _ = remote.report(now);
+        assert_no_alloc("fill while delivering and retrying hand reports", || {
+            player.fill(&mut out, Some(now + card_delay), || now);
+        });
+        now += block_dur;
+    }
+
+    // 5c. Pushes, with a disc that turns, more reports than there is room, and a deck that refuses some of them.
+    for touch in 10..14 {
+        remote.hand(touch, 0.0, true, now);
+        remote.push(touch, 0.1, 9.0, now, Weight::Light, now);
+        remote.press(Press::Play, now + 1_000);
+        for i in 0..100 {
+            let _ = remote.report(now);
+            if i == 10 {
+                for k in 0..HAND_ROOM + 200 {
+                    remote.hand(touch + 100, k as f64 * 0.001, k % 2 == 0, now + k as u64);
+                    remote.push(touch + 200 + k as u64, 0.1, -9.0, now, Weight::Heavy, now + k as u64);
+                }
+                remote.press(Press::CueDown, now + 5_000_000);
+                remote.stop_disc(now + 6_000_000);
+            }
+            assert_no_alloc("fill while a disc turns", || {
+                player.fill(&mut out, Some(now + card_delay), || now);
+            });
+            now += block_dur;
+        }
+    }
+
+    // 6. Program ending: Remote is dropped while Player::fill still runs with queued loads and hands!
     for _ in 0..20 {
         remote.press(Press::Load(loaded_track(44_100)), now);
+    }
+    for i in 0..50 {
+        remote.hand(2, i as f64 * 0.01, i < 49, now);
     }
     drop(remote);
     for _ in 0..20 {

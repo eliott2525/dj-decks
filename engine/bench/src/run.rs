@@ -1,18 +1,22 @@
 //! Plays a script on a deck and keeps everything that came out.
 
 use crate::guard;
-use deck_core::{Beats, Deck, Frame, Loaded, Press, Stamped, Status, Track};
+use deck_core::{Beats, Deck, Frame, Hand, Loaded, Press, Stamped, Status, Track, Wheel};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Presses and sample-rate changes at known moments.
+/// Presses, movements of the hand and sample-rate changes at known moments.
 #[derive(Debug, Clone, Default)]
 pub struct Script {
     /// In the order the owner did them.
     pub presses: Vec<Stamped>,
+    /// Where the hand on the wheel is, in the order it was reported.
+    pub hands: Vec<Hand>,
+    /// What the hand is on, told to the deck before the first block. `None` tells it nothing.
+    pub wheel: Option<Wheel>,
     /// Sample-rate changes: `(at, rate)` calls [`Deck::set_rate`] just before output frame `at`.
     pub rates: Vec<(u64, u32)>,
     /// How long to play, in output frames.
@@ -21,7 +25,7 @@ pub struct Script {
 
 impl Script {
     pub fn new(frames: u64) -> Script {
-        Script { presses: Vec::new(), rates: Vec::new(), frames }
+        Script { frames, ..Script::default() }
     }
 
     /// Adds a press that takes effect at output frame `at`, made while the owner was hearing that same frame.
@@ -32,6 +36,25 @@ impl Script {
     /// Adds a press that takes effect at `at`, made while the owner was hearing the older output frame `heard`.
     pub fn press_heard(mut self, at: u64, heard: u64, press: Press) -> Script {
         self.presses.push(Stamped { press, at, heard });
+        self
+    }
+
+    /// Reports that the hand of touch `touch` is on the wheel at output frame `at`, `gone` seconds of music from where the
+    /// touch began.
+    pub fn hand(mut self, at: u64, touch: u64, gone: f64) -> Script {
+        self.hands.push(Hand { touch, at, gone, on: true });
+        self
+    }
+
+    /// The hand of touch `touch` lets go at output frame `at`, `gone` seconds of music from where the touch began.
+    pub fn release(mut self, at: u64, touch: u64, gone: f64) -> Script {
+        self.hands.push(Hand { touch, at, gone, on: false });
+        self
+    }
+
+    /// What the hand is on.
+    pub fn on_wheel(mut self, wheel: Wheel) -> Script {
+        self.wheel = Some(wheel);
         self
     }
 
@@ -115,10 +138,10 @@ impl PressKind {
 /// Output frames are counted since the deck was made, starting from `deck.status().frame`.
 /// Each press is handed over just before the block that contains its `at`, the way a sound card's callback would do it.
 /// A press that the deck gives back must be unchanged; it is offered again before the next block, and the presses
-/// after it wait their turn.
+/// after it wait their turn. Reports of the hand go the same way, in a line of their own, after the presses of the block.
 /// Memory reserved or freed by the deck stops the run with an error, as [`crate::guard::forbid`] does. Each `Load`
 /// gives the deck its own track handle and beats copy, and both must be the sole reference when returned.
-/// Panics if the deck still refuses a press at the end of the script, because a press was lost.
+/// Panics if the deck still refuses a press or a report at the end of the script, because it was lost.
 pub fn run(deck: &mut dyn Deck, script: &Script, blocks: &Blocks) -> Recording {
     run_with(deck, script, blocks, &mut |_| {})
 }
@@ -147,8 +170,13 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
     rates.sort_by_key(|&(at, _)| at);
     let mut next_press = 0usize;
     let mut next_rate = 0usize;
+    let mut next_hand = 0usize;
     let mut pos = 0usize;
     let mut cycle_index = 0usize;
+
+    if let Some(wheel) = script.wheel {
+        guard::forbid(|| deck.set_wheel(wheel));
+    }
 
     while pos < total {
         let out_frame = origin + pos as u64;
@@ -202,6 +230,20 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
                     }
                 }
             }
+            while let Some(&hand) = script.hands.get(next_hand)
+                && hand.at < block_end
+            {
+                match deck.hand(hand) {
+                    Ok(()) => next_hand += 1,
+                    Err(back) => {
+                        mutated |= back.touch != hand.touch
+                            || back.at != hand.at
+                            || back.gone.to_bits() != hand.gone.to_bits()
+                            || back.on != hand.on;
+                        break;
+                    }
+                }
+            }
             deck.render(out);
             let status = deck.status();
             let first_back = deck.take_back();
@@ -209,7 +251,7 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
             (status, first_back, nanos, mutated)
         });
 
-        assert!(!mutated_refusal, "deck changed a refused press before giving it back");
+        assert!(!mutated_refusal, "deck changed a refused press or report before giving it back");
 
         let mut back = first_back;
         while let Some(loaded) = back {
@@ -234,6 +276,11 @@ pub fn run_with(deck: &mut dyn Deck, script: &Script, blocks: &Blocks, between: 
         && lost.at < script_end
     {
         panic!("deck still refused press at frame {} when the script ended at {script_end}", lost.at);
+    }
+    if let Some(lost) = script.hands.get(next_hand)
+        && lost.at < script_end
+    {
+        panic!("deck still refused the hand at frame {} when the script ended at {script_end}", lost.at);
     }
 
     Recording { sound, blocks: recorded_blocks, returned }
@@ -370,6 +417,8 @@ mod tests {
         seen_at: Vec<u64>,
         seen_block_start: Vec<u64>,
         seen_rates: Vec<(u64, u32)>,
+        refuse_hands: usize,
+        seen_hands: Vec<(u64, Hand)>,
         returned: [Option<Loaded>; 2],
         alloc_on_render: bool,
         slow_block: Option<usize>,
@@ -384,6 +433,8 @@ mod tests {
                 seen_at: Vec::with_capacity(capacity),
                 seen_block_start: Vec::with_capacity(capacity),
                 seen_rates: Vec::new(),
+                refuse_hands: 0,
+                seen_hands: Vec::with_capacity(capacity),
                 returned: [None, None],
                 alloc_on_render: false,
                 slow_block: None,
@@ -443,6 +494,15 @@ mod tests {
             None
         }
 
+        fn hand(&mut self, hand: Hand) -> Result<(), Hand> {
+            if self.refuse_hands > 0 {
+                self.refuse_hands -= 1;
+                return Err(hand);
+            }
+            self.seen_hands.push((self.frame, hand));
+            Ok(())
+        }
+
         fn set_rate(&mut self, rate: u32) {
             // set_rate may reserve memory.
             self.seen_rates.push((self.frame, rate));
@@ -469,6 +529,28 @@ mod tests {
         assert_eq!(rec.blocks.len(), 3);
         assert_eq!(deck.seen_at, vec![5, 6, 22]);
         assert_eq!(deck.seen_block_start, vec![10, 10, 20]);
+    }
+
+    #[test]
+    fn run_hands_over_each_report_in_the_block_that_needs_it_and_again_after_a_refusal() {
+        let mut deck = TestDeck::new(8);
+        deck.refuse_hands = 1;
+        let script = Script::new(30).hand(3, 1, 0.0).hand(12, 1, 0.5).release(29, 1, -0.25);
+        run(&mut deck, &script, &Blocks::Same(10));
+        let hand = |at, gone, on| Hand { touch: 1, at, gone, on };
+        assert_eq!(
+            deck.seen_hands,
+            vec![(10, hand(3, 0.0, true)), (10, hand(12, 0.5, true)), (20, hand(29, -0.25, false))]
+        );
+    }
+
+    #[test]
+    fn run_panics_when_a_report_is_still_refused_at_end() {
+        let mut deck = TestDeck::new(4);
+        deck.refuse_hands = 10;
+        let script = Script::new(20).hand(5, 1, 0.0);
+        let res = catch_unwind(AssertUnwindSafe(|| run(&mut deck, &script, &Blocks::Same(10))));
+        assert!(res.is_err());
     }
 
     #[test]

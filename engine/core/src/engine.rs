@@ -1,17 +1,20 @@
-use crate::falls::{Curve, Fall, FallCtx, Falls};
+use crate::falls::{Curve, Fall, FallCtx, Falls, Loudness};
 use crate::history::{ExitShift, HeardFrame, HistoryRing};
 use crate::key_lock::{GrainSession, StretchPool, StretchSlot, first_mat_for_straight};
 use crate::loops::{
     ActiveBlend, BLEND_CHUNK, Fade, Mark, PendingExit, SAME, beats_inclusive, blend_frames, jump_blend_len,
     lap_at_place, max_blend_frames, min_loop_frames, short_blend_frames, whole_beat_length, wrap_paused_pos,
 };
+use crate::path::Path;
 use crate::place::{Line, Playhead, fall_before_underrun_speed, round_pause_pos};
 use crate::ring::{QueuedPress, RingQueue};
+use crate::scratch::{HandMode, OwnSpeed};
 use crate::sinc::{SincScratch, SincTable};
 use crate::voice::{BlendWeight, Reader, SOUNDS, Source, Voice};
 use crate::{
-    Deck, Frame, HEARD_MAX, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop,
-    MAX_FRAMES, MakeStretch, Press, ROOM, SILENCE, Stamped, State, Status, TEMPO_MAX, TEMPO_MS, rise,
+    Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, LOOP_LONG_MS, LOOP_MS,
+    LOOP_SHORT_MS, Loaded, Loop, MAX_FRAMES, MakeStretch, Press, ROOM, SILENCE, Stamped, State, Status, TEMPO_MAX,
+    TEMPO_MS, TOUCH_MS, Wheel, rise,
 };
 
 /// How long a start rises, in milliseconds. The track frame at the position sounds this long after `at`.
@@ -33,21 +36,21 @@ pub fn frames_in(ms: f64, rate: u32) -> u64 {
 
 /// Snapshot of a track's decode progress, taken once per block (rule 24).
 #[derive(Debug, Clone, Copy)]
-struct TrackSnap {
-    len: Option<u64>,
-    decoded: u64,
+pub(crate) struct TrackSnap {
+    pub len: Option<u64>,
+    pub decoded: u64,
 }
 
 /// Information kept when a playing track reaches its end, for rule 13's late pause.
 #[derive(Debug, Clone, Copy)]
-struct EndedInfo {
-    end_frame: u64,
-    head: Playhead,
+pub(crate) struct EndedInfo {
+    pub end_frame: u64,
+    pub head: Playhead,
 }
 
 /// Active playback phase while `state` is `Playing` or `Previewing`.
 #[derive(Debug, Clone, Copy)]
-enum Playback {
+pub(crate) enum Playback {
     None,
     /// Waiting for 50 ms decoded ahead (or track end) before starting the 2 ms rise.
     StartWaiting {
@@ -78,40 +81,41 @@ enum FallCause {
     End(u64),
 }
 
-/// The real deck. Its rules are in `engine/SPEC.md` (rules 1 to 54).
+/// The real deck. Its rules are in `engine/SPEC.md` (rules 1 to 70).
 #[derive(Debug)]
 pub struct Engine {
-    rate: u32,
-    frame: u64,
-    rate_change_frame: u64,
-    state: State,
-    track: Option<Loaded>,
+    pub(crate) rate: u32,
+    pub(crate) frame: u64,
+    pub(crate) rate_change_frame: u64,
+    pub(crate) state: State,
+    pub(crate) track: Option<Loaded>,
     /// Real length of `track` as of the last block snapshot (rule 24), so `status()` never reads past it.
-    known_len: Option<u64>,
+    pub(crate) known_len: Option<u64>,
     track_count: u64,
-    position: f64,
-    cue: u64,
-    quantize: bool,
-    tempo: f64,
-    key_lock: bool,
-    mark: Option<Mark>,
-    looping: Option<Loop>,
+    pub(crate) position: f64,
+    pub(crate) cue: u64,
+    pub(crate) quantize: bool,
+    pub(crate) tempo: f64,
+    pub(crate) key_lock: bool,
+    pub(crate) mark: Option<Mark>,
+    pub(crate) looping: Option<Loop>,
     loop_seq: u32,
     /// Longest blend at a jump, in milliseconds (rule 31).
     loop_ms: f64,
-    missing: u64,
+    pub(crate) missing: u64,
 
-    playback: Playback,
-    /// The sounds that play now, while `playback` is `Sounding`.
-    voice: Voice,
+    pub(crate) playback: Playback,
+    /// The sounds that play now, while `playback` is `Sounding`. Under a hand, those that go away since the touch
+    /// (rule 70).
+    pub(crate) voice: Voice,
     /// Grain machine slot (`0` or `1`) currently preparing for key lock, if any.
-    preparing: Option<usize>,
+    pub(crate) preparing: Option<usize>,
     /// Cue was held when the track reached its end, so releasing Cue still returns to `cue` (rule 16).
-    cue_held_at_end: bool,
+    pub(crate) cue_held_at_end: bool,
     /// Set when a `Playing` track auto-pauses at the end, for rule 13's late pause.
-    ended_while_playing: Option<EndedInfo>,
+    pub(crate) ended_while_playing: Option<EndedInfo>,
     /// Rules 22 and 39: presses (except Cue release) with `heard < ignore_before` are ignored.
-    ignore_before: u64,
+    pub(crate) ignore_before: u64,
 
     /// Last accepted press's effective `at`, so later presses never take effect before earlier ones (rule 3).
     last_press_at: u64,
@@ -119,22 +123,28 @@ pub struct Engine {
     pending_loads: usize,
     returned: RingQueue<Loaded>,
 
-    start_frames: u64,
-    stop_frames: usize,
-    max_fall_frames: usize,
-    tempo_frames: u64,
-    key_lock_ready_frames: u64,
-    key_lock_blend_frames: usize,
+    pub(crate) start_frames: u64,
+    pub(crate) stop_frames: usize,
+    pub(crate) max_fall_frames: usize,
+    pub(crate) tempo_frames: u64,
+    pub(crate) touch_frames: u64,
+    pub(crate) key_lock_ready_frames: u64,
+    pub(crate) key_lock_blend_frames: usize,
     max_heard_frames: u64,
-    rise_start: Box<[f32]>,
-    rise_stop: Box<[f32]>,
-    falls: Falls,
-    history: HistoryRing,
-    sinc: SincTable,
-    read_scratch: SincScratch,
-    blend_scratch: Box<[Frame]>,
+    pub(crate) rise_start: Box<[f32]>,
+    pub(crate) rise_stop: Box<[f32]>,
+    pub(crate) falls: Falls,
+    pub(crate) history: HistoryRing,
+    pub(crate) sinc: SincTable,
+    pub(crate) read_scratch: SincScratch,
+    pub(crate) blend_scratch: Box<[Frame]>,
     make_stretch: Option<MakeStretch>,
-    stretch_pool: Option<StretchPool>,
+    pub(crate) stretch_pool: Option<StretchPool>,
+    pub(crate) path: Path,
+    pub(crate) hand_mode: Option<HandMode>,
+    /// Touches and releases that aren't over yet: changes of the deck's own speed (rule 59). They count only in
+    /// `hand_mode`.
+    pub(crate) own: OwnSpeed,
 }
 
 impl Engine {
@@ -156,6 +166,7 @@ impl Engine {
         // Room for a finishing loop blend followed by its rule 29 way-back fall (up to 2 * LOOP_LONG_MS).
         let max_fall_frames = stop_frames.max(max_blend_frames(rate).saturating_mul(2));
         let tempo_frames = frames_in(TEMPO_MS, rate);
+        let touch_frames = frames_in(TOUCH_MS, rate);
         let key_lock_ready_frames = frames_in(KEY_LOCK_READY_MS, rate);
         let key_lock_blend_frames = frames_in(KEY_LOCK_BLEND_MS, rate) as usize;
         let max_heard_frames = frames_in(HEARD_MAX * 1000.0, rate);
@@ -192,6 +203,7 @@ impl Engine {
             stop_frames,
             max_fall_frames,
             tempo_frames,
+            touch_frames,
             key_lock_ready_frames,
             key_lock_blend_frames,
             max_heard_frames,
@@ -204,10 +216,13 @@ impl Engine {
             blend_scratch: vec![SILENCE; BLEND_CHUNK].into_boxed_slice(),
             make_stretch: make,
             stretch_pool,
+            path: Path::new(rate),
+            hand_mode: None,
+            own: OwnSpeed::new(touch_frames),
         }
     }
 
-    fn next_loop_id(&mut self) -> u32 {
+    pub(crate) fn next_loop_id(&mut self) -> u32 {
         self.loop_seq = self.loop_seq.wrapping_add(1).max(1);
         self.loop_seq
     }
@@ -246,32 +261,32 @@ impl Engine {
         fifty_ms.max(min_for_fall)
     }
 
-    fn cancel_preparing(&mut self) {
+    pub(crate) fn cancel_preparing(&mut self) {
         if let Some(slot) = self.preparing.take() {
             self.release([slot]);
         }
     }
 
-    fn release(&mut self, slots: impl IntoIterator<Item = usize>) {
+    pub(crate) fn release(&mut self, slots: impl IntoIterator<Item = usize>) {
         if let Some(pool) = &mut self.stretch_pool {
             slots.into_iter().for_each(|slot| pool.release(slot));
         }
     }
 
     /// Nothing sounds any more.
-    fn clear_voice(&mut self) {
+    pub(crate) fn clear_voice(&mut self) {
         let voice = std::mem::take(&mut self.voice);
         self.release(voice.slots());
     }
 
     /// Drops the sounds and the blends that are over.
-    fn tidy_voice(&mut self) {
+    pub(crate) fn tidy_voice(&mut self) {
         let free = self.voice.tidy(self.frame);
         self.release(free.into_iter().flatten());
     }
 
     /// Hands the falls everything that they need.
-    fn with_falls(&mut self, act: impl FnOnce(&mut Falls, &mut FallCtx<'_>, &mut RingQueue<Loaded>)) {
+    pub(crate) fn with_falls(&mut self, act: impl FnOnce(&mut Falls, &mut FallCtx<'_>, &mut RingQueue<Loaded>)) {
         let mut ctx = FallCtx {
             frame: self.frame,
             rise_start: &self.rise_start,
@@ -290,7 +305,7 @@ impl Engine {
     }
 
     /// Lets a grain machine get ready for key lock, from output frame `since` on.
-    fn start_preparing(&mut self, since: u64, looping: Option<Loop>, base_behind: u64) {
+    pub(crate) fn start_preparing(&mut self, since: u64, looping: Option<Loop>, base_behind: u64) {
         // A sound that falls because of rule 24 needs no machine any more.
         if self.preparing.is_some() || matches!(self.playback, Playback::Sounding { underrun_fall: Some(_), .. }) {
             return;
@@ -363,6 +378,9 @@ impl Engine {
 
     /// Current playback speed at `self.frame` (`0.0` when standing still).
     fn current_speed(&self) -> f64 {
+        if let Some(speed) = self.hand_speed() {
+            return speed;
+        }
         match self.state {
             State::Empty | State::Paused => 0.0,
             State::Playing | State::Previewing => match self.playback {
@@ -383,19 +401,37 @@ impl Engine {
 
     /// Current track position belonging to `self.frame`, for `status()` and `set_rate`.
     fn current_position(&self) -> f64 {
+        if let Some(pos) = self.hand_position() {
+            return pos;
+        }
+        let limit = self.known_len.unwrap_or(MAX_FRAMES) as f64;
+        self.place_without_hand().clamp(0.0, limit)
+    }
+
+    /// The place of the deck itself, not cut to the track (rule 63).
+    fn place_without_hand(&self) -> f64 {
         let Some(loaded) = &self.track else {
             return 0.0;
         };
         let file_rate = loaded.track.rate();
-        let pos = match self.playback {
+        match self.playback {
             Playback::None => self.position,
             Playback::StartWaiting { start_pos } => start_pos,
             Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => {
                 head.place_at(self.frame, self.start_frames, file_rate, self.rate)
             }
-        };
-        let limit = self.known_len.unwrap_or(MAX_FRAMES) as f64;
-        pos.clamp(0.0, limit)
+        }
+    }
+
+    /// Where the deck reads, also under a hand. `None` while it stands still or waits.
+    fn head_mut(&mut self) -> Option<&mut Playhead> {
+        if let Some(hm) = &mut self.hand_mode {
+            return Some(&mut hm.head);
+        }
+        match &mut self.playback {
+            Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } => Some(head),
+            Playback::None | Playback::StartWaiting { .. } => None,
+        }
     }
 
     /// Enforces a newly discovered track length (rules 24 and 37).
@@ -422,7 +458,7 @@ impl Engine {
             if lp.start >= l {
                 self.looping = None;
                 loop_changed = true;
-                if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback {
+                if let Some(head) = self.head_mut() {
                     head.end_loop();
                 }
             } else if lp.end() > l as f64 + 1.0 {
@@ -430,14 +466,14 @@ impl Engine {
                 loop_changed = true;
                 if lp.length < min_loop_frames(file_rate) {
                     self.looping = None;
-                    if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback {
+                    if let Some(head) = self.head_mut() {
                         head.end_loop();
                     }
                 } else {
                     self.looping = Some(lp);
                     let mut rebase_blend = false;
                     let mut rebase_now = false;
-                    if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback {
+                    if let Some(head) = self.head_mut() {
                         if let Some(b) = head.blend
                             && b.loop_id != 0
                             && b.loop_id == head.loop_id
@@ -451,7 +487,7 @@ impl Engine {
                     }
                     if rebase_blend {
                         let new_id = self.next_loop_id();
-                        if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback
+                        if let Some(head) = self.head_mut()
                             && let Some(b) = &mut head.blend
                         {
                             // Keep `loop_id` and `base_behind` while this blend finishes so a rule 29 Exit
@@ -460,8 +496,7 @@ impl Engine {
                         }
                     } else if rebase_now {
                         let id = self.next_loop_id();
-                        if let Playback::Sounding { head, .. } | Playback::UnderrunSilent { head } = &mut self.playback
-                        {
+                        if let Some(head) = self.head_mut() {
                             head.shorten_loop(id, lp);
                         }
                     }
@@ -479,6 +514,10 @@ impl Engine {
                 }
                 (None, None) => {}
             }
+        }
+        // Rule 63: under the hand the deck doesn't pause, and its real place isn't cut at the end.
+        if self.hand_mode.is_some() {
+            return;
         }
         match self.state {
             State::Empty => {}
@@ -537,7 +576,7 @@ impl Engine {
 
     /// Tells the grain machines that the deck, which was on `lap` of the loop `lp`, goes on straight on the lap `base`. A
     /// machine that has already read the next jump goes on as it is, and leaves at that jump (rule 51).
-    fn on_no_loop_key_lock(&mut self, lp: Loop, before: Playhead, lap: u64, base: u64, file_rate: u32) {
+    pub(crate) fn on_no_loop_key_lock(&mut self, lp: Loop, before: Playhead, lap: u64, base: u64, file_rate: u32) {
         let Some(pool) = &mut self.stretch_pool else {
             return;
         };
@@ -569,7 +608,7 @@ impl Engine {
 
     /// Auto-pauses when playback reaches the end of the track (rules 12, 13 and 16). What still sounds falls: the lap
     /// that a way back leaves (rule 29), and what key lock plays (rule 54).
-    fn finish_at_end(&mut self, len: u64, was_heard: bool, explicit_end_frame: Option<u64>) {
+    pub(crate) fn finish_at_end(&mut self, len: u64, was_heard: bool, explicit_end_frame: Option<u64>) {
         let was_previewing = self.state == State::Previewing;
         let ended = if self.state == State::Playing && was_heard {
             match self.playback {
@@ -594,7 +633,7 @@ impl Engine {
                                     .frame
                                     .saturating_sub(self.max_heard_frames)
                                     .max(self.rate_change_frame)
-                                    .max(head.start_at().saturating_add(self.start_frames))
+                                    .max(head.start_heard_at)
                                     .max(head.voice_since)
                                     .min(self.frame);
                                 let mut lo = min_f;
@@ -636,8 +675,7 @@ impl Engine {
 
     /// Computes the paused position for rule 10.
     fn pause_position_at(&self, heard: u64, head: Playhead, len: Option<u64>) -> u64 {
-        let start_heard_at = head.start_at().saturating_add(self.start_frames);
-        let raw = if heard < start_heard_at {
+        let raw = if heard < head.start_heard_at {
             head.start_pos()
         } else if heard < self.frame {
             self.history.get(heard).pos
@@ -666,7 +704,7 @@ impl Engine {
 
     /// Rule 34: each time the position goes to the cue point, keep the loop only if `cue` is more than one frame before
     /// `start + O(1)`.
-    fn check_loop_at_cue(&mut self) {
+    pub(crate) fn check_loop_at_cue(&mut self) {
         if let Some(lp) = self.looping
             && self.cue.saturating_add(1) >= lp.start.saturating_add(lp.behind(1))
         {
@@ -676,7 +714,7 @@ impl Engine {
     }
 
     /// Starts playback from `start_pos` at `self.frame`, waiting for 50 ms if still decoding (rules 4, 24, 37, 42).
-    fn begin_start(&mut self, start_pos: f64, snap: TrackSnap) {
+    pub(crate) fn begin_start(&mut self, start_pos: f64, snap: TrackSnap) {
         let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) else {
             return;
         };
@@ -722,24 +760,44 @@ impl Engine {
         if let Some(start) = underrun_fall {
             len = len.min(self.stop_frames.saturating_sub(since(start, self.frame)));
         }
-        if let Some(l) = track_len {
-            let left = |line: &Line, behind| {
-                line.frames_until_end(behind, self.frame, self.start_frames, file_rate, self.rate, l, len)
-            };
-            let longest = voice.sounds().map(|sound| match &sound.source {
-                Source::Direct { behind } => left(&line, *behind),
-                Source::Natural { line, behind } => left(line, *behind),
-                // It goes on for the whole fall, with silence after the end of the track (rule 54).
-                Source::Machine { .. } => len,
-            });
-            len = longest.max().unwrap_or(0);
-        }
-        if len == 0 {
-            self.release(voice.slots());
+        len = self.frames_left_in_track(&voice, &line, file_rate, track_len, len);
+        let end = self.frame.saturating_add(len as u64);
+        let (fade, gain) = (None, Loudness::FULL);
+        let rise_at = Some(rise_at);
+        self.add_fall(Fall { voice, line, fade, gain, rise_at, underrun_fall, curve, end, leaving: false });
+    }
+
+    /// How many of the next `limit` output frames have a sound of `voice` before the end of the track, `track_len` long.
+    pub(crate) fn frames_left_in_track(
+        &self,
+        voice: &Voice,
+        line: &Line,
+        file_rate: u32,
+        track_len: Option<u64>,
+        limit: usize,
+    ) -> usize {
+        let Some(l) = track_len else {
+            return limit;
+        };
+        let left = |line: &Line, behind| {
+            line.frames_until_end(behind, self.frame, self.start_frames, file_rate, self.rate, l, limit)
+        };
+        let longest = voice.sounds().map(|sound| match &sound.source {
+            Source::Direct { behind } => left(line, *behind),
+            Source::Natural { line, behind } => left(line, *behind),
+            // A machine goes on for the whole fall, with silence after the end of the track (rule 54). A hand can come back
+            // from there.
+            Source::Machine { .. } | Source::Hand { .. } => limit,
+        });
+        longest.max().unwrap_or(0)
+    }
+
+    /// Hands a sound over to the falls.
+    pub(crate) fn add_fall(&mut self, fall: Fall) {
+        if fall.end <= self.frame {
+            self.release(fall.voice.slots());
             return;
         }
-        let end = self.frame.saturating_add(len as u64);
-        let fall = Fall { voice, line, rise_at, underrun_fall, curve, end, leaving: false };
         self.with_falls(|falls, ctx, _| falls.push(fall, ctx));
     }
 
@@ -799,7 +857,7 @@ impl Engine {
     }
 
     /// Adds every fall to `out`, whose first frame is `self.frame`.
-    fn add_falls(&mut self, out: &mut [Frame]) {
+    pub(crate) fn add_falls(&mut self, out: &mut [Frame]) {
         self.with_falls(|falls, ctx, returned| falls.add_to(out, ctx, returned));
     }
 
@@ -808,9 +866,6 @@ impl Engine {
         if self.looping.is_some() {
             return;
         }
-        let Some(loaded) = &self.track else {
-            return;
-        };
         if self.state == State::Empty || (self.state == State::Paused && self.is_at_end(snap.len)) {
             return;
         }
@@ -818,6 +873,17 @@ impl Engine {
             State::Playing | State::Previewing => self.heard_playing_pos(heard, snap.len),
             State::Paused => round_pause_pos(self.position, snap.len),
             State::Empty => return,
+        };
+        self.mark_loop_start(place, snap);
+        if self.state == State::Paused {
+            self.position = self.cue as f64;
+        }
+    }
+
+    /// Sets the start of a loop at the place that was heard, and the cue point with it (rule 27).
+    pub(crate) fn mark_loop_start(&mut self, place: u64, snap: TrackSnap) {
+        let Some(loaded) = &self.track else {
+            return;
         };
         let (start, exact) = if self.quantize
             && let Some(beat) = loaded.beats.nearest(place as f64, snap.len)
@@ -834,13 +900,10 @@ impl Engine {
         };
         self.mark = Some(Mark { start, exact });
         self.cue = start;
-        if self.state == State::Paused {
-            self.position = start as f64;
-        }
     }
 
     /// The blend between two ways of reading, from now on (rules 49 and 50).
-    fn key_lock_fade(&self) -> Fade {
+    pub(crate) fn key_lock_fade(&self) -> Fade {
         Fade::new(self.frame, self.key_lock_blend_frames)
     }
 
@@ -864,7 +927,7 @@ impl Engine {
 
     /// The deck has just begun to go over to another lap, and what sounds goes with it. A grain machine that has the jump
     /// in its material goes on. If not, it plays the old lap, and leaves in the blend (rule 51).
-    fn follow_jump(&mut self, head: Playhead, file_rate: u32) {
+    pub(crate) fn follow_jump(&mut self, head: Playhead, file_rate: u32) {
         let (behind, fade, until) = match head.blend {
             Some(b) => {
                 (b.dest_behind(), b.fade.back.map_or(b.fade, |(start, len)| Fade::new(start, len)), b.end_frame())
@@ -932,6 +995,8 @@ impl Engine {
                     }
                     (head.line, head.behind, pool.extra_lookahead_frames(file_rate, self.rate))
                 }
+                // Only a fall has one.
+                Source::Hand { .. } => continue,
             };
             let end = sound.end_frame().unwrap_or(jump);
             let heard = usize::try_from(end.saturating_sub(now)).unwrap_or(usize::MAX);
@@ -979,25 +1044,14 @@ impl Engine {
         }
     }
 
-    /// Handles `Press::LoopOut` (rules 28, 33 and 51).
-    fn apply_loop_out(&mut self, heard: u64, snap: TrackSnap) {
-        if self.looping.is_some() {
-            return;
-        }
+    /// The loop from the marked start to the place that was heard, or `None` when it would be too short (rule 28).
+    pub(crate) fn loop_until(&self, place: f64, snap: TrackSnap) -> Option<Loop> {
         let (Some(mark), Some(loaded)) = (self.mark, &self.track) else {
-            return;
-        };
-        let file_rate = loaded.track.rate();
-        let place = match self.state {
-            State::Playing | State::Previewing => self.heard_playing_pos(heard, snap.len) as f64,
-            State::Paused => self.position,
-            State::Empty => return,
+            return None;
         };
         let beat_slice = if self.quantize { beats_inclusive(&loaded.beats, snap.len) } else { &[] };
         let length = if beat_slice.len() >= 2 {
-            let Some(mut len) = whole_beat_length(beat_slice, mark, place, snap.len) else {
-                return;
-            };
+            let mut len = whole_beat_length(beat_slice, mark, place, snap.len)?;
             if snap.len.is_none() {
                 len = len.min(MAX_FRAMES as f64 - mark.start as f64);
             }
@@ -1013,10 +1067,26 @@ impl Engine {
             }
             len
         };
-        if !length.is_finite() || length < min_loop_frames(file_rate) {
+        let enough = length.is_finite() && length >= min_loop_frames(loaded.track.rate());
+        enough.then_some(Loop { start: mark.start, length })
+    }
+
+    /// Handles `Press::LoopOut` (rules 28, 33 and 51).
+    fn apply_loop_out(&mut self, heard: u64, snap: TrackSnap) {
+        if self.looping.is_some() || self.mark.is_none() {
             return;
         }
-        let lp = Loop { start: mark.start, length };
+        let Some(file_rate) = self.track.as_ref().map(|loaded| loaded.track.rate()) else {
+            return;
+        };
+        let place = match self.state {
+            State::Playing | State::Previewing => self.heard_playing_pos(heard, snap.len) as f64,
+            State::Paused => self.position,
+            State::Empty => return,
+        };
+        let Some(lp) = self.loop_until(place, snap) else {
+            return;
+        };
         self.looping = Some(lp);
         self.mark = None;
         if self.state == State::Paused {
@@ -1064,7 +1134,7 @@ impl Engine {
             let before = *head;
             let target_lap = head.target_lap();
             let current_id = head.loop_id;
-            let heard_lap = if target_lap == 0 || heard < head.start_at().saturating_add(start_frames) {
+            let heard_lap = if target_lap == 0 || heard < head.start_heard_at {
                 0
             } else {
                 let h = if heard == now {
@@ -1179,6 +1249,9 @@ impl Engine {
     /// Applies one press at `self.frame`. `with_fall` is false during `set_rate` (rule 26).
     fn apply_press(&mut self, item: QueuedPress, snap: &mut TrackSnap, with_fall: bool) {
         let heard = self.clamp_heard(item.heard, self.frame);
+        if self.apply_press_in_hand_mode(&item.press, heard, *snap, with_fall) {
+            return;
+        }
         match item.press {
             Press::Quantize(on) => {
                 self.quantize = on;
@@ -1186,15 +1259,21 @@ impl Engine {
             Press::Load(loaded) => {
                 self.pending_loads = self.pending_loads.saturating_sub(1);
                 let plays = matches!(self.state, State::Playing | State::Previewing);
-                // A Cue that is still held after the end belongs to the old track too.
-                if plays || self.cue_held_at_end {
+                let had_hand = self.hand_mode.is_some();
+                // A Cue that is still held after the end, or an active hand, belongs to the old track too.
+                if plays || self.cue_held_at_end || had_hand {
                     self.ignore_before = self.frame;
                 }
-                if plays && with_fall {
-                    self.begin_fall(FallCause::Stop(snap.len));
+                if had_hand {
+                    self.forget_hand_on_load(*snap, with_fall);
                 } else {
-                    self.cancel_preparing();
-                    self.clear_voice();
+                    self.path.forget();
+                    if plays && with_fall {
+                        self.begin_fall(FallCause::Stop(snap.len));
+                    } else {
+                        self.cancel_preparing();
+                        self.clear_voice();
+                    }
                 }
                 let same_track = self.track.as_ref().is_some_and(|old| old.track.same(&loaded.track));
                 if let Some(old) = self.track.replace(loaded) {
@@ -1249,9 +1328,17 @@ impl Engine {
                             if let Some(ended) = self.ended_while_playing
                                 && heard < ended.end_frame
                             {
-                                let new_pos = self.pause_position_at(heard, ended.head, snap.len);
-                                self.position = new_pos as f64;
-                                self.ended_while_playing = None;
+                                // A hand can have been past the end before. Then there was nothing to hear, and nothing
+                                // to go back to. The laps of a loop have a number, so a loop that ends up to a frame
+                                // after the track doesn't count here.
+                                let then = self.history.recorded(heard);
+                                let past_end = heard >= ended.head.start_heard_at
+                                    && then.loop_id == 0
+                                    && snap.len.is_some_and(|l| then.pos >= l as f64);
+                                if !past_end {
+                                    self.position = self.pause_position_at(heard, ended.head, snap.len) as f64;
+                                    self.ended_while_playing = None;
+                                }
                             }
                         } else {
                             self.state = State::Playing;
@@ -1391,8 +1478,7 @@ impl Engine {
                 {
                     match &mut self.playback {
                         Playback::Sounding { head, .. } => {
-                            let rise_end = head.start_at().saturating_add(self.start_frames);
-                            if self.frame < rise_end {
+                            if self.frame < head.start_heard_at {
                                 // Rule 42: waits until the 2 ms rise ends; last move wins.
                                 head.pending_start_tempo = Some((new_speed, self.frame));
                             } else {
@@ -1401,8 +1487,7 @@ impl Engine {
                             }
                         }
                         Playback::UnderrunSilent { head } => {
-                            let rise_end = head.start_at().saturating_add(self.start_frames);
-                            if self.frame < rise_end {
+                            if self.frame < head.start_heard_at {
                                 head.pending_start_tempo = Some((new_speed, self.frame));
                             } else {
                                 head.line.move_to(self.frame, new_speed, self.tempo_frames, file_rate, self.rate);
@@ -1684,13 +1769,7 @@ impl Engine {
                             break;
                         }
                         Playback::UnderrunSilent { mut head } => {
-                            head.apply_pending_start_tempo(
-                                self.frame,
-                                self.start_frames,
-                                self.tempo_frames,
-                                file_rate,
-                                self.rate,
-                            );
+                            head.apply_pending_start_tempo(self.frame, self.tempo_frames, file_rate, self.rate);
                             // Rule 37: laps and their blends go on at the same moments, without sound. Key lock has no
                             // sound that must follow a jump here.
                             let step = self.step_loop_state(&mut head, file_rate, snap, rem, &mut false);
@@ -1699,9 +1778,8 @@ impl Engine {
                                 continue;
                             };
                             if head.pending_start_tempo.is_some() {
-                                let rise_end = head.start_at().saturating_add(self.start_frames);
-                                let until_rise_end =
-                                    usize::try_from(rise_end.saturating_sub(self.frame)).unwrap_or(usize::MAX);
+                                let until_rise_end = usize::try_from(head.start_heard_at.saturating_sub(self.frame))
+                                    .unwrap_or(usize::MAX);
                                 run_len = run_len.min(until_rise_end);
                             }
                             let pos_now = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
@@ -1781,16 +1859,10 @@ impl Engine {
                             done += run_len;
 
                             head.finish_blend_if_done(self.frame);
-                            head.apply_pending_start_tempo(
-                                self.frame,
-                                self.start_frames,
-                                self.tempo_frames,
-                                file_rate,
-                                self.rate,
-                            );
+                            head.apply_pending_start_tempo(self.frame, self.tempo_frames, file_rate, self.rate);
                             self.playback = Playback::UnderrunSilent { head };
 
-                            let over = self.frame.saturating_sub(head.start_at()) >= self.start_frames;
+                            let over = self.frame >= head.start_heard_at;
                             let place = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && self.looping.is_none()
@@ -1802,13 +1874,9 @@ impl Engine {
                         }
                         Playback::Sounding { mut head, rise_at, underrun_fall, underrun_line } => {
                             head.finish_blend_if_done(self.frame);
-                            if let Some(pressed_at) = head.apply_pending_start_tempo(
-                                self.frame,
-                                self.start_frames,
-                                self.tempo_frames,
-                                file_rate,
-                                self.rate,
-                            ) {
+                            if let Some(pressed_at) =
+                                head.apply_pending_start_tempo(self.frame, self.tempo_frames, file_rate, self.rate)
+                            {
                                 self.maybe_prepare_after_tempo_move(pressed_at, head);
                             }
                             if head.blend.is_none()
@@ -1830,9 +1898,8 @@ impl Engine {
                                 continue;
                             };
                             if head.pending_start_tempo.is_some() {
-                                let rise_end = head.start_at().saturating_add(self.start_frames);
-                                let until_rise_end =
-                                    usize::try_from(rise_end.saturating_sub(self.frame)).unwrap_or(usize::MAX);
+                                let until_rise_end = usize::try_from(head.start_heard_at.saturating_sub(self.frame))
+                                    .unwrap_or(usize::MAX);
                                 run_len = run_len.min(until_rise_end);
                             }
                             if underrun_fall.is_none() {
@@ -1946,13 +2013,9 @@ impl Engine {
 
                             // Transition immediately after the final frame so `status()` never depends on block size.
                             head.finish_blend_if_done(self.frame);
-                            if let Some(pressed_at) = head.apply_pending_start_tempo(
-                                self.frame,
-                                self.start_frames,
-                                self.tempo_frames,
-                                file_rate,
-                                self.rate,
-                            ) {
+                            if let Some(pressed_at) =
+                                head.apply_pending_start_tempo(self.frame, self.tempo_frames, file_rate, self.rate)
+                            {
                                 self.maybe_prepare_after_tempo_move(pressed_at, head);
                             }
                             self.tidy_voice();
@@ -1964,7 +2027,7 @@ impl Engine {
                             {
                                 continue;
                             }
-                            let over = self.frame.saturating_sub(head.start_at()) >= self.start_frames;
+                            let over = self.frame >= head.start_heard_at;
                             let place = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && self.looping.is_none()
@@ -2015,6 +2078,14 @@ impl Deck for Engine {
         Ok(())
     }
 
+    fn hand(&mut self, hand: Hand) -> Result<(), Hand> {
+        self.path.push(hand)
+    }
+
+    fn set_wheel(&mut self, wheel: Wheel) {
+        self.path.set_wheel(wheel);
+    }
+
     fn render(&mut self, out: &mut [Frame]) {
         if out.is_empty() {
             return;
@@ -2024,13 +2095,13 @@ impl Deck for Engine {
 
         let mut written = 0usize;
         let total = out.len();
-        // Fixed upper bound: at most `total` segments plus `ROOM` queued presses.
-        let max_iters = total.saturating_add(ROOM).saturating_add(1);
+        // Fixed upper bound: at most `total` segments plus queued presses and hand events.
+        let max_iters = total.saturating_add(ROOM).saturating_add(HAND_ROOM).saturating_add(4);
         for _ in 0..max_iters {
             if written >= total {
                 break;
             }
-            // Bounded by `ROOM`: the queue holds at most `ROOM` presses.
+            // Bounded by `ROOM`: rule 55 says presses run before hand reports at the same frame.
             for _ in 0..ROOM {
                 let due = self.queue.peek().is_some_and(|p| p.at <= self.frame);
                 if !due {
@@ -2041,15 +2112,36 @@ impl Deck for Engine {
                 }
             }
 
+            self.sync_hand_at_frame(snap);
+
             let rem = total - written;
-            let seg_len = match self.queue.peek() {
-                Some(next) => usize::try_from(next.at.saturating_sub(self.frame)).unwrap_or(usize::MAX).min(rem),
-                None => rem,
+            let next_press = self.queue.peek().map(|p| p.at);
+            let seg_len = if self.hand_mode.is_some() {
+                match next_press {
+                    Some(at) => usize::try_from(at.saturating_sub(self.frame)).unwrap_or(usize::MAX).min(rem),
+                    None => rem,
+                }
+            } else {
+                let next_hand = self.path.next_report_at();
+                let next_event = match (next_press, next_hand) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                match next_event {
+                    Some(at) => usize::try_from(at.saturating_sub(self.frame)).unwrap_or(usize::MAX).min(rem),
+                    None => rem,
+                }
             };
             if seg_len == 0 {
                 break;
             }
             if let Some(seg) = out.get_mut(written..written + seg_len) {
+                if self.hand_mode.is_some() {
+                    let done = self.render_hand_segment(seg, snap);
+                    written += done;
+                    continue;
+                }
+                self.path.advance_idle(seg_len as u64);
                 self.render_segment(seg, snap);
             }
             written += seg_len;
@@ -2069,8 +2161,13 @@ impl Deck for Engine {
             tempo: self.tempo,
             speed: self.current_speed(),
             key_lock: self.key_lock,
+            hand: self.is_hand_active(),
             missing: self.missing,
         }
+    }
+
+    fn real_position(&self) -> f64 {
+        self.real_hand_position().unwrap_or_else(|| self.place_without_hand())
     }
 
     fn take_back(&mut self) -> Option<Loaded> {
@@ -2081,17 +2178,25 @@ impl Deck for Engine {
         let mut snap = self.snapshot_track();
         self.apply_known_len(snap.len);
 
-        // Rule 26: waiting presses take effect first, in order and without sound.
-        // Bounded by `ROOM`.
-        for _ in 0..ROOM {
-            let Some(item) = self.queue.pop() else {
+        // Rules 26 and 68: waiting presses and reports take effect first, in order and without sound.
+        // Bounded by the room of both queues.
+        let held = self.path.held();
+        for _ in 0..ROOM.saturating_add(HAND_ROOM) {
+            let report = self.path.next_report_at();
+            if self.queue.peek().is_some_and(|press| report.is_none_or(|at| press.at <= at))
+                && let Some(item) = self.queue.pop()
+            {
+                self.apply_press(item, &mut snap, false);
+            } else if let Some(at) = report {
+                self.take_waiting_reports(at, held, snap);
+            } else {
                 break;
-            };
-            self.apply_press(item, &mut snap, false);
+            }
         }
         self.last_press_at = self.frame;
 
-        if matches!(self.state, State::Playing | State::Previewing)
+        if self.hand_mode.is_none()
+            && matches!(self.state, State::Playing | State::Previewing)
             && self.looping.is_none()
             && let Some(l) = snap.len
             && self.current_position() >= l as f64
@@ -2100,6 +2205,7 @@ impl Deck for Engine {
             self.finish_at_end(l, was_heard, None);
         }
 
+        let old_rate = self.rate;
         // Rules 26 and 38: from a whole frame, keeping the loop with laps counted from 0 and dropping any blend.
         let resume_pos = matches!(self.state, State::Playing | State::Previewing).then(|| {
             let mut place = self.current_position();
@@ -2123,6 +2229,7 @@ impl Deck for Engine {
         let stop_frames = frames_in(STOP_MS, new_rate) as usize;
         let max_fall_frames = stop_frames.max(max_blend_frames(new_rate).saturating_mul(2));
         let tempo_frames = frames_in(TEMPO_MS, new_rate);
+        let touch_frames = frames_in(TOUCH_MS, new_rate);
         let key_lock_ready_frames = frames_in(KEY_LOCK_READY_MS, new_rate);
         let key_lock_blend_frames = frames_in(KEY_LOCK_BLEND_MS, new_rate) as usize;
         let max_heard_frames = frames_in(HEARD_MAX * 1000.0, new_rate);
@@ -2136,6 +2243,7 @@ impl Deck for Engine {
         self.stop_frames = stop_frames;
         self.max_fall_frames = max_fall_frames;
         self.tempo_frames = tempo_frames;
+        self.touch_frames = touch_frames;
         self.key_lock_ready_frames = key_lock_ready_frames;
         self.key_lock_blend_frames = key_lock_blend_frames;
         self.max_heard_frames = max_heard_frames;
@@ -2148,6 +2256,11 @@ impl Deck for Engine {
             *pool = StretchPool::new(new_rate, make);
         }
         self.ended_while_playing = None;
+
+        // Rule 68: the hand stays on.
+        if self.set_rate_hand(old_rate, new_rate, snap) {
+            return;
+        }
 
         if let Some(pos) = resume_pos {
             self.begin_start(pos, snap);

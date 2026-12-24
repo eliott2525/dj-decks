@@ -895,6 +895,7 @@ impl Deck for Reference {
             tempo: self.tempo,
             speed: self.speed_now(),
             key_lock: self.key_lock,
+            hand: false,
             mark: self.mark.map(|mark| mark.start),
             looping: self.looping.map(|on| on.shape),
             missing: self.missing,

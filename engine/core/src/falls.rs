@@ -17,6 +17,44 @@ pub(crate) enum Curve {
     Blend(BlendWeight),
 }
 
+/// The volume of a sound that falls, besides its rises and falls. Under a hand it was changing at the moment of the stop.
+/// It goes on from there, and the change itself goes to 0, so that the volume has no corner (rules 5, 61 and 68).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Loudness {
+    since: u64,
+    from: f64,
+    /// How much it changed from one output frame to the next.
+    change: f64,
+    /// Over how many output frames that goes to 0.
+    over: f64,
+}
+
+impl Loudness {
+    pub const FULL: Loudness = Loudness { since: 0, from: 1.0, change: 0.0, over: 0.0 };
+
+    /// `over` gets shorter where the volume would pass 0 or 1: it comes to rest there.
+    pub fn new(since: u64, from: f64, change: f64, over: f64) -> Loudness {
+        let room = if change < 0.0 { from } else { 1.0 - from };
+        let over = if change == 0.0 { 0.0 } else { over.min(2.0 * room / change.abs()).max(0.0) };
+        Loudness { since, from, change, over }
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.from == 0.0 && self.over == 0.0
+    }
+
+    #[inline]
+    pub fn at(&self, frame: u64) -> f32 {
+        if self.over == 0.0 {
+            return self.from as f32;
+        }
+        let x = (frame.saturating_sub(self.since) as f64 / self.over).min(1.0);
+        // The change is multiplied by `1 - 3 x² + 2 x³`, and this is its sum.
+        let gone = x * (1.0 + x * x * (0.5 * x - 1.0));
+        (self.from + self.change * self.over * gone).clamp(0.0, 1.0) as f32
+    }
+}
+
 /// Sounds that were stopped and still fall (rules 5, 29, 35, 43 and 54). A blend between them goes on. They are
 /// calculated block by block: a whole fall at once would make the block of the press slow.
 #[derive(Debug, Clone, Copy)]
@@ -24,7 +62,12 @@ pub(crate) struct Fall {
     pub voice: Voice,
     /// The line of the deck when the fall began; later tempo moves do not touch it (rule 43).
     pub line: Line,
-    pub rise_at: u64,
+    /// The blend of a touch, on top of the others: these sounds were coming or going under a hand (rule 70).
+    pub fade: Option<BlendWeight>,
+    /// `Loudness::FULL`, but after a stop under a hand the volume that it had there (rule 61).
+    pub gain: Loudness,
+    /// `None`: no start was rising.
+    pub rise_at: Option<u64>,
     pub underrun_fall: Option<u64>,
     pub curve: Curve,
     /// The first output frame without sound.
@@ -261,17 +304,47 @@ impl Falls {
             curve.get(from.saturating_add(i)).copied().unwrap_or(1.0)
         };
         for (i, sample) in buf.iter_mut().enumerate() {
-            let mut gain = at(ctx.rise_start, fall.rise_at, i);
+            let frame = ctx.frame.saturating_add(i as u64);
+            let mut gain = fall.gain.at(frame);
+            if let Some(rise_at) = fall.rise_at {
+                gain *= at(ctx.rise_start, rise_at, i);
+            }
             match fall.curve {
                 Curve::Blends => {}
                 Curve::Stop(stop_at) => gain *= 1.0 - at(ctx.rise_stop, stop_at, i),
-                Curve::Blend(weight) => gain *= weight.gain_at(ctx.frame.saturating_add(i as u64)),
+                Curve::Blend(weight) => gain *= weight.gain_at(frame),
+            }
+            if let Some(fade) = fall.fade {
+                gain *= fade.gain_at(frame);
             }
             if let Some(fall_start) = fall.underrun_fall {
                 gain *= 1.0 - at(ctx.rise_stop, fall_start, i);
             }
             sample[0] *= gain;
             sample[1] *= gain;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_volume_that_changes_goes_on_and_comes_to_rest() {
+        assert_eq!(Loudness::FULL.at(123), 1.0);
+        for (from, change, end) in
+            [(0.5, 0.0, 0.5), (0.5, -0.01, 0.0), (0.5, 0.01, 1.0), (0.5, 0.001, 0.74), (0.0, -0.01, 0.0)]
+        {
+            let loud = Loudness::new(100, from, change, 480.0);
+            let all: Vec<f64> = (100..700).map(|n| f64::from(loud.at(n))).collect();
+            assert!((all[0] - from).abs() < 1e-6 && (all[599] - end).abs() < 1e-6, "{loud:?} ends at {}", all[599]);
+            if from > 0.0 {
+                assert!((all[1] - all[0] - change).abs() < 1e-5, "{loud:?}");
+            }
+            // No corner: the change itself changes slowly.
+            let corner = all.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f64::max);
+            assert!(corner < 3e-4, "{loud:?} {corner}");
         }
     }
 }

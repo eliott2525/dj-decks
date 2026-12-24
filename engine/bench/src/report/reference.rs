@@ -14,10 +14,15 @@ use super::tempo::{
     measure_tempo_1k_moves, measure_tempo_clicks, measure_tempo_false_and_high_notes, measure_tempo_loop,
     measure_tempo_noise_and_speed,
 };
+use super::wheel::{
+    measure_wheel_100_touches, measure_wheel_clicks, measure_wheel_delay, measure_wheel_false_notes,
+    measure_wheel_place, measure_wheel_scratch, measure_wheel_slowest,
+};
 use super::{Baseline, RealMeasurement, measure_open_file, measure_real_deck};
 use deck_core::{
-    Beats, Deck, Engine, Frame, HEARD_MAX, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, ROOM, SILENCE,
-    START_MS, STOP_MS, Stamped, State, Status, Stretch, TEMPO_MAX, TEMPO_MS, Track, blend_at, frames_in, rise,
+    Beats, Deck, Engine, Frame, HEARD_MAX, Hand, LOOP_LONG_MS, LOOP_MS, LOOP_SHORT_MS, Loaded, Loop, Press, ROOM,
+    SILENCE, START_MS, STOP_MS, Stamped, State, Status, Stretch, TEMPO_MAX, TEMPO_MS, Track, Wheel, blend_at,
+    frames_in, hand_volume, rise,
 };
 use std::f64::consts::{PI, TAU};
 use std::path::Path;
@@ -1467,6 +1472,7 @@ impl Deck for ReferenceDeck {
             tempo: self.tempo,
             speed,
             key_lock: self.key_lock,
+            hand: false,
             mark: if self.looping.is_none() { self.mark.map(|(w, _)| w) } else { None },
             looping: self.looping,
             missing: self.missing,
@@ -1898,8 +1904,8 @@ fn reference_deck_passes_every_real_measure() {
     let rows = measure_real_deck(false, &|rate| Box::new(ReferenceDeck::new(rate, false)));
     for m in &rows {
         eprintln!("{:<18} {:<12} {:>15}  ok={}  {}", m.name, m.target, m.display, m.ok, m.note);
-        if m.key.starts_with("kl_") {
-            // ReferenceDeck has no grain machine; key-lock audio rows are verified separately on Engine::with_key_lock.
+        if m.key.starts_with("kl_") || m.key.starts_with("wheel_") {
+            // ReferenceDeck has no grain machine or wheel; those rows are verified separately on Engine.
             continue;
         }
         if m.time_dependent {
@@ -1952,10 +1958,18 @@ fn reference_deck_passes_every_real_measure() {
         "kl_loop_clk_db",
         "kl_loop_beat_ms",
         "kl_slow_pct",
+        "wheel_pad_ms",
+        "wheel_jog_ms",
+        "wheel_scratch_ms",
+        "wheel_place_wrong",
+        "wheel_false_db",
+        "wheel_click_db",
+        "wheel_touches_ms",
+        "wheel_slow_pct",
     ] {
         assert!(rows.iter().any(|m| m.key == key), "missing measure {key}");
     }
-    assert!(rows.len() >= 44, "expected all step 1-3 measures, got {}", rows.len());
+    assert!(rows.len() >= 52, "expected all step 1-4 measures, got {}", rows.len());
 }
 
 #[test]
@@ -2622,6 +2636,349 @@ fn catches_key_lock_faults_on_every_kl_row() {
     let kl_slow = measure_key_lock_slowest(&make_slow);
     assert!(!kl_slow.ok, "slow stretch passed KL slowest: {kl_slow:?}");
     eprintln!("FAULT SlowStretch -> {} = {} ({})", kl_slow.name, kl_slow.display, kl_slow.note);
+}
+
+#[derive(Clone, Copy)]
+enum WheelFault {
+    /// Accumulates +0.5 ms of lag on every direction reversal under the hand.
+    LagEachTurn,
+    /// Adds speed-dependent delay (+1.5 ms per 1x of hand speed) to hand reports.
+    SpeedDependentDelay,
+    /// Clamps the tracked hand position at 0 instead of keeping negative positions (breaks rule 63).
+    CutAtZero,
+    /// Hard-mutes output whenever `|speed| < 0.35` under the hand instead of smooth `hand_volume`.
+    VolumeJumpAtTurn,
+    /// Drops hand release reports (`on == false`).
+    LostRelease,
+    /// Delays release timestamps by +3 ms so still touches delay the beat more than hold time.
+    BadTouchDelay,
+    /// Spins ~900 us per block when scratching at >= 7x speed.
+    SlowHand,
+    /// Only follows hand movement on touch 1, ignoring `gone` on every later touch.
+    FirstTouchOnly,
+}
+
+struct WheelFaultDeck {
+    inner: Engine,
+    card: u32,
+    fault: WheelFault,
+    last_touch: u64,
+    prev_at: Option<u64>,
+    prev_gone: f64,
+    prev_dir: i8,
+    lag_s: f64,
+    abs_pos: f64,
+    touch_base: f64,
+    max_sent_at: u64,
+}
+
+impl WheelFaultDeck {
+    fn new(card: u32, fault: WheelFault) -> Self {
+        Self {
+            inner: Engine::with_key_lock(card, Some(KEY_LOCK_STRETCH)),
+            card,
+            fault,
+            last_touch: 0,
+            prev_at: None,
+            prev_gone: 0.0,
+            prev_dir: 0,
+            lag_s: 0.0,
+            abs_pos: 0.0,
+            touch_base: 0.0,
+            max_sent_at: 0,
+        }
+    }
+}
+
+impl Deck for WheelFaultDeck {
+    fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        if matches!(press.press, Press::Load(_)) {
+            self.abs_pos = 0.0;
+            self.touch_base = 0.0;
+        }
+        self.inner.press(press)
+    }
+
+    fn hand(&mut self, mut hand: Hand) -> Result<(), Hand> {
+        let orig = hand;
+        if hand.touch != self.last_touch {
+            self.last_touch = hand.touch;
+            self.prev_at = None;
+            self.prev_gone = hand.gone;
+            self.prev_dir = 0;
+            self.touch_base = self.abs_pos;
+        }
+        match self.fault {
+            WheelFault::LagEachTurn => {
+                let d = hand.gone - self.prev_gone;
+                let dir = if d > 1e-6 {
+                    1
+                } else if d < -1e-6 {
+                    -1
+                } else {
+                    0
+                };
+                if dir != 0 && self.prev_dir != 0 && dir != self.prev_dir {
+                    self.lag_s += 0.0005;
+                }
+                if dir != 0 {
+                    self.prev_dir = dir;
+                }
+                self.prev_gone = hand.gone;
+                hand.gone -= self.lag_s;
+            }
+            WheelFault::SpeedDependentDelay => {
+                let speed = if let Some(pa) = self.prev_at
+                    && hand.at > pa
+                {
+                    ((hand.gone - self.prev_gone) / ((hand.at - pa) as f64 / f64::from(self.card))).abs()
+                } else {
+                    0.0
+                };
+                self.prev_at = Some(hand.at);
+                self.prev_gone = hand.gone;
+                let extra = (speed.min(8.0) * 1.5 * f64::from(self.card) / 1000.0).round() as u64;
+                let shifted = (hand.at + extra).max(self.max_sent_at);
+                self.max_sent_at = shifted;
+                hand.at = shifted;
+            }
+            WheelFault::CutAtZero => {
+                let delta = hand.gone - self.prev_gone;
+                self.prev_gone = hand.gone;
+                self.abs_pos = (self.abs_pos + delta).max(0.0);
+                hand.gone = self.abs_pos - self.touch_base;
+            }
+            WheelFault::LostRelease if !hand.on => {
+                return Ok(());
+            }
+            WheelFault::BadTouchDelay if !hand.on => {
+                hand.at += frames_in(3.0, self.card);
+            }
+            WheelFault::FirstTouchOnly if hand.touch > 1 => {
+                hand.gone = 0.0;
+            }
+            _ => {}
+        }
+        self.inner.hand(hand).map_err(|_| orig)
+    }
+
+    fn set_wheel(&mut self, wheel: Wheel) {
+        self.inner.set_wheel(wheel);
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        match self.fault {
+            WheelFault::VolumeJumpAtTurn => {
+                // Render in 16-frame chunks under the hand so hard-muting below |speed| < 0.35 steps cleanly.
+                if self.inner.status().hand {
+                    for chunk in out.chunks_mut(16) {
+                        self.inner.render(chunk);
+                        let st = self.inner.status();
+                        if st.hand && st.speed.abs() < 0.35 {
+                            chunk.fill(SILENCE);
+                        }
+                    }
+                } else {
+                    self.inner.render(out);
+                }
+            }
+            WheelFault::SlowHand => {
+                self.inner.render(out);
+                let st = self.inner.status();
+                if st.hand && st.speed.abs() >= 7.0 {
+                    let start = Instant::now();
+                    while start.elapsed() < Duration::from_micros(900) {
+                        std::hint::spin_loop();
+                    }
+                }
+            }
+            _ => self.inner.render(out),
+        }
+    }
+
+    fn status(&self) -> Status {
+        self.inner.status()
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        self.inner.take_back()
+    }
+
+    fn set_rate(&mut self, rate: u32) {
+        self.card = rate;
+        self.inner.set_rate(rate);
+    }
+}
+
+/// Faulty scratch deck that uses linear interpolation (no anti-aliasing filter) under the hand at |speed| >= 1.5.
+struct LinearScratchDeck {
+    inner: Engine,
+    track: Option<Arc<Track>>,
+}
+
+impl LinearScratchDeck {
+    fn new(card: u32) -> Self {
+        Self { inner: Engine::new(card), track: None }
+    }
+}
+
+impl Deck for LinearScratchDeck {
+    fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        if let Press::Load(loaded) = &press.press {
+            self.track = Some(loaded.track.clone());
+        }
+        self.inner.press(press)
+    }
+
+    fn hand(&mut self, hand: Hand) -> Result<(), Hand> {
+        self.inner.hand(hand)
+    }
+
+    fn set_wheel(&mut self, wheel: Wheel) {
+        self.inner.set_wheel(wheel);
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        if !self.inner.status().hand {
+            self.inner.render(out);
+            return;
+        }
+        for slot in out.iter_mut() {
+            let st = self.inner.status();
+            self.inner.render(std::slice::from_mut(slot));
+            if st.hand
+                && st.speed.abs() >= 1.5
+                && let Some(track) = &self.track
+            {
+                let int_pos = st.position.floor() as i64;
+                let frac = (st.position - int_pos as f64) as f32;
+                let mut pair = [SILENCE; 2];
+                track.read(int_pos, &mut pair);
+                let vol = hand_volume(st.speed) as f32;
+                *slot = [
+                    vol * (pair[0][0] + frac * (pair[1][0] - pair[0][0])),
+                    vol * (pair[0][1] + frac * (pair[1][1] - pair[0][1])),
+                ];
+            }
+        }
+    }
+
+    fn status(&self) -> Status {
+        self.inner.status()
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        self.inner.take_back()
+    }
+
+    fn set_rate(&mut self, rate: u32) {
+        self.inner.set_rate(rate);
+    }
+}
+
+#[test]
+fn catches_wheel_faults_on_every_wheel_row() {
+    // 1. Hand that lags a little more each turn -> caught by Wheel scratch (<1 ms) and Wheel place (0 wrong).
+    let make_lag = |rate| Box::new(WheelFaultDeck::new(rate, WheelFault::LagEachTurn)) as Box<dyn Deck>;
+    let r_lag_scratch = measure_wheel_scratch(&make_lag);
+    let r_lag_place = measure_wheel_place(&make_lag);
+    assert!(!r_lag_scratch.ok, "lagging hand passed Wheel scratch: {r_lag_scratch:?}");
+    assert!(!r_lag_place.ok, "lagging hand passed Wheel place: {r_lag_place:?}");
+    eprintln!(
+        "FAULT LagEachTurn -> {} = {} ({}), {} = {} ({})",
+        r_lag_scratch.name,
+        r_lag_scratch.display,
+        r_lag_scratch.note,
+        r_lag_place.name,
+        r_lag_place.display,
+        r_lag_place.note
+    );
+
+    // 2. Delay that depends on speed -> caught by Wheel pad delay and Wheel jog delay (spread <=1 ms).
+    let make_spd = |rate| Box::new(WheelFaultDeck::new(rate, WheelFault::SpeedDependentDelay)) as Box<dyn Deck>;
+    let r_spd = measure_wheel_delay(&make_spd);
+    let pad = find(&r_spd, "wheel_pad_ms");
+    let jog = find(&r_spd, "wheel_jog_ms");
+    assert!(!pad.ok, "speed-dependent delay passed Wheel pad delay: {pad:?}");
+    assert!(!jog.ok, "speed-dependent delay passed Wheel jog delay: {jog:?}");
+    eprintln!(
+        "FAULT SpeedDependentDelay -> {} = {} ({}), {} = {} ({})",
+        pad.name, pad.display, pad.note, jog.name, jog.display, jog.note
+    );
+
+    // 3. Place cut at frame 0 -> caught by Wheel place (0 wrong).
+    let make_zero = |rate| Box::new(WheelFaultDeck::new(rate, WheelFault::CutAtZero)) as Box<dyn Deck>;
+    let r_zero = measure_wheel_place(&make_zero);
+    assert!(!r_zero.ok, "place cut at frame 0 passed Wheel place: {r_zero:?}");
+    eprintln!("FAULT CutAtZero -> {} = {} ({})", r_zero.name, r_zero.display, r_zero.note);
+
+    // 4. Volume that jumps at a turn -> caught by Wheel clicks (<-80 dB), much louder than smooth corners.
+    let make_vol = |rate| Box::new(WheelFaultDeck::new(rate, WheelFault::VolumeJumpAtTurn)) as Box<dyn Deck>;
+    let r_vol = measure_wheel_clicks(&make_vol);
+    assert!(!r_vol.ok, "volume jump at turn passed Wheel clicks: {r_vol:?}");
+    assert!(r_vol.value.is_some_and(|db| db > -30.0), "expected loud jump click >-30 dB, got {r_vol:?}");
+    eprintln!("FAULT VolumeJumpAtTurn -> {} = {} ({})", r_vol.name, r_vol.display, r_vol.note);
+
+    // 5. Lost release -> caught by Wheel place (0 wrong) and Wheel 100 touch (<=0.1 ms).
+    let make_rel = |rate| Box::new(WheelFaultDeck::new(rate, WheelFault::LostRelease)) as Box<dyn Deck>;
+    let r_rel_place = measure_wheel_place(&make_rel);
+    let r_rel_touch = measure_wheel_100_touches(&make_rel);
+    assert!(!r_rel_place.ok, "lost release passed Wheel place: {r_rel_place:?}");
+    assert!(!r_rel_touch.ok, "lost release passed Wheel 100 touch: {r_rel_touch:?}");
+    eprintln!(
+        "FAULT LostRelease -> {} = {} ({}), {} = {} ({})",
+        r_rel_place.name,
+        r_rel_place.display,
+        r_rel_place.note,
+        r_rel_touch.name,
+        r_rel_touch.display,
+        r_rel_touch.note
+    );
+
+    // 6. Extra touch delay -> caught by Wheel 100 touch (<=0.1 ms).
+    let make_td = |rate| Box::new(WheelFaultDeck::new(rate, WheelFault::BadTouchDelay)) as Box<dyn Deck>;
+    let r_td = measure_wheel_100_touches(&make_td);
+    assert!(!r_td.ok, "extra touch delay passed Wheel 100 touch: {r_td:?}");
+    eprintln!("FAULT BadTouchDelay -> {} = {} ({})", r_td.name, r_td.display, r_td.note);
+
+    // 7. Linear interpolation under fast wheel -> caught by Wheel false (<-60 dB).
+    let make_lin = |rate| Box::new(LinearScratchDeck::new(rate)) as Box<dyn Deck>;
+    let r_lin = measure_wheel_false_notes(&make_lin);
+    assert!(!r_lin.ok, "linear scratch passed Wheel false: {r_lin:?}");
+    eprintln!("FAULT LinearScratch -> {} = {} ({})", r_lin.name, r_lin.display, r_lin.note);
+
+    // 8. Slow wheel block at 8x -> caught by Wheel slowest (<10%).
+    let make_slow = |rate| Box::new(WheelFaultDeck::new(rate, WheelFault::SlowHand)) as Box<dyn Deck>;
+    let r_slow = measure_wheel_slowest(&make_slow);
+    assert!(!r_slow.ok, "slow wheel block passed Wheel slowest: {r_slow:?}");
+    eprintln!("FAULT SlowHand -> {} = {} ({})", r_slow.name, r_slow.display, r_slow.note);
+
+    // 9. Wheel that only moves on the first touch -> caught by all multi-touch movement rows.
+    let make_first = |rate| Box::new(WheelFaultDeck::new(rate, WheelFault::FirstTouchOnly)) as Box<dyn Deck>;
+    let r_first_delay = measure_wheel_delay(&make_first);
+    let first_pad = find(&r_first_delay, "wheel_pad_ms");
+    let first_jog = find(&r_first_delay, "wheel_jog_ms");
+    let first_scratch = measure_wheel_scratch(&make_first);
+    let first_place = measure_wheel_place(&make_first);
+    let first_touch = measure_wheel_100_touches(&make_first);
+    assert!(!first_pad.ok, "first-touch-only passed Wheel pad delay: {first_pad:?}");
+    assert!(!first_jog.ok, "first-touch-only passed Wheel jog delay: {first_jog:?}");
+    assert!(!first_scratch.ok, "first-touch-only passed Wheel scratch: {first_scratch:?}");
+    assert!(!first_place.ok, "first-touch-only passed Wheel place: {first_place:?}");
+    assert!(!first_touch.ok, "first-touch-only passed Wheel 100 touch: {first_touch:?}");
+    eprintln!(
+        "FAULT FirstTouchOnly -> pad={} ({}), jog={} ({}), scratch={} ({}), place={} ({}), 100touch={} ({})",
+        first_pad.display,
+        first_pad.note,
+        first_jog.display,
+        first_jog.note,
+        first_scratch.display,
+        first_scratch.note,
+        first_place.display,
+        first_place.note,
+        first_touch.display,
+        first_touch.note,
+    );
 }
 
 #[test]

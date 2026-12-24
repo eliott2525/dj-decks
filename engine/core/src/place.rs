@@ -1,7 +1,7 @@
 use crate::history::HeardFrame;
 use crate::loops::{ActiveBlend, Fade, PendingExit};
 use crate::sinc::{SincTable, track_pos_lap};
-use crate::{Loop, MAX_FRAMES};
+use crate::{Loop, MAX_FRAMES, soft};
 
 /// Double-double number (`hi + lo`, with `|lo| <= 0.5 ulp(hi)`).
 /// Gives ~106 bits of significand so 3 hours with a tempo move every 10 ms stays far below 1 frame of error.
@@ -81,11 +81,23 @@ impl ExactPos {
     }
 }
 
-/// A straight-line speed ramp from `Line::speed` to `target` over `len` output frames (rule 41).
+/// A change of the speed from `Line::speed` to `target` over `len` output frames.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SpeedRamp {
     pub target: f64,
     pub len: u64,
+    /// Along the curve of `soft`, as at a touch (rule 59), and else in a straight line, as at a move of the tempo
+    /// (rule 41).
+    pub soft: bool,
+}
+
+impl SpeedRamp {
+    /// How far the change has come `k` frames after it began, from 0 to 1.
+    #[inline]
+    fn part(&self, k: u64) -> f64 {
+        let x = k as f64 / self.len as f64;
+        if self.soft { soft(x) } else { x }
+    }
 }
 
 /// The straight-line trajectory of a sound in track frames as a function of output frame (rules 41 to 44).
@@ -101,7 +113,7 @@ pub(crate) struct Line {
     pub anchor_pos: ExactPos,
     /// Playback speed at `anchor_frame` (`1.0` at 0% tempo).
     pub speed: f64,
-    /// Ongoing linear ramp from `speed` to `target` over `len` output frames.
+    /// Ongoing change of the speed.
     pub ramp: Option<SpeedRamp>,
     /// True only when started on a whole frame at 0% tempo and never moved since (rules 4 and 44).
     pub exact_zero: bool,
@@ -165,7 +177,7 @@ impl Line {
         match self.ramp {
             Some(r) if r.len > 0 => {
                 let k = n - self.anchor_frame;
-                if k >= r.len { r.target } else { self.speed + (r.target - self.speed) * (k as f64 / r.len as f64) }
+                if k >= r.len { r.target } else { self.speed + (r.target - self.speed) * r.part(k) }
             }
             Some(r) => r.target,
             None => self.speed,
@@ -201,7 +213,15 @@ impl Line {
             self.ramp = None;
         } else {
             self.speed = cur_speed;
-            self.ramp = Some(SpeedRamp { target: new_speed, len: ramp_frames });
+            self.ramp = Some(SpeedRamp { target: new_speed, len: ramp_frames, soft: false });
+        }
+    }
+
+    /// The same along the curve of `soft` (rule 59).
+    pub fn bend_to(&mut self, at: u64, new_speed: f64, frames: u64, file_rate: u32, card_rate: u32) {
+        self.move_to(at, new_speed, frames, file_rate, card_rate);
+        if let Some(ramp) = &mut self.ramp {
+            ramp.soft = true;
         }
     }
 
@@ -221,6 +241,13 @@ impl Line {
         let d_out = match self.ramp {
             None => ExactPos::from_f64(self.speed).mul(ExactPos::from_f64(k as f64)),
             Some(r) if r.len == 0 => ExactPos::from_f64(r.target).mul(ExactPos::from_f64(k as f64)),
+            Some(r) if r.soft && k < r.len => {
+                // The sum of `soft` up to `x` is 2.5 x^4 - 3 x^5 + x^6. At 1 it is a half, as for the straight line.
+                let x = k as f64 / r.len as f64;
+                let sum = x * x * x * x * (2.5 + x * (x - 3.0));
+                let bent = ExactPos::from_f64((r.target - self.speed) * r.len as f64 * sum);
+                ExactPos::from_f64(self.speed).mul(ExactPos::from_f64(k as f64)).add(bent)
+            }
             Some(r) if k <= r.len => {
                 // Rule 41: a * k + (b - a) * k^2 / (2 * R).
                 let a = ExactPos::from_f64(self.speed);
@@ -440,6 +467,8 @@ pub(crate) struct Playhead {
     pub behind: u64,
     /// Output frame from which the current position voice has been active, for rule 13 after track end.
     pub voice_since: u64,
+    /// Output frame when the last start's starting point was heard (`start_at + start_frames`, or `0` after a hand start).
+    pub start_heard_at: u64,
     /// Unique id of the current loop playback session (`0` when no loop is on).
     pub loop_id: u32,
     /// Loop geometry that produced the laps recorded under `loop_id`, for rule 29 history corrections.
@@ -468,12 +497,20 @@ impl Playhead {
             lap: 0,
             behind: 0,
             voice_since: start_at,
+            start_heard_at: start_at.saturating_add(start_frames),
             loop_id,
             loop_spec,
             blend: None,
             pending_exit: None,
             lap_before: None,
         }
+    }
+
+    /// A deck that stands at `pos` when a hand comes. Nothing was started, so there is no starting point to go back to.
+    pub fn standing(now: u64, pos: f64) -> Playhead {
+        let line = Line { speed: 0.0, ..Line::steady_one(now, pos) };
+        let no_loop = Loop { start: 0, length: 0.0 };
+        Playhead { line, start_heard_at: 0, ..Playhead::new(now, 0, pos, 0.0, 0, no_loop) }
     }
 
     #[inline]
@@ -551,23 +588,34 @@ impl Playhead {
         if let Some(b) = self.blend
             && frame >= b.end_frame()
         {
-            let dest = b.dest_behind();
-            self.behind = dest;
-            self.voice_since = b.end_frame();
-            if let Some((new_id, new_lp)) = b.rebase_on_end {
-                self.base_behind = dest;
-                self.lap = 0;
-                if self.loop_id != 0 {
-                    self.loop_id = new_id;
-                    self.loop_spec = new_lp;
-                    self.lap_before =
-                        b.guard_start.map(|start| LapBefore { old_behind: b.old_behind, behind: dest, start });
-                }
-            } else if b.loop_id != 0 && b.loop_id == self.loop_id {
-                self.lap = b.new_lap;
-            }
-            self.blend = None;
+            self.finish_blend(b, b.end_frame());
         }
+    }
+
+    /// Before a hand comes: a blend that has lost its old lap has nothing left to blend (rule 37).
+    pub fn finish_blend_if_alone(&mut self, now: u64) {
+        if let Some(b) = self.blend.filter(|b| b.alone) {
+            self.finish_blend(b, now);
+        }
+    }
+
+    fn finish_blend(&mut self, b: ActiveBlend, at: u64) {
+        let dest = b.dest_behind();
+        self.behind = dest;
+        self.voice_since = at;
+        if let Some((new_id, new_lp)) = b.rebase_on_end {
+            self.base_behind = dest;
+            self.lap = 0;
+            if self.loop_id != 0 {
+                self.loop_id = new_id;
+                self.loop_spec = new_lp;
+                self.lap_before =
+                    b.guard_start.map(|start| LapBefore { old_behind: b.old_behind, behind: dest, start });
+            }
+        } else if b.loop_id != 0 && b.loop_id == self.loop_id {
+            self.lap = b.new_lap;
+        }
+        self.blend = None;
     }
 
     /// Applies any tempo move deferred during the 2 ms start rise once `frame` reaches its end (rule 42).
@@ -575,13 +623,11 @@ impl Playhead {
     pub fn apply_pending_start_tempo(
         &mut self,
         frame: u64,
-        start_frames: u64,
         tempo_frames: u64,
         file_rate: u32,
         card_rate: u32,
     ) -> Option<u64> {
-        let rise_end = self.line.start_at.saturating_add(start_frames);
-        if frame >= rise_end
+        if frame >= self.start_heard_at
             && let Some((target_speed, pressed_at)) = self.pending_start_tempo.take()
         {
             self.line.move_to(frame, target_speed, tempo_frames, file_rate, card_rate);
@@ -627,7 +673,7 @@ impl Playhead {
 
     /// Track frame for a specific `behind` offset at output frame `n`. During the 2 ms rise it stays at `start_pos`.
     pub fn voice_place_at(&self, behind: u64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
-        let clamped_n = n.max(self.line.start_at.saturating_add(start_frames));
+        let clamped_n = n.max(self.start_heard_at);
         self.line.pos_minus(behind, clamped_n, start_frames, file_rate, card_rate)
     }
 
@@ -675,7 +721,7 @@ impl Playhead {
 
     /// Position and lap belonging to output frame `n` (rules 11 and 32).
     pub fn heard_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> HeardFrame {
-        if n < self.line.start_at.saturating_add(start_frames) {
+        if n < self.start_heard_at {
             let lap = u32::try_from(self.lap).unwrap_or(u32::MAX);
             return HeardFrame { pos: self.line.start_pos, loop_id: self.loop_id, lap };
         }
@@ -689,7 +735,7 @@ impl Playhead {
 
     /// Track position belonging to output frame `n` for `status()` (rules 11 and 32).
     pub fn place_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> f64 {
-        if n < self.line.start_at.saturating_add(start_frames) {
+        if n < self.start_heard_at {
             return self.line.start_pos;
         }
         // When blend length is 0 (e.g. 1 Hz card), wrap immediately at `J` so `status()` stays block-size invariant.
@@ -836,6 +882,26 @@ pub(crate) fn round_pause_pos(raw: f64, len: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Against the area under the speed, added up in small slices.
+    #[test]
+    fn a_bent_change_of_speed_covers_the_area_under_its_curve() {
+        for (from, to, len) in [(1.06, 0.0, 441_u64), (0.0, 0.84, 1920), (1.16, 0.84, 7), (1.0, 0.0, 1)] {
+            let (file_rate, card_rate, at) = (48_000, 44_100, 1000);
+            let mut line = Line::new(0, 88, 0.0, from);
+            let begin = line.pos_exact_at(at, file_rate, card_rate).to_f64();
+            line.bend_to(at, to, len, file_rate, card_rate);
+            let speed = |k: f64| from + (to - from) * soft(k / len as f64);
+            let mut area = 0.0;
+            for k in 0..=len + 50 {
+                let got = line.pos_exact_at(at + k, file_rate, card_rate).to_f64();
+                let wanted = begin + area * f64::from(file_rate) / f64::from(card_rate);
+                assert!((got - wanted).abs() < 1e-4, "{from} to {to}, frame {k}: {got} and not {wanted}");
+                assert!((line.speed_at(at + k) - speed(k as f64)).abs() < 1e-12, "{from} to {to}, frame {k}");
+                area += (0..64).map(|i| speed(k as f64 + (f64::from(i) + 0.5) / 64.0) / 64.0).sum::<f64>();
+            }
+        }
+    }
 
     #[test]
     fn three_hours_with_move_every_10ms_matches_exact_sum() {

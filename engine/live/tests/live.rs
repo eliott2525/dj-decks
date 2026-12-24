@@ -3,7 +3,9 @@
 // Tests use threads, mutexes and printing only in the test harness.
 #![allow(clippy::disallowed_methods, clippy::disallowed_macros, clippy::disallowed_types)]
 
-use deck_core::{Beats, Deck, Frame, Loaded, Loop, Press, SILENCE, Stamped, State, Status, Track, frames_in};
+use deck_core::{
+    Beats, Deck, Frame, HAND_ROOM, Hand, Loaded, Loop, Press, SILENCE, Stamped, State, Status, Track, Wheel, frames_in,
+};
 use deck_live::{Heard, LateEvent, LateKind, Nanos, Player, Remote, connect};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -1459,4 +1461,218 @@ fn late_events_record_all_three_kinds_with_exact_counts() {
     assert_eq!(events[2].kind, LateKind::LeftOut);
     assert_eq!(events[2].when, hole_woke_at);
     assert_eq!(events[2].count, 3);
+}
+
+type HandLog = Arc<Mutex<Vec<Hand>>>;
+type WheelLog = Arc<Mutex<Vec<Wheel>>>;
+
+/// Mock deck that records hands, wheel updates, and simulates backward/forward position movement under the hand.
+struct HandDeck {
+    frame: u64,
+    state: State,
+    position: f64,
+    hand_on: bool,
+    rate: u32,
+    speed: f64,
+    max_hands: usize,
+    hands_in_block: usize,
+    hands: HandLog,
+    wheels: WheelLog,
+}
+
+impl HandDeck {
+    fn new(rate: u32, start_pos: f64) -> (Self, HandLog, WheelLog) {
+        let hands = Arc::new(Mutex::new(Vec::new()));
+        let wheels = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                frame: 0,
+                state: State::Paused,
+                position: start_pos,
+                hand_on: false,
+                rate,
+                speed: 0.0,
+                max_hands: usize::MAX,
+                hands_in_block: 0,
+                hands: Arc::clone(&hands),
+                wheels: Arc::clone(&wheels),
+            },
+            hands,
+            wheels,
+        )
+    }
+}
+
+impl Deck for HandDeck {
+    fn press(&mut self, _stamped: Stamped) -> Result<(), Stamped> {
+        Ok(())
+    }
+
+    fn hand(&mut self, hand: Hand) -> Result<(), Hand> {
+        if self.hands_in_block >= self.max_hands {
+            return Err(hand);
+        }
+        self.hands_in_block += 1;
+        self.hand_on = hand.on;
+        self.hands.lock().unwrap().push(hand);
+        Ok(())
+    }
+
+    fn set_wheel(&mut self, wheel: Wheel) {
+        self.wheels.lock().unwrap().push(wheel);
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        self.hands_in_block = 0;
+        out.fill(SILENCE);
+        if self.hand_on {
+            self.position += out.len() as f64 * self.speed;
+        }
+        self.frame += out.len() as u64;
+    }
+
+    fn status(&self) -> Status {
+        Status {
+            frame: self.frame,
+            state: self.state,
+            track: 1,
+            position: self.position,
+            speed: self.speed,
+            hand: self.hand_on,
+            ..Status::default()
+        }
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        None
+    }
+
+    fn set_rate(&mut self, rate: u32) {
+        self.rate = rate;
+    }
+}
+
+#[test]
+fn hand_queue_holds_fixed_delay_while_on_coalesces_waiting_never_loses_release_and_counts_late_apart() {
+    let rate = 48_000;
+    let block = 240usize; // 5 ms
+    let block_dur = 5 * NS_PER_MS;
+    let (deck, hands, wheels) = HandDeck::new(rate, 48_000.0);
+    let (mut remote, mut player) = connect(deck, rate);
+
+    // 1. Set wheel and warm up clock at 10 ms card delay (fixed delay = 480 + 240 + 48 = 768 frames).
+    remote.set_wheel(Wheel::JOG);
+    let mut now = 100 * NS_PER_MS;
+    for _ in 0..10 {
+        run_block(&mut player, block, Some(now + 10 * NS_PER_MS), now, 5_000);
+        now += block_dur;
+    }
+    assert_eq!(*wheels.lock().unwrap(), vec![Wheel::JOG]);
+    let initial_delay = remote.report(now).delay;
+    assert!((initial_delay - 768.0 / f64::from(rate)).abs() < 1e-9);
+
+    // 2. Touch down on touch 1, then shift card delay to 25 ms for 1.5 seconds while hand stays ON.
+    // Rule 55: fixed delay MUST NOT change while a hand is on!
+    remote.hand(1, 0.0, true, now);
+    run_block(&mut player, block, Some(now + 10 * NS_PER_MS), now, 5_000);
+    now += block_dur;
+    let first_hand = hands.lock().unwrap()[0];
+    assert_eq!(first_hand.touch, 1);
+    assert!(first_hand.on);
+    let expected_at_0 = (10 * block as u64) + 240 + 48;
+    assert_eq!(first_hand.at, expected_at_0);
+
+    // 300 blocks = 1.5 s at 25 ms card delay while touch 1 is still on.
+    for i in 0..300 {
+        if i % 50 == 0 {
+            remote.hand(1, (i as f64) * 0.01, true, now);
+        }
+        run_block(&mut player, block, Some(now + 25 * NS_PER_MS), now, 5_000);
+        now += block_dur;
+    }
+    assert!((remote.report(now).delay - initial_delay).abs() < 1e-9, "delay changed while hand was on!");
+
+    // Release touch 1 -> after release passes `at`, the new 25 ms delay is adopted.
+    remote.hand(1, 3.0, false, now);
+    for _ in 0..20 {
+        run_block(&mut player, block, Some(now + 25 * NS_PER_MS), now, 5_000);
+        now += block_dur;
+    }
+    let expected_new = (1200 + 240 + 48) as f64 / f64::from(rate);
+    assert!((remote.report(now).delay - expected_new).abs() < 1e-9);
+
+    // 3. Overflow the 1,000-slot hand queue while Player is not called:
+    //    - 1000 fill the ring
+    //    - 50 more `on: true` for touch 2 coalesce into 1 waiting report with the latest total (50.0)
+    //    - release (`on: false`) for touch 2 is NEVER overwritten even if touch 3 follows!
+    hands.lock().unwrap().clear();
+    for i in 0..HAND_ROOM {
+        remote.hand(2, i as f64 * 0.001, true, now);
+    }
+    for i in 1..=50 {
+        remote.hand(2, i as f64, true, now);
+    }
+    remote.hand(2, 50.5, false, now);
+    remote.hand(3, 0.0, true, now);
+    remote.hand(3, 1.25, true, now);
+    remote.hand(3, 1.25, false, now);
+
+    for _ in 0..5 {
+        let _ = remote.report(now);
+        run_block(&mut player, block, Some(now + 25 * NS_PER_MS), now, 5_000);
+        now += block_dur;
+    }
+    let delivered = hands.lock().unwrap();
+    // 1000 from ring + 1 coalesced touch-2 on + 1 touch-2 release + 1 coalesced touch-3 on + 1 touch-3 release = 1004.
+    assert_eq!(delivered.len(), HAND_ROOM + 4);
+    assert_eq!(delivered[HAND_ROOM].touch, 2);
+    assert_eq!(delivered[HAND_ROOM].gone, 50.0);
+    assert!(delivered[HAND_ROOM].on);
+    assert_eq!(delivered[HAND_ROOM + 1].touch, 2);
+    assert_eq!(delivered[HAND_ROOM + 1].gone, 50.5);
+    assert!(!delivered[HAND_ROOM + 1].on);
+    assert_eq!(delivered[HAND_ROOM + 2].touch, 3);
+    assert_eq!(delivered[HAND_ROOM + 2].gone, 1.25);
+    assert!(delivered[HAND_ROOM + 2].on);
+    assert_eq!(delivered[HAND_ROOM + 3].touch, 3);
+    assert_eq!(delivered[HAND_ROOM + 3].gone, 1.25);
+    assert!(!delivered[HAND_ROOM + 3].on);
+    drop(delivered);
+
+    // 4. Late hand report is counted in `late_hands` and NOT in `late_presses`.
+    let before = remote.report(now);
+    remote.hand(4, 0.0, false, now - 200 * NS_PER_MS);
+    run_block(&mut player, block, Some(now + 25 * NS_PER_MS), now, 5_000);
+    let after = remote.report(now);
+    assert_eq!(after.late_hands, before.late_hands + 1);
+    assert_eq!(after.late_presses, before.late_presses);
+}
+
+#[test]
+fn heard_interpolates_backwards_inside_block_under_the_hand_even_when_paused() {
+    let rate = 48_000;
+    let block = 480usize; // 10 ms
+    let block_dur = 10 * NS_PER_MS;
+    let card_delay = 10 * NS_PER_MS;
+    let (mut deck, _, _) = HandDeck::new(rate, 96_000.0);
+    // Deck is Paused, moving backwards at -2x speed under the hand!
+    deck.speed = -2.0;
+    let (mut remote, mut player) = connect(deck, rate);
+
+    let mut now = 100 * NS_PER_MS;
+    remote.hand(1, 0.0, true, now);
+    run_block(&mut player, block, Some(now + card_delay), now, 5_000);
+    now += block_dur;
+    // Second block has `status_before.hand == true` and `status_after.hand == true`:
+    // starts at 95040.0 and moves backwards by 960 frames to 94080.0.
+    let leaves = now + card_delay;
+    run_block(&mut player, block, Some(leaves), now, 5_000);
+
+    let h0 = remote.report(leaves).heard;
+    let h_mid = remote.report(leaves + block_dur / 2).heard;
+    let h_end = remote.report(leaves + block_dur).heard;
+    assert_eq!(h0.state, State::Paused);
+    assert!((h0.position - 95_040.0).abs() < 1e-6);
+    assert!((h_mid.position - 94_560.0).abs() < 1e-6, "got {}", h_mid.position);
+    assert!((h_end.position - 94_080.0).abs() < 1e-6);
 }

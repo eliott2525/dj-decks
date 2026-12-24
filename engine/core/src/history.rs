@@ -68,6 +68,14 @@ impl HistoryRing {
         self.has_shifts = true;
     }
 
+    /// Forgets the newest correction: a hand came before the way back that it was for, so there won't be one (rule 69).
+    pub fn drop_last_shift(&mut self) {
+        let last = (self.shift_next + EXIT_SHIFTS - 1) % EXIT_SHIFTS;
+        if let Some(slot) = self.shifts.get_mut(last) {
+            *slot = None;
+        }
+    }
+
     /// Drops all rule 29 history corrections (used on a new track or card change).
     pub fn clear_shifts(&mut self) {
         self.shifts = [None; EXIT_SHIFTS];

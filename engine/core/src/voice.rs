@@ -11,7 +11,7 @@ pub(crate) const SOUNDS: usize = 8;
 const WEIGHTS: usize = 5;
 
 /// One side of a blend, as a volume.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum BlendWeight {
     /// The new sound of the blend.
     New(Fade),
@@ -66,6 +66,9 @@ impl Weights {
 pub(crate) enum Source {
     /// The track on one lap along the line of the deck, so the pitch follows the speed.
     Direct { behind: u64 },
+    /// The same for a sound that falls after a hand moved it. It can be as fast as a hand, and gets the filters of one
+    /// (rule 62).
+    Hand { behind: u64 },
     /// The track on one lap at normal speed, along a line of its own.
     Natural { line: Line, behind: u64 },
     /// A grain machine. It plays the laps that it has in its material.
@@ -99,6 +102,46 @@ impl Voice {
         voice
     }
 
+    /// Direct reading on lap `behind`, or on both laps of a jump that goes on.
+    pub fn direct(behind: u64, jump: Option<(Fade, u64)>) -> Voice {
+        Voice::of_laps(|behind| Source::Direct { behind }, behind, jump)
+    }
+
+    /// The same for the sound of a hand that falls.
+    pub fn of_hand(behind: u64, jump: Option<(Fade, u64)>) -> Voice {
+        Voice::of_laps(|behind| Source::Hand { behind }, behind, jump)
+    }
+
+    fn of_laps(source: impl Fn(u64) -> Source, behind: u64, jump: Option<(Fade, u64)>) -> Voice {
+        let Some((jump, new_behind)) = jump else {
+            return Voice::only(source(behind));
+        };
+        let mut voice = Voice::default();
+        voice.push(source(behind), Weights::default().with(BlendWeight::Old(jump)));
+        voice.push(source(new_behind), Weights::default().with(BlendWeight::New(jump)));
+        voice
+    }
+
+    /// Whether this sounds exactly like `Voice::direct`. An old lap can have left early, or a switch of key lock can still
+    /// go on, and then it doesn't.
+    pub fn is_same_as_direct(&self, behind: u64, jump: Option<(Fade, u64)>) -> bool {
+        let is = |sound: &Sound, lap: u64, weight: Option<BlendWeight>| {
+            let mut weights = sound.weights.0.iter().flatten();
+            matches!(sound.source, Source::Direct { behind } if behind == lap)
+                && weights.next().copied() == weight
+                && weights.next().is_none()
+        };
+        let mut sounds = self.sounds();
+        let right = match (jump, sounds.next(), sounds.next()) {
+            (None, Some(one), None) => is(one, behind, None),
+            (Some((jump, new_behind)), Some(a), Some(b)) => [(a, b), (b, a)].into_iter().any(|(old, new)| {
+                is(old, behind, Some(BlendWeight::Old(jump))) && is(new, new_behind, Some(BlendWeight::New(jump)))
+            }),
+            _ => false,
+        };
+        right && sounds.next().is_none()
+    }
+
     fn push(&mut self, source: Source, weights: Weights) {
         if let Some(free) = self.0.iter_mut().find(|s| s.is_none()) {
             *free = Some(Sound { source, weights });
@@ -128,7 +171,7 @@ impl Voice {
     fn staying_on(&self, behind: u64) -> Option<Source> {
         self.staying().map(|s| s.source).find(|source| match source {
             Source::Direct { behind: lap } | Source::Natural { behind: lap, .. } => *lap == behind,
-            Source::Machine { .. } => false,
+            Source::Hand { .. } | Source::Machine { .. } => false,
         })
     }
 
@@ -199,7 +242,7 @@ impl Voice {
             match sound.map(|s| s.source) {
                 Some(Source::Direct { .. }) => self.replace(i, fade, Source::Direct { behind }),
                 Some(Source::Natural { .. }) => self.replace(i, fade, Source::Natural { line, behind }),
-                Some(Source::Machine { .. }) | None => {}
+                Some(Source::Hand { .. } | Source::Machine { .. }) | None => {}
             }
         }
     }
@@ -227,6 +270,7 @@ impl Voice {
         }
         let comes_back = |s: &Sound| match s.source {
             Source::Direct { behind: lap } | Source::Natural { behind: lap, .. } => lap == behind,
+            Source::Hand { .. } => false,
             Source::Machine { .. } => {
                 s.weights.0.iter().flatten().any(|w| matches!(w, BlendWeight::Old(fade) if *fade == second))
             }
@@ -319,6 +363,10 @@ impl Reader<'_> {
     fn read_source(&mut self, track: &Track, source: Source, deck: &Line, frame0: u64, dst: &mut [Frame]) {
         let (line, behind) = match source {
             Source::Direct { behind } => (deck, behind),
+            Source::Hand { behind } => {
+                self.sinc.read_fall(track, deck, behind, frame0, self.start_frames, self.rate, dst, self.read_scratch);
+                return;
+            }
             Source::Natural { ref line, behind } => (line, behind),
             Source::Machine { slot } => {
                 match self.pool.as_mut().and_then(|pool| pool.slots.get_mut(slot)) {
