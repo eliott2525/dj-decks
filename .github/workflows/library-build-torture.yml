@@ -25,9 +25,9 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: |
           sudo apt-get update -q
-          sudo apt-get install -qy exfatprogs dosfstools "linux-modules-extra-$(uname -r)"
+          sudo apt-get install -qy exfatprogs dosfstools
           sudo modprobe -a loop vfat exfat
-          uname -r; fsck.fat -V || true; fsck.exfat -V || true
+          uname -r; modinfo -F filename scsi_debug
       - run: cargo test -p decks-stick
       - run: |
           cargo test -p decks-stick --test real_disk --no-run --message-format=json > "$RUNNER_TEMP/build.json"
