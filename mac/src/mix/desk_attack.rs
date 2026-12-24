@@ -9,7 +9,7 @@ fn sine(hz: f64) -> impl FnMut(usize) -> i16 {
 }
 
 /// One block, and nobody looks at the decks afterwards.
-fn block(t: &mut Trial, frames: usize, slept: bool) -> Option<(usize, Vec<f32>)> {
+pub(super) fn block(t: &mut Trial, frames: usize, slept: bool) -> Option<(usize, Vec<f32>)> {
     let (row, stage) = t.bench.runs.lock().unwrap().clone()?;
     let mut out = vec![0.0; frames * row.channels];
     let length = frames as u64 * 1_000_000_000 / u64::from(row.rate);
@@ -25,15 +25,15 @@ fn wait(t: &mut Trial, nanos: u64) {
     t.bench.clock.fetch_add(nanos, Ordering::Relaxed);
 }
 
-/// Everything unplugged, noticed, and plugged in again. Gives the state of deck A in between, and what is heard after.
+/// Everything unplugged, noticed, plugged in again and chosen. Gives the state of deck A in between, and what is heard
+/// after.
 fn lose_and_return(t: &mut Trial) -> (Value, f32) {
     t.plug(&[]);
     wait(t, LOOK);
     t.desk.tick();
     let state = t.deck(0)["state"].clone();
     t.plug(&[SPEAKERS]);
-    wait(t, LOOK);
-    t.desk.tick();
+    t.choose("speakers");
     (state, loudest(&t.run(0.5)[0]))
 }
 
@@ -53,17 +53,16 @@ fn a1_cue_stays_out_of_the_first_blocks_of_another_output() {
             for asked in [true, false] {
                 let mut t = cueing(&[PHONES, new], noise(2));
                 t.press(0, "play", Value::Null);
-                t.ask("mixListen", json!({"to": to})).unwrap();
+                t.hear(to);
                 t.run(0.2);
                 // The card runs before `open` returns: a thread of the system starts it.
                 t.bench.early.store(6, Ordering::Relaxed);
-                if asked {
-                    t.ask("mixOutput", json!({"id": new.0})).unwrap();
-                } else {
+                if !asked {
                     t.plug(&[new]);
                     wait(&mut t, LOOK);
                     t.desk.tick();
                 }
+                t.choose(new.0);
                 assert_eq!(t.desk.state()["output"]["id"], new.0);
                 let first = t.bench.first.lock().unwrap().clone();
                 if loudest(&first) > 0.0 {
@@ -255,17 +254,13 @@ fn a9_a_new_system_output_that_cannot_be_used_leaves_the_music_alone() {
     t.desk.tick();
     let state = t.desk.state();
     assert_eq!((&state["decks"][0]["state"], &state["output"]["id"]), (&json!("playing"), &json!("speakers")));
-    assert!(state["note"]["text"].as_str().unwrap().ends_with("Sound stays on speakers."), "{state}");
-    assert!(loudest(&t.run(1.2)[0]) > 0.4);
-    // The call ends: nothing to do. After that, another output of the system is followed again.
-    let opens = t.bench.opens.load(Ordering::Relaxed);
-    t.plug(&[SPEAKERS]);
-    assert!(loudest(&t.run(1.2)[0]) > 0.4);
-    assert_eq!(t.bench.opens.load(Ordering::Relaxed), opens);
-    t.plug(&[PHONES, SPEAKERS]);
-    t.run(0.6);
-    assert_eq!(t.desk.state()["output"]["id"], "headphones");
-    assert!(loudest(&t.run(0.2)[0]) > 0.4);
+    assert!(state["note"]["text"].as_str().unwrap().ends_with("Decks stays on speakers."), "{state}");
+    // The call ends, and the next one begins. It was said once.
+    for rows in [&[SPEAKERS][..], &[("call", 1, 16_000), SPEAKERS]] {
+        t.plug(rows);
+        assert!(loudest(&t.run(1.2)[0]) > 0.4);
+    }
+    assert_eq!((&t.desk.state()["note"]["number"], t.opens()), (&state["note"]["number"], 1));
 }
 
 #[test]
@@ -374,9 +369,9 @@ fn b5_a_press_counts_from_the_hand_and_not_from_the_block() {
     assert!(most - least < 1.0, "from {least:.2} to {most:.2} ms");
 }
 
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 impl Dice {
-    fn next(&mut self, of: usize) -> usize {
+    pub(super) fn next(&mut self, of: usize) -> usize {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (self.0 >> 33) as usize % of
     }
@@ -387,7 +382,11 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
     let deck = dice.next(2);
     let mut started = [false; 2];
     let value = dice.next(1000) as f64 / 1000.0;
-    let what = dice.next(100);
+    let mut what = dice.next(100);
+    // Without an output there is nothing to hear, so one is chosen soon.
+    if t.bench.runs.lock().unwrap().is_none() && dice.next(3) == 0 {
+        what = 76;
+    }
     let seed = dice.next(1 << 20) as u32;
     if careful && what >= 74 {
         // Nothing waits when an output goes.
@@ -428,7 +427,10 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
             log.push(format!("load {deck}: {done:?}"));
             return started;
         }
-        67..=73 => ("mixListen", json!({"to": (["room", "phones", "split", "separate"][dice.next(4)])})),
+        67..=73 => {
+            let to = ["room", "phones", "split", "separate"][dice.next(4)];
+            ("mixListen", json!({"to": to, "alone": dice.next(4) > 0}))
+        }
         74..=78 => ("mixOutput", json!({"id": (["", "headphones", "speakers", "interface"][dice.next(4)])})),
         79..=84 => {
             let rows = [
@@ -438,8 +440,10 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
                 &[],
                 &[("interface", 2, 48_000)],
                 &[PHONES],
+                &[("interface", 4, 96_000), ("headphones", 2, 44_100)],
+                &[("interface", 6, 48_000), PHONES, SPEAKERS],
             ];
-            let rows = rows[dice.next(6)];
+            let rows = rows[dice.next(8)];
             log.push(format!("plug {rows:?}"));
             t.plug(rows);
             wait(t, LOOK);
@@ -469,7 +473,7 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
 }
 
 /// A few on every run. More when somebody looks for something.
-fn seeds(few: u64) -> u64 {
+pub(super) fn seeds(few: u64) -> u64 {
     std::env::var("DECKS_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(few)
 }
 
@@ -492,11 +496,14 @@ fn random(careful: bool, seeds: u64) {
         let mut changing = 0.0f64;
         let (mut quiet, mut silent) = (0.0f64, false);
         let mut opens = 0;
+        // An output went away, and nobody has chosen another one yet.
+        let mut lost = false;
         let mut found = None;
         'script: for step in 0..500 {
             if dice[0].next(4) == 0 {
                 dice[1].next(4);
                 let old = twins[0].listen();
+                let ran = twins[0].bench.runs.lock().unwrap().is_some();
                 for (i, t) in twins.iter_mut().enumerate() {
                     let started = act(t, &mut dice[i], i == 0, careful, &mut logs[i]);
                     if i == 0 {
@@ -514,8 +521,18 @@ fn random(careful: bool, seeds: u64) {
                 if gone {
                     armed = [false; 2];
                 }
+                let last = logs[0].last().map_or("", String::as_str);
+                if last.starts_with("mixOutput") {
+                    lost = false;
+                } else if ran && gone && last.starts_with("plug") {
+                    lost = true;
+                }
                 if now != opens {
                     (opens, changing) = (now, 0.0);
+                    if lost || twins[0].listen().shares() {
+                        found = Some(format!("step {step}: an output opened by itself, or with the headphones mix"));
+                        break 'script;
+                    }
                 }
                 for (deck, armed) in armed.into_iter().enumerate() {
                     let state = twins[0].deck(deck)["state"].clone();
@@ -531,7 +548,12 @@ fn random(careful: bool, seeds: u64) {
             dice[1].next(7);
             let slept = dice[0].next(200) == 0;
             dice[1].next(200);
-            let listen = twins[0].listen();
+            let mut listen = twins[0].listen();
+            if slept {
+                // Everything begins again, and the headphones mix on a shared output doesn't.
+                changing = 0.0;
+                listen = if listen.shares() { Listen::Room } else { listen };
+            }
             let [one, two] = &mut twins;
             let (Some((channels, a)), Some((_, b))) = (block(one, frames, slept), block(two, frames, slept)) else {
                 continue;
@@ -541,15 +563,18 @@ fn random(careful: bool, seeds: u64) {
                 found = Some(format!("step {step}: too loud, {}", loudest(&a)));
                 break;
             }
+            // On four outputs or more, nothing that anybody does may change this, not even for one number.
+            let fixed = channels > 3;
             let room = |c: usize| match listen {
+                _ if fixed && c < 2 => true,
                 Listen::Room => true,
                 Listen::Phones => false,
                 Listen::Split => c == 1,
                 Listen::Separate => c < 2,
             };
             let settled = (changing * rate).max(0.0) as usize;
-            for (i, (a, b)) in a.chunks(channels).zip(b.chunks(channels)).enumerate().skip(settled) {
-                if (0..channels).any(|c| room(c) && a[c] != b[c]) {
+            for (i, (a, b)) in a.chunks(channels).zip(b.chunks(channels)).enumerate() {
+                if (0..channels).any(|c| (i >= settled || fixed && c < 2) && room(c) && a[c] != b[c]) {
                     found =
                         Some(format!("step {step}, frame {i}: the cued deck is in the room, {listen:?} on {channels}"));
                     break 'script;
@@ -619,7 +644,7 @@ fn c3_random_hands_never_click() {
                     9 => ("mixTurn", json!({"deck": deck, "control": "low", "value": value * 2.0 - 1.0})),
                     10 => ("mixTurn", json!({"deck": deck, "control": "cue", "value": value})),
                     11 => ("mixPress", json!({"deck": deck, "press": "bend", "value": 0.02})),
-                    _ => ("mixListen", json!({"to": (["room", "phones", "split"][dice.next(3)])})),
+                    _ => ("mixListen", json!({"to": (["room", "phones", "split"][dice.next(3)]), "alone": true})),
                 };
                 let _ = t.ask(op, args.clone());
                 log.push(format!("{op} {args}"));
@@ -733,22 +758,25 @@ fn d2_no_number_stops_the_desk() {
 
 /// A headphones cable out of a device that then plays through its speakers: it stays the same device for the card. The
 /// card of the Mac is told, some time after it happened. This is the worst case, when nobody says anything: the next look
-/// ends it. What came before that was heard by everybody, and no program can take it back.
+/// ends it, a tenth of a second later at most. What came before that was heard by everybody, and no program can take it
+/// back.
 #[test]
 fn d3_a_change_that_nobody_announces_ends_at_the_next_look() {
     let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
     t.press(0, "play", Value::Null);
-    t.ask("mixListen", json!({"to": "phones"})).unwrap();
+    t.hear("phones");
     t.run(0.2);
     // The device goes on asking for sound, under another name, as with another source.
     t.plug(&[("headphones#speakers", 2, 48_000)]);
     let mut heard = 0;
-    while t.bench.runs.lock().unwrap().as_ref().unwrap().0.id == "headphones" {
-        let (_, out) = block(&mut t, BLOCK, false).unwrap();
+    while let Some((_, out)) = block(&mut t, BLOCK, false) {
         heard += usize::from(loudest(&out) > 0.0) * BLOCK;
         t.desk.tick();
     }
-    assert!(heard / 48 <= 510, "{} ms of the headphones mix after the change", heard / 48);
+    assert!((1..=110).contains(&(heard / 48)), "{} ms of the headphones mix after the change", heard / 48);
+    t.waits(&[("headphones#speakers", 2, 48_000)]);
+    t.choose("headphones#speakers");
+    t.press(1, "play", Value::Null);
     assert_eq!((t.listen(), loudest(&t.run(0.5)[0])), (Listen::Room, 0.0));
 }
 
@@ -761,7 +789,7 @@ fn d4_the_old_choice_never_comes_back() {
         t.press(0, "play", Value::Null);
         t.run(0.1);
         for _ in 0..20 {
-            t.ask("mixListen", json!({"to": (["phones", "split"][dice.next(2)])})).unwrap();
+            t.hear(["phones", "split"][dice.next(2)]);
             for _ in 0..dice.next(6) {
                 block(&mut t, BLOCK, false);
             }

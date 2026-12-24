@@ -36,6 +36,10 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           DECKS_SEEDS: ${{ contains(github.ref_name, '/long') && '150' || '' }}
+      # What came out of each pretend output when headphones were pulled, changed or came back.
+      - name: Pull the cable
+        run: cargo test --locked pull_the_cable -- --nocapture
+        if: ${{ !cancelled() }}
   window:
     name: Window
     if: startsWith(github.ref_name, 'mix-check/window/')

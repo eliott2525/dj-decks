@@ -6,7 +6,8 @@
 //! - [`Control`]: everything a hand can turn, with its range;
 //! - [`Move`]: where a control stands now, and from which moment;
 //! - [`Mixer`]: turns two sounds into two others;
-//! - [`Meters`]: how loud it is, for the lights.
+//! - [`Meters`]: how loud it is, for the lights;
+//! - [`Outputs`]: puts the two on the numbered outputs of a sound card.
 //!
 //! Words used everywhere:
 //!
@@ -30,6 +31,7 @@ mod limiter;
 mod math;
 mod meter;
 mod mixer;
+mod outputs;
 mod reverb;
 mod section;
 
@@ -37,6 +39,7 @@ pub use control::{Channel, Control, Move, ROOM};
 pub use limiter::{CEILING, LOOK_AHEAD_MS};
 pub use meter::Meters;
 pub use mixer::{HEADROOM, LOUDEST, Mixer, QUIETEST};
+pub use outputs::{Listen, Outputs};
 
 /// One number for the left speaker, one for the right. Full volume is 1.0.
 pub type Frame = [f32; 2];

@@ -3,7 +3,7 @@
 //! macOS asks for sound on a thread of its own, in [`decks_sound_fill`]. All the rest runs on the thread that owns the
 //! decks, never on the one of the window: opening a card can take a second, for example over Bluetooth.
 use super::desk::check_rate;
-use super::output::{Card, Device, Opened, Outputs, SleepWatch, block, device_id, same_device};
+use super::output::{Card, Device, Opened, Outputs, Place, Seen, SleepWatch, block, device_id, same_device};
 use super::rig::{Stage, rig};
 use deck_live::Nanos;
 use std::ffi::{CStr, c_char, c_void};
@@ -129,7 +129,7 @@ impl Context {
     }
 
     /// The device plays on something else. The headphones mix must not come out of the speakers, so from the next block on
-    /// nothing does, until the desk has opened the device again with the room.
+    /// nothing does.
     fn leave(&self) {
         if self.live.swap(false, Ordering::SeqCst) {
             self.moved.store(true, Ordering::Release);
@@ -186,7 +186,6 @@ struct Running {
     context: &'static Context,
     number: u32,
     look: Look,
-    follows: bool,
     /// macOS will say when the device plays on something else.
     told: bool,
     /// The callbacks so far, and when that number last changed.
@@ -197,24 +196,24 @@ struct Running {
 unsafe impl Send for Running {}
 
 impl Card for Running {
-    fn changed(&mut self) -> bool {
-        if self.context.broken.load(Ordering::Acquire) {
-            return true;
+    fn look(&mut self) -> Seen {
+        if self.context.moved.load(Ordering::Acquire) {
+            return Seen::Lost;
+        }
+        // A device that was pulled out and came back has another number, also when nobody looked in between.
+        let Some(look) = look(self.number) else { return Seen::Lost };
+        if (look.channels, look.source) != (self.look.channels, self.look.source) {
+            return Seen::Lost;
         }
         let calls = self.context.calls.load(Ordering::Relaxed);
         if calls != self.calls.0 {
             self.calls = (calls, now());
         }
-        let Some(look) = look(self.number) else { return true };
-        let same = |l: &Look| (l.rate.to_bits(), l.channels, l.source);
-        same(&look) != same(&self.look)
-            // SAFETY: only asks.
-            || self.follows && unsafe { decks_sound_default() } != self.number
-            || now().saturating_sub(self.calls.1) > STILL
-    }
-
-    fn moved(&self) -> bool {
-        self.context.moved.load(Ordering::Acquire)
+        let still = now().saturating_sub(self.calls.1) > STILL;
+        if still || self.context.broken.load(Ordering::Acquire) || look.rate.to_bits() != self.look.rate.to_bits() {
+            return Seen::Again;
+        }
+        Seen::Fine
     }
 }
 
@@ -251,6 +250,17 @@ struct Found {
     device: Device,
 }
 
+/// Only what is certain. A Bluetooth device, a television or a USB sound card says nothing about who hears it.
+fn place(look: &Look) -> Place {
+    match (&look.source.to_be_bytes(), &look.transport.to_be_bytes()) {
+        // The speakers of the Mac itself, and speakers in a socket that knows them.
+        (b"ispk" | b"espk", _) => Place::Speakers,
+        // An Aggregate Device or a Multi-Output Device from Audio MIDI Setup.
+        (_, b"grup" | b"fgrp") => Place::Several,
+        _ => Place::Unknown,
+    }
+}
+
 fn found(number: u32) -> Option<Found> {
     let look = look(number).filter(|look| look.channels > 0)?;
     let mut names = [[0u8; NAME]; 3];
@@ -270,6 +280,7 @@ fn found(number: u32) -> Option<Found> {
         channels: look.channels as usize,
         // SAFETY: only asks.
         default: number == unsafe { decks_sound_default() },
+        place: place(&look),
     };
     Some(Found { number, uid, look, device })
 }
@@ -293,7 +304,7 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
             .ok_or("This sound output isn't connected any more.")?,
     };
     let Found { number, look, device, .. } = output;
-    // Before anything is opened. If the rate changes in the meantime, `changed` sees the difference.
+    // Before anything is opened. If the rate changes in the meantime, `Running::look` sees the difference.
     let rate = check_rate(&device.name, look.rate)?;
     let mut block = block(rate, look.least, look.most);
     let context = Box::into_raw(Box::new(Context {
@@ -326,7 +337,7 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
     let context = unsafe { &*context };
     // SAFETY: the context lives forever from here on.
     let told = unsafe { decks_sound_watch(number, std::ptr::from_ref(context).cast()) } == 0;
-    let running = Running { unit, context, number, look, follows: id.is_none(), told, calls: (0, start) };
+    let running = Running { unit, context, number, look, told, calls: (0, start) };
     // It can have changed since the first look, before anybody listened.
     if self::look(number).is_some_and(|now| now.source != look.source) {
         context.leave();
@@ -349,6 +360,11 @@ impl Outputs for System {
 
     fn devices(&self) -> Vec<Device> {
         all().into_iter().map(|output| output.device).collect()
+    }
+
+    fn system(&self) -> Option<Device> {
+        // SAFETY: only asks.
+        found(unsafe { decks_sound_default() }).map(|output| output.device)
     }
 
     fn open(&self, id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Box<dyn Card>), String> {
@@ -415,7 +431,7 @@ fn measure(id: Option<&str>) -> Result<(String, bool), String> {
     let first = (start - opening) as f64 / 1e6;
     thread::sleep(Duration::from_secs(2));
     let (seconds, came) = ((now() - start) as f64 / 1e9, blocks() - before);
-    let changed = card.changed();
+    let changed = card.look() != Seen::Fine;
     let expected = seconds * f64::from(opened.rate) / f64::from(opened.block.max(1));
     let late = shared.late.load(Ordering::Relaxed);
     let [least, most] = card.context.ahead.each_ref().map(|n| n.load(Ordering::Relaxed) as f64 / 1e6);

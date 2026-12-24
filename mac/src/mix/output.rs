@@ -4,6 +4,18 @@ use deck_live::Nanos;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// What the system knows about the thing that makes the sound. Most outputs say nothing, or nothing that helps: a socket
+/// for headphones can have a loudspeaker in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Unknown,
+    /// Loudspeakers, says the device itself.
+    Speakers,
+    /// Several devices that play the same.
+    Several,
+}
+
 /// An output that can be chosen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
@@ -13,6 +25,18 @@ pub struct Device {
     pub channels: usize,
     /// The one that the system uses for everything else.
     pub default: bool,
+    pub place: Place,
+}
+
+/// What a look at an output that plays has found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Fine,
+    /// The same output, but it has to be opened again: it runs at another rate, or has stopped asking for sound.
+    Again,
+    /// It is gone, or was gone for a moment, or its sound may come out somewhere else now: another socket, or another
+    /// number of channels.
+    Lost,
 }
 
 /// An output that plays.
@@ -26,15 +50,9 @@ pub struct Opened {
 
 /// Stops the sound when it is dropped. After that, nothing calls the [`Stage`] any more.
 pub trait Card: Send {
-    /// True when this output is gone, runs at another rate or with other channels, or, if the owner follows the system,
-    /// when the system uses another one now. It is asked a few times each second. A card that hears earlier that its sound
-    /// comes out somewhere else is silent until then.
-    fn changed(&mut self) -> bool;
-
-    /// True when its sound may come out somewhere else now, although it has the same [`Device::id`].
-    fn moved(&self) -> bool {
-        false
-    }
+    /// It is asked a few times each second. A card that hears earlier that its sound comes out somewhere else is silent
+    /// until then. Another output of the system isn't a change: this one plays on.
+    fn look(&mut self) -> Seen;
 }
 
 pub trait Outputs: Send {
@@ -43,13 +61,19 @@ pub trait Outputs: Send {
 
     fn devices(&self) -> Vec<Device>;
 
+    /// The one that the system uses for everything else.
+    fn system(&self) -> Option<Device> {
+        self.devices().into_iter().find(|device| device.default)
+    }
+
     /// Lets a card that runs go on for so long.
     fn rest(&self, time: Duration) {
         std::thread::sleep(time);
     }
 
     /// Opens a device by its [`Device::id`], or the one of the system. Calls [`Stage::restart`] with the rate, and only then
-    /// lets the callback run. No other card uses the stage at that time.
+    /// lets the callback run. No other card uses the stage at that time. It is silent until the desk has seen which device
+    /// it became.
     fn open(&self, id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Box<dyn Card>), String>;
 }
 
