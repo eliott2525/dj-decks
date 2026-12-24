@@ -49,32 +49,40 @@ jobs:
           workspaces: |
             mac
             engine
-      - run: cargo build --locked
-      - name: Exercise the UI with the Rust program and temporary files
+      - run: cargo build --locked && cargo build --locked -p deck-play --manifest-path ../engine/Cargo.toml
+      - name: Fetch the browsers and the AI model
+        id: ready
         run: |
           python3 -m venv "$RUNNER_TEMP/window"
           "$RUNNER_TEMP/window/bin/pip" install --quiet playwright==1.56.0
           "$RUNNER_TEMP/window/bin/playwright" install --with-deps webkit chromium
-          "$RUNNER_TEMP/window/bin/python" tests/list.py
-          export DECKS_MODEL="$RUNNER_TEMP/beat_this.onnx"
-          curl -fsSL --retry 3 -o "$DECKS_MODEL" https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
-          echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  $DECKS_MODEL" | sha256sum -c
-          "$RUNNER_TEMP/window/bin/python" tests/window.py
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/beat_this.onnx" https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
+          echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  $RUNNER_TEMP/beat_this.onnx" | sha256sum -c
+          mkdir "$RUNNER_TEMP/shots"
+          echo "$RUNNER_TEMP/window/bin" >> "$GITHUB_PATH"
+          echo "DECK_PLAY=$(realpath ../engine/target/debug/deck-play)" >> "$GITHUB_ENV"
+      # Each one also runs when another one failed, so that one run says everything.
+      - name: The page with a pretend library
+        run: python -u tests/list.py
+      - name: The window with the real program and temporary files
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          DECKS_MODEL: ${{ runner.temp }}/beat_this.onnx
+        run: python -u tests/window.py
       - name: Export from the window to a new folder and play it
-        run: |
-          cargo build --locked -p deck-play --manifest-path ../engine/Cargo.toml
-          export DECK_PLAY="$PWD/../engine/target/debug/deck-play" SHOTS="$RUNNER_TEMP/shots"
-          mkdir "$SHOTS"
-          "$RUNNER_TEMP/window/bin/python" tests/export.py
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+        run: python -u tests/export.py
       - name: Mix with the real program
-        if: ${{ !cancelled() }}
-        run: '"$RUNNER_TEMP/window/bin/python" -u tests/mix.py'
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python -u tests/mix.py
       - name: Prepare, Mix, the export and the player together
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           KEEP: ${{ runner.temp }}/test-export
           SHOTS: ${{ runner.temp }}/shots
-        run: DECK_PLAY="$PWD/../engine/target/debug/deck-play" "$RUNNER_TEMP/window/bin/python" -u tests/together.py
+        run: python -u tests/together.py
       - uses: actions/upload-artifact@v4
         with:
           name: Test-export
