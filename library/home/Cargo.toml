@@ -12,6 +12,8 @@ decks-types.workspace = true
 decks-analyse.workspace = true
 getrandom.workspace = true
 rusqlite.workspace = true
+# An M3U file and a disk can write the same accent in two ways. MIT or Apache. `decks-store` uses it too.
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 decks-wave.workspace = true

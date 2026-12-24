@@ -2,12 +2,53 @@
 //! `../SPEC.md`.
 #![forbid(unsafe_code)]
 
-use decks_types::{AudioId, Damage, Heads, Library, Shown, Song};
+mod backup;
+mod busy;
+mod corrections;
+mod home;
+mod lists;
+mod prepare;
+mod restore;
+mod scan;
+mod waves;
+
+pub use busy::Busy;
+
+use decks_types::{AudioId, Damage, Device, Heads, Library, Shown, Song};
+use rusqlite::Connection;
+use std::cell::RefCell;
+use std::fmt;
+use std::fs::File;
 use std::path::PathBuf;
+use std::sync::Weak;
+
+/// The library on the Mac. Several can be open at once, also in several programs.
+#[derive(Debug)]
+pub struct Home {
+    folder: PathBuf,
+    db: Connection,
+    /// The disk and the place on it of the file that `db` has open.
+    file: (u64, u64),
+    /// `None` when that file is damaged and another program is working. The next run repairs it.
+    waves: Option<Connection>,
+    device: Device,
+    decoder: u32,
+    /// The day of which we know that it has a backup.
+    backed_up: Option<u32>,
+    busy: RefCell<Weak<File>>,
+}
 
 /// The text is for the owner, in plain English.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem(pub String);
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Problem {}
 
 /// What looking through a folder found.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -22,6 +63,8 @@ pub struct Scan {
     pub unreadable: Vec<(PathBuf, String)>,
     /// Lines of M3U files that lead to no song: the M3U file, and the line.
     pub missing: Vec<(PathBuf, String)>,
+    /// `stop` became true before every file was read. What was read is kept, and the next look goes on.
+    pub stopped: bool,
 }
 
 /// How a run of the analyses went.
@@ -60,6 +103,9 @@ pub struct Pack {
     pub library: Library,
     /// The music file of each song, in the order of the songs.
     pub files: Vec<PathBuf>,
+    /// Songs that were there at the last look, but whose files are gone or hold other music now. They aren't in the
+    /// library above. Look through the folders again.
+    pub left_out: Vec<AudioId>,
 }
 
 /// Two devices said different things about a song.

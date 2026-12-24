@@ -1,0 +1,145 @@
+//! Going back to a backup (rule M3).
+
+use crate::backup::{copy_database, date, flush, journal, open_whole, remove};
+use crate::busy;
+use crate::corrections::{add, all_corrections, readable_corrections, saw};
+use crate::home::{NAME, new_device, number, remember_stick, sticks, today};
+use crate::{Home, Problem};
+use decks_types::Correction;
+use rusqlite::{Connection, OpenFlags};
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// What can still be read from the present file.
+#[derive(Default)]
+struct Rest {
+    corrections: Vec<Correction>,
+    count: u64,
+    sticks: HashMap<u64, u64>,
+}
+
+impl Home {
+    /// Goes back to a backup, also when the present file is damaged or gone. The present file stays next to it, with the
+    /// date in its name, and all corrections that can still be read from it are taken over. Songs and answers that came
+    /// after the backup are found again by looking through the folders and by the next run.
+    ///
+    /// At each moment there is a complete file with the name of the library: first the present one, then the new one.
+    pub fn restore(folder: &Path, backup: &Path) -> Result<Home, Problem> {
+        let cant = |err| Problem(format!("The library can't be exchanged: {err}."));
+        let from = open_whole(backup)
+            .map_err(|why| Problem(format!("This backup can't be used, so nothing was changed. {why}")))?;
+        std::fs::create_dir_all(folder).map_err(cant)?;
+        let _busy = busy::take(folder)?;
+        let (present, new) = (folder.join(NAME), folder.join("restoring"));
+        remove(&new)?;
+        copy_database(&from, &new)?;
+
+        // Nobody can write into the present file from here on, when it still works. Whoever waits for it hears that it
+        // was exchanged.
+        let old = present.exists().then(|| open_present(&present)).flatten();
+        if let Some(db) = &old {
+            let _ = db.execute_batch("BEGIN IMMEDIATE");
+        }
+        let rest = match &old {
+            Some(db) => read_rest(db, &present),
+            None => read_without_start(&present, backup, folder),
+        };
+        merge(&new, rest)?;
+
+        if present.exists() {
+            let aside = beside(folder);
+            // A second name for the same file. Not every disk can do that.
+            std::fs::hard_link(&present, &aside)
+                .or_else(|_| std::fs::copy(&present, &aside).map(drop))
+                .map_err(cant)?;
+            // SQLite would take what is left of a broken change for a part of the new file.
+            match std::fs::rename(journal(&present), journal(&aside)) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound && old.is_none() => return Err(cant(err)),
+                _ => {}
+            }
+        }
+        std::fs::rename(&new, &present).map_err(cant)?;
+        flush(folder)?;
+        drop(old);
+        Home::open(folder)
+    }
+}
+
+/// `None` when SQLite can't use it at all.
+fn open_present(file: &Path) -> Option<Connection> {
+    // Opened for writing, so that SQLite takes back a change that a crash left half done.
+    let db =
+        Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    db.busy_timeout(Duration::from_secs(10)).ok()?;
+    let usable = db.prepare("SELECT nr, sum FROM corrections").is_ok();
+    usable.then_some(db)
+}
+
+fn read_rest(db: &Connection, file: &Path) -> Rest {
+    // A correction needs more than 50 bytes.
+    let most = std::fs::metadata(file).map_or(0, |about| about.len() / 50);
+    Rest {
+        corrections: readable_corrections(db, most),
+        count: number(db, "count").unwrap_or(0).max(0) as u64,
+        sticks: sticks(db).unwrap_or_default(),
+    }
+}
+
+/// The first page of the file says where everything is. When only that one is damaged, the one of the backup fits too: a
+/// library keeps its tables in the same places all its life.
+fn read_without_start(present: &Path, backup: &Path, folder: &Path) -> Rest {
+    let copy = folder.join("damaged");
+    let read = || -> Option<Rest> {
+        let size = std::fs::copy(present, &copy).ok()?;
+        let mut start = [0; 4096];
+        std::fs::File::open(backup).ok()?.read_exact(&mut start).ok()?;
+        // Its size in pages, and no list of empty pages.
+        start[28..32].copy_from_slice(&u32::try_from(size / 4096).ok()?.to_be_bytes());
+        start[32..40].fill(0);
+        let mut file = std::fs::OpenOptions::new().write(true).open(&copy).ok()?;
+        file.seek(SeekFrom::Start(0)).ok()?;
+        file.write_all(&start).ok()?;
+        drop(file);
+        let db = open_present(&copy)?;
+        Some(read_rest(&db, &copy))
+    };
+    let rest = read().unwrap_or_default();
+    let _ = remove(&copy);
+    rest
+}
+
+fn merge(new: &Path, rest: Rest) -> Result<(), Problem> {
+    let mut db = Connection::open(new)?;
+    crate::home::settings(&db)?;
+    let change = db.transaction()?;
+    let known = all_corrections(&change)?;
+    let mut had: HashMap<_, Vec<&Correction>> = HashMap::new();
+    for one in &known {
+        had.entry(one.stamp).or_default().push(one);
+    }
+    for one in rest.corrections.iter().filter(|one| !had.get(&one.stamp).is_some_and(|all| all.contains(one))) {
+        add(&change, one)?;
+        saw(&change, one.stamp.count)?;
+    }
+    saw(&change, rest.count.min(i64::MAX as u64 / 2))?;
+    for (stick, number) in rest.sticks {
+        remember_stick(&change, stick, number)?;
+    }
+    // Counts that the present file used and that we couldn't read may be used again, so not with the same number.
+    new_device(&change)?;
+    // These belong to a run that was going on when the backup was made.
+    change.execute("DELETE FROM begun", [])?;
+    change.commit()?;
+    db.close().map_err(|(_, err)| err)?;
+    drop(open_whole(new)?);
+    flush(new)
+}
+
+/// A free name for the present file, such as "library before 2026-12-24.sqlite".
+fn beside(folder: &Path) -> PathBuf {
+    let name = |more: String| folder.join(format!("library before {}{more}.sqlite", date(today())));
+    let more = (2..).map(|n| format!(" ({n})"));
+    std::iter::once(String::new()).chain(more).map(name).find(|file| !file.exists()).unwrap_or_default()
+}

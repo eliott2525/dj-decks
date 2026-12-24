@@ -1,0 +1,459 @@
+//! The two files, and what the owner sees of them.
+//!
+//! What programs found is in the table `answers`, and what the owner said is in `corrections`. Nothing copies from one
+//! to the other. SQLite itself refuses to change or delete a correction: see the three triggers.
+
+use crate::corrections::{all_corrections, grid, key};
+use crate::scan::Stamp;
+use crate::waves;
+use crate::{Disagreement, Entry, Home, Pack, Problem, busy};
+use decks_analyse::{DECODER, identify};
+use decks_types::{AudioId, Damage, Device, Playlist, Song, settle};
+use rusqlite::{Connection, ErrorCode, Row, Transaction, TransactionBehavior, params};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+pub(crate) const NAME: &str = "library.sqlite";
+/// Says in the file that it is ours. "DJLB".
+const OURS: i32 = 0x444a_4c42;
+/// Goes up when the tables change. 1 was the trial.
+const FORMAT: i32 = 2;
+
+const TABLES: &str = "
+    -- `device`: the number of this Mac. `count`: the largest count that it ever used or saw, for any song.
+    CREATE TABLE numbers (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
+    INSERT INTO numbers VALUES ('device', 0), ('count', 0), ('waves damaged', 0);
+
+    -- The folders that the owner added.
+    CREATE TABLE folders (nr INTEGER PRIMARY KEY, path BLOB NOT NULL UNIQUE) STRICT;
+
+    -- Each song that was ever seen. The tags are those of its first file that is there, or was there last.
+    CREATE TABLE songs (
+        nr INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE, added INTEGER NOT NULL, title TEXT NOT NULL,
+        artist TEXT NOT NULL, album TEXT NOT NULL, genre TEXT NOT NULL, seconds REAL NOT NULL,
+        silent REAL NOT NULL DEFAULT 0, cut INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+
+    -- Where the songs are. One song can have several files. `there` is 0 when the file was gone at the last look. The
+    -- last four say whether it is still the same file: see `Stamp`.
+    CREATE TABLE files (
+        nr INTEGER PRIMARY KEY, path BLOB NOT NULL UNIQUE, id BLOB NOT NULL, there INTEGER NOT NULL,
+        title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, genre TEXT NOT NULL, seconds REAL NOT NULL,
+        size INTEGER NOT NULL, modified INTEGER NOT NULL, entry INTEGER NOT NULL, inode INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX files_of_song ON files (id);
+
+    -- Files with the name of music that hold none, so that nobody reads them again each time.
+    CREATE TABLE unreadable (
+        path BLOB PRIMARY KEY, why TEXT NOT NULL, decoder INTEGER NOT NULL,
+        size INTEGER NOT NULL, modified INTEGER NOT NULL, entry INTEGER NOT NULL, inode INTEGER NOT NULL
+    ) STRICT;
+
+    -- M3U files, and their lines as they are. `id` is the song that a line led to the last time: it stays when the song
+    -- moves.
+    CREATE TABLE lists (nr INTEGER PRIMARY KEY, path BLOB NOT NULL UNIQUE) STRICT;
+    CREATE TABLE lines (
+        list INTEGER NOT NULL, place INTEGER NOT NULL, line BLOB NOT NULL, id BLOB, PRIMARY KEY (list, place)
+    ) STRICT, WITHOUT ROWID;
+
+    -- What programs found. Those of an older decoder stay, but don't count. The bytes of a waveform are in the other file.
+    CREATE TABLE answers (
+        id BLOB NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL, decoder INTEGER NOT NULL, kind TEXT NOT NULL,
+        doubt INTEGER NOT NULL, bar_doubt INTEGER NOT NULL, bpm REAL, first REAL, bar INTEGER, tonic INTEGER,
+        minor INTEGER, PRIMARY KEY (id, name, decoder)
+    ) STRICT;
+    CREATE TABLE failures (
+        id BLOB NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL, decoder INTEGER NOT NULL, why TEXT NOT NULL,
+        PRIMARY KEY (id, name)
+    ) STRICT;
+
+    -- Songs that are worked on now. When a program finds some at its start, the one before it died with them.
+    CREATE TABLE begun (id BLOB PRIMARY KEY) STRICT;
+    -- Songs that were worked on when a program died, and at how many deaths in a row until the last one.
+    CREATE TABLE suspects (id BLOB PRIMARY KEY, deaths INTEGER NOT NULL) STRICT;
+
+    -- The number of the last library that we wrote on each stick.
+    CREATE TABLE sticks (stick INTEGER PRIMARY KEY, number INTEGER NOT NULL) STRICT;
+
+    -- What the owner said. Rows are only ever added. `sum` is a checksum of the whole row.
+    CREATE TABLE corrections (
+        nr INTEGER PRIMARY KEY, id BLOB NOT NULL, field TEXT NOT NULL, found INTEGER NOT NULL, bpm REAL, first REAL,
+        bar INTEGER, tonic INTEGER, minor INTEGER, count INTEGER NOT NULL, device INTEGER NOT NULL,
+        replaces BLOB NOT NULL, decoder INTEGER NOT NULL, sum INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX corrections_of_song ON corrections (id, field);
+    CREATE TRIGGER corrections_never_change BEFORE UPDATE ON corrections
+        BEGIN SELECT RAISE(ABORT, 'a correction is never changed'); END;
+    CREATE TRIGGER corrections_never_go BEFORE DELETE ON corrections
+        BEGIN SELECT RAISE(ABORT, 'a correction is never deleted'); END;
+    -- `REPLACE` deletes a row without asking the trigger above.
+    CREATE TRIGGER corrections_never_replaced BEFORE INSERT ON corrections
+        WHEN EXISTS (SELECT 1 FROM corrections WHERE nr = NEW.nr)
+        BEGIN SELECT RAISE(ABORT, 'a correction is never replaced'); END;
+";
+
+/// The analysers of a song that the owner hears about.
+const ANALYSERS: [&str; 3] = ["beats", "key", "wave"];
+
+pub(crate) const DAMAGED: &str = "The library file is damaged. Go back to a backup.";
+
+/// The file itself is broken, and trying again can't help.
+pub(crate) fn damaged(err: &rusqlite::Error) -> bool {
+    matches!(err.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+}
+
+impl From<rusqlite::Error> for Problem {
+    fn from(err: rusqlite::Error) -> Problem {
+        Problem(match err.sqlite_error_code() {
+            _ if damaged(&err) => DAMAGED.into(),
+            Some(ErrorCode::DiskFull) => "The disk is full. The last change wasn't saved.".into(),
+            Some(ErrorCode::DatabaseBusy) => "Another program uses the library now. Try again.".into(),
+            _ => format!("The library file can't be used: {err}."),
+        })
+    }
+}
+
+/// The settings of both files. Each answer must be on the disk before the next one counts. The normal journal needs no
+/// second file while nobody writes, and doesn't have the rare mistake of the WAL mode before SQLite 3.51.3.
+pub(crate) fn settings(db: &Connection) -> rusqlite::Result<()> {
+    // Another window may be writing a correction at the same moment.
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON;")
+}
+
+/// Whose file it is, or why we can't use it. `None` when it is empty.
+pub(crate) fn whose(db: &Connection) -> Result<Option<()>, Problem> {
+    let number = |name| db.query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i32>(0));
+    let tables: u32 = db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+    match (number("application_id")?, number("user_version")?, tables) {
+        (0, 0, 0) => Ok(None),
+        (OURS, FORMAT, _) => Ok(Some(())),
+        (OURS, format, _) if format > FORMAT => {
+            Err(Problem("This library was made by a newer version of the program. Update this one.".into()))
+        }
+        (OURS, _, _) => Err(Problem("This library was made by the trial. This program can't read it.".into())),
+        _ => Err(Problem("This file belongs to another program. It isn't a library.".into())),
+    }
+}
+
+/// Opens the file with the library, or makes a new one.
+fn connect(file: &Path) -> Result<Connection, Problem> {
+    let mut db = Connection::open(file)?;
+    settings(&db)?;
+    if whose(&db)?.is_none() {
+        let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Another program may have been faster.
+        if whose(&change)?.is_none() {
+            change.execute_batch(TABLES)?;
+            change.execute_batch(&format!("PRAGMA application_id = {OURS}; PRAGMA user_version = {FORMAT}"))?;
+            new_device(&change)?;
+        }
+        change.commit()?;
+    }
+    Ok(db)
+}
+
+/// Gives this Mac a new number by chance, that no correction has (rule C5).
+pub(crate) fn new_device(change: &Connection) -> Result<Device, Problem> {
+    loop {
+        let device = getrandom::u32().map_err(|err| Problem(format!("The system gives no random number: {err}.")))?;
+        let used: bool = change.query_row(
+            "SELECT EXISTS (SELECT 1 FROM corrections WHERE device = ?1) OR ?1 = 0
+             OR EXISTS (SELECT 1 FROM numbers WHERE name = 'device' AND value = ?1)",
+            [device],
+            |row| row.get(0),
+        )?;
+        if !used {
+            change.execute("UPDATE numbers SET value = ? WHERE name = 'device'", [device])?;
+            return Ok(Device(device));
+        }
+    }
+}
+
+/// The disk and the place on it. Reading them doesn't open the file: closing it would take away SQLite's locks.
+fn which(file: &Path) -> Option<(u64, u64)> {
+    std::fs::metadata(file).ok().map(|about| (about.dev(), about.ino()))
+}
+
+impl Home {
+    /// Opens the library in this folder. Makes the folder and the files when they are missing.
+    pub fn open(folder: &Path) -> Result<Home, Problem> {
+        Home::open_with_decoder(folder, DECODER)
+    }
+
+    /// The same with another number for the decoder, for tests.
+    pub fn open_with_decoder(folder: &Path, decoder: u32) -> Result<Home, Problem> {
+        let cant = |err| Problem(format!("The folder {} can't be used: {err}.", folder.display()));
+        std::fs::create_dir_all(folder).map_err(cant)?;
+        let folder = folder.canonicalize().map_err(cant)?;
+        let db = connect(&folder.join(NAME))?;
+        let file = which(&folder.join(NAME)).ok_or_else(replaced)?;
+        let device = db.query_row("SELECT value FROM numbers WHERE name = 'device'", [], |row| row.get(0))?;
+        let waves = match waves::open(&folder) {
+            Ok(db) => Some(db),
+            // Nobody else may be using it when it is thrown away.
+            Err(err) if waves::useless(&err) => match busy::take(&folder) {
+                Ok(_busy) => Some(waves::open_or_begin(&folder)?),
+                Err(_) => None,
+            },
+            Err(err) => return Err(err.into()),
+        };
+        Ok(Home { folder, db, file, waves, device: Device(device), decoder, backed_up: None, busy: Default::default() })
+    }
+
+    /// The number of this Mac.
+    pub fn device(&self) -> Device {
+        self.device
+    }
+
+    /// Starts a change. All of it is saved with `commit`, or nothing. Nobody else can write at the same time.
+    pub(crate) fn write(&mut self) -> Result<Transaction<'_>, Problem> {
+        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Another program may have gone back to a backup. What we write into the old file would be lost.
+        if which(&self.folder.join(NAME)) != Some(self.file) {
+            return Err(replaced());
+        }
+        Ok(change)
+    }
+
+    /// Every song that was ever seen, the oldest first, also those that are gone.
+    pub fn entries(&self) -> Result<Vec<Entry>, Problem> {
+        // All of it from the same moment, also when another program writes.
+        let _moment = self.db.unchecked_transaction()?;
+        let settled = settle(&all_corrections(&self.db)?);
+        let (answered, mut files) = (self.answered()?, self.files()?);
+        let mut rows = self.db.prepare("SELECT id, name, why FROM failures WHERE decoder = ?")?;
+        let rows = rows.query_map([self.decoder], |row| {
+            Ok(((AudioId(row.get(0)?), row.get::<_, String>(1)?), row.get::<_, String>(2)?))
+        })?;
+        let failures: HashMap<_, _> = rows.collect::<Result<_, _>>()?;
+        let entries = self.songs()?.into_iter().map(|song| {
+            let shown = song.shown(|field| settled.get(&(song.id, field)), self.decoder);
+            let who = ANALYSERS.map(|name| (song.id, name.to_string()));
+            let missing = who.into_iter().filter(|who| !answered.contains_key(who));
+            let missing = missing.map(|who| (who.1.clone(), failures.get(&who).cloned())).collect();
+            Entry { shown, files: files.remove(&song.id).unwrap_or_default(), missing, song }
+        });
+        Ok(entries.collect())
+    }
+
+    /// What a stick should get: all songs that are there, or only those of these playlists. A song whose files hold
+    /// other music now, or are gone, is left out (rules I2 and A7).
+    pub fn pack(&self, playlists: Option<&[String]>) -> Result<Pack, Problem> {
+        // All of it from the same moment. It ends before the files are looked at, because others wait for it.
+        let moment = self.db.unchecked_transaction()?;
+        let (mut lists, songs, mut files) = (self.playlists()?, self.songs()?, self.files_with_stamps()?);
+        let settled = settle(&all_corrections(&self.db)?);
+        drop(moment);
+
+        let mut wanted: Option<HashSet<AudioId>> = None;
+        if let Some(names) = playlists {
+            if let Some(name) = names.iter().find(|name| lists.iter().all(|list| list.0 != **name)) {
+                return Err(Problem(format!("There is no playlist with the name \"{name}\".")));
+            }
+            lists.retain(|(name, _)| names.contains(name));
+            wanted = Some(lists.iter().flat_map(|(_, songs)| songs).copied().collect());
+        }
+
+        let (mut pack, mut places) = (Pack::default(), HashMap::new());
+        for song in songs {
+            if wanted.as_ref().is_some_and(|wanted| !wanted.contains(&song.id)) {
+                continue;
+            }
+            let Some(files) = files.remove(&song.id) else { continue };
+            match files.into_iter().find(|(file, stamp)| holds(song.id, file, Some(stamp))) {
+                Some((file, _)) => {
+                    places.insert(song.id, pack.files.len() as u32);
+                    pack.library.songs.push(song);
+                    pack.files.push(file);
+                }
+                None => pack.left_out.push(song.id),
+            }
+        }
+        pack.library.decoder = self.decoder;
+        pack.library.playlists = lists
+            .into_iter()
+            .map(|(name, songs)| Playlist {
+                name,
+                songs: songs.iter().filter_map(|id| places.get(id).copied()).collect(),
+            })
+            .collect();
+        // Also those of songs that aren't on this stick: a player and another Mac may know them.
+        pack.library.corrections = settled.into_values().flat_map(|heads| heads.all().to_vec()).collect();
+        Ok(pack)
+    }
+
+    /// Whether this file still holds this song. When it looks the same as at the last look, nobody reads it.
+    pub fn still(&self, id: AudioId, file: &Path) -> bool {
+        let sql = "SELECT size, modified, entry, inode FROM files WHERE path = ? AND id = ?";
+        let known = self.db.query_row(sql, params![file.as_os_str().as_bytes(), id.0], |row| Stamp::read(row, 0));
+        holds(id, file, known.ok().as_ref())
+    }
+
+    /// Songs about which two devices said different things (rule C7). The title is empty when we never saw the song.
+    pub fn disagreements(&self) -> Result<Vec<Disagreement>, Problem> {
+        let mut names = self.db.prepare("SELECT title, artist FROM songs WHERE id = ?")?;
+        let settled = settle(&all_corrections(&self.db)?);
+        let mut all = Vec::new();
+        for ((id, _), heads) in settled.into_iter().filter(|(_, heads)| heads.disagree()) {
+            let mut found = names.query([id.0])?;
+            let (title, artist) = match found.next()? {
+                Some(row) => (row.get(0)?, row.get(1)?),
+                None => Default::default(),
+            };
+            all.push(Disagreement { id, title, artist, heads });
+        }
+        Ok(all)
+    }
+
+    /// Other songs that may be the same music in another file: same artist, same title, and a length within 2 seconds.
+    /// Nothing is ever copied from one to the other without the owner. The old file may be gone already.
+    pub fn look_alikes(&self, id: AudioId) -> Result<Vec<AudioId>, Problem> {
+        let mut all = self.db.prepare("SELECT id, artist, title, seconds FROM songs ORDER BY nr")?;
+        let plain = |text: String| text.trim().to_lowercase();
+        let all = all.query_map([], |row| {
+            Ok((AudioId(row.get(0)?), plain(row.get(1)?), plain(row.get(2)?), row.get::<_, f64>(3)?))
+        })?;
+        let all = all.collect::<Result<Vec<_>, _>>()?;
+        let Some((_, artist, title, seconds)) = all.iter().find(|song| song.0 == id) else {
+            return Ok(Vec::new());
+        };
+        let alike = all.iter().filter(|s| s.0 != id && s.1 == *artist && s.2 == *title && (s.3 - seconds).abs() <= 2.0);
+        Ok(alike.map(|song| song.0).collect())
+    }
+
+    /// The number of the last library that we wrote on this stick.
+    pub fn stick_number(&self, stick: u64) -> Result<Option<u64>, Problem> {
+        Ok(sticks(&self.db)?.get(&stick).copied())
+    }
+
+    /// Remembers the number of the library that is on this stick now. It never goes down.
+    pub fn wrote(&mut self, stick: u64, number: u64) -> Result<(), Problem> {
+        self.backup_if_due()?;
+        let change = self.write()?;
+        remember_stick(&change, stick, number)?;
+        Ok(change.commit()?)
+    }
+
+    /// The version of each answer that counts now. One of another decoder doesn't, and neither does a waveform without
+    /// its bytes.
+    pub(crate) fn answered(&self) -> Result<HashMap<(AudioId, String), u32>, Problem> {
+        let waves = self.with_wave();
+        let mut rows = self.db.prepare("SELECT id, name, version, kind FROM answers WHERE decoder = ?")?;
+        let mut rows = rows.query([self.decoder])?;
+        let mut answered = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let id = AudioId(row.get(0)?);
+            if row.get_ref(3)?.as_str() != Ok("wave") || waves.contains(&id) {
+                answered.insert((id, row.get(1)?), row.get(2)?);
+            }
+        }
+        Ok(answered)
+    }
+
+    /// All songs with what programs found, the oldest first.
+    fn songs(&self) -> Result<Vec<Song>, Problem> {
+        let mut rows = self
+            .db
+            .prepare("SELECT id, title, artist, album, genre, seconds, silent, cut, added FROM songs ORDER BY nr")?;
+        let songs = rows.query_map([], |row| {
+            Ok(Song {
+                id: AudioId(row.get(0)?),
+                place: String::new(),
+                size: 0,
+                sum: [0; 16],
+                title: row.get(1)?,
+                artist: row.get(2)?,
+                album: row.get(3)?,
+                genre: row.get(4)?,
+                seconds: row.get(5)?,
+                found_grid: None,
+                beats_doubt: false,
+                bar_doubt: false,
+                found_key: None,
+                key_doubt: false,
+                damage: Damage { silent: row.get(6)?, cut: row.get(7)? },
+                added: row.get(8)?,
+            })
+        })?;
+        let mut songs: Vec<Song> = songs.collect::<Result<_, _>>()?;
+        let places: HashMap<AudioId, usize> = songs.iter().enumerate().map(|(i, song)| (song.id, i)).collect();
+        let mut rows = self.db.prepare(
+            "SELECT id, kind, doubt, bar_doubt, bpm, first, bar, tonic, minor FROM answers
+             WHERE decoder = ? AND name IN ('beats', 'key')",
+        )?;
+        let mut rows = rows.query([self.decoder])?;
+        while let Some(row) = rows.next()? {
+            let Some(&place) = places.get(&AudioId(row.get(0)?)) else { continue };
+            let song = &mut songs[place];
+            match row.get_ref(1)?.as_str() {
+                Ok("grid") => {
+                    (song.found_grid, song.beats_doubt, song.bar_doubt) = (grid(row, 4)?, row.get(2)?, row.get(3)?);
+                }
+                Ok("key") => (song.found_key, song.key_doubt) = (key(row, 7)?, row.get(2)?),
+                _ => {}
+            }
+        }
+        Ok(songs)
+    }
+
+    /// The files of each song that were there at the last look, the one found first in front.
+    pub(crate) fn files(&self) -> Result<HashMap<AudioId, Vec<PathBuf>>, Problem> {
+        let all = self.files_with_stamps()?.into_iter();
+        Ok(all.map(|(id, files)| (id, files.into_iter().map(|file| file.0).collect())).collect())
+    }
+
+    fn files_with_stamps(&self) -> Result<HashMap<AudioId, Vec<(PathBuf, Stamp)>>, Problem> {
+        let mut rows =
+            self.db.prepare("SELECT id, path, size, modified, entry, inode FROM files WHERE there ORDER BY nr")?;
+        let mut rows = rows.query([])?;
+        let mut files: HashMap<AudioId, Vec<(PathBuf, Stamp)>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            files.entry(AudioId(row.get(0)?)).or_default().push((path(row, 1)?, Stamp::read(row, 2)?));
+        }
+        Ok(files)
+    }
+}
+
+fn replaced() -> Problem {
+    Problem("The library was exchanged while this program was open. Start the program again.".into())
+}
+
+/// Whether the file holds this song. `known` is its stamp from when it did.
+fn holds(id: AudioId, file: &Path, known: Option<&Stamp>) -> bool {
+    let now = Stamp::of(file);
+    now.is_some() && (now.as_ref() == known || identify(file).is_ok_and(|now| now.id == id))
+}
+
+pub(crate) fn path(row: &Row, column: usize) -> rusqlite::Result<PathBuf> {
+    Ok(OsString::from_vec(row.get(column)?).into())
+}
+
+/// The day, counted from 1 January 1970, in UTC.
+pub(crate) fn today() -> u32 {
+    SystemTime::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs() / 86_400) as u32
+}
+
+pub(crate) fn number(db: &Connection, name: &str) -> rusqlite::Result<i64> {
+    db.query_row("SELECT value FROM numbers WHERE name = ?", [name], |row| row.get(0))
+}
+
+pub(crate) fn sticks(db: &Connection) -> rusqlite::Result<HashMap<u64, u64>> {
+    // SQLite has no numbers without a sign. The same bits come back.
+    let read = |row: &Row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64));
+    db.prepare("SELECT stick, number FROM sticks")?.query_map([], read)?.collect()
+}
+
+pub(crate) fn remember_stick(change: &Connection, stick: u64, number: u64) -> rusqlite::Result<()> {
+    let largest = sticks(change)?.get(&stick).copied().unwrap_or(0).max(number);
+    change.execute("INSERT OR REPLACE INTO sticks VALUES (?, ?)", [stick as i64, largest as i64]).map(drop)
+}
+
+/// The ids in this table.
+pub(crate) fn ids(db: &Connection, sql: &str) -> rusqlite::Result<BTreeSet<AudioId>> {
+    db.prepare(sql)?.query_map([], |row| Ok(AudioId(row.get(0)?)))?.collect()
+}
