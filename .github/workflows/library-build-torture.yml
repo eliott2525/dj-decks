@@ -34,3 +34,67 @@ jobs:
           program=$(jq -r 'select(.executable != null and .target.name == "real_disk") | .executable' "$RUNNER_TEMP/build.json")
           sudo TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             "$program" --ignored --nocapture
+
+  torture:
+    name: ${{ matrix.name }}
+    needs: stick
+    if: ${{ !contains(github.ref, 'library-build-torture/stick/') }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - name: Try FAT32
+            runs: |
+              cuts part=1/40
+              cuts way=bad-one-copy part=1/20
+              lying moments=30
+              again rounds=2 second=20
+              pulled rounds=20 repair=yes
+          - name: Try exFAT
+            format: exfat
+            runs: |
+              cuts part=1/40
+              cuts way=bad-one-copy part=1/20
+              lying moments=30
+              again rounds=2 second=20
+              pulled rounds=20 repair=yes
+              damage rounds=1
+              unread
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: library
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy exfatprogs dosfstools
+          sudo modprobe -a loop vfat exfat dm-log-writes dm-flakey
+          uname -r
+      - run: cargo build --release -p decks-torture
+      - name: Torture
+        env:
+          RUNS: ${{ matrix.runs }}
+          FORMAT: ${{ matrix.format || 'fat32' }}
+        # Bash without -e: one run that fails doesn't stop the others.
+        shell: bash {0}
+        run: |
+          bad=0
+          while read -r line; do
+            [ -n "$line" ] || continue
+            case "$line" in *format=*) ;; *) line="$line format=$FORMAT" ;; esac
+            echo "=== $line"
+            begin=$SECONDS
+            # `unread` takes away the right to read some files, and root could still read them.
+            case "$line" in unread*) who="env" ;; *) who="sudo" ;; esac
+            # shellcheck disable=SC2086
+            $who TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              target/release/decks-torture $line </dev/null 2>&1
+            code=$?
+            echo "--- $((SECONDS - begin)) s, exit $code"
+            [ "$code" = 0 ] || { bad=1; echo "::error::$line"; }
+          done <<< "$RUNS"
+          exit $bad
