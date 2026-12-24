@@ -183,6 +183,11 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
 /// Says it before anything is cleared from the stick (rule N4).
 fn tell_took(took: &Took) {
     match took.new.len() {
+        // A FAT32 stick can lose our whole folder when it can't be read for a moment, and then it looks like a new one.
+        0 if took.library.is_none() && !took.damaged => say(
+            "There is no library on this stick. If there was one before, the stick has lost it, and also what you corrected \
+             on a player since the last time.",
+        ),
         0 => say("There are no new corrections on the stick."),
         new => say(format!("Taken from the stick: {}.", count(new, "new correction"))),
     }

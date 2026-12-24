@@ -21,6 +21,8 @@ After a night of playing, put the stick in again. `write` first takes over what 
 
 **The stick:** it must have FAT32 or exFAT. `write` never formats it, and never touches anything outside its own folder `DECKS`. It does take the stick off, repairs it with the program of the system, and mounts it again. Without that, a stick that was once pulled out can spoil new files.
 
+**Take exFAT when you can choose.** When a FAT32 stick has no contact for a moment, the driver of Linux can throw away whole folders on it, even when it only reads. Our player will use Linux. `check` notices it, and `write` repairs the stick and brings the songs back from the Mac. In the worst case, what you corrected on a player since the last `write` or `fetch` is lost.
+
 **The first beat of the bar** needs the AI model Beat This! (83 MB, MIT licence). `prepare` says where to get it when it isn't there. Everything else works without it.
 
 **A long run:** `caffeinate -i decks-library prepare FOLDER` keeps the Mac awake.

@@ -985,6 +985,7 @@ fn a_fat32_stick_that_lost_folders_comes_back() {
         let (code, text) = place.run(&["write", "stick", "--test-image", "--keep-in"]);
         println!("--- write ends with {code}:\n{text}");
         assert_eq!(code, 0, "{text}");
+        assert_eq!(text.contains("the stick has lost it"), lost == "everything", "{text}");
         let text = place.good(&["check", "stick", "--test-image", "--deep"]);
         println!("--- check --deep:\n{text}");
         has(&text, &["3 songs", "Everything is there"]);
