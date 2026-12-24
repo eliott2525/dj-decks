@@ -47,7 +47,7 @@ impl Usb {
             Err(Closed { path, why }) => {
                 // Once, and not four times a second.
                 if said.replace((path.clone(), why.kind())) != Some((path.clone(), why.kind())) {
-                    log(&format!("{} can't be opened: {why}. See linux/70-button-board.rules", path.display()));
+                    log(&format!("{} can't be opened: {why}. screen/README.md says how to allow it", path.display()));
                 }
                 None
             }

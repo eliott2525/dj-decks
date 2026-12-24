@@ -38,7 +38,7 @@ It takes a USB sound card, or else another one, and never the sound of the scree
 
 On Linux, in the window and on the panel, the player finds [the button board](../board/README.md) by itself, also when it is plugged in later. What each button, the slider and the wheel do is in [the plan](SPEC.md#the-button-board).
 
-Linux lets only root open it. [`program/linux/70-button-board.rules`](program/linux/70-button-board.rules) says how to open it for the group `input`. Nobody has installed that file yet.
+Linux lets only root open it. [`program/linux/70-button-board.rules`](program/linux/70-button-board.rules) says how to open it for the group `input`. On a Pi, [the installer](../engine/pi/startup/README.md) brings the same rule. No real board was opened with it yet.
 
 Without a board, the robot pretends one. Only its hands are made up: its rules, its messages and their reader are the real ones.
 

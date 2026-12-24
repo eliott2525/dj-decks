@@ -77,11 +77,13 @@ cd screen
 cargo run --release -p deck-screen -- --stick "$HOME/Decks tests/Decks test"
 ```
 
+Close the player before you update that folder, and open it again afterwards. While it is open, it doesn't notice that the folder has changed.
+
 What it can't do to your files:
 
-- It only makes one new folder. It never replaces, joins or deletes anything that is there. Your music is only read.
+- It makes one new folder and touches nothing beside it. An update only changes the earlier export that you chose: copies of tracks and playlists that you didn't choose this time leave it, and the window names them before you say yes. Your music is only read.
 - It works on the Mac's own disk only. A USB drive, another disk, a disk image and a network disk are refused. So are your music folders, where the copies would come back as new music, and folders that go to iCloud or to another cloud that macOS manages. Decks doesn't notice a program that copies a folder in its own way, so choose a folder that no other program watches.
-- The export is made in Decks' own folder, read again and compared with the originals. Only then it moves to the chosen place, in one step. After a cancel, an error or a power cut there is no half folder. What is left in Decks' own folder goes at the next start.
+- A new export is made in Decks' own folder, read again and compared with the originals. Only then it moves to the chosen place, in one step. After a cancel, an error or a power cut there is no half folder. What is left in Decks' own folder goes at the next start. An update is made inside the earlier export, and players find the old one until all of the new one is there.
 - It starts only when 1 GB stays free on the disk.
 
 ## Limits
@@ -89,7 +91,7 @@ What it can't do to your files:
 - One steady tempo and one bar alignment per track. A single grid cannot correct a tempo change or an extra beat partway through.
 - The player previews the selected file through the deck decoder and Web Audio. It supports 8 to 96 kHz and skips files that announce more than 134,217,728 frames. Listening and loop timing still need a real Mac test.
 - Avoid correcting the same track in two programs at once. The window checks for conflicting corrections before saving, but another program can still write between the check and the save.
-- The test build runs without a server or analytics. The window only ran on Macs of GitHub, without a person. [The last of those runs](https://github.com/eliott2525/dj-decks/actions/runs/51607956236) moved and clicked the mouse pointer of that Mac: it corrected a beat, made a test export through the Mac's folder panel, and opened Mix. It played no track on a deck, and the sound outputs there exist only in software. Permissions, trackpad feel, sound that somebody hears and real removable drives remain untested. The owner hasn't tried this version yet.
+- The test build runs without a server or analytics. The window only ran on Macs of GitHub, without a person. [One of those runs](https://github.com/eliott2525/dj-decks/actions/runs/51607956236) moved and clicked the mouse pointer of that Mac: it corrected a beat, made a test export through the Mac's folder panel, and opened Mix. It played no track on a deck, and the sound outputs there exist only in software. Permissions, trackpad feel, sound that somebody hears and real removable drives remain untested. The owner hasn't tried this version yet.
 
 ## Mix
 

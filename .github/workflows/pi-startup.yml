@@ -4,7 +4,7 @@ on:
     # Work in progress goes to a branch pi-startup/..., so that it doesn't start all the other tests too.
     branches: ['pi-startup/**']
   pull_request:
-    paths: [engine/pi/startup/**, engine/pi/pi.sh, screen/program/**, board/message/**, .github/workflows/pi-startup.yml]
+    paths: [engine/pi/startup/**, engine/pi/pi.sh, screen/**, board/message/**, .github/workflows/pi-startup.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
       - uses: actions/cache/restore@v4
         id: built
         with:
-          key: pi-startup-${{ hashFiles('screen/**', 'board/**', 'library/**', 'engine/**/*.rs', 'engine/**/Cargo.*', 'engine/pi/pi.sh') }}
+          key: pi-startup-${{ hashFiles('screen/**', 'board/**', 'library/**', 'engine/**/*.rs', 'engine/**/Cargo.*', 'engine/pi/pi.sh', '.github/workflows/pi-startup.yml') }}
           path: |
             engine/target/pi/deck-screen
             engine/target/pi/make_stick

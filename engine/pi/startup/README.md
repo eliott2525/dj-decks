@@ -66,11 +66,11 @@ They are in `/etc/deck.conf`, and a newer version leaves them as they are. `DECK
 | `/opt/deck/files` | The list of all that was written, for `deck remove` |
 | `/etc/systemd/system/deck.service` | Starts the deck, and starts it again |
 | `/etc/systemd/system/deck-ended.service` | Shows the login, and why the deck isn't there |
-| `/etc/systemd/system/deck-stick@.service`, `/etc/udev/rules.d/90-deck.rules` | Open a stick, read only |
+| `/etc/systemd/system/deck-stick@.service`, `/etc/udev/rules.d/90-deck.rules` | Open a stick, read only. The rule also lets the deck open the button board |
 | `/etc/deck.conf` | Your options |
 | `/etc/issue.d/deck.issue` | One line above the login |
 
-The deck runs as a user that only exists while it runs. That user can use the screen, the sound card, the touch and the keys, and can change nothing on the memory card. The login is always there behind the picture, and doesn't get the keys that you press on the deck.
+The deck runs as a user that only exists while it runs. That user can use the screen, the sound card, the touch, the keys and the button board, and can change nothing on the memory card. The login is always there behind the picture, and doesn't get the keys that you press on the deck.
 
 ## Tested and not tested
 

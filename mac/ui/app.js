@@ -805,6 +805,7 @@
     const old = drag
     drag = null
     if (old.canvas.hasPointerCapture(old.pointer)) old.canvas.releasePointerCapture(old.pointer)
+    old.ended?.()
     if (!old.moved || !old.adjustable) return
     old.canvas.classList.remove('pulling')
     if (focused !== null) {
@@ -837,7 +838,11 @@
     return enqueue(async () => {
       let library
       try {
-        library = await decks.call('list')
+        // Not under a hand that moves a beat. The end of a preparation or of an update can wait for it.
+        do {
+          if (drag) await new Promise(done => { drag.ended = done })
+          library = await decks.call('list')
+        } while (drag)
       } catch (error) {
         failed = true
         if (!ids.length) renderList()
@@ -845,7 +850,6 @@
       }
       if (failed) notice('')
       failed = false
-      cancelDrag()
       // All of it is older than this list.
       arrived.clear()
       const chosen = ids[selected]

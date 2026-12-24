@@ -523,20 +523,50 @@ def correcting(browser, theme):
     assert len(w.edits()) == 3
     expect(at('#locate')).to_have_text('0:01.501')
 
+    # The end of a preparation reads the library again. A beat stays in the hand, and is saved when it is let go.
+    lists = "asks.filter(one => one[0] === 'list').length"
+    for start in ['before', 'meanwhile']:
+        at('#resume').evaluate('button => button.click()')
+        w.run("say({progress:{stage:'Analysing', done:1, total:2, name:'A song'}})")
+        w.until(lambda: not at('#progress').is_hidden(), 'no preparation')
+        w.page.wait_for_timeout(50)
+        first, seen, edits = at('#locate').text_content(), w.run(lists), len(w.edits())
+        keys.press('e')
+        if start == 'before':
+            w.drag(.6, .6 - 1 / 8, up=False)
+            w.run('endScan({stopped:false, warnings:[]})')
+            w.page.wait_for_timeout(100)
+            assert w.run(lists) == seen, 'the library was read under a hand'
+        else:
+            w.run('window.holdList = true; endScan({stopped:false, warnings:[]})')
+            w.until(lambda: w.run(lists) == seen + 1, 'the library was not read')
+            w.drag(.6, .6 - 1 / 8, up=False)
+            w.run('window.holdList = false; endList()')
+            w.page.wait_for_timeout(100)
+        pulled = at('#locate').text_content()
+        assert pulled != first and len(w.edits()) == edits, (first, pulled)
+        w.mouse.up()
+        w.until(lambda: len(w.edits()) == edits + 1, 'the beat was not saved')
+        expect(at('#saved')).to_have_text('Saved')
+        expect(at('#locate')).to_have_text(pulled)
+        assert w.run(lists) == seen + (1 if start == 'before' else 2)
+        keys.press('Escape')
+    saved = len(w.edits())
+
     # The next song begins without it. A song without beats has nothing to edit.
     at('#edit').click()
     at('#next').click()
     expect(at('#title')).to_have_text('Étude 0026')
     expect(at('#edit')).to_have_attribute('aria-pressed', 'false')
     w.drag(.6, .3)
-    assert len(w.edits()) == 3
+    assert len(w.edits()) == saved
     keys.press('Escape')
     w.open(4)
     expect(at('#edit')).to_be_disabled()
     keys.press('e')
     w.drag(.6, .3)
     keys.press('ArrowRight')
-    assert len(w.edits()) == 3
+    assert len(w.edits()) == saved
     expect(at('#edit')).to_have_attribute('aria-pressed', 'false')
     w.close()
     print(browser.browser_type.name, 'drags, clicks, zooms, scrolls and arrows save nothing until Edit beats is on')
