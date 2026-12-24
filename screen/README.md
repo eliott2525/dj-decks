@@ -25,9 +25,12 @@ A folder can also be dropped on the window. Cmd-O asks for one, and the window r
 ```sh
 deck-screen --panel                # turns the picture when the panel is higher than wide
 deck-screen --panel --turn 270     # when it stands on its head
+deck-screen --panel --wait         # waits for a screen that isn't there yet
 ```
 
 It needs the graphics card (`/dev/dri`) and the touch and the keys (`/dev/input`): the user must be in the groups `video` and `input`, and no desktop may be running. Ctrl-C on a keyboard of the player ends it. Letters are where they are on an American keyboard.
+
+It takes a USB sound card, or else another one, and never the sound of the screen. [How a Raspberry Pi starts it by itself](../engine/pi/startup/README.md).
 
 **Not tried yet: a real panel, a real touch screen, a Raspberry Pi.** The tests use a graphics card and a touch panel that exist only in the kernel of Linux, when the test machine has them.
 

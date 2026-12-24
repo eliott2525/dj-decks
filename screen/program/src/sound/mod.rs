@@ -18,12 +18,16 @@ use std::{
 
 #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "card")))]
 mod card;
+#[cfg(any(all(target_os = "linux", feature = "card"), test))]
+mod choice;
 #[cfg(target_os = "macos")]
 mod mac;
 
 /// The rate without a card, and the block that a pretend card asks for: 5.3 ms.
 pub const RATE: u32 = 48_000;
 pub const BLOCK: usize = 256;
+/// After `--card`: a USB card, or else another one, and never the sound of a screen. The panel takes this by itself.
+pub const AUTO: &str = "auto";
 
 /// The last thing before the card: nothing louder than full volume, and nothing that isn't a number.
 pub fn protect(out: &mut [Frame]) {
@@ -204,6 +208,7 @@ impl Sound {
             let wanted = wanted.as_deref();
             let mut why = String::new();
             let mut playing = open(player, wanted, &mut why);
+            deck.set_silent(!matches!(playing, Playing::Card(_)));
             let mut turns = 0_u32;
             while !stopped.load(Ordering::Acquire) {
                 thread::park_timeout(LOOK);
@@ -230,6 +235,7 @@ impl Sound {
                     }
                     same => same,
                 };
+                deck.set_silent(!matches!(playing, Playing::Card(_)));
             }
             // The card must be silent before the program goes.
             match playing {

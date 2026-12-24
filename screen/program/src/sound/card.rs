@@ -1,5 +1,7 @@
 //! A real sound card, through cpal: CoreAudio on a Mac, and ALSA on Linux. Taken over from `engine/app` and `engine/play`.
-use super::{Lent, Refused, lend, protect, returned};
+#[cfg(target_os = "linux")]
+use super::choice;
+use super::{AUTO, Lent, Refused, lend, protect, returned};
 use crate::clock::{self, Nanos, frames_to_nanos};
 use cpal::{
     BufferSize, Device, ErrorKind, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig,
@@ -54,26 +56,54 @@ fn name_of(device: &Device) -> String {
     device.description().map(|about| about.name().to_string()).unwrap_or_else(|_| "a card without a name".into())
 }
 
-fn device(wanted: Option<&str>) -> Result<Device, String> {
+/// The cards that this can mean, the best one first. There is at least one.
+fn devices(wanted: Option<&str>) -> Result<Vec<Device>, String> {
     let host = cpal::default_host();
-    let Some(wanted) = wanted else {
-        return host.default_output_device().ok_or_else(|| "this computer has no sound card".into());
+    // Elsewhere, the system knows best which card is the right one.
+    let Some(wanted) = wanted.filter(|wanted| cfg!(target_os = "linux") || *wanted != AUTO) else {
+        return Ok(vec![host.default_output_device().ok_or("this computer has no sound card")?]);
     };
+    let all = || host.output_devices().map_err(|err| format!("can't ask for the sound cards: {err}"));
+    #[cfg(target_os = "linux")]
+    if wanted == AUTO {
+        let cards = choice::cards(std::path::Path::new("/proc/asound"));
+        // Nobody asks ALSA without a card. It would write ten lines about it, each second.
+        if cards.is_empty() {
+            return Err("no sound card is plugged in".into());
+        }
+        let all: Vec<Device> = all()?.collect();
+        // `hw` is the card itself. `plughw` is the same card, and converts what it can't play itself.
+        let names = cards.iter().flat_map(|card| ["hw", "plughw"].map(|kind| format!(":{kind}:{card}")));
+        let found: Vec<Device> =
+            names.filter_map(|name| all.iter().find(|device| id_of(device).ends_with(&name)).cloned()).collect();
+        return if found.is_empty() { Err(format!("the card {} isn't ready", cards[0])) } else { Ok(found) };
+    }
     let low = wanted.to_lowercase();
-    let mut devices = host.output_devices().map_err(|err| format!("can't ask for the sound cards: {err}"))?;
     let has =
         |device: &Device| name_of(device).to_lowercase().contains(&low) || id_of(device).to_lowercase().contains(&low);
-    devices.find(has).ok_or_else(|| format!("no sound card has '{wanted}' in its name"))
+    let found = all()?.find(has).ok_or_else(|| format!("no sound card has '{wanted}' in its name"))?;
+    Ok(vec![found])
 }
 
 /// The rate at which the card likes to play. `None` without a card.
 pub fn rate(wanted: Option<&str>) -> Option<u32> {
-    let usual = device(wanted).ok()?.default_output_config().ok()?;
-    Some(usual.sample_rate()).filter(|rate| *rate > 0)
+    let usual = devices(wanted).ok()?.into_iter().filter_map(|device| device.default_output_config().ok());
+    usual.map(|usual| usual.sample_rate()).find(|rate| *rate > 0)
 }
 
 fn way(wanted: Option<&str>) -> Result<Way, String> {
-    let device = device(wanted)?;
+    let mut why = None;
+    for device in devices(wanted)? {
+        match way_of(device) {
+            Ok(way) => return Ok(way),
+            // What the best one said counts.
+            Err(err) => why = why.or(Some(err)),
+        }
+    }
+    Err(why.unwrap_or_default())
+}
+
+fn way_of(device: Device) -> Result<Way, String> {
     let (name, id) = (name_of(&device), id_of(&device));
     let said = |err: cpal::Error| format!("can't use the card '{name}': {err}");
     let usual = device.default_output_config().map_err(said)?;
@@ -128,7 +158,7 @@ impl Card {
         }
         // Not each of these comes as an error of the card.
         #[cfg(target_os = "macos")]
-        if let Ok(now) = device(None) {
+        if let Some(now) = devices(None).ok().and_then(|all| all.into_iter().next()) {
             let id = id_of(&now);
             let rate = now.default_output_config().map(|usual| usual.sample_rate());
             return (!id.is_empty() && id != self.id) || rate.is_ok_and(|rate| rate != self.rate);

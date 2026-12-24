@@ -335,6 +335,30 @@ fn an_empty_deck_says_what_to_do() {
     assert!(!robot.state().says("Press Browse and choose a track"));
 }
 
+// N11.
+#[test]
+fn a_missing_sound_card_stands_on_the_empty_deck() {
+    let mut robot = Robot::start(&[]);
+    robot.wait(300);
+    assert!(!robot.state().says("No sound card"));
+    robot.all(&["card gone", "wait 50"]);
+    let seen = robot.state();
+    assert!(seen.says("No sound card") && seen.says("No USB stick"), "{:?}", seen.texts());
+    // One stands above the other.
+    let y = |text: &str| seen.words().iter().find(|word| word.text == text).expect("it is there").y;
+    assert!(y("No sound card") < y("No USB stick"));
+    robot.all(&["card there", "wait 50"]);
+    assert!(!robot.state().says("No sound card"));
+
+    // With a track, the deck shows its waveform and goes on.
+    let mut robot = Robot::songs(20);
+    robot.all(&["card gone", "wait 50"]);
+    assert!(robot.state().says("No sound card") && robot.state().says("Press Browse and choose a track"));
+    robot.load_chosen();
+    robot.all(&["tap play", "wait 500"]);
+    assert!(robot.state().plays() && !robot.state().says("No sound card"));
+}
+
 // N5.
 #[test]
 fn a_source_without_music_says_so() {

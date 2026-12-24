@@ -15,6 +15,7 @@ use drm::{
 };
 use std::{
     fs::{File, OpenOptions},
+    io::ErrorKind,
     os::fd::{AsFd, AsRawFd, BorrowedFd},
     path::{Path, PathBuf},
     sync::{
@@ -57,37 +58,71 @@ pub struct Display {
     plain: bool,
 }
 
+/// Why there is no panel.
+pub struct Dark {
+    pub why: String,
+    /// Nothing is broken: nothing is plugged in, or Linux hasn't found it yet.
+    pub can_come: bool,
+}
+
+impl From<String> for Dark {
+    fn from(why: String) -> Dark {
+        Dark { why, can_come: false }
+    }
+}
+
+/// Before the real driver is there, Linux can have a simple one for the picture of the start. It goes away later, and the
+/// picture of the deck would go with it.
+const FOR_THE_START: &str = "simpledrm";
+
 impl Display {
     /// The first panel that is connected, on this graphics card or on any.
-    pub fn open(only: Option<&Path>) -> Result<Display, String> {
+    pub fn open(only: Option<&Path>) -> Result<Display, Dark> {
+        let on = |path: &Path| {
+            Display::on(path, only.is_some()).map_err(|dark| {
+                let why = format!("can't use the panel on {}: {}", path.display(), dark.why);
+                Dark { why, ..dark }
+            })
+        };
         if let Some(path) = only {
-            return Display::on(path).map_err(|err| format!("can't use the panel on {}: {err}", path.display()));
+            return on(path);
         }
         let mut cards: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
             .map(|dir| dir.flatten().map(|entry| entry.path()).collect())
             .unwrap_or_default();
         cards.retain(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("card")));
         cards.sort();
-        let mut why = "there is no panel here: /dev/dri has no card".to_owned();
+        let mut dark = Dark { why: "there is no panel here: /dev/dri has no card".into(), can_come: true };
         for path in cards {
-            match Display::on(&path) {
+            match on(&path) {
                 Ok(display) => return Ok(display),
-                Err(err) => why = format!("can't use the panel on {}: {err}", path.display()),
+                // What is broken says more than what isn't plugged in.
+                Err(err) if dark.can_come || !err.can_come => dark = err,
+                Err(_) => {}
             }
         }
-        Err(why)
+        Err(dark)
     }
 
-    fn on(path: &Path) -> Result<Display, String> {
-        let said = |what: &'static str| move |err: std::io::Error| format!("{what}: {err}");
-        let file = OpenOptions::new().read(true).write(true).open(path).map_err(said("it can't be opened"))?;
+    fn on(path: &Path, asked: bool) -> Result<Display, Dark> {
+        let said = |what: &'static str| move |err: std::io::Error| Dark::from(format!("{what}: {err}"));
+        let missing = |why: &str| Dark { why: why.into(), can_come: true };
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|err| Dark { can_come: err.kind() == ErrorKind::NotFound, ..said("it can't be opened")(err) })?;
         let card = Card(file);
-        let all = card.resource_handles().map_err(said("it has no displays"))?;
+        if !asked && card.get_driver().is_ok_and(|driver| driver.name() == FOR_THE_START) {
+            return Err(missing("only the simple driver of the start is there"));
+        }
+        // A Raspberry Pi has a second graphics card, which only calculates.
+        let all = card.resource_handles().map_err(|_| missing("it has no displays"))?;
         let connected = all.connectors().iter().filter_map(|one| card.get_connector(*one, true).ok());
         let connector = connected
             .filter(|one| one.state() == connector::State::Connected)
             .find(|one| !one.modes().is_empty())
-            .ok_or("no display is connected")?;
+            .ok_or_else(|| missing("no display is connected"))?;
         // The first one is the one that the panel likes best.
         let mode = connector.modes()[0];
         let now = connector.current_encoder().and_then(|one| card.get_encoder(one).ok()).and_then(|one| one.crtc());
@@ -95,12 +130,12 @@ impl Display {
             let mut encoders = connector.encoders().iter().filter_map(|one| card.get_encoder(*one).ok());
             encoders.find_map(|one| all.filter_crtcs(one.possible_crtcs()).first().copied())
         };
-        let crtc = now.or_else(possible).ok_or("nothing can drive the display")?;
+        let crtc = now.or_else(possible).ok_or_else(|| "nothing can drive the display".to_owned())?;
         // The kernel gives this to one program at a time. The first one that opens the card has it already.
         if let Err(err) = card.acquire_master_lock() {
-            return Err(format!("another program draws on it, or this one may not: {err}"));
+            return Err(format!("another program draws on it, or this one may not: {err}").into());
         }
-        let page = || -> Result<Page, String> {
+        let page = || -> Result<Page, Dark> {
             let (wide, high) = mode.size();
             let size = (u32::from(wide), u32::from(high));
             let memory = card.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32).map_err(said("no memory"))?;
