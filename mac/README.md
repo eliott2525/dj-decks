@@ -45,7 +45,7 @@ What it can't do to your files:
 - One steady tempo and one bar alignment per track. A single grid cannot correct a tempo change or an extra beat partway through.
 - The player previews the selected file through the deck decoder and Web Audio. It supports 8 to 96 kHz and skips files that announce more than 134,217,728 frames. Listening and loop timing still need a real Mac test.
 - Avoid correcting the same track in two programs at once. The window checks for conflicting corrections before saving, but another program can still write between the check and the save.
-- The test build runs without a server or analytics. The window only ran on Macs of GitHub, without a person. Permissions, trackpad feel, sound that somebody hears and real removable drives remain untested.
+- The test build runs without a server or analytics. The window only ran on Macs of GitHub, without a person. [The last of those runs](https://github.com/eliott2525/dj-decks/actions/runs/51607956236) moved and clicked the mouse pointer of that Mac: it corrected a beat, made a test export through the Mac's folder panel, and opened Mix. It played no track on a deck, and the sound outputs there exist only in software. Permissions, trackpad feel, sound that somebody hears and real removable drives remain untested. The owner hasn't tried this version yet.
 
 ## Mix
 
@@ -72,7 +72,7 @@ Effects, filter, hot cues, sync and recording aren't in this view.
 
 If you hear nothing, run `Decks.app/Contents/MacOS/Decks --sound-check` in Terminal. It opens each output for two seconds, in silence, and shows what came back.
 
-[The tests](tests/mix.py) follow one transition with the real program on Linux and measure each output channel of a pretend sound card. [Another one](tests/on_a_mac.sh) starts the app on a Mac of GitHub, where the sound outputs exist only in software. Loudspeakers, headphones, a USB sound card, Bluetooth and sleep still need a real Mac.
+[The tests](tests/mix.py) follow one transition with the real program on Linux and measure each output channel of a pretend sound card. [Another one](tests/on_a_mac.sh) starts the app on a Mac of GitHub, where the sound outputs exist only in software. There Decks opened an output, moved along when macOS changed to another one, and came back after the sound service of macOS had stopped. That script loads no track. Loudspeakers, headphones, a USB sound card, Bluetooth and sleep still need a real Mac.
 
 ## Build locally
 
@@ -91,5 +91,7 @@ Packaging fetches the same checksum-verified Beat This! model as the library. Se
 [The Linux workflow](../.github/workflows/decks-prep.yml) runs Rust checks, drives the local page in WebKit and Chromium, and connects it to the actual Rust program over pipes with temporary silent WAV files. A separate job cross-compiles the bundle and checks the executable, model and archive permissions. [The interface](BRIDGE.md) describes the messages that cross the window boundary.
 
 On 2026-12-24 the [first Linux run](https://github.com/eliott2525/dj-decks/actions/runs/51555502280) passed six Rust tests and both browser tests. In the integration test a beat set to 0.501 seconds at 120 BPM and a key of A minor survived closing the program, reopening it and analysing with the model. The two silent WAV files and a broken file stayed byte-for-byte identical.
+
+On the same day, at commit `f02dbe8`, the version with Test export and Mix passed [the Rust and window tests on Linux](https://github.com/eliott2525/dj-decks/actions/runs/51606845312) and [both scripts on a Mac of GitHub](https://github.com/eliott2525/dj-decks/actions/runs/51607956236). [What those can't show](#limits).
 
 In a separate Chromium run at 960 × 560 with 2,000 test rows, nine search changes took 1.3 to 6.1 ms each, with a median of 3.2 ms. That measures the input handler and layout on Linux. It excludes painting and the time to load an uncached waveform.
