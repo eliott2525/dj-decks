@@ -118,6 +118,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | With key lock on, the engine lines up the sound of a loop with the beats, also when quantize is off | Without that, the kicks around a small loop were up to 6 ms off. The place on the deck stays the same, and no press moves to a beat |
 | 2026-12-23 | Step 6 (faster and lighter) gets its own branch, and the version before it stays as it is. Both are tried on a Raspberry Pi | The owner wants to compare them, and to have a way back if the faster one breaks something |
 | 2026-12-23 | Step 6 requires a [performance audit](engine/SPEC.md#performance-audit) | A faster rebuild saves development time. We need to measure playback and check the sound to know whether a change helps the deck |
+| 2026-12-24 | The screen starts from the CDJ-3000: the same things in the same places. Only the colours, the letters and the finish are ours | The owner tried three rounds of our own ideas and found them wrong. DJs know where to look on a CDJ, and its screens are detailed and well thought out |
+| 2026-12-24 | The player never says on its screen that a red mark may be wrong | People who mix with it would not understand it. The marks can still be moved as on a CDJ: hold the knob, then turn |
 
 ## Still open
 

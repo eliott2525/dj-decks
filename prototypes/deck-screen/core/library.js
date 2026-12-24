@@ -79,7 +79,8 @@ export const tracks = make()
 
 const plain = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
 // Without the name of the mix: C, L would find every “Club Mix”.
-const words = tracks.map((t) => ({ title: plain(t.title).split(' '), artist: plain(t.artist).split(' ') }))
+// The tempo is a word too: 128 finds the tracks of 128 BPM.
+const words = tracks.map((t) => ({ title: plain(t.title).split(' '), artist: plain(t.artist).split(' '), bpm: [String(Math.floor(t.bpm))] }))
 const sortKey = tracks.map((t) => ({ title: plain(t.full).replace(/^the /, ''), artist: plain(t.artist) }))
 
 /** Does this key go well with that one? The same number, one step round the wheel, or minor and major of one number. */
@@ -107,14 +108,14 @@ const order = {
 const sorted = Object.fromEntries(Object.keys(order).map((k) => [k, tracks.map((t) => t.id).sort(order[k])]))
 
 /** Does each asked word begin another word of this track? The longest is placed first, so a short one never takes its word. */
-function holds(id, asked, where = [...words[id].title, ...words[id].artist]) {
+function holds(id, asked, where = [...words[id].title, ...words[id].artist, ...words[id].bpm]) {
   const free = [...where]
   return asked.every((q) => { const i = free.findIndex((w) => w.startsWith(q)); if (i >= 0) free[i] = ''; return i >= 0 })
 }
 const longest = (list) => [...list].sort((a, b) => b.length - a.length)
 
 /**
- * Finds tracks. Each word of `text` must begin another word of the title or the artist, in any order.
+ * Finds tracks. Each word of `text` must begin another word of the title, the artist or the BPM, in any order.
  * `crate`, `genre`: only those. `near`: { bpm, reach }, only tracks that get there with at most `reach` of tempo.
  * `fits`: a track, only keys that go well with it. `sort`: artist, title, bpm, added or key.
  * Gives back the ids, in order: first the titles that begin with the text, then those that hold it, then the artists.
@@ -138,7 +139,7 @@ export function nextLetters(text, filters = {}) {
   const last = open ? '' : asked.pop() ?? '', counts = new Map()
   for (const id of find({ ...filters, text: [...asked, last].join(' ') })) {
     const here = new Set()
-    for (const w of [...words[id].title, ...words[id].artist]) if (w.startsWith(last) && w.length > last.length) here.add(w[last.length])
+    for (const w of [...words[id].title, ...words[id].artist, ...words[id].bpm]) if (w.startsWith(last) && w.length > last.length) here.add(w[last.length])
     if (asked.length) for (const c of here) if (!holds(id, longest([...asked, last + c]))) here.delete(c)
     for (const c of here) counts.set(c, (counts.get(c) ?? 0) + 1)
   }

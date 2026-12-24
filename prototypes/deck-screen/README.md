@@ -1,12 +1,13 @@
-# The screen of the player: four prototypes
+# The screen of the player: five prototypes
 
 An exploration ahead of chapter 4. Nothing here is decided.
 
-Open `strip-3/index.html` through a web server: that is the newest one. `index.html` explains the three older directions and opens each one. From this folder, `python3 -m http.server 8000 --bind 127.0.0.1` is enough. There is nothing to build.
+Open `screen/index.html` through a web server: that is the newest one, and the only one we go on with. `index.html` explains three older directions and opens each one. From this folder, `python3 -m http.server 8000 --bind 127.0.0.1` is enough. There is nothing to build.
 
 | Folder | Direction |
 |---|---|
-| `strip-3/` | Third round. The layout of the screen that the owner likes, with fewer keys. A loop is one zone that stays in its place |
+| `screen/` | Fourth round. Everything stands where a CDJ-3000 has it. Only the colours, the letters and the finish are ours |
+| `strip-3/` | Third round. Fewer keys, and a loop as one zone that stays in its place |
 | `strip/` | Second round. Laid out and worked like a CDJ-3000, but the waveform stays while you browse. The first round is in the git history |
 | `hold/` | The list is there only while a button is held. No touch |
 | `column/` | An upright waveform that keeps its place, and a finger for the rest |
@@ -14,6 +15,40 @@ Open `strip-3/index.html` through a web server: that is the newest one. `index.h
 | `look.css` | Every colour, size of type and gap |
 
 What others do, the panels and their sources: [research.md](research.md).
+
+## The screen, laid out like a CDJ-3000
+
+![The waveform with short white and red marks at its edges, the cover and title above it, the time, the tempo and the orange BPM of the master below it](pictures/screen-wave.webp)
+
+![The list of tracks. On the right, the cover, the BPM, the key and the details of the track that is chosen](pictures/screen-browse.webp)
+
+The first three rounds started from our own ideas and moved towards a CDJ. This one starts from [the manual of the CDJ-3000](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf), pages 19 to 23, and from the measures of [OpenDeck](https://github.com/audiodestrukt/freedj-3000).
+
+- **Browsing shows no moving waveform.** The list has ten rows. On the right stands the track you are on: cover, BPM, key, length, genre, label and the day it was added. That is the Info view of a CDJ, and the key Info hides it.
+- **The marks are always the same.** Short white for a beat, short red for the first beat of a bar, at the edges only. Nothing goes through the waveform. If the analysis isn't sure, the screen doesn't say so.
+- **To move the red marks,** hold the big knob: Zoom changes to Grid, as on a CDJ. Reset puts them back.
+- **The kinds of lists** stand on the left: Track, Artist, BPM, Key, Playlist, Matching, History, Added. A touch on the title of a column sorts by it.
+- **The search** also takes a BPM: 1, 2, 8 finds the tracks of 128 BPM.
+- **The master** is the player that has played the longest. Its BPM is orange.
+
+Different from a CDJ on purpose:
+
+| Here | On a CDJ-3000 |
+|---|---|
+| A loop knob beside the screen, and the row of sizes | Loop buttons, and the row of sizes |
+| While a track plays, loading another one needs a hold | A push loads it, unless the setting Load lock is on |
+| A touch on the line at the bottom of a list goes back to the waveform | The Browse button does it |
+| The search lights only the letters that lead to a track | All letters are lit |
+| No hot cues, key shift or sync: our player doesn't have them | All three |
+
+### Tests of the screen
+
+`bun test prototypes/deck-screen/screen` checks the drawing without a browser. The others need Playwright, for example `uv run --with playwright python screen/test/screen.py`.
+
+| Script | Question |
+|---|---|
+| `screen/test/screen.py` | Does each part do what it should? 28 checks. Name a part to run it alone: `marks`, `lists`, `kinds`, `loops`, `pair`, `fit` |
+| `screen/test/look.py` | It makes the pictures, for example `look.py OUT` |
 
 ## The third round of Strip
 
@@ -68,6 +103,8 @@ The second round of Strip has only been counted by a script that takes the short
 What the owner said after trying the first round: the loop must be shown as on a CDJ, the knob must zoom when the waveform is on the screen, and the player needs the row of buttons that a CDJ has on top.
 
 What the owner said after trying the second round: a loop must never be drawn again and again to the right. The line goes back to beat 1, so that you see what comes after the loop. And there were too many buttons.
+
+What the owner said after trying the third round: the list was too big, the waveform doesn't belong there while browsing, and nobody will understand hollow red marks or a message about them. Start from the screens of a CDJ, and change only the looks.
 
 - A knob that does something at once when you hold it changes things by accident. Now a hold only shows the new place of the red lines, and a push keeps it.
 - A contact of a cheap knob can bounce: one push arrives as two. Then a loop starts and stops at once. The second push within a short time doesn't count.

@@ -137,10 +137,20 @@ What people say:
 
 **The third round** goes further away from a CDJ in four places. A loop knob takes the place of Exit, 4 beat, 8 beat and the row of sizes. The loop and the jumps have one size together. There is no tag list. The arrows jump at once, without a row of keys that opens first.
 
+**The fourth round** starts from the CDJ and goes back on most of that. What we read again for it:
+
+| What it does | Source |
+|---|---|
+| The key Info, on top of a list, shows or hides the details of the chosen track on the right: cover, title, artist, album, BPM, key, date and comment. | [p. 19](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf), [OpenDeck](https://github.com/audiodestrukt/freedj-3000) |
+| The key Preview shows a small waveform in each row. | [p. 19](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) |
+| No line goes through the waveform. The marks stand at its edges: white for a beat, red for the first beat of a bar. | [p. 21](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) |
+| A loop has a triangle at its start, and no lines at its ends. | [OpenDeck](https://github.com/audiodestrukt/freedj-3000) |
+| The small 4, 8, 16 and 32 under the waveform are beats counted from now. | [OpenDeck](https://github.com/audiodestrukt/freedj-3000) |
+
 ## Could not confirm
 
 - What the waveform does at the end of a loop, on any player: no manual says it. The owner told us what it must do here: the line goes back to beat 1, and the track after the loop stays visible.
-- What the small 4, 8, 16 and 32 marks on the CDJ-3000 waveform mean. The manual shows them but doesn't explain them.
+- That the small 4, 8, 16 and 32 on the CDJ-3000 waveform are beats from now. OpenDeck says so. The manual shows them but doesn't explain them.
 - A faster way back to the waveform on the CDJ-3000. We found none in the manual, but we didn't test a player.
 - Changes in later CDJ-3000 software. The change list didn't open.
 - Typing speed with a knob, in words per minute.
