@@ -72,13 +72,15 @@ fn read(path: &Path) -> Result<Identity, String> {
         genre: String::new(),
         seconds: 0.0,
     };
+    let mut start = [0; 4];
+    let is_flac = file.seek(SeekFrom::Start(0)).and_then(|_| file.read_exact(&mut start)).is_ok() && start == *b"fLaC";
     let _ = read_wave_tags(&mut file, length, &mut identity);
     file.seek(SeekFrom::Start(0)).map_err(cant)?;
     let source = |file| deck_decode::source(file).map_err(cant);
     // Tags after the sound are read too, but nothing in them counts as sound.
     let tags_follow = edges.end < length;
     let mut whole = open(if tags_follow { Box::new(file) } else { source(file)? })?;
-    read_tags(whole.metadata(), &mut identity);
+    read_tags(whole.metadata(), tags_follow || !is_flac, &mut identity);
     if identity.title.is_empty() {
         identity.title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     }
@@ -184,10 +186,12 @@ fn packing(codec: AudioCodecId) -> Option<&'static str> {
     })
 }
 
-/// A file can have several kinds of tags. Later ones win, except the oldest kind, which has only 30 letters.
-fn read_tags(mut all: Metadata, to: &mut Identity) {
+/// A file can have several kinds of tags. Later ones win, except the oldest kind, which has only 30 letters. `oldest`:
+/// whether what looks like that one is no sound.
+fn read_tags(mut all: Metadata, oldest: bool, to: &mut Identity) {
     loop {
-        all.current().into_iter().for_each(|revision| take_tags(revision, to));
+        let revision = all.current().filter(|revision| oldest || revision.info.metadata != METADATA_ID_ID3V1);
+        revision.into_iter().for_each(|revision| take_tags(revision, to));
         if all.pop().is_none() {
             return;
         }

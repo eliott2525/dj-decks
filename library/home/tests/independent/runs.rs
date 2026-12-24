@@ -291,7 +291,7 @@ fn a_file_that_is_replaced_before_the_library() {
 #[test]
 fn a_folder_inside_another() {
     let folder = Folder::new("inside");
-    for (name, number) in [("a.wav", 1), ("in/b.wav", 2), ("in/deep/c.wav", 3)] {
+    for (name, number) in [("a.wav", 1), ("in/b.wav", 2), ("in/deep/c.wav", 3), ("in/deep/d.wav", 4)] {
         let file = folder.music().join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, song(number)).unwrap();
@@ -301,10 +301,19 @@ fn a_folder_inside_another() {
         let scan = master.look(&folder.music().join(name)).unwrap();
         assert_eq!(scan.gone, [], "{name:?}");
     }
-    assert_eq!(master.library().songs.len(), 3);
+    assert_eq!(master.library().songs.len(), 4);
     fs::remove_file(folder.music().join("in/deep/c.wav")).unwrap();
     assert_eq!(master.look(&folder.music().join("in")).unwrap().gone.len(), 1);
-    assert_eq!(master.library().songs.len(), 2);
+    assert_eq!(master.library().songs.len(), 3);
+    // Rule A7: an added folder with nothing left in it can be the place of a disk that isn't connected. So the last song
+    // stays until the owner says that the folder isn't needed any more.
+    fs::remove_file(folder.music().join("in/deep/d.wav")).unwrap();
+    assert_eq!(master.look(&folder.music().join("in")).unwrap().gone.len(), 1);
+    assert!(master.is_away(&folder.music().join("in/deep")).unwrap());
+    assert_eq!(master.pack(None).unwrap().away.len(), 1);
+    master.forget_folder(&folder.music().join("in/deep")).unwrap();
+    assert_eq!(master.look(&folder.music().join("in")).unwrap().gone.len(), 2);
+    assert_eq!((master.library().songs.len(), master.pack(None).unwrap().away.len()), (2, 0));
 }
 
 #[test]
@@ -384,7 +393,8 @@ fn odd_corrections_come_back() {
         })
         .collect();
     // Rule C9: past the limits, no deck could use it, and it isn't taken over.
-    let past = [with(1.0_f64.next_down(), 0.0), with(1000.0, 1e6_f64.next_up()), with(1000.0, 1e9), with(120.0, -5e-324)];
+    let past =
+        [with(1.0_f64.next_down(), 0.0), with(1000.0, 1e6_f64.next_up()), with(1000.0, 1e9), with(120.0, -5e-324)];
     let past = past.map(|what| Correction { what, ..all[0].clone() });
     assert_eq!(master.take(&[&past[..], &all].concat()).unwrap(), all);
     drop(master);

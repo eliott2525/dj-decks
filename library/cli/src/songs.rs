@@ -6,6 +6,7 @@ use decks_home::Entry;
 use decks_store::search::{Ask, Memory, Sort};
 use decks_sync::Problem;
 use decks_types::{AudioId, Field, Grid, Key, Library, Shown, Song, What};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// A search in what the Mac has.
@@ -15,11 +16,16 @@ pub fn memory(entries: &[Entry]) -> Result<Memory, Problem> {
     Ok(Memory::new(&Library { songs, ..Library::default() }, &shown)?)
 }
 
+/// Whether this can be the beginning of the number of a song.
+fn is_number(said: &str) -> bool {
+    said.len() >= 4 && said.bytes().all(|sign| sign.is_ascii_hexdigit())
+}
+
 /// The song that is meant by the beginning of its number, by the place of its file, or by words that fit only this one.
 pub fn find<'a>(entries: &'a [Entry], said: &str) -> Result<&'a Entry, Problem> {
     let number = said.to_lowercase();
     let mut fit: Vec<&Entry> = Vec::new();
-    let is_number = number.len() >= 4 && number.bytes().all(|sign| sign.is_ascii_hexdigit());
+    let is_number = is_number(said);
     if is_number {
         fit = entries.iter().filter(|entry| entry.song.id.to_string().starts_with(&number)).collect();
     }
@@ -42,7 +48,7 @@ pub fn find<'a>(entries: &'a [Entry], said: &str) -> Result<&'a Entry, Problem> 
         }
     }
     match fit[..] {
-        [] => Err(Problem(format!("No song fits \"{said}\"."))),
+        [] => Err(Problem(no_song(said))),
         [one] => Ok(one),
         _ => {
             let mut text = format!("{} songs fit \"{said}\". Type the number of the one that you mean:", fit.len());
@@ -60,6 +66,25 @@ pub fn find<'a>(entries: &'a [Entry], said: &str) -> Result<&'a Entry, Problem> 
             Err(Problem(text))
         }
     }
+}
+
+/// The same in the list of disagreements. That can be about a song that this Mac never saw, and then only the number says
+/// which one it is.
+pub fn find_or_unknown(entries: &[Entry], ids: &BTreeSet<AudioId>, said: &str) -> Result<AudioId, Problem> {
+    let number = said.to_lowercase();
+    let known: BTreeSet<AudioId> = entries.iter().map(|entry| entry.song.id).collect();
+    let mut unknown = ids.difference(&known).filter(|id| is_number(said) && id.to_string().starts_with(&number));
+    let Some(id) = unknown.next() else { return Ok(find(entries, said)?.song.id) };
+    if unknown.next().is_some() || !matches!(find(entries, said), Err(Problem(none)) if none == no_song(said)) {
+        return Err(Problem(format!(
+            "More than one song fits \"{said}\". Type more of its number: {id}, for example."
+        )));
+    }
+    Ok(*id)
+}
+
+fn no_song(said: &str) -> String {
+    format!("No song fits \"{said}\".")
 }
 
 /// The playlist with this name. Large and small letters are the same, when that is enough to know which one is meant.

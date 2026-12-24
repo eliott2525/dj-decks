@@ -1,6 +1,6 @@
 //! What the owner said (rules C1 to C9), and which of it a stick doesn't need any more (N3).
 
-use crate::home::{DAMAGED, new_device, number};
+use crate::home::{DAMAGED, new_device, number, remember_last};
 use crate::waves::sum;
 use crate::{Home, Problem};
 use decks_types::{AudioId, Correction, Device, Field, Grid, Heads, Key, Library, MOST_REPLACED, Stamp, What, settle};
@@ -34,6 +34,7 @@ impl Home {
             }));
         }
         self.backup_if_due()?;
+        let folder = self.folder.clone();
         let change = self.write()?;
         let seconds = change.query_row("SELECT seconds FROM songs WHERE id = ?", [id.0], |row| row.get::<_, f64>(0));
         if let (What::Grid(Some(grid)), Some(seconds)) = (what, seconds.optional()?)
@@ -49,6 +50,7 @@ impl Home {
         let new = Correction { id, what, stamp: Stamp { count, by }, replaces, decoder };
         add(&change, &new)?;
         saw(&change, count)?;
+        remember_last(&folder, by, count as i64)?;
         change.commit()?;
         self.device = by;
         Ok(new)
@@ -58,6 +60,7 @@ impl Home {
     /// no deck can use, more replaced ones than there can be, or a count that no device can reach.
     pub fn take(&mut self, corrections: &[Correction]) -> Result<Vec<Correction>, Problem> {
         self.backup_if_due()?;
+        let folder = self.folder.clone();
         let change = self.write()?;
         let mut device = Device(change.query_row("SELECT value FROM numbers WHERE name = 'device'", [], |r| r.get(0))?);
         let usable = |one: &&Correction| one.what.possible() && one.replaces.len() <= MOST_REPLACED;
@@ -84,6 +87,7 @@ impl Home {
         // may go on with our number, so we take a new one.
         if new.iter().any(|one| one.stamp.by == device) {
             device = new_device(&change)?;
+            remember_last(&folder, device, number(&change, "count")?)?;
         }
         change.commit()?;
         self.device = device;
@@ -153,7 +157,7 @@ fn unpack_stamps(bytes: &[u8]) -> Vec<Stamp> {
 }
 
 /// The checksum of a correction. SQLite has none, and these rows are all that we can't make again.
-fn check(one: &Correction) -> i64 {
+pub(crate) fn check(one: &Correction) -> i64 {
     let mut bytes = one.id.0.to_vec();
     bytes.extend(field_name(one.what.field()).as_bytes());
     match one.what {
@@ -233,19 +237,27 @@ pub(crate) fn all_corrections(db: &Connection) -> Result<Vec<Correction>, Proble
     all.ok_or_else(|| Problem(DAMAGED.into()))
 }
 
-/// Those that can still be read from a damaged file, up to this row. And the numbers of the others: `None` when even the
-/// table can't be used.
-pub(crate) fn readable_corrections(db: &Connection, last: i64) -> (Vec<Correction>, Option<Vec<i64>>) {
+/// A row of a damaged file whose checksum doesn't fit: its number, and which correction it was, as far as it can be read.
+pub(crate) type Torn = (i64, Option<(AudioId, Stamp, i64)>);
+
+/// Those that can still be read from a damaged file, up to this row, with the numbers of their rows. And the others:
+/// `None` when even the table can't be used.
+pub(crate) fn readable_corrections(db: &Connection, last: i64) -> (Vec<(i64, Correction)>, Option<Vec<Torn>>) {
     if let Ok(all) = all_corrections(db) {
-        return (all, Some(Vec::new()));
+        return ((1..).zip(all).collect(), Some(Vec::new()));
     }
+    let torn = |row: &Row| -> rusqlite::Result<_> {
+        let stamp = Stamp { count: row.get::<_, i64>(8)? as u64, by: Device(row.get(9)?) };
+        Ok((AudioId(row.get(0)?), stamp, row.get(12)?))
+    };
     // One at a time, so that a damaged page only hides its own rows. The rows have the numbers from 1 on.
     let Ok(mut row) = db.prepare(&format!("{COLUMNS} WHERE nr = ?")) else { return (Vec::new(), None) };
     let (mut good, mut damaged) = (Vec::new(), Vec::new());
     for nr in 1..=last {
-        match row.query_row([nr], read) {
-            Ok(Some(one)) => good.push(one),
-            _ => damaged.push(nr),
+        match row.query_row([nr], |row| Ok(read(row).ok().flatten().ok_or_else(|| torn(row).ok()))) {
+            Ok(Ok(one)) => good.push((nr, one)),
+            Ok(Err(torn)) => damaged.push((nr, torn)),
+            Err(_) => damaged.push((nr, None)),
         }
     }
     (good, Some(damaged))

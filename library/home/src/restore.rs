@@ -2,13 +2,13 @@
 
 use crate::backup::{copy_database, date, flush, journal, open_whole, remove};
 use crate::busy;
-use crate::corrections::{add, all_corrections, readable_corrections, saw};
-use crate::home::{NAME, new_device, number, remember_stick, sticks, today};
+use crate::corrections::{Torn, add, all_corrections, check, readable_corrections, saw};
+use crate::home::{NAME, before, new_device, number, remember_stick, sticks, today, was};
 use crate::scan::folders;
 use crate::{Home, Problem, Restored};
-use decks_types::Correction;
+use decks_types::{Correction, Device};
 use rusqlite::{Connection, OpenFlags};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -17,10 +17,14 @@ use std::time::Duration;
 /// What can still be read from the present file.
 #[derive(Default)]
 struct Rest {
-    corrections: Vec<Correction>,
+    /// With the numbers of their rows.
+    corrections: Vec<(i64, Correction)>,
     /// The rows that can't be read. `None` when nobody can say how many rows there were.
-    damaged: Option<Vec<i64>>,
+    damaged: Option<Vec<Torn>>,
     folders: Vec<PathBuf>,
+    /// The number of the Mac, and the ones that it had before.
+    device: Option<Device>,
+    before: Vec<(Device, i64)>,
     count: u64,
     sticks: HashMap<u64, u64>,
 }
@@ -96,6 +100,8 @@ fn read_rest(db: &Connection, file: &Path) -> Rest {
         corrections,
         damaged,
         folders: folders(db).unwrap_or_default(),
+        device: number(db, "device").ok().and_then(|device| u32::try_from(device).ok()).map(Device),
+        before: before(db).unwrap_or_default(),
         count: number(db, "count").unwrap_or(0).max(0) as u64,
         sticks: sticks(db).unwrap_or_default(),
     }
@@ -134,18 +140,34 @@ fn merge(new: &Path, rest: Rest) -> Result<Option<usize>, Problem> {
     for one in &known {
         had.entry(one.stamp).or_default().push(one);
     }
-    for one in rest.corrections.iter().filter(|one| !had.get(&one.stamp).is_some_and(|all| all.contains(one))) {
-        add(&change, one)?;
-        saw(&change, one.stamp.count)?;
+    for (_, one) in &rest.corrections {
+        if !had.get(&one.stamp).is_some_and(|all| all.contains(&one)) {
+            add(&change, one)?;
+            saw(&change, one.stamp.count)?;
+        }
     }
-    // The backup has the first rows of the library, with the same numbers.
-    let lost = rest.damaged.map(|rows| rows.into_iter().filter(|nr| *nr > known.len() as i64).count());
+    // Both files begin with the same rows, up to a day to which somebody went back before. From there on, they can have
+    // different ones. Going back always gives a new number, so with the same number there was no such day.
+    let same_row = |(nr, one): &&(i64, Correction)| usize::try_from(nr - 1).is_ok_and(|at| known.get(at) == Some(one));
+    let same_until = match rest.device.map(|device| i64::from(device.0)) == number(&change, "device").ok() {
+        true => known.len() as i64,
+        false => rest.corrections.iter().filter(same_row).map(|(nr, _)| *nr).max().unwrap_or(0),
+    };
+    let sums: HashSet<i64> = known.iter().map(check).collect();
+    let is_known = |(nr, torn): &Torn| {
+        let has = |stamp, id| had.get(&stamp).is_some_and(|all| all.iter().any(|one| one.id == id));
+        *nr <= same_until || torn.is_some_and(|(id, stamp, sum)| sums.contains(&sum) || has(stamp, id))
+    };
+    let lost = rest.damaged.map(|rows| rows.iter().filter(|row| !is_known(row)).count());
     for folder in rest.folders {
         change.execute("INSERT OR IGNORE INTO folders (path) VALUES (?)", [folder.as_os_str().as_bytes()])?;
     }
     saw(&change, rest.count.min(i64::MAX as u64 / 2))?;
     for (stick, number) in rest.sticks {
         remember_stick(&change, stick, number)?;
+    }
+    for (device, count) in rest.before.into_iter().chain(rest.device.map(|device| (device, rest.count as i64))) {
+        was(&change, device, count)?;
     }
     // Counts that the present file used and that we couldn't read may be used again, so not with the same number.
     new_device(&change)?;

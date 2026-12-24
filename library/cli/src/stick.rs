@@ -1,7 +1,7 @@
 //! Everything with a stick.
 
 use crate::args::Args;
-use crate::show::{self, Progress, clean, count, few, say, size, warn};
+use crate::show::{self, Progress, clean, count, every, few, say, size, warn};
 use crate::{End, open, open_or_begin, songs};
 use decks_stick::{Ready, Stick};
 use decks_store::search::Memory;
@@ -95,8 +95,14 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     };
 
     let mut progress = Progress::new();
+    let mut told: HashSet<AudioId> = HashSet::new();
     let wrote = write_stick(&mut home, ready, &wish, stop, &mut |now| match now {
         Now::Took(took) => tell_took(took),
+        Now::Going(songs) => {
+            told.extend(songs.iter().map(|song| song.id));
+            let names = songs.iter().map(|song| show::name(song)).collect();
+            every("on the stick will be taken away, because not in what you write now", "song", names);
+        }
         Now::Reading { done, of } => progress.tell(|| format!("Reading the music on the stick: {done} of {of}")),
         Now::Filling(Step::Looking { done, of }) => progress.tell(|| format!("Looking at the stick: {done} of {of}")),
         Now::Filling(Step::Copying { title, number, of, bytes, of_bytes }) => {
@@ -133,8 +139,8 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     few("not on the stick, because the copy failed", "song", failed.collect());
     let left_out = wrote.left_out.iter().map(name).collect();
     few("not on the stick, because the file has changed or is gone. Type `prepare` first", "song", left_out);
-    let went = wrote.went.iter().filter(|id| !wrote.left_out.contains(id)).map(name).collect();
-    few("taken away, because not in what you wrote now", "song", went);
+    let went = wrote.went.iter().filter(|id| !told.contains(id)).map(name).collect();
+    every("not on the stick now, and there before", "song", went);
     let on_stick: HashSet<AudioId> = filled.library.songs.iter().map(|song| song.id).collect();
     let waiting = entries.iter().filter(|one| on_stick.contains(&one.song.id));
     let waiting = waiting.filter(|one| one.missing.iter().any(|(_, why)| why.is_none())).count();
@@ -253,12 +259,16 @@ pub fn check(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     // The library on this Mac may not even exist yet.
     if let Ok(home) = open(args) {
         match home.stick_number(library.stick)? {
-            None => say("This Mac never wrote this stick."),
+            None => say("This Mac never finished writing this stick."),
             Some(last) if last > library.number => {
                 say("This isn't the library that this Mac wrote last on it. It is an older one.");
                 good = false;
             }
-            Some(last) if last < library.number => say("Another Mac wrote this stick after this one."),
+            // A program that was killed couldn't write down that it had written.
+            Some(last) if last < library.number => say(
+                "It was written again after this Mac finished it the last time: by another Mac, or by a program that was \
+                 stopped in the middle.",
+            ),
             Some(_) => {}
         }
     }

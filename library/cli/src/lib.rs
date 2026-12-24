@@ -5,7 +5,7 @@
 
 use decks_home::Home;
 use decks_store::{Checked, Filled, Load, Ready, Step};
-use decks_types::{AudioId, Correction, Device, Library};
+use decks_types::{AudioId, Correction, Device, Library, Song};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -54,6 +54,9 @@ pub struct Wish {
 pub enum Now<'a> {
     /// This was read from the stick.
     Took(&'a Took),
+    /// These songs are on the stick and will go. It comes before the first change, so that nobody loses the names when
+    /// the writing ends in the middle (rule S11a).
+    Going(&'a [&'a Song]),
     /// Every file on the stick is read, before the writing.
     Reading {
         done: usize,
@@ -91,7 +94,7 @@ pub struct Wrote {
     pub filled: Filled,
     /// Songs whose file on the Mac is gone or holds other music now, so they aren't on the stick.
     pub left_out: Vec<AudioId>,
-    /// Songs that the library on the stick had before, and that the new one doesn't have.
+    /// Songs that the library on the stick had before, and that the present one doesn't have, also after a stop.
     pub went: Vec<AudioId>,
     /// What was found when the stick was read again. `None` after a stop.
     pub checked: Option<Checked>,
@@ -137,7 +140,7 @@ pub fn write_stick(
     let before = took.library.as_ref();
     let going = before.map_or(Vec::new(), |library| going(library, &pack.library));
     if let Some(before) = before.filter(|_| !wish.remove_songs) {
-        let away = going.iter().filter(|id| pack.away.contains(id)).count();
+        let away = going.iter().filter(|song| pack.away.contains(&song.id)).count();
         let why = if away > 0 {
             "because the folder with their music isn't there now"
         } else {
@@ -164,6 +167,9 @@ pub fn write_stick(
         return Err(Problem(
             "There are no songs to write. Look through a folder first: decks-library prepare FOLDER".into(),
         ));
+    }
+    if !going.is_empty() {
+        tell(Now::Going(&going));
     }
 
     let mut wrong = Vec::new();
@@ -194,19 +200,21 @@ pub fn write_stick(
         }
     }
 
+    let went = before.map_or(Vec::new(), |library| self::going(library, &filled.library));
+    let went = went.iter().map(|song| song.id).collect();
     let stick = stick.again()?;
     if filled.stopped {
-        return Ok(Wrote { took, filled, left_out, went: Vec::new(), checked: None, all_there: true, stick });
+        return Ok(Wrote { took, filled, left_out, went, checked: None, all_there: true, stick });
     }
     let checked = decks_store::check(stick.top(), false, stop, &mut |done, of| tell(Now::Checking { done, of }))?;
     let all_there = checked.is_good() && same(&checked.read.library, &filled.library);
-    Ok(Wrote { took, filled, left_out, went: going, checked: Some(checked), all_there, stick })
+    Ok(Wrote { took, filled, left_out, went, checked: Some(checked), all_there, stick })
 }
 
 /// The songs of the old library that aren't in the new one.
-fn going(old: &Library, new: &Library) -> Vec<AudioId> {
+fn going<'a>(old: &'a Library, new: &Library) -> Vec<&'a Song> {
     let new: BTreeSet<AudioId> = new.songs.iter().map(|song| song.id).collect();
-    old.songs.iter().map(|song| song.id).filter(|id| !new.contains(id)).collect()
+    old.songs.iter().filter(|song| !new.contains(&song.id)).collect()
 }
 
 fn same(a: &Library, b: &Library) -> bool {

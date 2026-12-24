@@ -533,3 +533,292 @@ fn a_playlist_has_the_same_name_everywhere() {
     has(&place.good(&["find", "stick", "--test-folder", "--playlist", "BEST", "--all"]), &["One", "Three", "2 songs"]);
     place.bad(&["write", "stick", "--test-folder", "--playlist", "worst"]);
 }
+
+/// Somebody goes back to an older library by hand: `cp safe.sqlite library/library.sqlite`. `cp` writes into the file that
+/// is there, so its place on the disk and its time of birth stay, and `claim` sees no copy. The Mac uses its old stamps
+/// again, and a correction that is on a stick is replaced by one that never saw it. `disagreements` says "none". Breaks
+/// C5 ("a Mac that goes back to a backup, and a copy of a library take a new number") and C7.
+#[test]
+fn an_older_library_copied_over_the_present_one_takes_a_new_number() {
+    let place = Place::new("in-place");
+    place.good(&["prepare", "music"]);
+    let library = place.0.join("library/library.sqlite");
+    std::fs::copy(&library, place.0.join("safe.sqlite")).unwrap();
+    place.good(&["correct", "one", "--bpm", "130"]);
+    place.good(&["write", "stick", "--test-folder"]);
+    std::fs::copy(place.0.join("safe.sqlite"), &library).unwrap();
+    place.good(&["correct", "one", "--bpm", "121"]);
+    place.good(&["correct", "one", "--first", "0.3"]);
+    has(&place.good(&["fetch", "stick", "--test-folder"]), &["130.00 BPM"]);
+    has(&place.good(&["disagreements"]), &["130.00 BPM", "121.00 BPM"]);
+}
+
+/// A folder and its parent were both added, and the inner one is a disk that isn't connected. `prepare` says "its songs
+/// stay as they were" about it, and in the same run its parent marks them as gone. So `write` takes them off the stick
+/// without stopping. Breaks S11a ("The writing stops [...] when a song would go because its folder isn't there now").
+#[test]
+fn a_missing_folder_inside_another_one_stops_the_writing() {
+    let place = Place::new("nested");
+    place.good(&["prepare", "music/House"]);
+    place.good(&["prepare", "music"]);
+    place.good(&["write", "stick", "--test-folder"]);
+    std::fs::rename(place.0.join("music/House"), place.0.join("unplugged")).unwrap();
+    let (_, said) = place.run(&["prepare"]);
+    has(&said, &["music/House isn't there now", "its songs stay as they were"]);
+    let (_, text) = place.run(&["write", "stick", "--test-folder"]);
+    has(&text, &["--remove-songs"]);
+    assert_eq!(decks_store::read(&place.0.join("stick")).unwrap().library.songs.len(), 3);
+}
+
+/// The same song lies in two folders, and one of them is on a disk that isn't connected. Looking through the other one
+/// said that the song "had moved" there, so the file on the disk was forgotten. When the owner then deleted the file that
+/// was left, the song went off the stick without stopping. Breaks S11a.
+#[test]
+fn a_second_file_on_an_unplugged_disk_is_remembered() {
+    let place = Place::new("second-file");
+    std::fs::create_dir(place.0.join("disk")).unwrap();
+    std::fs::copy(place.0.join("music/House/three.wav"), place.0.join("disk/three.wav")).unwrap();
+    place.good(&["prepare", "music", "disk"]);
+    place.good(&["write", "stick", "--test-folder"]);
+    std::fs::rename(place.0.join("disk"), place.0.join("unplugged")).unwrap();
+    place.run(&["prepare"]);
+    std::fs::remove_file(place.0.join("music/House/three.wav")).unwrap();
+    place.run(&["prepare"]);
+    let (_, text) = place.run(&["write", "stick", "--test-folder"]);
+    has(&text, &["--remove-songs"]);
+}
+
+/// Many albums have a playlist with the same name and the same lines ("01.wav"). When the folder of one isn't there now,
+/// and another one is added, `follow` gives the second playlist the songs that the first one remembers. It stays wrong
+/// for good, also when the first folder is back. Breaks P1 and P3.
+#[test]
+fn a_playlist_never_takes_the_songs_of_another_album() {
+    let place = Place::new("follow");
+    for (album, number) in [("First", 41), ("Second", 42)] {
+        std::fs::create_dir_all(place.0.join(album)).unwrap();
+        place.song(&format!("{album}/01.wav"), 110.0, number, album);
+        std::fs::write(place.0.join(album).join("album.m3u8"), "01.wav\n").unwrap();
+    }
+    place.good(&["prepare", "First"]);
+    std::fs::rename(place.0.join("First"), place.0.join("unplugged")).unwrap();
+    place.good(&["prepare", "Second"]);
+    std::fs::rename(place.0.join("unplugged"), place.0.join("First")).unwrap();
+    place.good(&["prepare"]);
+    let lists =
+        [&["list", "--playlist", "album"][..], &["list", "--playlist", "album (2)"]].map(|list| place.good(list));
+    let all = lists.concat();
+    assert!(all.contains("First") && all.contains("Second"), "both playlists have the same song:\n{all}");
+}
+
+/// The same with an album that is in the library already: while the first folder isn't there, its playlist is deleted.
+/// Then `write` leaves it away without a word. Breaks A7: when the folder isn't there, nobody knows.
+#[test]
+fn a_playlist_of_a_missing_folder_isnt_deleted() {
+    let place = Place::new("follow-known");
+    for (album, number) in [("First", 41), ("Second", 42)] {
+        std::fs::create_dir_all(place.0.join(album)).unwrap();
+        place.song(&format!("{album}/01.wav"), 110.0, number, album);
+        std::fs::write(place.0.join(album).join("album.m3u8"), "01.wav\n").unwrap();
+    }
+    place.good(&["prepare", "First", "Second"]);
+    has(&place.good(&["playlists"]), &["1  album (2)"]);
+    std::fs::rename(place.0.join("First"), place.0.join("unplugged")).unwrap();
+    place.run(&["prepare"]);
+    has(&place.good(&["playlists"]), &["1  album (2)"]);
+}
+
+/// `restore` counts a damaged row as saved when its number is small enough to be in the backup. After an earlier
+/// `restore` to another day, the rows have other corrections. So one is lost, `restore` says nothing, and ends with 0.
+/// Breaks M3: "The owner hears how many corrections are lost".
+#[test]
+fn restore_counts_a_lost_correction_after_an_earlier_restore() {
+    let place = Place::new("lost-again");
+    let library = place.0.join("library/library.sqlite");
+    let backup = |day: &str| place.0.join(format!("library/backups/library {day}.sqlite"));
+    place.good(&["prepare", "music"]);
+    std::fs::create_dir_all(place.0.join("library/backups")).unwrap();
+    std::fs::copy(&library, backup("2026-12-01")).unwrap();
+    place.good(&["correct", "one", "--bpm", "130"]);
+    place.good(&["correct", "one", "--key", "3B"]);
+    std::fs::copy(&library, backup("2026-12-02")).unwrap();
+    // The library is gone, and the owner goes back to the older day first.
+    std::fs::remove_file(&library).unwrap();
+    place.good(&["restore", "2026-12-01"]);
+    place.good(&["correct", "two", "--bpm", "121.37"]);
+    let mut bytes = std::fs::read(&library).unwrap();
+    let at = bytes.windows(8).position(|eight| eight == 121.37_f64.to_be_bytes()).unwrap();
+    bytes[at + 7] ^= 1;
+    std::fs::write(&library, bytes).unwrap();
+    let (_, text) = place.run(&["restore", "2026-12-02"]);
+    assert!(!place.good(&["show", "two"]).contains("121.37"));
+    assert!(text.contains("can't be read any more") || text.contains("Nobody can say"), "{text}");
+}
+
+/// `correct` asks when a title is also the beginning of another number. `choose` doesn't: it takes the number first, and
+/// ends the disagreement of another song. Breaks "words that fit only one song" in the help, and C7.
+#[test]
+fn choose_never_ends_the_disagreement_of_another_song() {
+    let place = Place::new("choose");
+    place.good(&["prepare", "music"]);
+    let title = place.good(&["list", "two"])[..4].to_string();
+    place.song("music/House/title.wav", 118.0, 21, &title);
+    place.good(&["prepare", "music"]);
+    place.good(&["write", "stick", "--test-folder"]);
+    for (song, bpm) in [("Two", 62.5), (&title, 59.0)] {
+        place.player_says(song, bpm, false);
+    }
+    place.good(&["correct", "two", "--bpm", "126", "--first", "0"]);
+    place.good(&["correct", "music/House/title.wav", "--bpm", "119"]);
+    place.good(&["fetch", "stick", "--test-folder"]);
+    let (code, text) = place.run(&["choose", &title, "1"]);
+    assert!(code == 1, "two songs fit, and this one was chosen: {text}");
+}
+
+/// Ctrl-C while songs are copied: the library that is published doesn't have the songs that go away, and `went` is empty.
+/// The next `write` compares with that library, so nobody ever names them. Breaks S11a: "All songs that went are told by
+/// name".
+#[test]
+fn songs_that_went_before_a_stop_are_told() {
+    let place = Place::new("stopped");
+    place.good(&["prepare", "music"]);
+    place.good(&["write", "stick", "--test-folder"]);
+    std::fs::remove_file(place.0.join("music/House/three.wav")).unwrap();
+    place.song("music/House/new.wav", 99.0, 51, "New");
+    place.song("music/House/newer.wav", 98.0, 52, "Newer");
+    place.good(&["prepare"]);
+    let mut home = decks_home::Home::open(&place.0.join("library")).unwrap();
+    let ready = Ready::test_folder(&place.0.join("stick")).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut tell = |now: decks_sync::Now| {
+        if let decks_sync::Now::Filling(decks_store::Step::Copying { .. }) = now {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    let wrote = decks_sync::write_stick(&mut home, ready, &Default::default(), &stop, &mut tell).unwrap();
+    assert!(wrote.filled.stopped);
+    let on_stick = decks_store::read(&place.0.join("stick")).unwrap().library;
+    assert!(on_stick.songs.iter().all(|song| song.title != "Three"), "it is gone from the stick");
+    assert_eq!(wrote.went.len(), 1, "and nobody hears it");
+}
+
+/// Of 25 songs that leave the stick, 20 are named, and then "and 5 more". Breaks S11a: "All songs that went are told by
+/// name".
+#[test]
+fn every_song_that_went_is_told_by_name() {
+    let place = Place::new("many");
+    for number in 0..25 {
+        place.song(&format!("music/House/old{number}.wav"), 110.0, 100 + number, &format!("Old{number}x"));
+        place.song(&format!("music/Techno/new{number}.wav"), 110.0, 200 + number, &format!("New{number}x"));
+    }
+    place.good(&["scan", "music"]);
+    place.run(&["write", "stick", "--test-folder"]);
+    for number in 0..25 {
+        std::fs::remove_file(place.0.join(format!("music/House/old{number}.wav"))).unwrap();
+    }
+    place.good(&["scan"]);
+    let (_, text) = place.run(&["write", "stick", "--test-folder"]);
+    let told = (0..25).filter(|number| text.contains(&format!("Old{number}x"))).count();
+    assert_eq!(told, 25, "{text}");
+}
+
+/// After a second `restore`, what the owner said on this Mac between the two is "on another device", also in
+/// `disagreements`, where he has to choose: `was N` is only written for the number in the backup, and not for the one of
+/// the library that is replaced.
+#[test]
+fn after_two_restores_the_owner_is_still_this_mac() {
+    let place = Place::new("twice");
+    place.good(&["prepare", "music"]);
+    place.good(&["correct", "one", "--bpm", "121"]);
+    let day = place.good(&["backups"]).trim().to_string();
+    place.good(&["restore", &day]);
+    place.good(&["correct", "two", "--bpm", "126", "--first", "0"]);
+    has(&place.good(&["show", "two"]), &["(on this Mac)"]);
+    place.good(&["restore", &day]);
+    place.good(&["prepare"]);
+    let text = place.good(&["show", "two"]);
+    assert!(!text.contains("another device"), "{text}");
+}
+
+fn crc(bytes: &[u8], poly: u32, bits: u32) -> u32 {
+    let mut c = 0u32;
+    for b in bytes {
+        c ^= (*b as u32) << (bits - 8);
+        for _ in 0..8 {
+            c = if c >> (bits - 1) & 1 == 1 { (c << 1) ^ poly } else { c << 1 };
+            c &= (1 << bits) - 1;
+        }
+    }
+    c
+}
+
+/// The three letters TAG may stand 128 bytes before the end of a FLAC file by
+/// chance: there they are sound. The end of the song is then cut off, and the
+/// noise becomes its title (A7: a whole file is never called too short).
+#[test]
+fn sound_in_a_flac_file_isnt_a_tag() {
+    let place = Place::new("flac");
+    let (frames, size) = (30u8, 4096u32);
+    let mut file = b"fLaC\x80\0\0\x22".to_vec();
+    file.extend([size as u16, size as u16].iter().flat_map(|n| n.to_be_bytes()));
+    file.extend([0; 6]);
+    file.extend((44_100_u64 << 44 | 15 << 36 | (frames as u64 * size as u64)).to_be_bytes());
+    file.extend([0; 16]);
+    let mut noise = 1u32;
+    for nr in 0..frames {
+        let mut frame = vec![0xff, 0xf8, 0xc9, 0x08, nr];
+        frame.push(crc(&frame, 7, 8) as u8);
+        frame.push(2);
+        for _ in 0..size * 2 {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            frame.push((noise >> 24) as u8);
+        }
+        if nr + 1 == frames {
+            let at = frame.len() + 2 - 128;
+            frame[at..at + 3].copy_from_slice(b"TAG");
+        }
+        let sum = crc(&frame, 0x8005, 16) as u16;
+        frame.extend(sum.to_be_bytes());
+        file.extend(frame);
+    }
+    std::fs::write(place.0.join("music/noise.flac"), file).unwrap();
+    place.good(&["prepare", "music"]);
+    let text = place.good(&["list", "--check"]);
+    assert!(!text.contains("stops too early"), "{text}");
+    has(&place.good(&["list", "noise"]), &["1 song"]);
+}
+
+/// A program that is killed just after its library is on the stick hasn't noted
+/// that it wrote. `check` then blames another Mac, and there is none. (It
+/// depends on the moment: about 1 in 8 of these kills hits it.)
+#[test]
+fn a_killed_program_isnt_another_mac() {
+    let place = Place::new("killed");
+    place.good(&["prepare", "music"]);
+    place.good(&["write", "stick", "--test-folder"]);
+    let (song, off) = (place.0.join("music/House/three.wav"), place.0.join("three.wav"));
+    for nr in 0..60 {
+        if nr % 2 == 0 {
+            std::fs::rename(&song, &off).unwrap();
+        } else {
+            std::fs::rename(&off, &song).unwrap();
+        }
+        place.good(&["prepare"]);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_decks-library"))
+            .args(["write", "stick", "--test-folder"])
+            .current_dir(&place.0)
+            .env("DECKS_LIBRARY", place.0.join("library"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2 + 2 * nr));
+        let _ = child.kill();
+        child.wait().unwrap();
+        let (_, text) = place.run(&["check", "stick"]);
+        assert!(
+            !text.contains("another Mac") || text.contains("or by a program that was stopped"),
+            "kill {nr}: {text}"
+        );
+        place.good(&["write", "stick", "--test-folder"]);
+    }
+}

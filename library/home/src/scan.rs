@@ -80,13 +80,10 @@ fn is_empty(folder: &Path) -> bool {
 }
 
 /// Says whether a file is in an added folder that isn't there now, or is empty. Its disk may not be connected, so nobody
-/// knows whether the file still exists.
-pub(crate) fn away(folders: Vec<PathBuf>) -> impl Fn(&Path) -> bool {
-    let folders: Vec<(PathBuf, bool)> = folders.into_iter().map(|one| (one.clone(), is_empty(&one))).collect();
-    move |file| {
-        let mut around = folders.iter().filter(|(folder, _)| file.starts_with(folder)).peekable();
-        around.peek().is_some() && around.all(|(_, empty)| *empty)
-    }
+/// knows whether the file still exists. That counts too when another added folder around that one is there.
+pub(crate) fn away(mut folders: Vec<PathBuf>) -> impl Fn(&Path) -> bool {
+    folders.retain(|folder| is_empty(folder));
+    move |file| folders.iter().any(|folder| file.starts_with(folder))
 }
 
 impl Home {
@@ -165,8 +162,13 @@ impl Home {
         scan.unreadable.sort();
 
         let change = self.write()?;
-        let away = away(folders(&change)?);
-        let found: HashSet<AudioId> = seen.values().copied().collect();
+        let mut others = folders(&change)?;
+        others.retain(|other| *other != folder);
+        let away = away(others);
+        // Songs in files that weren't there at the last look.
+        let was_there = |path: &Path, id| known.get(path).is_some_and(|file| file.there && file.id == id);
+        let found = seen.iter().filter(|(path, id)| !was_there(path, **id)).map(|(_, id)| *id);
+        let found: HashSet<AudioId> = found.collect();
         // Songs that got a file or lost one.
         let mut touched: HashSet<AudioId> = HashSet::new();
         for (path, file) in &known {
@@ -179,9 +181,11 @@ impl Home {
                 }
                 None if later.contains(path.as_path()) => continue,
                 // In other folders, we only look whether it is still there. When its folder isn't there, nobody knows,
-                // and it stays as it was. Unless its song was found here: then the folder has moved.
-                None if path.starts_with(&folder) => false,
-                None => file.there && (path.is_file() || away(path) && !found.contains(&file.id)),
+                // and it stays as it was. Unless its song was found in a new place: then the folder has moved.
+                None => {
+                    let still = !path.starts_with(&folder) && path.is_file();
+                    file.there && (still || away(path) && !found.contains(&file.id))
+                }
             };
             if now != file.there {
                 // The path may hold another song since a moment ago. Then this line is about that one.
@@ -204,7 +208,7 @@ impl Home {
         for id in touched {
             tags_of_the_first(&change, id)?;
         }
-        lists::look_again(&change, &folder, &m3us, &mut scan)?;
+        lists::look_again(&change, &folder, &m3us, &away, &mut scan)?;
         if scan.stopped {
             // Some of them may lead to files that we didn't come to.
             scan.missing.clear();

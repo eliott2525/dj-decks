@@ -17,13 +17,20 @@ fn has_an_end(head: &[u8]) -> bool {
 pub(crate) fn sound_end(file: &mut File) -> io::Result<u64> {
     let length = file.metadata()?.len();
     let head = read_at(file, 0, length)?;
-    let end = if has_an_end(&head) { length } else { before_tags(file, length)? };
+    let end = if has_an_end(&head) { length } else { before_tags(file, length, head.starts_with(b"fLaC"))? };
     file.seek(SeekFrom::Start(0))?;
     Ok(end)
 }
 
-/// Where the tags at the end begin: ID3v1, ID3v2, APE and Lyrics3, in any order.
-fn before_tags(file: &mut File, length: u64) -> io::Result<u64> {
+/// Whether the title, the artist, the album, the year and the comment of an ID3v1 tag are text. The last two bytes of the
+/// comment can be a 0 and the number of the track.
+fn is_text(tag: &[u8; 128]) -> bool {
+    tag[3..125].iter().all(|sign| matches!(sign, 0 | b'\t' | b'\n' | b'\r' | b' '..=b'~' | 128..))
+}
+
+/// Where the tags at the end begin: ID3v1, ID3v2, APE and Lyrics3, in any order. A FLAC has no tags there by its own
+/// rules, so the three letters TAG can as well be sound. Then the rest has to look like a tag too.
+fn before_tags(file: &mut File, length: u64, is_flac: bool) -> io::Result<u64> {
     let mut end = length;
     loop {
         let mut last = [0; 128];
@@ -32,7 +39,7 @@ fn before_tags(file: &mut File, length: u64) -> io::Result<u64> {
         file.read_exact(&mut last[128 - known..])?;
         let number = |from: usize| u32::from_le_bytes([last[from], last[from + 1], last[from + 2], last[from + 3]]);
         // The size, and how the first bytes begin when that size is right.
-        let (size, starts): (u64, fn(&[u8; 12]) -> bool) = if last.starts_with(b"TAG") {
+        let (size, starts): (u64, fn(&[u8; 12]) -> bool) = if last.starts_with(b"TAG") && (!is_flac || is_text(&last)) {
             (128, |_| true)
         } else if last[96..].starts_with(b"APETAGEX") {
             let size = u64::from(number(108));

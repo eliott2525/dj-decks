@@ -41,6 +41,7 @@ The exact rules are in [SPEC.md](SPEC.md). Why it is made this way, and what els
 |---|---|
 | `~/Library/Application Support/dj-decks/library.sqlite` | Everything that can't be made again: your corrections, the songs, the answers |
 | `waves.sqlite`, beside it | The waveforms. They can be drawn again |
+| `library.last`, beside it | How far this Mac has counted its corrections. With it, the program notices when somebody puts an older library back by hand |
 | `beat_this.onnx`, beside it | The AI model, when you put it there |
 | `backups`, beside it | A copy for each day that something changed: the newest 7, and one for each of the 8 weeks before |
 

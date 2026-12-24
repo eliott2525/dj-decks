@@ -117,6 +117,25 @@ fn a_damaged_tag_cuts_no_sound_off() {
     }
 }
 
+/// The three letters TAG can stand 128 bytes before the end of a FLAC by chance. Those bytes are sound.
+#[test]
+fn sound_that_begins_like_a_tag_stays() {
+    let sound = fs::read(fixture("flac_s16.flac")).unwrap();
+    let mut noise = 1_u32;
+    let noise = std::iter::repeat_with(|| {
+        noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (noise >> 24) as u8
+    });
+    let like = [&b"TAG"[..], &noise.take(125).collect::<Vec<_>>()].concat();
+    let mut with_track = id3v1();
+    with_track[126] = 7;
+    for (tag, is_sound) in [(like, true), (id3v1(), false), (with_track, false)] {
+        let file = temp_file(&[&sound[..], &tag].concat());
+        let end = sound.len() + if is_sound { 128 } else { 0 };
+        assert_eq!(edges(&file).unwrap().end, end as u64);
+    }
+}
+
 /// The numbers for a program that doesn't decode are those that the decoder uses.
 #[test]
 fn the_edges_are_those_of_the_decoder() {

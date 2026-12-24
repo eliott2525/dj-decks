@@ -125,10 +125,15 @@ pub(crate) fn look_again(
     change: &Connection,
     folder: &Path,
     found: &[PathBuf],
+    away: &impl Fn(&Path) -> bool,
     scan: &mut Scan,
 ) -> Result<(), Problem> {
     let mut known = m3us(change)?;
-    follow(change, &mut known, found)?;
+    if known.is_empty() && found.is_empty() {
+        return Ok(());
+    }
+    let files = Files::new(change)?;
+    follow(change, &files, &mut known, found, away)?;
     // Their lines, for those that aren't the same as the last time.
     let mut changed: HashMap<&Path, Vec<Vec<u8>>> = HashMap::new();
     for file in found {
@@ -148,20 +153,15 @@ pub(crate) fn look_again(
             Err(err) => scan.unreadable.push((file.clone(), format!("This playlist can't be read: {err}."))),
         }
     }
-    for (nr, _) in known.iter().filter(|(_, path)| path.starts_with(folder) && !found.contains(path)) {
+    let gone = |path: &PathBuf| path.starts_with(folder) && !found.contains(path) && !away(path);
+    for (nr, _) in known.iter().filter(|(_, path)| gone(path)) {
         change.execute("DELETE FROM lines WHERE list = ?", [nr])?;
         change.execute("DELETE FROM lists WHERE nr = ?", [nr])?;
     }
     for file in changed.keys() {
         change.execute("INSERT OR IGNORE INTO lists (path) VALUES (?)", [file.as_os_str().as_bytes()])?;
     }
-    let all = m3us(change)?;
-    if all.is_empty() {
-        return Ok(());
-    }
-
-    let files = Files::new(change)?;
-    for (nr, file) in all {
+    for (nr, file) in m3us(change)? {
         let beside = file.parent().unwrap_or(&file);
         let old = lines(change, nr)?;
         let mut now = Vec::with_capacity(old.len());
@@ -200,37 +200,44 @@ pub(crate) fn look_again(
 }
 
 /// When an M3U file is gone, and one with the same name and the same lines is in another place, it has moved: perhaps the
-/// folder around it has a new name. Its lines go with it, because they remember their songs.
-fn follow(change: &Connection, known: &mut Vec<(i64, PathBuf)>, found: &[PathBuf]) -> Result<(), Problem> {
+/// folder around it has a new name. Its lines go with it, because they remember their songs. But many albums have a
+/// playlist with the same name and the lines "01.wav", "02.wav". So the lines have to lead to the same songs there.
+fn follow(
+    change: &Connection,
+    files: &Files,
+    known: &mut [(i64, PathBuf)],
+    found: &[PathBuf],
+    away: &impl Fn(&Path) -> bool,
+) -> Result<(), Problem> {
     let mut there: HashSet<PathBuf> =
         known.iter().map(|(_, path)| path.clone()).filter(|path| path.is_file()).collect();
-    let mut kept = Vec::with_capacity(known.len());
-    for (nr, old) in known.drain(..) {
-        if there.contains(&old) {
-            kept.push((nr, old));
+    for (nr, old) in known {
+        if there.contains(old) {
             continue;
         }
-        let lines = lines(change, nr)?;
+        let lines = lines(change, *nr)?;
+        let same_songs = |new: &Path| {
+            let beside = new.parent().unwrap_or(new);
+            let led = lines.iter().filter_map(|line| Some(files.find(&line.bytes, beside)? == line.id?));
+            let (same, other): (Vec<bool>, Vec<bool>) = led.partition(|same| *same);
+            // When none of them leads anywhere, only the memory knows the songs. The list may take it along when its old
+            // place is really gone, and not on a disk that isn't connected.
+            same.len() > other.len() || same.is_empty() && other.is_empty() && !away(old)
+        };
         let same = |new: &&PathBuf| {
             let small = std::fs::metadata(new).is_ok_and(|about| about.len() <= LONGEST);
-            new.file_name() == old.file_name()
+            !there.contains(*new)
+                && new.file_name() == old.file_name()
                 && small
                 && std::fs::read(new).is_ok_and(|bytes| cut(&bytes).iter().eq(lines.iter().map(|line| &line.bytes)))
+                && same_songs(new)
         };
-        match found.iter().find(same) {
-            None => kept.push((nr, old)),
-            Some(new) if there.insert(new.clone()) => {
-                change.execute("UPDATE lists SET path = ? WHERE nr = ?", params![new.as_os_str().as_bytes(), nr])?;
-                kept.push((nr, new.clone()));
-            }
-            // We know that one already.
-            Some(_) => {
-                change.execute("DELETE FROM lines WHERE list = ?", [nr])?;
-                change.execute("DELETE FROM lists WHERE nr = ?", [nr])?;
-            }
+        if let Some(new) = found.iter().find(same).cloned() {
+            change.execute("UPDATE lists SET path = ? WHERE nr = ?", params![new.as_os_str().as_bytes(), *nr])?;
+            there.insert(new.clone());
+            *old = new;
         }
     }
-    *known = kept;
     Ok(())
 }
 

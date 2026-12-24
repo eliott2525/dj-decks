@@ -157,10 +157,10 @@ fn said_after(home: &mut Home, ids: &[AudioId]) -> Vec<Correction> {
     said
 }
 
-/// Rule M3, for a present file that is fine, damaged in different places, or gone.
+/// Rule M3, for a present file that is fine, damaged in different places, or gone, also with the small file beside it.
 #[test]
 fn going_back_keeps_what_the_owner_said_since() {
-    for kind in ["fine", "songs", "files", "start", "text", "gone"] {
+    for kind in ["fine", "songs", "files", "start", "text", "gone", "both"] {
         let (folder, mut home, ids) = filled(&format!("back-{kind}"), 5);
         let library = folder.join("library");
         let before = home.correct(ids[0], grid(120.0)).unwrap();
@@ -183,6 +183,10 @@ fn going_back_keeps_what_the_owner_said_since() {
             }
             "text" => std::fs::write(&file, "nothing is left ".repeat(2000)).unwrap(),
             "gone" => std::fs::remove_file(&file).unwrap(),
+            "both" => {
+                std::fs::remove_file(&file).unwrap();
+                std::fs::remove_file(library.join("library.last")).unwrap();
+            }
             _ => {}
         }
         let present = std::fs::read(&file).ok();
@@ -191,13 +195,14 @@ fn going_back_keeps_what_the_owner_said_since() {
         assert_ne!(home.device(), device, "{kind}: rule C5");
         assert_eq!(home.entries().unwrap().len(), 5, "{kind}");
         assert_eq!(home.history(ids[0], Field::Grid).unwrap(), [before], "{kind}");
-        let lost = matches!(kind, "text" | "gone");
+        let lost = matches!(kind, "text" | "gone" | "both");
         let got = [home.history(ids[1], Field::Grid).unwrap(), home.history(ids[2], Field::Grid).unwrap()].concat();
         assert_eq!(got, if lost { vec![] } else { since.clone() }, "{kind}");
         assert_eq!(home.stick_number(3).unwrap(), (!lost).then_some(12), "{kind}");
         let next = home.correct(ids[3], grid(140.0)).unwrap();
         assert_eq!(next.stamp.by, home.device());
-        assert_eq!(next.stamp.count, if lost { 2 } else { 53 }, "{kind}");
+        // The small file still knows how far this Mac has counted, also when nothing of the library is left.
+        assert_eq!(next.stamp.count, if kind == "both" { 2 } else { 53 }, "{kind}");
         // The answers since then are made again.
         prepare(&mut home, &[&Fake::beats(1, 77.0), &Fake::wave(1)]);
         assert!(home.entries().unwrap().iter().all(|entry| entry.missing.len() == 1 && !entry.files.is_empty()));
@@ -205,7 +210,7 @@ fn going_back_keeps_what_the_owner_said_since() {
         // The present file is still there, as it was.
         let aside: Vec<_> = std::fs::read_dir(&library).unwrap().map(|entry| entry.unwrap().path()).collect();
         let aside: Vec<_> = aside.iter().filter(|file| name(file).starts_with("library before 20")).collect();
-        assert_eq!(aside.len(), usize::from(kind != "gone"), "{kind}");
+        assert_eq!(aside.len(), usize::from(!matches!(kind, "gone" | "both")), "{kind}");
         assert_eq!(aside.first().map(|file| std::fs::read(file).unwrap()), present, "{kind}");
         assert!(!library.join("restoring").exists() && !library.join("damaged").exists());
         // Going back twice on the same day.

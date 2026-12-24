@@ -125,14 +125,26 @@ pub fn noted(song: &Song, shown: &Shown, notes: &[String]) -> String {
 }
 
 /// The beginning of a list of things that went wrong, or nothing when it is empty.
-pub fn few(what: &str, thing: &str, all: Vec<String>) {
-    if all.is_empty() {
-        return;
+pub fn few(what: &str, thing: &str, mut all: Vec<String>) {
+    let more = all.len().saturating_sub(FEW);
+    if more > 0 {
+        let number = count(all.len(), thing);
+        all.truncate(FEW);
+        list(&number, what, &all);
+        return say(format!("    and {more} more"));
     }
-    say(format!("  {} {what}:", count(all.len(), thing)));
-    all.iter().take(FEW).for_each(|one| say(format!("    {}", clean(one))));
-    if all.len() > FEW {
-        say(format!("    and {} more", all.len() - FEW));
+    every(what, thing, all);
+}
+
+/// The whole list, for what nobody can look up later.
+pub fn every(what: &str, thing: &str, all: Vec<String>) {
+    list(&count(all.len(), thing), what, &all);
+}
+
+fn list(number: &str, what: &str, all: &[String]) {
+    if !all.is_empty() {
+        say(format!("  {number} {what}:"));
+        all.iter().for_each(|one| say(format!("    {}", clean(one))));
     }
 }
 

@@ -8,7 +8,7 @@ mod songs;
 mod stick;
 
 use args::Args;
-use decks_home::{Entry, Home};
+use decks_home::{Entry, Home, Restored};
 use decks_sync::Problem;
 use decks_types::{AudioId, Field, What};
 use show::{count, noted, say, warn};
@@ -376,15 +376,7 @@ fn choose(args: &Args, words: &[String]) -> Result<End, Problem> {
     let number = number.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(wrong)?;
     let mut home = open(args)?;
     let all = home.disagreements()?;
-    // It can be about a song that this Mac never saw, so the numbers in that list count first.
-    let said = song.join(" ").to_lowercase();
-    let mut ids: Vec<AudioId> = all.iter().map(|one| one.id).collect();
-    ids.dedup();
-    let fit: Vec<AudioId> = ids.into_iter().filter(|id| said.len() >= 4 && id.to_string().starts_with(&said)).collect();
-    let id = match fit[..] {
-        [id] => id,
-        _ => songs::find(&home.entries()?, &said)?.song.id,
-    };
+    let id = songs::find_or_unknown(&home.entries()?, &all.iter().map(|one| one.id).collect(), &song.join(" "))?;
     let heads: Vec<_> = all.iter().filter(|one| one.id == id).flat_map(|one| one.heads.all()).collect();
     let chosen = heads.get(number - 1).ok_or_else(wrong)?;
     let what = chosen.what;
@@ -410,8 +402,12 @@ fn restore(args: &Args) -> Result<End, Problem> {
     let backup = Home::backups(&folder)?.into_iter().find(|backup| day(backup) == wanted);
     let backup =
         backup.ok_or_else(|| Problem("There is no backup from that day. Type `decks-library backups`.".into()))?;
-    let lost = Home::restore(&folder, &backup)?.lost;
+    let Restored { home, lost } = Home::restore(&folder, &backup)?;
     say(format!("The library is the one from {wanted} again, with all corrections that could still be read."));
+    // One that the owner took out after that day is there again.
+    for folder in home.folders()? {
+        say(format!("  Folder {}", show::clean(&folder.display().to_string())));
+    }
     match lost {
         Some(0) => {}
         Some(lost) => say(format!(

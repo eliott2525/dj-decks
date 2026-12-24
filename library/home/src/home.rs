@@ -3,7 +3,8 @@
 //! What programs found is in the table `answers`, and what the owner said is in `corrections`. Nothing copies from one
 //! to the other. SQLite itself refuses to change or delete a correction: see the three triggers.
 
-use crate::corrections::{all_corrections, grid, key};
+use crate::backup::flush;
+use crate::corrections::{all_corrections, grid, key, saw};
 use crate::scan::{Stamp as FileStamp, away, folders};
 use crate::waves;
 use crate::{Disagreement, Entry, Home, Pack, Problem, busy};
@@ -12,12 +13,15 @@ use decks_types::{AudioId, Damage, Device, Playlist, Song, Stamp, settle};
 use rusqlite::{Connection, ErrorCode, Row, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
+use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub(crate) const NAME: &str = "library.sqlite";
+/// Beside the library: the number of this Mac, and the largest count that it used with it. See [`claim`].
+const LAST: &str = "library.last";
 /// Says in the file that it is ours. "DJLB".
 const OURS: i32 = 0x444a_4c42;
 /// Goes up when the tables change. 1 was the trial.
@@ -159,23 +163,37 @@ fn connect(folder: &Path) -> Result<Connection, Problem> {
         }
         change.commit()?;
     }
-    claim(&mut db, &file)?;
+    claim(&mut db, folder)?;
     Ok(db)
 }
 
 /// The number of this Mac belongs to one file. A copy of it, on another Mac or beside it, takes a new number the first
 /// time that it is opened. With the same number, both could make different corrections with the same stamp (rule C5).
-fn claim(db: &mut Connection, file: &Path) -> Result<(), Problem> {
-    let about = std::fs::metadata(file).map_err(|_| replaced())?;
+///
+/// `cp` writes into the file that is there, so an older library that somebody puts back like that has the right place on
+/// the disk. But the small file beside it knows a larger count, or another number, than the old library does.
+fn claim(db: &mut Connection, folder: &Path) -> Result<(), Problem> {
+    let about = std::fs::metadata(folder.join(NAME)).map_err(|_| replaced())?;
     let born = about.created().ok().and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
     // Not every disk knows when a file was made. The place on the disk is enough for nearly all copies.
     let own = [("inode", about.ino() as i64), ("born", born.map_or(0, |time| time.as_nanos() as i64))];
-    let ours = |db: &Connection| own.iter().all(|(name, value)| number(db, name).ok() == Some(*value));
+    let ours = |db: &Connection| {
+        let is = |name: &str, value: i64| number(db, name).ok() == Some(value);
+        let newest = last(folder).is_none_or(|(device, count)| {
+            is("device", device.0.into()) && number(db, "count").is_ok_and(|known| known >= count)
+        });
+        newest && own.iter().all(|(name, value)| is(name, *value))
+    };
     if !ours(db) {
         let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another program may have been faster.
         if !ours(&change) {
-            new_device(&change)?;
+            if let Some((device, count)) = last(folder) {
+                was(&change, device, count)?;
+                saw(&change, count as u64)?;
+            }
+            let device = new_device(&change)?;
+            remember_last(folder, device, number(&change, "count")?)?;
             for (name, value) in own {
                 change.execute("INSERT OR REPLACE INTO numbers VALUES (?, ?)", params![name, value])?;
             }
@@ -183,6 +201,38 @@ fn claim(db: &mut Connection, file: &Path) -> Result<(), Problem> {
         change.commit()?;
     }
     Ok(())
+}
+
+/// What the small file beside the library says. `None` when it isn't there, or can't be read.
+fn last(folder: &Path) -> Option<(Device, i64)> {
+    let text = std::fs::read_to_string(folder.join(LAST)).ok()?;
+    let (device, count) = text.trim_end().split_once(' ')?;
+    let count = count.parse().ok().filter(|count| (0..=1 << 62).contains(count))?;
+    Some((Device(device.parse().ok()?), count))
+}
+
+/// Writes it, in one step. Only for whoever writes into the library now, and before that is saved: a count that is only
+/// here costs a new number after a crash, but one that is only in the library could be used twice.
+pub(crate) fn remember_last(folder: &Path, device: Device, count: i64) -> Result<(), Problem> {
+    let cant = |err| Problem(format!("The library can't be written, so nothing was changed: {err}."));
+    let new = folder.join("library.last.new");
+    let mut file = std::fs::File::create(&new).map_err(cant)?;
+    writeln!(file, "{} {count}", device.0).and_then(|()| file.sync_all()).map_err(cant)?;
+    std::fs::rename(new, folder.join(LAST)).map_err(cant)?;
+    flush(folder)
+}
+
+/// Writes down that this was the number of this Mac until this count.
+pub(crate) fn was(change: &Connection, device: Device, count: i64) -> rusqlite::Result<()> {
+    let sql = "INSERT INTO numbers SELECT 'was ' || ?1, ?2 WHERE ?1 != 0
+               ON CONFLICT (name) DO UPDATE SET value = max(value, excluded.value)";
+    change.execute(sql, params![device.0, count]).map(drop)
+}
+
+/// The numbers that this Mac had before, and until which count.
+pub(crate) fn before(db: &Connection) -> rusqlite::Result<Vec<(Device, i64)>> {
+    let mut rows = db.prepare("SELECT CAST(substr(name, 5) AS INTEGER), value FROM numbers WHERE name LIKE 'was %'")?;
+    rows.query_map([], |row| Ok((Device(row.get(0)?), row.get(1)?)))?.collect()
 }
 
 /// Gives this Mac a new number by chance, that no correction has (rule C5).
@@ -196,10 +246,8 @@ pub(crate) fn new_device(change: &Connection) -> Result<Device, Problem> {
             |row| row.get(0),
         )?;
         if !used {
-            let old = "INSERT OR REPLACE INTO numbers SELECT 'was ' || device.value, count.value
-                       FROM numbers AS device, numbers AS count
-                       WHERE device.name = 'device' AND device.value != 0 AND count.name = 'count'";
-            change.execute(old, [])?;
+            let old = change.query_row("SELECT value FROM numbers WHERE name = 'device'", [], |row| row.get(0))?;
+            was(change, Device(old), number(change, "count")?)?;
             change.execute("UPDATE numbers SET value = ? WHERE name = 'device'", [device])?;
             return Ok(Device(device));
         }
