@@ -174,6 +174,7 @@ def check(root, export, order, first, absent):
         assert (names := player.playlists()) == order, (names, order)
         for name in order:
             assert (titles := player.songs(name)) == LISTS[name], (name, titles)
+        player.shot(f'playlist-{first}')
         for title in absent:
             # A letter that leads to no track can't be typed. So the name of a track that isn't there never gets complete.
             assert player.search(title)[0] != title.lower(), title
@@ -203,7 +204,9 @@ class Decks(Window):
             if await box.get_attribute('value') not in names:
                 await box.uncheck()
         await expect(self.at('#exportScope')).to_contain_text('2 playlists')
-        return [name for name in await boxes.locator('label').all_inner_texts() if name.strip() in names]
+        # WebKit gives the line breaks around them too.
+        shown = [name.strip() for name in await boxes.locator('label').all_inner_texts()]
+        return [name for name in shown if name in names]
 
     async def begin_update(self, export, copy):
         order = await self.tick('Peak', 'Later')
@@ -212,7 +215,7 @@ class Decks(Window):
         await expect(self.at('#exportFolder')).to_contain_text(says)
         going = self.at('#exportGoing li')
         await expect(going).to_have_count(3)
-        assert sorted(await going.all_inner_texts()) == ['Ada · Alpha', 'Ben · Bravo', 'Warm-up']
+        assert sorted(name.strip() for name in await going.all_inner_texts()) == ['Ada · Alpha', 'Ben · Bravo', 'Warm-up']
         await expect(self.at('#exportStart')).to_have_text('Update')
         return order
 
