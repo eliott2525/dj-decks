@@ -654,7 +654,8 @@ fn a_killed_fill_goes_on() {
         mac.quick = true;
         let (mut middle, mut before, mut after) = (0, 0, 0);
         let many = rounds(25, 250);
-        // How long it takes on this computer when nobody kills it. The first round finds it out.
+        // How long it takes on this computer when nobody kills it, in µs. The first round finds it out. When that one was
+        // slow by chance, most kills would come too late: so each round corrects it.
         let mut whole_time = None;
         for round in 0..=many {
             put_back();
@@ -670,12 +671,14 @@ fn a_killed_fill_goes_on() {
             }
             let begun = Instant::now();
             if let Some(time) = whole_time {
-                std::thread::sleep(Duration::from_micros(rng.below(time) as u64));
+                std::thread::sleep(Duration::from_micros(rng.below(time as usize) as u64));
                 child.kill().unwrap();
             }
             child.wait().unwrap();
-            whole_time.get_or_insert(begun.elapsed().as_micros() as usize);
+            let time = *whole_time.get_or_insert(begun.elapsed().as_micros() as f64);
             said.read_to_string(&mut text).unwrap();
+            let too_late = text.contains("@ok");
+            whole_time = Some((time * if too_late { 0.9 } else { 1.03 }).max(1_000.0));
             assert_all_files_are_there(&stick);
             let now = read(&stick).unwrap_or_else(|problem| panic!("round {round}: {problem:?}")).library;
             match now.songs.len() {
@@ -683,7 +686,7 @@ fn a_killed_fill_goes_on() {
                 12 => after += 1,
                 _ => {}
             }
-            middle += u64::from(!text.contains("@ok"));
+            middle += u64::from(!too_late);
             let filled = mac.fill(&stick, &new, limit).unwrap();
             assert!(same_without_number(&filled.library, &wanted.library), "round {round}");
             let files = long_files(&stick);
