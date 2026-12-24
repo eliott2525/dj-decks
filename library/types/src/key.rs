@@ -30,8 +30,9 @@ impl Key {
     /// Reads "8A", "Am", "A minor", "F# maj", "Gb" and the like.
     pub fn parse(text: &str) -> Option<Key> {
         let text = text.trim();
-        if let Ok(number) = text.get(..text.len().checked_sub(1)?)?.parse::<u8>() {
-            let letter = text.chars().last()?.to_ascii_uppercase();
+        let letter = text.chars().last()?;
+        if let Ok(number) = text[..text.len() - letter.len_utf8()].parse::<u8>() {
+            let letter = letter.to_ascii_uppercase();
             return Key::all().find(|key| key.wheel() == (number, letter));
         }
         let mut signs = text.chars();
@@ -99,8 +100,11 @@ mod tests {
             assert_eq!(Key::parse(&format!("{number}{letter}")), Some(key));
         }
         assert_eq!(Key::parse("F# minor"), Key::parse("Gbm"));
+        for (name, same) in [("F♯", "F#"), ("G♭", "Gb"), ("C♯m", "C#m"), ("B♭ minor", "Bbm")] {
+            assert!(Key::parse(name).is_some_and(|key| Some(key) == Key::parse(same)), "{name}");
+        }
         assert_eq!(Key::parse("a min"), Some(Key { tonic: 9, minor: true }));
-        for wrong in ["", "H", "13A", "0B", "8C", "Amx", "é"] {
+        for wrong in ["", "H", "13A", "0B", "8C", "8♯", "Amx", "é", "♯"] {
             assert_eq!(Key::parse(wrong), None, "{wrong}");
         }
     }
