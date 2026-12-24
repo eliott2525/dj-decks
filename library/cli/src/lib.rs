@@ -5,7 +5,7 @@
 
 use decks_home::Home;
 use decks_store::{Checked, Filled, Load, Ready, Step};
-use decks_types::{AudioId, Correction, Library};
+use decks_types::{AudioId, Correction, Device, Library};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -80,6 +80,8 @@ pub struct Took {
     pub notes: Vec<Correction>,
     /// Corrections that nobody can read any more.
     pub lost: usize,
+    /// The devices that wrote any of these.
+    pub devices: Vec<Device>,
 }
 
 /// What a stick has now.
@@ -109,7 +111,7 @@ pub fn take_from_stick(home: &mut Home, top: &Path) -> Result<Took, Problem> {
     let notes = decks_store::corrections::read(top)?;
     let said = library.iter().flat_map(|library| &library.corrections).chain(&notes.all);
     let new = home.take(&said.cloned().collect::<Vec<_>>())?;
-    Ok(Took { library, damaged, new, notes: notes.all, lost: notes.damaged })
+    Ok(Took { library, damaged, new, notes: notes.all, lost: notes.damaged, devices: notes.devices })
 }
 
 /// Writes the songs, playlists and corrections of the Mac on a stick that was repaired just now. The order is that of the
@@ -167,8 +169,7 @@ pub fn write_stick(
     // The owner has heard of the lost ones, because `tell` came first (rule N4).
     if let Some(before) = before.filter(|_| !filled.stopped) {
         let known = home.taken(before, &took.notes)?;
-        let devices: BTreeSet<_> = took.notes.iter().map(|one| one.stamp.by).collect();
-        for device in devices {
+        for &device in &took.devices {
             decks_store::corrections::clear(&stick, device, &known)?;
         }
     }

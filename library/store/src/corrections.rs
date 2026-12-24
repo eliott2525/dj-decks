@@ -32,6 +32,8 @@ pub struct Corrections {
     pub all: Vec<Correction>,
     /// How many pieces could not be read. The owner must be told when it isn't 0.
     pub damaged: usize,
+    /// All devices that have files here, also when nothing in them can be read any more.
+    pub devices: Vec<Device>,
 }
 
 /// Adds one. When it returns `Ok`, the correction survives a power cut. A device only ever touches its own files. One
@@ -62,6 +64,7 @@ pub fn read(top: &Path) -> Result<Corrections, Problem> {
         let now = Now::read(&folder, device)?;
         found.all.extend(now.list);
         found.damaged += now.lost as usize;
+        found.devices.push(device);
     }
     Ok(found)
 }

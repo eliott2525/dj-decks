@@ -190,6 +190,26 @@ fn a_damaged_file_on_the_stick_is_written_again() {
     place.good(&["check", "stick", "--deep"]);
 }
 
+/// Rule N4: the owner hears of a damaged correction once, before it is cleared away.
+#[test]
+fn damaged_corrections_are_told_once() {
+    let place = Place::new("damaged words");
+    place.good(&["prepare", "music"]);
+    place.good(&["write", "stick", "--test-folder"]);
+    let ready = Ready::test_folder(&place.0.join("stick")).unwrap();
+    let mut player = Notebook::open(&place.0.join("player")).unwrap();
+    let library = decks_store::read(ready.top()).unwrap().library;
+    player.correct(&ready, &library, &[], library.songs[0].id, What::Key(None), library.decoder).unwrap();
+    for (file, bytes) in place.all("stick/DECKS") {
+        if file.extension().is_some_and(|ending| ["C1", "C2", "C3"].iter().any(|one| ending == *one)) {
+            std::fs::write(file, vec![7; bytes.len()]).unwrap();
+        }
+    }
+    has(&place.bad(&["fetch", "stick"]), &["1 damaged correction"]);
+    has(&place.good(&["write", "stick", "--test-folder"]), &["1 damaged correction", "everything is there"]);
+    assert!(!place.good(&["fetch", "stick"]).contains("damaged"));
+}
+
 #[test]
 fn a_lost_library_is_never_replaced_in_silence() {
     let place = Place::new("lost");

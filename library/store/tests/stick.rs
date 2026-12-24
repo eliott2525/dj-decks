@@ -357,5 +357,8 @@ fn what_is_lost_is_counted() {
     let later = corrections::read(&stick.0).unwrap();
     assert_eq!((later.all.len(), later.damaged), (now.all.len() + 1, now.damaged));
     clear(&stick.0, Device(7), &all).unwrap();
-    assert_eq!(corrections::read(&stick.0).unwrap(), corrections::Corrections { all: vec![said(11, 7)], damaged: 0 });
+    assert_eq!(
+        corrections::read(&stick.0).unwrap(),
+        corrections::Corrections { all: vec![said(11, 7)], damaged: 0, devices: vec![said(11, 7).stamp.by] }
+    );
 }
