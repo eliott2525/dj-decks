@@ -1,6 +1,6 @@
 //! Going back to a backup (rule M3).
 
-use crate::backup::{copy_database, date, flush, journal, open_whole, remove};
+use crate::backup::{copy_database, date, flush, journal, knows_lists, open_whole, remove};
 use crate::busy;
 use crate::corrections::{Torn, add, all_corrections, check, readable_corrections, saw};
 use crate::home::{NAME, before, new_device, number, remember_stick, same_rows, sticks, today, was};
@@ -121,14 +121,17 @@ fn read_rest(db: &Connection, file: &Path) -> Rest {
     }
 }
 
-/// The first page of the file says where everything is. When only that one is damaged, the one of the backup fits too: a
-/// library keeps its tables in the same places all its life.
+/// The first page of the file says where everything is. When only that one is damaged, the one of a backup fits too: a
+/// library keeps its tables in the same places. Only the playlists of the owner can have come later. So a backup that
+/// knows them is better.
 fn read_without_start(present: &Path, backup: &Path, folder: &Path) -> Rest {
     let copy = folder.join("damaged");
+    let others = Home::backups(folder).unwrap_or_default();
+    let fits = std::iter::once(backup).chain(others.iter().map(PathBuf::as_path)).find(|file| knows_lists(file));
     let read = || -> Option<Rest> {
         let size = std::fs::copy(present, &copy).ok()?;
         let mut start = [0; 4096];
-        std::fs::File::open(backup).ok()?.read_exact(&mut start).ok()?;
+        std::fs::File::open(fits.unwrap_or(backup)).ok()?.read_exact(&mut start).ok()?;
         // Its size in pages, and no list of empty pages.
         start[28..32].copy_from_slice(&u32::try_from(size / 4096).ok()?.to_be_bytes());
         start[32..40].fill(0);
@@ -136,8 +139,9 @@ fn read_without_start(present: &Path, backup: &Path, folder: &Path) -> Rest {
         file.seek(SeekFrom::Start(0)).ok()?;
         file.write_all(&start).ok()?;
         drop(file);
-        let db = open_present(&copy)?;
-        Some(read_rest(&db, &copy))
+        let rest = read_rest(&open_present(&copy)?, &copy);
+        // Without such a backup, nobody can say whether there were playlists.
+        Some(Rest { lost_lists: rest.lost_lists.filter(|_| fits.is_some()), ..rest })
     };
     let rest = read().unwrap_or_default();
     let _ = remove(&copy);

@@ -542,6 +542,8 @@
   // AppKit awaits this promise before terminating. Keep the edit queue alive
   // long enough to show a rejected correction and let the user act on it.
   window.decksBeforeQuit = async () => {
+    // A name that is still open is saved too.
+    $('listName').blur()
     closing = true
     quitFailed = false
     document.body.inert = true
@@ -570,7 +572,10 @@
   function takeLists(answer) {
     canUndo = answer.canUndo
     lists.take(answer)
-    if (filter !== 'all' && filter !== 'review' && !lists.get(filter)) filter = 'all'
+    if (filter !== 'all' && filter !== 'review' && !lists.get(filter)) {
+      filter = 'all'
+      search.value = ''
+    }
     if (focused === null) browse(filter, true, true)
     else behind = true
   }

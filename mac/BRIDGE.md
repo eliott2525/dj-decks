@@ -48,7 +48,9 @@ program tells without being asked:
   Sending the shown grid with bar true confirms its downbeat.
   `"undo"` takes no args and takes back the last correction or change of a
   playlist. It returns the same shape, or the answer of `"playlists"` without a
-  track. Undo is per session.
+  track. Undo is per session. When it rejects, ask for `"playlists"` again. A step
+  that can never be taken back is gone. One of a song whose file is missing waits
+  below the others, and the next `"undo"` takes the one before it.
 - `"cover", {id,side}` returns null or the address of a square PNG for the `src`
   of an image, with side pixels at most (16 to 1024). It is read from the music
   file each time, so fetch it like a waveform. A missing disk has no covers.
@@ -81,7 +83,7 @@ first version of the page's side.
   order, possibly with duplicates, and in "own" also songs whose files are gone.
   items has the number of each place in "own", and is null otherwise. A number
   never changes, and no other place of the playlist ever gets it.
-- deleted has {key,name,count}, the last deleted one first.
+- deleted has {key,name,count}, the last deleted one first, without empty ones.
 - `"playlistMake", {name,ids}` also returns made, the key of the new one. When the
   name is taken, it gets a number. ids can be missing.
 - `"playlistName", {id,name}` refuses a name that is taken. `"playlistDelete", {id}`
@@ -94,6 +96,9 @@ first version of the page's side.
 - id is the key of an own playlist. before is the number of a place, or the key in
   `"playlistPlace"`, and missing or null means the end. A command with a number
   that isn't there any more changes nothing and rejects.
+- The hand can be faster than an answer. Read what a command is about, the key of the
+  playlist and the number of the place, when the hand does it. Work out before from
+  the newest answer, when the command is sent.
 
 ## Rust workers
 

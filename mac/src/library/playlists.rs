@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// Each step keeps a copy of the playlists that it changed.
 const MOST_STEPS: usize = 500;
+/// Each step keeps a copy of the playlists that it changed. All of them together have no more places than this: 40 MB.
+const MOST_PLACES: usize = 2_000_000;
 
 /// The songs in the order that the search counts them, and what it knows about them.
 pub(super) type Search = (Vec<AudioId>, Memory);
@@ -52,10 +53,15 @@ impl Catalog {
     }
 
     pub(super) fn remember(&mut self, step: Step) {
-        if self.undo.len() == MOST_STEPS {
-            self.undo.remove(0);
-        }
         self.undo.push(step);
+        let size = |step: &Step| match step {
+            Step::Correction(_) => 0,
+            Step::Playlists(edit) => edit.places(),
+        };
+        let mut places: usize = self.undo.iter().map(size).sum();
+        while self.undo.len() > MOST_STEPS || places > MOST_PLACES && self.undo.len() > 1 {
+            places -= size(&self.undo.remove(0));
+        }
     }
 
     /// All playlists as they are now. The page gets the same after each command, so it never has to work out a change.

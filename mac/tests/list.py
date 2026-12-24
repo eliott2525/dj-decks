@@ -99,6 +99,31 @@ const mixes = (op, args) => {
   else if (press === 'loopExit') d.loop = null
   return null
 }
+// The owner's playlists. With `hold`, the program is slow: its answers wait for `release()`.
+window.own = [{key:'mine', name:'Mine', kind:'own', ids:['5','6','5'], items:[1,2,3]}]
+window.sent = []
+window.held = []
+window.hold = false
+window.release = () => { window.hold = false; for (const go of window.held.splice(0)) go() }
+const playlists = () => ({playlists:[...own, {key:'file:Repeats', name:'Repeats', kind:'file', ids:['0','1','0','2'], items:null}],
+  deleted:[{key:'old', name:'Old', count:2}], canUndo:false})
+const arrange = (op, {id, items, before, name, ids}) => {
+  const list = own.find(one => one.key === id)
+  if (op === 'playlistMake') own.push({key:name + own.length, name, kind:'own', ids, items:ids.map((_, n) => n + 1)})
+  else if (op !== 'playlists' && !list) throw Error('Unknown playlist')
+  if (op === 'playlistName') list.name = name
+  if (op === 'playlistDelete') window.own = own.filter(one => one !== list)
+  if (op === 'playlistRemove' || op === 'playlistMove') {
+    const places = list.items.map((item, n) => [item, list.ids[n]])
+    const taken = places.filter(([item]) => items.includes(item)), rest = places.filter(one => !taken.includes(one))
+    if (taken.length < items.length) throw Error('This playlist has changed. Look at it again.')
+    const at = rest.findIndex(([item]) => item === before)
+    if (op === 'playlistMove') rest.splice(at < 0 ? rest.length : at, 0, ...taken)
+    list.items = rest.map(one => one[0])
+    list.ids = rest.map(one => one[1])
+  }
+  return {...playlists(), made:op === 'playlistMake' ? own.at(-1).key : null}
+}
 let edits = []
 window.drained = false
 const response = ({op, args}) => {
@@ -115,8 +140,14 @@ const response = ({op, args}) => {
     window.drained = tracks[2].grid.first === 2
     return null
   }
-  if (op === 'list') return {tracks, playlists: [{key:'mine', name:'Mine', kind:'own', ids:['5','6','5'], items:[1,2,3]},
-    {key:'file:Repeats', name:'Repeats', kind:'file', ids:['0','1','0','2'], items:null}], deleted:[{key:'old', name:'Old', count:2}], folders: ['Music'], model:true, canUndo: false}
+  if (op.startsWith('playlist')) {
+    window.sent.push([op, args])
+    if (!window.hold) return arrange(op, args)
+    return new Promise((done, fail) => window.held.push(() => {
+      try { done(arrange(op, args)) } catch (error) { fail(error) }
+    }))
+  }
+  if (op === 'list') return {tracks, ...playlists(), folders: ['Music'], model:true}
   if (op === 'cover') return null
   if (op === 'wave') {
     // Drawing columns, never audio samples.
@@ -510,6 +541,113 @@ def arriving(browser, theme):
     assert not errors, errors
     page.close()
     print(browser.browser_type.name, 'songs that arrive one by one, a quiet AI pass, and a folder in between')
+
+
+def hasty(browser):
+    """A hand that is faster than the program. Each command is about what was on the screen when the hand did it."""
+    context = browser.new_context(viewport={'width': 1200, 'height': 720})
+    errors = []
+
+    def fresh():
+        page = context.new_page()
+        page.set_default_timeout(4000)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.add_init_script(STUB)
+        page.add_init_script("""window.own = [
+            {key:'a', name:'Alpha', kind:'own', ids:['10','11','12','13'], items:[1,2,3,4]},
+            {key:'b', name:'Beta', kind:'own', ids:['20','21','22'], items:[1,2,3]}]""")
+        page.goto(PAGE)
+        page.locator('#ownLists button').nth(0).click()
+        expect(page.locator('.row')).to_have_count(4)
+        return page
+
+    def sent(page):
+        return page.evaluate('window.sent')
+
+    def songs(page, key):
+        return page.evaluate('key => own.find(one => one.key === key).ids', key)
+
+    def settled(page):
+        page.evaluate('release()')
+        expect(page.locator('#undo')).to_be_disabled()
+        page.wait_for_timeout(50)
+
+    row = lambda page, n: page.locator(f'.row[data-id="{n}"] strong')
+    alpha, beta = (lambda page, n=n: page.locator('#ownLists button').nth(n) for n in (0, 1))
+
+    # A track goes out. Before the program has answered, the key is pressed again, and then another track is chosen.
+    page = fresh()
+    row(page, 11).click()
+    page.evaluate('hold = true')
+    page.keyboard.press('Backspace')
+    page.keyboard.press('Backspace')
+    row(page, 13).click()
+    settled(page)
+    assert songs(page, 'a') == ['10', '12', '13'] and len(sent(page)) == 1
+    expect(page.locator('.row[aria-selected=true]')).to_have_attribute('data-id', '13')
+    expect(page.locator('#notice')).to_be_hidden()
+
+    # Keys for one playlist never change the one that is opened meanwhile. Four quick moves are four moves.
+    page = fresh()
+    row(page, 13).click()
+    page.evaluate('hold = true')
+    for _ in range(4):
+        page.keyboard.press('Alt+ArrowUp')
+    page.wait_for_timeout(20)
+    beta(page).click()
+    settled(page)
+    assert songs(page, 'a') == ['13', '10', '11', '12'] and songs(page, 'b') == ['20', '21', '22']
+    assert len(sent(page)) == 3, 'the fourth one is at the top already'
+    row(page, 21).click()
+    page.evaluate('hold = true')
+    page.keyboard.press('Alt+ArrowDown')
+    page.keyboard.press('Backspace')
+    alpha(page).click()
+    settled(page)
+    assert songs(page, 'a') == ['13', '10', '11', '12'] and songs(page, 'b') == ['20', '22']
+
+    # Another one is opened while this one is being deleted.
+    page.evaluate('hold = true')
+    page.locator('#deleteList').click()
+    beta(page).click()
+    settled(page)
+    expect(page.locator('#heading')).to_have_text('Beta')
+
+    # A new, empty playlist: Enter saves its name.
+    page = fresh()
+    page.locator('#makeList').click()
+    expect(page.locator('#listName')).to_be_focused()
+    page.keyboard.type('Techno')
+    page.keyboard.press('Enter')
+    expect(page.locator('#ownLists button').nth(2)).to_contain_text('Techno')
+    expect(page.locator('#listName')).not_to_be_focused()
+    # Escape and an empty name keep the old one.
+    for text, key in [('House', 'Escape'), ('  ', 'Enter')]:
+        page.locator('#listName').fill(text)
+        page.locator('#listName').press(key)
+        expect(page.locator('#listName')).to_have_value('Techno')
+    assert [args['name'] for op, args in sent(page) if op == 'playlistName'][:1] == ['Techno']
+    assert page.evaluate('own[2].name') == 'Techno'
+
+    # Without Enter, a name is saved when another playlist comes, and when the program quits.
+    page.locator('#listName').fill('Trance')
+    alpha(page).click()
+    expect(page.locator('#ownLists button').nth(2)).to_contain_text('Trance')
+    expect(page.locator('#heading')).to_have_text('Alpha')
+    page.evaluate('hold = true')
+    page.locator('#makeList').click()
+    page.locator('#listName').fill('First')
+    page.evaluate('release()')
+    expect(page.locator('#heading')).to_have_text('New playlist')
+    expect(page.locator('#listName')).to_have_value('New playlist')
+    expect(alpha(page)).to_contain_text('First')
+    assert page.evaluate('own.map(one => one.name)') == ['First', 'Beta', 'Trance', 'New playlist']
+    page.keyboard.type('Last')
+    assert page.evaluate('decksBeforeQuit()')
+    assert page.evaluate('own.map(one => one.name)') == ['First', 'Beta', 'Trance', 'Last']
+    assert not errors, errors
+    context.close()
+    print(browser.browser_type.name, 'hands that are faster than the program: each command is about what was on the screen')
 
 
 MIX_LAYOUT = """rows => {
@@ -999,6 +1137,7 @@ if __name__ == '__main__':
             browser = engine.launch(executable_path=os.getenv("DECKS_CHROMIUM") if engine == pw.chromium else None)
             exercise(browser, theme)
             arriving(browser, theme)
+            hasty(browser)
             mixing(browser, theme)
             browser.close()
             print(engine.name, '2,000 tracks, layout, click, drag, keyboard, back, review and undo passed')

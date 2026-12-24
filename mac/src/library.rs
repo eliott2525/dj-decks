@@ -97,7 +97,12 @@ impl Catalog {
             "wave" | "edit" => {
                 let id = song_id(args["id"].as_str().unwrap_or_default())?;
                 self.known(id)?;
-                if op == "wave" { self.wave(id) } else { self.change(id, edit(args)?, None) }
+                if op == "wave" {
+                    return self.wave(id);
+                }
+                let what = edit(args)?;
+                self.verified(id)?;
+                self.change(id, what, None)
             }
             _ => Err("Unknown library request.".into()),
         }
@@ -196,6 +201,15 @@ impl Catalog {
         let edit = match self.undo.last().ok_or("There is nothing to undo.")? {
             Step::Correction(last) => {
                 let last = *last;
+                if let Err(why) = self.verified(last.id) {
+                    // Its disk may come back. Until then, the steps of this song wait below all others.
+                    let of_it = |step: &Step| matches!(step, Step::Correction(one) if one.id == last.id);
+                    let (mut steps, others): (Vec<_>, Vec<_>) =
+                        std::mem::take(&mut self.undo).into_iter().partition(of_it);
+                    steps.extend(others);
+                    self.undo = steps;
+                    return Err(why);
+                }
                 return self.change(last.id, last.before, Some(last));
             }
             Step::Playlists(edit) => edit,
@@ -207,8 +221,8 @@ impl Catalog {
         self.playlists()
     }
 
+    /// Whoever calls this has checked the file of the song.
     fn change(&mut self, id: AudioId, what: What, undo: Option<Undo>) -> Result<Value, String> {
-        self.verified(id)?;
         let model = self.has_model();
         let entry = self.entries.get_mut(&id).ok_or(UNKNOWN)?;
         let field = what.field();
@@ -218,16 +232,22 @@ impl Catalog {
             Field::Grid => grid.as_ref(),
             Field::Key => key.as_ref(),
         };
+        let gone = undo.is_some_and(|last| {
+            !heads.is_some_and(|heads| heads.all().len() == 1 && heads.first().stamp == last.stamp)
+        });
+        if gone {
+            // It can never be taken back any more. The steps before it can.
+            self.undo.pop();
+        }
         if heads.is_some_and(Heads::disagree) {
             return Err("Two devices disagree. Resolve this field in decks-library before editing it.".into());
         }
         let previous = heads.map(Heads::first);
         let before = previous.map_or(What::Found(field), |one| one.what);
-        if let Some(last) = undo {
-            if !heads.is_some_and(|h| h.all().len() == 1 && h.first().stamp == last.stamp) {
-                return Err(CHANGED.into());
-            }
-        } else {
+        if gone {
+            return Err(CHANGED.into());
+        }
+        if undo.is_none() {
             // Another program can correct a song while it is on screen.
             let shown = entry.shown;
             let expected = match field {

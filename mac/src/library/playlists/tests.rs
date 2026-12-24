@@ -2,6 +2,7 @@ use crate::library::Catalog;
 use crate::library::fixture::{Fixture, silence};
 use base64::prelude::*;
 use decks_home::Home;
+use decks_types::{Key, What};
 use serde_json::{Value, json};
 use std::fs;
 use std::sync::atomic::AtomicBool;
@@ -124,11 +125,43 @@ fn commands_undo_and_reopening() {
     ask("playlistDelete", json!({"id": peak})).unwrap();
     let reopened = f.open().request("list", &Value::Null).unwrap();
     assert_eq!(seen(&reopened, &ids), [("Theirs".into(), vec![2, 1, 0]), folder.clone()]);
-    assert_eq!(reopened["deleted"], json!([{"key": peak, "name": "Peak", "count": 0}]));
+    assert_eq!(reopened["deleted"], json!([]), "an empty one isn't offered");
     let back = f.open().request("playlistBack", &json!({"id": peak})).unwrap();
     assert_eq!(back["playlists"][1]["name"], "Peak");
     let placed = f.open().request("playlistPlace", &json!({"id": peak, "before": id})).unwrap();
     assert_eq!(placed["playlists"][0]["key"], peak);
+}
+
+/// A correction that can't be taken back never stands before the playlists.
+#[test]
+fn undo_goes_on_after_a_correction_that_is_stuck() {
+    let (f, mut catalog, ids) = four();
+    let id = decks_types::AudioId::parse(&ids[0]).unwrap();
+    let file = f.music.join("Set/0.wav");
+    let bytes = fs::read(&file).unwrap();
+    let mut ask = |op: &str, args: Value| catalog.request(op, &args);
+    let key = |answer: &Value| answer["track"]["key"].clone();
+    ask("playlistMake", json!({"name": "Mine", "ids": [ids[1]]})).unwrap();
+    for to in ["Am", "C"] {
+        ask("edit", json!({"id": ids[0], "field": "key", "value": to})).unwrap();
+    }
+    // Its disk is gone. The steps of this song wait, in their order.
+    fs::remove_file(&file).unwrap();
+    assert!(ask("undo", Value::Null).unwrap_err().contains("missing"));
+    let undone = ask("undo", Value::Null).unwrap();
+    assert_eq!((undone["playlists"].as_array().unwrap().len(), &undone["canUndo"]), (1, &json!(true)));
+    assert!(ask("undo", Value::Null).unwrap_err().contains("missing"));
+    fs::write(&file, &bytes).unwrap();
+    assert_eq!(key(&ask("undo", Value::Null).unwrap()), "Am");
+    assert_eq!(ask("undo", Value::Null).unwrap()["canUndo"], false);
+
+    // Another program corrected the song since then. That step is gone, and says so once.
+    ask("playlistMake", json!({"name": "Mine", "ids": [ids[1]]})).unwrap();
+    ask("edit", json!({"id": ids[0], "field": "key", "value": "Am"})).unwrap();
+    Home::open(&f.dir).unwrap().correct(id, What::Key(Key::parse("D"))).unwrap();
+    assert!(ask("undo", Value::Null).unwrap_err().contains("changed elsewhere"));
+    assert_eq!(ask("undo", Value::Null).unwrap()["playlists"].as_array().unwrap().len(), 1);
+    assert!(ask("undo", Value::Null).unwrap_err().contains("nothing to undo"));
 }
 
 #[test]

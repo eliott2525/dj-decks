@@ -250,7 +250,7 @@ async def same_words(w):
                  'nord', 'lodz', 'łódź 8', 'i', 'the i', 'ne', '88 3', '’', '(edit)', 'zzz']:
         found = (await w.ask('search', words=text))['ids']
         await w.loc('#search').fill(text)
-        shown = await w.loc('.row').evaluate_all('rows => rows.map(row => row.dataset.id)')
+        shown = await w.loc('.row:visible').evaluate_all('rows => rows.map(row => row.dataset.id)')
         assert sorted(shown) == sorted(found), text
     await w.loc('#search').fill('')
 

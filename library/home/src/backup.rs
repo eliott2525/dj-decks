@@ -27,7 +27,9 @@ impl Home {
             return Ok(None);
         }
         let copy = self.folder.join(FOLDER).join(name(today));
-        if !copy.exists() {
+        // One from before the playlists doesn't know where the library has them now (see `read_without_start`).
+        let fits = || Ok::<_, Problem>(copy.exists() && (knows_lists(&copy) || !has_table(&self.db)?));
+        if !fits()? {
             let something = "SELECT EXISTS (SELECT 1 FROM songs) OR EXISTS (SELECT 1 FROM corrections)
                              OR EXISTS (SELECT 1 FROM folders) OR EXISTS (SELECT 1 FROM sticks)";
             let lists = has_table(&self.db)? && !all_lists(&self.db)?.is_empty();
@@ -37,7 +39,7 @@ impl Home {
             // Two programs could begin at the same time.
             let lock = lock_file(&self.folder.join("backup.lock"))?;
             lock.lock().map_err(cant)?;
-            if !copy.exists() {
+            if !fits()? {
                 self.copy_to(&copy)?;
                 self.backed_up = Some(today);
                 forget_old(&self.folder)?;
@@ -80,6 +82,12 @@ impl Home {
         // The name is made again from the day, so another file with nearly the same name isn't ours.
         Ok(days.collect::<BTreeSet<u32>>().into_iter().rev().map(|day| folder.join(name(day))).collect())
     }
+}
+
+/// Whether the library in this file has a place for the playlists of the owner. Not when it can't be read.
+pub(crate) fn knows_lists(file: &Path) -> bool {
+    let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX);
+    db.is_ok_and(|db| has_table(&db).unwrap_or(false))
 }
 
 fn cant(err: std::io::Error) -> Problem {

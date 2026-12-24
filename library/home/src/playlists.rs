@@ -17,7 +17,8 @@ use unicode_normalization::UnicodeNormalization;
 /// `items`: 20 bytes for each place, its number and the song. `next`: the number of the next new place. `changes` goes up
 /// with each change. `gone`: when the owner deleted it, in seconds since 1970, or 0. `sum` is a checksum of the whole row.
 ///
-/// Older programs don't know this table, and leave it alone. So it needs no new number for the format.
+/// Older programs don't know this table, so it needs no new number for the format. They leave it alone, except when one of
+/// them goes back to a backup: then the playlists are only in the file that it sets aside.
 const TABLE: &str = "
     CREATE TABLE IF NOT EXISTS own_lists (
         id BLOB PRIMARY KEY, name TEXT NOT NULL, place INTEGER NOT NULL, items BLOB NOT NULL, next INTEGER NOT NULL,
@@ -77,6 +78,11 @@ impl Edit {
     /// Nothing is different, so there is nothing to take back.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// How many places of playlists it keeps, for whoever has to limit the memory. One takes 20 bytes.
+    pub fn places(&self) -> usize {
+        self.0.iter().map(|(old, new)| old.as_ref().map_or(0, |old| old.items.len()) + new.items.len()).sum()
     }
 }
 
@@ -252,9 +258,16 @@ fn fold(name: &str) -> String {
     name.to_lowercase()
 }
 
+/// Signs that nobody sees, and that can come along with a name from a web page. With one of them, two names look the same.
+fn unseen(sign: &char) -> bool {
+    matches!(sign, '\u{ad}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
 /// The name as the owner means it, in one line.
 fn clean(name: &str) -> Result<String, Problem> {
-    let name: String = name.nfc().map(|sign| if sign.is_control() { ' ' } else { sign }).collect();
+    let name = name.nfc().filter(|sign| !unseen(sign));
+    let name: String = name.map(|sign| if sign.is_control() { ' ' } else { sign }).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         return Err(Problem("Give the playlist a name.".into()));
@@ -265,9 +278,13 @@ fn clean(name: &str) -> Result<String, Problem> {
     Ok(name)
 }
 
-/// This name, or "Name (2)" and so on when it is taken.
+/// This name, or "Name (2)" and so on when it is taken. A long one loses its end for the number.
 fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let other = || (2_u64..).map(|n| format!("{name} ({n})")).find(|other| !taken(other)).unwrap_or_default();
+    let numbered = |n: u64| {
+        let number = format!(" ({n})");
+        name.chars().take(LONGEST_NAME - number.len()).collect::<String>() + &number
+    };
+    let other = || (2..).map(numbered).find(|other| !taken(other)).unwrap_or_default();
     if taken(name) { other() } else { name.into() }
 }
 
@@ -287,9 +304,11 @@ impl Home {
         Ok(lists.map(|List { id, name, items, .. }| OwnList { id, name, items }).collect())
     }
 
-    /// Those that the owner deleted, the last one first. They can be brought back.
+    /// Those that the owner deleted, the last one first. They can be brought back. An empty one holds nothing that anybody
+    /// could miss, such as a new playlist that was taken back, so it isn't here.
     pub fn deleted_lists(&self) -> Result<Vec<OwnList>, Problem> {
-        let mut lists: Vec<List> = all_lists(&self.db)?.into_iter().filter(|list| list.gone != 0).collect();
+        let gone = |list: &List| list.gone != 0 && !list.items.is_empty();
+        let mut lists: Vec<List> = all_lists(&self.db)?.into_iter().filter(gone).collect();
         lists.sort_by_key(|list| std::cmp::Reverse((list.gone, list.place)));
         Ok(lists.into_iter().map(|List { id, name, items, .. }| OwnList { id, name, items }).collect())
     }

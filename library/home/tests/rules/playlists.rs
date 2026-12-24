@@ -117,7 +117,20 @@ fn names_are_clean_and_different() {
     home.rename_list(other, "PEAK").unwrap_err();
     home.rename_list(peak, "PEAK").unwrap();
     home.rename_list(peak, "Peak").unwrap();
-    for wrong in ["", " \n", &"x".repeat(201)] {
+    // Signs that nobody sees don't make two names different.
+    let hidden = make(&mut home, "Pe\u{200b}ak\u{feff}");
+    assert_eq!(list(&home, hidden).name, "Peak (3)");
+    home.delete_list(hidden).unwrap();
+    // A name that is as long as it can be still finds room for a number.
+    let long = "é".repeat(200);
+    for name in [long.clone(), "é".repeat(196) + " (2)"] {
+        let id = make(&mut home, &long);
+        assert_eq!(names(&home).last(), Some(&name), "{id}");
+    }
+    for list in home.own_lists().unwrap().split_off(3) {
+        home.delete_list(list.id).unwrap();
+    }
+    for wrong in ["", " \n", "\u{200b}", &"x".repeat(201)] {
         home.make_list(wrong, &[]).unwrap_err();
         home.rename_list(peak, wrong).unwrap_err();
     }
@@ -228,6 +241,9 @@ fn a_deleted_playlist_can_come_back() {
     assert_eq!(names(&home), ["Set (2)", "Other", "set"], "the old place, and a free name");
     assert_eq!((songs(&home, a), songs(&home, c)), (ids, vec![]));
     assert!(home.deleted_lists().unwrap().is_empty());
+    // An empty one holds nothing that anybody could miss.
+    home.delete_list(c).unwrap();
+    assert!(home.deleted_lists().unwrap().is_empty());
 }
 
 /// Rule P4. One program looks through the folders and analyses with new versions, again and again. Another one sorts at
@@ -279,31 +295,73 @@ fn the_analysis_never_touches_a_playlist() {
     assert!(home.entry(ids[1]).unwrap().unwrap().shown.grid.unwrap().bpm < 50.0);
 }
 
-/// A library from before the playlists, as the last version of the program left it.
-fn without_table(library: &Path) {
-    let db = rusqlite::Connection::open(library.join("library.sqlite")).unwrap();
-    db.execute_batch("DROP TABLE own_lists").unwrap();
+/// Makes this file one from before the playlists, as the last version of the program left it.
+fn without_table(file: &Path) {
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute_batch("DROP TABLE own_lists; VACUUM").unwrap();
 }
 
 #[test]
 fn an_older_library_gets_playlists() {
-    let (folder, home, ids) = filled("own older", 3);
+    let (folder, mut home, ids) = filled("own older", 3);
     let library = folder.join("library");
+    // Two backups from before, one of them of today.
+    home.correct(ids[0], What::Grid(Some(Grid { first: 0.0, bpm: 99.0, bar: true }))).unwrap();
     drop(home);
-    without_table(&library);
+    let file = library.join("library.sqlite");
+    let [today] = &Home::backups(&library).unwrap()[..] else { panic!() };
+    let old = today.with_file_name("library 2026-01-05.sqlite");
+    without_table(&file);
+    without_table(today);
+    std::fs::copy(today, &old).unwrap();
+
     let mut home = Home::open(&library).unwrap();
     assert!(home.own_lists().unwrap().is_empty());
     let (id, _) = home.make_list("Set", &ids).unwrap();
     assert_eq!(home.entries().unwrap().len(), 3);
-    // The backup of today has no playlist yet: it is from before the first change. Going back to it keeps them.
     drop(home);
-    let [backup] = &Home::backups(&library).unwrap()[..] else { panic!() };
-    let db = rusqlite::Connection::open(backup).unwrap();
-    db.execute_batch("DROP TABLE own_lists").unwrap();
-    drop(db);
-    let restored = Home::restore(&library, backup).unwrap();
+    // Going back to a day before them keeps them.
+    let restored = Home::restore(&library, &old).unwrap();
     assert_eq!((restored.lost, restored.lost_lists), (Some(0), Some(0)));
     assert_eq!(songs(&restored.home, id), ids);
+}
+
+/// The first page says where everything is, and a backup from before the playlists doesn't know where they are.
+#[test]
+fn playlists_are_found_without_the_first_page() {
+    let (folder, mut home, ids) = filled("own first page", 3);
+    let library = folder.join("library");
+    home.correct(ids[0], What::Grid(Some(Grid { first: 0.0, bpm: 99.0, bar: true }))).unwrap();
+    drop(home);
+    let file = library.join("library.sqlite");
+    let [today] = &Home::backups(&library).unwrap()[..] else { panic!() };
+    let old = today.with_file_name("library 2026-01-05.sqlite");
+    without_table(&file);
+    without_table(today);
+    std::fs::copy(today, &old).unwrap();
+    let before = std::fs::read(today).unwrap();
+
+    // Before the first change, the backup of today is made again.
+    let mut home = Home::open(&library).unwrap();
+    let (id, _) = home.make_list("Set", &ids).unwrap();
+    home.correct(ids[1], What::Grid(Some(Grid { first: 0.0, bpm: 98.0, bar: true }))).unwrap();
+    assert_ne!(std::fs::read(today).unwrap(), before);
+    drop(home);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[..4096].fill(0);
+    std::fs::write(&file, &bytes).unwrap();
+    let restored = Home::restore(&library, &old).unwrap();
+    assert_eq!((restored.lost, restored.lost_lists), (Some(0), Some(0)));
+    assert_eq!(songs(&restored.home, id), ids);
+    assert_eq!(restored.home.entry(ids[1]).unwrap().unwrap().shown.grid.unwrap().bpm, 98.0);
+    drop(restored);
+
+    // Only with older ones, nobody can say it.
+    std::fs::remove_file(today).unwrap();
+    std::fs::write(&file, &bytes).unwrap();
+    let restored = Home::restore(&library, &old).unwrap();
+    assert_eq!(restored.lost_lists, None);
+    assert_eq!(restored.home.entries().unwrap().len(), 3);
 }
 
 #[test]

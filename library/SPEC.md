@@ -66,8 +66,8 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 ## The library on the Mac
 
 - **M1.** One folder, by default `~/Library/Application Support/dj-decks`, holds one SQLite file with everything that can't be made again, one with the waveforms, and the backups.
-- **M2.** Once a day, before the first change, the first file is copied to `backups`, with its date. A copy counts only after it was read again and found whole. The newest 7 stay, and one for each of the 8 weeks before. A library that is damaged is never copied over a good backup, and no backup is deleted then.
-- **M3.** Going back to a backup keeps the present file next to it, with its date, and takes over the corrections and folders from it that can still be read. The owner hears how many corrections are lost, or that nobody can say it. A damaged one only counts as saved when the backup really has it. For this, the library remembers how many of its first corrections it shares with each number that this Mac had before. What was said on this Mac before stays "on this Mac". The owner's own playlists come along too. When both files have one, the one that was changed more often counts, and a deleted one stays deleted.
+- **M2.** Once a day, before the first change, the first file is copied to `backups`, with its date. A copy counts only after it was read again and found whole. The newest 7 stay, and one for each of the 8 weeks before. A library that is damaged is never copied over a good backup, and no backup is deleted then. Once in the life of a library, a copy of today is made again: when it is from before the owner's playlists, and the library now has room for them.
+- **M3.** Going back to a backup keeps the present file next to it, with its date, and takes over the corrections and folders from it that can still be read. The owner hears how many corrections are lost, or that nobody can say it. A damaged one only counts as saved when the backup really has it. For this, the library remembers how many of its first corrections it shares with each number that this Mac had before. What was said on this Mac before stays "on this Mac". The owner's own playlists come along too. When both files have one, the one that was changed more often counts, and a deleted one stays deleted. A `decks-library` from before 24 December 2026 doesn't know them: when it goes back to a backup, newer playlists are only in the file that it puts aside.
 - **M4.** Two programs can work on it at once. Only one can analyse, or write a stick, at the same moment. The other one hears so at once.
 - **M5.** A library that is gone or empty while there are backups is an error. A new one would hide it.
 
@@ -83,9 +83,9 @@ The owner also makes playlists on the Mac. These are the rules for them:
 - **P5.** A playlist is a list of places, and each place has a song and a number. A song can be there several times, when the owner asks for it. The number stays when the place moves, and no other place of this playlist ever gets it, also not after Undo. So a command always means the same place.
 - **P6.** A command is saved completely or not at all, also when the program is killed in the middle. Each playlist has a checksum. A damaged one is a damaged library, and never disappears in silence.
 - **P7.** A song whose file is gone keeps its place. It is left out of a stick, and it is there again when the file is back.
-- **P8.** A name is one line with 1 to 200 letters. No two playlists of the owner have the same one, and capitals make no difference. They come first, in the owner's order. Then come those of folders and M3U files by name, and one of these gets a number when its name is taken: `House (2)`.
-- **P9.** A deleted playlist can be brought back, to its old place in the order, also after closing the program.
-- **P10.** Each change can be taken back, as long as nobody has changed the same playlists since then. Otherwise they stay as they are.
+- **P8.** A name is one line with 1 to 200 letters. No two playlists of the owner have the same one, and capitals make no difference. They come first, in the owner's order. Then come those of folders and M3U files by name, and one of these gets a number when its name is taken: `House (2)`. Signs that nobody can see, such as a space without a width, are taken out of a name.
+- **P9.** A deleted playlist can be brought back, to its old place in the order, also after closing the program. An empty one isn't offered: it holds nothing.
+- **P10.** Each change can be taken back, as long as nobody has changed the same playlists since then. Otherwise they stay as they are, and the changes before can still be taken back.
 
 ## The stick
 
