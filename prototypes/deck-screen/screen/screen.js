@@ -145,7 +145,7 @@ stage({
   name: 'The screen', line: 'Laid out like a CDJ-3000, in our own colours', mount, touch: true, rest: [],
   top: ['browse', 'search'], hidden: ['up', 'wave'],
   controls: [['cue', 'play'], ['in', 'end'], ['back', 'ahead'], ['loopknob'], ['knob']],
-  knob: 'Zoom, browse', below: 210,
+  knob: 'Zoom, browse', below: 260,
   tries: [
     'Press Browse (B) above the screen and turn the big knob (↑ ↓). The right side follows: cover, BPM, key and the rest of the track you are on.',
     'Touch Info or Preview on top: one hides the right side, the other shows the small waveforms.',
