@@ -145,6 +145,12 @@ pub fn kernel() -> String {
     lines[lines.len().saturating_sub(25)..].join("\n")
 }
 
+/// How often Linux took a folder that it couldn't read for a damaged one.
+pub fn lost_folders() -> usize {
+    let text = run("dmesg", &[]).unwrap_or_default();
+    text.lines().filter(|line| line.contains("corrupted directory (invalid entries)")).count()
+}
+
 /// An image file as a disk.
 pub struct Loop {
     pub device: String,

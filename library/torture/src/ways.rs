@@ -375,7 +375,7 @@ mod tests {
             for step in &day.steps {
                 story.step(&Ready::test_folder(&stick).unwrap()).unwrap_or_else(|text| panic!("{name}: {text}"));
                 let last = story.now.library.map(|at| &story.libraries[at]);
-                let expect = Expect { last, new: New::No, must: &story.now.must, trying: None };
+                let expect = Expect { last, new: New::No, must: &story.now.must, trying: None, unfinished: false };
                 let seen = look(&day, &*way, &stick, &expect);
                 assert_eq!(seen.worst(), Class::Right, "{name}, {step:?}, {:?}", seen.all());
             }

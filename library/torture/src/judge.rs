@@ -39,6 +39,8 @@ pub struct Expect<'a> {
     /// Corrections that were promised.
     pub must: &'a [Correction],
     pub trying: Option<Attempt>,
+    /// A copy that was never finished is there since an earlier cut. Until the next library, `older` is right.
+    pub unfinished: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +83,8 @@ fn library(expect: &Expect, now: &Result<Read, Problem>) -> (Class, String) {
     let read = match now {
         Ok(read) => read,
         Err(Problem::Nothing) if expect.last.is_none() => return (Class::Right, String::new()),
-        Err(problem) if expect.last.is_none() && being_written => {
+        // Nothing was promised yet. For example, the folder itself is only half there.
+        Err(problem) if expect.last.is_none() => {
             return (Class::Shown, format!("an error before the first library is there: {problem:?}"));
         }
         Err(problem) => return (Class::Broken, format!("no library: {problem:?}")),
@@ -95,7 +98,7 @@ fn library(expect: &Expect, now: &Result<Read, Problem>) -> (Class, String) {
     };
     match (is_last || is_new, read.older) {
         (true, false) => (Class::Right, String::new()),
-        (true, true) if is_last && being_written => (Class::Older, String::new()),
+        (true, true) if is_last && (being_written || expect.unfinished) => (Class::Older, String::new()),
         (true, true) => (Class::Shown, FALSE_ALARM.into()),
         (false, _) if read.library.number >= number => (Class::Broken, "a library that was never published".into()),
         (false, true) => (Class::Broken, "an older library than promised, and it says so".into()),

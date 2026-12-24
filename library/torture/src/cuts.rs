@@ -10,7 +10,7 @@ use crate::log::{self, Disk, Entry, SECTOR};
 use crate::ways::{self, BAD, Way};
 use decks_stick::{Ready, Stick};
 use decks_store::Problem;
-use decks_types::{AudioId, Correction, Library};
+use decks_types::{AudioId, Library};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -51,19 +51,18 @@ pub fn fresh(lab: &Lab, format: Format, name: &str) -> PathBuf {
 struct Start {
     world: World,
     promise: Promise,
-    /// What was on the stick.
-    library: Option<Library>,
-    notes: Vec<Correction>,
+    /// What was on the stick. `None` for a new one.
+    seen: Option<Seen>,
 }
 
 impl Start {
     fn new_day() -> Start {
-        Start { world: World::new(), promise: Promise::default(), library: None, notes: Vec::new() }
+        Start { world: World::new(), promise: Promise::default(), seen: None }
     }
 
     fn story<'a>(&self, day: &'a Day, way: &'a dyn Way, books: &Path) -> Story<'a> {
         let story = Story::new(day, way, self.world.clone(), books);
-        story.goes_on(&self.promise, self.library.clone(), &self.notes)
+        if let Some(seen) = &self.seen { story.goes_on(&self.promise, seen) } else { story }
     }
 }
 
@@ -175,7 +174,7 @@ impl Record {
             Some(library) if promise.next => New::This(library),
             _ => New::No,
         };
-        Expect { last, new, must: &promise.must, trying: promise.trying }
+        Expect { last, new, must: &promise.must, trying: promise.trying, unfinished: promise.unfinished }
     }
 
     /// The Mac and the players at this moment. A player has saved its count before it writes on the stick.
@@ -332,6 +331,8 @@ struct Trial<'a> {
     on: bool,
     /// Disks on which the repair left files at the top of the stick, and the most bytes of these on one disk.
     rests: AtomicUsize,
+    /// Errors in a step on a repaired stick, after which one more repair and the same step were tried.
+    errors: Mutex<Vec<String>>,
     most: AtomicU64,
 }
 
@@ -388,8 +389,7 @@ impl Trial<'_> {
 
     /// The story from here on, and what is on the disk now.
     fn story(&self, lab: &Lab, promise: &Promise, world: &World, seen: &Seen) -> Story<'_> {
-        let (promise, library) = (promise.clone(), seen.read.clone());
-        let start = Start { world: world.clone(), promise, library, notes: seen.notes.clone() };
+        let start = Start { world: world.clone(), promise: promise.clone(), seen: Some(seen.clone()) };
         start.story(self.day, self.way, &lab.file("books"))
     }
 
@@ -397,7 +397,11 @@ impl Trial<'_> {
     fn end(&self, lab: &Lab, image: &Path, story: &Story, done: Result<(), String>) -> Seen {
         let last = story.now.library.map(|at| &story.libraries[at]);
         let new = if story.now.next { New::Unknown } else { New::No };
-        let seen = self.look(lab, image, &Expect { last, new, must: &story.now.must, trying: story.now.trying });
+        let seen = self.look(
+            lab,
+            image,
+            &Expect { last, new, must: &story.now.must, trying: story.now.trying, unfinished: story.now.unfinished },
+        );
         match done {
             Ok(()) => seen,
             Err(text) if text.starts_with(PANIC) => broken(text),
@@ -437,8 +441,7 @@ impl Trial<'_> {
         if !self.on {
             return (now.clone(), now);
         }
-        let mut story = self.story(lab, promise, world, &now);
-        let done = catch(|| {
+        let go = |story: &mut Story| {
             let stick = Mounted::image(image, &place, self.format, false)?;
             self.count_rests(&stick.place);
             while story.now.step < self.day.steps.len() {
@@ -456,7 +459,20 @@ impl Trial<'_> {
                 }
             }
             Ok(())
-        });
+        };
+        let mut story = self.story(lab, promise, world, &now);
+        let mut done = catch(|| go(&mut story));
+        if let Err(text) = &done
+            && !text.starts_with(PANIC)
+        {
+            // S5: after an error, the stick is repaired once more, and the owner does the step again.
+            let seen = self.end(lab, image, &story, Ok(()));
+            if seen.worst() < Class::Broken {
+                self.errors.lock().unwrap().push(short(text));
+                story = self.story(lab, &story.now, &story.world_now(), &seen);
+                done = catch(|| go(&mut story));
+            }
+        }
         let end = self.end(lab, image, &story, done);
         (now, end)
     }
@@ -493,6 +509,7 @@ impl Trial<'_> {
         for (phase, seen) in PHASES.iter().zip(self.cut(&lab, &disk, record, moment)) {
             println!("      {phase}: {:?}", seen.all());
         }
+        println!("      {}", disk::kernel().replace('\n', "\n      "));
     }
 
     /// What was going on at this moment.
@@ -643,8 +660,8 @@ impl Case {
     }
 
     fn trial(&self) -> Trial<'_> {
-        let (rests, most) = Default::default();
-        Trial { way: &*self.way, format: self.format, day: &self.day, on: self.on, rests, most }
+        let (rests, errors, most) = Default::default();
+        Trial { way: &*self.way, format: self.format, day: &self.day, on: self.on, rests, errors, most }
     }
 }
 
@@ -699,20 +716,26 @@ pub fn cuts(options: &Options) -> bool {
         trial.rests.load(Ordering::Relaxed),
         trial.most.load(Ordering::Relaxed) / 1000
     );
+    let errors = trial.errors.lock().unwrap().clone();
+    println!(
+        "    {} times a step gave an error on a repaired stick, and was done again after one more repair.",
+        errors.len()
+    );
+    errors.iter().collect::<BTreeSet<_>>().iter().for_each(|text| println!("      {text}"));
     // The first moment of each kind of trouble again, with what the repair program says about it.
     let mut first: Vec<_> = count
         .trouble
         .iter()
         .map(|((class, _, phase), (_, _, at))| {
             let allowed = *phase != PHASES[NOT_ALLOWED];
-            (std::cmp::Reverse(allowed && *class == Class::Broken), *at)
+            (!allowed, std::cmp::Reverse(*class), *at)
         })
         .collect();
     first.sort();
     let mut done = BTreeSet::new();
-    first.retain(|(_, at)| done.insert(*at));
+    first.retain(|(_, _, at)| done.insert(*at));
     if !BAD.contains(&options.way()) {
-        for (_, at) in first.into_iter().take(options.number("explain", 5)) {
+        for (_, _, at) in first.into_iter().take(options.number("explain", 5)) {
             trial.explain(moments[at].0, &case.record, &starts, &moments[at].1);
         }
     }
@@ -763,12 +786,7 @@ pub fn again(options: &Options) -> bool {
             good = false;
             continue;
         }
-        let start = Start {
-            world: case.record.world(promise),
-            promise: promise.clone(),
-            library: seen.read,
-            notes: seen.notes,
-        };
+        let start = Start { world: case.record.world(promise), promise: promise.clone(), seen: Some(seen) };
         let second = match record(&lab, "second", &*case.way, case.format, &case.day, start) {
             Ok(second) => second,
             Err(text) => {

@@ -5,6 +5,7 @@
 //! these corrections over, and takes them off the stick one `fill` later (N2 and N3).
 
 use crate::dice::Dice;
+use crate::judge::{Class, Seen};
 use crate::ways::Way;
 use decks_stick::Ready;
 use decks_store::{Load, Problem, Step as Tell};
@@ -198,6 +199,8 @@ pub struct Promise {
     /// This many steps are done, and whether the next one has begun.
     pub step: usize,
     pub doing: bool,
+    /// A cut left a library that isn't finished, and no new one was written since.
+    pub unfinished: bool,
 }
 
 /// The day as it goes on.
@@ -247,8 +250,10 @@ impl<'a> Story<'a> {
     }
 
     /// Goes on after a power cut, with what was found on the stick then.
-    pub fn goes_on(mut self, promise: &Promise, library: Option<Library>, notes: &[Correction]) -> Story<'a> {
-        self.now = Promise { next: false, trying: None, doing: false, ..promise.clone() };
+    pub fn goes_on(mut self, promise: &Promise, seen: &Seen) -> Story<'a> {
+        let (library, notes) = (seen.read.clone(), &seen.notes);
+        let unfinished = seen.library.0 == Class::Older;
+        self.now = Promise { next: false, trying: None, doing: false, unfinished, ..promise.clone() };
         self.now.library = library.is_some().then_some(0);
         self.libraries = library.into_iter().collect();
         // A correction that was never promised can be there all the same. From now on it must stay.
@@ -287,7 +292,7 @@ impl<'a> Story<'a> {
             && self.libraries.last().map(|library| library.number) != Some(read.library.number)
         {
             self.libraries.push(read.library);
-            (self.now.library, self.now.next) = (Some(self.libraries.len() - 1), false);
+            (self.now.library, self.now.next, self.now.unfinished) = (Some(self.libraries.len() - 1), false, false);
             self.note();
         }
     }

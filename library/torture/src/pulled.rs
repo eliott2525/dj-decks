@@ -29,7 +29,8 @@ enum How {
 fn look(story: &Story, stick: &Mounted) -> Seen {
     let last = story.now.library.map(|at| &story.libraries[at]);
     let new = if story.now.next { New::Unknown } else { New::No };
-    let expect = Expect { last, new, must: &story.now.must, trying: story.now.trying };
+    let expect =
+        Expect { last, new, must: &story.now.must, trying: story.now.trying, unfinished: story.now.unfinished };
     judge::look(story.day, story.way, &stick.place, &expect)
 }
 
@@ -48,9 +49,7 @@ pub fn pulled(options: &Options) -> bool {
     let place = lab.place("stick");
     let mount = || Mounted::mapped(&mapped, &place, format);
     let books = lab.file("books");
-    let story_of = |world, now: &_, seen: &Seen| {
-        Story::new(&day, &*way, world, &books).goes_on(now, seen.read.clone(), &seen.notes)
-    };
+    let story_of = |world, now: &_, seen: &Seen| Story::new(&day, &*way, world, &books).goes_on(now, seen);
 
     let mut dice = Dice(seed);
     let mut result: BTreeMap<How, BTreeMap<(Class, String), usize>> = BTreeMap::new();
@@ -228,7 +227,7 @@ pub fn reading(options: &Options) -> bool {
     let stick = Mounted::mapped(&mapped, &place, format).unwrap();
     (0..8).for_each(|_| story.step(&Ready::test_folder(&stick.place).unwrap()).unwrap());
     drop(stick);
-    let whole = std::fs::read(&image).unwrap();
+    let (whole, before) = (std::fs::read(&image).unwrap(), disk::lost_folders());
 
     let (mut dice, rounds) = (Dice(seed), options.number("rounds", 300));
     let (mut changed, mut broken, mut lost, mut missing) = (0, 0, BTreeMap::<String, usize>::new(), 0);
@@ -243,7 +242,8 @@ pub fn reading(options: &Options) -> bool {
                 std::thread::sleep(short);
                 mapped.change(&good);
             });
-            read_all(&stick.place);
+            // Not the large file of the owner: it takes longer than the disk is away.
+            read_all(&stick.place.join("DECKS"));
         });
         drop(stick);
         mapped.again(&good);
@@ -269,6 +269,7 @@ pub fn reading(options: &Options) -> bool {
     }
     let mode = if closed { "only for reading" } else { "for writing" };
     println!("| {}, mounted {mode}, and only read | {rounds} rounds | {broken} lost something |", format.name());
+    println!("    {} times Linux took a folder for damaged.", disk::lost_folders().saturating_sub(before));
     println!(
         "    {changed} disks were changed after the first MB. {missing} music files are gone in all of them together."
     );

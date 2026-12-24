@@ -120,7 +120,7 @@ pub fn damage(options: &Options) -> bool {
             }
         }
         let last = story.now.library.map(|at| &story.libraries[at]);
-        let expect = Expect { last, new: New::No, must: &story.now.must, trying: None };
+        let expect = Expect { last, new: New::No, must: &story.now.must, trying: None, unfinished: false };
         let look = || judge::look(&day, &*way, &folder.stick(), &expect);
         assert_eq!(look().worst(), Class::Right, "{:?}", look().all());
         for (kind, name) in KINDS.iter().flat_map(|kind| whole.keys().map(move |name| (*kind, name))) {
@@ -200,14 +200,15 @@ pub fn unread(options: &Options) -> bool {
             assert!(hidden, "root can read everything: run it without sudo");
             let library = story.now.library.map(|at| story.libraries[at].clone());
             let mut other = Story::new(&day, &*way, story.world_now(), &folder.0.join("copy-books"));
-            other = other.goes_on(&story.now, library, &[]);
+            other = other.goes_on(&story.now, &Seen { read: library, ..Seen::only(Class::Right, String::new()) });
             let done = other.step(&Ready::test_folder(&stick).unwrap());
             rights(0o600);
 
             let after = files(&stick);
             let (same, untouched) = (after == whole, hurt.iter().all(|name| after.get(*name) == whole.get(*name)));
             let last = other.now.library.map(|at| &other.libraries[at]);
-            let expect = Expect { last, new: New::No, must: &other.now.must, trying: other.now.trying };
+            let expect =
+                Expect { last, new: New::No, must: &other.now.must, trying: other.now.trying, unfinished: false };
             let seen = judge::look(&day, &*way, &stick, &expect);
             let may_go_on = part == "fill" && !hurt.iter().any(|name| is_library(name));
             let allowed = untouched && seen.worst() == Class::Right && (may_go_on || done.is_err() && same);
