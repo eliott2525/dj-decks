@@ -10,6 +10,7 @@ use crate::ways;
 use decks_stick::Ready;
 use decks_types::{Library, Song};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
@@ -197,6 +198,84 @@ pub fn pulled(options: &Options) -> bool {
     println!("    {errors} steps gave an error, {again} steps were done again. The longest took {longest:?}.");
     println!("    {hurt} times the file system itself was damaged when the stick came back.");
     fine || options.way() != "own"
+}
+
+/// Every folder and every file is read once. Errors are expected.
+fn read_all(folder: &Path) {
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        match file.file_type() {
+            Ok(kind) if kind.is_dir() => read_all(&file.path()),
+            _ => drop(std::fs::read(file.path())),
+        }
+    }
+}
+
+/// Nobody writes anything. The disk can't be read for a short time, while all of it is read. Is it still right then?
+/// With `mount=ro`, it is mounted only for reading.
+pub fn reading(options: &Options) -> bool {
+    let (way, format, seed) = (ways::way(options.way()), options.format(), options.number("seed", 1) as u64);
+    let closed = options.get("mount") == Some("ro");
+    let lab = Lab::new();
+    let day = Day::new(seed, &lab.file("music"));
+    let image = fresh(&lab, format, "disk");
+    let data = Loop::new(&image);
+    let good = format!("0 {} linear {} 0", data.sectors(), data.device);
+    let error = format!("0 {} error", data.sectors());
+    let mapped = Mapped::new("reading", &[&data], &good);
+    let place = lab.place("stick");
+    let mut story = Story::new(&day, &*way, World::new(), &lab.file("books"));
+    // The day up to the step with the most songs.
+    let stick = Mounted::mapped(&mapped, &place, format).unwrap();
+    (0..8).for_each(|_| story.step(&Ready::test_folder(&stick.place).unwrap()).unwrap());
+    drop(stick);
+    let whole = std::fs::read(&image).unwrap();
+
+    let (mut dice, rounds) = (Dice(seed), options.number("rounds", 300));
+    let (mut changed, mut broken, mut lost, mut missing) = (0, 0, BTreeMap::<String, usize>::new(), 0);
+    for _ in 0..rounds {
+        let mount = if closed { Mounted::mapped_closed } else { Mounted::mapped };
+        let stick = mount(&mapped, &place, format).unwrap();
+        let (wait, short) = (Duration::from_micros(dice.below(8000) as u64), Duration::from_millis(5));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(wait);
+                mapped.change(&error);
+                std::thread::sleep(short);
+                mapped.change(&good);
+            });
+            read_all(&stick.place);
+        });
+        drop(stick);
+        mapped.again(&good);
+        let wrong = mapped.repair(format);
+        let stick = Mounted::mapped_closed(&mapped, &place, format).unwrap();
+        let seen = look(&story, &stick);
+        if seen.worst() == Class::Broken {
+            let names = &story.libraries[story.now.library.unwrap()].songs;
+            broken += 1;
+            missing += names.iter().filter(|song| !decks_store::music(&place, song).exists()).count();
+            let texts = seen.all().into_iter().filter(|(_, one)| one.0 == Class::Broken);
+            texts.for_each(|(what, one)| *lost.entry(format!("{what}: {}", one.1)).or_default() += 1);
+        }
+        drop(stick);
+        // A clean mount and a repair of a clean disk change only the sign that it is in use.
+        let after = std::fs::read(&image).unwrap();
+        changed += usize::from(!wrong.is_empty() || after[1 << 20..] != whole[1 << 20..]);
+        if after != whole {
+            // The next round begins with the same disk. Written through the device, so that Linux knows it.
+            std::fs::write(mapped.device(), &whole).unwrap();
+            mapped.again(&good);
+        }
+    }
+    let mode = if closed { "only for reading" } else { "for writing" };
+    println!("| {}, mounted {mode}, and only read | {rounds} rounds | {broken} lost something |", format.name());
+    println!(
+        "    {changed} disks were changed after the first MB. {missing} music files are gone in all of them together."
+    );
+    lost.iter().for_each(|(text, count)| println!("    {count} times: {text}"));
+    println!("      {}", disk::kernel().replace('\n', "\n      "));
+    // This says something about Linux, and nothing about us.
+    true
 }
 
 /// Says that something is over when it goes away.

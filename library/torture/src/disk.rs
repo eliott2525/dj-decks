@@ -274,6 +274,11 @@ impl Mounted {
         Mounted::device(&disk.device(), place, format, false, None)
     }
 
+    /// Only for reading.
+    pub fn mapped_closed(disk: &Mapped, place: &Path, format: Format) -> Result<Mounted, String> {
+        Mounted::device(&disk.device(), place, format, true, None)
+    }
+
     fn device(device: &str, place: &Path, format: Format, closed: bool, disk: Option<Loop>) -> Result<Mounted, String> {
         let open = if closed { "ro" } else { "rw" };
         // The same words as in `decks-stick`. Without `noatime`, a look at a file would already be a write.

@@ -25,6 +25,7 @@ decks-torture COMMAND name=value ...
   lying    the same record, on a stick that ignores flushes
   again    cuts the power, goes on, and cuts it a second time
   pulled   takes the disk away while it is written
+  reading  can't read the disk for a short time, while nobody writes
   damage   damages files (needs no disk and no root)
   unread   some files can't be read for a while (needs no disk, and not root)
 
@@ -33,7 +34,7 @@ decks-torture COMMAND name=value ...
   cuts: more=1500 (so many with missing writes, after every single one in order)   part=1/4 (every fourth one)
         on=yes (also goes on with the day for a wrong way)
   moment: moment=NUMBER, and the words of `cuts`   keep=FOLDER (writes the disk of this moment there)
-  again: rounds=12   second=60   pulled: rounds=60   repair=yes (before each use)   damage: rounds=4";
+  again: rounds=12   second=60   pulled: rounds=60   repair=yes (before each use)   reading: mount=ro|rw   damage: rounds=4";
 
 /// The words after the command.
 pub struct Options(Vec<(String, String)>);
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
         "lying" => cuts::lying(&options),
         "again" => cuts::again(&options),
         "pulled" => pulled::pulled(&options),
+        "reading" => pulled::reading(&options),
         "damage" => damage::damage(&options),
         "unread" => damage::unread(&options),
         _ => {

@@ -44,17 +44,43 @@ jobs:
       max-parallel: 4
       matrix:
         include:
+          - name: The stick can't be read for a moment
+            runs: |
+              reading format=fat32 mount=rw
+              reading format=fat32 mount=ro
+              reading format=exfat mount=rw
+          - { name: 'Cuts, FAT32, 1 of 3', runs: cuts part=1/3 }
+          - { name: 'Cuts, FAT32, 2 of 3', runs: cuts part=2/3 }
+          - { name: 'Cuts, FAT32, 3 of 3', runs: cuts part=3/3 }
+          - { name: 'Cuts, exFAT, 1 of 7', format: exfat, runs: cuts part=1/7 }
+          - { name: 'Cuts, exFAT, 2 of 7', format: exfat, runs: cuts part=2/7 }
+          - { name: 'Cuts, exFAT, 3 of 7', format: exfat, runs: cuts part=3/7 }
+          - { name: 'Cuts, exFAT, 4 of 7', format: exfat, runs: cuts part=4/7 }
+          - { name: 'Cuts, exFAT, 5 of 7', format: exfat, runs: cuts part=5/7 }
+          - { name: 'Cuts, exFAT, 6 of 7', format: exfat, runs: cuts part=6/7 }
+          - { name: 'Cuts, exFAT, 7 of 7', format: exfat, runs: cuts part=7/7 }
+          - name: Wrong ways and lies, FAT32
+            runs: &wrong |
+              cuts way=bad-one-copy more=3000 part=1/4
+              cuts way=bad-no-flush more=3000 part=1/4
+              cuts way=bad-rename more=3000 part=1/4
+              cuts way=bad-one-flush more=3000 part=1/4
+              cuts way=bad-music-last more=3000 part=1/4
+              lying
+          - { name: 'Wrong ways and lies, exFAT', format: exfat, runs: *wrong }
+          - name: Cut twice, and damaged files
+            runs: |
+              again format=fat32
+              again format=exfat
+              damage rounds=20
+              damage way=bad-early
+              unread
           - name: Pulled out, FAT32
-            runs: |
-              pulled rounds=600 repair=yes seed=1
+            runs: &pulled |
+              pulled rounds=600 repair=yes
+              pulled rounds=600
               pulled rounds=600 repair=yes seed=2
-              pulled rounds=600 repair=yes seed=3
-          - name: Pulled out, exFAT
-            format: exfat
-            runs: |
-              pulled rounds=600 repair=yes seed=1
-              pulled rounds=600 repair=yes seed=2
-              pulled rounds=600 repair=yes seed=3
+          - { name: 'Pulled out, exFAT', format: exfat, runs: *pulled }
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
