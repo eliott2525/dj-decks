@@ -1,7 +1,7 @@
 //! Plays a script on the buttons and the wheel, as the hands of the owner would.
 
 use crate::script::{Action, Script, Turns};
-use deck_core::{Loaded, Press};
+use deck_core::{Beats, Loaded, Press};
 use deck_live::{Nanos, Remote};
 use std::sync::Arc;
 
@@ -33,6 +33,7 @@ impl Moving {
 /// What comes next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Next {
+    Beats,
     Step,
     Hand,
     Edge,
@@ -45,6 +46,8 @@ enum Next {
 pub struct Feeder {
     script: Arc<Script>,
     loaded: Loaded,
+    /// Beats that were found for this track, and when the deck gets them.
+    coming: Option<(Nanos, Arc<Beats>)>,
     /// When this round of the script started. `None` before the first one.
     round: Option<Nanos>,
     start: Nanos,
@@ -64,6 +67,7 @@ impl Feeder {
         Feeder {
             script,
             loaded,
+            coming: None,
             round: None,
             start,
             step: 0,
@@ -76,15 +80,22 @@ impl Feeder {
         }
     }
 
+    /// From this moment on, the deck has these beats for the track that is on it (rule 23a). When the script loads the
+    /// track again, it has them from its start.
+    pub fn beats_at(&mut self, when: Nanos, beats: Arc<Beats>) {
+        self.coming = Some((when, beats));
+    }
+
     fn next(&self) -> (Nanos, Next) {
         let Some(round) = self.round else {
             return (self.start, Next::Round);
         };
+        let beats = self.coming.as_ref().map(|(when, _)| (*when, Next::Beats));
         let step = self.script.steps.get(self.step).map(|step| (round.saturating_add(step.at), Next::Step));
         let hand = self.hand.map(|hand| (hand.next(), Next::Hand));
         let edge = self.edge.map(|edge| (edge.next(), Next::Edge));
         let again = (round.saturating_add(self.script.length), Next::Round);
-        [step, hand, edge].into_iter().flatten().fold(again, Ord::min)
+        [beats, step, hand, edge].into_iter().flatten().fold(again, Ord::min)
     }
 
     /// When there is something to do again.
@@ -100,6 +111,12 @@ impl Feeder {
                 return;
             }
             match next {
+                Next::Beats => {
+                    if let Some((_, beats)) = self.coming.take() {
+                        self.loaded.beats = Arc::clone(&beats);
+                        remote.press(Press::Beats(beats), when);
+                    }
+                }
                 Next::Step => self.take_step(remote, when),
                 Next::Hand => {
                     if let Some(hand) = &mut self.hand {

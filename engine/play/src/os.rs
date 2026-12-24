@@ -92,6 +92,12 @@ mod linux {
         }
     }
 
+    /// This thread gives way to the ordinary ones from now on. When there is a core for each, it is as fast as before.
+    pub fn give_way() {
+        // SAFETY: only sets a number of this thread: on Linux, 0 is the thread that asks, and not the whole program.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS as _, 0, 10) };
+    }
+
     /// Asks Linux to keep the memory of the program in place. Later memory only counts when there is no limit, because
     /// with one the program would stop as soon as it reaches it.
     pub fn lock_memory() -> bool {
@@ -156,6 +162,8 @@ mod other {
     pub fn ask_priority(_priority: u32) -> u32 {
         0
     }
+
+    pub fn give_way() {}
 
     pub fn lock_memory() -> bool {
         false

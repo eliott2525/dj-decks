@@ -30,7 +30,8 @@ const SAME: [(&str, &str); 15] = [
 const LOST: f64 = 0.01;
 
 /// What changes the numbers without making them useless.
-const BETTER_SAME: [(&str, &str); 9] = [
+const BETTER_SAME: [(&str, &str); 10] = [
+    ("/search/came_at", "when the deck got its beats"),
     ("/machine/allowed_cores", "how many cores it could use"),
     ("/busy", "the number of busy threads"),
     ("/runs", "the number of runs"),

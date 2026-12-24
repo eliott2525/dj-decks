@@ -40,6 +40,9 @@ pub struct Options {
     pub runs: u32,
     pub bpm: Option<f64>,
     pub first: Option<f64>,
+    /// Look for the beats of a track without any, while it plays. The deck gets them after so many seconds at the
+    /// earliest.
+    pub find: Option<f64>,
     pub busy: u32,
     pub priority: u32,
     pub save: Option<PathBuf>,
@@ -77,6 +80,7 @@ impl Options {
             runs: 1,
             bpm: None,
             first: None,
+            find: None,
             busy: 0,
             priority: 0,
             save: None,
@@ -133,6 +137,7 @@ impl Options {
                 "--runs" => runs = Some(whole(name, &value, 1, 100)?),
                 "--bpm" => o.bpm = Some(real(name, &value, 1.0, 1000.0)?),
                 "--first" => o.first = Some(real(name, &value, 0.0, LONGEST)?),
+                "--beats" => o.find = beats(&value)?,
                 "--busy" => o.busy = whole(name, &value, 0, 64)?,
                 "--priority" => priority = Some(whole(name, &value, 0, 95)?),
                 "--save" if value == "-" => return Err("'--save' needs the name of a file".into()),
@@ -183,7 +188,7 @@ impl Options {
     }
 }
 
-const KNOWN: [&str; 15] = [
+const KNOWN: [&str; 16] = [
     "--to",
     "--card",
     "--rate",
@@ -193,6 +198,7 @@ const KNOWN: [&str; 15] = [
     "--runs",
     "--bpm",
     "--first",
+    "--beats",
     "--busy",
     "--priority",
     "--save",
@@ -200,6 +206,17 @@ const KNOWN: [&str; 15] = [
     "--keyboard",
     "--stick",
 ];
+
+/// `known`, `find`, or `find:SECONDS`.
+fn beats(value: &OsStr) -> Result<Option<f64>, String> {
+    let text = value.to_str().unwrap_or_default();
+    match text.strip_prefix("find") {
+        Some("") => Ok(Some(0.0)),
+        Some(rest) if rest.starts_with(':') => real("--beats find:", OsStr::new(&rest[1..]), 0.0, LONGEST).map(Some),
+        None if text == "known" => Ok(None),
+        _ => Err("'--beats' can be known, find, or find:SECONDS".into()),
+    }
+}
 
 fn whole(name: &str, value: &OsStr, least: u32, most: u32) -> Result<u32, String> {
     let read = value.to_str().and_then(|text| text.parse().ok()).filter(|n| (least..=most).contains(n));
@@ -245,6 +262,13 @@ mod tests {
         assert_eq!(read(false, "made-up").unwrap().stick, None);
     }
 
+    #[test]
+    fn beats_are_only_looked_for_when_somebody_asks() {
+        let find = |line: &str| read(false, line).unwrap().find;
+        assert_eq!((find("made-up"), find("--beats known made-up")), (None, None));
+        assert_eq!((find("--beats find made-up"), find("--beats=find:2.5 made-up")), (Some(0.0), Some(2.5)));
+    }
+
     /// As before `--stick` came.
     #[test]
     fn without_a_stick_the_first_mistake_is_told_first() {
@@ -286,6 +310,13 @@ mod tests {
             "made-up --to space",
             "made-up --to clock --runs 2",
             "made-up --card x",
+            "made-up --beats",
+            "made-up --beats now",
+            "made-up --beats finder",
+            "made-up --beats find:",
+            "made-up --beats find:-1",
+            "made-up --beats find:nan",
+            "made-up --beats find:86401",
             "made-up --keyboard x",
             "made-up --save -",
             "made-up --save=",

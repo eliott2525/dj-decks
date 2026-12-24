@@ -38,7 +38,7 @@ pub struct Ready {
     pub grid: Option<Grid>,
     /// Beats that are known, and that the deck can't use in this track.
     pub unusable: Option<Grid>,
-    /// Four letters for the beats, to notice other ones.
+    /// From [`beats_mark`].
     pub mark: String,
 }
 
@@ -126,17 +126,25 @@ impl Music {
                 })
             }
         };
-        let mut hash = Hash::default();
+        let mark = beats_mark(grid.as_ref());
         let beats = grid.as_ref().map_or_else(Beats::default, |grid| {
             let frames = self.track.len().unwrap_or(MAX_FRAMES);
-            hash.bits(grid.bpm.to_bits());
-            hash.bits(grid.first.to_bits());
             Beats::steady(grid.bpm, grid.first, self.track.rate(), frames)
         });
         let (grid, unusable) = if beats.places().is_empty() { (None, grid) } else { (grid, None) };
         let loaded = Loaded { track: Arc::clone(&self.track), beats: Arc::new(beats) };
-        Ok(Ready { loaded, grid, unusable, mark: hash.mark() })
+        Ok(Ready { loaded, grid, unusable, mark })
     }
+}
+
+/// Four letters for the beats, to notice other ones.
+pub fn beats_mark(grid: Option<&Grid>) -> String {
+    let mut hash = Hash::default();
+    if let Some(grid) = grid {
+        hash.bits(grid.bpm.to_bits());
+        hash.bits(grid.first.to_bits());
+    }
+    hash.mark()
 }
 
 /// The length of `made-up` or `made-up:SECONDS`. `None` for the name of a file.

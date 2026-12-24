@@ -3,7 +3,7 @@
 
 mod tools;
 
-use deck_bench::tracks::places;
+use deck_bench::tracks::{kicks, places};
 use decks_store::{Ready, corrections, publish};
 use decks_types::{AudioId, Correction, Damage, Device, Field, Grid, Library, Song, Stamp, What};
 use serde_json::{Value, json};
@@ -62,6 +62,15 @@ impl Stick {
         }
         stick.publish();
         stick
+    }
+
+    /// Another sound for a song, and a library that knows it.
+    fn sound(&mut self, song: usize, frames: &[[f32; 2]]) {
+        let file = wav(RATE, 2, frames.as_flattened());
+        let song = &mut self.library.songs[song];
+        (song.size, song.sum) = (file.len() as u64, sum(&file));
+        fs::write(self.folder.path(&format!("stick/{}", song.place)), file).unwrap();
+        self.publish();
     }
 
     /// With one song, called "Night", that has 120 beats per minute from 0.1 s on.
@@ -413,6 +422,73 @@ fn another_track_is_told_also_when_there_are_options() {
         assert_eq!(report["stick"]["file"], "changed");
         assert!(text.contains("isn't what the Mac wrote"), "{options:?} play another track in silence: {text}");
     }
+}
+
+/// 125 beats per minute, the first one at 0.3 s.
+fn steady() -> Vec<[f32; 2]> {
+    kicks(RATE, 20 * RATE as usize, &(0..41).map(|beat| f64::from(14_400 + beat * 23_040)).collect::<Vec<_>>())
+}
+
+#[test]
+fn the_player_only_looks_for_beats_that_nobody_knows_anything_about() {
+    let owner = grid(130.0, 0.2);
+    // What the stick says, and what `--beats find` does then. The kicks are the same each time.
+    let play = |found: Option<Grid>, doubt: bool, said: &[What]| {
+        let mut stick = Stick::new(&[("ab12", "Night", found)]);
+        stick.library.songs[0].beats_doubt = doubt;
+        stick.sound(0, &steady());
+        for (at, what) in said.iter().enumerate() {
+            stick.say(at as u32 + 5, at as u64 + 1, *what, 1);
+        }
+        // `play` makes sure that nothing on the stick changes.
+        let before = stick.play(&["night"]).1;
+        assert_eq!(before["search"], json!(null));
+        let (text, after) = stick.play(&["--beats", "find", "night"]);
+        let answer = after["search"]["answer"].as_str().unwrap().to_string();
+        assert_eq!(after["stick"]["why_no_grid"], before["stick"]["why_no_grid"]);
+        if answer != "sure" {
+            assert_eq!((&after["track"], &after["sound"]), (&before["track"], &before["sound"]), "{answer}");
+            assert_eq!(after["search"]["found"], json!(null));
+        }
+        (answer, after["track"]["grid"].clone(), text)
+    };
+    let (answer, found, text) = play(None, false, &[]);
+    assert_eq!((answer.as_str(), &found["from"], &found["doubts"]), ("sure", &json!("player"), &json!(["bar"])));
+    assert!((found["bpm"].as_f64().unwrap() - 125.0).abs() < 0.01, "{found}");
+    for says in ["The Mac hasn't looked for the beats", "Search: the player looks", "found by the player"] {
+        assert!(text.contains(says), "{says}: {text}");
+    }
+
+    let known = |(answer, found, _): (String, Value, String), bpm: f64, from: &str| {
+        assert_eq!((answer.as_str(), &found["bpm"], &found["from"]), ("known", &json!(bpm), &json!(from)));
+    };
+    known(play(Some(grid(120.0, 0.1)), false, &[]), 120.0, "program");
+    known(play(Some(grid(120.0, 0.1)), true, &[]), 120.0, "program");
+    known(play(Some(grid(120.0, 0.1)), false, &[What::Grid(Some(owner))]), 130.0, "owner");
+    known(play(None, false, &[What::Grid(Some(owner))]), 130.0, "owner");
+
+    let left_out = |(answer, found, text): (String, Value, String), says: &str| {
+        assert_eq!((answer.as_str(), found), ("left_out", json!(null)), "{says}");
+        assert!(text.contains(says) && text.contains("Search: left out"), "{says}: {text}");
+    };
+    left_out(play(None, true, &[]), "The Mac found no steady beat");
+    left_out(play(None, false, &[What::Grid(None)]), "You said that this song has no steady beat");
+    left_out(play(Some(grid(120.0, 0.1)), false, &[What::Grid(None)]), "You said that this song has no steady beat");
+    // One player has beats for it, and the other one took its own word back. The owner has to choose first.
+    left_out(play(None, false, &[What::Grid(Some(owner)), What::Found(Field::Grid)]), "two devices");
+}
+
+#[test]
+fn the_player_doesnt_look_for_beats_in_another_file_than_the_mac_wrote() {
+    let mut stick = Stick::new(&[("ab12", "Night", None)]);
+    stick.sound(0, &steady());
+    let file = stick.path("DECKS/MUSIC/0.wav");
+    let mut other = fs::read(&file).unwrap();
+    *other.last_mut().unwrap() ^= 1;
+    fs::write(&file, other).unwrap();
+    let (text, report) = stick.play(&["--beats", "find", "night"]);
+    assert_eq!((&report["search"]["answer"], &report["track"]["grid"]), (&json!("left_out"), &json!(null)));
+    assert!(text.contains("isn't what the Mac wrote"), "{text}");
 }
 
 #[test]

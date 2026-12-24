@@ -4,15 +4,16 @@ use crate::feeder::Feeder;
 use crate::grid::{Grid, Source};
 use crate::keys::Keyboard;
 use crate::machine::{self, Busy, Cpu, Watch, percent_of_core};
-use crate::music::{Music, Ready};
+use crate::music::{Music, Ready, beats_mark};
 use crate::options::{Options, To};
 use crate::script::{BUILT_IN, Script};
+use crate::search::Finding;
 use crate::sound::{Live, Signs, deck, frames_to_nanos};
 use crate::stick::{Checked, Chosen, Place};
 use crate::times::{Times, micros, rounded};
 use crate::wav::{MOST_FRAMES, Tape, Writer};
 use crate::{beats_file, clock, nowhere, os, report};
-use deck_core::Loaded;
+use deck_core::{Beats, Loaded};
 use deck_live::{LateKind, Nanos};
 use rtrb::RingBuffer;
 use serde_json::{Value, json};
@@ -210,7 +211,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     };
     // The beats wait until we know that the file is the one that they belong to.
     let mut checked = chosen.map(Chosen::check);
-    let Ready { loaded, grid, unusable, mark: beats } = music.with_beats(options, checked.as_ref())?;
+    let Ready { loaded, mut grid, unusable, mark: mut beats } = music.with_beats(options, checked.as_ref())?;
     let of_library = |grid: &Grid| matches!(grid.from, Source::Owner | Source::Program);
     if unusable.as_ref().is_some_and(of_library)
         && let Some(checked) = &mut checked
@@ -222,8 +223,18 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         // Only on the screen: a report never says which song it was.
         report::say(options.json_to_output(), &checked.text(&place.title, grid.as_ref(), unusable.is_some()));
     }
-    let mut keyboard =
-        if keys { Some(Keyboard::open(options, grid.clone().filter(|_| checked.is_some()))?) } else { None };
+    let mut finding = options.find.map(|not_before| {
+        let known = grid.is_some() || unusable.is_some();
+        Finding::new((not_before * 1e9).round() as Nanos, &loaded.track, known, checked.as_ref())
+    });
+    if let Some(finding) = &finding {
+        report::say(options.json_to_output(), &format!("Search: {}.\n", finding.plan()));
+    }
+    let mut keyboard = None;
+    if keys {
+        let grid = grid.clone().filter(|_| checked.is_some() || finding.is_some());
+        keyboard = Some(Keyboard::open(options, grid, finding.as_ref().is_some_and(Finding::is_searching))?);
+    }
     let writer = options.save.as_deref().map(|path| Writer::create(path, options.rate)).transpose()?;
 
     let track_seconds = |music: &Music| music.track.expected_len().unwrap_or(0) as f64 / f64::from(music.track.rate());
@@ -236,9 +247,11 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     let busy = Busy::start(options.busy);
     let cpu = Cpu::start();
     let mut facts = if options.to == To::Nowhere {
-        play_nowhere(options, &named.script, loaded, total, writer, &signs)
+        let length = frames_to_nanos(total, options.rate);
+        let coming = finding.as_mut().and_then(|finding| finding.wait(&music.track, length));
+        play_nowhere(options, &named.script, loaded, coming, total, writer, &signs)
     } else {
-        play_live(options, &named.script, loaded, total, writer, &signs, card, keyboard.as_mut())
+        play_live(options, &named.script, loaded, finding.as_mut(), total, writer, &signs, card, keyboard.as_mut())
     }?;
     let process_ns = cpu.used_ns();
     drop(busy);
@@ -258,6 +271,13 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         }
         json!({"first_sound_ms": rounded(first), "whole_ms": whole.map(|(millis, _)| rounded(millis))})
     });
+    if let Some(finding) = &finding {
+        facts.notes.extend(finding.note());
+        if let Some(found) = finding.grid() {
+            beats = beats_mark(Some(found));
+            grid = Some(found.clone());
+        }
+    }
     if grid.is_none() {
         // For a song of a stick, the reason was told before it played.
         let why = if checked.is_some() { "The deck had no beats" } else { "This track has no known beats" };
@@ -323,6 +343,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
             "grid": grid.as_ref().map(Grid::json),
         },
         "stick": checked.as_ref().map(Checked::json),
+        "search": finding.as_ref().map(Finding::json),
         "priority": {"asked": options.priority, "got": facts.priority_got, "memory_locked": facts.memory_locked},
         "late": facts.late,
         "missing_frames": facts.missing,
@@ -386,6 +407,7 @@ fn play_nowhere(
     options: &Options,
     script: &Arc<Script>,
     loaded: Loaded,
+    coming: Option<(Nanos, Arc<Beats>)>,
     total: u64,
     writer: Option<Writer>,
     signs: &Arc<Signs>,
@@ -393,6 +415,7 @@ fn play_nowhere(
     let memory_locked = options.priority > 0 && os::lock_memory();
     let plan = nowhere::Plan {
         loaded,
+        coming,
         script: Arc::clone(script),
         rate: options.rate,
         block: options.block,
@@ -487,6 +510,7 @@ fn play_live(
     options: &Options,
     script: &Arc<Script>,
     loaded: Loaded,
+    mut finding: Option<&mut Finding>,
     total: u64,
     writer: Option<Writer>,
     signs: &Arc<Signs>,
@@ -503,7 +527,8 @@ fn play_live(
         }
         None => (None, None),
     };
-    let track_rate = loaded.track.rate();
+    let track = Arc::clone(&loaded.track);
+    let track_rate = track.rate();
     let live = Live::new(player, Arc::clone(script), Arc::clone(signs), rate, total, tape, options.priority);
     let memory_locked = options.priority > 0 && os::lock_memory();
 
@@ -537,6 +562,18 @@ fn play_live(
     loop {
         let now = os::now();
         feeder.feed(&mut remote, now);
+        if let Some(finding) = &mut finding
+            && now >= start
+            && let Some(answer) = finding.turn(&track, now - start)
+        {
+            if let Some((_, beats)) = answer.beats() {
+                feeder.beats_at(now, Arc::clone(beats));
+                feeder.feed(&mut remote, now);
+            }
+            if let Some(keyboard) = &mut keyboard {
+                keyboard.searched(answer.beats().map(|(grid, _)| grid.clone()), &answer.text());
+            }
+        }
         // Also gives what had no room in the queue until now.
         remote.report(now);
         remote.take_late_events(&mut events);

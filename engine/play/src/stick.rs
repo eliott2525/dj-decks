@@ -1,5 +1,5 @@
-//! Finds a song on a stick that the Mac has written, and what is known about its beats. It only reads, and it never
-//! looks for beats itself: what the library says counts. The rules are in `../../../library/SPEC.md`.
+//! Finds a song on a stick that the Mac has written, and what is known about its beats. It only reads, and what the
+//! library says counts. The rules are in `../../../library/SPEC.md`.
 
 use crate::grid::{Grid, Source};
 use crate::hash::Hash;
@@ -128,6 +128,13 @@ impl Checked {
 
     pub fn why_no_grid(&self) -> Option<&'static str> {
         self.without.map(Without::text)
+    }
+
+    /// Nobody has said anything about the beats of this song, and the file is the one that the Mac wrote. Only then may
+    /// the player look for them itself. What the Mac didn't find with the same finder isn't there, and what the owner
+    /// said, or still has to choose, comes first.
+    pub fn is_unprepared(&self) -> bool {
+        self.without == Some(Without::NotPrepared) && !self.disagreement
     }
 
     /// The lines before the song plays. `grid` is what the deck got. `unusable` when there were beats, from the library
