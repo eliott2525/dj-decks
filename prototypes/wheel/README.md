@@ -49,6 +49,8 @@ So no wire goes to the wheel, and nothing wears out. The edge is plastic, so a p
 
 The button board gets the angle on six wires and the touch on four.
 
+Before each measurement, the output of the touch chip lets go for 15 millionths of a second, also while a hand is on the wheel (its datasheet, 3.9.2). The button board must not read that as "no hand". A capacitor of 100 nF from that wire to ground is enough, by calculation.
+
 ## How to take it off
 
 From above, with the box closed:
