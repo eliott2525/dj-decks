@@ -907,8 +907,8 @@ fn spoil_folder(image: &Path, folder: &str) {
     let (sector, cluster) = (small(&disk, 11), usize::from(disk[13]) * small(&disk, 11));
     let (first, tables, long) = (small(&disk, 14) * sector, usize::from(disk[16]), large(&disk, 36) * sector);
     let chain = |disk: &[u8], start: usize| {
-        let next = |at: &usize| Some(large(disk, first + at * 4) & 0x0fff_ffff);
-        std::iter::successors(Some(start), next).take_while(|at| (2..0x0fff_fff7).contains(at)).collect::<Vec<_>>()
+        let next = |at: &usize| Some(large(disk, first + at * 4) & 0x0fff_ffff).filter(|at| *at < 0x0fff_fff7);
+        std::iter::successors(Some(start), next).collect::<Vec<_>>()
     };
     let mut start = large(&disk, 44);
     for name in folder.split('/') {
