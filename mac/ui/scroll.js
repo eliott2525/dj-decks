@@ -15,8 +15,9 @@ function scrollView({ seek, busy, released }) {
   const [above, below] = $('editor').querySelectorAll('.cursor')
   // While the song plays, the playhead stands here, as a part of the width. The list has its red line at the same place.
   const HOME = .375
-  // The canvas is three windows wide and slides under the playhead. It is only drawn again near its end.
-  const WIDE = 3
+  // The canvas is up to three windows wide and slides under the playhead. It is only drawn again near its end. A very
+  // large window gets less, because a canvas of 16,000 pixels is too much for some graphics chips.
+  const WIDE = 3, LARGEST = 8192
   const [OUT, IN] = [-2, 5]
   const calm = matchMedia('(prefers-reduced-motion: reduce)')
   const clamp = (x, low, high) => Math.min(high, Math.max(low, x))
@@ -28,7 +29,8 @@ function scrollView({ seek, busy, released }) {
   let hand = null, pinch = 0, zoomed = -Infinity
   // The moments of the last picture and of the last news from the sound, and what that news was.
   let last = 0, alive = 0, said = 0
-  let from0 = 0, drawn = '', drawnAbove = '', frame = 0
+  let from0 = 0, wide = WIDE, drawn = '', drawnAbove = '', frame = 0
+  let slid = 0, slide = 0
 
   function span() {
     return (song.grid ? 8 * 60 / song.grid.bpm : Math.min(song.seconds || 4, 8)) / 2 ** zoom
@@ -59,11 +61,13 @@ function scrollView({ seek, busy, released }) {
     drawnAbove = size
     const want = [width, wave.clientHeight, scale, s, song.grid && [song.grid.first, song.grid.bpm, song.grid.bar]].join()
     let x = (from0 - from) / s * width
-    if (want !== drawn || x > 0 || x < (1 - WIDE) * width) {
+    if (want !== drawn || x > 0 || x < (1 - wide) * width) {
+      wide = clamp(LARGEST / (width * scale), 1.5, WIDE)
+      put(sheet, 'width', percent(wide))
       // It begins at a whole pixel of the song. A kick then has the same shape after each drawing.
-      const pixel = WIDE * s / Math.round(sheet.clientWidth * scale)
-      from0 = Math.round((from - (playing ? .25 : 1) * s) / pixel) * pixel
-      drawWave(sheet, song.wave, from0, WIDE * s, song.grid, true)
+      const pixel = wide * s / Math.round(sheet.clientWidth * scale)
+      from0 = Math.round((from - (wide - 1) / (playing ? 8 : 2) * s) / pixel) * pixel
+      drawWave(sheet, song.wave, from0, wide * s, song.grid, true)
       drawn = want
       x = (from0 - from) / s * width
     }
@@ -117,7 +121,9 @@ function scrollView({ seek, busy, released }) {
   // Another place in the song. `home` puts it at HOME at once. While the song plays, the picture glides there. A
   // picture that stands still only moves when the place is out of sight.
   function place(time, home = false) {
-    position = time
+    position = said = time
+    // The sound isn't there yet. The picture waits for it.
+    alive = -Infinity
     follow = true
     if (home || (!playing && !inside())) center = time
     draw()
@@ -158,7 +164,7 @@ function scrollView({ seek, busy, released }) {
   // What is at `x`, a part of the width, stays there. On the empty part before or after the song, its nearest end does.
   function zoomTo(next, x) {
     next = clamp(next, OUT, IN)
-    if (next === zoom || busy()) return
+    if (next === zoom || hand || busy()) return
     const time = clamp(start() + x * span(), 0, song.seconds)
     const place = at(time)
     zoom = next
@@ -194,6 +200,11 @@ function scrollView({ seek, busy, released }) {
 
   wave.addEventListener('pointermove', e => {
     if (hand?.pointer !== e.pointerId) return
+    // It was let go where nobody told us.
+    if (!(e.buttons & 1)) {
+      drop()
+      return released()
+    }
     if (hand.center === null) {
       if (Math.hypot(e.clientX - hand.x, e.clientY - hand.y) < 4) return
       hand.center = center
@@ -221,7 +232,13 @@ function scrollView({ seek, busy, released }) {
     const unit = e.deltaMode ? 16 : 1
     if (e.ctrlKey || e.metaKey) zoomTo(zoom - clamp(e.deltaY * unit / 50, -.5, .5), across(e))
     else if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return
-    else if (!hand && !busy()) pan(center + e.deltaX * unit / wave.clientWidth * span())
+    else if (!hand && !busy()) {
+      // A finger that rests on a mouse moves a pixel or two. That is no wish to look elsewhere.
+      if (now() - slid > 200) slide = 0
+      slid = now()
+      slide += e.deltaX * unit
+      if (Math.abs(slide) > 6) pan(center + e.deltaX * unit / wave.clientWidth * span())
+    }
     e.preventDefault()
   }, { passive: false })
   // A pinch on a trackpad. Only WebKit has these events, and the app runs in WebKit.

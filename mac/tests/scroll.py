@@ -15,6 +15,9 @@ SOUND = """
 window.sound = []
 window.held = []
 window.holdFrames = false
+// Up to where the pretend decoder has come, in seconds.
+window.decoded = 180
+window.resumed = 0
 const inner = transport.postMessage
 transport.postMessage = raw => {
   const { session, number, op, args } = JSON.parse(raw)
@@ -23,6 +26,9 @@ transport.postMessage = raw => {
   const frames = Math.max(0, Math.min(args.count, 180 * 8000 - args.first))
   const result = op === 'audio' ? {rate:8000} : op === 'stop' ? null
     : {data:btoa('\\0'.repeat(8 * frames)), last:args.first + args.count >= 180 * 8000}
+  if (op === 'frames' && args.first / 8000 >= window.decoded) {
+    return setTimeout(() => decks.receive({session, number, result:{later:true}}), 50)
+  }
   const answer = () => decks.receive({session, number, result})
   if (op === 'frames' && window.holdFrames) window.held.push(answer)
   else queueMicrotask(answer)
@@ -36,7 +42,7 @@ window.sources = []
 window.AudioContext = class {
   destination = {}
   get currentTime() { return clock() }
-  resume() { return Promise.resolve() }
+  resume() { window.resumed++; return Promise.resolve() }
   createBuffer(channels, length, rate) {
     const data = [new Float32Array(length), new Float32Array(length)]
     return {length, duration:length / rate, getChannelData:n => data[n]}
@@ -72,8 +78,9 @@ window.bars = () => {
 
 
 class Editor:
-    def __init__(self, browser, theme, width=1200, height=720):
-        self.page = browser.new_page(viewport={'width': width, 'height': height}, color_scheme=theme)
+    def __init__(self, browser, theme, width=1200, height=720, scale=1):
+        self.page = browser.new_page(viewport={'width': width, 'height': height}, color_scheme=theme,
+                                     device_scale_factor=scale)
         self.page.set_default_timeout(4000)
         self.errors = []
         self.page.on('pageerror', lambda e: self.errors.append(str(e)))
@@ -216,9 +223,16 @@ def listening(browser, theme):
     for what, x in [('#wave', .7), ('#wave', .1), ('#overview', .5), ('#wave', .9)]:
         start, span = w.view()
         want = x * SECONDS if what == '#overview' else start + x * span
-        count = len(w.asked('frames'))
+        count, woken = len(w.asked('frames')), w.run('resumed')
         old = w.run('sources.length')
         w.click(x, what)
+        if what == '#wave':
+            # The picture waits for the sound, and then it glides.
+            for _ in range(8):
+                near(w.heads()[1], x, .002, 'the picture jumps after a click')
+                near(w.view()[0], start, .002, 'the picture moves before the sound does')
+                w.page.wait_for_timeout(20)
+        assert w.run('resumed') == woken + 1, 'an output that sleeps is not woken'
         w.until(lambda: len(w.asked('frames')) >= count + 3, 'no sound was asked for')
         first = w.asked('frames')[count]['first'] / RATE
         near(first, want, 1.5 * (SECONDS / w.box()['width'] if what == '#overview' else pixel), 'the sound comes from another place')
@@ -242,6 +256,30 @@ def listening(browser, theme):
     near(firsts[0], .1 * SECONDS, .5)
     near(firsts[1], .2 * SECONDS, .5)
     near(w.position(), .2 * SECONDS, .5)
+
+    # A place that isn't decoded yet doesn't keep a later click waiting.
+    w.run('decoded = 100')
+    w.click(.9, '#overview')
+    w.page.wait_for_timeout(200)
+    assert w.run('sources.every(one => !one.on)') and w.asked('frames')[-1]['first'] / RATE > 150
+    w.click(.3, '#overview')
+    w.until(lambda: w.run('sources.some(one => one.on)'), 'the first click blocks the second one')
+    near(w.asked('frames')[-1]['first'] / RATE, .3 * SECONDS, 3.5)
+    w.click(.8, '#overview')
+    w.page.wait_for_timeout(120)
+    w.run('decoded = 180')
+    w.until(lambda: w.run('sources.some(one => one.on)'), 'it does not go on when the decoder has come there')
+    near(w.position(), .8 * SECONDS, .5)
+    w.click(.2, '#overview')
+
+    # A finger that rests on a mouse moves a pixel. That is no look elsewhere.
+    w.run('run(true)')
+    w.home()
+    w.mouse.move(*w.point(.5))
+    w.mouse.wheel(2, 0)
+    w.page.wait_for_timeout(100)
+    expect(w.at('#toPlayhead')).to_be_hidden()
+    w.home()
 
     # Looking around leaves the sound alone. One press goes back.
     w.run('run(true)')
@@ -413,6 +451,16 @@ def correcting(browser, theme):
     near(w.position(), 0, .0001)
     w.untouched()
 
+    # A zoom in the middle of a drag would take the picture out of the hand.
+    at('#overview').click()
+    w.drag(.6, .5, up=False)
+    before = w.view()
+    w.zoom(.5, .5)
+    w.page.wait_for_timeout(50)
+    assert w.view() == before
+    w.mouse.up()
+    at('#locate').click()
+
     # A look far away while it stands still, and back.
     w.mouse.move(*w.point(.5))
     w.mouse.wheel(5000, 0)
@@ -441,6 +489,20 @@ def correcting(browser, theme):
     w.mouse.up()
     expect(at('#locate')).to_have_text('0:01.500')
     w.untouched()
+    # Control and a click is the other button on a Mac. And an end that nobody told us about is no end of a drag.
+    w.keys.down('Control')
+    w.drag(.6, .3)
+    w.keys.up('Control')
+    w.untouched()
+    lost = "document.querySelector('#wave').dispatchEvent(new PointerEvent('pointermove', {pointerId:1, buttons:0, bubbles:true}))"
+    for x in [.3, .4]:
+        w.drag(.6, x, up=False)
+        expect(at('#locate')).not_to_have_text('0:01.500')
+        w.run(lost)
+        expect(at('#locate')).to_have_text('0:01.500')
+        w.mouse.move(*w.point(.2))
+        w.mouse.up()
+        w.untouched()
     w.drag(.6, .6 - 1 / 8)
     expect(at('#locate')).to_have_text('0:02.000')
     expect(at('#saved')).to_have_text('Saved')
@@ -571,6 +633,17 @@ def fitting(browser, theme):
         if w.at('#editor').is_visible():
             w.keys.press('Escape')
     w.close()
+    # The canvas of a very large window stays small enough for a graphics chip.
+    w = Editor(browser, theme, 2560, 1400, 2)
+    w.open(24)
+    size = "document.querySelector('#wave canvas').width"
+    assert 2 * w.box()['width'] < w.run(size) <= 8194, w.run(size)
+    w.drag(.9, .1)
+    w.drag(.1, .9)
+    near(w.heads()[1], HOME, .001)
+    assert min(abs(bar - HOME * w.box()['width']) for bar in w.run('bars()')) <= 1.5
+    w.close()
+    print(browser.browser_type.name, 'every size of the window')
 
 
 if __name__ == '__main__':

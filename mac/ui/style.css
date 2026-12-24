@@ -168,7 +168,7 @@ aside button.after { box-shadow: inset 0 -2px var(--blue) }
 .strip small, #waveInfo { position: absolute; top: 50%; left: 40%; transform: translateY(-50%); pointer-events: none; color: var(--soft); max-width: 60%; overflow: hidden; max-height: 3em; overflow-wrap: anywhere }
 canvas { display: block; width: 100%; height: 100%; touch-action: none }
 #wave { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none }
-#wave canvas { width: 300%; will-change: transform }
+#wave canvas { will-change: transform }
 .editing #wave { cursor: ew-resize }
 .strip canvas.pulling, #wave.pulling, #wave.held { cursor: grabbing }
 .anchor::after, .strip.grid::after {

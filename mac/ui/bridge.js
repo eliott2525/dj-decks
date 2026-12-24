@@ -105,6 +105,8 @@ window.decks = (() => {
         const count = Math.min(s.rate, s.end - first)
         const result = await frames(s, { token: s.token, first, count })
         if (s !== current) return
+        // It is still being decoded. Ask again, unless the hand has chosen another place meanwhile.
+        if (result.later) continue
         const audio = buffer(result.data, s.rate)
         if (!audio) {
           if (!s.queue.length) throw Error('No sound is available at this position.')
@@ -183,6 +185,8 @@ window.decks = (() => {
       old.last = time
       return
     }
+    // The Mac can have put the output to sleep, or changed it.
+    context.resume().catch(() => {})
     silence(old)
     // What is still on its way for the old place finds that it is no longer the current one.
     const session = { ...old, last: time, next: Math.round(time * old.rate), queue: [], tail: 0, filling: false }

@@ -449,8 +449,10 @@
     if (focused === null) return
     const grid = previewGrid(current())
     $('position').textContent = clock(position)
-    const value = correcting && grid ? grid.first : position
-    for (const [id, time] of [['overview', position], ['wave', value]]) {
+    // While it plays, whoever listens to the screen hears whole seconds.
+    const place = playing ? Math.floor(position) : position
+    for (const [id, time] of [['overview', place], ['wave', correcting && grid ? grid.first : place]]) {
+      if ($(id).getAttribute('aria-valuenow') === String(time)) continue
       $(id).setAttribute('aria-valuenow', time)
       $(id).setAttribute('aria-valuetext', clock(time))
     }
@@ -537,17 +539,15 @@
   function seek(time, home = false) {
     const { seconds } = current(), resume = playing
     const to = clamp(time, seconds)
-    if (playing && !looping && to < seconds) {
+    const same = playing && !looping && to < seconds
+    if (!same) stop()
+    position = to
+    tape.place(to, home)
+    showPosition()
+    if (same) {
       const token = playback
       decks.player.seek(to).catch(error => silent(token, error))
-      position = to
-    } else {
-      stop()
-      position = to
-    }
-    tape.place(position, home)
-    showPosition()
-    if (resume && !playing && to < seconds) play()
+    } else if (resume && to < seconds) play()
   }
 
   // Left and Right go from one beat line to the next. While it plays, Left just after a line means the one before.
@@ -759,7 +759,8 @@
   }
 
   function startDrag(e, canvas) {
-    if (drag || e.button !== 0 || !current()) return
+    // Control and a click is the other button on a Mac, and its end never comes.
+    if (drag || e.button !== 0 || e.ctrlKey || !current()) return
     const t = current(), rect = canvas.getBoundingClientRect()
     // Even an unanalysed track can be opened. Wait until pointer-up to
     // distinguish a click from a pull, including one that snaps back to zero.
@@ -810,7 +811,11 @@
     } else drawStrip(old.canvas.parentElement, current())
   }
 
-  window.addEventListener('pointermove', pull)
+  window.addEventListener('pointermove', e => {
+    // It was let go where nobody told us. A beat never follows a mouse without a press.
+    if (drag?.pointer === e.pointerId && !(e.buttons & 1)) cancelDrag()
+    else pull(e)
+  })
   window.addEventListener('pointerup', e => {
     if (drag?.pointer !== e.pointerId) return
     pull(e)
