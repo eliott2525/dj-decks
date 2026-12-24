@@ -5,6 +5,7 @@
 
 use crate::backup::flush;
 use crate::corrections::{all_corrections, corrections_of, grid, key, saw};
+use crate::playlists::{has_table, make_table};
 use crate::scan::{Stamp as FileStamp, away};
 use crate::waves;
 use crate::{Disagreement, Entry, Home, Pack, Problem, busy};
@@ -162,6 +163,11 @@ fn connect(folder: &Path) -> Result<Connection, Problem> {
             change.execute_batch(TABLES)?;
             change.execute_batch(&format!("PRAGMA application_id = {OURS}; PRAGMA user_version = {FORMAT}"))?;
         }
+        change.commit()?;
+    }
+    if !has_table(&db)? {
+        let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        make_table(&change)?;
         change.commit()?;
     }
     claim(&mut db, folder)?;

@@ -3,6 +3,7 @@
 use crate::busy::lock_file;
 use crate::corrections::all_corrections;
 use crate::home::{DAMAGED, NAME, today, whose};
+use crate::playlists::{all_lists, has_table};
 use crate::{Home, Problem};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
@@ -29,7 +30,8 @@ impl Home {
         if !copy.exists() {
             let something = "SELECT EXISTS (SELECT 1 FROM songs) OR EXISTS (SELECT 1 FROM corrections)
                              OR EXISTS (SELECT 1 FROM folders) OR EXISTS (SELECT 1 FROM sticks)";
-            if !self.db.query_row(something, [], |row| row.get::<_, bool>(0))? {
+            let lists = has_table(&self.db)? && !all_lists(&self.db)?.is_empty();
+            if !lists && !self.db.query_row(something, [], |row| row.get::<_, bool>(0))? {
                 return Ok(None);
             }
             // Two programs could begin at the same time.
@@ -52,6 +54,8 @@ impl Home {
         let unfinished = self.folder.join(FOLDER).join("unfinished");
         remove(&unfinished)?;
         let done = copy_database(&self.db, &unfinished).and_then(|()| {
+            // A damaged playlist is an error too.
+            all_lists(&self.db)?;
             let (ours, theirs) = (all_corrections(&self.db)?, open_whole(&unfinished)?);
             // Somebody may have corrected something since then.
             let theirs = all_corrections(&theirs)?;
@@ -112,6 +116,7 @@ pub(crate) fn open_whole(file: &Path) -> Result<Connection, Problem> {
         return Err(Problem(DAMAGED.into()));
     }
     all_corrections(&db)?;
+    all_lists(&db)?;
     Ok(db)
 }
 

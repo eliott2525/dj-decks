@@ -7,12 +7,15 @@ mod busy;
 mod corrections;
 mod home;
 mod lists;
+mod playlists;
 mod prepare;
 mod restore;
 mod scan;
 mod waves;
 
 pub use busy::Busy;
+pub use lists::{Kind, List};
+pub use playlists::{Edit, Item, ListId, OwnList};
 
 use busy::Lock;
 use decks_types::{AudioId, Damage, Device, Heads, Library, Shown, Song};
@@ -131,6 +134,8 @@ pub struct Restored {
     /// Corrections of the library from before that nobody can read any more, and that the backup doesn't have either.
     /// `None` when so much is damaged or gone that nobody can count them.
     pub lost: Option<usize>,
+    /// The same for the playlists that the owner made. Those of the backup are there.
+    pub lost_lists: Option<usize>,
 }
 
 /// Two devices said different things about a song.

@@ -1,11 +1,12 @@
-//! Playlists: folders, and M3U files from any program (rules P1 to P3).
+//! Playlists: folders, and M3U files from any program (rules P1 to P3). Those that the owner makes come first: see
+//! `playlists.rs`.
 //!
 //! An M3U file has a path in each line, and nobody ever agreed on how to write one. We compare each line with the files
 //! that we know, in several ways, and remember which song it led to.
 
 use crate::home::{ids, path};
 use crate::scan::folders;
-use crate::{Home, Problem, Scan};
+use crate::{Home, ListId, OwnList, Problem, Scan};
 use decks_types::AudioId;
 use rusqlite::{Connection, params};
 use std::cell::OnceCell;
@@ -23,9 +24,46 @@ const LONGEST: u64 = 64 << 20;
 const WINDOWS_1252: &str = "€-‚ƒ„…†‡ˆ‰Š‹Œ-Ž--‘’“”•–—˜™š›œ-žŸ";
 const MAC_ROMAN: &str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u{a0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{f8ff}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
 
+/// Where a playlist comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// The owner made it here.
+    Own(ListId),
+    /// A folder with music, and its place.
+    Folder(PathBuf),
+    /// An M3U file, and its place.
+    File(PathBuf),
+}
+
+/// A playlist as the owner sees it on the Mac.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List {
+    pub name: String,
+    pub kind: Kind,
+    /// One of the owner also has the songs whose files are gone (rule P7).
+    pub songs: Vec<AudioId>,
+    /// The number of each place, only for one of the owner: see [`crate::Item`].
+    pub items: Vec<u32>,
+}
+
 impl Home {
-    /// All playlists by name, with the songs that are there. No two have the same name.
+    /// What a stick gets of the playlists: their names and the songs that are there. Those of the owner come first, in
+    /// the owner's order, and then the others by name. No two have the same name.
     pub fn playlists(&self) -> Result<Vec<(String, Vec<AudioId>)>, Problem> {
+        let (lists, there) = self.all_lists()?;
+        let songs = |songs: Vec<AudioId>| songs.into_iter().filter(|id| there.contains(id)).collect();
+        Ok(lists.into_iter().map(|list| (list.name, songs(list.songs))).collect())
+    }
+
+    /// The same playlists with all that the Mac shows of them.
+    pub fn lists(&self) -> Result<Vec<List>, Problem> {
+        Ok(self.all_lists()?.0)
+    }
+
+    /// And the songs that are there.
+    fn all_lists(&self) -> Result<(Vec<List>, HashSet<AudioId>), Problem> {
+        // All of it from the same moment, also when another program writes. `pack` has begun one already.
+        let _moment = self.db.is_autocommit().then(|| self.db.unchecked_transaction()).transpose()?;
         let folders = folders(&self.db)?;
         // When a folder is inside another one, the outer one gives the names.
         let root =
@@ -64,18 +102,27 @@ impl Home {
         }
         all.sort_by(|a, b| by_name(&a.0, &b.0).then_with(|| (a.1, &a.2).cmp(&(b.1, &b.2))));
 
-        let mut used: HashSet<String> = all.iter().map(|list| list.0.clone()).collect();
-        let mut first = HashSet::new();
-        let named = all.into_iter().map(|(name, _, _, songs)| {
-            if first.insert(name.clone()) {
-                return (name, songs);
-            }
-            let other = (2_u64..).map(|n| format!("{name} ({n})")).find(|other| !used.contains(other));
-            let other = other.unwrap_or_default();
-            used.insert(other.clone());
-            (other, songs)
+        // The owner's keep their names, and have different ones already.
+        let own = self.own_lists()?.into_iter().map(|OwnList { id, name, items }| {
+            let (items, songs) = items.into_iter().map(|item| (item.number, item.song)).unzip();
+            List { name, kind: Kind::Own(id), songs, items }
         });
-        Ok(named.collect())
+        let mut lists: Vec<List> = own.collect();
+        let mut first: HashSet<String> = lists.iter().map(|list| list.name.clone()).collect();
+        let mut used: HashSet<String> = first.iter().cloned().chain(all.iter().map(|list| list.0.clone())).collect();
+        for (name, kind, place, songs) in all {
+            let name = if first.insert(name.clone()) {
+                name
+            } else {
+                let other = (2_u64..).map(|n| format!("{name} ({n})")).find(|other| !used.contains(other));
+                let other = other.unwrap_or_default();
+                used.insert(other.clone());
+                other
+            };
+            let kind = if kind == 0 { Kind::Folder(place) } else { Kind::File(place) };
+            lists.push(List { name, kind, songs, items: Vec::new() });
+        }
+        Ok((lists, there))
     }
 
     /// The lines of all M3U files that lead to no song now: the M3U file, and the line. A folder that was added later

@@ -4,6 +4,7 @@ use crate::backup::{copy_database, date, flush, journal, open_whole, remove};
 use crate::busy;
 use crate::corrections::{Torn, add, all_corrections, check, readable_corrections, saw};
 use crate::home::{NAME, before, new_device, number, remember_stick, same_rows, sticks, today, was};
+use crate::playlists::{List, merge_lists, readable_lists};
 use crate::scan::folders;
 use crate::{Home, Problem, Restored};
 use decks_types::{Correction, Device};
@@ -22,6 +23,9 @@ struct Rest {
     /// The rows that can't be read. `None` when nobody can say how many rows there were.
     damaged: Option<Vec<Torn>>,
     folders: Vec<PathBuf>,
+    /// The playlists of the owner, and how many of them can't be read. `None` when nobody can say it.
+    lists: Vec<List>,
+    lost_lists: Option<usize>,
     /// The number of the Mac, and the ones that it had before: see [`before`].
     device: Option<Device>,
     was: HashMap<Device, i64>,
@@ -32,8 +36,8 @@ struct Rest {
 
 impl Home {
     /// Goes back to a backup, also when the present file is damaged or gone. The present file stays next to it, with the
-    /// date in its name, and all corrections and folders that can still be read from it are taken over. Songs and answers
-    /// that came after the backup are found again by looking through the folders and by the next run.
+    /// date in its name, and all corrections, playlists and folders that can still be read from it are taken over. Songs and
+    /// answers that came after the backup are found again by looking through the folders and by the next run.
     ///
     /// At each moment there is a complete file with the name of the library: first the present one, then the new one.
     pub fn restore(folder: &Path, backup: &Path) -> Result<Restored, Problem> {
@@ -56,6 +60,7 @@ impl Home {
             Some(db) => read_rest(db, &present),
             None => read_without_start(&present, backup, folder),
         };
+        let lost_lists = rest.lost_lists;
         let lost = merge(&new, rest)?;
 
         if present.exists() {
@@ -73,7 +78,7 @@ impl Home {
         std::fs::rename(&new, &present).map_err(cant)?;
         flush(folder)?;
         drop(old);
-        Ok(Restored { home: Home::open(folder)?, lost })
+        Ok(Restored { home: Home::open(folder)?, lost, lost_lists })
     }
 }
 
@@ -101,10 +106,13 @@ fn read_rest(db: &Connection, file: &Path) -> Rest {
     if last.is_none() {
         damaged = None;
     }
+    let (lists, lost_lists) = readable_lists(db, most as i64);
     Rest {
         corrections,
         damaged,
         folders: folders(db).unwrap_or_default(),
+        lists,
+        lost_lists,
         device: device(db),
         was: before(db, "was").unwrap_or_default(),
         rows: before(db, "rows").unwrap_or_default(),
@@ -168,6 +176,7 @@ fn merge(new: &Path, mut rest: Rest) -> Result<Option<usize>, Problem> {
     for folder in rest.folders {
         change.execute("INSERT OR IGNORE INTO folders (path) VALUES (?)", [folder.as_os_str().as_bytes()])?;
     }
+    merge_lists(&change, rest.lists)?;
     saw(&change, rest.count.min(i64::MAX as u64 / 2))?;
     for (stick, number) in rest.sticks {
         remember_stick(&change, stick, number)?;

@@ -402,7 +402,7 @@ fn restore(args: &Args) -> Result<End, Problem> {
     let backup = Home::backups(&folder)?.into_iter().find(|backup| day(backup) == wanted);
     let backup =
         backup.ok_or_else(|| Problem("There is no backup from that day. Type `decks-library backups`.".into()))?;
-    let Restored { home, lost } = Home::restore(&folder, &backup)?;
+    let Restored { home, lost, lost_lists } = Home::restore(&folder, &backup)?;
     say(format!("The library is the one from {wanted} again, with all corrections that could still be read."));
     // One that the owner took out after that day is there again.
     for folder in home.folders()? {
@@ -420,6 +420,14 @@ fn restore(args: &Args) -> Result<End, Problem> {
              again. A stick that was written later has them too: decks-library fetch STICK",
         ),
     }
+    match lost_lists {
+        Some(0) => {}
+        Some(lost) => say(format!(
+            "{} that you made can't be read any more. When the backup has it, it is as it was on that day.",
+            count(lost, "playlist")
+        )),
+        None => say("Nobody can say whether playlists that you made after that day are lost. Look at them again."),
+    }
     say("The library from before is kept beside it. Now type: decks-library prepare");
-    Ok(if lost.is_some_and(|lost| lost > 0) { End::Look } else { End::Good })
+    Ok(if [lost, lost_lists].iter().flatten().any(|lost| *lost > 0) { End::Look } else { End::Good })
 }
