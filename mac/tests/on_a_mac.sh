@@ -79,43 +79,27 @@ for window in all where window[kCGWindowOwnerName as String] as? String == "Deck
 SWIFT
 }
 
-press_mix() {
-    within 60 osascript <<'APPLE'
-tell application "System Events" to tell process "Decks"
-    set seen to {}
-    repeat with e in (entire contents of window 1)
-        try
-            set what to role of e
-            if what is in {"AXButton", "AXRadioButton", "AXCheckBox", "AXTab"} then
-                set called to {name of e, title of e, description of e}
-                set end of seen to what & " " & (item 1 of called as text) & "/" & (item 3 of called as text)
-                if called contains "Mix" then
-                    perform action "AXPress" of e
-                    return "pressed " & what
-                end if
-            end if
-        end try
-    end repeat
-end tell
-set text item delimiters to ", "
-return "no Mix switch among: " & (seen as text)
-APPLE
+# A click at a place in the window, as a hand makes it. The page doesn't show its buttons to System Events here.
+click() {
+    within 60 swift - "$@" <<'SWIFT'
+import CoreGraphics
+import Foundation
+let n = CommandLine.arguments.dropFirst().compactMap { Double($0) }
+let all = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(n[0])) as? [[String: Any]] ?? []
+guard let box = all.first?[kCGWindowBounds as String] as? [String: Double] else { print("no window"); exit(1) }
+let at = CGPoint(x: box["X"]! + n[1], y: box["Y"]! + n[2])
+for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+    CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(80_000)
+}
+print("clicked at \(at)")
+SWIFT
 }
 
-# Everything that can be read in the window.
-words() {
-    within 60 osascript <<'APPLE'
-tell application "System Events" to tell process "Decks"
-    set seen to {}
-    repeat with e in (entire contents of window 1)
-        try
-            if role of e is in {"AXStaticText", "AXPopUpButton"} then set end of seen to (value of e) as text
-        end try
-    end repeat
-end tell
-set text item delimiters to " | "
-return seen as text
-APPLE
+# What the sound unit of macOS writes down about the devices that the running app opens.
+opened() {
+    log show --last "$1" --style compact --predicate "processID == $(pgrep -x Decks) AND category == 'AUHAL'" 2> /dev/null |
+        grep -E 'IsDeviceUsable|connecting device|Start|Stop' | cut -c1-200 | tail -12
 }
 
 # Makes the virtual output the one of the system, as the owner does in the settings.
@@ -151,32 +135,32 @@ window() {
         failed=1
     fi
     screencapture -x "$to/screen.png" || echo "NOT DONE: no picture of the screen"
-    # The page needs a moment before it can be read from outside.
-    for _ in 1 2 3; do
-        said=$(press_mix 2>&1)
-        [[ $said == pressed* ]] && break
-        sleep 4
-    done
-    echo "Mix switch: $said"
-    if [[ $said == pressed* ]]; then
-        sleep 5
-        alive || { echo "FAILED: the app stopped after pressing Mix"; failed=1; }
-        screencapture -x -o -l "$number" "$to/mix.png" || echo "NOT DONE: no picture of Mix"
-        echo "In the window: $(words 2>&1)"
+    # The middle of the Mix button in the smallest screen of these machines. Look at the picture when it moves.
+    said=$(click "$number" 648 55 2>&1)
+    echo "Mix button: $said"
+    sleep 5
+    alive || { echo "FAILED: the app stopped after pressing Mix"; failed=1; }
+    screencapture -x -o -l "$number" "$to/mix.png" || echo "NOT DONE: no picture of Mix"
+    said=$(opened 15s)
+    if [[ -n $said ]]; then
+        echo "The app opened the sound output:"
+        echo "$said"
         echo "The system takes another output: $(choose_virtual 2>&1)"
         sleep 3
-        echo "In the window: $(words 2>&1)"
         screencapture -x -o -l "$number" "$to/moved.png"
+        opened 6s
         echo "The sound service of macOS stops and starts again"
         sudo killall coreaudiod
         sleep 10
         alive || { echo "FAILED: the app stopped with the sound service"; failed=1; }
-        echo "In the window: $(words 2>&1)"
         screencapture -x -o -l "$number" "$to/again.png"
+        opened 11s
     else
-        echo "NOT DONE: Mix was not opened, so the app itself never opened the sound output here"
-        log show --last 2m --style compact --predicate 'process == "Decks" OR process CONTAINS "WebKit"' > "$to/log.txt"
+        echo "NOT DONE: the app didn't open the sound output. See the pictures"
     fi
+    log show --last 2m --style compact --predicate 'process == "Decks"' > "$to/log.txt"
+    log show --last 3m --style compact --predicate 'process == "tccd" AND eventMessage CONTAINS "Microphone"' > "$to/microphone.txt"
+    echo "Lines about the microphone from the guard of macOS: $(grep -c kTCCServiceMicrophone "$to/microphone.txt")"
     within 20 osascript -e 'tell application "Decks" to quit' || echo "NOT DONE: macOS didn't pass on the wish to quit"
     for _ in $(seq 20); do alive || break; sleep 0.5; done
     if alive; then
