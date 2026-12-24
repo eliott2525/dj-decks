@@ -7,14 +7,19 @@ use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 const LOW_HZ: f64 = 150.0;
 /// Low enough to leave out hats and most of a voice, high enough to keep the sharp start of a kick.
 const DRUMS_HZ: f64 = 800.0;
+/// The click of a kick and the noise of a snare are below this. Hats are above.
+const CLICK_HZ: f64 = 4000.0;
 
-/// The loudness in steps of about 1 ms, over three ranges of notes. Each number is the root of the mean square.
+/// The loudness in steps of about 1 ms, over four ranges of notes. Each number is the root of the mean square.
 pub struct Loudness {
     /// Steps per second. Close to 1000, and exact: a step is a whole number of frames.
     pub rate: f64,
     pub low: Vec<f32>,
     pub drums: Vec<f32>,
+    pub click: Vec<f32>,
     pub full: Vec<f32>,
+    /// The lowest sounds as a wave: the average of each step.
+    pub wave: Vec<f32>,
 }
 
 impl Loudness {
@@ -27,6 +32,7 @@ impl Loudness {
         let in_step = (rate / 1000.0).round().max(1.0) as usize;
         let mut low = LowPass::new(LOW_HZ, rate);
         let mut drums = LowPass::new(DRUMS_HZ, rate);
+        let mut click = LowPass::new(CLICK_HZ, rate);
 
         let frames = track.decoded();
         let steps = frames as usize / (together * in_step);
@@ -34,9 +40,11 @@ impl Loudness {
             rate: rate / in_step as f64,
             low: Vec::with_capacity(steps),
             drums: Vec::with_capacity(steps),
+            click: Vec::with_capacity(steps),
             full: Vec::with_capacity(steps),
+            wave: Vec::with_capacity(steps),
         };
-        let mut sums = [0.0_f64; 3];
+        let mut sums = [0.0_f64; 5];
         let (mut sample, mut in_sample, mut samples) = (0.0_f64, 0, 0);
         let mut piece = vec![SILENCE; CHUNK];
         let mut place = 0;
@@ -52,21 +60,38 @@ impl Loudness {
                 }
                 let x = sample / (2 * together) as f64;
                 (sample, in_sample) = (0.0, 0);
-                let (l, d) = (low.next(x), drums.next(x));
-                sums[0] += l * l;
-                sums[1] += d * d;
-                sums[2] += x * x;
+                let (l, d, c) = (low.next(x), drums.next(x), click.next(x));
+                for (sum, x) in sums.iter_mut().zip([l * l, d * d, c * c, x * x, l]) {
+                    *sum += x;
+                }
                 samples += 1;
                 if samples == in_step {
                     let root = |sum: f64| (sum / in_step as f64).sqrt() as f32;
                     out.low.push(root(sums[0]));
                     out.drums.push(root(sums[1]));
-                    out.full.push(root(sums[2]));
-                    (sums, samples) = ([0.0; 3], 0);
+                    out.click.push(root(sums[2]));
+                    out.full.push(root(sums[3]));
+                    out.wave.push((sums[4] / in_step as f64) as f32);
+                    (sums, samples) = ([0.0; 5], 0);
                 }
             }
         }
         out
+    }
+
+    /// Takes away the silence before and after the music. It says nothing about the beats, and the same track with more
+    /// of it must get the same grid. Gives the number of steps that are gone at the start.
+    pub fn cut_silence(&mut self) -> usize {
+        /// The first drum needs a moment before it.
+        const KEEP: usize = 50;
+        let least = 0.001 * self.full.iter().fold(0.0_f32, |a, b| a.max(*b));
+        let first = self.full.iter().position(|x| *x > least).unwrap_or(0).saturating_sub(KEEP);
+        let end = self.full.iter().rposition(|x| *x > least).map_or(0, |last| last + 1);
+        for list in [&mut self.low, &mut self.drums, &mut self.click, &mut self.full, &mut self.wave] {
+            list.truncate(end);
+            list.drain(..first);
+        }
+        first
     }
 }
 
@@ -94,5 +119,23 @@ impl LowPass {
         self.z1 = 2.0 * x - self.a1 * y + self.z2;
         self.z2 = x - self.a2 * y;
         y
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silence_around_the_music_is_cut() {
+        let list: Vec<f32> = [vec![0.0; 3000], vec![0.5; 100], vec![0.0; 10], vec![0.2; 100], vec![0.0; 2000]].concat();
+        let [low, drums, click, full, wave] = [0; 5].map(|_| list.clone());
+        let mut sound = Loudness { rate: 1000.0, low, drums, click, full, wave };
+        assert_eq!(sound.cut_silence(), 2950);
+        assert_eq!([sound.low.len(), sound.full.len(), sound.wave.len()], [260; 3]);
+        assert_eq!(sound.cut_silence(), 0);
+        // Only silence.
+        sound.full.fill(0.0);
+        assert_eq!((sound.cut_silence(), sound.full.len()), (0, 0));
     }
 }

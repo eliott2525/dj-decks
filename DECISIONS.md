@@ -122,6 +122,10 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | The engine keeps Rust's ordinary release build, and the library that reads files keeps its ordinary code | No other setting gained time everywhere. The faster way to read AAC files changes their last digits, and a whole track takes 0.4 seconds already |
 | 2026-12-23 | A tool without a window, [`deck-play`](engine/play/README.md), plays and times both versions on Linux and later on the Raspberry Pi. It always says whether a sound card was really used | The window is only for the Mac. And a run without a card proves nothing about a card |
 | 2026-12-23 | Every agent of step 6 is Opus 5.6 | The owner asked for it |
+| 2026-12-23 | Seven witnesses choose the place of the beats, and no longer the loudest drums alone | A loud bass between the kicks took the grid, and the window was sure of it. [The witnesses](engine/notes/06-beat-finder.md#how-it-works) and [what they changed](engine/notes/06-beat-finder.md#what-we-measured) |
+| 2026-12-23 | One part of 16 beats that misses the grid makes it "not sure". When more than a quarter of the track misses it, the finder gives no answer | One grid can fit most of a track, and still be wrong after a cut or in an intro at another tempo. The price: a few right grids are "not sure" too, and the finder alone needs half as much time again |
+| 2026-12-23 | The strong line is only sure when the count never moves on the way, and the model is at least 98% certain in the clearest quarter of the bars | A strong line in the wrong place is worse than a doubt |
+| 2026-12-23 | We test the beat finder on public recordings and on harder made-up tracks too. One part of them is held out: whoever changes the finder never sees it, and it is counted once, at the end | A finder that is only tested on the tracks that it was built with looks better than it is. The sound and the labels stay out of git. [The test set](engine/compare/beats/README.md) |
 
 ## Still open
 
