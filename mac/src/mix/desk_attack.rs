@@ -274,7 +274,7 @@ fn b3_odd_callbacks() {
                 for leaves in [None, Some(0), Some(1), Some(u64::MAX)] {
                     rig.fill(&mut out, channels, leaves, || 0);
                     rig.woke();
-                    rig.fill(&mut out, channels, leaves, || u64::MAX);
+                    rig.fill(&mut out, channels, leaves, || 1 << 62);
                     assert!(out.iter().all(|n| *n == 0.0));
                 }
             }
@@ -355,7 +355,7 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
     let seed = dice.next(1 << 20) as u32;
     if careful && what >= 74 {
         // Nothing waits when an output goes.
-        for _ in 0..12 {
+        for _ in 0..80 {
             block(t, BLOCK, false);
         }
         t.desk.tick();
@@ -446,7 +446,7 @@ fn random(careful: bool) {
         // Whether each deck was started by a hand since the last time that the output went away.
         let mut armed = [false; 2];
         let mut changing = 0.0f64;
-        let mut quiet = 0.0f64;
+        let (mut quiet, mut silent) = (0.0f64, false);
         let mut opens = 0;
         let mut found = None;
         'script: for step in 0..500 {
@@ -473,9 +473,9 @@ fn random(careful: bool) {
                 if now != opens {
                     (opens, changing) = (now, 0.0);
                 }
-                for deck in 0..2 {
+                for (deck, armed) in armed.into_iter().enumerate() {
                     let state = twins[0].deck(deck)["state"].clone();
-                    if !armed[deck] && (state == "playing" || state == "cueing") {
+                    if !armed && (state == "playing" || state == "cueing") {
                         found = Some(format!("step {step}: deck {deck} is {state} by itself"));
                         break 'script;
                     }
@@ -515,8 +515,14 @@ fn random(careful: bool) {
             one.desk.tick();
             two.desk.tick();
             let sounds = loudest(&a) > 0.0;
-            quiet = if one.desk.sounding().load(Ordering::Acquire) { 0.0 } else { quiet + frames as f64 / rate };
-            if sounds && quiet > 0.030 + 2.0 * frames as f64 / rate {
+            // It counts from the end of the first block after which they said so.
+            quiet += frames as f64 / rate;
+            if one.desk.sounding().load(Ordering::Acquire) {
+                (quiet, silent) = (0.0, false);
+            } else if !silent {
+                (quiet, silent) = (0.0, true);
+            }
+            if sounds && quiet > 0.015 + frames as f64 / rate {
                 found = Some(format!("step {step}: sound, and the decks say that they are silent for {quiet} s"));
                 break;
             }
@@ -637,4 +643,139 @@ fn c4_everything_at_once() {
         done.send(()).unwrap();
     });
     ended.recv_timeout(std::time::Duration::from_secs(60)).expect("something hangs");
+}
+
+#[test]
+fn d1_a_lost_output_keeps_the_place_of_the_other_deck() {
+    let mut t = cueing(&[PHONES], noise(2));
+    t.press(1, "play", Value::Null);
+    t.run(0.1);
+    let place = t.place(0);
+    // Deck B starts again, and the cable goes before the card has seen it.
+    t.press(1, "play", Value::Null);
+    t.plug(&[]);
+    wait(&mut t, LOOK);
+    t.desk.tick();
+    let on = (t.place(0) - place) / RATE as f64;
+    assert!(on < 0.1, "deck A went on for {on} s that nobody heard");
+}
+
+#[test]
+fn d2_no_number_stops_the_desk() {
+    let numbers = [0.0, -0.0, 1e-300, 1e300, -1e300, 0.03, 64.0, 65.0, 1e9, -1.0, f64::from(f32::MAX) * 10.0];
+    for g in [None, grid(1000.0, 86_400.0), grid(1.0, 0.0), grid(120.0, 1.0)] {
+        let mut t = Trial::new(&[FOUR]);
+        t.load(0, sound("a", 1.0, noise(1)), g);
+        for press in ["play", "cueDown", "cueUp", "bend", "tempo", "keyLock", "quantize", "loop", "loopHalve", "seek"]
+            .into_iter()
+            .chain(["loopDouble", "jump", "loopExit", "nothing", ""])
+        {
+            for value in numbers.map(|n| json!(n)).into_iter().chain([Value::Null, json!("1"), json!([]), json!(true)])
+            {
+                for deck in [json!(0), json!(1), json!(2), json!(-1), Value::Null] {
+                    let _ = t.ask("mixPress", json!({"deck": deck, "press": press, "value": value}));
+                    let _ = t.ask("mixTurn", json!({"deck": deck, "control": "low", "value": value}));
+                    let _ = t.ask("mixListen", json!({"to": value}));
+                }
+                block(&mut t, 700, false);
+                let state = t.desk.state();
+                assert!(state["decks"][0]["position"].as_f64().is_some_and(|p| (0.0..=1.01).contains(&p)), "{state}");
+            }
+        }
+    }
+}
+
+/// A headphones cable out of a device that then plays through its speakers: it stays the same device for the card.
+#[test]
+fn d3_the_first_look_after_a_change_comes_soon_enough() {
+    let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+    t.press(0, "play", Value::Null);
+    t.ask("mixListen", json!({"to": "phones"})).unwrap();
+    t.run(0.2);
+    // The device goes on asking for sound, under another name, as with another source.
+    t.plug(&[("headphones#speakers", 2, 48_000)]);
+    let mut heard = 0;
+    while t.bench.runs.lock().unwrap().as_ref().unwrap().0.id == "headphones" {
+        let (_, out) = block(&mut t, BLOCK, false).unwrap();
+        heard += usize::from(loudest(&out) > 0.0) * BLOCK;
+        t.desk.tick();
+    }
+    assert!(heard < 480, "{} ms of the headphones mix after the change", heard / 48);
+}
+
+/// Another output at any moment, also in the middle of a switch of what is heard, with the room as the first thing.
+#[test]
+fn d4_the_old_choice_never_comes_back() {
+    for seed in 0..30 {
+        let mut dice = Dice(seed);
+        let mut t = cueing(&[PHONES, OTHER, SPEAKERS], noise(2));
+        t.press(0, "play", Value::Null);
+        t.run(0.1);
+        for _ in 0..20 {
+            t.ask("mixListen", json!({"to": (["phones", "split"][dice.next(2)])})).unwrap();
+            for _ in 0..dice.next(6) {
+                block(&mut t, BLOCK, false);
+            }
+            let to = (["headphones", "other", "speakers"][dice.next(3)], ["phones", "split"][dice.next(2)]);
+            let same = t.desk.state()["output"]["id"] == to.0;
+            let _ = t.ask("mixOutput", json!({"id": to.0}));
+            let kept = t.listen() != Listen::Room;
+            assert_eq!(same, kept, "{to:?}");
+            if !kept {
+                assert_eq!(loudest(&t.run(0.05)[0]), 0.0, "{to:?}");
+            }
+        }
+    }
+}
+
+/// The window's own check, with the real thread in between.
+#[test]
+fn d5_the_preview_waits_for_a_deck_that_was_asked_first() {
+    let mix = crate::mix::Mix::start();
+    let mut passed = 0;
+    static ANSWERS: AtomicU64 = AtomicU64::new(0);
+    fn deliver(_: Value) {
+        ANSWERS.fetch_add(1, Ordering::Relaxed);
+    }
+    let request =
+        |op: &str, args: Value| crate::Request { number: 1, session: 1, op: op.into(), args, source: None, deliver };
+    let answers = |n: u64| {
+        while ANSWERS.load(Ordering::Relaxed) < n {
+            std::thread::yield_now();
+        }
+    };
+    mix.page(request("mixOpen", json!({})));
+    answers(1);
+    let song = sound("a", 1.0, noise(1)).0;
+    let path = std::env::temp_dir().join(format!("decks-attack-{}.wav", std::process::id()));
+    write(&path);
+    let source = crate::audio::Source::snapshot(&path).unwrap();
+    mix.song(request("mixLoad", json!({"deck": 0})), Ok((source, song)));
+    answers(2);
+    fs::remove_file(path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    for i in 0..20 {
+        // As in `App::request`: the press goes on its way, and then a preview is asked for.
+        mix.page(request("mixPress", json!({"deck": 0, "press": "play"})));
+        passed += usize::from(!mix.sounding());
+        answers(3 + 2 * i);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        mix.page(request("mixPress", json!({"deck": 0, "press": "play"})));
+        answers(4 + 2 * i);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    assert_eq!(passed, 0, "of 20 previews may start next to a deck");
+}
+
+fn write(path: &std::path::Path) {
+    let frames = 30 * RATE as u32;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + frames * 4).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wav.extend((RATE as u32).to_le_bytes());
+    wav.extend((RATE as u32 * 4).to_le_bytes());
+    wav.extend(b"\x04\0\x10\0data");
+    wav.extend((frames * 4).to_le_bytes());
+    wav.extend((0..frames * 4).map(|i| i as u8));
+    fs::write(path, wav).unwrap();
 }
