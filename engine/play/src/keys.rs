@@ -378,6 +378,7 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
+    /// With `grid`, the line on the screen counts bars and beats.
     pub fn open(options: &Options, grid: Option<Grid>) -> Result<Keyboard, String> {
         use std::io::IsTerminal;
         let device = options.keyboard.as_deref().map(Device::open).transpose()?;

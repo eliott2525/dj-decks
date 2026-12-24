@@ -68,7 +68,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 - **Beats only go with their own music.** While the file is unpacked, all of it is compared with the checksum in the library. When it is damaged, or another track lies there under its name, it plays without beats, and a note says so. The note also comes when `--bpm` and `--first` say where the beats are. Two WAV files of the same duration have the same length, so the length alone proves nothing.
 - **A song that wasn't prepared plays too.** Loops of beats and beat jumps then do nothing. Before it plays, it says whether the Mac hasn't looked yet, found no steady beat, or heard from you that there is none.
 - **Doubts stay visible.** It says so when two devices disagree about the beats, also when the answer that counts first is that there are none. `--bpm` alone keeps the first beat of the library, and with it the warnings about that beat.
-- **It only reads the stick.** `--save` and `--json` can't write into `DECKS`, also not through a link.
+- **It only reads the stick.** `--save` and `--json` can't write into `DECKS`, also not through a link. With `--stick`, they don't take a file that has several names (hard links) either.
 - Without a library, or when all three copies of it are damaged, it ends with 2. You can still play the file itself, with its path as `TRACK`.
 
 The beats wait until the whole file was read, which takes as long as the stick needs for it. The sound doesn't have to wait for that in the finished player: the engine takes new beats while it plays. This tool waits, so that each run is the same.
@@ -113,7 +113,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
       "to": "nowhere",                     // nowhere, clock or card
       "real_time": false,                  // false for nowhere
       "sound_card": null,                  // its name, only for card
-      "version": "61c5302",                // the commit it was built from, "+changes" when `engine` had some
+      "version": "61c5302",                // the commit it was built from, "+changes" when `engine` or `library` had some
       "build": {"rust": "...", "target": "...", "cpu_features": ["sse2"], "profile": "release"},
       "machine": {"cpu": "...", "arch": "x86_64", "cores": 12, "kernel": "...", "governor": "powersave",
                   "allowed_cores": 12},      // fewer when something limits this program

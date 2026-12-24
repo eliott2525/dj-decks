@@ -7,7 +7,7 @@
 cd "$(dirname "$0")" || exit 2
 work=$(mktemp -d) || exit 2
 build=$(cargo test --locked -p decks-library --test player --no-run --message-format=json) || exit 1
-program=$(echo "$build" | jq -r 'select(.executable != null and .target.name == "player") | .executable') || exit 1
+program=$(printf '%s\n' "$build" | jq -r 'select(.executable != null and .target.name == "player") | .executable') || exit 1
 # The program runs as this user, and only the mounting is done as root.
 (cd ../engine && cargo build --locked -p deck-play) || exit 1
 DECK_PLAY=$(cd ../engine && pwd)/target/debug/deck-play

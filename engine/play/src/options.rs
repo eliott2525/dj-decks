@@ -59,10 +59,14 @@ impl Options {
 
     /// `keys` is true for the command `keys`, and false for `run`.
     pub fn read(keys: bool, args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
+        let args: Vec<OsString> = args.into_iter().collect();
+        // With it, several words say which song it is. Without it, each word too many is a mistake at once.
+        let mut before_dashes = args.iter().map(|arg| arg.to_string_lossy()).take_while(|arg| arg != "--");
+        let with_stick = before_dashes.any(|arg| arg == "--stick" || arg.starts_with("--stick="));
         let mut args = args.into_iter();
         let (mut to, mut runs, mut priority) = (None, None, None);
         let mut tracks: Vec<OsString> = Vec::new();
-        let (mut only_tracks, mut dash) = (false, false);
+        let mut only_tracks = false;
         let mut o = Options {
             to: To::Nowhere,
             card: None,
@@ -88,9 +92,14 @@ impl Options {
                 only_tracks = true;
                 continue;
             }
-            // 'Artist - Title' of a song on a stick.
-            dash |= !only_tracks && text == "-";
-            if only_tracks || text == "-" || !text.starts_with('-') {
+            // "-" is for 'Artist - Title' of a song on a stick.
+            if only_tracks || !text.starts_with('-') || (with_stick && text == "-") {
+                if !with_stick && !tracks.is_empty() {
+                    return Err(format!(
+                        "there are two tracks, and '{}' is the second one",
+                        short(&arg.to_string_lossy())
+                    ));
+                }
                 tracks.push(arg);
                 continue;
             }
@@ -141,21 +150,11 @@ impl Options {
                 o.block, o.rate
             ));
         }
-        if dash && o.stick.is_none() {
-            return Err("there is no option '-'".into());
-        }
         o.track = match (&o.stick, &tracks[..]) {
             (None, []) => return Err("it needs a track: a music file, or 'made-up'".into()),
             (Some(_), []) => {
                 return Err("it needs a song of the stick: the start of its number, or words of its name".into());
             }
-            (None, [_, second, ..]) => {
-                return Err(format!(
-                    "there are two tracks, and '{}' is the second one",
-                    short(&second.to_string_lossy())
-                ));
-            }
-            // Several words can say which song it is.
             _ => tracks.join(OsStr::new(" ")),
         };
         o.to = to.unwrap_or(match (keys, CARD) {
@@ -244,6 +243,20 @@ mod tests {
         assert_eq!((o.stick, o.track.to_str()), (Some("/media/deck".into()), Some("night drive")));
         assert_eq!(read(false, "--stick /media/deck artist - title").unwrap().track, "artist - title");
         assert_eq!(read(false, "made-up").unwrap().stick, None);
+    }
+
+    /// As before `--stick` came.
+    #[test]
+    fn without_a_stick_the_first_mistake_is_told_first() {
+        for (line, says) in [
+            ("a b --rate 5", "two tracks, and 'b'"),
+            ("a --rate 5 b", "'--rate' needs"),
+            ("a - --loud", "no option '-'"),
+            ("a -- --stick x", "two tracks, and '--stick'"),
+        ] {
+            let told = read(false, line).unwrap_err();
+            assert!(told.contains(says), "{line}: {told}");
+        }
     }
 
     #[test]

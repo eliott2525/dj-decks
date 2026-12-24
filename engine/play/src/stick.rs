@@ -22,8 +22,7 @@ const DECODER: u32 = 1;
 const MOST_LISTED: usize = 100;
 const MOST_ASKED: usize = 10;
 
-/// For beats from anywhere.
-pub const UNUSABLE: &str =
+const UNUSABLE: &str =
     "The beats are known, but the deck can't use them: none is inside the track, or they are too close to each other";
 
 /// Why the deck gets no beats from the library.
@@ -109,6 +108,8 @@ struct Content {
 #[derive(Debug)]
 pub struct Checked {
     pub grid: Option<Grid>,
+    /// Two devices said different things about the beats.
+    disagreement: bool,
     /// Why there are no beats from the library.
     without: Option<Without>,
     /// What the owner should know before the song plays, whoever says where the beats are.
@@ -129,13 +130,21 @@ impl Checked {
         self.without.map(Without::text)
     }
 
-    /// The lines before the song plays. `grid` is what the deck got.
-    pub fn text(&self, title: &str, grid: Option<&Grid>) -> String {
+    /// The lines before the song plays. `grid` is what the deck got. `unusable` when there were beats, from the library
+    /// or from the options, and the deck can't use them.
+    pub fn text(&self, title: &str, grid: Option<&Grid>, unusable: bool) -> String {
         let beats = match (grid, self.why_no_grid()) {
             (Some(grid), _) => grid.text(),
-            (None, why) => format!("none. {}", why.unwrap_or(UNUSABLE)),
+            (None, Some(why)) if !unusable => format!("none. {why}"),
+            (None, _) => format!("none. {UNUSABLE}"),
         };
         let mut notes = self.notes.clone();
+        // Rule C7 of the library: nothing is ever chosen in silence.
+        if self.disagreement && !grid.is_some_and(|grid| grid.doubts.contains(&"disagreement")) {
+            notes.push(
+                "About the beats of this song, two devices said different things, and you haven't chosen yet".into(),
+            );
+        }
         let file = matches!(self.without, Some(Without::FileChanged | Without::FileUnreadable));
         // Beats from the options play with any file, and then nothing else says that it is a wrong one.
         if let (true, Some(_), Some(why)) = (file, grid, self.why_no_grid()) {
@@ -246,23 +255,24 @@ impl Shelf {
         let number = if whole { &id } else { &id[..8] };
         let tempo = match self.grid(at) {
             Ok(grid) => {
-                let mark = match grid.from {
-                    Source::Owner => '*',
-                    _ if grid.doubts.is_empty() => ' ',
-                    _ => '?',
+                let mark = match (grid.from == Source::Owner, grid.doubts.is_empty()) {
+                    (true, true) => "* ",
+                    (true, false) => "*?",
+                    (false, true) => "  ",
+                    (false, false) => "? ",
                 };
                 format!("{:.2}{mark}", grid.bpm)
             }
-            Err(_) if self.shown[at].grid_disagrees => "-?".into(),
-            Err(_) => "- ".into(),
+            Err(_) if self.shown[at].grid_disagrees => "-? ".into(),
+            Err(_) => "-  ".into(),
         };
         let seconds = song.seconds.max(0.0) as u64;
-        format!("{number}  {tempo:>8} {:>3}:{:02}  {}", seconds / 60, seconds % 60, name(song))
+        format!("{number}  {tempo:>9} {:>3}:{:02}  {}", seconds / 60, seconds % 60, name(song))
     }
 }
 
-/// The artist and the title, or what there is of them. Without anything that a terminal would obey, and without signs that
-/// nobody sees or that turn the direction of the text around.
+/// The artist and the title, or what there is of them. Without anything that a terminal would obey, and without signs
+/// that nobody sees or that turn the direction of the text around.
 fn name(song: &Song) -> String {
     let parts = [&song.artist, &song.title].map(|text| {
         let hidden = |sign: &char| {
@@ -285,7 +295,7 @@ pub fn find(top: &Path, words: &str) -> Result<String, String> {
     let count = if songs.len() == 1 { "1 song".into() } else { format!("{} songs", songs.len()) };
     let more =
         if songs.len() > MOST_LISTED { format!(", and the first {MOST_LISTED} are shown") } else { String::new() };
-    Ok(format!("{text}{count}{more}. ? is a doubt of the Mac, and * is your own word.\n"))
+    Ok(format!("{text}{count}{more}. ? is a doubt, and * is your own word.\n"))
 }
 
 /// What is wrong with the whole stick. The owner must hear it. Without the last full stop.
@@ -362,13 +372,6 @@ impl Chosen {
             Ok(_) => ("whole", self.grid),
         };
         let without = grid.as_ref().err().copied();
-        let mut notes = warnings(self.older, self.lost);
-        // With beats, it is one of their doubts.
-        if self.disagreement && grid.is_err() {
-            notes.push(
-                "About the beats of this song, two devices said different things, and you haven't chosen yet".into(),
-            );
-        }
         let json = json!({
             "older": self.older,
             "lost_corrections": self.lost,
@@ -377,6 +380,13 @@ impl Chosen {
             "library_ms": rounded(self.library_ms),
             "check_ms": content.as_ref().ok().map(|now| rounded(now.took_ms)),
         });
-        Checked { grid: grid.ok(), without, notes, mark: content.map(|now| now.mark).unwrap_or_default(), json }
+        Checked {
+            grid: grid.ok(),
+            disagreement: self.disagreement,
+            without,
+            notes: warnings(self.older, self.lost),
+            mark: content.map(|now| now.mark).unwrap_or_default(),
+            json,
+        }
     }
 }

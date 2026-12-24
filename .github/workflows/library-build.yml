@@ -60,6 +60,11 @@ jobs:
           sudo modprobe -a loop vfat exfat
           ./player-on-images.sh
         if: ${{ !cancelled() && (env.PACKAGES == '' || contains(env.PACKAGES, 'decks-library')) }}
+      # The player reads the library with the same code.
+      - name: Test the player with damaged and odd sticks
+        run: cargo test --locked -p deck-play --test stick --no-fail-fast
+        working-directory: engine
+        if: ${{ !cancelled() && (env.PACKAGES == '' || contains(env.PACKAGES, 'decks-library')) }}
       # Who a song is depends on them. The rest of the engine has its own tests.
       - name: Test the decoder and the bar finder
         run: cargo test --locked -p deck-decode -p bar-finder --no-fail-fast

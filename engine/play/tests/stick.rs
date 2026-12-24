@@ -235,6 +235,9 @@ fn two_devices_that_disagree_are_told() {
     let (_, report) = stick.play(&["night"]);
     assert_eq!(report["track"]["grid"]["bpm"], 125.0, "the largest count comes first");
     assert_eq!(report["track"]["grid"]["doubts"], json!(["disagreement"]));
+    assert!(stick.deck_in("", &["find", "stick"]).out.contains("125.00*?"));
+    let (text, _) = stick.play(&["--bpm", "100", "--first", "0", "night"]);
+    assert!(text.contains("two devices"), "{text}");
     // One of them wants what the program found.
     stick.say(6, 9, What::Found(Field::Grid), 1);
     let (_, report) = stick.play(&["night"]);
@@ -252,6 +255,9 @@ fn a_disagreement_is_also_told_when_no_beat_counts_first() {
     let (text, report) = stick.play(&["night"]);
     assert_eq!((&report["track"]["grid"], &report["stick"]["disagreement"]), (&json!(null), &json!(true)));
     assert!(text.contains("two devices"), "nobody hears that another device has beats: {text}");
+    // Beats from the options don't hide it either.
+    let (text, _) = stick.play(&["--bpm", "100", "--first", "0", "night"]);
+    assert!(text.contains("two devices"), "{text}");
     let find = stick.deck_in("", &["find", "stick"]);
     assert!(find.out.contains("-?"), "{}", find.out);
 }
@@ -282,6 +288,11 @@ fn beats_that_never_come_in_the_track_are_not_called_unknown() {
     assert_eq!((&report["track"]["grid"], &report["stick"]["file"]), (&json!(null), &json!("whole")));
     assert!(!text.contains("has no known beats"), "{text}");
     assert_eq!(report["stick"]["why_no_grid"], "unusable", "the report doesn't say why there are no beats");
+    assert!(text.contains("Beats: none. The beats are known, but"), "{text}");
+    // Beats from the options, for a song that the Mac never looked at.
+    let bare = Stick::new(&[("ab12", "Night", None)]);
+    let (text, report) = bare.play(&["--bpm", "1", "--first", "30", "night"]);
+    assert_eq!(report["track"]["grid"], json!(null));
     assert!(text.contains("Beats: none. The beats are known, but"), "{text}");
 }
 
@@ -431,6 +442,11 @@ fn a_link_to_a_new_file_in_our_folder_is_refused() {
     std::os::unix::fs::symlink("stick/DECKS/new.wav", stick.folder.path("link.wav")).unwrap();
     for option in ["--save", "--json"] {
         assert!(stick.refuses(&[option, "link.wav", "night"]).contains("DECKS of the stick"));
+    }
+    // FAT32 and exFAT have no second names for a file, but an ordinary folder can be a stick too.
+    fs::hard_link(stick.path("DECKS/LIBRARY.1"), stick.folder.path("second.json")).unwrap();
+    for option in ["--save", "--json"] {
+        assert!(stick.refuses(&[option, "second.json", "night"]).contains("one name"));
     }
 }
 

@@ -8,7 +8,7 @@ use crate::music::{Music, Ready};
 use crate::options::{Options, To};
 use crate::script::{BUILT_IN, Script};
 use crate::sound::{Live, Signs, deck, frames_to_nanos};
-use crate::stick::{Checked, Chosen, Place, UNUSABLE};
+use crate::stick::{Checked, Chosen, Place};
 use crate::times::{Times, micros, rounded};
 use crate::wav::{MOST_FRAMES, Tape, Writer};
 use crate::{beats_file, clock, nowhere, os, report};
@@ -146,6 +146,13 @@ fn check_outputs(options: &Options, place: Option<&Place>) -> Result<Option<File
         if place.is_some_and(|place| is_inside(path, &place.folder)) {
             return Err(format!("'{name}' would write into the folder DECKS of the stick, which belongs to the Mac"));
         }
+        // One of them can be in that folder.
+        if place.is_some() && os::has_several_names(path) {
+            return Err(format!(
+                "'{name}' needs a file with one name, and '{}' has several (hard links)",
+                path.display()
+            ));
+        }
         let pipe = os::is_pipe(path);
         if pipe && name == "--save" {
             return Err(format!("'--save' needs an ordinary file, and '{}' is a pipe", path.display()));
@@ -213,9 +220,10 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     let mut json_file = check_outputs(options, place.as_ref())?;
     if let (Some(place), Some(checked)) = (&place, &checked) {
         // Only on the screen: a report never says which song it was.
-        report::say(options.json_to_output(), &checked.text(&place.title, grid.as_ref()));
+        report::say(options.json_to_output(), &checked.text(&place.title, grid.as_ref(), unusable.is_some()));
     }
-    let mut keyboard = if keys { Some(Keyboard::open(options, grid.clone())?) } else { None };
+    let mut keyboard =
+        if keys { Some(Keyboard::open(options, grid.clone().filter(|_| checked.is_some()))?) } else { None };
     let writer = options.save.as_deref().map(|path| Writer::create(path, options.rate)).transpose()?;
 
     let track_seconds = |music: &Music| music.track.expected_len().unwrap_or(0) as f64 / f64::from(music.track.rate());
@@ -251,15 +259,9 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         json!({"first_sound_ms": rounded(first), "whole_ms": whole.map(|(millis, _)| rounded(millis))})
     });
     if grid.is_none() {
-        let why = match (&checked, &unusable) {
-            // The reason was told before the song played.
-            (Some(_), _) => "The deck had no beats",
-            (None, Some(_)) => UNUSABLE,
-            (None, None) => "This track has no known beats",
-        };
-        facts
-            .notes
-            .push(format!("{why}. So loops of beats and beat jumps did nothing. Give --bpm and --first to have them."));
+        // For a song of a stick, the reason was told before it played.
+        let why = if checked.is_some() { "The deck had no beats" } else { "This track has no known beats" };
+        facts.notes.push(format!("{why}, so loops of beats and beat jumps did nothing. Give --bpm and --first."));
     }
 
     let memory = json!({
