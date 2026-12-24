@@ -1,0 +1,27 @@
+# Loops down to 1/32 of a beat, with and without key lock.
+
+0    section loops
+0    key-lock off
+0    tempo 3
+0    play
+1    loop 1
+3    loop 1/2
+5    loop 1/4
+7    loop 1/8
+9    loop 1/16
+11   loop 1/32
+14   loop-exit
+
+15   section loops, key lock
+15   load
+15   key-lock on
+15   tempo 3
+15   play
+16   loop 1
+18   loop 1/2
+20   loop 1/4
+22   loop 1/8
+24   loop 1/16
+26   loop 1/32
+29   loop-exit
+30   end

@@ -14,7 +14,7 @@ This is the plan for the "We do" part of [chapter 2](../chapters/02-the-sound-en
 | 3 | Tempo and key lock | Whether kicks stay sharp from -8% to +8% | Tests pass, and the owner accepts the sound |
 | 4 | Scratching | A first feel, with a trackpad | Tests pass. The real feel is judged in chapter 7, with a wheel |
 | 5 | Halving and doubling a loop, automatic loop, beat jump, nudge with the wheel, and slip as the last one | Loops that get shorter before a drop, and lining up two kicks by hand | Tests pass, and the owner accepts the feel |
-| 6 | Making it faster and lighter | 30 minutes of playing | The test of [chapter 2](../ROADMAP.md) passes: no late block in 30 minutes |
+| 6 | Making it faster and lighter | 30 minutes of playing | The [performance audit](#performance-audit) is recorded and the [chapter 2 test](../ROADMAP.md) passes with no late block in 30 minutes |
 
 The steps go in order. Each one has its own pull request, on top of the one before, and none is merged before the owner has tried it. On 2026-12-22 the owner asked for steps 2, 3 and 4 before trying step 1, and for step 5 right after, so they are built in a row.
 
@@ -292,6 +292,7 @@ Everything is in `engine/`, as one Rust workspace.
 | `bench` | Presses buttons from a script, saves the sound, measures it | Runs without a sound card and faster than real time |
 | `live` | Runs the engine in real time: gives each press its moment, tells the window what is heard now, counts what is late | Knows no window and no sound card. Same rules as `core` |
 | `app` | A plain test window for the Mac | Only for trying things. Not the design of chapter 4 |
+| `play` | Plays and times a track without a window, from a script or the keyboard, and compares two versions ([how](play/README.md)) | Runs the engine through `live`, as the window does. Uses only the interface that every version since step 5 has |
 
 - **The track** is held as 32-bit floats, left and right. It records how much is decoded so far, because playing can start before the end is ready. Reading past that point gives silence and adds to a count of missing sound.
 - **The beats** are a list of positions. A steady tempo is a list with equal gaps. That way, live drums need no new code later.
@@ -331,9 +332,9 @@ A test build stops with an error if rule 1 is broken.
 - **That delay can be hidden.** The track is in memory, so key lock can read ahead. After a jump it must be filled again, and doing that in one block may be too slow on a Raspberry Pi. The end of a loop is known in advance, so its start can be prepared.
 - **Building the wrapper needs clang.** Without it, set `BINDGEN_EXTRA_CLANG_ARGS` to the compiler's own headers, or write our own small wrapper.
 - **How others test** ([note](notes/00-testing-and-design.md)). Mixxx compares its sound with stored recordings, which break each time a library changes. OpenDeck's tests run in real time and depend on the load of the computer. Neither tries several block sizes or random presses, and neither notices memory reserved in the code that makes sound. Our bench does all of it, with a clock it calculates itself.
-- **One thread makes the sound, as in Mixxx.** OpenDeck prepares sound on a second thread and keeps up to 300 ms of it ready. Play still starts at once, but a change of tempo can wait behind that sound, and emptying the store at the wrong moment once cost it the first kick. We only go there if a Raspberry Pi can't keep up in step 5.
+- **One thread makes the sound, as in Mixxx.** OpenDeck prepares sound on a second thread and keeps some of it ready. There is room for 300 ms, and about 30 ms are in it at normal speed. Play still starts at once, but a change of tempo can wait behind that sound, and emptying the store at the wrong moment once cost it the first kick. We only go there if a Raspberry Pi can't keep up in step 5.
 - **The whole track stays in memory, as in OpenDeck.** Mixxx keeps small pieces of it, to serve four decks at once. Our way has a limit: 3 hours take 3.8 GB at 44.1 kHz, more than the 4 GB Raspberry Pi can give. A Mac has room. Chapter 5 decides what the player does with such a file.
-- **A sound card can ask for much more than usual.** On a Raspberry Pi, OpenDeck was asked for 2,206 numbers at once instead of the usual block, and lost sound while the processor was only 20% busy. The bench must send blocks that are too big, late and changing.
+- **A sound card can ask for much more than usual.** On a Raspberry Pi, OpenDeck was asked for 2,206 frames at once instead of the usual 1,103, and lost sound while its sound used only 20% of one core. The bench must send blocks that are too big, late and changing.
 - **Never trust the position alone.** OpenDeck once showed the right beat while the sound came 75 to 79 ms late. The bench measures the sound itself, and compares it with the position the engine reports.
 
 ## How we measure
@@ -372,6 +373,19 @@ The bench measures all of these on every change. The targets are a starting poin
 The [workflow summaries](../.github/workflows/timings.yml) show how long each job waited, built and tested. These times measure the checks themselves.
 
 Time and memory are measured on one quiet machine, never on GitHub's. The results of the last accepted version are kept in `engine/bench/baseline.json`. A change that makes a number worse says so, and says why it is worth it.
+
+### Performance audit
+
+**Step 6. Which part of the engine takes the most time when a block is close to being late?** Start with the version saved before step 6: commit `61c5302`, which [`before-after.sh`](play/before-after.sh) builds by itself. Record its commit, the machine, the Rust version, the build settings and the command so we can repeat the test.
+
+1. **Time a small edit separately.** Build once for development and once for release. Change one line and time both rebuilds. Check that the development build reuses compiled work (incremental compilation). Undo the edit and use the release build for playback measurements.
+2. **Find the expensive work.** Measure where the processor spends its time during playback, key lock, short loops, jumps and scratching. Look for calculations repeated for every sample that could run once per block or once per track. Run the [memory check](#rules-for-the-code-that-makes-sound) through the same actions.
+3. **Check what Rust produces.** In the slowest parts, inspect the instructions for SIMD, where one instruction works on several samples at once. Check whether a library needs a feature enabled to use the processor. Try one compiler or library setting at a time against the ordinary release build.
+4. **Compare the sound and the time.** Repeat the same tracks and button scripts on the same quiet machine, with the same sample rate and block size. Turn off the profiling tools for timing. Record the slowest block, late blocks and memory use before and after each change. Run the [sound checks](#how-we-measure) on both versions. Keep a change only if its gain repeats and the sound still passes.
+
+Write the results and the choices in the [chapter 2 report](../chapters/02-the-sound-engine/README.md). If the original wins, record that too.
+
+**Chapter 5, on the Raspberry Pi 5.** Compare the version saved before step 6 with the one we kept, on the same board. Check for ARM's SIMD instructions (NEON) in the expensive parts. Repeat the bench and the 30-minute playback test on each version. Record both results in chapter 5, including any late blocks.
 
 ### Edge cases
 
@@ -448,7 +462,7 @@ The work uses the `orchestrate` skill, with the changes below. They replace the 
 
 **How many:** for a whole step, reviewers included, at most 2 Astra 6.3 and 5 Gemini Neon, and as many Opus 5.6 as there is independent work for (2 until 2026-12-22). The coordinator isn't counted, and up to 3 readers come on top. Use fewer when there isn't enough independent work, and ask the owner before going above. Two agents never edit the same file.
 
-**In step 5, every agent is Opus 5.6**, also the readers, the builders and the breakers. The owner asked for that on 2026-12-22. The rest stays: test writers don't read the engine's code, and nobody attacks what they built.
+**Since step 5, every agent is Opus 5.6**, also the readers, the builders and the breakers. The owner asked for that on 2026-12-22. The rest stays: test writers don't read the engine's code, and nobody attacks what they built.
 
 **One heavy build at a time** on the shared server. Agents write and review in parallel, and builds wait their turn. While working, run only the tests of what you change, or [`quick-test.sh`](quick-test.sh). It leaves out two slow groups that only check our own test tools, and it says when to run them.
 

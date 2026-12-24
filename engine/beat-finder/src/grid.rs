@@ -1,7 +1,6 @@
 //! Puts a grid exactly on the starts of the drums.
 
 use crate::loudness::Loudness;
-use std::ops::Range;
 
 /// A drum gets loud within this time. In steps of 1 ms.
 const RISE: usize = 8;
@@ -19,6 +18,27 @@ pub struct Starts {
     rise: Vec<f32>,
 }
 
+/// Only how strongly something starts at each moment. That takes half the memory of [`Starts`].
+pub struct Rises(Vec<f32>);
+
+impl Rises {
+    pub fn of(list: &[f32]) -> Rises {
+        Rises(rise(&hold(list, HOLD)))
+    }
+
+    /// The strongest start between two places.
+    pub fn strongest(&self, from: f64, to: f64) -> f32 {
+        // The steepest rise is seen about half a rise before the start.
+        let [from, to] = [from, to].map(|x| ((x - RISE as f64 / 2.0).max(0.0) as usize).min(self.0.len()));
+        self.0[from..to.max(from)].iter().fold(0.0, |a, b| a.max(*b))
+    }
+}
+
+/// How much the loudness grows in the next [`RISE`] steps, at each step.
+fn rise(held: &[f32]) -> Vec<f32> {
+    (0..held.len()).map(|i| (held[(i + RISE).min(held.len() - 1)] - held[i]).max(0.0)).collect()
+}
+
 /// One drum: the time of its start in steps, and how much louder it gets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hit {
@@ -27,10 +47,14 @@ pub struct Hit {
 }
 
 impl Starts {
-    fn of(list: &[f32]) -> Starts {
+    pub fn of(list: &[f32]) -> Starts {
         let held = hold(list, HOLD);
-        let rise = (0..held.len()).map(|i| (held[(i + RISE).min(held.len() - 1)] - held[i]).max(0.0)).collect();
-        Starts { held, rise }
+        Starts { rise: rise(&held), held }
+    }
+
+    /// How long the track is, in steps.
+    pub fn steps(&self) -> usize {
+        self.rise.len()
     }
 
     /// The loudness at a place between two steps.
@@ -64,6 +88,20 @@ impl Starts {
         Some(Hit { at: above as f64 + part, strength })
     }
 
+    /// All starts of the track that are at least this strong.
+    pub fn all(&self, least: f32) -> Vec<Hit> {
+        const APART: usize = 20;
+        let strongest = |i: usize| {
+            let around = &self.rise[i.saturating_sub(APART)..(i + APART).min(self.rise.len())];
+            around.iter().all(|x| *x <= self.rise[i])
+        };
+        let tops = (0..self.rise.len()).filter(|i| self.rise[*i] >= least && strongest(*i));
+        let mut hits: Vec<Hit> = tops.filter_map(|i| self.near((i + RISE / 2) as f64, 1.0)).collect();
+        // Two steps that are equally strong are one start.
+        hits.dedup_by(|b, a| b.at - a.at < APART as f64);
+        hits
+    }
+
     /// The best places for the first beat of a grid with this gap. The kicks aren't always the first of them: a bass
     /// between the kicks also comes once in each beat.
     pub fn places(&self, gap: f64) -> Vec<f64> {
@@ -92,18 +130,17 @@ impl Starts {
         best.into_iter().map(|first| (first + RISE as f64 / 2.0) % gap).collect()
     }
 
-    /// How loud all starts in this part of the track are together. Each one counts once, and loud ones count more.
-    fn total(&self, steps: Range<usize>) -> f64 {
-        let steps = steps.start.min(self.rise.len())..steps.end.min(self.rise.len());
+    /// How loud all starts of the track are together. Each one counts once, and loud ones count more.
+    fn total(&self) -> f64 {
         let one = |c: &[f32]| f64::from(c.iter().fold(0.0_f32, |a, b| a.max(*b))).powi(2);
-        self.rise[steps].chunks(2 * RISE).map(one).sum()
+        self.rise.chunks(2 * RISE).map(one).sum()
     }
 }
 
 /// The drums of a track.
 pub struct Drums {
     /// Up to 800 Hz: kicks, and the body of snares. The grid is put on these.
-    main: Starts,
+    pub main: Starts,
     /// Above that: snares, claps and hats. They only help to choose between grids.
     high: Starts,
     main_total: f64,
@@ -115,11 +152,7 @@ impl Drums {
         let high: Vec<f32> =
             sound.full.iter().zip(&sound.drums).map(|(f, d)| (f * f - d * d).max(0.0).sqrt()).collect();
         let (main, high) = (Starts::of(&sound.drums), Starts::of(&high));
-        Drums { main_total: main.total(0..usize::MAX), high_total: high.total(0..usize::MAX), main, high }
-    }
-
-    pub fn places(&self, gap: f64) -> Vec<f64> {
-        self.main.places(gap)
+        Drums { main_total: main.total(), high_total: high.total(), main, high }
     }
 }
 
@@ -131,7 +164,22 @@ fn above(part: f64, mut list: Vec<f32>) -> f32 {
 
 /// The loudest of the last `steps` steps, at each step.
 fn hold(list: &[f32], steps: usize) -> Vec<f32> {
-    (0..list.len()).map(|i| list[i.saturating_sub(steps)..=i].iter().fold(0.0_f32, |a, b| a.max(*b))).collect()
+    let size = steps + 1;
+    // Any `size` steps in a row are the end of one block and the start of the next. So with the loudest up to the end of
+    // its block for each step, and the loudest since the start of its block, two numbers are enough.
+    let mut to_end = list.to_vec();
+    for block in to_end.chunks_mut(size) {
+        for i in (1..block.len()).rev() {
+            block[i - 1] = block[i - 1].max(block[i]);
+        }
+    }
+    let mut since_start = 0.0_f32;
+    (0..list.len())
+        .map(|i| {
+            since_start = if i % size == 0 { list[i] } else { since_start.max(list[i]) };
+            if i < steps { since_start } else { since_start.max(to_end[i - steps]) }
+        })
+        .collect()
 }
 
 /// Beats with equal gaps, in steps: beat number `n` is at `first + n * gap`.
@@ -181,8 +229,8 @@ pub struct Fit {
     pub line: Line,
     /// The drums on the line, with the number of their beat.
     pub on: Vec<(usize, Hit)>,
-    /// All clear drums near a beat, on the line or beside it.
-    pub near: Vec<(usize, Hit)>,
+    /// How many clear drums are near a beat, on the line or beside it.
+    pub near: usize,
     /// How much of all drums in the track is on the line, and how many of its beats have a drum. From 0 to 1.
     pub score: f64,
 }
@@ -191,10 +239,6 @@ pub struct Fit {
 const REACH: [f64; 2] = [25.0, 12.0];
 /// A drum this close to the line is on it.
 const ON: f64 = 4.0;
-/// A track of 5 minutes is looked at in 16 parts, so that another tempo in the first or last tenth fills at least one.
-/// But a part has at least 32 beats, and there are at least 8 parts. With fewer beats, luck decides.
-const PARTS: (usize, usize) = (8, 16);
-const PART_BEATS: usize = 32;
 /// The part of all drums that would be on the line if they came at any time.
 const CHANCE: f64 = ON / REACH[0];
 
@@ -225,41 +269,18 @@ impl Fit {
             on.iter().map(|(n, _)| one(*n)).sum::<f64>() / total.max(1e-20)
         };
         let share = share(&drums.main, drums.main_total) + share(&drums.high, drums.high_total);
-        Some(Fit { line, score: full.sqrt() * share / 2.0, on, near })
+        Some(Fit { line, score: full.sqrt() * share / 2.0, on, near: near.len() })
     }
 
     /// How far the number of drums on the line is above what chance gives, in standard deviations.
     pub fn sharp(&self) -> f64 {
-        let (on, near) = (self.on.len() as f64, self.near.len().max(1) as f64);
+        let (on, near) = (self.on.len() as f64, self.near.max(1) as f64);
         (on / near - CHANCE) * (near / (CHANCE * (1.0 - CHANCE))).sqrt()
     }
 
-    /// Cuts the whole track into parts, and counts the ones that fit the line much worse than the best half. In such a
-    /// part, the drums near the beats are beside the line, or there are loud drums but hardly any near a beat. Parts
-    /// without drums say nothing. The second number is how many parts there are.
-    pub fn weak_parts(&self, drums: &Drums) -> (usize, usize) {
-        // Up to the end, and not only to the last drum near a beat: after a cut, all drums can be between the beats.
-        let beats = ((drums.main.rise.len() as f64 - self.line.first) / self.line.gap).max(1.0) as usize;
-        let count = (beats / PART_BEATS).clamp(PARTS.0, PARTS.1);
-        let place = |part: usize| self.line.at(beats * part / count) as usize;
-        let parts: Vec<[f64; 3]> = (0..count)
-            .map(|part| {
-                let here = || self.near.iter().filter(|(n, _)| (n * count / beats).min(count - 1) == part);
-                let on = here().filter(|(n, h)| (h.at - self.line.at(*n)).abs() <= ON).count() as f64;
-                let near = here().count();
-                // With fewer than 4 drums, the share on the line is luck.
-                let share = if near < 4 { f64::NAN } else { on / near as f64 - CHANCE };
-                [share, on, drums.main.total(place(part)..place(part + 1))]
-            })
-            .collect();
-        let best = |i: usize| {
-            let mut list: Vec<f64> = parts.iter().map(|p| p[i]).filter(|x| !x.is_nan()).collect();
-            list.sort_by(|a, b| b.total_cmp(a));
-            list.iter().take(count / 2).sum::<f64>() / list.len().clamp(1, count / 2) as f64
-        };
-        let [share, on, loud] = [0, 1, 2].map(best);
-        let weak = |p: &&[f64; 3]| p[0] < 0.35 * share || (p[1] < 0.25 * on && p[2] > 0.5 * loud);
-        (parts.iter().filter(weak).count(), count)
+    /// Whether the two only differ in where their beats are.
+    pub fn same_tempo(&self, other: &Fit) -> bool {
+        (self.line.gap / other.line.gap - 1.0).abs() < 0.003
     }
 
     /// Whether this is another grid, and not the same one found a second time.
@@ -338,4 +359,20 @@ fn straight(hits: &[(usize, Hit)], line: Line, on: f64) -> Option<Line> {
     let wide = chosen.iter().map(|c| (c.0 - n).powi(2)).sum::<f64>();
     let slope = chosen.iter().map(|c| (c.0 - n) * (c.1 - off)).sum::<f64>() / wide;
     slope.is_finite().then_some(Line { first: line.first + off - slope * n, gap: line.gap + slope })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fast_way_to_hold_a_loud_moment_gives_the_same_as_the_simple_one() {
+        let list: Vec<f32> = (0..200).map(|i| ((i * 7919) % 101) as f32).collect();
+        for steps in [0, 1, 5, HOLD, 300] {
+            let simple: Vec<f32> = (0..list.len())
+                .map(|i| list[i.saturating_sub(steps)..=i].iter().copied().fold(0.0, f32::max))
+                .collect();
+            assert_eq!(hold(&list, steps), simple, "{steps}");
+        }
+    }
 }

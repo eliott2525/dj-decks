@@ -1,0 +1,5 @@
+# Play only, for 30 minutes. The track should be as long: made-up:1800, for example.
+# A shorter track is silent after its end. Then give its length with --seconds, or a script that loads it again.
+
+0    play
+1800 end

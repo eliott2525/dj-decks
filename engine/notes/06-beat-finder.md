@@ -4,18 +4,41 @@
 
 ## How it works
 
-1. **Loudness.** The track becomes one number per millisecond, for the low sounds, for everything up to 800 Hz, and for the whole sound.
+1. **Loudness.** The track becomes one number per millisecond, for four ranges: up to 150 Hz, up to 800 Hz, up to 4 kHz, and above. Silence at the start and the end is cut off first.
 2. **Likely tempos.** Each moment where it gets louder goes into one long curve. A Fourier transform of the whole curve gives the eight tempos that fit it best.
 3. **Grids.** For each of these tempos, we try up to six places for the first beat. Each grid moves until as many drum starts as possible lie on it, within 4 ms.
-4. **The best grid** has the most and the loudest drums on it.
-5. **The start of the kick.** The grid moves from the loudest rise to the start of the attack. Only a sound that at least 6 of 10 beats have counts. So notes at random moments don't count, and neither does a snare that begins early on every second beat.
-6. **Round tempos.** Most dance music is made at a whole tempo, a half, or one decimal. If such a number moves no drum by more than 2.5 ms over the whole track, we take it.
+4. **The tempo** comes from the grid with the most and the loudest drums on it. Another tempo that scores nearly as well stays in the race.
+5. **The place of the beats.** A bass between the kicks can be louder than they are. So [seven witnesses](../beat-finder/src/rhythm.rs) choose between the grids that are left. We add them up.
+6. **The start of the kick.** The grid moves from the loudest rise to the start of the attack. Only a sound that at least 6 of 10 beats have counts. So notes at random moments don't count, and neither does a snare that begins early on every second beat.
+7. **Round tempos.** Most dance music is made at a whole tempo, a half, or one decimal. If such a number moves no drum by more than 2.5 ms over the whole track, we take it.
+
+The witnesses of step 5:
+
+| Witness | It speaks for a grid when |
+|---|---|
+| Loudness | the drums on it are loud |
+| New parts of the track | they begin on it |
+| New parts, half a beat later | they don't begin there |
+| The backbeat | every second beat has more high sound, as a snare or a clap has |
+| The same sound | the low wave is the same on each beat. A kick is, and a bass changes its notes |
+| The sixteenths beside the beats | little happens there |
+| The AI model, if it listened | it heard beats there |
+
+Most of these ideas come from [how others find the beats](09-how-others-find-the-beats.md). We fitted how much each witness counts to about 2500 tracks with known beats. No track of the exams below is one of them.
 
 **The tempo is always from 90 to 180.** The same beats fit 70 and 140, and the sound alone can't say which one a DJ would write. So 70 comes out as 140, and 190 as 95. The buttons "Half" and "Double" change it.
 
-**"No steady tempo"** is an answer too. We count the drums exactly on the grid, and compare them with the number that chance would put there. The whole track is also cut into parts of at least 32 beats: 8 in a short piece, 16 from about 4 minutes on. When more than three of eight don't fit, the tempo changes on the way.
+**"No steady tempo"** is an answer too. We count the drums exactly on the grid, and compare them with the number that chance would put there. We also look at each stretch of 16 beats alone. It [misses the grid](../beat-finder/src/moved.rs) when its beats have lost their usual drums, and new drums sound beside them. A break only loses drums, so it is no miss. We compare each stretch with the usual drums of the track, and with its own ones too, so a soft intro at another tempo is a miss as well. When more than a quarter of the track misses the grid, there is no steady tempo.
 
-**"Not sure"** means that a second grid fits nearly as well, that the drums are not very sharp, or that a part of the track doesn't fit. It stays in the beats file until the owner corrects the beats or presses "Save beats".
+**"Not sure"** means one of these:
+
+- The drums are not very sharp.
+- The witnesses like another place for the beats nearly as well.
+- One stretch of the track misses the grid.
+- Another tempo has much louder drums on its grid.
+- The AI model doesn't agree with the grid, or the other witnesses would choose another one than the model.
+
+It stays in the beats file until the owner corrects the beats or presses "Save beats".
 
 **The lines come first.** The window shows the grid of the finder alone after about a second. The model goes on listening, and then the strong lines come. When the model chooses another grid, the window says so. Only this last answer is saved. If the owner corrects the beats in between, the correction stays.
 
@@ -25,69 +48,107 @@
 
 The model says 50 times a second how likely a beat is, and how likely the first beat of a bar is. Its times are only good to about 20 ms, so it never moves a grid.
 
-1. **The best grid.** The score of each grid is multiplied by how well it fits the beats that the model heard. Half and twice as many beats count as the same grid.
-2. **Soft drums.** When the model agrees with at least 85% of the grid, softer drums are enough for an answer. It then says "not sure".
-3. **A doubt.** The model can choose a grid that has far fewer or softer drums than the one we would take alone. When it has less than three eighths of its score, the window says "not sure".
-4. **The first beat of the bar.** Over the whole track, we count which of the four beats the model calls the first one. It is "not sure" when the second one gets more than 30% of the votes of the best one, or when another beat clearly wins in one of eight parts of the track.
-5. **Other bars.** When 3, 5 or 7 beats fit better than 4, the window says so and draws no strong lines.
+1. **The best grid.** How well a grid fits the beats that the model heard counts for the tempo and for the place of the beats. Half and twice as many beats count as the same grid.
+2. **Soft drums.** When the model agrees with at least 85% of the grid, softer drums are enough for an answer, and so is a track where some parts miss the grid. It then says "not sure".
+3. **The first beat of the bar.** Over the whole track, we count which of the four beats the model calls the first one. It is "sure" when all of these are true:
+   - The second-best beat has less than 40% of the votes of the best one.
+   - The count doesn't move on the way: no cut into two parts, and no piece of the track, gives another beat many more votes.
+   - The model is at least 98% certain in the clearest quarter of the bars.
+4. **Other bars.** When 3, 5 or 7 beats fit better than 4, the window says so and draws no strong lines.
 
 The file has 83 MB. It comes from [beat-this-rs](https://github.com/danigb/beat-this-rs), with the MIT licence. We run it with the library [`rten`](https://github.com/robertknight/rten). Our picture of the sound for the model differs from the one of the authors by at most 0.0006, on a scale that goes up to 8.6.
 
 ## What we measured
 
-Each made-up track lasts 5 to 8 minutes. Tempo, attack, bass, hats, swing, intro, break, volume and file rate are random. The real pieces last 2 minutes and come from the public [GiantSteps tempo set](https://github.com/GiantSteps/giantsteps-tempo-dataset). Each group of made-up tracks was new when we counted it with that version, with one exception, told below the table.
+**Before** is the finder of commit `61c5302`, and **now** is the one of `0ebce7c`, both from 2026-12-23. They answered the same tracks. Nobody who changed the finder had seen these tracks, or any single answer on them. We counted once, after the last change.
 
-| Tracks | Model | Right | Late | Wrong and "sure" | Wrong and "not sure" | No tempo |
+### Made-up tracks
+
+We calculate these ourselves, so we know each kick to the millisecond. The harder ones come from [someone who hadn't read how the finder works](../beat-finder/tests/hard/mod.rs).
+
+| Tracks | Model | | Right | Of these "sure" | **Wrong and "sure"** | Wrong and "not sure" | No answer |
+|---|---|---|---|---|---|---|---|
+| 720 harder ones | without | before | 570 | 306 | 38 | 98 | 14 |
+| | | **now** | 649 | 447 | 7 | 56 | 8 |
+| | with | before | 689 | 435 | 3 | 15 | 13 |
+| | | **now** | 701 | 552 | 4 | 8 | 7 |
+| 200 plain ones | without | before | 186 | 135 | 3 | 11 | 0 |
+| | | **now** | 187 | 134 | 0 | 13 | 0 |
+| | with | before | 196 | 175 | 0 | 4 | 0 |
+| | | **now** | 198 | 168 | 0 | 2 | 0 |
+| 60 people without a click | both | both | 60 | 0 | 0 | 0 | 0 |
+
+- **Right** means that the kicks and snares on the beats, and the last beat of the track, are less than 10 ms from the grid. With the model, 9 of the 844 right grids of today are more than 5 ms off.
+- **Cut tracks** have a piece cut out, or a change of tempo, so no single grid fits. There, and for people without a click, "not sure" or no answer counts as right.
+
+Without the model, by kind of difficulty, 80 tracks each:
+
+| What is hard | Right before | Now | Wrong and "sure" before | Now | Half a beat off before | Now |
 |---|---|---|---|---|---|---|
-| 200 made-up, 1000 to 1199 | without | 178 | 2 | 0 | 20 | 0 |
-| | with | 190 | 3 | 1 | 6 | 0 |
-| 200 made-up, 1200 to 1399 | without | 173 | 1 | 4 | 22 | 0 |
-| | with | 189 | 2 | 4 | 5 | 0 |
-| 200 made-up, 1400 to 1599 | without | 183 | 1 | 4 | 12 | 0 |
-| | with | 193 | 3 | 1 | 3 | 0 |
-| **200 made-up, 1600 to 1799, after the repairs** | without | 182 | 2 | 2 | 14 | 0 |
-| | with | 197 | 2 | 0 | 1 | 0 |
-| 200 made-up of the attacker, 5000 to 5199, after the repairs | without | 192 | 0 | 3 | 5 | 0 |
-| | with | 198 | 1 | 0 | 1 | 0 |
-| 100 made-up, people without a click, after the repairs | without | | | | | 100 |
-| | with | | | | | 100 |
-| 100 real pieces, before the repairs | without | 78 | | 1 | 6 | 15 |
-| | with | 85 | | 0 | 3 | 12 |
-| The same 100, after the repairs | without | 72 | | 1 | 6 | 21 |
-| | with | 82 | | 0 | 3 | 15 |
+| A plucked bass between the kicks | 53 | 67 | 13 | 0 | 18 | 10 |
+| Few kicks on the beat, many between | 32 | 63 | 12 | 0 | 27 | 9 |
+| Loud hats, claps or chords between the beats | 69 | 77 | 5 | 0 | 10 | 3 |
+| Drum and bass | 63 | 69 | 1 | 0 | 4 | 1 |
+| Long parts without drums, or without anything | 65 | 76 | 0 | 0 | 5 | 0 |
+| Drums that come in late or slowly | 75 | 76 | 0 | 0 | 0 | 0 |
+| A first beat that is hard to tell | 69 | 74 | 2 | 2 | 7 | 3 |
+| Cut tracks | 74 | 75 | 4 | 4 | 2 | 0 |
+| Nothing | 70 | 72 | 1 | 1 | 7 | 4 |
 
-- **Right** means for made-up tracks that every kick and snare on a beat, and the last beat of the track, are less than 5 ms from the grid. **Late** means less than 10 ms. For people without a click, "no tempo" is the right answer.
-- **The real set only gives a rough tempo.** There, right means within 3% of it, or of its half or double. It doesn't show whether the grid lies on the kicks.
-- **"Sure" is not a promise.** Without the model, 13 of these 1000 made-up tracks were wrong and "sure", and with it 6. Before the repairs, the finder alone had 9 wrong ones on the tracks of the attacker, and 4 of them were "sure".
-- **The repairs cost a few answers.** Of the 100 real pieces, 3 more now get no tempo with the model, and 6 more without it.
-- **The exception:** the first exam with the model had 3 answers that were wrong and "sure". It had lost the rule that a close second grid is a doubt. We put the rule back, and then took the second group of 200 new tracks to check it.
+### Real recordings
 
-**The attacks.** Someone who didn't build the finder looked for tracks where it is wrong and "sure". We put each fault into the same 140 tuning tracks, and ran the finder without the model. Because we chose the repairs on these tracks, new ones can do worse.
+They come from [public sets with known beats](../compare/beats/README.md).
 
-| 140 tracks with | Wrong and "sure" before | After |
-|---|---|---|
-| Another tempo in the last 18 to 40 seconds | 60 | 0 |
-| Another tempo in the first 18 to 40 seconds | 30 | 0 |
-| A part of a beat cut out | 31 | 5 |
-| A snare that begins before the kick | 31 | 2 |
-| A loud plucked bass between the kicks | 66 | 60 |
+| Tracks | Model | | Right | Of these "sure" | **Wrong and "sure"** | Wrong and "not sure" | No answer |
+|---|---|---|---|---|---|---|---|
+| 79 with known beats | without | before | 48 | 18 | 3 | 12 | 16 |
+| | | **now** | 53 | 28 | 1 | 10 | 15 |
+| | with | before | 65 | 34 | 0 | 5 | 9 |
+| | | **now** | 65 | 42 | 0 | 6 | 8 |
+| 50 with a known tempo | without | before | 37 | 12 | 0 | 1 | 12 |
+| | | **now** | 37 | 14 | 0 | 1 | 12 |
+| | with | before | 42 | 13 | 0 | 0 | 8 |
+| | | **now** | 43 | 21 | 0 | 0 | 7 |
 
-Without any fault, 94 of the 140 are right and "sure", and before it was 100.
+- **Only the 14 recordings of drum machines have known kicks.** For the others, right means that the grid is on the beats that people wrote down. For the 50 pieces with a known tempo, it only means that the tempo is right within 3%. It doesn't show whether the grid lies on the kicks.
+- 7 of the 79 have no steady tempo. There, "not sure" or no answer counts as right.
+- **79 recordings are few.** One or two answers more or less can be luck.
+- The model was trained on recordings of three of these sets, so its answers there can be better than on new music.
 
-**The first beat of the bar**, with the full model:
+### The first beat of the bar
 
-| Tracks | "Sure" and right | "Sure" and wrong | "Not sure" and right | "Not sure" and wrong | No answer |
-|---|---|---|---|---|---|
-| 384 made-up with a good grid, 1000 to 1399 | 293 | 3 | 82 | 6 | 0 |
-| 196 made-up with a good grid, 1400 to 1599 | 153 | 0 | 42 | 1 | 0 |
-| 199 made-up with a good grid, 1600 to 1799 | 154 | 0 | 44 | 1 | 0 |
-| 223 real pieces of 30 seconds, kept apart | 168 | 8 | 28 | 17 | 2 |
+With the model. We only count tracks with a right grid.
 
-The real pieces come from [the data of Beat This!](https://zenodo.org/records/13922116) (CC BY 4.0): the part called GTZAN, that the model was not trained on. People wrote down the first beats. We took the pieces with a steady tempo and four beats in a bar, chose the limit for "sure" on one half, and counted the other half. The grid came from the people here, so this only tests the count.
+| Tracks | | "Sure" and right | **"Sure" and wrong** | "Not sure" and right | "Not sure" and wrong | No answer |
+|---|---|---|---|---|---|---|
+| 720 harder made-up ones | before | 457 | 6 | 139 | 31 | 0 |
+| | **now** | 477 | 8 | 130 | 31 | 0 |
+| 200 plain made-up ones | before | 150 | 0 | 43 | 3 | 0 |
+| | **now** | 164 | 0 | 31 | 3 | 0 |
+| 79 real recordings | before | 40 | 0 | 11 | 3 | 4 |
+| | **now** | 41 | 0 | 10 | 3 | 4 |
+| 237 real pieces, only for the count | before | 177 | 10 | 34 | 12 | 2 |
+| | **now** | 178 | 11 | 30 | 13 | 4 |
+
+- **On real music, "sure" didn't get better.** The model is sure and wrong in 11 of 189 of the last group. The new rule only helped to be sure more often on made-up tracks.
+- The last group has [only pictures of the real sound](../compare/beats/README.md#real-music-for-the-first-beat-only). The beats came from the people who wrote them down, so these pieces test the count and not the grid. The model was not trained on them.
+
+### The attacks
+
+Two people who didn't build the finder looked for tracks where it is wrong and "sure", in three rounds. After each round we repaired what was serious. We made new tracks of the same kinds for the last count, without the model:
+
+| Tracks | | Before | After the witnesses came | Now |
+|---|---|---|---|---|
+| 750 songs, most with a part that is moved, cut out, soft or at another tempo | Wrong and "sure" | 72 | 146 | 57 |
+| 204 songs with a part at a far tempo, from the last round | Wrong and "sure" | 81 | 68 | 40 |
+| 228 songs with strange breaks and intros, but one good grid | Wrong and "sure" | 1 | 2 | 0 |
+| | Right and "sure" | 126 | 181 | 173 |
+
+The middle column shows why we attack more than once. The witnesses made more grids "sure", also wrong ones that the old finder had doubted for other reasons.
 
 ### The size of the model
 
-There is also a small one, of 10 MB. It needs half the time. We took the full one, because a correct first beat matters more than any other result, and the model only runs in the Mac app that prepares tracks, never in the deck.
+There is also a small one, of 10 MB. It needs half the time. We took the full one, because a correct first beat matters more than any other result, and the model only runs in the Mac app that prepares tracks, never in the deck. These numbers are older than the ones above. The rule for "sure" has changed since then, but not what the model hears.
 
 | | Full model | Small model |
 |---|---|---|
@@ -105,26 +166,39 @@ There is also a small one, of 10 MB. It needs half the time. We took the full on
 | Full model, pieces of 30 seconds | 38.6 s | 28.9 s | 823 MB |
 | Small model, pieces of 15 seconds | 11.6 s | 7.7 s | 471 MB |
 
-Without the model, it takes 0.3 s.
+Without the model, the finder needs 0.24 s on our server for a track of 5 to 8 minutes, with one thread. Before, it was 0.17 s. The slowest of 10 tracks took 0.31 s, and 0.21 s before. The most memory of the whole exam stayed the same, 300 MB. For a mix of 41 minutes, the finder took 133 MB besides the track, and 99 MB before. We measured that mix before the last two repairs. Nobody has measured any of this on a Raspberry Pi.
 
 **While the sound plays.** We ran the playing test of the window 12 times with the model at work next to it, and 12 times alone. 2 and 3 of them had no late block. So the model made no difference that we could see, but this shared Mac is too unsteady to prove it.
 
-The exams can be run again. Without `--model`, they show the finder alone:
+### Do it again
+
+Without `--model`, the exam shows the finder alone. Tracks are only held out until somebody looks at the single answers. So the next count needs new numbers.
 
 ```sh
-cargo run --release -p bar-finder --example exam -- random 1000 1200 --model beat_this.onnx
-cargo run --release -p bar-finder --example exam -- live 1000 1100 --model beat_this.onnx
-cargo run --release -p bar-finder --example exam -- music FOLDER --model beat_this.onnx
+cd engine
+cargo run --release -p bar-finder --example exam -- hard held-out 0 80 --model beat_this.onnx --table after.tsv
+cargo run --release -p bar-finder --example exam -- random 2000 2200 --model beat_this.onnx
+cargo run --release -p bar-finder --example exam -- live 1000 1060 --model beat_this.onnx
+cargo run --release -p bar-finder --example exam -- files WORK/rwc-held --model beat_this.onnx
+cargo run --release -p bar-finder --example exam -- compare before.tsv after.tsv
 ```
+
+[`beat-exam.sh`](../beat-exam.sh) runs the made-up ones on the machines of GitHub, and brings back what the model heard. With that, another exam takes only a few minutes.
 
 ## Where it fails
 
-- **A loud plucked bass between the kicks.** The grid can lie on the bass, and still be "sure". A doubt that catches it would also make 5 to 20 of the 94 "sure" tracks above unsure. So we left it, and [a test](../beat-finder/tests/break_beats.rs) that is turned off shows the fault.
-- **A piece cut out of the track.** 5 of 140 were still wrong and "sure".
-- **Half a beat off, in drum and bass or broken beats.** Without the model, this can be "sure".
-- **A tempo of 5/4, 3/4, 4/3 or 3/2.** In these exams it always said "not sure".
-- **The wrong side of a bass.** Before the repairs, a loud bass could move the grid by 10 to 65 ms, and the window could still say "sure". On 800 tracks that we had already looked at, the finder alone had 14 grids that were 10 to 30 ms off, and now it has none. With the model, the last 400 made-up tracks had none either. Bigger errors can still happen.
-- **Drum and bass: the first beat of the bar.** On the tracks 1000 to 1399, all 9 wrong first beats are in drum and bass.
-- **Rough or soft drums.** More than two thirds of the right real pieces still say "not sure".
-- **Kicks that get loud slowly, under a loud bass.** The grid can be up to 7 ms late.
+Without the model, unless it says otherwise.
+
+- **A part that comes a quarter or a half of a beat late.** Its drums then lie on our sixteenths, and the finder takes them for part of the pattern. In the last attack, 20 of 55 songs with 32 such beats were wrong and "sure". This got worse: before, it was 14.
+- **A part at exactly 3/4, 4/5, 5/4 or 4/3 of the tempo.** Some of its beats lie on our lines too. In the last attack, 22 of 48 such songs were wrong and "sure".
+- **Other cuts and changes of tempo.** Of the 80 held-out cut tracks, 4 are wrong and "sure", as before. With the model it is 3, and 2 before.
+- **A tempo of 5/4 or 3/2 of the right one.** This is wrong and "sure" in 2 of the 720 harder tracks.
+- **A plucked bass between the kicks.** On the held-out tracks no such grid is "sure" and wrong any more, but 10 of 80 are half a beat off and "not sure". A bass that is much louder than the kick can still win. Among the real recordings, one song is half a beat off and "sure".
+- **Broken beats.** 17 of the 80 held-out tracks with few kicks on the beat got a wrong grid, all "not sure". With the model it is 1.
+- **A hat that begins 8 to 12 ms before the kick, on most beats.** The grid can lie on the hat. With the model, 1 of the 720 harder tracks is 13 ms early and "sure".
+- **An old record that slows down a little at its end**, and a soft intro that is played by hand. Some of them stay "sure".
+- **Right grids that are "not sure".** Reggae with one kick in the bar, techno with hand drums, breaks with triplets in the bass, and hip-hop with a late snare often get this answer. So do 18 of the 46 real recordings with a right grid.
+- **No answer.** This happens to 12 of the 50 real pieces with a known tempo, and with the model to 7.
+- **The first beat of the bar in real music.** The model is sure and wrong in 11 of the 237 pieces.
+- **Kicks that get loud slowly, under a loud bass.** The grid can be a few milliseconds late.
 - **Bars of 3, 5 or 7 beats** get no strong lines.

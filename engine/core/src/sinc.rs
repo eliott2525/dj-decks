@@ -842,10 +842,32 @@ impl SincTable {
             self.read_span(track, line.start_pos, behind, k0, start_frames, card_rate, out, scratch);
             return;
         }
+        // During a nudge each frame comes alone, and to clear room for a whole block costs more than its one point.
+        let none = ReadPoint { pos: 0.0, step: 0.0 };
+        if let [_] = out {
+            self.read_moved(track, line, behind, frame0, start_frames, card_rate, out, &mut [none], scratch);
+        } else {
+            self.read_moved(track, line, behind, frame0, start_frames, card_rate, out, &mut [none; SUB_BLOCK], scratch);
+        }
+    }
 
+    /// `read_line` for a line that isn't at normal speed from a whole frame on. `points` is room for as many points as are
+    /// read together.
+    #[allow(clippy::too_many_arguments)]
+    fn read_moved(
+        &self,
+        track: &Track,
+        line: &Line,
+        behind: i64,
+        frame0: u64,
+        start_frames: u64,
+        card_rate: u32,
+        out: &mut [Frame],
+        points: &mut [ReadPoint],
+        scratch: &mut SincScratch,
+    ) {
         let file_rate = track.rate();
         let rate_ratio = f64::from(file_rate) / f64::from(card_rate.max(1));
-        let mut points = [ReadPoint { pos: 0.0, step: 0.0 }; SUB_BLOCK];
         let mut done = 0usize;
         // Fast path when no speed ramp is active across this span: anchor at `ramp_end` or `anchor_frame`
         // (never at the block boundary `f0`), so every frame's `pos` is bit-for-bit independent of block size
@@ -857,7 +879,7 @@ impl SincTable {
         let ratio_dd = crate::place::ExactPos::ratio(file_rate, card_rate);
         let behind_dd = crate::place::ExactPos::from_f64(behind as f64);
         // Bounded by `out.len()` because `chunk >= 1`.
-        while done < out.len() {
+        while done < out.len() && !points.is_empty() {
             let f0 = frame0.saturating_add(done as u64);
             // Each piece of the line has its own formula, so a chunk never crosses from one into the next. If it did, the
             // last digit would depend on the blocks.
@@ -869,7 +891,7 @@ impl SincTable {
                 u64::MAX
             };
             let until_piece_end = usize::try_from(piece_end - f0).unwrap_or(usize::MAX).max(1);
-            let chunk = (out.len() - done).min(SUB_BLOCK).min(until_piece_end);
+            let chunk = (out.len() - done).min(points.len()).min(until_piece_end);
             if let (Some(pts), Some(dst)) = (points.get_mut(..chunk), out.get_mut(done..done + chunk)) {
                 if f0 >= ramp_end {
                     let speed = line.target_speed();
@@ -1067,16 +1089,13 @@ impl SincTable {
         let mut first_choice: Option<BankChoice> = None;
         let mut uniform_bank = true;
 
-        let mut prev_step = f64::NAN;
-        let mut prev_choice = BankChoice::Fallback;
-        let mut prev_ht = 1usize;
-        let mut prev_st = 8usize;
+        let mut prev_step = None;
+        let mut max_bound = 0.0;
 
         for pt in pts {
-            // Avoid recomputing `ln()` when consecutive frames share the same step (steady tempo).
-            let (choice, ht, st) = if pt.step.to_bits() == prev_step.to_bits() {
-                (prev_choice, prev_ht, prev_st)
-            } else {
+            // At a steady tempo all steps are the same, and there is nothing to choose.
+            if prev_step != Some(pt.step.to_bits()) {
+                prev_step = Some(pt.step.to_bits());
                 let c = self.choose_bank(card_rate, pt.step);
                 let (h, s) = match self.bank_for_choice(c) {
                     Some(b) => (b.half_taps, b.stride),
@@ -1085,23 +1104,13 @@ impl SincTable {
                         (h, (2 * h).next_multiple_of(8))
                     }
                 };
-                prev_step = pt.step;
-                prev_choice = c;
-                prev_ht = h;
-                prev_st = s;
-                (c, h, s)
-            };
-            match first_choice {
-                None => first_choice = Some(choice),
-                Some(fc) if fc != choice => uniform_bank = false,
-                _ => {}
+                uniform_bank &= *first_choice.get_or_insert(c) == c;
+                max_half_taps = max_half_taps.max(h);
+                max_stride = max_stride.max(s);
+                max_bound = MAX_FRAMES as f64 + h as f64 + 2.0;
             }
-            max_half_taps = max_half_taps.max(ht);
-            max_stride = max_stride.max(st);
-
-            let max_bound = MAX_FRAMES as f64 + ht as f64 + 2.0;
-            if pt.pos.is_finite() && pt.pos >= 0.0 && pt.pos <= max_bound {
-                let c = pt.pos.floor() as i64;
+            if pt.pos >= 0.0 && pt.pos <= max_bound {
+                let c = pt.pos as i64;
                 min_center = min_center.min(c);
                 max_center = max_center.max(c);
                 any_valid = true;
@@ -1650,11 +1659,8 @@ impl SincTable {
             if let (Some(pts), Some(dst)) = (points.get_mut(..chunk), out.get_mut(done..done + chunk)) {
                 for (i, pt) in pts.iter_mut().enumerate() {
                     let m = rel_first + (done + i) as i128;
-                    let num = m * i128::from(file_rate);
-                    let den = i128::from(card_rate.max(1));
-                    let q = num.div_euclid(den) - i128::from(behind);
-                    let r = num.rem_euclid(den);
-                    pt.pos = q as f64 + (r as f64) / (den as f64);
+                    let (whole, rest) = at_normal_speed(m, behind, file_rate, card_rate);
+                    pt.pos = whole + rest;
                 }
                 self.read_points(track, pts, card_rate, dst, scratch);
             }
@@ -1916,15 +1922,17 @@ fn render_uniform_bank(bank: &InterpBank, src_first: i64, pts: &[ReadPoint], dst
     let tap_bias = half_taps as i64 - 1;
 
     for (pt, slot) in pts.iter().zip(dst.iter_mut()) {
-        if !pt.pos.is_finite() || pt.pos < 0.0 || pt.pos > max_bound {
+        // Not a number is in no range.
+        if !(0.0..=max_bound).contains(&pt.pos) {
             *slot = SILENCE;
             continue;
         }
-        let center = pt.pos.floor();
-        let frac = pt.pos - center;
-        let tap_first = (center as i64).saturating_sub(tap_bias);
+        // A place isn't negative here, so the cast rounds down. `floor` is a call on an Intel without SSE 4.1.
+        let center = pt.pos as i64;
+        let frac = pt.pos - center as f64;
+        let tap_first = center.saturating_sub(tap_bias);
         let scaled = frac * phases_f;
-        let p = (scaled.floor() as usize).min(last_phase);
+        let p = (scaled as usize).min(last_phase);
         let alpha = (scaled - p as f64) as f32;
         *slot = if let Ok(off) = usize::try_from(tap_first.saturating_sub(src_first))
             && let (Some(l), Some(r), Some(wa), Some(wb)) = (
@@ -2342,14 +2350,37 @@ pub fn track_pos_lap(start_pos: f64, behind: i64, k: u64, start_frames: u64, fil
     }
     let rel = i128::from(k) - i128::from(start_frames);
     if file_rate == card_rate {
-        start_pos + (rel - i128::from(behind)) as f64
+        start_pos + float(rel - i128::from(behind))
     } else {
-        let num = rel * i128::from(file_rate);
-        let den = i128::from(card_rate);
-        let q = num.div_euclid(den) - i128::from(behind);
-        let r = num.rem_euclid(den);
-        start_pos + q as f64 + (r as f64) / (den as f64)
+        let (whole, rest) = at_normal_speed(rel, behind, file_rate, card_rate);
+        start_pos + whole + rest
     }
+}
+
+/// `n` as the nearest `f64`. Almost every number here fits in 64 bits, and a processor converts those by itself.
+#[inline]
+pub(crate) fn float(n: i128) -> f64 {
+    match i64::try_from(n) {
+        Ok(n) => n as f64,
+        Err(_) => n as f64,
+    }
+}
+
+/// Where normal speed leads in `frames` output frames, moved back by `behind`: the whole track frames, and the part of one
+/// after them. Both are the exact numbers, rounded once.
+#[inline]
+pub(crate) fn at_normal_speed(frames: i128, behind: i64, file_rate: u32, card_rate: u32) -> (f64, f64) {
+    let card_rate = card_rate.max(1);
+    let parts = |rest: f64| rest / f64::from(card_rate);
+    // A division of 128 bits is many times slower, and only a deck that has played for years needs it.
+    if let Ok(frames) = i64::try_from(frames)
+        && let Some(num) = frames.checked_mul(i64::from(file_rate))
+        && let Some(whole) = num.div_euclid(i64::from(card_rate)).checked_sub(behind)
+    {
+        return (whole as f64, parts(num.rem_euclid(i64::from(card_rate)) as f64));
+    }
+    let (num, den) = (frames * i128::from(file_rate), i128::from(card_rate));
+    ((num.div_euclid(den) - i128::from(behind)) as f64, parts(num.rem_euclid(den) as f64))
 }
 
 fn read_exact(track: &Track, start_pos: i64, behind: i64, k0: u64, start_frames: u64, out: &mut [Frame]) {
@@ -2584,6 +2615,29 @@ fn bessel_i0(x: f64) -> f64 {
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    /// Every place of a track at normal speed hangs on it, so not even the last digit may differ from the wide numbers.
+    #[test]
+    fn a_place_at_normal_speed_is_the_same_with_64_and_with_128_bits() {
+        let behinds = [0, 1, -1, 44_100, -5_292_000, i64::MAX, i64::MIN];
+        let far = [0, 1 << 20, 1 << 40, 1 << 47, i128::from(i64::MAX), i128::from(i64::MIN), i128::from(u64::MAX)];
+        for (file, card) in [(44_100, 48_000), (48_000, 44_100), (96_000, 44_100), (22_050, 192_000), (1, 7), (7, 1)] {
+            for frames in far.into_iter().flat_map(|n| (-300..300).map(move |i| n + i * 7)) {
+                for behind in behinds {
+                    let (num, den) = (frames * i128::from(file), i128::from(card));
+                    let whole = (num.div_euclid(den) - i128::from(behind)) as f64;
+                    let rest = num.rem_euclid(den) as f64 / den as f64;
+                    let got = at_normal_speed(frames, behind, file, card);
+                    assert_eq!(
+                        (got.0.to_bits(), got.1.to_bits()),
+                        (whole.to_bits(), rest.to_bits()),
+                        "{frames} {behind}"
+                    );
+                }
+                assert_eq!(float(frames).to_bits(), (frames as f64).to_bits(), "{frames}");
+            }
+        }
+    }
 
     fn sine_track(rate: u32, len: usize, freq: f64) -> std::sync::Arc<Track> {
         let frames: Vec<Frame> = (0..len)

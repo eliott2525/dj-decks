@@ -93,7 +93,11 @@ impl Sound {
 /// volume: whatever takes over, everything that was there falls by as much as the new sound rises. So a press never has
 /// to know what goes on: a stop, a jump and a switch of key lock reach every sound in the same way.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Voice([Option<Sound>; SOUNDS]);
+pub(crate) struct Voice {
+    sounds: [Option<Sound>; SOUNDS],
+    /// The first output frame at which one of the blends ends. During a nudge every frame asks for it.
+    next_change: Option<u64>,
+}
 
 impl Voice {
     pub fn only(source: Source) -> Voice {
@@ -167,13 +171,18 @@ impl Voice {
     }
 
     fn push(&mut self, source: Source, weights: Weights) {
-        if let Some(free) = self.0.iter_mut().find(|s| s.is_none()) {
+        if let Some(free) = self.sounds.iter_mut().find(|s| s.is_none()) {
             *free = Some(Sound { source, weights });
         }
+        self.find_next_change();
+    }
+
+    fn find_next_change(&mut self) {
+        self.next_change = self.sounds().flat_map(|s| s.weights.0).flatten().map(BlendWeight::end_frame).min();
     }
 
     pub fn sounds(&self) -> impl Iterator<Item = &Sound> + Clone {
-        self.0.iter().flatten()
+        self.sounds.iter().flatten()
     }
 
     /// The sounds that no blend ends.
@@ -206,13 +215,16 @@ impl Voice {
 
     /// The first output frame at which one of the blends ends.
     pub fn next_change(&self) -> Option<u64> {
-        self.sounds().flat_map(|s| s.weights.0).flatten().map(BlendWeight::end_frame).min()
+        self.next_change
     }
 
     /// Drops what the blends have ended by `now`, and the blends themselves. Gives the machines that are free then.
     pub fn tidy(&mut self, now: u64) -> [Option<usize>; 2] {
         let mut free = [None; 2];
-        for place in &mut self.0 {
+        if self.next_change.is_none_or(|end| end > now) {
+            return free;
+        }
+        for place in &mut self.sounds {
             let Some(sound) = place else {
                 continue;
             };
@@ -231,6 +243,7 @@ impl Voice {
                 }
             }
         }
+        self.find_next_change();
         free
     }
 
@@ -253,15 +266,16 @@ impl Voice {
     }
 
     fn fall(&mut self, fade: Fade) {
-        for sound in self.0.iter_mut().flatten() {
+        for sound in self.sounds.iter_mut().flatten() {
             sound.weights = sound.weights.with(BlendWeight::Old(fade));
         }
+        self.find_next_change();
     }
 
     /// Each sound that reads the track goes over to lap `behind`. A new natural sound reads along `line`. A machine stays:
     /// it has the jump in its material.
     pub fn jump(&mut self, fade: Fade, behind: i64, line: Line) {
-        let before = self.0;
+        let before = self.sounds;
         for (i, sound) in before.into_iter().enumerate() {
             match sound.map(|s| s.source) {
                 Some(Source::Direct { .. }) => self.replace(i, fade, Source::Direct { behind }),
@@ -279,7 +293,7 @@ impl Voice {
 
     /// The natural sounds of lap `behind` go over to `line`. All other sounds keep their volumes.
     pub fn change_line(&mut self, fade: Fade, behind: i64, line: Line) {
-        let before = self.0;
+        let before = self.sounds;
         for (i, sound) in before.into_iter().enumerate() {
             if sound.is_some_and(|s| {
                 s.end_frame().is_none() && matches!(s.source, Source::Natural { behind: lap, .. } if lap == behind)
@@ -291,7 +305,7 @@ impl Voice {
 
     /// Sound `i` goes over to `source`, which gets the volume that it had.
     fn replace(&mut self, i: usize, fade: Fade, source: Source) {
-        if let Some(Some(sound)) = self.0.get_mut(i) {
+        if let Some(Some(sound)) = self.sounds.get_mut(i) {
             let weights = sound.weights;
             sound.weights = weights.with(BlendWeight::Old(fade));
             self.push(source, weights.with(BlendWeight::New(fade)));
@@ -304,7 +318,7 @@ impl Voice {
     pub fn turn_back(&mut self, first: Fade, back: (u64, usize), behind: i64) -> bool {
         let second = Fade { back: Some(back), ..first };
         let mut turned = *self;
-        for weight in turned.0.iter_mut().flatten().flat_map(|s| &mut s.weights.0).flatten() {
+        for weight in turned.sounds.iter_mut().flatten().flat_map(|s| &mut s.weights.0).flatten() {
             match weight {
                 BlendWeight::New(fade) | BlendWeight::Old(fade) if *fade == first => *fade = second,
                 _ => {}
@@ -319,6 +333,7 @@ impl Voice {
         };
         let right = turned.staying().next().is_some() && turned.staying().all(comes_back);
         if right {
+            turned.find_next_change();
             *self = turned;
         }
         right
@@ -326,7 +341,7 @@ impl Voice {
 
     /// A track that never left 0% is the same read directly and at normal speed. This names it the other way.
     pub fn rename(&mut self, name: impl Fn(i64) -> Source) {
-        for sound in self.0.iter_mut().flatten() {
+        for sound in self.sounds.iter_mut().flatten() {
             if let Source::Direct { behind } | Source::Natural { behind, .. } = sound.source {
                 sound.source = name(behind);
             }
@@ -336,17 +351,19 @@ impl Voice {
     /// Takes out the sounds that a blend ends.
     pub fn take_ending(&mut self) -> Voice {
         let mut ending = Voice::default();
-        for (place, other) in self.0.iter_mut().zip(&mut ending.0) {
+        for (place, other) in self.sounds.iter_mut().zip(&mut ending.sounds) {
             if place.is_some_and(|s| s.end_frame().is_some()) {
                 *other = place.take();
             }
         }
+        self.find_next_change();
+        ending.find_next_change();
         ending
     }
 
     /// The sound at place `i`.
     pub fn get(&self, i: usize) -> Option<Sound> {
-        self.0.get(i).copied().flatten()
+        self.sounds.get(i).copied().flatten()
     }
 
     /// Sound `i` is about to read past the decoded part, and leaves before. What takes its place is the lap `behind` that
@@ -470,6 +487,9 @@ mod tests {
                         voice.turn_back(jump, (back_at, 40), 0);
                     }
                     voice.tidy(frame);
+                    let ends = voice.sounds().flat_map(|s| s.weights.0).flatten().map(BlendWeight::end_frame);
+                    assert_eq!(voice.next_change(), ends.min(), "{key_lock_at} {back_at} at {frame}");
+                    assert!(voice.next_change().is_none_or(|end| end > frame));
                     let sum = total(&voice, frame);
                     assert!((sum - 1.0).abs() < 1e-5, "{key_lock_at} {back_at}: {sum} at {frame}");
                 }

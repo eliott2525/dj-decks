@@ -456,6 +456,12 @@ impl Engine {
         self.edge.go_on(frames as u64);
     }
 
+    /// What was heard in the next `frames` output frames of a deck that plays on `head`.
+    fn record_heard(&mut self, head: &Playhead, file_rate: u32, frames: usize) {
+        let (start_frames, rate) = (self.start_frames, self.rate);
+        self.history.set_run(self.frame, frames, |n, slots| head.heard_from(n, start_frames, file_rate, rate, slots));
+    }
+
     /// Current playback speed at `self.frame` (`0.0` when standing still).
     fn current_speed(&self) -> f64 {
         if let Some(speed) = self.hand_speed() {
@@ -1113,8 +1119,12 @@ impl Engine {
         };
         let blend_ms = pool.slots.get(slot).map_or(self.loop_ms, |s| s.session.blend_ms_of(lap));
         let jump = laps.start_of(&lp, lap);
-        let j = head.line.first_frame_at_or_after(laps.base, jump, self.start_frames, file_rate, self.rate);
         let blend = blend_frames(blend_ms, lp, file_rate, self.rate);
+        let last = now.saturating_add((rem + blend) as u64);
+        if head.line.comes_after(laps.base, jump, (now, last), file_rate, self.rate) {
+            return rem;
+        }
+        let j = head.line.first_frame_at_or_after(laps.base, jump, self.start_frames, file_rate, self.rate);
         let left = usize::try_from(j.saturating_sub(blend as u64).saturating_sub(now)).unwrap_or(usize::MAX);
         if left > 0 {
             return rem.min(left);
@@ -1802,8 +1812,13 @@ impl Engine {
         if let Some(lp) = self.loop_on() {
             let next_lap = head.laps.lap.saturating_add(1);
             let target_pos = head.laps.start_of(&lp, next_lap);
-            let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
             let b_full = blend_frames(self.loop_ms, lp, file_rate, self.rate);
+            // No blend begins in this run, so the exact frame of the jump doesn't matter yet.
+            let last = now.saturating_add((rem + b_full) as u64);
+            if head.line.comes_after(head.laps.base, target_pos, (now, last), file_rate, self.rate) {
+                return Some(rem);
+            }
+            let j = head.first_frame_for_straight(target_pos, self.start_frames, file_rate, self.rate);
             let trigger = j.saturating_sub(b_full as u64);
             if now >= trigger {
                 let straight_now = head.straight_place_at(now, self.start_frames, file_rate, self.rate);
@@ -2077,10 +2092,7 @@ impl Engine {
                                 dst.fill(SILENCE);
                                 self.add_falls(dst);
                             }
-                            for i in 0..run_len {
-                                let f = self.frame.saturating_add(i as u64);
-                                self.history.set(f, head.heard_at(f, self.start_frames, file_rate, self.rate));
-                            }
+                            self.record_heard(&head, file_rate, run_len);
                             self.record_ghost_on(&head, file_rate, run_len);
                             self.missing = self.missing.saturating_add(run_len as u64);
                             self.go_on(run_len);
@@ -2091,11 +2103,10 @@ impl Engine {
                             self.playback = Playback::UnderrunSilent { head };
 
                             let over = self.frame >= head.still_until;
-                            let place = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && self.looping.is_none()
                                 && over
-                                && place >= l as f64
+                                && head.is_past(l, self.frame, self.start_frames, file_rate, self.rate)
                             {
                                 self.finish_at_end(l, true, None);
                             }
@@ -2150,7 +2161,9 @@ impl Engine {
                             if ramp_left > 0 {
                                 run_len = run_len.min(ramp_left);
                             }
-                            let loop_decoded = self.is_loop_decoded(file_rate, speeds, head.line.exact_zero, snap);
+                            // Once the whole track is there, nothing below asks for it.
+                            let loop_decoded = snap.len.is_none()
+                                && self.is_loop_decoded(file_rate, speeds, head.line.exact_zero, snap);
                             if loop_decoded && underrun_fall.is_none() {
                                 run_len = self.step_decoded_edge(head, file_rate, snap, run_len);
                             }
@@ -2240,10 +2253,7 @@ impl Engine {
                             }
 
                             // Record heard position and lap history for each rendered frame.
-                            for i in 0..run_len {
-                                let f = self.frame.saturating_add(i as u64);
-                                self.history.set(f, head.heard_at(f, self.start_frames, file_rate, self.rate));
-                            }
+                            self.record_heard(&head, file_rate, run_len);
                             self.record_ghost_on(&head, file_rate, run_len);
 
                             self.go_on(run_len);
@@ -2266,11 +2276,10 @@ impl Engine {
                                 continue;
                             }
                             let over = self.frame >= head.still_until;
-                            let place = head.place_at(self.frame, self.start_frames, file_rate, self.rate);
                             if let Some(l) = snap.len
                                 && self.looping.is_none()
                                 && over
-                                && place >= l as f64
+                                && head.is_past(l, self.frame, self.start_frames, file_rate, self.rate)
                             {
                                 self.finish_at_end(l, true, None);
                             } else if let Some(fall_start) = underrun_fall

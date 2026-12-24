@@ -1,0 +1,37 @@
+[package]
+name = "library-prepare"
+description = "Analyses many tracks, and keeps the corrections of the owner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+library-types.workspace = true
+library-key.workspace = true
+library-wave.workspace = true
+beat-finder.workspace = true
+deck-core.workspace = true
+deck-decode.workspace = true
+# The hash that says who a song is.
+blake3 = "1.8.9"
+# SQLite itself is built into it. The same version as in `store`.
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+# Reads the packed sound and the tags. The same version and features as in the engine's decoder.
+symphonia = { version = "0.6.1", default-features = false, features = [
+    "mp3",
+    "aac",
+    "alac",
+    "flac",
+    "pcm",
+    "wav",
+    "aiff",
+    "isomp4",
+    "id3v1",
+    "id3v2",
+    "ape",
+] }
+
+[lints]
+workspace = true

@@ -1403,7 +1403,7 @@ impl Engine {
     /// Whether a blend, a fade or the hand itself is over at `f`.
     #[inline]
     fn needs_transition(&self, f: u64) -> bool {
-        self.hand_mode.is_none_or(|cur| {
+        self.hand_mode.as_ref().is_none_or(|cur| {
             cur.head.blend.is_some_and(|b| f >= b.end_frame())
                 || cur.fade_out.is_some_and(|fo| f >= fo.fade.end_frame())
                 || cur.jump_begins()
@@ -1516,10 +1516,9 @@ impl Engine {
             let rem = (total - done).min(HAND_CHUNK);
             let chunk_start = self.frame;
 
-            let Some(hm0) = self.hand_mode else {
+            let Some((blend, fade_out)) = self.hand_mode.as_ref().map(|hm| (hm.head.blend, hm.fade_out)) else {
                 break;
             };
-            let (blend, fade_out) = (hm0.head.blend, hm0.fade_out);
             let edge = Edge::new(file_rate, self.rate);
             let mut aims = Aims::NOWHERE;
             let mut count = 0usize;
@@ -1557,19 +1556,20 @@ impl Engine {
                         break;
                     }
                     // If blend or fade changed at `i == 0`, restart the chunk with the updated snapshot.
-                    let blend_of = |hm: &HandMode| hm.head.blend.map(|b| b.fade);
-                    let fade_of = |hm: &HandMode| hm.fade_out.map(|fo| fo.fade);
-                    let same = |hm: &HandMode| blend_of(hm) == blend_of(&hm0) && fade_of(hm) == fade_of(&hm0);
+                    let same = |hm: &HandMode| {
+                        hm.head.blend.map(|b| b.fade) == blend.map(|b| b.fade)
+                            && hm.fade_out.map(|fo| fo.fade) == fade_out.map(|fo| fo.fade)
+                    };
                     if !self.hand_mode.as_ref().is_some_and(same) {
                         break;
                     }
                 }
 
-                let Some(cur) = self.hand_mode else {
-                    break;
-                };
                 let step = self.path.next();
                 let moved = self.moved(step);
+                let Some(cur) = &self.hand_mode else {
+                    break;
+                };
                 let raw = cur.raw_place_exact(f, moved, file_rate, self.rate);
                 let heard_pos = cur.position_from(raw, f, snap.len);
                 self.history.set(f, HeardFrame { pos: heard_pos, loop_id: 0, lap: 0 });

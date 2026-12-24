@@ -190,6 +190,20 @@ impl HistoryRing {
         }
     }
 
+    /// Writes down `count` output frames from `frame` on. `heard` fills a piece of them, which begins at the frame it gets.
+    pub fn set_run(&mut self, mut frame: u64, mut count: usize, heard: impl Fn(u64, &mut [HeardFrame])) {
+        let len = self.slots.len();
+        // Each turn writes at least one frame.
+        while count > 0 && len > 0 {
+            let start = (frame % len as u64) as usize;
+            let now = count.min(len - start);
+            if let Some(slots) = self.slots.get_mut(start..start + now) {
+                heard(frame, slots);
+            }
+            (frame, count) = (frame.saturating_add(now as u64), count - now);
+        }
+    }
+
     /// What was heard at `frame`, as a press means it: after an Exit, on the lap that the Exit goes back to (rule 29).
     pub fn get(&self, frame: u64) -> HeardFrame {
         self.corrected(frame, self.recorded(frame))

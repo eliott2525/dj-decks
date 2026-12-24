@@ -116,6 +116,20 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | Whoever sends the reports of the wheel must not begin a new touch more often than every 5 ms | Hands less than 2 ms apart can cost more than half a block at 192 kHz with key lock and slip, and no hand is that fast |
 | 2026-12-23 | With key lock on, loops with laps shorter than 50 ms (1/16, 1/32, and 1/8 above 150 BPM) may be off the beat, by 15 ms at most. After Double or Exit, the next kick is in time again | Such a short lap sounds more like a tone than a rhythm, and key lock keeps tones as they are. A shorter window would put basses out of tune |
 | 2026-12-23 | With key lock on, the engine lines up the sound of a loop with the beats, also when quantize is off | Without that, the kicks around a small loop were up to 6 ms off. The place on the deck stays the same, and no press moves to a beat |
+| 2026-12-23 | Step 6 (faster and lighter) gets its own branch, and the version before it stays as it is. Both are tried on a Raspberry Pi | The owner wants to compare them, and to have a way back if the faster one breaks something |
+| 2026-12-23 | Step 6 requires a [performance audit](engine/SPEC.md#performance-audit) | A faster rebuild saves development time. We need to measure playback and check the sound to know whether a change helps the deck |
+| 2026-12-23 | Making the engine faster may not change one bit of its sound | Then random scripts can prove that nothing broke, and nobody has to listen again. Ideas that change the last digits wait until a Raspberry Pi is really too slow. They are in [the record of step 6](engine/notes/08-step-6-measures.md#what-we-tried-and-left-out) |
+| 2026-12-23 | The engine keeps Rust's ordinary release build, and the library that reads files keeps its ordinary code | No other setting gained time everywhere. The faster way to read AAC files changes their last digits, and a whole track takes 0.4 seconds already |
+| 2026-12-23 | A tool without a window, [`deck-play`](engine/play/README.md), plays and times both versions on Linux and later on the Raspberry Pi. It always says whether a sound card was really used | The window is only for the Mac. And a run without a card proves nothing about a card |
+| 2026-12-23 | Every agent of step 6 is Opus 5.6 | The owner asked for it |
+| 2026-12-23 | Seven witnesses choose the place of the beats, and no longer the loudest drums alone | A loud bass between the kicks took the grid, and the window was sure of it. [The witnesses](engine/notes/06-beat-finder.md#how-it-works) and [what they changed](engine/notes/06-beat-finder.md#what-we-measured) |
+| 2026-12-23 | One part of 16 beats that misses the grid makes it "not sure". When more than a quarter of the track misses it, the finder gives no answer | One grid can fit most of a track, and still be wrong after a cut or in an intro at another tempo. The price: a few right grids are "not sure" too, and the finder alone needs half as much time again |
+| 2026-12-23 | The strong line is only sure when the count never moves on the way, and the model is at least 98% certain in the clearest quarter of the bars | A strong line in the wrong place is worse than a doubt |
+| 2026-12-23 | We test the beat finder on public recordings and on harder made-up tracks too. One part of them is held out: whoever changes the finder never sees it, and it is counted once, at the end | A finder that is only tested on the tracks that it was built with looks better than it is. The sound and the labels stay out of git. [The test set](engine/compare/beats/README.md) |
+| 2026-12-24 | The owner accepts steps 3, 4 and 5: tempo and key lock, scratching with the heavy disc, loops, nudge and slip | They played with `try-6a` on their Mac. Tempo, key lock, nudge and slip are good, the loops are smooth, and the beats were right on the tracks they loaded |
+| 2026-12-24 | In a loop, a beat jump moves the loop along. It stays as it is | It surprised the owner, who expected the jump to stay inside the loop, and who wants what a CDJ does. The [manual of the CDJ-3000](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) says on pages 62 and 63: "If you do this during loop playback, the loop moves." |
+| 2026-12-24 | Exit, pressed again, does not go back into the loop | The owner tried ours and keeps it. A CDJ does go back |
+| 2026-12-24 | Steps 3 to 6, the beat finder and the library research go into `main` before the test of 30 minutes. Chapter 2 stays open until that test | The owner chose it. The full tests on GitHub pass for each one first |
 
 ## Still open
 
@@ -128,7 +142,6 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | Buy, salvage or build the wheel? | 7 |
 | Where do Cue and Play go? | 8 |
 | Loop sizes: a knob that turns and pushes, or Loop in and Loop out that halve and double during a loop? | 8 |
-| Does Exit, pressed again, go back into the loop, as on a CDJ? | 2, after the owner has tried step 5 |
 | Which computer runs the mixer, and which cables carry the sound? | 10 |
 | Can both players share one USB stick? | 11 |
 | How much do we want to spend in total? | 5, before the first purchase |

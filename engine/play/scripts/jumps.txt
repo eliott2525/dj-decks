@@ -1,0 +1,48 @@
+# Beat jumps, with and without key lock and a loop.
+
+0    section jumps
+0    key-lock off
+0    tempo 3
+0    play
+2    jump 4
+2.5  jump -4
+3    jump 8
+3.5  jump -1
+4    jump 1
+4.2  jump 1/2
+4.4  jump -1/2
+4.6  jump 1/32
+4.8  jump -1/32
+5    jump 2
+5.1  jump 2
+5.2  jump -2
+5.3  jump -2
+
+8    section jumps, key lock
+8    load
+8    key-lock on
+8    tempo 3
+8    play
+10   jump 4
+10.5 jump -4
+11   jump 8
+11.5 jump -1
+12   jump 1
+12.2 jump 1/2
+12.4 jump -1/2
+12.6 jump 1/32
+12.8 jump -1/32
+13   jump 2
+13.1 jump 2
+13.2 jump -2
+13.3 jump -2
+
+16   section jumps with a loop, key lock
+16   loop 1
+17   jump 1
+17.5 jump 4
+18   jump -4
+18.5 jump 1/2
+19   jump -1
+20   loop-exit
+22   end

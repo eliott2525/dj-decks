@@ -31,13 +31,22 @@ pub enum Bar {
 const NEAR: f64 = 0.045;
 /// Beats in a bar.
 const BAR: usize = 4;
-/// The second-best beat of the bar must have fewer votes than this part of the best one. A wrong first beat is the
-/// worst mistake, so this is strict.
-const CLOSE: f64 = 0.3;
-/// The count has shifted in a part of the track where our first beat has fewer votes than this part of another one.
-const SHIFTED: f64 = 0.5;
-/// The track is looked at in this many parts.
-const PARTS: usize = 8;
+/// The second-best beat of the bar must have fewer votes than this part of the best one. A listener often calls beat 3
+/// the first one too, because both halves of a bar sound alike. When it preferred the wrong half, but not always, the
+/// right one had at least half of its votes.
+const CLOSE: f64 = 0.4;
+/// When the count moves on the way, the two parts of the track together have more votes than one count for all of it.
+/// This much more, as a part of the votes of our first beat, is a doubt. See [`moved`].
+const MOVED: f64 = 0.06;
+/// In one stretch of the track, another beat may have this many more votes than our first beat, as a part of all votes
+/// of our first beat. See [`away`]. A listener is often wrong for a few bars in a break, so this is less strict.
+const AWAY: f64 = 0.12;
+/// In all pieces of the track where another beat wins, it may have this many more votes together, counted the same way.
+/// See [`elsewhere`]. The worst of 606 right answers had 0.096.
+const ELSEWHERE: f64 = 0.1;
+/// A listener who knows where the bars begin is this certain in at least a quarter of them. One who only guesses can
+/// still choose the same wrong beat each time.
+const CERTAIN: f64 = 0.98;
 
 /// A grid in seconds.
 #[derive(Debug, Clone, Copy)]
@@ -120,14 +129,6 @@ impl Heard {
     pub fn bar(&self, grid: Grid) -> (Bar, usize) {
         let count = ((self.seconds() - grid.first) / grid.gap).ceil().max(0.0) as usize;
         let votes: Vec<f64> = (0..count).map(|n| self.at(&self.first, grid.first + n as f64 * grid.gap)).collect();
-        let sums = |votes: &[f64], start: usize, bar: usize| {
-            let mut sums = vec![0.0; bar];
-            for (i, vote) in votes.iter().enumerate() {
-                sums[(start + i) % bar] += vote;
-            }
-            sums
-        };
-        let best = |sums: &[f64]| (0..sums.len()).max_by(|a, b| sums[*a].total_cmp(&sums[*b])).unwrap_or(0);
         let all: f64 = votes.iter().sum();
         // Two bars are the least that can be called a count.
         if all < 2.0 {
@@ -135,25 +136,83 @@ impl Heard {
         }
         // The part of the votes that the best beat of the bar gets, if a bar has this many beats.
         let share = |bar: usize| {
-            let sums = sums(&votes, 0, bar);
+            let sums = sums(&votes, bar);
             sums[best(&sums)] / all
         };
         if let Some(other) = [3, 5, 7].into_iter().find(|bar| share(*bar) > share(BAR) && share(*bar) > 0.6) {
             return (Bar::Other(other), 0);
         }
-        let list = sums(&votes, 0, BAR);
+        let list = sums(&votes, BAR);
         let first = best(&list);
         let second = (0..BAR).filter(|i| *i != first).map(|i| list[i]).fold(0.0, f64::max);
-        // In a part of the track where another beat clearly wins, the count has shifted.
-        let size = count.div_ceil(PARTS).max(1);
-        let shifted = votes.chunks(size).enumerate().filter(|(i, part)| {
-            let list = sums(part, i * size, BAR);
-            let here = best(&list);
-            here != first && list[here] >= 2.0 && list[first] < SHIFTED * list[here]
-        });
-        let sure = second < CLOSE * list[first] && shifted.count() == 0;
+        let sure = second < CLOSE * list[first]
+            && moved(&votes) < MOVED * list[first]
+            && away(&votes, first) < AWAY * list[first]
+            && elsewhere(&votes, first) < ELSEWHERE * list[first]
+            && certain(votes.iter().copied().skip(first).step_by(BAR).collect());
         (if sure { Bar::Sure } else { Bar::Unsure }, first)
     }
+}
+
+/// The votes for each beat of a bar with so many beats.
+fn sums(votes: &[f64], bar: usize) -> Vec<f64> {
+    (0..bar).map(|beat| votes.iter().skip(beat).step_by(bar).sum()).collect()
+}
+
+fn best(sums: &[f64]) -> usize {
+    (0..sums.len()).max_by(|a, b| sums[*a].total_cmp(&sums[*b])).unwrap_or(0)
+}
+
+/// Looks for the place where a cut or a short bar moved the count for good. Up to there, one beat of four is the first,
+/// and from there to the end another one. The answer is how many more votes these two have together than the best beat
+/// of the whole track. It stays low when the listener is wrong for a while and then comes back, as in a break.
+fn moved(votes: &[f64]) -> f64 {
+    let most = |sums: &[f64]| sums[best(sums)];
+    let mut before = vec![0.0; BAR];
+    let mut after = sums(votes, BAR);
+    let one = most(&after);
+    let mut two = one;
+    for (n, vote) in votes.iter().enumerate() {
+        before[n % BAR] += vote;
+        after[n % BAR] -= vote;
+        two = two.max(most(&before) + most(&after));
+    }
+    two - one
+}
+
+/// Looks for the stretch of the track where another beat wins most clearly over our first beat, and says by how many
+/// votes. Two cuts can move the count and move it back later. Then only the bars between them are wrong.
+fn away(votes: &[f64], first: usize) -> f64 {
+    let most = |other: usize| {
+        let (mut here, mut most) = (0.0_f64, 0.0_f64);
+        for (n, vote) in votes.iter().enumerate() {
+            if n % BAR == other {
+                here += vote;
+            } else if n % BAR == first {
+                // Below 0, it is better to begin a new stretch.
+                here = (here - vote).max(0.0);
+            }
+            most = most.max(here);
+        }
+        most
+    };
+    (0..BAR).filter(|i| *i != first).map(most).fold(0.0, f64::max)
+}
+
+/// Adds up all pieces of 8 bars where another beat wins, and says by how many votes. Many short bars can move the count
+/// again and again. Then no other count lasts long.
+fn elsewhere(votes: &[f64], first: usize) -> f64 {
+    let more = |piece: &[f64]| {
+        let sums = sums(piece, BAR);
+        sums[best(&sums)] - sums[first]
+    };
+    votes.chunks(8 * BAR).map(more).sum()
+}
+
+/// Whether the clearest quarter of the bars is certain.
+fn certain(mut bars: Vec<f64>) -> bool {
+    bars.sort_by(|a, b| b.total_cmp(a));
+    bars.get(bars.len() / 4).is_some_and(|vote| *vote >= CERTAIN)
 }
 
 #[cfg(test)]
@@ -196,7 +255,35 @@ mod tests {
         assert_eq!(heard(|_| false).bar(GRID).0, Bar::Unknown);
         // Two beats of the bar are the first one equally often.
         assert_eq!(heard(|n| n % 2 == 0).bar(GRID).0, Bar::Unsure);
-        // One beat too many in the middle of the track.
-        assert_eq!(heard(|n| if n < 160 { n % 4 == 1 } else { n % 4 == 2 }).bar(GRID), (Bar::Unsure, 1));
+        // Beat 3 is called the first one too, but only in every third bar. In every second bar it is a doubt.
+        assert_eq!(heard(|n| n % 4 == 2 || n % 12 == 4).bar(GRID), (Bar::Sure, 2));
+        assert_eq!(heard(|n| n % 4 == 2 || n % 8 == 4).bar(GRID), (Bar::Unsure, 2));
+    }
+
+    #[test]
+    fn a_count_that_moves_for_good_is_a_doubt() {
+        // One beat too many in the middle of the track, or near one of its ends. The longer part wins.
+        for (place, first) in [(160, 1), (30, 2), (209, 1)] {
+            let moved = heard(|n| if n < place { n % 4 == 1 } else { n % 4 == 2 });
+            assert_eq!(moved.bar(GRID), (Bar::Unsure, first), "moved at beat {place}");
+        }
+    }
+
+    #[test]
+    fn a_count_that_moves_and_comes_back_is_a_doubt_when_it_is_long() {
+        // The listener is wrong for four bars in a break. Or two cuts move twelve bars.
+        for (end, bar) in [(116, Bar::Sure), (148, Bar::Unsure)] {
+            let back = heard(|n| if (100..end).contains(&n) { n % 4 == 3 } else { n % 4 == 1 });
+            assert_eq!(back.bar(GRID), (bar, 1), "back at beat {end}");
+        }
+    }
+
+    #[test]
+    fn someone_who_only_guesses_is_not_sure() {
+        let mut heard = heard(|n| n % 4 == 1);
+        for first in &mut heard.first {
+            *first = first.min(3.0);
+        }
+        assert_eq!(heard.bar(GRID), (Bar::Unsure, 1));
     }
 }

@@ -1,0 +1,15 @@
+[package]
+name = "library-torture"
+description = "Cuts the power in the middle of a write, on disposable disks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+library-types.workspace = true
+library-store.workspace = true
+
+[lints]
+workspace = true
