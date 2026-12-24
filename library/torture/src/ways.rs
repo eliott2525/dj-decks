@@ -52,6 +52,20 @@ pub fn way(name: &str) -> Box<dyn Way> {
     }
 }
 
+/// While another thread of this test starts a program, that program has a copy of the lock for a moment, although this
+/// thread has closed the notebook already. A real player opens its notebook once.
+fn open(book: &Path) -> Result<Notebook, Problem> {
+    for _ in 0..200 {
+        match Notebook::open(book) {
+            Err(Problem::Stick(text)) if text.contains("another program is using it") => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+    Notebook::open(book)
+}
+
 /// `decks-store`, as the Mac and the player use it.
 pub struct Own {
     early: bool,
@@ -92,7 +106,7 @@ impl Way for Own {
         id: AudioId,
         what: What,
     ) -> Result<Correction, Problem> {
-        Notebook::open(book)?.correct(stick, library, &[], id, what, 1)
+        open(book)?.correct(stick, library, &[], id, what, 1)
     }
 }
 
@@ -333,7 +347,7 @@ impl Way for Bad {
         id: AudioId,
         what: What,
     ) -> Result<Correction, Problem> {
-        let mut book = Notebook::open(book)?;
+        let mut book = open(book)?;
         if *self == Bad::MusicLast {
             return book.correct(stick, library, &[], id, what, 1);
         }

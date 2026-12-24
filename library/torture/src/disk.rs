@@ -115,17 +115,19 @@ pub fn repair(image: &Path, format: Format) -> String {
 
 fn fix(disk: &str, format: Format) -> String {
     let (program, words) = match format {
-        Format::Fat32 => ("fsck.vfat", vec!["-a", disk]),
-        Format::Exfat => ("fsck.exfat", vec!["-y", disk]),
+        Format::Fat32 => ("fsck.vfat", ["-a", disk]),
+        Format::Exfat => ("fsck.exfat", ["-y", disk]),
     };
-    let out = Command::new(program).args(words).output().unwrap();
-    // 1 says that something was repaired. More than that says that it didn't work.
-    if out.status.code().is_some_and(|code| code <= 1) {
-        String::new()
-    } else {
-        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-        format!("{program} gave {}: {}", out.status, text.trim())
+    let mut text = String::new();
+    // 1 says that something was repaired. As in `decks-stick`, it runs until nothing is found any more.
+    for _ in 0..4 {
+        let out = Command::new(program).args(words).output().unwrap();
+        match out.status.code() {
+            Some(0) => return String::new(),
+            code => text = format!("{program} gave {code:?}: {}", String::from_utf8_lossy(&out.stdout).trim()),
+        }
     }
+    text
 }
 
 /// What the repair program finds, without changing anything.

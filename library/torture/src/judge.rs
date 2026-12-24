@@ -3,9 +3,8 @@
 use crate::day::{Attempt, Day};
 use crate::ways::Way;
 use decks_store::{Problem, Read, corrections::Corrections, music, wave};
-use decks_types::{AudioId, Correction, Field, Library, Stamp, settle};
+use decks_types::{Correction, Library};
 use std::any::Any;
-use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
@@ -131,15 +130,8 @@ pub fn music_of(day: &Day, top: &Path, library: &Library) -> (Class, String) {
     (Class::Right, String::new())
 }
 
-type Shown = BTreeMap<(AudioId, Field), BTreeSet<Stamp>>;
-
-/// What counts for each song: the stamps of the corrections that nobody replaces.
-fn counts<'a>(all: impl IntoIterator<Item = &'a Correction>) -> Shown {
-    let settled = settle(all).into_iter();
-    settled.map(|(field, heads)| (field, heads.all().iter().map(|one| one.stamp).collect())).collect()
-}
-
-/// What the player shows, from the library and the files of all players together, must be what was promised.
+/// The library and the files of all players together must have every correction that was promised, also those that don't
+/// count any more (N2a).
 pub fn corrections(
     must: &[Correction],
     trying: Option<Attempt>,
@@ -158,12 +150,9 @@ pub fn corrections(
     if all.iter().any(|one| !must.contains(one) && Some(*one) != new) {
         return (Class::Broken, "a correction that nobody made".into());
     }
-    let (right, seen) = (counts(must.iter().chain(new)), counts(all));
-    if right != seen {
+    if must.iter().any(|one| !all.contains(&one)) {
         let told = if now.damaged > 0 { "and it says so" } else { "without a word" };
-        let lost = right.iter().any(|(field, stamps)| seen.get(field).is_none_or(|seen| !seen.is_superset(stamps)));
-        let what = if lost { "promised corrections are lost" } else { "old corrections count again" };
-        return (Class::Broken, format!("{what}, {told}"));
+        return (Class::Broken, format!("promised corrections are lost, {told}"));
     }
     if now.damaged > 0 {
         return (Class::Shown, "counts damaged corrections, but no promised one is lost".into());

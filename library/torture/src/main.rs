@@ -30,7 +30,7 @@ decks-torture COMMAND name=value ...
 
   way=own|bad-one-copy|bad-no-flush|bad-rename|bad-one-flush|bad-music-last|bad-early
   format=fat32|exfat   seed=1
-  cuts: moments=1500 (as many, or more if there are more writes)   part=1/4 (every fourth one)
+  cuts: more=1500 (so many with missing writes, after every single one in order)   part=1/4 (every fourth one)
         on=yes (also goes on with the day for a wrong way)
   moment: moment=NUMBER, and the words of `cuts`   keep=FOLDER (writes the disk of this moment there)
   again: rounds=12   second=60   pulled: rounds=60   repair=yes (before each use)   damage: rounds=4";

@@ -46,16 +46,16 @@ jobs:
         include:
           - name: Try FAT32
             runs: |
-              cuts part=1/40
-              cuts way=bad-one-copy part=1/20
+              cuts part=1/30
+              cuts way=bad-one-copy more=3000 part=1/12
               lying moments=30
               again rounds=2 second=20
               pulled rounds=60 repair=yes
           - name: Try exFAT
             format: exfat
             runs: |
-              cuts part=1/40
-              cuts way=bad-one-copy part=1/20
+              cuts part=1/30
+              cuts way=bad-one-copy more=3000 part=1/12
               lying moments=30
               again rounds=2 second=20
               pulled rounds=60 repair=yes

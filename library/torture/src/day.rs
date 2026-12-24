@@ -8,7 +8,7 @@ use crate::dice::Dice;
 use crate::ways::Way;
 use decks_stick::Ready;
 use decks_store::{Load, Problem, Step as Tell};
-use decks_types::{AudioId, Correction, Device, Field, Grid, Key, Library, Playlist, Song, Stamp, What, settle};
+use decks_types::{AudioId, Correction, Device, Field, Grid, Key, Library, Playlist, Song, What};
 use decks_wave::{Column, Wave};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -347,7 +347,8 @@ impl<'a> Story<'a> {
                 decoder: 1,
                 songs: songs.iter().map(|song| day.song(*song)).collect(),
                 playlists: vec![playlist],
-                corrections: settle(&self.world.known).values().flat_map(|heads| heads.all().to_vec()).collect(),
+                // N2a: all of them, also those that don't count any more.
+                corrections: self.world.known.clone(),
                 ..Library::default()
             },
             files: songs.iter().map(|song| day.file(*song)).collect(),
@@ -378,10 +379,10 @@ impl<'a> Story<'a> {
         if fits && stop_at.is_none() && (filled.library.songs.len() != songs.len() || !filled.failed.is_empty()) {
             return Err(format!("not all songs are there: {} bytes missing, {:?}", filled.missing, filled.failed));
         }
-        // N3: only what the library before this one had already.
+        // N3: only what the library before this one had already itself.
         for player in 0..PLAYERS {
             let of = |one: &&Correction| {
-                one.stamp.by == device(player) && (way.clears_early() || had(&before, &self.world.known, one))
+                one.stamp.by == device(player) && (way.clears_early() || before.corrections.contains(one))
             };
             let taken: Vec<Correction> = notes.iter().filter(of).cloned().collect();
             if !taken.is_empty() {
@@ -390,21 +391,4 @@ impl<'a> Story<'a> {
         }
         Ok(())
     }
-}
-
-/// Whether this library has the correction, or one that replaces it, also over several steps.
-pub fn had(library: &Library, known: &[Correction], one: &Correction) -> bool {
-    let mut next: Vec<&Correction> =
-        library.corrections.iter().filter(|c| (c.id, c.what.field()) == (one.id, one.what.field())).collect();
-    let mut seen: Vec<Stamp> = Vec::new();
-    while let Some(now) = next.pop() {
-        if now == one || now.replaces.contains(&one.stamp) {
-            return true;
-        }
-        if !seen.contains(&now.stamp) {
-            seen.push(now.stamp);
-            next.extend(known.iter().filter(|c| c.id == one.id && now.replaces.contains(&c.stamp)));
-        }
-    }
-    false
 }

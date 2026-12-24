@@ -10,7 +10,7 @@ use crate::log::{self, Disk, Entry, SECTOR};
 use crate::ways::{self, BAD, Way};
 use decks_stick::{Ready, Stick};
 use decks_store::Problem;
-use decks_types::{Correction, Library};
+use decks_types::{AudioId, Correction, Library};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -209,8 +209,8 @@ impl Record {
         (parts, if crumbs { "single sectors" } else { "some missing" })
     }
 
-    /// The moments to try: after each write in order, each write torn, and then random ones up to `count`.
-    fn moments(&self, dice: &mut Dice, count: usize) -> Vec<Moment> {
+    /// The moments to try: after each write in order, each write torn, and then this many random ones.
+    fn moments(&self, dice: &mut Dice, more: usize) -> Vec<Moment> {
         let mut all = Vec::new();
         let stretches = self.stretches();
         for pair in stretches.windows(2) {
@@ -234,7 +234,8 @@ impl Record {
         let busy: Vec<&[usize]> =
             stretches.windows(2).filter(|pair| (pair[0]..pair[1]).any(|at| self.sectors(at) > 0)).collect();
         let mut seen: HashSet<Moment> = all.iter().cloned().map(|one| Moment { kind: "", ..one }).collect();
-        for _ in 0..count.saturating_sub(all.len()) * 4 {
+        let count = all.len() + more;
+        for _ in 0..more * 4 {
             if all.len() >= count {
                 break;
             }
@@ -674,7 +675,7 @@ fn part(options: &Options, all: Vec<Moment>) -> Vec<(usize, Moment)> {
 pub fn cuts(options: &Options) -> bool {
     let case = Case::new(options);
     let mut dice = Dice(options.number("seed", 1) as u64);
-    let all = case.record.moments(&mut dice, options.number("moments", 1500));
+    let all = case.record.moments(&mut dice, options.number("more", 1500));
     let in_order = all.iter().filter(|one| one.kind.starts_with("in order")).count();
     println!("{} moments, {in_order} of them are every single write in its order, whole and torn.", all.len());
     let moments = part(options, all);
@@ -724,7 +725,7 @@ pub fn cuts(options: &Options) -> bool {
 pub fn moment(options: &Options) -> bool {
     let case = Case::new(options);
     let mut dice = Dice(options.number("seed", 1) as u64);
-    let all = case.record.moments(&mut dice, options.number("moments", 1500));
+    let all = case.record.moments(&mut dice, options.number("more", 1500));
     let (at, starts) = (options.number("moment", 0), case.record.starts());
     println!("{:?}\n{:?}", all[at], case.record.promise(&all[at]));
     case.trial().explain(at, &case.record, &starts, &all[at]);
@@ -740,7 +741,7 @@ pub fn moment(options: &Options) -> bool {
 pub fn again(options: &Options) -> bool {
     let case = Case::new(options);
     let mut dice = Dice(options.number("seed", 1) as u64 ^ 0xa9a1);
-    let first = case.record.moments(&mut dice, options.number("moments", 1500));
+    let first = case.record.moments(&mut dice, options.number("more", 1500));
     let (starts, trial) = (case.record.starts(), case.trial());
     let (lab, mut count, mut good) = (Lab::new(), Count::default(), true);
     for round in 0..options.number("rounds", 12) {
@@ -777,7 +778,7 @@ pub fn again(options: &Options) -> bool {
         };
         let mut moments = second.moments(&mut dice, 0);
         // Any of them, and as many with writes that are missing.
-        let more = second.moments(&mut dice, 2 * moments.len()).split_off(moments.len());
+        let more = second.moments(&mut dice, moments.len()).split_off(moments.len());
         moments.extend(more);
         let picked: Vec<&Moment> =
             (0..options.number("second", 60)).map(|_| &moments[dice.below(moments.len())]).collect();
@@ -853,7 +854,13 @@ fn lie(case: &Case, promise: &Promise, top: &Path) -> [&'static str; 4] {
     // S7: the Mac remembers the number that it wrote last. Whatever is missing, `check` must find it.
     let checked = decks_store::check(top, true, &Default::default(), &mut |_, _| {});
     let number = last.map(|at| case.record.libraries[at].number);
-    let good = checked.is_ok_and(|now| now.is_good() && number.is_none_or(|last| now.read.library.number >= last));
+    // `check` doesn't know which songs never had a waveform, and only lists those without one. The Mac knows it.
+    let has_none = |id: &AudioId| case.day.number(*id).is_some_and(|song| case.day.wave(song, 1).is_none());
+    let good = checked.is_ok_and(|now| {
+        now.is_good()
+            && now.without_wave.iter().all(has_none)
+            && number.is_none_or(|last| now.read.library.number >= last)
+    });
     let check = match (good, library == "right" && music != "a song is missing or wrong") {
         (true, true) => "says good, and it is",
         (true, false) => "WRONG: says good, and it isn't",
@@ -895,7 +902,7 @@ mod tests {
     fn only_what_no_flush_has_saved_can_be_missing() {
         let record = example();
         assert_eq!(record.stretches(), [0, 4, 6, 9]);
-        let moments = record.moments(&mut Dice(1), 60);
+        let moments = record.moments(&mut Dice(1), 40);
         let promised: BTreeSet<_> = moments.iter().map(|one| one.promise).collect();
         assert_eq!(promised.len(), 2);
         for one in &moments {
