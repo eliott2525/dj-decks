@@ -346,7 +346,7 @@ mod tests {
         memory: Arc<Memory>,
         most_held: Arc<AtomicUsize>,
         /// From this many readings on, each byte is another one.
-        changes_after: usize,
+        changes_after: Arc<AtomicUsize>,
         readings: usize,
     }
 
@@ -358,7 +358,7 @@ mod tests {
         fn read_at(&mut self, place: u64, to: &mut [u8]) -> io::Result<usize> {
             self.most_held.fetch_max(self.memory.inside().held, Ordering::Relaxed);
             self.readings += 1;
-            let other = u8::from(self.readings > self.changes_after);
+            let other = u8::from(self.readings > self.changes_after.load(Ordering::Relaxed));
             let place = place as usize;
             for (at, to) in to.iter_mut().enumerate() {
                 *to = byte(place + at) ^ other;
@@ -369,6 +369,10 @@ mod tests {
 
     /// Reads a long file with little memory, while `decoder` does what it does.
     fn read(changes_after: usize, decoder: impl FnOnce(Source)) -> (Option<[u8; 16]>, usize) {
+        read_until(Arc::new(AtomicUsize::new(changes_after)), decoder)
+    }
+
+    fn read_until(changes_after: Arc<AtomicUsize>, decoder: impl FnOnce(Source)) -> (Option<[u8; 16]>, usize) {
         let memory = Arc::new(Memory::new(MOST * BLOCK));
         let most_held = Arc::new(AtomicUsize::new(0));
         let mut long =
@@ -422,6 +426,26 @@ mod tests {
             source.seek(SeekFrom::Start(0)).unwrap();
             let problem = source.read(&mut [0; 10]).unwrap_err();
             assert_eq!(problem.kind(), ErrorKind::InvalidData, "{problem}");
+        });
+        assert_eq!(read_all, None);
+    }
+
+    #[test]
+    fn a_decoder_that_is_far_ahead_of_the_checksum_needs_no_more_memory() {
+        // Some files have a long piece before their sound that the decoder jumps over.
+        let ahead = |source: &mut Source| {
+            hears(source, 0, 100);
+            hears(source, 25 * BLOCK, LENGTH - 25 * BLOCK);
+        };
+        let (read_all, held) = read(usize::MAX, |mut source| ahead(&mut source));
+        assert_eq!(read_all, sum());
+        assert!(held <= MOST, "{held} blocks were in memory");
+
+        // Some of what the decoder has heard was dropped before the checksum had it. Now the file is another one.
+        let changes_after = Arc::new(AtomicUsize::new(usize::MAX));
+        let (read_all, _) = read_until(Arc::clone(&changes_after), |mut source| {
+            ahead(&mut source);
+            changes_after.store(0, Ordering::Relaxed);
         });
         assert_eq!(read_all, None);
     }

@@ -74,6 +74,8 @@ fn most_memory(gap: u32, sound: u32) -> u64 {
 fn no_more_than_256_mb_of_a_file_are_in_memory() {
     let without = most_memory(16, 900_000_000);
     let with = most_memory(1_000_000_000, 1_200_000_000);
+    // The system gives memory back in its own time, so this only sees when far too much is there. The test beside
+    // `memory.rs` counts exactly.
     println!("without a gap {without} MB, with one {with} MB");
-    assert!(with < without + 60, "without a gap {without} MB, with one {with} MB");
+    assert!(with < without + 250, "without a gap {without} MB, with one {with} MB");
 }
