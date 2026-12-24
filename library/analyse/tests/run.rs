@@ -241,8 +241,11 @@ fn stop_begins_no_new_song() {
         };
         run(&jobs, &[&slow, &key], threads, &stop, &mut tell).unwrap();
         assert!(start.elapsed() < Duration::from_secs(3));
+        // No song after the stop: each thread has at most one that waits for it. One thread takes them in order. With
+        // three, song 4 can come to its analyser before the songs 2 and 3, and then these are stopped too.
         let begun = slow.asked().len();
-        assert!((4..=3 + threads).contains(&begun) && (1..=threads).contains(&heard.load(Ordering::Relaxed)));
+        assert!((if threads == 1 { 4 } else { 1 }..=3 + threads).contains(&begun), "{begun} songs");
+        assert!((1..=threads).contains(&heard.load(Ordering::Relaxed)));
         for (job, number) in jobs.iter().zip(1..) {
             let news = about(&news, job.id);
             match number {
