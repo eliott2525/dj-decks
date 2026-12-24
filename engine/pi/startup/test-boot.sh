@@ -54,7 +54,8 @@ key() { for one in "$@"; do qemu "sendkey $one"; sleep 0.4; done; }
 shot=0
 # picture_of FILE: what is on the screen now
 picture_of() { rm -f now.ppm; qemu 'screendump now.ppm'; sleep 0.3; python3 -c 'import sys; from PIL import Image; Image.open("now.ppm").save(sys.argv[1])' "$1"; }
-# sees PICTURE [SECONDS]: the screen shows exactly this picture, or does so within that time
+# sees PICTURE [SECONDS]: the screen shows this picture, or does so within that time. The edge of a letter can come out one
+# step of 255 lighter or darker, after what was drawn before it.
 sees() {
   local until=$((SECONDS + ${2:-60})) said=
   shot=$((shot + 1))
@@ -71,11 +72,14 @@ now.save(sys.argv[2])
 wanted = Image.open(sys.argv[1]).convert("RGB")
 if now.size != wanted.size:
     sys.exit(print(f"the screen has {now.size}"))
-off = sum(1 for one in ImageChops.difference(now, wanted).getdata() if one != (0, 0, 0))
-print("same" if off == 0 else f"{off} points are different")
+off = [max(one) for one in ImageChops.difference(now, wanted).getdata() if one != (0, 0, 0)]
+same = max(off, default=0) <= 1
+if same and off:
+    print(f"   {len(off)} points are 1 of 255 lighter or darker", file=sys.stderr)
+print("same" if same else f"{len(off)} points are different, by up to {max(off)} of 255")
 END
     )
-    if [ "$said" = same ]; then right "the screen shows '$1', each point the same"; return; fi
+    if [ "$said" = same ]; then right "the screen shows '$1'"; return; fi
     if [ $SECONDS -ge $until ]; then wrong "the screen doesn't show '$1': $said"; return; fi
     sleep 1
   done
@@ -174,7 +178,8 @@ check
 has said.txt 'OK    The deck runs'
 has said.txt 'OK    A screen is connected: Virtual-1, 1280x720'
 has said.txt "OK    The stick 'TEST STICK' has a library"
-has said.txt 'OK    A sound card for the deck: USB Audio'
+has said.txt 'OK    A sound card for the deck: QEMU USB Audio'
+hasnt said.txt 'Another program'
 pi 'systemd-analyze; systemctl show deck -p ActiveEnterTimestampMonotonic -p NRestarts; ps -o user,cls,rtprio,comm -L -C deck-screen; findmnt -t vfat' || true
 pi 'findmnt -no OPTIONS "/run/media/deck-player/TEST STICK"' >said.txt || true
 has said.txt ro,
@@ -226,14 +231,14 @@ switch_on broken "$linux" "${usb_card[@]}" "${usb_stick[@]}"
 until_true 240 "it gives up" '[ "$(systemctl is-active deck)" = failed ] && [ "$(systemctl is-active deck-ended)" = inactive ]'
 front 1; sleep 3; login; cat said.txt; picture_of shots/gave-up.png
 has said.txt 'THE DECK KEEPS STOPPING'
-has said.txt "I don't know --tern"
+has said.txt "'--tern' means nothing here"
 has said.txt 'login:'
 check; has said.txt 'STOP  The deck stopped by itself again and again'
 pi "echo 'DECK_OPTIONS=\"--turn 0\"' | sudo tee /etc/deck.conf >/dev/null; sudo deck start; sync"
 front 7; sees stick 120
 
 step "It crashes once"
-pi 'sudo pkill -SEGV deck-screen'
+pi 'sudo pkill -ABRT deck-screen'
 until_true 60 "it is back" '[ "$(systemctl is-active deck)" = active ] && [ "$(systemctl show deck -p NRestarts --value)" = 1 ]'
 sees stick 120
 check; has said.txt 'started again. Times: 1'
@@ -289,7 +294,8 @@ pi 'sudo deck remove' | tee said.txt
 has said.txt 'The deck is off this computer'
 front 1
 files | diff before.txt - && right "each file and folder is as before" || wrong "something is left, or missing"
-pi 'systemctl list-units --all --no-legend "deck*"; ls /run/media/deck-player /run/deck-sticks /run/issue.d/deck.issue; pgrep deck-screen' >said.txt 2>/dev/null || true
+# As long as a stick is in, Linux remembers the name of the service that it had, as "not-found".
+pi 'systemctl list-units --all --no-legend "deck*" | grep -v not-found; ls -d /run/media/deck-player /run/deck-sticks /run/issue.d/deck.issue; pgrep deck-screen' >said.txt 2>/dev/null || true
 [ ! -s said.txt ] && right "nothing of it runs" || { wrong "this is left:"; cat said.txt; }
 cut_power
 

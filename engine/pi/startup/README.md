@@ -72,3 +72,30 @@ The deck runs as a user that only exists while it runs. That user can use the sc
 
 ## Tested and not tested
 
+All of it ran on [one of GitHub's ARM machines](../../../.github/workflows/pi-startup.yml), on 2026-12-24. None of it ran on a Pi.
+
+| What | How it was tested |
+|---|---|
+| The program for the Pi | Built there in Debian 13, which Raspberry Pi OS is made of, with the same command as on a Pi. The tests of the changed parts passed |
+| From the switch to the deck, without a key press | **Simulated:** [a whole pretend computer](test-boot.sh) that QEMU makes up, with Debian 13, a screen, a USB sound card, a USB stick, a keyboard and a memory card. The picture on its screen was the one that the deck must show |
+| A song from the stick: the list, the choice, Play | The same, with three keys and a measuring tone of 1000 Hz. The tone was in the sound card's recording |
+| No screen, no sound card, no stick, no graphics card yet | The same. Each part was plugged in later, and the deck went on by itself |
+| The sound card, the stick and the screen pulled out while it runs, and plugged in again | The same |
+| The deck crashes once, or each time | The same. It came back, or it gave up and showed the reason above the login |
+| The three ways back, and the power cut in the middle | The same. Typed on the pretend keyboard, over SSH, and with `deck-off.txt` written while the computer was off |
+| `sudo deck remove` | The same. Each file, folder and right was as before |
+| Damaged sticks, strange names, two sticks with one name, a broken-off installation, files of another program | [With a folder that looks like a Pi](test.sh) and pretend commands |
+
+What only a real Pi can say:
+
+- How many seconds pass from the switch to the deck.
+- Whether the picture comes on your screen, also when it is plugged in later, and whether the login comes back on it.
+- Whether the touch works, and which side of the picture is up.
+- Whether your sound card is chosen, and how it sounds.
+- How warm the Pi gets, and whether it plays for two hours without a late block.
+- Whether a stick and `deck-off` from a real Mac are read.
+
+Two things that you should know:
+
+- A song that is on the deck hides `No sound card`. Then only `deck check` says it.
+- When the deck hangs without stopping, nothing starts it again. Then use the network or the memory card.

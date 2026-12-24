@@ -192,6 +192,9 @@ who_plays() {
   for file in "$root"/proc/asound/card*/pcm*p/sub*/status; do
     user=$(sed -n 's/^owner_pid *: *//p' "$file" 2>/dev/null)
     [ -n "$user" ] || continue
+    # That can be one thread of a program, with a name of its own.
+    whole=$(sed -n 's/^Tgid:[[:space:]]*//p' "$root/proc/$user/status" 2>/dev/null)
+    user=${whole:-$user}
     program=$(first "$root/proc/$user/comm")
     [ "$program" != "${1-}" ] || continue
     look "Another program uses a sound card: $program (process $user, ${file#"$root"}). Close it first"
