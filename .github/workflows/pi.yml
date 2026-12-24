@@ -18,14 +18,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-        with:
-          # `compare` builds an old version of the engine.
-          fetch-depth: 0
       - name: Test pi.sh on pretend Pis
         run: engine/pi/test.sh
       # Debian 13 is what Raspberry Pi OS is made of. It gets only what the image of Raspberry Pi OS Lite has, then git,
       # and what the pretend card needs. The user has no sudo, four cores, and less memory than a Pi has.
-      - name: Start Debian 13 without sudo and with 3 GB of memory
+      - &debian
+        name: Start Debian 13 without sudo and with 3 GB of memory
         run: |
           docker build -q -t pi --build-arg id="$(id -u)" - <<'END'
           FROM debian:trixie
@@ -78,15 +76,30 @@ jobs:
           code=0; docker exec pi engine/pi/pi.sh run --card pulse --block 1024 --seconds 30 || code=$?
           [ $code -eq 1 ]
           jq .card "$(ls -d engine/target/pi/reports/2* | tail -n 1)/report.json" | tee /dev/stderr | jq -e '.said | length > 0'
-      - name: Compare the old engine with the new one
-        run: docker exec pi engine/pi/pi.sh compare --rounds 1 --minutes 1
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: pi-reports
-          path: |
-            engine/target/pi/reports
-            engine/target/before-after/2*
+          path: engine/target/pi/reports
+          retention-days: 7
+
+  compare:
+    name: Compare the old engine with the new one, as on a Pi
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The old engine comes from an old commit.
+          fetch-depth: 0
+      - *debian
+      - run: docker exec pi engine/pi/pi.sh compare --rounds 1 --minutes 1
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: compare-reports
+          path: engine/target/before-after/2*
           retention-days: 7
 
   usb:
