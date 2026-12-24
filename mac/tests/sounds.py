@@ -13,6 +13,9 @@ import sys
 
 RATE = 48000
 SECONDS = 12
+# Mixes the numbers of the frames, so that they sound like noise and no program finds a beat in them.
+MIX = 0x9e3779
+BACK = pow(MIX, -1, 1 << 24)
 
 
 def chunk(name, content):
@@ -32,14 +35,16 @@ def numbered():
     """Each frame says which one it is."""
     out = array.array('f')
     for n in range(SECONDS * RATE):
-        out.extend(((n & 0xfff) / 8192 + 1 / 16, -(n >> 12) / 8192 - 1 / 16))
+        mixed = n * MIX & 0xffffff
+        out.extend(((mixed & 0xfff) / 8192 + 1 / 16, -(mixed >> 12) / 8192 - 1 / 16))
     return out
 
 
 def number(left, right):
     low, high = (left - 1 / 16) * 8192, (-right - 1 / 16) * 8192
     whole = low.is_integer() and high.is_integer() and 0 <= low < 4096 and 0 <= high < 4096
-    return int(high) << 12 | int(low) if whole else None
+    n = (int(high) << 12 | int(low)) * BACK & 0xffffff if whole else SECONDS * RATE
+    return n if n < SECONDS * RATE else None
 
 
 def everything(folder):

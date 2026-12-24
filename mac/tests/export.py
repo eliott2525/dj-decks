@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import signal
 import tempfile
-from sounds import SECONDS, everything, make, play
+from sounds import everything, make, play
 from playwright.async_api import async_playwright, expect
 
 APP = Path(__file__).resolve().parents[1]
@@ -124,19 +124,15 @@ class Window:
 
 
 async def correct(w):
-    """The owner says 120 BPM with the first beat at 0.501 s, whatever the program found."""
+    """The owner says 120 BPM with the first beat at 0.501 s, where the program found no beats."""
     at, keys = w.at, w.page.keyboard
     await at('#search').fill('numbered')
     await at('#search').press('Enter')
     await keys.press('Enter')
     await expect(at('#title')).to_contain_text('Numbered')
-    await at('#overview').focus()
-    for _ in range(SECONDS + 1):
-        await keys.press('ArrowLeft')
+    # The sound is noise, and the check on a Mac also counts on this.
+    await expect(at('#apply')).to_have_text('Create grid at playhead')
     await expect(at('#position')).to_have_text('0:00.000')
-    if await at('#set').is_visible():
-        await at('#set').click()
-        await expect(at('#locate')).to_have_text('0:00.000')
     await at('#tempo').fill('120')
     await at('#tempo').press('Enter')
     await expect(at('#gridState')).to_have_text('Edited')
