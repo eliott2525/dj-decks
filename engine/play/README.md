@@ -20,6 +20,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
     deck-play keys [options] TRACK     plays with the keyboard, and reports at the end
     deck-play run  --stick STICK [options] SONG      plays a song from a stick that the Mac has written
     deck-play keys --stick STICK [options] SONG      the same with the keyboard
+    deck-play load [--cold] [--json FILE] [--stick STICK] SONG...    measures how soon songs can play, without playing them
     deck-play find STICK [WORDS]...    lists the songs on such a stick
     deck-play compare BEFORE.json AFTER.json     puts two reports next to each other
     deck-play diff A.wav B.wav         compares two sounds that `--save` wrote
@@ -66,13 +67,32 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 
 - **It takes the beats of the Mac.** The tempo, the first beat and the bar come from the library, exactly as they stand there. Your correction counts before what the Mac found, also one that a player wrote on the stick later. `--bpm` and `--first` count before both.
 - **It says which beats it took:** on the screen before it plays, and in the report as `grid`. While you play with the keyboard, the line on the screen counts bars and beats: `bar 12.3` is the third beat of bar 12. When nobody knows where the bars begin, it counts beats.
-- **Beats only go with their own music.** While the file is unpacked, all of it is compared with the checksum in the library. When it is damaged, or another track lies there under its name, it plays without beats, and a note says so. The note also comes when `--bpm` and `--first` say where the beats are. Two WAV files of the same duration have the same length, so the length alone proves nothing.
+- **Beats only go with their own music.** All of the file is compared with the checksum in the library. When it is damaged, or another track lies there under its name, it plays without beats, and a note says so. The note also comes when `--bpm` and `--first` say where the beats are. Two WAV files of the same duration have the same length, so the length alone proves nothing.
 - **A song that wasn't prepared plays too.** Loops of beats and beat jumps then do nothing. Before it plays, it says whether the Mac hasn't looked yet, found no steady beat, or heard from you that there is none.
 - **Doubts stay visible.** It says so when two devices disagree about the beats, also when the answer that counts first is that there are none. `--bpm` alone keeps the first beat of the library, and with it the warnings about that beat.
 - **It only reads the stick.** `--save` and `--json` can't write into `DECKS`, also not through a link. With `--stick`, they don't take a file that has several names (hard links) either.
 - Without a library, or when all three copies of it are damaged, it ends with 2. You can still play the file itself, with its path as `TRACK`.
 
-The beats wait until the whole file was read, which takes as long as the stick needs for it. The sound doesn't have to wait for that in the finished player: the engine takes new beats while it plays. This tool waits, so that each run is the same.
+### How a song loads
+
+The song can play as soon as its first second is unpacked. The rest is read and unpacked while it plays. The beats come when the last byte was compared, because nobody can know earlier whether it is the right file. They change nothing by themselves ([rule 23a](../SPEC.md)): loops of beats and beat jumps use them from the next press on. A press before that does nothing. When both `--bpm` and `--first` are given, those beats are there from the start.
+
+- **The file is read once.** The decoder and the checksum get the same bytes, from [`deck-load`](../load/src/lib.rs). So the beats can't come to another sound than the one that was compared, also when somebody exchanges the file or the stick in the meantime.
+- **The stick is needed until the last byte was read.** After that, the song is in memory. When the stick goes earlier, the song plays as far as it was read, without beats. A note says both.
+- **The next song never costs you the one that plays.** That one stays on the deck, and plays on, until the next one can sound. It stays when the next one is damaged, when the stick is gone, and when the stick never answers. When you choose another song meanwhile, only the newest choice comes.
+- A file above 256 MB, about 25 minutes of WAV, isn't kept whole in memory. It is read as fast as it is unpacked, so its beats come late.
+
+With `--to nowhere`, loading takes no time: every song is read to its end before the first block, so each run is the same. With `clock` and `card`, it takes the time that it takes. Then the report says when each song was chosen, when it could sound, and when its beats came.
+
+### Is it fast enough?
+
+    deck-play load --cold --stick /media/me/DECKS-1
+
+This loads every song of the stick, one after the other, and puts the times next to the goals of [chapter 5](../../ROADMAP.md): sound within 0.5 s, and everything within 2 s. Name some songs to load only those, or leave `--stick` out for music files. It ends with 1 when a song was slower, was refused, or isn't what the Mac wrote.
+
+`--cold` asks Linux to forget the files first, and the table says how much then really came from the disk. Without it, a second try only measures the memory of the computer. `--json FILE` writes the numbers, without names.
+
+A WAV of 6 minutes has 63.5 MB. In 2 seconds, only a stick with 32 MB per second can give that, whatever the program does. [What we measured](#how-soon-a-song-can-play).
 
 ## A track that nobody prepared
 
@@ -98,6 +118,7 @@ One action per line: a time in seconds since the start of the script, then the a
 |---|---|
 | `section NAME` | From here on, times are counted under this name. The name can have spaces |
 | `load` | Stops the deck and puts the same track on it again: at its beginning, paused, with its cue point there. The tool does it by itself at 0 when the script doesn't |
+| `load SONG` | Loads another song: [see above](#how-a-song-loads). `SONG` is the path of a music file, or `made-up:SECONDS`. With `--stick`, it is a number or words, as after the options. The song before plays on until this one can sound, so give it time before the next line |
 | `play`, `cue-down`, `cue-up`, `loop-in`, `loop-out`, `loop-exit`, `halve`, `double` | The buttons |
 | `quantize on\|off`, `key-lock on\|off`, `slip on\|off` | The switches. The deck starts with quantize and key lock on, like the Mac window |
 | `tempo PERCENT` | -16 to 16 |
@@ -109,6 +130,8 @@ One action per line: a time in seconds since the start of the script, then the a
 
 Each time the script starts again, the switches and the tempo go back to how the deck starts and the track is loaded again, so every round plays the same. After a scratch, a round can differ from the one before in its last digits, below -140 dB. Nobody can hear that. A hand that is still on the wheel at the end of the script lets go 20 ms before it. The queue of the deck holds 64 actions. When more come at one moment, the others are given with the next block and count as late.
 
+Each round of a script begins with the song of the command line. A script can load 20 other ones.
+
 A mistake in a script ends the tool with 2 and names the line: a word that isn't an action, a number outside its limits, something after `end`, or two hands on the same part of the wheel.
 
 Built in: `everything` (each kind of playback in its own section, then all of them together), `plain` (Play only, for 30 minutes. It needs a track that long, such as `made-up:1800`), `key-lock`, `tiny-loops`, `scratch`, `jumps`.
@@ -118,6 +141,8 @@ Built in: `everything` (each kind of playback in its own section, then all of th
 Same keys as the [test window](../SPEC.md#the-test-window), without the mouse: Space, C, I, O, Q, K, Up, Down, R, L, H, D, Left, Right, N, M, S, with Shift for the bigger steps. Esc or Ctrl-C ends it.
 
 A terminal often doesn't tell when a key is released. When it can't, C is a short tap, Shift+C holds Cue until the next C, and N and M nudge for 0.2 seconds after the last press or repeat. The first line on the screen says which of the two it is.
+
+With `--stick`, the full stop loads the next song of the list of `find`, and the comma the one before. While a song plays, press the key twice within 3 seconds, or hold it: the first time, it only asks. The new song lands paused at its beginning.
 
 `--keyboard /dev/input/eventN` reads a keyboard that is plugged into this computer, with its releases. Linux gives that to the group `input`. It hears the keys also when another program is in front.
 
@@ -151,10 +176,11 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                                                            // "disagreement" (two devices, and you haven't chosen)
       "stick": {"older": false,            // the newest library was damaged, so this is the one before. null without --stick
                 "lost_corrections": 0,     // of a player, and damaged
-                "file": "whole",           // or "changed" or "unreadable"
+                "file": "whole",           // or "changed", "unreadable", or "not_finished" when the run was over first
                 "disagreement": false,     // two devices said different things about the beats
                 "why_no_grid": null,       // or "not_prepared", "none_found", "owner_says_none", "file_changed",
-                                           // "file_unreadable" or "unusable" (no beat of it is in the track)
+                                           // "file_unreadable", "unusable" (no beat of it is in the track) or
+                                           // "not_in_time" (the run was over before the file was compared)
                 "library_ms": 0, "check_ms": 0},   // to find the song, and to read the whole file
       "search": {"answer": "sure",         // null without --beats find. Or "unsure", "nothing" (no steady beat), "failed",
                                            // "not_finished", "known" (there were beats) or "left_out" (it may not guess)
@@ -174,7 +200,18 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                     "max_us": 0, "max_percent": 0}],
       "memory": {"track_mb": 0, "deck_mb": 0, "peak_mb": 0, "end_mb": 0, "allocations": 0, "page_faults": 0},
       "cpu": {"sound_percent": 0, "process_percent": 0},
-      "decode": {"first_sound_ms": 0, "whole_ms": 0},          // null for made-up. whole_ms is null when the run ended before
+      "decode": {"first_sound_ms": 0,      // null for made-up. After the choice of the song: when it could sound,
+                 "read_ms": 0,             // when its last byte was read and compared,
+                 "whole_ms": 0},           // and when all of it was unpacked. null when the run ended before
+      "loads": [{"at": 30.0,               // each song that was chosen, the first 100. When, in seconds since the start.
+                                           // null for the song of the command line, and for all songs with nowhere
+                 "on_deck_at": 30.2,       // when it took the place of the one before. null when it never did
+                 "beats_at": 31.9,         // when the deck got its beats. null when it got none
+                 "refused": null,          // why it can't be played
+                 "left": false,            // another one was chosen before it could play
+                 "mark": "a41f", "file": "whole",          // as in "track" and in "stick"
+                 "damaged_frames": 0, "cut": false,        // the file stops before its own end
+                 "first_sound_ms": 0, "read_ms": 0, "whole_ms": 0}],
       "temperature": {"start": 0, "max": 0, "end": 0, "from": "cpu-thermal"},   // null when Linux doesn't say
       "clock_mhz": {"min": 0, "max": 0},                       // null when Linux doesn't say
       "throttled": null,                                       // text from the Raspberry Pi, null elsewhere
@@ -183,7 +220,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 
 - **`late.blocks`** with `clock` and `card` is the count of `live`, the same as in the Mac window. With `nowhere` nothing can really be late: it counts blocks that took longer than they last in every run. `once` counts those that did in at least one run, and `once_max_us` is the slowest block of any run. The engine does the same work in each run, so such a block usually comes from the computer, but not always. The end code stays 0, and the text says it instead of "nothing was late". `events` lists the first 100: `{"at", "in", "kind", "blocks", "took_us"}`, where `kind` is `took_too_long`, `ready_too_late` or `left_out`.
 - **`stood_still_ms`** is time without any sound that isn't in `blocks`: a hole of more than 2 seconds, which `live` takes for a sleeping computer, or one at the very start or end. It must be 0. With `card` it needs more than a tenth of a second to count, because a card isn't that exact.
-- **`mark`** and **`beats`** are four letters calculated from the file of the track (for a made-up one, from its sound) and from its beats. `compare` uses them to notice another track or other beats. They are too short to find out which song it is.
+- **`mark`** and **`beats`** are four letters calculated from the file of the track (for a made-up one, from its sound) and from its beats. `mark` is empty when the file wasn't read to its end. Reports from before 24 December 2026 calculated it in another way, so `compare` takes the same file for another track. `compare` uses them to notice another track or other beats. They are too short to find out which song it is.
 - **`card_errors.xruns`** is how often the card itself said that it ran out of sound. It is counted apart from `late`, because one can happen without the other. `other` counts every other error of the card.
 - **`card.refused`** is why the card didn't take our size of block. Then it plays with its own size, which is in `block`. **`card.said`** has the first 20 errors with their time. The same kind comes at most once a second. When 1000 errors come with no block of sound between them, the run stops. Xruns don't count for that.
 - **`missing_frames`** is sound that wasn't decoded yet when it was needed ([rule 24](../SPEC.md)).
