@@ -13,6 +13,11 @@ const END: u64 = 20_000_000;
 const CALM: u64 = END - 1_000_000;
 /// The player's clock shows this much more than the board's.
 const APART: u64 = 5_000_000;
+/// The longest that the player is busy at once.
+const LONGEST: u64 = 6_000_000;
+/// No time may be further off than this: the 20 ms that the first messages may have waited, and a thousandth of the time that
+/// the player was busy.
+const FAR: u64 = 26_000;
 
 #[derive(Default)]
 struct World {
@@ -25,6 +30,7 @@ struct World {
     /// When the player saw that something was wrong.
     signs: Vec<u64>,
     held: HashMap<Button, bool>,
+    last_at: u64,
 }
 
 impl World {
@@ -32,14 +38,24 @@ impl World {
         match news {
             News::Down { button, at } => {
                 assert_ne!(self.held.insert(button, true), Some(true), "{button:?} goes down twice at {now}");
-                let near = self.made.iter().filter(|m| m.0 == button).min_by_key(|m| (m.1 + APART).abs_diff(at));
+                let mut mine = self.made.iter().filter(|m| m.0 == button);
+                // A press behind another news can't be told before it, so it gets the same time. Then it was made earlier.
+                let moved = at == self.last_at;
+                let near = if moved {
+                    mine.rfind(|m| m.1 + APART <= at + FAR && !self.done.contains(m))
+                } else {
+                    mine.min_by_key(|m| (m.1 + APART).abs_diff(at))
+                };
                 let near = *near.unwrap_or_else(|| panic!("nobody ever pressed {button:?}"));
                 // While the player is busy for a long time, its idea of the board's clock gets worse, but never by much.
-                assert!((near.1 + APART).abs_diff(at) <= 25_000, "{button:?} at {at}, but the last one was {near:?}");
-                assert!(now <= at + TOO_LATE, "{button:?} was made at {at} and done at {now}");
+                let far = (near.1 + APART).abs_diff(at);
+                assert!(moved || far <= FAR, "{button:?} at {at}, but the last one was {near:?}");
+                self.last_at = at;
+                assert!(now <= near.1 + APART + TOO_LATE + FAR, "{near:?} is done at {now}");
                 assert!(self.done.insert(near), "{near:?} is done twice");
             }
-            News::Up { button, why, .. } => {
+            News::Up { button, why, at } => {
+                self.last_at = at;
                 assert_eq!(self.held.insert(button, false), Some(true), "{button:?} comes up without a press");
                 if why != Why::Finger {
                     self.signs.push(now);
@@ -107,18 +123,27 @@ fn live(seed: u64) -> (usize, usize) {
         }
         if t >= next_busy && t < CALM {
             let long = dice.from(0, 9) == 0;
-            busy = busy.max(t + if long { dice.from(100_000, 3_000_000) } else { dice.from(0, 90_000) });
+            busy = busy.max(t + if long { dice.from(100_000, LONGEST) } else { dice.from(0, 90_000) });
             next_busy = busy + dice.from(20_000, 700_000);
         }
         busy = busy.min(CALM + 100_000);
         // The player looks each millisecond, when it isn't busy.
         if t % 1_000 == 500 && t >= busy && open {
             let mut news = Vec::new();
-            while let Some(message) = world.linux.pop_front() {
+            // Now and then it becomes busy again before it has read everything.
+            let mut reads = if t < CALM && dice.from(0, 999) == 0 { dice.from(0, 20) } else { u64::MAX };
+            while reads > 0
+                && let Some(message) = world.linux.pop_front()
+            {
                 assert!(Message::read(&message).is_ok());
                 reader.take(now, &message, &mut |n| news.push(n));
+                reads -= 1;
             }
-            reader.quiet(now, &mut |n| news.push(n));
+            if world.linux.is_empty() {
+                reader.quiet(now, &mut |n| news.push(n));
+            } else {
+                busy = t + dice.from(0, LONGEST / 2);
+            }
             news.into_iter().for_each(|n| world.hear(now, n));
             for button in BUTTONS {
                 let told = world.held.get(&button).copied().unwrap_or(false);
@@ -129,8 +154,8 @@ fn live(seed: u64) -> (usize, usize) {
     assert!(world.held.values().all(|held| !held), "stuck: {:?}", world.held);
     let mut lost = 0;
     for (button, at) in world.made.iter().filter(|m| !world.done.contains(m)) {
-        // The longest that the player is busy or the cable is out, one after the other.
-        let until = at + APART + 4_500_000;
+        // The longest that the player is busy twice and the cable is out, one after the other.
+        let until = at + APART + LONGEST + LONGEST / 2 + 1_500_000;
         assert!(
             world.signs.iter().any(|s| (at + APART..until).contains(s)),
             "{button:?} at {at} is lost without a sign"
@@ -148,5 +173,6 @@ fn nothing_sticks_and_nothing_is_lost_in_silence_when_the_player_is_slow() {
         (done, lost) = (done + d, lost + l);
     }
     println!("{done} presses done, {lost} not done and shown");
-    assert!(done > 50_000 && lost > 5_000);
+    // Half of the presses fall in a time when the player is busy or the cable is out.
+    assert!(done > 40_000 && lost > 5_000);
 }

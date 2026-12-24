@@ -1,7 +1,5 @@
-59000 here again=false waiting=none simulated=true wheel=true hung=false
-59000 tempo 32765 made=58200
-61000 wheel +3 place=3 made=61000
-69000 wheel -3 place=0 made=68600
+69000 here again=false waiting=none simulated=true wheel=true hung=false
+69000 tempo 32766 made=68600
 70000 wheel +3 place=3 made=69700
 75000 wheel -3 place=0 made=74400
 76000 wheel +4 place=4 made=75400

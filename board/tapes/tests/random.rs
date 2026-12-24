@@ -11,12 +11,14 @@ fn fingers(stage: &mut Stage, until: u64, pause: u64) {
         // The player has met the board by then.
         let mut t = stage.dice().from(100_000, 100_000 + pause);
         while t + 200_000 < until {
-            // Between two changes of one button there are always 12 ms: rule 2 of the contacts needs 3 clean ones.
-            let held = stage.dice().from(12_000, 160_000);
+            // Between two changes of one button there are always 12 ms: rule 2 of the contacts needs 5 clean ones.
+            // The Browse push trembles for longer, and nobody pushes it as fast.
+            let slow = if button == Button::Knob { 2 } else { 1 };
+            let held = stage.dice().from(12_000 * slow, 160_000);
             let (a, b) = (stage.dice().from(0, 4_000), stage.dice().from(0, 4_000));
             stage.contact(button, true, t, a);
             stage.contact(button, false, t + held, b);
-            t += held + stage.dice().from(20_000, 20_000 + pause);
+            t += held + stage.dice().from(20_000 * slow, 20_000 * slow + pause);
         }
     }
 }
@@ -64,12 +66,13 @@ fn is_sane(news: &[(u64, News)]) {
 /// one. Here a contact trembles for up to 4 ms, so no time may be further off than that and the way to the next look.
 const TREMBLES: u64 = 4_100;
 
-/// The board waits 3 ms to be sure of a release. If another button goes down meanwhile, that one is told first, and the
-/// release can't get an earlier time any more.
-const LATER: u64 = 3_000;
+/// The board waits 3 ms to be sure of a release, or 5 right after a press. If another button goes down meanwhile, that one
+/// is told first, and the release can't get an earlier time any more.
+const LATER: u64 = 5_000;
 
-/// A finger can also press just before the board begins to look. Then the board gives it the time of its own beginning.
-const START: u64 = 5_000;
+/// A finger can also press just before the board begins to look. Then the board gives it the time of its own beginning, or
+/// of another press that it was sure of earlier: the Browse push must hold for 10 ms then.
+const START: u64 = 10_000;
 
 /// How many changes there were, and how many presses and releases have a time that is more than 1 ms off.
 fn same_as_the_fingers(stage: &Stage, news: &[(u64, News)]) -> (usize, [usize; 2]) {

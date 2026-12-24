@@ -13,11 +13,14 @@ pub const TEMPO_STEP: u16 = 16;
 pub const TRACKS_APART: u16 = 1_310;
 
 /// When the player begins to listen, old messages can come out first: one has waited in the board since long before, and
-/// some more in Linux, if the player was slow to read. So at first it only finds out what is true now, until the clocks of
-/// the board and the player went side by side for this long.
+/// some more in Linux, if the player was slow to read. So at first it only finds out what is true now. While it reads old
+/// ones, each has waited less than the one before. The last of them is the newest there is. When two of those are this far
+/// apart on both clocks, and waited about the same, they didn't wait for long.
 pub const SETTLE: u64 = 50_000;
-/// They don't go side by side when one of them made this much more way than the other.
-const ASTRAY: i64 = 20_000;
+/// About the same: when a message waited so much less than all before it, those were old.
+const ABOUT: i64 = 20_000;
+/// So little less is no sign that the player is reading old messages. The board makes at most one in a millisecond.
+const LITTLE: i64 = 100;
 /// A request without a reply is given up after this.
 const NO_REPLY: u64 = 100_000;
 
@@ -72,14 +75,37 @@ struct Board {
 #[derive(Debug, Clone, Copy)]
 struct Settling {
     since: u64,
-    /// The board's time at that moment.
+    /// The board's time at that moment, how far the clocks seemed to be apart, and the count of changes.
     time: u64,
+    apart: i64,
+    total: u32,
+    /// The last message: when it was read, its own time, and how far the two were apart.
+    last: (u64, u64, i64),
+}
+
+impl Settling {
+    fn new(now: u64, time: u64, total: u32) -> Settling {
+        let apart = now as i64 - time as i64;
+        Settling { since: now, time, apart, total, last: (now, time, apart) }
+    }
+
+    /// One more message. Says if the one before it settles it.
+    fn heard(&mut self, now: u64, time: u64, total: u32) -> bool {
+        let apart = now as i64 - time as i64;
+        let (read, made, waited) = core::mem::replace(&mut self.last, (now, time, apart));
+        if self.apart - apart > ABOUT {
+            *self = Settling::new(now, time, total);
+            return false;
+        }
+        let was_newest = apart > waited - LITTLE;
+        was_newest && waited - self.apart <= ABOUT && (read - self.since).min(made - self.time) >= SETTLE
+    }
 }
 
 impl Board {
     /// The moment this long before the last message, on the clock of the player. Never later than now.
     fn on_our_clock(&self, now: u64, ago: u32) -> u64 {
-        let at = self.time as i64 - i64::from(ago) + self.clock.apart(self.time);
+        let at = self.time as i64 - i64::from(ago) + self.clock.apart();
         at.clamp(0, now as i64) as u64
     }
 }
@@ -168,16 +194,12 @@ impl Reader {
         board.time += u64::from(passed);
         board.clock.heard(now, board.time);
         if let Some(settling) = &mut board.settling {
-            let (ours, theirs) = (now.saturating_sub(settling.since), board.time - settling.time);
-            let astray = (ours as i64 - theirs as i64).abs() > ASTRAY;
-            if astray {
-                *settling = Settling { since: now, time: board.time };
-            }
-            let over = !astray && ours >= SETTLE;
+            let over = settling.heard(now, board.time, message.total);
+            let total = settling.total;
             (board.last, board.waiting) = (message, message.down);
             if over {
                 board.settling = None;
-                self.settled(now, &message, news);
+                self.settled(now, &message, total, news);
             }
             return;
         }
@@ -241,17 +263,24 @@ impl Reader {
         let Some(link) = &mut self.link else { return };
         let time = u64::from(message.time);
         let clock = Clock::new(now, time);
-        let settling = Some(Settling { since: now, time });
+        let settling = Some(Settling::new(now, time, message.total));
         link.board = Some(Board { last: message, time, clock, held: Buttons::NONE, waiting: message.down, settling });
         self.asked = None;
     }
 
-    /// From this message on, changes count.
-    fn settled(&mut self, now: u64, message: &Message, news: &mut impl FnMut(News)) {
+    /// From this message on, changes count. `total` was their count when the player began to hear what is true now.
+    fn settled(&mut self, now: u64, message: &Message, total: u32, news: &mut impl FnMut(News)) {
         news(News::Here { again: self.met, waiting: message.down, flags: message.flags });
-        // The same board went on without us. Even one change is too old to be done now, so it shows.
         if let Some((_, total)) = self.lost.filter(|(boot, _)| *boot == message.boot) {
+            // The same board went on without us. Even one change is too old to be done now, so it shows.
             self.missed(message.total.wrapping_sub(total), 1, news);
+        } else {
+            // A press since then was not done, so it shows. A finger that only let go has lost nothing.
+            let unseen = message.total.wrapping_sub(total);
+            let new = message.last.get(..unseen as usize);
+            if new.is_none_or(|new| new.iter().flatten().any(|c| c.down)) {
+                self.missed(unseen, 1, news);
+            }
         }
         self.met = true;
         if self.tempo != Tempo::Unknown {
@@ -320,30 +349,30 @@ impl Reader {
         let last_at = self.last_at;
         let Some(board) = self.board() else { return };
         let number = change.number;
-        let at = change.age.map(|age| board.on_our_clock(now, age).max(last_at));
+        let made = change.age.map(|age| board.on_our_clock(now, age));
+        // A press can be told after a later one of another button. Then it gets that time, but it is as old as it is.
+        let late = made.is_none_or(|made| now.saturating_sub(made) > TOO_LATE);
+        let at = made.unwrap_or(now).max(last_at);
         if !change.down {
             let held = board.held.has_number(number);
             board.held.put(number, false);
             board.waiting.put(number, false);
             if held {
-                self.up(number, at.unwrap_or(now), Why::Finger, news);
+                self.up(number, at, Why::Finger, news);
             }
             return;
         }
-        match at.filter(|at| now.saturating_sub(*at) <= TOO_LATE) {
-            Some(at) => {
-                board.held.put(number, true);
-                self.last_at = at;
-                if let Some(button) = Button::from_number(number) {
-                    news(News::Down { button, at });
-                }
+        if late {
+            board.waiting.put(number, true);
+            self.counts.too_late += 1;
+            if let Some(button) = Button::from_number(number) {
+                news(News::Fault(Fault::TooLate { button }));
             }
-            None => {
-                board.waiting.put(number, true);
-                self.counts.too_late += 1;
-                if let Some(button) = Button::from_number(number) {
-                    news(News::Fault(Fault::TooLate { button }));
-                }
+        } else {
+            board.held.put(number, true);
+            self.last_at = at;
+            if let Some(button) = Button::from_number(number) {
+                news(News::Down { button, at });
             }
         }
     }

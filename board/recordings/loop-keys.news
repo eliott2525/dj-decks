@@ -1,5 +1,5 @@
-58000 here again=false waiting=none simulated=true wheel=false hung=false
-58000 tempo 32766 made=58000
+68000 here again=false waiting=none simulated=true wheel=false hung=false
+68000 tempo 32766 made=68000
 101000 down loop-in made=100800
 165000 up loop-in made=160500 why=finger
 221000 down loop-out made=220500

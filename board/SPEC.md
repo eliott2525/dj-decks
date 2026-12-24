@@ -77,12 +77,12 @@ Send it when a light changes, and at least every 100 ms. The lights show what th
 - **R4. More than eight:** at least one is gone, and nobody knows which. The player shows an error. A button that it holds for down and that is up now is let go. No press from the gap is done, also not those that the list still shows: without the first one, they can mean something else. A button that went down in the gap does nothing until it came up. This also counts when everything is up before and after.
 - **R5.** What is down when the player begins to listen does nothing until a finger let go of it. It is never a press.
 - **R6. The board is gone** when Linux says that it is unplugged, when it says nothing for 100 ms, or when it starts again (another start number, or a clock that went back). At that moment everything that was held is let go: Cue, a loop key, the hand on the wheel. A track that was started with Play plays on. When the board comes back, R5 counts again. If it is the same board that went on meanwhile, with the same start number, and its count of changes is higher, the player shows an error, also for a single change. None of them is done: they are too old. After a cable that was out, nobody can count, because the board had no power.
-- **R7. When the player begins to listen**, old messages can come first: one that waited in the board, and more that waited in Linux. So at first the player only finds out what is true. It says that the board is there when the two clocks went side by side for 50 ms, which means less than 20 ms apart. Until then R5 counts. A press in that time does nothing.
-- **R8.** A press that is more than 1 second old, or whose time nobody knows, is not done, and shows. A release always counts.
+- **R7. When the player begins to listen**, old messages can come first: one that waited in the board, and more that waited in Linux. So at first the player only finds out what is true. While it reads old messages, each has waited less than the one before, and the last is the newest there is. When two such last ones are 50 ms apart and waited the same, to 20 ms, the player says that the board is there. Until then R5 counts. A press in that time is not done, and shows.
+- **R8.** A press that is more than 1 second old, or whose time nobody knows, is not done, and shows. How old it is counts before R12 moves its time. A release always counts.
 - **R9.** The list must lead from what was down to what is down. When it doesn't, a program has a fault. It shows, nothing in the list is done, and the state counts, as in R4.
 - **R10.** The tempo follows the slider from the start. After the board was gone, the tempo stays as it is until the slider has moved by 1 mm of its 100. It is measured from the first place where both tracks agree.
 - **R11.** When the two tracks of the slider differ by more than 2%, the tempo stays, and it shows.
-- **R12. Times.** For each message, the player takes its own time minus the board's. The smallest of the last 2 seconds waited least, so it says how the clocks lie. A press gets the board's time plus that. It is never later than now, and never earlier than the press before it.
+- **R12. Times.** For each message, the player takes its own time minus the board's. The smallest of the last 2 seconds waited least, so it says how the clocks lie. It never grows by more than a thousandth of the time that passed: two clocks don't drift apart faster. So a player that was busy still knows how old a message is. A press gets the board's time plus that. It is never later than now, and never earlier than the press before it.
 
 **Whoever calls `Reader`:**
 
@@ -95,14 +95,14 @@ Send it when a light changes, and at least every 100 ms. The lights show what th
 
 A metal contact closes, opens and closes again for a few milliseconds. The board looks every 0.1 ms.
 
-- **B1.** A press is told when 3 looks agree, 0.2 ms after a clean contact. A release is told when it held for 3 ms, so a contact that opens for a moment doesn't press Cue twice. Both get the time of their first sign, at most 5 ms before. When another button goes down in those 3 ms, that one is told first, and the release comes right behind it.
-- **B2.** After each change comes a pause: until nothing has moved for 10 ms, or 15 for the Browse push. In the pause a press must hold for 3 ms too. So trembling is never a second press, however long it lasts, and a new press right behind a release is seen when each lasts 3 ms. The board also starts with a pause, because a finger can be moving at that moment.
+- **B1.** A press is told when 3 looks agree, 0.2 ms after a clean contact. A release is told when it held for 3 ms, so a contact that opens for a moment doesn't press Cue twice. Both get the time of their first sign, at most 5 ms before. When another button goes down meanwhile, that one is told first, and the release comes right behind it.
+- **B2.** After each change comes a pause: until nothing has moved for 10 ms, or 15 for the Browse push. In the pause, a press or a release must hold for 5 ms, or 10 for the Browse push. That is the longest that the makers of the two switches say they tremble. So trembling is never a second press, however long it goes on, as long as no single movement in it is longer than that. A real press right behind a release is seen when each lasts that long. The board also starts with a pause, because a finger can be moving at that moment.
 - **B3.** Each contact has its own clock. No button ever waits for another.
 - **B4.** Browse counts a click when contact A has closed and opened, and contact B changed in between. Both at once is counted as a step that can't be, and not guessed.
 - **B5.** The tempo is the average of the last 64 measurements of each track: 6.4 ms.
 - **B6.** The wheel's sensor is asked in each look, and the last 8 angles are averaged. They become a total that never jumps. When the sensor complains about an error, the board reads its list of errors, because it would go on complaining. Without a good answer for 5 ms there is no wheel, and the hand is let go.
 - **B7.** The chip that feels the hand is fed by the board. A hand that lies on the wheel when the power comes on is learned as "no hand". Then the player can take the power away for a moment.
-- **B8.** If the looks or the cable stand still for 100 ms, the board starts again by itself, and says so.
+- **B8.** If the looks or the main loop of the program stand still for 100 ms, the board starts again by itself, and says so. A cable that is out, or a player that sleeps, doesn't do that.
 
 3 ms, 5 ms, 10 ms and the 100 ms are first values. Our own switches decide.
 
@@ -144,9 +144,9 @@ The tapes in `recordings/` come from pretended hands on the same rules as in the
 | What | How we know |
 |---|---|
 | Each byte has its place | The bytes are written down a second time in the test |
-| R1 to R12 | Messages made by hand: 0 to 10 new changes, both counters going round, three ways to lose the board, old messages in front, clocks that drift apart for three hours |
+| R1 to R12 | Messages made by hand: 0 to 10 new changes, both counters going round, three ways to lose the board, old messages in front, a player that reads seldom or stood still for 20 seconds, clocks that drift apart for three hours |
 | No press is lost or invented | Hours of random pretended fingers that tremble, on nine buttons at once, compared with what the board told. With gaps of any length: changes that were done plus changes that the errors counted are exactly all changes |
-| Nothing sticks when the player is slow | 600 random lives of 20 seconds, with a player that is busy for up to 3 seconds, a Linux that drops messages, and a cable that goes in and out |
+| Nothing sticks when the player is slow | 600 random lives of 20 seconds, with a player that is busy for up to 6 seconds, also twice behind each other, a Linux that drops messages, and a cable that goes in and out |
 | Cue comes back when the cable is out | The tape drives the real sound engine: the track stops at the cue point, and does not start again |
 | The program fits the chip | It is built on GitHub for each change |
 | The real program says the right messages | `board.uf2` runs in [an emulated Pico 2](https://github.com/c1570/rp2350js), a program that pretends to be the chip. It starts, is found on the USB side, and reports pretended presses, Browse, tempo, wheel, a light, nine unseen changes, and its own hang with a new start |

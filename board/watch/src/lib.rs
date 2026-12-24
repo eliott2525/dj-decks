@@ -12,7 +12,7 @@ mod turn;
 
 pub use angle::{Angle, Sensor, TURN};
 pub use board::{BLINK, Board, HEARTBEAT, Looks, NO_ORDERS, SETTLE, WHEEL_BEAT, WHEEL_STEP};
-pub use contact::{CLOSE_BY, Contact, FIRST_SIGN, Look, PAUSE, PAUSE_KNOB, SURE};
+pub use contact::{CLOSE_BY, Contact, FIRST_SIGN, KEY, KNOB, Look, REST, SURE};
 pub use slider::Slider;
 pub use turn::{Click, Knob};
 

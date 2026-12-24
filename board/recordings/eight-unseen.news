@@ -1,5 +1,5 @@
-58000 here again=false waiting=none simulated=true wheel=false hung=false
-58000 tempo 32768 made=58000
+68000 here again=false waiting=none simulated=true wheel=false hung=false
+68000 tempo 32770 made=68000
 185000 down play made=108400
 185000 down loop-in made=112400
 185000 down loop-out made=116400

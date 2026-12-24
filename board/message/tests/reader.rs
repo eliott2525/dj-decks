@@ -40,11 +40,17 @@ impl Fake {
     }
 
     fn say(&mut self, time: u32) -> [u8; SIZE] {
+        self.say_with(time, u32::MAX)
+    }
+
+    /// Changes that are older than `oldest` have no age, as on the real board.
+    fn say_with(&mut self, time: u32, oldest: u32) -> [u8; SIZE] {
         self.message.time = time;
         self.message.number = self.message.number.wrapping_add(1);
         self.message.last = [None; KEPT];
         for (place, (number, down, at)) in self.message.last.iter_mut().zip(self.made.iter().rev()) {
-            *place = Some(Change { number: *number, down: *down, age: Some(time.wrapping_sub(*at)) });
+            let age = time.wrapping_sub(*at);
+            *place = Some(Change { number: *number, down: *down, age: (age <= oldest).then_some(age) });
         }
         self.message.write()
     }
@@ -56,9 +62,11 @@ fn take(reader: &mut Reader, now: u64, bytes: &[u8]) -> Vec<News> {
     all
 }
 
-/// Two messages, 50 ms apart. Only the second one is news. The board's clock is `time` when the player's is `now`.
+/// Two messages, 50 ms apart, and one more. Only that one is news. The board's clock is `time` when the player's is `now`.
 fn settle(reader: &mut Reader, fake: &mut Fake, now: u64, time: u32) -> Vec<News> {
-    assert_eq!(take(reader, now - 50_000, &fake.say(time.wrapping_sub(50_000))), []);
+    for before in [55_000, 5_000] {
+        assert_eq!(take(reader, now - u64::from(before), &fake.say(time.wrapping_sub(before))), []);
+    }
     take(reader, now, &fake.say(time))
 }
 
@@ -163,7 +171,7 @@ fn what_was_down_before_does_nothing_until_it_came_up() {
     fake.change(Cue, true, 0);
     let mut reader = Reader::new();
     reader.opened(0, &mut |_| {});
-    let news = settle(&mut reader, &mut fake, 50_010, 50_000);
+    let news = settle(&mut reader, &mut fake, 55_010, 55_000);
     let waiting = Buttons(1 << Cue.number());
     assert_eq!(news[0], Here { again: false, waiting, flags: Flags(0) });
     assert!(reader.is_here());
@@ -204,6 +212,8 @@ fn whatever_takes_the_board_away_lets_go_of_what_was_held() {
             news.extend(take(&mut reader, 1_400_000, &again.say(5_000)));
             assert!(!reader.is_here() && reader.held().is_empty());
             news.extend(take(&mut reader, 1_451_000, &again.say(56_000)));
+            assert!(!reader.is_here() && reader.held().is_empty());
+            news.extend(take(&mut reader, 1_452_000, &again.say(57_000)));
             assert_eq!(buttons(&news), [(Cue, false), (Hand, false)], "{away:?}");
             assert_eq!(news[2], Gone(away));
             assert!(matches!(news[3], Here { again: true, waiting: Buttons(2), .. }));
@@ -288,7 +298,12 @@ fn a_player_that_reads_late_after_opening_does_nothing_old() {
                 time += every;
             }
             assert_eq!(buttons(&news), [], "{busy} {first_is_read}");
-            assert!(matches!(news[..], [Here { waiting: Buttons(0), .. }, Tempo { .. }]), "{news:?}");
+            // When the first message was new, the player knows the board's clock before it was busy. Then the board is there
+            // earlier, Cue waits for the finger, and what was pressed meanwhile shows.
+            let shows = if first_is_read { 1 } else { 0 };
+            let faults = news.iter().filter(|n| matches!(n, Fault(Missed { .. } | TooLate { .. }))).count();
+            assert_eq!(faults, shows, "{busy} {first_is_read}: {news:?}");
+            assert_eq!(news.iter().filter(|n| matches!(n, Here { .. })).count(), 1);
             fake.change(Cue, true, time - 200);
             let at = 1_000_000 + u64::from(time) - 200;
             assert_eq!(take(&mut reader, at + 200, &fake.say(time)), [Down { button: Cue, at }], "and now it works");
@@ -405,6 +420,7 @@ fn after_a_break_the_tempo_stays_until_the_slider_moves_by_a_millimetre() {
     reader.closed(1_003_000, &mut |_| {});
     reader.opened(1_004_000, &mut |_| {});
     assert_eq!(at(&mut reader, 5, [44_000; 2]), []);
+    assert_eq!(at(&mut reader, 55, [44_500; 2]), []);
     let back = at(&mut reader, 56, [45_000, 20_000]);
     assert!(matches!(back[..], [Here { again: true, .. }, Fault(TempoTracks { .. })]), "{back:?}");
     assert_eq!(at(&mut reader, 57, [45_000; 2]), [], "this is the place it has to leave");
@@ -522,4 +538,112 @@ fn a_board_with_another_version_says_so_once_and_is_soon_gone() {
     let mut news = Vec::new();
     reader.quiet(1_102_000, &mut |n| news.push(n));
     assert_eq!(buttons(&news), [(Cue, false)]);
+}
+
+/// R7: the player reads all that is waiting, but only now and then, or it is held up again and again. The board is there soon.
+#[test]
+fn the_board_is_there_soon_however_seldom_the_player_reads() {
+    for every in [1_000, 10_000] {
+        for period in [1_000u64, 10_000, 20_000, 22_000, 40_000, 60_000, 90_000] {
+            for held_up in [0, 25_000, 60_000] {
+                let mut fake = Fake::new(0, 0);
+                let mut reader = Reader::new();
+                reader.opened(1_000_000, &mut |_| {});
+                let (mut now, mut time, mut round) = (1_000_000, 0, 0);
+                while !reader.is_here() {
+                    round += 1;
+                    now += period + if round % 3 == 0 { held_up } else { 0 };
+                    while 1_000_000 + u64::from(time) <= now {
+                        let news = take(&mut reader, now, &fake.say(time));
+                        assert_eq!(buttons(&news), []);
+                        time += every;
+                    }
+                    let took = now - 1_000_000;
+                    assert!(
+                        took <= 400_000,
+                        "a message each {every}, read each {period}, held up for {held_up}: {took}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// R7: a press while the player finds out what is true is not done, and shows. A finger that only lets go has lost nothing.
+#[test]
+fn a_press_in_the_first_moment_shows() {
+    let first = |change: fn(&mut Fake)| {
+        let mut fake = Fake::new(0, 0);
+        fake.change(Cue, true, 0);
+        let mut reader = Reader::new();
+        reader.opened(1_000_000, &mut |_| {});
+        assert_eq!(take(&mut reader, 1_010_000, &fake.say(10_000)), []);
+        change(&mut fake);
+        assert_eq!(take(&mut reader, 1_060_000, &fake.say(60_000)), []);
+        take(&mut reader, 1_070_000, &fake.say(70_000))
+    };
+    let news = first(|fake| fake.tap(Play, 30_000));
+    assert!(matches!(news[..], [Here { .. }, Fault(Missed { unseen: 2 }), Tempo { .. }]), "{news:?}");
+    let news = first(|fake| fake.change(Cue, false, 30_000));
+    assert!(matches!(news[..], [Here { waiting: Buttons(0), .. }, Tempo { .. }]), "{news:?}");
+}
+
+/// R8: the player stood still for 20 seconds. Cue came up in the first, and Play went down in the twelfth. The release is so
+/// old that it gets the time of now, and a press can't be told before it. It is too late all the same.
+#[test]
+fn an_old_press_behind_a_release_without_a_time_is_too_late() {
+    let mut fake = Fake::new(0, 0);
+    let mut reader = met(&mut fake, 0);
+    fake.change(Cue, true, 10_000);
+    assert_eq!(buttons(&take(&mut reader, 1_010_500, &fake.say(10_500))), [(Cue, true)]);
+    fake.change(Cue, false, 1_000_000);
+    fake.change(Play, true, 12_000_000);
+    let news = take(&mut reader, 21_000_000, &fake.say_with(20_000_000, 16_700_000));
+    assert!(matches!(news[..], [Up { button: Cue, at: 21_000_000, .. }, Fault(TooLate { button: Play })]), "{news:?}");
+    assert_eq!(reader.held(), Buttons::NONE);
+}
+
+/// R12: the player is busy for 3 seconds, reads ten of the messages that wait, and is busy again. Those ten don't tell how
+/// the clocks lie, so a press between them and now is as old as it is.
+#[test]
+fn a_player_that_is_busy_twice_still_knows_how_old_a_press_is() {
+    let mut fake = Fake::new(0, 0);
+    let mut reader = met(&mut fake, 0);
+    let waiting: Vec<_> = (1..=63).map(|i| fake.say(i * 10_000)).collect();
+    for message in &waiting[..10] {
+        assert_eq!(take(&mut reader, 4_000_000, message), []);
+    }
+    fake.change(Play, true, 3_025_000);
+    let mut news = Vec::new();
+    for message in &waiting[10..] {
+        news.extend(take(&mut reader, 6_500_000, message));
+    }
+    for i in 0..10 {
+        news.extend(take(&mut reader, 6_500_000, &fake.say(3_030_000 + i * 10_000)));
+    }
+    assert_eq!(news, [Fault(TooLate { button: Play })]);
+}
+
+/// R7: the first message has waited for 1.7 seconds. Then the player is busy, and what it reads next waited even longer. The
+/// first one tells nothing about the clocks, although nothing better came for a second.
+#[test]
+fn an_old_first_message_is_not_taken_for_a_new_one() {
+    for busy in (100_000..3_000_000).step_by(35_000) {
+        let mut fake = Fake::new(0, 0);
+        let mut reader = Reader::new();
+        reader.opened(2_700_000, &mut |_| {});
+        assert_eq!(take(&mut reader, 2_700_000, &fake.say(1_000_000)), []);
+        let (now, mut time, mut news) = (2_700_000 + busy, 2_700_000 - 1_000_000 + 10_000, Vec::new());
+        for i in 0..63 {
+            if u64::from(time) + 1_000_000 > now {
+                break;
+            }
+            if i % 5 == 0 {
+                fake.tap(Play, time - 1_000);
+            }
+            news.extend(take(&mut reader, now + i, &fake.say(time)));
+            time += 10_000;
+        }
+        assert!(news.is_empty() && !reader.is_here(), "busy for {busy}: {news:?}");
+    }
 }

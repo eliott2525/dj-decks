@@ -6,7 +6,11 @@ use board_watch::*;
 /// Moves a contact at these moments (microseconds, always to the other state), and gives what the board tells: down or up,
 /// when it began, and when that was told.
 fn told(moves: &[u32], start: u32, until: u32) -> (Vec<(bool, u32, u32)>, u32) {
-    let mut contact = Contact::new(PAUSE, start, false);
+    told_by(KEY, moves, start, until)
+}
+
+fn told_by(trembles: u32, moves: &[u32], start: u32, until: u32) -> (Vec<(bool, u32, u32)>, u32) {
+    let mut contact = Contact::new(trembles, start, false);
     let (mut out, mut ignored) = (Vec::new(), 0);
     for now in (0..until).step_by(LOOK as usize) {
         let down = moves.iter().filter(|m| **m <= now).count() % 2 == 1;
@@ -27,7 +31,9 @@ fn a_clean_tap_of_any_length_is_one_press_and_one_release() {
             assert_eq!(told.len(), 2, "held for {held}: {told:?}");
             assert_eq!((told[0], ignored), ((true, 20_000, 20_200), 0));
             assert_eq!((told[1].0, told[1].1), (false, 20_000 + held));
-            assert_eq!(told[1].2 - told[1].1, SURE, "a release is told when it held for 3 ms: {told:?}");
+            // The press was told after 0.2 ms, and then comes the pause.
+            let sure = if held < KEY + REST + 200 { KEY } else { SURE };
+            assert_eq!(told[1].2 - told[1].1, sure, "{told:?}");
         }
     }
 }
@@ -42,11 +48,11 @@ fn a_contact_that_trembles_is_still_one_press_with_the_time_of_its_first_touch()
     assert_eq!(told.iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(), [(true, 20_000), (false, 90_000)]);
 }
 
-/// The fastest that is seen as two presses: each part lasts 3 ms.
+/// The fastest that is seen as two presses: each part lasts 5 ms. Two taps by hand are far slower.
 #[test]
 fn a_quick_release_and_a_quick_second_press_are_not_lost_in_the_pause() {
-    let (told, ignored) = told(&[20_000, 23_000, 26_100, 29_200], 0, 100_000);
-    let expected = [(true, 20_000), (false, 23_000), (true, 26_100), (false, 29_200)];
+    let (told, ignored) = told(&[20_000, 25_100, 30_200, 35_300], 0, 100_000);
+    let expected = [(true, 20_000), (false, 25_100), (true, 30_200), (false, 35_300)];
     assert_eq!(told.iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(), expected);
     assert_eq!(ignored, 0);
 }
@@ -85,6 +91,20 @@ fn long_trembling_is_one_press_too() {
     }
 }
 
+/// The makers say how long a contact can tremble. One single movement of it can last nearly that long.
+#[test]
+fn one_long_opening_while_it_trembles_is_no_second_press() {
+    for (trembles, longest) in [(KEY, 4_900), (KNOB, 9_900)] {
+        for open in (100..=longest).step_by(100) {
+            let press = told_by(trembles, &[20_000, 20_300, 20_300 + open, 100_000], 0, 200_000).0;
+            assert_eq!(press.iter().map(|t| t.0).collect::<Vec<_>>(), [true, false], "{open}: {press:?}");
+            // A release is told after 3 ms, and then the contact closes once more.
+            let release = told_by(trembles, &[20_000, 100_000, 103_200, 103_200 + open], 0, 200_000).0;
+            assert_eq!(release.iter().map(|t| t.0).collect::<Vec<_>>(), [true, false], "{open}: {release:?}");
+        }
+    }
+}
+
 #[test]
 fn a_held_button_whose_contact_opens_for_a_moment_stays_down() {
     for moment in [100, 300, 1_000, 2_900] {
@@ -104,8 +124,8 @@ fn normal_trembling_is_not_counted_as_a_fault() {
 /// The board starts while Play is being let go. At that moment the contact is open, and it closes once more.
 #[test]
 fn a_board_that_starts_in_the_middle_of_a_movement_makes_up_no_press() {
-    for closes in [200, 1_000, 2_900] {
-        let mut contact = Contact::new(PAUSE, 5_000, false);
+    for closes in [200, 1_000, 4_900] {
+        let mut contact = Contact::new(KEY, 5_000, false);
         for now in (5_000..100_000).step_by(LOOK as usize) {
             let look = contact.look(now, (5_300..5_300 + closes).contains(&now));
             assert!(!matches!(look, Look::Changed(_)), "{closes}: {look:?} at {now}");

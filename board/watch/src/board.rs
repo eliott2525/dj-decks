@@ -1,6 +1,6 @@
 use board_message::{AGE_MAX, Button, Buttons, Change, Flags, KEPT, Message, Orders, TEMPO_STEP, Unreadable};
 
-use crate::contact::{Contact, Look, PAUSE, PAUSE_KNOB};
+use crate::contact::{Contact, KEY, KNOB, Look};
 use crate::pins::{KEYS, Use, gp};
 use crate::{Angle, Click, Knob, Slider};
 
@@ -167,7 +167,7 @@ impl Board {
         let contacts = core::array::from_fn(|i| {
             let down = looks.hand(i) && (i < KEYS.len() || self.angle.is_there());
             self.down.put(number(i), down);
-            Contact::new(if number(i) == Button::Knob.number() { PAUSE_KNOB } else { PAUSE }, now, down)
+            Contact::new(if number(i) == Button::Knob.number() { KNOB } else { KEY }, now, down)
         });
         let knob = Knob::new(!looks.high(A), !looks.high(B));
         self.seen = Some(Seen { contacts, knob });

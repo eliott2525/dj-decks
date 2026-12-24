@@ -61,14 +61,15 @@ pub enum Away {
     Unplugged,
     /// The cable is in, but the board says nothing. Also when it never said anything.
     Silent,
-    /// It started again. [`News::Here`] follows at once.
+    /// It started again. [`News::Here`] follows when the player knows what is true, soon after.
     Restarted,
 }
 
 /// Something that must be seen: on the screen, and in the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// More changes than a message repeats, or any change while the board was out of reach. None of them was done.
+    /// More changes than a message repeats, or a change while the board was out of reach, or a press while the player was
+    /// still finding out what is true. None of them was done.
     Missed {
         unseen: u32,
     },

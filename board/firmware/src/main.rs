@@ -35,7 +35,7 @@ static IMAGE: hal::block::ImageDef = hal::block::ImageDef::secure_exe();
 
 /// The crystal on the Pico 2.
 const CRYSTAL: u32 = 12_000_000;
-/// Without a look or without the cable for this long, the chip starts again.
+/// When the looks or the main loop stand still for this long, the chip starts again.
 const HUNG: u32 = 100;
 /// Says that our program was running before the watchdog started the chip again.
 const MARK: u32 = 0x4465_636b;
@@ -308,7 +308,8 @@ fn another_boot(rosc: pac::ROSC, dog: &mut hal::Watchdog) -> u16 {
     boot
 }
 
-/// A fault that nobody planned. The looks stop, so the chip starts again within 100 ms, and says so.
+/// A fault that nobody planned. The looks stop, so the chip starts again within 100 ms, and says so. Before the watchdog
+/// runs, at the very start, the board stays silent instead, and the player shows that.
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     cortex_m::interrupt::disable();

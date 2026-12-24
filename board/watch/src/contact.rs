@@ -1,9 +1,11 @@
-/// After a change was told, the contact may tremble. The pause is over when nothing moved for this long, in microseconds.
-/// Cherry gives 5 ms for the switch.
-pub const PAUSE: u32 = 10_000;
-/// The same for the push of the Browse knob. ALPS gives 10 ms.
-pub const PAUSE_KNOB: u32 = 15_000;
-/// During the pause, the other state must hold for this long without a break before it counts. A release always must.
+/// How long a key can tremble after a change, in microseconds: Cherry gives 5 ms for the switch.
+pub const KEY: u32 = 5_000;
+/// The same for the push of the Browse knob: ALPS gives 10 ms.
+pub const KNOB: u32 = 10_000;
+/// After a change was told comes a pause. It is over when nothing moved for the time above and this.
+pub const REST: u32 = 5_000;
+/// Outside the pause, a release must hold for this long without a break before it counts. During the pause, a release and
+/// a press must both hold for as long as the contact can tremble: a shorter one can be a part of the trembling.
 pub const SURE: u32 = 3_000;
 /// A change began at most this long before the contact held still. Longer trembling belongs to something else.
 pub const FIRST_SIGN: u32 = 5_000;
@@ -15,7 +17,7 @@ const LOOKS: u8 = 3;
 /// One switch, from a trembling piece of metal to "down" and "up".
 #[derive(Debug, Clone)]
 pub struct Contact {
-    pause: u32,
+    trembles: u32,
     /// What the player was told.
     down: bool,
     /// What the metal does, since when, and for how many looks.
@@ -41,10 +43,11 @@ pub enum Look {
 }
 
 impl Contact {
-    /// `down` is how it stands when the board starts. It may be in the middle of a movement, so it begins with a pause.
-    pub fn new(pause: u32, now: u32, down: bool) -> Contact {
+    /// `trembles` is [`KEY`] or [`KNOB`]. `down` is how it stands when the board starts. It may be in the middle of a
+    /// movement, so it begins with a pause.
+    pub fn new(trembles: u32, now: u32, down: bool) -> Contact {
         let pause_from = Some(now);
-        Contact { pause, down, now_down: down, since: now, looks: LOOKS, sign: None, pause_from, normal: false }
+        Contact { trembles, down, now_down: down, since: now, looks: LOOKS, sign: None, pause_from, normal: false }
     }
 
     pub fn is_down(&self) -> bool {
@@ -53,7 +56,7 @@ impl Contact {
 
     /// One look, at `now` in microseconds. The clock may go round.
     pub fn look(&mut self, now: u32, down: bool) -> Look {
-        self.pause_from = self.pause_from.filter(|from| now.wrapping_sub(*from) < self.pause);
+        self.pause_from = self.pause_from.filter(|from| now.wrapping_sub(*from) < self.trembles + REST);
         if down != self.now_down {
             (self.now_down, self.since, self.looks) = (down, now, 0);
             // As long as it trembles, the pause goes on.
@@ -76,8 +79,12 @@ impl Contact {
             now
         });
         // A press outside the pause is told at once. A release can wait: a loose contact must not press Cue twice.
-        let quick = down && self.pause_from.is_none();
-        if self.looks < LOOKS || !quick && held < SURE {
+        let sure = match self.pause_from {
+            Some(_) => self.trembles,
+            None if down => 0,
+            None => SURE,
+        };
+        if self.looks < LOOKS || held < sure {
             return Look::Nothing;
         }
         // The first sign, unless this contact has been trembling for longer than any real press does.
