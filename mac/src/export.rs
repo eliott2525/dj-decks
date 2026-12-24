@@ -94,7 +94,7 @@ impl Exports {
         let Some(picked) = picked else { return Ok(Value::Null) };
         self.place = None;
         let home = Home::open(&self.dir).map_err(|why| why.0)?;
-        let music = crate::library::folders(&self.dir, &home)?;
+        let music = crate::library::prepare::folders(&self.dir, &home)?;
         let number = self.number();
         let place = Place::choose(number, picked, &self.dir, &music)?;
         let answer = json!({"number": number, "folder": place.path.to_string_lossy(), "name": place.name});

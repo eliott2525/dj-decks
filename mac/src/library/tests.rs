@@ -1,7 +1,7 @@
-use super::fixture::{Fixture, silence};
+use super::fixture::{Fixture, prepare, silence};
 use super::*;
 use deck_core::Track;
-use decks_analyse::{Analyser, Answer, Pace};
+use decks_analyse::{Analyser, Answer};
 use decks_types::{Correction, Device};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,16 +12,6 @@ fn list(catalog: &mut Catalog) -> Value {
 
 fn change(catalog: &mut Catalog, id: AudioId, field: &str, value: Value) -> Result<Value, String> {
     catalog.request("edit", &json!({"id": id.to_string(), "field": field, "value": value}))
-}
-
-/// The first pass, without an AI model.
-fn prepare(dir: &Path, look: Look, stop: &AtomicBool, tell: &mut dyn FnMut(Value)) -> Result<Value, String> {
-    let pace = Pace { songs: &|| 2, first: &Vec::new };
-    quick(dir, false, look, 2, &pace, stop, &mut |news| {
-        if let News::Progress(progress) = news {
-            tell(progress);
-        }
-    })
 }
 
 #[test]

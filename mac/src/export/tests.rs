@@ -36,6 +36,12 @@ fn everything(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     all
 }
 
+/// Adds this folder to the library, without an AI model.
+fn prepare(dir: &Path, music: &Path) {
+    let look = crate::library::Look::Folder(music.into());
+    crate::library::fixture::prepare(dir, look, &AtomicBool::new(false), &mut |_| {}).unwrap();
+}
+
 struct Desk {
     root: PathBuf,
     dir: PathBuf,
@@ -65,7 +71,7 @@ impl Desk {
         fs::write(music.join("Set/One.wav"), wav(44_100, 0)).unwrap();
         fs::write(music.join("Set/Two.wav"), wav(22_050, 1)).unwrap();
         fs::write(music.join("Three.wav"), wav(11_025, 2)).unwrap();
-        crate::library::prepare(&dir, None, Some(&music), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        prepare(&dir, &music);
         let desk = Desk { exports: Exports::new(&dir), root, dir, music, picked };
         let one = desk.id("One");
         desk.home().correct(one, What::Grid(Some(GRID))).unwrap();
@@ -178,7 +184,7 @@ fn an_export_is_never_new_music() {
     let args = desk.ask(None);
     desk.start(&args).unwrap();
     // The owner adds the folder around the export to the library later.
-    crate::library::prepare(&desk.dir, None, Some(&desk.picked), &AtomicBool::new(false), &mut |_| {}).unwrap();
+    prepare(&desk.dir, &desk.picked);
     let entries = desk.home().entries().unwrap();
     assert_eq!(entries.len(), 3);
     assert!(entries.iter().all(|entry| entry.files.iter().all(|file| file.starts_with(&desk.music))));

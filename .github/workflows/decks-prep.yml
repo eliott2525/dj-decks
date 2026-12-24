@@ -9,8 +9,8 @@ on:
   pull_request:
     branches: [main]
     # The app is built from all of these.
-    paths: ['mac/**', 'engine/**', 'library/**', 'mixer/Cargo.toml', 'mixer/core/**', 'research/library/Cargo.toml',
-            'research/library/key/**', 'research/library/types/**', '.github/workflows/decks-prep.yml']
+    paths: ['mac/**', 'engine/**', 'library/**', 'mixer/Cargo.toml', 'mixer/core/**', 'screen/**',
+            'research/library/Cargo.toml', 'research/library/key/**', 'research/library/types/**', '.github/workflows/decks-prep.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -49,7 +49,11 @@ jobs:
           workspaces: |
             mac
             engine
-      - run: cargo build --locked && cargo build --locked -p deck-play --manifest-path ../engine/Cargo.toml
+            screen
+      - run: |
+          cargo build --locked
+          cargo build --locked -p deck-play --manifest-path ../engine/Cargo.toml
+          cargo build --locked -p deck-screen --manifest-path ../screen/Cargo.toml
       - name: Fetch the browsers and the AI model
         id: ready
         run: |
@@ -61,6 +65,7 @@ jobs:
           mkdir "$RUNNER_TEMP/shots"
           echo "$RUNNER_TEMP/window/bin" >> "$GITHUB_PATH"
           echo "DECK_PLAY=$(realpath ../engine/target/debug/deck-play)" >> "$GITHUB_ENV"
+          echo "DECK_SCREEN=$(realpath ../screen/target/debug/deck-screen)" >> "$GITHUB_ENV"
       # Each one also runs when another one failed, so that one run says everything.
       - name: The page with a pretend library
         run: python -u tests/list.py
@@ -93,10 +98,24 @@ jobs:
           KEEP: ${{ runner.temp }}/test-export
           SHOTS: ${{ runner.temp }}/shots
         run: python -u tests/together.py
+      - name: From an own playlist to the screen of the player, while the AI model works
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          DECKS_MODEL: ${{ runner.temp }}/beat_this.onnx
+          KEEP: ${{ runner.temp }}/journey
+          SHOTS: ${{ runner.temp }}/shots
+        run: python -u tests/journey.py
       - uses: actions/upload-artifact@v4
         with:
           name: Test-export
           path: ${{ runner.temp }}/test-export
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Test-export-playlist
+          path: ${{ runner.temp }}/journey
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: error
@@ -240,19 +259,38 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          workspaces: engine
+          workspaces: |
+            engine
+            screen
           key: ${{ runner.arch }}
       - run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev
-      - run: cargo build --locked --release -p deck-play --features card
+      - run: |
+          cargo build --locked --release -p deck-play --features card
+          cargo build --locked --release -p deck-screen --features card --manifest-path ../screen/Cargo.toml
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.mac.outputs.export == 'success' && 'Mac-test-export' || 'Test-export' }}
           path: ${{ runner.temp }}/export
       - name: Find and play it
         run: DECK_PLAY="$PWD/target/release/deck-play" python3 ../mac/tests/sounds.py play "$RUNNER_TEMP/export" "$RUNNER_TEMP"
+      # The window on Linux makes this one. The Mac doesn't.
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.window.result == 'success' }}
+        with:
+          name: Test-export-playlist
+          path: ${{ runner.temp }}/playlist
+      - name: An own playlist on the screen of the player
+        if: ${{ needs.window.result == 'success' }}
+        run: DECK_SCREEN="$PWD/../screen/target/release/deck-screen" python3 ../mac/tests/journey.py player "$RUNNER_TEMP/playlist"
       - uses: actions/upload-artifact@v4
         with:
           name: deck-play-Linux-ARM
           path: engine/target/release/deck-play
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deck-screen-Linux-ARM
+          path: screen/target/release/deck-screen
           retention-days: 7
           if-no-files-found: error

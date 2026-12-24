@@ -42,6 +42,11 @@ Object.defineProperty(window, 'webkit', {value:{messageHandlers:{library:port, c
 
 class Window:
     """One run of the program, with its page."""
+    # The file of the AI model, for a run with it.
+    model = []
+
+    def hear(self, reply):
+        """Everything that the program says comes through here before the page gets it."""
 
     def __init__(self, browser, root):
         self.browser, self.root = browser, root
@@ -51,7 +56,7 @@ class Window:
 
     async def __aenter__(self):
         self.child = await asyncio.create_subprocess_exec(
-            APP / 'target/debug/decks-prep', '--test-fixture', self.root,
+            APP / 'target/debug/decks-prep', '--test-fixture', self.root, *self.model,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=8 << 20)
         self.page = await self.browser.new_page(viewport={'width': 960, 'height': 560})
         self.page.set_default_timeout(10000)
@@ -84,6 +89,7 @@ class Window:
     async def receive(self):
         while line := await self.child.stdout.readline():
             reply = json.loads(line)
+            self.hear(reply)
             if 'progress' in reply:
                 stage = reply['progress']['stage']
                 self.stages.append(stage)

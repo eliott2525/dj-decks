@@ -28,26 +28,32 @@ def colour(n):
     return (20 * n + 10, 200 - 15 * n, (90 * n) % 256)
 
 
-def song(n):
-    """Silence with a title, an artist and a cover of one colour."""
+def tags(title, artist, cover=None):
+    """ID3 tags with a cover of one colour."""
     def chunk(name, inside):
         return struct.pack('>I', len(inside)) + name + inside + struct.pack('>I', zlib.crc32(name + inside))
 
     def frame(name, inside):
         return name + struct.pack('>IH', len(inside), 0) + inside
 
-    side = 300
-    rows = (b'\0' + bytes(colour(n)) * side) * side
-    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', side, side, 8, 2, 0, 0, 0))
-           + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
-    inside = frame(b'TIT2', b'\x03' + TITLES[n].encode()) + frame(b'TPE1', b'\x03' + ARTISTS[n % 3].encode())
-    # The last song has no cover.
-    inside += frame(b'APIC', b'\0image/png\0\x03\0' + png) if n < len(TITLES) - 1 else b''
+    inside = frame(b'TIT2', b'\x03' + title.encode()) + frame(b'TPE1', b'\x03' + artist.encode())
+    if cover:
+        side = 300
+        rows = (b'\0' + bytes(cover) * side) * side
+        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', side, side, 8, 2, 0, 0, 0))
+               + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+        inside += frame(b'APIC', b'\0image/png\0\x03\0' + png)
     size = len(inside)
-    tags = b'ID3\x03\0\0' + bytes(size >> by & 127 for by in (21, 14, 7, 0)) + inside
+    inside = b'ID3\x03\0\0' + bytes(size >> by & 127 for by in (21, 14, 7, 0)) + inside
+    return b'id3 ' + struct.pack('<I', len(inside)) + inside + b'\0' * (len(inside) % 2)
+
+
+def song(n):
+    """Silence with a title, an artist and a cover. The last song has no cover."""
     sound = bytes(2 * (44100 * 3 + 4410 * n))
     pieces = b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 44100, 88200, 2, 16)
-    pieces += b'data' + struct.pack('<I', len(sound)) + sound + b'id3 ' + struct.pack('<I', len(tags)) + tags + b'\0' * (len(tags) % 2)
+    pieces += b'data' + struct.pack('<I', len(sound)) + sound
+    pieces += tags(TITLES[n], ARTISTS[n % 3], colour(n) if n < len(TITLES) - 1 else None)
     return b'RIFF' + struct.pack('<I', len(pieces)) + pieces
 
 
@@ -320,4 +326,5 @@ async def main():
             await browser.close()
 
 
-asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(main())

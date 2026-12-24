@@ -3,11 +3,11 @@
 #[cfg(test)]
 pub mod fixture;
 mod playlists;
-mod prepare;
+pub mod prepare;
 #[cfg(test)]
 mod tests;
 
-pub use prepare::{Look, News, folders, listen, quick};
+pub use prepare::{Look, News, listen, quick};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
 use decks_analyse::{DECODER, beats_version};

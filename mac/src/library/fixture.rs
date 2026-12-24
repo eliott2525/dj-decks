@@ -1,8 +1,10 @@
 //! A library in a temporary folder, shared by the tests.
-use super::Catalog;
+use super::{Catalog, Look, News, quick};
+use decks_analyse::Pace;
 use decks_types::AudioId;
+use serde_json::Value;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
@@ -18,6 +20,16 @@ pub fn silence(frames: u32) -> Vec<u8> {
     wav.extend(size.to_le_bytes());
     wav.resize(44 + size as usize, 0);
     wav
+}
+
+/// The first pass, without an AI model.
+pub fn prepare(dir: &Path, look: Look, stop: &AtomicBool, tell: &mut dyn FnMut(Value)) -> Result<Value, String> {
+    let pace = Pace { songs: &|| 2, first: &Vec::new };
+    quick(dir, false, look, 2, &pace, stop, &mut |news| {
+        if let News::Progress(progress) = news {
+            tell(progress);
+        }
+    })
 }
 
 pub struct Fixture {
