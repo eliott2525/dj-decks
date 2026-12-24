@@ -1,0 +1,18 @@
+[package]
+name = "board-tapes"
+description = "Pretended hands for the button board, the recorded messages, and the tools around them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+board-message.workspace = true
+board-watch.workspace = true
+
+[dev-dependencies]
+deck-core.workspace = true
+
+[lints]
+workspace = true
