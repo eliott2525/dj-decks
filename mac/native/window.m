@@ -35,7 +35,7 @@ static Decks *app;
         panel.allowsMultipleSelection = NO;
         panel.canCreateDirectories = export;
         panel.prompt = export ? @"Choose" : @"Add Folder";
-        panel.message = export ? @"Choose where Decks may create a new folder for the test export."
+        panel.message = export ? @"Choose where Decks may create a new folder, or choose an earlier export to bring it up to date."
                                : @"Choose a folder of music to analyse on this Mac.";
         [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
             decks_request(json.UTF8String, result == NSModalResponseOK ? panel.URL.path.UTF8String : NULL);

@@ -29,7 +29,7 @@ const VALUES: [&str; 15] = [
     "playlist",
 ];
 /// Every option without one.
-const SWITCHES: [&str; 14] = [
+const SWITCHES: [&str; 15] = [
     "all",
     "again",
     "check",
@@ -40,6 +40,7 @@ const SWITCHES: [&str; 14] = [
     "deep",
     "repair-files",
     "remove-songs",
+    "in-parts",
     "keep-in",
     "test-folder",
     "test-image",

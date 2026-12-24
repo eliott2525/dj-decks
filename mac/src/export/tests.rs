@@ -1,4 +1,6 @@
 //! With the real library, the real writer and short files of silence or noise. No stick and no other disk is touched.
+mod update;
+
 use super::*;
 use decks_types::{Grid, What};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -71,11 +73,16 @@ impl Desk {
         fs::write(music.join("Set/One.wav"), wav(44_100, 0)).unwrap();
         fs::write(music.join("Set/Two.wav"), wav(22_050, 1)).unwrap();
         fs::write(music.join("Three.wav"), wav(11_025, 2)).unwrap();
-        prepare(&dir, &music);
         let desk = Desk { exports: Exports::new(&dir), root, dir, music, picked };
+        desk.prepare();
         let one = desk.id("One");
         desk.home().correct(one, What::Grid(Some(GRID))).unwrap();
         desk
+    }
+
+    /// Looks through the music and analyses what is new.
+    fn prepare(&self) {
+        prepare(&self.dir, &self.music);
     }
 
     fn home(&self) -> Home {

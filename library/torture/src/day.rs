@@ -367,6 +367,7 @@ impl<'a> Story<'a> {
             last: self.world.last,
         };
         let stop = AtomicBool::new(false);
+        let earlier = self.libraries.len();
         let filled = way.fill(stick, &load, &stop, &mut |step| {
             self.saw(top);
             let of = |bytes| if bytes == 0 { "begin" } else { "go on" };
@@ -394,6 +395,20 @@ impl<'a> Story<'a> {
             return Err("fill said Ok, but the new library can't be read".into());
         }
         self.world.last = filled.library.number;
+        if way.is_whole() && before.number > 0 {
+            // S10a: each library that a player could find is all of the old one, or all of the new one.
+            let part = |library: &&Library| library.songs != before.songs && library.songs.len() != songs.len();
+            // A panic counts as a broken rule. An error only means that the owner has to do something.
+            if let Some(part) = self.libraries[earlier..].iter().find(part) {
+                panic!("a player could find {} songs of the new {}", part.songs.len(), songs.len());
+            }
+            if filled.old_stays {
+                assert!(filled.library.songs == before.songs, "the library from before didn't stay");
+                assert!(!fits || stop_at.is_some(), "not all songs are there: {:?}", filled.failed);
+                // Nothing leaves the stick now, also no correction.
+                return Ok(());
+            }
+        }
         if fits && stop_at.is_none() && (filled.library.songs.len() != songs.len() || !filled.failed.is_empty()) {
             return Err(format!("not all songs are there: {} bytes missing, {:?}", filled.missing, filled.failed));
         }

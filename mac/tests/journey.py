@@ -243,7 +243,7 @@ async def window(root, out):
             assert any(track['waiting'] for track in await w.tracks()), 'the model had nothing left to do'
             start = time.monotonic()
             await w.open()
-            await expect(at('#exportTracks option:checked')).to_have_text(PLAYLIST)
+            await expect(at('#exportTracks label:has(:checked)')).to_have_text(PLAYLIST)
             await w.choose(out, 'Creates “Decks test”')
             await expect(at('#exportScope')).to_contain_text('3 tracks, ')
             pressed, heard = len(w.news), [one for one in w.news if len(one) > 3]

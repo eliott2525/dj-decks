@@ -43,6 +43,7 @@ STICK
       --playlist NAME    Only this playlist. It can be there more than once
       --repair-files     Also reads all music on the stick, and writes again what is damaged
       --remove-songs     It is right that most songs on the stick go away, or those of a missing folder
+      --in-parts         When it stops in the middle, players find what is there by then, and not what was there before
       --keep-in          Doesn't eject the stick at the end
       --test-folder      STICK is a folder for a test
       --test-image       STICK is a disk image for a test

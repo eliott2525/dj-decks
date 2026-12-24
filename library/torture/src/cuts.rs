@@ -674,7 +674,7 @@ fn title(options: &Options) -> String {
 fn verdict(way: &str, format: Format, count: &Count) -> bool {
     let [library, music, notes] = count.faults;
     match way {
-        "own" => library + music + notes + count.alarms == 0,
+        "own" | "whole" => library + music + notes + count.alarms == 0,
         "bad-music-last" => music > 0,
         // On exFAT, Linux writes a new name so that this way only fails when nobody repairs the stick.
         "bad-rename" if format == Format::Exfat => library + notes + count.in_phase(NOT_ALLOWED, Class::Broken) > 0,

@@ -7,7 +7,8 @@ mod common;
 
 use common::{Files, Folder, Rng, files, rounds, seeds};
 use decks_store::{
-    Checked, Filled, Load, Problem, Ready, Step, Wrong, check, fill, fill_again, fill_limited, music, read, wave,
+    Checked, Filled, How, LONGEST, Load, Problem, Ready, Step, Wrong, check, fill, fill_again, fill_as, fill_limited,
+    music, read, waits, wave,
 };
 use decks_types::{AudioId, Library, Playlist, Song};
 use decks_wave::{Column, Wave};
@@ -626,7 +627,8 @@ fn child() {
     let ready = Ready::test_folder(Path::new(&stick)).unwrap();
     println!("\n@go");
     let limit = std::env::var("FILL_LIMIT").ok().map(|limit| limit.parse().unwrap());
-    fill_limited(&ready, &load, &[], limit, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let how = How { limit, whole: std::env::var_os("FILL_WHOLE").is_some(), ..How::default() };
+    fill_as(&ready, &load, how, &AtomicBool::new(false), &mut |_| {}).unwrap();
     println!("@ok");
 }
 
@@ -643,7 +645,8 @@ fn a_killed_fill_goes_on() {
     let mut rng = Rng(seeds(410, 1).start);
     // With enough room, and so full that the old songs have to go first.
     let tight = 8_750_000 + new.iter().map(|&number| mac.bytes(number).len() as u64).sum::<u64>();
-    for limit in [None, Some(tight)] {
+    // The last time all or nothing (rule S10a).
+    for (limit, whole_or_not) in [(None, false), (Some(tight), false), (None, true)] {
         (mac.drawing, mac.quick) = (2, false);
         let stick = Folder::new("killed");
         let put_back = || common::put(&stick, &whole);
@@ -663,6 +666,7 @@ fn a_killed_fill_goes_on() {
             child.args(["--exact", "child", "--nocapture"]).stdout(Stdio::piped()).stderr(Stdio::null());
             child.env("FILL_STICK", &*stick).env("FILL_MAC", &*mac.folder);
             limit.map(|limit| child.env("FILL_LIMIT", limit.to_string()));
+            whole_or_not.then(|| child.env("FILL_WHOLE", "yes"));
             let mut child = child.spawn().unwrap();
             let mut said = BufReader::new(child.stdout.take().unwrap());
             let mut text = String::new();
@@ -684,7 +688,7 @@ fn a_killed_fill_goes_on() {
             match now.songs.len() {
                 8 => before += 1,
                 12 => after += 1,
-                _ => {}
+                some => assert!(!whole_or_not, "round {round}: a player finds {some} songs"),
             }
             middle += u64::from(!too_late);
             let filled = mac.fill(&stick, &new, limit).unwrap();
@@ -705,4 +709,341 @@ fn a_killed_fill_goes_on() {
         println!("{middle} of {many} killed in the middle, {before} with the old library, {after} with the new one");
         assert!(middle > many / 4, "{middle}");
     }
+}
+
+/// Rule S10a, as a player sees it: the library in use is the one from before, or the new one with everything. Never less.
+fn assert_old_or_new(top: &Path, old: &[u64], new: &[u64], why: &str) {
+    let found: Vec<AudioId> = read(top).unwrap().library.songs.iter().map(|song| song.id).collect();
+    let is = |songs: &[u64]| found == songs.iter().map(|&number| song(number).id).collect::<Vec<_>>();
+    assert!(is(old) || is(new), "{why}: a player finds {} songs", found.len());
+}
+
+fn whole(top: &Path, load: &Load, limit: Option<u64>, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Filled {
+    let how = How { whole: true, limit, ..How::default() };
+    fill_as(&Ready::test_folder(top).unwrap(), load, how, stop, tell).unwrap()
+}
+
+/// Rule S10a: a stop at any moment changes nothing for a player. What was copied isn't copied again.
+#[test]
+fn all_or_nothing_after_a_stop() {
+    let mac = Mac::new(3_000);
+    // Songs come, songs go, and one stays.
+    let (old, new) = ([1, 2, 3], [3, 4, 5, 6]);
+    let wave = |id: AudioId| drawn(id, 1);
+    let mut stopped = 0;
+    for moment in 1.. {
+        let stick = Folder::new("whole");
+        let before = mac.fill(&stick, &old, None).unwrap();
+        let (stop, mut steps) = (AtomicBool::new(false), 0);
+        let filled = whole(&stick, &mac.load(&new, &wave, &|_, _| true), None, &stop, &mut |_| {
+            // The same as a power cut here: the player finds what is there now.
+            assert_old_or_new(&stick, &old, &new, &format!("moment {moment}, step {steps}"));
+            assert_all_files_are_there(&stick);
+            steps += 1;
+            stop.store(steps >= moment, Ordering::Relaxed);
+        });
+        assert_eq!(filled.stopped, filled.old_stays);
+        if filled.stopped {
+            assert_eq!((read(&stick).unwrap().older, &filled.library), (false, &before.library), "moment {moment}");
+            assert!(look(&stick).is_good());
+            stopped += 1;
+        }
+        let copied = filled.copied;
+        let last = whole(&stick, &mac.load(&new, &wave, &|_, _| true), None, &AtomicBool::new(false), &mut |_| {});
+        assert!(!last.old_stays && (!filled.stopped || last.copied == 3 - copied), "moment {moment}: {last:?}");
+        assert_good(&stick, &last, &new);
+        if steps < moment {
+            break;
+        }
+    }
+    assert!(stopped > 8, "{stopped}");
+}
+
+/// Rule S10a: a song that is gone or changed on the Mac, for example because its disk was pulled out in the middle.
+#[test]
+fn all_or_nothing_when_a_song_cant_be_copied() {
+    let (mac, stick) = (Mac::new(3_000), Folder::new("fails"));
+    let (old, new) = ([1, 2, 3], [3, 4, 5, 6]);
+    let before = mac.fill(&stick, &old, None).unwrap();
+    let wave = |id: AudioId| drawn(id, 1);
+    let go = AtomicBool::new(false);
+    let bad = song(5).id;
+    let changed = whole(&stick, &mac.load(&new, &wave, &|id, _| id != bad), None, &go, &mut |_| {});
+    let load = mac.load(&new, &wave, &|_, _| true);
+    fs::remove_file(mac.file(5)).unwrap();
+    let gone = whole(&stick, &load, None, &go, &mut |_| {});
+    for filled in [changed, gone] {
+        assert!(filled.old_stays && !filled.stopped && filled.missing == 0, "{filled:?}");
+        assert_eq!(filled.failed.iter().map(|failed| failed.0).collect::<Vec<_>>(), [bad]);
+        assert_eq!(filled.library, before.library);
+        assert!(look(&stick).is_good());
+    }
+    let last = whole(&stick, &mac.load(&new, &wave, &|_, _| true), None, &go, &mut |_| {});
+    assert_eq!(last.copied, 1);
+    assert_good(&stick, &last, &new);
+}
+
+/// Rule S10a on a full stick: only the songs of the libraries before the present one go. When that isn't enough, nothing
+/// is copied, and the owner hears how much is missing.
+#[test]
+fn all_or_nothing_on_a_full_stick() {
+    let mac = Mac { longest: 900_000, ..Mac::new(0) };
+    let bytes = |songs: &[u64]| songs.iter().map(|&number| mac.bytes(number).len() as u64).sum::<u64>();
+    let (first, old, new): (Vec<u64>, Vec<u64>, Vec<u64>) = ((0..10).collect(), (10..20).collect(), (18..28).collect());
+    let wave = |id: AudioId| drawn(id, 1);
+    let go = AtomicBool::new(false);
+    let extra = 8_900_000;
+    let stick = Folder::new("full");
+    mac.fill(&stick, &first, None).unwrap();
+    let before = mac.fill(&stick, &old, None).unwrap();
+    let same = |now: &Library| same_without_number(now, &before.library);
+
+    // Room for the old songs, and for half of the new ones.
+    let small = bytes(&old) + bytes(&new[2..]) / 2 + extra;
+    let mut copying = 0;
+    let filled = whole(&stick, &mac.load(&new, &wave, &|_, _| true), Some(small), &go, &mut |step| {
+        copying += usize::from(matches!(step, Step::Copying { .. }));
+        assert!(same(&read(&stick).unwrap().library));
+        assert_all_files_are_there(&stick);
+    });
+    assert!(filled.old_stays && filled.missing > 0 && copying == 0 && same(&filled.library), "{filled:?}");
+    assert!(filled.failed[0].1.contains("There is no room"));
+    assert!(look(&stick).is_good());
+
+    // The number is right. The first songs have to go for it, and the old ones stay until the end.
+    let more = small + filled.missing;
+    mac.fill(&stick, &first, None).unwrap();
+    let before = mac.fill(&stick, &old, None).unwrap();
+    let filled = whole(&stick, &mac.load(&new, &wave, &|_, _| true), Some(more), &go, &mut |step| {
+        assert!(size(&stick) <= more.max(bytes(&first) + bytes(&old) + extra), "it took more than there is");
+        assert_all_files_are_there(&stick);
+        if matches!(step, Step::Copying { .. }) {
+            assert!(same_without_number(&read(&stick).unwrap().library, &before.library));
+        }
+    });
+    assert_good(&stick, &filled, &new);
+    assert!(!filled.old_stays && filled.missing == 0);
+}
+
+/// Rule S10a when all of it seemed to fit, and then the room goes while it copies: files take more room than their length,
+/// and another program can write on the stick. The first songs go for it, and when that isn't enough, the old ones stay.
+#[test]
+fn all_or_nothing_when_the_room_goes_in_the_middle() {
+    let mac = Mac { longest: 900_000, ..Mac::new(0) };
+    let bytes = |songs: &[u64]| songs.iter().map(|&number| mac.bytes(number).len() as u64).sum::<u64>();
+    let (first, old, new): (Vec<u64>, Vec<u64>, Vec<u64>) = ((0..10).collect(), (10..20).collect(), (20..30).collect());
+    let wave = |id: AudioId| drawn(id, 1);
+    for (taken, fits) in [(bytes(&first) / 2, true), (bytes(&first) + bytes(&new), false)] {
+        let stick = Folder::new("taken");
+        mac.fill(&stick, &first, None).unwrap();
+        mac.fill(&stick, &old, None).unwrap();
+        let limit = size(&stick) + bytes(&new) + 8_800_000;
+        let mut copying = 0;
+        let filled =
+            whole(&stick, &mac.load(&new, &wave, &|_, _| true), Some(limit), &AtomicBool::new(false), &mut |step| {
+                assert_old_or_new(&stick, &old, &new, &format!("{fits}, {step:?}"));
+                assert_all_files_are_there(&stick);
+                if let Step::Copying { number: 3, .. } = step {
+                    fs::write(stick.join("DECKS/other"), vec![0; taken as usize]).unwrap();
+                }
+                copying += usize::from(matches!(step, Step::Copying { .. }));
+            });
+        assert!(copying > 2, "it saw too early that there is no room");
+        assert_eq!((filled.old_stays, filled.missing > 0), (!fits, !fits), "{filled:?}");
+        if fits {
+            assert_good(&stick, &filled, &new);
+        } else {
+            assert_old_or_new(&stick, &old, &old, "after it");
+            assert!(look(&stick).is_good());
+        }
+    }
+}
+
+/// Rule S10a while a damaged file is repaired. The library in use names it, and a deck can still play it. So the repaired
+/// one goes beside it, whatever ends the copy.
+#[test]
+fn all_or_nothing_while_a_file_is_repaired() {
+    let (mac, stick) = (Mac::new(3_000_000), Folder::new("repair-whole"));
+    let songs = [1, 2, 3];
+    let before = mac.fill(&stick, &songs, None).unwrap();
+    let bad = &before.library.songs[1];
+    let path = music(&stick, bad);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[10] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    let damaged = files(&stick);
+    let (wave, wrong) = (|id: AudioId| drawn(id, 1), [bad.id]);
+    let try_it = |still: &dyn Fn(AudioId, &Path) -> bool, stop_at: usize| {
+        let (stop, mut steps) = (AtomicBool::new(false), 0);
+        let how = How { whole: true, wrong: &wrong, ..How::default() };
+        let load = mac.load(&songs, &wave, still);
+        fill_as(&Ready::test_folder(&stick).unwrap(), &load, how, &stop, &mut |step| {
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{step:?}");
+            steps += usize::from(matches!(step, Step::Copying { .. }));
+            stop.store(steps >= stop_at, Ordering::Relaxed);
+        })
+        .unwrap()
+    };
+    for stop_at in [1, 2, usize::MAX] {
+        // The last one isn't stopped. The song has changed on the Mac.
+        let filled = try_it(&|id, _| id != bad.id, stop_at);
+        assert!(filled.old_stays && filled.stopped == (stop_at < usize::MAX), "{filled:?}");
+        assert_eq!(files(&stick), damaged, "stopped at {stop_at}");
+    }
+    let filled = try_it(&|_, _| true, usize::MAX);
+    assert!(!filled.old_stays && filled.copied == 1 && filled.library.songs[1].place != bad.place, "{filled:?}");
+    assert_good(&stick, &filled, &songs);
+    // No library may name the damaged one any more: when the newest list or the new file is lost, it would come back.
+    assert!(!path.exists() && each_copy(&stick).iter().all(|library| library.songs[1].place != bad.place));
+    for lost in ["list", "file"] {
+        if lost == "list" {
+            let newest = read(&stick).unwrap().library.number;
+            let list = (1..=3).map(|n| stick.join(format!("DECKS/LIBRARY.{n}"))).find(|path| {
+                let old = fs::read(path).unwrap();
+                fs::write(path, &old[..old.len() - 1]).unwrap();
+                let found = read(&stick).unwrap().library.number != newest;
+                fs::write(path, old).unwrap();
+                found
+            });
+            fs::write(list.unwrap(), "lost").unwrap();
+        } else {
+            fs::remove_file(music(&stick, &read(&stick).unwrap().library.songs[1])).unwrap();
+        }
+        let load = mac.load(&songs, &wave, &|_, _| true);
+        let filled = whole(&stick, &load, None, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(filled.copied, usize::from(lost == "file"), "{lost}");
+        assert_good(&stick, &filled, &songs);
+    }
+
+    // A file with another length is seen without a list.
+    let short = music(&stick, &read(&stick).unwrap().library.songs[0]);
+    fs::write(&short, "short").unwrap();
+    let stop = AtomicBool::new(false);
+    let filled = whole(&stick, &mac.load(&songs, &wave, &|_, _| true), None, &stop, &mut |step| {
+        stop.store(matches!(step, Step::Copying { .. }), Ordering::Relaxed);
+    });
+    assert!(filled.old_stays && fs::read(&short).unwrap() == b"short");
+    let filled = whole(&stick, &mac.load(&songs, &wave, &|_, _| true), None, &AtomicBool::new(false), &mut |_| {});
+    assert_good(&stick, &filled, &songs);
+}
+
+/// A song leaves, and its file waits for the older libraries. It is damaged there, where no `check` looks. Then the song
+/// comes back.
+#[test]
+fn a_song_that_comes_back_is_compared() {
+    let (mac, stick) = (Mac::new(3_000), Folder::new("back"));
+    let first = mac.fill(&stick, &[1, 2], None).unwrap();
+    mac.fill(&stick, &[1], None).unwrap();
+    let path = music(&stick, &first.library.songs[1]);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let load = mac.load(&[1, 2], &|id| drawn(id, 1), &|_, _| true);
+    let filled = fill(&Ready::test_folder(&stick).unwrap(), &load, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert_good(&stick, &filled, &[1, 2]);
+}
+
+/// The disk of a computer needs some room for everything else. What was copied before a stop counts as there.
+#[test]
+fn some_room_stays_free() {
+    let (mac, stick) = (Mac::new(3_000), Folder::new("leave"));
+    let (wave, ready) = (|id: AudioId| drawn(id, 1), Ready::test_folder(&stick).unwrap());
+    let before = mac.fill(&stick, &[1], None).unwrap();
+    let load = mac.load(&[1, 2, 3], &wave, &|_, _| true);
+    let how = How { whole: true, leave: u64::MAX, ..How::default() };
+    let filled = fill_as(&ready, &load, how, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert!(filled.old_stays && filled.missing > 0 && filled.library == before.library, "{filled:?}");
+    let there = || [1, 2, 3].map(|n| waits(&stick, &song(n), &mac.file(n), mac.bytes(n).len() as u64));
+    assert_eq!(there(), [true, false, false]);
+    let stop = AtomicBool::new(false);
+    whole(&stick, &load, None, &stop, &mut |step| {
+        stop.store(matches!(step, Step::Copying { number: 2, .. }), Ordering::Relaxed);
+    });
+    assert_eq!(there(), [true, true, false]);
+    assert!(!waits(&stick, &song(2), &mac.file(2), 1));
+}
+
+/// No stick can ever hold this song. It would keep all the others away for ever.
+#[test]
+fn all_or_nothing_without_a_song_that_is_too_long() {
+    let (mac, stick) = (Mac::new(3_000), Folder::new("long"));
+    let (wave, go) = (|id: AudioId| drawn(id, 1), AtomicBool::new(false));
+    mac.fill(&stick, &[1, 2], None).unwrap();
+    // It takes no room on this disk.
+    fs::File::create(mac.file(9)).unwrap().set_len(LONGEST + 1).unwrap();
+    let ids = |all: &[u64]| all.iter().map(|&number| song(number).id).collect::<Vec<_>>();
+    let there = |filled: &Filled| filled.library.songs.iter().map(|song| song.id).collect::<Vec<_>>();
+    let filled = whole(&stick, &mac.load(&[2, 9, 3], &wave, &|_, _| true), None, &go, &mut |_| {});
+    assert!(!filled.old_stays && filled.failed.len() == 1 && filled.failed[0].1.contains("4 GB"), "{filled:?}");
+    assert_eq!((filled.failed[0].0, there(&filled)), (song(9).id, ids(&[2, 3])));
+    assert!(look(&stick).is_good());
+    // Another reason still counts.
+    let changed = song(4).id;
+    let filled = whole(&stick, &mac.load(&[2, 9, 4], &wave, &|id, _| id != changed), None, &go, &mut |_| {});
+    assert!(filled.old_stays && filled.failed.len() == 2 && there(&filled) == ids(&[2, 3]), "{filled:?}");
+}
+
+/// Nothing is there that could stay. So what got there is of use.
+#[test]
+fn all_or_nothing_begins_on_an_empty_stick_with_what_got_there() {
+    let (mac, stick) = (Mac::new(3_000), Folder::new("empty"));
+    let (stop, wave) = (AtomicBool::new(false), |id: AudioId| drawn(id, 1));
+    let filled = whole(&stick, &mac.load(&[1, 2, 3, 4], &wave, &|_, _| true), None, &stop, &mut |step| {
+        stop.store(matches!(step, Step::Copying { number: 3, .. }), Ordering::Relaxed);
+    });
+    assert!(filled.stopped && !filled.old_stays);
+    assert_eq!(filled.library.songs.len(), 2);
+    assert!(look(&stick).is_good());
+}
+
+/// Rule S10a on many days with random songs, room, stops, songs that fail, and damaged files.
+#[test]
+fn random_days_all_or_nothing() {
+    let (mut stayed, mut done) = (0, 0);
+    for seed in seeds(430, rounds(8, 100)) {
+        let mut rng = Rng(seed);
+        let (mut mac, stick) = (Mac::new(200_000), Folder::new("whole-days"));
+        for day in 0..12 {
+            let why = format!("seed {seed}, day {day}");
+            let songs: Vec<u64> = (0..24).filter(|_| rng.chance(50)).collect();
+            mac.drawing = 1 + rng.below(2) as u8;
+            let limit = rng.chance(40).then(|| 8_700_000 + size(&stick) / 2 + rng.below(2_500_000) as u64);
+            let stop_at = if rng.chance(30) { rng.below(60) } else { usize::MAX };
+            let bad = rng.chance(20).then(|| song(rng.below(24) as u64).id);
+            let drawing = mac.drawing;
+            let wave = move |id: AudioId| drawn(id, drawing);
+            let still = move |id: AudioId, _: &Path| Some(id) != bad;
+            let load = mac.load(&songs, &wave, &still);
+            let before = read(&stick).ok().map(|read| read.library);
+            let (stop, mut steps) = (AtomicBool::new(false), 0);
+            // Another program writes on the stick, and takes it away again before the next day.
+            let other = rng.chance(30).then(|| (rng.below(40), rng.below(3_000_000)));
+            let filled = whole(&stick, &load, limit, &stop, &mut |_| {
+                steps += 1;
+                if let Some((_, long)) = other.filter(|(at, _)| *at == steps && stick.join("DECKS").is_dir()) {
+                    fs::write(stick.join("DECKS/other"), vec![0; long]).unwrap();
+                }
+                stop.store(steps > stop_at, Ordering::Relaxed);
+                if let Some(before) = &before {
+                    let now = read(&stick).unwrap().library;
+                    let is_new = now.songs.len() == songs.len()
+                        && now.songs.iter().zip(&songs).all(|(s, n)| s.id == song(*n).id);
+                    assert!(is_new || same_without_number(&now, before), "{why}");
+                }
+                assert_all_files_are_there(&stick);
+            });
+            let _ = fs::remove_file(stick.join("DECKS/other"));
+            let now = read(&stick).map(|read| read.library).unwrap_or_default();
+            assert!(now == filled.library, "{why}");
+            if let Some(before) = before {
+                let whole = !filled.stopped && filled.missing == 0 && filled.failed.is_empty();
+                assert_eq!(filled.old_stays, !whole, "{why}");
+                assert!(whole || same_without_number(&now, &before), "{why}");
+                assert!(!whole || now.songs.len() == songs.len(), "{why}");
+                (stayed, done) = (stayed + usize::from(!whole), done + usize::from(whole));
+            }
+            assert!(now.number == 0 || look(&stick).is_good(), "{why}");
+        }
+    }
+    assert!(stayed > 10 && done > 10, "{stayed} stayed, {done} done");
 }

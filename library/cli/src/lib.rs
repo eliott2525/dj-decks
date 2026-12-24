@@ -4,10 +4,10 @@
 #![forbid(unsafe_code)]
 
 use decks_home::Home;
-use decks_store::{Checked, Filled, Load, Ready, Step};
+use decks_store::{Checked, Filled, How, Load, Ready, Step};
 use decks_types::{AudioId, Correction, Device, Library, Song};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 /// The text is for the owner, in plain English.
@@ -47,6 +47,13 @@ pub struct Wish {
     pub repair_files: bool,
     /// Go on when most songs of the stick would go away. See [`write_stick`].
     pub remove_songs: bool,
+    /// The songs that the owner has seen on a list of those that go. Then these may go, however many they are, and any other
+    /// one stops the writing.
+    pub may_go: Option<Vec<AudioId>>,
+    /// All or nothing (rule S10a): what a player finds on the stick now stays until everything new is there.
+    pub whole: bool,
+    /// So many bytes stay free. A folder on a computer shares its disk with everything else there.
+    pub leave: u64,
 }
 
 /// What happens while a stick is written.
@@ -98,7 +105,8 @@ pub struct Wrote {
     pub went: Vec<AudioId>,
     /// What was found when the stick was read again. `None` after a stop.
     pub checked: Option<Checked>,
-    /// The stick gave back the library that was written, and everything that it names.
+    /// The stick gave back the library that was written, and everything that it names. When the one from before stays:
+    /// that one, and its music.
     pub all_there: bool,
     /// The stick, still mounted.
     pub stick: Ready,
@@ -134,6 +142,14 @@ pub fn write_stick(
     tell: &mut dyn FnMut(Now),
 ) -> Result<Wrote, Problem> {
     let _busy = home.busy()?;
+    // Otherwise old files would be taken away that are the owner's own music.
+    if let Some(folder) = music_inside(home, stick.top())? {
+        return Err(Problem(format!(
+            "{} is a music folder of your library, and it is inside the folder that is written. Take it out of the \
+             library first, or write somewhere else. Nothing was written.",
+            folder.display()
+        )));
+    }
     let took = take_from_stick(home, stick.top())?;
     tell(Now::Took(&took));
     let pack = home.pack(wish.playlists.as_deref())?;
@@ -141,12 +157,16 @@ pub fn write_stick(
     let going = before.map_or(Vec::new(), |library| going(library, &pack.library));
     if let Some(before) = before.filter(|_| !wish.remove_songs) {
         let away = going.iter().filter(|song| pack.away.contains(&song.id)).count();
+        let unseen = |may: &Vec<AudioId>| going.iter().any(|song| !may.contains(&song.id));
+        if away == 0 && wish.may_go.as_ref().is_some_and(unseen) {
+            return Err(Problem("Other songs would go now than those that you saw. Nothing was written.".into()));
+        }
         let why = if away > 0 {
             "because the folder with their music isn't there now"
         } else {
             "because they aren't in what you want to write"
         };
-        if away > 0 || 2 * going.len() > before.songs.len() {
+        if away > 0 || wish.may_go.is_none() && 2 * going.len() > before.songs.len() {
             return Err(Problem(format!(
                 "{} of the {} songs on this stick would be taken away, {why}. Is the disk with the music connected? \
                  Nothing was written. If it is right, add --remove-songs.",
@@ -186,14 +206,16 @@ pub fn write_stick(
         still: &|id, file| home.still(id, file),
         last,
     };
-    let filled = decks_store::fill_again(&stick, &load, &wrong, stop, &mut |step| tell(Now::Filling(step)))?;
+    let how = How { wrong: &wrong, whole: wish.whole, leave: wish.leave, limit: None };
+    let filled = decks_store::fill_as(&stick, &load, how, stop, &mut |step| tell(Now::Filling(step)))?;
     // After a stop at the very start, there can still be no library at all.
     if filled.library.number > 0 {
         home.wrote(filled.library.stick, filled.library.number)?;
     }
 
     // The owner has heard of the lost ones, because `tell` came first (rule N4).
-    if let Some(before) = before.filter(|_| !filled.stopped) {
+    // When the library from before stays, it is the only one that has them, so they stay too (rule N3).
+    if let Some(before) = before.filter(|_| !filled.stopped && !filled.old_stays) {
         let known = home.taken(before, &took.notes)?;
         for &device in &took.devices {
             decks_store::corrections::clear(&stick, device, &known)?;
@@ -207,8 +229,17 @@ pub fn write_stick(
         return Ok(Wrote { took, filled, left_out, went, checked: None, all_there: true, stick });
     }
     let checked = decks_store::check(stick.top(), false, stop, &mut |done, of| tell(Now::Checking { done, of }))?;
-    let all_there = checked.is_good() && same(&checked.read.library, &filled.library);
+    // What stays can have an older mark or damaged corrections, as it had before. They are only cleared when it goes.
+    let good = if filled.old_stays { checked.music.is_empty() } else { checked.is_good() };
+    let all_there = good && same(&checked.read.library, &filled.library);
     Ok(Wrote { took, filled, left_out, went, checked: Some(checked), all_there, stick })
+}
+
+/// A music folder of the owner in our own folder on the stick.
+pub fn music_inside(home: &Home, top: &Path) -> Result<Option<PathBuf>, Problem> {
+    let Ok(ours) = top.join(decks_stick::FOLDER).canonicalize() else { return Ok(None) };
+    let inside = |folder: &PathBuf| folder.canonicalize().is_ok_and(|folder| folder.starts_with(&ours));
+    Ok(home.folders()?.into_iter().find(inside))
 }
 
 /// The songs of the old library that aren't in the new one.

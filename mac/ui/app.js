@@ -41,6 +41,8 @@
 
   const openExport = exportView({
     group, notice, begin, end, saved: () => work.then(() => unsaved),
+    // Says whether the list is a new one now.
+    refresh: () => refresh().then(() => !failed),
     // Nothing starts any more once Decks is about to quit.
     cancelled: () => closing || $('cancel').disabled,
     lists: () => ({ all: lists.all().map(one => one.name), chosen: lists.get(filter)?.name }),

@@ -52,12 +52,13 @@ The Mac is a virtual one at GitHub, an Apple M1 with 3 cores, so 2 songs at once
 
 ## Test export
 
-**Test export…** copies tracks into a new folder on this Mac, arranged as on a USB drive, with their beats, keys and your corrections. It is there to try the player before anyone writes to a real stick.
+**Test export…** copies tracks into a folder on this Mac, arranged as on a USB drive, with their beats, keys and your corrections. It is there to try the player before anyone writes to a real stick.
 
 1. Prepare a small folder and correct a beat. Choose **Test export…**.
-2. Choose all music or one playlist. One of your own keeps your order. The window shows how many tracks and bytes that is, and which tracks stay out because their file is gone or has changed.
+2. Choose all music, or one playlist or more. Your own playlists keep your order. The window shows how many tracks and bytes that is, and which tracks stay out because their file is gone or has changed.
 3. **Choose where…** opens the Mac's folder panel. The window then shows the name of the new folder: `Decks test`, or `Decks test 2` when that exists.
-4. **Create folder** starts. You can go on working and cancel at the bottom of the window. The AI model stops for the export and goes on by itself afterwards. While Decks prepares new songs, the export has to wait.
+   Or choose an earlier export, such as `Decks test` itself. Then the window shows how many tracks are new, how many stay, and which tracks and playlists will be removed.
+4. **Create folder** or **Update** starts. You can go on working and cancel at the bottom of the window. The AI model stops for the export and goes on by itself afterwards. While Decks prepares new songs, the export has to wait. After a cancel, an error or a power cut, a new folder isn't there at all, and an earlier export still has everything it had. [How that works](../library/SPEC.md) is rule S10a.
 5. Search and play the copy with [`deck-play`](../engine/play/README.md#a-stick-from-the-mac). It has no sound output on a Mac yet, so it writes what it plays into a sound file. This plays 8 seconds, and then loops 4 beats that begin on your grid:
 
 ```sh

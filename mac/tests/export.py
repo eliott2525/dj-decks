@@ -207,11 +207,22 @@ async def first(browser, root, out):
             await w.still()
             box = await at('#export').bounding_box()
             assert box['y'] >= 0 and box['y'] + box['height'] <= height and box['x'] + box['width'] <= width, box
-            await at('#exportTracks').select_option(label='Set' if width > 960 else 'All music')
+            chosen, other = ('Set', 'All music') if width > 960 else ('All music', 'Set')
+            boxes = at('#exportTracks')
+            await boxes.get_by_label(chosen, exact=True).check()
+            await expect(boxes.get_by_label(other, exact=True)).not_to_be_checked()
             await expect(at('#exportScope')).to_contain_text('3 tracks, ')
             await w.choose(out, 'Creates “Decks test”')
             await expect(at('#exportStart')).to_be_enabled()
             await w.still()
+        # Without any track, nothing can start. The button for the place doesn't move.
+        box = await at('#exportPlace').bounding_box()
+        await at('#exportTracks').get_by_label('All music', exact=True).uncheck()
+        await expect(at('#exportScope')).to_have_text('Choose all music, or one playlist or more.')
+        await expect(at('#exportStart')).to_be_disabled()
+        assert await at('#exportPlace').bounding_box() == box
+        await at('#exportTracks').get_by_label('All music', exact=True).check()
+        await expect(at('#exportStart')).to_be_enabled()
         # A refused place also takes back the one before.
         await w.choose(source, 'is a music folder of your library')
         await expect(at('#exportStart')).to_be_disabled()

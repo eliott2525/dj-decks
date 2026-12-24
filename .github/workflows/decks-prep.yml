@@ -110,6 +110,11 @@ jobs:
           KEEP: ${{ runner.temp }}/journey
           SHOTS: ${{ runner.temp }}/shots
         run: python -u tests/journey.py
+      - name: Two playlists to the screen of the player, and a copy that is stopped
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+        run: python -u tests/to_player.py
       - uses: actions/upload-artifact@v4
         with:
           name: Test-export
