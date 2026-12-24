@@ -57,6 +57,7 @@ class Mount:
     bar: tuple = (12, 12)  # width, height
     bar_nut: float = 8  # plastic between the axle and the nut in the bar
     bolt: float = 40  # M4, countersunk, from below through cap, axle and bar
+    cap_hole: float = 4.6  # radius of the wide mouth in the cap, for the head of that screw. The norm allows a head up to 9 across, and most are 8
     post_gap: float = 1.5  # free space between the post and the bar. With less, a loose axle lets the bar down onto the post, and you measure too little
 
     # ---- the distance from the magnet to the chip
@@ -185,7 +186,7 @@ def axle(m, peg, mark=0):
 def cap(m):
     """P8. Holds the lower bearing in place of the circlip A4. Its lower face is where the magnet will be."""
     w = m.w
-    return ring(m.hole4 / 2, w.shoulder[0], w.axle_low, w.lower_end).cut(cone(0, 0, 2.4, w.axle_low + 2.2, 4.7, w.axle_low - 0.1))  # wide enough for the largest head that the norm allows, 9 across
+    return ring(m.hole4 / 2, w.shoulder[0], w.axle_low, w.lower_end).cut(cone(0, 0, m.cap_hole - 2.2, w.axle_low + 2.2, m.cap_hole + 0.1, w.axle_low - 0.1))
 
 
 def bar(m):
@@ -286,6 +287,7 @@ def screws(m, shims=0.0):
     nut3 = lambda at, z: nuts(at, 1.5, M3['flat'] / cos(radians(30)), z, M3['high'])
     nut4 = lambda at, z: nuts(at, 2, M4['flat'] / cos(radians(30)), z, M4['high'])
     s1_head = low + 3.5 - 16  # as S4 in the wheel
+    deep = w.axle_low + m.cap_hole - 4  # a head 8 across goes this far into the cap
     # in an arm or a leg a nut stands as its pocket does, turned with its corner
     turned_nut = lambda at, z, size, r, turn: together([nuts([(x, 0)], r, size['flat'] / cos(radians(30)), z, size['high']).rotate((x, 0, 0), (x, 0, 1), turn).rotate((0, 0, 0), (0, 0, 1), a) for a in m.corners for x in at])
     return {
@@ -294,7 +296,7 @@ def screws(m, shims=0.0):
         'G3': ('8 x M3 x 10 for the arms', head(m.corner_screws, 3, 10, 2.85, 1.7), turned_nut(m.at, -w.sheet - m.nut_deep, M3, 1.5, 30)),
         'G3 legs': ('8 x M3 x 10 for the legs', bolts(m.corner_screws, 3, w.base_top + 1.7, 11.7, 2.85, 1.7), turned_nut(m.at, low - m.leg_nut - M3['high'], M3, 1.5, 30)),
         'G4': ('4 x M4 x 14, countersunk, the same as M2', countersunk(w.mounts, 4, 0, 14), turned_nut([w.mount_at * sqrt(2)], w.base_top - M4['high'], M4, 2, 0)),
-        'G5': ('1 x M4 x 40, countersunk, through the test axle', cone(0, 0, 2, w.axle_low + 2, 4, w.axle_low).union(rods([(0, 0)], 2, w.axle_low + 1.9, w.axle_low + m.bolt)), nut4([(0, 0)], w.seat + m.bar_nut)),
+        'G5': ('1 x M4 x 40, countersunk, through the test axle', cone(0, 0, 2, deep + 2, 4, deep).union(rods([(0, 0)], 2, deep + 1.9, deep + m.bolt)), nut4([(0, 0)], w.seat + m.bar_nut)),
     }
 
 

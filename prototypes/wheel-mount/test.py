@@ -20,6 +20,7 @@ SIZES = {
     'nuts of the cup too high for their screws': (dict(grip=5.4), 'G1 has only'),
     'too many shims for the screws of the holder': (dict(shims=(0.4, 0.4, 0.4)), 'G2 has only'),
     'shims that move the chip out of its range': (dict(shims=(0.5, 0.5, 0.5)), 'from the magnet'),
+    'a chip that is too near': (dict(w=dict(magnet_gap=1.0)), 'from the magnet'),
     'legs that let the wires touch the table': (dict(leg=(17, 14, 19)), 'left for wires'),
     'a sample made for another bearing': (dict(seats=(22.0, 24.1, 24.2, 24.3, 24.4)), 'far away from its bearing'),
 }
@@ -29,6 +30,7 @@ SCENES = {
         'a post that is too high': (dict(post_gap=0.2), 'P11', {'P11', 'P9'}),
         'screw holes that are too narrow': (dict(hole3=2.8), 'share', {'P1', 'P2'}),
         'a ledge too narrow to hold a bearing': (dict(ledge=0.05), 'does not hold', {'P1'}),
+        'a cap that lets the screw through': (dict(cap_hole=6.6), 'does not hold G5', {'P8'}),
     },
     'player': {
         'arms that begin too far inside': (dict(arm_in=46.0), 'P5', {'P5'}),
@@ -87,6 +89,10 @@ def group(name):
             m = of(change)
             said = check.scene(m, pieces(m, real, one=True), real, full, most=False, first=parts)[0]
             out.append((what, any(word in s for s in said), said))
+        if name == 'table':
+            m = of(dict(hole3=2.8))
+            said = check.fit(check.scenes(m, pieces(m, real, one=True), real, check.usual(m), sum(m.shims))[full], {'P4'})[0]
+            out.append(('shims with holes that are too narrow', any('P4' in s for s in said), said))
     return out
 
 

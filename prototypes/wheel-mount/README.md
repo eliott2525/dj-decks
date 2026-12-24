@@ -41,7 +41,7 @@ Why the lower seat may be looser: the wave spring has to move the lower outer ri
 
 ## 2. Put it together on the table
 
-Print P1, P2, P3 and P7 once, with your numbers. Then the shims P4, four legs P6, and one each of P8 to P11. The arms P5 can wait.
+Print P1, P2, P3 and P7 once, with your numbers. Then the shims P4, four legs P6, and one each of P8 to P11. The arms P5 can wait, unless you want to do the paper test of part 5 first.
 
 **Right way up:**
 
@@ -54,10 +54,10 @@ Print P1, P2, P3 and P7 once, with your numbers. Then the shims P4, four legs P6
 
 **Upside down:**
 
-7. Make two equal piles of books, at least 5 cm high, 3 cm apart. Turn everything over. The bar hangs in the gap, and the round flange of the axle lies on both piles. Now gravity holds every part in its place, and you need only two hands.
+7. Make two equal piles of books, at least 5 cm high, 3 cm apart. Press the bar against the plate with one hand while you turn everything over, or the axle slides out. The bar hangs in the gap, and the round flange of the axle lies on both piles. Put it near the front edge, so that a finger reaches the nut from below. Now gravity holds every part in its place, and you need only two hands.
 8. If you have the wave spring, lay it in the hole. Push the second bearing over the axle and into the hole after it.
-9. Cap P8 on the axle, its wide hole up. Then the long M4 x 40 screw. Hold the nut from below with a fingertip until the screw has caught it. **Stop when the cap touches the end of the axle.** More only squeezes the plastic.
-10. Hold the bar and turn the plate with its legs. At the same time tighten the four screws of the cup crosswise, a little at a time. **The axle itself puts both seats in line.** If it gets harder to turn, loosen them and start again.
+9. Cap P8 on the axle, its wide hole up. Then the long M4 x 40 screw. Hold the nut from below with a fingertip until the screw has caught it. **Stop when the cap touches the end of the axle.** You can't see that, but you can measure it: the cap then stands 2.1 mm above the tube of the plate. More only squeezes the plastic.
+10. Turn the plate a little by its legs, tighten the four screws of the cup a little, crosswise, and turn again. The books stop the bar, so you don't have to hold it. **The axle itself puts both seats in line.** If it gets harder to turn, loosen them and start again.
 
 Turn it back onto its legs and take the tape off. It is good when the bar goes round without a tight place. A tight place that comes at the same spot in every turn means that the two seats are not in line: step 10 again. Tight everywhere: a seat is too small, or the M4 screw is too tight.
 
@@ -82,10 +82,10 @@ Turn the bar so that it lies above two legs: the mount stands best that way. Put
 3. **Loose part = 2 x (movement with 50 g) - (movement with 100 g).** Bending doubles with the weight, and play does not. So this sum leaves only the play.
 4. Then press the edge once with a finger, as you would on a wheel, and look. A hand pushes harder than 100 g.
 
-**Is something crooked?** That movement turns with the wheel. Leave 50 g on the far end for all four numbers, so that the loose part always lies on the same side.
+**Is something crooked?** That movement turns with the wheel. Leave 50 g on the far end for all four numbers, so that the loose part always lies on the same side. **After each half turn, move the weight to the end that is now far from the post.**
 
 1. Turn the end above the notches to the post and write down the free space. Half a turn, and write it down again. *First* = end at the notches minus other end. It can be below zero.
-2. Turn everything over onto the books, loosen the M4 screw, put the bar on the axle the other way round, and tighten. Back on its legs, measure both ends again. *Second* = end at the notches minus other end.
+2. Turn everything over onto the books and loosen the M4 screw by three turns. Lift the mount off the books, pull the bar a little away from the axle, turn it by half, and let its pins drop into the holes again. Back on the books, tighten. Then measure both ends on the legs again. *Second* = end at the notches minus other end.
 3. Half of (*first* + *second*) is the wobble of the axle. The bar's own bend falls out of that sum.
 4. With the pins in the other two holes you see the other direction.
 
@@ -96,7 +96,7 @@ Turn the bar so that it lies above two legs: the mount stands best that way. Put
 | For each 0.1 mm of gap between the axle and one bearing | 0.66 mm more | |
 | With the wave spring, and only 50 g | close to 0 | |
 
-**With paper each sum can be wrong by 0.3 mm.** So paper finds a loose seat. It can't tell the first line of the table from the last one. Feeler gauges can.
+**With paper the loose part can be wrong by 0.3 mm**, and the crooked part by 0.1. So paper finds a loose seat. It can't tell the first line of the table from the last one. Feeler gauges can.
 
 The first line comes from the free space inside a normal bearing of this size, 0.003 to 0.018 mm in [SKF's table](https://bepltd.com/cdn/shop/files/SKF-DGBB.pdf). The edge moves 6.6 times as much as a bearing, because it is 95 mm out and the bearings are only 14.5 mm apart. That is also why a seat that is only a little too wide matters so much.
 
@@ -108,8 +108,8 @@ A magnet in the end of the axle turns above the chip. Drawn is a distance of 1.3
 
 Try it first with the stand-in P10: it has the size of the real board, and costs almost nothing. Screw it under the holder with the two small screws S5. Their heads go inside the holder.
 
-1. Lay the mount upside down on the books, as in step 7. The cap is now the highest point.
-2. **A:** lay the steel ruler on the cap and hold it there. With the caliper, measure from the top of the ruler down to the plate.
+1. Lay the mount upside down on the books, as in step 7. The cap now points up, between the legs.
+2. **A:** lay the steel ruler on the cap, between the legs, and hold it there. With the caliper, measure from the top of the ruler down to the plate. The cap is small and the ruler tilts easily, so measure on both sides and take the middle of the two.
 3. **B:** lay the same ruler across the rim of the holder, just beside the chip. Measure from the top of the ruler down to the top of the chip.
 4. **Distance = B - A + shims.** The ruler is in both numbers, so its thickness falls out. Drawn, without the ruler: 11.9 - 10.6 = 1.3.
 5. Too near: put shims P4 between plate and holder, 0.2 to 0.8. Measure each shim, because a layer this thin rarely comes out right. Too far: rub the rim of the holder on fine sandpaper, a little at a time.
@@ -143,9 +143,9 @@ A change in `../wheel/wheel.py` comes through by itself, but the fit is checked 
 |---|---|
 | No two parts share space, on the table and in the player, without shims and with all of them | the solids, against the finished 3D file of the wheel. The touch board T4 to T6 is left out |
 | What turns stays at least 0.45 mm away from what stands still | the same |
-| Something stops each bearing on its way out | each ring is pushed 0.2 mm the way it could leave |
+| Something stops each bearing on its way out, and the long screw holds the cap | each is pushed 0.2 mm the way it could leave |
 | The arms reach the four holes of the front sheet | against two files that the mount doesn't take its sizes from: the wheel's `wheel-190-interface.json` and `placement.json` of [the inside](../../hardware/inside/README.md) |
-| Each screw has at least 1.2 mm of thread in its nut, and a hex key reaches its head | the solids. The two small screws S5 are not in it: you tighten them before the holder goes on |
+| Each screw has at least 1.2 mm of thread in its nut, and a hex key reaches its head | the solids. Not in it: the long screw G5 and the two small ones S5. You tighten them before the holder goes on, with nothing in front of them |
 | Each file is closed, fits the bed and needs no support, and each seat, pin and hole with a fit has its width | read back from the files |
 | The check notices mistakes | [`test.py`](test.py) puts some in on purpose |
 

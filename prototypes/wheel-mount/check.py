@@ -205,25 +205,23 @@ def drivers(m, parts, scene):
     w, low, wrong = m.w, m.w.base_low, []
     ways = {'G1': (w.foot_screws, low - 1.7, -1), 'G2': (w.cup_screws, low + 3.5 - 16 - 1.7, -1)}
     ways |= {'G3 legs': (m.corner_screws, w.base_top + 1.7, 1)} if scene == 'on the table' else {'G3': (m.corner_screws, low - 1.7, -1), 'G4': (w.mounts, 0, 1)}
-    # the post is not there while you build, and the wheel comes off before the four screws from above. The long screw goes in before the holder
+    # the post is not there while you build, and the wheel comes off before the four screws from above
     skip = {'P11', 'P9', 'way of the bar'} | {i for i in parts if i[0] == 'W'}
-    if scene == 'on the table': ways['G5'] = ([(0, 0)], w.axle_low, -1)
     for id, (at, z, way) in ways.items():
         path = solid(rods(at, 2.5, min(z + way * 0.1, z + way * 25), max(z + way * 0.1, z + way * 25)))
         for other, (shape, _) in parts.items():
             if other in skip or other.startswith(id) or boxes_apart(path, shape, 0): continue
-            if id == 'G5' and other in ('P3', 'P10', 'S5', 'G2'): continue
             if meet(path, shape) > 0.05: wrong.append(f'{scene}: {other} stands in the way of the key for {id}')
     return wrong
 
 
 def held(m, parts, scene):
-    """Is there something behind each bearing? Each ring is pushed 0.2 mm the way it could leave, and must meet its stop on a ring at least 0.8 wide."""
-    ways = {'A2o': (-0.2, 'P2'), 'A3o': (m.w.spring + 0.2, 'P1')} | ({'A2i': (0.2, 'P7'), 'A3i': (-0.2, 'P8')} if scene == 'on the table' else {})
+    """Is there something behind each bearing, and does the long screw hold the cap? Each is pushed 0.2 mm the way it could leave, and must meet its stop on a ring at least 0.8 wide."""
+    ways = {'A2o': (-0.2, 'P2'), 'A3o': (m.w.spring + 0.2, 'P1')} | ({'A2i': (0.2, 'P7'), 'A3i': (-0.2, 'P8'), 'G5': (0.2, 'P8')} if scene == 'on the table' else {})
     wrong = []
     for id, (way, stop) in ways.items():
         shape = parts[id][0]
-        r = 11 if id.endswith('o') else 7
+        r = 11 if id.endswith('o') else 3 if id == 'G5' else 7
         if meet(shape.translate(cq.Vector(0, 0, way)), parts[stop][0]) < 2 * pi * r * 0.8 * 0.2: wrong.append(f'{scene}: {stop} does not hold {id}')
     return wrong
 
