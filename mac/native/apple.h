@@ -22,7 +22,11 @@ enum {
 @protocol WKScriptMessageHandler @end
 @protocol WKNavigationDelegate @end
 @class NSError, NSNotification, NSWindow, NSMenu, NSString, NSMenuItem;
-@interface NSObject
+// Clang counts on this one field when it places the fields of our own classes. Without it they lie on top of the class
+// pointer, and the app stops as soon as it stores its window.
+@interface NSObject {
+    Class isa;
+}
 + (instancetype)new;
 + (instancetype)alloc;
 + (Class)class;
@@ -41,6 +45,7 @@ enum {
 @interface NSURL : NSObject
 - (NSURL *)URLByAppendingPathComponent:(NSString *)part isDirectory:(BOOL)isDirectory;
 @property(readonly) NSString *path;
+@property(readonly) NSURL *absoluteURL;
 @end
 @interface NSURLRequest : NSObject
 @property(readonly) NSURL *URL;
@@ -48,6 +53,13 @@ enum {
 @interface NSBundle : NSObject
 + (NSBundle *)mainBundle;
 @property(readonly) NSURL *resourceURL;
+@end
+@interface NSURL (Folders)
++ (NSURL *)fileURLWithPath:(NSString *)path isDirectory:(BOOL)isDirectory;
+@end
+@interface NSFileManager : NSObject
++ (NSFileManager *)defaultManager;
+- (BOOL)isUbiquitousItemAtURL:(NSURL *)url;
 @end
 @interface NSMenuItem : NSObject
 - (instancetype)initWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)key;

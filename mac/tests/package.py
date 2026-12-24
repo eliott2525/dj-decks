@@ -13,16 +13,21 @@ with zipfile.ZipFile(Path(__file__).parents[1] / 'target/Decks.zip') as archive:
     assert archive.getinfo(binary).external_attr >> 16 & 0o111 == 0o111
     model = archive.read(root + 'Resources/beat_this.onnx')
     assert sha256(model).hexdigest() == '5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02'
-    for name in ['ui/index.html', 'ui/app.js', 'ui/bridge.js', 'ui/wave.js', 'ui/style.css',
+    for name in ['ui/index.html', 'ui/app.js', 'ui/bridge.js', 'ui/export.js', 'ui/wave.js', 'ui/style.css',
                  'beat_this-LICENSE.txt', info['CFBundleIconFile']]:
         assert archive.read(root + 'Resources/' + name)
     exe = archive.read(binary)
 
 magic, cpu, subtype, kind, commands = struct.unpack_from('<5I', exe)
 assert (magic, cpu, kind) == (0xfeedfacf, 0x0100000c, 2)
-at, libraries, signed = 32, [], False
+at, libraries, signed, fields = 32, [], False, []
 for _ in range(commands):
     tag, size = struct.unpack_from('<II', exe, at)
+    if tag == 0x19:  # LC_SEGMENT_64
+        for i in range(struct.unpack_from('<I', exe, at + 64)[0]):
+            name, _, _, length, offset = struct.unpack_from('<16s16sQQI', exe, at + 72 + 80 * i)
+            if name.rstrip(b'\0') == b'__objc_ivar':
+                fields += struct.unpack_from(f'<{length // 4}I', exe, offset)
     if tag == 0xc:  # LC_LOAD_DYLIB
         start = at + struct.unpack_from('<I', exe, at + 8)[0]
         lib = exe[start:at + size].split(b'\0')[0].decode()
@@ -36,6 +41,8 @@ for _ in range(commands):
         assert platform == 1 and minimum <= (13 << 16)
     at += size
 assert signed
+# The first 8 bytes of every object say of which class it is. A field of ours there stops the app when it starts.
+assert fields and min(fields) >= 8, fields
 for name in ['AppKit', 'WebKit', 'Foundation', 'libobjc.A.dylib']:
     assert any(lib.endswith('/' + name) for lib in libraries), libraries
 print('Apple Silicon executable, system dependencies, signature slot, resources and permissions checked')

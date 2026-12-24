@@ -36,6 +36,16 @@ It rejects with an Error whose message can be shown. Treat all data as text.
 - `"drives"` returns [{id,name,path,format}] with string values.
   `"preview", {id}` returns {add,remove,keep,warnings}, add and remove are
   arrays of names, keep is a number. Read-only, whole library, no write.
+- Test export. `"exportTracks", {playlist}` (a name, or null for all music)
+  returns {number,tracks,bytes,missing,withoutBeats}: how many tracks and bytes
+  an export would copy, and the names of those that stay out because their file
+  is gone or has changed. It only reads. `"exportTo"` takes no arguments and
+  opens the Mac's folder panel. It returns {number,folder,name}, the picked
+  folder and the name of the new one in it, or null when the panel was
+  dismissed. `"exportStart", {tracks,place}` takes the two numbers and copies.
+  It returns {stopped:true}, or {stopped:false,folder,tracks,bytes,playlists,
+  failed}. The page never sends a path. Progress and `"cancel"` work as for a
+  preparation, and only one of the two can run.
 - `decks.player.play(id, start, end, loop)` returns a promise, rejects on
   failure. End is exclusive. `decks.player.stop()` is synchronous, cancels
   pending playback too. `decks.player.onTime(fn)` calls fn({id,time,playing})
@@ -47,7 +57,8 @@ It rejects with an Error whose message can be shown. Treat all data as text.
 
 [The dispatcher](src/main.rs) serializes edits and undo on one catalog
 connection. [Preparation](src/library/prepare.rs) and [USB comparison](src/drives.rs)
-use their own connections. Cancelling sets a flag immediately. On quit, AppKit
+use their own connections. [The test export](src/export.rs) has the
+same worker as the USB comparison. Cancelling sets a flag immediately. On quit, AppKit
 waits for the page to send its queued edits. The final `drain` request waits
 until the analyser has saved completed work and cleared its in-progress record.
 
