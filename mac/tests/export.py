@@ -49,7 +49,9 @@ class Window:
         code = await self.child.wait()
         await self.page.close()
         if kind is None:
-            assert not self.errors, self.errors
+            # WebKit says this when the list gets another height, and draws it one frame later.
+            harmless = 'ResizeObserver loop completed with undelivered notifications.'
+            assert not [error for error in self.errors if error != harmless], self.errors
             assert code == (-signal.SIGKILL if self.trap else 0), code
 
     async def send(self, message):
@@ -176,7 +178,7 @@ async def first(browser, root, out):
 
         await w.export(out, 'Decks test', '3 tracks')
         await w.shot('done')
-        assert 'Checking' in w.stages and not left.exists()
+        assert {'Checking', 'Comparing'} <= set(w.stages) and not left.exists()
         before = everything(out)
         assert [p.name for p in out.iterdir()] == ['Decks test'] and any('LIBRARY' in name for name in before), before
         play(out / 'Decks test', root)

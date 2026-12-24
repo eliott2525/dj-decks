@@ -304,6 +304,63 @@ fn a_name_that_is_taken_is_never_touched() {
 }
 
 #[test]
+fn a_name_that_is_taken_after_the_last_look_is_not_replaced() {
+    let mut desk = Desk::new("last moment");
+    desk.ask(None);
+    let (export, name) = (desk.root.join("export"), desk.picked.join("Decks test"));
+    fs::create_dir(&export).unwrap();
+    fs::write(export.join("a.txt"), "new").unwrap();
+    let place = desk.exports.place.as_ref().unwrap();
+    let mut names = vec![name.clone()];
+    if cfg!(target_os = "macos") {
+        // For a Mac, this is the same name.
+        names.push(desk.picked.join("DECKS TEST"));
+    }
+    for name in names {
+        for how in 0..4 {
+            match how {
+                // An ordinary rename replaces an empty folder without a word.
+                0 => fs::create_dir(&name).unwrap(),
+                1 => fs::create_dir(&name).and_then(|()| fs::write(name.join("b.txt"), "mine")).unwrap(),
+                2 => fs::write(&name, "mine").unwrap(),
+                _ => symlink(&desk.music, &name).unwrap(),
+            }
+            let before = (identity(&name).unwrap(), everything(&desk.picked));
+            assert!(place.take(&export).unwrap_err().contains("There is a “Decks test” in this folder now"), "{how}");
+            assert_eq!((identity(&name).unwrap(), everything(&desk.picked)), before, "{how}");
+            assert_eq!(fs::read(export.join("a.txt")).unwrap(), b"new");
+            if how < 2 { fs::remove_dir_all(&name).unwrap() } else { fs::remove_file(&name).unwrap() }
+        }
+    }
+    assert_eq!(place.take(&export).unwrap(), name);
+    assert_eq!(fs::read(name.join("a.txt")).unwrap(), b"new");
+    desk.clean();
+}
+
+#[test]
+fn a_copy_that_is_not_the_same_is_not_handed_over() {
+    let mut desk = Desk::new("damaged");
+    let args = desk.ask(None);
+    let copies = desk.dir.join(UNFINISHED);
+    let mut damaged = false;
+    let why = desk.start_with(&args, &mut |progress, _| {
+        // The writer looks at the lengths only, and this one stays as long as it was.
+        if !damaged && progress["stage"] == "Checking" {
+            let (path, mut content) = everything(&copies)
+                .into_iter()
+                .find(|(_, content)| content.len() == wav(44_100, 0).len())
+                .expect("a copy of the first track");
+            *content.last_mut().unwrap() ^= 1;
+            fs::write(path, content).unwrap();
+            damaged = true;
+        }
+    });
+    assert!(why.unwrap_err().contains("aren't the same as the originals"));
+    assert!(damaged);
+    desk.untouched();
+}
+
+#[test]
 fn a_folder_in_the_place_of_the_chosen_one_gets_nothing() {
     let mut desk = Desk::new("replaced");
     let away = desk.root.join("moved away");
@@ -356,7 +413,7 @@ fn a_cancel_at_any_moment_leaves_nothing_and_the_next_export_works() {
     let stop = AtomicBool::new(true);
     assert_eq!(desk.exports.start(&args, &stop, &mut |_| {}).unwrap(), json!({"stopped": true}));
     desk.untouched();
-    for stage in ["Copying", "Checking"] {
+    for stage in ["Copying", "Checking", "Comparing"] {
         let result = desk.start_with(&args, &mut |progress, stop| {
             stop.store(progress["stage"] == stage, Ordering::Relaxed);
         });

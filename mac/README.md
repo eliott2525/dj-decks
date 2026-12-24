@@ -26,7 +26,7 @@ Folder and M3U playlists come from the library. **USB preview** compares the ent
 
 ```sh
 cd engine
-copy="$HOME/Desktop/Decks test"
+copy="$HOME/Decks tests/Decks test"
 cargo run --release -p deck-play -- find "$copy"
 printf '0 play\n8 loop 4\n24 end\n' |
   cargo run --release -p deck-play -- run --stick "$copy" --runs 1 --script - --save ~/Desktop/heard.wav WORDS OF THE TITLE
@@ -36,9 +36,9 @@ afplay ~/Desktop/heard.wav
 What it can't do to your files:
 
 - It only makes one new folder. It never replaces, joins or deletes anything that is there. Your music is only read.
-- It works on the Mac's own disk only. A USB drive, another disk, a disk image and a network disk are refused. So are your music folders, where the copies would come back as new music, and folders that go to a cloud.
+- It works on the Mac's own disk only. A USB drive, another disk, a disk image and a network disk are refused. So are your music folders, where the copies would come back as new music, and folders that go to iCloud or to another cloud that macOS manages. Decks doesn't notice a program that copies a folder in its own way, so choose a folder that no other program watches.
 - The export is made in Decks' own folder, read again and compared with the originals. Only then it moves to the chosen place, in one step. After a cancel, an error or a power cut there is no half folder. What is left in Decks' own folder goes at the next start.
-- 1 GB always stays free on the disk.
+- It starts only when 1 GB stays free on the disk.
 
 ## Limits
 

@@ -46,6 +46,11 @@ enum {
 - (NSURL *)URLByAppendingPathComponent:(NSString *)part isDirectory:(BOOL)isDirectory;
 @property(readonly) NSString *path;
 @property(readonly) NSURL *absoluteURL;
++ (NSURL *)fileURLWithPath:(NSString *)path isDirectory:(BOOL)isDirectory;
+@end
+@interface NSFileManager : NSObject
++ (NSFileManager *)defaultManager;
+- (BOOL)isUbiquitousItemAtURL:(NSURL *)url;
 @end
 @interface NSURLRequest : NSObject
 @property(readonly) NSURL *URL;

@@ -13,11 +13,11 @@
   let focused = null, returnTop = 0, canUndo = false, loading = true, failed = false
   let drag = null, center = 0, zoom = 0, position = 0, playing = false, looping = false
   let scanning = false, warnings = [], reportNumber = 0, saves = 0
-  let work = Promise.resolve(), closing = false, quitFailed = false
+  let work = Promise.resolve(), closing = false, quitFailed = false, unsaved = ''
   let snapshotPending = false, lastSnapshot = null
 
   const openExport = exportView({
-    group, notice, begin, end, saved: () => work,
+    group, notice, begin, end, cancelled: () => $('cancel').disabled, saved: () => work.then(() => unsaved),
     lists: () => ({ all: playlists.map(p => p.name), chosen: playlists[filter]?.name }),
   })
 
@@ -538,6 +538,7 @@
         if (!undo && current()?.id !== t.id) status = ''
       } catch (error) {
         if (closing) quitFailed = true
+        unsaved = error.message
         throw error
       } finally {
         saves--
@@ -793,9 +794,9 @@
     } catch (error) {
       notice(error.message)
     } finally {
-      scanning = false
       if (!closing) await refresh()
       end()
+      if (!ids.length) renderList()
     }
   }
 
@@ -885,6 +886,7 @@
   $('usb').onclick = () => report(true)
   $('copy').onclick = () => {
     stop()
+    unsaved = ''
     openExport()
   }
   $('warnings').onclick = () => report(false)

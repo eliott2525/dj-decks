@@ -91,6 +91,22 @@ jobs:
             mac/target/deck-play.zip
           compression-level: 0
           if-no-files-found: error
+      # The rules about names and disks differ on a Mac, so the same tests of the export run there too.
+      - name: Cross-compile the tests
+        if: ${{ startsWith(github.ref, 'refs/heads/export-check/') }}
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          cargo zigbuild --locked --release --tests --target aarch64-apple-darwin --message-format=json > target/built.json
+          test=$(jq -r 'select(.profile.test == true and .executable != null) | .executable' target/built.json)
+          cp "$test" target/decks-tests && zip -qj target/decks-tests.zip target/decks-tests
+      - uses: actions/upload-artifact@v4
+        if: ${{ startsWith(github.ref, 'refs/heads/export-check/') }}
+        with:
+          name: Tests-Apple-Silicon
+          path: mac/target/decks-tests.zip
+          retention-days: 7
+          if-no-files-found: error
   mac:
     name: From the window to the player on a Mac
     if: ${{ startsWith(github.ref, 'refs/heads/export-check/mac/') }}
@@ -107,11 +123,18 @@ jobs:
         with:
           name: Decks-Apple-Silicon
           path: ${{ runner.temp }}/app
-      - run: cd "$RUNNER_TEMP/app" && unzip -q Decks.zip && unzip -q deck-play.zip
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tests-Apple-Silicon
+          path: ${{ runner.temp }}/app
+      - run: cd "$RUNNER_TEMP/app" && for file in *.zip; do unzip -q "$file"; done
       - name: The shell compiles with the real SDK
         run: >
           xcrun clang -fsyntax-only -Wall -Werror -Wno-undeclared-selector -fobjc-arc
           -target arm64-apple-macos13.0 native/window.m
+      - name: The tests of the export
+        if: ${{ !cancelled() }}
+        run: '"$RUNNER_TEMP/app/decks-tests" export::'
       - name: Prepare, correct, export, find and play
         if: ${{ !cancelled() }}
         run: tests/export_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/app/deck-play" "$RUNNER_TEMP/pictures"

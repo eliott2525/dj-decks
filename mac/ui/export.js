@@ -2,7 +2,7 @@
 
 // Copies tracks into a new folder on this Mac, to try what a USB drive would get. The page never sees or sends a
 // path to write to: Rust keeps the tracks that were counted and the place that was picked, and gives each a number.
-function exportView({ group, notice, lists, saved, begin, end }) {
+function exportView({ group, notice, lists, saved, begin, end, cancelled }) {
   const $ = id => document.getElementById(id)
   const dialog = $('export')
   let names = [], turn = 0, tracks = null, place = null, picking = false
@@ -73,17 +73,21 @@ function exportView({ group, notice, lists, saved, begin, end }) {
     const wanted = { tracks: tracks.number, place: place.number }
     dialog.close()
     if (!begin('Exporting…')) return
+    // Both would wait for the same worker.
+    $('usb').disabled = true
     let message
     try {
-      // A correction that is still being saved belongs in the export too.
-      await saved()
-      const done = await decks.call('exportStart', wanted)
+      // A correction that is still being saved belongs in the export too. Without it, the copy would be a surprise.
+      const lost = await saved()
+      if (lost) throw Error(lost + ' So the export was not started, and nothing was created.')
+      const done = cancelled() ? { stopped: true } : await decks.call('exportStart', wanted)
       message = done.stopped ? 'Export cancelled. Nothing was created.'
         : `${songs(done.tracks)} exported to ${done.folder}`
       if (done.failed?.length) message += `. ${songs(done.failed.length)} left out: ${done.failed.join(' ')}`
     } catch (error) {
       message = error.message
     }
+    $('usb').disabled = false
     end()
     notice(message)
   }

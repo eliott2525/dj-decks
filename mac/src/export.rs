@@ -17,6 +17,7 @@ use rustix::fs::{AtFlags, CWD, Mode, RenameFlags};
 use rustix::io::Errno;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -153,7 +154,7 @@ impl Exports {
             return Err(nothing(format!("No track could be copied. {}", failed.join(" "))));
         }
         // All of the music is read again and compared, and not only its length.
-        let seen = decks_store::check(&work.0, true, stop, &mut |done, of| tell("Checking", done, of, ""));
+        let seen = decks_store::check(&work.0, true, stop, &mut |done, of| tell("Comparing", done, of, ""));
         let seen = seen.map_err(|why| nothing(why.to_string()))?;
         if seen.stopped || stopped() {
             return Ok(json!({"stopped": true}));
@@ -249,7 +250,10 @@ struct Place {
 
 impl Place {
     fn choose(number: u64, picked: &Path, dir: &Path, music: &[PathBuf]) -> Result<Self, String> {
-        let cant = |err: std::io::Error| format!("This folder can't be used: {err}.");
+        let cant = |err: std::io::Error| {
+            let hint = if err.kind() == ErrorKind::PermissionDenied { ALLOW } else { "" };
+            format!("This folder can't be used: {err}.{hint}")
+        };
         let path = picked.canonicalize().map_err(cant)?;
         let held = File::open(&path).map_err(cant)?;
         let about = held.metadata().map_err(cant)?;
@@ -279,8 +283,8 @@ impl Place {
             }
         }
         let parts: Vec<_> = path.iter().collect();
-        if parts.windows(2).any(|two| two[0] == "Library" && (two[1] == "Mobile Documents" || two[1] == "CloudStorage"))
-        {
+        let cloud = |two: &[&OsStr]| two[0] == "Library" && (two[1] == "Mobile Documents" || two[1] == "CloudStorage");
+        if parts.windows(2).any(cloud) || path.ancestors().any(in_icloud) {
             return Err("This folder is copied to a cloud, and your music would be too. Choose another one.".into());
         }
         let place = Self { number, name: free_name(&held)?, path, held };
@@ -330,6 +334,10 @@ impl Place {
     /// Moves the finished export here, in one step. It never replaces or joins anything that has the name by now.
     fn receive(&self, export: &Path) -> Result<PathBuf, String> {
         self.check()?;
+        self.take(export)
+    }
+
+    fn take(&self, export: &Path) -> Result<PathBuf, String> {
         let moved = identity(export).map_err(|err| format!("The export is gone: {err}. Nothing was created."))?;
         rustix::fs::renameat_with(CWD, export, &self.held, &self.name, RenameFlags::NOREPLACE).map_err(
             |err| match err {
@@ -357,12 +365,26 @@ fn is_ours(folder: &Path) -> bool {
         && fs::read_dir(folder).is_ok_and(|all| all.flatten().any(library))
 }
 
+/// Whether iCloud copies this folder. Desktop and Documents look like ordinary folders and can still be there.
+#[cfg(target_os = "macos")]
+fn in_icloud(folder: &Path) -> bool {
+    use std::ffi::{CString, c_char, c_int};
+    unsafe extern "C" {
+        fn decks_in_cloud(folder: *const c_char) -> c_int;
+    }
+    let folder = CString::new(folder.as_os_str().as_encoded_bytes());
+    folder.is_ok_and(|folder| unsafe { decks_in_cloud(folder.as_ptr()) } != 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_icloud(_: &Path) -> bool {
+    false
+}
+
+const ALLOW: &str = " Choose another folder, or allow Decks in System Settings, Privacy & Security, Files and Folders.";
+
 fn cant_write(err: Errno) -> String {
-    let hint = if matches!(err, Errno::PERM | Errno::ACCESS) {
-        " Choose another folder, or allow Decks in System Settings, Privacy & Security, Files and Folders."
-    } else {
-        ""
-    };
+    let hint = if matches!(err, Errno::PERM | Errno::ACCESS) { ALLOW } else { "" };
     format!("Decks can't make a folder there: {err}.{hint} Nothing was created.")
 }
 

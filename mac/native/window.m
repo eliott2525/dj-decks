@@ -142,6 +142,14 @@ static Decks *app;
 }
 @end
 
+// Whether iCloud copies this folder. Desktop and Documents look like ordinary folders and can still be there.
+int decks_in_cloud(const char *folder) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:folder] isDirectory:YES];
+        return [NSFileManager.defaultManager isUbiquitousItemAtURL:url];
+    }
+}
+
 // Rust owns the input buffer. Copy it before returning to the worker.
 void decks_deliver(const char *script) {
     @autoreleasepool {
