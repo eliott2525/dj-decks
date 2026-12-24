@@ -135,6 +135,13 @@ fn the_edges_are_those_of_the_decoder() {
             assert_eq!(frames(&file).0.len() as u64, most, "{file:?}");
         }
     }
+    // A file that can't be played, because its numbers have more bits than there can be, still has edges.
+    let mut alac = fs::read(fixture("alac_s16.m4a")).unwrap();
+    let name = alac.windows(4).rposition(|name| name == b"alac").unwrap();
+    alac[name + 13] = 200;
+    let alac = temp_file(&alac);
+    assert!(open(&alac).is_err());
+    assert_eq!(edges(&alac).unwrap().delay, 0);
     let m4a = fs::read(fixture("aac_m4a.m4a")).unwrap();
     assert!(edges(&temp_file(&m4a[..m4a.len() / 2])).is_err());
     assert!(edges(&temp_file(b"")).is_err());

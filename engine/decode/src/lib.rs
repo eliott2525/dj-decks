@@ -129,7 +129,8 @@ pub struct Edges {
     pub padding: u64,
 }
 
-/// Looks at the start and the end of a file, without decoding anything.
+/// Looks at the start and the end of a file, without decoding anything. So it can also say something about a file that
+/// [`open`] refuses.
 pub fn edges(path: &Path) -> Result<Edges, Problem> {
     // Symphonia can panic on bad data.
     catch_unwind(AssertUnwindSafe(|| find_edges(path))).unwrap_or(Err(Problem::Unknown(None)))
@@ -151,21 +152,27 @@ fn find_edges(path: &Path) -> Result<Edges, Problem> {
             Error::IoError(err) if err.kind() != ErrorKind::UnexpectedEof => unreadable(err),
             _ => Problem::Unknown(identify_container(&head)),
         })?;
-    let found = select_audio_track(format.as_ref())?;
+    // The track that `open` plays. When it can't play any, the first one still says how it is packed.
+    let playable = select_audio_track(format.as_ref()).ok().map(|found| found.track_id);
+    let audio = |track: &&symphonia::core::formats::Track| track.track_type() == Some(TrackType::Audio);
+    let first = format.default_track(TrackType::Audio).or_else(|| format.tracks().iter().find(audio));
+    let track = format.tracks().iter().find(|track| Some(track.id) == playable).or(first).ok_or(Problem::Empty)?;
+    let Some(CodecParameters::Audio(params)) = &track.codec_params else { return Err(Problem::Empty) };
+    let (id, codec) = (track.id, params.codec);
     let trim = if format.format_info().format == FORMAT_ID_ISOMP4 {
-        let itunsmpb = mp4::parse_itunsmpb(format.metadata());
-        let rate = found.header_rate.unwrap_or(0);
-        let frames = found.declared_frames.or_else(|| dur_to_frames(found.declared_duration?, found.time_base, rate));
+        let rate = params.sample_rate.unwrap_or(0);
+        let frames = track.num_frames.or_else(|| dur_to_frames(track.duration?.get(), track.time_base, rate));
         let fragmented = edits.as_ref().is_some_and(|edits| edits.fragmented);
         let frames = frames.filter(|&n| n > 0 && !fragmented);
-        mp4_trim(itunsmpb, edits.as_ref(), found.track_id, found.codec_id, rate, frames).unwrap_or_default()
-    } else if is_mpeg_audio(found.codec_id) {
-        let [delay, padding] = [found.mp3_delay, found.mp3_padding].map(|n| u64::from(n.unwrap_or(0)));
+        let itunsmpb = mp4::parse_itunsmpb(format.metadata());
+        mp4_trim(itunsmpb, edits.as_ref(), id, codec, rate, frames).unwrap_or_default()
+    } else if is_mpeg_audio(codec) {
+        let [delay, padding] = [track.delay, track.padding].map(|n| u64::from(n.unwrap_or(0)));
         mp4::Mp4Trim { delay, valid_frames: None, padding }
     } else {
         mp4::Mp4Trim::default()
     };
-    Ok(Edges { track: found.track_id, end, delay: trim.delay, frames: trim.valid_frames, padding: trim.padding })
+    Ok(Edges { track: id, end, delay: trim.delay, frames: trim.valid_frames, padding: trim.padding })
 }
 
 /// The part of a file that [`open`] looks at for sound, ready for Symphonia: without the tags after it, and with a
