@@ -1,0 +1,819 @@
+{
+ "faults": [],
+ "fit": {
+  "in the player, shims 0.0": {
+   "pairs": 373,
+   "closest": [
+    "0.60 P3 / A1",
+    "0.70 P2 / A1",
+    "1.00 A2b / G3"
+   ]
+  },
+  "in the player, shims 0.8": {
+   "pairs": 137,
+   "closest": [
+    "1.00 G2 / A3b",
+    "1.00 G2 / A3i",
+    "1.00 G2 / A4"
+   ]
+  },
+  "on the table, shims 0.0": {
+   "pairs": 289,
+   "closest": [
+    "0.50 A2o / P7",
+    "0.60 P3 / P8",
+    "0.60 P8 / S5"
+   ]
+  },
+  "on the table, shims 0.8": {
+   "pairs": 112,
+   "closest": [
+    "1.00 G2 / A3b",
+    "1.00 G2 / A3i",
+    "1.00 G2 / G5"
+   ]
+  }
+ },
+ "files": [
+  {
+   "file": "1-samples/Q1-seat-ring-24.0.stl",
+   "id": "Q1",
+   "name": "Seat ring",
+   "fit": "24.0",
+   "count": 1,
+   "grams": 3.4,
+   "size": [
+    34.0,
+    34.0,
+    6.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1520,
+   "wide": [
+    23.993,
+    24.0
+   ]
+  },
+  {
+   "file": "1-samples/Q1-seat-ring-24.1.stl",
+   "id": "Q1",
+   "name": "Seat ring",
+   "fit": "24.1",
+   "count": 1,
+   "grams": 3.4,
+   "size": [
+    34.0,
+    34.0,
+    6.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1532,
+   "wide": [
+    24.093,
+    24.1
+   ]
+  },
+  {
+   "file": "1-samples/Q1-seat-ring-24.2.stl",
+   "id": "Q1",
+   "name": "Seat ring",
+   "fit": "24.2",
+   "count": 1,
+   "grams": 3.4,
+   "size": [
+    34.0,
+    34.0,
+    6.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1540,
+   "wide": [
+    24.192,
+    24.2
+   ]
+  },
+  {
+   "file": "1-samples/Q1-seat-ring-24.3.stl",
+   "id": "Q1",
+   "name": "Seat ring",
+   "fit": "24.3",
+   "count": 1,
+   "grams": 3.3,
+   "size": [
+    34.0,
+    34.0,
+    6.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1552,
+   "wide": [
+    24.292,
+    24.3
+   ]
+  },
+  {
+   "file": "1-samples/Q1-seat-ring-24.4.stl",
+   "id": "Q1",
+   "name": "Seat ring",
+   "fit": "24.4",
+   "count": 1,
+   "grams": 3.3,
+   "size": [
+    34.0,
+    34.0,
+    6.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1564,
+   "wide": [
+    24.392,
+    24.4
+   ]
+  },
+  {
+   "file": "1-samples/Q2-peg-11.7.stl",
+   "id": "Q2",
+   "name": "Peg",
+   "fit": "11.7",
+   "count": 1,
+   "grams": 2.1,
+   "size": [
+    20.0,
+    20.0,
+    11.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1898,
+   "wide": [
+    11.696,
+    11.7
+   ]
+  },
+  {
+   "file": "1-samples/Q2-peg-11.8.stl",
+   "id": "Q2",
+   "name": "Peg",
+   "fit": "11.8",
+   "count": 1,
+   "grams": 2.1,
+   "size": [
+    20.0,
+    20.0,
+    11.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1898,
+   "wide": [
+    11.796,
+    11.8
+   ]
+  },
+  {
+   "file": "1-samples/Q2-peg-11.9.stl",
+   "id": "Q2",
+   "name": "Peg",
+   "fit": "11.9",
+   "count": 1,
+   "grams": 2.1,
+   "size": [
+    20.0,
+    20.0,
+    11.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1902,
+   "wide": [
+    11.896,
+    11.9
+   ]
+  },
+  {
+   "file": "1-samples/Q2-peg-12.0.stl",
+   "id": "Q2",
+   "name": "Peg",
+   "fit": "12.0",
+   "count": 1,
+   "grams": 2.1,
+   "size": [
+    20.0,
+    20.0,
+    11.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1910,
+   "wide": [
+    11.996,
+    12.0
+   ]
+  },
+  {
+   "file": "1-samples/Q2-peg-12.1.stl",
+   "id": "Q2",
+   "name": "Peg",
+   "fit": "12.1",
+   "count": 1,
+   "grams": 2.1,
+   "size": [
+    20.0,
+    20.0,
+    11.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1914,
+   "wide": [
+    12.096,
+    12.1
+   ]
+  },
+  {
+   "file": "1-samples/Q3-collar-34.2.stl",
+   "id": "Q3",
+   "name": "Collar",
+   "fit": "34.2",
+   "count": 1,
+   "grams": 3.1,
+   "size": [
+    37.0,
+    37.0,
+    6.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 3080,
+   "wide": [
+    34.189,
+    34.2
+   ]
+  },
+  {
+   "file": "1-samples/Q3-collar-34.3.stl",
+   "id": "Q3",
+   "name": "Collar",
+   "fit": "34.3",
+   "count": 1,
+   "grams": 3.0,
+   "size": [
+    37.0,
+    37.0,
+    6.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 3096,
+   "wide": [
+    34.289,
+    34.3
+   ]
+  },
+  {
+   "file": "1-samples/Q3-collar-34.4.stl",
+   "id": "Q3",
+   "name": "Collar",
+   "fit": "34.4",
+   "count": 1,
+   "grams": 3.0,
+   "size": [
+    37.0,
+    37.0,
+    6.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 3092,
+   "wide": [
+    34.389,
+    34.4
+   ]
+  },
+  {
+   "file": "1-samples/Q4-nut-tile.stl",
+   "id": "Q4",
+   "name": "Nut tile",
+   "fit": "",
+   "count": 1,
+   "grams": 9.0,
+   "size": [
+    48.0,
+    28.0,
+    6.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1460
+  },
+  {
+   "file": "2-mount/P1-plate-with-the-lower-seat-24.0.stl",
+   "id": "P1",
+   "name": "Plate with the lower seat",
+   "fit": "24.0",
+   "count": 1,
+   "grams": 52.6,
+   "size": [
+    100.0,
+    100.0,
+    12.5
+   ],
+   "slanted": false,
+   "ceiling": 5.8,
+   "triangles": 13072,
+   "wide": [
+    23.993,
+    24.0
+   ]
+  },
+  {
+   "file": "2-mount/P1-plate-with-the-lower-seat-24.1.stl",
+   "id": "P1",
+   "name": "Plate with the lower seat",
+   "fit": "24.1",
+   "count": 1,
+   "grams": 52.5,
+   "size": [
+    100.0,
+    100.0,
+    12.5
+   ],
+   "slanted": false,
+   "ceiling": 5.8,
+   "triangles": 13088,
+   "wide": [
+    24.093,
+    24.1
+   ]
+  },
+  {
+   "file": "2-mount/P1-plate-with-the-lower-seat-24.2.stl",
+   "id": "P1",
+   "name": "Plate with the lower seat",
+   "fit": "24.2",
+   "count": 1,
+   "grams": 52.5,
+   "size": [
+    100.0,
+    100.0,
+    12.5
+   ],
+   "slanted": false,
+   "ceiling": 5.8,
+   "triangles": 13104,
+   "wide": [
+    24.192,
+    24.2
+   ]
+  },
+  {
+   "file": "2-mount/P1-plate-with-the-lower-seat-24.3.stl",
+   "id": "P1",
+   "name": "Plate with the lower seat",
+   "fit": "24.3",
+   "count": 1,
+   "grams": 52.5,
+   "size": [
+    100.0,
+    100.0,
+    12.5
+   ],
+   "slanted": false,
+   "ceiling": 5.8,
+   "triangles": 13120,
+   "wide": [
+    24.292,
+    24.3
+   ]
+  },
+  {
+   "file": "2-mount/P1-plate-with-the-lower-seat-24.4.stl",
+   "id": "P1",
+   "name": "Plate with the lower seat",
+   "fit": "24.4",
+   "count": 1,
+   "grams": 52.4,
+   "size": [
+    100.0,
+    100.0,
+    12.5
+   ],
+   "slanted": false,
+   "ceiling": 5.8,
+   "triangles": 13136,
+   "wide": [
+    24.392,
+    24.4
+   ]
+  },
+  {
+   "file": "2-mount/P2-cup-with-the-upper-seat-24.0.stl",
+   "id": "P2",
+   "name": "Cup with the upper seat",
+   "fit": "24.0",
+   "count": 1,
+   "grams": 22.7,
+   "size": [
+    60.0,
+    60.0,
+    7.8
+   ],
+   "slanted": false,
+   "ceiling": 7.3,
+   "triangles": 4436,
+   "wide": [
+    23.993,
+    24.0
+   ]
+  },
+  {
+   "file": "2-mount/P2-cup-with-the-upper-seat-24.1.stl",
+   "id": "P2",
+   "name": "Cup with the upper seat",
+   "fit": "24.1",
+   "count": 1,
+   "grams": 22.7,
+   "size": [
+    60.0,
+    60.0,
+    7.8
+   ],
+   "slanted": false,
+   "ceiling": 7.3,
+   "triangles": 4444,
+   "wide": [
+    24.093,
+    24.1
+   ]
+  },
+  {
+   "file": "2-mount/P2-cup-with-the-upper-seat-24.2.stl",
+   "id": "P2",
+   "name": "Cup with the upper seat",
+   "fit": "24.2",
+   "count": 1,
+   "grams": 22.6,
+   "size": [
+    60.0,
+    60.0,
+    7.8
+   ],
+   "slanted": false,
+   "ceiling": 7.3,
+   "triangles": 4456,
+   "wide": [
+    24.192,
+    24.2
+   ]
+  },
+  {
+   "file": "2-mount/P2-cup-with-the-upper-seat-24.3.stl",
+   "id": "P2",
+   "name": "Cup with the upper seat",
+   "fit": "24.3",
+   "count": 1,
+   "grams": 22.6,
+   "size": [
+    60.0,
+    60.0,
+    7.8
+   ],
+   "slanted": false,
+   "ceiling": 7.3,
+   "triangles": 4468,
+   "wide": [
+    24.292,
+    24.3
+   ]
+  },
+  {
+   "file": "2-mount/P2-cup-with-the-upper-seat-24.4.stl",
+   "id": "P2",
+   "name": "Cup with the upper seat",
+   "fit": "24.4",
+   "count": 1,
+   "grams": 22.6,
+   "size": [
+    60.0,
+    60.0,
+    7.8
+   ],
+   "slanted": false,
+   "ceiling": 7.3,
+   "triangles": 4480,
+   "wide": [
+    24.392,
+    24.4
+   ]
+  },
+  {
+   "file": "2-mount/P3-holder-of-the-angle-chip-34.2.stl",
+   "id": "P3",
+   "name": "Holder of the angle chip",
+   "fit": "34.2",
+   "count": 1,
+   "grams": 9.5,
+   "size": [
+    37.0,
+    37.0,
+    13.1
+   ],
+   "slanted": false,
+   "ceiling": 6.2,
+   "triangles": 7922,
+   "wide": [
+    34.189,
+    34.2
+   ]
+  },
+  {
+   "file": "2-mount/P3-holder-of-the-angle-chip-34.3.stl",
+   "id": "P3",
+   "name": "Holder of the angle chip",
+   "fit": "34.3",
+   "count": 1,
+   "grams": 9.4,
+   "size": [
+    37.0,
+    37.0,
+    13.1
+   ],
+   "slanted": false,
+   "ceiling": 6.2,
+   "triangles": 7922,
+   "wide": [
+    34.289,
+    34.3
+   ]
+  },
+  {
+   "file": "2-mount/P3-holder-of-the-angle-chip-34.4.stl",
+   "id": "P3",
+   "name": "Holder of the angle chip",
+   "fit": "34.4",
+   "count": 1,
+   "grams": 9.4,
+   "size": [
+    37.0,
+    37.0,
+    13.1
+   ],
+   "slanted": false,
+   "ceiling": 6.2,
+   "triangles": 7922,
+   "wide": [
+    34.389,
+    34.4
+   ]
+  },
+  {
+   "file": "2-mount/P4-shim-0.2-again.stl",
+   "id": "P4",
+   "name": "Shim",
+   "fit": "0.2 again",
+   "count": 1,
+   "grams": 0.1,
+   "size": [
+    37.0,
+    37.0,
+    0.2
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1052
+  },
+  {
+   "file": "2-mount/P4-shim-0.2.stl",
+   "id": "P4",
+   "name": "Shim",
+   "fit": "0.2",
+   "count": 1,
+   "grams": 0.1,
+   "size": [
+    37.0,
+    37.0,
+    0.2
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1052
+  },
+  {
+   "file": "2-mount/P4-shim-0.4.stl",
+   "id": "P4",
+   "name": "Shim",
+   "fit": "0.4",
+   "count": 1,
+   "grams": 0.2,
+   "size": [
+    37.0,
+    37.0,
+    0.4
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 1052
+  },
+  {
+   "file": "2-mount/P5-arm-print-4.stl",
+   "id": "P5",
+   "name": "Arm",
+   "fit": "",
+   "count": 4,
+   "grams": 12.2,
+   "size": [
+    65.5,
+    20.0,
+    9.0
+   ],
+   "slanted": false,
+   "ceiling": 5.8,
+   "triangles": 696
+  },
+  {
+   "file": "3-test/P10-stand-in-for-the-sensor-board.stl",
+   "id": "P10",
+   "name": "Stand-in for the sensor board",
+   "fit": "",
+   "count": 1,
+   "grams": 0.6,
+   "size": [
+    20.0,
+    15.0,
+    2.8
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 372
+  },
+  {
+   "file": "3-test/P11-post.stl",
+   "id": "P11",
+   "name": "Post",
+   "fit": "",
+   "count": 1,
+   "grams": 9.3,
+   "size": [
+    16.0,
+    12.0,
+    39.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 188
+  },
+  {
+   "file": "3-test/P6-leg-print-4.stl",
+   "id": "P6",
+   "name": "Leg",
+   "fit": "",
+   "count": 4,
+   "grams": 6.7,
+   "size": [
+    17.0,
+    14.0,
+    25.0
+   ],
+   "slanted": false,
+   "ceiling": 5.8,
+   "triangles": 932
+  },
+  {
+   "file": "3-test/P7-test-axle-11.7.stl",
+   "id": "P7",
+   "name": "Test axle",
+   "fit": "11.7",
+   "count": 1,
+   "grams": 13.0,
+   "size": [
+    60.0,
+    60.0,
+    24.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 4942,
+   "wide": [
+    11.696,
+    11.7
+   ]
+  },
+  {
+   "file": "3-test/P7-test-axle-11.8.stl",
+   "id": "P7",
+   "name": "Test axle",
+   "fit": "11.8",
+   "count": 1,
+   "grams": 13.0,
+   "size": [
+    60.0,
+    60.0,
+    24.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 4950,
+   "wide": [
+    11.796,
+    11.8
+   ]
+  },
+  {
+   "file": "3-test/P7-test-axle-11.9.stl",
+   "id": "P7",
+   "name": "Test axle",
+   "fit": "11.9",
+   "count": 1,
+   "grams": 13.1,
+   "size": [
+    60.0,
+    60.0,
+    24.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 4962,
+   "wide": [
+    11.896,
+    11.9
+   ]
+  },
+  {
+   "file": "3-test/P7-test-axle-12.0.stl",
+   "id": "P7",
+   "name": "Test axle",
+   "fit": "12.0",
+   "count": 1,
+   "grams": 13.1,
+   "size": [
+    60.0,
+    60.0,
+    24.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 4974,
+   "wide": [
+    11.996,
+    12.0
+   ]
+  },
+  {
+   "file": "3-test/P7-test-axle-12.1.stl",
+   "id": "P7",
+   "name": "Test axle",
+   "fit": "12.1",
+   "count": 1,
+   "grams": 13.2,
+   "size": [
+    60.0,
+    60.0,
+    24.0
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 4986,
+   "wide": [
+    12.096,
+    12.1
+   ]
+  },
+  {
+   "file": "3-test/P8-end-cap-of-the-test-axle.stl",
+   "id": "P8",
+   "name": "End cap of the test axle",
+   "fit": "",
+   "count": 1,
+   "grams": 0.4,
+   "size": [
+    15.0,
+    15.0,
+    2.1
+   ],
+   "slanted": false,
+   "ceiling": 0,
+   "triangles": 460
+  },
+  {
+   "file": "3-test/P9-test-bar.stl",
+   "id": "P9",
+   "name": "Test bar",
+   "fit": "",
+   "count": 1,
+   "grams": 34.3,
+   "size": [
+    190.0,
+    12.0,
+    13.5
+   ],
+   "slanted": true,
+   "ceiling": 7.3,
+   "triangles": 736
+  }
+ ]
+}
