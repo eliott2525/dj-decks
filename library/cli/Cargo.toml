@@ -25,5 +25,10 @@ decks-store.workspace = true
 # Ctrl-C ends a run in the right way. MIT or Apache. (`ctrlc` needs Apple's own libraries, and those are only on a Mac.)
 signal-hook = "0.4"
 
+[dev-dependencies]
+# `tests/player.rs` plays a stick with the real player.
+deck-bench = { path = "../../engine/bench" }
+serde_json = "1.0"
+
 [lints]
 workspace = true

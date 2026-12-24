@@ -292,7 +292,7 @@ Everything is in `engine/`, as one Rust workspace.
 | `bench` | Presses buttons from a script, saves the sound, measures it | Runs without a sound card and faster than real time |
 | `live` | Runs the engine in real time: gives each press its moment, tells the window what is heard now, counts what is late | Knows no window and no sound card. Same rules as `core` |
 | `app` | A plain test window for the Mac | Only for trying things. Not the design of chapter 4 |
-| `play` | Plays and times a track without a window, from a script or the keyboard, and compares two versions ([how](play/README.md)) | Runs the engine through `live`, as the window does. Uses only the interface that every version since step 5 has |
+| `play` | Plays and times a track without a window, from a script or the keyboard, and compares two versions ([how](play/README.md)). It also plays a song from a stick of the [music library](../library/README.md), with the beats that are on it | Runs the engine through `live`, as the window does. Only reads the stick, and never looks for beats. Uses only the interface that every version since step 5 has |
 
 - **The track** is held as 32-bit floats, left and right. It records how much is decoded so far, because playing can start before the end is ready. Reading past that point gives silence and adds to a count of missing sound.
 - **The beats** are a list of positions. A steady tempo is a list with equal gaps. That way, live drums need no new code later.

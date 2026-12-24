@@ -2,6 +2,7 @@
 //! same code as the window.
 
 use crate::buttons::{Buttons, Key};
+use crate::grid::Grid;
 use crate::options::Options;
 use crate::os::{self, KeyByKey, wait_for_keys};
 use crate::report::say;
@@ -362,6 +363,8 @@ impl Drop for Terminal {
 }
 
 pub struct Keyboard {
+    /// Counts the bars on the screen.
+    grid: Option<Grid>,
     terminal: Option<Terminal>,
     device: Option<Device>,
     hands: Hands,
@@ -375,7 +378,8 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-    pub fn open(options: &Options) -> Result<Keyboard, String> {
+    /// With `grid`, the line on the screen counts bars and beats.
+    pub fn open(options: &Options, grid: Option<Grid>) -> Result<Keyboard, String> {
         use std::io::IsTerminal;
         let device = options.keyboard.as_deref().map(Device::open).transpose()?;
         // Before the terminal changes, so that it always gets its old ways back.
@@ -407,6 +411,7 @@ impl Keyboard {
         );
         let screen = if to_errors { std::io::stderr().is_terminal() } else { std::io::stdout().is_terminal() };
         Ok(Keyboard {
+            grid,
             terminal,
             device,
             hands: Hands::new(releases),
@@ -471,8 +476,9 @@ impl Keyboard {
             State::Previewing => "cue    ",
             _ => "paused ",
         };
+        let count = self.grid.as_ref().map(|grid| format!("  {}", grid.count(seconds))).unwrap_or_default();
         let mut line = format!(
-            "{state} {}:{:04.1}  {:+.1}%  jump {}",
+            "{state} {}:{:04.1}{count}  {:+.1}%  jump {}",
             (seconds / 60.0) as u64,
             // Down, so that it never shows 60.0.
             (seconds % 60.0 * 10.0).floor() / 10.0,

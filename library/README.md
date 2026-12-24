@@ -27,6 +27,14 @@ After a night of playing, put the stick in again. `write` first takes over what 
 
 **A long run:** `caffeinate -i decks-library prepare FOLDER` keeps the Mac awake.
 
+**To hear what is on it** without a Mac window, on Linux or a Mac: [`deck-play`](../engine/play/README.md#a-stick-from-the-mac) finds a song on the stick and plays it with its beats.
+
+    decks-library write some-folder --test-folder        # an ordinary folder instead of a stick
+    deck-play find some-folder                           # what the player sees
+    deck-play keys --stick some-folder words of a name
+
+`cargo test -p decks-library --test player`, in this folder, does that whole way by itself, with silence and made-up sounds: prepare, correct, write, find, play, rename, prepare again. It checks in the sound that a loop begins on the right beat, to the exact frame. [`player-on-images.sh`](player-on-images.sh) does the same with FAT32 and exFAT in image files, on GitHub's machines. **Not tried: a real stick, a Mac, a Raspberry Pi.**
+
 ## How it works
 
 1. **A song is its sound.** We calculate a number from the packed sound in the file, without the tags. So a new name, a new folder or a new cover changes nothing. Another file format is another song, and the program tells you when two look alike.

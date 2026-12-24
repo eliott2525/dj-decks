@@ -67,6 +67,11 @@ new=$work/deck-play-new
 build "$here" "$here/target" "$new" --locked
 echo "Building the old version, $old, with the same tool"
 rm -rf "$work/engine" && git -C "$here/.." archive "$old" engine | tar -x -C "$work" || exit 2
+# deck-play reads sticks with the library, which stands beside the engine.
+rm -rf "$work/library" || exit 2
+if [ -d "$here/../library" ]; then
+  mkdir "$work/library" && (cd "$here/../library" && tar -cf - --exclude=./target .) | tar -xf - -C "$work/library" || exit 2
+fi
 rm -rf "$work/engine/play" && cp -R "$here/play" "$work/engine/play" && cp "$here/Cargo.lock" "$work/engine/Cargo.lock" || exit 2
 grep -q '"play"' "$work/engine/Cargo.toml" || sed -i.bak 's/^members = \[/members = ["play", /' "$work/engine/Cargo.toml"
 export DECK_VERSION_AS="$old"

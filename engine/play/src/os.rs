@@ -214,6 +214,17 @@ mod terminal {
         Some((about.dev(), about.ino()))
     }
 
+    /// Whether an ordinary file has more than one name on its disk.
+    pub fn has_several_names(path: &Path) -> bool {
+        path.metadata().is_ok_and(|about| about.is_file() && about.nlink() > 1)
+    }
+
+    /// The same for two names of one folder.
+    pub fn folder_id(path: &Path) -> Option<(u64, u64)> {
+        let about = path.metadata().ok().filter(|about| about.is_dir())?;
+        Some((about.dev(), about.ino()))
+    }
+
     pub fn is_pipe(path: &Path) -> bool {
         path.metadata().is_ok_and(|about| about.file_type().is_fifo())
     }
@@ -285,6 +296,14 @@ mod no_terminal {
     }
 
     pub fn file_id(_path: &Path) -> Option<(u64, u64)> {
+        None
+    }
+
+    pub fn has_several_names(_path: &Path) -> bool {
+        false
+    }
+
+    pub fn folder_id(_path: &Path) -> Option<(u64, u64)> {
         None
     }
 
