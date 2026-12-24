@@ -1,15 +1,19 @@
-// The UI thread only posts requests. The catalog serializes edits; analysis,
-// disk inspection and preview run independently, with their own connections.
+// The UI thread only posts requests. The catalog serializes edits; the two passes
+// of the analysis, disk inspection and preview run independently, with their own
+// connections.
 mod audio;
 mod drives;
 mod library;
 mod mix;
+mod passes;
 
-use library::Catalog;
+use decks_types::AudioId;
+use library::{Catalog, Look, check};
+use passes::{Around, Event, Passes};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 type Answer = Result<Value, String>;
@@ -43,56 +47,37 @@ impl Request {
     }
 }
 
+const GONE: &str = "A worker stopped. Reopen Decks to continue.";
+
 fn send(sender: &mpsc::Sender<Request>, request: Request) {
     if let Err(e) = sender.send(request) {
-        e.0.reply(Err("A worker stopped. Reopen Decks to continue.".into()));
+        e.0.reply(Err(GONE.into()));
     }
 }
 
-#[derive(Default)]
-struct Analysis {
-    running: Mutex<Option<Arc<AtomicBool>>>,
-    idle: Condvar,
-}
-
-impl Analysis {
-    fn cancel(&self) {
-        if let Some(stop) = self.running.lock().unwrap().as_ref() {
-            stop.store(true, Ordering::Release);
-        }
-    }
-
-    fn finish(&self) {
-        self.cancel();
-        let _idle = self.idle.wait_while(self.running.lock().unwrap(), |run| run.is_some()).unwrap();
-    }
+/// What the catalog's thread does, one after the other. So the page and the decks never hear old beats after new ones.
+enum Work {
+    Ask(Request),
+    Found(Event),
 }
 
 struct App {
-    dir: PathBuf,
-    model: Option<PathBuf>,
     deliver: Deliver,
-    catalog: mpsc::Sender<Request>,
+    catalog: mpsc::Sender<Work>,
     disks: mpsc::Sender<Request>,
     preview: mpsc::Sender<Request>,
     mix: mix::Mix,
     playing: Arc<AtomicU64>,
-    analysis: Arc<Analysis>,
-}
-
-// A missing library with existing backups is a recovery case, never a new library (M5).
-fn check(dir: &Path) -> Result<(), String> {
-    if !dir.join("library.sqlite").metadata().is_ok_and(|m| m.len() > 0)
-        && !decks_home::Home::backups(dir).map_err(|why| why.0)?.is_empty()
-    {
-        return Err("The library is missing or empty. Restore a backup with decks-library before continuing.".into());
-    }
-    Ok(())
+    passes: Passes,
+    /// The song that is open in the editor.
+    focus: Arc<Mutex<Option<AudioId>>>,
+    /// The page that is there now. The passes go on when WebKit starts it again.
+    session: Arc<AtomicU64>,
 }
 
 impl App {
     fn start(dir: PathBuf, model: Option<PathBuf>, deliver: Deliver) -> Self {
-        let (catalog, incoming) = mpsc::channel::<Request>();
+        let (catalog, incoming) = mpsc::channel::<Work>();
         let (disks, inspections) = mpsc::channel::<Request>();
         let (preview, controls) = mpsc::channel::<Request>();
         let playing = Arc::new(AtomicU64::new(0));
@@ -100,13 +85,43 @@ impl App {
         let data = dir.clone();
         let beat_model = model.clone();
         let resolved = preview.clone();
-        let analysis = Arc::new(Analysis::default());
-        let jobs = analysis.clone();
         let mix = mix::Mix::start();
         let decks = mix.clone();
+        let (focus, session) = (Arc::<Mutex<Option<AudioId>>>::default(), Arc::new(AtomicU64::new(0)));
+        let page = session.clone();
+        let tell = move |mut news: Value| {
+            news["session"] = page.load(Ordering::Acquire).into();
+            deliver(news);
+        };
+        let passes = {
+            let (tell, found) = (tell.clone(), catalog.clone());
+            let (preview, sound, loaded, open) = (playing.clone(), mix.clone(), mix.clone(), focus.clone());
+            Passes::start(Around {
+                dir: dir.clone(),
+                ears: model.map(|file| -> passes::Ears { Box::new(move || decks_analyse::beats(Some(&file), 2)) }),
+                threads: passes::threads(),
+                sounding: Box::new(move || preview.load(Ordering::Acquire) != 0 || sound.sounding()),
+                wanted: Box::new(move || {
+                    let decks = loaded.loaded().into_iter().filter_map(|id| AudioId::parse(&id));
+                    decks.chain(*open.lock().unwrap()).collect()
+                }),
+                tell: Box::new(move |event| match event {
+                    Event::Progress(progress) => tell(json!({"progress": progress})),
+                    event => drop(found.send(Work::Found(event))),
+                }),
+            })
+        };
+        let jobs = passes.clone();
         thread::spawn(move || {
             let mut catalog = check(&data).and_then(|_| Catalog::open(&data, beat_model.as_deref()));
-            for mut request in incoming {
+            for work in incoming {
+                let mut request = match work {
+                    Work::Ask(request) => request,
+                    Work::Found(event) => {
+                        found(event, &mut catalog, &decks, &tell);
+                        continue;
+                    }
+                };
                 if request.op == "drain" {
                     jobs.finish();
                     request.reply(Ok(Value::Null));
@@ -174,7 +189,13 @@ impl App {
                 request.reply(result);
             }
         });
-        Self { dir, model, deliver, catalog, disks, preview, mix, playing, analysis }
+        Self { deliver, catalog, disks, preview, mix, playing, passes, focus, session }
+    }
+
+    fn library(&self, request: Request) {
+        if let Err(mpsc::SendError(Work::Ask(request))) = self.catalog.send(Work::Ask(request)) {
+            request.reply(Err(GONE.into()));
+        }
     }
 
     fn request(&self, message: &str, folder: Option<PathBuf>) {
@@ -188,11 +209,25 @@ impl App {
             source: None,
             deliver: self.deliver,
         };
+        if request.session != 0 {
+            self.session.store(request.session, Ordering::Release);
+        }
         match request.op.as_str() {
             "choose" if folder.is_none() => request.reply(Ok(Value::Null)),
-            "choose" | "resume" => self.prepare(request, folder),
+            "choose" | "resume" | "continue" => {
+                let look = match folder {
+                    Some(folder) => Look::Folder(folder),
+                    None if request.op == "resume" => Look::All,
+                    None => Look::Nowhere,
+                };
+                self.passes.begin(look, Box::new(|result| request.reply(result)));
+            }
             "cancel" => {
-                self.analysis.cancel();
+                self.passes.cancel();
+                request.reply(Ok(Value::Null));
+            }
+            "focus" => {
+                *self.focus.lock().unwrap() = AudioId::parse(request.id());
                 request.reply(Ok(Value::Null));
             }
             // The decks and the preview never sound together.
@@ -208,42 +243,40 @@ impl App {
                 let heard = mix::test(&request.args);
                 request.reply(Ok(heard));
             }
-            "mixLoad" => send(&self.catalog, request),
+            "mixLoad" => self.library(request),
             op if op.starts_with("mix") => self.mix.page(request),
             "audio" | "stop" | "frames" => {
                 if request.op != "frames" {
                     self.playing.store(request.token(), Ordering::Release);
                 }
-                send(if request.op == "audio" { &self.catalog } else { &self.preview }, request);
+                if request.op == "audio" {
+                    self.library(request);
+                } else {
+                    send(&self.preview, request);
+                }
             }
             "drives" | "preview" => send(&self.disks, request),
-            _ => send(&self.catalog, request),
+            _ => self.library(request),
         }
     }
+}
 
-    fn prepare(&self, request: Request, folder: Option<PathBuf>) {
-        let mut current = self.analysis.running.lock().unwrap();
-        if current.is_some() {
-            drop(current);
-            request.reply(Err("Preparation is already running.".into()));
-            return;
+/// Something new from the passes: the decks and the page take it, in this order.
+fn found(event: Event, catalog: &mut Result<Catalog, String>, decks: &mix::Mix, tell: &dyn Fn(Value)) {
+    match event {
+        Event::Progress(_) => {}
+        // When it can't be read now, the page gets it with the next list.
+        Event::Song(id) => {
+            if let Ok(catalog) = catalog
+                && let Ok(Some(track)) = catalog.refresh(id)
+            {
+                decks.regrid(|id| catalog.grid(id));
+                tell(json!({"song": track}));
+            }
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        *current = Some(stop.clone());
-        drop(current);
-        let (dir, model, analysis) = (self.dir.clone(), self.model.clone(), self.analysis.clone());
-        thread::spawn(move || {
-            let result = std::panic::catch_unwind(|| {
-                check(&dir)?;
-                library::prepare(&dir, model.as_deref(), folder.as_deref(), &stop, &mut |progress| {
-                    (request.deliver)(json!({"progress":progress, "session":request.session}));
-                })
-            })
-            .unwrap_or_else(|_| Err("Preparation stopped unexpectedly. Resume to try again.".into()));
-            *analysis.running.lock().unwrap() = None;
-            analysis.idle.notify_all();
-            request.reply(result);
-        });
+        Event::Listening { on, warnings, error } => {
+            tell(json!({"listening": {"on": on, "warnings": warnings, "error": error}}));
+        }
     }
 }
 
@@ -271,7 +304,7 @@ mod native {
     #[unsafe(no_mangle)]
     extern "C" fn decks_interrupt() {
         let app = APP.get().unwrap();
-        app.analysis.cancel();
+        app.passes.cancel();
         app.mix.interrupt();
         app.request(r#"{"op":"stop","number":0}"#, None);
     }
