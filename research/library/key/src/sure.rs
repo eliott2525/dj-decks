@@ -5,15 +5,14 @@
 //! semitones above the tonic in major and three in minor.
 
 use crate::notes::Notes;
+use crate::profiles::nearer;
 use library_types::Key;
 
 // `profiles.py` learned these three from the same tracks as the profiles, with chances from profiles that hadn't seen
 // the track.
-const CHANCE: f64 = 1.10;
-const THIRD: f64 = 1.83;
-const OFFSET: f64 = -0.40;
-/// Part of an average note. An octave with hardly any third in it says nothing.
-const FLOOR: f64 = 0.1;
+const CHANCE: f64 = 1.09;
+const THIRD: f64 = 1.50;
+const OFFSET: f64 = -0.29;
 
 /// The chance that `key` is right, from 0 to 1. `chance` is the one that the profiles give it.
 pub fn of(notes: &Notes, key: Key, chance: f64) -> f64 {
@@ -21,14 +20,14 @@ pub fn of(notes: &Notes, key: Key, chance: f64) -> f64 {
     1.0 / (1.0 + (-(CHANCE * odds + THIRD * third(notes, key) + OFFSET)).exp())
 }
 
-/// How much of the two thirds belongs to this key, and not to the other key on the same note: the mean of all octaves.
+/// How much of the two thirds belongs to this key, and not to the other key on the same note. One average note is added
+/// below, so that it is near 0 when there is hardly any third.
 fn third(notes: &Notes, key: Key) -> f64 {
-    let notes = notes.map(|octave| octave.map(f64::sqrt));
-    let floor = FLOOR * notes.iter().flatten().sum::<f64>() / notes.as_flattened().len() as f64;
+    let notes = nearer(notes);
+    let average = notes.iter().flatten().sum::<f64>() / notes.as_flattened().len() as f64;
     let (ours, other) = if key.minor { (3, 4) } else { (4, 3) };
-    let part = |octave: &[f64; 12]| {
-        let [ours, other] = [ours, other].map(|up| octave[(usize::from(key.tonic) + up) % 12]);
-        ours / (ours + other + floor).max(f64::MIN_POSITIVE)
-    };
-    notes.iter().map(part).sum::<f64>() / notes.len() as f64
+    // All octaves together. An octave alone could be nearly silent, and would still have one full voice of seven.
+    let [ours, other] =
+        [ours, other].map(|up| notes.iter().map(|octave| octave[(usize::from(key.tonic) + up) % 12]).sum::<f64>());
+    ours / (ours + other + average).max(f64::MIN_POSITIVE)
 }

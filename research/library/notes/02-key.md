@@ -45,8 +45,10 @@ So "sure" is a real help, and no promise. Above 0.9 it says too much: only 20 of
 
 1. **Tones.** Each 0.4 seconds of the track become a spectrum: how loud each frequency is. We keep the tones that stand out from their neighbours, from 27 to 3,322 Hz. Each moment counts the same.
 2. **Tuning.** If all tones lie a little beside the usual notes, we move them back.
-3. **Notes.** We add up how much of the 12 notes there is in each of seven octaves. The octaves overlap.
-4. **Profiles.** There is one for major and one for minor. They say how much each note speaks for or against a key. We turn them to all 12 notes, and the best of the 24 wins.
+3. **Notes.** We add up how much of the 12 notes there is in each of seven octaves. The octaves overlap. That gives 84 numbers.
+4. **Quiet notes.** We take the logarithm of these numbers. A note that is ten times quieter than another then still counts for something. This matters for the third, the note that makes a key major or minor: it is often quiet.
+5. **Profiles.** There is one for major and one for minor. They say how much each note speaks for or against a key. We turn them to all 12 notes, and the best of the 24 wins.
+6. **How sure.** Two things count: how far the best key is ahead, and how much of the two thirds belongs to it. When the minor third and the major third are both there, we are less sure.
 
 **No key** means fewer than 0.25 clear tones in an average moment. Made-up noise, and drums without a pitch, have at most 0.03, and the poorest of 1,159 real tracks has 0.46.
 
@@ -102,12 +104,14 @@ A track of 6 minutes takes 0.67 s, and one of 2 minutes 0.24 s, on one core of o
 
 | Program | Version | Licence | In an MIT app? |
 |---|---|---|---|
-| Ours | `VERSION` 1, with `realfft` 3.5.1 | MIT | Yes |
+| Ours | `VERSION` 2, with `realfft` 3.5.1 | MIT. The keys that we learned from: CC BY-SA 4.0 | Yes, with the name of the source |
 | libKeyFinder | 2.2.8, with `keyfinder-cli` 788e010 | GPL 3 | No |
 | Essentia | 2.1b6.dev1389 | AGPL 3 | No |
 | S-KEY | 80d9590 | Code MIT. [Weights](https://github.com/deezer/skey#-license): only for non-commercial research | No |
 
-**The open question:** the two GiantSteps sets name no licence. We ship 170 numbers calculated from the first one, and no music or labels. We see no problem in that, but this is no legal advice.
+**Our profiles now come from labels with a known licence.** Version 1 learned from the GiantSteps MTG key set on GitHub, which names no licence. Its author published the same 1,486 pieces as the [Beatport EDM Key Dataset](https://zenodo.org/records/1101082), under CC BY-SA 4.0. That licence allows a product that is sold, when we name the author. We learned again from those labels. Of the 1,159 pieces that version 1 used, 1,125 have the same key there, 6 have another one, and 28 have several keys or none, so we left them out. This cost 0.2 points on the development set, which chance alone can make.
+
+**What stays open:** "SA" means that a changed version of the data must have the same licence. We ship 173 numbers calculated from it, and no music or labels. If somebody calls those numbers a changed version, the table must be under CC BY-SA 4.0 too. The rest of the app stays MIT. The sound belongs to the shop and its artists. We don't ship it, and only counted notes in it. This is no legal advice.
 
 ## Do it again
 

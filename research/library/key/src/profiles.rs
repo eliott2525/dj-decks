@@ -2,14 +2,18 @@
 
 use crate::notes::{Notes, OCTAVES};
 
-/// A note with this part of all notes, one in 300, counts `ln 2`. Quieter ones count nearly as much as they are loud.
+/// A note with one part in 300 of all notes counts `ln 2`. Louder ones count more, but not much more.
 const LOUD: f64 = 300.0;
+
+/// The logarithm brings loud and quiet notes nearer together. The third of a chord is often quiet.
+pub fn nearer(notes: &Notes) -> Notes {
+    let all = notes.iter().flatten().sum::<f64>().max(f64::MIN_POSITIVE);
+    notes.map(|octave| octave.map(|x| (LOUD * x / all).ln_1p()))
+}
 
 /// How the numbers of a track are made ready for the profiles.
 fn ready(notes: &Notes) -> Notes {
-    // The logarithm brings loud and quiet notes nearer together.
-    let all = notes.iter().flatten().sum::<f64>().max(f64::MIN_POSITIVE);
-    let mut out = notes.map(|octave| octave.map(|x| (LOUD * x / all).ln_1p()));
+    let mut out = nearer(notes);
     for octave in &mut out {
         let mean = octave.iter().sum::<f64>() / 12.0;
         octave.iter_mut().for_each(|x| *x -= mean);

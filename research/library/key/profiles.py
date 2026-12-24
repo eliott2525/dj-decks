@@ -17,8 +17,12 @@ from scipy.optimize import minimize
 WEIGHT = 1e-3
 
 
+def nearer(x):  # as in src/profiles.rs
+    return np.log1p(300 * x / x.sum((1, 2), keepdims=True))
+
+
 def ready(x):  # as in src/profiles.rs
-    x = np.log1p(300 * x / x.sum((1, 2), keepdims=True))
+    x = nearer(x)
     x = x - x.mean(2, keepdims=True)
     return x / np.sqrt((x**2).sum((1, 2), keepdims=True))
 
@@ -82,10 +86,10 @@ def left_out(x, keys, groups, weight, seed):
 
 
 def facts(sums, p):  # as in src/sure.rs
-    roots, ours, each = np.sqrt(sums), p.argmax(1), np.arange(len(p))
-    low, high = (roots[each, :, (ours + up) % 12] for up in (3, 4))
-    third = np.where(ours[:, None] >= 12, low, high) / (low + high + 0.1 * roots.mean((1, 2))[:, None])
-    return np.stack([np.log(p.max(1) / (1 - p.max(1) + 1e-4)), third.mean(1), np.ones(len(p))], 1)
+    notes, ours, each = nearer(sums), p.argmax(1), np.arange(len(p))
+    low, high = (notes[each, :, (ours + up) % 12].sum(1) for up in (3, 4))
+    third = np.where(ours >= 12, low, high) / (low + high + notes.mean((1, 2)))
+    return np.stack([np.log(p.max(1) / (1 - p.max(1) + 1e-4)), third, np.ones(len(p))], 1)
 
 
 def fit_sure(facts, right):
