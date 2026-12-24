@@ -1,0 +1,23 @@
+# The real sound engine of this repo, compiled for a browser. Its own workspace, so nothing in engine/ changes.
+[package]
+name = "deck-screen-engine"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+deck-core = { path = "../../../../engine/core" }
+stretch-own = { path = "../../../../engine/stretch/own" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

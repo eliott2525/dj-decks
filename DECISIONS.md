@@ -132,6 +132,10 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-24 | Steps 3 to 6, the beat finder and the library research go into `main` before the test of 30 minutes. Chapter 2 stays open until that test | The owner chose it. The full tests on GitHub pass for each one first |
 | 2026-12-24 | The [Mac app](mac/README.md) uses Line, with a way to focus on one track | The owner chose the list with the first beats lined up and asked to inspect one track more closely |
 | 2026-12-24 | Click a waveform to open its track. Drag it to adjust the first beat in the list | The owner wants to go straight from a waveform to its editor without a separate button |
+| 2026-12-24 | The screen starts from the CDJ-3000: the same things in the same places. Only the colours, the letters and the finish are ours | The owner tried three rounds of our own ideas and found them wrong. DJs know where to look on a CDJ, and its screens are detailed and well thought out |
+| 2026-12-24 | The player never says on its screen that a red mark may be wrong | People who mix with it would not understand it. The marks can still be moved as on a CDJ: hold the knob, then turn |
+| 2026-12-24 | Two loop buttons as on a CDJ, and no loop knob: `4 beat ½×` and `8 beat 2×`. They start a loop, and make it half or double as long while it is on | The owner tried both. Two buttons are more than enough |
+| 2026-12-24 | To replace a track that plays: a short hold, and then the screen asks if you are sure | The owner chose it. A hold alone can happen by accident, and the question says what will stop |
 
 ## Still open
 
@@ -143,7 +147,6 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | Which chip reads the buttons? | 6 |
 | Buy, salvage or build the wheel? | 7 |
 | Where do Cue and Play go? | 8 |
-| Loop sizes: a knob that turns and pushes, or Loop in and Loop out that halve and double during a loop? | 8 |
 | Which computer runs the mixer, and which cables carry the sound? | 10 |
 | Can both players share one USB stick? | 11 |
 | How much do we want to spend in total? | 5, before the first purchase |
