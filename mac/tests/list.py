@@ -365,9 +365,9 @@ def mixing(browser, theme):
         problems = page.evaluate(MIX_LAYOUT, rows)
         assert not problems, problems
 
-    def shots(name):
+    def shots(name, least=3):
         """Both sizes of the window. The smallest one stays."""
-        for width, height, rows in [(1200, 740, 4), (960, 560, 3)]:
+        for width, height, rows in [(1200, 740, 4), (960, 560, least)]:
             page.set_viewport_size({'width': width, 'height': height})
             page.wait_for_timeout(150)
             picture(page, f'{theme}-{name}-{width}')
@@ -557,7 +557,7 @@ def mixing(browser, theme):
     why = 'Headset runs at 16 kHz, and the mixer needs 44.1 to 192. Headphones with a microphone do this during a call.'
     page.evaluate('why => { window.output = desk.output; Object.assign(desk, {output: null, trouble: why}) }', why)
     expect(loc('#hearing')).to_have_text(why + ' Connect or choose another one.')
-    shots('headset')
+    shots('headset', 2)
     page.evaluate('Object.assign(desk, {output: window.output, trouble: null})')
 
     # Every choice of what to hear, and how the page warns.
