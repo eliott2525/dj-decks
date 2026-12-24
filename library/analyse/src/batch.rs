@@ -126,9 +126,11 @@ fn work(
     news.send(Message { news: News::Begun(job.id), heard: Some(heard) }).ok()?;
     answered.recv().ok()?;
     let finished = song(job, &mut place, unpack, analysers, halt, &tell)?;
-    // The sound is gone, so the next song can have its memory.
+    // First the end, and then the place. So nobody hears that the next song begins before this one has ended, and a song
+    // that wants to be alone is so in the books of the caller too.
+    tell(News::Ended(job.id, finished))?;
     drop(place);
-    tell(News::Ended(job.id, finished))
+    Some(())
 }
 
 /// Unpacks a song and runs what is missing. False when it was stopped.

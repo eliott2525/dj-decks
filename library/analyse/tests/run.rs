@@ -172,6 +172,28 @@ fn a_song_can_be_alone() {
     }
 }
 
+/// A4: also in what the caller hears. If the next song began before this one has ended, a program that dies in between
+/// would have written down two songs in progress, and nobody would know which one of them it was.
+#[test]
+fn a_song_that_is_alone_has_ended_before_the_next_one_begins() {
+    let folder = folder("alone in the news");
+    let mut jobs = songs(&folder, 12, 1);
+    jobs.iter_mut().step_by(2).for_each(|job| job.alone = true);
+    let beats = Fake::good("beats");
+    for round in 0..200 {
+        let mut inside = Vec::new();
+        for news in all_news(&jobs, &[&beats], 4) {
+            match news {
+                News::Begun(id) => inside.push(id),
+                News::Ended(id, _) => inside.retain(|other| *other != id),
+                _ => {}
+            }
+            let alone = jobs.iter().any(|job| job.alone && inside.contains(&job.id));
+            assert!(!alone || inside.len() == 1, "round {round}: {inside:?}");
+        }
+    }
+}
+
 /// As many songs at once as there are threads.
 #[test]
 fn as_many_songs_at_once_as_threads() {
