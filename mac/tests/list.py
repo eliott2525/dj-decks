@@ -779,7 +779,8 @@ MIX_LAYOUT = """rows => {
         const a = boxes[i]
         if (a.left < 0 || a.top < 0 || a.right > innerWidth + 1 || a.bottom > innerHeight + 1) issues.push(['outside', name(el)])
         if (el.tagName === 'BUTTON' && (a.width < 24 || a.height < 24)) issues.push(['small', name(el), a.width, a.height])
-        const free = el.matches('.deckInfo, [role=slider]')
+        // A long name of an output is cut, and its title has all of it.
+        const free = el.matches('.deckInfo, [role=slider], #places button')
         if (!free && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)) issues.push(['clipped', name(el)])
         for (let j = 0; j < i; j++) {
             const b = boxes[j]
