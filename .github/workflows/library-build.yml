@@ -54,6 +54,11 @@ jobs:
         if: ${{ !cancelled() && runner.arch == 'X64' && (env.PACKAGES == '' || contains(env.PACKAGES, 'decks-analyse')) }}
       - run: cargo test --locked $PACKAGES --no-fail-fast
         if: ${{ !cancelled() }}
+      # Who a song is depends on them. The rest of the engine has its own tests.
+      - name: Test the decoder and the bar finder
+        run: cargo test --locked -p deck-decode -p bar-finder --no-fail-fast
+        working-directory: engine
+        if: ${{ !cancelled() && env.PACKAGES == '' }}
 
   # `library/github-test.sh long`: the random tests with other numbers, and 100 times as many killed programs.
   long:
