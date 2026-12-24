@@ -1,15 +1,15 @@
 # Where we are
 
-**Now: chapter 2, The sound engine.** Updated 2026-12-23.
+**Now: chapter 2, The sound engine.** Updated 2026-12-24.
 
 ## Next step
 
-The owner tries steps 3 (tempo and key lock) and 4 (scratching) of [the engine plan](engine/SPEC.md) in the new Mac version, with the tempo and the beats found by themselves and a disc that goes on turning after a push. Steps 1 and 2 are in `main`. Step 5 (loop sizes, automatic loop, beat jump, nudge and slip) is in the newest Mac version too. Step 6 (faster, the same sound) waits in its own branch until the steps before it are accepted.
+The owner plays for 30 minutes with the newest Mac version, `try-6a`. That test ends chapter 2. They tried steps 3, 4 and 5 of [the engine plan](engine/SPEC.md) on 2026-12-24 and [accepted them](DECISIONS.md#decided). Then comes chapter 3, the music library.
 
 ## Waiting for the owner
 
 - Play for 30 minutes. "late blocks" and "Mac overloads" in the window must both stay at 0.
-- Load a few tracks without saved beats: are the lines on the kicks at the start and at the end of the track? Is the strong line on the first beat of the bar?
+- Choose a screen, a body, and what the agents build next.
 - On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?
 
 ## Last things done
@@ -17,8 +17,8 @@ The owner tries steps 3 (tempo and key lock) and 4 (scratching) of [the engine p
 - Tried out the music library ahead of chapter 3, with throwaway programs beside the engine: the key, the waveform, a night of analysis, and a stick with 50,000 made-up songs. [What we advise, and what nobody has tried yet](research/library/README.md). Nothing is decided. That waits for chapter 3.
 - Built step 6: the engine needs 40% less time for an average block and 35% less for the slowest one, and its sound is the same in every bit. The engine and its new player were each attacked twice, by agents that didn't build them. [What we measured](chapters/02-the-sound-engine/README.md#step-6-faster-and-lighter). It kept up in real time for 30 minutes on the server, without a sound card. Not tried on a Raspberry Pi: we have none yet.
 - Built [`deck-play`](engine/play/README.md), which plays and times a track without a window, and compares two versions of the engine with one command.
-- The test window finds the tempo, the beats and the first beat of the bar by itself, and the beats come onto the deck at once ([rule 23a](engine/SPEC.md)). We have now made the finder more accurate. On 720 hard made-up tracks that nobody had seen, it was wrong and "sure" 7 times without the AI model (38 before), and 649 answers were right (570 before). With the model, it is "sure" of more right answers, but its few wrong and "sure" ones stayed: 4 (3 before). On 79 real recordings there was 1 without the model (3 before) and none with it. A sure first beat is still wrong in 11 of 189 real pieces. [All results, and where it fails](engine/notes/06-beat-finder.md). Not tried on the Mac yet.
-- Built step 5: halve and double a loop, an automatic loop, beat jump, a nudge with the edge of the wheel, and slip. The first attack found nothing wrong in slip, and five faults in the rest, two of them clicks with key lock. They are repaired, except for a small click when Play is pressed in the middle of a nudge, which we accept. The second attack found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-5-loop-sizes-jumps-nudge-and-slip). 80,000 random scripts of jumps and 20,000 of slip follow the rules. Not tried by the owner yet.
+- The test window finds the tempo, the beats and the first beat of the bar by itself, and the beats come onto the deck at once ([rule 23a](engine/SPEC.md)). We have now made the finder more accurate. On 720 hard made-up tracks that nobody had seen, it was wrong and "sure" 7 times without the AI model (38 before), and 649 answers were right (570 before). With the model, it is "sure" of more right answers, but its few wrong and "sure" ones stayed: 4 (3 before). On 79 real recordings there was 1 without the model (3 before) and none with it. A sure first beat is still wrong in 11 of 189 real pieces. [All results, and where it fails](engine/notes/06-beat-finder.md).
+- Built step 5: halve and double a loop, an automatic loop, beat jump, a nudge with the edge of the wheel, and slip. The first attack found nothing wrong in slip, and five faults in the rest, two of them clicks with key lock. They are repaired, except for a small click when Play is pressed in the middle of a nudge, which we accept. The second attack found nothing serious. [What we built and measured](chapters/02-the-sound-engine/README.md#step-5-loop-sizes-jumps-nudge-and-slip). 80,000 random scripts of jumps and 20,000 of slip follow the rules.
 - The owner tried the Mac window, in an early version with steps 1 to 4: "really good". Steps 1 and 2 are merged.
 - Updated the [Mac checks](engine/SPEC.md#how-we-measure). Compare the first run with the next one to see how much time reusing compiled libraries saves.
 - Joined scratching (step 4) with the final loops, tempo and key lock. The owner scratched real music with this engine in a browser: really good. The second attack found one serious fault, a chirp when a moving hand lets go. It is repaired: a hand that goes along with the music now lets go without any change in pitch ([rule 59](engine/SPEC.md)).

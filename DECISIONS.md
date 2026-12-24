@@ -126,6 +126,10 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-23 | One part of 16 beats that misses the grid makes it "not sure". When more than a quarter of the track misses it, the finder gives no answer | One grid can fit most of a track, and still be wrong after a cut or in an intro at another tempo. The price: a few right grids are "not sure" too, and the finder alone needs half as much time again |
 | 2026-12-23 | The strong line is only sure when the count never moves on the way, and the model is at least 98% certain in the clearest quarter of the bars | A strong line in the wrong place is worse than a doubt |
 | 2026-12-23 | We test the beat finder on public recordings and on harder made-up tracks too. One part of them is held out: whoever changes the finder never sees it, and it is counted once, at the end | A finder that is only tested on the tracks that it was built with looks better than it is. The sound and the labels stay out of git. [The test set](engine/compare/beats/README.md) |
+| 2026-12-24 | The owner accepts steps 3, 4 and 5: tempo and key lock, scratching with the heavy disc, loops, nudge and slip | They played with `try-6a` on their Mac. Tempo, key lock, nudge and slip are good, the loops are smooth, and the beats were right on the tracks they loaded |
+| 2026-12-24 | In a loop, a beat jump moves the loop along. It stays as it is | It surprised the owner, who expected the jump to stay inside the loop, and who wants what a CDJ does. The [manual of the CDJ-3000](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) says on pages 62 and 63: "If you do this during loop playback, the loop moves." |
+| 2026-12-24 | Exit, pressed again, does not go back into the loop | The owner tried ours and keeps it. A CDJ does go back |
+| 2026-12-24 | Steps 3 to 6, the beat finder and the library research go into `main` before the test of 30 minutes. Chapter 2 stays open until that test | The owner chose it. The full tests on GitHub pass for each one first |
 
 ## Still open
 
@@ -138,7 +142,6 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | Buy, salvage or build the wheel? | 7 |
 | Where do Cue and Play go? | 8 |
 | Loop sizes: a knob that turns and pushes, or Loop in and Loop out that halve and double during a loop? | 8 |
-| Does Exit, pressed again, go back into the loop, as on a CDJ? | 2, after the owner has tried step 5 |
 | Which computer runs the mixer, and which cables carry the sound? | 10 |
 | Can both players share one USB stick? | 11 |
 | How much do we want to spend in total? | 5, before the first purchase |
