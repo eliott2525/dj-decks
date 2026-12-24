@@ -1,7 +1,7 @@
 //! Plays a script on the buttons and the wheel, as the hands of the owner would.
 
 use crate::script::{Action, Script, Turns};
-use deck_core::{Beats, Loaded, Press};
+use deck_core::{Beats, Loaded, Press, Track};
 use deck_live::{Nanos, Remote};
 use std::sync::Arc;
 
@@ -45,9 +45,16 @@ enum Next {
 #[derive(Debug)]
 pub struct Feeder {
     script: Arc<Script>,
+    /// What each round of the script begins with, and what is on the deck.
+    first: Loaded,
     loaded: Loaded,
-    /// Beats that were found for this track, and when the deck gets them.
-    coming: Option<(Nanos, Arc<Beats>)>,
+    /// The other songs of the script, when they are ready before it starts. `None` for one that can't be played.
+    ready: Option<Arc<[Option<Loaded>]>>,
+    /// Otherwise somebody has to load the one that the script asks for: its place in `Script::songs`, and when. Without a
+    /// place, the script has loaded what it had already, so nothing else may come any more.
+    asked: Option<(Option<usize>, Nanos)>,
+    /// A track with the beats that were found for it, and when the deck gets them.
+    coming: Option<(Nanos, Loaded)>,
     /// When this round of the script started. `None` before the first one.
     round: Option<Nanos>,
     start: Nanos,
@@ -66,7 +73,10 @@ impl Feeder {
     pub fn new(script: Arc<Script>, loaded: Loaded, start: Nanos) -> Feeder {
         Feeder {
             script,
+            first: loaded.clone(),
             loaded,
+            ready: None,
+            asked: None,
             coming: None,
             round: None,
             start,
@@ -80,10 +90,32 @@ impl Feeder {
         }
     }
 
-    /// From this moment on, the deck has these beats for the track that is on it (rule 23a). When the script loads the
-    /// track again, it has them from its start.
-    pub fn beats_at(&mut self, when: Nanos, beats: Arc<Beats>) {
-        self.coming = Some((when, beats));
+    /// The other songs of the script are ready.
+    pub fn with(mut self, ready: Arc<[Option<Loaded>]>) -> Feeder {
+        self.ready = Some(ready);
+        self
+    }
+
+    /// What the script has asked for since the last time.
+    pub fn asked(&mut self) -> Option<(Option<usize>, Nanos)> {
+        self.asked.take()
+    }
+
+    /// What is on the deck.
+    pub fn track(&self) -> &Arc<Track> {
+        &self.loaded.track
+    }
+
+    /// Puts another song on the deck.
+    pub fn put(&mut self, remote: &mut Remote, loaded: Loaded, when: Nanos) {
+        self.loaded = loaded;
+        self.load(remote, when);
+    }
+
+    /// From this moment on, the deck has these beats for this track (rule 23a), if it is still there. When the script
+    /// loads the track again, it has them from its start.
+    pub fn beats_at(&mut self, when: Nanos, track: &Arc<Track>, beats: Arc<Beats>) {
+        self.coming = Some((when, Loaded { track: Arc::clone(track), beats }));
     }
 
     fn next(&self) -> (Nanos, Next) {
@@ -112,9 +144,14 @@ impl Feeder {
             }
             match next {
                 Next::Beats => {
-                    if let Some((_, beats)) = self.coming.take() {
-                        self.loaded.beats = Arc::clone(&beats);
-                        remote.press(Press::Beats(beats), when);
+                    if let Some((_, Loaded { track, beats })) = self.coming.take() {
+                        if self.first.track.same(&track) {
+                            self.first.beats = Arc::clone(&beats);
+                        }
+                        if self.loaded.track.same(&track) {
+                            self.loaded.beats = Arc::clone(&beats);
+                            remote.press(Press::Beats(beats), when);
+                        }
                     }
                 }
                 Next::Step => self.take_step(remote, when),
@@ -148,7 +185,19 @@ impl Feeder {
         };
         self.step += 1;
         match &step.action {
-            Action::Load => self.load(remote, when),
+            Action::Load(None) => {
+                self.asked = Some((None, when));
+                self.load(remote, when);
+            }
+            Action::Load(Some(song)) => match &self.ready {
+                None => self.asked = Some((Some(*song), when)),
+                // What was on the deck stays there when the other song can't be played.
+                Some(ready) => {
+                    if let Some(loaded) = ready[*song].clone() {
+                        self.put(remote, loaded, when);
+                    }
+                }
+            },
             Action::Press(press) => {
                 self.started |= matches!(press, Press::Play | Press::CueDown);
                 remote.press(press.clone(), when);
@@ -190,6 +239,8 @@ impl Feeder {
         {
             remote.press(press, when);
         }
+        self.asked = Some((None, when));
+        self.loaded = self.first.clone();
         if !self.script.loads_at_start() {
             self.load(remote, when);
         }
@@ -201,16 +252,16 @@ impl Feeder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::Music;
-    use crate::options::Options;
+    use crate::music::made_up;
     use crate::sound::{deck, frames_to_nanos};
     use deck_core::SILENCE;
 
     #[test]
     fn each_round_plays_and_sounds_the_same_whatever_came_before() {
         const BLOCK: u64 = 240;
-        let options = Options::read(false, ["made-up:5".into()]).unwrap();
-        let loaded = Music::open(&options.track, true).unwrap().with_beats(&options, None).unwrap().loaded;
+        let track = made_up("made-up:5".as_ref()).unwrap().unwrap();
+        let beats = Beats::steady(120.0, 0.0, track.rate(), track.len().unwrap());
+        let loaded = Loaded { track, beats: Arc::new(beats) };
         for end in [
             "",
             "0.3 play",

@@ -101,6 +101,20 @@ fn time_line(name: &str, times: &Value) -> String {
     )
 }
 
+/// How long the parts of one song took.
+fn loading(times: &Value) -> String {
+    let after = |key: &str, what: &str, never: &str| match times[key].as_f64() {
+        Some(millis) => format!("{what} after {millis} ms"),
+        None => never.into(),
+    };
+    format!(
+        "{}, {}, {}",
+        after("first_sound_ms", "first sound", "always there"),
+        after("read_ms", "the file was read", "the file wasn't read to its end yet"),
+        after("whole_ms", "everything decoded", "not decoded to its end when it stopped"),
+    )
+}
+
 pub fn text(report: &Value, notes: &[String], problems: &[String]) -> String {
     let mut text = String::new();
     // Writing into a `String` can't fail.
@@ -207,11 +221,19 @@ pub fn text(report: &Value, notes: &[String], problems: &[String]) -> String {
         real(report, "/cpu/process_percent"),
     ));
     if report["decode"].is_object() {
-        let whole = match report.pointer("/decode/whole_ms").and_then(Value::as_f64) {
-            Some(whole) => format!("everything after {whole} ms"),
-            None => "not finished when it stopped".into(),
+        line(format_args!("Loading:      {}", loading(&report["decode"])));
+    }
+    for load in report["loads"].as_array().into_iter().flatten().filter(|load| load["at"].is_number()) {
+        let what = if load["refused"].is_string() {
+            "it can't be played, so the song before stayed on the deck".into()
+        } else if load["left"] == true {
+            "somebody chose another song before it could play".into()
+        } else if load["on_deck_at"].is_null() {
+            "the run was over before it could play".into()
+        } else {
+            loading(load)
         };
-        line(format_args!("Decoding:     first sound after {} ms, {whole}", real(report, "/decode/first_sound_ms")));
+        line(format_args!("  at {:>7} s: {what}", real(load, "/at")));
     }
     if report["temperature"].is_object() {
         line(format_args!(

@@ -1,19 +1,19 @@
 //! One run from start to end: gets everything ready, plays, and puts together what was measured.
 
 use crate::feeder::Feeder;
-use crate::grid::{Grid, Source};
+use crate::grid::Grid;
 use crate::keys::Keyboard;
 use crate::machine::{self, Busy, Cpu, Watch, percent_of_core};
-use crate::music::{Music, Ready, beats_mark};
 use crate::options::{Options, To};
 use crate::script::{BUILT_IN, Script};
 use crate::search::Finding;
+use crate::songs::{News, Songs};
 use crate::sound::{Live, Signs, deck, frames_to_nanos};
-use crate::stick::{Checked, Chosen, Place};
+use crate::stick::Checked;
 use crate::times::{Times, micros, rounded};
 use crate::wav::{MOST_FRAMES, Tape, Writer};
-use crate::{beats_file, clock, nowhere, os, report};
-use deck_core::{Beats, Loaded};
+use crate::{clock, nowhere, os, report};
+use deck_core::Loaded;
 use deck_live::{LateKind, Nanos};
 use rtrb::RingBuffer;
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// The report lists at most this many late moments. The counts are always complete.
 const MOST_EVENTS: usize = 100;
@@ -36,6 +37,8 @@ const STALLED: Nanos = 5_000_000_000;
 const MOST_ERRORS: u64 = 1000;
 /// A card that needs twice as long as the sound lasts, and this much more, never keeps up.
 const SLOW: Nanos = 10_000_000_000;
+/// How long the report waits for the end of a file after the run, to say which one it was.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// A card isn't exact, so a hole that `live` didn't count needs more than this.
 pub const CARD_EXACT_MS: f64 = 100.0;
 
@@ -130,16 +133,13 @@ fn real_folder(file: &Path) -> Option<PathBuf> {
 
 /// Checks that what we write doesn't replace what we read, and that it can be written, before anybody waits for a run.
 /// Returns the file for the JSON. It stays open, because who reads a pipe stops when it closes.
-fn check_outputs(options: &Options, place: Option<&Place>) -> Result<Option<File>, String> {
+fn check_outputs(options: &Options, songs: &Songs) -> Result<Option<File>, String> {
     let full = |path: &Path| path.canonicalize().or_else(|_| std::path::absolute(path)).ok();
     // One file can have two names.
     let same = |a: &Path, b: &Path| full(a) == full(b) || os::file_id(a).is_some_and(|id| os::file_id(b) == Some(id));
     let json = options.json.as_deref().filter(|_| !options.json_to_output());
     let mut file = None;
-    let mut taken = match place {
-        Some(place) => vec![place.file.clone()],
-        None => vec![Path::new(&options.track).to_path_buf(), beats_file::path_for(Path::new(&options.track))],
-    };
+    let (mut taken, folder) = (songs.files(), songs.folder());
     // The text can go to a file too.
     taken.extend(["/dev/stdout", "/dev/stderr"].map(PathBuf::from).into_iter().filter(|path| path.is_file()));
     taken.extend(options.script.iter().map(|name| if name == "-" { "/dev/stdin".into() } else { name.into() }));
@@ -148,11 +148,11 @@ fn check_outputs(options: &Options, place: Option<&Place>) -> Result<Option<File
         if taken.iter().any(|other| same(other, path)) {
             return Err(format!("'{name}' would write over '{}', which this run also uses", path.display()));
         }
-        if place.is_some_and(|place| is_inside(path, &place.folder)) {
+        if folder.as_ref().is_some_and(|folder| is_inside(path, folder)) {
             return Err(format!("'{name}' would write into the folder DECKS of the stick, which belongs to the Mac"));
         }
         // One of them can be in that folder.
-        if place.is_some() && os::has_several_names(path) {
+        if folder.is_some() && os::has_several_names(path) {
             return Err(format!(
                 "'{name}' needs a file with one name, and '{}' has several (hard links)",
                 path.display()
@@ -203,64 +203,43 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     #[cfg(not(all(feature = "card", target_os = "linux")))]
     let card = None;
 
-    let chosen = match &options.stick {
-        Some(top) => Some(Chosen::find(top, &options.track.to_string_lossy())?),
-        None => None,
-    };
-    let place = chosen.as_ref().map(|chosen| chosen.place.clone());
-    let file = place.as_ref().map_or(options.track.as_os_str(), |place| place.file.as_os_str());
-    let mut music = match Music::open(file, options.to == To::Nowhere) {
-        Ok(music) => music,
-        Err(err) => return Err(if let Some(chosen) = chosen { chosen.cant_play(&err) } else { err }),
-    };
-    // The beats wait until we know that the file is the one that they belong to.
-    let mut checked = chosen.map(Chosen::check);
-    let Ready { loaded, mut grid, unusable, mark: mut beats } = music.with_beats(options, checked.as_ref())?;
-    let of_library = |grid: &Grid| matches!(grid.from, Source::Owner | Source::Program);
-    if unusable.as_ref().is_some_and(of_library)
-        && let Some(checked) = &mut checked
-    {
-        checked.unusable();
-    }
-    let mut json_file = check_outputs(options, place.as_ref())?;
-    if let (Some(place), Some(checked)) = (&place, &checked) {
-        // Only on the screen: a report never says which song it was.
-        report::say(options.json_to_output(), &checked.text(&place.title, grid.as_ref(), unusable.is_some()));
-    }
-    let mut finding = options.find.map(|not_before| {
-        let known = grid.is_some() || unusable.is_some();
-        Finding::new((not_before * 1e9).round() as Nanos, &loaded.track, known, checked.as_ref())
-    });
-    if let Some(finding) = &finding {
-        report::say(options.json_to_output(), &format!("Search: {}.\n", finding.plan()));
+    let mut songs = Songs::open(options, &named.script.songs, options.to == To::Nowhere)?;
+    let mut json_file = check_outputs(options, &songs)?;
+    let loaded = songs.begin();
+    // Only on the screen: a report never says which song it was.
+    let to_errors = options.json_to_output();
+    let before = songs.first().text();
+    report::say(to_errors, before.as_deref().unwrap_or_default());
+    if let Some(finding) = songs.finding() {
+        report::say(to_errors, &format!("Search: {}.\n", finding.plan()));
     }
     let mut keyboard = None;
     if keys {
-        let grid = grid.clone().filter(|_| checked.is_some() || finding.is_some());
-        keyboard = Some(Keyboard::open(options, grid, finding.as_ref().is_some_and(Finding::is_searching))?);
+        let (grid, coming) = songs.beats_of(&loaded.track);
+        keyboard = Some(Keyboard::open(options, grid, coming)?);
     }
     let writer = options.save.as_deref().map(|path| Writer::create(path, options.rate)).transpose()?;
 
-    let track_seconds = |music: &Music| music.track.expected_len().unwrap_or(0) as f64 / f64::from(music.track.rate());
-    if named.name == "plain" && track_seconds(&music) < total as f64 / f64::from(options.rate) {
+    let track = Arc::clone(&loaded.track);
+    let track_seconds = || track.expected_len().unwrap_or(0) as f64 / f64::from(track.rate());
+    if named.name == "plain" && track_seconds() < total as f64 / f64::from(options.rate) {
         report::say(true, "Note: the track is shorter than the time to play. After its end, there is only silence.\n");
     }
 
-    // Before anything is measured, because on the pretend clock looking takes no time.
-    let coming = match &mut finding {
-        Some(finding) if options.to == To::Nowhere => {
-            finding.wait(&music.track, nowhere::last_press(total, options.block, options.rate))
-        }
-        _ => None,
+    // Before anything is measured, because on the pretend clock loading and looking take no time.
+    let (ready, coming) = if options.to == To::Nowhere {
+        songs.prepare(nowhere::last_press(total, options.block, options.rate))
+    } else {
+        (Arc::from([]), None)
     };
     let signs = Arc::new(Signs::default());
     let watch = Watch::start(Arc::clone(&signs));
     let busy = Busy::start(options.busy);
     let cpu = Cpu::start();
     let mut facts = if options.to == To::Nowhere {
-        play_nowhere(options, &named.script, loaded, coming, total, writer, &signs)
+        play_nowhere(options, &named.script, loaded, ready, coming, total, writer, &signs)
     } else {
-        play_live(options, &named.script, loaded, finding.as_mut(), total, writer, &signs, card, keyboard.as_mut())
+        play_live(options, &named.script, loaded, &mut songs, total, writer, &signs, card, keyboard.as_mut())
     }?;
     let process_ns = cpu.used_ns();
     drop(busy);
@@ -268,33 +247,26 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     drop(keyboard);
     let (temperature, clock_mhz) = watch.finish();
 
-    let decode = music.first_sound_ms.map(|first| {
-        let whole = music.decoded();
-        if let Some((_, outcome)) = &whole {
-            if outcome.damaged > 0 {
-                facts.notes.push(format!("The file is damaged: {} frames of it are silent.", outcome.damaged));
-            }
-            if outcome.cut {
-                facts.notes.push("The file stops before its own end.".into());
-            }
-        }
-        json!({"first_sound_ms": rounded(first), "whole_ms": whole.map(|(millis, _)| rounded(millis))})
-    });
-    if let Some(finding) = &finding {
-        facts.notes.extend(finding.note());
-        if let Some(found) = finding.grid() {
-            beats = beats_mark(Some(found));
-            grid = Some(found.clone());
-        }
+    // Whoever has pressed Esc doesn't want to wait. Otherwise the report says which file it was, if that comes soon.
+    songs.finish(if keys { Duration::ZERO } else { PATIENCE });
+    let (first, finding) = (songs.first(), songs.finding());
+    let text = first.text();
+    if !keys && text != before {
+        // The file was compared while the song played.
+        report::say(to_errors, &text.unwrap_or_default());
     }
+    facts.notes.extend(songs.notes());
+    facts.notes.extend(finding.and_then(Finding::note));
+    let (decode, loads) = songs.json();
+    let grid = first.grid();
     if grid.is_none() {
-        // For a song of a stick, the reason was told before it played.
-        let why = if checked.is_some() { "The deck had no beats" } else { "This track has no known beats" };
+        // For a song of a stick, the reason was already told.
+        let why = if options.stick.is_some() { "The deck had no beats" } else { "This track has no known beats" };
         facts.notes.push(format!("{why}, so loops of beats and beat jumps did nothing. Give --bpm and --first."));
     }
 
     let memory = json!({
-        "track_mb": rounded(music.track.decoded() as f64 * 8.0 / 1e6),
+        "track_mb": rounded(track.decoded() as f64 * 8.0 / 1e6),
         "deck_mb": rounded(facts.deck_bytes as f64 / 1e6),
         "peak_mb": machine::memory_mb("VmHWM"),
         "end_mb": machine::memory_mb("VmRSS"),
@@ -345,15 +317,15 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "asked_seconds": seconds,
         "seconds": rounded(facts.frames as f64 / f64::from(options.rate)),
         "track": {
-            "seconds": rounded(track_seconds(&music)),
-            "rate": music.track.rate(),
-            "made_up": music.made_up,
-            "mark": checked.as_ref().map_or_else(|| music.mark(&options.track), |checked| checked.mark.clone()),
-            "beats": beats,
-            "grid": grid.as_ref().map(Grid::json),
+            "seconds": rounded(track_seconds()),
+            "rate": track.rate(),
+            "made_up": first.is_made_up(),
+            "mark": first.mark(),
+            "beats": first.beats_mark(),
+            "grid": grid.map(Grid::json),
         },
-        "stick": checked.as_ref().map(Checked::json),
-        "search": finding.as_ref().map(Finding::json),
+        "stick": first.checked().map(Checked::json),
+        "search": finding.map(Finding::json),
         "priority": {"asked": options.priority, "got": facts.priority_got, "memory_locked": facts.memory_locked},
         "late": facts.late,
         "missing_frames": facts.missing,
@@ -367,6 +339,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
             "process_percent": percent_of_core(process_ns, facts.seconds),
         },
         "decode": decode,
+        "loads": loads,
         "temperature": temperature,
         "clock_mhz": clock_mhz,
         "throttled": machine::throttled(),
@@ -385,7 +358,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         facts.notes.push(format!("The last {silent:.1} s were silent. Is the track shorter than the script?"));
     }
     facts.problems.extend(report::problems(&report));
-    report::say(options.json_to_output(), &report::text(&report, &facts.notes, &facts.problems));
+    report::say(to_errors, &report::text(&report, &facts.notes, &facts.problems));
     let mut failed: Vec<String> = facts.not_saved.into_iter().collect();
     if let Some(path) = &options.json {
         let text = format!("{report:#}\n");
@@ -413,11 +386,13 @@ fn event(script: &Script, at: Nanos, kind: LateKind, blocks: u64, took: Nanos) -
 pub const STOPPED: &str =
     "the thread that makes the sound stopped with an error, which is a mistake in the engine or in this tool";
 
+#[allow(clippy::too_many_arguments, reason = "It is called once, with everything that a run needs")]
 fn play_nowhere(
     options: &Options,
     script: &Arc<Script>,
     loaded: Loaded,
-    coming: Option<(Nanos, Arc<Beats>)>,
+    ready: nowhere::Ready,
+    coming: nowhere::Coming,
     total: u64,
     writer: Option<Writer>,
     signs: &Arc<Signs>,
@@ -425,6 +400,7 @@ fn play_nowhere(
     let memory_locked = options.priority > 0 && os::lock_memory();
     let plan = nowhere::Plan {
         loaded,
+        ready,
         coming,
         script: Arc::clone(script),
         rate: options.rate,
@@ -522,7 +498,7 @@ fn play_live(
     options: &Options,
     script: &Arc<Script>,
     loaded: Loaded,
-    mut finding: Option<&mut Finding>,
+    songs: &mut Songs,
     total: u64,
     writer: Option<Writer>,
     signs: &Arc<Signs>,
@@ -539,8 +515,6 @@ fn play_live(
         }
         None => (None, None),
     };
-    let track = Arc::clone(&loaded.track);
-    let track_rate = track.rate();
     let live = Live::new(player, Arc::clone(script), Arc::clone(signs), rate, total, tape, options.priority);
     let memory_locked = options.priority > 0 && os::lock_memory();
 
@@ -579,18 +553,27 @@ fn play_live(
     loop {
         let now = os::now();
         feeder.feed(&mut remote, now);
-        if let Some(finding) = &mut finding
-            && now >= start
-            // After the end, nothing reaches the deck any more.
+        if let Some((song, when)) = feeder.asked() {
+            songs.choose(song, when.saturating_sub(start));
+        }
+        // After the end, nothing reaches the deck any more.
+        while now >= start
             && !signs.done.load(Ordering::Acquire)
-            && let Some(answer) = finding.turn(&track, now - start)
+            && let Some(news) = songs.turn(feeder.track(), now - start)
         {
-            if let Some((_, beats)) = answer.beats() {
-                feeder.beats_at(now, Arc::clone(beats));
-                feeder.feed(&mut remote, now);
+            match news {
+                News::Song(loaded) => feeder.put(&mut remote, loaded, now),
+                News::Beats(Loaded { track, beats }) => {
+                    feeder.beats_at(now, &track, beats);
+                    feeder.feed(&mut remote, now);
+                }
+                News::Words => {}
             }
+            let words = songs.words();
+            // Without a keyboard, the report says it. Printing here could make the next press late.
             if let Some(keyboard) = &mut keyboard {
-                keyboard.searched(answer.beats().map(|(grid, _)| grid.clone()), &answer.text());
+                let (grid, coming) = songs.beats_of(feeder.track());
+                keyboard.tell(grid, coming, &words);
             }
         }
         // Also gives what had no room in the queue until now.
@@ -635,9 +618,14 @@ fn play_live(
         }
         match &mut keyboard {
             Some(keyboard) => {
-                if let ControlFlow::Break(why) = keyboard.turn(&mut remote, track_rate, TURN) {
+                if let ControlFlow::Break(why) = keyboard.turn(&mut remote, feeder.track().rate(), TURN) {
                     notes.extend(why);
                     signs.done.store(true, Ordering::Release);
+                }
+                if let Some(by) = keyboard.chosen() {
+                    songs.beside(by, os::now().saturating_sub(start));
+                    let (grid, coming) = songs.beats_of(feeder.track());
+                    keyboard.tell(grid, coming, &songs.words());
                 }
             }
             None => os::sleep_until(feeder.due().min(now + TURN)),

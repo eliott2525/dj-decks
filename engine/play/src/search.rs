@@ -143,6 +143,8 @@ impl Drop for Search {
 
 #[derive(Debug)]
 enum Stage {
+    /// It isn't known yet whether somebody knows more.
+    Waiting,
     /// Somebody has said already where the beats are.
     Known,
     /// Nobody has, and there is a reason not to look for them: what the owner or the Mac said counts more.
@@ -162,9 +164,14 @@ pub struct Finding {
 }
 
 impl Finding {
+    /// It begins with [`Finding::begin`].
+    pub fn later(not_before: Nanos) -> Finding {
+        Finding { stage: Stage::Waiting, not_before, came: None }
+    }
+
     /// Starts to look, if nobody knows more. `known` when the track has beats, also those that the deck can't use.
-    pub fn new(not_before: Nanos, track: &Arc<Track>, known: bool, checked: Option<&Checked>) -> Finding {
-        let stage = if known {
+    pub fn begin(&mut self, track: &Arc<Track>, known: bool, checked: Option<&Checked>) {
+        self.stage = if known {
             Stage::Known
         } else if checked.is_some_and(|checked| !checked.is_unprepared()) {
             Stage::LeftOut
@@ -174,11 +181,11 @@ impl Finding {
                 None => Stage::Over(Answer::failed()),
             }
         };
-        Finding { stage, not_before, came: None }
     }
 
+    /// Whether beats can still come.
     pub fn is_searching(&self) -> bool {
-        matches!(self.stage, Stage::Searching(_))
+        matches!(self.stage, Stage::Waiting | Stage::Searching(_))
     }
 
     /// The answer, once, as soon as it is there. `since` is the time since the start. Whoever gets it gives its beats to
@@ -221,9 +228,15 @@ impl Finding {
         self.came.and(self.answer()?.beats()).map(|(grid, _)| grid)
     }
 
+    /// When the deck got them, since the start.
+    pub fn came(&self) -> Option<Nanos> {
+        self.came
+    }
+
     /// Before it plays. Without the last full stop.
     pub fn plan(&self) -> &'static str {
         match self.stage {
+            Stage::Waiting => "it begins when the whole file was compared with the library, if nobody knows the beats",
             Stage::Known => "nothing to look for, because somebody has already said where the beats are",
             Stage::LeftOut => "left out, because somebody may have said something about these beats already",
             Stage::Searching(_) => "the player looks for the beats itself, while the track plays",
@@ -235,7 +248,9 @@ impl Finding {
     pub fn note(&self) -> Option<String> {
         let answer = match &self.stage {
             Stage::Known | Stage::LeftOut => return None,
-            Stage::Searching(_) => return Some("The run was over before the player had found the beats.".into()),
+            Stage::Waiting | Stage::Searching(_) => {
+                return Some("The run was over before the player had found the beats.".into());
+            }
             Stage::Over(answer) => answer,
         };
         Some(match (answer.beats(), self.came) {
@@ -253,7 +268,7 @@ impl Finding {
         let name = match &self.stage {
             Stage::Known => "known",
             Stage::LeftOut => "left_out",
-            Stage::Searching(_) => "not_finished",
+            Stage::Waiting | Stage::Searching(_) => "not_finished",
             Stage::Over(answer) => match answer.kind {
                 Kind::Sure(..) => "sure",
                 Kind::Unsure => "unsure",

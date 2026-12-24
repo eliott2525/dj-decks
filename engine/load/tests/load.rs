@@ -115,7 +115,9 @@ fn all(load: &mut Load) -> Vec<Told> {
 }
 
 fn identity(told: &[Told]) -> Identity {
-    told.iter().find_map(|told| if let Step::Read { identity, .. } = told.step { Some(identity) } else { None }).unwrap()
+    told.iter()
+        .find_map(|told| if let Step::Read { identity, .. } = told.step { Some(identity) } else { None })
+        .unwrap()
 }
 
 #[track_caller]

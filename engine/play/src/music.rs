@@ -1,139 +1,52 @@
-//! The track: a file, or one that the tool makes up. And where its beats are.
+//! A track that the tool makes up, and what the deck may know about the beats of any track.
 
-use crate::beats_file;
 use crate::grid::{Grid, Source};
 use crate::hash::Hash;
-use crate::options::Options;
 use crate::script::{number, short};
-use crate::stick::Checked;
 use deck_bench::tracks;
-use deck_core::{Beats, Loaded, MAX_FRAMES, SILENCE, Track};
-use deck_decode::Outcome;
+use deck_core::{SILENCE, Track};
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
 use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Instant;
 
 /// Not the rate of the card, so the deck has to calculate the numbers in between, as for most music.
 const RATE: u32 = 44_100;
 /// Longer than any track, and 3.8 GB.
 const LONGEST: f64 = 10_800.0;
 
-pub struct Music {
-    pub track: Arc<Track>,
-    pub made_up: bool,
-    /// Milliseconds until the first sound could play. `None` for a made-up track.
-    pub first_sound_ms: Option<f64>,
-    /// Knows when the whole file was decoded, in milliseconds, and how that went.
-    decoding: Option<JoinHandle<(f64, Outcome)>>,
+/// The track with this name, if it is the name of one that the tool makes up. `None` for the name of a file.
+pub fn made_up(name: &OsStr) -> Result<Option<Arc<Track>>, String> {
+    Ok(made_up_seconds(name)?.map(make_up))
 }
 
-/// What the deck gets, and what is known about it.
-pub struct Ready {
-    pub loaded: Loaded,
-    /// `None` when the deck has no beats.
-    pub grid: Option<Grid>,
-    /// Beats that are known, and that the deck can't use in this track.
-    pub unusable: Option<Grid>,
-    /// From [`beats_mark`].
-    pub mark: String,
+/// Four letters for the sound of a track, to notice another one.
+pub fn sound_mark(track: &Track) -> String {
+    let mut sound = vec![SILENCE; track.decoded() as usize];
+    track.read(0, &mut sound);
+    let mut hash = Hash::default();
+    hash.sound(&sound);
+    hash.mark()
 }
 
-impl Music {
-    /// `whole` waits until all of it is decoded.
-    pub fn open(name: &OsStr, whole: bool) -> Result<Music, String> {
-        if let Some(seconds) = made_up_seconds(name)? {
-            return Ok(Music { track: make_up(seconds), made_up: true, first_sound_ms: None, decoding: None });
+/// The beats from `--bpm` and `--first`, together with what somebody else knows about the track. `None` when nobody knows
+/// enough.
+pub fn grid_of((bpm, first): (Option<f64>, Option<f64>), known: Option<Grid>) -> Option<Grid> {
+    match (bpm, first, known) {
+        (None, None, known) => known,
+        (None, Some(_), None) => None,
+        (bpm, first, known) => {
+            // What isn't in the options keeps its doubts. A place that the owner gives now is right for this decoder.
+            let mut doubts = known.as_ref().map_or(Vec::new(), |grid| grid.doubts.clone());
+            doubts.retain(|doubt| first.is_none() || !matches!(*doubt, "bar" | "decoder"));
+            let (old_bpm, old_first) = known.as_ref().map_or((0.0, 0.0), |grid| (grid.bpm, grid.first));
+            Some(Grid {
+                bpm: bpm.unwrap_or(old_bpm),
+                first: first.unwrap_or(old_first),
+                // `--first` can be any beat.
+                bar: first.is_none() && known.is_some_and(|grid| grid.bar),
+                from: Source::Options,
+                doubts,
+            })
         }
-        let begun = Instant::now();
-        let millis = move || begun.elapsed().as_secs_f64() * 1000.0;
-        let decoding = deck_decode::open(Path::new(name))
-            .map_err(|err| format!("can't play '{}': {err}", name.to_string_lossy()))?;
-        let first_sound_ms = Some(millis());
-        let track = Arc::clone(&decoding.track);
-        // A thread of its own, so that the time is right also when nobody looks.
-        let decoding = std::thread::spawn(move || {
-            let (_, outcome) = decoding.wait();
-            (millis(), outcome)
-        });
-        let music = Music { track, made_up: false, first_sound_ms, decoding: Some(decoding) };
-        while whole && music.decoding.as_ref().is_some_and(|thread| !thread.is_finished()) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        Ok(music)
-    }
-
-    /// Four letters for the track, to notice another one: from the bytes of the file, because another version of the decoder
-    /// can give other last digits. Reads the file again, so only after the run. Empty when it isn't there any more.
-    pub fn mark(&self, name: &OsStr) -> String {
-        let mut hash = Hash::default();
-        if self.made_up {
-            let mut sound = vec![SILENCE; self.track.decoded() as usize];
-            self.track.read(0, &mut sound);
-            hash.sound(&sound);
-            return hash.mark();
-        }
-        let read = File::open(name).and_then(|mut file| {
-            let mut piece = Vec::with_capacity(1 << 20);
-            while (&mut file).take(1 << 20).read_to_end(&mut piece)? > 0 {
-                hash.bytes(&piece);
-                piece.clear();
-            }
-            Ok(())
-        });
-        read.map(|()| hash.mark()).unwrap_or_default()
-    }
-
-    /// When the whole file was decoded, and how that went. `None` when it isn't yet, or for a made-up track.
-    pub fn decoded(&mut self) -> Option<(f64, Outcome)> {
-        self.decoding.take_if(|thread| thread.is_finished())?.join().ok()
-    }
-
-    /// With its beats: from the options, else from the library on the stick or from the file next to it.
-    pub fn with_beats(&self, options: &Options, checked: Option<&Checked>) -> Result<Ready, String> {
-        let known = match (self.made_up, options.bpm, options.first) {
-            // Then nobody needs to know more, and a mistake in the beats file doesn't matter.
-            (_, Some(_), Some(_)) => None,
-            (true, ..) => Some(Grid::made_up()),
-            (false, ..) => match checked {
-                Some(checked) => checked.grid.clone(),
-                None => beats_file::read(Path::new(&options.track))?.map(Grid::from),
-            },
-        };
-        let grid = match (options.bpm, options.first, known) {
-            (None, None, known) => known,
-            (None, Some(_), None) => {
-                return Err(match checked.and_then(Checked::why_no_grid) {
-                    Some(why) => format!("'--first' needs '--bpm' too. {why}"),
-                    None => "'--first' needs '--bpm' too, because this track has no known beats".into(),
-                });
-            }
-            (bpm, first, known) => {
-                // What isn't in the options keeps its doubts. A place that the owner gives now is right for this decoder.
-                let mut doubts = known.as_ref().map_or(Vec::new(), |grid| grid.doubts.clone());
-                doubts.retain(|doubt| first.is_none() || !matches!(*doubt, "bar" | "decoder"));
-                let (old_bpm, old_first) = known.as_ref().map_or((0.0, 0.0), |grid| (grid.bpm, grid.first));
-                Some(Grid {
-                    bpm: bpm.unwrap_or(old_bpm),
-                    first: first.unwrap_or(old_first),
-                    // `--first` can be any beat.
-                    bar: first.is_none() && known.is_some_and(|grid| grid.bar),
-                    from: Source::Options,
-                    doubts,
-                })
-            }
-        };
-        let mark = beats_mark(grid.as_ref());
-        let beats = grid.as_ref().map_or_else(Beats::default, |grid| {
-            let frames = self.track.len().unwrap_or(MAX_FRAMES);
-            Beats::steady(grid.bpm, grid.first, self.track.rate(), frames)
-        });
-        let (grid, unusable) = if beats.places().is_empty() { (None, grid) } else { (grid, None) };
-        let loaded = Loaded { track: Arc::clone(&self.track), beats: Arc::new(beats) };
-        Ok(Ready { loaded, grid, unusable, mark })
     }
 }
 
@@ -231,17 +144,16 @@ mod tests {
 
     #[test]
     fn marks_tell_tracks_and_beats_apart() {
-        let marks = |line: &str| {
-            let options = Options::read(false, line.split(' ').map(Into::into)).unwrap();
-            let music = Music::open(&options.track, true).unwrap();
-            (music.mark(&options.track), music.with_beats(&options, None).unwrap().mark)
+        let marks = |name: &str, given| {
+            let track = made_up(OsStr::new(name)).unwrap().unwrap();
+            (sound_mark(&track), beats_mark(grid_of(given, Some(Grid::made_up())).as_ref()))
         };
-        let (track, beats) = marks("made-up:3");
-        assert_eq!(marks("made-up:3 --bpm 120 --first 0"), (track.clone(), beats.clone()));
-        assert_ne!(marks("made-up:3.1").0, track);
-        for other in ["made-up:3 --bpm 121", "made-up:3 --bpm 120 --first 0.1"] {
-            let (same, others) = marks(other);
-            assert!(same == track && others != beats, "{other}");
+        let (track, beats) = marks("made-up:3", (None, None));
+        assert_eq!(marks("made-up:3", (Some(120.0), Some(0.0))), (track.clone(), beats.clone()));
+        assert_ne!(marks("made-up:3.1", (None, None)).0, track);
+        for other in [(Some(121.0), None), (Some(120.0), Some(0.1))] {
+            let (same, others) = marks("made-up:3", other);
+            assert!(same == track && others != beats, "{other:?}");
         }
     }
 

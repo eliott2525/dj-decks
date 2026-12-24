@@ -124,10 +124,7 @@ impl Load {
     }
 
     /// The same with bytes that come from somewhere else. `open` runs on the thread that reads.
-    pub fn from<B: Bytes>(
-        open: impl FnOnce() -> io::Result<B> + Send + 'static,
-        expected: Option<Expected>,
-    ) -> Load {
+    pub fn from<B: Bytes>(open: impl FnOnce() -> io::Result<B> + Send + 'static, expected: Option<Expected>) -> Load {
         Load::with_memory(open, expected, Memory::new(memory::MOST))
     }
 

@@ -482,6 +482,7 @@ dependencies = [
  "deck-core",
  "deck-decode",
  "deck-live",
+ "deck-load",
  "decks-stick",
  "decks-store",
  "decks-types",

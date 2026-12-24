@@ -19,12 +19,11 @@ deck-bench = { path = "../bench" }
 deck-core.workspace = true
 deck-decode.workspace = true
 deck-live.workspace = true
+deck-load.workspace = true
 # The library that the Mac puts on a stick. These are the same crates that wrote it.
 decks-stick = { path = "../../library/stick" }
 decks-store = { path = "../../library/store" }
 decks-types = { path = "../../library/types" }
-# Says whether the music on a stick is still what the Mac wrote.
-blake3 = "1.8.9"
 rtrb = "0.4.1"
 serde_json = "1.0"
 stretch-own = { path = "../stretch/own" }
@@ -34,6 +33,10 @@ cpal = { version = "0.18.2", optional = true }
 # Real-time priority, locked memory, exact waiting, and keys one by one from the terminal.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+# The tests write their own sticks.
+blake3 = "1.8.9"
 
 [lints]
 workspace = true

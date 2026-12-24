@@ -16,6 +16,7 @@ mod play;
 mod report;
 mod script;
 mod search;
+mod songs;
 mod sound;
 mod stick;
 mod times;
