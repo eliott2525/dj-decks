@@ -1,0 +1,52 @@
+// Feed Web Audio the same frames, on the same timeline, that the library analysed.
+// Only the catalog can resolve an id to a file. Never accept a path from the page.
+use base64::prelude::*;
+use deck_decode::Decoding;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+#[derive(Default)]
+pub struct Preview {
+    stream: Option<(u64, Decoding)>,
+}
+
+impl Preview {
+    pub fn close(&mut self) {
+        self.stream = None;
+    }
+
+    pub fn open(&mut self, token: u64, path: &Path) -> Result<Value, String> {
+        self.close();
+        let audio = deck_decode::open(path).map_err(|why| why.to_string())?;
+        let rate = audio.track.rate();
+        if !(8000..=96000).contains(&rate) {
+            return Err("Preview supports sample rates from 8 to 96 kHz.".into());
+        }
+        // The decoder keeps the track in memory. Don't retain a multi-hour set just to audition a beat.
+        if audio.track.expected_len().is_some_and(|frames| frames > 1 << 27) {
+            return Err("This file is too long to preview in memory.".into());
+        }
+        self.stream = Some((token, audio));
+        Ok(json!({"rate": rate}))
+    }
+
+    pub fn read(&self, token: u64, active: &AtomicU64, args: &Value) -> Result<Value, String> {
+        let (_, audio) = self.stream.as_ref().filter(|(id, _)| *id == token).ok_or("Preview stopped.")?;
+        let first = args["first"].as_u64().filter(|n| *n < 1 << 30).ok_or("Invalid preview position.")?;
+        let count = args["count"].as_u64().filter(|n| (1..=96000).contains(n)).ok_or("Invalid preview length.")?;
+        let track = &audio.track;
+        while track.decoded() < first + count && track.len().is_none() {
+            if active.load(Ordering::Acquire) != token {
+                return Err("Preview stopped.".into());
+            }
+            std::thread::park_timeout(Duration::from_millis(6));
+        }
+        let end = track.len().unwrap_or(first + count).min(first + count);
+        let mut frames = vec![[0.0, 0.0]; end.saturating_sub(first) as usize];
+        track.read(first as i64, &mut frames);
+        let bytes: Vec<u8> = frames.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+        Ok(json!({"data": BASE64_STANDARD.encode(bytes), "last": track.len() == Some(end)}))
+    }
+}

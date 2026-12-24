@@ -1,0 +1,67 @@
+name: Decks preparation
+on:
+  push:
+    branches: ['t3/mac-music-prep-app', main]
+    paths: ['mac/**', '.github/workflows/decks-prep.yml']
+  pull_request:
+    branches: [main]
+    paths: ['mac/**', '.github/workflows/decks-prep.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: decks-prep-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: mac
+jobs:
+  test:
+    name: Library and window on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: mac
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - name: Exercise the UI with the Rust program and temporary files
+        run: |
+          python3 -m venv "$RUNNER_TEMP/window"
+          "$RUNNER_TEMP/window/bin/pip" install --quiet playwright==1.56.0
+          "$RUNNER_TEMP/window/bin/playwright" install --with-deps webkit chromium
+          "$RUNNER_TEMP/window/bin/python" tests/list.py
+          export DECKS_MODEL="$RUNNER_TEMP/beat_this.onnx"
+          curl -fsSL --retry 3 -o "$DECKS_MODEL" https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
+          echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  $DECKS_MODEL" | sha256sum -c
+          "$RUNNER_TEMP/window/bin/python" tests/window.py
+  package:
+    name: Apple Silicon bundle on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-darwin && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: mac
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - name: Cross-compile the app
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: cargo zigbuild --locked --release --target aarch64-apple-darwin
+      - run: ./package.sh && python3 tests/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Decks-Apple-Silicon
+          path: mac/target/Decks.zip
+          compression-level: 0
+          if-no-files-found: error

@@ -1,0 +1,38 @@
+# Decks for Mac
+
+Prepare tracks in a local window on Apple Silicon, macOS 13 or later. Decks shares the [music library](../library/README.md) with the command-line tool. A correction belongs to the sound in a file. Renaming that file leaves the correction intact.
+
+## Try it
+
+Download the **Decks-Apple-Silicon** artifact from a successful [Linux build](../.github/workflows/decks-prep.yml). Expand the archive, then open `Decks.zip` and double-click **Decks**. This test build has no Developer ID or notarization. If macOS blocks it, leave the security settings in place and use the local build below.
+
+1. Choose **Add folder** and pick a small folder of music you can use. Decks reads the files and saves each result in the [library on the Mac](../library/README.md#where-things-are). Cancel during analysis and choose **Rescan & resume**. It also works after quitting.
+2. Open **To check**. Search by title, artist or album. The red line in each row marks the first beat of a bar. A dashed line means the bar is unknown. Drag the waveform until a different beat lines up. Left and Right move by one beat. Hold Option for milliseconds.
+3. Double-click a row or press Return for **Focus**. Click the overview to seek. Zoom in and check the attack against the beat lines. Space plays or pauses. **Loop 4 beats** repeats a bar from the marked beat. Set the first beat at the playhead, correct tempo or key, or create a missing grid by entering BPM.
+4. Edits save as you make them. Command-Z undoes the last correction in this session. Reset a field to use the analyser's answer again. **Next to check** stays in Focus. Escape or Back returns to the list. Checked rows stay in place until the next search or filter change.
+5. Quit, reopen and rescan. Check the same beat at the beginning and end of the track. Tell us where the grid first drifts off the kick.
+
+Folder and M3U playlists come from the library. **USB preview** compares the entire Mac library with the selected drive. It lists proposed track additions and removals. It does not import, repair, write, eject or format anything. Review the [disconnect risk on FAT32](../library/README.md#your-first-evening-with-it) before using a stick.
+
+## Limits
+
+- One steady tempo and one bar alignment per track. A single grid cannot correct a tempo change or an extra beat partway through.
+- The player previews the selected file through the deck decoder and Web Audio. It supports 8 to 96 kHz and skips files that announce more than 134,217,728 frames. Listening and loop timing still need a real Mac test.
+- Avoid correcting the same track in two programs at once. The window checks for conflicting corrections before saving, but another program can still write between the check and the save.
+- The test build runs without a server or analytics. The Mac window, permissions, trackpad feel, audio output and real removable drives remain untested.
+
+## Build locally
+
+With the Xcode command line tools and Rust installed, from this folder on an Apple Silicon Mac:
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release --target aarch64-apple-darwin
+./package.sh
+open target/Decks.zip
+```
+
+Packaging fetches the same checksum-verified Beat This! model as the library. Set `DECKS_MODEL` to an existing copy for an offline build. The native build compiles against the installed SDK and signs the result locally.
+
+## Tests
+
+[The Linux workflow](../.github/workflows/decks-prep.yml) runs Rust checks, drives the local page in WebKit and Chromium, and connects it to the actual Rust program over pipes with temporary silent WAV files. A separate job cross-compiles the bundle and checks the executable, model and archive permissions. [The interface](BRIDGE.md) describes the messages that cross the window boundary.

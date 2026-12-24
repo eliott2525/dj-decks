@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Decks</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <defs>
+      <path id="folder" d="M2 5Q2 3 4 3H8L10 6H18Q20 6 20 8V16Q20 18 18 18H4Q2 18 2 16Z M2 9H20"/>
+      <path id="bands" d="M2 9V13M6 5V17M10 2V20M14 7V15M18 5V17"/>
+      <path id="undoArrow" d="M7 3L2 8L7 13 M3 8H13C21 8 21 18 13 18H10"/>
+      <path id="corners" d="M2 8V3H7M14 3H19V8M19 14V19H14M7 19H2V14 M7 10V12M11 7V15M15 10V12"/>
+      <path id="playIcon" fill="currentColor" d="M6 4L18 11L6 18Z"/>
+      <path id="pauseIcon" stroke-width="4" d="M7 5V17M15 5V17"/>
+      <path id="listIcon" d="M3 5H18M3 10H18M3 15H12"/>
+    </defs>
+  </svg>
+
+  <div id="notice" role="alert" hidden>
+    <span id="message"></span><button id="dismiss">Dismiss</button>
+  </div>
+  <section id="progress" aria-label="Preparation" hidden>
+    <span id="stage" role="status"></span><progress aria-label="Preparation progress"></progress>
+    <span id="file" class="cut"></span><button id="cancel">Cancel</button>
+  </section>
+  <div id="browser">
+    <aside aria-label="Library">
+      <nav>
+        <h2>Library</h2>
+        <button id="all"><svg viewBox="0 0 22 22"><use href="#bands"/></svg>All music<span id="total"></span></button>
+        <button id="review"><svg viewBox="0 0 22 22"><circle cx="11" cy="11" r="8.5"/><path d="M11 6V12M11 15V15.2"/></svg>To check<span id="count"></span></button>
+        <button id="choose" title="Add a music folder (⌘O)"><svg viewBox="0 0 22 22"><use href="#folder"/></svg>Add folder…</button>
+        <section id="sources" hidden><h2>Folders</h2><ul id="folders"></ul>
+          <button id="resume" title="Rescan folders and finish preparing your tracks">
+            <svg viewBox="0 0 22 22"><path d="M18 8A8 8 0 1 0 18 15M18 3V8H13"/></svg>Rescan &amp; resume
+          </button>
+        </section>
+        <section id="collections" hidden><h2>Playlists</h2><div id="playlists"></div></section>
+      </nav>
+      <div id="tools">
+        <p id="model" hidden>Bar detection unavailable. Set the first beat in Focus.</p>
+        <button id="warnings" hidden></button>
+        <button id="usb"><svg viewBox="0 0 22 22"><path d="M3 14L6 5H16L19 14V18H3ZM3 14H19M15 16H16"/></svg>USB preview…</button>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <h1 class="cut" id="heading">All music</h1><span id="quantity"></span>
+        <button id="listen" aria-label="Play" title="Play or pause (Space)"><svg viewBox="0 0 22 22"><use href="#playIcon"/></svg></button>
+        <button id="focus" title="Open track (Return)"><svg viewBox="0 0 22 22"><use href="#corners"/></svg>Focus</button>
+        <button id="undo" aria-label="Undo" title="Undo last correction (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg></button>
+        <label id="find"><svg viewBox="0 0 22 22"><circle cx="9" cy="9" r="6"/><path d="M14 14L20 20"/></svg>
+          <input type="search" id="search" placeholder="Search" aria-label="Search tracks" spellcheck="false" autocomplete="off">
+        </label>
+      </header>
+      <div id="columns" class="columns">
+        <span>Title &amp; artist</span><span class="anchor">First beat</span>
+        <span class="number">BPM</span><span>Key</span><span>Review</span>
+      </div>
+      <div id="list" tabindex="0" role="listbox" aria-label="Tracks" aria-describedby="hints"><div id="rows"></div></div>
+      <div id="empty" hidden>
+        <svg viewBox="0 0 22 22"><use href="#folder"/></svg>
+        <h1 id="emptyTitle"></h1><p id="emptyText"></p><button class="primary" id="emptyAction"></button>
+      </div>
+      <footer id="hints">
+        <span>Drag a waveform by whole beats</span><span><b>← →</b> Move a beat</span>
+        <span><b>⌥ ← →</b> 1 ms</span><span><b>Space</b> Play</span><span><b>Return</b> Focus</span>
+      </footer>
+    </main>
+  </div>
+
+  <template id="row">
+    <div role="option" class="row columns">
+      <div class="track"><strong class="cut"></strong><small class="cut"></small></div>
+      <div class="strip"><canvas aria-hidden="true"></canvas><small></small></div>
+      <div class="number"></div><div class="tonic"></div><div class="status"></div>
+    </div>
+  </template>
+
+  <main id="editor" tabindex="-1" hidden>
+    <header>
+      <button id="back" title="Back to list (Escape)"><svg viewBox="0 0 22 22"><path d="M14 4L7 11L14 18"/></svg>Back</button>
+      <span class="cut" id="context"></span><span id="saved" role="status"></span>
+      <button id="undoFocus" title="Undo last correction (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg>Undo</button>
+      <button id="next">Next to check<svg viewBox="0 0 22 22"><path d="M8 4L15 11L8 18"/></svg></button>
+    </header>
+    <div id="workspace">
+      <section id="identity">
+        <div><h1 id="title" class="cut"></h1><p id="artist" class="cut"></p></div>
+        <p id="issues"></p>
+      </section>
+      <div class="chart">
+        <canvas id="overview" role="slider" aria-label="Track overview, seek" aria-valuemin="0" tabindex="0"></canvas>
+        <div class="viewport"></div><div class="cursor"></div>
+      </div>
+      <div class="chart" id="detail">
+        <canvas id="wave" role="slider" aria-label="Waveform, move first beat" tabindex="0" aria-valuemin="0"></canvas>
+        <div class="cursor"></div><span id="waveInfo"></span>
+      </div>
+      <div id="transport">
+        <button id="play" class="primary" title="Play or pause (Space)"><svg viewBox="0 0 22 22"><use href="#playIcon"/></svg><span>Play</span></button>
+        <button id="loop" aria-pressed="false" title="Repeat four beats from the marked beat"><svg viewBox="0 0 22 22"><path d="M16 2L20 6L16 10M20 6H7Q3 6 3 10 M6 20L2 16L6 12M2 16H15Q19 16 19 12"/></svg>Loop 4 beats</button>
+        <div class="readout"><b id="position"></b> / <span id="duration"></span></div>
+        <span id="seekHint">Click to seek · Drag to move the beat</span>
+        <div class="group"><button id="out" aria-label="Zoom out">−</button><span id="zoom"></span><button id="in" aria-label="Zoom in">+</button></div>
+      </div>
+
+      <section class="field">
+        <h2 id="beatLabel">First beat</h2><button id="locate" title="Go to marked beat"></button>
+        <div class="group">
+          <button id="earlier" title="Earlier (←)">−1 beat</button><button id="later" title="Later (→)">+1 beat</button>
+        </div>
+        <div class="group">
+          <button id="minus" title="Earlier (⌥←)">−1 ms</button><button id="plus" title="Later (⌥→)">+1 ms</button>
+        </div>
+        <button id="set">Set at playhead</button><button id="confirm">Confirm first beat</button>
+      </section>
+      <section class="field">
+        <h2><label for="tempo">Tempo</label></h2>
+        <input id="tempo" type="number" step="any" min="1" max="1000" placeholder="BPM" required>
+        <span>BPM</span><button id="apply">Apply</button>
+        <div class="group"><button id="half">Half</button><button id="double">Double</button></div>
+        <span id="gridState"></span><button id="resetGrid">Reset grid</button>
+      </section>
+      <section class="field">
+        <h2><label for="key">Key</label></h2><select id="key"><option disabled value="">Unknown</option></select>
+        <button id="confirmKey">Confirm key</button><span id="keyState"></span><button id="resetKey">Reset key</button>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="sheet" aria-labelledby="sheetTitle">
+    <header><h1 id="sheetTitle"></h1><button id="refresh">Refresh</button><button id="close" class="primary">Done</button></header>
+    <div id="report">
+      <div id="drivePanel">
+        <p>Read-only preview for the entire library. Nothing will be written.</p>
+        <select id="drives" aria-label="USB drive"></select>
+      </div>
+      <div id="results" role="status"></div>
+    </div>
+  </dialog>
+  <script src="bridge.js"></script>
+  <script src="wave.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

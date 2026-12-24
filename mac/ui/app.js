@@ -1,0 +1,879 @@
+'use strict'
+
+;(() => {
+  const $ = id => document.getElementById(id)
+  const list = $('list'), search = $('search'), sheet = $('sheet')
+  const rowHeight = 48
+  const rows = new Map(), tracks = new Map(), index = new Map()
+  const waves = waveCache(waveReady)
+  const count = n => n.toLocaleString()
+  const clamp = (x, max) => Math.min(max, Math.max(x, 0))
+
+  let playlists = [], filter = 'all', ids = [], selected = 0, reviewCount = 0
+  let focused = null, returnTop = 0, canUndo = false, loading = true, failed = false
+  let drag = null, center = 0, zoom = 0, position = 0, playing = false, looping = false
+  let scanning = false, warnings = [], reportNumber = 0, saves = 0
+  let work = Promise.resolve()
+
+  function current() { return tracks.get(focused ?? ids[selected]) }
+
+  function clock(time) {
+    const ms = Math.round(time * 1000)
+    return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0')
+      + '.' + String(ms % 1000).padStart(3, '0')
+  }
+
+  function label(element, text) {
+    element.textContent = text
+    element.title = text
+  }
+
+  function notice(message) {
+    $('message').textContent = message
+    $('notice').hidden = !message
+  }
+  $('dismiss').onclick = () => notice('')
+
+  // Match prefixes across title, artist and album in any order (library F1–F2).
+  function words(text) {
+    const special = { 'ß': 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ł: 'l', ı: 'i' }
+    return text.toLowerCase().normalize('NFD')
+      .replace(/['‘’ʼ＇]/gu, '')
+      .replace(/\p{M}/gu, m => m === '\u3099' || m === '\u309a' ? m : '')
+      .replace(/[ßæœøđłı]/gu, c => special[c]).normalize('NFC')
+      .replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]/gu, ' $& ')
+      .match(/[\p{L}\p{N}]+/gu) || []
+  }
+
+  function updateCounts() {
+    $('total').textContent = count(tracks.size)
+    $('count').textContent = count(reviewCount)
+    const n = ids.length
+    $('quantity').textContent = count(n) + (n === 1 ? ' track' : ' tracks')
+    const done = filter === 'review' && ids.some(id => !tracks.get(id)?.issues.length)
+    if (done) $('quantity').textContent += ' · includes checked tracks'
+    $('quantity').title = done ? 'Checked tracks stay in place until you change the list.' : ''
+    $('undo').disabled = $('undoFocus').disabled = !canUndo && !saves
+  }
+
+  function sidebar() {
+    $('collections').hidden = !playlists.length
+    $('playlists').replaceChildren(...playlists.map(({ name, ids }, i) => {
+      const button = document.createElement('button')
+      button.append($('all').firstElementChild.cloneNode(true), document.createElement('span'), document.createElement('span'))
+      button.firstChild.firstChild.setAttribute('href', '#listIcon')
+      button.children[1].className = 'cut'
+      label(button.children[1], name)
+      button.lastChild.textContent = count(ids.length)
+      button.onclick = () => browse(i)
+      return button
+    }))
+  }
+
+  function browse(view, keepSearch = false) {
+    cancelDrag()
+    stop()
+    filter = view
+    if (!keepSearch) search.value = ''
+    const playlist = playlists[view]
+    label($('heading'), playlist?.name ?? (view === 'review' ? 'To check' : 'All music'))
+
+    const terms = words(search.value)
+    ids = (playlist ? playlist.ids : Array.from(tracks.keys())).filter(id => {
+      if (!tracks.has(id) || (view === 'review' && !tracks.get(id).issues.length)) return false
+      return terms.every(term => index.get(id).some(word => word.startsWith(term)))
+    })
+    selected = 0
+    position = current()?.grid?.first ?? 0
+    list.scrollTop = 0
+    renderList()
+  }
+
+  function renderList() {
+    updateCounts()
+    for (const id of ['all', 'review']) $(id).setAttribute('aria-current', filter === id)
+    Array.from($('playlists').children).forEach((el, i) => el.setAttribute('aria-current', filter === i))
+    $('listen').disabled = !current()?.available || !current().seconds
+    $('focus').disabled = !ids.length
+    list.hidden = $('columns').hidden = $('hints').hidden = !ids.length
+    $('empty').hidden = !!ids.length
+    $('rows').style.height = ids.length * rowHeight + 'px'
+    if (ids.length) {
+      drawRows(true)
+      return
+    }
+    const empty = (title, text, action, fn) => {
+      $('emptyTitle').textContent = title
+      $('emptyText').textContent = text
+      $('emptyAction').hidden = !action
+      $('emptyAction').textContent = action || ''
+      $('emptyAction').onclick = fn || null
+    }
+    if (failed) empty('Couldn’t open the library', 'Check the error above and try again.', 'Try again', refresh)
+    else if (loading) empty('Opening library', '')
+    else if (search.value) empty('No matches', 'Try another title, artist or album.', 'Clear search', () => browse(filter))
+    else if (filter === 'review') empty('Nothing to check', 'Tracks with uncertain results appear here.', 'All music', () => browse('all'))
+    else if (filter !== 'all') empty('Empty playlist', 'No tracks from this playlist are in your library.', 'All music', () => browse('all'))
+    else if (scanning) empty('Preparing music', 'Your tracks will appear when preparation stops or finishes.')
+    else empty('Add your music', 'Choose a folder to find the beats and key of each track. Your original files stay untouched.', 'Add folder…', () => scan('choose'))
+  }
+
+  // Row position, not track ID, distinguishes duplicate entries in playlists.
+  function drawRows(force = false) {
+    if (focused !== null || list.hidden) return
+    const start = Math.max(0, Math.floor(list.scrollTop / rowHeight) - 2)
+    const end = Math.min(ids.length, Math.ceil((list.scrollTop + list.clientHeight) / rowHeight) + 2)
+    for (const [i, row] of rows) {
+      if (i < start || i >= end) {
+        row.remove()
+        rows.delete(i)
+      }
+    }
+    for (let i = start; i < end; i++) {
+      let row = rows.get(i)
+      if (!row) {
+        row = $('row').content.firstElementChild.cloneNode(true)
+        row.style.height = rowHeight + 'px'
+        row.style.top = i * rowHeight + 'px'
+        row.id = 'row-' + i
+        row.onpointerdown = e => {
+          if (e.button !== 0 || drag) return
+          select(i, false)
+          list.focus({ preventScroll: true })
+          if (e.target.tagName === 'CANVAS') startDrag(e, e.target)
+        }
+        row.onclick = e => { if (!e.detail) select(i) }
+        row.ondblclick = () => openFocus(i)
+        rows.set(i, row)
+        $('rows').append(row)
+      }
+      if (force || row.dataset.id !== ids[i]) fillRow(row, i)
+      row.setAttribute('aria-selected', i === selected)
+    }
+    if (rows.has(selected)) list.setAttribute('aria-activedescendant', 'row-' + selected)
+    else list.removeAttribute('aria-activedescendant')
+    waves.show(ids.slice(start, end))
+  }
+
+  function fillRow(row, i) {
+    const t = tracks.get(ids[i])
+    row.dataset.id = t.id
+    row.setAttribute('aria-posinset', i + 1)
+    row.setAttribute('aria-setsize', ids.length)
+    const [info, strip, tempo, key, status] = row.children
+    label(info.firstElementChild, t.title)
+    label(info.lastElementChild, t.artist || t.album)
+    tempo.textContent = t.grid ? String(+t.grid.bpm.toFixed(2)) : '–'
+    key.textContent = t.key || '–'
+    if (t.wheel) {
+      const wheel = document.createElement('small')
+      wheel.textContent = t.wheel
+      key.append(wheel)
+    }
+    const messages = problems(t)
+    status.classList.toggle('problem', !!messages.length)
+    label(status, messages.join(' · ') || (t.gridEdited || t.keyEdited ? 'Edited' : ''))
+    strip.classList.toggle('grid', !!t.grid)
+    strip.classList.toggle('unknown', !t.grid?.bar)
+    drawStrip(strip, t)
+  }
+
+  function problems(t) {
+    const messages = []
+    if (!t.available) messages.push('Unavailable')
+    if (!t.grid) messages.push('No grid')
+    else if (!t.grid.bar) messages.push('No bar')
+    return [...new Set(messages.concat(t.issues))]
+  }
+
+  function drawStrip(strip, t) {
+    const grid = previewGrid(t)
+    const span = grid ? 16 * 60 / grid.bpm : Math.max(.001, t.seconds)
+    const wave = waves.get(t.id)
+    strip.lastElementChild.textContent = wave ? (wave.error || '') : 'Loading…'
+    drawWave(strip.firstElementChild, wave, grid ? grid.first - span * .375 : 0, span, grid)
+  }
+
+  function waveReady(id) {
+    if (focused === id) drawEditor(true)
+    if (focused !== null) return
+    for (const row of rows.values()) {
+      if (row.dataset.id === id) drawStrip(row.children[1], tracks.get(id))
+    }
+  }
+
+  function reveal() {
+    const top = selected * rowHeight
+    const before = list.scrollTop
+    if (top < before) list.scrollTop = top
+    else if (top + rowHeight > before + list.clientHeight) list.scrollTop = top + rowHeight - list.clientHeight
+    return before !== list.scrollTop
+  }
+
+  function select(i, scroll = true) {
+    if (i < 0 || i >= ids.length) return
+    if (selected !== i) {
+      cancelDrag()
+      stop()
+      selected = i
+      position = current().grid?.first ?? 0
+    }
+    if (scroll) reveal()
+    $('listen').disabled = !current().available || !current().seconds
+    drawRows()
+  }
+
+  $('all').onclick = () => browse('all')
+  $('review').onclick = () => browse('review')
+  search.oninput = () => browse(filter, true)
+  list.onscroll = () => {
+    if (focused === null && drag) cancelDrag()
+    drawRows()
+  }
+  $('focus').onclick = () => openFocus(selected)
+
+  // Keep the list and its exact selection behind Focus. The review count is
+  // live, but finished rows only disappear on a new search or view change.
+  function openFocus(i) {
+    if (!ids[i]) return
+    select(i, false)
+    returnTop = list.scrollTop
+    $('browser').hidden = true
+    $('editor').hidden = false
+    showTrack(ids[i])
+  }
+
+  function showTrack(id) {
+    cancelDrag()
+    stop()
+    focused = id
+    position = center = current().grid?.first ?? 0
+    zoom = 0
+    $('context').textContent = ids.includes(id) ? $('heading').textContent : 'All music'
+    $('saved').textContent = ''
+    $('workspace').scrollTop = 0
+    $('editor').focus()
+    renderEditor()
+    waves.show([id])
+  }
+
+  function back() {
+    if (focused === null) return
+    cancelDrag()
+    stop()
+    focused = null
+    position = current()?.grid?.first ?? 0
+    $('browser').hidden = false
+    $('editor').hidden = true
+    list.scrollTop = returnTop
+    renderList()
+    list.focus({ preventScroll: true })
+  }
+  $('back').onclick = back
+
+  function nextReview() {
+    if (reviewCount <= Number(!!current().issues.length)) return
+    // Follow the playlist or search first. When it's exhausted, allow review
+    // of the rest of the library without discarding the original list.
+    const start = ids.indexOf(focused)
+    if (start >= 0) {
+      for (let n = 1; n < ids.length; n++) {
+        const id = ids[(start + n) % ids.length]
+        if (id !== focused && tracks.get(id).issues.length) return id
+      }
+    }
+    let first, seen = false
+    for (const [id, t] of tracks) {
+      if (id === focused) seen = true
+      else if (t.issues.length) {
+        if (seen) return id
+        first ??= id
+      }
+    }
+    return first
+  }
+
+  $('next').onclick = () => {
+    const id = nextReview()
+    if (id) showTrack(id)
+  }
+
+  function renderEditor() {
+    const t = current(), g = t.grid
+    label($('title'), t.title)
+    label($('artist'), [t.artist, t.album].filter(Boolean).join(' · '))
+    $('issues').textContent = (t.issues.length ? t.issues : problems(t)).join(' ')
+    $('issues').classList.toggle('problem', !!$('issues').textContent)
+    $('duration').textContent = clock(t.seconds)
+    $('play').disabled = !t.available || !t.seconds
+    $('loop').disabled = !g || !t.available || g.first + 240 / g.bpm > t.seconds
+    $('beatLabel').textContent = !g ? 'No grid' : g.bar ? 'First beat' : 'Beat · no bar'
+    $('locate').textContent = g ? clock(g.first) : 'Unset'
+    $('confirm').textContent = g?.bar ? 'Confirm first beat' : 'Mark as first beat'
+    for (const id of ['locate', 'confirm', 'minus', 'plus', 'earlier', 'later', 'double', 'half']) {
+      $(id).disabled = !g
+    }
+    if (g) {
+      $('minus').disabled = g.first < .001
+      $('plus').disabled = g.first + .001 > t.seconds
+      $('earlier').disabled = g.first < 60 / g.bpm
+      $('later').disabled = g.first + 60 / g.bpm > t.seconds
+      $('half').disabled = g.bpm < 2
+      $('double').disabled = g.bpm > 500
+    }
+    if (document.activeElement !== $('tempo')) $('tempo').value = g ? +g.bpm.toFixed(5) : ''
+    $('apply').textContent = g ? 'Apply' : 'Create grid at playhead'
+    $('seekHint').textContent = g ? 'Click to seek · Drag to move the beat' : 'Seek to the first beat, then enter the tempo'
+    $('set').hidden = !g
+    $('key').value = t.key || ''
+    $('confirmKey').disabled = !t.key
+    $('resetGrid').disabled = !t.gridEdited
+    $('resetKey').disabled = !t.keyEdited
+    $('gridState').textContent = t.gridEdited ? 'Edited' : ''
+    $('keyState').textContent = [t.wheel, t.keyEdited && 'Edited'].filter(Boolean).join(' · ')
+    const next = nextReview()
+    $('next').disabled = !next || !!saves
+    $('next').title = next ? 'Next to check · ' + tracks.get(next).title : 'No other tracks to check'
+    $('overview').setAttribute('aria-valuemax', t.seconds)
+    $('wave').setAttribute('aria-valuemax', t.seconds)
+    $('wave').setAttribute('aria-disabled', !g)
+    drawEditor(true)
+  }
+
+  function spanOf(t) {
+    return (t.grid ? 8 * 60 / t.grid.bpm : Math.min(t.seconds || 4, 8)) / 2 ** zoom
+  }
+
+  function drawEditor(full = false) {
+    if (focused === null) return
+    const t = current(), grid = previewGrid(t), wave = waves.get(focused)
+    const span = spanOf(t), length = t.seconds || 1
+    const start = center - span * .375
+    if (full) drawWave($('overview'), wave, 0, length)
+    drawWave($('wave'), wave, start, span, grid, true)
+    $('wave').setAttribute('aria-valuenow', grid?.first || 0)
+    $('wave').setAttribute('aria-valuetext', grid ? clock(grid.first) : 'No grid')
+    $('waveInfo').textContent = wave ? (wave.error || '') : 'Loading waveform…'
+    const viewport = document.querySelector('.viewport')
+    viewport.style.left = clamp(start / length, 1) * 100 + '%'
+    viewport.style.width = (clamp((start + span) / length, 1) - clamp(start / length, 1)) * 100 + '%'
+    $('zoom').textContent = 2 ** zoom + '×'
+    $('in').disabled = zoom === 5
+    $('out').disabled = zoom === -2
+    updatePosition()
+  }
+
+  function updatePosition() {
+    if (focused === null) return
+    const span = spanOf(current())
+    const x = .375 + (position - center) / span
+    const [overview, detail] = document.querySelectorAll('.cursor')
+    overview.style.left = 100 * position / (current().seconds || 1) + '%'
+    const grid = previewGrid(current())
+    detail.classList.toggle('onBeat', !!grid?.bar && Math.abs(grid.first - position) < .000001)
+    detail.hidden = x < 0 || x > 1
+    detail.style.left = 100 * x + '%'
+    $('position').textContent = clock(position)
+    $('overview').setAttribute('aria-valuenow', position)
+    $('overview').setAttribute('aria-valuetext', clock(position))
+  }
+
+  $('in').onclick = () => { zoom++; center = position; drawEditor() }
+  $('out').onclick = () => { zoom--; center = position; drawEditor() }
+  $('locate').onclick = () => seek(current().grid.first, true)
+
+  function transport() {
+    for (const id of ['listen', 'play']) {
+      $(id).querySelector('use').setAttribute('href', playing ? '#pauseIcon' : '#playIcon')
+      $(id).setAttribute('aria-label', playing ? 'Pause' : 'Play')
+    }
+    $('play').lastElementChild.textContent = playing ? 'Pause' : 'Play'
+    $('loop').setAttribute('aria-pressed', looping)
+  }
+
+  let playback = 0
+
+  function stop() {
+    playback++
+    if (playing) decks.player.stop()
+    playing = looping = false
+    transport()
+  }
+
+  async function play(loop = false) {
+    const t = current()
+    if (!t?.available || !t.seconds) return
+    stop()
+    const token = playback
+    looping = loop
+    playing = true
+    if (loop) position = center = t.grid.first
+    if (position >= t.seconds) position = 0
+    transport()
+    drawEditor()
+    try {
+      await decks.player.play(t.id, position, loop ? position + 240 / t.grid.bpm : t.seconds, loop)
+    } catch (error) {
+      if (token !== playback) return
+      stop()
+      notice(error.message)
+    }
+  }
+
+  decks.player.onTime(({ id, time, playing: active }) => {
+    if (id !== current()?.id || !playing) return
+    position = clamp(time, current().seconds)
+    if (!active) {
+      playing = looping = false
+      transport()
+    }
+    if (focused === null) return
+    const fraction = (position - center) / spanOf(current())
+    if (fraction < -.375 || fraction > .625) {
+      center = position
+      drawEditor()
+    } else updatePosition()
+  })
+
+  function seek(time, recenter) {
+    const resume = playing
+    stop()
+    position = clamp(time, current().seconds)
+    if (recenter) center = position
+    drawEditor()
+    if (resume && position < current().seconds) play()
+  }
+
+  $('listen').onclick = $('play').onclick = () => playing ? stop() : play()
+  $('loop').onclick = () => looping ? stop() : play(true)
+  $('overview').onclick = e => seek(e.offsetX / $('overview').clientWidth * current().seconds, true)
+
+  // Serialize edits and list refreshes. Compute repeated nudges from the last
+  // saved value, and capture the ID before any asynchronous work.
+  function enqueue(task) {
+    work = work.then(task).catch(error => notice(error.message))
+    return work
+  }
+
+  function save(field, change) {
+    const id = current()?.id
+    const undo = field === 'undo'
+    if (drag || (!undo && !id) || (undo && !canUndo && !saves)) return
+    saves++
+    $('saved').textContent = 'Saving…'
+    $('next').disabled = true
+    updateCounts()
+    enqueue(async () => {
+      let status = ''
+      try {
+        const value = change?.(tracks.get(id))
+        if (value === null) return
+        const result = undo ? await decks.call('undo') : await decks.call('edit', { id, field, value })
+        const t = result.track, old = tracks.get(t.id)
+        canUndo = result.canUndo
+        reviewCount += Number(!!t.issues.length) - Number(!!old.issues.length)
+        tracks.set(t.id, t)
+        if (t.id === current()?.id && (field === 'grid' || field === 'resetGrid' || undo)) {
+          stop()
+          center = position = t.grid?.first ?? 0
+        }
+        if (focused === null && filter === 'review' && !ids.length && reviewCount) {
+          browse(filter, true)
+        } else if (focused === null) {
+          for (const [i, row] of rows) if (ids[i] === t.id) fillRow(row, i)
+        }
+        status = undo ? 'Undone · ' + t.title : 'Saved'
+        if (undo && current()?.id !== t.id) notice(status)
+        if (!undo && current()?.id !== t.id) status = ''
+      } finally {
+        saves--
+        updateCounts()
+        $('saved').textContent = saves ? 'Saving…' : status
+        if (focused !== null) renderEditor()
+      }
+    })
+  }
+
+  function move(t, steps, fine) {
+    const g = t.grid
+    if (!g || !steps) return null
+    const unit = fine ? .001 : 60 / g.bpm
+    const n = Math.min(Math.floor((t.seconds - g.first) / unit + 1e-9),
+      Math.max(Math.ceil(-g.first / unit - 1e-9), steps))
+    if (!n) return null
+    return { ...g, first: clamp(g.first + n * unit, t.seconds), bar: fine ? g.bar : true }
+  }
+
+  function nudge(steps, fine) {
+    if (current()?.grid) save('grid', t => move(t, steps, fine))
+  }
+
+  $('earlier').onclick = () => nudge(-1, false)
+  $('later').onclick = () => nudge(1, false)
+  $('minus').onclick = () => nudge(-1, true)
+  $('plus').onclick = () => nudge(1, true)
+  $('set').onclick = () => {
+    const first = position
+    save('grid', t => ({ ...t.grid, first, bar: true }))
+  }
+  $('confirm').onclick = () => save('grid', t => ({ ...t.grid, bar: true }))
+  $('half').onclick = () => save('grid', t => ({ ...t.grid, bpm: t.grid.bpm / 2 }))
+  $('double').onclick = () => save('grid', t => ({ ...t.grid, bpm: t.grid.bpm * 2 }))
+  $('apply').onclick = () => {
+    const input = $('tempo')
+    if (!input.reportValidity()) return
+    const bpm = input.valueAsNumber, first = position
+    input.blur()
+    save('grid', t => t.grid ? { ...t.grid, bpm } : { first, bpm, bar: true })
+  }
+  for (const mode of ['', 'm']) {
+    for (const note of 'C Db D Eb E F Gb G Ab A Bb B'.split(' ')) {
+      $('key').add(new Option(note + mode, note + mode))
+    }
+  }
+  $('key').onchange = e => {
+    const value = e.target.value
+    $('editor').focus()
+    save('key', () => value)
+  }
+  $('confirmKey').onclick = () => save('key', t => t.key)
+  $('resetGrid').onclick = () => save('resetGrid')
+  $('resetKey').onclick = () => save('resetKey')
+  $('undo').onclick = $('undoFocus').onclick = () => save('undo')
+
+  function previewGrid(t) {
+    return drag?.id === t.id && drag.grid ? drag.grid : t.grid
+  }
+
+  function startDrag(e, canvas) {
+    if (drag || e.button !== 0 || !current() || saves) return
+    const t = current(), rect = canvas.getBoundingClientRect()
+    if (!t.grid && focused === null) return
+    const span = focused !== null ? spanOf(t) : 16 * 60 / t.grid.bpm
+    drag = {
+      id: t.id, pointer: e.pointerId, canvas, x: e.clientX,
+      scale: span / rect.width, fine: e.altKey, center,
+      time: center + span * ((e.clientX - rect.left) / rect.width - .375),
+    }
+    canvas.setPointerCapture(e.pointerId)
+  }
+
+  $('wave').onpointerdown = e => startDrag(e, $('wave'))
+
+  function pull(e) {
+    if (drag?.pointer !== e.pointerId) return
+    const dx = drag.x - e.clientX
+    if (!drag.moved && Math.abs(dx) < 3) return
+    const t = current()
+    if (!t.grid) return
+    if (!drag.moved) stop()
+    drag.moved = true
+    const steps = Math.round(dx * drag.scale / (drag.fine ? .001 : 60 / t.grid.bpm))
+    drag.grid = move(t, steps, drag.fine)
+    if (focused !== null) {
+      center = drag.center + (drag.grid?.first ?? t.grid.first) - t.grid.first
+      $('locate').textContent = clock(drag.grid?.first ?? t.grid.first)
+      drawEditor()
+    } else drawStrip(drag.canvas.parentElement, t)
+  }
+
+  function cancelDrag() {
+    if (!drag) return
+    const old = drag
+    drag = null
+    if (old.canvas.hasPointerCapture(old.pointer)) old.canvas.releasePointerCapture(old.pointer)
+    center = old.center
+    if (focused !== null) renderEditor()
+    else drawRows(true)
+  }
+
+  window.addEventListener('pointermove', pull)
+  window.addEventListener('pointerup', e => {
+    if (drag?.pointer !== e.pointerId) return
+    pull(e)
+    const { grid, time, moved } = drag
+    cancelDrag()
+    if (grid) save('grid', () => grid)
+    else if (!moved && focused !== null) seek(time, false)
+  })
+  window.addEventListener('pointercancel', cancelDrag)
+  window.addEventListener('lostpointercapture', cancelDrag)
+  window.addEventListener('blur', cancelDrag)
+
+  function refresh() {
+    return enqueue(async () => {
+      let library
+      try {
+        library = await decks.call('list')
+      } catch (error) {
+        failed = true
+        if (!ids.length) renderList()
+        throw error
+      }
+      if (failed) notice('')
+      failed = false
+      cancelDrag()
+      const chosen = ids[selected], top = list.scrollTop
+      const oldPlaylist = playlists[filter]
+      tracks.clear()
+      index.clear()
+      reviewCount = 0
+      for (const t of library.tracks) {
+        tracks.set(t.id, t)
+        index.set(t.id, words([t.title, t.artist, t.album].join(' ')))
+        if (t.issues.length) reviewCount++
+      }
+      canUndo = library.canUndo
+      playlists = library.playlists
+      sidebar()
+      $('sources').hidden = !library.folders.length
+      $('folders').replaceChildren(...library.folders.map(path => {
+        const li = document.createElement('li')
+        label(li, path)
+        li.textContent = path.split('/').filter(Boolean).pop() || path
+        return li
+      }))
+      $('model').hidden = library.model
+      waves.reset()
+      loading = false
+      if (oldPlaylist && playlists[filter]?.name !== oldPlaylist.name) {
+        filter = playlists.findIndex(p => p.name === oldPlaylist.name)
+        if (filter < 0) filter = 'all'
+      }
+      if (focused !== null && tracks.has(focused)) {
+        // Preserve the review session even if preparation finished behind it.
+        ids = ids.filter(id => tracks.has(id))
+        selected = ids[selected] === chosen ? selected : Math.max(0, ids.indexOf(chosen))
+        updateCounts()
+        renderEditor()
+        waves.show([focused])
+      } else {
+        if (focused !== null) {
+          ids = ids.filter(id => tracks.has(id))
+          back()
+        }
+        const previous = selected
+        browse(filter, true)
+        const i = ids[previous] === chosen ? previous : ids.indexOf(chosen)
+        if (i >= 0) {
+          list.scrollTop = top
+          select(i, false)
+        }
+      }
+    })
+  }
+
+  decks.onProgress(({ stage, done, total, name }) => {
+    if (!scanning) return
+    $('stage').textContent = stage + (total ? ' · ' + count(done) + ' / ' + count(total) : '')
+    label($('file'), name || '')
+    const bar = document.querySelector('progress')
+    if (total) {
+      bar.max = total
+      bar.value = done
+    } else bar.removeAttribute('value')
+  })
+
+  async function scan(op) {
+    if (scanning || sheet.open) return
+    scanning = true
+    notice('')
+    $('choose').disabled = $('resume').disabled = true
+    $('cancel').disabled = false
+    $('cancel').textContent = 'Cancel'
+    $('stage').textContent = op === 'choose' ? 'Choose a folder' : 'Checking folders…'
+    $('file').textContent = ''
+    document.querySelector('progress').removeAttribute('value')
+    $('progress').hidden = false
+    if (!ids.length) renderList()
+    try {
+      const result = await decks.call(op)
+      if (result) {
+        warnings = result.warnings
+        $('warnings').hidden = !warnings.length
+        $('warnings').textContent = count(warnings.length) + (warnings.length === 1 ? ' warning…' : ' warnings…')
+        if (result.stopped) notice('Preparation stopped. Use Rescan & resume to continue.')
+      }
+    } catch (error) {
+      notice(error.message)
+    } finally {
+      scanning = false
+      $('choose').disabled = $('resume').disabled = false
+      $('progress').hidden = true
+      await refresh()
+    }
+  }
+
+  $('choose').onclick = () => scan('choose')
+  $('resume').onclick = () => scan('resume')
+  $('cancel').onclick = async () => {
+    $('cancel').disabled = true
+    $('cancel').textContent = 'Stopping…'
+    try { await decks.call('cancel') }
+    catch (error) {
+      notice(error.message)
+      $('cancel').disabled = false
+      $('cancel').textContent = 'Cancel'
+    }
+  }
+
+  // Read-only reports. Long lists of file names are expanded in batches.
+  function group(title, items) {
+    if (!items.length) return
+    const heading = document.createElement('h2'), ul = document.createElement('ul')
+    const more = document.createElement('button')
+    heading.textContent = title + ' · ' + count(items.length)
+    more.textContent = 'Show more'
+    let i = 0
+    more.onclick = () => {
+      const end = Math.min(i + 100, items.length)
+      while (i < end) {
+        const item = document.createElement('li')
+        item.textContent = items[i++]
+        ul.append(item)
+      }
+      more.hidden = i === items.length
+    }
+    $('results').append(heading, ul, more)
+    more.onclick()
+  }
+
+  function report(usb) {
+    stop()
+    $('sheetTitle').textContent = usb ? 'USB preview' : 'Preparation warnings'
+    $('drivePanel').hidden = $('refresh').hidden = !usb
+    $('results').replaceChildren()
+    sheet.showModal()
+    $('report').scrollTop = 0
+    if (usb) drives()
+    else group('Warnings', warnings)
+  }
+
+  async function drives() {
+    const n = ++reportNumber
+    const previous = $('drives').value
+    $('drives').replaceChildren()
+    $('drives').hidden = true
+    $('results').textContent = 'Looking for drives…'
+    try {
+      const drives = await decks.call('drives')
+      if (n !== reportNumber) return
+      if (!drives.length) {
+        $('results').textContent = 'Connect a USB drive and click Refresh.'
+        return
+      }
+      for (const drive of drives) {
+        $('drives').add(new Option([drive.name, drive.format, drive.path].join(' · '), drive.id))
+      }
+      if (drives.some(d => d.id === previous)) $('drives').value = previous
+      $('drives').hidden = false
+      preview()
+    } catch (error) {
+      if (n === reportNumber) $('results').textContent = error.message
+    }
+  }
+
+  async function preview() {
+    const n = ++reportNumber
+    $('results').textContent = 'Comparing tracks…'
+    try {
+      const { add, remove, keep, warnings } = await decks.call('preview', { id: $('drives').value })
+      if (n !== reportNumber) return
+      $('results').textContent = count(add.length) + ' to add · ' + count(remove.length) + ' to remove · ' + count(keep) + ' to keep'
+      group('Warnings', warnings)
+      group('Would remove', remove)
+      group('Would add', add)
+    } catch (error) {
+      if (n === reportNumber) $('results').textContent = error.message
+    }
+  }
+  $('usb').onclick = () => report(true)
+  $('warnings').onclick = () => report(false)
+  $('close').onclick = () => sheet.close()
+  sheet.onclose = () => { reportNumber++ }
+  $('refresh').onclick = drives
+  $('drives').onchange = preview
+
+  function find() {
+    if (sheet.open) return
+    back()
+    search.focus()
+    search.select()
+  }
+
+  window.addEventListener('decks-open', () => scan('choose'))
+  window.addEventListener('decks-audio-error', e => notice(e.detail))
+  window.addEventListener('decks-find', find)
+  window.addEventListener('decks-undo', () => {
+    if (!sheet.open && !document.activeElement.matches('input, select')) save('undo')
+  })
+
+  window.addEventListener('keydown', e => {
+    if (sheet.open || e.isComposing || e.defaultPrevented) return
+    const input = e.target.matches?.('input, select')
+    const mod = e.metaKey || e.ctrlKey
+    if (drag) {
+      if (e.key === 'Escape') cancelDrag()
+      e.preventDefault()
+      return
+    }
+    if (mod) {
+      if (e.altKey || e.shiftKey) return
+      const key = e.key.toLowerCase()
+      if (key === 'f') find()
+      else if (key === 'o' && !e.repeat) scan('choose')
+      else if (key === 'z' && !input) {
+        if (!e.repeat) save('undo')
+      } else return
+      e.preventDefault()
+      return
+    }
+    if (input) {
+      if (e.target === search && ['Enter', 'ArrowDown'].includes(e.key)) {
+        if (ids.length) list.focus()
+      } else if (e.target === $('tempo') && e.key === 'Enter') {
+        if (!e.repeat) $('apply').click()
+      } else if (e.key === 'Escape' && e.target === $('tempo')) {
+        $('editor').focus()
+        renderEditor()
+      } else return
+      e.preventDefault()
+      return
+    }
+    const editing = focused !== null
+    if (e.key === 'Escape' && editing) back()
+    else if (e.target.matches?.('button') && ['Enter', ' '].includes(e.key)) {
+      if (e.repeat) e.preventDefault()
+      return
+    } else if (e.key === ' ' && !e.altKey) {
+      if (!e.repeat) $('play').onclick()
+    } else if (!editing && e.key === 'Enter') {
+      if (!e.repeat && current()) openFocus(selected)
+    } else if (!editing && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
+      list.focus()
+      select(selected + (e.key === 'ArrowDown' ? 1 : -1))
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const direction = e.key === 'ArrowLeft' ? -1 : 1
+      if (e.target === $('overview')) seek(position + direction * (e.altKey ? .001 : 1), true)
+      else if (editing || !reveal()) nudge(direction, e.altKey)
+    } else if (!editing && !e.altKey && e.key.length === 1) {
+      search.focus()
+      search.value = e.key
+      browse(filter, true)
+    } else return
+    e.preventDefault()
+  })
+
+  function resize() {
+    if (focused === null) {
+      $('columns').style.width = list.clientWidth + 'px'
+      drawRows(true)
+    } else drawEditor(true)
+  }
+  const observer = new ResizeObserver(resize)
+  observer.observe(list)
+  observer.observe($('detail'))
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', resize)
+  renderList()
+  refresh()
+})()
