@@ -405,6 +405,24 @@ fn a_new_drawing_takes_the_place_of_the_old_one() {
     }
 }
 
+/// After a power cut, FAT32 can have a new drawing that nobody can read before the repair. The old one is still there.
+#[test]
+fn a_drawing_that_cant_be_read_hides_no_other() {
+    let (mac, stick) = (Mac::new(2_000), Folder::new("unread drawing"));
+    let songs: Vec<u64> = (1..4).filter(|&number| drawn(song(number).id, 1).is_some()).collect();
+    let id = song(songs[0]).id;
+    mac.fill(&stick, &songs, None).unwrap();
+    let name = id.to_string();
+    let place = |ending| stick.join(format!("DECKS/WAVES/{}/{name}.{ending}", name[..2].to_uppercase()));
+    // Reading a folder as a file is an error, too.
+    fs::create_dir(place("WV2")).unwrap();
+    assert_eq!(wave(&stick, id).unwrap(), drawn(id, 1));
+    fs::write(place("WVF"), b"damaged").unwrap();
+    assert!(matches!(wave(&stick, id), Err(Problem::Stick(_))));
+    fs::remove_file(place("WVF")).unwrap();
+    assert!(matches!(wave(&stick, id), Err(Problem::Stick(_))));
+}
+
 /// A power cut can leave the end of a new drawing without its middle. The old one must not go then.
 #[test]
 fn a_torn_drawing_is_no_drawing() {

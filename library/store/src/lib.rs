@@ -102,9 +102,12 @@ pub fn music(top: &Path, song: &Song) -> PathBuf {
 }
 
 /// The bytes of the waveform of a song, or `None` when the stick has none. `decks_wave` checks them.
+///
+/// There are two files only when a newer drawing was just written. After a power cut, one of them can be unfinished, or
+/// FAT32 can't read it before the repair. Then the other one counts.
 pub fn wave(top: &Path, id: AudioId) -> Result<Option<Vec<u8>>, Problem> {
     let Some(folder) = disk::folder(top)? else { return Ok(None) };
-    let mut found = Vec::new();
+    let (mut found, mut unread) = (Vec::new(), None);
     for place in names::waves(id) {
         // Longer than a whole day of music is no waveform, and must not fill the memory.
         const LONGEST: u64 = 64 << 20;
@@ -112,11 +115,15 @@ pub fn wave(top: &Path, id: AudioId) -> Result<Option<Vec<u8>>, Problem> {
         match std::fs::File::open(folder.join(place)).and_then(|file| file.take(LONGEST).read_to_end(&mut bytes)) {
             Ok(_) => found.push(bytes),
             Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => return Err(disk::unread(err)),
+            Err(err) => unread = Some(disk::unread(err)),
         }
     }
-    // There are only two when a newer drawing was just written. One of them can be unfinished.
-    let whole = found.iter().position(|bytes| found.len() == 1 || decks_wave::Wave::from_bytes(bytes).is_ok());
-    let first = whole.unwrap_or(0);
-    Ok((first < found.len()).then(|| found.swap_remove(first)))
+    let alone = found.len() == 1 && unread.is_none();
+    let whole = found.iter().position(|bytes| alone || decks_wave::Wave::from_bytes(bytes).is_ok());
+    match (whole, unread) {
+        (Some(whole), _) => Ok(Some(found.swap_remove(whole))),
+        (None, Some(problem)) => Err(problem),
+        // All of them are damaged, or there is none.
+        (None, None) => Ok(found.into_iter().next()),
+    }
 }
