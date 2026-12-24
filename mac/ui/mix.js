@@ -257,7 +257,9 @@ function mixView({ notice, quiet, loaded }) {
         .then(done => { if (done && mine === wish) busy = '' }, error => {
           if (mine !== wish) return
           busy = ''
-          complain(error.message, !on)
+          // Say which track, because the deck still shows the one before.
+          const name = track.title.length > 30 ? track.title.slice(0, 29) + '…' : track.title
+          complain(on?.busy ? error.message : name + ': ' + error.message, !on)
         }).then(wake)
     }
 
@@ -361,6 +363,8 @@ function mixView({ notice, quiet, loaded }) {
         tempo.take(on.tempo, Infinity)
         fetch()
       }
+      // A deck that has stopped or started answers most complaints by itself.
+      if (sameTrack && until && on.busy !== before.busy) complain('')
       const middle = on.position + on.speed * (at - asked) / 2000
       let off = middle - guess
       if (on.loop) {
@@ -434,12 +438,13 @@ function mixView({ notice, quiet, loaded }) {
       const reason = busy || wrong || (!on ? `Press ${name} on a track below to load it here.`
         : wave?.error ? 'No waveform yet. Prepare this track to see it.'
           : on.damaged ? 'Damaged parts of this file are silent.'
-            : !on.grid ? 'No beat grid, so no loops, jumps or Match. Set the first beat in Prepare.'
-              : match === 'More than 16% apart' ? 'The tempos are more than 16% apart, so Match is off.'
+            : !on.grid ? 'No beat grid: no loops, jumps or Match. Set the first beat in Prepare.'
+              : match === 'More than 16% apart' ? 'The tempos are too far apart to match.'
                 : '')
       text(say, reason)
       say.hidden = !reason
       say.classList.toggle('problem', !busy && !!wrong)
+      say.classList.toggle('free', !on?.busy && !busy && !!wrong)
       say.setAttribute('role', wrong && !busy ? 'alert' : 'status')
     }
 

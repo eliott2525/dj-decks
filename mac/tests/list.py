@@ -82,6 +82,7 @@ const mixes = (op, args) => {
     return new Promise(done => window.loads.push(ok => { if (ok) put(args.deck, args.id); done(ok) }))
   }
   const d = desk.decks[args.deck], {press, value} = args
+  if (press === 'seek' && value > d.decoded) throw Error('This part of the track is still loading.')
   if (press === 'play') go(args.deck, d.state !== 'playing')
   else if (press === 'tempo') { d.tempo = value; if (d.speed) go(args.deck, true) }
   else if (press === 'keyLock') d.keyLock = value
@@ -547,6 +548,18 @@ def mixing(browser, theme):
     expect(say).to_have_text('Deck A is playing. Pause it before loading another track.')
     shots('refused')
 
+    page.evaluate("put(1, '26', {decoded: 40, damaged: true})")
+    expect(loc('.say').last).to_have_text('Damaged parts of this file are silent.')
+    whole.click(position={'x': whole.bounding_box()['width'] / 2, 'y': 8})
+    expect(loc('.say').last).to_have_text('This part of the track is still loading.')
+    shots('still-loading')
+    # A headset in a call as the output of the system: nothing opens, and the words say what to do.
+    why = 'Headset runs at 16 kHz, and the mixer needs 44.1 to 192. Headphones with a microphone do this during a call.'
+    page.evaluate('why => { window.output = desk.output; Object.assign(desk, {output: null, trouble: why}) }', why)
+    expect(loc('#hearing')).to_have_text(why + ' Connect or choose another one.')
+    shots('headset')
+    page.evaluate('Object.assign(desk, {output: window.output, trouble: null})')
+
     # Every choice of what to hear, and how the page warns.
     page.evaluate("""() => {
         put(1, '26', {position: 41.5, cue: 41.5}); go(1, true)
@@ -566,6 +579,7 @@ def mixing(browser, theme):
     shots('headphones-warning')
     page.get_by_role('button', name='Split', exact=True).click()
     expect(hearing).to_have_text('Left ear: cued decks. Right ear: room. Speakers on this output play both.')
+    shots('split')
     apart = page.get_by_role('button', name='Separate outputs', exact=True)
     expect(apart).to_be_disabled()
     expect(apart).to_have_attribute('title', 'Needs an output with 4 channels. This one has 2.')

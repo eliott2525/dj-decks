@@ -20,7 +20,7 @@
 .mixing .loads { display: flex }
 .loads button { width: 30px; height: 28px; padding: 0; color: var(--soft); box-shadow: none; background: transparent }
 .loads button:hover { color: var(--ink) }
-.loads .there { color: var(--blue); background: var(--active); border-color: transparent; font-weight: 600 }
+.loads .there { color: var(--blue); background: var(--active); border-color: var(--blue); font-weight: 600 }
 
 #mix {
   --control: 28px;
@@ -65,11 +65,13 @@
 #playhead .cursor { left: 37.5%; width: 2px; margin-left: -1px }
 #playhead .cursor::before { left: -4px }
 .say {
-  position: absolute; left: 0; max-width: 100%; padding: 2px 8px 2px 6px; z-index: 2; line-height: 16px;
+  /* Over what was played already, never over what comes. */
+  position: absolute; left: 0; max-width: calc(37.5% - 8px); padding: 1px 8px 1px 6px; line-height: 15px;
   background: var(--paper); border-radius: 0 6px 6px 0;
 }
-.side .say { top: 3px }
-.side ~ .side .say { top: auto; bottom: 3px }
+.say.free { max-width: 100% }
+.side .say { top: 1px }
+.side ~ .side .say { top: auto; bottom: 1px }
 
 /* Deck A, the mixer, deck B. */
 #desk { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto minmax(0, 1fr); gap: 12px }
@@ -81,7 +83,7 @@
 .keys > div:first-child .group button { flex: 0 0 27px }
 .keys > div:last-child .group { flex: 1 }
 .keys > div:last-child .group:last-child { flex: 1.7 }
-.group > span { height: 100%; display: grid; place-items: center; background: var(--bar); color: var(--soft); flex: 1.4; font-size: 12px }
+.group > span { height: 100%; display: grid; place-items: center; background: var(--bar); color: var(--soft); flex: 1.4; font-size: 12px; line-height: 18px }
 .group.off > span { opacity: .6 }
 .keys [data-key=loop] { flex: 2 }
 .keys .letter { width: 11px; text-align: center }
