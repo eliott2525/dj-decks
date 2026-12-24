@@ -1,0 +1,20 @@
+[package]
+name = "deck-load"
+description = "Brings a song from a stick into memory: it can play at once, and the rest comes while it plays"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-core.workspace = true
+deck-decode.workspace = true
+# The checksum that the library keeps of each music file.
+blake3 = "1.8.9"
+
+[dev-dependencies]
+deck-bench = { path = "../bench" }
+
+[lints]
+workspace = true

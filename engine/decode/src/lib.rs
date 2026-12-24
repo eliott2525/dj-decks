@@ -12,7 +12,7 @@ mod wave;
 use deck_core::{CHUNK, Frame, MAX_FRAMES, SILENCE, Track, TrackWriter};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::{ErrorKind, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -27,10 +27,13 @@ use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::{FORMAT_ID_AIFF, FORMAT_ID_FLAC, FORMAT_ID_ISOMP4, FORMAT_ID_WAVE};
 use symphonia::core::formats::{FormatId, FormatOptions, FormatReader, TrackType};
-use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
 use symphonia::core::units::TimeBase;
+
+/// What [`open_from`] reads: bytes that can be read from any place. A `File` is one.
+pub use symphonia::core::io::MediaSource;
 
 /// Maximum frames filled for one damaged packet when its duration is missing or wild.
 const MAX_DAMAGED_PACKET_FRAMES: u64 = 65_536;
@@ -82,7 +85,11 @@ pub enum Problem {
 /// - MP4 edit lists with multiple cuts are ignored and the full audio stream is played.
 /// - Tags after the sound of an MP3 or a plain AAC file are never played, also when a picture in them looks like sound.
 pub fn open(path: &Path) -> Result<Decoding, Problem> {
-    let file = File::open(path).map_err(|err| Problem::Unreadable(err.to_string()))?;
+    open_from(File::open(path).map_err(|err| Problem::Unreadable(err.to_string()))?)
+}
+
+/// Does the same as [`open`], with the bytes of a file that come from somewhere else. It must say how many there are.
+pub fn open_from(file: impl MediaSource + 'static) -> Result<Decoding, Problem> {
     let done = Arc::new((Mutex::new(None), Condvar::new()));
     let done_bg = done.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Arc<Track>, Problem>>(1);
@@ -177,9 +184,13 @@ fn find_edges(path: &Path) -> Result<Edges, Problem> {
 
 /// The part of a file that [`open`] looks at for sound, ready for Symphonia: without the tags after it, and with a
 /// length when a recorder that crashed left none in a WAV.
-pub fn source(mut file: File) -> std::io::Result<Box<dyn MediaSource>> {
+pub fn source(file: File) -> std::io::Result<Box<dyn MediaSource>> {
+    sound_of(file)
+}
+
+fn sound_of(mut file: impl MediaSource + 'static) -> std::io::Result<Box<dyn MediaSource>> {
     let end = tags::sound_end(&mut file)?;
-    if end < file.metadata()?.len() {
+    if file.byte_len().is_some_and(|length| end < length) {
         return Ok(Box::new(tags::Until::new(file, end)));
     }
     Ok(wave::PatchedWav::wrap_if_zero_sized(file))
@@ -194,15 +205,22 @@ impl Decoding {
 
     /// Waits for the whole file.
     pub fn wait(self) -> (Arc<Track>, Outcome) {
-        let (lock, cvar) = &*self.done;
+        let track = Arc::clone(&self.track);
+        (track, self.wait_without_track())
+    }
+
+    /// Lets go of the track, and waits for the end of the work. That comes early when nobody else holds the track.
+    pub fn wait_without_track(self) -> Outcome {
+        let Decoding { track, done } = self;
+        drop(track);
+        let (lock, cvar) = &*done;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let outcome = loop {
+        loop {
             if let Some(outcome) = guard.clone() {
-                break outcome;
+                return outcome;
             }
             guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
-        };
-        (self.track, outcome)
+        }
     }
 }
 
@@ -228,7 +246,7 @@ fn finish_outcome(done: &(Mutex<Option<Outcome>>, Condvar), outcome: Outcome) {
 }
 
 fn decode_file(
-    mut file: File,
+    mut file: impl MediaSource + 'static,
     ready_tx: &mut Option<mpsc::SyncSender<Result<Arc<Track>, Problem>>>,
     done: &(Mutex<Option<Outcome>>, Condvar),
     outcome: &mut Outcome,
@@ -244,7 +262,7 @@ fn decode_file(
     let mp4_edits = mp4::sniff_mp4_edits(&mut file);
     let cut_mp4 = head.get(4..8) == Some(b"ftyp") && mp4_edits.is_none();
 
-    let source = match source(file) {
+    let source = match sound_of(file) {
         Ok(source) => source,
         Err(err) => {
             send_err(ready_tx, Problem::Unreadable(err.to_string()));
@@ -951,7 +969,7 @@ fn ts_to_frames(ts: i64, time_base: Option<TimeBase>, rate: u32) -> Option<u64> 
     dur_to_frames(ts as u64, time_base, rate)
 }
 
-fn sniff_header(file: &mut File) -> Result<[u8; 32], Problem> {
+fn sniff_header(file: &mut impl MediaSource) -> Result<[u8; 32], Problem> {
     let mut head = [0u8; 32];
     let n = file.read(&mut head).map_err(|err| Problem::Unreadable(err.to_string()))?;
     file.seek(SeekFrom::Start(0)).map_err(|err| Problem::Unreadable(err.to_string()))?;

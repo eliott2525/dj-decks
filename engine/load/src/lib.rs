@@ -1,0 +1,240 @@
+//! The one way to bring a song from a stick to the deck.
+//!
+//! - The song can play as soon as its first second is decoded. The rest comes while it plays.
+//! - The file is read once, from its start to its end, by one thread. The decoder and the checksum get the same bytes. So
+//!   nobody can say "this is the right file" about other bytes than the ones that are heard, also when the file or the
+//!   stick was exchanged in the meantime.
+//! - The stick is only needed until the last byte was read. Decoding can take longer, and goes on without it.
+//! - Whoever asks never waits. [`Load::turn`] gives what has happened since the last time.
+//!
+//! The rules are D2 to D9 of `screen/SPEC.md`, for each program that has a deck.
+#![forbid(unsafe_code)]
+
+mod memory;
+
+use deck_core::Track;
+use deck_decode::{Decoding, Outcome};
+use memory::{Memory, Source};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+/// How often the first second is looked for.
+const LOOK: Duration = Duration::from_micros(2500);
+
+/// What the library says about a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Expected {
+    /// Its length in bytes.
+    pub size: u64,
+    /// The first half of its BLAKE3 checksum.
+    pub sum: [u8; 16],
+}
+
+/// Whether the bytes that were read are the expected ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Identity {
+    /// All of them. Only then does what the library says belong to this sound.
+    Same,
+    /// It is another file, or a damaged one.
+    Other,
+    /// Nobody can say. The file couldn't be read to its end, or nobody said what to expect.
+    Unknown,
+}
+
+/// What happens to a song, in this order: `Open` or `Refused` comes first and once. `Read` always follows, once. After
+/// `Open`, `End` comes too, before or after `Read`.
+#[derive(Debug, Clone)]
+pub enum Step {
+    /// The first second is there, or the whole song if it is shorter: it can go on the deck.
+    Open(Arc<Track>),
+    /// It can't be played. The text is for the owner, in plain English. What was on the deck stays there.
+    Refused(String),
+    /// From here on, the stick isn't needed for this song. `sum` as in [`Expected`]: `None` when the file couldn't be read
+    /// to its end.
+    Read { identity: Identity, sum: Option<[u8; 16]> },
+    /// The whole song is decoded, or as much of it as there is.
+    End(Outcome),
+}
+
+/// A step, and how long after the choice of the song it happened.
+#[derive(Debug, Clone)]
+pub struct Told {
+    pub after: Duration,
+    pub step: Step,
+}
+
+/// The bytes of a file, wherever they are. Each call may take as long as a slow stick needs. A `File` is one.
+pub trait Bytes: Send + 'static {
+    fn length(&mut self) -> io::Result<u64>;
+    /// Reads some bytes from this place on, and says how many. 0 is the end of the file.
+    fn read_at(&mut self, place: u64, to: &mut [u8]) -> io::Result<usize>;
+}
+
+impl Bytes for File {
+    fn length(&mut self) -> io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+
+    fn read_at(&mut self, place: u64, to: &mut [u8]) -> io::Result<usize> {
+        self.seek(SeekFrom::Start(place))?;
+        self.read(to)
+    }
+}
+
+/// A song that is being loaded.
+///
+/// Dropping it before it has told about `Open` stops everything. After that, the song goes on being read for as long as
+/// somebody holds the track.
+#[derive(Debug)]
+pub struct Load {
+    begun: Instant,
+    steps: Receiver<Told>,
+    memory: Arc<Memory>,
+    /// `Open` or `Refused` was told.
+    begins: bool,
+    open: bool,
+    /// `Read` came before the song could be played, and waits.
+    early: Option<Told>,
+}
+
+/// Tells the steps of one song, from any of its threads.
+#[derive(Clone)]
+struct Teller {
+    begun: Instant,
+    steps: Sender<Told>,
+}
+
+impl Teller {
+    fn tell(&self, step: Step) {
+        // Nobody listens any more when the load was dropped.
+        let _ = self.steps.send(Told { after: self.begun.elapsed(), step });
+    }
+}
+
+impl Load {
+    /// Starts to load a file, at the moment in which somebody has chosen the song. It doesn't even open the file here,
+    /// because a stick can take long for that too.
+    pub fn start(file: &Path, expected: Option<Expected>) -> Load {
+        let file = file.to_path_buf();
+        Load::from(move || File::open(file), expected)
+    }
+
+    /// The same with bytes that come from somewhere else. `open` runs on the thread that reads.
+    pub fn from<B: Bytes>(
+        open: impl FnOnce() -> io::Result<B> + Send + 'static,
+        expected: Option<Expected>,
+    ) -> Load {
+        Load::with_memory(open, expected, Memory::new(memory::MOST))
+    }
+
+    fn with_memory<B: Bytes>(
+        open: impl FnOnce() -> io::Result<B> + Send + 'static,
+        expected: Option<Expected>,
+        memory: Memory,
+    ) -> Load {
+        let (begun, memory) = (Instant::now(), Arc::new(memory));
+        let (steps, told) = channel();
+        let teller = Teller { begun, steps };
+        let (own, on_thread) = (Arc::clone(&memory), teller.clone());
+        let reading = std::thread::Builder::new().name("deck-load".into());
+        if let Err(err) = reading.spawn(move || read(open, expected, &own, &on_thread)) {
+            teller.tell(Step::Refused(format!("the computer has no room for more work: {err}")));
+            teller.tell(Step::Read { identity: Identity::Unknown, sum: None });
+        }
+        Load { begun, steps: told, memory, begins: false, open: false, early: None }
+    }
+
+    /// The moment in which somebody chose the song.
+    pub fn begun(&self) -> Instant {
+        self.begun
+    }
+
+    /// The next step, if it has happened. It never waits.
+    pub fn turn(&mut self) -> Option<Told> {
+        if self.begins
+            && let Some(early) = self.early.take()
+        {
+            return Some(early);
+        }
+        loop {
+            let told = match self.steps.try_recv() {
+                Ok(told) => told,
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
+            };
+            return Some(match told.step {
+                Step::Open(_) | Step::Refused(_) => {
+                    self.begins = true;
+                    self.open = matches!(told.step, Step::Open(_));
+                    told
+                }
+                // Then the song is about to open.
+                Step::Read { .. } if !self.begins => {
+                    self.early = Some(told);
+                    continue;
+                }
+                _ => told,
+            });
+        }
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        self.memory.let_go(!self.open);
+    }
+}
+
+/// The thread that reads the stick. Nobody else touches the file.
+fn read<B: Bytes>(
+    open: impl FnOnce() -> io::Result<B>,
+    expected: Option<Expected>,
+    memory: &Arc<Memory>,
+    teller: &Teller,
+) {
+    let unknown = Step::Read { identity: Identity::Unknown, sum: None };
+    let opened = open().and_then(|mut bytes| Ok((bytes.length()?, bytes)));
+    let (length, mut bytes) = match opened {
+        Ok(opened) => opened,
+        Err(err) => {
+            teller.tell(Step::Refused(deck_decode::Problem::Unreadable(err.to_string()).to_string()));
+            teller.tell(unknown);
+            return;
+        }
+    };
+    let source = memory.open(length);
+    let on_thread = teller.clone();
+    let decoding = std::thread::Builder::new().name("deck-load-open".into());
+    if let Err(err) = decoding.spawn(move || decode(source, &on_thread)) {
+        teller.tell(Step::Refused(format!("the computer has no room for more work: {err}")));
+        teller.tell(unknown);
+        return;
+    }
+    let sum = memory.read(&mut bytes, length);
+    // The file is closed before anybody hears that the stick isn't needed.
+    drop(bytes);
+    let identity = match (sum, expected) {
+        (Some(sum), Some(expected)) if (length, sum) == (expected.size, expected.sum) => Identity::Same,
+        (Some(_), Some(_)) => Identity::Other,
+        _ => Identity::Unknown,
+    };
+    teller.tell(Step::Read { identity, sum });
+}
+
+/// The thread that waits for the decoder. It holds the track only until it was told.
+fn decode(source: Source, teller: &Teller) {
+    let decoding: Decoding = match deck_decode::open_from(source) {
+        Ok(decoding) => decoding,
+        Err(problem) => return teller.tell(Step::Refused(problem.to_string())),
+    };
+    let track = Arc::clone(&decoding.track);
+    while decoding.outcome().is_none() && track.decoded() < u64::from(track.rate()) {
+        std::thread::sleep(LOOK);
+    }
+    teller.tell(Step::Open(track));
+    let outcome = decoding.wait_without_track();
+    teller.tell(Step::End(outcome));
+}

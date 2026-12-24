@@ -1,0 +1,296 @@
+//! The bytes of one file in memory. One thread puts them in, in the order in which the stick gives them, and the decoder
+//! takes them out. Neither the decoder nor the checksum ever reads the stick itself.
+
+use crate::Bytes;
+use deck_decode::MediaSource;
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+/// What is read at once. A smaller piece comes sooner, and a stick is slower with many small ones.
+const BLOCK: usize = 1 << 18;
+/// At most this much of a file is in memory: more than a WAV of 25 minutes. A longer file is read as fast as it is decoded.
+pub const MOST: usize = 256 << 20;
+/// How many blocks behind the decoder stay when there is no more room, because it can go back a little.
+const BEHIND: usize = 8;
+
+type Block = Arc<Vec<u8>>;
+
+#[derive(Debug)]
+pub struct Memory {
+    inside: Mutex<Inside>,
+    changed: Condvar,
+    /// The most blocks that are in memory.
+    most: usize,
+}
+
+#[derive(Debug)]
+struct Inside {
+    blocks: Vec<Option<Block>>,
+    /// How many are there.
+    held: usize,
+    /// The decoder waits for this one.
+    wanted: Option<usize>,
+    /// The decoder is here.
+    place: usize,
+    /// Why nothing more comes.
+    broken: Option<(ErrorKind, String)>,
+    /// Somebody holds the [`crate::Load`].
+    asked: bool,
+    /// The thread that reads is at work, and somebody decodes.
+    reading: bool,
+    decoding: bool,
+}
+
+/// What the thread that reads does next.
+enum Work {
+    Fetch(usize),
+    Add(Block),
+    Over,
+}
+
+/// The first half of a BLAKE3 checksum.
+fn half(sum: &blake3::Hasher) -> [u8; 16] {
+    *sum.finalize().as_bytes().first_chunk().unwrap_or(&[0; 16])
+}
+
+/// Says that nothing more comes, also when the thread that reads stops with an error. Otherwise the decoder would wait.
+struct Ends<'a>(&'a Memory);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.fail(ErrorKind::Other, "nobody reads this file any more".into());
+        let mut inside = self.0.inside();
+        inside.reading = false;
+        inside.tidy();
+    }
+}
+
+impl Memory {
+    pub fn new(most: usize) -> Memory {
+        let inside = Inside {
+            blocks: Vec::new(),
+            held: 0,
+            wanted: None,
+            place: 0,
+            broken: None,
+            asked: true,
+            reading: true,
+            decoding: false,
+        };
+        Memory { inside: Mutex::new(inside), changed: Condvar::new(), most: (most / BLOCK).max(BEHIND + 2) }
+    }
+
+    fn inside(&self) -> MutexGuard<'_, Inside> {
+        self.inside.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&self, inside: MutexGuard<'a, Inside>) -> MutexGuard<'a, Inside> {
+        self.changed.wait(inside).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The first reason counts.
+    fn fail(&self, kind: ErrorKind, why: String) {
+        self.inside().broken.get_or_insert((kind, why));
+        self.changed.notify_all();
+    }
+
+    /// Nobody asks about this file any more. With `stop`, nobody wants to hear it either.
+    pub fn let_go(&self, stop: bool) {
+        self.inside().asked = false;
+        self.changed.notify_all();
+        if stop {
+            self.fail(ErrorKind::Other, "nobody wants this song any more".into());
+        }
+    }
+
+    /// The length of the file is known now. Gives what the decoder reads.
+    pub fn open(self: &Arc<Self>, length: u64) -> Source {
+        let mut inside = self.inside();
+        inside.blocks = vec![None; usize::try_from(length.div_ceil(BLOCK as u64)).unwrap_or(0)];
+        inside.decoding = true;
+        Source { memory: Arc::clone(self), length, place: 0, now: None }
+    }
+
+    /// Reads all of the file once, and gives its checksum: `None` when it couldn't be read to its end, or when nobody asks
+    /// any more. What the decoder waits for comes first.
+    pub fn read(&self, from: &mut impl Bytes, length: u64) -> Option<[u8; 16]> {
+        let _ends = Ends(self);
+        let count = self.inside().blocks.len();
+        let mut sum = blake3::Hasher::new();
+        // The checksum has all the blocks before this one.
+        let mut next = 0;
+        // One for each of them, when some may have to be read a second time.
+        let mut sums = Vec::new();
+        loop {
+            match self.work(next) {
+                Work::Over => return (next == count).then(|| half(&sum)),
+                Work::Add(block) => {
+                    sum.update(&block);
+                    if count > self.most {
+                        sums.push(blake3::hash(&block));
+                    }
+                    next += 1;
+                }
+                Work::Fetch(at) => match fetch(from, at, length) {
+                    // It was dropped from memory. What comes now must be what the checksum has seen.
+                    Ok(block) if at < next && sums.get(at) != Some(&blake3::hash(&block)) => {
+                        self.fail(ErrorKind::InvalidData, "the file has changed while it was read".into());
+                    }
+                    Ok(block) => {
+                        let mut inside = self.inside();
+                        inside.held += 1;
+                        inside.blocks[at] = Some(Arc::new(block));
+                        drop(inside);
+                        self.changed.notify_all();
+                    }
+                    Err(err) => self.fail(err.kind(), err.to_string()),
+                },
+            }
+        }
+    }
+
+    /// `next` is the first block that the checksum doesn't have.
+    fn work(&self, next: usize) -> Work {
+        let mut inside = self.inside();
+        loop {
+            if inside.broken.is_some() || !(inside.asked || inside.decoding) {
+                return Work::Over;
+            }
+            if let Some(at) = inside.wanted
+                && inside.blocks[at].is_none()
+            {
+                return Work::Fetch(at);
+            }
+            match inside.blocks.get(next) {
+                None => return Work::Over,
+                Some(Some(block)) => return Work::Add(Arc::clone(block)),
+                Some(None) => {}
+            }
+            if inside.held < self.most || inside.make_room(next) {
+                return Work::Fetch(next);
+            }
+            // The decoder has to go on first.
+            inside = self.wait(inside);
+        }
+    }
+}
+
+impl Inside {
+    /// Drops a block that the checksum has and the decoder has passed.
+    fn make_room(&mut self, next: usize) -> bool {
+        // Without a decoder, only the checksum needs what is left of the file.
+        let passed = if self.decoding { self.place.saturating_sub(BEHIND).min(next) } else { next };
+        let Some(old) = self.blocks[..passed].iter_mut().find(|block| block.is_some()) else { return false };
+        *old = None;
+        self.held -= 1;
+        true
+    }
+
+    /// The bytes have done their work when nobody reads and nobody decodes.
+    fn tidy(&mut self) {
+        if !self.reading && !self.decoding {
+            self.blocks = Vec::new();
+        }
+    }
+}
+
+/// One block of a file of this length. It is only shorter than the others at the end.
+fn fetch(from: &mut impl Bytes, at: usize, length: u64) -> io::Result<Vec<u8>> {
+    let start = at as u64 * BLOCK as u64;
+    let mut block = vec![0; length.saturating_sub(start).min(BLOCK as u64) as usize];
+    let mut there = 0;
+    while there < block.len() {
+        match from.read_at(start + there as u64, &mut block[there..]) {
+            // The file has become shorter.
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(more) => there += more,
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(block)
+}
+
+/// What the decoder reads. It waits for what isn't there yet.
+pub struct Source {
+    memory: Arc<Memory>,
+    length: u64,
+    place: u64,
+    /// The block that it reads now, so that it rarely needs the lock.
+    now: Option<(usize, Block)>,
+}
+
+impl Source {
+    fn block(&mut self, at: usize) -> io::Result<Block> {
+        if let Some((now, block)) = &self.now
+            && *now == at
+        {
+            return Ok(Arc::clone(block));
+        }
+        let mut inside = self.memory.inside();
+        inside.place = at;
+        let block = loop {
+            if let Some(block) = &inside.blocks[at] {
+                break Arc::clone(block);
+            }
+            if let Some((kind, why)) = &inside.broken {
+                return Err(io::Error::new(*kind, why.clone()));
+            }
+            inside.wanted = Some(at);
+            self.memory.changed.notify_all();
+            inside = self.memory.wait(inside);
+        };
+        inside.wanted = None;
+        drop(inside);
+        // The reader may have waited for the decoder to go on.
+        self.memory.changed.notify_all();
+        self.now = Some((at, Arc::clone(&block)));
+        Ok(block)
+    }
+}
+
+impl Read for Source {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        if self.place >= self.length || to.is_empty() {
+            return Ok(0);
+        }
+        let block = self.block((self.place / BLOCK as u64) as usize)?;
+        let rest = &block[(self.place % BLOCK as u64) as usize..];
+        let count = rest.len().min(to.len());
+        to[..count].copy_from_slice(&rest[..count]);
+        self.place += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for Source {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let place = match to {
+            SeekFrom::Start(place) => Some(place),
+            SeekFrom::End(by) => self.length.checked_add_signed(by),
+            SeekFrom::Current(by) => self.place.checked_add_signed(by),
+        };
+        self.place = place.ok_or(ErrorKind::InvalidInput)?;
+        Ok(self.place)
+    }
+}
+
+impl MediaSource for Source {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.length)
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        let mut inside = self.memory.inside();
+        inside.decoding = false;
+        inside.tidy();
+        drop(inside);
+        self.memory.changed.notify_all();
+    }
+}

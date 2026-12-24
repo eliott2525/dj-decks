@@ -462,6 +462,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "deck-load"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "deck-bench",
+ "deck-core",
+ "deck-decode",
+]
+
+[[package]]
 name = "deck-play"
 version = "0.0.0"
 dependencies = [
