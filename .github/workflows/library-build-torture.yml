@@ -49,15 +49,55 @@ jobs:
               reading format=fat32 mount=rw
               reading format=fat32 mount=ro
               reading format=exfat mount=rw
-          - name: One moment
+          - { name: 'Cuts, FAT32, 1 of 6', runs: cuts part=1/6 }
+          - { name: 'Cuts, FAT32, 2 of 6', runs: cuts part=2/6 }
+          - { name: 'Cuts, FAT32, 3 of 6', runs: cuts part=3/6 }
+          - { name: 'Cuts, FAT32, 4 of 6', runs: cuts part=4/6 }
+          - { name: 'Cuts, FAT32, 5 of 6', runs: cuts part=5/6 }
+          - { name: 'Cuts, FAT32, 6 of 6', runs: cuts part=6/6 }
+          - { name: 'Cuts, exFAT, 1 of 10', format: exfat, runs: cuts part=1/10 }
+          - { name: 'Cuts, exFAT, 2 of 10', format: exfat, runs: cuts part=2/10 }
+          - { name: 'Cuts, exFAT, 3 of 10', format: exfat, runs: cuts part=3/10 }
+          - { name: 'Cuts, exFAT, 4 of 10', format: exfat, runs: cuts part=4/10 }
+          - { name: 'Cuts, exFAT, 5 of 10', format: exfat, runs: cuts part=5/10 }
+          - { name: 'Cuts, exFAT, 6 of 10', format: exfat, runs: cuts part=6/10 }
+          - { name: 'Cuts, exFAT, 7 of 10', format: exfat, runs: cuts part=7/10 }
+          - { name: 'Cuts, exFAT, 8 of 10', format: exfat, runs: cuts part=8/10 }
+          - { name: 'Cuts, exFAT, 9 of 10', format: exfat, runs: cuts part=9/10 }
+          - { name: 'Cuts, exFAT, 10 of 10', format: exfat, runs: cuts part=10/10 }
+          - name: Wrong ways and lies, FAT32
             runs: |
-              moment moment=2242 format=exfat
-              moment moment=5600 format=exfat
-              moment moment=5512 format=exfat
-              moment moment=6518 format=exfat
-          - name: One flush
+              cuts way=bad-one-copy more=3000 part=1/4
+              cuts way=bad-no-flush more=3000 part=1/4
+              cuts way=bad-rename more=3000 part=1/4
+              cuts way=bad-one-flush more=3000 part=1/4
+              cuts way=bad-music-last more=3000 part=1/4
+              lying
+          # Not `bad-one-flush`: on exFAT, one flush of a file makes Linux write the whole disk, so nothing was lost in
+          # 6,532 moments.
+          - name: Wrong ways and lies, exFAT
+            format: exfat
             runs: |
-              cuts way=bad-one-flush more=3000 format=exfat
+              cuts way=bad-one-copy more=3000 part=1/4
+              cuts way=bad-no-flush more=3000 part=1/4
+              cuts way=bad-rename more=3000 part=1/4
+              cuts way=bad-music-last more=3000 part=1/4
+              lying
+              moment moment=5600
+              moment moment=5512
+          - name: Cut twice, and damaged files
+            runs: |
+              again format=fat32 rounds=8
+              again format=exfat rounds=8
+              damage rounds=20
+              damage way=bad-early
+              unread
+          - name: Pulled out, FAT32
+            runs: &pulled |
+              pulled rounds=600 repair=yes
+              pulled rounds=600
+              pulled rounds=600 repair=yes seed=2
+          - { name: 'Pulled out, exFAT', format: exfat, runs: *pulled }
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

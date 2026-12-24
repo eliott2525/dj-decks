@@ -141,7 +141,7 @@ pub fn diagnose(image: &Path, format: Format) -> String {
 /// The last things that Linux said about its disks.
 pub fn kernel() -> String {
     let text = run("dmesg", &[]).unwrap_or_else(|err| err);
-    let lines: Vec<&str> = text.lines().filter(|line| !line.contains("loop")).collect();
+    let lines: Vec<&str> = text.lines().filter(|line| line.contains("FAT") || line.contains("I/O error")).collect();
     lines[lines.len().saturating_sub(25)..].join("\n")
 }
 
