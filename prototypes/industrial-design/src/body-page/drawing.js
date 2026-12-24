@@ -17,7 +17,7 @@ export function above(design) {
     for (const f of face.fit) {
       if (f.shape === 'round') {
         const round = (r, cls) => `<ellipse class="${cls}" cx="${n(f.x)}" cy="${n(Z(f.z))}" rx="${n(r)}" ry="${n(r * c)}"/>`
-        if (f.kind === 'wheel') { wheel = [f.x, Z(f.z)]; out.push(round(f.r, 'wheel'), round(f.r - 7 - f.r * 0.074, 'top')) } else out.push(round(f.r, f.id === 'loop-size' ? 'loop' : f.kind))
+        if (f.kind === 'wheel') { wheel = [f.x, Z(f.z)]; out.push(round(f.r, 'wheel'), round(design.params.disc / 2, 'top')) } else out.push(round(f.r, f.id === 'loop-size' ? 'loop' : f.kind))
         continue
       }
       const box = (bw, bd, cls, r = 0, x = f.x, z = f.z) => `<rect class="${cls}" x="${n(x - bw / 2)}" y="${n(Z(z) - (bd * c) / 2)}" width="${n(bw)}" height="${n(bd * c)}" rx="${r}"/>`

@@ -7,6 +7,7 @@ import { html } from '../src/body-page/template.js'
 import { WHEELS, FIRST } from '../src/body-page/wheels.js'
 import { FONTS } from '../src/kit/fonts.js'
 import { HAND } from '../src/kit/beside.js'
+import { PRESSABLE } from '../src/kit/strip.js'
 import { SIZES } from '../src/sizes.js'
 import { bundle, load } from './bundle.js'
 
@@ -28,8 +29,9 @@ function read(design) {
 const metal = (design) => { const f = design.build().faces.filter((x) => x.id.startsWith('player')); return Math.max(...f.map((x) => x.h)) }
 const [plate] = await load(['plate']), designs = Object.fromEntries((await load(WHEELS.map((w) => `body${w}`))).map((d) => [d.wheel, d])), box = SIZES.wheel.cdj3000Box
 const n = { hand: HAND.length, club: { w: box.width, d: box.depth, wheel: SIZES.wheel.cdj3000 } }
-for (const w of WHEELS) n[w] = { w: Math.round(designs[w].params.w), d: Math.round(designs[w].params.size.d) }
+for (const w of WHEELS) n[w] = { w: Math.round(designs[w].params.w), d: Math.round(designs[w].params.size.d), need: Math.ceil(designs[w].params.need), disc: Math.round(designs[w].params.disc) }
 n.was = { ...read(plate), thick: metal(plate), size: `${plate.params.player.w} × ${plate.params.depth}` }
+n.glass = PRESSABLE
 n.now = { ...read(designs[FIRST]), thick: metal(designs[FIRST]), size: `${n[FIRST].w} × ${n[FIRST].d}` }
 const drawings = { ...Object.fromEntries(WHEELS.map((w) => [w, above(designs[w])])), club: club(box, SIZES.wheel.cdj3000), scale: scale(), side: side(designs[FIRST]) }
 

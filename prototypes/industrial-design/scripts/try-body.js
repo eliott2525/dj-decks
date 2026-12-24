@@ -1,5 +1,5 @@
 // Uses the built page of the second round like a person would, first on a laptop and then on a phone, and measures how fast it answers.
-//   attguard run browser -- bun scripts/try-body.js <folder for the pictures> [--only=laptop|phone] [--sizes]
+//   attguard run build+browser -- bun scripts/try-body.js <folder for the pictures> [--only=laptop|phone] [--sizes]
 // --sizes also takes one picture at 1024 x 768 and one at 1920 x 1080.
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -20,6 +20,15 @@ const speed = () => {
   return { still: mid(Array.from({ length: 11 }, () => one(false))), moving: mid(Array.from({ length: 11 }, () => one(true))), triangles: s.renderer.info.render.triangles }
 }
 
+/** The buttons may not lie on the boxes, with any wheel. */
+async function room(ask, check, tap, wait) {
+  for (const w of [238, 190]) {
+    await tap(`[data-wheel="${w}"]`); await tap('[data-view=setup]'); await wait(1100)
+    const free = await ask(() => { const s = window.stage, r = s.canvas.getBoundingClientRect(); let low = 0; for (const b of s.bounds.values()) for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) { const p = b.min.clone().set(x, y, z).project(s.camera); low = Math.max(low, r.top + ((1 - p.y) / 2) * r.height) } return document.querySelector('.deck').getBoundingClientRect().top - low })
+    check(free > 0, `the boxes with the ${w} mm wheel stay ${free.toFixed(0)} px above the buttons`)
+  }
+}
+
 async function use([name, o]) {
   const context = await browser.newContext(o), page = await context.newPage(), errors = [], phone = name === 'phone'
   const check = (ok, what) => { console.log(`${ok ? '  ok   ' : '  WRONG'} ${what}`); if (!ok) bad++ }
@@ -29,7 +38,7 @@ async function use([name, o]) {
   await page.goto(address); await page.waitForSelector('.viewer.ready', { timeout: 20000 })
   console.log(`${name}: ready after ${await ask(() => Math.round(performance.now()))} ms`)
   await wait(400); await shot('first')
-  if (name === 'small' || name === 'large') { await shot('full', { fullPage: true }); const w = await ask(() => document.documentElement.scrollWidth); check(w <= o.viewport.width, `no sideways scroll: ${w} px`); return context.close() }
+  if (name === 'small' || name === 'large') { await shot('full', { fullPage: true }); const w = await ask(() => document.documentElement.scrollWidth); check(w <= o.viewport.width, `no sideways scroll: ${w} px`); await room(ask, check, tap, wait); if (name === 'large') { await page.setViewportSize({ width: 1024, height: 768 }); await wait(400); console.log('        the window gets smaller: 1024 x 768'); await room(ask, check, tap, wait) }; return context.close() }
 
   await page.waitForFunction(() => window.stage.models.size >= 2, null, { timeout: 15000 }).catch(() => {})
   check(await ask(() => window.stage.models.size >= 2), 'the other two models are ready before anybody asks')
@@ -51,6 +60,10 @@ async function use([name, o]) {
   }
   await ask(async () => { const press = (w) => document.querySelector(`[data-wheel="${w}"]`).click(); press(238); await new Promise((r) => setTimeout(r, 90)); press(124); await new Promise((r) => setTimeout(r, 60)); press(190) }); await wait(700)
   check(await ask(() => window.stage.design.wheel === 190 && window.stage.root.children.every((b) => b.scale.x === 1)), 'three quick presses end on the last one')
+
+  if (!phone) await room(ask, check, tap, wait)
+  const kept = await ask(async () => { const s = window.stage, m = s.renderer.info.memory, press = (w) => document.querySelector(`[data-wheel="${w}"]`).click(), rest = () => new Promise((r) => setTimeout(r, 25)); document.querySelector('[data-tool=beside]').click(); for (const w of [124, 238, 190]) { press(w); await rest() } const a = [m.geometries, m.textures]; for (let i = 0; i < 17; i++) for (const w of [124, 238, 190]) { press(w); await rest() } const b = [m.geometries, m.textures]; document.querySelector('[data-tool=beside]').click(); return { a, b } })
+  check(kept.b[0] <= kept.a[0] + 4 && kept.b[1] <= kept.a[1] + 4, `51 changes of the wheel leave nothing behind: ${kept.a} shapes and pictures, then ${kept.b}`); await tap('[data-view=setup]'); await wait(700)
 
   // The controls
   await tap('[data-view=player]'); await wait(1000)

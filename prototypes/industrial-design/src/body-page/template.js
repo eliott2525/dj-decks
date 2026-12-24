@@ -4,14 +4,13 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
 const p = (s) => `<p>${esc(s)}</p>`
 export const VIEWS = [['setup', 'Whole setup'], ['top', 'From above'], ['player', 'Player'], ['wheel', 'Wheel'], ['screen', 'Screen'], ['mixer', 'Mixer'], ['back', 'Back']]
 const STILLS = [['setup', 'The whole setup'], ['player', 'One player'], ['controls', 'The loop, Cue and Play'], ['screen', 'The screen and the big knob'], ['mixer', 'The mixer']]
-const range = ([a, b]) => (a === b ? `${a}` : `${a} to ${b}`)
 
+const sum = ([a, b]) => (a === b ? `${a} €` : `${a} to ${b} €`)
 function money(cost) {
   if (!cost) return ''
-  const sign = { EUR: '€', USD: '$', GBP: '£' }[cost.currency] ?? `${cost.currency} `, sum = (r) => `${sign}${range(r)}`
   return `<div class="cost">
     <h3>${BUILT.cost}</h3>
-    <p class="sum">${esc(BUILT.sum(sum(cost.total.first), sum(cost.total.second)))}</p>
+    ${BUILT.sum(cost, sum).map((t) => `<p class="sum">${esc(t)}</p>`).join('')}
     <p class="small">These are estimates for ${esc(cost.for)}. I read prices on ${esc(cost.read)}. I asked no shop, and nothing is bought. ${esc(cost.not)}</p>
     <details><summary>See every part and its source</summary>
     <table><thead><tr><th scope="col">Part</th><th scope="col">First round</th><th scope="col">Now</th></tr></thead>
@@ -106,7 +105,7 @@ export function html({ wheels, first, n, drawings, cost, stills, fonts, finishes
 
   <section>
     <h2>${ADVICE.title}</h2>
-    <div class="text say">${ADVICE.text.map(p).join('')}</div>
+    <div class="text say">${ADVICE.text(sum, cost).map(p).join('')}</div>
   </section>
 
   <section>

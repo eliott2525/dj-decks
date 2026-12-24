@@ -61,7 +61,7 @@ export class Stage {
     this.envs = { day: this.studio(false), club: this.studio(true) }
     this.ray = new Raycaster(); this.dirty = true; this.moving = new Set()
     this.touch()
-    this.resize = this.resize.bind(this); new ResizeObserver(this.resize).observe(canvas.parentElement); this.resize()
+    this.resize = this.resize.bind(this); new ResizeObserver(() => this.resize()).observe(canvas.parentElement); this.resize()
     this.clock = performance.now()
     const loop = (now) => { this.frame = requestAnimationFrame(loop); this.tick(now) }
     this.frame = requestAnimationFrame(loop)
@@ -112,7 +112,7 @@ export class Stage {
   /** Lays the hand on the wheel of player A. While it is there, it is not on the table. */
   handOnWheel(on) { this.handOn = !!on; this.layScale(); this.update() }
   layScale() {
-    if (this.scale) { this.scene.remove(this.scale); this.scale.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); if (!o.userData.role) { o.material.map.dispose(); o.material.dispose() } } }); this.scale = this.scaleBox = this.spot = null }
+    if (this.scale) { this.scene.remove(this.scale); this.scale.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); if (!o.userData.role) { o.material.map.dispose(); o.material.dispose() } else if (o.material.userData.scale) o.material.dispose() } }); this.scale = this.scaleBox = this.spot = null }
     const a = this.bounds?.get('A'), wheel = this.controls?.get('A/wheel')
     if (!this.root || !a || !(this.besideOn || this.handOn)) return
     const g = (this.scale = new Group()), table = new Group(); g.add(table)
@@ -250,7 +250,7 @@ export class Stage {
       if (!was || was.type !== c.type) continue
       if (c.type === 'push') { if (c.latch && !strip.PRESSES.includes(c.id)) c.on = was.on }
       if (c.type === 'turn') { c.value = was.value; c.click = was.click; o.rotation.y = -c.value * TURN }
-      if (c.type === 'slide') { const goal = was.goal ?? was.value; if (Math.abs(c.value - goal) > 1e-4) { c.value = goal; this.shift(o) } if (c.shown !== c.value) { c.shown = c.value; slid.add(o.parent) } }
+      if (c.type === 'slide') { const goal = was.goal ?? was.value; was.goal = c.goal = undefined; if (Math.abs(c.value - goal) > 1e-4) { c.value = goal; this.shift(o) } if (c.shown !== c.value) { c.shown = c.value; slid.add(o.parent) } }
       if (c.type === 'spin') { c.turned = was.turned; c.speed = was.speed; c.free = was.free; o.rotation.y = -c.turned; if (c.speed) this.moving.add(o) }
     }
     for (const s of this.shades) if (slid.has(s.face)) this.drawShade(s)
