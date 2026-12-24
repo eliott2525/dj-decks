@@ -35,7 +35,7 @@ jobs:
           RUN useradd -m -u $id -G audio pi
           END
           docker run -d --name pi --cpus 4 --memory 3g --memory-swap 3g --ulimit rtprio=95 --ulimit memlock=-1 \
-            -u pi -v "$PWD:/home/pi/dj-decks" -w /home/pi/dj-decks pi sleep infinity
+            -u pi -v "$PWD:/srv/dj-decks" -w /srv/dj-decks pi sleep infinity
           docker exec pi sh -c '! command -v sudo && ! pkg-config --exists alsa && ! command -v cargo'
           docker diff pi | sort >"$RUNNER_TEMP/before"
       - name: Check before anything is built

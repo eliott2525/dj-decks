@@ -96,3 +96,21 @@ We wrote no service that starts it by itself. For a test, `nohup` does the same 
 
 ## Tested and not tested
 
+All of this ran on [GitHub's shared ARM machines](../../.github/workflows/pi.yml), on 2026-12-24. Their times mean nothing for a Pi.
+
+| What | How it was tested |
+|---|---|
+| Steps 2 to 5, as a user without `sudo` | On Debian 13, which Raspberry Pi OS is made of, with 3 GB of memory. It built in 23 seconds, used at most 1.4 GB, and changed nothing outside the project |
+| What `check` and `cards` say about a Pi 5 | **Simulated:** with folders that look like those of a Pi, written after the documentation and the source of Linux |
+| A USB sound card: playing, pulled out, missing, in use by another program | **Simulated:** a USB card that QEMU makes up, on a pretend computer with the real Linux driver for USB cards |
+| The command that lets the sound go first | On the same pretend computer, exactly as `check` shows it |
+| `compare` | Both engines, without a sound card |
+
+What only a real Pi can say:
+
+- Whether `check` reads its power, heat and clock right. We have never seen the real answers.
+- How long the build takes, and how warm the Pi gets.
+- Whether a real USB card takes blocks of 256, and how it sounds.
+- Whether 30 minutes pass without a late block or an xrun, with the fan, the power supply and the card that we will use.
+- What happens when the power is weak, or the stick and the card share the USB sockets.
+- How soon the sound starts after the Pi is switched on.

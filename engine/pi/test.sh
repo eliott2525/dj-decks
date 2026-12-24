@@ -173,11 +173,11 @@ again() { rm -rf "${reports:?}"; }
 put plays <<'END'
 sleep 1; echo "{}" >"$json"; echo "Nothing was late, missing or broken."
 END
-run 0 run --card hw:CARD=Device,DEV=0 --track '/home/somebody/A secret song.mp3' --minutes 2
+run 0 run --card hw:CARD=Device,DEV=0 --track '/media/somebody/A secret song.mp3' --minutes 2
 has 'Result: nothing was late, missing or broken'
 said=$(cat "$box/plays.asked")
 has '--to card --script everything --block 256 --rate 48000 --busy 0 --seconds 120 --card hw:CARD=Device,DEV=0 --json'
-has '-- /home/somebody/A secret song.mp3'
+has '-- /media/somebody/A secret song.mp3'
 last how.txt; has 'End code 0: nothing was late'; hasnt secret
 last card-opened.txt; has 'period_size: 256'; has '/proc/asound/card2/pcm0p/sub0/hw_params'
 last computer.txt; has 'Raspberry Pi 5'
@@ -202,14 +202,14 @@ hwmon hwmon1: Undervoltage detected!
 wlan0: connected to a network
 END
 put plays <<'END'
-echo "deck-play: can't play '/home/somebody/A secret song.mp3': No such file" >&2; exit 2
+echo "deck-play: can't play '/media/somebody/A secret song.mp3': No such file" >&2; exit 2
 END
-run 2 run --card Device --track '/home/somebody/A secret song.mp3'
+run 2 run --card Device --track '/media/somebody/A secret song.mp3'
 has "can't play 'your track': No such file"
 said=$(cat "$reports/all.txt" "$reports"/*/how.txt); has "'your track'"; hasnt secret; hasnt somebody
 last kernel.txt; has 'USB disconnect'; has 'Undervoltage'; hasnt 0123456789; hasnt 12:34; hasnt wlan0
 again; echo 'echo "deck-play: no .../A secret song.mp3" >&2; exit 2' | put plays
-run 2 run --card Device --track '/home/somebody/A secret song.mp3'
+run 2 run --card Device --track '/media/somebody/A secret song.mp3'
 said=$(cat "$reports/all.txt" "$reports"/*/how.txt); has 'text.txt says why'; hasnt secret
 : >"$box/kernel"
 
