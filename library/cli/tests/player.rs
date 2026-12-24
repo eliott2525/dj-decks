@@ -3,6 +3,8 @@
 //! here. `library/README.md` says how to do the same by hand, with a real stick.
 //!
 //! `DECK_PLAY=FILE` tests a `deck-play` that is built already. Without it, the test builds the one of this checkout.
+//! `STICKS=FOLDER` puts the sticks into this folder, which can be on another disk. `library/player-on-images.sh` uses both,
+//! for FAT32 and exFAT.
 
 use deck_bench::tracks::{place, places};
 use decks_store::{Notebook, Ready};
@@ -65,10 +67,19 @@ impl Played {
 
 impl Desk {
     fn new(name: &str) -> Desk {
-        let top = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("player {name}"));
+        let sticks = std::env::var_os("STICKS").map(PathBuf::from);
+        // Two runs at the same moment, for two kinds of disks, don't meet.
+        let run = sticks.as_ref().map_or("".into(), |sticks| sticks.file_name().unwrap().to_string_lossy());
+        let top = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("player {run} {name}"));
         let _ = std::fs::remove_dir_all(&top);
-        for folder in ["music", "stick"] {
-            std::fs::create_dir_all(top.join(folder)).unwrap();
+        std::fs::create_dir_all(top.join("music")).unwrap();
+        match sticks {
+            None => std::fs::create_dir(top.join("stick")).unwrap(),
+            Some(sticks) => {
+                // It must be empty: nothing is ever deleted there.
+                std::fs::create_dir(sticks.join(name)).unwrap();
+                std::os::unix::fs::symlink(sticks.join(name), top.join("stick")).unwrap();
+            }
         }
         Desk(top)
     }
