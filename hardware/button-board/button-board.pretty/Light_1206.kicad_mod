@@ -1,0 +1,143 @@
+(footprint "Light_1206"
+	(version 20240108)
+	(generator "pcbnew")
+	(generator_version "8.0")
+	(layer "F.Cu")
+	(descr "Light of 3.2 x 1.6, pads as in the drawing of Wurth 150120VS75000. Pad 1 is minus (cathode), pad 2 is plus (anode)")
+	(tags "LED 1206 3216")
+	(property "Reference" "REF**"
+		(at 0 -2 0)
+		(layer "F.Fab")
+		(uuid "679b90f3-ba29-4a27-af5c-68a53b1b71fb")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "Light_1206"
+		(at 0 2.2 0)
+		(layer "F.Fab")
+		(uuid "29e08203-bb3a-4e9b-a406-bca621ee779a")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Footprint" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "2d8a565b-cdf4-4e90-af78-ac4c1bfb5b66")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "246f4337-27f4-4d96-adcc-1e611a6bb84b")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "c89c7bd2-7e18-4e15-a153-46a7a55ccdf5")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr smd)
+	(fp_line
+		(start -2.6 -0.8)
+		(end -2.6 0.8)
+		(stroke
+			(width 0.25)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "716f19e8-50d6-4f1c-afc0-1289780b5c0a")
+	)
+	(fp_line
+		(start 2.75 0)
+		(end 3.65 0)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "2f3d7f97-4cbc-49b9-af96-17bb68bdeefb")
+	)
+	(fp_line
+		(start 3.2 -0.45)
+		(end 3.2 0.45)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "785a1bad-5fec-41f1-a431-264363dcc4e2")
+	)
+	(fp_poly
+		(pts
+			(xy -1.6 -0.8) (xy 1.6 -0.8) (xy 1.6 0.8) (xy -1.6 0.8)
+		)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill none)
+		(layer "F.Fab")
+		(uuid "a1c16d02-bd4b-4d9d-aa21-2115068d1344")
+	)
+	(fp_line
+		(start -1.1 -0.8)
+		(end -1.1 0.8)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "56a1cc9f-e527-48a1-a6eb-f81db78507a6")
+	)
+	(fp_poly
+		(pts
+			(xy -2.45 -1.05) (xy 2.45 -1.05) (xy 2.45 1.05) (xy -2.45 1.05)
+		)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill none)
+		(layer "F.CrtYd")
+		(uuid "0d520a7e-7a74-41df-a0da-7badaf80f4ba")
+	)
+	(pad "1" smd rect
+		(at -1.4 0)
+		(size 1.6 1.6)
+		(layers "F.Cu" "F.Paste" "F.Mask")
+		(uuid "b6c4b3b9-a371-4203-ab7c-fbe82d6a26b9")
+	)
+	(pad "2" smd rect
+		(at 1.4 0)
+		(size 1.6 1.6)
+		(layers "F.Cu" "F.Paste" "F.Mask")
+		(uuid "df8dc9a4-a65b-4bb7-aaf3-0bf2c25a4b05")
+	)
+)

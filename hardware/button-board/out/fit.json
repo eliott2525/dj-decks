@@ -1,0 +1,333 @@
+{
+ "9 inch": {
+  "faults": [],
+  "air round the board": {
+   "19 Switch (its window for the light is a guess)": {
+    "mm": 0.3,
+    "from": "Light D1"
+   },
+   "C4 Left side": {
+    "mm": 1.5,
+    "from": "Play and Cue board"
+   },
+   "K11 Tray": {
+    "mm": 1.5,
+    "from": "Play and Cue board"
+   },
+   "K13 Stabiliser": {
+    "mm": 1.6,
+    "from": "Plug-in socket SW1"
+   },
+   "C9 Corner block": {
+    "mm": 3.34,
+    "from": "Play and Cue board"
+   },
+   "C6 Field sheet": {
+    "mm": 6.2,
+    "from": "Solder of J1 on the upper side"
+   },
+   "K2 Cap": {
+    "mm": 8.5,
+    "from": "Solder of J1 on the upper side"
+   },
+   "K1 Cap": {
+    "mm": 8.76,
+    "from": "Screw M3 x 20, countersunk, for the tray and the board"
+   },
+   "F4 Spacer for M3": {
+    "mm": 11.2,
+    "from": "Play and Cue board"
+   },
+   "F6 Screw M3 x 10": {
+    "mm": 12.28,
+    "from": "Play and Cue board"
+   },
+   "F3 Screw M3 x 16": {
+    "mm": 12.66,
+    "from": "Play and Cue board"
+   },
+   "C3 Front wall": {
+    "mm": 14.6,
+    "from": "Play and Cue board"
+   },
+   "B3 Base plate": {
+    "mm": 17.63,
+    "from": "Play and Cue board"
+   },
+   "W2 Carrier with the edge": {
+    "mm": 19.84,
+    "from": "Play and Cue board"
+   }
+  },
+  "thread in the tray": {
+   "F21.1 Screw M3 x 20, countersunk, for the tray and the board": 6.5,
+   "F21.2 Screw M3 x 20, countersunk, for the tray and the board": 6.5
+  },
+  "board under the stabilisers": {
+   "K13.1 Stabiliser under Cue": 0.0,
+   "K13.2 Stabiliser under Play": 0.0
+  },
+  "cables planned today": {
+   "23.59 Cable: keys, front": {
+    "mm": 0.0,
+    "inside mm3": 47.2
+   },
+   "23.60 Cable: lights": {
+    "mm": 1.55,
+    "inside mm3": 0.0
+   }
+  },
+  "spare rooms": {
+   "spare 1, under the wheel, right": {
+    "overlap mm3": 0.0,
+    "air": 40
+   },
+   "spare 2, under the keys": {
+    "overlap mm3": 0.0,
+    "air": 1.95
+   },
+   "spare 3, under the wheel, left": {
+    "overlap mm3": 0.0,
+    "air": 24.98
+   },
+   "spare 4, in front of the computer": {
+    "overlap mm3": 0.0,
+    "air": 40
+   },
+   "spare 5, behind the computer": {
+    "overlap mm3": 0.0,
+    "air": 40
+   },
+   "spare 6, the flat cable": {
+    "overlap mm3": 0.0,
+    "air": 40
+   }
+  },
+  "sheet comes up with the board": true,
+  "board comes straight out": true,
+  "air round the way of the cable plug": 3.14,
+  "key for the nuts": {
+   "F21.1 Screw M3 x 20, countersunk, for the tray and the board": "free",
+   "F21.2 Screw M3 x 20, countersunk, for the tray and the board": "free"
+  },
+  "lowest point above the table": 28.0
+ },
+ "10 inch": {
+  "faults": [],
+  "air round the board": {
+   "19 Switch (its window for the light is a guess)": {
+    "mm": 0.3,
+    "from": "Light D1"
+   },
+   "C4 Left side": {
+    "mm": 1.5,
+    "from": "Play and Cue board"
+   },
+   "K11 Tray": {
+    "mm": 1.5,
+    "from": "Play and Cue board"
+   },
+   "K13 Stabiliser": {
+    "mm": 1.6,
+    "from": "Plug-in socket SW1"
+   },
+   "C9 Corner block": {
+    "mm": 3.34,
+    "from": "Play and Cue board"
+   },
+   "C6 Field sheet": {
+    "mm": 6.2,
+    "from": "Solder of J1 on the upper side"
+   },
+   "K2 Cap": {
+    "mm": 8.5,
+    "from": "Solder of J1 on the upper side"
+   },
+   "K1 Cap": {
+    "mm": 8.76,
+    "from": "Screw M3 x 20, countersunk, for the tray and the board"
+   },
+   "F4 Spacer for M3": {
+    "mm": 11.2,
+    "from": "Play and Cue board"
+   },
+   "F6 Screw M3 x 10": {
+    "mm": 12.28,
+    "from": "Play and Cue board"
+   },
+   "F3 Screw M3 x 16": {
+    "mm": 12.66,
+    "from": "Play and Cue board"
+   },
+   "C3 Front wall": {
+    "mm": 14.6,
+    "from": "Play and Cue board"
+   }
+  },
+  "thread in the tray": {
+   "F21.1 Screw M3 x 20, countersunk, for the tray and the board": 6.5,
+   "F21.2 Screw M3 x 20, countersunk, for the tray and the board": 6.5
+  },
+  "board under the stabilisers": {
+   "K13.1 Stabiliser under Cue": 0.0,
+   "K13.2 Stabiliser under Play": 0.0
+  },
+  "cables planned today": {
+   "23.59 Cable: keys, front": {
+    "mm": 0.0,
+    "inside mm3": 47.2
+   },
+   "23.60 Cable: lights": {
+    "mm": 1.55,
+    "inside mm3": 0.0
+   }
+  },
+  "spare rooms": {
+   "spare 1, under the wheel, right": {
+    "overlap mm3": 0.0,
+    "air": 40
+   },
+   "spare 2, under the keys": {
+    "overlap mm3": 0.0,
+    "air": 1.95
+   },
+   "spare 3, under the wheel, left": {
+    "overlap mm3": 0.0,
+    "air": 37.47
+   },
+   "spare 4, in front of the computer": {
+    "overlap mm3": 0.0,
+    "air": 40
+   },
+   "spare 5, behind the computer": {
+    "overlap mm3": 0.0,
+    "air": 40
+   },
+   "spare 6, the flat cable": {
+    "overlap mm3": 0.0,
+    "air": 40
+   }
+  },
+  "sheet comes up with the board": true,
+  "board comes straight out": true,
+  "air round the way of the cable plug": 3.14,
+  "key for the nuts": {
+   "F21.1 Screw M3 x 20, countersunk, for the tray and the board": "free",
+   "F21.2 Screw M3 x 20, countersunk, for the tray and the board": "free"
+  },
+  "lowest point above the table": 28.0
+ },
+ "7 inch": {
+  "faults": [],
+  "air round the board": {
+   "19 Switch (its window for the light is a guess)": {
+    "mm": 0.3,
+    "from": "Light D1"
+   },
+   "C4 Left side": {
+    "mm": 1.5,
+    "from": "Play and Cue board"
+   },
+   "K11 Tray": {
+    "mm": 1.5,
+    "from": "Play and Cue board"
+   },
+   "K13 Stabiliser": {
+    "mm": 1.6,
+    "from": "Plug-in socket SW1"
+   },
+   "C9 Corner block": {
+    "mm": 3.34,
+    "from": "Play and Cue board"
+   },
+   "C6 Field sheet": {
+    "mm": 6.2,
+    "from": "Solder of J1 on the upper side"
+   },
+   "K2 Cap": {
+    "mm": 8.5,
+    "from": "Solder of J1 on the upper side"
+   },
+   "K1 Cap": {
+    "mm": 8.76,
+    "from": "Screw M3 x 20, countersunk, for the tray and the board"
+   },
+   "F4 Spacer for M3": {
+    "mm": 11.2,
+    "from": "Play and Cue board"
+   },
+   "F6 Screw M3 x 10": {
+    "mm": 12.28,
+    "from": "Play and Cue board"
+   },
+   "F3 Screw M3 x 16": {
+    "mm": 12.66,
+    "from": "Play and Cue board"
+   },
+   "C3 Front wall": {
+    "mm": 14.6,
+    "from": "Play and Cue board"
+   },
+   "B3 Base plate": {
+    "mm": 17.63,
+    "from": "Play and Cue board"
+   },
+   "W2 Carrier with the edge": {
+    "mm": 19.84,
+    "from": "Play and Cue board"
+   }
+  },
+  "thread in the tray": {
+   "F21.1 Screw M3 x 20, countersunk, for the tray and the board": 6.5,
+   "F21.2 Screw M3 x 20, countersunk, for the tray and the board": 6.5
+  },
+  "board under the stabilisers": {
+   "K13.1 Stabiliser under Cue": 0.0,
+   "K13.2 Stabiliser under Play": 0.0
+  },
+  "cables planned today": {
+   "23.59 Cable: keys, front": {
+    "mm": 0.0,
+    "inside mm3": 47.2
+   },
+   "23.60 Cable: lights": {
+    "mm": 1.55,
+    "inside mm3": 0.0
+   }
+  },
+  "spare rooms": {
+   "spare 1, under the wheel, right": {
+    "overlap mm3": 0.0,
+    "air": 40
+   },
+   "spare 2, under the keys": {
+    "overlap mm3": 0.0,
+    "air": 1.95
+   },
+   "spare 3, under the wheel, left": {
+    "overlap mm3": 0.0,
+    "air": 24.98
+   },
+   "spare 4, in front of the computer": {
+    "overlap mm3": 0.0,
+    "air": 40
+   },
+   "spare 5, behind the computer": {
+    "overlap mm3": 0.0,
+    "air": 40
+   },
+   "spare 6, the flat cable": {
+    "overlap mm3": 0.0,
+    "air": 40
+   }
+  },
+  "sheet comes up with the board": true,
+  "board comes straight out": true,
+  "air round the way of the cable plug": 3.14,
+  "key for the nuts": {
+   "F21.1 Screw M3 x 20, countersunk, for the tray and the board": "free",
+   "F21.2 Screw M3 x 20, countersunk, for the tray and the board": "free"
+  },
+  "lowest point above the table": 28.0
+ }
+}

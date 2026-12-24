@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "button-board")(type "KiCad")(uri "${KIPRJMOD}/button-board.pretty")(options "")(descr "Footprints of the Play and Cue board"))
+)

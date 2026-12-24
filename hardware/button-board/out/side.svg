@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 176" font-family="Helvetica, Arial, sans-serif" role="img"><title>The board under the Play key, seen from the side</title><rect width="300" height="176" fill="#fff"/>
+<text x="10" y="13" font-size="6" font-weight="700" fill="#1c1c1e">The Play key, cut from left to right. Sizes in mm</text>
+<path d="M17.5 151L37.5 151L37.5 46L17.5 46Z" fill="#c9ccd1" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M17.5 66L47.5 66L47.5 46L17.5 46Z" fill="#c9ccd1" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M252.5 66L295 66L295 46L252.5 46Z" fill="#c9ccd1" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M50 26L250 26L250 18.5L50 18.5Z" fill="#bfe3c6" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M50 54.5L56 54.5L56 26L50 26Z" fill="#bfe3c6" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M244 54.5L250 54.5L250 26L244 26Z" fill="#bfe3c6" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M40.5 88.5L259.5 88.5L259.5 81L40.5 81Z" fill="#d8d8de" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M73.55 106L107.05 106L107.05 61L73.55 61Z" fill="#f2f2f4" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="90.3" y="53.5" font-size="4.2" text-anchor="middle" fill="#8a8a8e">K13</text>
+<path d="M192.95 106L226.45 106L226.45 61L192.95 61Z" fill="#f2f2f4" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="209.7" y="53.5" font-size="4.2" text-anchor="middle" fill="#8a8a8e">K13</text>
+<path d="M115 106L185 106L185 48L115 48Z" fill="#f6d5d2" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M140 48L160 48L160 30L140 30Z" fill="#f6d5d2" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="145" y="78.5" font-size="4.6" text-anchor="middle" fill="#1c1c1e">switch</text>
+<path d="M139.5 106L160.5 106L160.5 98L139.5 98Z" fill="#ffffff" stroke="#1c1c1e" stroke-width="0.3" stroke-dasharray="0.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M142 106L158 106L158 100.5L142 100.5Z" fill="#ffe27a" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M42.5 98.5L82.5 98.5L82.5 88.5L42.5 88.5Z" fill="#e6e6ea" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M45 106L80 106L80 98.5L45 98.5Z" fill="#c9ccd1" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M55 146L70 146L70 88.5L55 88.5Z" fill="#aeb2b9" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M217.5 98.5L257.5 98.5L257.5 88.5L217.5 88.5Z" fill="#e6e6ea" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M220 106L255 106L255 98.5L220 98.5Z" fill="#c9ccd1" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M230 146L245 146L245 88.5L230 88.5Z" fill="#aeb2b9" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M45 114L255 114L255 106L45 106Z" fill="#cfe3d5" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M104 114L189.5 114L189.5 106L104 106Z" fill="#8fbf9f" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="150" y="111.75" font-size="4.2" text-anchor="middle" fill="#1c1c1e">board</text>
+<path d="M47.5 134L77.5 134L77.5 114L47.5 114Z" fill="#c9ccd1" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M222.5 134L252.5 134L252.5 114L222.5 114Z" fill="#c9ccd1" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M119.575 123L174.075 123L174.075 114L119.575 114Z" fill="#4a4a4e" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M112.75 144.5L187.25 144.5L187.25 125L112.75 125Z" fill="#f2f2f4" stroke="#1c1c1e" stroke-width="0.3" stroke-dasharray="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="150" y="136.5" font-size="4.2" text-anchor="middle" fill="#8a8a8e">plug J1, behind</text>
+<path d="M127.2 122.5L134.7 122.5L134.7 106L127.2 106Z" fill="#e8b34b" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M158.95 122.5L166.45 122.5L166.45 106L158.95 106Z" fill="#e8b34b" stroke="#1c1c1e" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M155 103L265 82" fill="none" stroke="#b3261e" stroke-width="0.35" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="155" cy="103" r="0.9" fill="#b3261e" stroke="none" stroke-width="0"/>
+<text x="266.5" y="83.6" font-size="4.6" fill="#b3261e">light</text>
+<path d="M243 102.25L265 98" fill="none" stroke="#b3261e" stroke-width="0.35" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="243" cy="102.25" r="0.9" fill="#b3261e" stroke="none" stroke-width="0"/>
+<text x="266.5" y="99.6" font-size="4.6" fill="#b3261e">spacer 1.5</text>
+<path d="M237.5 124L265 114" fill="none" stroke="#b3261e" stroke-width="0.35" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="237.5" cy="124" r="0.9" fill="#b3261e" stroke="none" stroke-width="0"/>
+<text x="266.5" y="115.6" font-size="4.6" fill="#b3261e">lock nut M3</text>
+<path d="M123 120L96 142" fill="none" stroke="#b3261e" stroke-width="0.35" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="123" cy="120" r="0.9" fill="#b3261e" stroke="none" stroke-width="0"/>
+<text x="94.5" y="143.6" font-size="4.6" text-anchor="end" fill="#b3261e">socket</text>
+<path d="M189.5 156L189.5 114" fill="none" stroke="#8a8a8e" stroke-width="0.2" stroke-dasharray="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M192.95 156L192.95 114" fill="none" stroke="#8a8a8e" stroke-width="0.2" stroke-dasharray="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="191.225" y="163" font-size="4.8" font-weight="700" text-anchor="middle" fill="#1c1c1e">0.69</text>
+<path d="M37.5 156L37.5 114" fill="none" stroke="#8a8a8e" stroke-width="0.2" stroke-dasharray="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M45 156L45 114" fill="none" stroke="#8a8a8e" stroke-width="0.2" stroke-dasharray="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="41.25" y="163" font-size="4.8" font-weight="700" text-anchor="middle" fill="#1c1c1e">1.5</text>
+<text x="10" y="171" font-size="4.4" fill="#8a8a8e">Left: the side plate of the box. Pale: the middle part of the board with the two screws, which lies behind the cut.</text>
+</svg>
