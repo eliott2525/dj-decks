@@ -3,7 +3,7 @@
 ;(() => {
   const $ = id => document.getElementById(id)
   const list = $('list'), search = $('search'), sheet = $('sheet')
-  const rowHeight = 48
+  const rowHeight = 52
   const rows = new Map(), tracks = new Map(), index = new Map()
   const waves = waveCache(waveReady)
   const count = n => n.toLocaleString()
@@ -102,7 +102,6 @@
     for (const id of ['all', 'review']) $(id).setAttribute('aria-current', filter === id)
     Array.from($('playlists').children).forEach((el, i) => el.setAttribute('aria-current', filter === i))
     $('listen').disabled = !current()?.available || !current().seconds
-    $('focus').disabled = !ids.length
     list.hidden = $('columns').hidden = $('hints').hidden = !ids.length
     $('empty').hidden = !!ids.length
     $('rows').style.height = ids.length * rowHeight + 'px'
@@ -151,7 +150,9 @@
           if (e.target.tagName === 'CANVAS') startDrag(e, e.target)
         }
         row.onclick = e => { if (!e.detail) select(i) }
-        row.ondblclick = () => openFocus(i)
+        // A waveform owns its whole gesture, including the second click of
+        // a double-click. Only the rest of the row uses double-click to open.
+        row.ondblclick = e => { if (!e.target.closest('.strip')) openFocus(i) }
         rows.set(i, row)
         $('rows').append(row)
       }
@@ -180,25 +181,29 @@
     }
     const messages = problems(t)
     status.classList.toggle('problem', !!messages.length)
-    label(status, messages.join(' · ') || (t.gridEdited || t.keyEdited ? 'Edited' : ''))
+    status.title = messages.join(' · ')
+    status.textContent = messages.length ? t.review || messages[0] : t.gridEdited || t.keyEdited ? 'Edited' : ''
+    if (t.issues.length > 1) status.textContent += ' +' + (t.issues.length - 1)
+    strip.title = t.grid ? 'Click to open track · Drag to move the first beat' : 'Click to open track'
     strip.classList.toggle('grid', !!t.grid)
     strip.classList.toggle('unknown', !t.grid?.bar)
     drawStrip(strip, t)
   }
 
   function problems(t) {
+    if (t.issues.length) return t.issues
     const messages = []
     if (!t.available) messages.push('Unavailable')
     if (!t.grid) messages.push('No grid')
     else if (!t.grid.bar) messages.push('No bar')
-    return [...new Set(messages.concat(t.issues))]
+    return messages
   }
 
   function drawStrip(strip, t) {
     const grid = previewGrid(t)
     const span = grid ? 16 * 60 / grid.bpm : Math.max(.001, t.seconds)
     const wave = waves.get(t.id)
-    strip.lastElementChild.textContent = wave ? (wave.error || '') : 'Loading…'
+    strip.querySelector('small').textContent = wave ? (wave.error || '') : 'Loading…'
     drawWave(strip.firstElementChild, wave, grid ? grid.first - span * .375 : 0, span, grid)
   }
 
@@ -238,7 +243,6 @@
     if (focused === null && drag) cancelDrag()
     drawRows()
   }
-  $('focus').onclick = () => openFocus(selected)
 
   // Keep the list and its exact selection behind Focus. The review count is
   // live, but finished rows only disappear on a new search or view change.
@@ -312,14 +316,14 @@
     const t = current(), g = t.grid
     label($('title'), t.title)
     label($('artist'), [t.artist, t.album].filter(Boolean).join(' · '))
-    $('issues').textContent = (t.issues.length ? t.issues : problems(t)).join(' ')
+    $('issues').textContent = problems(t).join(' ')
     $('issues').classList.toggle('problem', !!$('issues').textContent)
     $('duration').textContent = clock(t.seconds)
     $('play').disabled = !t.available || !t.seconds
     $('loop').disabled = !g || !t.available || g.first + 240 / g.bpm > t.seconds
     $('beatLabel').textContent = !g ? 'No grid' : g.bar ? 'First beat' : 'Beat · no bar'
-    $('locate').textContent = g ? clock(g.first) : 'Unset'
-    $('confirm').textContent = g?.bar ? 'Confirm first beat' : 'Mark as first beat'
+    $('locate').firstElementChild.textContent = g ? clock(g.first) : 'Unset'
+    $('confirm').lastElementChild.textContent = g?.bar ? 'Confirm first beat' : 'Mark as first beat'
     for (const id of ['locate', 'confirm', 'minus', 'plus', 'earlier', 'later', 'double', 'half']) {
       $(id).disabled = !g
     }
@@ -340,7 +344,8 @@
     $('resetGrid').disabled = !t.gridEdited
     $('resetKey').disabled = !t.keyEdited
     $('gridState').textContent = t.gridEdited ? 'Edited' : ''
-    $('keyState').textContent = [t.wheel, t.keyEdited && 'Edited'].filter(Boolean).join(' · ')
+    $('wheel').textContent = t.wheel || ''
+    $('keyState').textContent = t.keyEdited ? 'Edited' : ''
     const next = nextReview()
     $('next').disabled = !next || !!saves
     $('next').title = next ? 'Next to check · ' + tracks.get(next).title : 'No other tracks to check'
@@ -404,8 +409,8 @@
     for (const id of ['listen', 'play']) {
       $(id).querySelector('use').setAttribute('href', playing ? '#pauseIcon' : '#playIcon')
       $(id).setAttribute('aria-label', playing ? 'Pause' : 'Play')
+      $(id).lastElementChild.textContent = playing ? 'Pause' : 'Play'
     }
-    $('play').lastElementChild.textContent = playing ? 'Pause' : 'Play'
     $('loop').setAttribute('aria-pressed', looping)
   }
 
@@ -601,12 +606,14 @@
   }
 
   function startDrag(e, canvas) {
-    if (drag || e.button !== 0 || !current() || saves) return
+    if (drag || e.button !== 0 || !current()) return
     const t = current(), rect = canvas.getBoundingClientRect()
-    if (!t.grid && focused === null) return
-    const span = focused !== null ? spanOf(t) : 16 * 60 / t.grid.bpm
+    // Even an unanalysed track can be opened. Wait until pointer-up to
+    // distinguish a click from a pull, including one that snaps back to zero.
+    const span = focused !== null ? spanOf(t) : t.grid ? 16 * 60 / t.grid.bpm : 0
     drag = {
-      id: t.id, pointer: e.pointerId, canvas, x: e.clientX,
+      id: t.id, pointer: e.pointerId, canvas, x: e.clientX, y: e.clientY,
+      adjustable: !!t.grid && !saves,
       scale: span / rect.width, fine: e.altKey, center,
       time: center + span * ((e.clientX - rect.left) / rect.width - .375),
     }
@@ -618,16 +625,20 @@
   function pull(e) {
     if (drag?.pointer !== e.pointerId) return
     const dx = drag.x - e.clientX
-    if (!drag.moved && Math.abs(dx) < 3) return
+    if (!drag.moved) {
+      if (Math.hypot(dx, drag.y - e.clientY) < 4) return
+      drag.moved = true
+      if (!drag.adjustable) return
+      drag.canvas.classList.add('pulling')
+      stop()
+    }
+    if (!drag.adjustable) return
     const t = current()
-    if (!t.grid) return
-    if (!drag.moved) stop()
-    drag.moved = true
     const steps = Math.round(dx * drag.scale / (drag.fine ? .001 : 60 / t.grid.bpm))
     drag.grid = move(t, steps, drag.fine)
     if (focused !== null) {
       center = drag.center + (drag.grid?.first ?? t.grid.first) - t.grid.first
-      $('locate').textContent = clock(drag.grid?.first ?? t.grid.first)
+      $('locate').firstElementChild.textContent = clock(drag.grid?.first ?? t.grid.first)
       drawEditor()
     } else drawStrip(drag.canvas.parentElement, t)
   }
@@ -637,9 +648,11 @@
     const old = drag
     drag = null
     if (old.canvas.hasPointerCapture(old.pointer)) old.canvas.releasePointerCapture(old.pointer)
+    if (!old.moved || !old.adjustable) return
+    old.canvas.classList.remove('pulling')
     center = old.center
     if (focused !== null) renderEditor()
-    else drawRows(true)
+    else drawStrip(old.canvas.parentElement, current())
   }
 
   window.addEventListener('pointermove', pull)
@@ -649,6 +662,7 @@
     const { grid, time, moved } = drag
     cancelDrag()
     if (grid) save('grid', () => grid)
+    else if (!moved && focused === null) openFocus(selected)
     else if (!moved && focused !== null) seek(time, false)
   })
   window.addEventListener('pointercancel', cancelDrag)
@@ -684,8 +698,12 @@
       $('sources').hidden = !library.folders.length
       $('folders').replaceChildren(...library.folders.map(path => {
         const li = document.createElement('li')
-        label(li, path)
-        li.textContent = path.split('/').filter(Boolean).pop() || path
+        const name = document.createElement('span')
+        name.className = 'cut'
+        name.dir = 'auto'
+        li.title = path
+        name.textContent = path.split('/').filter(Boolean).pop() || path
+        li.append($('choose').firstElementChild.cloneNode(true), name)
         return li
       }))
       $('model').hidden = library.model

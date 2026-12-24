@@ -255,55 +255,66 @@ fn track(entry: &Entry, available: bool) -> Value {
         let (number, letter) = key.wheel();
         format!("{number}{letter}")
     });
+    let (review, issues) = issues(entry, available);
     json!({
         "id": song.id.to_string(), "title": song.title, "artist": song.artist,
         "album": song.album, "seconds": song.seconds, "grid": grid,
         "key": shown.key.map(|key| key.to_string()), "wheel": wheel,
-        "issues": issues(entry, available), "gridEdited": shown.grid_by_owner,
+        "review": review, "issues": issues, "gridEdited": shown.grid_by_owner,
         "keyEdited": shown.key_by_owner, "available": available
     })
 }
 
-fn issues(entry: &Entry, available: bool) -> Vec<String> {
+fn issues(entry: &Entry, available: bool) -> (Option<&'static str>, Vec<String>) {
     let shown = entry.shown;
+    let mut review = None;
     let mut issues = Vec::new();
+    // One short label in the list. Keep every detail for the editor.
+    let mut warn = |label, detail| {
+        review.get_or_insert(label);
+        issues.push(detail);
+    };
     if !available {
-        issues.push("The file is missing or its disk is disconnected.".into());
+        warn("File missing", "The file is missing or its disk is disconnected.".into());
     }
     if shown.beats_doubt {
-        issues.push(if shown.grid.is_some() { "The beats may be wrong." } else { "No steady beat found." }.into());
+        if shown.grid.is_some() {
+            warn("Check grid", "The beats may be wrong.".into());
+        } else {
+            warn("No beat grid", "No steady beat found.".into());
+        }
     }
     if let Some(grid) = shown.grid {
         if !grid.bar {
-            issues.push("The first beat of the bar is unknown.".into());
+            warn("Find first beat", "The first beat of the bar is unknown.".into());
         } else if shown.bar_doubt {
-            issues.push("The first beat of the bar may be wrong.".into());
+            warn("Check first beat", "The first beat of the bar may be wrong.".into());
         }
     }
     if shown.key_doubt {
-        issues.push("The key may be wrong.".into());
+        warn("Check key", "The key may be wrong.".into());
     }
     if shown.grid_disagrees {
-        issues.push("Two devices disagree about the beats.".into());
+        warn("Grid conflict", "Two devices disagree about the beats.".into());
     }
     if shown.key_disagrees {
-        issues.push("Two devices disagree about the key.".into());
+        warn("Key conflict", "Two devices disagree about the key.".into());
     }
     if shown.grid_other_decoder {
-        issues.push("These beats were corrected with a different decoder. Check their timing.".into());
+        warn("Check timing", "These beats were corrected with a different decoder. Check their timing.".into());
     }
     let damage = entry.song.damage;
     if damage.cut {
-        issues.push("The file stops too early.".into());
+        warn("Cut short", "The file stops too early.".into());
     }
     if damage.silent > 0.0 {
-        issues.push(format!("{:.2} seconds of damaged audio are silent.", damage.silent));
+        warn("Damaged audio", format!("{:.2} seconds of damaged audio are silent.", damage.silent));
     }
     for (name, reason) in &entry.missing {
         match reason {
-            Some(reason) => issues.push(format!("Missing {name}. {reason}")),
-            None => issues.push(format!("Waiting for {name} analysis.")),
+            Some(reason) => warn("Analysis failed", format!("Missing {name}. {reason}")),
+            None => warn("Waiting", format!("Waiting for {name} analysis.")),
         }
     }
-    issues
+    (review, issues)
 }

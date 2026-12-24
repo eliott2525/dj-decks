@@ -62,7 +62,7 @@ async def session(browser, root, reopen):
             await expect(loc('#progress')).to_be_hidden(timeout=120000)
             await expect(loc('#notice')).to_be_hidden()
             assert 'Analysing' in events
-            await loc('#focus').click()
+            await loc('.row[aria-selected=true] canvas').click()
             await expect(loc('#locate')).to_have_text('0:00.501')
             await expect(loc('#key')).to_have_value('Am')
             await expect(loc('#tempo')).to_have_value('120')
@@ -78,7 +78,8 @@ async def session(browser, root, reopen):
             await page.keyboard.press('Alt+ArrowRight')
             await expect(loc('#locate')).to_have_text('0:00.501')
             await loc('#key').select_option('Am')
-            await expect(loc('#keyState')).to_contain_text('8A')
+            await expect(loc('#wheel')).to_have_text('8A')
+            await expect(loc('#keyState')).to_have_text('Edited')
             await loc('#half').click()
             await expect(loc('#tempo')).to_have_value('60')
             await loc('#undoFocus').click()

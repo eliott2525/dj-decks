@@ -109,10 +109,12 @@ fn corrections_persist_and_interleaved_undo_keeps_the_whole_history() {
     let (mut catalog, id) = f.scanned();
     let mut grid = json!({"first":0.05, "bpm":120, "bar":false});
     let beat = change(&mut catalog, id, "grid", grid.clone()).unwrap();
+    assert_eq!(beat["track"]["review"], "Find first beat");
     assert!(beat["track"]["issues"].to_string().contains("first beat"));
     assert_eq!(beat["track"]["gridEdited"], true);
     grid["bar"] = json!(true);
     let bar = change(&mut catalog, id, "grid", grid).unwrap();
+    assert_ne!(bar["track"]["review"], "Find first beat");
     assert!(!bar["track"]["issues"].to_string().contains("first beat"));
     let key = change(&mut catalog, id, "key", json!("Am")).unwrap();
     assert_eq!(key["track"]["wheel"], "8A");

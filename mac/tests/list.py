@@ -10,8 +10,11 @@ STUB = r"""
 const tracks = Array.from({length:2000}, (_, i) => ({
   id: String(i), title: 'Étude ' + String(i+1).padStart(4,'0'), artist: 'Window test',
   seconds: 180, grid: {first: 1.5, bpm: 120, bar: true}, key: 'Am', wheel: '8A',
-  issues: ['Check the first beat.'], gridEdited: false, keyEdited: false, available: true
+  review: 'Check first beat', issues: ['Check the first beat.'], gridEdited: false, keyEdited: false, available: true
 }))
+tracks[4].grid = null
+tracks[4].review = 'No beat grid'
+tracks[4].issues = ['No steady beat found.']
 let edits = []
 window.drained = false
 const response = ({op, args}) => {
@@ -57,6 +60,48 @@ Object.defineProperty(window, 'webkit', {value:{messageHandlers:{library:transpo
 """
 
 
+def check_layout(page):
+    """Check actual bounds in both engines, including native form controls."""
+    problems = page.evaluate("""() => {
+        const issues = []
+        const rect = selector => document.querySelector(selector).getBoundingClientRect()
+        const line = (measure, ...selectors) => {
+            const values = selectors.map(s => measure(rect(s)))
+            if (Math.max(...values) - Math.min(...values) > 1)
+                issues.push([selectors, values])
+        }
+        const middle = r => r.y + r.height / 2
+        const left = r => r.x
+        const right = r => r.right
+        if (document.querySelector('#editor').hidden) {
+            line(middle, '#listen', '#listen svg', '#undo', '#undo svg', '#search', '#find svg')
+            line(left, '#heading', '#columns span:first-child', '.row .track')
+            line(left, '.anchor', '.strip')
+            line(right, '.anchor', '.strip')
+            line(right, '#columns .number', '.row .number')
+        } else {
+            line(middle, '#back', '#back svg', '#next', '#undoFocus')
+            line(middle, '#play', '#play svg', '#loop', '#position', '#in', '#in svg', '#out', '#zoom')
+            line(middle, '#beatLabel', '#earlier', '#minus', '#locate', '#confirm', '#set')
+            line(middle, '#tempo', '#half', '#apply', '#resetGrid')
+            line(middle, '#key', '#wheel', '#confirmKey', '#resetKey')
+            line(left, '#title', '#wave', '#play', '#beatLabel')
+            line(left, '#locate', '#tempo', '#key')
+            line(left, '#earlier', '#half', '#confirmKey')
+            line(right, '#next', '#wave', '#transport .group', '#confirm', '#resetGrid', '#resetKey')
+        }
+        for (const el of document.querySelectorAll('header, footer, button, .field, #workspace, #transport')) {
+            if (!el.clientWidth) continue
+            const box = el.getBoundingClientRect()
+            if (box.left < 0 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1 ||
+                el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)
+                issues.push([el.id || el.className || el.tagName, box])
+        }
+        return issues
+    }""")
+    assert not problems, problems
+
+
 def exercise(browser, theme):
     page = browser.new_page(viewport={'width': 1200, 'height': 720}, color_scheme=theme)
     page.set_default_timeout(4000)
@@ -66,6 +111,13 @@ def exercise(browser, theme):
     page.goto(PAGE)
     loc = page.locator
     expect(loc('#count')).to_have_text('2,000')
+    expect(loc('#focus')).to_have_count(0)
+    loc('#row-4 canvas').click()
+    expect(loc('#title')).to_have_text('Étude 0005')
+    expect(loc('#locate')).to_have_text('Unset')
+    expect(loc('#apply')).to_have_text('Create grid at playhead')
+    page.keyboard.press('Escape')
+    expect(loc('#row-4')).to_have_attribute('aria-selected', 'true')
     loc('#review').click()
     loc('#search').fill('etude')
     loc('#search').press('ArrowDown')
@@ -81,6 +133,20 @@ def exercise(browser, theme):
             page.screenshot(path=str(Path(folder) / f'{theme}-{name}.png'))
 
     capture('list')
+    check_layout(page)
+    # Select by title, then open a different, unselected track in one click.
+    loc('#row-22 .track').click()
+    expect(row).to_have_attribute('data-id', '22')
+    expect(loc('#editor')).to_be_hidden()
+    loc('#row-23 canvas').click()
+    expect(loc('#title')).to_have_text('Étude 0024')
+    expect(loc('#undoFocus')).to_be_disabled()
+    check_layout(page)
+    page.keyboard.press('Escape')
+    expect(row).to_have_attribute('data-id', '23')
+    expect(loc('#list')).to_be_focused()
+    assert loc('#list').evaluate('el => el.scrollTop') == top
+    page.keyboard.press('ArrowDown')
     page.keyboard.press('Enter')
     expect(loc('#title')).to_have_text('Étude 0025')
     page.keyboard.press('ArrowRight')
@@ -99,21 +165,39 @@ def exercise(browser, theme):
     canvas = row.locator('canvas')
     box = canvas.bounding_box()
     x, y = box['x'] + box['width']/2, box['y'] + box['height']/2
+    # A drag remains a drag even if it ends right where it started.
+    for cancel in [False, True]:
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x - 20, y, steps=3)
+        if cancel:
+            page.keyboard.press('Escape')
+        else:
+            page.mouse.move(x, y, steps=3)
+        page.mouse.up()
+        expect(loc('#editor')).to_be_hidden()
+        expect(loc('#undo')).to_be_disabled()
     page.mouse.move(x, y)
     page.mouse.down()
     page.mouse.move(x - box['width']/16, y, steps=4)
     page.mouse.up()
     expect(loc('#count')).to_have_text('1,999')
+    expect(loc('#editor')).to_be_hidden()
     row.locator('strong').dblclick()
     expect(loc('#locate')).to_have_text('0:02.000')
     loc('#next').click()
     expect(loc('#title')).to_have_text('Étude 0026')
     loc('#back').click()
     expect(row).to_have_attribute('data-id', '24')
-    page.set_viewport_size({'width':960, 'height':560})
-    loc('#focus').click()
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    assert loc('#key').bounding_box()['y'] + loc('#key').bounding_box()['height'] <= 560
+    for width, height in [(1520, 920), (960, 560)]:
+        page.set_viewport_size({'width': width, 'height': height})
+        canvas.scroll_into_view_if_needed()
+        check_layout(page)
+        canvas.click()
+        expect(loc('#title')).to_have_text('Étude 0025')
+        check_layout(page)
+        if width != 960:
+            page.keyboard.press('Escape')
     # Seek between beats and freeze playback there without opening an audio device.
     wave = loc('#wave')
     wave.click(position={'x': int(wave.bounding_box()['width'] * .46), 'y': 35})
@@ -128,7 +212,7 @@ def exercise(browser, theme):
     expect(loc('#locate')).to_have_text('0:02.500')
     loc('#back').click()
     loc('#playlists button').click()
-    loc('#focus').click()
+    row.locator('canvas').click()
     loc('#next').click()
     expect(loc('#title')).to_have_text('Étude 0002')
     loc('#next').click()
@@ -149,4 +233,4 @@ if __name__ == '__main__':
             browser = engine.launch(executable_path=os.getenv("DECKS_CHROMIUM") if engine == pw.chromium else None)
             exercise(browser, theme)
             browser.close()
-            print(engine.name, '2,000 tracks, keyboard, drag, focus, back, review and undo passed')
+            print(engine.name, '2,000 tracks, layout, click, drag, keyboard, back, review and undo passed')

@@ -11,12 +11,13 @@
   <svg width="0" height="0" aria-hidden="true" style="position:absolute">
     <defs>
       <path id="folder" d="M2 5Q2 3 4 3H8L10 6H18Q20 6 20 8V16Q20 18 18 18H4Q2 18 2 16Z M2 9H20"/>
-      <path id="bands" d="M2 9V13M6 5V17M10 2V20M14 7V15M18 5V17"/>
-      <path id="undoArrow" d="M7 3L2 8L7 13 M3 8H13C21 8 21 18 13 18H10"/>
-      <path id="corners" d="M2 8V3H7M14 3H19V8M19 14V19H14M7 19H2V14 M7 10V12M11 7V15M15 10V12"/>
+      <path id="bands" d="M3 9V13M7 5V17M11 2V20M15 7V15M19 5V17"/>
+      <path id="undoArrow" d="M8 3L3 8L8 13 M3 8H13C21 8 21 18 13 18H10"/>
       <path id="playIcon" fill="currentColor" d="M6 4L18 11L6 18Z"/>
       <path id="pauseIcon" stroke-width="4" d="M7 5V17M15 5V17"/>
-      <path id="listIcon" d="M3 5H18M3 10H18M3 15H12"/>
+      <path id="listIcon" d="M3 5H19M3 11H19M3 17H13"/>
+      <path id="checkmark" d="m4 11 5 5 9-10"/>
+      <path id="reset" d="M4 10a7.5 7.5 0 1 1 1.5 6M4 4v6h6"/>
     </defs>
   </svg>
 
@@ -42,17 +43,16 @@
         <section id="collections" hidden><h2>Playlists</h2><div id="playlists"></div></section>
       </nav>
       <div id="tools">
-        <p id="model" hidden>Bar detection unavailable. Set the first beat in Focus.</p>
+        <p id="model" hidden>Bar detection unavailable. Click a waveform to set the first beat.</p>
         <button id="warnings" hidden></button>
         <button id="usb"><svg viewBox="0 0 22 22"><path d="M3 14L6 5H16L19 14V18H3ZM3 14H19M15 16H16"/></svg>USB preview…</button>
       </div>
     </aside>
     <main>
       <header>
-        <h1 class="cut" id="heading">All music</h1><span id="quantity"></span>
-        <button id="listen" aria-label="Play" title="Play or pause (Space)"><svg viewBox="0 0 22 22"><use href="#playIcon"/></svg></button>
-        <button id="focus" title="Open track (Return)"><svg viewBox="0 0 22 22"><use href="#corners"/></svg>Focus</button>
-        <button id="undo" aria-label="Undo" title="Undo last correction (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg></button>
+        <div id="collection"><h1 class="cut" id="heading">All music</h1><span class="cut" id="quantity"></span></div>
+        <button id="undo" class="quiet" title="Undo last correction (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg>Undo</button>
+        <button id="listen" class="primary" aria-label="Play" title="Play or pause (Space)"><svg viewBox="0 0 22 22"><use href="#playIcon"/></svg><span>Play</span></button>
         <label id="find"><svg viewBox="0 0 22 22"><circle cx="9" cy="9" r="6"/><path d="M14 14L20 20"/></svg>
           <input type="search" id="search" placeholder="Search" aria-label="Search tracks" spellcheck="false" autocomplete="off">
         </label>
@@ -67,8 +67,9 @@
         <h1 id="emptyTitle"></h1><p id="emptyText"></p><button class="primary" id="emptyAction"></button>
       </div>
       <footer id="hints">
-        <span>Drag a waveform by whole beats</span><span><b>← →</b> Move a beat</span>
-        <span><b>⌥ ← →</b> 1 ms</span><span><b>Space</b> Play</span><span><b>Return</b> Focus</span>
+        <span>Click a waveform to open · Drag to shift the beat</span>
+        <span><kbd>←</kbd><kbd>→</kbd> Beat</span><span><kbd>⌥</kbd><kbd>←</kbd><kbd>→</kbd> 1 ms</span>
+        <span><kbd>Space</kbd> Play</span><span><kbd>Return</kbd> Open</span>
       </footer>
     </main>
   </div>
@@ -76,16 +77,18 @@
   <template id="row">
     <div role="option" class="row columns">
       <div class="track"><strong class="cut"></strong><small class="cut"></small></div>
-      <div class="strip"><canvas aria-hidden="true"></canvas><small></small></div>
+      <div class="strip"><canvas aria-hidden="true"></canvas><small></small>
+        <svg viewBox="0 0 22 22" aria-hidden="true"><path d="M12 4h6v6m0-6-6 6M10 18H4v-6m0 6 6-6"/></svg>
+      </div>
       <div class="number"></div><div class="tonic"></div><div class="status"></div>
     </div>
   </template>
 
   <main id="editor" tabindex="-1" hidden>
     <header>
-      <button id="back" title="Back to list (Escape)"><svg viewBox="0 0 22 22"><path d="M14 4L7 11L14 18"/></svg>Back</button>
-      <span class="cut" id="context"></span><span id="saved" role="status"></span>
-      <button id="undoFocus" title="Undo last correction (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg>Undo</button>
+      <button id="back" class="quiet" aria-label="Back to list" title="Back to list (Escape)"><svg viewBox="0 0 22 22"><path d="M14 4L7 11L14 18"/></svg><span class="cut" id="context"></span></button>
+      <span id="saved" class="cut" role="status"></span>
+      <button id="undoFocus" class="quiet" title="Undo last correction (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg>Undo</button>
       <button id="next">Next to check<svg viewBox="0 0 22 22"><path d="M8 4L15 11L8 18"/></svg></button>
     </header>
     <div id="workspace">
@@ -106,29 +109,36 @@
         <button id="loop" aria-pressed="false" title="Repeat four beats from the marked beat"><svg viewBox="0 0 22 22"><path d="M16 2L20 6L16 10M20 6H7Q3 6 3 10 M6 20L2 16L6 12M2 16H15Q19 16 19 12"/></svg>Loop 4 beats</button>
         <div class="readout"><b id="position"></b> / <span id="duration"></span></div>
         <span id="seekHint">Click to seek · Drag to move the beat</span>
-        <div class="group"><button id="out" aria-label="Zoom out">−</button><span id="zoom"></span><button id="in" aria-label="Zoom in">+</button></div>
+        <div class="group"><button id="out" aria-label="Zoom out"><svg viewBox="0 0 22 22"><path d="M4 11H18"/></svg></button><span id="zoom"></span><button id="in" aria-label="Zoom in"><svg viewBox="0 0 22 22"><path d="M4 11H18M11 4V18"/></svg></button></div>
       </div>
 
       <section class="field">
-        <h2 id="beatLabel">First beat</h2><button id="locate" title="Go to marked beat"></button>
+        <h2 id="beatLabel">First beat</h2>
+        <button id="locate" title="Go to marked beat"><span></span>
+          <svg viewBox="0 0 22 22"><circle cx="11" cy="11" r="6.5"/><path d="M11 2V7M11 15V20M2 11H7M15 11H20"/></svg>
+        </button>
         <div class="group">
           <button id="earlier" title="Earlier (←)">−1 beat</button><button id="later" title="Later (→)">+1 beat</button>
         </div>
         <div class="group">
           <button id="minus" title="Earlier (⌥←)">−1 ms</button><button id="plus" title="Later (⌥→)">+1 ms</button>
         </div>
-        <button id="set">Set at playhead</button><button id="confirm">Confirm first beat</button>
+        <button id="set">Set at playhead</button><button id="confirm" class="confirm"><svg viewBox="0 0 22 22"><use href="#checkmark"/></svg><span></span></button>
       </section>
       <section class="field">
         <h2><label for="tempo">Tempo</label></h2>
-        <input id="tempo" type="number" step="any" min="1" max="1000" placeholder="BPM" required>
-        <span>BPM</span><button id="apply">Apply</button>
+        <div class="value"><input id="tempo" type="number" step="any" min="1" max="1000" required><span>BPM</span></div>
         <div class="group"><button id="half">Half</button><button id="double">Double</button></div>
-        <span id="gridState"></span><button id="resetGrid">Reset grid</button>
+        <button id="apply">Apply</button>
+        <span id="gridState"></span><button class="quiet" id="resetGrid"><svg viewBox="0 0 22 22"><use href="#reset"/></svg>Reset grid</button>
       </section>
       <section class="field">
-        <h2><label for="key">Key</label></h2><select id="key"><option disabled value="">Unknown</option></select>
-        <button id="confirmKey">Confirm key</button><span id="keyState"></span><button id="resetKey">Reset key</button>
+        <h2><label for="key">Key</label></h2>
+        <div class="value"><select id="key" aria-describedby="wheel"><option disabled value="">Unknown</option></select>
+          <span id="wheel"></span><svg viewBox="0 0 22 22"><path d="m6 9 5 5 5-5"/></svg>
+        </div>
+        <button id="confirmKey" class="confirm"><svg viewBox="0 0 22 22"><use href="#checkmark"/></svg>Confirm key</button>
+        <span id="keyState"></span><button class="quiet" id="resetKey"><svg viewBox="0 0 22 22"><use href="#reset"/></svg>Reset key</button>
       </section>
     </div>
   </main>

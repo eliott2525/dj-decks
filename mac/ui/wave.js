@@ -74,15 +74,16 @@ function drawWave(canvas, wave, start, span, grid, detail = false) {
   const ctx = canvas.getContext('2d')
   ctx.clearRect(0, 0, w, h)
   const colors = getComputedStyle(canvas)
-  const ink = colors.getPropertyValue('--ink')
+  const ink = colors.getPropertyValue('--wave')
   const red = colors.getPropertyValue('--red')
   const mid = h / 2
-  const margin = (detail ? 23 : 4) * scale
+  const margin = (detail ? 25 : 6) * scale
   const x = t => Math.round((t - start) / span * w)
 
   if (wave?.data) {
     const { data, rate } = wave
     const step = rate * span / w
+    const marker = grid && !detail ? x(grid.first) : 0
     ctx.fillStyle = ink
     for (let i = Math.max(0, x(0)); i < w; i++) {
       const from = Math.max(0, Math.floor(start * rate + i * step) * 4)
@@ -95,7 +96,7 @@ function drawWave(canvas, wave, start, span, grid, detail = false) {
         high = Math.max(high, data[j+2], data[j+3])
       }
       const half = Math.round((mid - margin) * peak / 255)
-      ctx.globalAlpha = .52 + .46 * low / (low + high || 1)
+      ctx.globalAlpha = (.52 + .46 * low / (low + high || 1)) * (i < marker ? .55 : 1)
       ctx.fillRect(i, mid - half, 1, Math.max(1, half * 2))
     }
     ctx.globalAlpha = 1
@@ -106,19 +107,21 @@ function drawWave(canvas, wave, start, span, grid, detail = false) {
   const firstIndex = Math.ceil((start - grid.first) / beat)
   const lastIndex = Math.floor((start + span - grid.first) / beat)
   const spacing = beat / span * w
-  ctx.font = '500 ' + (11 * scale) + 'px system-ui'
+  ctx.font = '500 ' + (11 * scale) + 'px -apple-system, system-ui'
   for (let n = firstIndex; n <= lastIndex; n++) {
     const time = grid.first + n * beat
     if (time < 0) continue
     const at = x(time), bar = grid.bar && n % 4 === 0
     const anchor = n === 0 && detail
     ctx.fillStyle = bar ? red : ink
-    ctx.globalAlpha = anchor && bar ? 1 : bar ? .54 : .19
-    ctx.fillRect(at, 0, anchor && bar ? 2 * scale : Math.max(1, scale * .6), h)
+    if (!detail && !n) continue // One continuous marker is drawn over the list.
+    ctx.globalAlpha = anchor && bar ? 1 : bar ? .50 : detail ? .18 : .11
+    const inset = detail ? 0 : 6 * scale
+    ctx.fillRect(at, inset, anchor && bar ? 2 * scale : Math.max(1, scale * .6), h - 2 * inset)
     if (anchor || (detail && grid.bar && spacing > scale * 26)) {
       ctx.globalAlpha = 1
       ctx.fillText(anchor ? (bar ? 'First beat' : 'Beat') : String((n % 4 + 4) % 4 + 1),
-        at + 5 * scale, 15 * scale)
+        at + 7 * scale, 17 * scale)
     }
   }
   ctx.globalAlpha = 1

@@ -15,11 +15,12 @@ It rejects with an Error whose message can be shown. Treat all data as text.
 - `"list"` returns {tracks, playlists, folders, model, canUndo}.
   folders is a list of strings. model is a boolean. Each playlist is
   {name, ids} in playlist order, possibly with duplicate ids.
-- A track is {id,title,artist,album,seconds,grid,key,wheel,issues,gridEdited,
+- A track is {id,title,artist,album,seconds,grid,key,wheel,review,issues,gridEdited,
   keyEdited,available}. id is a string. grid is null or {first,bpm,bar},
   bar means first is a downbeat in a bar of 4. key is null or "Am" etc,
   wheel is null or "8A" etc. issues is an array of plain English strings
-  (empty means no review needed). The last three fields are booleans.
+  (empty means no review needed). review is the short label for the first
+  issue or null. The last three fields are booleans.
 - `"choose"` no arguments, native picker then scan and prepare. Null if picker
   dismissed. `"resume"` no arguments, rescan all saved folders and continue.
   Both resolve with a stopped flag and a list of warning strings. Refresh list
