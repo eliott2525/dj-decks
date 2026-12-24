@@ -82,7 +82,7 @@ All of it ran on [one of GitHub's ARM machines](../../../.github/workflows/pi-st
 | No screen, no sound card, no stick, no graphics card yet | The same. Each part was plugged in later, and the deck went on by itself |
 | The sound card, the stick and the screen pulled out while it runs, and plugged in again | The same |
 | The deck crashes once, or each time | The same. It came back, or it gave up and showed the reason above the login |
-| The three ways back, and the power cut in the middle | The same. Typed on the pretend keyboard, over SSH, and with `deck-off.txt` written while the computer was off |
+| The three ways back, and the power cut in the middle | The same. Typed on the pretend keyboard, over SSH, and with a folder `deck-off`, made on the memory card while the computer was off |
 | `sudo deck remove` | The same. Each file, folder and right was as before |
 | Damaged sticks, strange names, two sticks with one name, a broken-off installation, files of another program | [With a folder that looks like a Pi](test.sh) and pretend commands |
 
