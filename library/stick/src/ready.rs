@@ -206,7 +206,13 @@ impl Ready {
             } else {
                 ""
             };
-            Problem(format!("The stick can't be written: {err}.{hint}"))
+            match err.kind() {
+                ErrorKind::NotFound => {
+                    Problem("The stick can't be written: it, or one of our folders on it, isn't there any more.".into())
+                }
+                ErrorKind::StorageFull => Problem("The stick can't be written: it is full.".into()),
+                _ => Problem(format!("The stick can't be written: {err}.{hint}")),
+            }
         })
     }
 

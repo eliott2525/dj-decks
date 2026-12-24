@@ -60,6 +60,15 @@ fn dirty(device: &str, format: &Format, place: &Path) {
     let copy = Path::new("/dev/shm/decks-real-copy");
     run("dd", &[&format!("if={device}"), &format!("of={}", copy.display()), "bs=1M"]);
     run("umount", &[to]);
+    if kind == "exfat" {
+        // `fsck.exfat` calls a disk clean when only the last flush is missing. So we also spoil the entry of the half
+        // file, as if only one of its sectors had been written.
+        let mut bytes = fs::read(copy).unwrap();
+        let name: Vec<u8> = "half".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let at = bytes.windows(8).position(|some| some == name).unwrap();
+        bytes[at] = b'x';
+        fs::write(copy, bytes).unwrap();
+    }
     run("dd", &[&format!("if={}", copy.display()), &format!("of={device}"), "bs=1M", "conv=fsync"]);
     fs::remove_file(copy).unwrap();
     run("udevadm", &["settle"]);
