@@ -39,8 +39,13 @@ fn main() {
     answers(&library);
     let corrections: Vec<Correction> = ids.iter().step_by(10).zip(1..).map(|(id, count)| said(*id, count)).collect();
     time("take over corrections", || home.take(&corrections).unwrap());
-    time("correct, and the first backup", || home.correct(ids[1], What::Key(None)).unwrap());
+    time("correct", || home.correct(ids[1], What::Key(None)).unwrap());
     time("correct", || home.correct(ids[2], What::Key(None)).unwrap());
+    drop(home);
+    // The backup of today was made by a look, when the library was almost empty.
+    std::fs::remove_dir_all(library.join("backups")).unwrap();
+    let mut home = Home::open(&library).unwrap();
+    assert!(time("backup", || home.backup_if_due().unwrap()).is_some());
     drop(home);
     for _ in 0..3 {
         let home = time("open", || Home::open(&library).unwrap());
