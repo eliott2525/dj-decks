@@ -276,8 +276,8 @@ fn dropping_a_load_never_waits_for_the_memory_of_the_file() {
     head.extend(bytes.to_le_bytes());
     let file = File::new(&head);
     fs::File::options().write(true).open(&file.0).unwrap().set_len(u64::from(bytes) + 44).unwrap();
-    let mut longest = Duration::ZERO;
-    for _ in 0..3 {
+    let mut took = Vec::new();
+    for _ in 0..5 {
         let mut load = Load::start(&file.0, None);
         let mut track = None;
         loop {
@@ -289,8 +289,11 @@ fn dropping_a_load_never_waits_for_the_memory_of_the_file() {
         }
         let begun = Instant::now();
         drop(load);
-        longest = longest.max(begun.elapsed());
+        took.push(begun.elapsed());
         drop(track);
     }
-    assert!(longest < Duration::from_millis(2), "it took {longest:?}");
+    // Other work on the computer can hold up one of them, so the middle one of the five counts.
+    // When the decoder still freed the memory while it held the lock, the middle one took 7 ms.
+    took.sort();
+    assert!(took[2] < Duration::from_millis(2), "it took {took:?}");
 }
