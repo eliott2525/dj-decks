@@ -8,13 +8,12 @@
 /// Public for `examples/sums.rs`, which prepares the numbers for the profiles.
 pub mod notes;
 mod profiles;
-mod sure;
 
 use deck_core::Track;
 use library_types::Key;
 
 /// Goes up when an answer can change. Tracks with an older one are listened to again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FoundKey {
@@ -24,9 +23,7 @@ pub struct FoundKey {
     pub sure: f64,
 }
 
-/// From here on, 83 of 100 keys were right in the final exam on dance music, and 76 of 100 on open music of other kinds.
-/// Whoever keeps the answers also keeps whether they were sure, so a new number here needs a new [`VERSION`] too.
-pub const SURE: f64 = 0.7;
+pub const SURE: f64 = 0.5;
 
 /// With fewer clear tones than this in an average piece, there are no notes. Made-up noise and drums have at most 0.03.
 /// Of 1159 real tracks, the poorest one has 0.46, and only 5 have less than 1.
@@ -49,8 +46,8 @@ pub fn judge(heard: &notes::Heard) -> Option<FoundKey> {
         return None;
     }
     let chances = profiles::chances(&heard.notes);
-    let (key, chance) = Key::all().zip(chances).max_by(|a, b| a.1.total_cmp(&b.1))?;
-    Some(FoundKey { key, sure: sure::of(&heard.notes, key, chance) })
+    let (key, sure) = Key::all().zip(chances).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(FoundKey { key, sure })
 }
 
 #[cfg(test)]

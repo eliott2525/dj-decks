@@ -1,15 +1,15 @@
-//! How sure we are of a key.
+//! How sure the candidate is of a key.
 //!
 //! The chance from the profiles alone says too little, and it misses the most common mistake: the right note, but major
 //! in place of minor or the reverse. So we also look at the third. That is the note which tells the two apart, four
 //! semitones above the tonic in major and three in minor.
 
-use crate::notes::Notes;
-use crate::profiles::nearer;
+use super::profiles::nearer;
+use library_key::notes::Notes;
 use library_types::Key;
 
 // `profiles.py` learned these three from the same tracks as the profiles, with chances from profiles that hadn't seen
-// the track. The source and its licence are in `../SOURCES.md`.
+// the track. The source and its licence are in `../../SOURCES.md`.
 const CHANCE: f64 = 1.12;
 const THIRD: f64 = 1.56;
 const OFFSET: f64 = -0.32;

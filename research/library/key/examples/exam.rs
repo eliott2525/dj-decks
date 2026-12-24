@@ -1,14 +1,16 @@
 //! How often the key is right, on a folder of music where people wrote down the key.
 //!
 //!     exam FOLDER LIST [--threads N] [--answers FILE] [--rules]
-//!     exam --sums FILE [FILE ...] [--answers FILE]
+//!     exam --sums FILE [FILE ...] [--answers FILE] [--candidate]
 //!
 //! LIST has a line for each track: the name of the file without its ending, a tab, and the key ("Am", "D# minor").
 //! `--answers` writes our answer for each track. `--rules` also measures rules 2, 3 and 4 of SPEC.md on these tracks,
 //! with new versions of them that are quieter, delayed, out of tune, or one semitone higher.
 //!
 //! `--sums` needs no music: it judges the numbers that `sums.rs` wrote. They have four decimals, so a key can differ when
-//! two keys are nearly equal.
+//! two keys are nearly equal. `--candidate` judges them with version 2, an experiment that the library doesn't use.
+
+mod candidate;
 
 use deck_core::{Frame, SILENCE, Track};
 use library_key::notes::{Heard, Notes};
@@ -40,13 +42,14 @@ struct Answer {
     name: String,
     right: Key,
     ours: Option<FoundKey>,
+    sure: bool,
     seconds: f64,
     changed: Vec<Option<FoundKey>>,
 }
 
 fn main() {
     let mut words = Vec::new();
-    let (mut threads, mut answers, mut rules, mut sums) = (1, None, false, false);
+    let (mut threads, mut answers, mut rules, mut sums, mut candidate) = (1, None, false, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -54,11 +57,13 @@ fn main() {
             "--answers" => answers = Some(args.next().expect("--answers FILE")),
             "--rules" => rules = true,
             "--sums" => sums = true,
+            "--candidate" => candidate = true,
             _ => words.push(arg),
         }
     }
-    assert!(!(sums && (rules || words.is_empty())), "exam --sums FILE [FILE ...] [--answers FILE]");
-    let mut done = if sums { from_sums(&words) } else { from_music(&words, threads, rules) };
+    assert!(!(sums && (rules || words.is_empty())), "exam --sums FILE [FILE ...] [--answers FILE] [--candidate]");
+    assert!(sums || !candidate, "--candidate needs --sums");
+    let mut done = if sums { from_sums(&words, candidate) } else { from_music(&words, threads, rules) };
     done.sort_by(|a, b| a.name.cmp(&b.name));
 
     let title = ["tracks", "right", "fifth", "relative", "parallel", "other", "no key", "score"];
@@ -66,8 +71,8 @@ fn main() {
     println!("all      {}", count(done.iter()));
     println!("major    {}", count(done.iter().filter(|a| !a.right.minor)));
     println!("minor    {}", count(done.iter().filter(|a| a.right.minor)));
-    println!("sure     {}", count(done.iter().filter(|a| is_sure(a))));
-    println!("not sure {}", count(done.iter().filter(|a| !is_sure(a))));
+    println!("sure     {}", count(done.iter().filter(|a| a.sure)));
+    println!("not sure {}", count(done.iter().filter(|a| !a.sure)));
     let mut times: Vec<f64> = done.iter().map(|a| a.seconds).collect();
     times.sort_by(f64::total_cmp);
     if let (Some(slowest), sum, false) = (times.last(), times.iter().sum::<f64>(), sums) {
@@ -78,7 +83,7 @@ fn main() {
     for (i, (what, up, _)) in CHANGES.iter().enumerate().filter(|_| rules) {
         let wanted = |a: &Answer| a.ours.map(|f| Key::new(f.key.tonic + up, f.key.minor));
         let same = |a: &&Answer| a.changed[i].map(|f| f.key) == wanted(a);
-        let (sure, all_sure) = (done.iter().filter(|a| is_sure(a)), done.iter().filter(|a| is_sure(a)).count());
+        let (sure, all_sure) = (done.iter().filter(|a| a.sure), done.iter().filter(|a| a.sure).count());
         println!(
             "{what}: {} of {} follow, {} of {all_sure} sure ones",
             done.iter().filter(same).count(),
@@ -129,7 +134,7 @@ fn from_music(words: &[String], threads: usize, rules: bool) -> Vec<Answer> {
 }
 
 /// Each line has the name, the number of the tonic, 1 for minor, how many clear tones, and 84 numbers.
-fn from_sums(files: &[String]) -> Vec<Answer> {
+fn from_sums(files: &[String], candidate: bool) -> Vec<Answer> {
     let text: String = files.iter().map(|file| std::fs::read_to_string(file).expect("the numbers")).collect();
     let answer = |line: &str| {
         let words: Vec<&str> = line.split('\t').collect();
@@ -142,10 +147,13 @@ fn from_sums(files: &[String]) -> Vec<Answer> {
         );
         let mut notes = Notes::default();
         notes.as_flattened_mut().copy_from_slice(&numbers[3..]);
+        let heard = Heard { notes, clear: numbers[2] };
+        let (ours, limit) = if candidate { (candidate::judge(&heard), candidate::SURE) } else { (judge(&heard), SURE) };
         Answer {
             name: words[0].to_owned(),
             right: Key::new(numbers[0] as u8, numbers[1] == 1.0),
-            ours: judge(&Heard { notes, clear: numbers[2] }),
+            ours,
+            sure: ours.is_some_and(|found| found.sure >= limit),
             seconds: 0.0,
             changed: Vec::new(),
         }
@@ -159,11 +167,8 @@ fn ask(name: &str, right: Key, path: &Path, rules: bool) -> Answer {
     let ours = find(&track);
     let seconds = start.elapsed().as_secs_f64();
     let changed = CHANGES.iter().filter(|_| rules).map(|(_, _, change)| find(&change(&track))).collect();
-    Answer { name: name.to_owned(), right, ours, seconds, changed }
-}
-
-fn is_sure(answer: &Answer) -> bool {
-    answer.ours.is_some_and(|found| found.sure >= SURE)
+    let sure = ours.is_some_and(|found| found.sure >= SURE);
+    Answer { name: name.to_owned(), right, ours, sure, seconds, changed }
 }
 
 /// The usual score of the MIREX contest, and how the answers divide.
