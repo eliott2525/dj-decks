@@ -7,7 +7,7 @@ from math import ceil
 import cadquery as cq
 import numpy as np
 
-from model import Part, Player, tally
+from model import SOUND, Part, Player, short, tally
 
 INK, SOFT = '#1d1d1f', '#6e6e73'
 
@@ -137,14 +137,6 @@ def views(player: Player):
     return out
 
 
-def short(q, count):
-    name = q.name.removeprefix('Cap, ') if q.name.startswith('Cap, ') else q.name.split(',')[0].replace(' with a nut', '')
-    if q.id == '19': name = 'Key switch'
-    if q.id == 'K13': name = 'Stabiliser'
-    if q.id in ('C9', 'C10', 'C11'): name = q.name.replace(' left', '').replace(' right', '')
-    return f'{name}{f", {count} pieces" if count > 1 else ""}'
-
-
 # ---- paper at full size
 
 A4 = (210.0, 297.0)
@@ -186,12 +178,14 @@ def flat(player: Player):
         back = player.frame[sheet].inverse
         shape = P[id].shape.moved(back)
         cut = [x for f in level(shape, -t) for x in lines(f)]
-        sink = [x for f in level(shape, 0) for x in lines(f) if x[0] == 'circle' and x[3] < 6]
+        top = [x for f in level(shape, 0) for x in lines(f) if x[0] == 'circle']; sink = [x for x in top if x[3] < 6]
         caps, words = [], []
+        for x in [x for x in cut if x[0] == 'circle' and not any(np.hypot(x[1] - y[1], x[2] - y[2]) < 0.01 for y in top)]:  # a hole that does not go through
+            cut.remove(x); sink.append(x); words.append((x[1], x[2] + 5, f'{2 * x[3]:g} wide, from below, 1.5 deep'))
         for q in player.parts:
             if q.module == sheet and q.id.startswith('K') and q.name.startswith(('Cap', 'Browse', 'Tempo')):
                 b = q.shape.moved(back); top = highest(b)[0]
-                caps += [x for x in lines(top)[:8]]; m = b.BoundingBox(); words.append(((m.xmin + m.xmax) / 2, (m.ymin + m.ymax) / 2 - (12 if q.id in ('K1', 'K2', 'K9', 'K10') else 0), f'{q.id} {q.name.removeprefix("Cap, ")}'.replace(', 46 across', '')))
+                caps += [x for x in lines(top)[:8]]; m = b.BoundingBox(); words.append(((m.xmin + m.xmax) / 2, (m.ymin + m.ymax) / 2 - (12 if q.id in ('K1', 'K2', 'K9', 'K10') else 0), f'{q.id} {q.name.removeprefix("Cap, ")}'.replace(', 46 across', '').replace(' Jump', ' / Jump')))
         if sheet == 'field':
             caps.append(('circle', player.wx, 0, player.wheel.wheel / 2)); words.append((player.wx - 50, 0, f'wheel, {player.wheel.wheel:g} across'))
             x, y = player.fader_at; w, l, *_ = player.s.tempo_cap
@@ -271,7 +265,8 @@ def paper(player: Player, file, stamp=''):
                 pdf.restoreState()
                 pdf.setLineWidth(0.1); pdf.setStrokeGray(0.8); pdf.rect(px, py, uw, uh)
                 pdf.setFillGray(0); pdf.setFont('Helvetica-Bold', 5); pdf.drawString(EDGE, page[1] - EDGE - 5, f'{id}  {title}')
-                pdf.setFont('Helvetica', 3.4); pdf.drawString(EDGE, page[1] - EDGE - 11, f'Print at 100 %, never "fit to page". Page {number} of {total}. This is piece {i + 1} of {nx} from the left, {ny - j} of {ny} from the top. {stamp}')
+                pdf.setFont('Helvetica', 3); pdf.drawRightString(page[0] - EDGE - 12, page[1] - EDGE - 5, stamp)
+                pdf.setFont('Helvetica', 3.4); pdf.drawString(EDGE, page[1] - EDGE - 11, f'Print at 100 %, never "fit to page". Page {number} of {total}. This is piece {i + 1} of {nx} from the left, {ny - j} of {ny} from the top.')
                 pdf.setFont('Helvetica', 3); pdf.setFillGray(0.35); pdf.drawString(EDGE, page[1] - EDGE - 16, 'Black: cut or drill. Dashed: countersink. Grey: what you see on top. The number at a hole is its diameter.' + (f' All small holes in rows: {2 * max(many, key=many.get):.1f}.' if max(many.values(), default=0) > 24 else ''))
                 bars(pdf, EDGE + 2, EDGE + 3, page)
                 # which piece this is
@@ -307,7 +302,8 @@ def front(pdf, plan, player, stamp, mm, total):
     def say(text, bold=False, size=4.2, gap=7):
         nonlocal y
         pdf.setFont('Helvetica-Bold' if bold else 'Helvetica', size); pdf.drawString(20, y, text); y -= gap
-    say(f'Front edge {s.front:g} mm high. Screen {s.screen} inch. Wheel {s.wheel:g} mm. Test sound card: {"inside" if s.sound == "card inside" else "outside"}. {stamp}')
+    say(f'Front edge {s.front:g} mm high. Screen {s.screen} inch. Wheel {s.wheel:g} mm. {stamp}{"." if stamp else ""}')
+    say(f'Sound: {SOUND[s.sound]}.')
     say('This is a study. The screen, the front edge and several bought parts are not settled.'); y -= 4
     say('Before you use a page', True)
     for l in ('1. Print at 100 %. Switch off "fit to page" and "scale to fit".', '2. Lay a steel ruler on the two lines of 100 mm: at the foot and on the right of every page.', '    If one is not 100 mm long, do not use the page.', '3. Cut one page along the dashed line, lay it on its neighbour, and put cross on cross.', '4. Tape the pages on card for a hand test. Cut the wheel, the caps and the screen out of the', '    leftovers and glue them on top.', '5. Do not drill metal from these pages before the bought parts are measured. See PARTS.md.'): say(l)

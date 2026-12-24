@@ -31,7 +31,7 @@ class Sizes:
     # ---- what you choose
     front: float = 45  # height of the front edge above the table. 34 is meant for the box without the test sound card
     screen: str = '9'  # '7', '9' or '10' inch
-    sound: str = 'card inside'  # or 'card outside'
+    sound: str = 'card inside'  # 'card outside': the test sound card stands beside the box, on a USB cable. 'small card': later, a small one on the computer
     wheel: float = 190  # diameter
     move: dict = field(default_factory=dict)  # moves a cap on its sheet: {'K1': (0, 4)} puts Cue 4 further away from the DJ
 
@@ -73,6 +73,7 @@ FADER = {'w': 16, 'long': 128, 'high': 8, 'pins': 3.5, 'neck': 8, 'tee': 18.5, '
 ENCODER = {'w': 13.4, 'd': 12.4, 'deep': 5.5, 'pins': 5, 'bush': 4.5, 'bush_long': 7, 'shaft': 3, 'end': 14.5, 'nut': 14, 'nut_high': 2, 'lug': (7, 3)}  # ALPS EC12E with a thread of M9
 HEAD = {2.5: (2.35, 1.4), 3: (2.85, 1.65), 4: (3.8, 2.2), 5: (4.75, 2.75)}  # ISO 7380: radius and height
 NUT = {3: (6.01, 2.4), 4: (7.66, 3.2)}  # across the corners, height
+SOUND = {'card inside': 'the test sound card is in the box', 'card outside': 'the test sound card stands beside the box', 'small card': 'later, a small sound card on the computer'}
 TAP = {2.5: 2.05, 3: 2.5, 4: 3.3}  # drill for a thread
 PASS = {2.5: 2.9, 3: 3.4, 4: 4.5}  # hole that a screw goes through
 
@@ -154,7 +155,9 @@ class Player:
 
     def __init__(self, sizes: Sizes | None = None, grooves=False):
         self.s = s = sizes or Sizes()
-        self.data = d = place({'front': s.front, 'screen': s.screen, 'sound': s.sound})
+        self.data = d = place({'front': s.front, 'screen': s.screen, 'sound': 'card inside' if s.sound == 'card inside' else 'card outside'})
+        if s.sound == 'card outside':  # the plan always puts the small sound card into the lower box
+            for what in ('parts', 'rooms'): d[what] = [p for p in d[what] if 'small sound card' not in p['id'] and p['id'] != 'tall spacers']
         self.parts: list[Part] = []
         b, B = d['body'], d['BODY']
         self.t, self.e, self.W = B['sheet'], b['inner'], b['w']
@@ -379,10 +382,15 @@ class Player:
         for i, (x, z) in enumerate(pi_at + board_at):
             self.add('22', 'Spacer M2.5, 6 long', rod(x, -z, 2.75, self.floor, self.floor + lift).cut(rod(x, -z, TAP[2.5] / 2, 0, 40)), 'base', ('C1',), n=i + 1, source=GUESS, note='5.5 across is a guess, the length is from the shop', colour=(0.8, 0.65, 0.3))
         self.screw('F12', 'Screw M2.5 x 6, button head, from below', 2.5, 6, [up(x, z) for x, z in pi_at + board_at], 'base', '22', through=('C1',))
-        self.screw('F13', 'Screw M2.5 x 4, button head, on top', 2.5, 4, [at(x, -z, self.floor + lift + 1.4) for x, z in pi_at], 'base', '22', through=('1',))
+        tall = self.of('small sound card'); over = 16 if tall else 0
+        if tall:
+            for i, (x, z) in enumerate(pi_at):
+                z0 = self.floor + lift + 1.4
+                self.add('27a', 'Tall spacer M2.5, 16 long, with a thread below', rod(x, -z, 2.75, z0, z0 + over).cut(rod(x, -z, TAP[2.5] / 2, z0 + 8, z0 + 40)), 'base', ('1',), n=i + 1, source=GUESS, note='5.5 across is a guess. Its thread below, into 22, is not drawn', colour=(0.8, 0.65, 0.3))
+            computer = next(p for p in self.parts if p.id == '1').shape
+            take('small sound card', '27', 'Small sound card on the computer', 'base', ('27a', '1'), DRAWING, 'outline only. Its sound cables, the 5 V of the screen and the way of the flat cable (10) are not worked out', cut=pins(pi_at, 2.7).union(join(*[rod(x, -z, 3, self.floor + lift + 19, 80) for x, z in pi_at])).union(cq.Workplane(obj=computer)))  # 6 across around each hole stays free, as on every such board
+        self.screw('F13', 'Screw M2.5 x 4, button head, on top', 2.5, 4, [at(x, -z, self.floor + lift + 1.4 + (over + 1.6 if tall else 0)) for x, z in pi_at], 'base', '27a' if tall else '22', through=('27',) if tall else ('1',))
         self.screw('F13', 'Screw M2.5 x 4, button head, on top', 2.5, 4, [at(x, -z, self.floor + lift + 1.6) for x, z in board_at], 'base', '22', through=('16',))
-        tall = self.of('small sound card')
-        if tall: take('small sound card', '27', 'Small sound card on the computer', 'base', ('1',), DRAWING, 'outline only. Its cables are not worked out')
 
         # 16, the button board. Nobody has drawn its carrier: a plain board of the agreed size, with the Pico and the six plugs on it
         xs, zs = [a for a, _ in board_at], [b for _, b in board_at]
@@ -584,3 +592,12 @@ def tally(parts):
     out = {}
     for p in parts: out.setdefault(p.id, []).append(p)
     return out
+
+
+def short(q, count):
+    """A short name for one number, without left, right or the name of one key."""
+    name = q.name.removeprefix('Cap, ') if q.name.startswith('Cap, ') else q.name.split(',')[0].replace(' with a nut', '')
+    if q.id == '19': name = 'Key switch'
+    if q.id == 'K13': name = 'Stabiliser'
+    if q.id in ('C9', 'C10', 'C11'): name = q.name.replace(' left', '').replace(' right', '')
+    return f'{name}{f", {count} pieces" if count > 1 else ""}'

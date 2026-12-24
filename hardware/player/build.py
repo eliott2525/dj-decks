@@ -14,7 +14,7 @@ from pathlib import Path
 
 import cadquery as cq
 
-from model import DRAWING, GUESS, HERE, OURS, PHOTO, SHOP, Player, Sizes, tally
+from model import DRAWING, GUESS, HERE, OURS, PHOTO, SHOP, SOUND, Player, Sizes, short, tally
 
 SAY = {OURS: 'ours', DRAWING: 'maker drawing', SHOP: 'shop page', PHOTO: '**measured on a photo**', GUESS: '**guess**'}
 GROUPS = {'shell': 'case', 'base': 'base', 'above': 'on the base', 'back': 'back wall', 'screen': 'screen sheet', 'field': 'field sheet', 'wheel': 'wheel', 'cable': 'cables'}
@@ -44,20 +44,21 @@ def back(file):
 def rows(player, facts):
     """One line for each part number."""
     out = []
-    for id, qs in sorted(tally(player.parts).items(), key=lambda x: number(x[0])):
-        q = qs[0]; b = [x.shape.BoundingBox() for x in qs]
-        if q.module == 'cable': continue
-        size = sorted((round(b[0].xlen, 1), round(b[0].ylen, 1), round(b[0].zlen, 1)), reverse=True)
-        out.append({'id': id, 'name': q.name if len(qs) == 1 or q.screw else q.name.split(',')[0], 'count': len(qs), 'group': sorted({GROUPS[x.module] for x in qs}), 'size': size, 'source': q.source, 'note': q.note,
+    for id, qs in sorted(tally([q for q in player.parts if q.module != 'cable']).items(), key=lambda x: number(x[0])):
+        q = qs[0]
+        b = (q.shape.moved(player.frame[q.module].inverse) if q.module in player.frame else q.shape).BoundingBox()  # a part of a sheet is measured square to its sheet
+        names = {x.name for x in qs}
+        tool = facts.get('tools', {}); nut = tool.get(id + 'n')
+        out.append({'id': id, 'name': q.name if len(names) == 1 else short(q, 1), 'count': len(qs), 'size': sorted((round(v, 1) for v in (b.xlen, b.ylen, b.zlen)), reverse=True), 'source': q.source, 'note': q.note,
                     'held by': sorted({h for x in qs for h in x.holder if h != 'TAPE'}, key=number),
-                    'into': q.screw and sorted({i for x in qs for i in x.screw['into'].split()}, key=number), 'tool': facts.get('tools', {}).get(id), 'thread': facts.get('threads', {}).get(id)})
+                    'into': q.screw and sorted({i for x in qs for i in x.screw['into'].split()}, key=number), 'tool': (tool.get(id) or []) + [(w, f'nut: {t}') for w, t in nut or []], 'thread': facts.get('threads', {}).get(id)})
     return out
 
 
 def parts_page(player, facts, file):
     s = player.s; r = rows(player, facts)
     L = ['# Parts of one player', '', '*Written by `build.py` from the model. Do not change it by hand.*', '',
-         f'Front edge {s.front:g} mm, screen {s.screen} inch, wheel {s.wheel:g} mm, test sound card {"inside" if s.sound == "card inside" else "outside"}. A number never changes and is never used for something else.', '',
+         f'Front edge {s.front:g} mm, screen {s.screen} inch, wheel {s.wheel:g} mm, sound: {SOUND[s.sound]}. A number never changes and is never used for something else.', '',
          'Numbers 1 to 27 come from [the plan of the inside](../inside/PARTS.md), where you also find the shops and prices. W, A, B, T, S and M are [the wheel](../../prototypes/wheel/PARTS.md). C, K and F are new here.', '']
     def table(title, pick, head, line):
         L.extend(['', f'## {title}', '', '| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)])
@@ -67,7 +68,7 @@ def parts_page(player, facts, file):
     size = lambda x: ' x '.join(f'{v:g}' for v in x['size'])
     table('C, the case', lambda x: x['id'][0] == 'C', ['No', 'Part', 'Pieces', 'Room it takes, mm', 'Made of', 'Touches', 'Open'], lambda x: (x['id'], x['name'], x['count'], size(x), metal.get(x['id'], ''), ', '.join(x['held by']), x['note']))
     table('K, what you touch and what holds it', lambda x: x['id'][0] == 'K', ['No', 'Part', 'Pieces', 'Room it takes, mm', 'Touches', 'Shape from', 'Open'], lambda x: (x['id'], x['name'], x['count'], size(x), ', '.join(x['held by']), SAY[x['source']], x['note']))
-    ways = lambda x: '; '.join(f'{t}, {"box closed" if w == "box closed" else "only on the desk"}' for w, t in x['tool'] or [])
+    ways = lambda x: '; '.join(f'{t}, {w}' for w, t in x['tool'])
     holds = lambda x: '' if not x['thread'] else f'{x["thread"][1]:g} of thread' if x['thread'][0] == 'thread' else 'nut'
     table('F, screws and spacers', lambda x: x['id'][0] == 'F' and not x['id'].endswith('n'), ['No', 'Part', 'Pieces', 'Holds', 'Goes into', 'Grip, mm', 'Tool', 'Open'], lambda x: (x['id'], x['name'], x['count'], ', '.join(x['held by']), ', '.join(x['into'] or []), holds(x), ways(x), x['note']))
     table('What is bought', lambda x: x['id'][0].isdigit(), ['No', 'Part', 'Pieces', 'Shape from', 'Not known'], lambda x: (x['id'], x['name'], x['count'], SAY[x['source']], x['note']))
@@ -79,7 +80,7 @@ def parts_page(player, facts, file):
 
 def options(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument('--front', type=float); a.add_argument('--screen', choices=['7', '9', '10']); a.add_argument('--sound', choices=['card inside', 'card outside']); a.add_argument('--wheel', type=float)
+    a.add_argument('--front', type=float); a.add_argument('--screen', choices=['7', '9', '10']); a.add_argument('--sound', choices=['card inside', 'card outside', 'small card']); a.add_argument('--wheel', type=float)
     a.add_argument('--move', action='append', default=[], metavar='K1=dx,dy'); a.add_argument('--set', action='append', default=[], metavar='name=value')
     a.add_argument('--out', default=str(HERE / 'out')); a.add_argument('--only', action='append', choices=['check', 'exact', 'step', 'views', 'paper', 'parts', 'web']); a.add_argument('--half', type=int, choices=[0, 1]); a.add_argument('--stamp', default='')
     o = a.parse_args(argv)

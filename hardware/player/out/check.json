@@ -1,0 +1,522 @@
+{
+ "faults": [],
+ "pairs compared": 505,
+ "smallest gaps": [
+  [
+   0.25,
+   "9 Screen, Waveshare 9-DSI-TOUCH-B, 9 inch",
+   "C7 Screen sheet"
+  ],
+  [
+   0.3,
+   "C3 Front wall",
+   "C1 Floor, the base that comes off"
+  ],
+  [
+   0.3,
+   "C4 Left side",
+   "C1 Floor, the base that comes off"
+  ],
+  [
+   0.3,
+   "C5 Right side",
+   "C1 Floor, the base that comes off"
+  ],
+  [
+   0.4,
+   "F12.1 Screw M2.5 x 6, button head, from below",
+   "F13.1 Screw M2.5 x 4, button head, on top"
+  ],
+  [
+   0.4,
+   "F12.2 Screw M2.5 x 6, button head, from below",
+   "F13.2 Screw M2.5 x 4, button head, on top"
+  ],
+  [
+   0.4,
+   "F12.3 Screw M2.5 x 6, button head, from below",
+   "F13.3 Screw M2.5 x 4, button head, on top"
+  ],
+  [
+   0.4,
+   "F12.4 Screw M2.5 x 6, button head, from below",
+   "F13.4 Screw M2.5 x 4, button head, on top"
+  ],
+  [
+   0.45,
+   "7 Two sound sockets for the mixer",
+   "F14n.2 Nut for F14"
+  ],
+  [
+   0.45,
+   "7 Two sound sockets for the mixer",
+   "F14n.4 Nut for F14"
+  ],
+  [
+   0.45,
+   "7 Two sound sockets for the mixer",
+   "F14n.3 Nut for F14"
+  ],
+  [
+   0.45,
+   "7 Two sound sockets for the mixer",
+   "F14n.1 Nut for F14"
+  ],
+  [
+   0.5,
+   "K2 Cap, Play",
+   "C6 Field sheet"
+  ],
+  [
+   0.5,
+   "K1 Cap, Cue",
+   "C6 Field sheet"
+  ]
+ ],
+ "smallest contacts, mm2": [
+  [
+   7.2,
+   "F14n.1 Nut for F14",
+   "F14"
+  ],
+  [
+   7.2,
+   "F14n.2 Nut for F14",
+   "F14"
+  ],
+  [
+   7.2,
+   "F14n.3 Nut for F14",
+   "F14"
+  ],
+  [
+   7.2,
+   "F14n.4 Nut for F14",
+   "F14"
+  ],
+  [
+   7.2,
+   "F15n.1 Nut for F15",
+   "F15"
+  ],
+  [
+   7.2,
+   "F15n.2 Nut for F15",
+   "F15"
+  ],
+  [
+   7.2,
+   "F16n.1 Nut for F16",
+   "F16"
+  ],
+  [
+   7.2,
+   "F16n.2 Nut for F16",
+   "F16"
+  ]
+ ],
+ "threads": {
+  "F1": [
+   "thread",
+   4.0,
+   16
+  ],
+  "F2": [
+   "thread",
+   5.0,
+   6
+  ],
+  "F3": [
+   "thread",
+   5.0,
+   4
+  ],
+  "F5": [
+   "thread",
+   4.0,
+   4
+  ],
+  "F18": [
+   "nut",
+   0.6,
+   2
+  ],
+  "F12": [
+   "thread",
+   3.0,
+   8
+  ],
+  "F13": [
+   "thread",
+   2.4,
+   8
+  ],
+  "F17": [
+   "nut",
+   1.8,
+   1
+  ],
+  "F15": [
+   "nut",
+   0.6,
+   2
+  ],
+  "F16": [
+   "nut",
+   0.6,
+   2
+  ],
+  "F14": [
+   "nut",
+   1.6,
+   4
+  ],
+  "F8": [
+   "thread",
+   4.0,
+   4
+  ],
+  "F10": [
+   "thread",
+   5.0,
+   4
+  ],
+  "F11": [
+   "thread",
+   3.0,
+   4
+  ],
+  "F6": [
+   "thread",
+   6.0,
+   11
+  ],
+  "F7": [
+   "thread",
+   2.0,
+   2
+  ]
+ },
+ "tools": {
+  "F1": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F2": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F3": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F5": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F18": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F18n": [
+   [
+    "box closed",
+    "socket"
+   ],
+   [
+    "on the desk",
+    "socket"
+   ]
+  ],
+  "F12": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F13": [
+   [
+    "box closed",
+    "short key"
+   ],
+   [
+    "on the desk",
+    "any key"
+   ]
+  ],
+  "F17": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F17n": [
+   [
+    "on the desk",
+    "flat spanner"
+   ]
+  ],
+  "F15": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F15n": [
+   [
+    "box closed",
+    "flat spanner"
+   ]
+  ],
+  "F16": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F16n": [
+   [
+    "box closed",
+    "flat spanner"
+   ],
+   [
+    "on the desk",
+    "flat spanner"
+   ]
+  ],
+  "F14": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F14n": [
+   [
+    "box closed",
+    "flat spanner"
+   ],
+   [
+    "on the desk",
+    "flat spanner"
+   ]
+  ],
+  "F8": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F10": [
+   [
+    "box closed",
+    "short key"
+   ],
+   [
+    "on the desk",
+    "any key"
+   ]
+  ],
+  "F11": [
+   [
+    "box closed",
+    "short key"
+   ],
+   [
+    "on the desk",
+    "any key"
+   ]
+  ],
+  "F6": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "F7": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ],
+  "M2": [
+   [
+    "box closed",
+    "any key"
+   ]
+  ]
+ },
+ "air around a pressed cap": {
+  "Cap, Cue": 0.5,
+  "Cap, Play": 0.5,
+  "Cap, Loop In": 0.5,
+  "Cap, Loop Out / Exit": 0.5,
+  "Cap, 4 beat / halve": 0.5,
+  "Cap, 8 beat / double": 0.5,
+  "Cap, Jump back": 0.5,
+  "Cap, Jump ahead": 0.5,
+  "Browse knob, 46 across": 0.1
+ },
+ "moves": {
+  "field sheet with the wheel, straight off, screen sheet still on": true,
+  "screen sheet, 5 off and then turned up 50 degrees, field sheet away": true,
+  "test card slides 6.5 towards the DJ, strap, hub and two angles away": true,
+  "base with the test card straight down, box closed": true,
+  "Cap, Cue pressed 4": true,
+  "Cap, Play pressed 4": true,
+  "Cap, Loop In pressed 4": true,
+  "Cap, Loop Out / Exit pressed 4": true,
+  "Cap, 4 beat / halve pressed 4": true,
+  "Cap, 8 beat / double pressed 4": true,
+  "Cap, Jump back pressed 4": true,
+  "Cap, Jump ahead pressed 4": true,
+  "Browse knob, 46 across pressed 0.4": true,
+  "tempo cap over its whole way": true
+ },
+ "air holes, mm2": {
+  "in, floor": 980,
+  "out, sides": 1090
+ },
+ "finger and hand": {
+  "Cue, finger at 25 degrees, to the wheel": [
+   21.2,
+   "pressed",
+   -20
+  ],
+  "Cue, finger at 25 degrees, to Loop Out": [
+   26.4,
+   "pressed",
+   20
+  ],
+  "Cue, finger at 25 degrees, to Play": [
+   9.5,
+   "pressed",
+   0
+  ],
+  "Cue, finger at 25 degrees, to the sheet and the front wall": [
+   9.0,
+   "pressed",
+   20
+  ],
+  "Cue, finger at 40 degrees, to the wheel": [
+   21.3,
+   "pressed",
+   -20
+  ],
+  "Cue, finger at 40 degrees, to Loop Out": [
+   26.4,
+   "pressed",
+   20
+  ],
+  "Cue, finger at 40 degrees, to Play": [
+   15.8,
+   "pressed",
+   0
+  ],
+  "Cue, finger at 40 degrees, to the sheet and the front wall": [
+   11.6,
+   "pressed",
+   -20
+  ],
+  "Cue, finger at 60 degrees, to the wheel": [
+   21.3,
+   "pressed",
+   -20
+  ],
+  "Cue, finger at 60 degrees, to Loop Out": [
+   26.4,
+   "pressed",
+   20
+  ],
+  "Cue, finger at 60 degrees, to Play": [
+   21.1,
+   "pressed",
+   0
+  ],
+  "Cue, finger at 60 degrees, to the sheet and the front wall": [
+   12.8,
+   "pressed",
+   20
+  ],
+  "Play, finger at 25 degrees, to the wheel": [
+   40.0,
+   "resting",
+   -20
+  ],
+  "Play, finger at 25 degrees, to Loop Out": [
+   40,
+   "resting",
+   -20
+  ],
+  "Play, finger at 25 degrees, to Cue": [
+   22.5,
+   "pressed",
+   20
+  ],
+  "Play, finger at 25 degrees, to the sheet and the front wall": [
+   9.0,
+   "pressed",
+   20
+  ],
+  "Play, finger at 40 degrees, to the wheel": [
+   40.0,
+   "resting",
+   -20
+  ],
+  "Play, finger at 40 degrees, to Loop Out": [
+   40,
+   "resting",
+   -20
+  ],
+  "Play, finger at 40 degrees, to Cue": [
+   22.5,
+   "pressed",
+   20
+  ],
+  "Play, finger at 40 degrees, to the sheet and the front wall": [
+   11.6,
+   "pressed",
+   -20
+  ],
+  "Play, finger at 60 degrees, to the wheel": [
+   40.0,
+   "resting",
+   -20
+  ],
+  "Play, finger at 60 degrees, to Loop Out": [
+   40,
+   "resting",
+   -20
+  ],
+  "Play, finger at 60 degrees, to Cue": [
+   22.5,
+   "pressed",
+   20
+  ],
+  "Play, finger at 60 degrees, to the sheet and the front wall": [
+   12.8,
+   "pressed",
+   20
+  ]
+ },
+ "from edge to edge": {
+  "Cue to the wheel": 12.5,
+  "Cue to the front edge of the sheet": 65.0,
+  "Cue to the left edge of the box": 12.0,
+  "Play to the wheel": 33.1,
+  "Play to the front edge of the sheet": 12.0,
+  "Play to the left edge of the box": 12.0,
+  "Cue to Loop Out": 17.0,
+  "Cue to Play": 13.0,
+  "middle of Cue to middle of Play": 53.0
+ }
+}
