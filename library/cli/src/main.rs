@@ -12,6 +12,8 @@ use decks_home::{Entry, Home};
 use decks_sync::Problem;
 use decks_types::{AudioId, Field};
 use show::{count, line, say, warn};
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,15 +30,7 @@ pub enum End {
 
 fn main() -> ExitCode {
     let stop = Arc::new(AtomicBool::new(false));
-    let ours = stop.clone();
-    let caught = ctrlc::set_handler(move || {
-        if ours.swap(true, Ordering::Relaxed) {
-            // The second time. Every write is safe at each moment, so this is allowed too.
-            std::process::exit(130);
-        }
-        warn("\nStopping. Press Ctrl-C again to end at once.");
-    });
-    if let Err(err) = caught {
+    if let Err(err) = listen(stop.clone()) {
         warn(format!("Ctrl-C will end this at once, without a last message: {err}."));
     }
     match run(&stop) {
@@ -48,6 +42,21 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The first Ctrl-C stops in the right way, and the second one ends at once. Every write is safe at each moment, so that
+/// is allowed too.
+fn listen(stop: Arc<AtomicBool>) -> std::io::Result<()> {
+    let mut signals = Signals::new([SIGINT, SIGTERM])?;
+    std::thread::spawn(move || {
+        for _ in signals.forever() {
+            if stop.swap(true, Ordering::Relaxed) {
+                std::process::exit(130);
+            }
+            warn("\nStopping. Press Ctrl-C again to end at once.");
+        }
+    });
+    Ok(())
 }
 
 fn run(stop: &AtomicBool) -> Result<End, Problem> {
@@ -160,22 +169,22 @@ fn status(args: &Args) -> Result<End, Problem> {
         say(format!("  Folder {}{gone}", show::clean(&folder.display().to_string())));
     }
     say(format!("{}, and {} whose files are gone", count(there.len(), "song"), entries.len() - there.len()));
-    say(format!("{} are complete", number(&|entry| entry.missing.is_empty())));
+    say(format!("Complete: {}", number(&|entry| entry.missing.is_empty())));
     let waiting = number(&|entry| entry.missing.iter().any(|(_, why)| why.is_none()));
     if waiting > 0 {
-        say(format!("{waiting} are still to do: decks-library prepare"));
+        say(format!("Still to do: {waiting}. Type: decks-library prepare"));
     }
     let look = number(&|entry| !show::reasons(entry).is_empty());
     if look > 0 {
-        say(format!("{look} need a look: decks-library list --check"));
+        say(format!("To look at: {look}. Type: decks-library list --check"));
     }
     let disagree = home.disagreements()?.len();
     if disagree > 0 {
-        say(format!("{}: decks-library disagreements", count(disagree, "disagreement")));
+        say(format!("{}. Type: decks-library disagreements", count(disagree, "disagreement")));
     }
     let missing = home.missing_lines()?;
     if !missing.is_empty() {
-        say(format!("{} in M3U files lead to no song: decks-library playlists", count(missing.len(), "line")));
+        say(format!("{} in M3U files lead to no song. Type: decks-library playlists", count(missing.len(), "line")));
     }
     match prepare::model(args)? {
         Some(model) => say(format!("The AI model is {}", model.display())),

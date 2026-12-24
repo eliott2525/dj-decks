@@ -22,8 +22,8 @@ decks-analyse.workspace = true
 decks-home.workspace = true
 decks-stick.workspace = true
 decks-store.workspace = true
-# Ctrl-C ends a run in the right way. MIT or Apache.
-ctrlc = "3.5"
+# Ctrl-C ends a run in the right way. MIT or Apache. (`ctrlc` needs Apple's own libraries, and those are only on a Mac.)
+signal-hook = "0.4"
 
 [lints]
 workspace = true

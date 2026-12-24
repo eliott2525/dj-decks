@@ -233,3 +233,37 @@ fn wrong_words_change_nothing() {
     }
     assert!(!place.good(&["show", "one"]).contains(&format!("({key})   (your")));
 }
+
+#[test]
+fn ctrl_c_stops_well_and_the_next_run_goes_on() {
+    let place = Place::new("ctrl-c");
+    for number in 0..40 {
+        place.song(&format!("music/House/{number}.wav"), 100.0, 10 + number, "Many");
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_decks-library"))
+        .args(["prepare", "music", "--threads", "1", "--library", "library"])
+        .current_dir(&place.0)
+        .env_remove("DECKS_MODEL")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Some songs are complete, and most are not.
+    let library = place.0.join("library/library.sqlite");
+    let begun = || {
+        let status = place.run(&["status"]).1;
+        status.contains("43 songs") && !status.contains("Complete: 0")
+    };
+    while !library.exists() || !begun() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut text).unwrap();
+    has(&text, &["43 new", "Stopped. Everything that was finished is saved"]);
+    has(&place.good(&["status"]), &["Still to do:"]);
+    let rest = place.good(&["prepare"]);
+    has(&rest, &["0 new", "songs analysed now"]);
+    assert!(!rest.contains("43 songs analysed now"), "nothing is done twice: {rest}");
+    has(&place.good(&["status"]), &["Complete: 43"]);
+}
