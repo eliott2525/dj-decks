@@ -38,7 +38,7 @@ Where every part of one player stands, which cables join them, and what stays ou
 | USB-C | power |
 | One of the two flat sockets (CAM/DISP) | screen |
 | Pins 2 and 6 | 5 V for the screen |
-| micro-HDMI, network | free. Used with the box open, or later through the covered hole in the back wall |
+| micro-HDMI, network | free. Used with the box open. Later through the covered hole in the back wall, but first the rolled up cable of the hub must move: it lies behind that hole |
 
 The four USB sockets share 1.6 A with the 27 W supply. The hub gives 0.9 A at most, the sound card takes about 0.5 A and the control board about 0.03 A. That is 1.43 A. The 0.5 A is an estimate: Behringer gives no figure in the guide that comes with the card. Measure it. **Two hungry USB sticks at once may be too much for the hub.** Test it.
 
@@ -52,15 +52,17 @@ The four USB sockets share 1.6 A with the 27 W supply. The hub gives 0.9 A at mo
 ## How it opens
 
 1. Take out the screws of the field sheet. Lift it 120 mm straight up, with its cables still on. At the control board, unplug the keys, the lights and the tempo slider, and the two plugs of the wheel.
-2. Take out the screws of the screen sheet. Lift it 5 mm square off, over the two music sockets. They stand on a bracket on the back wall and stay in the box. Then turn the sheet up around its back edge, at least 50 degrees. Unplug the Browse plug, the flat cable and the 5 V.
+2. Take out the screws of the screen sheet. Lift it 5 mm square off, over the two music sockets. They stand on a bracket on the back wall and stay in the box. Turn the sheet up a little, no more than 10 degrees, and open the clip that holds the folded flat cable. Then turn the sheet up around its back edge, at least 50 degrees. Unplug the Browse plug, the flat cable and the 5 V.
 3. Now every screw on top of the computer is in reach from above. The screws in the floor come from below. The floor stays on.
+
+The cables of the controls and the wheel lie loose on the floor. Never tie them, or the field sheet does not come up far enough to reach the plugs.
 
 The knobs on top of the test sound card can only be reached with the box open. Set its output before you close it.
 
 ## The checks
 
 ```sh
-bun hardware/inside/check.ts          # nine seconds. All six boxes, and 20 mistakes that it must find
+bun hardware/inside/check.ts          # nine seconds. All six boxes, and 24 mistakes that it must find
 bun hardware/inside/check.ts 9        # one screen, with the tightest places and the cables
 bun hardware/inside/write.ts          # writes the parts list and everything in out/
 bun hardware/inside/write.ts --check  # is out/ still what the model says?

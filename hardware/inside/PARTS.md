@@ -90,7 +90,7 @@ Parts with a known price: **€311.07** in or through the box, €22.44 outside.
 | 16 | Control board | room for everything: 80 x 50 x 25 with its spacers | **guess** |
 | 17 | USB cable of the control board | 500 long | shop |
 | 17 | USB cable of the control board | plug 25 long | **guess** |
-| 18 | Wheel | 190 across, 29.9 under the top of the sheet, version 0.1 of team 01 | drawing |
+| 18 | Wheel | 190 across, 29.9 under the top of the sheet, from the 3D model of team 01 | drawing |
 | 19 | Keys | switch 14 x 14, 8.3 under the sheet, with its pins 12 | drawing |
 | 19 | Keys | 17 deep with wires | **guess** |
 | 20 | Browse knob | 13.4 square, 16 under the sheet with wires | **guess** |

@@ -1389,9 +1389,10 @@
      "id": "spare 1, under the wheel, right",
      "belongsTo": "spare",
      "goesThrough": [],
-     "why": "rolled up on the floor",
+     "why": "on the floor. The sound cables are rolled up, the cables of the slider and the wheel lie loose: they must come up with the sheet",
      "spareOf": [
       "sound 1",
+      "sound 2",
       "tempo",
       "wheel angle"
      ],
@@ -1401,8 +1402,8 @@
      "z": [52.6, 152.6],
      "shapes": [
       {
-       "box": [66, 18, 100],
-       "at": [49, 17, 102.5836]
+       "box": [66, 18, 99.9836],
+       "at": [49, 17, 102.5918]
       }
      ]
     },
@@ -1410,7 +1411,7 @@
      "id": "spare 2, under the keys",
      "belongsTo": "spare",
      "goesThrough": [],
-     "why": "rolled up on the floor",
+     "why": "lies loose on the floor. Never tie the cables of the controls: they must come up with the sheet",
      "spareOf": [
       "USB of the control board",
       "keys, front",
@@ -1432,7 +1433,7 @@
      "id": "spare 3, under the wheel, left",
      "belongsTo": "spare",
      "goesThrough": [],
-     "why": "rolled up on the floor",
+     "why": "lies loose on the floor. Never tie it: it must come up with the sheet",
      "spareOf": [
       "wheel touch"
      ],
@@ -1453,7 +1454,6 @@
      "goesThrough": [],
      "why": "rolled up on the floor",
      "spareOf": [
-      "sound 2",
       "USB of the sound card",
       "5 V for the screen"
      ],
@@ -1508,7 +1508,7 @@
      "goesThrough": [
       "flat cable"
      ],
-     "why": "folded in layers of 45, held by a clip. Never sharp",
+     "why": "folded in layers of 45, held by a clip that opens by hand. Never sharp. Open the clip before you turn the screen sheet up",
      "spareOf": [
       "flat cable"
      ],
@@ -4724,9 +4724,10 @@
      "id": "spare 1, under the wheel, right",
      "belongsTo": "spare",
      "goesThrough": [],
-     "why": "rolled up on the floor",
+     "why": "on the floor. The sound cables are rolled up, the cables of the slider and the wheel lie loose: they must come up with the sheet",
      "spareOf": [
       "sound 1",
+      "sound 2",
       "tempo",
       "wheel angle"
      ],
@@ -4736,8 +4737,8 @@
      "z": [52.6, 152.6],
      "shapes": [
       {
-       "box": [66, 18, 100],
-       "at": [49, 17, 102.5836]
+       "box": [66, 18, 99.9836],
+       "at": [49, 17, 102.5918]
       }
      ]
     },
@@ -4745,7 +4746,7 @@
      "id": "spare 2, under the keys",
      "belongsTo": "spare",
      "goesThrough": [],
-     "why": "rolled up on the floor",
+     "why": "lies loose on the floor. Never tie the cables of the controls: they must come up with the sheet",
      "spareOf": [
       "USB of the control board",
       "keys, front",
@@ -4767,7 +4768,7 @@
      "id": "spare 3, under the wheel, left",
      "belongsTo": "spare",
      "goesThrough": [],
-     "why": "rolled up on the floor",
+     "why": "lies loose on the floor. Never tie it: it must come up with the sheet",
      "spareOf": [
       "wheel touch"
      ],
@@ -4788,7 +4789,6 @@
      "goesThrough": [],
      "why": "rolled up on the floor",
      "spareOf": [
-      "sound 2",
       "USB of the sound card",
       "5 V for the screen"
      ],
@@ -4843,7 +4843,7 @@
      "goesThrough": [
       "flat cable"
      ],
-     "why": "folded in layers of 45, held by a clip. Never sharp",
+     "why": "folded in layers of 45, held by a clip that opens by hand. Never sharp. Open the clip before you turn the screen sheet up",
      "spareOf": [
       "flat cable"
      ],
@@ -8086,20 +8086,21 @@
      "id": "spare 1, under the wheel, right",
      "belongsTo": "spare",
      "goesThrough": [],
-     "why": "rolled up on the floor",
+     "why": "on the floor. The sound cables are rolled up, the cables of the slider and the wheel lie loose: they must come up with the sheet",
      "spareOf": [
       "sound 1",
+      "sound 2",
       "tempo",
       "wheel angle"
      ],
      "measuredIn": "box",
      "x": [16, 82],
      "y": [8, 26],
-     "z": [65.1, 165.1],
+     "z": [52.6, 165.1],
      "shapes": [
       {
-       "box": [66, 18, 100],
-       "at": [49, 17, 115.0682]
+       "box": [66, 18, 112.4682],
+       "at": [49, 17, 108.8341]
       }
      ]
     },
@@ -8107,7 +8108,7 @@
      "id": "spare 2, under the keys",
      "belongsTo": "spare",
      "goesThrough": [],
-     "why": "rolled up on the floor",
+     "why": "lies loose on the floor. Never tie the cables of the controls: they must come up with the sheet",
      "spareOf": [
       "USB of the control board",
       "keys, front",
@@ -8129,7 +8130,7 @@
      "id": "spare 3, under the wheel, left",
      "belongsTo": "spare",
      "goesThrough": [],
-     "why": "rolled up on the floor",
+     "why": "lies loose on the floor. Never tie it: it must come up with the sheet",
      "spareOf": [
       "wheel touch"
      ],
@@ -8150,7 +8151,6 @@
      "goesThrough": [],
      "why": "rolled up on the floor",
      "spareOf": [
-      "sound 2",
       "USB of the sound card",
       "5 V for the screen"
      ],
@@ -8205,7 +8205,7 @@
      "goesThrough": [
       "flat cable"
      ],
-     "why": "folded in layers of 45, held by a clip. Never sharp",
+     "why": "folded in layers of 45, held by a clip that opens by hand. Never sharp. Open the clip before you turn the screen sheet up",
      "spareOf": [
       "flat cable"
      ],

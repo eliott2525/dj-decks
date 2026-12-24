@@ -235,10 +235,10 @@ export function build(choice: Choice) {
   }
   if (inside) {
     const field = B.frames.field!.z // the middle of the wheel
-    room('spare 1, under the wheel, right', 'spare', 'rolled up on the floor', [span(16, 82, 8, 26, field - 24, field + 76)], [], ['sound 1', 'tempo', 'wheel angle'])
-    room('spare 2, under the keys', 'spare', 'rolled up on the floor', [span(-B.inner + 2, -B.inner + 52, 8, 26, field - 14, field + 86)], [], ['USB of the control board', 'keys, front', 'keys, back', 'lights'])
-    room('spare 3, under the wheel, left', 'spare', 'rolled up on the floor', [span(-86, -28, 8, 22, field + 24, field + 76)], [], ['wheel touch'])
-    room('spare 4, in front of the computer', 'spare', 'rolled up on the floor', [span(edge - 80, edge - 10, 8, 24, back + 60, -19)], [], ['sound 2', 'USB of the sound card', '5 V for the screen'])
+    room('spare 1, under the wheel, right', 'spare', 'on the floor. The sound cables are rolled up, the cables of the slider and the wheel lie loose: they must come up with the sheet', [span(16, 82, 8, 26, mz + 52.6, field + 76)], [], ['sound 1', 'sound 2', 'tempo', 'wheel angle'])
+    room('spare 2, under the keys', 'spare', 'lies loose on the floor. Never tie the cables of the controls: they must come up with the sheet', [span(-B.inner + 2, -B.inner + 52, 8, 26, field - 14, field + 86)], [], ['USB of the control board', 'keys, front', 'keys, back', 'lights'])
+    room('spare 3, under the wheel, left', 'spare', 'lies loose on the floor. Never tie it: it must come up with the sheet', [span(-86, -28, 8, 22, field + 24, field + 76)], [], ['wheel touch'])
+    room('spare 4, in front of the computer', 'spare', 'rolled up on the floor', [span(edge - 80, edge - 10, 8, 24, back + 60, -19)], [], ['USB of the sound card', '5 V for the screen'])
     room('spare 5, behind the computer', 'spare', 'rolled up below the joint of the hub cable, against the back wall', [span(edge - 84, edge - 24, 20, 50, rear + 3, back - 9)], [], ['USB of the hub'])
     room('the two sockets of the hub that stay empty', 'spare', 'folded back over the hub and taped', [span(hub[0] - 22, hub[0] + 22, hub[1] + hubH + 0.5, hub[1] + hubH + 14, hub[2] + 0.5, hub[2] + 27)])
   }
@@ -248,7 +248,7 @@ export function build(choice: Choice) {
   const high = socket[1] - 12, band = (a: V, b: V): Prim => { const n = Math.abs(a[0] - b[0]) > Math.abs(a[1] - b[1]) ? [0, 0.4, 0] : [0.4, 0, 0]; return { hull: [a, b].flatMap((p) => [-1, 1].flatMap((s) => [-1, 1].map((c): V => [p[0] + s * n[0]!, p[1] + s * n[1]!, p[2] + c * 8]))) } }
   const way: V[] = [dsi, [dsi[0], high, dsi[2]], [socket[0] - (turnLeft ? 16 : -16), high, socket[2]], [socket[0] - (turnLeft ? 16 : -16), socket[1] - 2, socket[2]], [socket[0], socket[1] - 2, socket[2]]]
   parts.at(-1)!.prims = way.slice(1).map((p, i) => band(way[i]!, p))
-  if (inside) { const x = Math.min(dsi[0], way[2]![0]) + 3; room('spare 6, the flat cable', 'spare', 'folded in layers of 45, held by a clip. Never sharp', [span(x - 50, x, high - 11, high + 1, dsi[2] - 18, dsi[2])], ['flat cable'], ['flat cable']) }
+  if (inside) { const x = Math.min(dsi[0], way[2]![0]) + 3; room('spare 6, the flat cable', 'spare', 'folded in layers of 45, held by a clip that opens by hand. Never sharp. Open the clip before you turn the screen sheet up', [span(x - 50, x, high - 11, high + 1, dsi[2] - 18, dsi[2])], ['flat cable'], ['flat cable']) }
   const flatLength = way.slice(1).reduce((l, p, i) => l + Math.hypot(p[0] - way[i]![0], p[1] - way[i]![1], p[2] - way[i]![2]), 0) + 10 // 5 in each plug
   // It leaves the pins, runs below the front bar, comes up between the two bars, and for the 7 and 10 inch goes on to its socket between the front bar and the back of the screen.
   const pins: V = [edge - 11, up + 8.5, back + 53.8], px5 = gx + S.power.at[0], mid = gz + (Math.abs(S.power.at[1] - S.posts.at[1]) < 12 ? S.power.at[1] : S.posts.at[1]), run = inBox(frames.screen, [0, -S.posts.deep - BAR.thick - BAR.head, gz + S.posts.at[1] + POSTS[1]! / 2 + BAR.wide / 2])[1] - 4

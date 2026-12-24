@@ -46,7 +46,7 @@ export const PARTS: Item[] = [
   { no: 17, name: 'USB cable of the control board', count: 1, place: 'in the box', pick: 'StarTech UUSBHAUB50CM, USB-A to Micro-USB with data, 0.5 m', link: `${LDLC}PB00265194.html`, price: 10.9,
     sizes: [['500 long', 'shop'], ['plug 25 long', 'guess']], other: [`Reichelt, 1 m, €2.43 (${REICHELT}cable_de_donnees_usb-a_-_micro_usb_1_m-78836): 0.8 m must be rolled up`], unknown: ['its plugs. The box needs 167'] },
   { no: 18, name: 'Wheel', count: 1, place: 'in the box', pick: 'the module of team 01, with its own parts list', price: null, note: 'Not in the total',
-    sizes: [['190 across, 29.9 under the top of the sheet, version 0.1 of team 01', 'drawing']], other: [], unknown: ['its last size'] },
+    sizes: [['190 across, 29.9 under the top of the sheet, from the 3D model of team 01', 'drawing']], other: [], unknown: ['its last size'] },
   { no: 19, name: 'Keys', count: 8, place: 'in the box', pick: 'Cherry MX2A Red MX2A-L1NA under each: Play, Cue, Loop in, Loop out, 4 beat, 8 beat, Jump back, Jump ahead', link: `${REICHELT}module_de_bouton_rouge_rvb_cherry_mx-401645`, price: 0.61, note: 'Without caps. Chapter 6 chose this switch for Play and Cue. For the other six it is an assumption',
     sizes: [['switch 14 x 14, 8.3 under the sheet, with its pins 12', 'drawing'], ['17 deep with wires', 'guess']], other: [], unknown: ['the caps and the lights'] },
   { no: 20, name: 'Browse knob', count: 1, place: 'in the box', pick: 'ALPS STEC12E08, turn and push, with its cap', link: `${REICHELT}encodeur_rotatif_a_impulsions_alps_stec12e_24_24_vert_mt-73923`, price: 2.87,

@@ -120,6 +120,7 @@ export function holesFit(box: Box): string[] {
     for (const h of holes) if (h.no && h.no !== 4) {
       const hit = pieces.filter((x) => x.p.no === h.no || (h.no === 22 && x.p.id === 'computer spacers')).filter((x) => x.a[0] <= h.at[0] && x.a[1] >= h.at[0] && x.b[0] <= h.at[1] && x.b[1] >= h.at[1] && x.deep[0] < d1 + 15 && x.deep[1] > d0 - 15)
       if (!hit.length) wrong.push(`hole "${h.id}" in the ${where}: nothing of part ${h.no} is there`)
+      else if ('d' in h.shape && h.shape.d < 4 && !hit.some((x) => x.rod || (x.a[0] <= h.at[0] - 2.2 && x.a[1] >= h.at[0] + 2.2 && x.b[0] <= h.at[1] - 2.2 && x.b[1] >= h.at[1] + 2.2))) wrong.push(`hole "${h.id}" in the ${where} is too near the edge of part ${h.no}`)
       else for (const x of hit) if (x.rod && x.rod < 6 && Math.hypot((x.a[0] + x.a[1]) / 2 - h.at[0], (x.b[0] + x.b[1]) / 2 - h.at[1]) > 0.1) wrong.push(`hole "${h.id}" in the ${where} is beside the middle of ${x.p.id}`)
     }
     // 3. Every part that is fixed to this plate has a hole for it, and every spacer its own.
@@ -131,6 +132,14 @@ export function holesFit(box: Box): string[] {
     // 4. A cable through the back wall passes the middle of its hole, because its plug must pass first.
     if (where === 'back wall') for (const c of box.cables) if (c.points[0]![2] < d0) { const h = holes.find((o) => o.no === c.no); if (!h || Math.hypot(h.at[0] - c.points[0]![0], h.at[1] - c.points[0]![1]) > 0.5) wrong.push(`${c.id}: does not pass the middle of its hole in the back wall`) }
   }
+  // 5. Written down apart from the model, so that a forgotten, moved or too small hole is noticed: how many holes each part needs, and what must fit through.
+  const MANY: [number, Hole['in'], number][] = [[22, 'floor', 4], [16, 'floor', 4], [24, 'floor', 1], [7, 'back wall', 6], [4, 'back wall', 1], [15, 'back wall', 2], [12, 'screen sheet', 4], [9, 'screen sheet', 1], [13, 'screen sheet', 2], [18, 'field sheet', 5], ...(box.choice.sound === 'card inside' ? [[25, 'floor', 4], [5, 'back wall', 1]] as [number, Hole['in'], number][] : [])]
+  for (const [no, where, n] of MANY) { const have = box.holes.filter((h) => h.no === no && h.in === where).length; if (have !== n) wrong.push(`part ${no} needs ${n} holes in the ${where} and has ${have}`) }
+  const THROUGH: [string, number, number][] = [['power cable', 12.3, 7.3], ['USB-A for music', 16.3, 9.5], ['USB-C for music', 13, 7]] // the plug of the supply, and the two loose sockets as they look on the photo
+  for (const [id, w, d] of THROUGH) { const h = box.holes.find((q) => q.id === id); if (h && !('d' in h.shape) && (h.shape.w < w + 0.4 || h.shape.h < d + 0.4)) wrong.push(`hole "${id}" is too small for ${w} x ${d}`) }
+  const wheel = box.holes.find((h) => h.id === 'wheel'); for (const h of box.holes) if (wheel && h.no === 18 && h !== wheel && (Math.abs(Math.abs(h.at[0] - wheel.at[0]) - 76) > 0.1 || Math.abs(Math.abs(h.at[1] - wheel.at[1]) - 76) > 0.1)) wrong.push(`hole "${h.id}" is not where team 01 has its screw`)
+  for (const x of box.parts.find((p) => p.id === 'music sockets')!.prims.flatMap((q) => solids(q, B.frames))) { const top = Math.max(...x.pts.map((v) => on('screen sheet')(v).deep)); if (Math.abs(top) > 0.5) wrong.push(`music sockets: they end ${top.toFixed(1)} from the metal, not level with it`) }
+  if (box.caps.length !== 10) wrong.push(`${box.caps.length} caps in the list, not 10`)
   return [...new Set(wrong)]
 }
 
@@ -145,6 +154,7 @@ export function spare(box: Box): string[] {
     const list = r.prims.flatMap((q) => solids(q, box.B.frames)), away = Math.min(...solids({ wire: c.points, r: 0 }, box.B.frames).flatMap((w) => list.map((q) => distance(w, q))))
     if (2 * Math.max(0, away) > left) wrong.push(`${c.id}: its place for spare cable is ${Math.round(away)} mm away, and only ${Math.round(left)} mm are left to go there and back`)
   }
+  { const layers = Math.ceil((box.flat.have - box.flat.length) / 45); if (layers > 6) wrong.push(`flat cable: ${layers} layers of spare cable, and there is room for 6`) }
   for (const r of rooms) { const size = r.prims.reduce((v, q) => v + ('box' in q ? q.box[0] * q.box[1] * q.box[2] : 0), 0), full = box.cables.filter((c) => r.holds!.includes(c.id)).reduce((v, c) => v + Math.max(0, c.have - c.length - c.extra) * (2 * c.r) ** 2, 0)
     const wide = Math.min(...r.prims.map((q) => ('box' in q ? Math.min(q.box[0], q.box[2]) : 0))), roll = Math.max(0, ...box.cables.filter((c) => r.holds!.includes(c.id) && c.have - c.length - c.extra > 40).map((c) => 2 * (c.bend + c.r)))
     if (roll > wide) wrong.push(`${r.id}: a roll is ${roll} wide, and the place only ${wide}`)
@@ -212,6 +222,10 @@ export const MISTAKES: { say: string; choice: Partial<Choice>; sound?: Sound; ad
   { say: 'the screws of a sound socket mirrored', choice: {}, add: (box) => { for (const h of box.holes) if (h.id.startsWith('screw of the left')) h.at[1] = 2 * box.places.outY - h.at[1] }, find: /^sound sockets: no hole in the back wall/ },
   { say: 'the hole of the power cable 8 mm to the side', choice: {}, add: (box) => { box.holes.find((h) => h.id === 'power cable')!.at[0] += 8 }, find: /^power cable: does not pass the middle/ },
   { say: 'the window of the sound card 10 mm too high', choice: {}, add: (box) => { box.holes.find((h) => h.id === 'front of the sound card')!.at[1] += 10 }, find: /^sound card: no hole in the back wall/ },
+  { say: 'one hole of the bracket of the music sockets forgotten', choice: {}, add: (box) => box.holes.splice(box.holes.findIndex((h) => h.id === 'socket clamp left'), 1), find: /^part 15 needs 2 holes/ },
+  { say: 'the hole of an angle behind the sound card 4 mm to the side', choice: {}, add: (box) => { box.holes.find((h) => h.id === 'stop 1')!.at[0] += 4 }, find: /^hole "stop 1".*too near the edge/ },
+  { say: 'the opening for USB-A 5 mm too narrow', choice: {}, add: (box) => { (box.holes.find((h) => h.id === 'USB-A for music')!.shape as { w: number }).w -= 5 }, find: /^hole "USB-A for music" is too small/ },
+  { say: 'a flat cable of 3 m', choice: { lead: 3000 }, find: /^flat cable: .*layers/ },
   { say: 'a USB cable of 3 m', choice: {}, add: (box) => { box.cables.find((c) => c.id === 'USB of the hub')!.have = 3000 }, find: /^spare 5.*more than a quarter/ },
   { say: 'a sound cable whose spare length cannot reach its place', choice: {}, add: (box) => { box.cables.find((c) => c.id === 'sound 1')!.have = 330 }, find: /^sound 1: its place for spare cable is/ },
   { say: 'a hook over the back bar of the screen: it fits when closed, but the sheet cannot come off', choice: {}, add: (box) => box.parts.push({ id: 'hook', no: 0, at: 'back wall', group: 'hook', prims: [span(box.places.gx - 72, box.places.gx - 60, -13.6, -11, -28, -16, 'screen')] }), find: /^the screen sheet does not come off: screen bars hits hook/ },
