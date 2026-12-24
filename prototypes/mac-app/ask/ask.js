@@ -218,6 +218,7 @@ function later(t, q) {
 function undo() {
   const u = app.undo()
   if (!u) { say('There is nothing to undo.'); return }
+  deafDigits = 0 // The question is back on purpose: its keys work at once.
   say(`Back again: ${u.label.toLowerCase()}.`)
   const last = ask.trail.at(-1)
   if (last && last.id === u.id && last.label === u.label) {
