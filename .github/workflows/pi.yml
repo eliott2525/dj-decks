@@ -1,0 +1,118 @@
+name: Raspberry Pi
+on:
+  push:
+    # Work in progress goes to a branch pi/..., so that it doesn't start all the other tests too.
+    branches: ['pi/**']
+  pull_request:
+    paths: [engine/pi/**, engine/play/**, .github/workflows/pi.yml]
+permissions:
+  contents: read
+concurrency:
+  group: pi-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # No Raspberry Pi and no real sound card here. These machines are shared, so their times mean nothing.
+  prepare:
+    name: Build and run as on a Pi (Linux ARM)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # `compare` builds an old version of the engine.
+          fetch-depth: 0
+      - name: Test pi.sh on pretend Pis
+        run: engine/pi/test.sh
+      - name: TEMPORARY clippy
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy libasound2-dev
+          rustup toolchain install 1.100.1 --profile minimal --component clippy && rustup default 1.100.1
+          cd engine && CARGO_TARGET_DIR=/tmp/clippy cargo clippy --locked -p deck-play --features card --all-targets -- -D warnings
+          CARGO_TARGET_DIR=/tmp/clippy cargo clippy --locked -p deck-play --all-targets -- -D warnings
+      # Debian 13 is what Raspberry Pi OS is made of. It gets only what the image of Raspberry Pi OS Lite has, then git,
+      # and what the pretend card needs. The user has no sudo, four cores, and less memory than a Pi has.
+      - name: Start Debian 13 without sudo and with 3 GB of memory
+        run: |
+          docker build -q -t pi --build-arg id="$(id -u)" - <<'END'
+          FROM debian:trixie
+          RUN apt-get update -q && apt-get install -qy --no-install-recommends \
+            build-essential pkg-config curl ca-certificates alsa-utils procps git jq pulseaudio libasound2-plugins
+          ARG id
+          RUN useradd -m -u $id -G audio pi
+          END
+          docker run -d --name pi --cpus 4 --memory 3g --memory-swap 3g --ulimit rtprio=95 --ulimit memlock=-1 \
+            -u pi -v "$PWD:/home/pi/dj-decks" -w /home/pi/dj-decks pi sleep infinity
+          docker exec pi sh -c '! command -v sudo && ! pkg-config --exists alsa && ! command -v cargo'
+      - name: Check before anything is built
+        run: docker exec pi engine/pi/pi.sh check
+      - name: Build
+        run: |
+          time docker exec pi engine/pi/pi.sh build
+          echo "Most memory: $(($(docker exec pi cat /sys/fs/cgroup/memory.peak) / 1000000)) MB, with the files that Linux keeps in memory"
+          du -sh engine/target engine/target/pi/rust
+      - name: Nothing changed outside the project
+        run: test -z "$(docker diff pi | grep -v '/tmp$' | tee /dev/stderr)"
+      - name: Test the code for the sound card
+        run: docker exec pi engine/pi/pi.sh cargo test --locked -p deck-play --features card --bin deck-play
+      # PulseAudio pretends to have a card, as in engine.yml. It starts with a hole of two seconds, so 1 is right too.
+      - name: Play on a pretend card, with and without the right to go first
+        run: |
+          docker exec pi sh -c 'pulseaudio --start --exit-idle-time=-1 && pactl load-module module-null-sink sink_name=pretend &&
+            pactl set-default-sink pretend'
+          docker exec pi sh -c 'ulimit -r 0; engine/pi/pi.sh run --card pulse --block 1024' || [ $? -eq 1 ]
+          docker exec pi engine/pi/pi.sh run --card pulse --block 1024 --seconds 20 || [ $? -eq 1 ]
+          docker exec pi sh -c 'cd engine/target/pi/reports && cat all.txt &&
+            jq -se ".[0].priority.got == 0 and .[1].priority.got > 0 and all(.[]; .to == \"card\" and .seconds >= 9 and .card.channels == 2)" */report.json'
+      - name: Play on the clock, and after the terminal is closed
+        run: |
+          docker exec pi engine/pi/pi.sh run --to clock || [ $? -eq 1 ]
+          docker exec -t pi bash -ic 'nohup engine/pi/pi.sh run --to clock --seconds 5 >/dev/null 2>&1 & sleep 1'
+          sleep 12
+          tail -n 1 engine/target/pi/reports/all.txt | tee /dev/stderr | grep -q ' 5 s, end code [01]:'
+      - name: A card that isn't there, and one that disappears while it plays
+        run: |
+          code=0; docker exec pi engine/pi/pi.sh run --card nothing-like-this || code=$?
+          [ $code -eq 2 ]
+          tail -n 1 engine/target/pi/reports/all.txt | grep "couldn't play.*nothing-like-this"
+          (sleep 8; docker exec pi pkill -KILL pulseaudio) &
+          code=0; docker exec pi engine/pi/pi.sh run --card pulse --block 1024 --seconds 30 || code=$?
+          [ $code -eq 1 ]
+          jq .card "$(ls -d engine/target/pi/reports/2* | tail -n 1)/report.json" | tee /dev/stderr | jq -e '.said | length > 0'
+      - name: Compare the old engine with the new one
+        run: docker exec pi engine/pi/pi.sh compare --rounds 1 --minutes 1
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pi-reports
+          path: |
+            engine/target/pi/reports
+            engine/target/before-after/2*
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deck-play-debian13-arm64
+          path: engine/target/release/deck-play
+          retention-days: 7
+
+  usb:
+    name: A pretend USB sound card on a whole pretend computer
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: deck-play-debian13-arm64
+          path: engine/target/release
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils ipxe-qemu genisoimage socat
+      - name: Play, pull the card out, plug it in again
+        run: engine/pi/test-usb.sh "$RUNNER_TEMP/usb"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: usb-reports
+          path: |
+            ${{ runner.temp }}/usb/reports
+            ${{ runner.temp }}/usb/console.txt
+          retention-days: 7

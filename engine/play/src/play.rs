@@ -44,6 +44,8 @@ struct Facts {
     xruns: u64,
     other_errors: u64,
     card: Option<String>,
+    /// How the card was opened, and what it said. Null without one.
+    card_details: Value,
     block: u32,
     frames: u64,
     /// In nanoseconds of processor time, for `seconds` of sound in all runs.
@@ -242,6 +244,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "to": options.to.name(),
         "real_time": options.to != To::Nowhere,
         "sound_card": facts.card,
+        "card": facts.card_details,
         "version": env!("DECK_VERSION"),
         "build": {
             "rust": env!("DECK_RUST"),
@@ -366,6 +369,7 @@ fn play_nowhere(
         xruns: 0,
         other_errors: 0,
         card: None,
+        card_details: Value::Null,
         block: options.block,
         frames: total,
         cpu_ns: played.cpu_ns,
@@ -411,9 +415,10 @@ impl Line {
         }
     }
 
-    fn finish(self) -> Result<Live, String> {
+    /// The sound, and what the card said: when, and its words.
+    fn finish(self) -> Result<(Live, Vec<(Nanos, String)>), String> {
         match self {
-            Line::Clock(thread) => thread.join().map_err(|_| STOPPED.into()),
+            Line::Clock(thread) => thread.join().map(|live| (live, Vec::new())).map_err(|_| STOPPED.into()),
             #[cfg(all(feature = "card", target_os = "linux"))]
             Line::Card(playing) => playing.finish(),
         }
@@ -519,7 +524,21 @@ fn play_live(
     }
     os::ask_priority(0);
 
-    let live = line.finish()?;
+    #[cfg(all(feature = "card", target_os = "linux"))]
+    let refused = match &line {
+        Line::Card(playing) => playing.refused.clone(),
+        Line::Clock(_) => None,
+    };
+    #[cfg(not(all(feature = "card", target_os = "linux")))]
+    let refused: Option<String> = None;
+    let (live, said) = line.finish()?;
+    if let Some(why) = &refused {
+        notes.push(format!("The card didn't take blocks of {block}: {why}."));
+    }
+    // The first ones say what began it.
+    for (at, what) in said.iter().take(3) {
+        notes.push(format!("The card said at {} s: {what}", rounded(*at as f64 / 1e9)));
+    }
     remote.take_late_events(&mut events);
     for found in events.drain(..) {
         counts[match found.kind {
@@ -554,9 +573,19 @@ fn play_live(
     #[cfg(not(all(feature = "card", target_os = "linux")))]
     let (xruns, other) = (0, 0);
     #[cfg(all(feature = "card", target_os = "linux"))]
-    let name = card.map(|card| card.name);
+    let (name, card_details) = match card {
+        Some(card) => {
+            let said: Vec<Value> =
+                said.iter().map(|(at, what)| json!({"at": rounded(*at as f64 / 1e9), "what": what})).collect();
+            let details = json!({
+                "format": card.format.to_string(), "channels": card.channels(), "refused": refused, "said": said,
+            });
+            (Some(card.name), details)
+        }
+        None => (None, Value::Null),
+    };
     #[cfg(not(all(feature = "card", target_os = "linux")))]
-    let name = None;
+    let (name, card_details) = (None, Value::Null);
 
     Ok(Facts {
         late: json!({
@@ -569,6 +598,7 @@ fn play_live(
         xruns,
         other_errors: other + stalled,
         card: name,
+        card_details,
         block: seen,
         frames: live.frames,
         seconds: live.frames as f64 / f64::from(rate),

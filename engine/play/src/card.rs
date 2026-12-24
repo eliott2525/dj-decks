@@ -10,6 +10,7 @@ use cpal::{
 };
 use deck_core::{Frame, SILENCE};
 use deck_live::Nanos;
+use rtrb::{Consumer, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -22,7 +23,10 @@ const SILENT: u32 = 2;
 /// Kinds of numbers that a card can take, the best one first.
 const FORMATS: [SampleFormat; 3] = [SampleFormat::F32, SampleFormat::I32, SampleFormat::I16];
 
-/// What the card said about errors.
+/// The first errors of the card are kept with their words, at most this many. All are counted.
+const MOST_WORDS: usize = 20;
+
+/// How many errors the card had.
 #[derive(Debug, Default)]
 pub struct Errors {
     pub xruns: AtomicU64,
@@ -34,7 +38,7 @@ pub struct Card {
     device: Device,
     pub name: String,
     config: StreamConfig,
-    format: SampleFormat,
+    pub format: SampleFormat,
 }
 
 fn error(what: &str, err: &cpal::Error) -> String {
@@ -106,10 +110,16 @@ pub fn find(wanted: Option<&str>, rate: u32, block: u32) -> Result<Card, String>
     Ok(Card { device, name, config, format })
 }
 
+/// When the card said something, and what.
+pub type Said = (Nanos, String);
+
 /// A card that plays. The sound comes back when it stops.
 pub struct Playing {
     stream: Stream,
     back: Receiver<Box<Live>>,
+    said: Consumer<(Nanos, cpal::Error)>,
+    /// Why it doesn't play with the size of block that we asked for.
+    pub refused: Option<String>,
 }
 
 /// Holds the sound inside the callback, and sends it back when the card lets go of the callback. After a panic it is
@@ -150,6 +160,10 @@ impl Before {
 }
 
 impl Card {
+    pub fn channels(&self) -> u16 {
+        self.config.channels
+    }
+
     /// Starts to play. Second time around with the block size that the card likes best, when it refuses ours.
     pub fn play(&self, live: Live, start: Nanos, errors: &Arc<Errors>) -> Result<Playing, String> {
         let (live, first) = match self.open(Box::new(live), self.config, start, errors) {
@@ -158,7 +172,10 @@ impl Card {
             Err((None, err)) => return Err(err),
         };
         let own = StreamConfig { buffer_size: BufferSize::Default, ..self.config };
-        self.open(live, own, start, errors).map_err(|_| first)
+        match self.open(live, own, start, errors) {
+            Ok(playing) => Ok(Playing { refused: Some(first), ..playing }),
+            Err(_) => Err(first),
+        }
     }
 
     fn open(
@@ -170,14 +187,22 @@ impl Card {
     ) -> Result<Playing, (Option<Box<Live>>, String)> {
         let (back, returned) = sync_channel(1);
         let lent = Lent { live: Some(live), back };
+        let (mut words, said) = RingBuffer::new(MOST_WORDS);
+        let errors = Arc::clone(errors);
+        // This runs on the thread of the sound too, so it only counts, and puts the error where there is room already.
+        let failed = move |err: cpal::Error| {
+            let count = if err.kind() == ErrorKind::Xrun { &errors.xruns } else { &errors.other };
+            count.fetch_add(1, Ordering::Relaxed);
+            let _ = words.push((os::now().saturating_sub(start), err));
+        };
         let stream = match self.format {
-            SampleFormat::F32 => stream::<f32>(&self.device, config, lent, start, errors),
-            SampleFormat::I32 => stream::<i32>(&self.device, config, lent, start, errors),
-            _ => stream::<i16>(&self.device, config, lent, start, errors),
+            SampleFormat::F32 => stream::<f32>(&self.device, config, lent, start, failed),
+            SampleFormat::I32 => stream::<i32>(&self.device, config, lent, start, failed),
+            _ => stream::<i16>(&self.device, config, lent, start, failed),
         };
         let started = stream.and_then(|stream| stream.play().map(|()| stream));
         match started {
-            Ok(stream) => Ok(Playing { stream, back: returned }),
+            Ok(stream) => Ok(Playing { stream, back: returned, said, refused: None }),
             Err(err) => {
                 let live = returned.recv_timeout(Duration::from_secs(1)).ok();
                 Err((live, error(&format!("can't start the card '{}'", self.name), &err)))
@@ -187,15 +212,17 @@ impl Card {
 }
 
 impl Playing {
-    /// Stops the card and gives the sound back.
-    pub fn finish(self) -> Result<Live, String> {
+    /// Stops the card and gives the sound back, with what the card said meanwhile.
+    pub fn finish(mut self) -> Result<(Live, Vec<Said>), String> {
         // Waits for the thread of the card.
         drop(self.stream);
         let back = self.back.recv_timeout(Duration::from_secs(5));
-        back.map(|live| *live).map_err(|err| match err {
-            RecvTimeoutError::Disconnected => STOPPED.into(),
-            RecvTimeoutError::Timeout => "the sound card doesn't let go".into(),
-        })
+        let live = back.map_err(|err| match err {
+            RecvTimeoutError::Disconnected => STOPPED,
+            RecvTimeoutError::Timeout => "the sound card doesn't let go",
+        })?;
+        let said = std::iter::from_fn(|| self.said.pop().ok()).map(|(at, err)| (at, err.to_string())).collect();
+        Ok((*live, said))
     }
 }
 
@@ -204,7 +231,7 @@ fn stream<T: SizedSample + FromSample<f32>>(
     config: StreamConfig,
     mut lent: Lent,
     start: Nanos,
-    errors: &Arc<Errors>,
+    failed: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<Stream, cpal::Error> {
     let channels = usize::from(config.channels).max(1);
     let rate = config.sample_rate;
@@ -249,12 +276,6 @@ fn stream<T: SizedSample + FromSample<f32>>(
         }
     };
 
-    let errors = Arc::clone(errors);
-    // This runs on the thread of the sound too, so it only counts.
-    let failed = move |err: cpal::Error| {
-        let count = if err.kind() == ErrorKind::Xrun { &errors.xruns } else { &errors.other };
-        count.fetch_add(1, Ordering::Relaxed);
-    };
     device.build_output_stream(config, make, failed, None)
 }
 
