@@ -1,0 +1,17 @@
+[package]
+name = "deck-paint"
+description = "Draws rectangles, shapes, words and pictures on the processor, the same on every machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Fills shapes and letters with smooth edges.
+vello_cpu = "0.5"
+# Puts letters in a row, in every alphabet, and finds a font that has them.
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "peniko"] }
+
+[lints]
+workspace = true

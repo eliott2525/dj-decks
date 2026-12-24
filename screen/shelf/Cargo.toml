@@ -1,0 +1,20 @@
+[package]
+name = "deck-shelf"
+description = "Reads the stick or the folder: songs, covers, small waveforms, and the track that is being loaded"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-catalogue.workspace = true
+deck-core.workspace = true
+deck-decode.workspace = true
+beat-finder.workspace = true
+decks-types.workspace = true
+decks-store.workspace = true
+decks-wave.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "deck-browse"
+description = "The lists, the search, and the question before a track that plays is replaced"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-paint.workspace = true
+deck-look.workspace = true
+deck-catalogue.workspace = true
+deck-controls.workspace = true
+deck-core.workspace = true
+decks-wave.workspace = true
+
+[lints]
+workspace = true

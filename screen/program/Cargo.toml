@@ -1,0 +1,21 @@
+[package]
+name = "deck-screen"
+description = "The screen of the player, with the engine behind it: in a window, on the panel, or driven by a test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-paint.workspace = true
+deck-catalogue.workspace = true
+deck-controls.workspace = true
+deck-face.workspace = true
+deck-shelf.workspace = true
+deck-core.workspace = true
+deck-live.workspace = true
+stretch-own.workspace = true
+
+[lints]
+workspace = true

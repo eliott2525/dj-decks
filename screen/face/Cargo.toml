@@ -1,0 +1,19 @@
+[package]
+name = "deck-face"
+description = "What the screen shows, and what a touch or a turn of the knob does"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-paint.workspace = true
+deck-look.workspace = true
+deck-play-view.workspace = true
+deck-browse.workspace = true
+deck-catalogue.workspace = true
+deck-controls.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "deck-play-view"
+description = "The waveform screen, and the drawn controls around the screen in a window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-paint.workspace = true
+deck-look.workspace = true
+deck-catalogue.workspace = true
+deck-controls.workspace = true
+deck-core.workspace = true
+decks-wave.workspace = true
+
+[lints]
+workspace = true

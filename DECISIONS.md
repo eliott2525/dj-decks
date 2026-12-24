@@ -136,6 +136,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-24 | The player never says on its screen that a red mark may be wrong | People who mix with it would not understand it. The marks can still be moved as on a CDJ: hold the knob, then turn |
 | 2026-12-24 | Two loop buttons as on a CDJ, and no loop knob: `4 beat ½×` and `8 beat 2×`. They start a loop, and make it half or double as long while it is on | The owner tried both. Two buttons are more than enough |
 | 2026-12-24 | To replace a track that plays: a short hold, and then the screen asks if you are sure | The owner chose it. A hold alone can happen by accident, and the question says what will stop |
+| 2026-12-24 | The screen of the player is drawn on the processor, in Rust, with [vello_cpu](https://github.com/linebender/vello) for shapes and cosmic-text for words. The program is in [screen/](screen/SPEC.md) | We drew the hardest screen, the moving waveform at 1280 x 720, in three ways. **Measured** on an x86 server, one thread, half of the 600 pictures took less than: vello_cpu 1.2 to 1.9 ms, our own painter 1.8 ms with stairs on steep slopes, egui 0.1 ms plus the work of a graphics chip that we couldn't measure there. The result is a plain picture, so a window on a Mac, the panel of a Raspberry Pi without a desktop and a test all show the same pixels. Slint would need a paid licence for a device, or the GPL. **A guess**: a Raspberry Pi 5 is 3 to 5 times slower, which still leaves half of the time of a picture. Nobody has tried one |
 
 ## Still open
 
