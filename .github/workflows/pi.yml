@@ -23,12 +23,6 @@ jobs:
           fetch-depth: 0
       - name: Test pi.sh on pretend Pis
         run: engine/pi/test.sh
-      - name: TEMPORARY clippy
-        run: |
-          sudo apt-get update -q && sudo apt-get install -qy libasound2-dev
-          rustup toolchain install 1.100.1 --profile minimal --component clippy && rustup default 1.100.1
-          cd engine && CARGO_TARGET_DIR=/tmp/clippy cargo clippy --locked -p deck-play --features card --all-targets -- -D warnings
-          CARGO_TARGET_DIR=/tmp/clippy cargo clippy --locked -p deck-play --all-targets -- -D warnings
       # Debian 13 is what Raspberry Pi OS is made of. It gets only what the image of Raspberry Pi OS Lite has, then git,
       # and what the pretend card needs. The user has no sudo, four cores, and less memory than a Pi has.
       - name: Start Debian 13 without sudo and with 3 GB of memory
@@ -43,6 +37,7 @@ jobs:
           docker run -d --name pi --cpus 4 --memory 3g --memory-swap 3g --ulimit rtprio=95 --ulimit memlock=-1 \
             -u pi -v "$PWD:/home/pi/dj-decks" -w /home/pi/dj-decks pi sleep infinity
           docker exec pi sh -c '! command -v sudo && ! pkg-config --exists alsa && ! command -v cargo'
+          docker diff pi | sort >"$RUNNER_TEMP/before"
       - name: Check before anything is built
         run: docker exec pi engine/pi/pi.sh check
       - name: Build
@@ -51,7 +46,7 @@ jobs:
           echo "Most memory: $(($(docker exec pi cat /sys/fs/cgroup/memory.peak) / 1000000)) MB, with the files that Linux keeps in memory"
           du -sh engine/target engine/target/pi/rust
       - name: Nothing changed outside the project
-        run: test -z "$(docker diff pi | grep -v '/tmp$' | tee /dev/stderr)"
+        run: docker diff pi | sort | diff "$RUNNER_TEMP/before" -
       - name: Test the code for the sound card
         run: docker exec pi engine/pi/pi.sh cargo test --locked -p deck-play --features card --bin deck-play
       # PulseAudio pretends to have a card, as in engine.yml. It starts with a hole of two seconds, so 1 is right too.
