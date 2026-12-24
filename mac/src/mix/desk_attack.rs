@@ -640,7 +640,8 @@ fn c3_random_hands_never_click() {
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// The real thread and a card with its own thread. Everybody hurries, and nobody may hang.
+/// The real thread and a card with its own thread. Everybody hurries, and nobody may hang. A Mac has no pretend card.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn c4_everything_at_once() {
     use std::sync::mpsc;

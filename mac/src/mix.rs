@@ -87,8 +87,9 @@ impl Mix {
         let mix = Self { asks: asks.clone(), sounding: desk.sounding(), starts: Arc::default(), songs: desk.songs() };
         let ended = Ended(mix.clone());
         thread::spawn(move || {
-            // The desk goes first, and its card with it.
+            // The desk goes first, and its card with it. Then the presses that still wait, so that none is counted later.
             let ended = ended;
+            let incoming = incoming;
             let mut desk = desk;
             let mut awake = false;
             loop {
