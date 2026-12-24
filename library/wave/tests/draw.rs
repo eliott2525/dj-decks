@@ -1,4 +1,4 @@
-//! The rules 6 to 11 of `../../SPEC.md`, on sounds whose answer is known.
+//! The rules W1 to W6 of `../../SPEC.md`, on sounds whose answer is known.
 
 use deck_core::{Frame, Track};
 use decks_wave::{Column, Damaged, Wave, draw};
@@ -61,15 +61,49 @@ fn a_pure_note_is_loud_in_its_own_band_only() {
     }
 }
 
+/// Rule W4: a lone kick that starts in column `n` starts in column `n - 1`, `n` or `n + 1` of `peak` and of `low`.
 #[test]
-fn a_kick_starts_in_the_same_column_of_the_low_band() {
+fn a_lone_kick_starts_in_its_column_of_peak_and_low() {
     for rate in RATES {
         for step in 0..60 {
             let start = 0.5 + f64::from(step) * 0.00037;
             let wave = sound(rate, 1.0, |t| 0.9 * kick(t - start));
-            let first = |of: fn(&Column) -> u8| wave.columns.iter().position(|c| of(c) > 12).unwrap() as i64;
-            assert!((first(|c| c.peak) - first(|c| c.low)).abs() <= 1, "a kick at {start} s, {rate} Hz");
-            assert!((first(|c| c.low) - (start * 150.0) as i64).abs() <= 1, "a kick at {start} s, {rate} Hz");
+            for (name, of) in [("peak", (|c| c.peak) as fn(&Column) -> u8), ("low", |c| c.low)] {
+                let first = wave.columns.iter().position(|c| of(c) > 12).unwrap() as i64;
+                assert!((first - (start * 150.0) as i64).abs() <= 1, "{name}, a kick at {start} s, {rate} Hz");
+            }
+        }
+    }
+}
+
+/// Rule W4: under a loud bass, a kick still starts within one column in `peak`. So this is where a screen compares the
+/// beat line.
+///
+/// One can see it as long as the kick is more than twice as loud as the bass. From there on the two can cancel each
+/// other: a kick of 0.55 on a bass of 0.3 stays as quiet as the bass for up to 12 ms, in 12 of 360 cases that we
+/// calculated. That is in the sound itself. The drawing changes in the right column with any bass.
+#[test]
+fn a_kick_under_a_loud_bass_starts_in_its_column_of_peak() {
+    for rate in RATES {
+        for note in [41.2, 55.0, 73.4, 98.0, 110.0] {
+            for loud in [0.1, 0.2, 0.26, 0.3, 0.4] {
+                let bass = |t: f64| loud * (TAU * note * t).sin();
+                let alone = sound(rate, 0.5, bass);
+                let loudest = alone.columns.iter().map(|c| c.peak).max().unwrap();
+                // The kick meets the bass in each of its phases, and starts at each place in a column.
+                for step in 0..40 {
+                    let start = 0.3 + f64::from(step) * 0.00137;
+                    let n = (start * 150.0) as i64;
+                    let wave = sound(rate, 0.5, |t| bass(t) + 0.55 * kick(t - start));
+                    let what = format!("a kick at {start} s, a bass of {note} Hz and {loud}, {rate} Hz");
+                    let changed = wave.columns.iter().zip(&alone.columns).position(|(a, b)| a.peak != b.peak);
+                    assert!((changed.unwrap() as i64 - n).abs() <= 1, "{what}: changed in {changed:?}");
+                    if loud < 0.55 / 2.0 {
+                        let seen = wave.columns.iter().position(|c| c.peak > loudest);
+                        assert!((seen.unwrap() as i64 - n).abs() <= 1, "{what}: seen in {seen:?}");
+                    }
+                }
+            }
         }
     }
 }

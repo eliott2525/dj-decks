@@ -114,12 +114,15 @@ fn version(model: bool) -> u32 {
 
 /// The beats, with what the AI model heard. The same choices as in the test window (`engine/app/src/find_beats.rs`).
 fn found(track: &Track, heard: Option<&Heard>) -> Answer {
-    let best = match heard {
+    answer(match heard {
         None => find(track),
-        // When only the model doubts that there is a steady tempo, the lines stay, with a doubt.
-        Some(heard) => find_with(track, Some(heard)).or_else(|| find(track).map(|alone| Found { sure: 0.0, ..alone })),
-    };
-    answer(best)
+        Some(heard) => best(find_with(track, Some(heard)), || find(track)),
+    })
+}
+
+/// When only the model doubts that there is a steady tempo, the lines of the finder alone stay, with a doubt.
+fn best(with: Option<Found>, alone: impl FnOnce() -> Option<Found>) -> Option<Found> {
+    with.or_else(|| alone().map(|alone| Found { sure: 0.0, ..alone }))
 }
 
 fn answer(found: Option<Found>) -> Answer {
@@ -169,3 +172,7 @@ pub fn wave() -> Box<dyn Analyser> {
     let run = |track: &Track| Answer::Wave(decks_wave::draw(track).to_bytes());
     Box::new(Simple { name: "wave", version: decks_wave::VERSION, run })
 }
+
+#[cfg(test)]
+#[path = "analysers_tests.rs"]
+mod tests;

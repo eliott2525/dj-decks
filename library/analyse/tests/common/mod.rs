@@ -1,9 +1,12 @@
 //! Small music files and made-up analysers, shared by the tests.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
+
+mod sound;
 
 use deck_core::{SILENCE, Track};
 use decks_analyse::{Analyser, Answer, Job, News, identify, run};
 use decks_types::{Grid, Key};
+pub use sound::{Rng, chunk, music, wav};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,23 +29,6 @@ pub fn put(folder: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, bytes).unwrap();
     path
-}
-
-/// A piece of a WAV.
-pub fn chunk(name: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
-    let mut all = [&name[..], &(bytes.len() as u32).to_le_bytes(), bytes].concat();
-    if bytes.len() % 2 == 1 {
-        all.push(0);
-    }
-    all
-}
-
-/// A WAV with 16 bits, stereo. `before` and `after` are other chunks around the sound.
-pub fn wav(rate: u32, samples: &[i16], before: &[u8], after: &[u8]) -> Vec<u8> {
-    let format = [&[1, 0, 2, 0][..], &rate.to_le_bytes(), &(rate * 4).to_le_bytes(), &[4, 0, 16, 0]].concat();
-    let sound: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-    let inside = [b"WAVE".to_vec(), chunk(b"fmt ", &format), before.to_vec(), chunk(b"data", &sound), after.to_vec()];
-    chunk(b"RIFF", &inside.concat())
 }
 
 /// The sound of song `number`, from 1. The first number in it says which one it is.

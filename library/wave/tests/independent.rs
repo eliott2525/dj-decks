@@ -1,4 +1,4 @@
-//! Rules 6 to 11 of `../../SPEC.md`, tested by someone who hasn't read the code. All sound is calculated here, so the
+//! Rules W1 to W6 of `../../SPEC.md`, tested by someone who hasn't read the code. All sound is calculated here, so the
 //! right answer is known.
 
 use deck_bench::guard;
@@ -43,9 +43,9 @@ impl Rng {
     }
 }
 
-// Rules 6 and 7: which frames a column has, and the loudest number in it.
+// Rules W1 and W2: which frames a column has, and the loudest number in it.
 
-/// Rules 6 and 7, word for word. It looks at every frame for every column that it could be in.
+/// Rules W1 and W2, word for word. It looks at every frame for every column that it could be in.
 fn simple_peaks(rate: u32, frames: &[Frame]) -> Vec<u8> {
     let edge = |n: u64| n * u64::from(rate) / 150;
     let count = (frames.len() as u64 * 150).div_ceil(u64::from(rate));
@@ -173,7 +173,7 @@ fn very_low_rates_follow_the_same_rules() {
     }
 }
 
-// Rule 8: low, middle and high.
+// Rule W3: low, middle and high.
 
 /// A pure note, with 50 ms to come and 50 ms to go.
 fn add_note(frames: &mut [Frame], rate: u32, hz: f64, volume: [f64; 2], phase: f64) {
@@ -285,7 +285,7 @@ fn noise_in_one_band_is_drawn_there() {
     }
 }
 
-// Rule 9: a kick starts where it starts.
+// Rule W4: a kick starts where it starts.
 
 #[derive(Debug, Clone, Copy)]
 enum Hit {
@@ -420,7 +420,7 @@ fn mid_and_high_start_in_the_same_place_too() {
     }
 }
 
-// Rule 10: smaller drawings.
+// Rule W5: smaller drawings.
 
 /// Whether `small` can be made from `all` by cutting it into pieces that differ by at most one column, in any order of
 /// longer and shorter pieces.
@@ -498,7 +498,7 @@ fn one_loud_number_is_in_every_overview() {
     }
 }
 
-// Rule 11: the bytes.
+// Rule W6: the bytes.
 
 #[test]
 fn bytes_come_back_as_they_were() {

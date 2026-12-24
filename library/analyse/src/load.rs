@@ -40,7 +40,7 @@ pub(crate) enum Unpacked {
 }
 
 /// Unpacks a file that should have this many seconds.
-pub(crate) type Unpack = dyn Fn(&Path, f64, &mut Place, &Halt) -> Unpacked + Sync;
+pub(crate) type Unpack<'a> = dyn Fn(&Path, f64, &mut Place, &Halt) -> Unpacked + Sync + 'a;
 
 /// What must be the same twice.
 #[derive(PartialEq)]
