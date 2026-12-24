@@ -174,6 +174,139 @@ fn a_throw_goes_on_with_the_wheel_and_ends_with_it() {
     assert!((place(&mut robot) - before - 1.0).abs() < 0.001);
 }
 
+/// As on the drawn wheel: a throw is no hand any more, so Cue goes to the cue point and doesn't make a new one there.
+#[test]
+fn cue_ends_a_throw() {
+    // On the board and on a keyboard.
+    for cue in ["board tap cue", "tap cue"] {
+        let mut robot = loaded("");
+        say(&mut robot, "board tap play, wait 8000, board down hand, wait 100, board wheel -3 20, wait 50");
+        let state = say(&mut robot, &format!("board up hand, wait 100, {cue}, wait 100, state"));
+        assert_eq!((&state["deck"]["cue"], &state["deck"]["state"]), (&0.0.into(), &"paused".into()), "{state}");
+        assert_eq!((&state["deck"]["place"], &state["deck"]["hand"]), (&0.0.into(), &false.into()), "{state}");
+        // The wheel still turns, and moves nothing.
+        let state = say(&mut robot, "wait 1000, board wheel 0 300, wait 100, state");
+        assert_eq!((&state["deck"]["place"], &state["deck"]["state"]), (&0.0.into(), &"paused".into()), "{state}");
+    }
+    // On a paused deck, the cue point comes where the record was heard. The record stops a moment later, as after a
+    // throw of the drawn wheel.
+    let mut robot = loaded("");
+    say(
+        &mut robot,
+        "tap quantize, board tap play, wait 8000, board tap play, wait 100, board down hand, wait 100, board wheel -2 20",
+    );
+    let state = say(&mut robot, "wait 50, board up hand, wait 200, board tap cue, wait 200, state");
+    let (cue, place) = (state["deck"]["cue"].as_f64().unwrap(), state["deck"]["place"].as_f64().unwrap());
+    assert!((6.0..7.8).contains(&cue) && (0.0..0.12).contains(&(cue - place)), "{state}");
+    assert_eq!((&state["deck"]["state"], &state["deck"]["hand"]), (&"paused".into(), &false.into()), "{state}");
+}
+
+/// A hand that holds the record is a hand: Cue sets the cue point under it (rule 66 of the engine).
+#[test]
+fn cue_under_a_hand_sets_the_cue_point() {
+    let mut robot = loaded("");
+    say(&mut robot, "board tap play, wait 3000, board down hand, wait 200, board tap cue, wait 100, board up hand");
+    let state = say(&mut robot, "wait 100, state");
+    let cue = state["deck"]["cue"].as_f64().unwrap();
+    assert!((cue - 3.0).abs() < 0.1 && state["deck"]["state"] == "playing", "{state}");
+}
+
+#[test]
+fn a_throw_ends_at_both_edges_of_the_track() {
+    // Back over the start, at several speeds: the track begins at once, and not after seconds of silence.
+    for speed in [-1.5, -4.0, -8.0] {
+        let mut robot = loaded("");
+        say(&mut robot, "board tap play, wait 1000, board down hand, wait 100");
+        say(&mut robot, &format!("board wheel {speed} 20, wait 60, board up hand"));
+        // It goes back until the start, stands there for a moment, and plays on.
+        let (mut silent, mut before) = (0, f64::MAX);
+        for ms in 0.. {
+            assert!(ms < 3000, "at {speed} turns a second, the record never turns round");
+            let now = place(&mut robot);
+            silent += u32::from(now == 0.0);
+            if now > before {
+                break;
+            }
+            before = now;
+            say(&mut robot, "wait 1");
+        }
+        assert!(before < 0.01 && silent < 40, "at {speed} turns a second: from {before}, {silent} ms of silence");
+        let state = say(&mut robot, "wait 1000, state");
+        assert!((0.95..1.05).contains(&state["deck"]["place"].as_f64().unwrap()), "{state}");
+        assert_eq!((&state["deck"]["state"], &state["deck"]["hand"]), (&"playing".into(), &false.into()));
+        // The wheel still turns, and a hand on it catches the record.
+        let state = say(&mut robot, "board down hand, wait 300, state");
+        assert_eq!(state["deck"]["hand"], true);
+        assert!(state["deck"]["place"].as_f64().unwrap() < 1.0, "{state}");
+    }
+    // Forwards over the end: a deck that plays has ended, at the end.
+    let mut robot = loaded("");
+    let length = say(&mut robot, "state")["deck"]["length"].as_f64().unwrap();
+    say(&mut robot, "board tap play, wait 500, board down hand, wait 100, board wheel 8 20");
+    let (mut now, mut before) = (0.0, -1.0);
+    while now < length - 20.0 {
+        assert!(now > before, "it stands still at {now}");
+        before = now;
+        say(&mut robot, "wait 200");
+        now = place(&mut robot);
+    }
+    let state = say(&mut robot, "board up hand, wait 3000, state");
+    assert_eq!((&state["deck"]["state"], &state["deck"]["hand"]), (&"paused".into(), &false.into()), "{state}");
+    assert!((state["deck"]["place"].as_f64().unwrap() - length).abs() < 0.01, "{state}");
+}
+
+/// The same when the record was at the start already, or before it. The deck only says 0 there.
+#[test]
+fn a_backspin_from_the_start_or_before_it() {
+    let paused = "board down hand, wait 100, board wheel -4 20, wait 60, board up hand, wait 50, board tap play";
+    // The hand pulls the record 1 or 2 seconds before the start, lets go of it still, and takes it again.
+    let pulled = |ms: u32| {
+        format!(
+            "board tap play, wait 500, board down hand, wait 50, board wheel -1 20, wait {ms}, board wheel 0 20, wait 50, \
+             board up hand, wait 300, board down hand, wait 50, board wheel -4 20, wait 60, board up hand"
+        )
+    };
+    for orders in [paused.to_string(), pulled(900), pulled(1400)] {
+        let mut robot = loaded("");
+        say(&mut robot, &format!("{orders}, wait 30, board wheel 0 1000"));
+        let mut silent = 30;
+        while place(&mut robot) == 0.0 {
+            say(&mut robot, "wait 5");
+            silent += 5;
+            assert!(silent < 100, "after {orders}, the start is silent for {silent} ms");
+        }
+    }
+}
+
+/// The mouse reports less often than the wheel of the board. Each goes on as smoothly as without the other.
+#[test]
+fn the_drawn_wheel_stays_smooth_beside_a_board() {
+    let at = |turns: f64| {
+        let angle = 2.0 * std::f64::consts::PI * turns;
+        format!("{:.3} {:.3}", 103.6 + 30.0 * angle.cos(), 884.0 + 30.0 * angle.sin())
+    };
+    let mut robot = robot("--body");
+    say(&mut robot, &format!("{PLUG}, {LOAD}, board tap play, wait 2000"));
+    // The wheel of the board was used just before.
+    say(
+        &mut robot,
+        "board down hand, wait 100, board wheel 0.5, wait 100, board wheel 0, wait 50, board up hand, wait 300",
+    );
+    say(&mut robot, &format!("touch down {}", at(0.0)));
+    let mut places = Vec::new();
+    for step in 1..=30 {
+        for _ in 0..16 {
+            say(&mut robot, "wait 1");
+            places.push(place(&mut robot));
+        }
+        say(&mut robot, &format!("touch move {}", at(f64::from(step) * 0.016 / 1.8)));
+    }
+    let speeds: Vec<f64> = places.windows(2).map(|two| (two[1] - two[0]) * 1000.0).collect();
+    let steady = &speeds[200..460];
+    let (low, high) = (steady.iter().copied().fold(9.0, f64::min), steady.iter().copied().fold(-9.0, f64::max));
+    assert!(low > 0.9 && high < 1.1, "an even pull at normal speed goes from {low} to {high}");
+}
+
 #[test]
 fn the_edge_moves_the_beat_and_nothing_else() {
     let mut robot = loaded("");
@@ -234,6 +367,48 @@ fn what_another_keyboard_holds_stays_down() {
     let mut robot = loaded("");
     let state = say(&mut robot, "down cue, wait 200, board unplug, wait 100, state");
     assert_eq!(state["deck"]["state"], "previewing", "{state}");
+    // Cue is held on both. It comes up when the last one lets go, whichever that is.
+    for (first, last) in [("board unplug", "up cue"), ("board up cue", "up cue"), ("up cue", "board up cue")] {
+        let mut robot = loaded("");
+        let state = say(&mut robot, &format!("down cue, wait 200, board down cue, wait 100, {first}, wait 100, state"));
+        assert_eq!(state["deck"]["state"], "previewing", "{first}: {state}");
+        let state = say(&mut robot, &format!("{last}, wait 50, state"));
+        assert_eq!(state["deck"]["state"], "paused", "{last}: {state}");
+    }
+}
+
+/// The knob is held on both, in the list. It loads the song once, when the last finger lets go, and never for a cable.
+#[test]
+fn a_knob_that_two_hands_hold() {
+    for (first, last, loads) in [
+        ("board up knob", "up knob", 1),
+        ("up knob", "board up knob", 1),
+        ("board unplug", "up knob", 1),
+        ("up knob", "board unplug", 0),
+    ] {
+        let mut robot = loaded("");
+        let state = say(
+            &mut robot,
+            "tap browse, wait 400, board turn 3 10, wait 100, down knob, wait 50, board down knob, wait 50, state",
+        );
+        let load = state["deck"]["load"].as_u64().unwrap();
+        let state = say(&mut robot, &format!("{first}, wait 100, state"));
+        assert_eq!(state["deck"]["load"], load, "{first} loads something: {state}");
+        let state = say(&mut robot, &format!("{last}, wait 300, state"));
+        assert_eq!(state["deck"]["load"], load + loads, "{first}, {last}: {state}");
+    }
+}
+
+#[test]
+fn a_board_that_goes_away_under_the_knob_loads_nothing() {
+    for goes in ["board unplug", "board hang"] {
+        let mut robot = loaded("");
+        let state =
+            say(&mut robot, "tap browse, wait 400, board turn 3 10, wait 100, board down knob, wait 150, state");
+        let load = state["deck"]["load"].clone();
+        let state = say(&mut robot, &format!("{goes}, wait 400, state"));
+        assert_eq!((&state["deck"]["load"], &state["screen"]), (&load, &"browse".into()), "{goes}: {state}");
+    }
 }
 
 #[test]
@@ -380,6 +555,12 @@ fn a_mistake_in_an_order_changes_nothing() {
         assert!(answer["ok"] == false && answer["why"].is_string(), "{order}: {answer}");
     }
     say(&mut robot, PLUG);
+    // A recording that never ends, or that is full of nonsense.
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("bad.tape");
+    for times in ["0 opened\n18446744073709551615 end", "0 opened\n4000000000000 end", "9 opened\n5 end"] {
+        std::fs::write(&file, format!("board-tape 1\ntitle bad\nabout bad\nhands SIMULATED\n{times}\n")).unwrap();
+        assert_eq!(robot.answer(&format!("tape {}", file.display()))["ok"], false, "{times}");
+    }
     // A recording and a pretended board don't go together.
     assert_eq!(robot.answer(&recording("play-tap"))["ok"], false);
 }

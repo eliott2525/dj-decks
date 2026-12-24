@@ -10,10 +10,17 @@ use crate::{
 };
 use board_message::{Away, Button as Key, Fault, Flags, News, Orders, Reader};
 use deck_board::{Does, Feel, Moves};
-use deck_core::Wheel;
 use deck_face::{Glow, glow};
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc};
+use std::{
+    io::Write,
+    path::Path,
+    sync::{
+        Arc, OnceLock,
+        mpsc::{SyncSender, sync_channel},
+    },
+    thread,
+};
 
 pub mod sim;
 #[cfg(target_os = "linux")]
@@ -71,6 +78,7 @@ enum Is {
 
 impl Link {
     pub fn new(deck: Arc<DeckHandle>, feel: Feel) -> Link {
+        deck.set_wheel(feel.wheel());
         Link {
             reader: Reader::new(),
             moves: Moves::new(feel),
@@ -93,13 +101,14 @@ impl Link {
     /// One message. Give it everything that waits, in the order it came, before [`Link::quiet`].
     pub fn message(&mut self, now: Nanos, bytes: &[u8]) {
         self.reads(now, |reader, now, all| reader.take(now, bytes, &mut |news| all.push(news)));
+        let Link { reader, moves, deck, hands, orders, .. } = self;
+        let mut done = |does, at| do_it(deck, hands, orders, does, at);
+        moves.message(reader, bytes, now / 1000, || deck.own_speed(now), &mut done);
     }
 
     /// Nothing is waiting to be read. Call it at least every 20 ms.
     pub fn quiet(&mut self, now: Nanos) {
         self.reads(now, |reader, now, all| reader.quiet(now, &mut |news| all.push(news)));
-        let Link { moves, deck, hands, orders, .. } = self;
-        moves.tick(now / 1000, || deck.own_speed(now), &mut |does, at| do_it(deck, hands, orders, does, at));
     }
 
     /// The cable is out, or the program ends. Nothing on the board is down any more.
@@ -127,9 +136,6 @@ impl Link {
                     if flags.has(Flags::SIMULATED) { ". SIMULATED" } else { "" },
                 ));
                 self.is = Is::Here;
-                if flags.has(Flags::WHEEL) {
-                    self.deck.set_wheel(self.moves.feel().wheel());
-                }
                 self.orders.push(Order::Board(Said::Here));
             }
             News::Gone(away) => {
@@ -141,16 +147,10 @@ impl Link {
                 log(&format!("{fault} ({fault:?})"));
                 self.orders.push(Order::Board(Said::Fault(fault)));
             }
-            // A real wheel reports every millisecond, so the sound can follow it sooner than a trackpad. The sensor can also
-            // come later than the board.
-            News::Wheel { .. } | News::Down { button: Key::Hand, .. } => self.deck.set_wheel(self.moves.feel().wheel()),
             _ => {}
         }
         let Link { moves, deck, hands, orders, .. } = self;
         moves.news(&news, now / 1000, || deck.own_speed(now), &mut |does, at| do_it(deck, hands, orders, does, at));
-        if matches!(news, News::Gone(_) | News::Fault(Fault::NoWheel)) {
-            self.deck.set_wheel(Wheel::default());
-        }
     }
 
     /// What the show must hear, since the last time.
@@ -185,6 +185,11 @@ impl Link {
         Some(Orders { request: self.reader.ask(now / 1000), ..lights }.write())
     }
 
+    /// The last lights couldn't be written. They are tried again a moment later.
+    pub fn not_written(&mut self) {
+        self.lights = None;
+    }
+
     /// For a test: what the player knows of the board.
     pub fn told(&self) -> Value {
         let (is, why) = match self.is {
@@ -211,13 +216,28 @@ fn do_it(deck: &DeckHandle, hands: &mut Hands, orders: &mut Vec<Order>, does: Do
     let mut give = |hands: Vec<Hand>| orders.extend(hands.into_iter().map(|hand| Order::Hand(hand, when)));
     match does {
         Does::Button(button, down) => give(hands.button(button, down, when)),
+        Does::Lost(button) => give(hands.lost(button, when)),
         Does::Turn(clicks) => give(hands.turn(clicks, when)),
         Does::Tempo(tempo) => deck.act(deck_controls::Act::Tempo(tempo), when),
-        Does::Hand { gone, first, on } => deck.wheel(gone, first, on, when),
-        Does::Nudge(seconds) => deck.nudge(seconds, when),
+        Does::Hand { gone, top } => deck.wheel(gone, top, when),
+        Does::Nudge(seconds) => deck.wheel_nudge(seconds, when),
     }
 }
 
+/// Writes a line for whoever looks for a fault. A log that is full, or that nobody reads, can hold up its writer for ever.
+/// So a thread of its own writes it, and what has no room is left out: no press may wait for that.
 fn log(what: &str) {
-    eprintln!("Button board: {what}");
+    static LOG: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
+    let log = LOG.get_or_init(|| {
+        let (to, from) = sync_channel::<String>(64);
+        let write = move || {
+            for line in from {
+                let _ = writeln!(std::io::stderr(), "Button board: {line}");
+            }
+        };
+        thread::Builder::new().name("log".into()).spawn(write).ok().map(|_| to)
+    });
+    if let Some(log) = log {
+        let _ = log.try_send(what.into());
+    }
 }

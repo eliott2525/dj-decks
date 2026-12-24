@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 const TURN: f64 = 16_384.0;
 /// The player looks this often whether nothing comes.
 const QUIET: Nanos = 20 * MS;
+/// A recording can last this long, in microseconds.
+const LONGEST: u64 = 600_000_000;
 /// The wheel changes its speed in steps this long.
 const SMOOTH: u64 = 2_000;
 
@@ -119,6 +121,9 @@ impl Sim {
             return Err("a pretended board is there, or a recording still plays".into());
         }
         let first = tape.lines.first().map_or(0, |(at, _)| *at);
+        if tape.lines.iter().any(|(at, _)| at.checked_sub(first).is_none_or(|at| at > LONGEST)) {
+            return Err("a recording is at most 10 minutes long, and its times never go back".into());
+        }
         self.tape = tape.lines.iter().map(|(at, line)| (now + (at - first) * 1000, line.clone())).collect();
         self.quiet = now;
         Ok(self.tape.back().map_or(0, |(at, _)| at - now))

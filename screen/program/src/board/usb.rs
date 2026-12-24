@@ -116,15 +116,17 @@ fn run(mut link: Link, mut find: impl FnMut() -> Option<Port>, orders: &Sender<O
             }
         }
         if let Some(why) = gone {
-            log(&format!("the cable is out: {why}"));
             link.closed(clock::now());
+            log(&format!("the cable is out: {why}"));
             open = None;
             looked = None;
         } else if let Some(to) = lights
             && let Some(bytes) = link.lights(clock::now())
         {
-            // The last ones may still be on their way to a board that hangs. The next ones will say it all again.
-            let _ = to.try_send(bytes);
+            // The last ones may still be on their way.
+            if to.try_send(bytes).is_err() {
+                link.not_written();
+            }
         }
         for order in link.orders() {
             let _ = orders.send(order);
