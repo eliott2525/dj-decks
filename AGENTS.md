@@ -19,6 +19,7 @@ Don't rely on an old chat. If it isn't in these files, it isn't decided.
 | `DECISIONS.md` | Every choice, with its date and reason | Add a line the same day |
 | `chapters/NN-name/` | The lesson, what we built, what we measured | Write it when we reach it, never in advance |
 | `engine/SPEC.md` | What the sound engine must do, how we test it and who builds what | Read it before touching `engine/`. Change it when a step teaches us something |
+| `board/SPEC.md` | What the button board tells the player, and what counts as a press | Read it before touching `board/`. The pin table is in the code, not here |
 | `site/` | The code that turns these files into the website | It holds no facts of its own |
 
 Never copy a fact into a second file. Link to it.

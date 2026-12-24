@@ -1,0 +1,11 @@
+[package]
+name = "board-message"
+description = "The message between the button board and the player, and the rules for reading it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

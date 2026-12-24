@@ -1,0 +1,7 @@
+68000 here again=false waiting=none simulated=true wheel=false hung=false
+68000 tempo 32767 made=68000
+71000 down cue made=70800
+185000 fault missed unseen=9
+185000 up cue made=185000 why=missed
+301000 down play made=300600
+385000 up play made=380600 why=finger

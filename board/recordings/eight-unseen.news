@@ -1,0 +1,10 @@
+68000 here again=false waiting=none simulated=true wheel=false hung=false
+68000 tempo 32770 made=68000
+185000 down play made=108400
+185000 down loop-in made=112400
+185000 down loop-out made=116400
+185000 down knob made=120400
+185000 up play made=148400 why=finger
+185000 up loop-in made=152400 why=finger
+185000 up loop-out made=156400 why=finger
+185000 up knob made=160400 why=finger
