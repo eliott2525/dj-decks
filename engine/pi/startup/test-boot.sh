@@ -243,7 +243,8 @@ front 7; sees stick 120
 step "It stops, and starts again, from another computer"
 pi 'sudo deck stop'; front 1; sleep 3; login
 has said.txt 'The deck was closed'
-hasnt said.txt 'KEEPS STOPPING'
+# Older words can still stand higher up on that screen.
+pi 'sudo cat /run/issue.d/deck.issue' >said.txt; hasnt said.txt 'KEEPS STOPPING'
 pi 'sudo deck stop; sudo deck start'; front 7; sees stick 120
 
 step "It crashes once"
@@ -283,13 +284,14 @@ sleep 10; log
 [ "$(grep -c 'No screen: ' log.txt)" = 1 ] && right "it says so once" || { wrong "it says it more than once, or never:"; cat log.txt; }
 pi 'systemctl show deck -p NRestarts' >said.txt; has said.txt 'NRestarts=0'
 echo "The screen:"; screen detect; sees nothing 120
-for time in first second; do
-  echo "The sound card, for the $time time:"; qemu 'device_add usb-audio,id=card,bus=usb.0,audiodev=ear'; sees no-stick 60
-  echo "The stick, for the $time time:"; qemu 'device_add usb-storage,id=stick,bus=usb.0,drive=stick'; sees stick 60
-  [ $time = first ] || break
-  echo "Without the stick:"; qemu 'device_del stick'; sees no-stick 60
-  echo "Without the sound card:"; qemu 'device_del card'; sees nothing 60
-done
+plug_card='device_add usb-audio,id=card,bus=usb.0,audiodev=ear'
+plug_stick='device_add usb-storage,id=stick,bus=usb.0,drive=stick'
+echo "The sound card:"; qemu "$plug_card"; sees no-stick 60
+echo "The stick:"; qemu "$plug_stick"; sees stick 60
+echo "Without the stick:"; qemu 'device_del stick'; sees pulled 60
+echo "Without the sound card:"; qemu 'device_del card'; sees pulled-silent 60
+echo "The sound card again:"; qemu "$plug_card"; sees pulled 60
+echo "The stick again:"; qemu "$plug_stick"; sees stick 60
 check; has said.txt 'Nothing to repair'
 step "Pull the cable of the screen, and plug it in again"
 screen off; sleep 5
