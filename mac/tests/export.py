@@ -63,17 +63,18 @@ class Window:
         return self
 
     async def __aexit__(self, kind, *_):
+        # A trap that never went off has killed nobody. The program then still waits for its input to end.
+        killed = self.trapped.is_set() and self.trap is not None and self.trap[1] == signal.SIGKILL
         # os.kill, because asyncio would first ask whether the program has ended, and then lose how it ended.
-        if self.trap is None or self.trap[1] != signal.SIGKILL:
-            if self.child.returncode is None:
-                os.kill(self.child.pid, signal.SIGCONT)
-            self.child.stdin.close()
+        if not killed and self.child.returncode is None:
+            os.kill(self.child.pid, signal.SIGCONT)
+        self.child.stdin.close()
         await self.receiver
         code = await self.child.wait()
         await self.page.close()
         if kind is None:
             assert not [error for error in self.errors if error != LATE], self.errors
-            assert code == (-signal.SIGKILL if self.trap else 0), code
+            assert code == (-signal.SIGKILL if killed else 0), code
 
     async def send(self, message):
         self.child.stdin.write((message + '\n').encode())
