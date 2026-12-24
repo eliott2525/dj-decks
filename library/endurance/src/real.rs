@@ -108,7 +108,8 @@ pub fn real(seed: u64, seconds: f64, longest: f64) -> Result<Report, String> {
     let mut truth: Vec<Grid> = mac.songs.iter().map(|song| song.grid).collect();
 
     let (mut remote, mut player) = deck_live::connect(engine(RATE), RATE);
-    let shared = Shared { holes: mac.songs.iter().map(|_| AtomicU64::new(0)).collect(), ..Shared::default() };
+    let holes = mac.songs.iter().map(|_| AtomicU64::new(0)).collect();
+    let shared = Shared { holes, quiet: AtomicU64::new(HOLE), ..Shared::default() };
     // Two of its silences can meet, at the end of a loop or in a jump, and the slowest tempo makes them longer.
     let quiet: Vec<u64> = mac.songs.iter().map(|song| HOLE + (2.0 * silence(&song.sound) / 0.84) as u64).collect();
     let begin = Instant::now();

@@ -9,6 +9,7 @@ Each part has its own tests. This one joins them: the [deck](../../engine/core) 
 ```sh
 library/endurance/github-test.sh          # the tests, on GitHub's Linux and ARM machines
 library/endurance/github-test.sh disk     # only the disk that gives errors
+library/endurance/github-test.sh real     # only the 15 minutes on the real clock
 library/endurance/github-test.sh long     # all of it: the long nights, the disk that gives errors, and 15 minutes on the real clock
 ```
 

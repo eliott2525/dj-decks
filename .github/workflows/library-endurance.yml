@@ -1,8 +1,8 @@
 # Whole nights on the real deck, with the real decoder and library, and a stick that is pulled out.
 # library/endurance/github-test.sh starts it. What it shows: library/endurance/README.md
 #
-# A branch library-endurance/quick/... runs the tests, library-endurance/disk/... only the disk that gives errors, and
-# library-endurance/long/... all of it.
+# A branch library-endurance/quick/... runs the tests, library-endurance/disk/... only the disk that gives errors,
+# library-endurance/real/... only the evening on the real clock, and library-endurance/long/... all of it.
 name: Endurance
 on:
   workflow_dispatch:
@@ -28,6 +28,8 @@ jobs:
           - { name: Linux ARM, on: ubuntu-24.04-arm, seed: 200 }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 45
+    env:
+      WHAT: ${{ contains(github.ref, '/quick/') && 'quick' || contains(github.ref, '/disk/') && 'disk' || contains(github.ref, '/real/') && 'real' || 'all' }}
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt && rustup default 1.100.1
@@ -40,12 +42,12 @@ jobs:
       - run: cargo clippy --locked -p decks-endurance --all-targets -- -D warnings
         if: ${{ !cancelled() }}
       - run: cargo test --locked -p decks-endurance --no-fail-fast -- --show-output
-        if: ${{ !cancelled() && !contains(github.ref, '/disk/') }}
+        if: ${{ !cancelled() && contains('quick all', env.WHAT) }}
       - run: cargo build --locked --release -p decks-endurance
-        if: ${{ !cancelled() && !contains(github.ref, '/quick/') }}
+        if: ${{ !cancelled() && env.WHAT != 'quick' }}
       # Each one looks at its own memory, so they can run side by side.
       - name: Nights on a pretend clock
-        if: ${{ !cancelled() && !contains(github.ref, '/quick/') && !contains(github.ref, '/disk/') }}
+        if: ${{ !cancelled() && env.WHAT == 'all' }}
         run: |
           for part in 0 1 2; do
             target/release/decks-endurance night seed=$((${{ matrix.seed }} + 10 * part)) nights=3 changes=400 &
@@ -55,7 +57,7 @@ jobs:
           for one in $all; do wait "$one" || bad=1; done
           exit $bad
       - name: A disk that gives errors
-        if: ${{ !cancelled() && !contains(github.ref, '/quick/') }}
+        if: ${{ !cancelled() && contains('disk all', env.WHAT) }}
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy exfatprogs dosfstools
@@ -66,5 +68,5 @@ jobs:
           done
           exit ${bad:-0}
       - name: An evening on the real clock
-        if: ${{ !cancelled() && !contains(github.ref, '/quick/') && !contains(github.ref, '/disk/') }}
+        if: ${{ !cancelled() && contains('real all', env.WHAT) }}
         run: target/release/decks-endurance real seed=${{ matrix.seed }} seconds=900
