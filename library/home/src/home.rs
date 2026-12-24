@@ -178,22 +178,13 @@ fn claim(db: &mut Connection, folder: &Path) -> Result<(), Problem> {
     // Not every disk knows when a file was made. The place on the disk is enough for nearly all copies.
     let own = [("inode", about.ino() as i64), ("born", born.map_or(0, |time| time.as_nanos() as i64))];
     let ours = |db: &Connection| {
-        let is = |name: &str, value: i64| number(db, name).ok() == Some(value);
-        let newest = last(folder).is_none_or(|(device, count)| {
-            is("device", device.0.into()) && number(db, "count").is_ok_and(|known| known >= count)
-        });
-        newest && own.iter().all(|(name, value)| is(name, *value))
+        is_newest(db, folder) && own.iter().all(|(name, value)| number(db, name).ok() == Some(*value))
     };
     if !ours(db) {
         let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another program may have been faster.
         if !ours(&change) {
-            if let Some((device, count)) = last(folder) {
-                was(&change, device, count)?;
-                saw(&change, count as u64)?;
-            }
-            let device = new_device(&change)?;
-            remember_last(folder, device, number(&change, "count")?)?;
+            renew(&change, folder)?;
             for (name, value) in own {
                 change.execute("INSERT OR REPLACE INTO numbers VALUES (?, ?)", params![name, value])?;
             }
@@ -201,6 +192,24 @@ fn claim(db: &mut Connection, folder: &Path) -> Result<(), Problem> {
         change.commit()?;
     }
     Ok(())
+}
+
+/// Whether the small file beside the library knows nothing newer than the library itself.
+pub(crate) fn is_newest(db: &Connection, folder: &Path) -> bool {
+    last(folder).is_none_or(|(device, count)| {
+        number(db, "device").ok() == Some(device.0.into()) && number(db, "count").is_ok_and(|known| known >= count)
+    })
+}
+
+/// Gives this Mac a new number, and goes on counting from the largest count that the library or the small file knows.
+pub(crate) fn renew(change: &Connection, folder: &Path) -> Result<Device, Problem> {
+    if let Some((device, count)) = last(folder) {
+        was(change, device, count)?;
+        saw(change, count as u64)?;
+    }
+    let device = new_device(change)?;
+    remember_last(folder, device, number(change, "count")?)?;
+    Ok(device)
 }
 
 /// What the small file beside the library says. `None` when it isn't there, or can't be read.

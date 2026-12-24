@@ -1,6 +1,6 @@
 //! What the owner said (rules C1 to C9), and which of it a stick doesn't need any more (N3).
 
-use crate::home::{DAMAGED, new_device, number, remember_last};
+use crate::home::{DAMAGED, is_newest, number, remember_last, renew};
 use crate::waves::sum;
 use crate::{Home, Problem};
 use decks_types::{AudioId, Correction, Device, Field, Grid, Heads, Key, Library, MOST_REPLACED, Stamp, What, settle};
@@ -44,8 +44,11 @@ impl Home {
         }
         let known = corrections(&change, id, what.field())?;
         let replaces = settle(&known).into_values().next().map_or(Vec::new(), |heads| heads.stamps());
-        // Another program could have changed both since we opened the file.
-        let by = Device(change.query_row("SELECT value FROM numbers WHERE name = 'device'", [], |row| row.get(0))?);
+        // Another program could have changed both since we opened the file, or somebody put an older library in its place.
+        let by = match is_newest(&change, &folder) {
+            true => Device(change.query_row("SELECT value FROM numbers WHERE name = 'device'", [], |row| row.get(0))?),
+            false => renew(&change, &folder)?,
+        };
         let count = number(&change, "count")? as u64 + 1;
         let new = Correction { id, what, stamp: Stamp { count, by }, replaces, decoder };
         add(&change, &new)?;
@@ -86,8 +89,7 @@ impl Home {
         // One that we made and don't remember: this library is an older copy, or a copy on a second Mac. The other one
         // may go on with our number, so we take a new one.
         if new.iter().any(|one| one.stamp.by == device) {
-            device = new_device(&change)?;
-            remember_last(&folder, device, number(&change, "count")?)?;
+            device = renew(&change, &folder)?;
         }
         change.commit()?;
         self.device = device;

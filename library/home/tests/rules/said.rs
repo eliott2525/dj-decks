@@ -161,6 +161,37 @@ fn a_stick_keeps_what_its_older_library_didnt_have() {
     assert_eq!(home.taken(&library(&[&a, &false_a]), &[false_a]).unwrap(), []);
 }
 
+/// Rule C5: somebody copies an older library over the present one. Then the same count would be used twice, also by a
+/// program that has the library open all the time.
+#[test]
+fn an_older_library_in_the_same_place_takes_a_new_number() {
+    for open in [true, false] {
+        let (folder, mut home, ids) = filled(&format!("older in place {open}"), 2);
+        let library = folder.join("library");
+        let first = home.correct(ids[0], grid(120.0)).unwrap();
+        let file = library.join("library.sqlite");
+        let old = std::fs::read(&file).unwrap();
+        let second = home.correct(ids[0], grid(121.0)).unwrap();
+        assert_eq!(second.stamp, Stamp { count: 2, by: first.stamp.by });
+        // This keeps the place on the disk.
+        std::fs::write(&file, old).unwrap();
+        if !open {
+            home = Home::open(&library).unwrap();
+        }
+        let other = home.correct(ids[0], grid(122.0)).unwrap();
+        assert_ne!(other.stamp.by, first.stamp.by);
+        assert_eq!((other.stamp.count, other.replaces), (3, vec![first.stamp]));
+        assert_eq!(home.device(), other.stamp.by);
+        assert!(home.made_here(second.stamp), "it was said on this Mac");
+        // The one that the older library doesn't know comes back from a stick, and the owner sees both.
+        assert_eq!(home.take(&[first, second.clone()]).unwrap(), [second]);
+        assert_eq!(home.disagreements().unwrap().len(), 1);
+        // From here on, nothing is new any more.
+        assert_eq!(home.correct(ids[1], grid(99.0)).unwrap().stamp, Stamp { count: 4, by: other.stamp.by });
+        assert_eq!(Home::open(&library).unwrap().device(), other.stamp.by);
+    }
+}
+
 /// Rule C5: a copy of the library, for example on a second Mac, never uses the number of the first one.
 #[test]
 fn a_copy_of_the_library_takes_its_own_number() {
