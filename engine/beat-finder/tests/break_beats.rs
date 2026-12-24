@@ -101,10 +101,9 @@ fn an_early_snare_does_not_move_the_grid_off_the_kicks() {
     check("early snare", &sound, &made.hit);
 }
 
-/// A plucked bass between the kicks that is louder than them. The grid goes on the bass, half a beat from each kick.
-/// A doubt that catches this also doubts many right grids, so without the model it stays wrong.
+/// A plucked bass between the kicks that is louder than them. Loudness alone puts the grid on the bass, half a beat from
+/// each kick.
 #[test]
-#[ignore = "a known fault, see engine/notes/06-beat-finder.md"]
 fn a_bass_between_the_kicks_does_not_take_the_grid() {
     let made = make(&Recipe::plain(1, 125.0, 120.0));
     let mut sound = frames(&made);

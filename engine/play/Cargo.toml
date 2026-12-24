@@ -1,0 +1,31 @@
+[package]
+name = "deck-play"
+description = "Plays a track on Linux without a window, and measures it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# A real sound card, through ALSA. Needs libasound2-dev and pkg-config on Linux.
+card = ["dep:cpal"]
+
+[dependencies]
+# The tracks it can make up, and the counter of memory.
+deck-bench = { path = "../bench" }
+deck-core.workspace = true
+deck-decode.workspace = true
+deck-live.workspace = true
+rtrb = "0.4.1"
+serde_json = "1.0"
+stretch-own = { path = "../stretch/own" }
+
+cpal = { version = "0.18.2", optional = true }
+
+# Real-time priority, locked memory, exact waiting, and keys one by one from the terminal.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

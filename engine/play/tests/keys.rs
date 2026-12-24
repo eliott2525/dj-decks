@@ -1,0 +1,103 @@
+//! `keys`, without a terminal and through a pretend one.
+
+mod tools;
+
+use tools::*;
+
+#[test]
+fn keys_without_a_terminal_ends_with_a_message() {
+    // Its input is at its end, or it is a pipe on which nothing comes, or one with the right letters in it.
+    for input in [Input::Closed, Input::Silent, Input::Text(" lc".into())] {
+        let done = deck_play_with(&["keys", "--to", "clock", "made-up:2"], input);
+        assert_ne!(done.code, Some(0), "{}", done.all());
+        assert!(!done.err.trim().is_empty(), "it ends without a message");
+    }
+}
+
+#[test]
+fn keys_checks_its_options_too() {
+    for wrong in [&["--to", "radio"][..], &["--block", "0"], &["--loud"]] {
+        refused(&[&["keys"], wrong, &["made-up:2"]].concat());
+    }
+}
+
+/// `script` is on every Ubuntu machine. It gives a program a terminal, and types what comes on its own input.
+#[cfg(target_os = "linux")]
+mod terminal {
+    use super::*;
+    use deck_bench::tracks::places;
+    use serde_json::Value;
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    /// Types these keys, each after its time in seconds, and waits for the end.
+    fn type_keys(folder: &Folder, track: &str, saved: &str, keys: &[(f64, &str)]) -> Value {
+        let json = folder.path("keys.json");
+        // The paths are ours, and have nothing in them that a shell would change.
+        let program = env!("CARGO_BIN_EXE_deck-play");
+        let line =
+            format!("'{program}' keys --to clock --bpm 480 --first 0 --save '{saved}' --json '{json}' '{track}'");
+        let mut terminal = Command::new("script")
+            .args(["-q", "-e", "-c", &line, "/dev/null"])
+            .env("TERM", "xterm")
+            .env("SHELL", "/bin/sh")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the program `script`");
+        let (mut stdin, mut stdout) = (terminal.stdin.take().unwrap(), terminal.stdout.take().unwrap());
+        let (send, screen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut some = [0; 4_096];
+            while let Ok(count @ 1..) = stdout.read(&mut some) {
+                let _ = send.send(some[..count].to_vec());
+            }
+        });
+        // It is ready once it has written its first line.
+        let first = screen.recv_timeout(Duration::from_secs(60)).expect("something on the screen");
+        for (after, key) in keys {
+            sleep(Duration::from_secs_f64(*after));
+            let _ = stdin.write_all(key.as_bytes());
+            let _ = stdin.flush();
+        }
+        let status = wait(&mut terminal, Duration::from_secs(30));
+        let text: Vec<u8> = first.into_iter().chain(screen.try_iter().flatten()).collect();
+        let text = String::from_utf8_lossy(&text);
+        assert!(status.is_some(), "it doesn't end: {text}");
+        assert!(!text.contains("panicked"), "{text}");
+        assert!(exists(&json), "no report at the end: {text}");
+        serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).expect("a report in JSON")
+    }
+
+    #[test]
+    fn space_l_c_and_esc_play_loop_cue_and_end() {
+        let folder = Folder::new();
+        let track = folder.track("placed.wav", RATE, &places(0, 20 * RATE as usize));
+        let saved = folder.path("keys.wav");
+        // With 480 beats per minute, the loop of 4 beats lasts half a second.
+        let keys = [(0.5, " "), (0.6, "l"), (1.6, "c"), (0.6, "\x1b")];
+        let report = type_keys(&folder, &track, &saved, &keys);
+        assert_eq!((&report["to"], &report["real_time"]), (&"clock".into(), &true.into()));
+        let (_, sound) = read_wav(&std::fs::read(&saved).unwrap());
+        assert_eq!(report["sound"]["frames"].as_u64(), Some(sound.len() as u64));
+        let found: Vec<Piece> = pieces(&sound).into_iter().filter(|piece| piece.frames >= 100).collect();
+        // Space: from the first frame on. L: back by the length of the loop. C: back to the cue point, and silent.
+        assert_eq!(found.first().map(|piece| piece.place), Some(0), "{found:?}");
+        let back = found.windows(2).filter(|pair| pair[0].ahead() - pair[1].ahead() == 24_000).count();
+        assert!(back >= 1, "a loop of 4 beats: {found:?}");
+        let end = found.last().unwrap().end() as usize;
+        assert!(end + 9_600 < sound.len() && silent(&sound[end + 480..]), "Cue stops the track: {found:?}");
+    }
+
+    #[test]
+    fn ctrl_c_ends_it_with_a_report_too() {
+        let folder = Folder::new();
+        let track = folder.track("placed.wav", RATE, &places(0, 5 * RATE as usize));
+        let report = type_keys(&folder, &track, &folder.path("keys.wav"), &[(0.4, " "), (0.5, "\x03")]);
+        assert_eq!(report["to"], "clock");
+    }
+}

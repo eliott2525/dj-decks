@@ -1,7 +1,7 @@
 use crate::laps::Laps;
 use crate::loops::{BLEND_CHUNK, blend_frames};
 use crate::place::{ExactPos, Line};
-use crate::sinc::{SincScratch, SincTable};
+use crate::sinc::{SincScratch, SincTable, at_normal_speed, float};
 use crate::{Frame, Loop, MakeStretch, SILENCE, Stretch, TEMPO_MAX, Track, blend_at};
 
 /// Grain timing and loop context for one active or preparing grain machine session.
@@ -418,13 +418,10 @@ impl StretchPool {
 /// Straight track position (relative to `base_behind`) of material frame `m` at normal pitch and `card_rate`.
 pub(crate) fn straight_at_mat(m: i64, base_behind: i64, file_rate: u32, card_rate: u32) -> f64 {
     if file_rate == card_rate {
-        (i128::from(m) - i128::from(base_behind)) as f64
+        float(i128::from(m) - i128::from(base_behind))
     } else {
-        let num = i128::from(m) * i128::from(file_rate);
-        let den = i128::from(card_rate.max(1));
-        let q = num.div_euclid(den) - i128::from(base_behind);
-        let r = num.rem_euclid(den);
-        q as f64 + (r as f64) / (den as f64)
+        let (whole, rest) = at_normal_speed(i128::from(m), base_behind, file_rate, card_rate);
+        whole + rest
     }
 }
 

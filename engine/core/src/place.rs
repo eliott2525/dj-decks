@@ -1,7 +1,7 @@
 use crate::history::HeardFrame;
 use crate::laps::Laps;
 use crate::loops::{ActiveBlend, Fade, PendingExit};
-use crate::sinc::{SincTable, track_pos_lap};
+use crate::sinc::{SincTable, float, track_pos_lap};
 use crate::{Loop, MAX_FRAMES, soft};
 
 /// Double-double number (`hi + lo`, with `|lo| <= 0.5 ulp(hi)`).
@@ -192,7 +192,7 @@ impl Line {
         if self.push.speed == 0.0 {
             return pos;
         }
-        pos.add(ExactPos::from_f64(self.push.speed).mul(ExactPos::from_f64(frames as f64)).mul(ratio))
+        pos.add(ExactPos::from_f64(self.push.speed).mul(ExactPos::from_f64(float(frames))).mul(ratio))
     }
 
     /// From output frame `at` on, the edge of the wheel adds `speed` to the speed of this line (rule 85).
@@ -328,13 +328,9 @@ impl Line {
                 lin.add(quad)
             }
             Some(r) => {
-                // Over `[0, R]`: (a + b) * R / 2. After `R`: b * (k - R).
-                let a = ExactPos::from_f64(self.speed);
-                let b = ExactPos::from_f64(r.target);
-                let rf = ExactPos::from_f64(r.len as f64);
-                let d_ramp = a.add(b).mul(rf).mul(ExactPos::from_f64(0.5));
-                let d_after = b.mul(ExactPos::from_f64((k - r.len) as f64));
-                d_ramp.add(d_after)
+                // After `R`: b * (k - R).
+                let d_after = ExactPos::from_f64(r.target).mul(ExactPos::from_f64((k - r.len) as f64));
+                self.way_of_ramp(r).add(d_after)
             }
         };
         self.anchor_pos.add(d_out.mul(ratio))
@@ -350,6 +346,52 @@ impl Line {
         }
         let raw = self.pos_exact_at(n, file_rate, card_rate);
         if behind == 0 { raw.to_f64() } else { raw.sub(ExactPos::from_f64(behind as f64)).to_f64() }
+    }
+
+    /// The places of `out.len()` output frames from `n0` on. Each is the very number that `pos_minus` gives.
+    pub fn places(&self, behind: i64, n0: u64, start_frames: u64, file_rate: u32, card_rate: u32, out: &mut [f64]) {
+        if self.exact_zero {
+            for (n, place) in (n0..).zip(out) {
+                *place = self.pos_minus(behind, n, start_frames, file_rate, card_rate);
+            }
+            return;
+        }
+        let ratio = ExactPos::ratio(file_rate, card_rate);
+        let place = |own: ExactPos, n: u64| {
+            let raw = self.pushed(own, i128::from(n) - i128::from(self.push.since), ratio);
+            if behind == 0 { raw.to_f64() } else { raw.sub(ExactPos::from_f64(behind as f64)).to_f64() }
+        };
+        // From the frame after this one on, the speed stays the same.
+        let steady = self.anchor_frame.saturating_add(self.ramp.map_or(0, |r| r.len));
+        let before = usize::try_from(steady.saturating_add(1).saturating_sub(n0)).unwrap_or(usize::MAX).min(out.len());
+        let (first, rest) = out.split_at_mut_checked(before).unwrap_or_default();
+        for (n, slot) in (n0..).zip(first) {
+            *slot = place(self.own_pos_exact_at(n, ratio), n);
+        }
+        let n0 = n0.saturating_add(before as u64);
+        let way = |speed: f64, frames: u64| ExactPos::from_f64(speed).mul(ExactPos::from_f64(frames as f64));
+        // The formulas of `own_pos_exact_at`, with what is the same for all frames calculated once.
+        match self.ramp.filter(|r| r.len > 0) {
+            Some(r) => {
+                let ramp = self.way_of_ramp(r);
+                for (n, slot) in (n0..).zip(rest) {
+                    *slot = place(self.anchor_pos.add(ramp.add(way(r.target, n - steady)).mul(ratio)), n);
+                }
+            }
+            None => {
+                let speed = self.ramp.map_or(self.speed, |r| r.target);
+                for (n, slot) in (n0..).zip(rest) {
+                    *slot = place(self.anchor_pos.add(way(speed, n - steady).mul(ratio)), n);
+                }
+            }
+        }
+    }
+
+    /// How far a whole ramp takes the track, in output frames at normal speed: (a + b) * R / 2.
+    #[inline]
+    fn way_of_ramp(&self, r: SpeedRamp) -> ExactPos {
+        let (a, b) = (ExactPos::from_f64(self.speed), ExactPos::from_f64(r.target));
+        a.add(b).mul(ExactPos::from_f64(r.len as f64)).mul(ExactPos::from_f64(0.5))
     }
 
     /// First output frame `>= self.start_at` where `self.pos_minus(behind, n) >= target_pos`.
@@ -411,6 +453,33 @@ impl Line {
         refine_first(place, target_pos, ramp_end, u64::MAX, &mut n)
     }
 
+    /// Whether the place surely stays more than a track frame before `end` from output frame `n0` to `n`. That costs much less
+    /// than an exact place, and the rounding here is far smaller than a frame.
+    #[inline]
+    fn stays_before(&self, end: f64, behind: i64, (n0, n): (u64, u64), file_rate: u32, card_rate: u32) -> bool {
+        let fastest = self.ramp.map_or(self.speed, |r| r.target.max(self.speed)).max(0.0);
+        let own = fastest * n.saturating_sub(self.anchor_frame) as f64;
+        let pushed = self.push.speed.max(0.0) * n.saturating_sub(self.push.since) as f64;
+        let most = self.anchor_pos.hi - behind as f64 + (own + pushed) * step_for(file_rate, card_rate);
+        n0 >= self.anchor_frame && n0 >= self.push.since && most < end - 1.0
+    }
+
+    /// Whether `first_frame_at_or_after` surely gives a frame after `n`, asked at output frame `now`. A nudge asks that at every
+    /// frame, and the frame itself takes many exact places.
+    #[inline]
+    pub fn comes_after(
+        &self,
+        behind: i64,
+        target_pos: f64,
+        (now, n): (u64, u64),
+        file_rate: u32,
+        card_rate: u32,
+    ) -> bool {
+        let slowest = self.ramp.map_or(self.speed, |r| r.target.min(self.speed)) + self.push.speed;
+        // On a line that goes back, the target could lie behind.
+        slowest >= 0.0 && self.stays_before(target_pos, behind, (now, n), file_rate, card_rate)
+    }
+
     /// Number of frames in `0..=limit` from `n0` until `pos_minus(behind, n0 + m) >= end`.
     #[allow(clippy::too_many_arguments)]
     pub fn frames_until(
@@ -426,10 +495,13 @@ impl Line {
         if limit == 0 {
             return 0;
         }
+        let last = n0.saturating_add(limit as u64);
+        if self.stays_before(end, behind, (n0, last), file_rate, card_rate) {
+            return limit;
+        }
         if self.pos_minus(behind, n0, start_frames, file_rate, card_rate) >= end {
             return 0;
         }
-        let last = n0.saturating_add(limit as u64);
         if self.pos_minus(behind, last, start_frames, file_rate, card_rate) < end {
             return limit;
         }
@@ -562,6 +634,9 @@ pub(crate) struct Playhead {
     /// The sound of a hand still goes on alone after a return. The deck comes in during this blend (rules 72 and 91).
     pub enters: Option<Fade>,
 }
+
+/// Output frames whose places are calculated together.
+const HEARD_CHUNK: usize = 64;
 
 /// What `Playhead::loop_spec` is without a loop.
 pub(crate) const NO_LOOP: Loop = Loop { start: 0, length: 0.0 };
@@ -867,15 +942,13 @@ impl Playhead {
         before.start.saturating_add(self.behind()).saturating_sub(self.laps.base) as f64
     }
 
-    /// Where the deck is at output frame `n`: how far behind the line, and what was heard then.
+    /// The lap that the position is on at output frame `n`: how far it lies behind the line, its loop and its number.
     ///
     /// The lap is the one that the position is on (rule 32). It goes over where the next lap reaches the start of the loop,
     /// and not where the blend ends: a slower tempo can move that moment to after the blend.
-    fn whereabouts(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> (i64, HeardFrame) {
-        let place = |behind: i64| self.voice_place_at(behind, n, start_frames, file_rate, card_rate);
+    fn lap_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> (i64, u32, u32) {
         let at = |behind: i64, loop_id: u32, lap: u64| {
-            let lap = if loop_id == 0 { 0 } else { u32::try_from(lap).unwrap_or(u32::MAX) };
-            (behind, HeardFrame { pos: place(behind), loop_id, lap })
+            (behind, loop_id, if loop_id == 0 { 0 } else { u32::try_from(lap).unwrap_or(u32::MAX) })
         };
         if let Some(exit) = self.pending_exit
             && self.blend.is_none_or(|b| n >= b.end_frame())
@@ -885,7 +958,8 @@ impl Playhead {
         // Asked of the straight place, as `next_jump` does. The place of the lap itself is a smaller number, so it can be
         // rounded the other way, and the position would go over one frame after the jump.
         if let Some(last) = self.before
-            && place(self.laps.base) < self.goes_over_at(last)
+            && (self.line.stays_before(self.goes_over_at(last), self.laps.base, (n, n), file_rate, card_rate)
+                || self.voice_place_at(self.laps.base, n, start_frames, file_rate, card_rate) < self.goes_over_at(last))
         {
             return at(last.behind, last.loop_id, last.lap);
         }
@@ -900,12 +974,44 @@ impl Playhead {
             let lap = u32::try_from(self.laps.lap).unwrap_or(u32::MAX);
             return HeardFrame { pos: self.point, loop_id: self.loop_id, lap };
         }
-        self.whereabouts(n, start_frames, file_rate, card_rate).1
+        let (behind, loop_id, lap) = self.lap_at(n, start_frames, file_rate, card_rate);
+        HeardFrame { pos: self.voice_place_at(behind, n, start_frames, file_rate, card_rate), loop_id, lap }
+    }
+
+    /// What was heard in `out.len()` output frames from `n0` on: `heard_at` for each of them, calculated together.
+    pub fn heard_from(&self, n0: u64, start_frames: u64, file_rate: u32, card_rate: u32, out: &mut [HeardFrame]) {
+        // A nudge goes on frame by frame.
+        if let [heard] = out {
+            *heard = self.heard_at(n0, start_frames, file_rate, card_rate);
+            return;
+        }
+        let mut places = [0.0; HEARD_CHUNK];
+        for (part, out) in out.chunks_mut(HEARD_CHUNK).enumerate() {
+            let first = n0.saturating_add((part * HEARD_CHUNK) as u64);
+            let last = first.saturating_add(out.len() as u64 - 1);
+            let lap_at = |n: u64| self.lap_at(n, start_frames, file_rate, card_rate);
+            let lap = lap_at(first);
+            // The position never goes back to a lap that it has left. So if it is on one lap at both ends, it is there in
+            // between too. A way back that waits is a third lap.
+            let one_lap =
+                first >= self.still_until && self.pending_exit.is_none() && (last == first || lap_at(last) == lap);
+            if one_lap && let Some(places) = places.get_mut(..out.len()) {
+                let (behind, loop_id, lap) = lap;
+                self.line.places(behind, first, start_frames, file_rate, card_rate, places);
+                for (heard, pos) in out.iter_mut().zip(places) {
+                    *heard = HeardFrame { pos: *pos, loop_id, lap };
+                }
+            } else {
+                for (n, heard) in (first..).zip(out) {
+                    *heard = self.heard_at(n, start_frames, file_rate, card_rate);
+                }
+            }
+        }
     }
 
     /// Behind offset of the voice that defines the position at output frame `n`.
     pub fn position_behind_at(&self, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> i64 {
-        self.whereabouts(n, start_frames, file_rate, card_rate).0
+        self.lap_at(n, start_frames, file_rate, card_rate).0
     }
 
     /// Track position belonging to output frame `n` for `status()` (rules 11 and 32).
@@ -923,6 +1029,18 @@ impl Playhead {
             }
         }
         self.heard_at(n, start_frames, file_rate, card_rate).pos
+    }
+
+    /// Whether the position at output frame `n` is at `len` or past it: `place_at` without its cost far from there.
+    pub fn is_past(&self, len: u64, n: u64, start_frames: u64, file_rate: u32, card_rate: u32) -> bool {
+        let len = len as f64;
+        if n >= self.still_until && self.loop_id == 0 {
+            let behind = self.position_behind_at(n, start_frames, file_rate, card_rate);
+            if self.line.stays_before(len, behind, (n, n), file_rate, card_rate) {
+                return false;
+            }
+        }
+        self.place_at(n, start_frames, file_rate, card_rate) >= len
     }
 
     /// Behind offset of the voice that could run out of decoded audio first (rules 24, 37 and 53).
@@ -965,7 +1083,10 @@ impl Playhead {
 
     /// Forgets the lap before once the position has left it.
     pub fn forget_lap_before(&mut self, now: u64, start_frames: u64, file_rate: u32, card_rate: u32) {
-        if self.before.is_some() && self.next_position_jump(now, start_frames, file_rate, card_rate).is_none() {
+        if let Some(before) = self.before
+            && !self.line.comes_after(self.laps.base, self.goes_over_at(before), (now, now), file_rate, card_rate)
+            && self.next_position_jump(now, start_frames, file_rate, card_rate).is_none()
+        {
             self.before = None;
         }
     }
@@ -1118,6 +1239,151 @@ mod tests {
                 assert!((got - wanted).abs() < 1e-4, "{from} to {to}, frame {k}: {got} and not {wanted}");
                 assert!((line.speed_at(at + k) - speed(k as f64)).abs() < 1e-12, "{from} to {to}, frame {k}");
                 area += (0..64).map(|i| speed(k as f64 + (f64::from(i) + 0.5) / 64.0) / 64.0).sum::<f64>();
+            }
+        }
+    }
+
+    /// The sound may not depend on the blocks, so not even the last digit may differ.
+    #[test]
+    fn places_of_many_frames_are_the_ones_of_each_frame() {
+        for (file, card) in [(44_100, 44_100), (44_100, 48_000), (96_000, 44_100)] {
+            let start = Line::new(1000, 88, 5000.0, 1.0);
+            let mut lines = vec![start, Line::new(1000, 88, 5000.25, 1.04)];
+            for (soft, frames) in [(false, 441), (true, 480), (false, 0)] {
+                for line in lines.clone() {
+                    let mut moved = line;
+                    moved.move_to(1300, 0.93, frames, file, card);
+                    if let Some(ramp) = &mut moved.ramp {
+                        ramp.soft = soft;
+                    }
+                    let mut pushed = moved;
+                    pushed.push(1400, 0.013, file, card);
+                    pushed.push(1500, -0.007, file, card);
+                    lines.extend([moved, pushed]);
+                }
+            }
+            for (line, behind) in lines.iter().flat_map(|line| [0, 777, -12_345].map(|behind| (line, behind))) {
+                for (n0, count) in [(1000, 1500), (1088, 1), (1300, 64), (1741, 2), (900_000_000, 64)] {
+                    let mut places = vec![0.0; count];
+                    line.places(behind, n0, 88, file, card, &mut places);
+                    for (n, got) in (n0..).zip(places) {
+                        let wanted = line.pos_minus(behind, n, 88, file, card);
+                        assert_eq!(got.to_bits(), wanted.to_bits(), "{line:?}, {behind} behind, frame {n}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_reaches_an_end_at_the_first_frame_that_is_there() {
+        let (file, card) = (44_100, 48_000);
+        let start = Line::new(1000, 88, 5000.0, 1.0);
+        let (mut slower, mut pushed) = (start, start);
+        slower.move_to(1300, 0.5, 480, file, card);
+        pushed.push(1400, 0.5, file, card);
+        let mut both = slower;
+        both.push(1400, -0.5, file, card);
+        for (line, behind) in [start, slower, pushed, both].iter().flat_map(|line| [(line, 0), (line, -700)]) {
+            let place = |n: u64| line.pos_minus(behind, n, 88, file, card);
+            for n0 in [1000, 1088, 1299, 1400, 1500, 1780, 2000] {
+                for end in [-2.0, -1.0, -0.1, 0.0, 0.1, 0.9, 1.0, 1.1, 30.0, 200.0, 1e6].map(|way| place(n0) + way) {
+                    for limit in [1, 2, 64] {
+                        let there = (0..limit).find(|m| place(n0 + *m as u64) >= end).unwrap_or(limit);
+                        let got = line.frames_until(behind, n0, 88, file, card, end, limit);
+                        assert_eq!(got, there, "{line:?}, {behind} behind, from {n0} to {end}, {limit}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_that_comes_after_a_frame_is_not_there_before() {
+        let (file, card) = (44_100, 48_000);
+        let start = Line::new(1000, 88, 5000.0, 1.0);
+        let mut lines = vec![start];
+        for (speed, frames) in [(0.5, 480), (1.5, 480), (0.0, 100), (0.93, 0)] {
+            let mut moved = start;
+            moved.move_to(1300, speed, frames, file, card);
+            lines.push(moved);
+        }
+        for line in lines.clone() {
+            for speeds in [[0.5, 0.013], [-0.5, -0.007], [0.2, -0.5]] {
+                let mut pushed = line;
+                pushed.push(1400, speeds[0], file, card);
+                pushed.push(1500, speeds[1], file, card);
+                lines.push(pushed);
+            }
+        }
+        let (mut after, mut asked) = (0, 0);
+        for (line, behind) in lines.iter().flat_map(|line| [(line, 0), (line, -700)]) {
+            for (now, more) in
+                [1000, 1088, 1299, 1400, 1500, 1501, 1780, 2500].iter().flat_map(|n| [(*n, 0), (*n, 1), (*n, 300)])
+            {
+                let here = line.pos_minus(behind, now + more, 88, file, card);
+                for way in [-300.0, -2.0, -1.0, 0.0, 0.1, 0.9, 1.0, 1.1, 2.0, 30.0, 400.0, 1e6] {
+                    let first = line.first_frame_at_or_after(behind, here + way, 88, file, card);
+                    asked += 1;
+                    if line.comes_after(behind, here + way, (now, now + more), file, card) {
+                        after += 1;
+                        assert!(first > now + more, "{line:?}, {behind} behind, {way} after {now} + {more}: {first}");
+                    }
+                }
+            }
+        }
+        assert!(after * 10 > asked, "{after} of {asked}");
+    }
+
+    /// Against the exact places, near the frame where the position goes over and far from it.
+    #[test]
+    fn a_nudged_position_leaves_the_lap_before_at_the_exact_frame() {
+        let (file, card, lp) = (44_100, 48_000, Loop { start: 5000, length: 700.4 });
+        for (speed, nudges) in [(1.0, [0.013, -0.007]), (0.93, [0.5, -0.5]), (1.07, [-0.5, 0.3]), (1.0, [0.0, 0.0])] {
+            let mut head = Playhead::new(1000, 88, 5000.0, speed, 1, lp);
+            head.line.push(1100, nudges[0], file, card);
+            head.go_to_lap(1);
+            head.blend_to_deck(Fade::new(1500, 300), true);
+            for n in 1200..3500 {
+                head.line.push(n, nudges[usize::from(n % 200 < 100)], file, card);
+                let before = head.before.expect("still there");
+                let place = head.voice_place_at(head.laps.base, n, 88, file, card);
+                let on_it = place < head.goes_over_at(before);
+                assert_eq!(head.lap_at(n, 88, file, card).2, if on_it { 0 } else { 1 }, "{speed}, frame {n}");
+                let left = head.next_position_jump(n, 88, file, card).is_none();
+                head.forget_lap_before(n, 88, file, card);
+                assert_eq!(head.before.is_none(), left, "{speed}, frame {n}");
+                assert_eq!(left, !on_it, "{speed}, frame {n}");
+                if left {
+                    break;
+                }
+            }
+            assert!(head.before.is_none());
+        }
+    }
+
+    #[test]
+    fn a_run_was_heard_like_each_of_its_frames() {
+        let lp = Loop { start: 5000, length: 700.4 };
+        for speed in [1.0, 0.93, 1.07] {
+            let mut head = Playhead::new(1000, 88, 5000.0, speed, 1, lp);
+            let mut heads = vec![head];
+            for lap in 1..4 {
+                head.go_to_lap(lap);
+                heads.push(head);
+                head.blend_to_deck(Fade::new(1500, 300), true);
+                heads.push(head);
+                let to = Laps { base: 17, lap: 0, rest: 0.0 };
+                heads.push(Playhead { pending_exit: Some(PendingExit { to, blend_len: 10, loop_id: 1 }), ..head });
+            }
+            for head in heads {
+                let mut heard = vec![HeardFrame::default(); 3000];
+                head.heard_from(1000, 88, 44_100, 48_000, &mut heard);
+                for (n, got) in (1000..).zip(heard) {
+                    let wanted = head.heard_at(n, 88, 44_100, 48_000);
+                    assert_eq!(got.pos.to_bits(), wanted.pos.to_bits(), "{head:?}, frame {n}");
+                    assert_eq!((got.loop_id, got.lap), (wanted.loop_id, wanted.lap), "{head:?}, frame {n}");
+                }
             }
         }
     }

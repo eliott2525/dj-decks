@@ -1,0 +1,199 @@
+# Each kind of playback in its own section, then all of them together.
+# It works on a track of at least 25 seconds. Quantize is on, as in the window.
+
+0    section play
+0    key-lock off
+0    play
+
+8    section tempo
+8    tempo 4
+9    tempo -8
+10   tempo 16
+11   tempo -16
+12   tempo 0.5
+12.2 tempo 1
+12.4 tempo 1.5
+12.6 tempo 2
+12.8 tempo 2.5
+13   tempo 3
+13.2 tempo 3.5
+13.4 tempo 4
+15   tempo 0
+
+16   section key lock
+16   load
+16   key-lock on
+16   tempo 4
+16   play
+20   tempo -6
+24   tempo 12
+
+26   section key lock, tempo moves
+26   tempo 0
+26.5 tempo 1
+27   tempo 2
+27.5 tempo 4
+28   tempo -4
+28.5 tempo -2
+29   tempo 0
+29.5 tempo 8
+30   tempo 16
+30.5 tempo -16
+31   tempo 3
+31.1 tempo 3.1
+31.2 tempo 3.2
+31.3 tempo 3.3
+31.4 tempo 3.4
+31.5 tempo 3.5
+31.6 tempo 3.6
+31.7 tempo 3.7
+31.8 tempo 3.8
+31.9 tempo 3.9
+32   key-lock off
+32.5 key-lock on
+33   tempo 5
+
+34   section tiny loops
+34   load
+34   key-lock off
+34   tempo 2
+34   play
+35   loop 1
+37   halve
+38.5 halve
+40   halve
+41   halve
+42   halve
+43.5 double
+44   double
+44.5 loop-exit
+
+45   section tiny loops, key lock
+45   load
+45   key-lock on
+45   tempo 5
+45   play
+46   loop 1
+48   halve
+49.5 halve
+51   halve
+52   halve
+53   halve
+54.5 tempo -5
+55.5 double
+56   double
+56.5 loop-exit
+
+57   section jumps
+57   load
+57   tempo 3
+57   play
+58   jump 4
+58.5 jump 8
+59   jump -4
+59.5 jump 1
+60   jump -1
+60.2 jump 1/2
+60.4 jump -1/2
+60.6 jump 1/32
+60.8 jump 1/32
+61   jump -1/32
+61.5 key-lock off
+62   jump 4
+62.5 jump -8
+63   jump 1/4
+63.2 jump -1/4
+63.4 jump 2
+63.6 jump -2
+
+65   section slow scratch
+65   load
+65   tempo 0
+65   key-lock on
+65   play
+66   scratch 6 500 0.5
+
+73   section fast scratch
+73   scratch 3 120 5
+76.5 scratch 2.5 300 4
+
+80   section nudge, key lock
+80   load
+80   tempo 4
+80   play
+81   bend 2
+82   bend 0
+82.5 bend -4
+83.5 bend 0
+84   edge 3 20 2
+
+88   section slip
+88   load
+88   key-lock on
+88   tempo 2
+88   play
+88.5 slip on
+89   loop 1/2
+90.5 loop-exit
+91   scratch 1.5 200 3
+93   jump 4
+94   loop 1/8
+94.7 loop-exit
+95   slip off
+
+96   section all together
+96   load
+96   key-lock on
+96   tempo 6
+96   play
+96.5 slip on
+97   loop 1
+97.2 edge 2 30 3
+97.5 tempo -6
+97.8 halve
+98   bend 4
+98.1 halve
+98.3 jump 1
+98.4 halve
+98.6 tempo 10
+98.7 halve
+98.8 bend 0
+99   halve
+99.2 scratch 1 150 5
+99.3 tempo 3
+99.6 key-lock off
+99.8 key-lock on
+100  jump -2
+100.4 double
+100.5 double
+100.8 loop-exit
+101  slip off
+101  tempo -10
+101.2 loop 1/4
+101.3 jump 4
+101.4 jump -4
+101.5 edge 2 50 4
+101.6 jump 1/2
+101.8 scratch 1.5 250 4
+102  tempo 8
+102.2 halve
+102.4 slip on
+102.6 halve
+102.8 halve
+103  key-lock off
+103.2 key-lock on
+103.4 loop-exit
+103.6 loop 1/32
+104  bend -4
+104.2 tempo 16
+104.4 slip off
+104.6 bend 0
+104.8 cue-down
+105.4 cue-up
+105.5 play
+105.6 loop 1/16
+105.8 jump 1
+106  scratch 1 100 6
+106.2 tempo -16
+106.8 loop-exit
+108  end
