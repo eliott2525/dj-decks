@@ -491,6 +491,36 @@ fn the_player_doesnt_look_for_beats_in_another_file_than_the_mac_wrote() {
     assert!(text.contains("isn't what the Mac wrote"), "{text}");
 }
 
+/// What is damaged could have been the word of the owner about this song.
+#[test]
+fn the_player_doesnt_look_for_beats_when_a_part_of_the_stick_is_damaged() {
+    let find = |stick: &Stick| {
+        let (text, report) = stick.play(&["--beats", "find", "night"]);
+        assert_eq!(report["stick"]["why_no_grid"], "not_prepared");
+        (text, report["search"]["answer"].as_str().unwrap().to_string())
+    };
+    let raw = || {
+        let mut stick = Stick::new(&[("ab12", "Night", None)]);
+        stick.sound(0, &steady());
+        stick
+    };
+    let stick = raw();
+    assert_eq!(find(&stick).1, "sure");
+    stick.say(5, 1, What::Grid(None), 1);
+    damage(&stick.path("DECKS/00000005.C1"));
+    damage(&stick.path("DECKS/00000005.C2"));
+    let (text, answer) = find(&stick);
+    assert!(answer == "left_out" && text.contains("can't be read any more"), "{answer}: {text}");
+
+    let mut stick = raw();
+    stick.publish();
+    assert_eq!(find(&stick).1, "sure");
+    // The third library is the newest one, and the second one knows this file too.
+    damage(&stick.path("DECKS/LIBRARY.3"));
+    let (text, answer) = find(&stick);
+    assert!(answer == "left_out" && text.contains("newest library on the stick is damaged"), "{answer}: {text}");
+}
+
 #[test]
 fn nothing_is_written_into_our_folder_by_any_way() {
     let stick = Stick::night();

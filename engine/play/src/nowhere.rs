@@ -71,6 +71,11 @@ pub fn blocks(total: u64, block: u32) -> Result<u64, String> {
     })
 }
 
+/// When the last block begins, since the start. A press after that never reaches the deck.
+pub fn last_press(total: u64, block: u32, rate: u32) -> Nanos {
+    frames_to_nanos(total.div_ceil(u64::from(block)).saturating_sub(1) * u64::from(block), rate)
+}
+
 /// Plays it all, on this thread. The first run is saved.
 pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
     let priority_got = if plan.priority > 0 { os::ask_priority(plan.priority) } else { 0 };

@@ -112,6 +112,8 @@ pub struct Checked {
     disagreement: bool,
     /// Why there are no beats from the library.
     without: Option<Without>,
+    /// The newest library or a correction can't be read, and nobody knows what it said.
+    damaged: bool,
     /// What the owner should know before the song plays, whoever says where the beats are.
     notes: Vec<String>,
     /// Four letters for the content of the file, like those of [`crate::music::Music::mark`].
@@ -130,11 +132,11 @@ impl Checked {
         self.without.map(Without::text)
     }
 
-    /// Nobody has said anything about the beats of this song, and the file is the one that the Mac wrote. Only then may
-    /// the player look for them itself. What the Mac didn't find with the same finder isn't there, and what the owner
-    /// said, or still has to choose, comes first.
+    /// It is certain that nobody has said anything about the beats of this song, and the file is the one that the Mac
+    /// wrote. Only then may the player look for them itself. What the Mac didn't find with the same finder isn't there,
+    /// and what the owner said, or still has to choose, comes first. It could also be in what is damaged on the stick.
     pub fn is_unprepared(&self) -> bool {
-        self.without == Some(Without::NotPrepared) && !self.disagreement
+        self.without == Some(Without::NotPrepared) && !self.disagreement && !self.damaged
     }
 
     /// The lines before the song plays. `grid` is what the deck got. `unusable` when there were beats, from the library
@@ -391,6 +393,7 @@ impl Chosen {
             grid: grid.ok(),
             disagreement: self.disagreement,
             without,
+            damaged: self.older || self.lost > 0,
             notes: warnings(self.older, self.lost),
             mark: content.map(|now| now.mark).unwrap_or_default(),
             json,

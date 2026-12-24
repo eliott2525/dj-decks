@@ -85,7 +85,7 @@ With `--beats find`, the player looks for the beats itself. The track plays at o
 - **The sound never waits for it.** The finder works on its own thread, and lets the thread of the sound go first. It starts when the whole track is decoded, because the tempo must be right to the end.
 - **New beats change nothing by themselves** ([rule 23a](../SPEC.md)). The music, the cue point and a loop that plays stay as they are.
 - **It doesn't guess.** The deck only gets beats that the finder is sure of. Otherwise it stays without beats, and a note says why. A sure answer can still be wrong: [how often](../notes/06-beat-finder.md).
-- **What somebody said counts more.** It doesn't look when there are beats already: from `--bpm`, a beats file, the Mac or your correction, also with a doubt about them. On a stick, it only looks when the Mac hasn't looked yet. It doesn't when the Mac found no steady beat, when you said that there is none, when two devices disagree, or when the file isn't the one that the Mac wrote.
+- **What somebody said counts more.** It doesn't look when there are beats already: from `--bpm`, a beats file, the Mac or your correction, also with a doubt about them. On a stick, it only looks when the Mac hasn't looked yet. It doesn't when the Mac found no steady beat, when you said that there is none, when two devices disagree, or when the file isn't the one that the Mac wrote. It also doesn't when a part of the library or a correction on the stick is damaged, because your word about this song could have been in there.
 - **It saves nothing.** The beats are gone at the end, and the next run looks again.
 
 With `--to nowhere`, looking takes no time: the deck gets the beats exactly at the time after `find:`, or at the start. So each run is the same, and two reports can be compared. With `clock` and `card`, they come when the finder is ready.
@@ -157,7 +157,8 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                                            // "not_finished", "known" (there were beats) or "left_out" (it may not guess)
                  "not_before": 0,          // the SECONDS of --beats find:SECONDS
                  "took_ms": 0,             // the finder alone, after the whole track was decoded
-                 "came_at": 0,             // when the deck got the beats, in seconds. null when it got none
+                 "came_at": 0,             // when the deck got the beats, in seconds. null when it got none, also
+                                           // because the run was over first
                  "found": {"bpm": 125.0, "first": 0.3, "sure": 0.98}},   // also when it wasn't sure. null for nothing
       "priority": {"asked": 0, "got": 0, "memory_locked": false},
       "late": {"blocks": 0, "took_too_long": 0, "ready_too_late": 0, "left_out": 0, "once": 0,

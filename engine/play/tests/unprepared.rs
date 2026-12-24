@@ -160,9 +160,14 @@ fn beats_that_come_late_do_the_same_as_beats_that_were_known() {
     let known = run(&folder, &track, script, &["--bpm", &bpm, "--first", &first]);
     assert_eq!(late.hash(), known.hash());
     assert_eq!(late.report["track"]["beats"], known.report["track"]["beats"]);
-    // Each time, and at any size of a block.
+    // Each time, and also with other blocks.
     let again = run(&folder, &track, script, &["--beats", "find:1.3", "--runs", "3"]);
     assert_eq!(again.hash(), late.hash());
+    for block in ["64", "1000"] {
+        let late = run(&folder, &track, script, &["--beats", "find:1.3", "--block", block]);
+        let known = run(&folder, &track, script, &["--bpm", &bpm, "--first", &first, "--block", block]);
+        assert_eq!(late.hash(), known.hash(), "blocks of {block}");
+    }
     // The second round of the script has them from its start.
     let short = "0.1 play\n0.6 loop 1\n2 end\n";
     let rounds = run(&folder, &track, short, &["--beats", "find:1.5", "--seconds", "4"]);
@@ -265,12 +270,19 @@ fn in_real_time_the_sound_starts_at_once_and_the_beats_come_later() {
         assert!(!turns.is_empty() && turns.iter().all(|(at, _)| *at > frame(6.0)), "{turns:?}");
         assert!(turns.iter().all(|(_, by)| (by + 4 * GAP as i64).abs() <= 1), "{turns:?}");
         assert_eq!(played.report["late"]["presses"], 0);
+    } else {
+        eprintln!("This computer lost a block, so the loop wasn't checked: {}", played.report["late"]);
     }
 
     // A run that is over first says so.
     let short = run(&folder, &track, "0.1 play\n0.3 end\n", &["--to", "clock", "--beats", "find:9"]);
     assert_eq!((answer(&short), grid(&short)), ("not_finished", &json!(null)));
     assert!(short.done.all().contains("over before the player had found the beats"), "{}", short.done.all());
-    let before = run(&folder, &track, "0.1 play\n0.3 end\n", &["--beats", "find:0.3"]);
-    assert_eq!((answer(&before), grid(&before)), ("sure", &json!(null)));
+    // 0.3 s are 57 blocks, and the last one begins at 0.29867 s. Later beats never reach the deck, and the report says so.
+    for (find, came) in [("find:0.298", true), ("find:0.299", false), ("find:0.3", false)] {
+        let played = run(&folder, &track, "0.1 play\n0.3 end\n", &["--beats", find]);
+        assert_eq!((answer(&played), grid(&played).is_object()), ("sure", came), "{find}");
+        assert_eq!(played.report["search"]["came_at"].is_number(), came, "{find}");
+        assert_eq!(played.done.all().contains("over before the beats came"), !came, "{find}: {}", played.done.all());
+    }
 }

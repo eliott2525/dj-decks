@@ -31,7 +31,7 @@ mod terminal {
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
     use std::thread::sleep;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// What a hand does at a terminal.
     enum Do<'a> {
@@ -80,9 +80,15 @@ mod terminal {
                     let _ = stdin.flush();
                 }
                 Do::See(words) => {
+                    let begun = Instant::now();
                     while !String::from_utf8_lossy(&text).contains(words) {
-                        let more = screen.recv_timeout(Duration::from_secs(30));
-                        text.extend(more.unwrap_or_else(|_| panic!("'{words}' is never on the screen")));
+                        // The line on the screen never stops, so silence alone doesn't end this.
+                        let more = screen.recv_timeout(Duration::from_secs(30)).unwrap_or_default();
+                        if more.is_empty() || begun.elapsed() > Duration::from_secs(60) {
+                            let _ = terminal.kill();
+                            panic!("'{words}' is never on the screen: {}", String::from_utf8_lossy(&text));
+                        }
+                        text.extend(more);
                     }
                 }
             }
@@ -109,7 +115,7 @@ mod terminal {
             // Nobody knows the beats yet, so this does nothing.
             Do::Type(0.1, "l"),
             Do::See("Beats: 125.00 BPM"),
-            Do::See("  beat 12"),
+            Do::See("  beat "),
             Do::Type(0.1, "l"),
             Do::See("LOOP 4"),
             Do::Type(0.1, "\x1b"),

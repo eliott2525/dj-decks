@@ -242,13 +242,18 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         report::say(true, "Note: the track is shorter than the time to play. After its end, there is only silence.\n");
     }
 
+    // Before anything is measured, because on the pretend clock looking takes no time.
+    let coming = match &mut finding {
+        Some(finding) if options.to == To::Nowhere => {
+            finding.wait(&music.track, nowhere::last_press(total, options.block, options.rate))
+        }
+        _ => None,
+    };
     let signs = Arc::new(Signs::default());
     let watch = Watch::start(Arc::clone(&signs));
     let busy = Busy::start(options.busy);
     let cpu = Cpu::start();
     let mut facts = if options.to == To::Nowhere {
-        let length = frames_to_nanos(total, options.rate);
-        let coming = finding.as_mut().and_then(|finding| finding.wait(&music.track, length));
         play_nowhere(options, &named.script, loaded, coming, total, writer, &signs)
     } else {
         play_live(options, &named.script, loaded, finding.as_mut(), total, writer, &signs, card, keyboard.as_mut())
@@ -564,6 +569,8 @@ fn play_live(
         feeder.feed(&mut remote, now);
         if let Some(finding) = &mut finding
             && now >= start
+            // After the end, nothing reaches the deck any more.
+            && !signs.done.load(Ordering::Acquire)
             && let Some(answer) = finding.turn(&track, now - start)
         {
             if let Some((_, beats)) = answer.beats() {

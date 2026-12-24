@@ -14,7 +14,7 @@ use deck_live::Nanos;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 /// From here on, the finder is sure. The Mac and the window have the same number.
@@ -90,8 +90,8 @@ impl Answer {
 struct Search {
     track: Arc<Track>,
     stop: Arc<AtomicBool>,
-    /// `None` when it was stopped. Taken once.
-    thread: Option<JoinHandle<Option<Answer>>>,
+    /// Whoever presses the buttons looks here, and never waits for the thread itself.
+    answer: Receiver<Answer>,
 }
 
 impl Search {
@@ -99,6 +99,7 @@ impl Search {
     fn start(track: &Arc<Track>, find: impl FnOnce(&Track) -> Option<Found> + Send + 'static) -> Option<Search> {
         let stop = Arc::new(AtomicBool::new(false));
         let (heard, stopped) = (Arc::clone(track), Arc::clone(&stop));
+        let (give, answer) = channel();
         let work = move || {
             os::give_way();
             while !stopped.load(Ordering::Relaxed) {
@@ -108,21 +109,29 @@ impl Search {
                 }
                 let begun = Instant::now();
                 let found = find(&heard);
-                return Some(Answer::of(found, &heard, begun.elapsed().as_secs_f64() * 1000.0));
+                // Nobody listens any more when the search was cancelled in the meantime.
+                let _ = give.send(Answer::of(found, &heard, begun.elapsed().as_secs_f64() * 1000.0));
+                return;
             }
-            None
         };
-        let thread = std::thread::Builder::new().name("deck-find-beats".into()).spawn(work).ok()?;
-        Some(Search { track: Arc::clone(track), stop, thread: Some(thread) })
+        std::thread::Builder::new().name("deck-find-beats".into()).spawn(work).ok()?;
+        Some(Search { track: Arc::clone(track), stop, answer })
     }
 
-    /// The answer, once. Never the one for another track than the one that is on the deck.
-    fn answer_for(&mut self, on_deck: &Track, wait: bool) -> Option<Answer> {
+    /// The answer, if it is there. Never the one for another track than the one that is on the deck.
+    fn answer_for(&self, on_deck: &Track, wait: bool) -> Option<Answer> {
         if !self.track.same(on_deck) {
             return None;
         }
-        let thread = self.thread.take_if(|thread| wait || thread.is_finished())?;
-        Some(thread.join().ok().flatten().unwrap_or_else(Answer::failed))
+        if wait {
+            return Some(self.answer.recv().unwrap_or_else(|_| Answer::failed()));
+        }
+        match self.answer.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(TryRecvError::Empty) => None,
+            // The thread is gone without a word.
+            Err(TryRecvError::Disconnected) => Some(Answer::failed()),
+        }
     }
 }
 
@@ -182,18 +191,18 @@ impl Finding {
     }
 
     /// Waits for the answer. For a pretend clock, on which looking takes no time: the deck gets the beats exactly at the
-    /// time that the options say. `length` is how long it plays.
-    pub fn wait(&mut self, on_deck: &Track, length: Nanos) -> Option<(Nanos, Arc<Beats>)> {
+    /// time that the options say. `last` is the last moment at which a press still reaches the deck.
+    pub fn wait(&mut self, on_deck: &Track, last: Nanos) -> Option<(Nanos, Arc<Beats>)> {
         let at = self.not_before;
         let beats = self.take(on_deck, at, true)?.beats().map(|(_, beats)| Arc::clone(beats));
-        if at >= length {
+        if at > last {
             self.came = None;
         }
         self.came.zip(beats)
     }
 
     fn take(&mut self, on_deck: &Track, since: Nanos, wait: bool) -> Option<&Answer> {
-        let Stage::Searching(search) = &mut self.stage else { return None };
+        let Stage::Searching(search) = &self.stage else { return None };
         let answer = search.answer_for(on_deck, wait)?;
         self.came = answer.beats().map(|_| since);
         self.stage = Stage::Over(answer);
@@ -215,8 +224,8 @@ impl Finding {
     /// Before it plays. Without the last full stop.
     pub fn plan(&self) -> &'static str {
         match self.stage {
-            Stage::Known => "nothing to do, because the beats are known",
-            Stage::LeftOut => "left out, because the player doesn't guess against what is known about this song",
+            Stage::Known => "nothing to look for, because somebody has already said where the beats are",
+            Stage::LeftOut => "left out, because somebody may have said something about these beats already",
             Stage::Searching(_) => "the player looks for the beats itself, while the track plays",
             Stage::Over(_) => "it couldn't start",
         }
@@ -303,7 +312,8 @@ mod tests {
     }
 
     fn is_finished(finding: &Finding) -> bool {
-        matches!(&finding.stage, Stage::Searching(search) if search.thread.as_ref().unwrap().is_finished())
+        // The thread has let go of its half.
+        matches!(&finding.stage, Stage::Searching(search) if Arc::strong_count(&search.stop) == 1)
     }
 
     /// The real deck, on a pretend clock.
@@ -430,7 +440,7 @@ mod tests {
         let track = track(125.0, 0.3);
         let answer = |found: Option<Found>| {
             let mut finding = finding(Search::start(&track, move |_| found));
-            let beats = finding.wait(&track, 1);
+            let beats = finding.wait(&track, 0);
             assert_eq!(finding.grid().is_some(), beats.is_some());
             (beats.is_some(), finding.json()["answer"].clone(), finding.note().unwrap())
         };
