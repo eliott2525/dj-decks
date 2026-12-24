@@ -24,7 +24,7 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - **W1.** There are 150 columns for each second. Column `n` covers the frames from `n * rate / 150` up to, but without, `(n + 1) * rate / 150`, rounded down. The last one ends with the track. No frame is left out, and none counts twice.
 - **W2.** `peak` is the loudest number in the column, left or right, without its sign: `round(255 * x)`, at most 255.
 - **W3.** `low` is the sound below about 200 Hz, `mid` is from there to about 2,000 Hz, and `high` is above. A pure note in the middle of one of them is at least 12 dB louder there than in the others.
-- **W4.** The three don't come later than the sound. A lone kick that starts in column `n` starts in column `n - 1`, `n` or `n + 1` of `peak` and of `low`. A bass can hide it in `low`, so **a screen compares the beat line with `peak`**.
+- **W4.** The three don't come later than the sound. A lone kick that starts in column `n` starts in column `n - 1`, `n` or `n + 1` of `peak` and of `low`. A bass can hide it in `low`, so **a screen compares the beat line with `peak`**. In `peak`, the kick is sure to be in time only when it is more than twice as loud as the bass: a kick of 0.55 on a bass of 0.3 came up to 12 ms late in 12 of 360 tries.
 - **W5.** A smaller drawing takes the largest value of the columns that it stands for.
 - **W6.** `from_bytes` gives back exactly what `to_bytes` wrote. When a byte is changed, missing or added, it says `Damaged`. It never panics, and never reserves more memory than 100 times the bytes it got.
 
@@ -44,7 +44,7 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - **A5.** A new version of one analyser makes its answers again, and no others. Until the new answer is there, the old one counts.
 - **A6.** When `stop` becomes true, no new song begins, and what was finished is saved. It takes at most a few seconds, also in the middle of the AI model.
 - **A7.** A file that is gone keeps its answers and corrections, but its song isn't written to a stick. If it comes back, with any name, nothing is analysed again. A file that holds other music since the last look counts as gone: its old grid must never go with the new sound.
-- **A8.** What the decoder noticed about damage is kept with the song and shown: how many seconds are silent, and whether the file stops too early.
+- **A8.** What the decoder noticed about damage is kept with the song and shown: how many seconds are silent, and whether the file stops too early. A disk that fails for a moment must not look like a damaged file. So after the decoder noticed something, the file is unpacked again, and only two equal results count. Otherwise the next run tries again.
 - **A9.** The beats use the AI model when its file is there. Without it, the first beat of the bar isn't known, and that is a doubt. Answers without the model are made again once it is there. Answers with it are never replaced by answers without it.
 - **A10.** Looking through a folder again reads only the files that are new or have changed: another size, another time of the last change, or another place on the disk. The owner can ask for all of them.
 
