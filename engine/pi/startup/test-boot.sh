@@ -192,12 +192,12 @@ picture_of shots/playing.png
 
 step "Pull the sound card out while it plays, and plug it in again"
 log; before=$(grep -c 'Sound card: ' log.txt || true)
+# QEMU begins its recording from nothing when the card is plugged in again.
+cp heard-all.wav heard-before.wav
 qemu 'device_del card'
 until_true 60 "the deck says that it has no sound" "sudo deck log | grep -q 'No sound'"
 qemu 'device_add usb-audio,id=card,bus=usb.0,audiodev=ear'
 until_true 60 "the deck has the card again" "[ \$(sudo deck log | grep -c 'Sound card: ') -gt $before ]"
-# What the card hears from here on, in bytes of its recording.
-replugged=$(stat -c %s heard-all.wav)
 sleep 10
 pi 'cat /proc/asound/card*/pcm0p/sub0/status' >said.txt; has said.txt RUNNING
 
@@ -320,24 +320,24 @@ pi 'systemctl list-units --all --no-legend "deck*" | grep -v not-found; ls -d /r
 cut_power
 
 step "What the USB sound card got"
-python3 - "$replugged" <<'END' || wrong "the tone wasn't heard"
-import array, sys, wave
-with wave.open("heard-all.wav") as heard:
-    rate, sides = heard.getframerate(), heard.getnchannels()
-    left = array.array("h", heard.readframes(heard.getnframes()))[::sides]
-replugged = int(sys.argv[1]) // (2 * sides)
+python3 - <<'END' || wrong "the tone wasn't heard"
+import array, sys
 missing = False
-for when, part in ("Before the card was pulled out", left[:replugged]), ("After it was plugged in again", left[replugged:]):
+for when, file in ("Before it was pulled out", "heard-before.wav"), ("After it was plugged in again", "heard-all.wav"):
+    # 44 bytes about the file, then the left and the right side, 48000 times a second. The length in front is only right in a
+    # recording that ended.
+    sound = open(file, "rb").read()[44:]
+    left = array.array("h", sound[:len(sound) // 4 * 4])[::2]
     # In pieces of 0.1 s: silent, the tone of 1000 Hz, or something else. A slow computer leaves holes in it.
     silent = tone = other = 0
-    for start in range(0, len(part) - rate // 10, rate // 10):
-        piece = part[start:start + rate // 10]
+    for start in range(0, len(left) - 4800, 4800):
+        piece = left[start:start + 4800]
         if max(piece) < 100:
             silent += 1
             continue
         up = sum(1 for a, b in zip(piece, piece[1:]) if a < 0 <= b)
         tone, other = tone + (98 <= up <= 102), other + (not 98 <= up <= 102)
-    print(f"{when}, {len(part) / rate:.1f} s: {silent / 10} s silent, {tone / 10} s of 1000 Hz, {other / 10} s with holes")
+    print(f"{when}, {len(left) / 48000:.1f} s: {silent / 10} s silent, {tone / 10} s of 1000 Hz, {other / 10} s with holes")
     missing |= tone < 10
 sys.exit(missing)
 END
