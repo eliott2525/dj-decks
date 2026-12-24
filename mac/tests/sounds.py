@@ -13,6 +13,9 @@ import sys
 
 RATE = 48000
 SECONDS = 12
+# Mixes the numbers of the frames, so that they sound like noise and no program finds a beat in them.
+MIX = 0x9e3779
+BACK = pow(MIX, -1, 1 << 24)
 
 
 def chunk(name, content):
@@ -32,14 +35,16 @@ def numbered():
     """Each frame says which one it is."""
     out = array.array('f')
     for n in range(SECONDS * RATE):
-        out.extend(((n & 0xfff) / 8192 + 1 / 16, -(n >> 12) / 8192 - 1 / 16))
+        mixed = n * MIX & 0xffffff
+        out.extend(((mixed & 0xfff) / 8192 + 1 / 16, -(mixed >> 12) / 8192 - 1 / 16))
     return out
 
 
 def number(left, right):
     low, high = (left - 1 / 16) * 8192, (-right - 1 / 16) * 8192
     whole = low.is_integer() and high.is_integer() and 0 <= low < 4096 and 0 <= high < 4096
-    return int(high) << 12 | int(low) if whole else None
+    n = (int(high) << 12 | int(low)) * BACK & 0xffffff if whole else SECONDS * RATE
+    return n if n < SECONDS * RATE else None
 
 
 def everything(folder):
@@ -73,9 +78,13 @@ def play(folder, root):
     heard = [a for a, b in zip(heard, heard[1:]) if b == a + 1]
     back = [(a, b) for a, b in zip(heard, heard[1:]) if b < a]
     assert back, 'the loop never went back'
-    for _, to in back:
-        assert (to - round(.501 * RATE)) % (RATE // 2) == 0, back
-    print(f'deck-play looped from frame {back[0][0]} back to frame {back[0][1]}, on the corrected grid')
+    beat, blend = RATE // 2, RATE // 100
+    for last, to in back:
+        # The blend of 10 ms ends at the jump. Its last frame has so little of the old lap that it can arrive whole,
+        # so the end of the lap also has to fit: that shows a loop that is one frame off.
+        start = to + 1 if (to + 1 - round(.501 * RATE)) % beat == 0 else to
+        assert (start - round(.501 * RATE)) % beat == 0 and last == start + 4 * beat - blend - 1, back
+    print(f'deck-play looped 4 beats from frame {start}, on the corrected grid, {len(back)} times')
 
 
 def make(folder, large=0):
