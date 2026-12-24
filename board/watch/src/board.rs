@@ -81,6 +81,8 @@ pub struct Board {
     orders: Orders,
     ordered: u32,
     alone: bool,
+    /// The last look felt a hand.
+    felt: bool,
 }
 
 /// Needs a first look before it can exist.
@@ -112,6 +114,7 @@ impl Board {
             orders: Orders::default(),
             ordered: 0,
             alone: false,
+            felt: false,
         }
     }
 
@@ -123,6 +126,10 @@ impl Board {
 
     /// One look at everything, every [`LOOK`](crate::LOOK) microseconds. `now` may go round.
     pub fn look(&mut self, now: u32, looks: &Looks) {
+        // Before each of its measurements, the touch chip lets go of its line for 15 µs, also while a hand is there. The
+        // capacitor on the line hides that. Should a look see it all the same, the look before it counts.
+        let felt = core::mem::replace(&mut self.felt, looks.high(HAND));
+        let looks = &Looks { pins: looks.pins | u32::from(felt) << HAND, ..*looks };
         self.now = now;
         let started = *self.started.get_or_insert_with(|| {
             self.ordered = now;

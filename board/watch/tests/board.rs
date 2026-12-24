@@ -160,6 +160,27 @@ fn a_hand_needs_a_wheel_and_is_let_go_when_the_wheel_is_lost() {
     assert_eq!((last.total, last.last[0].unwrap().down), (2, false));
 }
 
+/// The touch chip lets go of its line for a moment, 400 times a second, and now and then a look falls into that moment.
+#[test]
+fn a_touch_chip_that_takes_a_breath_is_no_hand_that_lets_go() {
+    for every in [2, 3, 25, 160] {
+        for first in 0..every.min(20) {
+            let mut bench = Bench::new(0, &[]);
+            bench.looks.angle = Some(100);
+            let hand = 1 << gp(Use::Hand);
+            let mut last = None;
+            for i in 0..5_000 {
+                // A hand from 100 to 300 ms.
+                let there = (1_000..3_000).contains(&i) && i % every != first;
+                bench.looks.pins = if there { bench.looks.pins | hand } else { bench.looks.pins & !hand };
+                last = bench.run(LOOK).pop().or(last);
+            }
+            let last = last.unwrap().1;
+            assert_eq!((last.total, last.ignored, last.down), (2, 0, Buttons::NONE), "a breath in each {every} looks");
+        }
+    }
+}
+
 #[test]
 fn the_player_can_let_the_touch_chip_learn_again() {
     let mut bench = Bench::new(0, &[]);

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 930" font-family="system-ui, sans-serif" font-size="17">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1290 930" font-family="system-ui, sans-serif" font-size="17">
 <title>Which wire goes to which pin of the button board</title>
-<rect width="1200" height="930" fill="#fff"/>
+<rect width="1290" height="930" fill="#fff"/>
 <rect x="400" y="140" width="260" height="702" rx="12" fill="#e9f3ea" stroke="#241a40" stroke-width="2"/>
 <rect x="490" y="114" width="80" height="34" rx="4" fill="#d8d8dc" stroke="#241a40" stroke-width="2"/>
 <circle cx="400" cy="168" r="9" fill="#f1f0f4" stroke="#241a40" stroke-width="2"/>
@@ -42,7 +42,7 @@
 <circle cx="660" cy="712" r="9" fill="#a9dcff" stroke="#241a40" stroke-width="2"/>
 <circle cx="660" cy="678" r="9" fill="#a9dcff" stroke="#241a40" stroke-width="2"/>
 <circle cx="660" cy="644" r="9" fill="#a9dcff" stroke="#241a40" stroke-width="2"/>
-<text x="688" y="650" text-anchor="start"><tspan font-weight="600" fill="#241a40">Hand on the wheel</tspan><tspan fill="#5d5478" dx="12">1 kΩ in series, 4.7 kΩ to ground</tspan></text>
+<text x="688" y="650" text-anchor="start"><tspan font-weight="600" fill="#241a40">Hand on the wheel</tspan><tspan fill="#5d5478" dx="12">330 Ω in series, 4.7 kΩ and 100 nF to ground</tspan></text>
 <circle cx="660" cy="610" r="9" fill="#a9dcff" stroke="#241a40" stroke-width="2"/>
 <circle cx="660" cy="576" r="9" fill="#5d5478" stroke="#241a40" stroke-width="2"/>
 <circle cx="660" cy="542" r="9" fill="#ffffff" stroke="#241a40" stroke-width="2"/>

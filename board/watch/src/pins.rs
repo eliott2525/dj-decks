@@ -65,7 +65,7 @@ pub const PINS: [Pin; 26] = [
     pin(17, 22, Use::SensorSelect, "Wheel sensor: select", ""),
     pin(18, 24, Use::SensorClock, "Wheel sensor: clock", ""),
     pin(19, 25, Use::SensorIn, "Wheel sensor: data in", ""),
-    pin(20, 26, Use::Hand, "Hand on the wheel", "1 kΩ in series, 4.7 kΩ to ground"),
+    pin(20, 26, Use::Hand, "Hand on the wheel", "330 Ω in series, 4.7 kΩ and 100 nF to ground"),
     pin(21, 27, Use::HandPower, "Power of the touch board", ""),
     pin(22, 29, Use::Saw, "Test: the board saw it", ""),
     pin(26, 31, Use::Tempo(1), "Tempo track 1", "100 nF to pin 33"),

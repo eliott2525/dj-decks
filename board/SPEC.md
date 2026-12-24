@@ -101,7 +101,7 @@ A metal contact closes, opens and closes again for a few milliseconds. The board
 - **B4.** Browse counts a click when contact A has closed and opened, and contact B changed in between. Both at once is counted as a step that can't be, and not guessed.
 - **B5.** The tempo is the average of the last 64 measurements of each track: 6.4 ms.
 - **B6.** The wheel's sensor is asked in each look, and the last 8 angles are averaged. They become a total that never jumps. When the sensor complains about an error, the board reads its list of errors, because it would go on complaining. Without a good answer for 5 ms there is no wheel, and the hand is let go.
-- **B7.** The chip that feels the hand is fed by the board. A hand that lies on the wheel when the power comes on is learned as "no hand". Then the player can take the power away for a moment.
+- **B7.** The chip that feels the hand is fed by the board. It lets go of its line for 15 µs before each measurement, so one look without a hand doesn't count. A hand that lies on the wheel when the power comes on is learned as "no hand". Then the player can take the power away for a moment.
 - **B8.** If the looks or the main loop of the program stand still for 100 ms, the board starts again by itself, and says so. A cable that is out, or a player that sleeps, doesn't do that.
 
 3 ms, 5 ms, 10 ms and the 100 ms are first values. Our own switches decide.

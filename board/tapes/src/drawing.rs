@@ -39,9 +39,9 @@ fn colour(is: Use) -> &'static str {
 
 pub fn pins() -> String {
     let mut out = String::from(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 930" font-family="system-ui, sans-serif" font-size="17">
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1290 930" font-family="system-ui, sans-serif" font-size="17">
 <title>Which wire goes to which pin of the button board</title>
-<rect width="1200" height="930" fill="#fff"/>
+<rect width="1290" height="930" fill="#fff"/>
 "##,
     );
     let mut text = |x: i32, y: i32, anchor: &str, colour: &str, more: &str, words: &str| {
