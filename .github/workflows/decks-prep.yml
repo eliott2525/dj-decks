@@ -1,8 +1,8 @@
 name: Decks preparation
 on:
   push:
-    # A branch export-check/window/... runs only the first job, export-check/app/... only the second one, and
-    # export-check/mac/... the second one and then a real Mac.
+    # A branch export-check/window/... runs the two jobs on Linux, export-check/app/... builds the Mac app, and
+    # export-check/mac/... builds it and then starts it on a real Mac.
     branches: ['t3/mac-music-prep-app', main, 'export-check/**']
     paths: ['mac/**', '.github/workflows/decks-prep.yml']
   pull_request:
@@ -19,21 +19,33 @@ defaults:
     working-directory: mac
 jobs:
   test:
-    name: Library and window on Linux
+    name: Library on Linux
     if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          workspaces: |
-            mac
-            engine
+          workspaces: mac
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+  # Beside the job above, because neither needs the other.
+  window:
+    name: Window on Linux
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: |
+            mac
+            engine
       - run: cargo build --locked
       - name: Exercise the UI with the Rust program and temporary files
         run: |
