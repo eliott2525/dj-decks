@@ -44,6 +44,8 @@ struct Options {
     tape: Option<PathBuf>,
     feel: Option<PathBuf>,
     to: Option<PathBuf>,
+    /// Only a real board needs it.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     lasts: Option<f64>,
 }
 
