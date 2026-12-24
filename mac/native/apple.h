@@ -45,6 +45,7 @@ enum {
 @interface NSURL : NSObject
 - (NSURL *)URLByAppendingPathComponent:(NSString *)part isDirectory:(BOOL)isDirectory;
 @property(readonly) NSString *path;
+@property(readonly) NSURL *absoluteURL;
 @end
 @interface NSURLRequest : NSObject
 @property(readonly) NSURL *URL;

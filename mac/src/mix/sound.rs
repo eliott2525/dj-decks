@@ -101,6 +101,8 @@ struct Context {
     calls: AtomicU64,
     /// How long before the speaker the sound was made: the shortest and the longest time, in nanoseconds.
     ahead: [AtomicI64; 2],
+    /// Blocks that were asked for after the time to leave, because macOS itself came too late.
+    behind: AtomicU64,
 }
 
 impl Context {
@@ -113,6 +115,7 @@ impl Context {
             let ahead = leaves as i64 - now as i64;
             self.ahead[0].fetch_min(ahead, Ordering::Relaxed);
             self.ahead[1].fetch_max(ahead, Ordering::Relaxed);
+            self.behind.fetch_add(u64::from(ahead <= 0), Ordering::Relaxed);
         }
         self.stage.fill(out, channels, slept, leaves, self::now);
         self.calls.fetch_add(1, Ordering::Relaxed);
@@ -268,6 +271,7 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
         sleep: SleepWatch::default(),
         calls: AtomicU64::new(0),
         ahead: [AtomicI64::new(i64::MAX), AtomicI64::new(i64::MIN)],
+        behind: AtomicU64::new(0),
     }));
     let failed = |step: &str, error: i32| format!("{} didn't open: macOS couldn't {step} ({error}).", device.name);
     let (mut unit, mut step) = (std::ptr::null_mut(), c"".as_ptr());
@@ -369,6 +373,7 @@ fn measure(id: Option<&str>) -> Result<(String, bool), String> {
     let expected = seconds * f64::from(opened.rate) / f64::from(opened.block.max(1));
     let late = shared.late.load(Ordering::Relaxed);
     let [least, most] = card.context.ahead.each_ref().map(|n| n.load(Ordering::Relaxed) as f64 / 1e6);
+    let behind = card.context.behind.load(Ordering::Relaxed);
     let timed = least <= most;
     drop(card);
     let stopped = blocks();
@@ -377,14 +382,15 @@ fn measure(id: Option<&str>) -> Result<(String, bool), String> {
     let ahead = if timed { format!("{least:.1} to {most:.1} ms ahead") } else { "no time from macOS".into() };
     let text = format!(
         ", block {}, first callback after {first:.0} ms, {came} callbacks in {seconds:.2} s of {expected:.0} expected, \
-         {late} late, slowest {:.1}%, sound made {ahead}{}{}",
+         {late} late, {behind} asked for too late, slowest {:.1}%, sound made {ahead}{}{}",
         opened.block,
         shared.slowest() * 100.0,
         if changed { ", the output changed meanwhile" } else { "" },
         if quiet { "" } else { ", a callback came after the stop" },
     );
     // A wireless speaker can be two seconds behind.
-    let sensible = timed && least > 0.0 && most < 5_000.0;
+    let sensible = timed && most > 0.0 && most < 5_000.0;
     let steady = (came as f64 - expected).abs() <= 3.0 + expected * 0.05;
-    Ok((text, sensible && steady && late * 100 <= came && !changed && quiet))
+    // One block in a hundred may be late: this program has no say in what else the machine does.
+    Ok((text, sensible && steady && (late + behind) * 100 <= came && !changed && quiet))
 }

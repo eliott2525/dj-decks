@@ -95,7 +95,8 @@ static Decks *app;
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [self menus];
     NSURL *ui = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"ui" isDirectory:YES];
-    self.page = [ui URLByAppendingPathComponent:@"index.html" isDirectory:NO];
+    // The bundle gives a relative address. WebKit asks with the absolute one, and the two never count as equal.
+    self.page = [ui URLByAppendingPathComponent:@"index.html" isDirectory:NO].absoluteURL;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [config.userContentController addScriptMessageHandler:self name:@"choose"];

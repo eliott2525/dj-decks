@@ -96,9 +96,9 @@ tell application "System Events" to tell process "Decks"
             end if
         end try
     end repeat
-    set text item delimiters to ", "
-    return "no Mix switch among: " & (seen as text)
 end tell
+set text item delimiters to ", "
+return "no Mix switch among: " & (seen as text)
 APPLE
 }
 
@@ -112,9 +112,9 @@ tell application "System Events" to tell process "Decks"
             if role of e is in {"AXStaticText", "AXPopUpButton"} then set end of seen to (value of e) as text
         end try
     end repeat
-    set text item delimiters to " | "
-    return seen as text
 end tell
+set text item delimiters to " | "
+return seen as text
 APPLE
 }
 
@@ -151,7 +151,12 @@ window() {
         failed=1
     fi
     screencapture -x "$to/screen.png" || echo "NOT DONE: no picture of the screen"
-    said=$(press_mix 2>&1)
+    # The page needs a moment before it can be read from outside.
+    for _ in 1 2 3; do
+        said=$(press_mix 2>&1)
+        [[ $said == pressed* ]] && break
+        sleep 4
+    done
     echo "Mix switch: $said"
     if [[ $said == pressed* ]]; then
         sleep 5
@@ -170,6 +175,7 @@ window() {
         screencapture -x -o -l "$number" "$to/again.png"
     else
         echo "NOT DONE: Mix was not opened, so the app itself never opened the sound output here"
+        log show --last 2m --style compact --predicate 'process == "Decks" OR process CONTAINS "WebKit"' > "$to/log.txt"
     fi
     within 20 osascript -e 'tell application "Decks" to quit' || echo "NOT DONE: macOS didn't pass on the wish to quit"
     for _ in $(seq 20); do alive || break; sleep 0.5; done
