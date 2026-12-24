@@ -50,11 +50,14 @@ def song(folder, number, seconds=20):
 
 
 class Program:
+    started = []
+
     def __init__(self, root):
         self.root, self.replies, self.events, self.number = root, {}, [], 0
         self.news = threading.Condition()
         self.child = subprocess.Popen([PROGRAM, '--test-fixture', root, MODEL], text=True,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.started.append(self.child)
         self.reader = threading.Thread(target=self.read)
         self.reader.start()
 
@@ -188,9 +191,9 @@ def in_between(root):
     print(f'Six songs ready in {quick:.1f} s, up to {most} at once. The deck got better beats '
           f'({old["grid"]} to {now["grid"]}) in a loop, and its place was never more than {1000 * max(map(abs, off)):.0f} ms off')
 
-    # A new folder. The deck still plays, so only two songs at once.
+    # A new folder. The deck still plays, so only two songs at once. They are long enough to see how many there are.
     for n in range(10, 16):
-        song(source, n)
+        song(source, n, 60)
     done, events, most = p.heard(), len(p.events), 0
     start = time.monotonic()
     number = p.send('choose')
@@ -199,7 +202,7 @@ def in_between(root):
         time.sleep(.005)
     assert p.answer(number)['stopped'] is False
     quick = time.monotonic() - start
-    assert most <= 2, f'{most} songs at once beside the music'
+    assert most == 2, f'{most} songs at once beside the music'
     tracks = p.tracks()
     check_ready(tracks.values())
     waits = [t for t in tracks.values() if t['waiting']]
@@ -281,4 +284,9 @@ if __name__ == '__main__':
     tests = {test.__name__: test for test in [in_between, stops_and_kills]}
     for name in sys.argv[1:] or tests:
         with tempfile.TemporaryDirectory() as root:
-            tests[name](Path(root))
+            try:
+                tests[name](Path(root))
+            finally:
+                # A test that fails must say so, and not wait for a program that is still open.
+                for child in Program.started:
+                    child.kill()
