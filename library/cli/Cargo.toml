@@ -7,6 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# Another name than the command, or both would become the same file.
+[lib]
+name = "decks_sync"
+path = "src/lib.rs"
+
+[[bin]]
+name = "decks-library"
+path = "src/main.rs"
+
 [dependencies]
 decks-types.workspace = true
 decks-analyse.workspace = true

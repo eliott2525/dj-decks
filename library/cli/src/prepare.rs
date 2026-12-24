@@ -5,7 +5,7 @@ use crate::show::{self, Progress, clean, count, say, warn};
 use crate::{End, folder, open_or_begin};
 use decks_analyse::{MODEL, beats, key, wave};
 use decks_home::{Home, Scan};
-use decks_library::Problem;
+use decks_sync::Problem;
 use decks_types::AudioId;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

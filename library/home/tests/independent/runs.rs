@@ -455,7 +455,7 @@ fn a_silent_file_and_a_very_short_one() {
     let mut master = folder.master();
     assert_eq!(master.look(&folder.music()).unwrap().new.len(), 2);
     let go = AtomicBool::new(false);
-    let report = master.prepare(&[&*beats(None).unwrap(), &*key(), &*wave()], 2, &go, &mut |_, _, _| {}).unwrap();
+    let report = master.prepare(&[&*beats(None, 2).unwrap(), &*key(), &*wave()], 2, &go, &mut |_, _, _| {}).unwrap();
     assert_eq!((report.done.len(), &report.failed), (6, &vec![]));
     assert!(master.library().songs.iter().all(|song| song.found_grid.is_none() && song.found_key.is_none()));
 }

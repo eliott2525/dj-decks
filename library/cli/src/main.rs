@@ -9,7 +9,7 @@ mod stick;
 
 use args::Args;
 use decks_home::{Entry, Home};
-use decks_library::Problem;
+use decks_sync::Problem;
 use decks_types::{AudioId, Field};
 use show::{count, line, say, warn};
 use std::collections::HashMap;

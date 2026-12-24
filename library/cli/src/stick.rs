@@ -3,10 +3,10 @@
 use crate::args::Args;
 use crate::show::{self, Progress, clean, count, say, size, warn};
 use crate::{End, open, open_or_begin, songs};
-use decks_library::{Now, Problem, Took, Wish, take_from_stick, write_stick};
 use decks_stick::{Ready, Stick};
 use decks_store::search::Memory;
 use decks_store::{Checked, Step};
+use decks_sync::{Now, Problem, Took, Wish, take_from_stick, write_stick};
 use decks_types::{AudioId, Library, Song};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

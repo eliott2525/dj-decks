@@ -1,6 +1,6 @@
 //! Reads what was typed.
 
-use crate::Problem;
+use decks_sync::Problem;
 use std::collections::VecDeque;
 
 /// What was typed after the name of the program.

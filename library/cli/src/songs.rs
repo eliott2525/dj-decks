@@ -3,8 +3,8 @@
 use crate::args::Args;
 use crate::show::{line, short};
 use decks_home::Entry;
-use decks_library::Problem;
 use decks_store::search::{Ask, Memory, Sort};
+use decks_sync::Problem;
 use decks_types::{Field, Grid, Key, Library, Shown, Song, What};
 use std::path::Path;
 
