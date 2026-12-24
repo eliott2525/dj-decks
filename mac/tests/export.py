@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import tempfile
+import time
 from sounds import SECONDS, everything, make, play
 from playwright.async_api import async_playwright, expect
 
@@ -46,7 +47,7 @@ class Window:
         self.browser, self.root = browser, root
         # What happens to the program at its first progress of a stage: the stage and a signal.
         self.trap, self.trapped = None, asyncio.Event()
-        self.stages, self.errors = [], []
+        self.stages, self.errors, self.slowest = [], [], 0
 
     async def __aenter__(self):
         self.child = await asyncio.create_subprocess_exec(
@@ -111,8 +112,11 @@ class Window:
 
     async def choose(self, picked, says):
         (self.root / 'picked').write_text(str(picked))
+        start = time.monotonic()
         await self.at('#exportPlace').click()
-        await expect(self.at('#exportFolder')).to_contain_text(says)
+        # The program looks at the disk before it answers, and a machine that builds and copies can have a slow one.
+        await expect(self.at('#exportFolder')).to_contain_text(says, timeout=30000)
+        self.slowest = max(self.slowest, time.monotonic() - start)
 
     async def export(self, picked, name, tracks):
         await self.open()
@@ -225,6 +229,7 @@ async def first(browser, root, out):
         await w.still()
         late = w.errors.count(LATE)
         print(f'The layout settled after every change. WebKit told of a late size {late} times in all')
+        print(f'Each chosen folder was checked within {w.slowest:.2f} s')
         assert {'Checking', 'Comparing'} <= set(w.stages) and not left.exists()
         before = everything(out)
         assert [p.name for p in out.iterdir()] == ['Decks test'] and any('LIBRARY' in name for name in before), before
