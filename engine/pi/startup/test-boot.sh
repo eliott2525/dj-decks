@@ -244,8 +244,8 @@ sees stick 120
 check; has said.txt 'started again. Times: 1'
 cut_power
 
-step "3. A file 'deck-off.txt' on the memory card, written on another computer"
-: | mcopy -i memory-card.img - ::deck-off.txt
+step "3. A folder 'deck-off' on the memory card, made on another computer, as the README says"
+mmd -i memory-card.img ::deck-off
 switch_on off "$linux" "${usb_card[@]}" "${usb_stick[@]}"
 until_true 120 "Linux has started" 'systemctl is-active multi-user.target'
 front 1; login; cat said.txt; picture_of shots/off.png
