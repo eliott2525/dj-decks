@@ -247,7 +247,7 @@ fn show_song(args: &Args) -> Result<End, Problem> {
 }
 
 fn print_song(home: &Home, entries: &[Entry], entry: &Entry) -> Result<(), Problem> {
-    let Entry { song, shown, files, missing } = entry;
+    let Entry { song, shown, files, missing, .. } = entry;
     let whose = |by_owner: bool| if by_owner { "your word" } else { "found by the program" };
     say(show::name(song));
     say(format!("  Number   {}", song.id));

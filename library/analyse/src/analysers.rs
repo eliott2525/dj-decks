@@ -137,7 +137,7 @@ impl Analyser for Beats {
     }
 
     fn version(&self) -> u32 {
-        version(self.model.is_some())
+        beats_version(self.model.is_some())
     }
 
     fn run(&self, track: &Track, stop: &AtomicBool) -> Result<Option<Answer>, String> {
@@ -159,7 +159,8 @@ impl Analyser for Beats {
     }
 }
 
-fn version(model: bool) -> u32 {
+/// The version of [`beats`], with the AI model or without it.
+pub fn beats_version(model: bool) -> u32 {
     if model { LISTENED + BEATS } else { BEATS }
 }
 

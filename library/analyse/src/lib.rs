@@ -7,8 +7,8 @@ mod batch;
 mod identity;
 mod load;
 
-pub use analysers::{MODEL, beats, key, wave};
-pub use batch::run;
+pub use analysers::{MODEL, beats, beats_version, key, wave};
+pub use batch::{run, run_at};
 pub use identity::{Identity, identify};
 
 use deck_core::Track;
@@ -63,6 +63,15 @@ pub struct Job {
     pub missing: Vec<usize>,
     /// Nothing else runs while this song is worked on. For one that was in progress when the program died.
     pub alone: bool,
+}
+
+/// What [`run_at`] asks again and again while it works, because the answer can change on the way.
+pub struct Pace<'a> {
+    /// So many songs may be worked on now. At least one always is. When it goes down, a song waits after the analysis
+    /// that it is in.
+    pub songs: &'a (dyn Fn() -> usize + Sync),
+    /// These songs begin before the others.
+    pub first: &'a (dyn Fn() -> Vec<AudioId> + Sync),
 }
 
 /// What [`run`] tells its caller, always on the thread that called it. An `Err` from the caller stops everything.

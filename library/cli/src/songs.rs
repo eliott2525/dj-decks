@@ -271,7 +271,8 @@ mod tests {
             damage: Default::default(),
             added: 0,
         };
-        Entry { shown: nothing.shown(|_| None, 1), song: nothing, files: Vec::new(), missing: Vec::new() }
+        let shown = nothing.shown(|_| None, 1);
+        Entry { shown, song: nothing, files: Vec::new(), missing: Vec::new(), beats_version: 0 }
     }
 
     fn correct(options: &str, now: Option<Grid>) -> Result<Vec<What>, Problem> {

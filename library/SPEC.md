@@ -39,7 +39,7 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 
 - **A1.** The analyses run on several songs at once. The order in which songs finish changes no answer.
 - **A2.** Each answer is saved as soon as it is there, with the version of its analyser and the number of the decoder. After a stop, a crash or a power cut at any moment, the next run only makes the answers that are missing. A song in progress at that moment is made again.
-- **A3.** A song that fails, or an analyser that panics, is written down with the reason. All others go on. The next run doesn't try it again, unless the version of that analyser or the number of the decoder is another one, or the owner asks for it.
+- **A3.** A song that fails, or an analyser that panics, is written down with the reason. All others go on. The next run doesn't try it again, unless that analyser has a newer version now, the number of the decoder is another one, or the owner asks for it. What failed with the AI model isn't tried again without it.
 - **A4.** Before a song is touched, it is written down that it begins. When the program died, the songs that were in progress come last in the next run, one at a time with nothing beside them. One that was in progress at three deaths in a row counts as failed (A3). A stop that the program itself noticed is no death.
 - **A5.** A new version of one analyser makes its answers again, and no others. Until the new answer is there, the old one counts.
 - **A6.** When `stop` becomes true, no new song begins, and what was finished is saved. It takes at most a few seconds, also in the middle of the AI model.
@@ -48,6 +48,7 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - **A9.** The beats use the AI model when its file is there. Without it, the first beat of the bar isn't known, and that is a doubt. Answers without the model are made again once it is there. Answers with it are never replaced by answers without it.
 - **A10.** Looking through a folder again reads only the files that are new or have changed: another size, another time of the last change, or another place on the disk. The owner can ask for all of them. What looks like music and isn't taken is told with the reason: a hidden name, a link to a folder, a song that is only in iCloud, a kind of file that we don't read. The music in our own `DECKS` folder on a stick is a copy, and is passed over.
 - **A11.** A file that claims less than 4,000 or more than 768,000 samples in a second is damaged, and isn't unpacked. No music has such a rate, and the waveform of one with 4,000,000,000 took 8 GB of memory.
+- **A12.** A run can have a **pace** that changes on the way. It says how many songs may be worked on now, and which ones begin before the others. When fewer may be, each song ends the analysis it is in, and then waits. A song that may have ended the program (A4) never begins before its turn. So the Mac app makes two runs of one job: first the beats without the model, the key and the waveform of every song, and then only the beats with the model (A9). `decks-library prepare` still makes everything in one run.
 
 ## Corrections
 

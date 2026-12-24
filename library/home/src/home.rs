@@ -4,7 +4,7 @@
 //! to the other. SQLite itself refuses to change or delete a correction: see the three triggers.
 
 use crate::backup::flush;
-use crate::corrections::{all_corrections, grid, key, saw};
+use crate::corrections::{all_corrections, corrections_of, grid, key, saw};
 use crate::scan::{Stamp as FileStamp, away};
 use crate::waves;
 use crate::{Disagreement, Entry, Home, Pack, Problem, busy};
@@ -328,21 +328,37 @@ impl Home {
 
     /// Every song that was ever seen, the oldest first, also those that are gone.
     pub fn entries(&self) -> Result<Vec<Entry>, Problem> {
+        self.entries_of(None)
+    }
+
+    /// One of them, without reading the others.
+    pub fn entry(&self, id: AudioId) -> Result<Option<Entry>, Problem> {
+        Ok(self.entries_of(Some(id))?.pop())
+    }
+
+    fn entries_of(&self, one: Option<AudioId>) -> Result<Vec<Entry>, Problem> {
         // All of it from the same moment, also when another program writes.
         let _moment = self.db.unchecked_transaction()?;
-        let settled = settle(&all_corrections(&self.db)?);
-        let (answered, mut files) = (self.answered()?, self.files()?);
-        let mut rows = self.db.prepare("SELECT id, name, why FROM failures WHERE decoder = ?")?;
-        let rows = rows.query_map([self.decoder], |row| {
-            Ok(((AudioId(row.get(0)?), row.get::<_, String>(1)?), row.get::<_, String>(2)?))
+        let settled = settle(&match one {
+            Some(id) => corrections_of(&self.db, id)?,
+            None => all_corrections(&self.db)?,
+        });
+        let (answered, mut files) = (self.answered(one)?, self.files_of(one)?);
+        let sql = format!("SELECT id, name, why, version FROM failures WHERE {} AND decoder = ?2", only(one));
+        let mut rows = self.db.prepare_cached(&sql)?;
+        let rows = rows.query_map(params![one.map(|id| id.0), self.decoder], |row| {
+            let whose = (AudioId(row.get(0)?), row.get::<_, String>(1)?);
+            Ok((whose, (row.get::<_, String>(2)?, row.get::<_, u32>(3)?)))
         })?;
         let failures: HashMap<_, _> = rows.collect::<Result<_, _>>()?;
-        let entries = self.songs()?.into_iter().map(|song| {
+        let entries = self.songs(one)?.into_iter().map(|song| {
             let shown = song.shown(|field| settled.get(&(song.id, field)), self.decoder);
             let who = ANALYSERS.map(|name| (song.id, name.to_string()));
+            let version = |who| answered.get(who).max(failures.get(who).map(|(_, version)| version)).copied();
+            let beats_version = version(&who[0]).unwrap_or(0);
             let missing = who.into_iter().filter(|who| !answered.contains_key(who));
-            let missing = missing.map(|who| (who.1.clone(), failures.get(&who).cloned())).collect();
-            Entry { shown, files: files.remove(&song.id).unwrap_or_default(), missing, song }
+            let missing = missing.map(|who| (who.1.clone(), failures.get(&who).map(|(why, _)| why.clone()))).collect();
+            Entry { shown, files: files.remove(&song.id).unwrap_or_default(), missing, beats_version, song }
         });
         Ok(entries.collect())
     }
@@ -352,7 +368,7 @@ impl Home {
     pub fn pack(&self, playlists: Option<&[String]>) -> Result<Pack, Problem> {
         // All of it from the same moment. It ends before the files are looked at, because others wait for it.
         let moment = self.db.unchecked_transaction()?;
-        let (mut lists, songs, mut files) = (self.playlists()?, self.songs()?, self.files_with_stamps()?);
+        let (mut lists, songs, mut files) = (self.playlists()?, self.songs(None)?, self.files_with_stamps(None)?);
         // All that were ever made, and not only those that count. A player can still have one that was replaced since then,
         // and has to see that it was (rule N2a). Also those of songs that aren't on this stick.
         let corrections = all_corrections(&self.db)?;
@@ -450,12 +466,13 @@ impl Home {
         Ok(change.commit()?)
     }
 
-    /// The version of each answer that counts now. One of another decoder doesn't, and neither does a waveform without
-    /// its bytes.
-    pub(crate) fn answered(&self) -> Result<HashMap<(AudioId, String), u32>, Problem> {
-        let waves = self.with_wave();
-        let mut rows = self.db.prepare("SELECT id, name, version, kind FROM answers WHERE decoder = ?")?;
-        let mut rows = rows.query([self.decoder])?;
+    /// The version of each answer that counts now, of all songs or of one. One of another decoder doesn't, and neither
+    /// does a waveform without its bytes.
+    pub(crate) fn answered(&self, one: Option<AudioId>) -> Result<HashMap<(AudioId, String), u32>, Problem> {
+        let waves = self.with_wave(one);
+        let sql = format!("SELECT id, name, version, kind FROM answers WHERE {} AND decoder = ?2", only(one));
+        let mut rows = self.db.prepare_cached(&sql)?;
+        let mut rows = rows.query(params![one.map(|id| id.0), self.decoder])?;
         let mut answered = HashMap::new();
         while let Some(row) = rows.next()? {
             let id = AudioId(row.get(0)?);
@@ -466,12 +483,14 @@ impl Home {
         Ok(answered)
     }
 
-    /// All songs with what programs found, the oldest first.
-    fn songs(&self) -> Result<Vec<Song>, Problem> {
-        let mut rows = self
-            .db
-            .prepare("SELECT id, title, artist, album, genre, seconds, silent, cut, added FROM songs ORDER BY nr")?;
-        let songs = rows.query_map([], |row| {
+    /// All songs with what programs found, the oldest first, or one of them.
+    fn songs(&self, one: Option<AudioId>) -> Result<Vec<Song>, Problem> {
+        let only = only(one);
+        let one = one.map(|id| id.0);
+        let mut rows = self.db.prepare_cached(&format!(
+            "SELECT id, title, artist, album, genre, seconds, silent, cut, added FROM songs WHERE {only} ORDER BY nr"
+        ))?;
+        let songs = rows.query_map([one], |row| {
             Ok(Song {
                 id: AudioId(row.get(0)?),
                 place: String::new(),
@@ -493,11 +512,11 @@ impl Home {
         })?;
         let mut songs: Vec<Song> = songs.collect::<Result<_, _>>()?;
         let places: HashMap<AudioId, usize> = songs.iter().enumerate().map(|(i, song)| (song.id, i)).collect();
-        let mut rows = self.db.prepare(
+        let mut rows = self.db.prepare_cached(&format!(
             "SELECT id, kind, doubt, bar_doubt, bpm, first, bar, tonic, minor FROM answers
-             WHERE decoder = ? AND name IN ('beats', 'key')",
-        )?;
-        let mut rows = rows.query([self.decoder])?;
+             WHERE {only} AND decoder = ?2 AND name IN ('beats', 'key')"
+        ))?;
+        let mut rows = rows.query(params![one, self.decoder])?;
         while let Some(row) = rows.next()? {
             let Some(&place) = places.get(&AudioId(row.get(0)?)) else { continue };
             let song = &mut songs[place];
@@ -514,20 +533,33 @@ impl Home {
 
     /// The files of each song that were there at the last look, the one found first in front.
     pub(crate) fn files(&self) -> Result<HashMap<AudioId, Vec<PathBuf>>, Problem> {
-        let all = self.files_with_stamps()?.into_iter();
+        self.files_of(None)
+    }
+
+    fn files_of(&self, one: Option<AudioId>) -> Result<HashMap<AudioId, Vec<PathBuf>>, Problem> {
+        let all = self.files_with_stamps(one)?.into_iter();
         Ok(all.map(|(id, files)| (id, files.into_iter().map(|file| file.0).collect())).collect())
     }
 
-    fn files_with_stamps(&self) -> Result<HashMap<AudioId, Vec<(PathBuf, FileStamp)>>, Problem> {
-        let mut rows =
-            self.db.prepare("SELECT id, path, size, modified, entry, inode FROM files WHERE there ORDER BY nr")?;
-        let mut rows = rows.query([])?;
+    fn files_with_stamps(&self, one: Option<AudioId>) -> Result<HashMap<AudioId, Vec<(PathBuf, FileStamp)>>, Problem> {
+        let sql = format!(
+            "SELECT id, path, size, modified, entry, inode FROM files WHERE {} AND there ORDER BY nr",
+            only(one)
+        );
+        let mut rows = self.db.prepare_cached(&sql)?;
+        let mut rows = rows.query([one.map(|id| id.0)])?;
         let mut files: HashMap<AudioId, Vec<(PathBuf, FileStamp)>> = HashMap::new();
         while let Some(row) = rows.next()? {
             files.entry(AudioId(row.get(0)?)).or_default().push((path(row, 1)?, FileStamp::read(row, 2)?));
         }
         Ok(files)
     }
+}
+
+/// The condition for one song, or for all. `?1` is its id, or nothing. With one condition for both, SQLite would read the
+/// whole table for one song.
+pub(crate) fn only(one: Option<AudioId>) -> &'static str {
+    if one.is_some() { "id = ?1" } else { "?1 IS NULL" }
 }
 
 fn replaced() -> Problem {

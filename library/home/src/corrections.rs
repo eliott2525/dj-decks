@@ -232,6 +232,11 @@ fn corrections(db: &Connection, id: AudioId, field: Field) -> Result<Vec<Correct
     Ok(all)
 }
 
+/// The corrections of all fields of one song.
+pub(crate) fn corrections_of(db: &Connection, id: AudioId) -> Result<Vec<Correction>, Problem> {
+    Ok([corrections(db, id, Field::Grid)?, corrections(db, id, Field::Key)?].concat())
+}
+
 /// All of them, as they were added. A damaged one is an error: nobody may lose it in silence.
 pub(crate) fn all_corrections(db: &Connection) -> Result<Vec<Correction>, Problem> {
     let mut rows = db.prepare_cached(&format!("{COLUMNS} ORDER BY nr"))?;

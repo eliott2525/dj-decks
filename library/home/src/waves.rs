@@ -1,6 +1,6 @@
 //! The waveforms, in a file of their own. They can always be made again, so a damaged file is thrown away.
 
-use crate::home::{damaged, number, settings};
+use crate::home::{damaged, number, only, settings};
 use crate::{Home, Problem};
 use decks_types::AudioId;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -66,10 +66,10 @@ fn begin_again(folder: &Path) -> Result<Connection, Problem> {
     Ok(open(folder)?)
 }
 
-/// The songs with a waveform from this decoder.
-fn there(db: &Connection, decoder: u32) -> rusqlite::Result<HashSet<AudioId>> {
-    let mut rows = db.prepare("SELECT id FROM waves WHERE decoder = ?")?;
-    rows.query_map([decoder], |row| Ok(AudioId(row.get(0)?)))?.collect()
+/// The songs with a waveform from this decoder, of all or of one.
+fn there(db: &Connection, decoder: u32, one: Option<AudioId>) -> rusqlite::Result<HashSet<AudioId>> {
+    let mut rows = db.prepare_cached(&format!("SELECT id FROM waves WHERE {} AND decoder = ?2", only(one)))?;
+    rows.query_map(params![one.map(|id| id.0), decoder], |row| Ok(AudioId(row.get(0)?)))?.collect()
 }
 
 /// A damaged waveform could also look like a good one. FNV-1a, 64 bits.
@@ -97,9 +97,9 @@ impl Home {
         Ok(None)
     }
 
-    /// The songs that have one.
-    pub(crate) fn with_wave(&self) -> HashSet<AudioId> {
-        self.waves.as_ref().and_then(|db| there(db, self.decoder).ok()).unwrap_or_default()
+    /// The songs that have one, of all or of one.
+    pub(crate) fn with_wave(&self, one: Option<AudioId>) -> HashSet<AudioId> {
+        self.waves.as_ref().and_then(|db| there(db, self.decoder, one).ok()).unwrap_or_default()
     }
 
     /// Makes sure that waveforms can be saved. Only for the one who holds `Busy`.
@@ -108,7 +108,7 @@ impl Home {
         self.waves = None;
         let known = number(&self.db, "waves damaged")? != 0;
         let mut db = if known { begin_again(&self.folder)? } else { open_or_begin(&self.folder)? };
-        match there(&db, self.decoder) {
+        match there(&db, self.decoder, None) {
             Err(err) if damaged(&err) => {
                 drop(db);
                 db = begin_again(&self.folder)?;

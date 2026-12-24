@@ -1,8 +1,8 @@
 //! Runs the missing analyses, and writes down each answer as soon as it is there (rules A2 to A9).
 
 use crate::home::ids;
-use crate::{Home, Problem, Report};
-use decks_analyse::{Analyser, Answer, Job, News, run};
+use crate::{Home, Problem, Report, Step};
+use decks_analyse::{Analyser, Answer, Job, News, Pace, run_at};
 use decks_types::{AudioId, Damage};
 use rusqlite::{Transaction, params};
 use std::collections::{HashMap, HashSet};
@@ -40,6 +40,19 @@ impl Home {
         stop: &AtomicBool,
         tell: &mut dyn FnMut(usize, usize, &str),
     ) -> Result<Report, Problem> {
+        let steady = Pace { songs: &|| usize::MAX, first: &Vec::new };
+        self.prepare_at(analysers, threads, &steady, stop, &mut |step| tell(step.done, step.all, step.name))
+    }
+
+    /// The same at a pace that can change on the way (rule A12), and `tell` also hears which song is finished.
+    pub fn prepare_at(
+        &mut self,
+        analysers: &[&dyn Analyser],
+        threads: usize,
+        pace: &Pace,
+        stop: &AtomicBool,
+        tell: &mut dyn FnMut(Step),
+    ) -> Result<Report, Problem> {
         let _busy = self.busy()?;
         self.backup_if_due()?;
         self.repair_waves()?;
@@ -49,14 +62,15 @@ impl Home {
         let Work { jobs, all, names } = self.missing(analysers, &mut progress.report)?;
         let already = all - jobs.len();
         let mut done = 0;
-        tell(already, all, "");
+        tell(Step { done: already, all, name: "", song: None });
 
-        let result = run(&jobs, analysers, threads, stop, &mut |news| {
+        let result = run_at(&jobs, analysers, threads, pace, stop, &mut |news| {
             let finished = if let News::Ended(id, true) = news { Some(id) } else { None };
             self.hear(news, &mut progress)?;
             if let Some(id) = finished {
                 done += 1;
-                tell(already + done, all, names.get(&id).map_or("", |name| name));
+                let name = names.get(&id).map_or("", |name| name);
+                tell(Step { done: already + done, all, name, song: Some(id) });
             }
             Ok(())
         });
@@ -97,6 +111,19 @@ impl Home {
         Ok(change.commit()?)
     }
 
+    /// The songs that a run with this analyser has to work on, the oldest first. Nobody needs to open the AI model to
+    /// ask for them.
+    pub fn waiting(&self, name: &str, version: u32) -> Result<Vec<AudioId>, Problem> {
+        let (answered, failures, files) = (self.answered(None)?, self.failures()?, self.files()?);
+        let mut rows = self.db.prepare("SELECT id FROM songs ORDER BY nr")?;
+        let songs = rows.query_map([], |row| Ok(AudioId(row.get(0)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let waits = |id: &AudioId| {
+            let whose = (*id, name.to_string());
+            files.contains_key(id) && !tried(&answered, &whose, version) && !tried(&failures, &whose, version)
+        };
+        Ok(songs.into_iter().filter(waits).collect())
+    }
+
     /// The version of each analyser that failed.
     fn failures(&self) -> Result<HashMap<(AudioId, String), u32>, Problem> {
         let mut rows = self.db.prepare("SELECT id, name, version FROM failures WHERE decoder = ?")?;
@@ -113,7 +140,7 @@ impl Home {
     /// The songs that need work.
     fn missing(&mut self, analysers: &[&dyn Analyser], report: &mut Report) -> Result<Work, Problem> {
         let decoder = self.decoder;
-        let (answered, mut files) = (self.answered()?, self.files()?);
+        let (answered, mut files) = (self.answered(None)?, self.files()?);
         let (failures, suspects) = (self.failures()?, self.suspects()?);
 
         let mut work = Work { jobs: Vec::new(), all: files.len(), names: HashMap::new() };
@@ -125,9 +152,9 @@ impl Home {
             let mut missing = Vec::new();
             for (which, analyser) in analysers.iter().enumerate() {
                 let (whose, version) = ((id, analyser.name().to_string()), analyser.version());
-                if answered.get(&whose).is_some_and(|there| *there >= version) {
+                if tried(&answered, &whose, version) {
                     report.kept += 1;
-                } else if failures.get(&whose) != Some(&version) {
+                } else if !tried(&failures, &whose, version) {
                     missing.push(which);
                 }
             }
@@ -219,6 +246,12 @@ impl Home {
     }
 }
 
+/// Whether this version of the analyser, or a newer one, is in the list for this song. So a run without the AI model never
+/// tries again what failed with it (rules A3 and A9).
+fn tried(versions: &HashMap<(AudioId, String), u32>, whose: &(AudioId, String), version: u32) -> bool {
+    versions.get(whose).is_some_and(|there| *there >= version)
+}
+
 /// These songs aren't worked on any more. One that is finished is no suspect either.
 fn write_ended(change: &Transaction, progress: &mut Progress) -> rusqlite::Result<()> {
     for (id, finished) in progress.ended.drain(..) {
@@ -253,7 +286,8 @@ fn save(change: &Transaction, id: AudioId, by: &dyn Analyser, decoder: u32, answ
         Answer::Key { key, doubt } => ("key", *doubt, false, None, *key),
         Answer::Wave(_) => ("wave", false, false, None, None),
     };
-    change.execute("DELETE FROM failures WHERE id = ? AND name = ?", params![id.0, by.name()])?;
+    let sql = "DELETE FROM failures WHERE id = ? AND name = ? AND version <= ?";
+    change.execute(sql, params![id.0, by.name(), by.version()])?;
     // One of a better version from another decoder stays, although it doesn't count now: it had the AI model (rule A9).
     let sql = "DELETE FROM answers WHERE id = ? AND name = ? AND version <= ?";
     change.execute(sql, params![id.0, by.name(), by.version()])?;
