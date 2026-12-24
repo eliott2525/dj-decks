@@ -18,7 +18,9 @@
   const mix = mixView({ notice, quiet: () => stop(), loaded: () => drawRows(true) })
 
   const openExport = exportView({
-    group, notice, begin, end, cancelled: () => $('cancel').disabled, saved: () => work.then(() => unsaved),
+    group, notice, begin, end, saved: () => work.then(() => unsaved),
+    // Nothing starts any more once Decks is about to quit.
+    cancelled: () => closing || $('cancel').disabled,
     lists: () => ({ all: playlists.map(p => p.name), chosen: playlists[filter]?.name }),
   })
 
@@ -514,7 +516,11 @@
 
   // AppKit awaits this promise before terminating. Keep the edit queue alive
   // long enough to show a rejected correction and let the user act on it.
-  window.decksBeforeQuit = async () => {
+  // Asked again meanwhile, the answer is the same one.
+  let leaving = null
+  window.decksBeforeQuit = () => leaving ??= leave().finally(() => { leaving = null })
+
+  async function leave() {
     closing = true
     quitFailed = false
     document.body.inert = true

@@ -137,19 +137,27 @@ async def whole(browser, root, out):
     print('Decks quit while it exported and played. The first export is whole, and nothing else is left')
 
 
-async def correct_and_quit(w):
-    """In one go, so that nothing is saved yet when Decks is told to quit. Says whether it may."""
-    saving, may = await w.page.evaluate("""() => {
+async def correct_and_quit(w, export=False):
+    """In one go, so that nothing is saved yet when Decks is told to quit, and an export still waits for that. Says
+    whether it may quit."""
+    saving, may, asked = await w.page.evaluate("""export_ => {
+        const call = decks.call, asked = []
+        decks.call = (op, args) => { asked.push(op); return call.call(decks, op, args) }
         document.querySelector('#plus').click()
         const saving = document.querySelector('#saved').textContent
-        return window.decksBeforeQuit().then(may => [saving, may])
-    }""")
+        if (export_) document.querySelector('#exportStart').click()
+        return window.decksBeforeQuit().then(may => {
+            decks.call = call
+            return [saving, may, asked]
+        })
+    }""", export)
     assert saving == 'Saving…', ('there was nothing left to save', saving)
+    assert 'edit' in asked and 'exportStart' not in asked, ('an export began while Decks quit', asked)
     return may
 
 
-async def saving(browser, root):
-    """Decks is told to quit right after a correction, while a deck plays."""
+async def saving(browser, root, out):
+    """Decks is told to quit right after a correction, while a deck plays. The last time an export waits too."""
     async def load(w):
         await expect(w.at('#total')).to_have_text('4')
         await w.page.set_viewport_size({'width': 1200, 'height': 740})
@@ -186,7 +194,14 @@ async def saving(browser, root):
         print('With a correction that could not be saved, Decks stays open, says why, and the deck plays on')
 
         await expect(w.at('#plus')).to_be_enabled()
-        assert await correct_and_quit(w), 'Decks did not quit'
+        files = everything(out)
+        # The button is in the list, behind the editor.
+        await w.at('#copy').evaluate('e => e.click()')
+        await w.choose(out, 'Creates “Decks test 2”')
+        await expect(w.at('#exportStart')).to_be_enabled()
+        assert await correct_and_quit(w, export=True), 'Decks did not quit'
+        await expect(w.at('#message')).to_have_text('Export cancelled. Nothing was created.')
+        assert files == everything(out)
     async with Decks(browser, root) as w:
         grid = await load(w)
         assert abs(grid['first'] - GRID['first'] - .001) < 1e-6 and grid['bpm'] == GRID['bpm'], grid
@@ -204,7 +219,7 @@ async def run():
         async with async_playwright() as pw:
             browser = await pw.webkit.launch()
             await whole(browser, root, out)
-            await saving(browser, root)
+            await saving(browser, root, out)
             await browser.close()
         assert kept == everything(source), 'the original files were changed'
         if keep := os.environ.get('KEEP'):

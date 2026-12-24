@@ -22,6 +22,8 @@ stop() {
     echo "Beside it: $(cat "$TMPDIR/beside")"
     log show --last 3m --style compact --predicate 'process == "Decks"' > "$to/log.txt" 2>&1
     find ~/Library/Logs/DiagnosticReports -iname 'Decks*' -exec cp {} "$to/" \; 2> /dev/null
+    # The next check starts the app itself.
+    pkill -x Decks
     exit 1
 }
 

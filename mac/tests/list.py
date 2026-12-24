@@ -651,7 +651,12 @@ def mixing(browser, theme):
         if closing == 'slow':
             page.wait_for_timeout(1000)
             assert page.evaluate("Promise.race([window.quit, 'waits'])") == 'waits'
+            # A second wish to quit waits for the same answer, and starts nothing again.
+            page.evaluate('void (window.again = window.decksBeforeQuit())')
+            page.wait_for_timeout(200)
+            assert page.evaluate("window.asks.filter(([op]) => op === 'mixClose').length") == 1
             page.evaluate('window.endClose(null)')
+            assert page.evaluate('window.again')
         yes, took = page.evaluate('window.quit')
         assert yes and took < {'slow': 2500, 'dead': 500, 'hanging': 4000}[closing], (closing, yes, took)
         page.close()

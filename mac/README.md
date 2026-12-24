@@ -45,7 +45,7 @@ What it can't do to your files:
 - One steady tempo and one bar alignment per track. A single grid cannot correct a tempo change or an extra beat partway through.
 - The player previews the selected file through the deck decoder and Web Audio. It supports 8 to 96 kHz and skips files that announce more than 134,217,728 frames. Listening and loop timing still need a real Mac test.
 - Avoid correcting the same track in two programs at once. The window checks for conflicting corrections before saving, but another program can still write between the check and the save.
-- The test build runs without a server or analytics. The Mac window, permissions, trackpad feel, audio output and real removable drives remain untested.
+- The test build runs without a server or analytics. The window only ran on Macs of GitHub, without a person. Permissions, trackpad feel, sound that somebody hears and real removable drives remain untested.
 
 ## Mix
 

@@ -112,6 +112,12 @@ struct App {
     analysis: Arc<Analysis>,
 }
 
+// A fault in one question about the library must not end its worker. The window waits for its answer before it closes.
+fn guarded<T>(question: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(question))
+        .unwrap_or_else(|_| Err("The library stopped unexpectedly. Reopen Decks to continue.".into()))
+}
+
 // A missing library with existing backups is a recovery case, never a new library (M5).
 fn check(dir: &Path) -> Result<(), String> {
     if !dir.join("library.sqlite").metadata().is_ok_and(|m| m.len() > 0)
@@ -148,7 +154,7 @@ impl App {
                     catalog = check(&data).and_then(|_| Catalog::open(&data, beat_model.as_deref()));
                 }
                 let result = match &mut catalog {
-                    Ok(catalog) if request.op == "audio" => match catalog.preview(request.id()) {
+                    Ok(catalog) if request.op == "audio" => match guarded(|| catalog.preview(request.id())) {
                         Ok(path) => {
                             request.source = Some(path);
                             send(&resolved, request);
@@ -157,12 +163,12 @@ impl App {
                         Err(why) => Err(why),
                     },
                     Ok(catalog) if request.op == "mixLoad" => {
-                        let found = catalog.song(request.id());
+                        let found = guarded(|| catalog.song(request.id()));
                         decks.song(request, found);
                         continue;
                     }
                     Ok(catalog) => {
-                        let result = catalog.request(&request.op, &request.args);
+                        let result = guarded(|| catalog.request(&request.op, &request.args));
                         if matches!(request.op.as_str(), "list" | "edit" | "undo") {
                             decks.regrid(|id| catalog.grid(id));
                         }
@@ -365,5 +371,15 @@ fn main() {
             _ => None,
         };
         app.request(&line, folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_fault_in_the_library_is_an_answer() {
+        let stopped = super::guarded(|| -> Result<(), String> { panic!("a test") });
+        assert!(stopped.unwrap_err().contains("Reopen Decks"));
+        assert_eq!(super::guarded(|| Ok(1)), Ok(1));
     }
 }

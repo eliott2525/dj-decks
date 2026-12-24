@@ -63,7 +63,7 @@ sound() {
     # Without any output nothing was tried. That says nothing about the app, and it isn't a pass either.
     if ((second == 2)); then
         result "the sound outputs run" "NOT TRIED, this machine has none"
-    elif ((first == 1 || second != 0)); then
+    elif (((first != 0 && first != 2) || second != 0)); then
         result "the sound outputs run" "NO, see the lines above"
     else
         result "the sound outputs run" yes
@@ -157,10 +157,17 @@ SWIFT
 alive() { pgrep -x Decks > /dev/null; }
 
 window() {
-    local app=$1 to=$2 number said on after share
+    local app=$1 to=$2 number said on after share other
     local view="the Mix view opened" output="the app opened a sound output"
     local another="it followed the system to another output" service="it came back after the sound service stopped"
     mkdir -p "$to"
+    if alive; then
+        echo "Decks still ran from an earlier check. It is stopped first, so that this one really starts it"
+        pkill -x Decks
+        for _ in $(seq 10); do alive || break; sleep 0.5; done
+        pkill -9 -x Decks
+        sleep 1
+    fi
     # The page only opens an output when it shows Mix, and its own player belongs to another process of WebKit.
     open "$app"
     sleep 8
@@ -202,9 +209,11 @@ window() {
             screencapture -x -o -l "$number" "$to/moved.png"
             after=$(output 6s)
             echo "Open: ${after:-no output}"
-            if [[ $said != *"error 0"* ]]; then
+            other=$(grep -o 'device [0-9]*, error 0' <<< "$said" | grep -o '^device [0-9]*')
+            if [[ -z $other ]]; then
                 result "$another" "NOT TRIED, there is no second output"
-            elif [[ -n $after && $after != "$on" ]]; then
+            # Another answer than before isn't enough: the lines of the first output are too old by now.
+            elif [[ $after == *BlackHole* || $after == *"connecting $other" ]]; then
                 result "$another" yes
             else
                 result "$another" "NO, see moved.png"

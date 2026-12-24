@@ -144,6 +144,8 @@ jobs:
     needs: package
     runs-on: macos-15
     timeout-minutes: 30
+    outputs:
+      export: ${{ steps.export.outcome }}
     # These machines are scarce. One at a time.
     concurrency:
       group: export-mac
@@ -159,13 +161,18 @@ jobs:
           name: Tests-Apple-Silicon
           path: ${{ runner.temp }}/app
       - run: cd "$RUNNER_TEMP/app" && for file in *.zip; do unzip -q "$file"; done
+      # Each step has its own limit. At the limit of the job GitHub would skip the rest, also the pictures.
       - name: The shell and the sound output compile with the real SDK
+        timeout-minutes: 3
         run: tests/on_a_mac.sh declarations
       - name: The tests of the export
         if: ${{ !cancelled() }}
+        timeout-minutes: 2
         run: '"$RUNNER_TEMP/app/decks-tests" export::'
       - name: Prepare, correct, export, find and play
+        id: export
         if: ${{ !cancelled() }}
+        timeout-minutes: 11
         run: tests/export_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/app/deck-play" "$RUNNER_TEMP/pictures"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -186,9 +193,11 @@ jobs:
           if-no-files-found: ignore
       - name: Sound outputs
         if: ${{ !cancelled() }}
+        timeout-minutes: 6
         run: tests/on_a_mac.sh sound "$RUNNER_TEMP/app/Decks.app"
       - name: Mix in the same app
         if: ${{ !cancelled() }}
+        timeout-minutes: 6
         run: tests/on_a_mac.sh window "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/mix"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -197,10 +206,11 @@ jobs:
           path: ${{ runner.temp }}/mix
           retention-days: 7
           if-no-files-found: ignore
+  # Also when something else than the export went wrong on the Mac.
   player:
     name: The export on the player, Linux ARM
     needs: [window, mac]
-    if: ${{ !cancelled() && (needs.window.result == 'success' || needs.mac.result == 'success') }}
+    if: ${{ !cancelled() && (needs.window.result == 'success' || needs.mac.outputs.export == 'success') }}
     # The Raspberry Pi 5 has the same kind of processor.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -218,7 +228,7 @@ jobs:
       - run: cargo build --locked --release -p deck-play --features card
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.mac.result == 'success' && 'Mac-test-export' || 'Test-export' }}
+          name: ${{ needs.mac.outputs.export == 'success' && 'Mac-test-export' || 'Test-export' }}
           path: ${{ runner.temp }}/export
       - name: Find and play it
         run: DECK_PLAY="$PWD/target/release/deck-play" python3 ../mac/tests/sounds.py play "$RUNNER_TEMP/export" "$RUNNER_TEMP"
