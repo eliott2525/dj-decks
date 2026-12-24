@@ -10,7 +10,7 @@ pub fn sheet(results: &[(Check, Option<Report>)]) -> String {
         let _ = writeln!(out, "**Do.** {}\n", check.todo());
         match report {
             Some(report) => {
-                let _ = writeln!(out, "**The tool says.**\n\n```text\n{report}```\n");
+                let _ = writeln!(out, "**The tool says,** from `{}.tape`:\n\n```text\n{report}```\n", check.name());
             }
             None => {
                 let _ = writeln!(out, "**The tool says.** `wheel-check {}`\n", command(*check));
@@ -48,9 +48,9 @@ fn numbers(check: Check) -> &'static [&'static str] {
         Check::Touch(_) => &["touches that came", "shortest pause, in ms", "fastest gentle release"],
         Check::Edge(_) => &["touches that came, 0 is right", "music for all pushes, in ms"],
         Check::Throw(_) => &[
-            "from 3 to 1.5 times the normal speed, to the right, in s",
+            "from 3 to 1.5 times the speed of a record, to the right, in s",
             "the same to the left, in s",
-            "slowest throw that counted",
+            "slowest throw that counted, to the right and to the left",
             "brakes evenly, yes or no",
         ],
     }
@@ -96,13 +96,14 @@ Close the player. When the tool asks for it, take your hands off the wheel, pres
 const END: &str = "
 ## Your choice
 
-Try it with music, in the player: `deck-screen --feel feel.txt`. The numbers below stand in that file, and nobody has
-measured them. Only your hand can say which are right.
+Try it with music, in the player: `deck-screen --feel feel.txt`, with the file beside this sheet. The numbers below stand
+in it, and nobody has measured them. Only your hand can say which are right.
 
 - The brake: screw at ________. Too light, right, or too heavy: ________
 - `turn`, seconds of music in one turn with the hand on top. A record has 1.8: ________
 - `edge`, seconds of music in one turn at the edge. Now 0.09: ________
-- `push`, how fast a release must be to count as a throw. It must lie between your fastest gentle release (4) and your
-  slowest throw (6): ________
+- `push`, how fast a release must be to count as a throw: ________ It counts from standing still, and also from the speed
+  of the track. Beside a track that plays, a throw to the right needs 1 more. So `push` must lie above your fastest gentle
+  release (4), below your slowest throw to the left (6), and 1 below your slowest throw to the right.
 - The touch comes early enough, yes or no: ________
 ";

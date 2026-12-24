@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use wheel_check::{Check, Mark, Report, pretend, sheet, still_enough};
+use wheel_check::{Check, Mark, PLAYS, Report, Watch, pretend, sheet, still_enough};
 
 const HELP: &str = "\
 Measures the wheel of the button board. It never changes the board or the player.
@@ -27,8 +27,10 @@ Measures the wheel of the button board. It never changes the board or the player
   pretend FOLDER  writes recordings of pretended hands, to try this without a wheel
 
   --tape PATH     measures a recording again, without a board. For `all`: a folder with rest.tape, turns.tape ...
+                  What is missing there stays empty in the worksheet
   --feel FILE     the numbers that the player uses, as for deck-screen. Without it, the first values
-  --to FOLDER     keeps the recordings and the results here. Without it: wheel-results
+  --to FOLDER     keeps the recordings and the results here. Without it: wheel-results, and nothing with --tape.
+                  `all` always makes a new folder: wheel-results, wheel-results-2 ...
   --for SECONDS   ends by itself, without Enter
 
 It ends with 1 when something is wrong, and with 2 when it couldn't measure.
@@ -69,6 +71,10 @@ impl Options {
         Ok(options)
     }
 
+    fn all(&self) -> bool {
+        self.what == "all"
+    }
+
     fn number(&self) -> Result<Option<u32>, String> {
         let Some(more) = &self.more else { return Ok(None) };
         let number = more.parse().ok().filter(|number| (1..=1000).contains(number));
@@ -100,7 +106,7 @@ fn start(options: &Options) -> Result<Mark, String> {
         }
         what => {
             let feel = feel(options.feel.as_deref())?;
-            let checks = if what == "all" {
+            let checks = if options.all() {
                 Check::ALL.to_vec()
             } else {
                 let check = Check::read(what, options.number()?);
@@ -125,29 +131,39 @@ fn read(file: &Path) -> Result<String, String> {
     fs::read_to_string(file).map_err(|err| format!("can't read {}: {err}", file.display()))
 }
 
-/// Something that was measured: the check, its recording, and what it says.
-type Done = (Check, Vec<(Micros, Line)>, Report);
+/// A check, and what was measured. `None`: there is no recording.
+type Done = (Check, Option<(Vec<(Micros, Line)>, Report)>);
 
 fn replay(options: &Options, checks: &[Check], path: &Path, feel: &Feel) -> Result<Mark, String> {
-    let mut all = Vec::new();
+    let mut all: Vec<Done> = Vec::new();
     for check in checks {
-        let file = if options.what == "all" { path.join(check.name()).with_extension("tape") } else { path.into() };
+        let file = if options.all() { path.join(check.name()).with_extension("tape") } else { path.into() };
+        if options.all() && !file.exists() {
+            println!("{}\nThere is no {}.\n", check.title(), file.display());
+            all.push((*check, None));
+            continue;
+        }
         let tape = Tape::read(&read(&file)?).map_err(|why| format!("{}: {why}", file.display()))?;
         let report = check.report(&tape.lines, feel);
         println!("{report}");
-        all.push((*check, tape.lines, report));
+        all.push((*check, Some((tape.lines, report))));
+    }
+    if all.iter().all(|(_, done)| done.is_none()) {
+        return Err(format!("no recording is in {}", path.display()));
     }
     match &options.to {
-        Some(folder) => finish(options, folder, all, feel),
+        Some(folder) => finish(options, &room(options, folder)?, &all, feel),
         None => Ok(worst(&all)),
     }
 }
 
 #[cfg(target_os = "linux")]
 fn live(options: &Options, checks: &[Check], feel: &Feel) -> Result<Mark, String> {
-    use std::{sync::mpsc::channel, thread, time::Duration};
-    use wheel_check::live::{Live, show};
+    use std::{sync::mpsc::channel, thread};
+    use wheel_check::live::Live;
 
+    // A folder that nobody may write into is found before anything is measured.
+    let folder = room(options, options.to.as_deref().unwrap_or(Path::new("wheel-results")))?;
     let (to, keys) = channel();
     thread::spawn(move || {
         for line in std::io::stdin().lines() {
@@ -158,34 +174,68 @@ fn live(options: &Options, checks: &[Check], feel: &Feel) -> Result<Mark, String
         }
     });
     let mut board = Live::find(keys)?;
-    let folder = options.to.clone().unwrap_or("wheel-results".into());
     let mut all: Vec<Done> = Vec::new();
-    let mut next = 0;
-    while let Some(check) = checks.get(next).copied() {
+    let mut failed = None;
+    for check in checks {
+        // After something that went wrong, the rest of the worksheet stays empty.
+        let mut done = None;
+        if failed.is_none() {
+            match measure(options, *check, &mut board, &folder, feel) {
+                Ok(measured) => done = Some(measured),
+                Err(why) => failed = Some(why),
+            }
+        }
+        all.push((*check, done));
+    }
+    if all.iter().any(|(_, done)| done.is_some()) {
+        let worst = finish(options, &folder, &all, feel)?;
+        return failed.map_or(Ok(worst), Err);
+    }
+    Err(failed.unwrap_or("nothing was measured".into()))
+}
+
+/// One check at the board, as often as the person wants.
+#[cfg(target_os = "linux")]
+fn measure(
+    options: &Options,
+    check: Check,
+    board: &mut wheel_check::live::Live,
+    folder: &Path,
+    feel: &Feel,
+) -> Result<(Vec<(Micros, Line)>, Report), String> {
+    use std::time::Duration;
+    use wheel_check::live::Screen;
+
+    let lasts = options.lasts.or(check.lasts().map(|seconds| seconds as f64)).map(Duration::from_secs_f64);
+    loop {
         println!("\n{}\n{}\nHands off the wheel, and press Enter.", check.title(), check.todo());
         board.enter()?;
-        let lasts = options.lasts.or(check.lasts().map(|seconds| seconds as f64)).map(Duration::from_secs_f64);
-        if lasts.is_none() {
-            println!("Begin when it says Go. Press Enter when you are ready.");
-        }
-        let lines = board.record(feel, lasts, show)?;
+        println!("Begin when it says Go. Press Enter when you are ready.");
+        let screen = Screen::start();
+        let lines = board.record(feel, lasts, |line| screen.show(line));
+        drop(screen);
+        let lines = lines?;
         let report = check.report(&lines, feel);
         println!("\n\n{report}");
-        let simulated = report.simulated;
-        let tape = Tape { title: check.title().into(), about: check.todo(), simulated, lines };
-        let path = keep(&folder, check.name(), "tape", &tape.write())?;
+        let tape = Tape { title: check.title().into(), about: check.todo(), simulated: report.simulated, lines };
+        let path = keep(folder, check.name(), "tape", &tape.write())?;
         println!("The recording is in {}.", path.display());
-        next += 1;
-        if checks.len() > 1 {
+        if options.all() {
             println!("Press Enter to go on, or write `again` and press Enter.");
             if board.enter()?.trim() == "again" {
-                next -= 1;
+                // The good one gets the name that `all --tape` looks for.
+                put_away(&path, folder, check)?;
                 continue;
             }
         }
-        all.push((check, tape.lines, report));
+        return Ok((tape.lines, report));
     }
-    finish(options, &folder, all, feel)
+}
+
+#[cfg(target_os = "linux")]
+fn put_away(path: &Path, folder: &Path, check: Check) -> Result<(), String> {
+    let old = keep(folder, &format!("{}-not-used", check.name()), "tape", "")?;
+    fs::rename(path, &old).map_err(|err| format!("can't rename {}: {err}", path.display()))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -194,26 +244,28 @@ fn live(_: &Options, _: &[Check], _: &Feel) -> Result<Mark, String> {
 }
 
 fn worst(all: &[Done]) -> Mark {
-    all.iter().map(|(.., report)| report.worst()).max().unwrap_or(Mark::Fact)
+    all.iter().filter_map(|(_, done)| done.as_ref()).map(|(_, report)| report.worst()).max().unwrap_or(Mark::Fact)
 }
 
 /// Keeps what was found. After `all`, that is the worksheet and the numbers for the player.
-fn finish(options: &Options, folder: &Path, all: Vec<Done>, feel: &Feel) -> Result<Mark, String> {
-    let worst = worst(&all);
+fn finish(options: &Options, folder: &Path, all: &[Done], feel: &Feel) -> Result<Mark, String> {
     let mut kept = Vec::new();
-    if options.what == "all" {
-        kept.push(keep(folder, "feel", "txt", &measured(&all, feel))?);
-        let results: Vec<_> = all.into_iter().map(|(check, _, report)| (check, Some(report))).collect();
+    if options.all() {
+        kept.push(keep(folder, "feel", "txt", &measured(all, feel))?);
+        let report = |done: &Option<(_, Report)>| done.as_ref().map(|(_, report)| report.clone());
+        let results: Vec<_> = all.iter().map(|(check, done)| (*check, report(done))).collect();
         kept.push(keep(folder, "worksheet", "md", &sheet(&results))?);
     } else {
-        for (check, _, report) in &all {
-            kept.push(keep(folder, check.name(), "txt", &report.to_string())?);
+        for (check, done) in all {
+            if let Some((_, report)) = done {
+                kept.push(keep(folder, check.name(), "txt", &report.to_string())?);
+            }
         }
     }
     for path in kept {
         println!("Written: {}", path.display());
     }
-    Ok(worst)
+    Ok(worst(all))
 }
 
 /// The file for `deck-screen --feel`. Only `still` can come from a measurement, and only when the one of now is too small.
@@ -221,20 +273,47 @@ fn finish(options: &Options, folder: &Path, all: Vec<Done>, feel: &Feel) -> Resu
 fn measured(all: &[Done], feel: &Feel) -> String {
     let mut feel = *feel;
     let mut text = String::from("# For deck-screen --feel.");
-    if all.iter().any(|(.., report)| report.simulated) {
+    if all.iter().filter_map(|(_, done)| done.as_ref()).any(|(_, report)| report.simulated) {
         text += " SIMULATED hands. Not for a real wheel.";
     }
-    let rest = all.iter().find(|(check, ..)| *check == Check::Rest);
-    let least = rest.and_then(|(_, lines, _)| still_enough(lines, &feel)).map(f64::from);
+    let rest = all.iter().find(|(check, _)| *check == Check::Rest).and_then(|(_, done)| done.as_ref());
+    let least = rest.and_then(|(lines, _)| still_enough(&Watch::tape(lines, feel, PLAYS))).map(f64::from);
     text += &match least {
         Some(least) if least > feel.still => {
             feel.still = least + 1.0;
             format!("\n# `still` was measured: {least} is enough, and 1 more to be sure.\n")
         }
         Some(least) => format!("\n# `still` was checked: {least} is enough, so it stays.\n"),
-        None => "\n# `still` could not be measured.\n".into(),
+        None => "\n# `still` could not be measured, so it stays.\n".into(),
     };
     text + "# All other numbers are those from before. Nobody measured them.\n" + &feel.write()
+}
+
+/// The folder for the results. `all` gets a new one, so that its files belong together.
+fn room(options: &Options, folder: &Path) -> Result<PathBuf, String> {
+    let wrong = |err| format!("can't write into {}: {err}", folder.display());
+    if !options.all() {
+        fs::create_dir_all(folder).map_err(wrong)?;
+        let trial = folder.join(".wheel-check");
+        fs::write(&trial, "").and_then(|()| fs::remove_file(&trial)).map_err(wrong)?;
+        return Ok(folder.into());
+    }
+    if let Some(above) = folder.parent() {
+        fs::create_dir_all(above).map_err(wrong)?;
+    }
+    let mut path = folder.to_path_buf();
+    for n in 2.. {
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                let mut name = folder.file_name().unwrap_or("results".as_ref()).to_os_string();
+                name.push(format!("-{n}"));
+                path = folder.with_file_name(name);
+            }
+            Err(err) => return Err(wrong(err)),
+        }
+    }
+    unreachable!("some number is free")
 }
 
 /// Writes a new file, and never over an old one: `rest.tape`, then `rest-2.tape`.

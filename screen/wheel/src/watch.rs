@@ -3,8 +3,10 @@ use board_tapes::Line;
 use deck_board::{Does, Feel, Micros, Moves, Top};
 use std::collections::VecDeque;
 
-/// The wheel is measured beside a track that plays at its normal speed. A throw ends when the wheel is as slow.
-const DECK: f64 = 1.0;
+/// The speed of a deck whose track plays, without a change of its tempo.
+pub const PLAYS: f64 = 1.0;
+/// The speed of a deck that is paused.
+pub const PAUSED: f64 = 0.0;
 /// When nothing comes, the player looks this often if the board still talks.
 const QUIET: Micros = 10_000;
 
@@ -74,6 +76,8 @@ impl Seen {
 /// Goes once through what comes over the cable, as the player does.
 #[derive(Debug)]
 pub struct Watch {
+    /// The speed of the deck beside the wheel. What is a throw, and when it ends, depends on it.
+    deck: f64,
     reader: Reader,
     moves: Moves,
     seen: Seen,
@@ -88,8 +92,9 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn new(feel: Feel) -> Watch {
+    pub fn new(feel: Feel, deck: f64) -> Watch {
         Watch {
+            deck,
             reader: Reader::new(),
             moves: Moves::new(feel),
             seen: Seen::default(),
@@ -100,9 +105,9 @@ impl Watch {
         }
     }
 
-    /// A whole recording.
-    pub fn tape(lines: &[(Micros, Line)], feel: Feel) -> Seen {
-        let mut watch = Watch::new(feel);
+    /// A whole recording, beside a deck at this speed.
+    pub fn tape(lines: &[(Micros, Line)], feel: Feel, deck: f64) -> Seen {
+        let mut watch = Watch::new(feel, deck);
         let mut now = lines.first().map_or(0, |(at, _)| *at);
         for (at, line) in lines {
             while now + QUIET < *at {
@@ -124,6 +129,11 @@ impl Watch {
         self.reader.is_here()
     }
 
+    /// The sensor of the wheel answers, so the last point is where the wheel is now.
+    pub fn sees(&self) -> bool {
+        self.count.is_some()
+    }
+
     pub fn line(&mut self, now: Micros, line: &Line) {
         match line {
             Line::Opened => self.reads(now, |reader, all| reader.opened(now, &mut |news| all.push(news))),
@@ -143,6 +153,7 @@ impl Watch {
         let Ok(message) = Message::read(bytes) else {
             return self.reads(now, |reader, all| reader.take(now, bytes, &mut |news| all.push(news)));
         };
+        self.seen.simulated |= message.flags.has(Flags::SIMULATED);
         let mut lost = 0;
         let began = *self.began.get_or_insert(now);
         let at = match self.last {
@@ -164,8 +175,8 @@ impl Watch {
         };
         self.last = Some((message, at));
         self.reads(now, |reader, all| reader.take(now, bytes, &mut |news| all.push(news)));
-        let Watch { reader, moves, seen, .. } = self;
-        moves.message(reader, bytes, now, || DECK, &mut |does, _| seen.does(does, at));
+        let Watch { deck, reader, moves, seen, .. } = self;
+        moves.message(reader, bytes, now, || *deck, &mut |does, _| seen.does(does, at));
         self.point(&message, at, lost);
     }
 
@@ -211,10 +222,7 @@ impl Watch {
         let mut at = self.last.map_or(0, |(_, at)| at);
         let mut let_go = false;
         match news {
-            News::Here { waiting, flags, .. } => {
-                self.seen.simulated |= flags.has(Flags::SIMULATED);
-                self.seen.held_before |= waiting.has(Button::Hand);
-            }
+            News::Here { waiting, .. } => self.seen.held_before |= waiting.has(Button::Hand),
             News::Down { button: Button::Hand, .. } => at = self.moment(true, at),
             News::Up { button: Button::Hand, why, .. } => {
                 let_go = why == Why::Finger;
@@ -227,8 +235,8 @@ impl Watch {
             News::Fault(fault) => self.seen.faults.push(fault.to_string()),
             _ => {}
         }
-        let Watch { moves, seen, .. } = self;
-        moves.news(&news, now, || DECK, &mut |does, _| seen.does(does, at));
+        let Watch { deck, moves, seen, .. } = self;
+        moves.news(&news, now, || *deck, &mut |does, _| seen.does(does, at));
         if let_go && let Some(touch) = seen.touches.last_mut() {
             touch.up = Some(at);
         }

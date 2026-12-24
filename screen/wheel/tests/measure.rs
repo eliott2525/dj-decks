@@ -4,7 +4,7 @@ use board_message::{Button::Hand, Message};
 use board_tapes::{Line, Stage, Tape};
 use deck_board::{Feel, Micros};
 use std::{fs, path::PathBuf};
-use wheel_check::{Check, Mark, Report, Seen, Watch, pretend, pushes, run, sheet, speeds, still_enough};
+use wheel_check::{Check, Mark, PAUSED, PLAYS, Report, Seen, Watch, pretend, pushes, run, sheet, speeds, still_enough};
 
 const MS: Micros = 1000;
 /// One turn in exactly 0.4 s, in steps a second.
@@ -22,7 +22,7 @@ fn done(mut stage: Stage, until: Micros) -> Tape {
 }
 
 fn seen(tape: &Tape) -> Seen {
-    Watch::tape(&tape.lines, Feel::default())
+    Watch::tape(&tape.lines, Feel::default(), PLAYS)
 }
 
 fn report(check: Check, tape: &Tape) -> Report {
@@ -86,7 +86,7 @@ fn the_same_turn_at_the_edge_is_a_twentieth_of_it() {
 fn other_numbers_of_the_player_count() {
     let tape = done(one_turn(TURN), 800 * MS);
     let feel = Feel { turn: 0.9, ..Feel::default() };
-    near(Watch::tape(&tape.lines, feel).touches[0].gone, 0.9, 0.001);
+    near(Watch::tape(&tape.lines, feel, PLAYS).touches[0].gone, 0.9, 0.001);
     assert_eq!(Check::Turns(1).report(&tape.lines, &feel).worst(), Mark::Good);
     // A sensor of 4,096 steps on a player that knows 16,384.
     let quarter = Feel { steps: 4096.0, ..Feel::default() };
@@ -168,6 +168,77 @@ fn the_brake_of_a_cdj_is_measured() {
     }
 }
 
+/// The brake doesn't know how much music is in a turn.
+#[test]
+fn the_brake_is_the_same_with_other_numbers_of_the_player() {
+    let tape = release(5.0);
+    for turn in [0.9, 1.8, 2.4] {
+        let feel = Feel { turn, ..Feel::default() };
+        let seen = Watch::tape(&tape.lines, feel, PLAYS);
+        let speeds = speeds(&seen.points, &feel);
+        let run = run(&seen.points, &speeds, &feel, seen.touches[0].up.unwrap(), Micros::MAX).unwrap();
+        near(run.fast.unwrap(), 0.17, 0.004);
+    }
+}
+
+#[test]
+fn a_brake_that_is_not_the_same_both_ways_or_not_even_is_told() {
+    let throws = |brakes: [f64; 2], slow: f64| {
+        let (mut stage, mut at) = (stage(), 150 * MS);
+        for (way, brake) in [1.0, -1.0].into_iter().zip(brakes).cycle().take(6) {
+            stage.contact(Hand, true, at, 0);
+            stage.spin(pretend::speed(5.0 * way), at + 50 * MS);
+            stage.contact(Hand, false, at + 150 * MS, 0);
+            // From 5 to 1.5 with one brake, and from there with another.
+            let long = (3.5 / brake * 1000.0) as u64;
+            for ms in 0..long {
+                let speed = 5.0 - 3.5 * ms as f64 / long as f64;
+                stage.spin(pretend::speed(speed * way), at + (150 + ms) * MS);
+            }
+            at = pretend::runs_out(&mut stage, 1.5 * way, slow, at + (150 + long) * MS) + 200 * MS;
+        }
+        report(Check::Throw(6), &done(stage, at))
+    };
+    let even = throws([8.8, 8.8], 8.8);
+    assert_eq!(mark(&even, "To the right it is"), Mark::Good);
+    mark(&even, "So it brakes evenly.");
+    assert_eq!(mark(&throws([8.8, 5.0], 8.8), "It brakes harder one way."), Mark::Look);
+    mark(&throws([8.8, 8.8], 3.0), "So it doesn't brake evenly.");
+}
+
+/// A hand goes 5 degrees too far, and back to the mark. The mark counts.
+#[test]
+fn too_far_and_back_to_the_mark_is_right() {
+    let mut stage = stage();
+    stage.contact(Hand, true, 150 * MS, 0);
+    stage.spin(TURN, 200 * MS);
+    stage.spin(0, 1000 * MS);
+    // 230 steps, that are 5 degrees, on and back.
+    stage.spin(4600, 1050 * MS);
+    stage.spin(-4600, 1100 * MS);
+    stage.spin(0, 1150 * MS);
+    stage.spin(-TURN, 1500 * MS);
+    stage.spin(0, 2300 * MS);
+    stage.contact(Hand, false, 2350 * MS, 0);
+    let report = report(Check::Back(2), &done(stage, 2500 * MS));
+    assert_eq!((mark(&report, "There: 327"), mark(&report, "And back: ")), (Mark::Good, Mark::Good), "{report}");
+    assert_eq!(report.worst(), Mark::Good, "{report}");
+}
+
+/// The hand comes, and leaves, while no message arrives.
+#[test]
+fn messages_that_are_lost_around_a_touch_change_nothing() {
+    let mut stage = one_turn(TURN);
+    stage.lose(140 * MS, 175 * MS);
+    stage.lose(630 * MS, 670 * MS);
+    let (seen, whole) = (seen(&done(stage, 800 * MS)), seen(&done(one_turn(TURN), 800 * MS)));
+    assert_eq!(seen.touches.len(), 1);
+    let (one, other) = (seen.touches[0], whole.touches[0]);
+    near(one.gone, other.gone, 0.001);
+    near(one.down as f64, other.down as f64, 1000.0);
+    near(one.up.unwrap() as f64, other.up.unwrap() as f64, 1000.0);
+}
+
 #[test]
 fn a_hand_that_catches_the_wheel_ends_the_measurement() {
     let mut stage = stage();
@@ -185,18 +256,37 @@ fn a_hand_that_catches_the_wheel_ends_the_measurement() {
     assert_eq!((run.fast, run.slow, run.stops), (None, None, None));
 }
 
+/// A hand that leaves while the wheel turns at this speed, and then the brake.
+fn release(speed: f64) -> Tape {
+    let mut stage = stage();
+    stage.contact(Hand, true, 150 * MS, 0);
+    stage.spin(pretend::speed(speed), 200 * MS);
+    stage.contact(Hand, false, 300 * MS, 0);
+    let end = pretend::runs_out(&mut stage, speed, 1.5 / 0.17, 300 * MS);
+    done(stage, end + 200 * MS)
+}
+
+/// The tool says from which speed a release is a throw. That is what the player does, and to the right it needs more.
 #[test]
-fn a_gentle_release_is_no_throw() {
-    let gentle = |speed: f64| {
-        let mut stage = stage();
-        stage.contact(Hand, true, 150 * MS, 0);
-        stage.spin(pretend::speed(speed), 200 * MS);
-        stage.contact(Hand, false, 300 * MS, 0);
-        let end = pretend::runs_out(&mut stage, speed, 1.5 / 0.17, 300 * MS);
-        report(Check::Touch(1), &done(stage, end + 200 * MS))
-    };
-    assert_eq!(mark(&gentle(-1.0), "0 of 1 releases counted as a throw"), Mark::Good);
-    assert_eq!(mark(&gentle(-2.0), "1 of 1 releases counted as a throw"), Mark::Wrong);
+fn the_limits_of_a_throw_are_those_of_the_player() {
+    let feel = Feel::default();
+    for (speed, plays, paused) in [
+        (1.0, false, false),
+        (2.0, false, true),
+        (2.3, false, true),
+        (2.8, true, true),
+        (-1.0, false, false),
+        (-2.0, true, true),
+    ] {
+        let tape = release(speed);
+        let thrown = |deck| Watch::tape(&tape.lines, feel, deck).touches[0].thrown;
+        assert_eq!((thrown(PLAYS), thrown(PAUSED)), (plays, paused), "at {speed}");
+        let report = report(Check::Touch(1), &tape);
+        let (plays, paused) = (u8::from(plays), u8::from(paused));
+        let text = format!("{plays} of 1 releases counted as a throw, and beside a paused one {paused}.");
+        assert_eq!(mark(&report, &text), if paused == 0 { Mark::Good } else { Mark::Wrong });
+        mark(&report, "at 2.5 times the normal speed to the right, and at 1.5 to the left");
+    }
 }
 
 #[test]
@@ -211,18 +301,27 @@ fn a_touch_that_flickers_is_told() {
     assert_eq!(mark(&report, "The shortest touch"), Mark::Good);
 }
 
+/// A room of half the trembling on both sides is enough. With less, the player pushes the track again and again.
 #[test]
-fn a_wheel_at_rest_is_not_wrong() {
-    let tape = done(stage(), 3000 * MS);
+fn half_of_the_trembling_is_enough_for_still() {
+    let tape = done(stage(), 10_000 * MS);
     let report = report(Check::Rest, &tape);
-    assert!(report.worst() < Mark::Wrong, "{report}");
-    let least = still_enough(&tape.lines, &Feel::default()).unwrap();
-    // The pretended sensor trembles by 4 steps to both sides.
-    assert!((1..=8).contains(&least), "{least}");
-    for still in 0..=10 {
+    assert_eq!(report.worst(), Mark::Good, "{report}");
+    let least = still_enough(&seen(&tape)).unwrap();
+    // The pretended sensor trembles by 4 steps to both sides, and the board takes the average of 8 looks.
+    assert!((1..=4).contains(&least), "{least}");
+    let steps = |still: u32| {
         let feel = Feel { still: f64::from(still), ..Feel::default() };
-        assert_eq!(Watch::tape(&tape.lines, feel).nudges.is_empty(), still >= least, "{still}");
-    }
+        let pushes = Watch::tape(&tape.lines, feel, PLAYS).nudges;
+        pushes.iter().map(|(_, by)| by.abs()).sum::<f64>() / feel.at_the_edge(1.0)
+    };
+    // It only finds its middle, once.
+    assert!(steps(least) <= f64::from(least) + 0.01, "{}", steps(least));
+    assert!(steps(least - 1) > steps(least), "{}", steps(least - 1));
+
+    let less = Feel { still: f64::from(least - 1), ..Feel::default() };
+    let report = Check::Rest.report(&tape.lines, &less);
+    assert_eq!(mark(&report, &format!("at least {least} is needed")), Mark::Wrong);
 }
 
 #[test]
@@ -233,10 +332,24 @@ fn a_wheel_that_creeps_is_told() {
     let tape = done(stage, 3200 * MS);
     let report = report(Check::Rest, &tape);
     assert_eq!(mark(&report, "So it creeps"), Mark::Look);
-    assert_eq!(mark(&report, "The player would push the track"), Mark::Wrong);
-    // It went 60 steps, all in one direction.
-    let least = still_enough(&tape.lines, &Feel::default()).unwrap();
-    assert!((56..=62).contains(&least), "{least}");
+    mark(&report, "nobody can say here");
+    assert_eq!(still_enough(&seen(&tape)), None, "that is no trembling");
+}
+
+/// A wire that lies at 0 V looks like a wheel that stands still at 0.
+#[test]
+fn a_sensor_without_power_is_told() {
+    let mut tape = done(stage(), 1000 * MS);
+    for (_, line) in &mut tape.lines {
+        if let Line::Message(bytes) = line {
+            let mut message = Message::read(bytes).unwrap();
+            message.wheel = 0;
+            *bytes = message.write();
+        }
+    }
+    assert_eq!(mark(&report(Check::Rest, &tape), "A sensor without power"), Mark::Look);
+    assert_eq!(still_enough(&seen(&tape)), None);
+    assert_eq!(still_enough(&Seen::default()), None);
 }
 
 #[test]
@@ -293,9 +406,7 @@ fn each_pretended_recording_passes_its_own_check() {
         assert_eq!(Tape::read(&tape.write()).as_ref(), Ok(&tape));
         let report = report(check, &tape);
         assert!(report.simulated);
-        // A sensor that trembles can push the track by a step or two.
-        let best = if check == Check::Rest { Mark::Look } else { Mark::Good };
-        assert!(report.worst() <= best, "{report}");
+        assert!(report.worst() <= Mark::Good, "{report}");
     }
     let throws = report(Check::Throw(10), &pretend::tape(Check::Throw(10)));
     mark(&throws, "So it brakes evenly.");

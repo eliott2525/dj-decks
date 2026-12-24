@@ -1,4 +1,4 @@
-use crate::{Run, Seen, Watch, pushes, run, speeds};
+use crate::{PAUSED, PLAYS, Run, Seen, Watch, pushes, run, speeds};
 use board_tapes::Line;
 use deck_board::{Feel, Micros};
 use std::fmt;
@@ -9,10 +9,8 @@ const WHEEL: f64 = 190.0;
 const LINED_UP: f64 = 2.0;
 /// A touch, or a pause between two touches, that is shorter than this many ms is no hand. The touch flickers.
 const FLICKER: f64 = 50.0;
-/// More steps than this from the first to the last tenth of a minute of rest are no trembling: the wheel creeps.
+/// More steps than this in a minute are no trembling: the wheel creeps. In less than a minute, as many are allowed.
 const CREEPS: f64 = 4.0;
-/// A wheel at rest may push the track by less than this many ms.
-const HEARD: f64 = 0.1;
 /// Seconds from 3 times the normal speed to 1.5 times, on a CDJ-2000NXS2 with its knob at maximum.
 const CDJ: f64 = 0.17;
 
@@ -117,7 +115,7 @@ impl Check {
 
     /// Measures a recording. `feel` holds the numbers that the player uses now.
     pub fn report(self, lines: &[(Micros, Line)], feel: &Feel) -> Report {
-        let seen = Watch::tape(lines, *feel);
+        let seen = Watch::tape(lines, *feel, PLAYS);
         let mut report = Report { title: self.title().into(), simulated: seen.simulated, lines: Vec::new() };
         if seen.points.is_empty() {
             report.say(Mark::Wrong, "No wheel answered. Is its sensor connected, and does the board run?");
@@ -244,7 +242,7 @@ impl Measured<'_> {
         let turns = self.steps() / self.feel.steps;
         let way = if turns < 0.0 { "down" } else { "up" };
         report.say(Mark::Fact, format!("All in all it counted {way} by {:.2} turns.", turns.abs()));
-        report.say(Mark::Fact, format!("At most, it was {:.1} times as fast as a record.", self.top_speed()));
+        report.say(Mark::Fact, format!("At most, it had {:.1} times the normal speed.", self.top_speed()));
         report.say(Mark::Fact, format!("The player felt {}.", many(self.seen.touches.len(), "touch", "touches")));
         self.music(report);
     }
@@ -259,47 +257,41 @@ impl Measured<'_> {
 
     fn rest(&self, report: &mut Report) {
         let points = &self.seen.points;
-        let (low, high) = points.iter().fold((i64::MAX, i64::MIN), |(l, h), p| (l.min(p.place), h.max(p.place)));
-        let trembles = (high - low) as f64;
-        let ms = 1000.0 * self.feel.on_top(trembles);
-        let text = format!("The place trembles by {trembles} steps. Under a hand, that is {ms:.2} ms of music.");
-        report.say(Mark::Fact, text);
-
-        let (first, last) = (points[0].at, points[points.len() - 1].at);
-        let tenth = (last - first) / 10;
-        let mean = |from: Micros, to: Micros| {
-            let places = points.iter().filter(|p| (from..=to).contains(&p.at)).map(|p| p.place as f64);
-            let (many, sum) = places.fold((0.0, 0.0), |(many, sum), place| (many + 1.0, sum + place));
-            sum / f64::max(many, 1.0)
-        };
-        let crept = mean(last - tenth, last) - mean(first, first + tenth);
-        let text = format!("After {:.0} s, it stands {crept:+.1} steps from where it began.", seconds(last - first));
-        if crept.abs() <= CREEPS {
-            report.say(Mark::Good, text);
+        let trembles = width(self.seen);
+        let ms = 1000.0 * self.feel.on_top(trembles as f64);
+        if trembles == 0 {
+            let text = "The place never changed, not by a single step. A sensor without power looks like that too. Turn \
+                        the wheel, and see with `look` whether it counts.";
+            report.say(Mark::Look, text);
         } else {
-            report.say(Mark::Look, text + " So it creeps. Was the table still? Or is the magnet loose?");
+            let text = format!("All places lie within {trembles} steps. Under a hand, that is {ms:.2} ms of music.");
+            report.say(Mark::Fact, text);
+        }
+        let (crept, creeps) = crept(self.seen);
+        let long = seconds(points[points.len() - 1].at - points[0].at);
+        let text = format!("After {long:.0} s, it stands {crept:+.1} steps from where it began.");
+        if creeps {
+            let ms = 1000.0 * self.feel.at_the_edge(crept);
+            let text = format!("{text} So it creeps, and that alone pushes the track by {ms:+.2} ms.");
+            report.say(Mark::Look, text + " Was the table still? Or is the magnet loose?");
+        } else {
+            report.say(Mark::Good, text);
         }
         let touches = self.seen.touches.len();
         let text = format!("{} came, and nobody touched it.", many(touches, "touch", "touches"));
         report.judge(touches == 0, if touches == 0 { "No touch came.".to_string() } else { text });
-
         let still = self.feel.still;
-        let enough = still_enough(self.lines, self.feel);
-        let least = enough.map_or("more than 64, so this is no trembling".into(), |least| format!("{least}"));
-        if self.seen.nudges.is_empty() {
-            let text =
-                format!("The player moves nothing. `still` is {still}, and the least that is enough is {least}.");
-            report.say(Mark::Good, text);
-        } else {
-            let ms = self.nudged_both_ways();
-            let text =
-                format!("The player would push the track by {ms:.2} ms in all. `still` is {still}, and the least");
-            let text = format!("{text} that is enough is {least}.");
-            if ms < HEARD {
-                report.say(Mark::Look, text + " So short a push is less than 5 samples of the sound.");
-            } else {
-                report.say(Mark::Wrong, text);
+        match still_enough(self.seen) {
+            Some(least) if f64::from(least) <= still => {
+                let text =
+                    format!("The player takes that for a wheel at rest: {least} is enough for `still`, and it is");
+                report.say(Mark::Good, format!("{text} {still}."));
             }
+            Some(least) => {
+                let text = "It trembles by more than the player allows, so the track would be pushed to and fro.";
+                report.say(Mark::Wrong, format!("{text} `still` is {still}, and at least {least} is needed."));
+            }
+            None => report.say(Mark::Fact, "So nobody can say here how large `still` must be."),
         }
     }
 
@@ -352,11 +344,48 @@ impl Measured<'_> {
     fn back(&self, report: &mut Report, due: u32) {
         let start = self.seen.points[0].place;
         let far = self.seen.points.iter().map(|p| p.place - start).max_by_key(|way| way.abs()).unwrap_or(0);
-        let far = far as f64 / self.feel.steps;
-        if self.counts_up(report, far) {
-            self.lined_up(report, "There: ", far, due.into());
+        if self.counts_up(report, far as f64 / self.feel.steps) {
+            if let Some(stood) = self.stood_near(start + far) {
+                self.lined_up(report, "There: ", (stood - start) as f64 / self.feel.steps, due.into());
+            } else {
+                let text = format!("There: {far} steps came at the most, and the wheel never stood still there.");
+                report.say(Mark::Look, text);
+            }
         }
         self.lined_up(report, "And back: ", self.steps() / self.feel.steps, 0.0);
+    }
+
+    /// Where the wheel stood still for the longest time, within half a turn of this place. A hand often goes too far, and
+    /// then back to the mark.
+    fn stood_near(&self, place: i64) -> Option<i64> {
+        let points = &self.seen.points;
+        let still = |i: usize| {
+            let near = (points[i].place - place).abs() as f64 <= self.feel.steps / 2.0;
+            near && self.speeds[i].is_some_and(|speed| speed.abs() <= self.feel.rest)
+        };
+        let (mut from, mut longest) = (None, None);
+        for i in 0..points.len() {
+            if !still(i) {
+                from = None;
+                continue;
+            }
+            let from: usize = *from.get_or_insert(i);
+            let long = points[i].at - points[from].at;
+            if longest.is_none_or(|(most, _)| long > most) {
+                longest = Some((long, points[(from + i) / 2].place));
+            }
+        }
+        longest.map(|(_, place)| place)
+    }
+
+    /// From which speed a release counts as a throw.
+    fn limits(&self) -> String {
+        let push = self.feel.push;
+        let right = push + PLAYS;
+        format!(
+            "Beside a track that plays, a throw begins at {right} times the normal speed to the right, and at {push} to \
+             the left. Beside a paused one, at {push} both ways. That is `push`."
+        )
     }
 
     fn touch(&self, report: &mut Report, due: u32) {
@@ -379,10 +408,13 @@ impl Measured<'_> {
 
         let runs = self.runs();
         if let Some(most) = runs.iter().map(|(_, run)| run.speed.abs()).max_by(f64::total_cmp) {
-            let thrown = runs.iter().filter(|(thrown, _)| *thrown).count();
-            let text = format!("When the hand left, the wheel moved at up to {most:.2} times the normal speed.");
-            let text = format!("{text} {thrown} of {} releases counted as a throw. `push` is", runs.len());
-            report.judge(thrown == 0, format!("{text} {}.", self.feel.push));
+            let text = format!("When the hand left, the wheel had up to {most:.2} times the normal speed.");
+            // The same hands beside a paused deck, where less is a throw.
+            let paused = Watch::tape(self.lines, *self.feel, PAUSED);
+            let [playing, paused] = [self.seen, &paused].map(|s| s.touches.iter().filter(|t| t.thrown).count());
+            let text = format!("{text} Beside a track that plays, {playing} of {} releases counted as a", runs.len());
+            report.judge(playing + paused == 0, format!("{text} throw, and beside a paused one {paused}."));
+            report.say(Mark::Fact, self.limits());
         }
         let moved = touches.iter().map(|touch| touch.gone.abs()).fold(0.0, f64::max);
         report.say(Mark::Fact, format!("Under a hand, the record moved by up to {:.1} ms.", moved * 1000.0));
@@ -426,15 +458,15 @@ impl Measured<'_> {
         }
         self.brake(report, &runs);
 
+        report.say(Mark::Fact, self.limits());
         let speeds = |which: bool| runs.iter().filter(move |(thrown, _)| *thrown == which).map(|(_, r)| r.speed.abs());
-        let push = self.feel.push;
         if let Some(slowest) = speeds(true).min_by(f64::total_cmp) {
-            let text = format!("The slowest throw that counted began at {slowest:.1} times the normal speed.");
+            let text = format!("The slowest throw that counted had {slowest:.1} times the normal speed.");
             report.say(Mark::Fact, text);
         }
         if let Some(fastest) = speeds(false).max_by(f64::total_cmp) {
             let text = format!("{} didn't count as a throw. The fastest of them", speeds(false).count());
-            report.say(Mark::Look, format!("{text} began at {fastest:.1}. `push` is {push}."));
+            report.say(Mark::Look, format!("{text} had {fastest:.1} times the normal speed."));
         }
         let each = self.nudged_both_ways() / runs.len().max(1) as f64;
         let text =
@@ -450,12 +482,13 @@ impl Measured<'_> {
         let way = |right: bool| runs.iter().map(|(_, run)| run).filter(move |run| (run.speed > 0.0) == right);
         let fast = [true, false].map(|right| middle(way(right).filter_map(|run| run.fast)));
         let Some(both) = middle(runs.iter().filter_map(|(_, run)| run.fast)) else {
-            let text = "No throw ran out by itself from more than 3 times the normal speed, so the brake can't be \
+            let text = "No throw ran out by itself from more than 3 times the speed of a record, so the brake can't be \
                         compared with a CDJ. Throw harder.";
             return report.say(Mark::Look, text);
         };
-        let text =
-            format!("The brake: from 3 to 1.5 times the normal speed in {both:.3} s. A CDJ-2000NXS2 with its knob");
+        let text = format!(
+            "The brake: from 3 to 1.5 times the speed of a record in {both:.3} s. A CDJ-2000NXS2 with its knob"
+        );
         report.say(Mark::Fact, format!("{text} at maximum needs {CDJ} s, says its service manual."));
         if let [Some(right), Some(left)] = fast {
             let text = format!("To the right it is {right:.3} s, and to the left {left:.3} s.");
@@ -469,7 +502,7 @@ impl Measured<'_> {
             // From 3 to 1.5 is 1.5 normal speeds, and from 1.5 to 0.5 is 1.
             let (fast, slow) = (1.5 / both, 1.0 / slow);
             let text =
-                format!("In each second it loses {fast:.1} normal speeds when it is fast, and {slow:.1} when slow.");
+                format!("In each second it loses {fast:.1} times that speed when it is fast, and {slow:.1} when slow.");
             let same = (fast - slow).abs() <= 0.2 * fast;
             report.say(Mark::Fact, text + if same { " So it brakes evenly." } else { " So it doesn't brake evenly." });
         }
@@ -522,17 +555,32 @@ fn faults(report: &mut Report, seen: &Seen) {
     }
 }
 
-/// The least `still`, in whole steps, with which the player moves nothing while nobody touches the wheel. `None`: 64 aren't
-/// enough. It is tried with the rules of the player themselves.
-pub fn still_enough(lines: &[(Micros, Line)], feel: &Feel) -> Option<u32> {
-    let enough = |still: u32| Watch::tape(lines, Feel { still: f64::from(still), ..*feel }).nudges.is_empty();
-    // When one is enough, so is each greater one.
-    let (mut low, mut high) = (0, 65);
-    while low < high {
-        let middle = (low + high) / 2;
-        if enough(middle) { high = middle } else { low = middle + 1 }
-    }
-    (low <= 64).then_some(low)
+/// The least `still`, in whole steps, that hides the trembling of a wheel at rest. The player leaves a room of `still` on
+/// both sides, so it is half of the trembling. `None`: the wheel crept, was touched or was away, or nothing trembled.
+pub fn still_enough(seen: &Seen) -> Option<u32> {
+    let rested = seen.touches.is_empty() && seen.breaks == 0 && !seen.held_before && !seen.points.is_empty();
+    let trembles = if rested && !crept(seen).1 { width(seen) } else { 0 };
+    (trembles > 0).then_some((trembles as u32).div_ceil(2))
+}
+
+/// From the lowest place to the highest one, in steps.
+fn width(seen: &Seen) -> i64 {
+    let places = || seen.points.iter().map(|point| point.place);
+    places().max().unwrap_or(0) - places().min().unwrap_or(0)
+}
+
+/// Steps from the average place in the first tenth of the time to that in the last tenth, and whether that is too many.
+fn crept(seen: &Seen) -> (f64, bool) {
+    let (Some(first), Some(last)) = (seen.points.first(), seen.points.last()) else { return (0.0, false) };
+    let tenth = (last.at - first.at) / 10;
+    let mean = |from: Micros, to: Micros| {
+        let places = seen.points.iter().filter(|p| (from..=to).contains(&p.at)).map(|p| p.place as f64);
+        let (many, sum) = places.fold((0.0, 0.0), |(many, sum), place| (many + 1.0, sum + place));
+        sum / f64::max(many, 1.0)
+    };
+    let steps = mean(last.at - tenth, last.at) - mean(first.at, first.at + tenth) + 0.0;
+    let minutes = seconds(last.at - first.at) / 60.0;
+    (steps, steps.abs() > CREEPS * minutes.max(1.0))
 }
 
 fn seconds(time: Micros) -> f64 {

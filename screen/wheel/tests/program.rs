@@ -68,14 +68,38 @@ fn all_fills_in_the_worksheet_and_never_writes_over_it() {
     assert!(sheet.contains("## 6. Throws, and the brake") && sheet.contains("## Your choice"), "{sheet}");
     let feel = fs::read_to_string(Path::new(to).join("feel.txt")).unwrap();
     assert!(feel.contains("SIMULATED") && feel.contains("\nturn 1.8\n"), "{feel}");
-    // The player can read it. Only one number can be another one.
-    let (read, first) = (deck_board::Feel::read(&feel).unwrap(), deck_board::Feel::default());
-    assert!(read.still >= first.still && read.still < 10.0, "{feel}");
-    assert_eq!(deck_board::Feel { still: first.still, ..read }, first);
+    // The player can read it.
+    assert_eq!(deck_board::Feel::read(&feel), Ok(deck_board::Feel::default()));
 
+    // A second time gets a folder of its own.
     says(&["all", "--tape", tapes, "--to", to], 0);
-    assert_eq!(fs::read_to_string(Path::new(to).join("worksheet.md")).unwrap(), sheet);
-    assert_eq!(fs::read_to_string(Path::new(to).join("worksheet-2.md")).unwrap(), sheet);
+    let second = PathBuf::from(format!("{to}-2"));
+    assert_eq!(fs::read_to_string(second.join("worksheet.md")).unwrap(), sheet);
+    fs::remove_dir_all(second).unwrap();
+
+    // One that is missing stays empty.
+    fs::remove_file(Path::new(tapes).join("edge.tape")).unwrap();
+    fs::remove_dir_all(to).unwrap();
+    says(&["all", "--tape", tapes, "--to", to], 0);
+    let part = fs::read_to_string(Path::new(to).join("worksheet.md")).unwrap();
+    assert_eq!((part.matches("SIMULATED hands").count(), part.matches("`wheel-check edge 10`").count()), (5, 1));
+    assert!(says(&["all", "--tape", to], 2).contains("no recording is in"));
+}
+
+/// A sensor that trembles more than the player allows changes one number, and nothing else.
+#[test]
+fn only_still_comes_from_a_measurement() {
+    let (tapes, to) = (folder("still-tapes"), folder("still-results"));
+    let (tapes, to) = (tapes.to_str().unwrap(), to.to_str().unwrap());
+    says(&["pretend", tapes], 0);
+    let small = Path::new(tapes).join("small.txt");
+    fs::write(&small, "still 1\nturn 2\n").unwrap();
+    let text = says(&["all", "--tape", tapes, "--to", to, "--feel", small.to_str().unwrap()], 1);
+    assert!(text.contains("It trembles by more than the player allows"), "{text}");
+    let feel = fs::read_to_string(Path::new(to).join("feel.txt")).unwrap();
+    let read = deck_board::Feel::read(&feel).unwrap();
+    assert!(read.still > 2.0 && read.still <= 5.0 && feel.contains("`still` was measured"), "{feel}");
+    assert_eq!(read, deck_board::Feel { still: read.still, turn: 2.0, ..deck_board::Feel::default() });
 }
 
 #[test]

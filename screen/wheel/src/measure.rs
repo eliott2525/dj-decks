@@ -1,8 +1,11 @@
 use crate::{Point, Seen};
 use deck_board::{Feel, Micros};
 
-/// At these speeds the brake is measured. From the first to the second is the test in Pioneer's service manual.
+/// At these speeds the brake is measured, in speeds of a record. From the first to the second is the test in Pioneer's
+/// service manual.
 const LEVELS: [f64; 3] = [3.0, 1.5, 0.5];
+/// Seconds in which a record at 33⅓ turns once.
+const RECORD: f64 = 1.8;
 /// A wheel that runs out by itself never gets faster by more than this. It is the trembling of a measured speed.
 const FASTER: f64 = 0.3;
 
@@ -32,11 +35,11 @@ pub fn speeds(points: &[Point], feel: &Feel) -> Vec<Option<f64>> {
 /// How the wheel ran out by itself after a hand let go.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Run {
-    /// Its speed at that moment, as the player measures it. Below 0 is to the left.
+    /// Its speed at that moment, in normal speeds. The player measures it 2 to 4 ms later. Below 0 is to the left.
     pub speed: f64,
-    /// Seconds from 3 times the normal speed to 1.5 times.
+    /// Seconds from 3 times the speed of a record to 1.5 times, whatever [`Feel::turn`] is.
     pub fast: Option<f64>,
-    /// Seconds from 1.5 times the normal speed to half of it.
+    /// Seconds from 1.5 times the speed of a record to half of it.
     pub slow: Option<f64>,
     /// Seconds until it was slower than [`Feel::rest`]. `None`: somebody touched it before, or the recording ended.
     pub stops: Option<f64>,
@@ -50,6 +53,8 @@ pub fn run(points: &[Point], speeds: &[Option<f64>], feel: &Feel, from: Micros, 
     let begin = points.partition_point(|point| point.at < from);
     let (start, speed) = (points.get(begin)?, (*speeds.get(begin)?)?);
     let mut run = Run { speed, fast: None, slow: None, stops: None, turns: 0.0 };
+    // A wheel whose turn holds less music is slower for the player, and as fast for the brake.
+    let levels = LEVELS.map(|level| level * feel.turn / RECORD);
     let mut passed = [None; LEVELS.len()];
     // The speed is an average that ends now, so it can still rise for a moment after the hand has left.
     let (settled, mut slowest) = (from + 2 * feel.over(), f64::INFINITY);
@@ -63,7 +68,7 @@ pub fn run(points: &[Point], speeds: &[Option<f64>], feel: &Feel, from: Micros, 
             slowest = slowest.min(now);
         }
         let before = points[i - 1].at;
-        for (level, passed) in LEVELS.iter().zip(&mut passed) {
+        for (level, passed) in levels.iter().zip(&mut passed) {
             if passed.is_none() && was > *level && now <= *level {
                 let part = (was - level) / (was - now);
                 *passed = Some((before as f64 + part * (point.at - before) as f64) / 1e6);

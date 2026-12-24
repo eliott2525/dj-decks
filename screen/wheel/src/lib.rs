@@ -16,4 +16,4 @@ mod watch;
 pub use check::{Check, Mark, Report, still_enough};
 pub use measure::{Push, Run, pushes, run, speeds};
 pub use sheet::sheet;
-pub use watch::{Point, Seen, Touch, Watch};
+pub use watch::{PAUSED, PLAYS, Point, Seen, Touch, Watch};
