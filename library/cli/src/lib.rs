@@ -7,7 +7,7 @@ use decks_home::Home;
 use decks_store::{Checked, Filled, Load, Ready, Step};
 use decks_types::{AudioId, Correction, Device, Library, Song};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 /// The text is for the owner, in plain English.
@@ -103,7 +103,8 @@ pub struct Wrote {
     pub went: Vec<AudioId>,
     /// What was found when the stick was read again. `None` after a stop.
     pub checked: Option<Checked>,
-    /// The stick gave back the library that was written, and everything that it names.
+    /// The stick gave back the library that was written, and everything that it names. When the one from before stays:
+    /// that one, and its music.
     pub all_there: bool,
     /// The stick, still mounted.
     pub stick: Ready,
@@ -139,6 +140,14 @@ pub fn write_stick(
     tell: &mut dyn FnMut(Now),
 ) -> Result<Wrote, Problem> {
     let _busy = home.busy()?;
+    // Otherwise old files would be taken away that are the owner's own music.
+    if let Some(folder) = music_inside(home, stick.top())? {
+        return Err(Problem(format!(
+            "{} is a music folder of your library, and it is inside the folder that is written. Take it out of the \
+             library first, or write somewhere else. Nothing was written.",
+            folder.display()
+        )));
+    }
     let took = take_from_stick(home, stick.top())?;
     tell(Now::Took(&took));
     let pack = home.pack(wish.playlists.as_deref())?;
@@ -218,8 +227,17 @@ pub fn write_stick(
         return Ok(Wrote { took, filled, left_out, went, checked: None, all_there: true, stick });
     }
     let checked = decks_store::check(stick.top(), false, stop, &mut |done, of| tell(Now::Checking { done, of }))?;
-    let all_there = checked.is_good() && same(&checked.read.library, &filled.library);
+    // What stays can have an older mark or damaged corrections, as it had before. They are only cleared when it goes.
+    let good = if filled.old_stays { checked.music.is_empty() } else { checked.is_good() };
+    let all_there = good && same(&checked.read.library, &filled.library);
     Ok(Wrote { took, filled, left_out, went, checked: Some(checked), all_there, stick })
+}
+
+/// A music folder of the owner in our own folder on the stick.
+pub fn music_inside(home: &Home, top: &Path) -> Result<Option<PathBuf>, Problem> {
+    let Ok(ours) = top.join(decks_stick::FOLDER).canonicalize() else { return Ok(None) };
+    let inside = |folder: &PathBuf| folder.canonicalize().is_ok_and(|folder| folder.starts_with(&ours));
+    Ok(home.folders()?.into_iter().find(inside))
 }
 
 /// The songs of the old library that aren't in the new one.

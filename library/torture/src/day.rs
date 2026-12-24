@@ -397,9 +397,11 @@ impl<'a> Story<'a> {
         self.world.last = filled.library.number;
         if way.is_whole() && before.number > 0 {
             // S10a: each library that a player could find is all of the old one, or all of the new one.
-            let all = |library: &Library| library.songs == before.songs || library.songs.len() == songs.len();
+            let part = |library: &&Library| library.songs != before.songs && library.songs.len() != songs.len();
             // A panic counts as a broken rule. An error only means that the owner has to do something.
-            assert!(self.libraries[earlier..].iter().all(all), "a player could find only a part of the new library");
+            if let Some(part) = self.libraries[earlier..].iter().find(part) {
+                panic!("a player could find {} songs of the new {}", part.songs.len(), songs.len());
+            }
             if filled.old_stays {
                 assert!(filled.library.songs == before.songs, "the library from before didn't stay");
                 assert!(!fits || stop_at.is_some(), "not all songs are there: {:?}", filled.failed);

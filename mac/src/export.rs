@@ -58,8 +58,29 @@ struct Changes {
     number: u64,
     tracks: u64,
     place: u64,
-    /// The tracks that will go.
+    /// The tracks and the playlists that will go.
     going: Vec<AudioId>,
+    lists: Vec<String>,
+}
+
+/// What players had written in an earlier export. It is in the library of this Mac from then on, however the update ends.
+#[derive(Default)]
+struct Heard {
+    new: usize,
+    /// So many of them can't be read any more.
+    lost: usize,
+}
+
+impl Heard {
+    /// The owner hears it before they are cleared away (rule N4).
+    fn lost(&self) -> Option<String> {
+        let them = match self.lost {
+            0 => return None,
+            1 => "A correction that a player wrote can't".to_string(),
+            many => format!("{many} corrections that a player wrote can't"),
+        };
+        Some(format!("{them} be read any more. If you corrected something on a player, look at it again."))
+    }
 }
 
 impl Exports {
@@ -77,7 +98,7 @@ impl Exports {
         (self.tracks, self.changes) = (None, None);
         let playlists = wanted(args)?;
         let home = Home::open(&self.dir).map_err(|why| why.0)?;
-        let Loaded { ids, bytes, .. } = load(&home, playlists.as_deref(), &HashSet::new())?;
+        let Loaded { ids, bytes, too_long, too_long_bytes, .. } = load(&home, playlists.as_deref(), &HashSet::new())?;
         let wanted: Option<HashSet<AudioId>> = match &playlists {
             Some(names) => {
                 let lists = home.playlists().map_err(|why| why.0)?;
@@ -86,9 +107,11 @@ impl Exports {
             None => None,
         };
         let there: HashSet<_> = ids.iter().collect();
-        let (mut missing, mut without_beats) = (Vec::new(), 0);
+        let (mut missing, mut long, mut without_beats) = (Vec::new(), Vec::new(), 0);
         for entry in home.entries().map_err(|why| why.0)? {
-            if there.contains(&entry.song.id) {
+            if too_long.contains(&entry.song.id) {
+                long.push(name(&entry.song));
+            } else if there.contains(&entry.song.id) {
                 without_beats += usize::from(entry.shown.grid.is_none());
             } else if wanted.as_ref().is_none_or(|wanted| wanted.contains(&entry.song.id)) {
                 missing.push(name(&entry.song));
@@ -96,7 +119,8 @@ impl Exports {
         }
         let number = self.number();
         let answer = json!({
-            "number": number, "tracks": ids.len(), "bytes": bytes, "missing": missing, "withoutBeats": without_beats
+            "number": number, "tracks": ids.len() - too_long.len(), "bytes": bytes - too_long_bytes,
+            "missing": missing, "tooLong": long, "withoutBeats": without_beats
         });
         self.tracks = Some(Tracks { number, playlists, ids, bytes });
         Ok(answer)
@@ -113,15 +137,17 @@ impl Exports {
         let ids: HashSet<_> = now.ids.iter().collect();
         let going: Vec<_> = before.songs.iter().filter(|song| !ids.contains(&song.id)).collect();
         away(&going, &now.away)?;
+        let lists = lists_going(before, &now);
         let changes = Changes {
             number: self.last + 1,
             tracks: tracks.number,
             place: place.number,
             going: going.iter().map(|song| song.id).collect(),
+            lists: lists.clone(),
         };
         let answer = json!({
             "number": changes.number, "copy": now.new, "bytes": now.new_bytes, "stay": there.len() - going.len(),
-            "going": going.into_iter().map(name).collect::<Vec<_>>()
+            "going": going.into_iter().map(name).collect::<Vec<_>>(), "listsGoing": lists
         });
         self.last += 1;
         self.changes = Some(changes);
@@ -147,7 +173,7 @@ impl Exports {
         let mut answer = json!({"number": number, "folder": folder.to_string_lossy(), "name": place.name});
         if let Some(before) = &place.before {
             let playlists: Vec<_> = before.playlists.iter().map(|list| &list.name).collect();
-            answer["update"] = json!({"tracks": before.songs.len(), "playlists": playlists});
+            answer["update"] = json!({"tracks": before.songs.len(), "playlists": playlists, "older": place.older});
         }
         self.place = Some(place);
         Ok(answer)
@@ -158,7 +184,15 @@ impl Exports {
     pub fn start(&self, args: &Value, stop: &AtomicBool, progress: &mut dyn FnMut(Value)) -> Result<Value, String> {
         let (tracks, place) = self.seen(args)?;
         if let Some(before) = &place.before {
-            return self.update(args, tracks, place, before, stop, progress);
+            let mut heard = Heard::default();
+            let done = self.update(args, tracks, place, before, &mut heard, stop, progress);
+            return match done {
+                Ok(mut done) => {
+                    (done["corrections"], done["lost"]) = (json!(heard.new), json!(heard.lost()));
+                    Ok(done)
+                }
+                Err(why) => Err([Some(why), heard.lost()].into_iter().flatten().collect::<Vec<_>>().join(" ")),
+            };
         }
         let nothing = |why: String| format!("{why} Nothing was created.");
         let mut home = Home::open(&self.dir).map_err(|why| why.0)?;
@@ -166,14 +200,14 @@ impl Exports {
         let _busy = home.busy().map_err(|why| why.0)?;
         sweep(&self.dir).map_err(|err| nothing(format!("An older unfinished export can't be removed: {err}.")))?;
         place.check()?;
-        let Loaded { ids, bytes, .. } = load(&home, tracks.playlists.as_deref(), &HashSet::new())?;
-        if (&ids, bytes) != (&tracks.ids, tracks.bytes) {
+        let now = load(&home, tracks.playlists.as_deref(), &HashSet::new())?;
+        if (&now.ids, now.bytes) != (&tracks.ids, tracks.bytes) {
             return Err(nothing(CHANGED.into()));
         }
-        if ids.is_empty() {
+        if now.ids.len() == now.too_long.len() {
             return Err(nothing("There are no tracks to export.".into()));
         }
-        place.has_room(bytes, ROOM).map_err(nothing)?;
+        place.has_room(now.new_bytes, ROOM).map_err(nothing)?;
 
         let work = Unfinished::new(&self.dir).map_err(|err| nothing(format!("Decks can't write: {err}.")))?;
         let stopped = || stop.load(Ordering::Relaxed);
@@ -189,7 +223,7 @@ impl Exports {
         if filled.missing > 0 {
             return Err(nothing("There is no room for all of the tracks on this Mac.".into()));
         }
-        let failed = failed(&home, &wrote, &ids)?;
+        let failed = failed(&home, &wrote, &now)?;
         let count = filled.library.songs.len();
         if count == 0 {
             return Err(nothing(format!("No track could be copied. {}", failed.join(" "))));
@@ -219,6 +253,7 @@ impl Exports {
         tracks: &Tracks,
         place: &Place,
         before: &Library,
+        heard: &mut Heard,
         stop: &AtomicBool,
         progress: &mut dyn FnMut(Value),
     ) -> Result<Value, String> {
@@ -232,10 +267,10 @@ impl Exports {
         place.check()?;
         let there: HashSet<_> = before.songs.iter().map(|song| song.id).collect();
         let now = load(&home, tracks.playlists.as_deref(), &there)?;
-        if (&now.ids, now.bytes) != (&tracks.ids, tracks.bytes) {
+        if (&now.ids, now.bytes) != (&tracks.ids, tracks.bytes) || lists_going(before, &now) != seen.lists {
             return Err(kept(CHANGED.into()));
         }
-        if now.ids.is_empty() {
+        if now.ids.len() == now.too_long.len() {
             return Err(kept("There are no tracks to export.".into()));
         }
         place.has_room(now.new_bytes, ROOM).map_err(kept)?;
@@ -244,7 +279,12 @@ impl Exports {
         let ready = Ready::test_folder(&place.path).map_err(|why| kept(why.0))?;
         let playlists = tracks.playlists.clone();
         let wish = Wish { playlists, whole: true, may_go: Some(seen.going.clone()), ..Wish::default() };
-        let wrote = write_stick(&mut home, ready, &wish, stop, &mut |now| tell_now(&mut tell, now));
+        let wrote = write_stick(&mut home, ready, &wish, stop, &mut |now| {
+            if let Now::Took(took) = &now {
+                *heard = Heard { new: took.new.len(), lost: took.lost };
+            }
+            tell_now(&mut tell, now);
+        });
         let wrote = wrote.map_err(|why| {
             let why = why.0.replace("The stick", "The folder");
             // An error can also come right after the new library was written.
@@ -259,23 +299,30 @@ impl Exports {
         if filled.old_stays && filled.stopped {
             return Ok(json!({"stopped": true, "kept": place.name}));
         }
+        let broken = || {
+            format!(
+                "The copies in “{}” aren't the same as the originals. Check the disk of this Mac, and export to a new \
+                 folder.",
+                place.name
+            )
+        };
+        // Before anything is said about what it still has: that can be damaged too.
+        if !wrote.all_there {
+            return Err(broken());
+        }
         if filled.missing > 0 {
             let missing = (filled.missing as f64 / 1e9).max(0.1);
             return Err(kept(format!("There isn't enough room on this Mac. Free {missing:.1} GB more.")));
         }
-        let failed = failed(&home, &wrote, &now.ids)?;
+        let failed = failed(&home, &wrote, &now)?;
         if filled.old_stays {
             return Err(kept(format!("Not every track could be copied. {}", failed.join(" "))));
         }
         // From here on, the new one counts.
         let seen = decks_store::check(&place.path, true, stop, &mut |done, of| tell("Comparing", done, of, ""));
         let seen = seen.map_err(|why| why.to_string())?;
-        if !wrote.all_there || !seen.is_good() {
-            return Err(format!(
-                "The copies in “{}” aren't the same as the originals. Check the disk of this Mac, and export to a new \
-                 folder.",
-                place.name
-            ));
+        if !seen.is_good() {
+            return Err(broken());
         }
         let songs = &filled.library.songs;
         // Some of them can have been copied before an earlier stop.
@@ -283,7 +330,7 @@ impl Exports {
         Ok(json!({
             "stopped": false, "updated": true, "folder": place.path.to_string_lossy(), "tracks": songs.len(),
             "bytes": songs.iter().map(|song| song.size).sum::<u64>(), "playlists": filled.library.playlists.len(),
-            "new": new, "went": wrote.went.len(), "corrections": wrote.took.new.len(),
+            "new": new, "went": wrote.went.len(),
             // A cancel while it was read again: it is there, and nobody has compared all of it.
             "unchecked": seen.stopped || stop.load(Ordering::Relaxed), "failed": failed
         }))
@@ -311,9 +358,14 @@ struct Loaded {
     ids: Vec<AudioId>,
     /// Of all their files.
     bytes: u64,
-    /// Songs that aren't in the earlier export, and the bytes of their files.
+    /// Songs that aren't in the earlier export and will be copied, and the bytes of their files.
     new: usize,
     new_bytes: u64,
+    /// Songs that no stick can hold, so they stay out, and the bytes of their files.
+    too_long: HashSet<AudioId>,
+    too_long_bytes: u64,
+    /// The names of the playlists.
+    lists: Vec<String>,
     /// Songs whose folder isn't there now.
     away: HashSet<AudioId>,
 }
@@ -321,12 +373,20 @@ struct Loaded {
 fn load(home: &Home, playlists: Option<&[String]>, there: &HashSet<AudioId>) -> Result<Loaded, String> {
     let pack = home.pack(playlists).map_err(|why| why.0)?;
     let away = pack.away.iter().copied().collect();
-    let mut all = Loaded { ids: Vec::new(), bytes: 0, new: 0, new_bytes: 0, away };
+    let lists = pack.library.playlists.iter().map(|list| list.name.clone()).collect();
+    let (ids, too_long) = (Vec::new(), HashSet::new());
+    let mut all = Loaded { ids, bytes: 0, new: 0, new_bytes: 0, too_long, too_long_bytes: 0, lists, away };
     for (song, file) in pack.library.songs.iter().zip(&pack.files) {
         let bytes = file.metadata().map_or(0, |about| about.len());
         all.ids.push(song.id);
         all.bytes += bytes;
-        if !there.contains(&song.id) {
+        if there.contains(&song.id) {
+            continue;
+        }
+        if bytes > decks_store::LONGEST {
+            all.too_long.insert(song.id);
+            all.too_long_bytes += bytes;
+        } else {
             all.new += 1;
             all.new_bytes += bytes;
         }
@@ -334,14 +394,20 @@ fn load(home: &Home, playlists: Option<&[String]>, there: &HashSet<AudioId>) -> 
     Ok(all)
 }
 
-/// The tracks that the owner wanted and that aren't there, and why.
-fn failed(home: &Home, wrote: &Wrote, wanted: &[AudioId]) -> Result<Vec<String>, String> {
+/// The playlists of the earlier export that won't be in it any more.
+fn lists_going(before: &Library, now: &Loaded) -> Vec<String> {
+    before.playlists.iter().map(|list| &list.name).filter(|name| !now.lists.contains(name)).cloned().collect()
+}
+
+/// The tracks that the owner expects and that aren't there, and why. Those that were missing or too long already are on
+/// the lists that the owner has seen.
+fn failed(home: &Home, wrote: &Wrote, now: &Loaded) -> Result<Vec<String>, String> {
     let names: HashMap<_, _> =
         home.entries().map_err(|why| why.0)?.into_iter().map(|entry| (entry.song.id, name(&entry.song))).collect();
     let called = |id: &AudioId| names.get(id).cloned().unwrap_or_else(|| id.to_string());
-    let mut failed: Vec<_> = wrote.filled.failed.iter().map(|(id, why)| format!("{}: {why}", called(id))).collect();
-    // Those that were missing already are on the list that the owner has seen.
-    let gone = wrote.left_out.iter().filter(|id| wanted.contains(id));
+    let expected = wrote.filled.failed.iter().filter(|(id, _)| !now.too_long.contains(id));
+    let mut failed: Vec<_> = expected.map(|(id, why)| format!("{}: {why}", called(id))).collect();
+    let gone = wrote.left_out.iter().filter(|id| now.ids.contains(id));
     failed.extend(gone.map(|id| format!("{}: The file is gone or has changed.", called(id))));
     Ok(failed)
 }
@@ -439,6 +505,8 @@ struct Place {
     name: String,
     /// What the earlier export has now. `None` when a new folder is made.
     before: Option<Library>,
+    /// The newest library in it is damaged, and `before` is the one before that.
+    older: bool,
 }
 
 impl Place {
@@ -461,6 +529,7 @@ impl Place {
         }
         let library = identity(&dir.canonicalize().map_err(cant)?).map_err(cant)?;
         // By identity, because a Mac takes small and large letters in a path for the same.
+        let folders = music;
         let music: Vec<_> = music.iter().filter_map(|folder| identity(folder).ok()).collect();
         for folder in path.ancestors() {
             let this = identity(folder).map_err(cant)?;
@@ -480,10 +549,22 @@ impl Place {
         if parts.windows(2).any(cloud) || path.ancestors().any(in_icloud) {
             return Err("This folder is copied to a cloud, and your music would be too. Choose another one.".into());
         }
-        let before = earlier(&path, home)?;
+        let (before, older) = earlier(&path, home)?.unzip();
+        if before.is_some() {
+            // Its old files are taken away, and there they are the owner's own music.
+            let this = identity(&path).map_err(cant)?;
+            let is_here = |folder: &Path| identity(folder).is_ok_and(|one| one == this);
+            let inside = |folder: &&PathBuf| folder.canonicalize().is_ok_and(|real| real.ancestors().any(is_here));
+            if let Some(folder) = folders.iter().find(inside) {
+                return Err(format!(
+                    "{} is a music folder of your library, and it is inside this export. Choose another folder.",
+                    folder.display()
+                ));
+            }
+        }
         let own_name = || path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let name = if before.is_some() { own_name() } else { free_name(&held)? };
-        let place = Self { number, name, path, held, before };
+        let place = Self { number, name, path, held, before, older: older.unwrap_or(false) };
         place.check()?;
         place.can_be_written()?;
         Ok(place)
@@ -556,9 +637,9 @@ impl Place {
     }
 }
 
-/// What is in an earlier export of this Mac, when this folder is one. Any other library in it is refused: it could be
-/// somebody else's, or damaged.
-fn earlier(folder: &Path, home: &Home) -> Result<Option<Library>, String> {
+/// What is in an earlier export of this Mac, when this folder is one, and whether a newer library in it is damaged. Any
+/// other library is refused: it could be somebody else's, or not readable at all.
+fn earlier(folder: &Path, home: &Home) -> Result<Option<(Library, bool)>, String> {
     if !is_ours(&folder.join(decks_stick::FOLDER)) {
         return Ok(None);
     }
@@ -569,7 +650,7 @@ fn earlier(folder: &Path, home: &Home) -> Result<Option<Library>, String> {
     }
     let read = decks_store::read(folder).map_err(|_| other("it can't be read."))?;
     match home.stick_number(read.library.stick).map_err(|why| why.0)? {
-        Some(_) => Ok(Some(read.library)),
+        Some(_) => Ok(Some((read.library, read.older))),
         None => Err(other("this Mac didn't make it.")),
     }
 }

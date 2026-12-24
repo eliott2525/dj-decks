@@ -65,22 +65,25 @@ program tells without being asked:
   arrays of names, keep is a number. Read-only, whole library, no write.
 - Test export. `"exportTracks", {playlists}` (names, or null for all music; one
   name as `{playlist}` works too)
-  returns {number,tracks,bytes,missing,withoutBeats}: how many tracks and bytes
-  an export would copy, and the names of those that stay out because their file
-  is gone or has changed. It only reads. `"exportTo"` takes no arguments and
+  returns {number,tracks,bytes,missing,tooLong,withoutBeats}: how many tracks and
+  bytes an export would copy, and the names of those that stay out because their
+  file is gone or has changed, or is longer than 4 GB. It only reads. `"exportTo"` takes no arguments and
   opens the Mac's folder panel. It returns {number,folder,name}, the picked
   folder and the name of the new one in it, or null when the panel was
   dismissed. `"exportStart", {tracks,place}` takes the two numbers and copies.
   It returns {stopped:true}, or {stopped:false,folder,tracks,bytes,playlists,
   failed}. When the picked folder is an earlier export of this Mac, `exportTo`
-  also has `update`: {tracks,playlists}, what is in it now. Then
-  `"exportChanges", {tracks,place}` returns {number,copy,bytes,stay,going}: how
-  many tracks are new and their bytes, how many stay, and the names of those
-  that will go. `exportStart` needs that number too, as `changes`. It returns
+  also has `update`: {tracks,playlists,older}: what is in it now, and whether
+  a newer list in it is damaged. Then `"exportChanges", {tracks,place}` returns
+  {number,copy,bytes,stay,going,listsGoing}: how many tracks are new and their
+  bytes, how many stay, and the names of the tracks and playlists that will go.
+  `exportStart` needs that number too, as `changes`. It returns
   {stopped:true,kept} with the name of the export that has what it had before,
-  or the answer above with updated:true, new, went, corrections (how many new
-  ones a player had written) and unchecked (it was cancelled while it was read
-  again). The page never sends a path. Progress and `"cancel"` work as for a
+  or the answer above with updated:true, new, went and unchecked (it was
+  cancelled while it was read again). Both also have corrections (how many new
+  ones a player had written) and lost (a sentence about damaged ones, or null).
+  The library has these corrections also after a rejection, so ask for the list
+  again after each update. The page never sends a path. Progress and `"cancel"` work as for a
   preparation. It rejects while a folder is prepared that somebody asked for, and
   those two reject while it runs. The AI model and `"continue"` give way to it and
   go on afterwards, and `"cancel"` then stops the export alone. `"cancel",

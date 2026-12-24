@@ -7,8 +7,8 @@ mod common;
 
 use common::{Files, Folder, Rng, files, rounds, seeds};
 use decks_store::{
-    Checked, Filled, How, Load, Problem, Ready, Step, Wrong, check, fill, fill_again, fill_as, fill_limited, music,
-    read, wave,
+    Checked, Filled, How, LONGEST, Load, Problem, Ready, Step, Wrong, check, fill, fill_again, fill_as, fill_limited,
+    music, read, wave,
 };
 use decks_types::{AudioId, Library, Playlist, Song};
 use decks_wave::{Column, Wave};
@@ -825,6 +825,113 @@ fn all_or_nothing_on_a_full_stick() {
     assert!(!filled.old_stays && filled.missing == 0);
 }
 
+/// Rule S10a when all of it seemed to fit, and then the room goes while it copies: files take more room than their length,
+/// and another program can write on the stick. The first songs go for it, and when that isn't enough, the old ones stay.
+#[test]
+fn all_or_nothing_when_the_room_goes_in_the_middle() {
+    let mac = Mac { longest: 900_000, ..Mac::new(0) };
+    let bytes = |songs: &[u64]| songs.iter().map(|&number| mac.bytes(number).len() as u64).sum::<u64>();
+    let (first, old, new): (Vec<u64>, Vec<u64>, Vec<u64>) = ((0..10).collect(), (10..20).collect(), (20..30).collect());
+    let wave = |id: AudioId| drawn(id, 1);
+    for (taken, fits) in [(bytes(&first) / 2, true), (bytes(&first) + bytes(&new), false)] {
+        let stick = Folder::new("taken");
+        mac.fill(&stick, &first, None).unwrap();
+        mac.fill(&stick, &old, None).unwrap();
+        let limit = size(&stick) + bytes(&new) + 8_800_000;
+        let mut copying = 0;
+        let filled =
+            whole(&stick, &mac.load(&new, &wave, &|_, _| true), Some(limit), &AtomicBool::new(false), &mut |step| {
+                assert_old_or_new(&stick, &old, &new, &format!("{fits}, {step:?}"));
+                assert_all_files_are_there(&stick);
+                if let Step::Copying { number: 3, .. } = step {
+                    fs::write(stick.join("DECKS/other"), vec![0; taken as usize]).unwrap();
+                }
+                copying += usize::from(matches!(step, Step::Copying { .. }));
+            });
+        assert!(copying > 2, "it saw too early that there is no room");
+        assert_eq!((filled.old_stays, filled.missing > 0), (!fits, !fits), "{filled:?}");
+        if fits {
+            assert_good(&stick, &filled, &new);
+        } else {
+            assert_old_or_new(&stick, &old, &old, "after it");
+            assert!(look(&stick).is_good());
+        }
+    }
+}
+
+/// Rule S10a while a damaged file is repaired. The library in use names it, and a deck can still play it. So the repaired
+/// one goes beside it, whatever ends the copy.
+#[test]
+fn all_or_nothing_while_a_file_is_repaired() {
+    let (mac, stick) = (Mac::new(3_000_000), Folder::new("repair-whole"));
+    let songs = [1, 2, 3];
+    let before = mac.fill(&stick, &songs, None).unwrap();
+    let bad = &before.library.songs[1];
+    let path = music(&stick, bad);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[10] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    let damaged = files(&stick);
+    let (wave, wrong) = (|id: AudioId| drawn(id, 1), [bad.id]);
+    let try_it = |still: &dyn Fn(AudioId, &Path) -> bool, stop_at: usize| {
+        let (stop, mut steps) = (AtomicBool::new(false), 0);
+        let how = How { whole: true, wrong: &wrong, limit: None };
+        let load = mac.load(&songs, &wave, still);
+        fill_as(&Ready::test_folder(&stick).unwrap(), &load, how, &stop, &mut |step| {
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{step:?}");
+            steps += usize::from(matches!(step, Step::Copying { .. }));
+            stop.store(steps >= stop_at, Ordering::Relaxed);
+        })
+        .unwrap()
+    };
+    for stop_at in [1, 2, usize::MAX] {
+        // The last one isn't stopped. The song has changed on the Mac.
+        let filled = try_it(&|id, _| id != bad.id, stop_at);
+        assert!(filled.old_stays && filled.stopped == (stop_at < usize::MAX), "{filled:?}");
+        assert_eq!(files(&stick), damaged, "stopped at {stop_at}");
+    }
+    let filled = try_it(&|_, _| true, usize::MAX);
+    assert!(!filled.old_stays && filled.copied == 1 && filled.library.songs[1].place != bad.place, "{filled:?}");
+    assert_good(&stick, &filled, &songs);
+    // The damaged one goes like the file of a song that is gone.
+    for _ in 0..3 {
+        let load = mac.load(&songs, &wave, &|_, _| true);
+        assert_eq!(whole(&stick, &load, None, &AtomicBool::new(false), &mut |_| {}).copied, 0);
+    }
+    assert!(!path.exists());
+
+    // A file with another length is seen without a list.
+    let short = music(&stick, &read(&stick).unwrap().library.songs[0]);
+    fs::write(&short, "short").unwrap();
+    let stop = AtomicBool::new(false);
+    let filled = whole(&stick, &mac.load(&songs, &wave, &|_, _| true), None, &stop, &mut |step| {
+        stop.store(matches!(step, Step::Copying { .. }), Ordering::Relaxed);
+    });
+    assert!(filled.old_stays && fs::read(&short).unwrap() == b"short");
+    let filled = whole(&stick, &mac.load(&songs, &wave, &|_, _| true), None, &AtomicBool::new(false), &mut |_| {});
+    assert_good(&stick, &filled, &songs);
+}
+
+/// No stick can ever hold this song. It would keep all the others away for ever.
+#[test]
+fn all_or_nothing_without_a_song_that_is_too_long() {
+    let (mac, stick) = (Mac::new(3_000), Folder::new("long"));
+    let (wave, go) = (|id: AudioId| drawn(id, 1), AtomicBool::new(false));
+    mac.fill(&stick, &[1, 2], None).unwrap();
+    // It takes no room on this disk.
+    fs::File::create(mac.file(9)).unwrap().set_len(LONGEST + 1).unwrap();
+    let ids = |all: &[u64]| all.iter().map(|&number| song(number).id).collect::<Vec<_>>();
+    let there = |filled: &Filled| filled.library.songs.iter().map(|song| song.id).collect::<Vec<_>>();
+    let filled = whole(&stick, &mac.load(&[2, 9, 3], &wave, &|_, _| true), None, &go, &mut |_| {});
+    assert!(!filled.old_stays && filled.failed.len() == 1 && filled.failed[0].1.contains("4 GB"), "{filled:?}");
+    assert_eq!((filled.failed[0].0, there(&filled)), (song(9).id, ids(&[2, 3])));
+    assert!(look(&stick).is_good());
+    // Another reason still counts.
+    let changed = song(4).id;
+    let filled = whole(&stick, &mac.load(&[2, 9, 4], &wave, &|id, _| id != changed), None, &go, &mut |_| {});
+    assert!(filled.old_stays && filled.failed.len() == 2 && there(&filled) == ids(&[2, 3]), "{filled:?}");
+}
+
 /// Nothing is there that could stay. So what got there is of use.
 #[test]
 fn all_or_nothing_begins_on_an_empty_stick_with_what_got_there() {
@@ -858,8 +965,13 @@ fn random_days_all_or_nothing() {
             let load = mac.load(&songs, &wave, &still);
             let before = read(&stick).ok().map(|read| read.library);
             let (stop, mut steps) = (AtomicBool::new(false), 0);
+            // Another program writes on the stick, and takes it away again before the next day.
+            let other = rng.chance(30).then(|| (rng.below(40), rng.below(3_000_000)));
             let filled = whole(&stick, &load, limit, &stop, &mut |_| {
                 steps += 1;
+                if let Some((_, long)) = other.filter(|(at, _)| *at == steps) {
+                    fs::write(stick.join("DECKS/other"), vec![0; long]).unwrap();
+                }
                 stop.store(steps > stop_at, Ordering::Relaxed);
                 if let Some(before) = &before {
                     let now = read(&stick).unwrap().library;
@@ -869,6 +981,7 @@ fn random_days_all_or_nothing() {
                 }
                 assert_all_files_are_there(&stick);
             });
+            let _ = fs::remove_file(stick.join("DECKS/other"));
             let now = read(&stick).map(|read| read.library).unwrap_or_default();
             assert!(now == filled.library, "{why}");
             if let Some(before) = before {

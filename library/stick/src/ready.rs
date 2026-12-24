@@ -1,9 +1,10 @@
 //! A stick that may be written to. There is no other way to write on one.
 
 use crate::{About, FOLDER, Problem, Stick};
+use rustix::fs::OFlags;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -152,6 +153,7 @@ impl Ready {
                 let around = now.clone();
                 now.push(part);
                 self.is_here(&around)?;
+                no_link(&now)?;
                 if now.is_dir() {
                     // A power cut can leave a new folder on exFAT that is only half empty. The repair program of Linux
                     // calls it good, but nothing can be written in it. So an empty one is made again.
@@ -165,6 +167,16 @@ impl Ready {
                 flush_folder(&around)?;
             }
             self.is_here(path)
+        })
+    }
+
+    /// Waits until the content of a file is safe that is there already. Another program can have written it, and been
+    /// stopped before it waited itself. The names in its folder need a [`Ready::flush`] too.
+    pub fn flush_file(&self, place: &str) -> Result<(), Problem> {
+        self.change(place, |path| {
+            self.is_here(path.parent().unwrap_or(&self.top))?;
+            no_link(path)?;
+            File::open(path)?.sync_all()
         })
     }
 
@@ -225,18 +237,39 @@ impl Ready {
     /// Opens a file for writing, and looks on which disk it is before anything is written.
     fn open(&self, path: &Path) -> std::io::Result<File> {
         self.is_here(path.parent().unwrap_or(&self.top))?;
-        let file = OpenOptions::new().write(true).create(true).truncate(false).open(path)?;
+        no_link(path)?;
+        let mut how = OpenOptions::new();
+        // The system itself refuses a link that was made in the last moment.
+        how.write(true).create(true).truncate(false).custom_flags(OFlags::NOFOLLOW.bits() as i32);
+        let file = how.open(path)?;
         if file.metadata()?.dev() != self.disk {
             return Err(gone());
         }
         Ok(file)
     }
 
+    /// The stick is here, and this folder is on it and in it. A link in a test folder could lead to files of the owner that
+    /// have nothing to do with us. A stick can't have links.
     fn is_here(&self, folder: &Path) -> std::io::Result<()> {
+        let inside = folder.strip_prefix(&self.top).unwrap_or(folder).components();
+        let mut now = self.top.clone();
+        for part in inside {
+            now.push(part);
+            no_link(&now)?;
+        }
         // The first one fails when the stick was pulled out, even if another one has its folder now.
         let same = self.here.metadata()?.dev() == self.disk && std::fs::metadata(folder)?.dev() == self.disk;
         if same { Ok(()) } else { Err(gone()) }
     }
+}
+
+/// What isn't there is no link either.
+fn no_link(path: &Path) -> std::io::Result<()> {
+    if path.is_symlink() {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        return Err(std::io::Error::other(format!("{name} is a link that leads somewhere else")));
+    }
+    Ok(())
 }
 
 fn gone() -> std::io::Error {
@@ -294,6 +327,46 @@ mod tests {
         assert_eq!(std::fs::read(top.join("DECKS/MUSIC/3F/a.mp3")).unwrap(), [7; 100]);
         assert!(top.join("DECKS/MUSIC/40").is_dir());
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// Only a test folder on a disk of the computer can have links. Whatever they lead to stays as it is.
+    #[test]
+    fn nothing_is_written_or_taken_away_through_a_link() {
+        let top = folder("links");
+        let outside = folder("links-outside");
+        std::fs::write(outside.join("a.mp3"), "precious").unwrap();
+        std::fs::create_dir(outside.join("empty")).unwrap();
+        std::fs::create_dir_all(top.join("DECKS/MUSIC")).unwrap();
+        let link = |to: &str, from: &str| std::os::unix::fs::symlink(outside.join(to), top.join(from)).unwrap();
+        link("", "DECKS/MUSIC/3F");
+        link("empty", "DECKS/MUSIC/40");
+        link("a.mp3", "DECKS/LIBRARY.2");
+        link("nowhere", "DECKS/LIBRARY.3");
+        type Try<'a> = &'a dyn Fn(&Ready) -> Result<(), Problem>;
+        let tries: [(&str, Try); 9] = [
+            ("write over", &|to| to.write_over("LIBRARY.2", &[b"new"])),
+            ("write over a link to nothing", &|to| to.write_over("LIBRARY.3", &[b"new"])),
+            ("write in a folder", &|to| to.write_over("MUSIC/3F/a.mp3", &[b"new"])),
+            ("copy", &|to| to.copy_in("LIBRARY.2", &mut &b"new"[..], &mut |_| true).map(|_| ())),
+            ("copy in a folder", &|to| to.copy_in("MUSIC/3F/a.mp3", &mut &b"new"[..], &mut |_| true).map(|_| ())),
+            ("take away", &|to| to.remove("MUSIC/3F/a.mp3")),
+            ("make a folder", &|to| to.make_folder("MUSIC/3F")),
+            ("make an empty folder", &|to| to.make_folder("MUSIC/40")),
+            ("make a folder in it", &|to| to.make_folder("MUSIC/3F/new")),
+        ];
+        for (what, work) in tries {
+            let ready = Ready::test_folder(&top).unwrap();
+            let problem = work(&ready).expect_err(what);
+            assert!(problem.0.contains("is a link that leads somewhere else"), "{what}: {problem}");
+            assert!(ready.has_failed(), "{what}");
+        }
+        assert_eq!(std::fs::read(outside.join("a.mp3")).unwrap(), b"precious");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 2);
+        // The link itself is ours to take away.
+        Ready::test_folder(&top).unwrap().remove("LIBRARY.2").unwrap();
+        assert!(outside.join("a.mp3").exists() && !top.join("DECKS/LIBRARY.2").is_symlink());
+        std::fs::remove_dir_all(&top).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
     }
 
     /// S5 is about the stick only: a music file on the Mac that can't be read doesn't stop the other songs.

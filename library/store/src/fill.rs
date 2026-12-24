@@ -12,7 +12,8 @@
 //! missing songs is published until no older one is left. Then the old files go, and the copying goes on.
 //!
 //! With [`fill_whole`], the library that is on the stick stays the one in use until everything new is there (rule S10a).
-//! When there is too little room, only the files of the libraries before it go: it is written over them, as it is.
+//! When there is too little room, only the files of the libraries before it go: it is written over them, as it is. And a
+//! file that it names is never written over, also not to repair it: the repaired one goes beside it.
 //!
 //! When a `fill` was broken off, whole files can be there that no library names. Their names say which song they should
 //! be, but not that they are finished. So the next `fill` compares them with the file on the Mac, and copies only what
@@ -82,7 +83,7 @@ pub enum Step<'a> {
 }
 
 /// FAT32 can't hold a longer file. So it is refused on exFAT too: the owner can use another stick next time.
-const LONGEST: u64 = u32::MAX as u64;
+pub const LONGEST: u64 = u32::MAX as u64;
 const TOO_LONG: &str = "The file is longer than 4 GB, which is too long for a USB stick.";
 
 /// Makes the stick hold these songs, playlists and corrections. A problem with a file on the Mac only fails that song. A
@@ -106,7 +107,7 @@ pub fn fill_again(
 
 /// The same, but all or nothing (rule S10a): after a stop, a song that can't be copied or too little room, a player still
 /// finds the library from before, with all of its songs. A stick without a library has nothing to lose, so there it is the
-/// same as [`fill_again`].
+/// same as [`fill_again`]. A song that is too long for any stick stays out, and doesn't keep the others from it.
 pub fn fill_whole(
     stick: &Ready,
     load: &Load,
@@ -161,6 +162,8 @@ pub fn fill_as(
         done: HashMap::new(),
         wanted: HashSet::new(),
         changed: BTreeSet::new(),
+        unsure: Vec::new(),
+        too_long: 0,
         old_waves: Vec::new(),
         id: good.iter().map(|library| library.stick).find(|&id| id != 0).map_or_else(by_chance, Ok)?,
         number: good.iter().map(|library| library.number).chain([load.last]).max().unwrap_or(0),
@@ -176,7 +179,7 @@ pub fn fill_as(
     drop(good);
     work.tidy()?;
     work.copy_all(&jobs)?;
-    let all_there = !work.filled.stopped && work.filled.missing == 0 && work.filled.failed.is_empty();
+    let all_there = !work.filled.stopped && work.filled.missing == 0 && work.filled.failed.len() == work.too_long;
     if work.old.is_some() && !all_there {
         // What was copied is safe, and no library names it.
         work.flush()?;
@@ -230,6 +233,11 @@ struct Work<'a, 'l> {
     wanted: HashSet<String>,
     /// Folders whose names must be flushed before a library may name them.
     changed: BTreeSet<String>,
+    /// Files that a broken off `fill` left. All of their bytes can be read, but nobody knows whether the stick has them
+    /// already or only the memory of the computer. They must be flushed before a library may name them.
+    unsure: Vec<String>,
+    /// Songs of `failed` that no stick can ever hold.
+    too_long: usize,
     /// Waveforms that have a newer one next to them.
     old_waves: Vec<String>,
     id: u64,
@@ -257,6 +265,10 @@ impl Work<'_, '_> {
             before.entry(song.id).or_default().push(song);
             owners.extend(names::key_from_top(&song.place).map(|key| (key, song.id)));
         }
+        // What a player finds now isn't written over: a stop would take the file away.
+        let old = self.old.iter().flat_map(|library| &library.songs);
+        let stays: HashSet<String> =
+            old.filter_map(|song| names::key_from_top(&song.place)).filter(|key| self.here.contains_key(key)).collect();
         let mut seen = HashSet::new();
         let mut jobs = Vec::new();
         for (i, song) in load.library.songs.iter().enumerate() {
@@ -286,7 +298,10 @@ impl Work<'_, '_> {
                 let file = load.files.get(i).map_or(Path::new(""), PathBuf::as_path);
                 let size = match std::fs::metadata(file) {
                     Ok(about) if !about.is_file() => Err("It is no file.".to_string()),
-                    Ok(about) if about.len() > LONGEST => Err(TOO_LONG.to_string()),
+                    Ok(about) if about.len() > LONGEST => {
+                        self.too_long += 1;
+                        Err(TOO_LONG.to_string())
+                    }
                     Ok(about) => Ok(about.len()),
                     Err(err) => Err(cant_be_read(&err)),
                 };
@@ -300,7 +315,9 @@ impl Work<'_, '_> {
                 // Another song with the same name and the same first signs of the id: that takes a lot of bad luck.
                 let free = |place: &String| {
                     let key = names::key(place);
-                    owners.get(&key).is_none_or(|owner| *owner == song.id) && !self.wanted.contains(&key)
+                    owners.get(&key).is_none_or(|owner| *owner == song.id)
+                        && !self.wanted.contains(&key)
+                        && !stays.contains(&key)
                 };
                 let Some(place) = (1..).map(|copy| names::music(song, file, copy)).find(free) else { continue };
                 self.wanted.insert(names::key(&place));
@@ -331,6 +348,9 @@ impl Work<'_, '_> {
         };
         if let Some(right) = here.iter().position(|here| here.as_ref().is_some_and(same)) {
             self.old_waves.extend(here[1 - right].clone().map(|(place, _)| place));
+            if doubt {
+                self.unsure.push(places[right].clone());
+            }
             return None;
         }
         // Next to the old one. When there are two, over the one that a player wouldn't take.
@@ -404,7 +424,13 @@ impl Work<'_, '_> {
             let mut needed = self.needs(job) + self.reserve();
             let mut free = self.free();
             if free.is_some_and(|free| free < needed) && !made_room {
-                self.make_room()?;
+                // Files take more room than their length, and something else can write on the stick. So this can also
+                // happen when all of it seemed to fit.
+                if self.old.is_some() {
+                    self.make_room_beside_the_old()?
+                } else {
+                    self.make_room()?
+                }
                 (made_room, free) = (true, self.free());
                 needed = self.needs(job) + self.reserve();
             }
@@ -533,6 +559,7 @@ impl Work<'_, '_> {
 
         let is_new = old.is_none();
         let (length, sum) = if let Some(old) = old {
+            self.unsure.push(place.to_string());
             old
         } else {
             self.make_folder_of(place)?;
@@ -583,6 +610,13 @@ impl Work<'_, '_> {
 
     /// Waits until all that was copied or taken away so far is safe.
     fn flush(&mut self) -> Result<(), Problem> {
+        for place in std::mem::take(&mut self.unsure) {
+            // One that wasn't wanted after all can be gone.
+            if self.here.contains_key(&names::key(&place)) {
+                self.stick.flush_file(&place)?;
+                self.changed.extend(folder_of(&place));
+            }
+        }
         for folder in std::mem::take(&mut self.changed) {
             self.stick.flush(&folder)?;
         }

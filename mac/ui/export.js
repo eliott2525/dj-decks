@@ -65,6 +65,7 @@ function exportView({ group, notice, lists, saved, begin, end, cancelled, refres
       if (found.withoutBeats) notes.push(found.withoutBeats.toLocaleString() + ' without beats')
       say('exportScope', notes.join(' · '))
       group('Left out, the file is missing or has changed', found.missing, $('exportMissing'))
+      group('Left out, longer than 4 GB and too long for a USB drive', found.tooLong, $('exportMissing'))
     } catch (error) {
       if (n === turn) say('exportScope', error.message, true)
     }
@@ -94,9 +95,18 @@ function exportView({ group, notice, lists, saved, begin, end, cancelled, refres
       changes = found
       const parts = [found.copy ? songs(found.copy) + ' to copy, ' + size(found.bytes) : 'no new tracks']
       parts.push(found.stay.toLocaleString() + (found.stay === 1 ? ' stays' : ' stay'))
-      if (found.going.length) parts.push(found.going.length.toLocaleString() + ' will be removed')
+      const lists = found.listsGoing.length, gone = found.going.length ? [songs(found.going.length)] : []
+      if (lists) gone.push(lists.toLocaleString() + (lists === 1 ? ' playlist' : ' playlists'))
+      if (gone.length) parts.push(gone.join(' and ') + ' will be removed')
       where(parts.join(' · '))
-      group('Will be removed from this export', found.going, $('exportGoing'))
+      if (at.update.older) {
+        const older = document.createElement('p')
+        older.className = 'problem'
+        older.textContent = 'The newest list in this export is damaged, so this compares with the one before it. Tracks that only the damaged one had aren’t named here.'
+        $('exportGoing').append(older)
+      }
+      group('Playlists that will be removed from this export', found.listsGoing, $('exportGoing'))
+      group('Tracks that will be removed from this export', found.going, $('exportGoing'))
     } catch (error) {
       if (n === turn && at === place) say('exportFolder', error.message, true)
     }
@@ -141,12 +151,15 @@ function exportView({ group, notice, lists, saved, begin, end, cancelled, refres
         : done.updated ? `${done.folder} is up to date: ${songs(done.tracks)}, ${done.new.toLocaleString()} new, ${done.went.toLocaleString()} removed`
         : `${songs(done.tracks)} exported to ${done.folder}`
       if (done.unchecked) message += '. You cancelled while it was read again, so not all of it was compared'
+      const taken = done.corrections
+      if (taken) message += `. ${taken.toLocaleString()} ${taken === 1 ? 'correction' : 'corrections'} from a player came back to this Mac`
       if (done.failed?.length) message += `. ${songs(done.failed.length)} left out: ${done.failed.join(' ')}`
-      // A player can have written corrections in it.
-      if (done.corrections) await refresh()
+      if (done.lost) message += (message.endsWith('.') ? ' ' : '. ') + done.lost
     } catch (error) {
       message = error.message
     }
+    // What players had corrected in it is in the library by now, also after a cancel or an error.
+    if (kept) await refresh().catch(error => { message += ' ' + error.message })
     $('usb').disabled = false
     end()
     notice(message)

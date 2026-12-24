@@ -132,7 +132,7 @@ const response = ({op, args}) => {
   if (['cancel', 'stop', 'focus'].includes(op)) return null
   // It goes on until the test ends it.
   if (op === 'exportStart') return new Promise(done => { window.endExport = done })
-  if (op === 'exportTracks') return {number:1, tracks:2, bytes:3000, missing:[], withoutBeats:0}
+  if (op === 'exportTracks') return {number:1, tracks:2, bytes:3000, missing:[], tooLong:[], withoutBeats:0}
   if (op === 'exportTo') return {number:2, folder:'/Exports', name:'Decks test'}
   // The first pass goes on until the test ends it.
   if (['choose', 'resume', 'continue'].includes(op)) {

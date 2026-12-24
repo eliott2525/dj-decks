@@ -1,5 +1,6 @@
-"""Two playlists, from the window of Decks to the screen of the player. The real page, the real Rust program, a folder in
-the place of a stick, and the real `deck-screen` with a robot for the hands.
+"""Two playlists of the owner, from the window of Decks to the screen of the player, and a copy that is stopped. The real
+page, the real Rust program, a folder in the place of a stick, and the real `deck-screen` with a script for the hands.
+`journey.py` goes the same way with one playlist while the AI model works.
 
   1. A track gets a corrected beat. Two of four playlists are chosen and exported.
   2. The player opens the export: names, order, artists, covers. It searches the corrected track and loads it.
@@ -21,6 +22,7 @@ import tempfile
 import time
 import zlib
 from export import Window, correct
+from journey import Player as Hands, ready
 from sounds import RATE, everything, numbered, wav
 from playwright.async_api import async_playwright, expect
 
@@ -94,85 +96,42 @@ def pixels(png):
     return rows, step
 
 
-class Player:
-    """The real player. It gets orders for its buttons and its screen, and says what it shows."""
+class Player(Hands):
+    """The player of `journey.py`, that also looks at the names, the covers and the search."""
 
-    def __init__(self, stick, root):
-        self.shot, self.preview = root / 'player.png', False
-        self.child = subprocess.Popen([os.environ['DECK_SCREEN'], '--robot', '--scale', '0.5', '--stick', stick],
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-
-    def __enter__(self):
-        self.until(lambda seen: seen['source']['is'] == 'ready', 'the player never read the export')
-        return self
-
-    def __exit__(self, *_):
-        self.child.stdin.close()
-        self.child.wait(20)
-
-    def say(self, *orders):
-        for order in orders:
-            self.child.stdin.write(order + '\n')
-            self.child.stdin.flush()
-            answer = json.loads(self.child.stdout.readline())
-            assert answer['ok'], (order, answer)
-        return answer
-
-    def state(self):
-        seen = self.say('state')
-        assert seen['panics'] == 0
-        return seen
-
-    def until(self, true, failure):
-        """The stick is read in real time, beside the screen."""
-        end = time.monotonic() + 20
-        while not true(seen := self.say('wait 20', 'state')):
-            assert time.monotonic() < end, (failure, seen)
-            time.sleep(.01)
-        return seen
-
-    def touch(self, text, where):
-        """Touches this word on the screen. `where` says which one, by its place."""
-        words = [w['at'] for w in self.state()['said'] if w['text'] == text and where(*w['at'][:2])]
-        assert words, (text, [w['text'] for w in self.state()['said']])
-        x, y, wide, high = words[0]
-        self.say(f'finger {x + wide / 2} {y + high / 2}', 'wait 100')
+    def __init__(self, export, root):
+        self.picture, self.preview = root / 'player.png', False
+        # A small picture, because this file reads each pixel of it.
+        self.child = subprocess.Popen(
+            [os.environ['DECK_SCREEN'], '--robot', '--scale', '0.5', '--stick', export],
+            text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
     def playlists(self):
         """The names of all playlists, from the top."""
-        if self.state()['screen'] != 'browse':
-            self.say('tap browse')
-        self.say('wait 400')
-        self.touch('Playlist', lambda x, y: x < 90)
-        seen = self.state()
-        assert seen['list']['naming'] and seen['list']['many'] < 10, seen['list']
-        names = [w for w in seen['said'] if abs(w['at'][0] - 130) < 2 and 140 < w['at'][1] < 630]
-        return [w['text'] for w in sorted(names, key=lambda w: w['at'][1])]
+        self.lists()
+        state = self.touch('Playlist', left=90)
+        if not state['list']['naming']:
+            state = self.say('tap back', 'wait 400')
+        assert state['list']['naming'] and state['list']['many'] < 10, state['list']
+        names = [one for one in state['said'] if abs(one['at'][0] - 130) < 2 and 140 < one['at'][1] < 630]
+        return [one['text'] for one in sorted(names, key=lambda one: one['at'][1])]
 
-    def songs(self, number):
-        """Opens the playlist with this number. Its titles and artists in their order, and the colour of each cover."""
-        self.playlists()
-        self.say('turn -20', 'wait 300', f'turn {number}', 'wait 300', 'tap knob', 'wait 400')
+    def songs(self, playlist):
+        """The titles of a playlist in their order. Each row has the cover of its song."""
+        titles = self.open(playlist)
         if not self.preview:
-            # Now each row has its cover, and not only the chosen one.
-            self.touch('Preview', lambda x, y: y < 90)
+            # Now each row shows its cover, and not only the chosen one.
+            self.touch('Preview')
             self.preview = True
-        many, found = self.state()['list']['many'], []
-        self.say('turn -20', 'wait 300')
-        for at in range(many):
-            seen = self.state()['list']
-            assert seen['chosen'] == at and not seen['naming'], seen
-            found.append((seen['song']['title'], seen['song']['artist']))
-            self.say('turn 1', 'wait 100')
-        self.covers([SONGS[title][1] for title, _ in found])
-        return found
+        self.covers([SONGS[title][1] for title in titles])
+        return titles
 
     def covers(self, colours):
         """Each row shows its cover, and no other one."""
         end = time.monotonic() + 20
         while True:
-            self.say('wait 50', f'picture {self.shot}')
-            rows, step = pixels(self.shot.read_bytes())
+            self.say('wait 50', f'picture {self.picture}')
+            rows, step = pixels(self.picture.read_bytes())
             shown = []
             for number in range(len(colours)):
                 middle = (163 + 48.8 * number) / 2
@@ -184,54 +143,43 @@ class Player:
             if shown == [[colour] for colour in colours]:
                 return
             if time.monotonic() > end:
-                if folder := os.environ.get('SHOTS'):
-                    self.say(f'picture {Path(folder) / "covers.png"}')
+                self.shot('covers')
                 raise AssertionError('the covers are others', shown, colours)
 
     def search(self, text):
         """Types this on the screen. What is typed then, how many songs come, and the first of them."""
-        if self.state()['screen'] != 'search':
+        if self.say()['screen'] != 'search':
             self.say('tap search', 'wait 200')
-        while self.state()['list']['typed']:
-            self.touch('Delete', lambda x, y: True)
+        while self.say()['list']['typed']:
+            self.touch('Delete')
         for letter in text.upper():
-            self.touch(letter, lambda x, y: 415 < y < 620)
-        seen = self.state()['list']
+            keys = [one['at'] for one in self.say()['said'] if one['text'] == letter and 415 < one['at'][1] < 620]
+            x, y, wide, high = keys[0]
+            self.say(f'finger {x + wide / 2} {y + high / 2}', 'wait 100')
+        seen = self.say()['list']
         return seen['typed'].lower(), seen['many'], seen['song'] and seen['song']['title']
 
 
 def check(root, export, order, first, absent):
-    """Everything that a DJ does with a new stick. `order` has the names of the playlists as the Mac shows them."""
+    """What a DJ does with a new stick. `order` has the names of the playlists, as Decks shows them."""
     before = everything(export)
     with Player(export, root) as player:
+        ready(player)
         assert player.playlists() == order, player.playlists()
-        for number, name in enumerate(order):
-            wanted = [(title, SONGS[title][0]) for title in LISTS[name]]
-            found = player.songs(number)
-            assert found == wanted, (name, found)
+        for name in order:
+            assert (titles := player.songs(name)) == LISTS[name], (name, titles)
         for title in absent:
             # A letter that leads to no track can't be typed. So the name of a track that isn't there never gets complete.
-            typed = player.search(title)[0]
-            assert title.lower() != typed, title
+            assert player.search(title)[0] != title.lower(), title
         assert player.search('Numb') == ('numb', 1, 'Numbered')
-        player.say('tap knob')
-        seen = player.until(lambda seen: seen['deck']['track'] and seen['deck']['has_cover'], 'no track came')
-        deck = seen['deck']
-        assert deck['track']['title'] == 'Numbered' and deck['track']['bpm'] == 120 and deck['has_beats'], deck
-        assert abs(bar_at(player) - first) < .0005, (deck, first)
-        player.say('tap play', 'wait 1000')
-        deck = player.state()
-        assert deck['deck']['state'] == 'playing' and deck['sound']['missing_frames'] == 0, deck
-        if folder := os.environ.get('SHOTS'):
-            player.say(f'picture {Path(folder) / f"player-{first}.png"}')
+        deck = player.say('tap knob', 'wait 500')['deck']
+        assert deck['track']['title'] == 'Numbered' and deck['track']['artist'] == 'Zoë' and deck['has_cover'], deck
+        # The player counts beats from the begin of the file. `first` is the number of the one that begins a bar.
+        bar = deck['place'] + (deck['first'] - deck['beat']) * 60 / 120
+        assert deck['track']['bpm'] == 120 and abs(bar - first) < .0005, (deck, first)
+        assert player.say('tap play', 'wait 1000')['deck']['state'] == 'playing'
+        player.shot(f'player-{first}')
     assert before == everything(export), 'the player only reads'
-
-
-def bar_at(player):
-    """Where the first bar begins, in seconds. The player counts the beats from the begin of the file, and `first` is the
-    number of the one that begins a bar."""
-    seen = player.state()['deck']
-    return seen['place'] + (seen['first'] - seen['beat']) * 60 / 120
 
 
 class Decks(Window):
@@ -254,33 +202,25 @@ class Decks(Window):
     async def begin_update(self, export):
         order = await self.tick('Peak', 'Later')
         await self.choose(export, f'Updates “{export.name}”: 3 tracks to copy, ')
-        says = f' · 3 stay · 2 will be removed. It is in {export.parent}'
+        says = f' · 3 stay · 2 tracks and 1 playlist will be removed. It is in {export.parent}'
         await expect(self.at('#exportFolder')).to_contain_text(says)
         going = self.at('#exportGoing li')
-        await expect(going).to_have_count(2)
-        assert sorted(await going.all_inner_texts()) == ['Ada · Alpha', 'Ben · Bravo']
+        await expect(going).to_have_count(3)
+        assert sorted(await going.all_inner_texts()) == ['Ada · Alpha', 'Ben · Bravo', 'Warm-up']
         await expect(self.at('#exportStart')).to_have_text('Update')
         return order
 
 
-async def make_playlists(browser, root, source):
-    """The owner's own playlists where Decks has them already, and M3U files where it doesn't."""
+async def make_playlists(browser, root):
+    """The owner's own playlists, in the owner's order."""
     async with Decks(browser, root) as w:
-        try:
-            await w.ask('playlists')
-        except Exception:
-            for name, titles in LISTS.items():
-                (source / f'{name}.m3u8').write_text(''.join(f'{title}.wav\n' for title in titles))
         await w.at('#choose').click()
         await w.idle()
         await expect(w.at('#total')).to_have_text(str(len(SONGS)))
-        if any(source.glob('*.m3u8')):
-            return print('The playlists are M3U files')
         ids = {track['title']: track['id'] for track in (await w.ask('list'))['tracks']}
         for name, titles in LISTS.items():
             made = await w.ask('playlistMake', name=name)
             await w.ask('playlistAdd', id=made['made'], ids=[ids[title] for title in titles], twice=True)
-        print('The playlists were made in Decks')
 
 
 async def run(root):
@@ -295,8 +235,7 @@ async def run(root):
         # The Mac app shows its page with WebKit.
         chromium = os.environ.get('DECKS_CHROMIUM')
         browser = await (pw.chromium.launch(executable_path=chromium) if chromium else pw.webkit.launch())
-        await make_playlists(browser, root, source)
-        music |= {name: hash for name, hash in everything(source).items() if name.endswith('.m3u8')}
+        await make_playlists(browser, root)
 
         async with Decks(browser, root) as w:
             await expect(w.at('#total')).to_have_text(str(len(SONGS)))

@@ -156,6 +156,15 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     if filled.missing > 0 {
         say(format!("Not everything fits. {} more must be free.", size(filled.missing)));
     }
+    // First, because nobody can use what isn't there, also when it was there before.
+    if let Some(checked) = wrote.checked.as_ref().filter(|checked| !checked.stopped && !wrote.all_there) {
+        tell_wrong(checked, &name);
+        say(
+            "The stick didn't keep everything that was written on it. Type the same command with --repair-files. When it \
+             happens again, take another stick.",
+        );
+        return Ok(End::Look);
+    }
     if filled.old_stays {
         say(
             "Nothing changed for the player: it still finds what was on the stick before, because not everything new is \
@@ -172,14 +181,6 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     if checked.stopped {
         say("Stopped before everything was read again. To do it later: decks-library check STICK");
         return Ok(End::Stopped);
-    }
-    if !wrote.all_there {
-        tell_wrong(checked, &name);
-        say(
-            "The stick didn't keep everything that was written on it. Type the same command with --repair-files. When it \
-             happens again, take another stick.",
-        );
-        return Ok(End::Look);
     }
     say("The stick was read again, and everything is there.");
     if !args.has("keep-in") && !wrote.stick.is_test() {
