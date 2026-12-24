@@ -1,5 +1,5 @@
 use crate::{Feel, Micros, wheel::Jog};
-use board_message::{Button as Key, Fault, News, Why};
+use board_message::{Button as Key, Fault, Flags, Message, News, Reader, Why};
 use deck_controls::Button;
 
 /// What a hand on the board does to the player.
@@ -9,13 +9,28 @@ pub enum Does {
     Button(Button, bool),
     /// Clicks of the Browse knob, clockwise more than 0.
     Turn(i32),
+    /// A button that was down is gone, and no finger let go of it: the cable is out, or a release was lost.
+    Lost(Button),
     /// The slider: 0.04 is 4% faster.
     Tempo(f64),
     /// A hand on top of the wheel, or a wheel that it threw: how many seconds of music it moved the record since it came
-    /// down. `first`: it comes down now. `on` is false once, when the record goes back to the deck.
-    Hand { gone: f64, first: bool, on: bool },
+    /// down.
+    Hand { gone: f64, top: Top },
     /// The edge moved the track by this many seconds.
     Nudge(f64),
+}
+
+/// What the top of the wheel does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Top {
+    /// A hand comes down. If a hand or a throw was there, it is over.
+    Down,
+    /// The hand is there.
+    Holds,
+    /// The hand is gone, and the wheel turns on with the record.
+    Throws,
+    /// Once, when the record goes back to the deck.
+    Up,
 }
 
 /// The button of the player for one of the board. `None`: the hand on the wheel is no button.
@@ -36,13 +51,15 @@ pub fn button(key: Key) -> Option<Button> {
 
 /// Turns the news of one `Reader` into what the player does. Make both together: the steps of the wheel count from there.
 ///
-/// Give it each news in the order it came, and call [`Moves::tick`] about every 20 ms, or more often: a wheel that stands
-/// still says nothing. `deck` gives the speed that the deck has without a hand: 0 when it stands still, and 1.04 when it
-/// plays 4% faster. It is only asked when that counts.
+/// Give it all news of one message, and then call [`Moves::message`]: a wheel that stands still makes no news. `deck`
+/// gives the speed that the deck has without a hand: 0 when it stands still, and 1.04 when it plays 4% faster. It is only
+/// asked when that counts.
 #[derive(Debug)]
 pub struct Moves {
     feel: Feel,
     jog: Jog,
+    /// When the wheel moved last, on the clock of the player, and on that of the board as soon as it is known.
+    step: Option<(Micros, Option<u32>)>,
     /// The newest time that was given out. Nothing goes back in time.
     last: Micros,
     out: Vec<Does>,
@@ -50,7 +67,7 @@ pub struct Moves {
 
 impl Moves {
     pub fn new(feel: Feel) -> Moves {
-        Moves { feel, jog: Jog::new(), last: 0, out: Vec::new() }
+        Moves { feel, jog: Jog::new(), step: None, last: 0, out: Vec::new() }
     }
 
     pub fn feel(&self) -> &Feel {
@@ -68,15 +85,22 @@ impl Moves {
                 at
             }
             News::Down { button: key, at } => return self.button(key, true, at, does),
-            News::Up { button: key, at, .. } => return self.button(key, false, at, does),
+            News::Up { button: key, at, why } => {
+                if why == Why::Finger {
+                    return self.button(key, false, at, does);
+                }
+                return button(key).into_iter().for_each(|button| does(Does::Lost(button), at));
+            }
             News::Browse { clicks, at } => return does(Does::Turn(clicks), at),
             News::Tempo { place, at } => return does(Does::Tempo(self.feel.tempo(place)), at),
             News::Wheel { place, at, .. } => {
+                self.step = Some((at, None));
                 self.jog.turned(&self.feel, place, at, deck, &mut self.out);
                 at
             }
             News::Gone(_) | News::Fault(Fault::NoWheel) => {
                 self.jog.lost(&self.feel, &mut self.out);
+                self.step = None;
                 now
             }
             News::Here { .. } | News::Fault(_) => return,
@@ -84,10 +108,26 @@ impl Moves {
         self.give(at, does);
     }
 
-    /// Nothing is waiting to be read, and it is this late.
-    pub fn tick(&mut self, now: Micros, deck: impl Fn() -> f64, does: &mut impl FnMut(Does, Micros)) {
-        self.jog.tick(&self.feel, now, deck, &mut self.out);
-        self.give(now, does);
+    /// The reader took this message, and its news were given. It says how the wheel stood when the board made it, also when
+    /// it comes late: the board's clock tells how long that was after the last step.
+    pub fn message(
+        &mut self,
+        reader: &Reader,
+        bytes: &[u8],
+        now: Micros,
+        deck: impl Fn() -> f64,
+        does: &mut impl FnMut(Does, Micros),
+    ) {
+        let Ok(message) = Message::read(bytes) else { return };
+        if !reader.is_here() || !message.flags.has(Flags::WHEEL) {
+            return;
+        }
+        let known = self.step.as_mut().map_or(now, |(at, time)| {
+            let time = *time.get_or_insert(message.time);
+            now.min(*at + u64::from(message.time.wrapping_sub(time)))
+        });
+        self.jog.tick(&self.feel, known, deck, &mut self.out);
+        self.give(known, does);
     }
 
     fn button(&self, key: Key, down: bool, at: Micros, does: &mut impl FnMut(Does, Micros)) {

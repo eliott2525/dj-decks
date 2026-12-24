@@ -43,22 +43,25 @@ pub struct Closed {
 }
 
 impl Port {
-    /// The first button board of this computer. `Ok(None)`: there is none.
+    /// The first button board of this computer that opens. `Ok(None)`: there is none.
     pub fn find() -> Result<Option<Port>, Closed> {
         Port::find_in(Path::new("/sys/class/hidraw"), Path::new("/dev"))
     }
 
     /// The same in other folders, for a test.
     pub fn find_in(class: &Path, dev: &Path) -> Result<Option<Port>, Closed> {
-        let Some(name) = boards(class).into_iter().next() else { return Ok(None) };
-        let path = dev.join(name);
-        // The kernel gives a file that is opened like this back at once when nothing is waiting.
-        match OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&path) {
-            Ok(file) => Ok(Some(Port { file, back: None, path })),
-            // It was pulled out just now.
-            Err(err) if matches!(err.kind(), ErrorKind::NotFound) => Ok(None),
-            Err(why) => Err(Closed { path, why }),
+        let mut closed = None;
+        for name in boards(class) {
+            let path = dev.join(name);
+            // The kernel gives a file that is opened like this back at once when nothing is waiting.
+            match OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&path) {
+                Ok(file) => return Ok(Some(Port { file, back: None, path })),
+                // It was pulled out just now.
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(why) => closed = closed.or(Some(Closed { path, why })),
+            }
         }
+        closed.map_or(Ok(None), Err)
     }
 
     /// Something else, for a test: `file` gives one message for each read and never waits, and `back` takes the lights.
@@ -186,6 +189,10 @@ mod tests {
         if File::open(&path).is_err() {
             let closed = folder.find().expect_err("closed");
             assert_eq!((closed.why.kind(), &closed.path), (ErrorKind::PermissionDenied, &path));
+            // Another one that opens is better.
+            folder.device("hidraw1", "HID_ID=0003:00001209:00000001\n");
+            fs::write(folder.0.join("dev/hidraw1"), "").expect("a file");
+            assert!(folder.find().expect("opens").expect("is there").path().ends_with("hidraw1"));
         }
     }
 }

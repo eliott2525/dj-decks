@@ -93,6 +93,7 @@ Found by agents that attacked it and didn't build it, one of them as a DJ. The r
 - **The button board was never tried** with real buttons, a real slider, a real wheel or a real cable. The numbers of the wheel and the slider are first values.
 - **The button board can't open the lists.** It has no Browse button, and no Search, Waveform, Back, Quantize, Key lock or Slip either. On the waveform no touch opens the lists, so without a keyboard nobody gets there.
 - **The Mac program doesn't read the button board.** Only Linux does.
+- **A board that is plugged in for the first time brings its tempo.** The tempo goes to where the slider stands, also while a track plays.
 - **The sound on a Mac isn't proved.** A Mac of GitHub, a virtual machine without a real sound card, had 36 late blocks in 14 seconds, and in the next run 1. Making a block took at most 24% of its time, so that Mac asked for it too late. On Linux, no block was late.
 - **A track is held whole in memory** ([rule D12](SPEC.md)). A mix of more than about 2 hours can't be played with 8 GB, and the screen only says `This file can't be played`.
 - **Small letters.** On 7 inches, the smallest ones (15 of 720 steps) are 1.1 to 1.4 mm high: the names of the little boxes, the minutes under the whole track, the kinds on the left.

@@ -224,7 +224,7 @@ fn hands_on(player: &Player, board: Board) {
     assert_eq!(board.shines() & play, play, "Play shines while the track plays");
 
     // The hand stops the record, and the track goes on when it lets go.
-    let place = || player.deck.deck(clock::now()).0.place;
+    let place = || player.deck.deck(clock::now()).0.place / f64::from(RATE);
     board.finger(Button::Hand, true);
     wait(300);
     let stopped = place();
@@ -315,6 +315,89 @@ fn hands_on_a_board_on_the_real_clock() {
     player.says(None);
     board.tap(Button::Play);
     player.gets(State::Playing);
+}
+
+/// Plugged in and out, quickly and often: no thread and no file stays behind.
+#[test]
+fn many_boards_leave_nothing_behind() {
+    let files = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+    let writers = || {
+        let names = std::fs::read_dir("/proc/self/task").unwrap().flatten();
+        let names = names.filter_map(|one| std::fs::read_to_string(one.path().join("comm")).ok());
+        names.filter(|name| name.trim() == "lights").count()
+    };
+    let (wire, port) = sockets(true);
+    let mut board = Board::new(wire);
+    let (next, find) = slot(port);
+    let player = Player::new(find);
+    player.says(None);
+    let before = files();
+    for _ in 0..24 {
+        drop(board);
+        let (wire, port) = sockets(true);
+        board = Board::new(wire);
+        *next.lock().unwrap() = Some(port);
+        wait(100);
+    }
+    player.says(None);
+    wait(100);
+    // The other tests of this file come and go meanwhile, with a few files and one writer each.
+    let (after, writers) = (files(), writers());
+    assert!(after <= before + 20 && writers <= 5, "{before} files before, {after} after, {writers} writers");
+}
+
+/// Whoever reads the log can stop reading, or go away. Cue comes up all the same when the cable is out. This breaks the
+/// log of its whole process and ends it, so it only does something in a process that the test below made.
+#[test]
+#[ignore = "only as a child of the next test"]
+fn child_with_a_bad_log() {
+    let Ok(log) = std::env::var(LOG) else { return };
+    let (wire, port) = sockets(true);
+    let board = Board::new(wire);
+    let (_, find) = slot(port);
+    let player = Player::new(find);
+    player.says(None);
+    player.loads(&board);
+    board.finger(Button::Cue, true);
+    player.gets(State::Previewing);
+    let mut ends = [0; 2];
+    // SAFETY: the kernel writes two numbers into `ends`, and nobody else has them. Only the log of this process changes.
+    let (reads, mut writes) = unsafe {
+        assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_NONBLOCK), 0);
+        (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
+    };
+    if log == "full" {
+        while writes.write(&[0]).is_ok() {}
+        std::mem::forget(reads);
+    } else {
+        drop(reads);
+    }
+    // SAFETY: as above. A write to a full pipe waits from now on.
+    unsafe {
+        let end = std::os::fd::AsRawFd::as_raw_fd(&writes);
+        assert_eq!(libc::fcntl(end, libc::F_SETFL, 0), 0);
+        assert_eq!(libc::dup2(end, 2), 2);
+    }
+    drop(board);
+    player.gets(State::Paused);
+    println!("{LET_GO}");
+    std::io::stdout().flush().unwrap();
+    // SAFETY: ends without waiting for the thread that still writes the log.
+    unsafe { libc::_exit(0) };
+}
+
+const LOG: &str = "DECK_TEST_LOG";
+const LET_GO: &str = "Cue was let go";
+
+#[test]
+fn a_log_that_nobody_reads_holds_up_no_press() {
+    for log in ["gone", "full"] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--ignored", "--exact", "child_with_a_bad_log", "--nocapture"]).env(LOG, log);
+        let out = child.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains(LET_GO), "{log}: {said}{}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 /// Linux lets a write to a board that hangs wait for up to 5 seconds. The cable and each press must not wait for that.

@@ -1,7 +1,7 @@
 //! Pretended hands on a pretended board: its real rules, its real messages, the real `Reader`, and what the player does.
 use board_message::{Button as Key, Reader};
-use board_tapes::{Line, Stage, Tape, play};
-use deck_board::{Does, Feel, Moves};
+use board_tapes::{Line, Stage, Tape};
+use deck_board::{Does, Feel, Moves, Top};
 use deck_controls::Button;
 
 const MS: u64 = 1000;
@@ -12,26 +12,37 @@ fn speed(normal: f64) -> i32 {
     (normal / 1.8 * TURN).round() as i32
 }
 
-/// What the player does, with the time that each was made, for a deck with this speed of its own.
+/// What the player does, with the time that each was made, for a deck with this speed of its own. It reads as the thread of
+/// the player does: all messages that wait, and without one it wakes every 10 ms.
 fn does(lines: &[(u64, Line)], deck: f64) -> Vec<(u64, Does)> {
     let (mut moves, mut reader, mut out) = (Moves::new(Feel::default()), Reader::new(), Vec::new());
-    let mut news = Vec::new();
-    play(lines, &mut reader, &mut |now, one| news.push((now, one)));
-    let end = lines.last().expect("a line").0;
-    let mut tick = 0;
-    for (now, one) in news {
-        // Between two news, the player looks every 10 ms.
-        while tick + 10 * MS < now {
-            tick += 10 * MS;
-            moves.tick(tick, || deck, &mut |does, at| out.push((at, does)));
+    let (mut now, mut next) = (0, 0);
+    while next < lines.len() {
+        now = lines[next].0.min(now + 10 * MS).max(now);
+        while let Some((_, line)) = lines.get(next).filter(|(at, _)| *at <= now) {
+            let mut news = Vec::new();
+            match line {
+                Line::Opened => reader.opened(now, &mut |one| news.push(one)),
+                Line::Closed => reader.closed(now, &mut |one| news.push(one)),
+                Line::Message(bytes) => reader.take(now, bytes, &mut |one| news.push(one)),
+                Line::End => {}
+            }
+            for one in news {
+                moves.news(&one, now, || deck, &mut |does, at| out.push((at, does)));
+            }
+            if let Line::Message(bytes) = line {
+                moves.message(&reader, bytes, now, || deck, &mut |does, at| out.push((at, does)));
+            }
+            next += 1;
         }
-        moves.news(&one, now, || deck, &mut |does, at| out.push((at, does)));
+        let mut news = Vec::new();
+        reader.quiet(now, &mut |one| news.push(one));
+        for one in news {
+            moves.news(&one, now, || deck, &mut |does, at| out.push((at, does)));
+        }
     }
-    while tick < end {
-        tick += 10 * MS;
-        moves.tick(tick, || deck, &mut |does, at| out.push((at, does)));
-    }
-    assert!(out.windows(2).all(|two| two[0].0 <= two[1].0 || !is_wheel(&two[1].1)), "the wheel goes back in time");
+    let wheel: Vec<u64> = out.iter().filter(|(_, does)| is_wheel(does)).map(|(at, _)| *at).collect();
+    assert!(wheel.is_sorted(), "the wheel goes back in time");
     out
 }
 
@@ -54,8 +65,8 @@ fn run(mut stage: Stage, until: u64, deck: f64) -> Vec<(u64, Does)> {
 fn touches(all: &[(u64, Does)]) -> Vec<(u64, bool)> {
     all.iter()
         .filter_map(|(at, does)| match does {
-            Does::Hand { first: true, .. } => Some((*at, true)),
-            Does::Hand { on: false, .. } => Some((*at, false)),
+            Does::Hand { top: Top::Down, .. } => Some((*at, true)),
+            Does::Hand { top: Top::Up, .. } => Some((*at, false)),
             _ => None,
         })
         .collect()
@@ -161,6 +172,10 @@ fn a_hand_on_top_moves_the_record_with_the_wheel() {
 
 /// The hand throws the wheel at this speed, and the brake stops it in a straight line.
 fn thrown(at: f64, stops_in: u64, deck: f64) -> Vec<(u64, Does)> {
+    run(throw(at, stops_in), 1500, deck)
+}
+
+fn throw(at: f64, stops_in: u64) -> Stage {
     let mut stage = stage();
     stage.contact(Key::Hand, true, 100 * MS, 0);
     stage.spin(speed(at), 200 * MS);
@@ -169,7 +184,7 @@ fn thrown(at: f64, stops_in: u64, deck: f64) -> Vec<(u64, Does)> {
         stage.spin(speed(at * (1.0 - step as f64 / stops_in as f64)), (300 + step) * MS);
     }
     stage.spin(0, (300 + stops_in) * MS);
-    run(stage, 1500, deck)
+    stage
 }
 
 #[test]
@@ -198,6 +213,135 @@ fn a_wheel_that_runs_out_after_a_slow_release_is_no_nudge() {
         // The board waits 3 ms before it believes a release, and the wheel has reported meanwhile.
         assert!(near(touches[1].0, 300 * MS, 4), "{at}: {touches:?}");
         assert!(nudged(&all).abs() < 0.0002, "{at}: {}", nudged(&all));
+    }
+}
+
+/// A lost message does no harm (rule R1 of the board): the throw ends at the same moment, and it doesn't become a nudge.
+/// What is left of a slow throw when the wheel counts as still is half a millisecond, as without a loss.
+#[test]
+fn messages_that_are_lost_change_no_throw() {
+    let end = |all: &[(u64, Does)]| touches(all).last().unwrap().0 as f64 / 1000.0;
+    for at in [6.0, 3.0, 2.4, 1.4, -1.0, -6.0] {
+        let whole = thrown(at, 1000, 1.0);
+        for lost in [1, 2, 3, 4, 6, 8, 12, 16, 20, 25, 40, 80] {
+            for from in [310, 400, 700] {
+                let mut stage = throw(at, 1000);
+                stage.lose(from * MS, (from + lost) * MS);
+                let all = run(stage, 2000, 1.0);
+                let what = format!("a throw at {at}, and {lost} ms lost after {from}");
+                assert!(nudged(&all).abs() < 0.001, "{what}: nudged by {}", nudged(&all));
+                // The end can fall into the hole.
+                assert!((end(&all) - end(&whole)).abs() <= 30.0 + lost as f64, "{what}: {} {}", end(&all), end(&whole));
+            }
+        }
+    }
+}
+
+/// Messages that come late, and those that Linux dropped because the player stood still.
+#[test]
+fn a_player_that_is_late_changes_no_throw() {
+    for at in [6.0, 1.4, -1.0, -6.0] {
+        for late in [1, 2, 3, 5, 8] {
+            let mut stage = throw(at, 1000);
+            stage.run(2000 * MS);
+            // One message in 50 comes this much later, and those behind it wait for it.
+            let (mut before, mut lines) = (0, Vec::new());
+            for (n, (at, line)) in stage.finish("", "").lines.into_iter().enumerate() {
+                before = before.max(if n % 50 == 0 { at + late * MS } else { at });
+                lines.push((before, line));
+            }
+            let all = does(&lines, 1.0);
+            assert!(nudged(&all).abs() < 0.001, "a throw at {at}, {late} ms late: {}", nudged(&all));
+        }
+        for stood in [30, 60, 90, 120] {
+            let mut stage = throw(at, 1000);
+            stage.run(2000 * MS);
+            let (from, to) = (400 * MS, (400 + stood) * MS);
+            let mut kept = 0;
+            let mut lines = Vec::new();
+            for (at, line) in stage.finish("", "").lines {
+                let waits = (from..to).contains(&at);
+                kept += u32::from(waits);
+                if !waits {
+                    lines.push((at, line));
+                } else if kept <= 63 {
+                    lines.push((to - 500, line));
+                }
+            }
+            let all = does(&lines, 1.0);
+            assert!(nudged(&all).abs() < 0.001, "a throw at {at}, stood still for {stood} ms: {}", nudged(&all));
+        }
+    }
+}
+
+/// The computer doesn't ask for a few ms. The board keeps the message that it had ready, makes no others meanwhile, and the
+/// old one then comes alone. Or the thread was held up between reading and looking at the clock, which is the same.
+#[test]
+fn one_old_message_changes_no_throw() {
+    for at in [4.0, 1.4, -4.0] {
+        let whole = run(throw(at, 2000), 3000, 1.0);
+        let end = touches(&whole).last().unwrap().0;
+        for from in [600, 1500, 1850] {
+            for long in [4, 6, 10, 20, 60] {
+                let mut stage = throw(at, 2000);
+                stage.run(3000 * MS);
+                let hole = from * MS..(from + long) * MS;
+                let (mut lines, mut first) = (Vec::new(), true);
+                for (at, line) in stage.finish("", "").lines {
+                    if !hole.contains(&at) {
+                        lines.push((at, line));
+                    } else if std::mem::take(&mut first) {
+                        lines.push((hole.end - 500, line));
+                    }
+                }
+                let all = does(&lines, 1.0);
+                let what = format!("a throw at {at}, and {long} ms after {from} nobody asked");
+                assert!(near(touches(&all).last().unwrap().0, end, 30 + long), "{what}: {end} {:?}", touches(&all));
+                assert!(nudged(&all).abs() < 0.001, "{what}: nudged by {}", nudged(&all));
+            }
+        }
+    }
+}
+
+/// The record is with the deck again at once, and the rest of the turn moves nothing. When the wheel was still for a
+/// moment, its edge works again.
+#[test]
+fn a_sensor_that_is_away_during_a_throw_makes_no_nudge() {
+    for (away, cable) in [(12, false), (300, false), (300, true)] {
+        let mut stage = stage();
+        stage.contact(Key::Hand, true, 100 * MS, 0);
+        stage.spin(speed(-6.0), 200 * MS);
+        stage.contact(Key::Hand, false, 300 * MS, 0);
+        if cable {
+            stage.unplug(400 * MS);
+            stage.plug((400 + away) * MS);
+        } else {
+            stage.wheel(false, 400 * MS);
+            stage.wheel(true, (400 + away) * MS);
+        }
+        stage.spin(0, 1400 * MS);
+        stage.spin((0.5 * TURN) as i32, 1600 * MS);
+        stage.spin(0, 2100 * MS);
+        let all = run(stage, 2500, 1.0);
+        let until = |end: u64| nudged(&all.iter().filter(|(at, _)| *at < end * MS).copied().collect::<Vec<_>>());
+        assert!(near(touches(&all).last().unwrap().0, 400 * MS, 8));
+        assert!(until(1550).abs() < 0.001, "away for {away} ms: nudged by {}", until(1550));
+        assert!((nudged(&all) - 0.0225).abs() < 0.001, "away for {away} ms: {}", nudged(&all));
+    }
+}
+
+/// A cable that comes out is no finger.
+#[test]
+fn a_button_that_nobody_let_go_is_lost() {
+    for cable in [true, false] {
+        let mut stage = stage();
+        stage.contact(Key::Knob, true, 200 * MS, 0);
+        stage.contact(Key::Knob, false, 400 * MS, 0);
+        if cable {
+            stage.unplug(300 * MS);
+        }
+        let last = run(stage, 600, 0.0).last().expect("it comes up").1;
+        assert_eq!(last, if cable { Does::Lost(Button::Knob) } else { Does::Button(Button::Knob, false) });
     }
 }
 
@@ -256,7 +400,10 @@ fn the_cable_and_the_sensor_let_go_of_everything() {
             let all = run(stage, 900, 1.0);
             let last = *touches(&all).last().unwrap();
             assert!(!last.1 && near(last.0, 300 * MS, 7), "thrown {thrown}, cable {cable}: {last:?}");
-            let cue: Vec<_> = all.iter().filter(|(_, does)| matches!(does, Does::Button(Button::Cue, _))).collect();
+            let cue: Vec<_> = all
+                .iter()
+                .filter(|(_, does)| matches!(does, Does::Button(Button::Cue, _) | Does::Lost(Button::Cue)))
+                .collect();
             if cable {
                 assert!(cue.len() == 2 && near(cue[1].0, 300 * MS, 1), "{cue:?}");
             } else {
@@ -304,15 +451,15 @@ fn random_hands_on_the_wheel() {
         let (mut on, mut last) = (false, 0.0);
         for (_, does) in &all {
             match *does {
-                Does::Hand { gone, first, on: held } => {
-                    assert!(on || first, "seed {seed}: a report without a hand");
-                    if first {
+                Does::Hand { gone, top } => {
+                    assert!(on || top == Top::Down, "seed {seed}: a report without a hand");
+                    if top == Top::Down {
                         assert_eq!(gone, 0.0);
                     } else {
                         // At 8 times the normal speed, 1 ms is 8 ms of music. Messages are up to 10 ms apart.
                         assert!((gone - last).abs() < 0.1, "seed {seed}: it jumps from {last} to {gone}");
                     }
-                    (on, last) = (held, gone);
+                    (on, last) = (top != Top::Up, gone);
                 }
                 Does::Nudge(_) => assert!(!on, "seed {seed}: a nudge under the hand"),
                 _ => {}
@@ -334,11 +481,11 @@ fn the_recordings_of_the_board_can_be_played() {
             for (_, does) in &all {
                 match *does {
                     Does::Button(button, true) => down.push(button),
-                    Does::Button(button, false) => {
+                    Does::Button(button, false) | Does::Lost(button) => {
                         let at = down.iter().position(|held| *held == button);
                         down.remove(at.expect("it went down before"));
                     }
-                    Does::Hand { on, .. } => hand = on,
+                    Does::Hand { top, .. } => hand = top != Top::Up,
                     _ => {}
                 }
             }
