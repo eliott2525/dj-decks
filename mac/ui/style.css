@@ -177,7 +177,7 @@ kbd:last-of-type { margin-right: 3px }
 #identity div { min-width: 0 }
 #identity h1 { font-size: 24px; line-height: 1.22 }
 #artist:not(:empty) { margin-top: 3px }
-#issues { max-width: 45%; overflow-wrap: anywhere; text-align: right }
+#issues { flex: none; max-width: 45%; overflow-wrap: anywhere; text-align: right }
 .chart { position: relative; height: 54px; flex: none }
 #overview, #wave[aria-disabled=true] { cursor: crosshair }
 .viewport, .cursor { position: absolute; inset: 0 auto 0 0; pointer-events: none }

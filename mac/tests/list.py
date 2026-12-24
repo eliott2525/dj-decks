@@ -15,6 +15,9 @@ const tracks = Array.from({length:2000}, (_, i) => ({
 tracks[4].grid = null
 tracks[4].review = 'No beat grid'
 tracks[4].issues = ['No steady beat found.']
+tracks[6].title = 'Étude with a long title '.repeat(24)
+tracks[6].artist = 'Artist with a long name '.repeat(24)
+tracks[6].issues = ['Check the first beat.', 'The key may be wrong.']
 let edits = []
 window.drained = false
 const response = ({op, args}) => {
@@ -112,6 +115,12 @@ def exercise(browser, theme):
     loc = page.locator
     expect(loc('#count')).to_have_text('2,000')
     expect(loc('#focus')).to_have_count(0)
+    page.set_viewport_size({'width': 960, 'height': 560})
+    loc('#row-6 canvas').click()
+    expect(loc('#issues')).to_contain_text('The key may be wrong.')
+    check_layout(page)
+    page.keyboard.press('Escape')
+    page.set_viewport_size({'width': 1200, 'height': 720})
     loc('#row-4 canvas').click()
     expect(loc('#title')).to_have_text('Étude 0005')
     expect(loc('#locate')).to_have_text('Unset')
