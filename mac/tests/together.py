@@ -1,6 +1,6 @@
 """Prepare, Mix, the test export and the player in one run of the real program: a corrected track loops on a deck while
 all tracks are exported, the player finds and plays the copy with the same beats, and Decks quits in the middle of
-another export while the deck plays.
+another export, and in the middle of saving a correction, while the deck plays.
 
 DECK_PLAY says where the built `deck-play` is. KEEP=FOLDER keeps the export, so that another computer can play it too.
 All sound is calculated, and the sound card is a pretend one."""
@@ -113,6 +113,38 @@ async def whole(browser, root, out):
     print('Decks quit while it exported and played. The first export is whole, and nothing else is left')
 
 
+async def saving(browser, root):
+    """Decks quits right after a correction, while a deck plays. The correction is there at the next start."""
+    async def load(w):
+        await expect(w.at('#total')).to_have_text('4')
+        await w.page.set_viewport_size({'width': 1200, 'height': 740})
+        await w.at('#mixView').click()
+        await named(w.page, 'Load Numbered on deck A').click()
+        await expect(w.at('.deckInfo p b').first).to_have_text('120.00 BPM')
+        return (await w.ask('mixState'))['decks'][0]['grid']
+
+    async with Decks(browser, root) as w:
+        assert await load(w) == GRID
+        await named(w.page, 'Play deck A').click()
+        await expect(named(w.page, 'Pause deck A')).to_be_visible()
+        await w.at('#prepareView').click()
+        await w.at('#search').fill('numbered')
+        await w.at('#search').press('Enter')
+        await w.page.keyboard.press('Enter')
+        await expect(w.at('#title')).to_contain_text('Numbered')
+        await expect(w.at('#plus')).to_be_enabled()
+        # In one go, so that nothing is saved yet when Decks is told to quit.
+        assert await w.page.evaluate("""() => {
+            document.querySelector('#plus').click()
+            const saving = document.querySelector('#saved').textContent
+            return window.decksBeforeQuit().then(quit => quit && saving === 'Saving…')
+        }"""), 'Decks did not quit, or had nothing left to save'
+    async with Decks(browser, root) as w:
+        grid = await load(w)
+        assert abs(grid['first'] - GRID['first'] - .001) < 1e-6 and grid['bpm'] == GRID['bpm'], grid
+    print('A correction made just before Decks quit is there at the next start, also on a deck')
+
+
 async def run():
     with tempfile.TemporaryDirectory() as root:
         root = Path(root).resolve()
@@ -124,6 +156,7 @@ async def run():
         async with async_playwright() as pw:
             browser = await pw.webkit.launch()
             await whole(browser, root, out)
+            await saving(browser, root)
             await browser.close()
         assert kept == everything(source), 'the original files were changed'
         if keep := os.environ.get('KEEP'):
