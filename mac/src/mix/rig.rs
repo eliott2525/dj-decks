@@ -7,7 +7,7 @@ use deck_core::{Engine, Frame, SILENCE};
 use deck_live::{Nanos, Player, Remote};
 use mixer_core::{Control, Meters, Mixer, Move};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The longest piece that is made in one go. A card that asks for more gets several.
@@ -62,6 +62,8 @@ impl Listen {
 pub struct Shared {
     controls: [AtomicU32; CONTROLS],
     listen: AtomicU8,
+    /// The card stops soon, so the sound falls.
+    falls: AtomicBool,
     /// The two channels, the room, the headphones, and what the two limiters do.
     meters: [AtomicU32; 6],
     /// Blocks that were made since the start. It stands still when the card has stopped asking.
@@ -77,6 +79,7 @@ impl Shared {
         Self {
             controls: Control::ALL.map(|c| AtomicU32::new(c.range().1.to_bits())),
             listen: AtomicU8::new(0),
+            falls: AtomicBool::new(false),
             meters: Default::default(),
             blocks: AtomicU64::new(0),
             late: AtomicU64::new(0),
@@ -131,8 +134,9 @@ struct Ways {
 }
 
 impl Ways {
+    /// Closed, so an output that opens while a deck plays fades in.
     fn new(rate: u32) -> Self {
-        Self { now: Listen::Room.volumes(), step: 100.0 / rate as f32 }
+        Self { now: [0.0; 4], step: 100.0 / rate as f32 }
     }
 
     fn next(&mut self, to: &[f32; 4]) -> [f32; 4] {
@@ -191,7 +195,7 @@ impl Rig {
     }
 
     /// Another card, or the same one after a pause. Only while no card runs: it reserves memory. Tracks, places and
-    /// loops stay. The mixer starts from silence and finds its controls within 30 ms.
+    /// loops stay. The sound rises from silence.
     pub fn restart(&mut self, rate: u32) {
         for deck in &mut self.decks {
             deck.set_rate(rate);
@@ -202,6 +206,7 @@ impl Rig {
             self.told = [f32::NAN.to_bits(); CONTROLS];
         }
         self.ways = Ways::new(rate);
+        self.shared.falls.store(false, Ordering::Release);
     }
 
     /// The computer slept. What the clocks said before counts no more.
@@ -226,9 +231,11 @@ impl Rig {
             }
         }
         let listen = self.shared.listen();
+        let falls = self.shared.falls.load(Ordering::Acquire);
         // A card with too few outputs never gets the headphones by mistake, also not for the 10 ms of a switch.
-        let to = if listen.fits(channels) { listen } else { Listen::Room }.volumes();
-        if !listen.fits(channels) {
+        let fits = listen.fits(channels);
+        let to = if falls { [0.0; 4] } else { if fits { listen } else { Listen::Room }.volumes() };
+        if !fits {
             self.ways.now = to;
         }
 
@@ -289,11 +296,12 @@ impl Rig {
 /// Where the card finds the [`Rig`]. The callback only tries the lock, and is silent for a block when it is taken: that
 /// happens only while the card is being changed.
 #[derive(Debug)]
-pub struct Stage(Mutex<Rig>);
+pub struct Stage(Mutex<Rig>, Arc<Shared>);
 
 impl Stage {
     pub fn new(rig: Rig) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(rig)))
+        let shared = rig.shared();
+        Arc::new(Self(Mutex::new(rig), shared))
     }
 
     /// For the thread that opens a card, before it starts. Also after a panic in the callback, which locks everybody out.
@@ -302,13 +310,19 @@ impl Stage {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).restart(rate);
     }
 
-    /// Lets the presses that still wait take effect without any sound, after the last card has gone.
+    /// The card stops soon: lets the sound fall in 10 ms. [`Stage::restart`] ends it.
+    pub fn hush(&self) {
+        self.1.falls.store(true, Ordering::Release);
+    }
+
+    /// Lets the presses that still wait take effect without any sound, after the last card has gone. The decks go on for
+    /// 50 ms: longer than the wait of any press, and than the fall of a pause.
     pub fn settle(&self, from: Nanos) {
         const BLOCK: usize = 256;
         let mut rig = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        rig.woke();
         let mut out = [0.0; 2 * BLOCK];
-        // Longer than the wait of any press, and than the fall of a pause.
-        for block in 0..rig.rate as usize / BLOCK {
+        for block in 0..(rig.rate as usize / 20).div_ceil(BLOCK) {
             let now = from + nanos(block * BLOCK, rig.rate);
             rig.fill(&mut out, 2, None, || now);
         }

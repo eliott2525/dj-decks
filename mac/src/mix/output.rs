@@ -2,6 +2,7 @@
 use super::rig::Stage;
 use deck_live::Nanos;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// An output that can be chosen.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +27,8 @@ pub struct Opened {
 /// Stops the sound when it is dropped. After that, nothing calls the [`Stage`] any more.
 pub trait Card: Send {
     /// True when this output is gone, runs at another rate or with other channels, or, if the owner follows the system,
-    /// when the system uses another one now. It is asked a few times each second.
+    /// when the system uses another one now. It is asked a few times each second. A card that hears earlier that its sound
+    /// comes out somewhere else is silent until then.
     fn changed(&mut self) -> bool;
 }
 
@@ -35,6 +37,11 @@ pub trait Outputs: Send {
     fn now(&self) -> Nanos;
 
     fn devices(&self) -> Vec<Device>;
+
+    /// Lets a card that runs go on for so long.
+    fn rest(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
 
     /// Opens a device by its [`Device::id`], or the one of the system. Calls [`Stage::restart`] with the rate, and only then
     /// lets the callback run. No other card uses the stage at that time.

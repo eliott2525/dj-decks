@@ -10,12 +10,16 @@ use mixer_core::{Channel, Control};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-/// The card is looked at this often, and tried again after it was lost.
+/// The card is looked at this often, and tried again after it was lost. After the last sound it stays open for as long.
 const LOOK: Nanos = 500_000_000;
 
-/// A press takes effect within this time, also on a slow card.
-const SOON: Nanos = 300_000_000;
+/// The engine has seen a press after this many blocks. No time would do: some cards take seconds to begin.
+const SOON: u64 = 6;
+
+/// Longer than the fall of the sound before a card stops.
+const FALL: Duration = Duration::from_millis(15);
 
 /// The longest jump of the engine, and the shortest one, in beats.
 const FAR: f64 = deck_core::BEATS_MAX;
@@ -40,8 +44,10 @@ struct Deck {
     wish: u64,
     /// Its song, while the file opens, with the beats as they were saved last.
     opening: Option<(String, Option<Grid>)>,
-    /// A start was asked for, and the deck may not say so yet.
-    starting: Nanos,
+    /// The blocks that were made when Play or Cue was pressed last. Until [`SOON`], the deck may still start.
+    pressed: Option<u64>,
+    /// Where the last click on the overview goes, in frames, and the blocks at that moment.
+    sought: Option<(u64, f64)>,
     cue: bool,
     bend: bool,
 }
@@ -56,8 +62,12 @@ pub struct Desk {
     last: Option<Device>,
     /// The device that the owner chose. `None` follows the system.
     chosen: Option<String>,
+    /// The output of the system, when it can't be used and the one before plays on instead.
+    refused: Option<String>,
     /// The Mix view is open. Without it, the card stops as soon as the decks are silent.
     open: bool,
+    /// Since when both decks are silent outside the Mix view.
+    quiet: Option<Nanos>,
     looked: Nanos,
     trouble: Option<String>,
     /// Something that the owner must know, with a number so that it is shown once.
@@ -102,6 +112,10 @@ fn beats(grid: Option<Grid>, song: &Song, sound: &Decoding) -> Arc<Beats> {
     Arc::new(grid.map(steady).unwrap_or_default())
 }
 
+fn playing(at: usize) -> String {
+    format!("Deck {} is playing. Pause it before loading another track.", NAMES[at])
+}
+
 fn number(args: &Value, name: &str) -> Result<f64, String> {
     args[name].as_f64().filter(|n| n.is_finite()).ok_or_else(|| "Give a number.".into())
 }
@@ -132,7 +146,17 @@ impl Desk {
         let now = outputs.now();
         let deck = |mut remote: Remote| {
             remote.press(Press::Quantize(true), now);
-            Deck { remote, on: None, loads: 0, wish: 0, opening: None, starting: 0, cue: false, bend: false }
+            Deck {
+                remote,
+                on: None,
+                loads: 0,
+                wish: 0,
+                opening: None,
+                pressed: None,
+                sought: None,
+                cue: false,
+                bend: false,
+            }
         };
         Self {
             decks: [deck(a), deck(b)],
@@ -142,7 +166,9 @@ impl Desk {
             card: None,
             last: None,
             chosen: None,
+            refused: None,
             open: false,
+            quiet: None,
             looked: 0,
             trouble: None,
             note: (0, String::new()),
@@ -163,25 +189,49 @@ impl Desk {
         self.note = (self.note.0 + 1, text);
     }
 
-    /// Opens the chosen output, or else the one `before`, or else the one of the system. Another device than the last one
-    /// always starts with the room alone, so the headphones can never move into the speakers by themselves. Gives the
-    /// first reason for which an output didn't open, also when another one did.
+    /// The output of the system now.
+    fn system(&self) -> Option<String> {
+        self.outputs.devices().into_iter().find(|device| device.default).map(|device| device.id)
+    }
+
+    /// Stops the card without a click.
+    fn stop(&mut self) -> bool {
+        if self.card.is_some() && self.look() {
+            self.stage.hush();
+            self.outputs.rest(FALL);
+        }
+        self.card.take().is_some()
+    }
+
+    /// Opens the chosen output, or else the one `before`, or else the one of the system, or else the one that just
+    /// played. Another device than the last one always starts with the room alone, so the headphones can never move into
+    /// the speakers by themselves. Gives the first reason for which an output didn't open, also when another one did.
     fn start(&mut self, before: Option<Option<String>>) -> Result<(), String> {
         let asked = before.is_some();
         // Two cards never run at the same time.
-        let ran = self.card.take().is_some();
+        let ran = self.stop();
+        // Before anything opens: the first blocks come before we know which device it is.
+        let heard = self.shared.listen();
+        self.shared.set_listen(Listen::Room);
         let mut choices = vec![self.chosen.clone()];
         for other in before.into_iter().chain([None]) {
             if !choices.contains(&other) {
                 choices.push(other);
             }
         }
+        // A headset that starts a call becomes the output of the system and can't be used. The one before is still there.
+        let wanted = choices.len();
+        if let Some(last) = self.last.as_ref().filter(|last| ran && !choices.contains(&Some(last.id.clone()))) {
+            choices.push(Some(last.id.clone()));
+        }
         let mut trouble = None;
         let mut opened = None;
-        for id in choices {
+        for (at, id) in choices.into_iter().enumerate() {
             match self.outputs.open(id.as_deref(), &self.stage) {
                 Ok(card) => {
-                    self.chosen = id;
+                    let spare = at >= wanted;
+                    self.refused = if spare { self.system() } else { None };
+                    self.chosen = id.filter(|_| !spare);
                     opened = Some(card);
                     break;
                 }
@@ -194,7 +244,6 @@ impl Desk {
         let result = trouble.clone().map_or(Ok(()), Err);
         let Some((opened, card)) = opened else {
             let why = trouble.unwrap_or_default();
-            self.shared.set_listen(Listen::Room);
             if ran {
                 self.silence();
                 self.tell(format!("The sound output is gone, so both decks are paused. {why}"));
@@ -204,15 +253,18 @@ impl Desk {
         };
         let last = self.last.replace(opened.device.clone());
         let moved = last.filter(|last| last.id != opened.device.id);
-        let had = self.shared.listen() != Listen::Room;
-        if moved.is_some() || !self.shared.listen().fits(opened.device.channels) {
-            self.shared.set_listen(Listen::Room);
+        if moved.is_none() && heard.fits(opened.device.channels) {
+            self.shared.set_listen(heard);
         }
-        let back = had && self.shared.listen() == Listen::Room;
+        let back = heard != self.shared.listen();
         let back = if back { " You hear the room again, without Cue." } else { "" };
         match moved {
             Some(last) if ran && !asked => {
                 self.tell(format!("Sound moved from {} to {}.{back}", last.name, opened.device.name));
+            }
+            None if self.refused.is_some() => {
+                let why = trouble.unwrap_or_default();
+                self.tell(format!("{why} Sound stays on {}.{back}", opened.device.name));
             }
             _ if !back.is_empty() => self.tell(format!("Sound goes to {}.{back}", opened.device.name)),
             _ => {}
@@ -226,12 +278,10 @@ impl Desk {
     fn silence(&mut self) {
         let now = self.outputs.now();
         self.release();
-        // A start that still waits comes first. Otherwise the pause would be the start.
-        if self.decks.iter().any(|deck| deck.starting > 0) {
-            self.stage.settle(now);
-        }
+        // What was pressed on the dead output comes first. Otherwise the pause here would undo a pause, and be a start.
+        self.stage.settle(now);
         for deck in &mut self.decks {
-            deck.starting = 0;
+            deck.pressed = None;
             if deck.remote.report(now).status.state == State::Playing {
                 deck.remote.press(Press::Play, now);
             }
@@ -253,15 +303,16 @@ impl Desk {
         }
     }
 
+    fn blocks(&self) -> u64 {
+        self.shared.blocks.load(Ordering::Acquire)
+    }
+
     /// Whether a deck is playing, or was just asked to.
     fn busy(&mut self, at: usize) -> bool {
         let now = self.outputs.now();
+        let blocks = self.blocks();
         let deck = &mut self.decks[at];
-        let sounds = sounds(&deck.remote.report(now));
-        if sounds {
-            deck.starting = 0;
-        }
-        sounds || deck.starting > now
+        sounds(&deck.remote.report(now)) || deck.pressed.is_some_and(|pressed| blocks < pressed + SOON)
     }
 
     fn look(&mut self) -> bool {
@@ -273,19 +324,44 @@ impl Desk {
     /// A few times each second while a card runs or is missing. Says whether it wants to be called again.
     pub fn tick(&mut self) -> bool {
         let sounding = self.look();
+        let now = self.outputs.now();
         // Only the Mix view opens an output. Outside it, one that is gone stays gone.
-        if !self.open && (!sounding || self.card.is_none()) {
-            self.card = None;
+        if self.open || sounding && self.card.is_some() {
+            self.quiet = None;
+        } else if self.card.is_none() || now.saturating_sub(*self.quiet.get_or_insert(now)) >= LOOK {
+            self.close();
             return false;
         }
-        let now = self.outputs.now();
         if now.saturating_sub(self.looked) >= LOOK {
             self.looked = now;
-            if self.card.as_mut().is_none_or(|(_, card)| card.changed()) {
+            let changed = self.card.as_mut().is_none_or(|(_, card)| card.changed());
+            if changed || self.refused.is_some() && self.usable() {
                 let _ = self.start(None);
             }
         }
         true
+    }
+
+    /// Whether the system has another output now than the one that couldn't be used, and than the one that plays.
+    fn usable(&mut self) -> bool {
+        let system = self.system();
+        if system == self.refused {
+            return false;
+        }
+        let plays = self.card.as_ref().map(|(opened, _)| &opened.device.id);
+        if system.as_ref() == plays {
+            self.refused = system;
+            return false;
+        }
+        true
+    }
+
+    /// Stops the card and the decks. A press that still waits must not start a deck when Mix opens again.
+    fn close(&mut self) {
+        self.quiet = None;
+        if self.stop() {
+            self.silence();
+        }
     }
 
     /// Whether a new track may come onto this deck.
@@ -294,7 +370,7 @@ impl Desk {
             return Err(self.missing());
         }
         if self.busy(at) {
-            return Err(format!("Deck {} is playing. Pause it before loading another track.", NAMES[at]));
+            return Err(playing(at));
         }
         Ok(())
     }
@@ -318,7 +394,9 @@ impl Desk {
             return Ok(false);
         }
         let (mut song, sound) = ready?;
-        self.free(at)?;
+        if self.busy(at) {
+            return Err(playing(at));
+        }
         let now = self.outputs.now();
         let deck = &mut self.decks[at];
         if let Some((_, grid)) = deck.opening.take() {
@@ -335,8 +413,14 @@ impl Desk {
             deck.remote.press(Press::CueUp, now);
         }
         deck.loads += 1;
+        deck.sought = None;
         self.songs.lock().unwrap().on[at] = Some(song.id.clone());
         deck.on = Some((song, sound));
+        // The owner left the Mix view while the file opened. It is on the deck when they come back.
+        if self.card.is_none() {
+            self.stage.settle(now);
+            self.look();
+        }
         Ok(true)
     }
 
@@ -372,10 +456,7 @@ impl Desk {
             }
             "mixClose" => {
                 self.open = false;
-                // The decks pause too. One that still counts as playing would ask for an output again.
-                if self.card.take().is_some() {
-                    self.silence();
-                }
+                self.close();
                 Ok(Value::Null)
             }
             "mixState" => Ok(self.state()),
@@ -418,6 +499,7 @@ impl Desk {
         let name = args["press"].as_str().unwrap_or_default();
         let missing = self.card.is_none().then(|| self.missing());
         let now = self.outputs.now();
+        let blocks = self.blocks();
         let deck = &mut self.decks[at];
         // These two only end something. They always count.
         match name {
@@ -442,9 +524,7 @@ impl Desk {
         let playing = sounds(&deck.remote.report(now));
         let press = match name {
             "play" | "cueDown" => {
-                if !playing {
-                    deck.starting = now + SOON;
-                }
+                deck.pressed = Some(blocks);
                 if name == "play" {
                     Press::Play
                 } else {
@@ -472,26 +552,36 @@ impl Desk {
                 let status = deck.remote.report(now).status;
                 let end = frames(song, sound).min(sound.track.expected_len().unwrap_or(MAX_FRAMES)) as f64;
                 let rate = f64::from(sound.track.rate());
-                let way = seek(song.grid, status.position / rate, to, end / rate, playing);
+                // Two clicks in a row: the second one starts where the first one goes, and not where it began.
+                let sought = deck.sought.filter(|(since, _)| blocks < since + SOON);
+                let from = sought.map_or(status.position, |(_, to)| to);
+                let way = seek(song.grid, from / rate, to, end / rate, playing);
                 let Some(way) = way else { return Ok(()) };
-                let target = status.position + way * rate;
+                let target = from + way * rate;
                 if playing && target + rate > sound.track.decoded() as f64 && sound.track.len().is_none() {
                     return Err("This part of the track is still loading.".into());
                 }
+                deck.sought = Some((blocks, target));
                 let mut send = |press| deck.remote.press(press, when);
                 // A loop would come along.
                 send(Press::LoopExit);
-                // Without a grid, count in seconds for a moment. All of it happens at the same frame.
-                let bpm = song.grid.map_or(60.0, |g| g.bpm);
-                if song.grid.is_none() {
-                    let second = Grid { bpm, first: 0.0, bar: false };
-                    send(Press::Beats(beats(Some(second), song, sound)));
+                // Without a grid, count in seconds for a moment. On a long way, count in 64 beats: the engine takes no
+                // more than 64 presses at once. All of it happens at the same frame.
+                let mut bpm = song.grid.map_or(60.0, |g| g.bpm);
+                let far = (way * bpm / 60.0).abs() > 32.0 * FAR;
+                if far {
+                    bpm /= FAR;
+                }
+                let other = far || song.grid.is_none();
+                if other {
+                    let steps = Grid { bpm, first: 0.0, bar: false };
+                    send(Press::Beats(beats(Some(steps), song, sound)));
                 }
                 for jump in jumps(way * bpm / 60.0).unwrap_or_default() {
                     send(Press::Jump(jump));
                 }
-                if song.grid.is_none() {
-                    send(Press::Beats(Arc::default()));
+                if other {
+                    send(Press::Beats(beats(song.grid, song, sound)));
                 }
                 return Ok(());
             }

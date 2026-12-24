@@ -43,7 +43,13 @@ fn cross_links(out: &Path) {
         ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld", ""),
         ("Foundation", "C", "NSString NSBundle", ""),
         ("CoreFoundation", "A", "", "__CFConstantStringClassReference CFRelease CFStringGetCString"),
-        ("CoreAudio", "A", "", "AudioObjectGetPropertyData AudioObjectSetPropertyData"),
+        (
+            "CoreAudio",
+            "A",
+            "",
+            "AudioObjectGetPropertyData AudioObjectSetPropertyData AudioObjectAddPropertyListener
+                AudioObjectRemovePropertyListener",
+        ),
         (
             "AudioToolbox",
             "A",

@@ -22,6 +22,9 @@ _Static_assert(sizeof(Look) == 40, "Look");
 extern void decks_sound_fill(const void *context, Float32 *out, UInt32 frames, UInt32 channels, UInt64 host,
                              UInt64 goes_on, UInt64 stands_still);
 
+// The device has another source now, in sound.rs.
+extern void decks_sound_moved(const void *context, UInt32 source);
+
 static Boolean get(AudioObjectID object, UInt32 what, UInt32 scope, void *to, UInt32 size) {
     const AudioObjectPropertyAddress at = {what, scope, kAudioObjectPropertyElementMain};
     UInt32 got = size;
@@ -121,6 +124,28 @@ static OSStatus render(void *context, UInt32 *flags, const AudioTimeStamp *time,
     const UInt64 host = time && time->mFlags & kAudioTimeStampHostTimeValid ? time->mHostTime : 0;
     decks_sound_fill(context, out->mData, frames, out->mNumberChannels, host, goes_on, stands_still);
     return 0;
+}
+
+// The device plays on something else now, such as its speakers after the headphones were pulled out. macOS says so on a
+// thread of its own, soon after it happened. Nobody promises how soon.
+static OSStatus moved(AudioObjectID id, UInt32 count, const AudioObjectPropertyAddress *what, void *context) {
+    (void)count, (void)what;
+    UInt32 source = 0;
+    get(id, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, &source, sizeof source);
+    decks_sound_moved(context, source);
+    return 0;
+}
+
+static const AudioObjectPropertyAddress data_source = {kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput,
+                                                       kAudioObjectPropertyElementMain};
+
+// Without it, the device is only looked at now and then. So an error here doesn't stop the sound.
+void decks_sound_watch(UInt32 id, const void *context) {
+    AudioObjectAddPropertyListener(id, &data_source, moved, (void *)context);
+}
+
+void decks_sound_unwatch(UInt32 id, const void *context) {
+    AudioObjectRemovePropertyListener(id, &data_source, moved, (void *)context);
 }
 
 void decks_sound_stop(AudioUnit unit) {

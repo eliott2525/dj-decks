@@ -62,6 +62,8 @@ unsafe extern "C" {
     ) -> i32;
     fn decks_sound_start(unit: *mut Unit) -> i32;
     fn decks_sound_stop(unit: *mut Unit);
+    fn decks_sound_watch(id: u32, context: *const c_void);
+    fn decks_sound_unwatch(id: u32, context: *const c_void);
     fn mach_absolute_time() -> u64;
     fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
 }
@@ -89,13 +91,16 @@ pub fn now() -> Nanos {
 struct Context {
     stage: Arc<Stage>,
     channels: usize,
+    /// What the device plays on.
+    source: u32,
     /// From the time that a callback is given to the speaker.
     latency: Nanos,
     /// Cleared when the card is dropped.
     live: AtomicBool,
     /// A callback is at work.
     inside: AtomicBool,
-    /// The code that makes sound has a bug. The card is silent until it is opened again.
+    /// The code that makes sound has a bug, or the device plays on something else. The card is silent until it is opened
+    /// again.
     broken: AtomicBool,
     sleep: SleepWatch,
     calls: AtomicU64,
@@ -154,6 +159,18 @@ extern "C" fn decks_sound_fill(
     context.inside.store(false, Ordering::SeqCst);
 }
 
+/// Called by `sound.c` when the device may have changed what it plays on. The headphones mix must not come out of the
+/// speakers, so nothing does until the desk has opened the device again, with the room.
+#[unsafe(no_mangle)]
+extern "C" fn decks_sound_moved(context: *const c_void, source: u32) {
+    // SAFETY: a context is never freed after its unit has started.
+    let context = unsafe { &*context.cast::<Context>() };
+    if source != context.source && context.live.load(Ordering::SeqCst) {
+        context.live.store(false, Ordering::SeqCst);
+        context.broken.store(true, Ordering::Release);
+    }
+}
+
 struct Running {
     unit: *mut Unit,
     context: &'static Context,
@@ -188,6 +205,8 @@ impl Card for Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.context.live.store(false, Ordering::SeqCst);
+        // SAFETY: the same two as in `open`. Without a device or a listener it does nothing.
+        unsafe { decks_sound_unwatch(self.number, std::ptr::from_ref(self.context).cast()) };
         // SAFETY: made by `decks_sound_open`, and stopped only here.
         unsafe { decks_sound_stop(self.unit) };
         // One that had already begun can still be at work. It lasts a few milliseconds at most.
@@ -264,6 +283,7 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
     let context = Box::into_raw(Box::new(Context {
         stage: stage.clone(),
         channels: device.channels,
+        source: look.source,
         latency: (f64::from(look.latency) * 1e9 / look.rate) as Nanos,
         live: AtomicBool::new(true),
         inside: AtomicBool::new(false),
@@ -289,6 +309,8 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
     let context = unsafe { &*context };
     let running = Running { unit, context, number, look, follows: id.is_none(), calls: (0, start) };
     stage.restart(rate);
+    // SAFETY: the context lives forever from here on.
+    unsafe { decks_sound_watch(number, std::ptr::from_ref(context).cast()) };
     // SAFETY: `running` stops it.
     let error = unsafe { decks_sound_start(unit) };
     if error != 0 {
