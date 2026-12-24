@@ -178,7 +178,8 @@ has 'Result: nothing was late, missing or broken'
 said=$(cat "$box/plays.asked")
 has '--to card --script everything --block 256 --rate 48000 --busy 0 --seconds 120 --card hw:CARD=Device,DEV=0 --json'
 has '-- /media/somebody/A secret song.mp3'
-last how.txt; has 'End code 0: nothing was late'; hasnt secret
+last how.txt; has "To card, card 'hw:CARD=Device,DEV=0', script everything, blocks of 256 at 48000 Hz, 120 s, 0 busy"
+has 'End code 0: nothing was late'; hasnt secret
 last card-opened.txt; has 'period_size: 256'; has '/proc/asound/card2/pcm0p/sub0/hw_params'
 last computer.txt; has 'Raspberry Pi 5'
 last cards.txt; has 'hw:CARD=Device,DEV=0   USB Audio Device'
@@ -193,6 +194,10 @@ has "Result: it couldn't play. deck-play: can't start the card: The requested de
 said=$(ls "$reports"/*); hasnt report.json; has text.txt
 
 name="nothing private in a record"
+again
+echo 'echo "{}" >"$json"' | put plays
+run 0 run --card Device --script /media/somebody/presses.txt
+last how.txt; has 'script presses.txt'; hasnt somebody
 again
 cat >"$box/kernel" <<'END'
 usb 1-1: SerialNumber: 0123456789

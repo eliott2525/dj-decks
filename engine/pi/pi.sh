@@ -358,8 +358,8 @@ run() {
   folder=$own/reports/$name
   check >"$folder/computer.txt" 2>&1
   { cards; echo; echo "All names that deck-play knows:"; "$player" cards; } >"$folder/cards.txt" 2>&1
-  # Without the name of the track, so that the folder can be shared.
-  echo "deck-play run $*" >"$folder/how.txt"
+  # Without the name of the track and the folder of a script, so that this can be shared.
+  echo "To $to, card '$card', script ${script##*/}, blocks of $block at $rate Hz, $seconds s, $busy busy threads" >"$folder/how.txt"
 
   echo "Playing for $seconds seconds. Ctrl-C ends it."
   watch_card >"$folder/card-opened.txt" &
