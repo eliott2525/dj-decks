@@ -64,7 +64,7 @@
         </label>
       </header>
       <section id="mix" aria-label="Decks and mixer" hidden>
-        <div id="tapes"><div id="playhead"><div class="cursor"></div></div></div>
+        <div id="tapes"><div id="playhead" hidden><div class="cursor"></div></div></div>
         <div id="desk">
           <div id="middle" role="group" aria-label="Mixer">
             <div class="knob" id="main" role="slider" tabindex="0" aria-label="Main volume"><span>Main</span></div>
@@ -124,7 +124,7 @@
   </template>
   <template id="deckKeys">
     <div>
-      <b class="letter" aria-hidden="true">%</b>
+      <b class="letter wide" aria-hidden="true">%</b>
       <button data-key="cue" aria-label="Cue, deck %" title="Hold to play from the cue point. On a paused deck that stands elsewhere, sets the cue point there.">Cue</button>
       <button data-key="play"><svg viewBox="0 0 22 22"><use href="#playIcon"/></svg></button>
       <div class="group" role="group" aria-label="Nudge deck %">

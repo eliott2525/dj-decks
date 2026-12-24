@@ -60,7 +60,7 @@ class Session:
         self.page = await browser.new_page(viewport={'width': 1200, 'height': 740})
         self.page.set_default_timeout(10000)
         self.errors, self.states, self.waiting, self.most = [], 0, set(), 0
-        self.page.on('pageerror', lambda error: self.errors.append(str(error)))
+        self.page.on('pageerror', lambda error: (self.errors.append(str(error)), print('Page error:', error)))
         await self.page.expose_function('postToLibrary', self.send)
         await self.page.add_init_script(TRANSPORT)
         self.receiver = asyncio.create_task(self.receive())

@@ -31,7 +31,7 @@
   flex: none; display: flex; flex-direction: column; gap: var(--gap);
   padding: var(--gap) var(--gutter) 6px; border-bottom: 1px solid var(--edge); background: var(--bar); font-size: 12px;
 }
-#mix .group button { padding: 0 }
+#desk .group button { padding: 0 }
 #mix .held { filter: brightness(.87) }
 .letter { color: var(--soft); font-weight: 650 }
 
@@ -46,7 +46,8 @@
 .side ~ .side .deckInfo { grid-row: 3 / 5 }
 .deckInfo > div { min-width: 0; flex: 1; font-size: 13px }
 .deckInfo > .letter { font-size: 20px; width: 16px; text-align: center }
-.deckInfo small { font-size: 12px; min-height: 16px }
+.deckInfo small { font-size: 12px; line-height: 16px }
+.deckInfo small:empty { display: none }
 .deckInfo p { display: flex; justify-content: space-between; gap: 6px; margin-top: 2px; min-height: 17px; font-size: 12px; white-space: nowrap }
 .deckInfo p b { color: var(--ink) }
 .deckInfo.none strong { color: var(--soft); font-weight: 500 }
@@ -61,7 +62,8 @@
 .whole .here { width: 2px; margin-left: -1px; background: var(--blue); will-change: transform }
 .whole .unread { background: var(--bar); opacity: .7; transform-origin: right; transform: scaleX(0) }
 #playhead { grid-column: 2; grid-row: 2 / 4; position: relative; pointer-events: none }
-#playhead .cursor { left: 37.5% }
+#playhead .cursor { left: 37.5%; width: 2px; margin-left: -1px }
+#playhead .cursor::before { left: -4px }
 .say {
   position: absolute; left: 0; max-width: 100%; padding: 2px 8px 2px 6px; z-index: 2; line-height: 16px;
   background: var(--paper); border-radius: 0 6px 6px 0;
@@ -74,7 +76,8 @@
 .keys { display: flex; flex-direction: column; justify-content: space-between; gap: 7px }
 .keys > div { display: flex; align-items: center; gap: 6px }
 .keys > div > button { flex: 1; padding: 0 4px }
-.keys .group { flex: 1.35 }
+#mix [data-key=lock][aria-pressed=true] { color: var(--blue); background: var(--active); border-color: transparent; box-shadow: none }
+.keys .group { flex: 1.6 }
 .keys > div:last-child .group { flex: 1 }
 .keys > div:last-child .group:last-child { flex: 1.7 }
 .group > span { height: 100%; display: grid; place-items: center; background: var(--bar); color: var(--soft); flex: 1.4; font-size: 12px }
@@ -133,7 +136,7 @@
 #ways .value { width: auto; flex: 0 1 260px; min-width: 0 }
 #output { padding-right: 28px; text-overflow: ellipsis }
 #hearLabel { margin-left: 6px; white-space: nowrap }
-#hear button { flex: none; padding: 0 9px }
+#hear button { flex: none; padding: 0 10px }
 #hearing { min-height: 18px; line-height: 18px; margin-top: calc(4px - var(--gap)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #hearing.warn { font-weight: 600 }
 #hearing.warn::before { content: ''; display: inline-block; vertical-align: 1px; margin-right: 6px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
@@ -145,6 +148,7 @@
   #desk { gap: 20px }
   .keys > div { gap: 8px }
   .wide { display: grid !important }
+  .keys b.wide { display: block !important }
   .channel { column-gap: 6px }
 }
 @media (max-width: 1080px) {

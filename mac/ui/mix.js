@@ -386,7 +386,7 @@ function mixView({ notice, quiet, loaded }) {
       const c = state.controls, m = state.meters
       for (const name of ['gain', 'high', 'mid', 'low', 'fader']) knobs[name].take(c[name][deck], asked)
       flipped(key.hear, 'hear', c.cue[deck] >= .5, asked)
-      const level = m.channels[deck]
+      const level = state.output ? m.channels[deck] : 0
       // From -42 dB to +6 dB. One track in the middle peaks at 0.
       const high = level > 0 ? clamp((20 * Math.log10(level) + 42) / 48, 0, 1) : 0
       const bar = strip.querySelector('.meter i')
@@ -534,7 +534,7 @@ function mixView({ notice, quiet, loaded }) {
   // What goes out, in words. A mistake here is heard by everyone.
   function hearing() {
     const { output, listen, trouble, controls } = state
-    if (!output) return [(trouble || 'No sound output is open.') + ' Connect or choose another one. The decks stay paused.', true]
+    if (!output) return [(trouble || 'No sound output is open.') + ' Connect or choose another one.', true]
     if (listen === 'phones') return ['Everyone on this output hears the headphones mix.', true]
     if (listen === 'split') return ['Left ear: cued decks. Right ear: room. Speakers on this output play both.', true]
     if (listen === 'separate') return ['Room on 1–2, headphones on 3–4.', false]
@@ -631,6 +631,7 @@ function mixView({ notice, quiet, loaded }) {
         : 'Drag up or down. Double-click to reset.'
     }
     showWays()
+    $('playhead').hidden = !state.decks.some(Boolean)
     const ids = state.decks.map(d => d?.id).join()
     if (shown !== ids) {
       shown = ids
