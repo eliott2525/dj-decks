@@ -17,9 +17,18 @@ type Render = extern "C" fn(*mut c_void, *mut u32, *const [u64; 8], u32, u32, *m
 #[repr(C)]
 struct Buffers {
     count: u32,
+    room: u32,
     channels: u32,
     bytes: u32,
     data: *mut f32,
+}
+
+/// An `AURenderCallbackStruct`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Callback {
+    render: Render,
+    context: usize,
 }
 
 /// A Mac with one device, which has a socket for headphones and speakers.
@@ -33,7 +42,7 @@ struct Mac {
     meanwhile: Option<u32>,
     /// Functions with their contexts, as numbers.
     listeners: Vec<(Listener, usize)>,
-    callback: Option<(Render, usize)>,
+    callback: Option<Callback>,
     runs: bool,
     starts: u32,
 }
@@ -191,7 +200,7 @@ unsafe extern "C" fn AudioUnitSetProperty(
     _: u32,
 ) -> i32 {
     if what == 23 {
-        mac().callback = Some(unsafe { *from.cast::<(Render, usize)>() });
+        mac().callback = Some(unsafe { *from.cast::<Callback>() });
     }
     0
 }
@@ -236,7 +245,7 @@ const LENGTH: u64 = FRAMES as u64 * 1_000_000_000 / 48_000;
 
 /// Asks for one block, as macOS does, and gives its loudest number.
 fn block() -> f32 {
-    let (render, context) = {
+    let Callback { render, context } = {
         let mac = mac();
         assert!(mac.runs);
         mac.callback.unwrap()
@@ -245,7 +254,7 @@ fn block() -> f32 {
     let mut out = [1.0; FRAMES * 2];
     // The second is `mHostTime` and the last `mFlags`, which says that there is one.
     let time = [0, CLOCK.load(Ordering::SeqCst) + LENGTH, 0, 0, 0, 0, 0, 2];
-    let mut list = Buffers { count: 1, channels: 2, bytes: size_of_val(&out) as u32, data: out.as_mut_ptr() };
+    let mut list = Buffers { count: 1, room: 0, channels: 2, bytes: size_of_val(&out) as u32, data: out.as_mut_ptr() };
     render(context as *mut c_void, &mut 0, &time, 0, FRAMES as u32, &mut list);
     CLOCK.fetch_add(LENGTH, Ordering::SeqCst);
     loudest(&out)

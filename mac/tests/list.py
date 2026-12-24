@@ -138,7 +138,7 @@ const transport = {postMessage(raw) {
   const answer = more => decks.receive(JSON.parse(JSON.stringify({...message, ...more})))
   let result
   try { result = response(request) } catch (error) { queueMicrotask(() => answer({error:error.message})); return }
-  if (result instanceof Promise) result.then(result => answer({result}))
+  if (result instanceof Promise) result.then(result => answer({result}), error => answer({error:error.message}))
   else queueMicrotask(() => answer({result}))
 }}
 Object.defineProperty(window, 'webkit', {value:{messageHandlers:{library:transport}}})

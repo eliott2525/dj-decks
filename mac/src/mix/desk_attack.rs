@@ -227,6 +227,25 @@ fn a8_a_far_click_while_playing_arrives_in_one_step() {
     assert!(places.len() <= 2, "it plays at {places:?} on the way");
 }
 
+/// With long blocks, a press waits longer than the decks go on for after the last card has gone. Found by 150 random
+/// scripts: the deck started with the next output, or was called a playing one without any.
+#[test]
+fn a10_a_press_that_waits_for_a_long_block_does_not_start_a_deck() {
+    for plays in [false, true] {
+        let mut t = Trial::new(&[SPEAKERS]);
+        t.load(0, sound("a", 20.0, noise(1)), grid(120.0, 0.5));
+        if plays {
+            t.press(0, "play", Value::Null);
+        }
+        for _ in 0..20 {
+            block(&mut t, 5000, false);
+        }
+        t.press(0, "play", Value::Null);
+        block(&mut t, 64, false);
+        assert_eq!(lose_and_return(&mut t), (json!("paused"), 0.0), "{plays}");
+    }
+}
+
 #[test]
 fn a9_a_new_system_output_that_cannot_be_used_leaves_the_music_alone() {
     let mut t = playing();
