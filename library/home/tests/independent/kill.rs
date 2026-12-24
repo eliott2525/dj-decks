@@ -23,8 +23,8 @@ fn child() {
         let id = AudioId::parse(&std::env::var("OWN_ID").unwrap()).unwrap();
         loop {
             let number = 1 + master.history(id, Field::Grid).unwrap().len();
-            let made = master.correct(id, What::Grid(Some(grid(number as u32)))).unwrap();
-            println!("@ok {}", made.stamp.count);
+            master.correct(id, What::Grid(Some(grid(number as u32)))).unwrap();
+            println!("@ok {number}");
         }
     }
     let log = |name: &str, song: i16| {
@@ -165,16 +165,17 @@ fn a_killed_correct_loses_nothing() {
         child.env("OWN_ID", id.to_string());
         let text = kill(child, &mut rng, 80_000);
         let ok = text.lines().filter_map(|line| line.strip_prefix("@ok ")?.parse::<usize>().ok()).next_back();
-        let all = folder.master().history(id, Field::Grid).unwrap();
+        let master = folder.master();
+        let all = master.history(id, Field::Grid).unwrap();
         let least = ok.unwrap_or(there);
         assert!((least..=least + 1).contains(&all.len()), "round {round}: {least} were Ok, {} are there", all.len());
         for (i, one) in all.iter().enumerate() {
-            assert_eq!(
-                (one.stamp.count, one.what),
-                (i as u64 + 1, What::Grid(Some(grid(i as u32 + 1)))),
-                "round {round}"
-            );
+            assert_eq!(one.what, What::Grid(Some(grid(i as u32 + 1))), "round {round}");
+            assert!(master.made_here(one.stamp), "round {round}: it was said on this Mac");
         }
+        // A kill just before the end can leave out a count, but none is used twice, and each one replaces the one before.
+        assert!(all.windows(2).all(|two| two[0].stamp.count < two[1].stamp.count), "round {round}");
+        assert_eq!(master.disagreements().unwrap(), [], "round {round}");
         there = all.len();
     }
     assert!(there > 5, "only {there} corrections");
