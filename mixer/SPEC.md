@@ -73,7 +73,7 @@ There is no crossfader and no sync, [as decided](../DECISIONS.md#decided).
 
 ### Exact rules: the way through a channel
 
-10. **Input.** What isn't a number becomes 0. Numbers over 8.0 (+18 dB) are limited to it. Numbers below -400 dB become 0. An input that is too short is silent for the rest, and the missing frames are counted.
+10. **Input.** What isn't a number, or is infinite, becomes 0. Numbers over 8.0 (+18 dB) are limited to it. Numbers below -400 dB become 0. An input that is too short is silent for the rest, and the missing frames are counted.
 11. **Gain.** 0 dB in the middle, off at the left end, +9 dB at the right end. To the right, each part of the way adds the same number of dB. To the left, halfway is -13 dB.
 12. **Slider.** The volume is the square of the place: 0 dB at the top, -12 dB halfway, -40 dB at a tenth, and exactly off at the bottom. (ours. The Xone:96 has three curves, with about -22, -14 and -8 dB halfway)
 
@@ -110,7 +110,7 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 ### Exact rules: the room
 
 50. **Main volume.** The square of the place. At the top, 0 dB: it never makes a track louder than it came in.
-51. **Headroom.** One track at full volume leaves the mixer at half of what the converter can play (-6 dB). Two of them, one on top of the other, just fit. The same for the headphones. (ours. A DJM keeps about 19 to 21 dB for this. The part that turns numbers into a voltage must make up for it, in chapter 10)
+51. **Headroom.** One track at full volume leaves the mixer at half of what the converter can play (-6 dB). Two of them, one on top of the other, just fit into the converter, and the limiter takes away at most 1 dB. The same for the headphones. (ours. A DJM keeps about 19 to 21 dB for this. The part that turns numbers into a voltage must make up for it, in chapter 10)
 52. **Exact.** With one slider at the top, the other closed, the main volume at the top, everything else in the middle and no effect: the room gets the track, times one half, in every bit, 1.5 ms later.
 
 ### Exact rules: echo and reverb
@@ -122,14 +122,14 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 64. **Each next echo** is 4.4 dB quieter (times 0.6) and has less bass and less treble. The bass is cut by 12 dB per octave below 200 Hz from the first echo on, so that two kicks don't add up. The treble loses 3 dB each time, from about 5 kHz. In between, from 950 to 1,300 Hz, only the 4.4 dB count. (ours. Mixxx: 3 dB for each echo. The Model 1 cuts its returns at 320 Hz)
 65. **When the time changes,** the echo blends from the old place to the new one, in 20 ms. It doesn't glide, so the pitch never moves. A time that keeps moving starts at most one blend every 100 ms, and only when it is 2 ms away. A smaller change counts after half a second of rest.
 66. **The reverb** has no beat. It starts after 5 ms, is dense, and dies away evenly. Its length is the time until it is 60 dB quieter: from 0.4 s to 8 s, and 1.8 s in the middle. High notes die sooner: at 8 kHz in a bit more than half the time. Below 250 Hz and above 12 kHz less and less goes in, by 12 dB per octave. A steady noise comes back as loud as it went in, at every length. The left and right side differ. (ours)
-67. **It always ends.** Neither effect can get louder by itself, at any setting. After the last sound went in, the output becomes exactly 0 in a limited time: the longest reverb in 40 s, and the echo after about 32 echoes, which is 8.5 s for echoes of a quarter of a second and 128 s for the longest ones of 4 s.
+67. **It always ends.** Neither effect can get louder by itself, at any setting. After the last sound went in, the output becomes exactly 0 in a limited time: the longest reverb in 40 s, and the echo after 32 to 34 echoes, which is 8.5 s for echoes of a quarter of a second and 128 s for the longest ones of 4 s.
 
 ### Exact rules: too loud
 
 70. **Limiter.** No number leaves the mixer above 0.89 of full volume (-1 dB). It is one limiter for the room and one for the headphones, and they don't know each other.
 71. **Below that, it changes no bit.** It only makes the sound 1.5 ms late, all the time.
 72. **Above that,** it sees the peak 1.5 ms before it comes, and turns the volume down in a smooth curve. The left and the right side get the same volume, so nothing moves sideways.
-73. It stays down for 15 ms after the last peak, then comes back in about 150 ms. (ours. Ableton's limiter offers 1.5, 3 and 6 ms, [and says that shorter ones distort more](https://www.ableton.com/en/manual/live-audio-effect-reference/))
+73. It always holds the lowest volume that any peak of the last 15 ms needs. Then it comes back in about 150 ms. So a steady note above 35 Hz keeps one volume, also when its peaks aren't quite equal. After the loudest possible sound, the volume is exactly 1 again within 2.5 s. (ours. Ableton's limiter offers 1.5, 3 and 6 ms, [and says that shorter ones distort more](https://www.ableton.com/en/manual/live-audio-effect-reference/))
 74. **Inside** the mixer there is room for sounds far above full volume. A channel with +9 dB of gain and +6 dB of EQ is not damaged, and the main volume can bring it back.
 75. **Why the ceiling is 1 dB lower than full:** the wave between two numbers can be higher than both. European broadcasters keep the same distance ([EBU R 128](https://tech.ebu.ch/docs/r/r128v5_0.pdf), p. 4).
 
@@ -138,7 +138,7 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 80. The light of a channel shows its sound after EQ and filter, before the slider. So you can set the gain while the room hears nothing.
 81. The light of the room shows the sound after the main volume and before the limiter. A second light says how much the limiter takes away.
 82. 0 dB is the loudest peak of one track with everything in the middle. The limiter starts at +5 dB.
-83. A light goes up at once and falls by 20 dB in 1.7 s.
+83. A light goes up at once and falls by 20 dB in 1.7 s. It goes out completely at -120 dB.
 
 ## What a leak is, and what isn't
 
@@ -151,12 +151,14 @@ An effect has a memory, so this needs exact words. Say that channel B was open, 
 
 A meter can't tell them apart. So the test doesn't ask how loud it is. It asks where it comes from:
 
-1. **Twin test for the room.** Run the mixer twice, with the same moves. From the moment that the slider of B is closed (30 ms after the move, when the volume is exactly 0), B gets a loud sound in one run and silence, or another sound, or numbers that aren't numbers, in the other. **Every bit of the room must be the same in both runs.** The tail is in both, so it cancels out. If a single bit differs, something new has leaked.
+1. **Twin test for the room.** Run the mixer twice, with the same moves. From the moment that the slider of B is closed (30 ms after the move, when the volume is exactly 0), B gets a loud sound in one run and silence, or another sound, or numbers that aren't numbers, in the other. **Every bit of the room must be the same in both runs.** The tail is in both, so it cancels out. If a single bit differs, something new has leaked. The runs are compared until the slider opens again.
 2. **Twin test for the headphones side.** Run it twice, with other places and moves of Cue, blend and headphones volume in the second run. Every bit of the room must be the same.
 3. **Silent test.** With both sliders closed since the start, the room is exactly 0 in every number, whatever comes in and whatever the other controls do.
 4. **The other way round.** With the blend at 0, the headphones get exactly the cued channels. A twin test shows that the channel that isn't cued changes no bit of them.
 
 All four run with every other control at both ends, in the middle, at chosen places and at random ones, and while they move. They also run with a fault put in on purpose, to prove that they can fail: a tap after the wrong point, and a leak of -120 dB.
+
+When a slider opens again, the EQ and the filter of the channel still ring from what came in just before, for some thousandths of a second. That isn't a leak: the channel is open.
 
 There is one thing that this can't show: sound that gets from one wire to another in a real box. Chapter 10 measures that.
 

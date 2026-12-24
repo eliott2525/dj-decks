@@ -3,8 +3,8 @@
 //! Below the ceiling it changes no bit. It only makes the sound 1.5 ms late. In that time it sees a peak come, and turns the
 //! volume down in a smooth curve that has arrived when the peak leaves. The rules are 70 to 76 in `mixer/SPEC.md`.
 
-use crate::Wide;
 use crate::math::exp;
+use crate::{Wide, step_frames};
 
 /// The loudest number that leaves the mixer. It is 1 dB below full volume, because the wave between two numbers can be a
 /// little higher than both.
@@ -13,7 +13,7 @@ pub const CEILING: f32 = 0.890_625;
 /// How far the limiter looks ahead, and so how late the whole mixer is, in milliseconds.
 pub const LOOK_AHEAD_MS: f64 = 1.5;
 
-/// How long it stays down after a peak. It is longer than half a wave of 35 Hz, so a held bass note keeps its shape.
+/// How long a peak counts. It is longer than half a wave of 35 Hz, so a held bass note keeps its shape.
 const HOLD_MS: f64 = 15.0;
 /// How long it takes to come back most of the way.
 const RELEASE_MS: f64 = 150.0;
@@ -45,14 +45,54 @@ impl Window {
     }
 }
 
+/// The lowest number of the last 15 ms.
+///
+/// Remembering only the lowest peak until its time is over isn't enough. When each peak is a hair quieter than the one
+/// before, the volume would come up after 15 ms and be pulled down again by the next peak, over and over, and a steady bass
+/// note would sound rough.
+#[derive(Debug, Clone)]
+struct Lowest {
+    /// The lowest number of each short piece.
+    pieces: Box<[f64]>,
+    place: usize,
+    /// The lowest of all of them.
+    all: f64,
+    /// The lowest number of the piece that isn't finished, and how many frames it still needs.
+    now: f64,
+    left: usize,
+    size: usize,
+}
+
+impl Lowest {
+    /// Looks at the last `frames` frames, and at up to `size` more.
+    fn new(frames: usize, size: usize) -> Self {
+        Self { pieces: vec![1.0; frames.div_ceil(size)].into(), place: 0, all: 1.0, now: 1.0, left: size, size }
+    }
+
+    #[inline]
+    fn take(&mut self, n: f64) -> f64 {
+        self.now = self.now.min(n);
+        let lowest = self.all.min(self.now);
+        self.left -= 1;
+        if self.left == 0 {
+            if let Some(slot) = self.pieces.get_mut(self.place) {
+                *slot = self.now;
+            }
+            self.place = if self.place + 1 >= self.pieces.len() { 0 } else { self.place + 1 };
+            self.all = self.pieces.iter().fold(1.0, |m, x| m.min(*x));
+            (self.now, self.left) = (1.0, self.size);
+        }
+        lowest
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Limiter {
     late: Box<[Wide]>,
     place: usize,
     /// The volume that is allowed, before it is smoothed.
     allowed: f64,
-    wait: usize,
-    hold: usize,
+    needed: Lowest,
     back: f64,
     windows: [Window; 2],
     size: f64,
@@ -61,6 +101,7 @@ pub(crate) struct Limiter {
 
 impl Limiter {
     pub(crate) fn new(rate: u32) -> Self {
+        let piece = step_frames(rate);
         let rate = f64::from(rate);
         let look = ((LOOK_AHEAD_MS / 1000.0 * rate).round() as usize).max(2);
         // Two averages behind each other, that together look at one more frame than the delay.
@@ -69,8 +110,7 @@ impl Limiter {
             late: vec![[0.0; 2]; look].into(),
             place: 0,
             allowed: 1.0,
-            wait: 0,
-            hold: look + (HOLD_MS / 1000.0 * rate) as usize,
+            needed: Lowest::new(look + (HOLD_MS / 1000.0 * rate) as usize, piece),
             back: 1.0 - exp(-1000.0 / (RELEASE_MS * rate)),
             windows: [Window::new(first, ONE as u64), Window::new(second, ONE as u64 * first as u64)],
             size: ONE * (first * second) as f64,
@@ -98,16 +138,12 @@ impl Limiter {
         for x in sound {
             let peak = x[0].abs().max(x[1].abs());
             let need = if peak > ceiling { ceiling / peak } else { 1.0 };
+            let need = self.needed.take(need);
             if need <= self.allowed {
                 self.allowed = need;
-                self.wait = if need < 1.0 { self.hold } else { 0 };
-            } else if self.wait > 0 {
-                self.wait -= 1;
             } else {
-                self.allowed = (self.allowed + (1.0 - self.allowed) * self.back).min(need);
-                if self.allowed > 0.999_999_9 {
-                    self.allowed = 1.0_f64.min(need);
-                }
+                self.allowed += (1.0 - self.allowed) * self.back;
+                self.allowed = if self.allowed > 0.999_999_9 { need } else { self.allowed.min(need) };
             }
             let [first, second] = &mut self.windows;
             // Rounded down, so the volume is never too high.
@@ -153,6 +189,25 @@ mod tests {
             let mut quiet = vec![[0.5, -0.5]; 4 * rate as usize];
             l.run(&mut quiet);
             assert_eq!(quiet.last(), Some(&[0.5, -0.5]));
+        }
+    }
+    #[test]
+    fn a_loud_note_that_slowly_gets_quieter_is_not_pumped() {
+        for hz in [40.0, 50.0, 100.0, 1_000.0] {
+            let mut l = Limiter::new(48_000);
+            let (mut last, mut loud) = (0.0, 7.0);
+            for step in 0..9_000 {
+                l.step();
+                l.run(&mut std::array::from_fn::<Wide, 16, _>(|i| {
+                    loud *= 1.0 - 1e-8;
+                    [loud * (f64::from(step * 16 + i as i32) * std::f64::consts::TAU * hz / 48_000.0).sin(); 2]
+                }));
+                // Once it holds, the volume only comes up, and never by more than what the note loses.
+                if step > 300 {
+                    assert!((-1e-9..3e-6).contains(&(l.lowest - last)), "{hz} Hz, step {step}: {last} to {}", l.lowest);
+                }
+                last = l.lowest;
+            }
         }
     }
 }
