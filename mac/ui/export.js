@@ -71,8 +71,9 @@ function exportView({ group, notice, lists, saved, begin, end, cancelled, refres
     if (n === turn) await compare()
   }
 
-  function where(more = '') {
-    say('exportFolder', place.update ? `Updates “${place.name}” in ${place.folder}${more}`
+  // What it does comes first, because a path can be long.
+  function where(what = '') {
+    say('exportFolder', place.update ? `Updates “${place.name}”${what && ': ' + what}. It is in ${place.folder}`
       : `Creates “${place.name}” in ${place.folder}`)
   }
 
@@ -86,14 +87,15 @@ function exportView({ group, notice, lists, saved, begin, end, cancelled, refres
       if (place) where()
       return
     }
-    where(': comparing…')
+    where('comparing…')
     try {
       const found = await decks.call('exportChanges', { tracks: tracks.number, place: place.number })
       if (n !== turn || at !== place) return
       changes = found
       const parts = [found.copy ? songs(found.copy) + ' to copy, ' + size(found.bytes) : 'no new tracks']
       parts.push(found.stay.toLocaleString() + (found.stay === 1 ? ' stays' : ' stay'))
-      where(': ' + parts.join(' · '))
+      if (found.going.length) parts.push(found.going.length.toLocaleString() + ' will be removed')
+      where(parts.join(' · '))
       group('Will be removed from this export', found.going, $('exportGoing'))
     } catch (error) {
       if (n === turn && at === place) say('exportFolder', error.message, true)
@@ -136,7 +138,7 @@ function exportView({ group, notice, lists, saved, begin, end, cancelled, refres
       if (lost) throw Error(lost + ' So the export was not started, and nothing was created.')
       const done = cancelled() ? { stopped: true, kept } : await decks.call('exportStart', wanted)
       message = done.stopped ? 'Export cancelled. ' + (done.kept ? `“${done.kept}” still has what it had before.` : 'Nothing was created.')
-        : done.updated ? `${done.folder} is up to date: ${songs(done.tracks)}, ${done.copied.toLocaleString()} new, ${done.went.toLocaleString()} removed`
+        : done.updated ? `${done.folder} is up to date: ${songs(done.tracks)}, ${done.new.toLocaleString()} new, ${done.went.toLocaleString()} removed`
         : `${songs(done.tracks)} exported to ${done.folder}`
       if (done.unchecked) message += '. You cancelled while it was read again, so not all of it was compared'
       if (done.failed?.length) message += `. ${songs(done.failed.length)} left out: ${done.failed.join(' ')}`

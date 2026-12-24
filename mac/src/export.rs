@@ -278,10 +278,12 @@ impl Exports {
             ));
         }
         let songs = &filled.library.songs;
+        // Some of them can have been copied before an earlier stop.
+        let new = songs.iter().filter(|song| !there.contains(&song.id)).count();
         Ok(json!({
             "stopped": false, "updated": true, "folder": place.path.to_string_lossy(), "tracks": songs.len(),
             "bytes": songs.iter().map(|song| song.size).sum::<u64>(), "playlists": filled.library.playlists.len(),
-            "copied": filled.copied, "went": wrote.went.len(), "corrections": wrote.took.new.len(),
+            "new": new, "went": wrote.went.len(), "corrections": wrote.took.new.len(),
             // A cancel while it was read again: it is there, and nobody has compared all of it.
             "unchecked": seen.stopped || stop.load(Ordering::Relaxed), "failed": failed
         }))

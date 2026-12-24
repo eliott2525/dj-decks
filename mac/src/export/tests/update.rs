@@ -121,7 +121,7 @@ fn an_earlier_export_is_brought_up_to_date() {
     assert_eq!(read(&update.folder), before);
 
     let done = update.desk.start(&args).unwrap();
-    let wanted = json!({"updated": true, "stopped": false, "unchecked": false, "tracks": 4, "copied": 1, "went": 1,
+    let wanted = json!({"updated": true, "stopped": false, "unchecked": false, "tracks": 4, "new": 1, "went": 1,
                         "playlists": 2, "folder": update.folder});
     for (name, value) in wanted.as_object().unwrap() {
         assert_eq!(&done[name], value, "{name}: {done}");

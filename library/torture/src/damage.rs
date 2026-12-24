@@ -148,7 +148,7 @@ pub fn damage(options: &Options) -> bool {
         let more = if *allowed { String::new() } else { format!(" NOT ALLOWED, first after {place}") };
         println!("| {part} | {kind} | {count} | {text}{more} |");
     }
-    good == (options.way() == "own")
+    good == ways::is_right(options.way())
 }
 
 fn copy(from: &Path, to: &Path) {

@@ -29,7 +29,7 @@ decks-torture COMMAND name=value ...
   damage   damages files (needs no disk and no root)
   unread   some files can't be read for a while (needs no disk, and not root)
 
-  way=own|bad-one-copy|bad-no-flush|bad-rename|bad-one-flush|bad-music-last|bad-early
+  way=own|whole|bad-one-copy|bad-no-flush|bad-rename|bad-one-flush|bad-music-last|bad-early
   format=fat32|exfat   seed=1
   cuts: more=1500 (so many with missing writes, after every single one in order)   part=1/4 (every fourth one)
         on=yes (also goes on with the day for a wrong way)
