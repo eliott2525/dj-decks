@@ -79,7 +79,7 @@ The song can play as soon as its first second is unpacked. The rest is read and 
 
 - **The file is read once.** The decoder and the checksum get the same bytes, from [`deck-load`](../load/src/lib.rs). So the beats can't come to another sound than the one that was compared, also when somebody exchanges the file or the stick in the meantime.
 - **The stick is needed until the last byte was read.** After that, the song is in memory. When the stick goes earlier, the song plays as far as it was read, without beats. A note says both.
-- **The next song never costs you the one that plays.** That one stays on the deck, and plays on, until the next one can sound. It stays when the next one is damaged, when the stick is gone, and when the stick never answers. When you choose another song meanwhile, only the newest choice comes.
+- **The next song never costs you the one that plays.** That one stays on the deck, and plays on, until the next one can sound. It stays when the next one is damaged, when the stick is gone, also within the first second of the next song, and when the stick never answers. When you choose another song meanwhile, only the newest choice comes, and the stick stops working for the others.
 - A file above 256 MB, about 25 minutes of WAV, isn't kept whole in memory. It is read as fast as it is unpacked, so its beats come late.
 
 With `--to nowhere`, loading takes no time: every song is read to its end before the first block, so each run is the same. With `clock` and `card`, it takes the time that it takes. Then the report says when each song was chosen, when it could sound, and when its beats came.
@@ -90,7 +90,7 @@ With `--to nowhere`, loading takes no time: every song is read to its end before
 
 This loads every song of the stick, one after the other, and puts the times next to the goals of [chapter 5](../../ROADMAP.md): sound within 0.5 s, and everything within 2 s. Name some songs to load only those, or leave `--stick` out for music files. It ends with 1 when a song was slower, was refused, or isn't what the Mac wrote.
 
-`--cold` asks Linux to forget the files first, and the table says how much then really came from the disk. Without it, a second try only measures the memory of the computer. `--json FILE` writes the numbers, without names.
+`--cold` asks Linux to forget the files first, and the table says how much then really came from the disk. It also ends with 1 when that was too little. Without `--cold`, a second try only measures the memory of the computer. `--json FILE` writes the numbers, without names, and never onto the stick or over a song.
 
 A WAV of 6 minutes has 63.5 MB. In 2 seconds, only a stick with 32 MB per second can give that, whatever the program does. [What we measured](#how-soon-a-song-can-play).
 
@@ -112,7 +112,7 @@ With `--to nowhere`, looking takes no time: the deck gets the beats exactly at t
 
 ## Scripts
 
-One action per line: a time in seconds since the start of the script, then the action. `#` starts a comment. Lines can be in any order. Two actions at the same time happen in the order of the lines.
+One action per line: a time in seconds since the start of the script, then the action. `#` starts a comment, at the beginning of a line or after a space. After `load`, it also needs a space behind it, because the name of a song can have the sign. Lines can be in any order. Two actions at the same time happen in the order of the lines.
 
 | Action | Does |
 |---|---|
@@ -180,14 +180,15 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                 "disagreement": false,     // two devices said different things about the beats
                 "why_no_grid": null,       // or "not_prepared", "none_found", "owner_says_none", "file_changed",
                                            // "file_unreadable", "unusable" (no beat of it is in the track) or
-                                           // "not_in_time" (the run was over before the file was compared)
+                                           // "not_in_time" (the file was compared when the run was over, or when
+                                           // another song was on the deck)
                 "library_ms": 0, "check_ms": 0},   // to find the song, and to read the whole file
       "search": {"answer": "sure",         // null without --beats find. Or "unsure", "nothing" (no steady beat), "failed",
                                            // "not_finished", "known" (there were beats) or "left_out" (it may not guess)
                  "not_before": 0,          // the SECONDS of --beats find:SECONDS
                  "took_ms": 0,             // the finder alone, after the whole track was decoded
                  "came_at": 0,             // when the deck got the beats, in seconds. null when it got none, also
-                                           // because the run was over first
+                                           // because the run was over first, or another song was on the deck
                  "found": {"bpm": 125.0, "first": 0.3, "sure": 0.98}},   // also when it wasn't sure. null for nothing
       "priority": {"asked": 0, "got": 0, "memory_locked": false},
       "late": {"blocks": 0, "took_too_long": 0, "ready_too_late": 0, "left_out": 0, "once": 0,
@@ -205,8 +206,8 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
                  "whole_ms": 0},           // and when all of it was unpacked. null when the run ended before
       "loads": [{"at": 30.0,               // each song that was chosen, the first 100. When, in seconds since the start.
                                            // null for the song of the command line, and for all songs with nowhere
-                 "on_deck_at": 30.2,       // when it took the place of the one before. null when it never did
-                 "beats_at": 31.9,         // when the deck got its beats. null when it got none
+                 "on_deck_at": 30.2,       // when it was on the deck for the first time. null when it never was
+                 "beats_at": 31.9,         // when it had its beats there for the first time. null when it never did
                  "refused": null,          // why it can't be played
                  "left": false,            // another one was chosen before it could play
                  "mark": "a41f", "file": "whole",          // as in "track" and in "stick"
@@ -231,7 +232,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 - **`hash`** depends on every bit of the sound. The same version, track, script, rate and block give the same hash on the same kind of processor, each time. The size of the block doesn't change the sound of the engine, but presses reach it once per block, so another `--block` can give another hash.
 - **`max_at`** is in seconds since the start.
 
-`compare` prints the two values of each number and the change in percent, for the whole and for each section. It warns when the clock of the processor could change between them, which is so with every governor but `performance`. It says so when the two reports can't be compared: another machine, card, rate, block, script, track, beats, length or place where the sound went. Then it ends with 2. It warns when something else differs that changes the numbers: busy threads, runs, priority, the cores it could use, the kind of build, the processor features it was built for, Rust or the kernel. It shows `throttled` and the broken numbers in the sound of both. With `nowhere`, it also says whether the two sounds are the same. It ends with 0 otherwise, also when the second one is slower.
+`compare` prints the two values of each number and the change in percent, for the whole and for each section. It warns when the clock of the processor could change between them, which is so with every governor but `performance`. It says so when the two reports can't be compared: another machine, card, rate, block, script, track, beats, length or place where the sound went, or another song behind a `load`. Then it ends with 2. It warns when something else differs that changes the numbers: busy threads, runs, priority, the cores it could use, the kind of build, the processor features it was built for, Rust or the kernel. It shows `throttled` and the broken numbers in the sound of both. With `nowhere`, it also says whether the two sounds are the same. It ends with 0 otherwise, also when the second one is slower.
 
 `diff` says that two files are the same in every bit, or gives the biggest difference in dB of full volume, where it is, and how loud the whole difference is. It ends with 0 when they are the same, with 1 when they differ, and with 2 when they can't be compared (another length or rate).
 

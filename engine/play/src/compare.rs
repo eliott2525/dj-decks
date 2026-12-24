@@ -116,6 +116,17 @@ fn differ<'a>(a: &'a Value, b: &'a Value, places: &'a [(&str, &str)]) -> impl It
         .map(|(place, name)| format!("{name}: {} before, {} after", show(a.pointer(place)), show(b.pointer(place))))
 }
 
+/// Both loaded their songs in the same order, because the script is the same. A song without a mark wasn't read to its end,
+/// and tells nothing.
+fn other_songs(a: &Value, b: &Value) -> Option<String> {
+    let loads = |report: &Value| report["loads"].as_array().cloned().unwrap_or_default();
+    let mark = |load: &Value| load["mark"].as_str().filter(|mark| !mark.is_empty()).map(String::from);
+    loads(a).iter().zip(&loads(b)).enumerate().skip(1).find_map(|(number, (a, b))| {
+        let (a, b) = (mark(a)?, mark(b)?);
+        (a != b).then(|| format!("song {number} of those that were loaded: '{a}' before, '{b}' after"))
+    })
+}
+
 /// Whether both made about as much sound.
 fn as_long(a: &Value, b: &Value) -> bool {
     match (a["seconds"].as_f64(), b["seconds"].as_f64()) {
@@ -143,6 +154,7 @@ fn rows(text: &mut String, before: &Value, after: &Value, places: &[(&str, &str)
 
 fn both(before: &Value, after: &Value) -> Result<String, String> {
     let mut why: Vec<String> = differ(before, after, &SAME).collect();
+    why.extend(other_songs(before, after));
     if !as_long(before, after) {
         why.extend(differ(before, after, &[("/seconds", "how many seconds of sound were made")]));
     }

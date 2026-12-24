@@ -228,9 +228,12 @@ impl Finding {
         self.came.and(self.answer()?.beats()).map(|(grid, _)| grid)
     }
 
-    /// When the deck got them, since the start.
-    pub fn came(&self) -> Option<Nanos> {
-        self.came
+    /// When the deck really got them, since the start. That can be later than the answer, and never, when another song was
+    /// on the deck.
+    pub fn came_at(&mut self, when: Option<Nanos>) {
+        if self.answer().is_some_and(|answer| answer.beats().is_some()) {
+            self.came = when;
+        }
     }
 
     /// Before it plays. Without the last full stop.

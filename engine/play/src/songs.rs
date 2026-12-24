@@ -8,14 +8,17 @@
 //!   plays: nothing, until the next press.
 
 use crate::beats_file;
+use crate::feeder::Placed;
 use crate::grid::{Grid, Source};
 use crate::hash::Hash;
 use crate::music::{beats_mark, grid_of, made_up, sound_mark};
 use crate::nowhere::{Coming, Ready};
 use crate::options::Options;
+use crate::os;
+use crate::report::say;
 use crate::script::short;
 use crate::search::Finding;
-use crate::stick::{Checked, Chosen, Shelf};
+use crate::stick::{Checked, Chosen, Shelf, changed};
 use crate::times::rounded;
 use deck_core::{Beats, Loaded, MAX_FRAMES, Track};
 use deck_decode::Outcome;
@@ -25,6 +28,7 @@ use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 /// The report lists at most this many songs. The text says how many there were.
@@ -33,6 +37,9 @@ const MOST_LISTED: usize = 100;
 const LOOK: Duration = Duration::from_micros(500);
 /// How long a song that can't be played may still take to say what is in its file. A stick can also never answer.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Whoever waits for a song longer than this hears why nothing happens.
+const LONG: Duration = Duration::from_secs(3);
 
 pub const COMING: &str = "they come while it plays, as soon as the whole file was compared with the library";
 
@@ -105,7 +112,7 @@ impl Wanted {
     }
 
     /// The files that nothing may be written over.
-    fn files(&self) -> Vec<PathBuf> {
+    pub fn files(&self) -> Vec<PathBuf> {
         match &self.from {
             From::MadeUp(_) => Vec::new(),
             From::File(_) => vec![self.file.clone(), beats_file::path_for(&self.file)],
@@ -259,8 +266,16 @@ impl Song {
     /// Waits until it can play. `whole` waits until nothing about it can change any more.
     pub fn wait(&mut self, whole: bool) -> Result<(), String> {
         let begun = Instant::now();
+        let mut told = false;
         loop {
             while self.turn().is_some() {}
+            if !told && begun.elapsed() > LONG {
+                told = true;
+                say(
+                    true,
+                    &format!("Still waiting for '{}'. Its file comes slowly, or not at all.\n", self.wanted.name()),
+                );
+            }
             let stick = matches!(self.wanted.from, From::Stick(_));
             if let Some(why) = &self.refused {
                 // Then it can also say whether that is the right file.
@@ -306,6 +321,24 @@ impl Song {
     fn let_go(&mut self) {
         self.load = None;
         self.track = None;
+    }
+
+    /// Whether its file isn't the one that the Mac wrote.
+    fn is_changed(&self) -> bool {
+        self.bytes.is_some_and(|bytes| bytes.identity == Identity::Other)
+    }
+
+    /// What was really on the deck, and when. It counts more than what was planned.
+    fn was_on_deck(&mut self, placed: Placed) {
+        (self.on_deck_at, self.beats_at) = (placed.on_deck, placed.beats);
+        if self.beats_at.is_none() && self.grid.take().is_some() {
+            self.beats_mark = beats_mark(None);
+            // The library had some, and they came too late.
+            if !self.unusable && self.checked.is_some() {
+                self.over = true;
+                self.compare();
+            }
+        }
     }
 
     /// Whether it can still come on the deck.
@@ -400,8 +433,8 @@ impl Song {
 /// What the deck gets now.
 #[derive(Debug)]
 pub enum News {
-    /// This song goes on the deck, in place of the one that was there.
-    Song(Loaded),
+    /// The song with this number goes on the deck, in place of the one that was there. The first one has 0.
+    Song(usize, Loaded),
     /// These beats belong to this track.
     Beats(Loaded),
     /// Nothing, but there is something to say.
@@ -419,6 +452,11 @@ pub struct Songs {
     /// The search for the beats of the first one.
     finding: Option<Finding>,
     words: String,
+    /// The tracks that are decoded to their end. Whoever lets go of a long track last needs some milliseconds to free its
+    /// memory, and that must not be the thread that presses the buttons. While a track is decoded, the decoder is the last.
+    held: Vec<Arc<Track>>,
+    /// To the thread that frees them.
+    away: Sender<Arc<Track>>,
 }
 
 impl Songs {
@@ -435,7 +473,13 @@ impl Songs {
         let mut first = Song::choose(first, None);
         first.wait(whole)?;
         let finding = options.find.map(|not_before| Finding::later((not_before * 1e9).round() as Nanos));
-        Ok(Songs { shelf, script, all: vec![first], finding, words: String::new() })
+        let (away, old) = channel::<Arc<Track>>();
+        let frees = std::thread::Builder::new().name("deck-free".into()).spawn(move || {
+            os::give_way();
+            old.into_iter().for_each(drop);
+        });
+        frees.map_err(|err| format!("can't start a thread: {err}"))?;
+        Ok(Songs { shelf, script, all: vec![first], finding, words: String::new(), held: Vec::new(), away })
     }
 
     pub fn first(&self) -> &Song {
@@ -506,21 +550,20 @@ impl Songs {
         if let Some(found) = self.finding.as_ref().and_then(Finding::grid) {
             self.all[0].beats_mark = beats_mark(Some(found));
             self.all[0].grid = Some(found.clone());
-            self.all[0].beats_at = self.finding.as_ref().and_then(Finding::came);
         }
     }
 
-    /// The script has asked for this one, or for `None`: what it had already. The newest choice counts, so another one
-    /// that is still on its way stops here.
-    pub fn choose(&mut self, song: Option<usize>, since: Nanos) {
-        self.leave();
+    /// The script has asked for this one, or for `None`: what it had already. The newest choice counts, so the stick only
+    /// works for that one and for what is `on_deck`.
+    pub fn choose(&mut self, song: Option<usize>, on_deck: &Track, since: Nanos) {
+        self.leave(on_deck);
         if let Some(wanted) = song.and_then(|song| self.script.get(song)) {
             self.all.push(Song::choose(wanted.clone(), Some(since)));
         }
     }
 
     /// Chooses the song after the last one that was chosen, or before it. Only on a stick, because only that has a list.
-    pub fn beside(&mut self, by: isize, since: Nanos) {
+    pub fn beside(&mut self, by: isize, on_deck: &Track, since: Nanos) {
         let last = self.all.iter().rev().find_map(|song| match &song.wanted.from {
             From::Stick(chosen) => Some(chosen.at),
             _ => None,
@@ -531,20 +574,33 @@ impl Songs {
         };
         let chosen = shelf.beside(last, by);
         self.words += &format!("Loads: {}\n", chosen.place.title);
-        self.leave();
+        self.leave(on_deck);
         self.all.push(Song::choose(Wanted::of_stick(chosen), Some(since)));
     }
 
-    fn leave(&mut self) {
+    fn leave(&mut self, on_deck: &Track) {
         if let Some(song) = self.all.last_mut().filter(|song| song.is_on_its_way()) {
             song.left = true;
-            song.let_go();
+        }
+        // Each round of the script begins with the first one, so that one stays.
+        for song in &mut self.all[1..] {
+            if !song.track.as_ref().is_some_and(|track| track.same(on_deck)) {
+                song.let_go();
+            }
+        }
+    }
+
+    /// Frees what nobody else holds any more.
+    fn free(&mut self) {
+        if let Some(at) = self.held.iter().position(|track| Arc::strong_count(track) == 1) {
+            let _ = self.away.send(self.held.swap_remove(at));
         }
     }
 
     /// The next thing that has happened. `on_deck` is what is on the deck, and `since` the time since the start. It never
     /// waits.
     pub fn turn(&mut self, on_deck: &Arc<Track>, since: Nanos) -> Option<News> {
+        self.free();
         for at in 0..self.all.len() {
             let song = &mut self.all[at];
             let Some(change) = song.turn() else { continue };
@@ -554,17 +610,21 @@ impl Songs {
                     let loaded = song.loaded()?;
                     song.beats_at = song.grid.as_ref().map(|_| since);
                     self.words += &song.text().unwrap_or_default();
-                    // Each round of the script begins with the first one, so that one stays.
-                    self.all[1..].iter_mut().filter(|other| other.on_deck_at != Some(since)).for_each(Song::let_go);
-                    return Some(News::Song(loaded));
+                    self.leave(&loaded.track);
+                    return Some(News::Song(at, loaded));
                 }
                 Change::Refused => {
                     let why = song.cant_play(song.refused.as_deref().unwrap_or_default());
                     self.words += &format!("{why}. What was on the deck stays there.\n");
                     return Some(News::Words);
                 }
-                // A song that can't be played has said everything.
-                Change::Read if song.on_deck_at.is_some() => {
+                Change::Read if song.refused.is_some() => {
+                    if song.is_changed() {
+                        self.words += &format!("{}.\n", changed());
+                        return Some(News::Words);
+                    }
+                }
+                Change::Read => {
                     let loaded = song.loaded()?;
                     self.words += &song.text().unwrap_or_default();
                     let news = if song.beats_at.is_none() && song.grid.is_some() {
@@ -578,7 +638,7 @@ impl Songs {
                     }
                     return Some(news);
                 }
-                Change::Read | Change::End => {}
+                Change::End => self.held.extend(song.track.clone()),
             }
         }
         let answer = self.finding.as_mut()?.turn(on_deck, since)?;
@@ -610,20 +670,29 @@ impl Songs {
         (song.grid.clone(), !song.settled || searching)
     }
 
-    /// The run is over, so the deck gets nothing more. Only what is known about the first song may still come, for at most
-    /// this long.
-    pub fn finish(&mut self, patience: Duration) {
+    /// The run is over, so the deck gets nothing more. `placed` says what it got: one for each song. Only what is known
+    /// about the first song and about one that was refused may still come, for at most this long.
+    pub fn finish(&mut self, placed: &[Placed], patience: Duration) {
         let begun = Instant::now();
         for (number, song) in self.all.iter_mut().enumerate() {
             song.over = true;
             while song.turn().is_some() {}
-            while number == 0 && song.load.is_some() && song.bytes.is_none() && begun.elapsed() < patience {
+            let matters = number == 0 || song.refused.is_some();
+            while matters && song.load.is_some() && song.bytes.is_none() && begun.elapsed() < patience {
                 std::thread::sleep(LOOK);
                 while song.turn().is_some() {}
             }
             if song.checked.is_none() && song.on_deck_at.is_some() {
                 song.compare();
             }
+        }
+        let placed = |number: usize| placed.get(number).copied().unwrap_or_default();
+        if let Some(finding) = &mut self.finding {
+            finding.came_at(placed(0).beats);
+        }
+        self.found();
+        for (number, song) in self.all.iter_mut().enumerate() {
+            song.was_on_deck(placed(number));
         }
     }
 
@@ -644,7 +713,8 @@ impl Songs {
                 _ => format!("Song {number} of the script"),
             };
             if let Some(why) = &song.refused {
-                notes.push(format!("{which} can't be played: {why}. What was on the deck stayed there."));
+                let help = if song.is_changed() { format!(" {}.", changed()) } else { String::new() };
+                notes.push(format!("{which} can't be played: {why}. What was on the deck stayed there.{help}"));
             }
             if let Some(outcome) = song.outcome() {
                 if outcome.damaged > 0 {

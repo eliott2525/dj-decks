@@ -1,10 +1,11 @@
 //! One run from start to end: gets everything ready, plays, and puts together what was measured.
 
-use crate::feeder::Feeder;
+use crate::feeder::{Feeder, Placed};
 use crate::grid::Grid;
 use crate::keys::Keyboard;
 use crate::machine::{self, Busy, Cpu, Watch, percent_of_core};
 use crate::options::{Options, To};
+use crate::outputs::{Taken, write_report};
 use crate::script::{BUILT_IN, Script};
 use crate::search::Finding;
 use crate::songs::{News, Songs};
@@ -19,9 +20,9 @@ use rtrb::RingBuffer;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
@@ -72,6 +73,8 @@ struct Facts {
     problems: Vec<String>,
     /// Why the sound isn't in its file.
     not_saved: Option<String>,
+    /// When each song was on the deck.
+    placed: Vec<Placed>,
 }
 
 struct Named {
@@ -108,79 +111,6 @@ fn read_script(name: &OsStr) -> Result<Named, String> {
     Ok(Named { name, hash: format!("{hash:016x}"), script: Arc::new(script) })
 }
 
-/// Whether this file is in this folder or below it, or would be. Asks for the numbers of the folders, because one folder
-/// can have several names, and FAT32 doesn't care about large and small letters.
-fn is_inside(file: &Path, folder: &Path) -> bool {
-    let wanted = os::folder_id(folder);
-    let is_it = |above: &Path| os::folder_id(above) == wanted;
-    wanted.is_some() && real_folder(file).is_some_and(|real| real.ancestors().any(is_it))
-}
-
-/// The folder in which a file is, or in which opening it to write would make it. A link can lead to a file that isn't
-/// there yet, so this follows links one by one. `None` when nothing can be written there.
-fn real_folder(file: &Path) -> Option<PathBuf> {
-    let mut file = std::path::absolute(file).ok()?;
-    // Linux follows at most 40, and macOS 32.
-    for _ in 0..=40 {
-        let folder = file.parent()?.canonicalize().ok()?;
-        match file.read_link() {
-            Ok(to) => file = folder.join(to),
-            Err(_) => return Some(folder),
-        }
-    }
-    None
-}
-
-/// Checks that what we write doesn't replace what we read, and that it can be written, before anybody waits for a run.
-/// Returns the file for the JSON. It stays open, because who reads a pipe stops when it closes.
-fn check_outputs(options: &Options, songs: &Songs) -> Result<Option<File>, String> {
-    let full = |path: &Path| path.canonicalize().or_else(|_| std::path::absolute(path)).ok();
-    // One file can have two names.
-    let same = |a: &Path, b: &Path| full(a) == full(b) || os::file_id(a).is_some_and(|id| os::file_id(b) == Some(id));
-    let json = options.json.as_deref().filter(|_| !options.json_to_output());
-    let mut file = None;
-    let (mut taken, folder) = (songs.files(), songs.folder());
-    // The text can go to a file too.
-    taken.extend(["/dev/stdout", "/dev/stderr"].map(PathBuf::from).into_iter().filter(|path| path.is_file()));
-    taken.extend(options.script.iter().map(|name| if name == "-" { "/dev/stdin".into() } else { name.into() }));
-    for (name, path) in [("--save", options.save.as_deref()), ("--json", json)] {
-        let Some(path) = path else { continue };
-        if taken.iter().any(|other| same(other, path)) {
-            return Err(format!("'{name}' would write over '{}', which this run also uses", path.display()));
-        }
-        if folder.as_ref().is_some_and(|folder| is_inside(path, folder)) {
-            return Err(format!("'{name}' would write into the folder DECKS of the stick, which belongs to the Mac"));
-        }
-        // One of them can be in that folder.
-        if folder.is_some() && os::has_several_names(path) {
-            return Err(format!(
-                "'{name}' needs a file with one name, and '{}' has several (hard links)",
-                path.display()
-            ));
-        }
-        let pipe = os::is_pipe(path);
-        if pipe && name == "--save" {
-            return Err(format!("'--save' needs an ordinary file, and '{}' is a pipe", path.display()));
-        }
-        taken.push(path.to_path_buf());
-        // Leaves what is in the file until there is something new.
-        file = Some(os::open_to_write(path).map_err(|err| {
-            let why = if pipe { ", so perhaps nobody reads this pipe" } else { "" };
-            format!("can't write '{}': {err}{why}", path.display())
-        })?);
-    }
-    Ok(file.filter(|_| json.is_some()))
-}
-
-/// Replaces what is in the file.
-fn write_report(file: &mut File, text: &str) -> std::io::Result<()> {
-    // Only an ordinary file has a length.
-    if file.metadata()?.is_file() {
-        file.set_len(0)?;
-    }
-    file.write_all(text.as_bytes())
-}
-
 /// Plays with a script, or with the keyboard. `Ok` says if nothing was late, missing or broken.
 pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     let named = match &options.script {
@@ -204,7 +134,13 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     let card = None;
 
     let mut songs = Songs::open(options, &named.script.songs, options.to == To::Nowhere)?;
-    let mut json_file = check_outputs(options, &songs)?;
+    let mut files = songs.files();
+    files.extend(options.script.iter().map(|name| if name == "-" { "/dev/stdin".into() } else { name.into() }));
+    let mut taken = Taken::new(files, songs.folder());
+    // The writer opens it again.
+    options.save.as_deref().map(|path| taken.open("--save", path)).transpose()?;
+    let json = options.json.as_deref().filter(|_| !options.json_to_output());
+    let mut json_file = json.map(|path| taken.open("--json", path)).transpose()?;
     let loaded = songs.begin();
     // Only on the screen: a report never says which song it was.
     let to_errors = options.json_to_output();
@@ -248,7 +184,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     let (temperature, clock_mhz) = watch.finish();
 
     // Whoever has pressed Esc doesn't want to wait. Otherwise the report says which file it was, if that comes soon.
-    songs.finish(if keys { Duration::ZERO } else { PATIENCE });
+    songs.finish(&facts.placed, if keys { Duration::ZERO } else { PATIENCE });
     let (first, finding) = (songs.first(), songs.finding());
     let text = first.text();
     if !keys && text != before {
@@ -453,6 +389,7 @@ fn play_nowhere(
         notes: Vec::new(),
         problems,
         not_saved: played.not_saved,
+        placed: played.placed,
     })
 }
 
@@ -553,8 +490,8 @@ fn play_live(
     loop {
         let now = os::now();
         feeder.feed(&mut remote, now);
-        if let Some((song, when)) = feeder.asked() {
-            songs.choose(song, when.saturating_sub(start));
+        for (song, when) in feeder.asked() {
+            songs.choose(song, feeder.track(), when.saturating_sub(start));
         }
         // After the end, nothing reaches the deck any more.
         while now >= start
@@ -562,7 +499,7 @@ fn play_live(
             && let Some(news) = songs.turn(feeder.track(), now - start)
         {
             match news {
-                News::Song(loaded) => feeder.put(&mut remote, loaded, now),
+                News::Song(number, loaded) => feeder.put(&mut remote, number, loaded, now),
                 News::Beats(Loaded { track, beats }) => {
                     feeder.beats_at(now, &track, beats);
                     feeder.feed(&mut remote, now);
@@ -623,7 +560,7 @@ fn play_live(
                     signs.done.store(true, Ordering::Release);
                 }
                 if let Some(by) = keyboard.chosen() {
-                    songs.beside(by, os::now().saturating_sub(start));
+                    songs.beside(by, feeder.track(), os::now().saturating_sub(start));
                     let (grid, coming) = songs.beats_of(feeder.track());
                     keyboard.tell(grid, coming, &songs.words());
                 }
@@ -726,5 +663,6 @@ fn play_live(
         notes,
         problems,
         not_saved,
+        placed: feeder.placed(),
     })
 }

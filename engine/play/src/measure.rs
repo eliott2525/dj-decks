@@ -2,6 +2,7 @@
 
 use crate::machine;
 use crate::os;
+use crate::outputs::{Taken, write_report};
 use crate::report::{print, say};
 use crate::script::short;
 use crate::songs::{Song, Wanted};
@@ -14,6 +15,8 @@ use std::path::{Path, PathBuf};
 /// From the choice of a song, in milliseconds. From `ROADMAP.md`, chapter 5.
 const SOUND_GOAL: f64 = 500.0;
 const WHOLE_GOAL: f64 = 2000.0;
+/// Other endings of a name are not for the report, because they can be a part of the title.
+const KINDS: [&str; 9] = ["aac", "aif", "aiff", "flac", "m4a", "mp3", "mp4", "ogg", "wav"];
 /// So much of a file must come from the disk itself before its times count as cold.
 const COLD: f64 = 0.95;
 
@@ -65,13 +68,10 @@ pub fn load(args: Vec<OsString>) -> Result<bool, String> {
     if wanted.iter().any(|wanted| wanted.file.as_os_str().is_empty()) {
         return Err("'load' needs a music file, because a track that is made up is always there".into());
     }
-    // Nothing is written on a stick, and never over a song.
-    if let Some(path) = asked.json.as_deref().filter(|path| *path != Path::new("-") && path.exists())
-        && (shelf.is_some() || !path.extension().is_some_and(|end| end.eq_ignore_ascii_case("json")))
-    {
-        return Err(format!("'{}' is there already, so the report doesn't go there", path.display()));
-    }
     let to_errors = asked.json.as_deref() == Some(Path::new("-"));
+    let mut taken = Taken::new(wanted.iter().flat_map(Wanted::files).collect(), shelf.as_ref().map(Shelf::folder));
+    let json_path = asked.json.as_deref().filter(|_| !to_errors);
+    let mut json_file = json_path.map(|path| taken.open("--json", path)).transpose()?;
     say(
         to_errors,
         "Milliseconds after the choice of the song. The goals are 500 for the first sound, and 2000 for all.\n",
@@ -82,9 +82,8 @@ pub fn load(args: Vec<OsString>) -> Result<bool, String> {
     for wanted in wanted {
         let (name, file) = (wanted.name(), wanted.file.clone());
         let size = file.metadata().map_or(0, |about| about.len());
-        if asked.cold {
-            os::forget_file(&file).map_err(|err| format!("can't ask the system to forget '{name}': {err}"))?;
-        }
+        // A file that can't be opened says so when it is loaded.
+        let forgotten = !asked.cold || os::forget_file(&file).is_ok();
         let before = os::read_from_disk();
         let mut song = Song::choose(wanted, None);
         let played = song.wait(true);
@@ -110,14 +109,15 @@ pub fn load(args: Vec<OsString>) -> Result<bool, String> {
             _ if !in_time => line += ". SLOWER than the goal",
             _ => {}
         }
-        if asked.cold && part.is_some_and(|part| part < COLD) {
+        let cold = !asked.cold || (forgotten && part.is_none_or(|part| part >= COLD));
+        if !cold && played.is_ok() {
             line += ". NOT COLD: the system still had it in memory";
         }
         say(to_errors, &format!("{line}\n"));
-        good &= played.is_ok() && in_time && !matches!(load["file"].as_str(), Some("changed" | "unreadable"));
+        good &= played.is_ok() && cold && in_time && !matches!(load["file"].as_str(), Some("changed" | "unreadable"));
         load["mb"] = json!(rounded(size as f64 / 1e6));
         load["seconds"] = json!(song.seconds().map(rounded));
-        load["kind"] = json!(file.extension().map(|end| end.to_string_lossy().to_lowercase()));
+        load["kind"] = json!(file.extension().and_then(|end| KINDS.iter().find(|kind| end.eq_ignore_ascii_case(kind))));
         load["from_disk"] = json!(part.map(rounded));
         loads.push(load);
     }
@@ -131,7 +131,10 @@ pub fn load(args: Vec<OsString>) -> Result<bool, String> {
     });
     if let Some(path) = &asked.json {
         let text = format!("{report:#}\n");
-        let written = if to_errors { print(&text) } else { std::fs::write(path, text) };
+        let written = match &mut json_file {
+            Some(file) => write_report(file, &text),
+            None => print(&text),
+        };
         written.map_err(|err| format!("the JSON couldn't be written to '{}': {err}", path.display()))?;
     }
     Ok(good)

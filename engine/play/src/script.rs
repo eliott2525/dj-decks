@@ -112,7 +112,7 @@ impl Script {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut lines = Vec::new();
         for (index, line) in text.lines().enumerate() {
-            let line = line.split('#').next().unwrap_or_default().trim();
+            let line = without_comment(line).trim();
             if !line.is_empty() {
                 let (at, what) = read_line(line).map_err(|err| format!("line {}: {err}", index + 1))?;
                 lines.push((at, index + 1, what));
@@ -121,6 +121,21 @@ impl Script {
         lines.sort_by_key(|(at, ..)| *at);
         put_together(lines)
     }
+}
+
+/// A comment starts at the beginning of a line or after a space. The name of a song can have the sign inside, as in
+/// "day #1.wav", so after `load` a comment also needs a space after the sign.
+fn without_comment(line: &str) -> &str {
+    let is_load = line.split_whitespace().nth(1) == Some("load");
+    let mut before = ' ';
+    for (at, sign) in line.char_indices() {
+        let alone = || line[at + 1..].chars().next().is_none_or(char::is_whitespace);
+        if sign == '#' && before.is_whitespace() && (!is_load || alone()) {
+            return &line[..at];
+        }
+        before = sign;
+    }
+    line
 }
 
 enum Line {
@@ -222,6 +237,11 @@ fn read_line(line: &str) -> Result<(Nanos, Line), String> {
         format!("it must start with a time in seconds, from 0 to {LONGEST}, and not with '{}'", short(time))
     })?;
     let action = words.next().ok_or("there is a time, but no action after it. For example: '2.5 play'")?;
+    // The name of a song stays as it is, also with two spaces in it.
+    let song = line[time.len()..].trim_start()[action.len()..].trim();
+    if action == "load" && !song.is_empty() {
+        return Ok((nanos(at), Line::Load(song.into())));
+    }
     let rest: Vec<&str> = words.collect();
     Ok((nanos(at), read_action(action, &rest)?))
 }
@@ -256,8 +276,7 @@ fn read_action(action: &str, rest: &[&str]) -> Result<Line, String> {
         }
         "end" if rest.is_empty() => Ok(Line::End),
         "end" => Err("'end' stands alone: its time is the length of the script".into()),
-        "load" if rest.is_empty() => Ok(Line::Action(Action::Load(None))),
-        "load" => Ok(Line::Load(rest.join(" "))),
+        "load" => Ok(Line::Action(Action::Load(None))),
         "play" => bare(Press::Play),
         "cue-down" => bare(Press::CueDown),
         "cue-up" => bare(Press::CueUp),

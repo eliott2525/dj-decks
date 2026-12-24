@@ -1,7 +1,7 @@
 //! A pretend card with a pretend clock. The deck never sees the real time, so the sound is the same each time, and only
 //! the measuring depends on the computer.
 
-use crate::feeder::Feeder;
+use crate::feeder::{Feeder, Placed};
 use crate::hash::Hash;
 use crate::os;
 use crate::script::Script;
@@ -65,6 +65,8 @@ pub struct Played {
     pub priority_got: u32,
     /// Why the sound isn't in its file.
     pub not_saved: Option<String>,
+    /// When each song was on the deck. The same in each run.
+    pub placed: Vec<Placed>,
 }
 
 /// How many blocks one run has, or why that is too much.
@@ -109,6 +111,7 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         deck_bytes: 0,
         priority_got,
         not_saved: None,
+        placed: Vec::new(),
     };
 
     for run in 0..plan.runs {
@@ -156,6 +159,7 @@ pub fn play(plan: &Plan, mut save: Option<Writer>) -> Result<Played, String> {
         if let Some(Err(err)) = save.take().map(Writer::finish) {
             played.not_saved = Some(not_saved(&err));
         }
+        played.placed = feeder.placed();
         let report = remote.report(START + at(count));
         played.late_presses = played.late_presses.max(report.late_presses);
         played.late_hands = played.late_hands.max(report.late_hands);

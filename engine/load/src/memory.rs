@@ -34,6 +34,8 @@ struct Inside {
     place: usize,
     /// Why nothing more comes.
     broken: Option<(ErrorKind, String)>,
+    /// That was because of the file or the stick.
+    unreadable: bool,
     /// Somebody holds the [`crate::Load`].
     asked: bool,
     /// The thread that reads is at work, and somebody decodes.
@@ -61,7 +63,9 @@ impl Drop for Ends<'_> {
         self.0.fail(ErrorKind::Other, "nobody reads this file any more".into());
         let mut inside = self.0.inside();
         inside.reading = false;
-        inside.tidy();
+        let _old = inside.tidy();
+        // Freeing a long file takes some milliseconds, and nobody may wait for the lock in that time.
+        drop(inside);
     }
 }
 
@@ -73,6 +77,7 @@ impl Memory {
             wanted: None,
             place: 0,
             broken: None,
+            unreadable: false,
             asked: true,
             reading: true,
             decoding: false,
@@ -92,6 +97,18 @@ impl Memory {
     fn fail(&self, kind: ErrorKind, why: String) {
         self.inside().broken.get_or_insert((kind, why));
         self.changed.notify_all();
+    }
+
+    /// The file can't be read any more, or it has changed.
+    fn fail_to_read(&self, kind: ErrorKind, why: String) {
+        self.inside().unreadable = true;
+        self.fail(kind, why);
+    }
+
+    /// Why the file couldn't be read to its end, if that is because of the file or the stick.
+    pub fn unreadable(&self) -> Option<String> {
+        let inside = self.inside();
+        inside.broken.as_ref().filter(|_| inside.unreadable).map(|(_, why)| why.clone())
     }
 
     /// Nobody asks about this file any more. With `stop`, nobody wants to hear it either.
@@ -134,7 +151,7 @@ impl Memory {
                 Work::Fetch(at) => match fetch(from, at, length) {
                     // It was dropped from memory. What comes now must be what the checksum has seen.
                     Ok(block) if at < next && sums.get(at) != Some(&blake3::hash(&block)) => {
-                        self.fail(ErrorKind::InvalidData, "the file has changed while it was read".into());
+                        self.fail_to_read(ErrorKind::InvalidData, "the file has changed while it was read".into());
                     }
                     Ok(block) => {
                         let mut inside = self.inside();
@@ -143,7 +160,7 @@ impl Memory {
                         drop(inside);
                         self.changed.notify_all();
                     }
-                    Err(err) => self.fail(err.kind(), err.to_string()),
+                    Err(err) => self.fail_to_read(err.kind(), err.to_string()),
                 },
             }
         }
@@ -190,11 +207,9 @@ impl Inside {
         true
     }
 
-    /// The bytes have done their work when nobody reads and nobody decodes.
-    fn tidy(&mut self) {
-        if !self.reading && !self.decoding {
-            self.blocks = Vec::new();
-        }
+    /// The bytes have done their work when nobody reads and nobody decodes. Then this gives them, for whoever frees them.
+    fn tidy(&mut self) -> Vec<Option<Block>> {
+        if self.reading || self.decoding { Vec::new() } else { std::mem::take(&mut self.blocks) }
     }
 }
 
@@ -293,7 +308,7 @@ impl Drop for Source {
     fn drop(&mut self) {
         let mut inside = self.memory.inside();
         inside.decoding = false;
-        inside.tidy();
+        let _old = inside.tidy();
         drop(inside);
         self.memory.changed.notify_all();
     }

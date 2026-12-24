@@ -33,6 +33,8 @@ stick() {
   if [ "$1" = fat32 ]; then mkfs.vfat -F 32 "$1.img" >/dev/null; else mkfs.exfat "$1.img" >/dev/null; fi
   loop=$(sudo losetup --find --show "$1.img")
   sudo dmsetup create stick --table "0 $sectors linear $loop 0"
+  # Linux reads 128 KB ahead on a stick. These machines do 4 MB, which makes the first piece of a slow file come late.
+  sudo blockdev --setra 256 /dev/mapper/stick
   mkdir -p mnt
   sudo mount -t "$([ "$1" = fat32 ] && echo vfat || echo exfat)" -o "uid=$(id -u)" /dev/mapper/stick mnt
 }
@@ -60,7 +62,7 @@ for name in exfat fat32; do
   "$write" mnt music/*
   say ""
   say "### $name on $(uname -m), $(findmnt -n -o FSTYPE mnt)"
-  say "First the limit itself, then ms after the choice of the song. Goals: 500 for the first sound, 2000 for everything."
+  say "It reads $(($(sudo blockdev --getra /dev/mapper/stick) / 2)) KB ahead. First the limit itself, then ms after the choice of the song. Goals: 500 for the first sound, 2000 for everything."
   say ""
   say "| MB/s | song | MB | first sound | file read, beats | all decoded | from the disk |"
   say "|---|---|---|---|---|---|---|"

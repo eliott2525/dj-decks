@@ -13,6 +13,7 @@ mod music;
 mod nowhere;
 mod options;
 mod os;
+mod outputs;
 mod play;
 mod report;
 mod script;

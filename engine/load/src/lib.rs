@@ -25,6 +25,9 @@ use std::time::{Duration, Instant};
 /// How often the first second is looked for.
 const LOOK: Duration = Duration::from_micros(2500);
 
+/// No song has more bytes than this, and a damaged disk can say any length.
+const LONGEST: u64 = 16 << 30;
+
 /// What the library says about a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Expected {
@@ -49,7 +52,7 @@ pub enum Identity {
 /// `Open`, `End` comes too, before or after `Read`.
 #[derive(Debug, Clone)]
 pub enum Step {
-    /// The first second is there, or the whole song if it is shorter: it can go on the deck.
+    /// The first second is there, or all that is in the file if that is less: it can go on the deck.
     Open(Arc<Track>),
     /// It can't be played. The text is for the owner, in plain English. What was on the deck stays there.
     Refused(String),
@@ -120,7 +123,14 @@ impl Load {
     /// because a stick can take long for that too.
     pub fn start(file: &Path, expected: Option<Expected>) -> Load {
         let file = file.to_path_buf();
-        Load::from(move || File::open(file), expected)
+        let open = move || {
+            // Opening a pipe would wait for somebody who writes into it.
+            if !std::fs::metadata(&file)?.is_file() {
+                return Err(io::Error::other("it isn't an ordinary file"));
+            }
+            File::open(file)
+        };
+        Load::from(open, expected)
     }
 
     /// The same with bytes that come from somewhere else. `open` runs on the thread that reads.
@@ -202,10 +212,15 @@ fn read<B: Bytes>(
             return;
         }
     };
+    if length > LONGEST {
+        teller.tell(Step::Refused(format!("it says that it has {} GB, and no song has that much", length >> 30)));
+        teller.tell(unknown);
+        return;
+    }
     let source = memory.open(length);
-    let on_thread = teller.clone();
+    let (own, on_thread, compare) = (Arc::clone(memory), teller.clone(), expected.is_some());
     let decoding = std::thread::Builder::new().name("deck-load-open".into());
-    if let Err(err) = decoding.spawn(move || decode(source, &on_thread)) {
+    if let Err(err) = decoding.spawn(move || decode(source, compare, &own, &on_thread)) {
         teller.tell(Step::Refused(format!("the computer has no room for more work: {err}")));
         teller.tell(unknown);
         return;
@@ -221,15 +236,30 @@ fn read<B: Bytes>(
     teller.tell(Step::Read { identity, sum });
 }
 
-/// The thread that waits for the decoder. It holds the track only until it was told.
-fn decode(source: Source, teller: &Teller) {
+/// The thread that waits for the decoder. It holds the track only until it was told. `compare` when somebody has said what
+/// to expect.
+fn decode(source: Source, compare: bool, memory: &Memory, teller: &Teller) {
     let decoding: Decoding = match deck_decode::open_from(source) {
         Ok(decoding) => decoding,
-        Err(problem) => return teller.tell(Step::Refused(problem.to_string())),
+        Err(problem) => {
+            teller.tell(Step::Refused(problem.to_string()));
+            // Then the rest of the file says nothing that anybody asked for, and the stick is free for the next song.
+            if !compare {
+                memory.let_go(true);
+            }
+            return;
+        }
     };
     let track = Arc::clone(&decoding.track);
     while decoding.outcome().is_none() && track.decoded() < u64::from(track.rate()) {
         std::thread::sleep(LOOK);
+    }
+    // The stick was pulled out before the first second was there. Such a piece must not end a song that plays.
+    if track.decoded() < u64::from(track.rate())
+        && decoding.outcome().is_some_and(|outcome| outcome.cut)
+        && let Some(why) = memory.unreadable()
+    {
+        return teller.tell(Step::Refused(deck_decode::Problem::Unreadable(why).to_string()));
     }
     teller.tell(Step::Open(track));
     let outcome = decoding.wait_without_track();

@@ -33,7 +33,7 @@ enum Without {
     FileUnreadable,
     /// The library has beats, and the deck can't use them in this track.
     Unusable,
-    /// The run was over before the whole file was read.
+    /// The whole file was compared after the run, or after the song had left the deck.
     NotInTime,
 }
 
@@ -65,10 +65,16 @@ impl Without {
             }
             Without::Unusable => UNUSABLE,
             Without::NotInTime => {
-                "The run was over before the whole file was read, and only then is it sure that the beats belong to it"
+                "The whole file has to be compared first, and that came after the run was over, or after another song took its \
+                 place"
             }
         }
     }
+}
+
+/// What to say about a file that isn't the one that the Mac wrote.
+pub fn changed() -> &'static str {
+    Without::FileChanged.text()
 }
 
 /// Where a song of a stick is.
@@ -367,10 +373,7 @@ impl Chosen {
 
     /// Why the music can't be played, with what helps against it.
     pub fn cant_play(&self, err: &str, identity: Identity) -> String {
-        let help = match identity {
-            Identity::Other => format!(". {}", Without::FileChanged.text()),
-            _ => String::new(),
-        };
+        let help = if identity == Identity::Other { format!(". {}", changed()) } else { String::new() };
         format!("'{}' on the stick: {err}{help}", self.place.title)
     }
 
