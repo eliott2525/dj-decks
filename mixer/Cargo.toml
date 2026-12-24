@@ -1,7 +1,7 @@
 # The sound of the mixer. It is apart from engine/, because the mixer is a computer of its own: it knows no tracks.
 [workspace]
 resolver = "3"
-members = ["core"]
+members = ["core", "bench"]
 # For the browser, with settings of its own.
 exclude = ["listen/engine"]
 

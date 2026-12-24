@@ -78,7 +78,7 @@ There is no crossfader and no sync, [as decided](../DECISIONS.md#decided).
 3. **Steps.** The mixer looks at its controls once per step: every 16 frames up to 48 kHz, 32 up to 96 kHz, 64 above. That is about a third of a millisecond. Steps are counted from the first frame ever made, so the size of a block never changes the sound.
 4. **Moments.** A move carries the frame from which it counts. It takes effect at the first step that starts at that frame or later. A move that comes too late counts from the next step. Moves act in the order in which they were sent.
 5. **Following the hand.** A control runs after the hand through three equal followers of 1.5 ms. After a sudden move, half of the way is done in 4 ms, and 99% in 13 ms. After 30 ms it is exactly where the hand is, in every bit. Volumes go in straight lines from step to step. (ours: a published time for DJ mixers was not found. The browser Chrome once used 4.5 ms for its volume, [says its maker](https://lists.w3.org/Archives/Public/public-audio/2013OctDec/0321.html))
-6. **Buttons** follow the same way, so a Cue button never clicks.
+6. **Buttons** follow the same way, so a Cue button never clicks. The echo time and the tempo don't: the echo has its own way to change (rule 65).
 7. **The queue** holds 256 moves. One more is given back to the sender, who tries again. Nothing is lost silently.
 
 ### Exact rules: the way through a channel
@@ -128,11 +128,11 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 60. **Buttons.** Each channel has a button for the echo and one for the reverb. On: what comes out of the slider also goes into the effect. Off: nothing new goes in, and what is inside rings out.
 61. **Amount.** From 0 to the middle, the effect is added and the track stays as it is. From the middle to 1, the effect stays and the track itself goes away, for the channels whose button is on. Each half follows the curve of the slider. At 0 the effect adds exactly nothing. (this is how the staff of the maker describes the DJM's echo: [forum](https://forums.pioneerdj.com/hc/en-us/community/posts/206037603-DJM900-NXS2-Echo-Decay-Issue-Video-explanation))
 62. **Time of the echo.** The number of beats times 60, divided by the tempo. When that is over 4 seconds, half of it, until it fits.
-63. **The first echo** comes exactly after that time, to the nearest frame, as loud as the track when the amount is in the middle.
-64. **Each next echo** is 4.4 dB quieter (times 0.6) and has less bass and less treble. The bass of the echo is cut from the first one on, so that two kicks don't add up. (ours. Mixxx: 3 dB. The Model 1 cuts its returns at 320 Hz)
-65. **When the time changes,** the echo blends from the old place to the new one, in about 20 ms. It doesn't glide, so the pitch never moves. A tempo that moves all the time starts one blend after the other.
-66. **The reverb** has no beat. It starts within 30 ms, is dense, and dies away evenly. Its length is the time until it is 60 dB quieter: from 0.4 s to 8 s, and about 1.8 s in the middle. The bass doesn't go in. The left and right side differ. (ours)
-67. **It always ends.** Neither effect can get louder by itself, at any setting. After the last sound went in, the output becomes exactly 0 in a limited time.
+63. **The first echo** comes exactly after that time, to the nearest frame, as loud as the track when the amount is in the middle. Counted at the first frame that isn't 0.
+64. **Each next echo** is 4.4 dB quieter (times 0.6) and has less bass and less treble. The bass is cut by 12 dB per octave below 200 Hz from the first echo on, so that two kicks don't add up. The treble loses 3 dB each time, from about 5 kHz. In between, from 950 to 1,300 Hz, only the 4.4 dB count. (ours. Mixxx: 3 dB for each echo. The Model 1 cuts its returns at 320 Hz)
+65. **When the time changes,** the echo blends from the old place to the new one, in 20 ms. It doesn't glide, so the pitch never moves. A time that keeps moving starts at most one blend every 100 ms, and only when it is 2 ms away. A smaller change counts after half a second of rest.
+66. **The reverb** has no beat. It starts after 5 ms, is dense, and dies away evenly. Its length is the time until it is 60 dB quieter: from 0.4 s to 8 s, and 1.8 s in the middle. High notes die sooner: at 8 kHz in a bit more than half the time. Below 250 Hz and above 12 kHz less and less goes in, by 12 dB per octave. A steady noise comes back as loud as it went in, at every length. The left and right side differ. (ours)
+67. **It always ends.** Neither effect can get louder by itself, at any setting. After the last sound went in, the output becomes exactly 0 in a limited time: the longest reverb in 40 s, and the echo after about 32 echoes, which is 8.5 s for echoes of a quarter of a second and 128 s for the longest ones of 4 s.
 
 ### Exact rules: too loud
 
@@ -213,10 +213,10 @@ Test sounds are single notes, noise and single impulses. They are made to be mea
 | Clicks | Notes of 50 and 100 Hz at full volume, while one control jumps from end to end, and while a hand moves it. What appears above 3 kHz was made by the mixer. The engine's own measure | Below -80 dB with a hand that needs at least 50 ms from end to end. A jump in no time, which only a computer can do, is measured and shown |
 | Added noise and distortion | A note of 1 kHz at full volume, with every knob at some place, below the limiter | Below -120 dB |
 | Echo | One impulse. When and how loud each echo comes | The nearest frame. Within 0.1 dB in its own band |
-| Reverb | One impulse. Time to -60 dB in each octave, how dense, how even, left against right | Within 10% of the asked length at 500 Hz to 2 kHz. Echo density 0.9 or more after 80 ms ([Abel and Huang](https://arxiv.org/pdf/2404.00082), p. 8). No single note rings longer than its neighbours |
+| Reverb | One impulse. Time to -60 dB in each octave, how dense, how even, left against right | Within 10% of the asked length at 500 Hz to 2 kHz. Echo density 0.9 or more at 80 ms, and on average from there on ([Abel and Huang](https://arxiv.org/pdf/2404.00082), p. 8). The loudest single note of the late part stays below the rest of the notes around it |
 | Limiter | Loud notes, noise and impulses up to +18 dB | Never above the ceiling. A steady note of 50 Hz that is 6 dB too loud: distortion below -60 dB |
-| Silence | Silence in, with everything at every place | Exactly 0 out. After a sound: exactly 0 within 40 s with the longest reverb |
-| Damaged input | Numbers that aren't numbers, infinite, enormous, tiny, for a while and then a normal sound | No bad number comes out. After 40 s, the output is the same as if it had never happened |
+| Silence | Silence in, with everything at every place | Exactly 0 out. After a sound: exactly 0 in the time of rule 67 |
+| Damaged input | Numbers that aren't numbers, infinite, enormous, tiny, for a while and then a normal sound | No bad number comes out. After 40 s, the output is the same as if it had never happened, to within -120 dB. After a silence, in every bit |
 | Block size | The same moves in blocks of 1, 64, 127, 256, 512 and changing | The same in every bit |
 | Random hands | Thousands of scripts that move all controls, repeatable from a seed | All rules above, in each of them |
 | Memory | Everything reserved, and that nothing is reserved while it plays | Below 20 MB. Nothing |

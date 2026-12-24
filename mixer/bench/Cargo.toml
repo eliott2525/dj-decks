@@ -1,0 +1,16 @@
+[package]
+name = "mixer-bench"
+description = "Measures the mixer against mixer/SPEC.md. No sound card needed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mixer-core.workspace = true
+# The engine's own measure of a click, and its counter of reserved memory. So "-80 dB" means the same in both.
+deck-bench = { path = "../../engine/bench" }
+
+[lints]
+workspace = true

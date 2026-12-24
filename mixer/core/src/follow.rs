@@ -27,6 +27,12 @@ impl Follow {
         self.to = to;
     }
 
+    /// Is there at once.
+    pub(crate) fn jump(&mut self, to: f64) {
+        self.to = to;
+        self.behind = [to; 3];
+    }
+
     /// One step further. Gives where the control is at the end of it.
     pub(crate) fn step(&mut self) -> f64 {
         let mut ahead = self.to;

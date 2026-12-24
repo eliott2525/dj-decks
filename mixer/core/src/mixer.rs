@@ -202,7 +202,11 @@ impl Mixer {
         self.left = n;
         while let Some(m) = self.waiting.due(self.frame) {
             if let (Some(value), Some(h)) = (m.control.clean(m.value), self.hands.get_mut(m.control.number())) {
-                h.go(place(m.control, value));
+                // The echo blends to a new time by itself (rule 65), and a smooth way there would only make it wait.
+                match m.control {
+                    Control::EchoBeats | Control::Tempo => h.jump(value),
+                    c => h.go(place(c, value)),
+                }
             }
         }
         let mut now = [0.0; COUNT];
