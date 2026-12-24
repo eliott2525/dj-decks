@@ -10,9 +10,9 @@ use library_types::Key;
 
 // `profiles.py` learned these three from the same tracks as the profiles, with chances from profiles that hadn't seen
 // the track.
-const CHANCE: f64 = 1.09;
-const THIRD: f64 = 1.50;
-const OFFSET: f64 = -0.29;
+const CHANCE: f64 = 1.12;
+const THIRD: f64 = 1.56;
+const OFFSET: f64 = -0.32;
 
 /// The chance that `key` is right, from 0 to 1. `chance` is the one that the profiles give it.
 pub fn of(notes: &Notes, key: Key, chance: f64) -> f64 {
