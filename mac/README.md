@@ -107,7 +107,7 @@ What you hear depends on the output:
 
 - One pair of headphones or speakers has one sound for everybody. **Room** is the start. **Headphones mix** and **Split** (cue left, room right) replace it for everyone on that output, and the window says so all the time.
 - **Separate outputs** needs a sound card with four outputs: the room on 1 and 2, the headphones on 3 and 4. An Aggregate Device from Audio MIDI Setup also counts as one, but nobody has tried that.
-- With four outputs or more, 1 and 2 always play the room, so only **Room** and **Separate outputs** can be chosen there. The speakers of the Mac, and a device that plays on several others at once, never get the headphones mix either.
+- With four outputs or more, 1 and 2 always play the room, so only **Room** and **Separate outputs** can be chosen there. Speakers that macOS calls speakers never get the headphones mix. A device that plays the same on several others at once doesn't either.
 - A headset in a call runs at 16 kHz. Decks refuses it and stays on the output before.
 
 ### When an output changes
@@ -116,11 +116,11 @@ This is a proposal. The owner hasn't tried it.
 
 | What happens | What Decks does |
 |---|---|
-| The output is gone, was gone for a moment, plays on another socket, or has another number of channels | Silent at once. Both decks pause. No output opens until you choose one, also when the same one comes back. |
+| The output is gone, was gone for a moment, plays on another socket, or has another number of channels | Silent as soon as Decks knows it. Both decks pause. No output opens until you choose one, also when the same one comes back. |
 | You choose an output | It starts with **Room**, without Cue. Until Decks has seen that it is the one you chose, it is silent. |
-| The Mac takes another output, for example new headphones | Decks stays where it is and tells you. |
+| The Mac takes another output, for example new headphones | Decks stays where it is. It tells you, unless you chose the output yourself. |
 | The same output runs at another rate, or stops asking for sound | Decks opens it again by itself. **Room** and **Separate outputs** go on. **Headphones mix** and **Split** go back to **Room**. |
-| The Mac slept | The same: the room, without Cue. |
+| The Mac slept | Decks goes on, with the room in place of **Headphones mix** and **Split**. |
 
 This prints what came out of each pretend output in 13 such stories, with two decks that differ only in the cued track. The last story breaks the rule on purpose, to show that the measurement sees a leak:
 
@@ -130,8 +130,9 @@ cargo test --locked pull_the_cable -- --nocapture
 
 **What Decks can't see.** Go back to **Room** before you pull a cable or plug something in.
 
-- **A change that nobody tells.** Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. When macOS says that it happened, Decks is silent from the next block on. When macOS only shows it, Decks sees it within about 150 ms while the headphones mix is on. When nothing shows it, the speakers play the headphones mix until you choose **Room**.
+- **A change that nobody tells.** Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. When macOS says that it happened, Decks is silent from the next block on. When macOS only shows it, Decks sees it within about 150 ms while the headphones mix goes out, and within about 600 ms while it doesn't. When nothing shows it, the speakers play the headphones mix until you choose **Room**.
 - **What is on the cable.** Loudspeakers on a headphone socket, a splitter with headphones and loudspeakers, and a Bluetooth or USB device that is a loudspeaker all look like any other output. That is why Decks asks.
+- **What is on outputs 3 and 4.** On an amplifier for films they are loudspeakers. When a device that is made of several others changes the order of its parts and keeps the number of channels, 3 and 4 can become other wires.
 - **What a sound card does inside.** Some play outputs 1 and 2 on the headphone socket too, or have a knob or a switch that mixes 3 and 4 into the main outputs. Decks sends the right numbers, and the card can still mix them. Listen to each output before anyone else does.
 - **The preview in Prepare.** It goes through the output of the Mac, and none of this guards it.
 

@@ -142,8 +142,8 @@
 #output { padding-right: 28px; text-overflow: ellipsis }
 #hearLabel { margin-left: 6px; white-space: nowrap }
 #hear button { flex: none; padding: 0 10px }
-#choose { flex: 0 1 auto; min-width: 0 }
-#choose button { flex: 0 1 auto; min-width: 0; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#places { flex: 0 1 auto; min-width: 0 }
+#places button { flex: 0 1 auto; min-width: 0; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #hearing { min-height: 18px; line-height: 18px; margin-top: calc(4px - var(--gap)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #hearing.warn { font-weight: 600; white-space: normal }
 #hearing.warn::before { content: ''; display: inline-block; vertical-align: 1px; margin-right: 6px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }

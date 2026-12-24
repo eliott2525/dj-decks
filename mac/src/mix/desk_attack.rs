@@ -429,7 +429,8 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
         }
         67..=73 => {
             let to = ["room", "phones", "split", "separate"][dice.next(4)];
-            ("mixListen", json!({"to": to, "alone": dice.next(4) > 0}))
+            // Sometimes the answer is about the output before this one.
+            ("mixListen", json!({"to": to, "alone": t.desk.opened - u64::from(dice.next(4) == 0 && t.desk.opened > 0)}))
         }
         74..=78 => ("mixOutput", json!({"id": (["", "headphones", "speakers", "interface"][dice.next(4)])})),
         79..=84 => {
@@ -645,7 +646,7 @@ fn c3_random_hands_never_click() {
                     9 => ("mixTurn", json!({"deck": deck, "control": "low", "value": value * 2.0 - 1.0})),
                     10 => ("mixTurn", json!({"deck": deck, "control": "cue", "value": value})),
                     11 => ("mixPress", json!({"deck": deck, "press": "bend", "value": 0.02})),
-                    _ => ("mixListen", json!({"to": (["room", "phones", "split"][dice.next(3)]), "alone": true})),
+                    _ => ("mixListen", t.said(["room", "phones", "split"][dice.next(3)])),
                 };
                 let _ = t.ask(op, args.clone());
                 log.push(format!("{op} {args}"));

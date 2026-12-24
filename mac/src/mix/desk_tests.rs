@@ -141,6 +141,8 @@ impl Drop for Pulled {
 struct Trial {
     bench: Arc<Bench>,
     desk: Desk,
+    /// When the thread of the desk comes by, for the tests that count that too.
+    next: Nanos,
 }
 
 /// A stereo file of 16 bits with the same number on both sides.
@@ -187,7 +189,7 @@ impl Trial {
     fn new(rows: &[(&'static str, usize, u32)]) -> Self {
         let bench = Arc::new(Bench::default());
         bench.clock.store(1_000_000_000, Ordering::Relaxed);
-        let mut trial = Self { desk: Desk::new(Box::new(bench.clone())), bench };
+        let mut trial = Self { desk: Desk::new(Box::new(bench.clone())), bench, next: 0 };
         trial.plug(rows);
         trial.ask("mixOpen", json!({})).unwrap();
         trial
@@ -251,7 +253,13 @@ impl Trial {
 
     /// The owner chooses what to hear, and says that only their headphones are on this output.
     fn hear(&mut self, to: &str) {
-        self.ask("mixListen", json!({"to": to, "alone": true})).unwrap();
+        let args = self.said(to);
+        self.ask("mixListen", args).unwrap();
+    }
+
+    /// The question for this output, with the answer that only headphones play it.
+    fn said(&self, to: &str) -> Value {
+        json!({"to": to, "alone": self.desk.opened})
     }
 
     fn choose(&mut self, id: &str) {
@@ -353,7 +361,8 @@ fn a_lost_output_waits_for_a_choice() {
         // Also when the same headphones come back.
         t.waits(&[PHONES, SPEAKERS]);
         assert!(t.ask("mixPress", json!({"deck": 0, "press": "play"})).is_err());
-        assert!(t.ask("mixListen", json!({"to": to, "alone": true})).is_err());
+        let said = t.said(to);
+        assert!(t.ask("mixListen", said).is_err());
 
         // Chosen: the room, and nothing plays before Play. Deck B with Cue on is not on the speakers.
         t.choose("speakers");
@@ -408,10 +417,11 @@ fn a_card_with_other_channels_is_another_output() {
 fn a_card_with_four_outputs_never_has_the_headphones_on_one_and_two() {
     let mut t = cueing(&[FOUR], noise(2));
     for to in ["phones", "split"] {
-        let why = t.ask("mixListen", json!({"to": to, "alone": true})).unwrap_err();
+        let said = t.said(to);
+        let why = t.ask("mixListen", said).unwrap_err();
         assert!(why.contains("Separate outputs"), "{why}");
+        assert!(t.desk.state()["output"]["never"][to].is_string());
     }
-    assert!(t.desk.state()["output"]["never"].is_string());
     // Even if somebody got past that.
     for listen in [Listen::Phones, Listen::Split] {
         t.desk.shared.set_listen(listen);
@@ -427,7 +437,9 @@ fn the_headphones_mix_on_a_shared_output_needs_a_yes() {
     let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
     for to in ["phones", "split"] {
         assert!(t.ask("mixListen", json!({"to": to})).is_err());
-        assert!(t.ask("mixListen", json!({"to": to, "alone": "yes"})).is_err());
+        for wrong in [json!(true), json!("yes"), json!(0), json!(2)] {
+            assert!(t.ask("mixListen", json!({"to": to, "alone": wrong})).is_err());
+        }
         assert_eq!(t.listen(), Listen::Room);
     }
     t.hear("phones");
@@ -452,17 +464,50 @@ fn the_headphones_mix_on_a_shared_output_needs_a_yes() {
     }
 }
 
+/// The answer to the question is on its way while another output opens, or the same one opens again.
+#[test]
+fn a_late_answer_counts_for_no_other_output() {
+    for (id, opens) in [("speakers", true), ("call", false)] {
+        let mut t = cueing(&[PHONES, SPEAKERS, ("call", 1, 16_000)], noise(2));
+        let late = t.said("phones");
+        assert_eq!(t.ask("mixOutput", json!({"id": id})).is_ok(), opens);
+        assert!(t.ask("mixListen", late).is_err());
+        assert_eq!((t.listen(), t.desk.state()["output"]["alone"].clone()), (Listen::Room, json!(false)));
+    }
+}
+
 #[test]
 fn known_speakers_never_get_the_headphones_mix() {
-    for id in ["built-in speakers", "all at once"] {
-        let mut t = cueing(&[(id, 2, 48_000)], noise(2));
-        for to in ["phones", "split"] {
-            let why = t.ask("mixListen", json!({"to": to, "alone": true})).unwrap_err();
-            assert!(why.starts_with(id), "{why}");
+    let mut t = Trial::new(&[]);
+    for (id, channels, all) in [
+        ("built-in speakers", 2, true),
+        ("built-in speakers", 6, true),
+        ("all at once", 2, false),
+        ("all at once", 4, false),
+    ] {
+        t.plug(&[(id, channels, 48_000)]);
+        t.choose(id);
+        for to in ["phones", "split", "separate"] {
+            let said = t.said(to);
+            // Several devices with four outputs together can have headphones on the second one.
+            let fits = !all && to == "separate" && channels > 3;
+            assert_eq!(t.ask("mixListen", said).is_ok(), fits, "{to} on {id} with {channels}");
+            assert_eq!(t.desk.state()["output"]["never"][to].is_null(), fits);
         }
-        assert_eq!((t.listen(), t.desk.state()["output"]["never"].is_string()), (Listen::Room, true));
-        assert!(loudest(&t.run(0.2)[0]) > 0.4, "the room plays");
+        assert!(t.desk.state()["output"]["never"]["room"].is_null());
+        t.plug(&[]);
+        t.wait(LOOK);
     }
+}
+
+/// Pulled out and replaced in the half second before anybody looked, and then the new one doesn't open. The old one must
+/// not go on.
+#[test]
+fn a_failed_choice_never_brings_back_an_output_that_is_gone() {
+    let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+    t.plug(&[SPEAKERS, ("call", 1, 16_000)]);
+    assert!(t.ask("mixOutput", json!({"id": "call"})).is_err());
+    t.waits(&[PHONES, SPEAKERS]);
 }
 
 #[test]
@@ -476,6 +521,11 @@ fn after_a_sleep_the_headphones_mix_is_gone_from_the_first_number_on() {
         let now = t.bench.now();
         let mut out = vec![1.0; BLOCK * row.channels];
         stage.fill(&mut out, row.channels, true, None, || now);
+        assert_eq!(loudest(&out), 0.0);
+        // The press was on its way when the computer fell asleep, and comes in between.
+        t.desk.shared.set_listen(Listen::Phones);
+        let mut out = vec![1.0; BLOCK * row.channels];
+        stage.fill(&mut out, row.channels, false, None, || now);
         assert_eq!(loudest(&out), 0.0);
         // The owner presses before the desk has looked. They have to say it again.
         assert!(t.ask("mixListen", json!({"to": to})).is_err());

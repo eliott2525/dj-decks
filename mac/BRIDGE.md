@@ -168,10 +168,11 @@ sounds.
 - `"mixOutputs"` lists the outputs, and `"mixOutput", {id}` opens one. "" is the
   one that the system uses at that moment. Every output starts with "room".
 - `"mixListen", {to,alone}` chooses "room", "phones", "split" or "separate".
-  "phones" and "split" take the place of the room on a shared output, so they
-  need `alone: true` once: the owner has said that only their headphones play
-  it. output.alone says whether that still counts, and output.never why this
-  output can't have them, or null.
+  "phones" and "split" take the place of the room on a shared output. So they
+  need alone once, when the owner has said that only their headphones play it:
+  the number output.opened of that output. A late answer about an earlier one
+  is refused. output.alone says whether the word still counts, and
+  output.never.phones and so on why this output can't do it, or null.
 - When output is null and trouble isn't, an output was lost or didn't open.
   Both decks are paused, and only `"mixOutput"` opens one again.
   [What counts as lost](README.md#when-an-output-changes).

@@ -65,6 +65,7 @@ unsafe extern "C" {
     fn decks_sound_watch(id: u32, context: *const c_void) -> i32;
     fn decks_sound_unwatch(id: u32, context: *const c_void);
     fn mach_absolute_time() -> u64;
+    fn mach_continuous_time() -> u64;
     fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
 }
 
@@ -338,6 +339,10 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
     // SAFETY: the context lives forever from here on.
     let told = unsafe { decks_sound_watch(number, std::ptr::from_ref(context).cast()) } == 0;
     let running = Running { unit, context, number, look, told, calls: (0, start) };
+    // Some cards take seconds before the first callback, and the computer can sleep in between.
+    // SAFETY: only reads a counter.
+    let goes_on = nanos(unsafe { mach_continuous_time() });
+    context.sleep.slept(goes_on, now());
     // It can have changed since the first look, before anybody listened.
     if self::look(number).is_some_and(|now| now.source != look.source) {
         context.leave();

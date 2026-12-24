@@ -247,7 +247,7 @@ async def outputs(s):
     page, loc = s.page, s.page.locator
     hearing, note = loc('#hearing'), loc('#note')
     listen = lambda name: page.get_by_role('button', name=name, exact=True)
-    choice = lambda name: loc('#choose').get_by_role('button', name=name, exact=True)
+    choice = lambda name: loc('#places').get_by_role('button', name=name, exact=True)
     apart, play = listen('Separate outputs'), named(page, 'Play deck B')
     await expect(apart).to_be_disabled()
     await loc('#output').select_option('interface')
@@ -316,7 +316,7 @@ async def outputs(s):
         await s.ask('mixTest', device=device, plugged=False)
     await expect(note).to_contain_text('Both decks are paused.')
     await expect(play).to_be_visible()
-    await expect(loc('#choose')).to_be_hidden()
+    await expect(loc('#places')).to_be_hidden()
     await s.picture('no-output')
     await play.click()
     await expect(loc('.say').last).to_contain_text('Test headphones was disconnected or changed.')

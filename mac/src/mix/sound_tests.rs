@@ -295,7 +295,7 @@ impl Cued {
         t.run(5);
         t.ask("mixPress", json!({"deck": 1, "press": "play"}));
         t.run(20);
-        t.ask("mixListen", json!({"to": "phones", "alone": true}));
+        t.ask("mixListen", json!({"to": "phones", "alone": 1}));
         t.run(20);
         assert!(t.run(20).iter().all(|n| *n > 0.1), "the headphones mix is heard");
         t
@@ -336,7 +336,7 @@ impl Cued {
     }
 
     fn refusal(&mut self) -> String {
-        let args = json!({"to": "phones", "alone": true});
+        let args = json!({"to": "phones", "alone": self.desk.opened});
         self.desk.request("mixListen", &args, CLOCK.load(Ordering::SeqCst)).unwrap_err()
     }
 }
@@ -367,7 +367,7 @@ fn news_without_a_change_and_old_news_leave_the_sound_alone() {
         t.is_lost_and_chosen();
         old.extend(listeners());
     }
-    t.ask("mixListen", json!({"to": "phones", "alone": true}));
+    t.ask("mixListen", json!({"to": "phones", "alone": 3}));
     t.run(20);
     // The news from before comes late, for the outputs that are closed and for the one that plays.
     assert!(old.len() == 3 && listeners() == old[2..]);

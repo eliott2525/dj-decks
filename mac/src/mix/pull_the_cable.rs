@@ -17,6 +17,8 @@ struct Case {
     listen: &'static str,
     /// What happens to the outputs. `None` when the computer sleeps for a moment.
     after: Option<Rows>,
+    /// The outputs that open by themselves then: only the same one at another rate.
+    opens: u64,
     /// What the owner chooses then, if they do.
     choose: Option<&'static str>,
     /// Somebody forgets the rule, and leaves the headphones mix on after a change. The measurement must see it.
@@ -31,6 +33,7 @@ const CASE: Case = Case {
     before: &[PHONES, SPEAKERS],
     listen: "phones",
     after: Some(&[PHONES, SPEAKERS]),
+    opens: 0,
     choose: None,
     broken: false,
     allowed: &[],
@@ -49,7 +52,12 @@ const CASES: [Case; 13] = [
     Case { what: "headphones pulled, nothing chosen", after: Some(&[SPEAKERS]), ..CASE },
     Case { what: "speakers chosen while the headphones play", choose: Some("speakers"), ..CASE },
     Case { what: "the Mac takes the speakers", after: Some(&[SPEAKERS, PHONES]), allowed: &[EARS], ..CASE },
-    Case { what: "the headphones run at another rate", after: Some(&[("headphones", 2, 44_100), SPEAKERS]), ..CASE },
+    Case {
+        what: "the headphones run at another rate",
+        after: Some(&[("headphones", 2, 44_100), SPEAKERS]),
+        opens: 1,
+        ..CASE
+    },
     Case { what: "the computer sleeps", after: None, ..CASE },
     Case {
         what: "interface pulled, speakers chosen",
@@ -80,6 +88,7 @@ const CASES: [Case; 13] = [
         before: &[FOUR],
         listen: "separate",
         after: Some(&[("interface", 4, 96_000)]),
+        opens: 1,
         allowed: &[("interface", 1)],
         ..CASE
     },
@@ -106,7 +115,8 @@ type Heard = BTreeMap<(usize, &'static str, usize), [f32; 2]>;
 
 const PARTS: [&str; 3] = ["before", "not seen yet", "after"];
 
-/// One block of both desks. Says how long it was, or `None` without a card.
+/// One block of both desks. Says how long it was, or `None` without a card. As in the app, the thread of the desk comes by
+/// after 100 ms at the latest, and sooner when the page has asked for something.
 fn step(twins: &mut [Trial; 2], dice: &mut Dice, slept: bool, part: usize, heard: &mut Heard) -> Option<f64> {
     let row = twins[0].bench.runs.lock().unwrap().as_ref().map(|(row, _)| row.clone())?;
     let frames = [BLOCK, 64, 512, 1, 2000][dice.next(5)];
@@ -118,8 +128,13 @@ fn step(twins: &mut [Trial; 2], dice: &mut Dice, slept: bool, part: usize, heard
         *room = room.max(without.abs());
         *cue = cue.max((with - without).abs());
     }
-    noisy.desk.tick();
-    quiet.desk.tick();
+    if noisy.bench.now() >= noisy.next {
+        let next = noisy.bench.now() + 1_000_000 * (1 + dice.next(100) as u64);
+        for t in [noisy, quiet] {
+            t.desk.tick();
+            t.next = next;
+        }
+    }
     Some(frames as f64 * 1000.0 / f64::from(row.rate))
 }
 
@@ -154,6 +169,13 @@ fn play(case: &Case, seed: u64, heard: &mut Heard) -> f64 {
             }
         }
     }
+    // Ten seconds to open something that nobody asked for.
+    if twins[0].bench.runs.lock().unwrap().is_none() {
+        for _ in 0..20 {
+            twins.iter_mut().for_each(|t| t.wait(LOOK));
+        }
+    }
+    assert_eq!(twins[0].opens() - opens, case.opens, "{}: opened by itself", case.what);
     if let Some(id) = case.choose {
         for t in &mut twins {
             t.choose(id);
@@ -175,10 +197,8 @@ fn play(case: &Case, seed: u64, heard: &mut Heard) -> f64 {
     for t in &twins {
         assert_eq!(loudest(&t.bench.first.lock().unwrap()), 0.0, "{}", case.what);
     }
-    if case.after.is_some_and(|rows| !rows.contains(&case.before[0])) && case.choose.is_none() {
-        let again = twins[0].bench.runs.lock().unwrap().is_some();
-        assert_eq!(twins[0].opens() - opens, u64::from(again), "{}: opened more than once", case.what);
-    }
+    let opened = case.opens + u64::from(case.choose.is_some());
+    assert_eq!(twins[0].opens() - opens, opened, "{}: opened by itself", case.what);
     late
 }
 
@@ -213,8 +233,11 @@ fn tell(case: &Case, moments: u64) -> (String, Vec<String>) {
             wrong.push(format!("{}, {}: {cue} of the headphones mix on {output}", case.what, PARTS[part]));
         }
     }
+    if !heard.keys().any(|(part, ..)| *part == 2) {
+        lines += &format!("{:<44}{:<14}nothing is open\n", "", PARTS[2]);
+    }
     if late > 0.0 {
-        lines += &format!("{:<58}for {late:.0} ms at most, if the card goes on and nobody tells\n", "");
+        lines += &format!("{:<44}not seen yet: up to {late:.0} ms here, if the card goes on and nobody tells\n", "");
     }
     // Nothing of this proves anything if nothing was there to be heard.
     let max = |part: usize, at: usize| {
@@ -226,7 +249,7 @@ fn tell(case: &Case, moments: u64) -> (String, Vec<String>) {
     } else if case.choose.is_some() || case.after.is_none() {
         assert!(max(2, 0) > 0.3, "{}: no room afterwards", case.what);
     }
-    let most = if case.listen == "separate" { 560.0 } else { 100.0 };
-    assert!(late < most, "{}: seen after {late} ms", case.what);
+    // 150 ms, and the block in which it happens.
+    assert!(late < 200.0, "{}: seen after {late} ms", case.what);
     (lines, wrong)
 }

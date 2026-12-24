@@ -25,7 +25,7 @@ pub struct Shared {
     listen: AtomicU8,
     /// Nothing goes out: the card stops soon, or the desk hasn't yet seen which device it is.
     closed: AtomicBool,
-    /// The computer slept, and the desk hasn't heard of it yet.
+    /// The computer slept, and the desk hasn't heard of it yet. Until then, a shared output has only the room.
     slept: AtomicBool,
     /// The two channels, the room, the headphones, and what the two limiters do.
     meters: [AtomicU32; 6],
@@ -77,9 +77,14 @@ impl Shared {
         self.closed.store(false, Ordering::Release);
     }
 
-    /// Whether the computer slept since the last question.
+    /// Whether the computer slept, and nobody has said [`Shared::awake`] since.
     pub fn slept(&self) -> bool {
-        self.slept.swap(false, Ordering::AcqRel)
+        self.slept.load(Ordering::Acquire)
+    }
+
+    /// The desk has heard of it, and has gone back to the room before.
+    pub fn awake(&self) {
+        self.slept.store(false, Ordering::Release);
     }
 
     /// The two channels before their faders, the room, the headphones, and what each limiter leaves of them.
@@ -184,9 +189,11 @@ impl Rig {
                 *told = new;
             }
         }
-        // In this order: the desk says what to hear before it opens the way.
+        // In this order: the desk says what to hear before it opens the way, and before it has dealt with a sleep.
         let open = !self.shared.closed.load(Ordering::Acquire);
-        let listen = open.then(|| self.shared.listen());
+        let slept = self.shared.slept();
+        let listen = self.shared.listen();
+        let listen = open.then_some(if slept && listen.shares() { Listen::Room } else { listen });
 
         let mut done = 0;
         for out in out.chunks_mut(PIECE * channels) {

@@ -15,8 +15,8 @@ use std::time::Duration;
 /// The card is looked at this often. After the last sound it stays open for as long.
 const LOOK: Nanos = 500_000_000;
 
-/// The same, while the headphones mix takes the place of the room. When macOS doesn't tell that the headphones were pulled
-/// out, everybody hears it until the next look. The thread comes by after 100 ms at the latest, so that is 150 ms.
+/// The same, while the headphones mix goes out. When macOS doesn't tell that something else plays it now, everybody hears
+/// it until the next look. The thread comes by after 100 ms at the latest, so that is 150 ms.
 const SOON_AGAIN: Nanos = 50_000_000;
 
 /// The engine has seen a press after this many blocks. No time would do: some cards take seconds to begin.
@@ -62,6 +62,8 @@ pub struct Desk {
     shared: Arc<Shared>,
     outputs: Box<dyn Outputs>,
     card: Option<(Opened, Box<dyn Card>)>,
+    /// How many outputs were opened. What the owner says about an output counts for that one only.
+    opened: u64,
     /// The device that the owner chose. `None` is the one that the system uses when an output opens.
     chosen: Option<String>,
     /// The output of the system at the last look.
@@ -170,6 +172,7 @@ impl Desk {
             shared,
             outputs,
             card: None,
+            opened: 0,
             chosen: None,
             system: None,
             waits: false,
@@ -227,6 +230,7 @@ impl Desk {
         }
         self.system = self.outputs.system().map(|device| device.id);
         self.card = Some((opened, card));
+        self.opened += 1;
         (self.waits, self.trouble) = (false, None);
         self.shared.sound();
         Ok(())
@@ -334,10 +338,14 @@ impl Desk {
 
     /// After a sleep the rig has already gone back to the room. What was said about the output counts no more either.
     fn woke(&mut self) {
-        if self.shared.slept() && self.alone {
-            self.room();
-            self.tell("This computer slept. You hear the room again, without Cue.".into());
+        if !self.shared.slept() {
+            return;
         }
+        if self.alone {
+            self.room();
+            self.tell("This computer slept. You hear the room, without Cue.".into());
+        }
+        self.shared.awake();
     }
 
     /// A few times each second while a card runs. Says whether it wants to be called again.
@@ -351,7 +359,7 @@ impl Desk {
             self.close();
             return false;
         }
-        let rest = if self.shared.listen().shares() { SOON_AGAIN } else { LOOK };
+        let rest = if self.shared.listen() == Listen::Room { LOOK } else { SOON_AGAIN };
         if now.saturating_sub(self.looked) >= rest {
             self.looked = now;
             self.check();
@@ -483,7 +491,8 @@ impl Desk {
                     return Err(why);
                 }
                 if to.shares() && !self.alone {
-                    if args["alone"] != true {
+                    // The answer can come late, when another output plays or the same one was opened again.
+                    if args["alone"] != self.opened {
                         return Err("First say that only your headphones play this output.".into());
                     }
                     self.alone = true;
@@ -509,6 +518,8 @@ impl Desk {
 
     /// The owner chooses an output, or the one of the system. When it doesn't open, the one that played goes on.
     fn choose(&mut self, id: Option<&str>) -> Result<(), String> {
+        // One that was pulled out just now doesn't go on when the new one doesn't open.
+        self.check();
         let before = self.card.as_ref().map(|(opened, _)| opened.device.clone());
         let heard = self.shared.listen();
         let new = id.map(String::from).or_else(|| self.outputs.system().map(|device| device.id));
@@ -666,9 +677,11 @@ impl Desk {
             let mut output = device(&opened.device);
             output["rate"] = opened.rate.into();
             output["block"] = opened.block.into();
-            // Whether the headphones mix may take the place of the room here, or why it never can.
+            output["opened"] = self.opened.into();
+            // Whether the headphones mix may take the place of the room here, and why something can't be heard at all.
             output["alone"] = self.alone.into();
-            output["never"] = refusal(Listen::Phones, &opened.device).into();
+            let never = Listen::ALL.map(|to| (name(to).to_string(), Value::from(refusal(to, &opened.device))));
+            output["never"] = Value::Object(never.into_iter().collect());
             output
         });
         let listen = name(self.shared.listen());
@@ -723,21 +736,20 @@ fn name(listen: Listen) -> &'static str {
 /// Why this can't be heard on this output, if so.
 fn refusal(to: Listen, on: &Device) -> Option<String> {
     let name = &on.name;
+    if to != Listen::Room && on.place == Place::Speakers {
+        return Some(format!("{name} is a loudspeaker. Connect headphones to hear Cue."));
+    }
     if to.shares() && on.channels > 3 {
         return Some(format!(
             "On {name}, outputs 1 and 2 are for the room. Choose Separate outputs, with your headphones on 3 and 4."
         ));
     }
     if !to.fits(on.channels) {
-        return Some("This output has too few channels for that.".into());
+        let needs = if to == Listen::Separate { 4 } else { 2 };
+        return Some(format!("Needs an output with {needs} channels. This one has {}.", on.channels));
     }
-    match on.place {
-        Place::Speakers if to.shares() => Some(format!("{name} is a loudspeaker. Connect headphones to hear Cue.")),
-        Place::Several if to.shares() => {
-            Some(format!("{name} plays on several devices at once. Choose your headphones alone to hear Cue."))
-        }
-        _ => None,
-    }
+    (to.shares() && on.place == Place::Several)
+        .then(|| format!("{name} plays on several devices at once. Choose your headphones alone to hear Cue."))
 }
 
 fn device(d: &Device) -> Value {
