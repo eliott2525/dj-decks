@@ -32,6 +32,8 @@ const MOST_EVENTS: usize = 100;
 const TURN: Nanos = 5_000_000;
 /// A card that asks for nothing for this long has stopped.
 const STALLED: Nanos = 5_000_000_000;
+/// A card with more errors than this since it last took sound is gone or broken. Running out of sound doesn't count.
+const MOST_ERRORS: u64 = 1000;
 /// A card that needs twice as long as the sound lasts, and this much more, never keeps up.
 const SLOW: Nanos = 10_000_000_000;
 /// A card isn't exact, so a hole that `live` didn't count needs more than this.
@@ -47,6 +49,8 @@ struct Facts {
     xruns: u64,
     other_errors: u64,
     card: Option<String>,
+    /// How the card was opened, and what it said. Null without one.
+    card_details: Value,
     block: u32,
     frames: u64,
     /// In nanoseconds of processor time, for `seconds` of sound in all runs.
@@ -326,6 +330,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "to": options.to.name(),
         "real_time": options.to != To::Nowhere,
         "sound_card": facts.card,
+        "card": facts.card_details,
         "version": env!("DECK_VERSION"),
         "build": {
             "rust": env!("DECK_RUST"),
@@ -456,6 +461,7 @@ fn play_nowhere(
         xruns: 0,
         other_errors: 0,
         card: None,
+        card_details: Value::Null,
         block: options.block,
         frames: total,
         cpu_ns: played.cpu_ns,
@@ -501,9 +507,10 @@ impl Line {
         }
     }
 
-    fn finish(self) -> Result<Live, String> {
+    /// The sound, and what the card said: when, and its words.
+    fn finish(self) -> Result<(Live, Vec<(Nanos, String)>), String> {
         match self {
-            Line::Clock(thread) => thread.join().map_err(|_| STOPPED.into()),
+            Line::Clock(thread) => thread.join().map(|live| (live, Vec::new())).map_err(|_| STOPPED.into()),
             #[cfg(all(feature = "card", target_os = "linux"))]
             Line::Card(playing) => playing.finish(),
         }
@@ -539,6 +546,10 @@ fn play_live(
 
     #[cfg(all(feature = "card", target_os = "linux"))]
     let errors = Arc::new(crate::card::Errors::default());
+    #[cfg(all(feature = "card", target_os = "linux"))]
+    let errors_now = || errors.other.load(Ordering::Relaxed);
+    #[cfg(not(all(feature = "card", target_os = "linux")))]
+    let errors_now = || 0;
     // The clock gets a moment to start its thread. A card starts when it is ready.
     let start = os::now() + if card.is_some() { 0 } else { 50_000_000 };
     let mut feeder = Feeder::new(Arc::clone(script), loaded, start);
@@ -561,6 +572,7 @@ fn play_live(
     let mut notes = Vec::new();
     let mut stalled = 0;
     let mut progress = (0, os::now());
+    let mut errors_before = 0;
     // Without a number of seconds, only the keyboard ends it.
     let most_time =
         if total == u64::MAX { Nanos::MAX } else { (frames_to_nanos(total, rate) * 2).saturating_add(SLOW) };
@@ -601,9 +613,17 @@ fn play_live(
         let blocks = signs.blocks.load(Ordering::Relaxed);
         if blocks != progress.0 {
             progress = (blocks, now);
+            errors_before = errors_now();
         } else if now.saturating_sub(progress.1) > STALLED {
             stalled = 1;
             notes.push("The card stopped asking for sound.".into());
+            signs.done.store(true, Ordering::Release);
+            break;
+        }
+        // Its thread asks again and again without a pause, before all other programs. So it must end soon.
+        if errors_now() - errors_before > MOST_ERRORS {
+            stalled = 1;
+            notes.push("The card only gave errors, so the run stopped early.".into());
             signs.done.store(true, Ordering::Release);
             break;
         }
@@ -625,7 +645,21 @@ fn play_live(
     }
     os::ask_priority(0);
 
-    let live = line.finish()?;
+    #[cfg(all(feature = "card", target_os = "linux"))]
+    let refused = match &line {
+        Line::Card(playing) => playing.refused.clone(),
+        Line::Clock(_) => None,
+    };
+    #[cfg(not(all(feature = "card", target_os = "linux")))]
+    let refused: Option<String> = None;
+    let (live, said) = line.finish()?;
+    if let Some(why) = &refused {
+        notes.push(format!("The card didn't take blocks of {block}: {why}."));
+    }
+    // The first ones say what began it.
+    for (at, what) in said.iter().take(3) {
+        notes.push(format!("The card said at {} s: {what}", rounded(*at as f64 / 1e9)));
+    }
     remote.take_late_events(&mut events);
     for found in events.drain(..) {
         counts[match found.kind {
@@ -660,9 +694,19 @@ fn play_live(
     #[cfg(not(all(feature = "card", target_os = "linux")))]
     let (xruns, other) = (0, 0);
     #[cfg(all(feature = "card", target_os = "linux"))]
-    let name = card.map(|card| card.name);
+    let (name, card_details) = match card {
+        Some(card) => {
+            let said: Vec<Value> =
+                said.iter().map(|(at, what)| json!({"at": rounded(*at as f64 / 1e9), "what": what})).collect();
+            let details = json!({
+                "format": card.format.to_string(), "channels": card.channels(), "refused": refused, "said": said,
+            });
+            (Some(card.name), details)
+        }
+        None => (None, Value::Null),
+    };
     #[cfg(not(all(feature = "card", target_os = "linux")))]
-    let name = None;
+    let (name, card_details) = (None, Value::Null);
 
     Ok(Facts {
         late: json!({
@@ -675,6 +719,7 @@ fn play_live(
         xruns,
         other_errors: other + stalled,
         card: name,
+        card_details,
         block: seen,
         frames: live.frames,
         seconds: live.frames as f64 / f64::from(rate),
