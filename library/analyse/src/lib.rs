@@ -5,6 +5,7 @@
 mod analysers;
 mod batch;
 mod identity;
+mod load;
 
 pub use analysers::{MODEL, beats, key, wave};
 pub use batch::run;
