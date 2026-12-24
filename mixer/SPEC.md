@@ -115,7 +115,7 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 
 ### Exact rules: echo and reverb
 
-60. **Buttons.** Each channel has a button for the echo and one for the reverb. On: what comes out of the slider also goes into the effect. Off: nothing new goes in, and what is inside rings out.
+60. **Buttons.** The program takes one switch for the echo and one for the reverb on each channel. How a hand works them is a question of the panel. The listening page does it as the DJM-A9 ([manual, p. 50](https://cdn01.4wall.com/cms/rentals/files/f6835eb526b3d2.pdf)): choose the effect and the channel, set the beat, the time and the level while it is off, then press one lit ON/OFF button. On: what comes out of the slider also goes into the effect. Off: nothing new goes in, and what is inside rings out.
 61. **Amount.** From 0 to the middle, the effect is added and the track stays as it is. From the middle to 1, the effect stays and the track itself goes away, for the channels whose button is on. Each half follows the curve of the slider. At 0 the effect adds exactly nothing. When both effects are beyond the middle on one channel, both turn the track down. (this is how the staff of the maker describes the DJM's echo: [forum](https://forums.pioneerdj.com/hc/en-us/community/posts/206037603-DJM900-NXS2-Echo-Decay-Issue-Video-explanation))
 62. **Time of the echo.** The number of beats times 60, divided by the tempo. When that is over 4 seconds, half of it, until it fits.
 63. **The first echo** comes exactly after that time, to the nearest frame, as loud as the track when the amount is in the middle. Counted at the first frame that isn't 0.
