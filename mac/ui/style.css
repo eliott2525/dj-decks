@@ -110,7 +110,7 @@ aside li svg { color: var(--soft) }
 #model, #warnings { color: var(--flag); font-size: 12px }
 #model { padding: 6px 9px }
 header { min-height: 64px; padding: 0 var(--gutter); border-bottom: 1px solid var(--line) }
-#collection { display: flex; gap: 10px; align-items: baseline; margin-right: auto; min-width: 0 }
+#collection { display: flex; gap: 10px; align-items: baseline; flex: 1; min-width: 0 }
 #quantity { font-size: 12px; flex: none; max-width: 65% }
 #listen, #play { width: 84px }
 #find { display: flex; position: relative; align-items: center; width: clamp(170px, 19vw, 320px); margin-left: 8px; flex: none }

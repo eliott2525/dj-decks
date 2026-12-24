@@ -202,6 +202,7 @@ def exercise(browser, theme):
         page.set_viewport_size({'width': width, 'height': height})
         canvas.scroll_into_view_if_needed()
         check_layout(page)
+        assert loc('#quantity').evaluate('el => el.scrollWidth <= el.clientWidth')
         canvas.click()
         expect(loc('#title')).to_have_text('Étude 0025')
         check_layout(page)
