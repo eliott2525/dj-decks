@@ -19,6 +19,8 @@ const WAKE: u16 = 10;
 const LIGHTS: Duration = Duration::from_millis(80);
 /// An Enter that comes this soon after the start was meant for something else.
 const EARLY: Duration = Duration::from_millis(500);
+/// Linux makes a new device for root only, and opens it for others a moment later.
+const OPENS: Duration = Duration::from_secs(2);
 /// So often the line on the screen changes.
 const SHOW: Duration = Duration::from_millis(100);
 /// At most this many messages before it looks at anything else.
@@ -42,7 +44,7 @@ impl Live {
     }
 
     fn wait() -> Result<Port, String> {
-        let mut said = false;
+        let (mut said, mut closed) = (false, None);
         loop {
             match Port::find() {
                 Ok(Some(port)) => {
@@ -53,7 +55,8 @@ impl Live {
                     said = true;
                     println!("Plug in the button board. Waiting ...");
                 }
-                Ok(None) => {}
+                Ok(None) => closed = None,
+                Err(_) if closed.get_or_insert_with(Instant::now).elapsed() < OPENS => {}
                 Err(Closed { path, why }) => {
                     let rules = "screen/program/linux/70-button-board.rules";
                     return Err(format!("{} can't be opened: {why}. See {rules}", path.display()));

@@ -103,6 +103,16 @@ fn only_still_comes_from_a_measurement() {
 }
 
 #[test]
+fn a_result_has_the_name_of_its_recording() {
+    let to = folder("names");
+    fs::create_dir_all(&to).unwrap();
+    let tape = to.join("turns-2.tape");
+    fs::copy(TURN, &tape).unwrap();
+    says(&["turns", "--tape", tape.to_str().unwrap(), "--to", to.to_str().unwrap()], 0);
+    assert!(fs::read_to_string(to.join("turns-2.txt")).unwrap().contains("16384 were due"));
+}
+
+#[test]
 fn numbers_of_the_player_come_from_its_own_file() {
     let to = folder("feel");
     fs::create_dir_all(&to).unwrap();

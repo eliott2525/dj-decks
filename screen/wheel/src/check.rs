@@ -11,6 +11,8 @@ const LINED_UP: f64 = 2.0;
 const FLICKER: f64 = 50.0;
 /// More steps than this in a minute are no trembling: the wheel creeps. In less than a minute, as many are allowed.
 const CREEPS: f64 = 4.0;
+/// A rest of fewer seconds than this says little about a wheel that creeps.
+const SHORT: f64 = 30.0;
 /// Seconds from 3 times the normal speed to 1.5 times, on a CDJ-2000NXS2 with its knob at maximum.
 const CDJ: f64 = 0.17;
 
@@ -92,7 +94,7 @@ impl Check {
             ),
             Check::Back(n) => format!(
                 "Line up the strip of tape with the mark. Turn the wheel {n} times to the right, fast. Stop at the \
-                 mark. Turn it {n} times back to the left, and stop at the mark again."
+                 mark, and stay there for a second. Turn it {n} times back to the left, and stop at the mark again."
             ),
             Check::Touch(n) => format!(
                 "Lay your hand flat on the top, keep it still for a moment, and lift it straight up. Do it {n} times. \
@@ -257,18 +259,26 @@ impl Measured<'_> {
 
     fn rest(&self, report: &mut Report) {
         let points = &self.seen.points;
-        let trembles = width(self.seen);
+        let (trembles, width) = (trembles(self.seen), width(self.seen));
         let ms = 1000.0 * self.feel.on_top(trembles as f64);
-        if trembles == 0 {
+        if width == 0 {
             let text = "The place never changed, not by a single step. A sensor without power looks like that too. Turn \
                         the wheel, and see with `look` whether it counts.";
             report.say(Mark::Look, text);
         } else {
-            let text = format!("All places lie within {trembles} steps. Under a hand, that is {ms:.2} ms of music.");
+            let text = format!("It trembles by {trembles} steps. Under a hand, that is {ms:.2} ms of music.");
             report.say(Mark::Fact, text);
         }
-        let (crept, creeps) = crept(self.seen);
         let long = seconds(points[points.len() - 1].at - points[0].at);
+        if long < SHORT {
+            let text = format!("That was only {long:.0} s. A wheel can creep slowly, so give it a whole minute.");
+            report.say(Mark::Look, text);
+        }
+        let (crept, creeps) = crept(self.seen);
+        if !creeps && width as f64 > trembles as f64 + may_creep(self.seen) {
+            let text = format!("But all places lie within {width} steps, and trembling doesn't explain that.");
+            report.say(Mark::Look, text + " Did somebody knock against the table?");
+        }
         let text = format!("After {long:.0} s, it stands {crept:+.1} steps from where it began.");
         if creeps {
             let ms = 1000.0 * self.feel.at_the_edge(crept);
@@ -355,12 +365,12 @@ impl Measured<'_> {
         self.lined_up(report, "And back: ", self.steps() / self.feel.steps, 0.0);
     }
 
-    /// Where the wheel stood still for the longest time, within half a turn of this place. A hand often goes too far, and
-    /// then back to the mark.
+    /// Where the wheel stood still for the longest time, within 30 degrees of this place. A hand often goes too far, and
+    /// then back to the mark. Further away, it only takes a new grip.
     fn stood_near(&self, place: i64) -> Option<i64> {
         let points = &self.seen.points;
         let still = |i: usize| {
-            let near = (points[i].place - place).abs() as f64 <= self.feel.steps / 2.0;
+            let near = (points[i].place - place).abs() as f64 <= self.feel.steps / 12.0;
             near && self.speeds[i].is_some_and(|speed| speed.abs() <= self.feel.rest)
         };
         let (mut from, mut longest) = (None, None);
@@ -460,13 +470,15 @@ impl Measured<'_> {
 
         report.say(Mark::Fact, self.limits());
         let speeds = |which: bool| runs.iter().filter(move |(thrown, _)| *thrown == which).map(|(_, r)| r.speed.abs());
-        if let Some(slowest) = speeds(true).min_by(f64::total_cmp) {
-            let text = format!("The slowest throw that counted had {slowest:.1} times the normal speed.");
-            report.say(Mark::Fact, text);
-        }
+        let slowest = |right: bool| {
+            let speeds = runs.iter().map(|(_, run)| run.speed).filter(|speed| (*speed > 0.0) == right);
+            speeds.map(f64::abs).min_by(f64::total_cmp).map_or("-".into(), |speed| format!("{speed:.1}"))
+        };
+        let text = format!("The slowest of all had {} times the normal speed to the right,", slowest(true));
+        report.say(Mark::Fact, format!("{text} and {} to the left.", slowest(false)));
         if let Some(fastest) = speeds(false).max_by(f64::total_cmp) {
-            let text = format!("{} didn't count as a throw. The fastest of them", speeds(false).count());
-            report.say(Mark::Look, format!("{text} had {fastest:.1} times the normal speed."));
+            let text = format!("{} didn't count as a throw, up to {fastest:.1} times", speeds(false).count());
+            report.say(Mark::Look, text + " the normal speed. If you meant them as throws, `push` is too large.");
         }
         let each = self.nudged_both_ways() / runs.len().max(1) as f64;
         let text =
@@ -559,11 +571,24 @@ fn faults(report: &mut Report, seen: &Seen) {
 /// both sides, so it is half of the trembling. `None`: the wheel crept, was touched or was away, or nothing trembled.
 pub fn still_enough(seen: &Seen) -> Option<u32> {
     let rested = seen.touches.is_empty() && seen.breaks == 0 && !seen.held_before && !seen.points.is_empty();
-    let trembles = if rested && !crept(seen).1 { width(seen) } else { 0 };
+    let trembles = if rested && !crept(seen).1 { trembles(seen) } else { 0 };
     (trembles > 0).then_some((trembles as u32).div_ceil(2))
 }
 
-/// From the lowest place to the highest one, in steps.
+/// From the lowest place to the highest one within a second, in steps. One second in ten may have more, so that neither a
+/// knock against the table nor a slow drift counts.
+fn trembles(seen: &Seen) -> i64 {
+    let second = |point: &crate::Point| (point.at - seen.points[0].at) / 1_000_000;
+    let places = |points: &[crate::Point]| {
+        let places = || points.iter().map(|point| point.place);
+        places().max().unwrap_or(0) - places().min().unwrap_or(0)
+    };
+    let mut all: Vec<i64> = seen.points.chunk_by(|a, b| second(a) == second(b)).map(places).collect();
+    all.sort_unstable();
+    all.get(all.len().saturating_sub(1) * 9 / 10).copied().unwrap_or(0)
+}
+
+/// From the lowest place to the highest one of the whole recording, in steps.
 fn width(seen: &Seen) -> i64 {
     let places = || seen.points.iter().map(|point| point.place);
     places().max().unwrap_or(0) - places().min().unwrap_or(0)
@@ -579,8 +604,14 @@ fn crept(seen: &Seen) -> (f64, bool) {
         sum / f64::max(many, 1.0)
     };
     let steps = mean(last.at - tenth, last.at) - mean(first.at, first.at + tenth) + 0.0;
-    let minutes = seconds(last.at - first.at) / 60.0;
-    (steps, steps.abs() > CREEPS * minutes.max(1.0))
+    (steps, steps.abs() > may_creep(seen))
+}
+
+/// So many steps are allowed in the time of this recording.
+fn may_creep(seen: &Seen) -> f64 {
+    let points = &seen.points;
+    let minutes = points.last().map_or(0.0, |last| seconds(last.at - points[0].at)) / 60.0;
+    CREEPS * minutes.max(1.0)
 }
 
 fn seconds(time: Micros) -> f64 {

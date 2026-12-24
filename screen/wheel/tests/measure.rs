@@ -225,6 +225,27 @@ fn too_far_and_back_to_the_mark_is_right() {
     assert_eq!(report.worst(), Mark::Good, "{report}");
 }
 
+/// A hand that takes a new grip on the way stands still too. That isn't the mark.
+#[test]
+fn a_new_grip_is_not_the_mark() {
+    let mut stage = stage();
+    stage.contact(Hand, true, 150 * MS, 0);
+    for (speed, at) in [(TURN, 200), (0, 840), (TURN, 1240), (0, 1400), (-TURN, 1550), (0, 2350)] {
+        stage.spin(speed, at * MS);
+    }
+    stage.contact(Hand, false, 2400 * MS, 0);
+    let report = report(Check::Back(2), &done(stage, 2600 * MS));
+    assert_eq!(report.worst(), Mark::Good, "{report}");
+}
+
+/// Throws that didn't count are the ones that say how far `push` must go down.
+#[test]
+fn a_throw_that_did_not_count_is_shown() {
+    let report = report(Check::Throw(1), &release(2.3));
+    assert_eq!(mark(&report, "`push` is too large"), Mark::Look);
+    mark(&report, "The slowest of all had 2.3 times the normal speed to the right, and - to the left.");
+}
+
 /// The hand comes, and leaves, while no message arrives.
 #[test]
 fn messages_that_are_lost_around_a_touch_change_nothing() {
@@ -304,7 +325,7 @@ fn a_touch_that_flickers_is_told() {
 /// A room of half the trembling on both sides is enough. With less, the player pushes the track again and again.
 #[test]
 fn half_of_the_trembling_is_enough_for_still() {
-    let tape = done(stage(), 10_000 * MS);
+    let tape = done(stage(), 31_000 * MS);
     let report = report(Check::Rest, &tape);
     assert_eq!(report.worst(), Mark::Good, "{report}");
     let least = still_enough(&seen(&tape)).unwrap();
@@ -315,13 +336,43 @@ fn half_of_the_trembling_is_enough_for_still() {
         let pushes = Watch::tape(&tape.lines, feel, PLAYS).nudges;
         pushes.iter().map(|(_, by)| by.abs()).sum::<f64>() / feel.at_the_edge(1.0)
     };
-    // It only finds its middle, once.
-    assert!(steps(least) <= f64::from(least) + 0.01, "{}", steps(least));
-    assert!(steps(least - 1) > steps(least), "{}", steps(least - 1));
+    // It finds its middle, and a rare step more. Without any room, it is a push for almost each message.
+    let (with, without) = (steps(least), steps(0));
+    assert!(with <= 10.0 && without > 100.0, "{with} and {without}");
 
     let less = Feel { still: f64::from(least - 1), ..Feel::default() };
     let report = Check::Rest.report(&tape.lines, &less);
     assert_eq!(mark(&report, &format!("at least {least} is needed")), Mark::Wrong);
+}
+
+/// A slow drift and a knock against the table are no trembling, so they don't ask for a greater `still`.
+#[test]
+fn only_trembling_counts_for_still() {
+    let least = still_enough(&seen(&done(stage(), 120_000 * MS))).unwrap();
+    // 3 steps a minute, for 2 minutes. The pretended wheel can't turn so slowly, so it makes one step each 20 s.
+    let mut drifts = stage();
+    for at in (20..120).step_by(20) {
+        drifts.spin(1000, at * 1000 * MS);
+        drifts.spin(0, at * 1000 * MS + MS);
+    }
+    let drifts = done(drifts, 120_000 * MS);
+    let report = report(Check::Rest, &drifts);
+    assert_eq!(report.worst(), Mark::Good, "{report}");
+    assert!(still_enough(&seen(&drifts)).unwrap() <= least + 1);
+
+    // 16 steps away for a tenth of a second.
+    let mut knock = stage();
+    for (speed, at) in [(1600, 15_000), (0, 15_010), (-1600, 15_110), (0, 15_120)] {
+        knock.spin(speed, at * MS);
+    }
+    let knock = done(knock, 40_000 * MS);
+    assert_eq!(mark(&Check::Rest.report(&knock.lines, &Feel::default()), "Did somebody knock"), Mark::Look);
+    assert!(still_enough(&seen(&knock)).unwrap() <= least + 1);
+}
+
+#[test]
+fn a_short_rest_is_told() {
+    assert_eq!(mark(&report(Check::Rest, &done(stage(), 3000 * MS)), "only 3 s"), Mark::Look);
 }
 
 #[test]

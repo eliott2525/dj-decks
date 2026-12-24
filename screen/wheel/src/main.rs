@@ -132,7 +132,14 @@ fn read(file: &Path) -> Result<String, String> {
 }
 
 /// A check, and what was measured. `None`: there is no recording.
-type Done = (Check, Option<(Vec<(Micros, Line)>, Report)>);
+type Done = (Check, Option<Measured>);
+
+struct Measured {
+    /// The file with the recording.
+    tape: PathBuf,
+    lines: Vec<(Micros, Line)>,
+    report: Report,
+}
 
 fn replay(options: &Options, checks: &[Check], path: &Path, feel: &Feel) -> Result<Mark, String> {
     let mut all: Vec<Done> = Vec::new();
@@ -146,7 +153,7 @@ fn replay(options: &Options, checks: &[Check], path: &Path, feel: &Feel) -> Resu
         let tape = Tape::read(&read(&file)?).map_err(|why| format!("{}: {why}", file.display()))?;
         let report = check.report(&tape.lines, feel);
         println!("{report}");
-        all.push((*check, Some((tape.lines, report))));
+        all.push((*check, Some(Measured { tape: file, lines: tape.lines, report })));
     }
     if all.iter().all(|(_, done)| done.is_none()) {
         return Err(format!("no recording is in {}", path.display()));
@@ -162,8 +169,6 @@ fn live(options: &Options, checks: &[Check], feel: &Feel) -> Result<Mark, String
     use std::{sync::mpsc::channel, thread};
     use wheel_check::live::Live;
 
-    // A folder that nobody may write into is found before anything is measured.
-    let folder = room(options, options.to.as_deref().unwrap_or(Path::new("wheel-results")))?;
     let (to, keys) = channel();
     thread::spawn(move || {
         for line in std::io::stdin().lines() {
@@ -174,6 +179,8 @@ fn live(options: &Options, checks: &[Check], feel: &Feel) -> Result<Mark, String
         }
     });
     let mut board = Live::find(keys)?;
+    // A folder that nobody may write into is found before anything is measured.
+    let folder = room(options, options.to.as_deref().unwrap_or(Path::new("wheel-results")))?;
     let mut all: Vec<Done> = Vec::new();
     let mut failed = None;
     for check in checks {
@@ -202,7 +209,7 @@ fn measure(
     board: &mut wheel_check::live::Live,
     folder: &Path,
     feel: &Feel,
-) -> Result<(Vec<(Micros, Line)>, Report), String> {
+) -> Result<Measured, String> {
     use std::time::Duration;
     use wheel_check::live::Screen;
 
@@ -210,7 +217,10 @@ fn measure(
     loop {
         println!("\n{}\n{}\nHands off the wheel, and press Enter.", check.title(), check.todo());
         board.enter()?;
-        println!("Begin when it says Go. Press Enter when you are ready.");
+        match lasts {
+            Some(lasts) => println!("It begins with Go, and ends by itself after {} s.", lasts.as_secs_f64()),
+            None => println!("Begin when it says Go. Press Enter when you are ready."),
+        }
         let screen = Screen::start();
         let lines = board.record(feel, lasts, |line| screen.show(line));
         drop(screen);
@@ -228,7 +238,7 @@ fn measure(
                 continue;
             }
         }
-        return Ok((tape.lines, report));
+        return Ok(Measured { tape: path, lines: tape.lines, report });
     }
 }
 
@@ -244,7 +254,7 @@ fn live(_: &Options, _: &[Check], _: &Feel) -> Result<Mark, String> {
 }
 
 fn worst(all: &[Done]) -> Mark {
-    all.iter().filter_map(|(_, done)| done.as_ref()).map(|(_, report)| report.worst()).max().unwrap_or(Mark::Fact)
+    all.iter().filter_map(|(_, done)| done.as_ref()).map(|done| done.report.worst()).max().unwrap_or(Mark::Fact)
 }
 
 /// Keeps what was found. After `all`, that is the worksheet and the numbers for the player.
@@ -252,14 +262,14 @@ fn finish(options: &Options, folder: &Path, all: &[Done], feel: &Feel) -> Result
     let mut kept = Vec::new();
     if options.all() {
         kept.push(keep(folder, "feel", "txt", &measured(all, feel))?);
-        let report = |done: &Option<(_, Report)>| done.as_ref().map(|(_, report)| report.clone());
+        let report = |done: &Option<Measured>| done.as_ref().map(|done| done.report.clone());
         let results: Vec<_> = all.iter().map(|(check, done)| (*check, report(done))).collect();
         kept.push(keep(folder, "worksheet", "md", &sheet(&results))?);
     } else {
-        for (check, done) in all {
-            if let Some((_, report)) = done {
-                kept.push(keep(folder, check.name(), "txt", &report.to_string())?);
-            }
+        for done in all.iter().filter_map(|(_, done)| done.as_ref()) {
+            // Beside its recording: turns-2.txt belongs to turns-2.tape.
+            let name = done.tape.file_stem().unwrap_or("result".as_ref()).to_string_lossy();
+            kept.push(keep(folder, &name, "txt", &done.report.to_string())?);
         }
     }
     for path in kept {
@@ -273,11 +283,11 @@ fn finish(options: &Options, folder: &Path, all: &[Done], feel: &Feel) -> Result
 fn measured(all: &[Done], feel: &Feel) -> String {
     let mut feel = *feel;
     let mut text = String::from("# For deck-screen --feel.");
-    if all.iter().filter_map(|(_, done)| done.as_ref()).any(|(_, report)| report.simulated) {
+    if all.iter().filter_map(|(_, done)| done.as_ref()).any(|done| done.report.simulated) {
         text += " SIMULATED hands. Not for a real wheel.";
     }
     let rest = all.iter().find(|(check, _)| *check == Check::Rest).and_then(|(_, done)| done.as_ref());
-    let least = rest.and_then(|(lines, _)| still_enough(&Watch::tape(lines, feel, PLAYS))).map(f64::from);
+    let least = rest.and_then(|done| still_enough(&Watch::tape(&done.lines, feel, PLAYS))).map(f64::from);
     text += &match least {
         Some(least) if least > feel.still => {
             feel.still = least + 1.0;

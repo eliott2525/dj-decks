@@ -38,9 +38,9 @@ cargo run -p wheel-check -- all        # the whole worksheet, step by step
 
 | Check | You do | It says |
 |---|---|---|
-| `rest` | Nothing, for a minute | How much the sensor trembles, whether the wheel creeps, and the least `still` that is enough |
+| `rest` | Nothing, for a minute | How much the sensor trembles, whether the wheel creeps, and the least `still` that is enough. Less than 30 seconds says little |
 | `turns` | One turn to the right, from mark to mark | Which way it counts, the steps of a turn, and the music that the player makes of it |
-| `back` | 10 turns to the right and 10 back | Whether steps get lost on the way. The place where the wheel stood longest counts, so you may go too far and come back to the mark |
+| `back` | 10 turns to the right and 10 back | Whether steps get lost on the way. The place where the wheel stood longest counts, so you may go too far and come back to the mark. Stay there for a second |
 | `touch` | Lay your hand on it 10 times, and lift it | How many touches came, whether the touch flickers, and whether a gentle hand that leaves counts as a throw |
 | `edge` | 10 pushes with one finger | Whether the edge counts as a touch, and how far the track moves |
 | `throw` | 10 throws | How long the brake takes from 3 to 1.5 times the speed of a record, whether it is the same both ways, and which throws counted |

@@ -50,7 +50,7 @@ fn numbers(check: Check) -> &'static [&'static str] {
         Check::Throw(_) => &[
             "from 3 to 1.5 times the speed of a record, to the right, in s",
             "the same to the left, in s",
-            "slowest throw that counted, to the right and to the left",
+            "the slowest throw that you meant, also when it didn't count, to the right and to the left",
             "brakes evenly, yes or no",
         ],
     }
@@ -104,6 +104,6 @@ in it, and nobody has measured them. Only your hand can say which are right.
 - `edge`, seconds of music in one turn at the edge. Now 0.09: ________
 - `push`, how fast a release must be to count as a throw: ________ It counts from standing still, and also from the speed
   of the track. Beside a track that plays, a throw to the right needs 1 more. So `push` must lie above your fastest gentle
-  release (4), below your slowest throw to the left (6), and 1 below your slowest throw to the right.
+  release (4), below the slowest throw to the left that you meant (6), and 1 below the slowest one to the right.
 - The touch comes early enough, yes or no: ________
 ";

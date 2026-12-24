@@ -42,8 +42,8 @@ pub fn tape(check: Check) -> Tape {
             "One turn to the right, under the hand."
         }
         Check::Rest => {
-            at += 10_000 * MS;
-            "Nobody touches the wheel for 10 seconds."
+            at += 35_000 * MS;
+            "Nobody touches the wheel for 35 seconds."
         }
         Check::Turns(n) => {
             stage.contact(Hand, true, at, 0);
