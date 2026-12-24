@@ -57,7 +57,7 @@ The Mac is a virtual one at GitHub, an Apple M1 with 3 cores, so 2 songs at once
 1. Prepare a small folder and correct a beat. Choose **Test export…**.
 2. Choose all music or one playlist. One of your own keeps your order. The window shows how many tracks and bytes that is, and which tracks stay out because their file is gone or has changed.
 3. **Choose where…** opens the Mac's folder panel. The window then shows the name of the new folder: `Decks test`, or `Decks test 2` when that exists.
-4. **Create folder** starts. You can go on working and cancel at the top of the window. The AI model stops for the export and goes on by itself afterwards. While Decks prepares new songs, the export has to wait.
+4. **Create folder** starts. You can go on working and cancel at the bottom of the window. The AI model stops for the export and goes on by itself afterwards. While Decks prepares new songs, the export has to wait.
 5. Search and play the copy with [`deck-play`](../engine/play/README.md#a-stick-from-the-mac). It has no sound output on a Mac yet, so it writes what it plays into a sound file. This plays 8 seconds, and then loops 4 beats that begin on your grid:
 
 ```sh

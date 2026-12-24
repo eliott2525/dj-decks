@@ -77,6 +77,8 @@ struct Now {
     export: Option<Arc<AtomicBool>>,
     /// The pass that is done now was only stopped for the export, so it goes on after it.
     makes_way: bool,
+    /// What went wrong in a first pass that made way. The one that goes on tells it at its end.
+    warnings: Vec<Value>,
 }
 
 struct Shared {
@@ -109,10 +111,6 @@ impl Drop for Turn {
 }
 
 const BUSY: &str = "Decks is still preparing or exporting. Wait or cancel it first.";
-
-fn stopped() -> Value {
-    json!({"stopped": true, "warnings": []})
-}
 
 impl Passes {
     pub fn start(around: Around) -> Self {
@@ -169,18 +167,22 @@ impl Passes {
         }
         let stop = Arc::new(AtomicBool::new(false));
         now.export = Some(stop.clone());
-        // One that was stopped before, by the owner, stays stopped.
-        now.makes_way = now.doing != Doing::Nothing && !now.stop.swap(true, Ordering::AcqRel);
+        // One that was stopped before, by the owner, stays stopped. One that still ends for an earlier export goes on.
+        now.makes_way = now.doing != Doing::Nothing && (now.makes_way || !now.stop.swap(true, Ordering::AcqRel));
         Ok(Turn { passes: self.clone(), stop })
     }
 
     /// Stops what the owner sees running: the export, or else both passes. What is finished is saved.
     pub fn cancel(&self) {
-        if let Some(export) = &self.lock().export {
-            export.store(true, Ordering::Release);
-            return;
+        if !self.cancel_export() {
+            self.cancel_all();
         }
-        self.cancel_all();
+    }
+
+    /// Stops the export alone. False without one: it has just ended, or hasn't begun yet.
+    pub fn cancel_export(&self) -> bool {
+        let now = self.lock();
+        now.export.as_ref().inspect(|export| export.store(true, Ordering::Release)).is_some()
     }
 
     /// Stops the export and both passes.
@@ -194,9 +196,10 @@ impl Passes {
         now.listen = false;
         let waiting = now.next.take().map(|(_, reply)| reply).into_iter().chain(std::mem::take(&mut now.also));
         let waiting: Vec<Reply> = waiting.collect();
+        let stopped = json!({"stopped": true, "warnings": std::mem::take(&mut now.warnings)});
         drop(now);
         for reply in waiting {
-            reply(Ok(stopped()));
+            reply(Ok(stopped.clone()));
         }
     }
 
@@ -236,11 +239,26 @@ impl Passes {
         let work = || quick(dir, ears.is_some(), look, *threads, &pace, stop, &mut news);
         let result = catch_unwind(AssertUnwindSafe(work))
             .unwrap_or_else(|_| Err("Preparation stopped unexpectedly. Resume to try again.".into()));
-        // In one step with the end, so that a cancel or a new folder never falls between the two passes.
+        self.ended(result, reply, stop);
+    }
+
+    /// In one step with the end of the first pass, so that a cancel, a new folder or an export never falls between the two
+    /// passes.
+    fn ended(&self, mut result: Answer, reply: Reply, stop: &AtomicBool) {
         let mut now = self.lock();
         now.doing = Doing::Nothing;
-        if std::mem::take(&mut now.makes_way) && result.as_ref().is_ok_and(|result| result["stopped"] == true) {
-            // It isn't at its end, so nobody hears of one. It does the rest after the export.
+        // An export can also come when the pass has just done its last song. Then this one is at its end, and only the
+        // model waits for the export.
+        let made_way = std::mem::take(&mut now.makes_way);
+        let goes_on = made_way && result.as_ref().is_ok_and(|result| result["stopped"] == true);
+        if let Some(told) = result.as_mut().ok().and_then(|result| result["warnings"].as_array_mut()) {
+            now.warnings.append(told);
+            if !goes_on {
+                *told = std::mem::take(&mut now.warnings);
+            }
+        }
+        if goes_on {
+            // Nobody hears of an end that isn't there. It does the rest after the export.
             match now.next {
                 Some(_) => now.also.push(reply),
                 None => now.next = Some((Look::Nowhere, reply)),
@@ -250,7 +268,9 @@ impl Passes {
         }
         let gave_way = now.next.is_some();
         // A folder that can't be read is no reason for the model to stay away, when it gave way for it.
-        now.listen = ears.is_some() && (result.is_ok() || now.listen) && (gave_way || !stop.load(Ordering::Acquire));
+        now.listen = self.0.around.ears.is_some()
+            && (result.is_ok() || now.listen)
+            && (gave_way || made_way || !stop.load(Ordering::Acquire));
         let also = if gave_way { Vec::new() } else { std::mem::take(&mut now.also) };
         self.0.change.notify_all();
         drop(now);

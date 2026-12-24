@@ -193,7 +193,7 @@ echo "== A small folder"
 pick "Add folder" "$desk/music" "music to analyse" music
 reads "Numbered" 120
 reads "4 tracks" 60
-# The bar at the top has gone, so the preparation has ended.
+# The bar at the bottom has gone, so the preparation has ended.
 for _ in $(seq 60); do [[ $(words) == *Cancel* ]] || break; sleep 1; done
 shot prepared
 

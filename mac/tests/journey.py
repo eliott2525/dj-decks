@@ -17,10 +17,10 @@ import sys
 import tempfile
 import time
 
-# The owner's order. It is neither the order of the names nor the one in which they were added.
+# The owner's order. It is neither the order of the titles, nor of the files, nor the one in which they were added.
 PLAYLIST = 'Tonight'
 DRUMS, OWN, SILENT = '01', 'Numbered', 'Böhm’s Garden'
-ORDER = [DRUMS, OWN, SILENT]
+ORDER = [OWN, DRUMS, SILENT]
 # So many songs of a minute that the model still has work when the export begins.
 BUSY = 6
 
@@ -220,12 +220,12 @@ async def window(root, out):
             own = at('#ownLists button', has_text=PLAYLIST)
             await expect(own).to_have_attribute('aria-current', 'true')
             await at('#all').click()
-            for n, title in enumerate([SILENT, DRUMS, OWN]):
+            for n, title in enumerate([SILENT, OWN, DRUMS]):
                 await at('.row', has=w.page.locator('strong', has_text=title)).locator('strong').click()
                 await at('#addTo').select_option(label=PLAYLIST)
                 await expect(own.locator('span').last).to_have_text(str(n + 1))
             await own.click()
-            await w.order(SILENT, DRUMS, OWN)
+            await w.order(SILENT, OWN, DRUMS)
             await at('.row', has=w.page.locator('strong', has_text=SILENT)).locator('strong').click()
             for _ in range(2):
                 await keys.press('Alt+ArrowDown')
@@ -241,19 +241,20 @@ async def window(root, out):
             await at('#ownLists button', has_text=PLAYLIST).click()
             await w.order(*ORDER)
             assert any(track['waiting'] for track in await w.tracks()), 'the model had nothing left to do'
-            heard, start = [one for one in w.news if len(one) > 3], time.monotonic()
+            start = time.monotonic()
             await w.open()
             await expect(at('#exportTracks option:checked')).to_have_text(PLAYLIST)
             await w.choose(out, 'Creates “Decks test”')
             await expect(at('#exportScope')).to_contain_text('3 tracks, ')
-            pressed = len(w.news)
+            pressed, heard = len(w.news), [one for one in w.news if len(one) > 3]
             assert w.news[-1] != 'off', 'the model was finished too early to be in the way'
             await at('#exportStart').click()
             await expect(at('#message')).to_contain_text(f'3 tracks exported to {out / "Decks test"}', timeout=120000)
             seconds = time.monotonic() - start
             await w.shot('journey-exported')
             copy = everything(out)
-            assert w.news[pressed:].count('off') >= 1, ('the model never gave way', w.news)
+            assert 'off' in w.news[pressed:], ('the model never gave way', w.news)
+            assert any(track['waiting'] for track in await w.tracks()), 'the export has waited for the model'
             # Nobody asks the model to go on.
             for _ in range(2400):
                 if not any(track['waiting'] for track in await w.tracks()):
@@ -261,6 +262,9 @@ async def window(root, out):
                 await asyncio.sleep(.1)
             tracks = {track['title']: track for track in await w.tracks()}
             assert not any(track['waiting'] for track in tracks.values()), 'the model did not go on after the export'
+            # At its own end, it would only have said that once.
+            later = w.news[pressed:]
+            assert 'on' in later[later.index('off'):], ('the model was at its end, and never gave way', later)
             said = [one for one in w.news if len(one) > 3]
             assert sorted(said) == sorted(track['id'] for track in tracks.values()), 'each song once'
             assert tracks[OWN]['gridEdited'] and tracks[OWN]['grid'] == {'first': .501, 'bpm': 120, 'bar': True}

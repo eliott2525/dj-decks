@@ -920,7 +920,8 @@
   }
 
   function working(words) {
-    $('choose').disabled = $('resume').disabled = $('copy').disabled = true
+    // What nobody asked for gives way, so these work beside it.
+    $('choose').disabled = $('resume').disabled = $('copy').disabled = exporting || scanning === 'asked'
     $('cancel').disabled = false
     $('cancel').textContent = 'Cancel'
     $('stage').textContent = words
@@ -934,7 +935,7 @@
     $('choose').disabled = $('resume').disabled = $('copy').disabled = false
   }
 
-  // The export takes the bar at the top. A pass that nobody asked for waits meanwhile, and shows itself again after it.
+  // The export takes the bar at the bottom. A pass that nobody asked for waits meanwhile, and shows itself again after it.
   function begin(words) {
     if (exporting || scanning === 'asked' || dialogOpen() || closing) return false
     exporting = true
@@ -982,10 +983,10 @@
   })
 
   // 'choose' and 'resume' look for music. 'continue' only finishes what was begun, says nothing when there is nothing,
-  // and gives way to the other two.
+  // and gives way to the other two. Beside a dialog or an export it only asks: the program does it when it can.
   async function scan(op) {
     const asked = op !== 'continue', before = scanning
-    if (exporting || dialogOpen() || closing || before === 'asked' || before && !asked) return
+    if (closing || before === 'asked' || (asked ? exporting || dialogOpen() : before)) return
     const number = ++scans
     listed = !asked
     scanning = asked ? 'asked' : 'continue'
@@ -1026,7 +1027,8 @@
   $('cancel').onclick = async () => {
     $('cancel').disabled = true
     $('cancel').textContent = 'Stopping…'
-    try { await decks.call('cancel') }
+    // An export that is about to begin, or has just ended, doesn't take the passes with it.
+    try { await decks.call('cancel', { export: exporting }) }
     catch (error) {
       notice(error.message)
       $('cancel').disabled = false

@@ -517,7 +517,60 @@ fn a_pass_that_nobody_asked_for_goes_on_after_an_export() {
     assert_eq!(room.ready().0, 40);
 }
 
-/// Cancel means what the owner sees at the top of the window, the export. Quitting ends everything, and waits for it.
+/// An export can come when a first pass has done its last song and isn't at its end yet. No order of the threads may lose
+/// the model or a warning, so the end is made by hand here.
+#[test]
+fn an_export_at_the_very_end_of_a_pass_loses_nothing() {
+    let room = Room::new(1, Ears::Good);
+    room.choose("choose");
+    room.until_begun(1);
+    room.passes.cancel();
+    room.until_quiet();
+    let end = |stopped: bool, warning: &str, name: &'static str| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut now = room.passes.lock();
+        (now.doing, now.yields, now.stop) = (Doing::Quick, true, stop.clone());
+        drop(now);
+        let turn = room.passes.export().unwrap();
+        let send = room.send.clone();
+        let reply = Box::new(move |answer| drop(send.send(Told::Reply(name, answer))));
+        room.passes.ended(Ok(json!({"stopped": stopped, "warnings": [warning]})), reply, &stop);
+        turn
+    };
+    // It has read `stop` for the last time before the export came.
+    let turn = end(false, "One broke.", "whole");
+    assert_eq!(room.next(), Told::Reply("whole", Ok(json!({"stopped": false, "warnings": ["One broke."]}))));
+    room.nothing_more();
+    drop(turn);
+    room.until_begun(2);
+    room.until(|told| *told == listening(true));
+    room.passes.cancel();
+    room.until_quiet();
+    // Or it has stopped for it. The one that goes on doesn't try the broken song again, and still tells of it.
+    let turn = end(true, "Two broke.", "half");
+    room.nothing_more();
+    drop(turn);
+    assert_eq!(room.next(), Told::Reply("half", Ok(json!({"stopped": false, "warnings": ["Two broke."]}))));
+    room.until_begun(3);
+}
+
+/// The first export can be gone before the model has stopped for it.
+#[test]
+fn two_exports_in_a_row_dont_stop_the_model_for_good() {
+    let room = Room::new(1, Ears::Good);
+    room.choose("choose");
+    for time in 1..=50 {
+        room.until_begun(time);
+        drop(room.passes.export().unwrap());
+        let turn = room.passes.export().unwrap();
+        turn.ready();
+        assert_eq!(room.ear.begun.lock().unwrap().len(), time);
+        drop(turn);
+    }
+    room.until_begun(51);
+}
+
+/// Cancel means what the owner sees at the bottom of the window, the export. Quitting ends everything, and waits for it.
 #[test]
 fn a_stop_ends_the_export_alone_and_the_end_ends_all() {
     let room = Room::new(3, Ears::Good);
@@ -529,6 +582,11 @@ fn a_stop_ends_the_export_alone_and_the_end_ends_all() {
     turn.ready();
     drop(turn);
     room.until_begun(2);
+    // Too late or too early for an export, so nothing stops.
+    assert!(!room.passes.cancel_export());
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(room.ear.begun.lock().unwrap().len(), 2);
+    assert!(room.home().busy().is_err(), "the model still works");
 
     let turn = room.passes.export().unwrap();
     let passes = room.passes.clone();

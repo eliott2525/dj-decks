@@ -74,7 +74,8 @@ program tells without being asked:
   failed}. The page never sends a path. Progress and `"cancel"` work as for a
   preparation. It rejects while a folder is prepared that somebody asked for, and
   those two reject while it runs. The AI model and `"continue"` give way to it and
-  go on afterwards, and `"cancel"` then stops the export alone.
+  go on afterwards, and `"cancel"` then stops the export alone. `"cancel",
+  {export:true}` never stops anything else, also when no export runs yet or any more.
 - `decks.player.play(id, start, end, loop)` returns a promise, rejects on
   failure. End is exclusive. `decks.player.stop()` is synchronous, cancels
   pending playback too. `decks.player.onTime(fn)` calls fn({id,time,playing})

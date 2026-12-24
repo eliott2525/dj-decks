@@ -287,7 +287,12 @@ impl App {
                 self.passes.begin(look, Box::new(|result| request.reply(result)));
             }
             "cancel" => {
-                self.passes.cancel();
+                // The page can send this just before an export begins here, or just after its end. The passes stay then.
+                if request.args["export"] == true {
+                    self.passes.cancel_export();
+                } else {
+                    self.passes.cancel();
+                }
                 request.reply(Ok(Value::Null));
             }
             "focus" => {

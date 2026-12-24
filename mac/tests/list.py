@@ -130,6 +130,10 @@ const response = ({op, args}) => {
   if (op.startsWith('mix')) return mixes(op, args)
   if (['audio', 'edit', 'list', 'cancel', 'choose', 'resume', 'continue', 'focus'].includes(op)) window.asks.push([op, args])
   if (['cancel', 'stop', 'focus'].includes(op)) return null
+  // It goes on until the test ends it.
+  if (op === 'exportStart') return new Promise(done => { window.endExport = done })
+  if (op === 'exportTracks') return {number:1, tracks:2, bytes:3000, missing:[], withoutBeats:0}
+  if (op === 'exportTo') return {number:2, folder:'/Exports', name:'Decks test'}
   // The first pass goes on until the test ends it.
   if (['choose', 'resume', 'continue'].includes(op)) {
     if (op === 'continue' && !window.holdContinue) return {stopped:false, warnings:[]}
@@ -147,7 +151,10 @@ const response = ({op, args}) => {
       try { done(arrange(op, args)) } catch (error) { fail(error) }
     }))
   }
-  if (op === 'list') return {tracks, ...playlists(), folders: ['Music'], model:true}
+  if (op === 'list') {
+    const list = {tracks, ...playlists(), folders: ['Music'], model:true}
+    return window.holdList ? new Promise(done => { window.endList = () => done(list) }) : list
+  }
   if (op === 'cover') return null
   if (op === 'wave') {
     // Drawing columns, never audio samples.
@@ -182,7 +189,7 @@ const transport = {postMessage(raw) {
   if (result instanceof Promise) result.then(result => answer({result}), error => answer({error:error.message}))
   else queueMicrotask(() => answer({result}))
 }}
-Object.defineProperty(window, 'webkit', {value:{messageHandlers:{library:transport, choose:transport}}})
+Object.defineProperty(window, 'webkit', {value:{messageHandlers:{library:transport, choose:transport, exportTo:transport}}})
 """
 
 
@@ -541,7 +548,58 @@ def arriving(browser, theme):
     run("endScan({stopped:true, warnings:[]})")
     expect(loc('#message')).to_contain_text('Preparation stopped.')
     expect(quiet.locator('button')).to_have_text('Go on')
+
+    # An export goes before that too, and Cancel stops nothing but the export, even before it has begun or after its end.
+    def export():
+        loc('#copy').click()
+        loc('#exportPlace').click()
+        loc('#exportStart').click()
+        expect(loc('#stage')).to_have_text('Exporting…')
+        for button in ['#choose', '#resume', '#copy']:
+            expect(loc(button)).to_be_disabled()
+
+    quiet.locator('button').click()
+    run("progress('Analysing', 1, 2)")
+    expect(loc('#progress')).to_be_visible()
+    for button in ['#choose', '#resume', '#copy']:
+        expect(loc(button)).to_be_enabled()
+    export()
+    loc('#cancel').click()
+    assert asked('cancel')[-1] == {'export': True}
+    run('endExport({stopped:true})')
+    expect(loc('#message')).to_have_text('Export cancelled. Nothing was created.')
+    expect(loc('#progress')).to_be_hidden()
+    run("progress('Analysing', 2, 2)")
+    expect(loc('#progress')).to_be_visible()
+    loc('#cancel').click()
+    assert asked('cancel')[-1] == {'export': False}
+    run("endScan({stopped:false, warnings:['Two broke.']}); say({listening:{on:true, warnings:[], error:null}})")
+    expect(loc('#progress')).to_be_hidden()
+    expect(quiet.locator('button')).to_have_text('Stop')
+
+    # The model gives way to an export, and the page doesn't take that for a stop.
+    export()
+    expect(quiet).to_be_hidden()
+    run("say({listening:{on:false, warnings:[], error:null}})")
+    run("endExport({stopped:false, tracks:2, folder:'/Exports/Decks test', failed:[]})")
+    expect(loc('#message')).to_contain_text('2 tracks exported to /Exports/Decks test')
+    expect(quiet).to_be_hidden()
+    run("say({listening:{on:true, warnings:[], error:null}})")
+    expect(quiet.locator('button')).to_have_text('Stop')
     assert not errors, errors
+    page.close()
+
+    # A dialog that is open before the list is there doesn't keep the program from going on.
+    page = browser.new_page(viewport={'width': 960, 'height': 560}, color_scheme=theme)
+    page.set_default_timeout(4000)
+    page.add_init_script(STUB + FRESH + 'window.holdList = true')
+    page.goto(PAGE)
+    page.locator('#copy').click()
+    expect(page.locator('#exportScope')).to_contain_text('2 tracks')
+    page.evaluate('holdList = false; endList()')
+    expect(page.locator('#total')).to_have_text('2,000')
+    page.wait_for_timeout(100)
+    assert page.evaluate("window.asks.filter(a => a[0] === 'continue').length") == 1
     page.close()
     print(browser.browser_type.name, 'songs that arrive one by one, a quiet AI pass, and a folder in between')
 
