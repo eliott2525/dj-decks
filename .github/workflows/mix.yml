@@ -31,8 +31,11 @@ jobs:
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
         if: ${{ !cancelled() }}
+      # A branch mix-check/rust/long... takes 150 random scripts of each kind.
       - run: cargo test --locked
         if: ${{ !cancelled() }}
+        env:
+          DECKS_SEEDS: ${{ contains(github.ref_name, '/long') && '150' || '' }}
   window:
     name: Window
     if: startsWith(github.ref_name, 'mix-check/window/')

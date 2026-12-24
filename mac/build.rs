@@ -2,7 +2,14 @@ use std::{env, fs, path::Path};
 
 fn main() {
     println!("cargo:rerun-if-changed=native");
-    if env::var("CARGO_CFG_TARGET_OS").unwrap() != "macos" {
+    let system = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if system == "linux" {
+        // For the tests alone, which have a pretend CoreAudio. The program itself never calls it, so it isn't in there.
+        let mut compiler = cc::Build::new();
+        compiler.file("native/sound.c").define("DECKS_CROSS", None).flags(["-std=c11", "-Wno-multichar"]);
+        compiler.compile("sound");
+    }
+    if system != "macos" {
         return;
     }
     let cross = !cfg!(target_os = "macos");
@@ -43,7 +50,13 @@ fn cross_links(out: &Path) {
         ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld", ""),
         ("Foundation", "C", "NSString NSBundle NSFileManager NSURL", ""),
         ("CoreFoundation", "A", "", "__CFConstantStringClassReference CFRelease CFStringGetCString"),
-        ("CoreAudio", "A", "", "AudioObjectGetPropertyData AudioObjectSetPropertyData"),
+        (
+            "CoreAudio",
+            "A",
+            "",
+            "AudioObjectGetPropertyData AudioObjectSetPropertyData AudioObjectAddPropertyListener
+                AudioObjectRemovePropertyListener",
+        ),
         (
             "AudioToolbox",
             "A",

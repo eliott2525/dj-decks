@@ -5,7 +5,9 @@ mod output;
 #[cfg(not(target_os = "macos"))]
 mod pretend;
 mod rig;
-#[cfg(target_os = "macos")]
+// On Linux only for its tests, which have a pretend CoreAudio.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod sound;
 
 #[cfg(not(target_os = "macos"))]
@@ -26,7 +28,7 @@ use deck_live::Nanos;
 use decks_types::Grid;
 use desk::{Desk, Songs};
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -53,7 +55,24 @@ enum Ask {
 pub struct Mix {
     asks: mpsc::Sender<Ask>,
     sounding: Arc<AtomicBool>,
+    /// The presses of Play and Cue that are on their way to the decks.
+    starts: Arc<AtomicIsize>,
     songs: Arc<Mutex<Songs>>,
+}
+
+/// Whether a deck can start with this.
+fn starts(request: &Request) -> bool {
+    request.op == "mixPress" && (request.args["press"] == "play" || request.args["press"] == "cueDown")
+}
+
+/// When the thread of the decks ends, also through a fault, its card has stopped. Then the preview is free again.
+struct Ended(Mix);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.sounding.store(false, Ordering::Release);
+        self.0.starts.store(0, Ordering::Release);
+    }
 }
 
 fn deck(request: &Request) -> Result<usize, String> {
@@ -64,9 +83,13 @@ fn deck(request: &Request) -> Result<usize, String> {
 impl Mix {
     pub fn start() -> Self {
         let (asks, incoming) = mpsc::channel();
-        let mut desk = Desk::new(Box::new(card::System));
-        let mix = Self { asks: asks.clone(), sounding: desk.sounding(), songs: desk.songs() };
+        let desk = Desk::new(Box::new(card::System));
+        let mix = Self { asks: asks.clone(), sounding: desk.sounding(), starts: Arc::default(), songs: desk.songs() };
+        let ended = Ended(mix.clone());
         thread::spawn(move || {
+            // The desk goes first, and its card with it.
+            let ended = ended;
+            let mut desk = desk;
             let mut awake = false;
             loop {
                 let ask = if awake {
@@ -75,7 +98,7 @@ impl Mix {
                     incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
                 };
                 match ask {
-                    Ok(ask) => answer(&mut desk, ask, &asks),
+                    Ok(ask) => answer(&mut desk, ask, &asks, &ended.0.starts),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -89,6 +112,9 @@ impl Mix {
         if let Err(e) = self.asks.send(ask)
             && let Ask::Page(request, _) | Ask::Song(request, _) | Ask::Ready(request, ..) = e.0
         {
+            if starts(&request) {
+                self.starts.fetch_sub(1, Ordering::AcqRel);
+            }
             request.reply(Err("The decks stopped. Reopen Decks to continue.".into()));
         }
     }
@@ -97,6 +123,9 @@ impl Mix {
     pub fn page(&self, request: Request) {
         let age = request.args["age"].as_f64().unwrap_or(0.0).clamp(0.0, 100.0);
         let when = now().saturating_sub((age * 1e6) as u64);
+        if starts(&request) {
+            self.starts.fetch_add(1, Ordering::AcqRel);
+        }
         self.send(Ask::Page(request, when));
     }
 
@@ -123,16 +152,19 @@ impl Mix {
         self.send(Ask::Interrupt);
     }
 
-    /// A deck plays, so the preview of the Prepare view must be silent.
+    /// A deck plays or is about to, so the preview of the Prepare view must be silent.
     pub fn sounding(&self) -> bool {
-        self.sounding.load(Ordering::Acquire)
+        self.starts.load(Ordering::Acquire) > 0 || self.sounding.load(Ordering::Acquire)
     }
 }
 
-fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>) {
+fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicIsize) {
     match ask {
         Ask::Page(request, when) => {
             let result = desk.request(&request.op, &request.args, when);
+            if starts(&request) {
+                waiting.fetch_sub(1, Ordering::AcqRel);
+            }
             request.reply(result);
         }
         Ask::Song(request, found) => {

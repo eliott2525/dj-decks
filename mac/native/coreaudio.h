@@ -72,6 +72,7 @@ NUMBER(kAudioObjectPropertyElementMain, 0)
 NUMBER(kAudioObjectPropertyName, 'lnam')
 NUMBER(kAudioHardwarePropertyDevices, 'dev#')
 NUMBER(kAudioHardwarePropertyDefaultOutputDevice, 'dOut')
+NUMBER(kAudioHardwarePropertyRunLoop, 'rnlp')
 NUMBER(kAudioDevicePropertyDeviceUID, 'uid ')
 NUMBER(kAudioDevicePropertyDeviceIsAlive, 'livn')
 NUMBER(kAudioDevicePropertyTransportType, 'tran')
@@ -159,6 +160,12 @@ extern OSStatus AudioObjectGetPropertyData(AudioObjectID object, const AudioObje
                                            UInt32 qualifier_size, const void *qualifier, UInt32 *size, void *to);
 extern OSStatus AudioObjectSetPropertyData(AudioObjectID object, const AudioObjectPropertyAddress *what,
                                            UInt32 qualifier_size, const void *qualifier, UInt32 size, const void *from);
+typedef OSStatus (*AudioObjectPropertyListenerProc)(AudioObjectID object, UInt32 count,
+                                                    const AudioObjectPropertyAddress *what, void *context);
+extern OSStatus AudioObjectAddPropertyListener(AudioObjectID object, const AudioObjectPropertyAddress *what,
+                                               AudioObjectPropertyListenerProc call, void *context);
+extern OSStatus AudioObjectRemovePropertyListener(AudioObjectID object, const AudioObjectPropertyAddress *what,
+                                                  AudioObjectPropertyListenerProc call, void *context);
 extern AudioComponent AudioComponentFindNext(AudioComponent after, const AudioComponentDescription *what);
 extern OSStatus AudioComponentInstanceNew(AudioComponent component, AudioUnit *unit);
 extern OSStatus AudioComponentInstanceDispose(AudioUnit unit);

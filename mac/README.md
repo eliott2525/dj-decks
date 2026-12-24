@@ -55,16 +55,17 @@ A trial of two decks in the same window. It is there to try one transition with 
 2. Press **A** on the row of the first track and **B** on the row of the second. Each deck waits on the first beat.
 3. Play deck A. You hear the room: what an audience would hear.
 4. Press **Match tempo** on deck B. Now both have the same tempo.
-5. Press **Cue B**. With **Room** chosen you can't hear it yet. Choose **Headphones mix**, and only do that when nobody else is listening: everyone on that output hears it. Turn **Cue/Room** to the middle to hear both decks.
-6. Start deck B on a beat of deck A. Hold **−** or **+** until the beat lines stand above each other. Go back to **Room**.
-7. Raise the fader of deck B, turn the low of deck A down, then lower the fader of deck A. Pause deck A and load the next track.
+5. Turn **Cue/Room** to the middle, to hear both decks. Press the headphone button **Cue B** in the mixer. With **Room** chosen you can't hear it yet. Choose **Headphones mix**, and only do that when nobody else is listening: everyone on that output hears it.
+6. Start deck B on a beat of deck A. Hold **−** or **+** until the beat lines stand above each other. When they are far apart, pause deck B, press its **Cue** and start again: that is faster. Go back to **Room**.
+7. Raise the fader of deck B, turn the low of deck A down, then lower the fader of deck A. Pause deck A, turn its low back to the middle, and load the next track.
 8. Tell us about clicks, the feel of Play and Cue, and anything that you looked for and didn't find.
 
 What you hear depends on the output:
 
 - One pair of headphones or speakers has one sound for everybody. **Room** is the start. **Headphones mix** and **Split** (cue left, room right) replace it for everyone on that output, and the window says so all the time.
 - **Separate outputs** needs a sound card with four outputs: the room on 1 and 2, the headphones on 3 and 4. An Aggregate Device from Audio MIDI Setup also counts as one, but nobody has tried that.
-- When the output changes or loses channels, you hear the room again, without Cue. When no output is left, both decks pause and stay paused.
+- When Decks moves to another output, or when one loses channels, you hear the room again, without Cue. When no output is left, both decks pause and stay paused.
+- Go back to **Room** before you pull a cable. Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. Decks can't prevent that, only react. When macOS says that it happened, Decks goes silent and then back to the room. When macOS doesn't say so but shows it, Decks sees it within about half a second. When nothing shows it, Decks can't know, and the speakers go on playing the headphones mix. Nobody has tried this on a real Mac yet.
 - A headset in a call runs at 16 kHz. Decks refuses it and stays on the output before.
 
 Effects, filter, hot cues, sync and recording aren't in this view.
