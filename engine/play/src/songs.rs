@@ -153,7 +153,9 @@ pub struct Song {
     /// When the deck got its beats. `None` when it has none.
     beats_at: Option<Nanos>,
     first_sound_ms: Option<f64>,
-    /// How long the music is, for a track that was stopped before its end and doesn't know it any more.
+    /// Its reading and its decoding were ended, so its track can end before the music does.
+    stopped: bool,
+    /// How long the music is, as far as that was known when it was stopped.
     whole_seconds: Option<f64>,
     refused: Option<String>,
     bytes: Option<Bytes>,
@@ -188,6 +190,7 @@ impl Song {
             on_deck_at: None,
             beats_at: None,
             first_sound_ms: None,
+            stopped: false,
             whole_seconds: None,
             refused: None,
             bytes: None,
@@ -331,6 +334,7 @@ impl Song {
 
     fn stop(&mut self) {
         self.whole_seconds = self.seconds();
+        self.stopped = true;
         if let Some(load) = self.load.take() {
             load.stop();
         }
@@ -417,11 +421,16 @@ impl Song {
 
     /// How long the music is. `None` while nobody knows.
     pub fn seconds(&self) -> Option<f64> {
-        if self.whole_seconds.is_some() {
+        if self.stopped {
             return self.whole_seconds;
         }
         let track = self.track.as_ref()?;
         Some(track.expected_len()? as f64 / f64::from(track.rate()))
+    }
+
+    /// Whether the music is over before so many seconds. Not when nobody knows how long it is.
+    pub fn is_shorter_than(&self, seconds: f64) -> bool {
+        self.seconds().is_some_and(|own| own < seconds)
     }
 
     /// For the report. Nothing in it says which song it is.
@@ -742,8 +751,8 @@ impl Songs {
                 let help = if song.is_changed() { format!(" {}.", changed()) } else { String::new() };
                 notes.push(format!("{which} can't be played: {why}. What was on the deck stayed there.{help}"));
             }
-            // The text says it about the first one.
-            let behind = number > 0 && song.refused.is_none();
+            // The text says it about the first one. A song can also be read and never play, because the run was over first.
+            let behind = number > 0 && song.on_deck_at.is_some();
             if let Some(why) = song.checked.as_ref().filter(|_| behind).and_then(Checked::not_right) {
                 notes.push(format!("{which} plays without beats. {why}."));
             }
@@ -760,5 +769,29 @@ impl Songs {
             notes.push(format!("{} songs were loaded, and the report lists the first {MOST_LISTED}.", self.all.len()));
         }
         notes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An M4A in fragments, for example, doesn't say how long it is.
+    #[test]
+    fn a_stopped_song_without_a_known_length_doesnt_get_the_length_of_what_was_decoded() {
+        let wanted = Wanted { file: "no such file".into(), from: From::File(None), given: (None, None) };
+        let mut song = Song::choose(wanted, None);
+        let (mut writer, track) = Track::new(48_000, None);
+        song.track = Some(track);
+        writer.push(&[deck_core::SILENCE; 4800]).unwrap();
+        assert!(song.seconds().is_none() && !song.is_shorter_than(9.0));
+
+        song.stop();
+        // The decoder ends too, and the track with it.
+        writer.finish();
+        assert_eq!(song.track.as_ref().unwrap().len(), Some(4800));
+        // Each later choice stops it once more.
+        song.stop();
+        assert!(song.seconds().is_none() && !song.is_shorter_than(9.0));
     }
 }

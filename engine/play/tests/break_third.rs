@@ -74,6 +74,27 @@ fn two_runs_of_the_same_script_can_be_compared_also_when_the_first_song_was_left
     assert_eq!(done.code, Some(0), "{}", done.err);
 }
 
+/// The beats of the options are there from the start, and a stick that was pulled out isn't a slow one.
+#[test]
+fn other_beats_or_a_stick_that_was_pulled_out_are_never_only_a_warning() {
+    let stick = Stick::new(&[("Night", 20), ("Day", 1)]);
+    let run = |name: &str, bpm: &str, script: &str, speed: &[(&str, u64)]| {
+        let top = stick.folder.path("stick");
+        let song = ["--bpm", bpm, "--first", "0", "--stick", &top, "night"];
+        let played = live(&stick.folder, "stick/DECKS/MUSIC", script, speed, &song);
+        stick.folder.write(name, played.report.to_string())
+    };
+    let left = "0 play\n0.3 load day\n1 end\n";
+    let [slow, fast] = ["120", "140"].map(|bpm| run(bpm, bpm, left, &[("STICK_SPEED", 10)]));
+    let why = refused(&["compare", &slow, &fast]).err;
+    assert!(why.contains("the beats: '"), "{why}");
+
+    let whole = run("whole", "120", "0 play\n1 end\n", &[("STICK_SPEED", 100)]);
+    let pulled = run("pulled", "120", "0 play\n1 end\n", &[("STICK_SPEED", 10), ("STICK_GONE", 4_000_000)]);
+    let why = refused(&["compare", &whole, &pulled]).err;
+    assert!(why.contains("the track: '"), "{why}");
+}
+
 /// Both scripts have one round. The time 2.011 s is a little more after it was divided by a billion and multiplied again.
 #[test]
 fn a_first_song_that_was_left_isnt_read_any_more_however_long_the_script_is() {
@@ -93,6 +114,23 @@ fn no_note_says_that_a_song_plays_when_it_cant() {
     assert!(played.report["loads"][1]["refused"].is_string());
     let text = played.done.all();
     assert!(!text.contains("plays without beats"), "{text}");
+}
+
+/// Another file lies under the name of the second song. Once, the run is over before the script comes to it.
+#[test]
+fn no_note_says_that_a_song_plays_when_the_run_was_over_first() {
+    let stick = Stick::new(&[("Night", 2), ("Day", 2)]);
+    let mut file = fs::read(stick.file(1)).unwrap();
+    *file.last_mut().unwrap() ^= 1;
+    fs::write(stick.file(1), file).unwrap();
+    let (top, script) = (stick.folder.path("stick"), stick.folder.write("script.txt", "0 play\n1 load day\n2 end\n"));
+    for (seconds, plays) in [("2", true), ("0.5", false)] {
+        let options = ["--runs", "1", "--stick", &top, "--script", &script, "--seconds", seconds];
+        let (done, report) = report(&stick.folder, "night", &options);
+        let load = &report["loads"][1];
+        assert!(load["file"] == "changed" && load["on_deck_at"].is_number() == plays, "{seconds}: {load}");
+        assert_eq!(done.all().contains("plays without beats"), plays, "{seconds}: {}", done.all());
+    }
 }
 
 // What holds.

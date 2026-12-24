@@ -158,7 +158,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     let writer = options.save.as_deref().map(|path| Writer::create(path, options.rate)).transpose()?;
 
     let track = Arc::clone(&loaded.track);
-    if named.name == "plain" && songs.first().seconds().unwrap_or(0.0) < total as f64 / f64::from(options.rate) {
+    if named.name == "plain" && songs.first().is_shorter_than(total as f64 / f64::from(options.rate)) {
         report::say(true, "Note: the track is shorter than the time to play. After its end, there is only silence.\n");
     }
 
@@ -253,7 +253,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "asked_seconds": seconds,
         "seconds": rounded(facts.frames as f64 / f64::from(options.rate)),
         "track": {
-            "seconds": rounded(first.seconds().unwrap_or(0.0)),
+            "seconds": first.seconds().map(rounded),
             "rate": track.rate(),
             "made_up": first.is_made_up(),
             "mark": first.mark(),

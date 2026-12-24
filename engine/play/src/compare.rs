@@ -1,5 +1,6 @@
 //! Puts two reports next to each other, and says how two saved sounds differ.
 
+use crate::music::beats_mark;
 use crate::report::say;
 use crate::wav;
 use serde_json::Value;
@@ -116,12 +117,15 @@ fn differ<'a>(a: &'a Value, b: &'a Value, places: &'a [(&str, &str)]) -> impl It
         .map(|(place, name)| format!("{name}: {} before, {} after", show(a.pointer(place)), show(b.pointer(place))))
 }
 
-/// Whether a report doesn't know this about the song of the command line, because another one took its place before all of
-/// it was read. How soon that happens depends on the stick.
+/// Whether a report doesn't know this about the song of the command line, because the run was over or another one took its
+/// place before all of it was read. How soon that happens depends on the stick.
 fn not_known(report: &Value, place: &str) -> bool {
+    let is = |place: &str, what: &str| report.pointer(place).is_some_and(|value| value == what);
     match place {
-        "/track/mark" => report.pointer(place).is_some_and(|mark| mark == ""),
-        "/track/beats" => report.pointer("/stick/why_no_grid").is_some_and(|why| why == "not_in_time"),
+        // A file that can't be read to its end has no mark either. But then the report says when that was known.
+        "/track/mark" => is(place, "") && report.pointer("/loads/0/read_ms").is_none_or(Value::is_null),
+        // The beats of the options are on the deck from the start, whatever comes of the ones in the library.
+        "/track/beats" => is("/stick/why_no_grid", "not_in_time") && is(place, &beats_mark(None)),
         _ => false,
     }
 }
