@@ -313,6 +313,7 @@ fn songs_of_a_disk_that_isnt_connected_stay() {
         }
         assert_eq!(home.look(&other).unwrap().gone, [], "{empty}");
         assert!(home.is_away(&disk).unwrap() && !home.is_away(&other).unwrap());
+        assert!(!home.is_away(&folder).unwrap(), "the folder around both is there");
         let pack = home.pack(None).unwrap();
         assert_eq!((pack.files.len(), &pack.left_out, &pack.away), (1, &ids, &ids), "{empty}");
     }

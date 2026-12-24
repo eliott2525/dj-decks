@@ -74,11 +74,15 @@ struct Fresh {
     found: Result<Identity, String>,
 }
 
-/// Says whether a file is in an added folder that isn't there now. Its disk may not be connected, so nobody knows whether
-/// the file still exists. An empty folder counts too: that is what is left where a disk was.
+/// Whether this folder isn't there, or has nothing in it: that is what is left where a disk was.
+fn is_empty(folder: &Path) -> bool {
+    std::fs::read_dir(folder).map_or(true, |mut inside| inside.next().is_none())
+}
+
+/// Says whether a file is in an added folder that isn't there now, or is empty. Its disk may not be connected, so nobody
+/// knows whether the file still exists.
 pub(crate) fn away(folders: Vec<PathBuf>) -> impl Fn(&Path) -> bool {
-    let empty = |folder: &Path| std::fs::read_dir(folder).map_or(true, |mut inside| inside.next().is_none());
-    let folders: Vec<(PathBuf, bool)> = folders.into_iter().map(|one| (one.clone(), empty(&one))).collect();
+    let folders: Vec<(PathBuf, bool)> = folders.into_iter().map(|one| (one.clone(), is_empty(&one))).collect();
     move |file| {
         let mut around = folders.iter().filter(|(folder, _)| file.starts_with(folder)).peekable();
         around.peek().is_some() && around.all(|(_, empty)| *empty)
@@ -90,6 +94,9 @@ impl Home {
     /// would say that all of its songs are gone.
     pub fn is_away(&self, folder: &Path) -> Result<bool, Problem> {
         let real = folder.canonicalize().unwrap_or_else(|_| whole(folder));
+        if !is_empty(&real) {
+            return Ok(false);
+        }
         let away = away(folders(&self.db)?);
         Ok(self.files()?.values().flatten().any(|file| file.starts_with(&real) && away(file)))
     }

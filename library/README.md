@@ -15,6 +15,8 @@ decks-library sticks                      # the sticks that are there
 decks-library write "MY STICK"            # repairs it, writes it, reads it again, and ejects it
 ```
 
+**When a disk with music isn't connected,** `prepare` says so and keeps its songs. `write` then stops before it takes one of them off the stick. **Files that look like music and aren't taken** are listed with the reason, for example a link to a folder, or a kind of file that we don't read (OGG, OPUS, WMA).
+
 After a night of playing, put the stick in again. `write` first takes over what you corrected on the players. `fetch` does only that. `decks-library help` lists everything.
 
 **The stick:** it must have FAT32 or exFAT. `write` never formats it, and never touches anything outside its own folder `DECKS`. It does take the stick off, repairs it with the program of the system, and mounts it again. Without that, a stick that was once pulled out can spoil new files.
@@ -27,7 +29,7 @@ After a night of playing, put the stick in again. `write` first takes over what 
 
 1. **A song is its sound.** We calculate a number from the packed sound in the file, without the tags. So a new name, a new folder or a new cover changes nothing. Another file format is another song, and the program tells you when two look alike.
 2. **Two lists.** One has what the programs found. The other has what you said. They only come together when something is shown, and then your word counts. You can take it back, and nothing that you ever said is deleted.
-3. **Two devices, no clock.** Each correction says which older ones it replaces. When the Mac and a player change the same song without knowing of each other, neither replaces the other. The program shows both, and you choose: `disagreements` and `choose`.
+3. **Two devices, no clock.** Each correction says which older ones it replaces. When the Mac and a player change the same song without knowing of each other, neither replaces the other. The program shows both, and you choose: `disagreements` and `choose`. A copy of the library on a second Mac counts as another device.
 4. **Three libraries on the stick.** Each is complete and has a checksum. A new one is written over the worst of the three, and never over the newest good one. So after a power cut at any moment, the old one or the new one is there, whole.
 5. **The music comes first.** A library only names files that are already safe on the stick. Old files go only when no library names them any more.
 
@@ -39,6 +41,7 @@ The exact rules are in [SPEC.md](SPEC.md). Why it is made this way, and what els
 |---|---|
 | `~/Library/Application Support/dj-decks/library.sqlite` | Everything that can't be made again: your corrections, the songs, the answers |
 | `waves.sqlite`, beside it | The waveforms. They can be drawn again |
+| `beat_this.onnx`, beside it | The AI model, when you put it there |
 | `backups`, beside it | A copy for each day that something changed: the newest 7, and one for each of the 8 weeks before |
 
 `--library FOLDER`, or the variable `DECKS_LIBRARY`, chooses another place.
