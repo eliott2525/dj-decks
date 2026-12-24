@@ -121,7 +121,7 @@ function mount(screen, { player }) {
       put(jumpWords, s.grid ? 'Red lines' : `Jump ${beatsText(beats(v))}`)
       put(time, clock(v.left)); time.classList.toggle('soon', v.playing && v.left < 30)
       put(tempo, percent(v.tempo)); put(bpm, v.bpm.toFixed(1))
-      const say = s.grid ? `${s.proposed ? 'Moved to where the track changes. ' : ''}Turn to move the red lines, push when they are right` : v.grid === 'unsure' ? 'First beat not sure. Hold the knob' : v.grid === 'doubtful' ? 'The red lines look wrong. Hold the knob' : ''
+      const say = s.grid ? s.proposed ? 'Red lines moved. Push to keep, or turn' : 'Turn to move the red lines, push to keep' : v.grid === 'unsure' ? 'First beat not sure. Hold the knob' : v.grid === 'doubtful' ? 'The red lines look wrong. Hold the knob' : ''
       put(note, say); lit(note, say)
     },
   }

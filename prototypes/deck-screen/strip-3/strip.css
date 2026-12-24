@@ -36,7 +36,7 @@
 .strip .who, .strip .theirs { position: absolute; top: 0; bottom: 0; display: grid; place-items: center; padding: 0 calc(var(--mm) * 1.6); background: var(--ground); font-size: var(--t-least); color: var(--quiet); }
 .strip .who { left: 0; } .strip .theirs { right: 0; }
 .strip .tape { grid-area: 4 / 2; position: relative; }
-.strip .note { display: none; position: absolute; left: 0; right: 0; bottom: 0; margin: auto; width: fit-content; padding: calc(var(--mm) * 1) calc(var(--mm) * 2.4); background: var(--ground); font-size: calc(var(--mm) * 4.4); line-height: 1.2; box-shadow: inset 0 0 0 calc(var(--mm) * .4) var(--first); }
+.strip .note { display: none; position: absolute; left: 0; right: 0; bottom: 0; margin: auto; width: fit-content; padding: calc(var(--mm) * 1) calc(var(--mm) * 2.4); background: var(--ground); font-size: calc(var(--mm) * 4.4); line-height: 1.2; white-space: nowrap; box-shadow: inset 0 0 0 calc(var(--mm) * .4) var(--first); }
 .strip .note.on { display: block; }
 
 /* The loop, the jumps, and what the knob does */
@@ -55,7 +55,7 @@
 .strip[data-grid="on"] .arrow { box-shadow: inset 0 0 0 calc(var(--mm) * .5) var(--first); }
 
 /* The time, the tempo, and the whole track */
-.strip .facts { grid-area: 5 / 1 / 6 / 3; display: flex; align-items: center; justify-content: space-between; padding: 0 calc(var(--mm) * var(--pad)); }
+.strip .facts { grid-area: 5 / 1 / 6 / 3; display: flex; align-items: baseline; justify-content: space-between; padding: calc(var(--mm) * .8) calc(var(--mm) * var(--pad)) 0; }
 .strip .fact { display: flex; align-items: baseline; gap: calc(var(--mm) * 2.4); }
 .strip .facts .time { font-weight: 700; font-size: calc(var(--mm) * 13); line-height: 1; }
 .strip .time.soon { background: var(--ink); color: var(--ground); padding: 0 calc(var(--mm) * 1.4); }
@@ -78,6 +78,7 @@
 /* 7 inch */
 .screen[data-panel="7"] .strip { --l: 20.5; --r: 27; --bar: 10.5; --name: 7.6; --meter: 6.4; --facts: 11.6; --whole: 10; --glance: 13; --pad: 1.8; }
 .screen[data-panel="7"] .strip .switch { font-size: var(--t-least); }
+.screen[data-panel="7"] .strip .note { font-size: var(--t-least); padding-inline: calc(var(--mm) * 1.6); white-space: nowrap; }
 .screen[data-panel="7"] .strip .size { font-size: calc(var(--mm) * 11); }
 .screen[data-panel="7"] .strip .size[data-long="true"] { font-size: calc(var(--mm) * 7.4); }
 .screen[data-panel="7"] .strip .arrow { height: calc(var(--mm) * 10); }
