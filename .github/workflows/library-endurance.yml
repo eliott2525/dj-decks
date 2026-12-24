@@ -1,0 +1,70 @@
+# Whole nights on the real deck, with the real decoder and library, and a stick that is pulled out.
+# library/endurance/github-test.sh starts it. What it shows: library/endurance/README.md
+#
+# A branch library-endurance/quick/... runs the tests, library-endurance/disk/... only the disk that gives errors, and
+# library-endurance/long/... all of it.
+name: Endurance
+on:
+  workflow_dispatch:
+  push:
+    branches: ['library-endurance/**']
+permissions:
+  contents: read
+concurrency:
+  group: library-endurance-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: library
+jobs:
+  night:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Raspberry Pi 5 has the same kind of processor as Linux ARM.
+          - { name: Linux, on: ubuntu-24.04, seed: 100 }
+          - { name: Linux ARM, on: ubuntu-24.04-arm, seed: 200 }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: library
+          key: endurance-${{ runner.arch }}
+          cache-on-failure: true
+      - run: cargo fmt -p decks-endurance -- --check
+      - run: cargo clippy --locked -p decks-endurance --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo test --locked -p decks-endurance --no-fail-fast -- --show-output
+        if: ${{ !cancelled() && !contains(github.ref, '/disk/') }}
+      - run: cargo build --locked --release -p decks-endurance
+        if: ${{ !cancelled() && !contains(github.ref, '/quick/') }}
+      # Each one looks at its own memory, so they can run side by side.
+      - name: Nights on a pretend clock
+        if: ${{ !cancelled() && !contains(github.ref, '/quick/') && !contains(github.ref, '/disk/') }}
+        run: |
+          for part in 0 1 2; do
+            target/release/decks-endurance night seed=$((${{ matrix.seed }} + 10 * part)) nights=3 changes=400 &
+            all="$all $!"
+          done
+          bad=0
+          for one in $all; do wait "$one" || bad=1; done
+          exit $bad
+      - name: A disk that gives errors
+        if: ${{ !cancelled() && !contains(github.ref, '/quick/') }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy exfatprogs dosfstools
+          sudo modprobe -a loop vfat exfat dm-mod dm-delay
+          for format in fat32 exfat; do
+            sudo TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              target/release/decks-endurance pulled format=$format seed=${{ matrix.seed }} rounds=60 || bad=1
+          done
+          exit ${bad:-0}
+      - name: An evening on the real clock
+        if: ${{ !cancelled() && !contains(github.ref, '/quick/') && !contains(github.ref, '/disk/') }}
+        run: target/release/decks-endurance real seed=${{ matrix.seed }} seconds=900

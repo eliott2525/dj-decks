@@ -16,6 +16,7 @@ It grew out of [the trial](../research/library/README.md), which says why each p
 | `store` | The library on the stick, the corrections of the players, and the search |
 | `cli` | The command `decks-library` |
 | `torture` | Cuts the power in the middle of a write and damages files. Only on disks that it made itself |
+| [`endurance`](endurance/README.md) | Plays whole nights on the real deck while the stick is pulled out, comes back and holds damaged files |
 
 The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](../engine/bar-finder), and the key from [`research/library/key`](../research/library/key), all as they are.
 
@@ -113,4 +114,5 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - Everything over a minute runs on GitHub: [`library-build.yml`](../.github/workflows/library-build.yml), started with [`github-test.sh`](github-test.sh).
 - Power cuts at every moment between two writes of the disk, on FAT32 and exFAT, with the series that a real day has: music, waveforms, libraries, corrections and clearing.
 - Programs that are killed, files that are damaged, sticks that are pulled out or lie, two devices that correct the same song.
+- The library, the decoder and the deck together, for whole nights: [endurance](endurance/README.md).
 - No number here comes from a real USB stick, a Mac of the owner or a Raspberry Pi, unless it says so.
