@@ -65,36 +65,41 @@ impl Ready {
 
     /// The same for a long file that is read piece by piece. Gives the number of bytes. `each` sees every piece, and
     /// says `false` to stop: then the file is taken away again, and the answer is `None`.
+    ///
+    /// **Which side failed:** when `from` can't be read, the half file is taken away, the answer is an error, and
+    /// [`Ready::has_failed`] stays `false`: the stick is fine, and the next song can be copied. When the stick can't be
+    /// written, `has_failed` is `true` afterwards, and nothing more can be written.
     pub fn copy_in(
         &self,
         place: &str,
         from: &mut dyn Read,
         each: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<Option<u64>, Problem> {
-        self.change(place, |path| {
+        let copied = self.change(place, |path| {
             let mut file = self.open(path)?;
             let mut piece = vec![0; 1 << 20];
             let mut length = 0;
-            loop {
-                let got = match from.read(&mut piece) {
-                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                    got => got?,
-                };
-                if got == 0 {
-                    break;
+            let given_up = loop {
+                match from.read(&mut piece) {
+                    Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                    Err(err) => break Err(Problem(format!("The music file can't be read: {err}."))),
+                    Ok(0) => {
+                        file.set_len(length)?;
+                        file.sync_all()?;
+                        return Ok(Ok(Some(length)));
+                    }
+                    Ok(got) if each(&piece[..got]) => {
+                        file.write_all(&piece[..got])?;
+                        length += got as u64;
+                    }
+                    Ok(_) => break Ok(None),
                 }
-                if !each(&piece[..got]) {
-                    drop(file);
-                    std::fs::remove_file(path)?;
-                    return Ok(None);
-                }
-                file.write_all(&piece[..got])?;
-                length += got as u64;
-            }
-            file.set_len(length)?;
-            file.sync_all()?;
-            Ok(Some(length))
-        })
+            };
+            drop(file);
+            std::fs::remove_file(path)?;
+            Ok(given_up)
+        });
+        copied.and_then(|side| side)
     }
 
     /// Makes a folder, and those around it. `""` is `DECKS` itself.
@@ -181,5 +186,51 @@ fn flush_folder(folder: &Path) -> std::io::Result<()> {
     match File::open(folder)?.sync_all() {
         Err(err) if matches!(err.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => Ok(()),
         done => done,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty folder of this test.
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("decks-stick-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// Gives some bytes and then an error, like a music file on a disk that breaks.
+    struct Breaks(usize);
+
+    impl Read for Breaks {
+        fn read(&mut self, piece: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::Error::other("the disk of the music is broken"));
+            }
+            let got = self.0.min(piece.len());
+            self.0 -= got;
+            Ok(got)
+        }
+    }
+
+    /// S5 is about the stick only: a music file on the Mac that can't be read doesn't stop the other songs.
+    #[test]
+    fn a_source_that_cant_be_read_leaves_the_stick_usable() {
+        let top = folder("source");
+        let ready = Ready::test_folder(&top).unwrap();
+        ready.make_folder("MUSIC").unwrap();
+        let problem = ready.copy_in("MUSIC/a.mp3", &mut Breaks(3 << 20), &mut |_| true).unwrap_err();
+        assert!(problem.0.contains("the disk of the music is broken"), "{problem}");
+        assert!(!ready.has_failed());
+        assert!(!top.join("DECKS/MUSIC/a.mp3").exists(), "the half file is still there");
+        let done = ready.copy_in("MUSIC/b.mp3", &mut &[7; 100][..], &mut |_| true);
+        assert_eq!(done, Ok(Some(100)));
+        assert_eq!(std::fs::read(top.join("DECKS/MUSIC/b.mp3")).unwrap(), [7; 100]);
+        // Stopped by the one who asked: the file is gone, and the stick is fine.
+        assert_eq!(ready.copy_in("MUSIC/c.mp3", &mut &[7; 100][..], &mut |_| false), Ok(None));
+        assert!(!top.join("DECKS/MUSIC/c.mp3").exists() && !ready.has_failed());
+        std::fs::remove_dir_all(&top).unwrap();
     }
 }
