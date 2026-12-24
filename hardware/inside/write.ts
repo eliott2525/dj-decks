@@ -1,0 +1,82 @@
+// Writes the placement file, the hole lists and the drawings.
+//   bun hardware/inside/write.ts          writes everything in out/
+//   bun hardware/inside/write.ts --check  only says whether out/ still belongs to the model
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { check, opening, PLUG, plugEnd } from './check.ts'
+import { drawings } from './draw.ts'
+import { solids, type Prim } from './geometry.ts'
+import { BODY, build, FLOOR, LIFT, SCREENS, type Box, type ScreenSize, type Sound } from './model.ts'
+import { table } from './parts.ts'
+
+const OUT = new URL('./out/', import.meta.url), r1 = (x: number) => Math.round(x * 10) / 10 + 0, r2 = (x: number) => Math.round(x * 100) / 100 + 0
+export const BOXES: [ScreenSize, Sound][] = [['7', 'card inside'], ['9', 'card inside'], ['10', 'card inside'], ['7', 'card outside'], ['9', 'card outside'], ['10', 'card outside']]
+export const nameOf = (s: ScreenSize, a: Sound) => `${s}-inch-${a === 'card inside' ? 'test-card-inside' : 'later-without-test-card'}`
+
+/** The limits of a part, in the coordinates of what carries it. */
+function limits(box: Box, prims: Prim[], own: string | null) {
+  const frames = own ? { [own]: { tilt: 0, y: 0, z: 0 } } : box.B.frames
+  const all = prims.flatMap((p) => solids(p, frames)); if (!all.length) return null
+  const at = (k: 0 | 1 | 2) => [r1(Math.min(...all.map((s) => s.lo[k]))), r1(Math.max(...all.map((s) => s.hi[k])))]
+  return { x: at(0), y: at(1), z: at(2) }
+}
+const round = (p: Prim): Prim => JSON.parse(JSON.stringify(p, (_, v) => (typeof v === 'number' ? Math.round(v * 1e4) / 1e4 + 0 : v)))
+
+export function placement(box: Box) {
+  const B = box.B, test = check(box), sheetOf = (prims: Prim[]) => { const f = new Set(prims.map((p) => ('frame' in p ? p.frame ?? '' : ''))); return f.size === 1 && [...f][0] ? [...f][0]! : null }
+  const thing = (p: { id: string; no?: number; at?: string; group: string; prims: Prim[]; why?: string; through?: string[]; holds?: string[] }) => { const own = sheetOf(p.prims); return { ...(p.no !== undefined ? { no: p.no } : {}), id: p.id, ...(p.at ? { fixedTo: p.at } : {}), belongsTo: p.group, ...(p.through ? { goesThrough: p.through } : {}), ...(p.why ? { why: p.why } : {}), ...(p.holds ? { spareOf: p.holds } : {}), measuredIn: own ? `${own} sheet` : 'box', ...limits(box, p.prims, own), shapes: p.prims.map(round) } }
+  return {
+    screen: box.S.name, sound: box.choice.sound === 'card inside' ? 'the test sound card (5) stands in the box' : 'later: without the test sound card, a small one (27) sits on the computer',
+    outside: { width: B.size.w, depth: r1(B.size.d), height: r1(B.size.h), frontEdge: box.front }, floorUpperSide: FLOOR,
+    inside: { x: [-B.inner, B.inner], z: [r1(B.rear), r1(B.near)] }, backWall: { outside: r1(B.wallBack), inside: r1(B.rear) }, joint: { y: r1(B.crease.y), z: r1(B.crease.z) },
+    sheets: Object.fromEntries(Object.entries(B.frames).map(([k, f]) => [k, { tilt: f.tilt, middle: [0, r2(f.y), r2(f.z)], width: B.w, depth: r2(k === 'field' ? B.d : B.lean), thick: BODY.sheet }])),
+    fits: test.wrong.length ? test.wrong : true, notWorkedOut: box.todo,
+    tightest: test.pairs.filter((p) => !/side|sheet/.test(p.a + p.b)).slice(0, 12).map((p) => ({ between: [p.a, p.b], free: r1(p.mm), rule: p.need })),
+    parts: box.parts.map(thing), keepFree: box.rooms.map(thing), case: box.shell.map(thing),
+    holes: box.holes.map((h) => ({ no: h.no, id: h.id, in: h.in, at: h.at.map(r1), ...('d' in h.shape ? { diameter: h.shape.d } : { width: r1(h.shape.w), height: r1(h.shape.h), corner: h.shape.r }), for: h.for })),
+    controls: box.caps.map((c) => ({ no: c.no, id: c.id, in: c.in, middle: c.at.map(r1), cap: c.round ? { diameter: c.w } : { width: c.w, depth: c.d } })),
+    cables: [...box.cables.map((c) => ({ no: c.no, id: c.id, from: c.from, to: c.to, thick: c.r * 2, bendRadius: c.bend, tightestBend: Number.isFinite(c.tight) ? r1(c.tight) : null, way: Math.ceil(c.length), extra: c.extra, [c.made ? 'cutTo' : 'cableIs']: c.have, corners: c.corners.map((p) => p.map(r1)), plugsInto: { first: c.ends.slice(0, 1), last: c.ends.slice(1) }, plugEnd: r2(plugEnd(c)), line: c.points.map((p) => p.map(r2)) })),
+      { no: 10, id: 'flat cable', from: 'computer, flat socket CAM/DISP', to: 'screen', way: Math.ceil(box.flat.length), cableIs: box.flat.have, kind: box.S.leadKind }],
+    distances: test.pairs.map((p) => [p.a, p.b, r2(p.mm)]),
+    opening: opening(box).map((o) => ({ sheet: o.sheet, cable: o.id, comesUp: o.sheet === 'field sheet' ? `${o.by} mm` : `${o.by} degrees` })),
+  }
+}
+
+export function files(): Record<string, string> {
+  const boxes = Object.fromEntries(BOXES.map(([s, a]) => [nameOf(s, a), placement(build({ screen: s, sound: a }))]))
+  const out: Record<string, string> = {
+    'placement.json': JSON.stringify({
+      what: 'Where everything in the first box stands. Written by hardware/inside/write.ts from model.ts. Do not edit this file.',
+      status: 'A plan checked by calculation. Nothing is bought, nothing is measured on a real part.',
+      units: 'mm and degrees',
+      box: 'x to the right, y up from the table, z towards the DJ. Origin: on the table, in the middle of the box.',
+      controls: 'the middle and the size of the cap of every key and knob, in the coordinates of their sheet. How big the opening around it is, belongs to the case',
+      sheet: 'For things on a sheet: x to the right, y up out of the sheet (0 = its upper face, negative = under it), z towards the DJ along the slope. Origin: middle of the sheet.',
+      holes: 'floor: [x, z]. back wall: [x, y], x still to the right for the DJ, so mirrored when you look at the back. sheets: [x, z] on the upper face.',
+      opening: `the field sheet comes straight up ${LIFT.field} mm, with its cables still plugged in. Then the screen sheet goes 5 mm square off, over the two music sockets, which stay in the box, and turns ${LIFT.screen} degrees around its back edge, with its cables still plugged in`,
+      bends: 'bendRadius is to the middle line of the cable. Every value is a guess: no maker gives one. Bend the real cables before the metal is cut.',
+      distances: `between two things, in mm. Between a cable and the part that one end plugs into, the last ${PLUG} mm at that end don't count, or a third of a short cable: plugEnd says how much. They sit in the plug`,
+      spareCable: 'what is too long is rolled up in the rooms that belong to "spare" in keepFree. spareOf says which cables',
+      screensStillOpen: Object.values(SCREENS).map((s) => s.name), boxes,
+    }, null, 1).replace(/\[\s+("[^"]*"),\s+("[^"]*"),\s+(-?[\d.]+)\s+\]/g, '[$1, $2, $3]').replace(/\[\s+(-?[\d.]+),\s+(-?[\d.]+)(?:,\s+(-?[\d.]+))?\s+\]/g, (_, a, b, c) => `[${[a, b, c].filter((x) => x !== undefined).join(', ')}]`) + '\n',
+  }
+  for (const [s, a] of BOXES.slice(0, 3)) {
+    const box = build({ screen: s, sound: a })
+    Object.assign(out, drawings(box))
+    out[`holes-${s}-inch.csv`] = ['number,hole,in,x,y or z,diameter or width,height,corner,use', ...box.holes.map((h) => [h.no, `"${h.id}"`, h.in, r1(h.at[0]), r1(h.at[1]), 'd' in h.shape ? h.shape.d : r1(h.shape.w), 'd' in h.shape ? '' : r1(h.shape.h), 'd' in h.shape ? '' : h.shape.r ?? '', `"${h.for}"`].join(',')), ...box.caps.map((c) => [c.no, `"${c.id}"`, c.in, r1(c.at[0]), r1(c.at[1]), c.w, c.round ? '' : c.d, '', '"ONLY THE CAP: its middle and size. The case decides the opening around it"'].join(','))].join('\n') + '\n'
+  }
+  out['../PARTS.md'] = table()
+  return out
+}
+
+if (import.meta.main) {
+  const all = files(), only = process.argv.includes('--check')
+  let old = 0
+  if (!only) mkdirSync(OUT, { recursive: true })
+  for (const [name, text] of Object.entries(all)) {
+    const at = new URL(name, OUT)
+    if (!only) { writeFileSync(at, text); console.log(`wrote out/${name} (${Math.round(text.length / 1024)} KB)`); continue }
+    let now = ''; try { now = readFileSync(at, 'utf8') } catch {}
+    if (now !== text) { old++; console.log(`out/${name} is not what the model says. Run: bun hardware/inside/write.ts`) }
+  }
+  process.exit(old ? 1 : 0)
+}
