@@ -55,6 +55,21 @@ def rows(player, facts):
     return out
 
 
+MEASURE = [  # (part, what to measure on the real one, which holes wait for it)
+    ('5', 'its height with and without knobs, its width, its depth with the sockets, how round its corners are', 'the height of the front edge, so **every** wall and side. The window in C2, the two slots and two angle holes in C1'),
+    ('9', 'its glass, the places and the depth of its four posts, and the thread in them', 'the window and the four F8 holes in C7, the holes in 12, the length of F9'),
+    ('13', 'the body, the narrow front that goes through the sheet, the leads', 'its two holes in C7, the bracket 15 (not drawn yet) and the two F16 holes in C2'),
+    ('19', 'one switch in one printed hole of 14.0', 'the trays K11 and K12'),
+    ('K13', 'one wide key: a round cap of 40 on a switch and two stabilisers. Does it go down straight when you press the edge?', 'the trays, and the four large key holes in C6. If it fails, the wide keys need another support'),
+    ('20', 'its body, the round collar (6.8), the length of its shaft', '20b and the three holes for Browse in C7'),
+    ('21', 'the distance of its two threads (120), how deep a screw may go, the way of its lever', 'the slot and the two F7 holes in C6'),
+    ('7', 'its round body (24) and its two screw holes', 'four small and two large holes in C2'),
+    ('4', 'the plug and the thickness of the power cable', 'its hole in C2 and the clamp 24'),
+    ('16', 'nothing to measure yet: the board has no drawing. Only its size is agreed', 'four F12 holes in C1'),
+    ('W', 'the finished wheel plate, before its hole is cut', 'the large hole and the four M2 holes in C6'),
+    ('C6, C7', 'the real thickness of the 4 mm metal', 'the height of all caps, and the length of F9')]
+
+
 def parts_page(player, facts, file):
     s = player.s; r = rows(player, facts)
     L = ['# Parts of one player', '', '*Written by `build.py` from the model. Do not change it by hand.*', '',
@@ -64,7 +79,7 @@ def parts_page(player, facts, file):
         L.extend(['', f'## {title}', '', '| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)])
         for x in r:
             if pick(x): L.append('| ' + ' | '.join(str(v) for v in line(x)) + ' |')
-    metal = {'C1': 'aluminium 3', 'C2': 'aluminium 3', 'C3': 'aluminium 3', 'C4': 'aluminium 4', 'C5': 'aluminium 4', 'C6': 'aluminium 4', 'C7': 'aluminium 4', 'C8': 'aluminium', 'C9': 'aluminium 10 x 10', 'C10': 'aluminium 10 x 10', 'C11': 'aluminium 10 x 10', 'C12': 'rubber', 'C13': 'aluminium 2'}
+    metal = {'C1': 'aluminium 3', 'C2': 'aluminium 3', 'C3': 'aluminium 3', 'C4': 'aluminium 4', 'C5': 'aluminium 4', 'C6': 'aluminium 4', 'C7': 'aluminium 4', 'C8': 'aluminium', 'C9': 'aluminium 15 x 10', 'C10': 'aluminium 10 x 10', 'C11': 'aluminium 10 x 10', 'C12': 'rubber', 'C13': 'aluminium 2'}
     size = lambda x: ' x '.join(f'{v:g}' for v in x['size'])
     table('C, the case', lambda x: x['id'][0] == 'C', ['No', 'Part', 'Pieces', 'Room it takes, mm', 'Made of', 'Touches', 'Open'], lambda x: (x['id'], x['name'], x['count'], size(x), metal.get(x['id'], ''), ', '.join(x['held by']), x['note']))
     table('K, what you touch and what holds it', lambda x: x['id'][0] == 'K', ['No', 'Part', 'Pieces', 'Room it takes, mm', 'Touches', 'Shape from', 'Open'], lambda x: (x['id'], x['name'], x['count'], size(x), ', '.join(x['held by']), SAY[x['source']], x['note']))
@@ -75,6 +90,8 @@ def parts_page(player, facts, file):
     L.extend(['', '## Every placeholder', '', 'A placeholder is a part whose real size nobody has measured. Measure or draw it before metal is cut.', ''])
     for x in r:
         if x['source'] in (GUESS, PHOTO): L.append(f'- **{x["id"]} {x["name"]}**, {SAY[x["source"]].strip("*")}: {x["note"]}')
+    L.extend(['', '## Measure before you cut', '', 'Nobody has held one of these parts. Buy or make the part first, measure it, change the number in the model, and build the pages again.', '', '| No | Measure | What waits for it |', '|---|---|---|'])
+    L.extend(f'| {a} | {b} | {c} |' for a, b, c in MEASURE)
     Path(file).write_text('\n'.join(L) + '\n')
 
 

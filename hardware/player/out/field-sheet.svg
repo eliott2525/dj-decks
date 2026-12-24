@@ -9,12 +9,12 @@
 <text x="514" y="500" font-size="24" text-anchor="end" fill="#1d1d1f"><tspan font-weight="700">F6</tspan> Screw M3 x 10, 8 pieces</text>
 <path d="M524 560L752 560" stroke="#fff" stroke-width="4" fill="none" opacity=".7"/><path d="M524 560L752 560" stroke="#6e6e73" stroke-width="1.6" fill="none"/><circle cx="752" cy="560" r="5" fill="#1d1d1f" stroke="#fff" stroke-width="1.5"/>
 <text x="514" y="568" font-size="24" text-anchor="end" fill="#1d1d1f"><tspan font-weight="700">K6</tspan> 8 beat / double</text>
-<path d="M524 594L681 585" stroke="#fff" stroke-width="4" fill="none" opacity=".7"/><path d="M524 594L681 585" stroke="#6e6e73" stroke-width="1.6" fill="none"/><circle cx="681" cy="585" r="5" fill="#1d1d1f" stroke="#fff" stroke-width="1.5"/>
+<path d="M524 594L680 589" stroke="#fff" stroke-width="4" fill="none" opacity=".7"/><path d="M524 594L680 589" stroke="#6e6e73" stroke-width="1.6" fill="none"/><circle cx="680" cy="589" r="5" fill="#1d1d1f" stroke="#fff" stroke-width="1.5"/>
 <text x="514" y="602" font-size="24" text-anchor="end" fill="#1d1d1f"><tspan font-weight="700">K5</tspan> 4 beat / halve</text>
 <path d="M524 640L791 640" stroke="#fff" stroke-width="4" fill="none" opacity=".7"/><path d="M524 640L791 640" stroke="#6e6e73" stroke-width="1.6" fill="none"/><circle cx="791" cy="640" r="5" fill="#1d1d1f" stroke="#fff" stroke-width="1.5"/>
 <text x="514" y="648" font-size="24" text-anchor="end" fill="#1d1d1f"><tspan font-weight="700">K3</tspan> Loop In</text>
-<path d="M524 692L859 692" stroke="#fff" stroke-width="4" fill="none" opacity=".7"/><path d="M524 692L859 692" stroke="#6e6e73" stroke-width="1.6" fill="none"/><circle cx="859" cy="692" r="5" fill="#1d1d1f" stroke="#fff" stroke-width="1.5"/>
-<text x="514" y="700" font-size="24" text-anchor="end" fill="#1d1d1f"><tspan font-weight="700">K4</tspan> Loop Out / Exit</text>
+<path d="M524 691L861 691" stroke="#fff" stroke-width="4" fill="none" opacity=".7"/><path d="M524 691L861 691" stroke="#6e6e73" stroke-width="1.6" fill="none"/><circle cx="861" cy="691" r="5" fill="#1d1d1f" stroke="#fff" stroke-width="1.5"/>
+<text x="514" y="699" font-size="24" text-anchor="end" fill="#1d1d1f"><tspan font-weight="700">K4</tspan> Loop Out / Exit</text>
 <path d="M524 773L955 773" stroke="#fff" stroke-width="4" fill="none" opacity=".7"/><path d="M524 773L955 773" stroke="#6e6e73" stroke-width="1.6" fill="none"/><circle cx="955" cy="773" r="5" fill="#1d1d1f" stroke="#fff" stroke-width="1.5"/>
 <text x="514" y="781" font-size="24" text-anchor="end" fill="#1d1d1f"><tspan font-weight="700">K1</tspan> Cue</text>
 <path d="M524 907L667 907" stroke="#fff" stroke-width="4" fill="none" opacity=".7"/><path d="M524 907L667 907" stroke="#6e6e73" stroke-width="1.6" fill="none"/><circle cx="667" cy="907" r="5" fill="#1d1d1f" stroke="#fff" stroke-width="1.5"/>

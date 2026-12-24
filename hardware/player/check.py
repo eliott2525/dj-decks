@@ -1,4 +1,4 @@
-"""Looks for mistakes in the model of model.py: parts inside each other, parts that hang in the air, screws that hold too little or that no tool reaches,
+"""Looks for mistakes in the model of model.py: parts inside each other, parts that hang in the air or that no screw holds, screws that hold too little or that no tool reaches,
 sheets that do not come off, caps that rub, and fingers that hit a neighbour.
 
 Fast way: every part becomes a mesh of small triangles (0.03 mm exact) and manifold3d compares them. `exact()` compares the true solids with OpenCascade.
@@ -8,7 +8,7 @@ from math import cos, pi, radians, sin
 import manifold3d as m3
 import numpy as np
 
-from model import HEAD, NUT, TAP, Player
+from model import HEAD, NUT, STAB, TAP, Player, at
 
 TINY = 0.3  # mm³ of overlap that we call touching: the triangles are not exact
 NEAR = 0.25  # two parts that are not made to touch stay this far apart
@@ -95,7 +95,7 @@ class Checker:
 
     # ---- 1. nothing inside anything else, 2. nothing too near
     # pairs that touch on purpose without holding each other
-    TOUCHING = [('C2', 'C4 C5 C7 C1'), ('C3', 'C4 C5 C6'), ('C6', 'C7'), ('C8', 'C4 C5 C10'), ('C1', 'C9 C10 C11'), ('F4', 'C9 C11 F3'), ('K13', '19 K11'), ('5', '25a C1 C2'), ('25', 'C1'), ('13b', 'C2'), ('20n', '20 K9'), ('13', 'C7 15'), ('7', 'C2'), ('M2', 'M1')]
+    TOUCHING = [('C2', 'C4 C5 C7 C1'), ('C3', 'C4 C5 C6'), ('C6', 'C7'), ('C8', 'C4 C5 C10'), ('C1', 'C9 C10 C11'), ('F4', 'C9 C11 F3'), ('K13', '19 K11'), ('5', '25a C1 C2'), ('25', 'C1'), ('13b', 'C2'), ('13', 'C7 15'), ('7', 'C2'), ('M2', 'M1')]
 
     def on_purpose(self, a, b):
         A, B = self.parts[a].id, self.parts[b].id
@@ -104,6 +104,7 @@ class Checker:
     def plugs(self, a, b):
         """A cable and the part it goes into, or a part that hardware/inside has already compared with it."""
         for c, o in ((self.parts[a], self.parts[b]), (self.parts[b], self.parts[a])):
+            if c.id == '10': return o.id in ('1', '9')  # model.py moves it to the other socket, so it is compared here
             if c.module == 'cable': return o.id in THEIRS or o.id in self.ends.get(c.key, ()) or (o.module == 'wheel' and 'W' in self.ends.get(c.key, ()))
         return False
 
@@ -155,6 +156,24 @@ class Checker:
                 if area < 2: self.say('LOOSE', f'{q.label} only brushes {id}: {area:.1f} mm2')
         self.facts['smallest contacts, mm2'] = sorted(smallest)[:8]
 
+    # ---- 3b. every part has the screws that hold it, and somebody has said what holds the others
+    def fixed(self):
+        table = dict(FIXED)
+        if self.named(['27']): table |= {'27': {'F13': 4}, '1': {}, '22': {'F12': 1}}  # the small sound card takes the upper screws of the computer
+        count = lambda k, id: sum(self.gap(self.m[k], self.m[x], 1.0) < 0.35 for x in self.named([id]))
+        for k, q in self.parts.items():
+            if q.module == 'cable': continue
+            if q.screw:
+                if q.screw['nut'] is not None and f'{q.id}n.{q.n}' not in self.parts: self.say('FIXED', f'{q.label} has no nut')
+                if q.id not in {x for v in table.values() for x in v}: self.say('FIXED', f'{q.label}: nobody has said what it holds')
+                continue
+            if q.name.startswith('Nut for'): continue
+            for id, need in table.get(q.id, {}).items():
+                if (n := count(k, id)) != need: self.say('FIXED', f'{q.label} is held by {n} of {need} screws {id}')
+            if q.id not in table and q.id not in OTHERWISE and q.module != 'wheel': self.say('FIXED', f'{q.label}: nobody has said what holds it')
+        for k in self.named(['M2']):
+            if (n := len(self.parts[k].shape.Solids())) != len(self.parts[k].screw['places']): self.say('FIXED', f'the wheel hangs on {n} screws')
+
     # ---- 4. the threads
     def threads(self):
         table = {}
@@ -163,7 +182,8 @@ class Checker:
             if not s or not s['loc']: continue
             d, long = s['d'], s['long']
             if s['nut'] is not None:
-                nut = self.parts[f'{q.id}n.{q.n}']
+                nut = self.parts.get(f'{q.id}n.{q.n}')
+                if not nut: continue
                 past = long - s['nut'] - NUT[d][1]
                 table.setdefault(q.id, []).append(('nut', past))
                 if past < 0: self.say('THREAD', f'{q.label} ends {-past:.1f} before the outside of its nut')
@@ -180,14 +200,27 @@ class Checker:
             need = THIN.get(q.id, 0.85) * d
             if bite < need: self.say('THREAD', f'{q.label} holds over {bite:.1f}, it needs {need:.1f}')
             if end > TINY: self.say('THREAD', f'{q.label} meets the end of its hole ({end:.1f} mm3 too long)')
+            elif s['into'][0] == 'C' and max(self.overlap(tube(s['loc'], tap / 2 - 0.1, -long - 1.5, -long), m) for m in into) > TINY: self.say('THREAD', f'{q.label}: less than 1.5 free behind it, and a tap needs that')
+        # two threads in one block of metal
+        near = []
+        for k in self.named(['C8', 'C9', 'C10', 'C11']):
+            b = self.m[k].bounding_box(); block = m3.Manifold.cube([b[i + 3] - b[i] for i in range(3)]).translate(b[:3])
+            inside = [(x, h) for x in self.parts if (s := self.parts[x].screw) and s['loc'] and s['into'] and self.parts[k].id in s['into'].split() and not (h := tube(s['loc'], s['d'] / 2, -s['long'] - 1, 0) ^ block).is_empty()]
+            for i, (x, h) in enumerate(inside):
+                for y, g in inside[i + 1:]:
+                    d = h.min_gap(g, 5.0); near.append((round(d, 2), self.label(k), self.parts[x].key, self.parts[y].key))
+                    if d < 0.9: self.say('THREAD', f'in {self.label(k)} only {d:.2f} of metal stays between {self.parts[x].key} and {self.parts[y].key}')
+        self.facts['metal between two threads'] = sorted(near)[:6]
         self.facts['threads'] = {k: (v[0][0], round(min(b for _, b in v), 1), len(v)) for k, v in table.items()}
 
     # ---- 5. a tool reaches every screw, straight along it
     def tools(self):
         """A key with a shaft 7 across (6 for M2.5), free over 60, and behind it a handle 24 across over 80. For a nut a socket of 9 (M3) or 11 (M4), or a flat spanner from the side."""
-        # when a screw is hidden in the closed box, it goes in while only these parts are there
-        steps = {'F10': ('screen',), 'F11': ('screen',), 'F13': ('base',), 'F14n': ('back',), 'F16n': ('back',), 'F18n': ('back',), 'F15n': ('base',), 'F17n': ('base',)}
-        later = {'F16n': ('13',)}  # these come after it
+        # from outside, a straight tool must come free of the box with its handle, and a flat spanner must not float inside it.
+        # What cannot be reached like that goes in while only these parts are there
+        shell = m3.Manifold.batch_hull([self.m[k] for k in self.named(['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7'])])
+        steps = {'F10': ('screen',), 'F11': ('screen',), 'F13': ('base',), 'F14n': ('back',), 'F16n': ('back',), 'F18n': ('back',), 'F15n': ('shell', 'back', 'base', 'above'), 'F17n': ('base',), 'F19n': ('screen',)}
+        later = {'F16n': ('13',), 'F19': ('K9',), 'F15n': ('25', '13b', '14')}  # these come after it
         out = {}
         for k, q in self.parts.items():
             owner = self.parts.get(f'{q.id[:-1]}.{q.n}') if q.name.startswith('Nut for') else q
@@ -206,15 +239,16 @@ class Checker:
                     top = 0.05 if s['head'] == 'sunk' else HEAD[s['d']][1] + 0.05
                     tries.append(('any key', tube(loc, 3 if s['d'] < 3 else 3.5, top, 60), tube(loc, 12, 60, 140)))
                 found, blocker = None, None
-                for name, keys in (('box closed', list(self.parts)), ('on the desk', self.of(*steps.get(q.id, (q.module,))) + (self.named(['C2']) if nut else []))):
+                for name, keys in (('from outside', list(self.parts)), ('from above, both sheets off' if q.id == 'F15n' else 'on the desk', self.of(*steps.get(q.id, (q.module,))) + (self.named(['C2']) if nut and q.module == 'back' else []))):
                     keys = [x for x in keys if x not in (k, owner.key) and self.parts[x].module != 'cable' and self.parts[x].id != 'C12' and self.parts[x].id not in later.get(q.id, ())]
                     for tool, body, handle in tries:
+                        if name == 'from outside' and (self.hits(handle, keys, 0.05) if handle else self.overlap(body, shell) > body.volume() / 2): continue
                         hit = self.hits(body, keys, 0.05)
-                        if hit: blocker = blocker if name == 'box closed' and blocker else hit[0][1]; continue
+                        if hit: blocker = hit[0][1]; continue
                         found = (name, 'short key' if handle and self.hits(handle, keys, 0.05) and tool == 'any key' else tool); break
                     if found: break
                 if found: out.setdefault(q.id, set()).add(found)
-                else: self.say('TOOL', f'{q.label}: {self.label(blocker)} is in the way, also on the desk')
+                else: self.say('TOOL', f'{q.label}: {self.label(blocker) if blocker else "the box"} is in the way, also at the step where it goes in')
         self.facts['tools'] = {k: sorted(v) for k, v in out.items()}
 
     # ---- 6. what moves
@@ -229,6 +263,13 @@ class Checker:
                 self.say('MOVE', f'{name}, {what}: {self.label(worst[1])} meets {self.label(worst[2])}, {worst[0]:.1f} mm3')
                 return False
         return True
+
+    def stems(self, id):
+        """The round room around each stem of a key, or around the shaft of Browse."""
+        P = self.p
+        if id == 'K9': x, y = P.browse_at; return tube(P.frame['screen'] * at(x, y), 3.1, 0.05, 30)
+        x, y, w, *_ = P.keys[id]; f = P.frame[self.parts[f'{id}.0'].module]
+        return m3.Manifold.batch_boolean([tube(f * at(x + a * STAB['at'], y), 3.2, -30, 30) for a in ((-1, 0, 1) if w > 30 else (0,))], m3.OpType.Add)
 
     def moves(self):
         P, seen = self.p, {}
@@ -264,12 +305,17 @@ class Checker:
             k = self.named([id])
             if not k: continue
             q = self.parts[k[0]]; v = -up[q.module]
-            own = {'19', '20'}  # the stem goes down with the cap
-            still = [x for x in self.parts if x != k[0] and self.parts[x].id not in own and self.parts[x].module != 'cable']
-            still = [x for x in still if self.parts[x].id != 'K13' and self.near(self.m[x], self.m[k[0]], 8)]
+            # the stems go down with the cap, the houses around them stay
+            own = [x for x in self.parts if (self.parts[x].id in ('19', 'K13') and self.parts[x].n == int(id[1:]) and id != 'K9') or (self.parts[x].id == '20' and id == 'K9')]
+            still = [x for x in self.parts if x != k[0] and x not in own and self.parts[x].module != 'cable' and self.near(self.m[x], self.m[k[0]], 8)]
+            kept = {x: self.m[x] for x in own}
+            for x in own: self.m[x] = self.m[x] - self.stems(id)
+            still += own
             seen[f'{q.name} pressed {q.press:g}'] = self.sweep(q.name, k, still, along(v, [q.press * i / 4 for i in range(1, 5)]))
             house = self.gap(self.m[k[0]].translate(tuple(v * q.press)), m3.Manifold.batch_boolean([self.m[x] for x in still if self.near(self.m[x], self.m[k[0]], 5)], m3.OpType.Add))
             self.facts.setdefault('air around a pressed cap', {})[q.name] = round(house, 2)
+            if house < 0.1: self.say('MOVE', f'{q.name} rubs when it is pressed: {house:.2f} of air')
+            self.m.update(kept)
         cap = self.named(['K10'])
         if cap:
             still = [x for x in self.parts if x != cap[0] and self.parts[x].id != '21' and self.parts[x].module != 'cable' and self.near(self.m[x], self.m[cap[0]], 60)]
@@ -357,14 +403,25 @@ class Checker:
         for k, v in edge.items():
             if v < 6: self.say('HAND', f'{k}: {v:.1f}, a finger needs at least 6 (SIZES.md, S2)')
 
+    def plan(self):
+        """What the check of hardware/inside says about the same choice."""
+        for f in self.p.data['insideFits']: self.say('PLAN', f)
+
     def all(self):
-        for f in (self.inside, self.close, self.held, self.threads, self.tools, self.moves, self.rooms, self.air, self.hands): f()
+        for f in (self.plan, self.inside, self.close, self.held, self.fixed, self.threads, self.tools, self.moves, self.rooms, self.air, self.hands): f()
         return self.faults
 
 
 FINGER, HAND = 23, 96  # H1 and H3 of a large man
 AIR = 615  # mm² in, and as much out: hardware/inside/README.md
 FREE = {'14'}  # lies on the cable
+# which screws hold a part, and how many. `fixed()` counts them
+FIXED = {'C1': {'F2': 6}, 'C2': {'F1': 4}, 'C3': {'F1': 2}, 'C4': {'F1': 5}, 'C5': {'F1': 5}, 'C6': {'F3': 2, 'F5': 2}, 'C7': {'F3': 2, 'F5': 2}, 'C8': {'F1': 2, 'F5': 4},
+         'C9': {'F1': 2, 'F2': 1, 'F3': 1}, 'C10': {'F1': 1, 'F2': 1}, 'C11': {'F1': 4, 'F2': 1, 'F3': 1}, 'C13': {'F18': 2}, 'F4': {'F3': 1}, 'K11': {'F6': 8}, 'K12': {'F6': 3}, '21': {'F7': 2},
+         '9': {'F11': 4}, '12': {'F10': 2, 'F11': 2}, 'F9': {'F8': 1, 'F10': 1}, '22': {'F12': 1, 'F13': 1}, '1': {'F13': 4}, '16': {'F13': 4}, '7': {'F14': 4}, '25a': {'F15': 2}, '15': {'F16': 2},
+         '24': {'F17': 1}, '20b': {'F19': 2}, 'F20': {'F19': 1}, 'B3': {'M2': 1}, 'M1': {'M2': 1}}
+OTHERWISE = {'C12': 'glue', '2': 'its two pins', '5': 'the strap, the two angles and its window', '25': 'itself, through two slots', '13b': 'tape', '14': 'lies on the cable', '13': 'the bracket', '19': 'clicks into the tray', 'K13': 'clicks into the tray',
+             '20': 'solder', '27a': 'its own thread', **{f'K{i}': 'pressed on' for i in range(1, 11)}}
 THIN = {'F7': 0.6, 'F13': 0.85}  # threads in the thin frame of the slider: 2 mm is all there is
 THEIRS = {'1', '2', '5', '7', '9', '10', '13', '13b', '14', '15', '25', '25a', '12', '24'}  # compared with each other and with the cables by hardware/inside/check.ts
 

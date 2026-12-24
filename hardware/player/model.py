@@ -40,8 +40,11 @@ class Sizes:
     corner_joint: float = 0.8  # and at the joint
     loose: float = 0.3  # air around the floor, so that it comes off
     foot: tuple = (11, 34, 20)  # radius of a foot, from the side of the box, from the front and back wall
-    low: float = 15.5  # height of the lower screws in the sides and the walls
-    high: float = 12  # from the top of a back corner block down to its upper screws
+    side_low: tuple = (10.5, 16.5)  # height of the lower screws in the sides: into the front blocks, into the others
+    wall_up: tuple = (4, 4.5)  # the screws of the walls stand higher than those of the sides, so that no two threads meet: front, back
+    high: float = 12  # from the top of a back corner block down to its upper screw in the side. The one in the wall is lower
+    drill: tuple = (7, 6.5, 8, 10)  # how deep the holes for a thread go: from below, from the slope on top, from the front, into the ends of the bar. The others go through
+    front_block: float = 15  # length of a front corner block along the side. The others are square
     wall_screw: float = 6.8  # from the side plate to the screws of the front and back wall: they pass beside the screws of the side
     corner_screw: float = 4.5  # from the side plate to the screws of the sheets
     corner_deep: float = 1  # and from the middle of a corner block outwards
@@ -63,14 +66,15 @@ class Sizes:
     travel: float = 4  # of the switch
     boss: tuple = (4, -10.5)  # where a screw goes into a tray: radius, lower end
     tempo_cap: tuple = (26, 22, 1, 13)  # across the way, along the way, from, to
-    browse: tuple = (23, 0.5, 17.5)  # radius, from, to
+    browse: tuple = (23, 1, 17.5)  # radius, from, to
 
 
 # ---- what is bought. Sizes with their source are in PARTS.md
 MX = {'hole': 14, 'flange': 15.63, 'flange_high': 1, 'house': 14, 'high': 6.6, 'stem': 10.2, 'below': 5, 'pins': 8.3}  # Cherry MX: heights from the plate it clicks into
 STAB = {'at': 11.94, 'w': 6.7, 'd': 13.5, 'up': 5.5, 'down': 5}  # a stabiliser for a wide key: two small houses beside the switch. A guess
 FADER = {'w': 16, 'long': 128, 'high': 8, 'pins': 3.5, 'neck': 8, 'tee': 18.5, 'thick': 1.2, 'lever': 8.2, 'tee_high': 4, 'screws': 120, 'travel': 100}  # ALPS RSA0N
-ENCODER = {'w': 13.4, 'd': 12.4, 'deep': 5.5, 'pins': 5, 'bush': 4.5, 'bush_long': 7, 'shaft': 3, 'end': 14.5, 'nut': 14, 'nut_high': 2, 'lug': (7, 3)}  # ALPS EC12E with a thread of M9
+ENCODER = {'w': 12.4, 'd': 13.2, 'body': 6, 'collar': 3.4, 'collar_top': 11, 'shaft': 3, 'end': 20, 'flat': 7, 'pins': 3.5, 'push': 0.5}  # ALPS EC12E24244 (the STEC12E08 of the shop), drawing LE212407. Heights from the board it is soldered to. It has no thread and no nut
+BROWSE_BOARD = {'w': 34, 'd': 18, 'thick': 1.6, 'screws': 13, 'under': 7}  # ours: the screws left and right of the middle, and how far the board hangs under the sheet
 HEAD = {2.5: (2.35, 1.4), 3: (2.85, 1.65), 4: (3.8, 2.2), 5: (4.75, 2.75)}  # ISO 7380: radius and height
 NUT = {3: (6.01, 2.4), 4: (7.66, 3.2)}  # across the corners, height
 SOUND = {'card inside': 'the test sound card is in the box', 'card outside': 'the test sound card stands beside the box', 'small card': 'later, a small sound card on the computer'}
@@ -242,6 +246,7 @@ class Player:
         self.bar_low = meet - B['bar']['h']
         deep = t + B['under']  # the top of a corner block lies this deep under the face of its sheet
         ys = {'front': self.near + K / 2, 'middle': yc, 'back': self.rear - K / 2}
+        floor_y = {**ys, 'front': self.near + s.front_block - 4}  # the front block is longer: its screw from below stands behind the other three
         # where the lower faces of both sheets meet, seen from the side
         f, g = self.b['frames']['field'], self.b['frames']['screen']
         tf, tg = tan(radians(f['tilt'])), tan(radians(g['tilt']))
@@ -259,20 +264,22 @@ class Player:
         # C9 C10 C11, the corner blocks. Front and back are sawn off along the slope of their sheet
         side_at = []  # (y, z) of the screws of a side plate
         back_top = min(self.under('screen', deep, ys['back'] + a * K / 2) for a in (-1, 1))
+        wall_z = {'front': [s.side_low[0] + s.wall_up[0]], 'back': [s.side_low[1] + s.wall_up[1], back_top - s.high - s.wall_up[1]]}
         for i, sx in enumerate((-1, 1)):
             lr = 'left' if sx < 0 else 'right'
             x0, x1 = sorted((sx * (e - K), sx * e))
             for id, where, sheet in (('C9', 'front', 'field'), ('C10', 'middle', None), ('C11', 'back', 'screen')):
                 y = ys[where]
                 top = [self.under(sheet, deep, y + a * K / 2) for a in (-1, 1)] if sheet else [self.bar_low] * 2
-                b = cq.Workplane('YZ', origin=(x0, 0, 0)).polyline([(y - K / 2, self.floor), (y + K / 2, self.floor), (y + K / 2, top[1]), (y - K / 2, top[0])]).close().extrude(K)
-                levels = [s.low] + ([back_top - s.high] if where == 'back' else [])
-                b = b.cut(rod(sx * (e - K / 2), y, TAP[3] / 2, self.floor - 1, self.floor + 6))  # floor screw
-                for z in levels:
-                    b = b.cut(cq.Workplane('YZ', origin=(sx * e, y, z)).circle(TAP[3] / 2).extrude(-sx * 4.7))  # side screw
-                    if where != 'middle': b = b.cut(cq.Workplane('XZ', origin=(sx * (e - s.wall_screw), self.near if where == 'front' else self.rear, z)).circle(TAP[3] / 2).extrude(-6 if where == 'front' else 6))
+                far = y - K / 2 + (s.front_block if where == 'front' else K)
+                if where == 'front': top[1] = self.under(sheet, deep, far)
+                b = cq.Workplane('YZ', origin=(x0, 0, 0)).polyline([(y - K / 2, self.floor), (far, self.floor), (far, top[1]), (y - K / 2, top[0])]).close().extrude(K)
+                b = b.cut(rod(sx * (e - K / 2), floor_y[where], TAP[3] / 2, self.floor - 1, self.floor + s.drill[0]))  # floor screw
+                for z in [s.side_low[0 if where == 'front' else 1]] + ([back_top - s.high] if where == 'back' else []):
+                    b = b.cut(cq.Workplane('YZ', origin=(sx * e, y, z)).circle(TAP[3] / 2).extrude(-sx * K))  # side screw, its hole goes through
                     if not i: side_at.append((y, z))
-                if sheet: b = b.cut(cq.Workplane(obj=one(rod(sx * self.over, self.corner_at[sheet], TAP[3] / 2, -deep - 7, -deep + 3)).moved(self.frame[sheet])))
+                for z in wall_z.get(where, ()): b = b.cut(cq.Workplane('XZ', origin=(sx * (e - s.wall_screw), self.near if where == 'front' else self.rear, z)).circle(TAP[3] / 2).extrude(-s.drill[2] if where == 'front' else K))
+                if sheet: b = b.cut(cq.Workplane(obj=one(rod(sx * self.over, self.corner_at[sheet], TAP[3] / 2, -deep - s.drill[1], -deep + 3)).moved(self.frame[sheet])))
                 self.add(id, f'Corner block, {where} {lr}', b, 'shell', ('C4' if sx < 0 else 'C5',), n=i + 1)
         self.side_at, self.back_top, self.ys = side_at, back_top, ys
 
@@ -281,8 +288,8 @@ class Player:
         bar = cq.Workplane('YZ', origin=(-e, 0, 0)).polyline([(bf, self.bar_low), (bb, self.bar_low), (bb, self.under('screen', t, bb)), ridge, (bf, self.under('field', t, bf))]).close().extrude(2 * e)
         self.bar_screw = (yc, self.bar_low + B['bar']['h'] / 2)
         for sx in (-1, 1):
-            bar = bar.cut(cq.Workplane('YZ', origin=(sx * e, *self.bar_screw)).circle(TAP[3] / 2).extrude(-sx * 4.7))
-            for sheet in ('field', 'screen'): bar = bar.cut(cq.Workplane(obj=one(rod(sx * self.over, joint[sheet], TAP[3] / 2, -t - 4.6, -t + 3)).moved(self.frame[sheet])))
+            bar = bar.cut(cq.Workplane('YZ', origin=(sx * e, *self.bar_screw)).circle(TAP[3] / 2).extrude(-sx * s.drill[3]))
+            for sheet in ('field', 'screen'): bar = bar.cut(cq.Workplane(obj=one(rod(sx * self.over, joint[sheet], TAP[3] / 2, -t - 16, -t + 3)).moved(self.frame[sheet])))
         self.add('C8', 'Bar under the joint', bar, 'shell', ('C4', 'C5', 'C10'), note='two slopes on top: milled, or printed for the first rough player')
 
         # C4 C5, the sides, over the whole depth. The walls stand between them
@@ -300,7 +307,7 @@ class Player:
         # C3 C2, the two walls
         front = block(-e, e, self.wall_front, self.near, low, self.under('field', t, self.wall_front))
         back = block(-e, e, self.rear, self.wall_back, low, self.under('screen', t, self.rear))
-        self.wall_at = {'front': [(sx * (e - s.wall_screw), s.low) for sx in (-1, 1)], 'back': [(sx * (e - s.wall_screw), z) for sx in (-1, 1) for z in (s.low, back_top - s.high)]}
+        self.wall_at = {where: [(sx * (e - s.wall_screw), z) for sx in (-1, 1) for z in zs] for where, zs in wall_z.items()}
         through = lambda pts, r: cq.Workplane('XZ').pushPoints(pts).circle(r).extrude(400, both=True)
         spare = next((h for h in self.holes('back wall') if h['id'].startswith('kept for later')), None)
         self.cover_at = [(spare['at'][0] + a * 9.5, spare['at'][1] + a * 12) for a in (-1, 1)] if spare else []
@@ -312,7 +319,7 @@ class Player:
         loose, (fr, fx, fy) = s.loose, s.foot
         floor = block(-e + loose, e - loose, self.near + loose, self.rear - loose, low, self.floor)
         floor = self.cut(floor, self.holes('floor'), 0, 20)
-        block_at = [(sx * (e - K / 2), y) for sx in (-1, 1) for y in ys.values()]
+        block_at = [(sx * (e - K / 2), y) for sx in (-1, 1) for y in floor_y.values()]
         for x, y in block_at: floor = floor.cut(rod(x, y, PASS[3] / 2, 0, 20))
         vd, vp = s.vent_floor
         mid = self.frame['field'].toTuple()[0][1]
@@ -401,7 +408,7 @@ class Player:
         self.add('16', 'Button board: Pico 2 H on a carrier', board.union(pico), 'base', ('22',), source=GUESS, note='nobody has drawn the carrier. Its size, holes and plugs are agreed, not real', colour=GREEN)
 
         clamp = floor_holes['power clamp']['at']
-        take('power clamp', '24', 'Clamp of the power cable, on a spacer of 5', 'base', ('C1',), GUESS, 'the thickness of the cable is from a photo', WHITE, keep=lambda q: 'rod' not in q, cut=rod(clamp[0], -clamp[1], 2.15, 0, 60))
+        take('power clamp', '24', 'Clamp of the power cable, on a spacer of 5', 'base', ('C1',), GUESS, 'the thickness of the cable is from a photo. One screw holds it, so a pull can turn it: a drop of glue under it stops that', WHITE, keep=lambda q: 'rod' not in q, cut=rod(clamp[0], -clamp[1], 2.15, 0, 60))
         self.screw('F17', 'Screw M4 x 16 with a nut, for the power clamp', 4, 16, [up(*clamp)], 'base', '', through=('C1',), passes=('24',), nut=11)
 
         if self.of('sound card'):
@@ -427,8 +434,9 @@ class Player:
             take('socket clamp', '15', 'Bracket of the music sockets', 'back', ('C2',), GUESS, 'a room that holds the sockets. Draw it after they are measured. Its strength is not calculated', PRINT, cut=tool)
             self.screw('F16', 'Screw M3 x 10 with a nut, for the bracket', 3, 10, [cq.Location(cq.Vector(x, self.wall_back, z), cq.Vector(1, 0, 0), -90) for x, z in bracket_at], 'back', '', through=('C2',), passes=('15',), nut=7)
         sound = [h['at'] for h in self.holes('back wall') if h['id'].startswith('screw of the')]
-        take('sound sockets', '7', 'Two sound sockets for the mixer', 'back', ('C2',), DRAWING, 'outline only', BLACK, keep=lambda q: not ('rod' in q and q['rod'][0] < 2), cut=across(sound, 1.65))
-        self.screw('F14', 'Screw M3 x 12 with a nut, for the sound sockets', 3, 12, [cq.Location(cq.Vector(x, self.wall_back + 5, z), cq.Vector(1, 0, 0), -90) for x, z in sound], 'back', '', through=('7',), passes=('C2',), nut=8)
+        sound_at = [cq.Location(cq.Vector(x, self.wall_back + 5, z), cq.Vector(1, 0, 0), -90) for x, z in sound]
+        take('sound sockets', '7', 'Two sound sockets for the mixer', 'back', ('C2',), DRAWING, 'outline only', BLACK, keep=lambda q: not ('rod' in q and q['rod'][0] < 2), cut=join(across(sound, 1.65), *[cq.Workplane(obj=one(sunk(0, 0, 3, 0)).moved(l)) for l in sound_at]))
+        self.screw('F14', 'Screw M3 x 12, countersunk, with a nut, for the sound sockets', 3, 12, sound_at, 'back', '', 'sunk', through=('7',), passes=('C2',), nut=8)
 
         # 9 12, the screen on its two bars, with F8 to F11
         
@@ -456,6 +464,9 @@ class Player:
         self.sheet_holes['screen'] = c7
 
         p = self.of('flat cable')
+        # the plan draws it into the socket CAM/DISP 0 of the computer. The maker of the screen uses CAM/DISP 1, 6.3 further to the right
+        first = max(q[0] for h in p['prims'] for q in h['hull'])
+        p = {'prims': [{**h, 'hull': [[q[0] + (6.3 if q[0] > first - 1 else 0), *q[1:]] for q in h['hull']]} for h in p['prims']]}
         for i, q in enumerate(self.prims(p['prims'])): self.add('10', 'Flat cable of the screen', q, 'cable', (), n=i + 1, source=GUESS, note='its way is a plan', colour=WHITE)
 
     # ---- caps, trays, switches, knob and slider
@@ -483,7 +494,7 @@ class Player:
             if sheet == 'field': c6 = c6.cut(opening); on_field.append(id)
             else: c7 = c7.cut(opening); on_screen.append(id)
             wide = w > 30
-            cap = self.pocket(x, y, w, d, round_, 0, s.cap_low, high).edges('>Z').chamfer(0.5).cut(self.pocket(x, y, w, d, round_, -s.cap_wall, s.cap_low - 1, ceiling))
+            cap = self.pocket(x, y, w, d, round_, 0, s.cap_low, high).edges('>Z').chamfer(0.5).cut(self.pocket(x, y, w, d, round_, -s.cap_wall, s.cap_low - 1, ceiling, r=1.6))  # nearly sharp corners inside: the switch is square
             stems = [x] + ([x - STAB['at'], x + STAB['at']] if wide else [])
             for sx in stems: cap = cap.union(rod(sx, y, 2.8, stem_top - 3.6, ceiling + 0.1)).cut(block(sx - 2.05, sx + 2.05, y - 0.65, y + 0.65, 0 - 20, stem_top)).cut(block(sx - 0.65, sx + 0.65, y - 2.05, y + 2.05, -20, stem_top))
             self.add(id, f'Cap, {name}', cap, sheet, ('19', 'K13') if wide else ('19',), on=sheet, colour=(0.95, 0.55, 0.2) if id == 'K1' else (0.35, 0.75, 0.4) if id == 'K2' else PRINT, press=s.travel, note='no legend and no light drawn yet' if id in ('K1', 'K2') else 'no legend drawn yet')
@@ -511,6 +522,7 @@ class Player:
             for x, y in bosses: body = body.cut(rod(x, y, TAP[3] / 2, s.boss[1] - 1, z + 1))
             return body
 
+        click = f'the switches click into square holes of 14.0 in a floor of {s.tray:g}. Print one hole and try one switch first'
         # K11, one tray for the six keys on the left
         col = self.data['column']; K = keys
         half = 20 + s.pocket + s.rim
@@ -520,12 +532,12 @@ class Player:
         near_play = K['K2'][1] - 18
         bosses = [(col - 15, gaps['beats']), (col + 15, gaps['beats']), (col, gaps['loops']), (col - 17, gaps['cue']), (col + 17, gaps['cue']), (col - 17.5, gaps['play']), (col + 17.5, gaps['play']), (K['K2'][0] + 18, near_play)]
         spine = lambda low, z: [block(col - half, col + half, rows('K1', 'K2')[0], K['K5'][1], low, z), block(K['K2'][0], K['K2'][0] + 18 + 2, near_play - 2, K['K2'][1], low, z)]
-        self.add('K11', 'Tray under the six left keys', tray(on_field, spine, bosses), 'field', ('C6',), on='field', colour=PRINT)
+        self.add('K11', 'Tray under the six left keys', tray(on_field, spine, bosses), 'field', ('C6',), on='field', colour=PRINT, note=click)
         # K12, one for the two jump keys
         jy, ax = K['K7'][1], self.data['browse']
         jb = [(ax, jy - 6), (ax - 24, jy + 8.5 + 7), (ax + 24, jy + 8.5 + 7)]
         way = block(ax - 4.5, ax + 4.5, jy - 2, jy + 30, -20, -t)  # the cable of Browse passes here
-        self.add('K12', 'Tray under the two jump keys', tray(on_screen, lambda low, z: [block(ax - 17.5, ax + 17.5, jy - 10.4, jy + 10.4, low, z), block(ax - 28, ax + 28, jy + 8, jy + 8.5 + 7, low, z)], jb).cut(way), 'screen', ('C7',), on='screen', colour=PRINT)
+        self.add('K12', 'Tray under the two jump keys', tray(on_screen, lambda low, z: [block(ax - 17.5, ax + 17.5, jy - 10.4, jy + 10.4, low, z), block(ax - 28, ax + 28, jy + 8, jy + 8.5 + 7, low, z)], jb).cut(way), 'screen', ('C7',), on='screen', colour=PRINT, note=click)
         self.screw('F6', 'Screw M3 x 10, countersunk, for the trays', 3, 10, [at(*b) for b in bosses], 'field', 'K11', 'sunk', through=('C6',), on='field')
         self.screw('F6', 'Screw M3 x 10, countersunk, for the trays', 3, 10, [at(*b) for b in jb], 'screen', 'K12', 'sunk', through=('C7',), on='screen')
         for b in bosses: c6 = c6.cut(rod(*b, PASS[3] / 2, -t - 1, 1)).cut(sunk(*b, 3, 0))
@@ -541,7 +553,7 @@ class Player:
         fader = fader.union(lever)
         for py_ in (-60, 60): fader = fader.union(block(x - 4, x + 4, y + py_ - 1, y + py_ + 1, top - F['high'] - F['pins'], top - F['high'] + 0.5))
         self.add('21', 'Tempo slider, ALPS RSA0N12, travel 100', fader, 'field', ('C6',), on='field', source=DRAWING, note='what is under its frame at the two screws is not in the drawing: look before you put in longer screws', colour=STEEL)
-        self.screw('F7', 'Screw M3 x 6, countersunk, for the slider', 3, 6, [at(x, y + a * F['screws'] / 2) for a in (-1, 1)], 'field', '21', 'sunk', through=('C6',), on='field')
+        self.screw('F7', 'Screw M3 x 6, countersunk, for the slider', 3, 6, [at(x, y + a * F['screws'] / 2) for a in (-1, 1)], 'field', '21', 'sunk', through=('C6',), on='field', source=GUESS, note='the maker warns that a long screw blocks the lever, and gives no length. Measure the metal with the thread on the real slider')
         slot = F['travel'] + F['neck'] + 2
         c6 = c6.cut(rounded(x, y, 3, slot, 1.4, -t - 1, 1))
         for a in (-1, 1): c6 = c6.cut(rod(x, y + a * F['screws'] / 2, PASS[3] / 2, -t - 1, 1)).cut(sunk(x, y + a * F['screws'] / 2, 3, 0))
@@ -551,16 +563,29 @@ class Player:
         self.add('K10', 'Tempo cap', cap, 'field', ('21',), on='field', colour=PRINT)
         self.fader_at = (x, y)
 
-        # 20 K9, Browse
-        E = ENCODER; dx, dy = s.move.get('K9', (0, 0)); x, y = ax + dx, -self.caps['Browse knob']['at'][1] + dy
-        enc = block(x - E['w'] / 2, x + E['w'] / 2, y - E['d'] / 2, y + E['d'] / 2, top - E['deep'], top).union(rod(x, y, E['bush'], top, top + E['bush_long'])).union(rod(x, y, E['shaft'], top, top + E['end'])).union(block(x - 5, x + 5, y - E['d'] / 2, y - E['d'] / 2 + 1, top - E['deep'] - E['pins'], top - E['deep'] + 0.5)).union(rod(x, y + E['lug'][0], E['lug'][1] / 2 - 0.2, top, top + 1))
-        self.add('20', 'Turn and push knob inside Browse, ALPS EC12E', enc, 'screen', ('C7',), on='screen', source=GUESS, note='the sizes are of the version with a thread of M9 and a shaft of 20. The shop page of STEC12E08 does not say if it has the thread', colour=GREEN)
-        nut = cq.Workplane('XY', origin=(x, y, 0)).polygon(6, E['nut']).circle(E['bush']).extrude(E['nut_high'])
-        self.add('20n', 'Nut M9 of the Browse encoder', nut, 'screen', ('C7',), on='screen', source=GUESS, note='comes with 20, if that has the thread', colour=STEEL)
-        r, z0, z1 = s.browse
-        knob = rod(x, y, r, z0, z1).edges('>Z').chamfer(0.8).cut(rod(x, y, E['nut'] / 2 + 1, z0 - 1, E['nut_high'] + 2.2)).cut(rod(x, y, E['bush'] + 0.6, 0, top + E['bush_long'] + 1)).cut(rod(x, y, E['shaft'], 0, top + E['end']))
-        self.add('K9', 'Browse knob, 46 across', knob, 'screen', ('20',), on='screen', colour=GREY, press=0.4)
-        c7 = c7.cut(rod(x, y, E['bush'] + 0.1, -t - 1, 1)).cut(rod(x, y + E['lug'][0], E['lug'][1] / 2, -t - 1, -t + 1.5))
+        # 20 K9, Browse. The knob inside has no thread, so it is soldered to a small board, and two screws under the knob hold the board
+        E, O = ENCODER, BROWSE_BOARD; dx, dy = s.move.get('K9', (0, 0)); x, y = ax + dx, -self.caps['Browse knob']['at'][1] + dy
+        self.browse_at = (x, y); z = -t - O['under']; w, d = E['w'], E['d']  # z: the upper side of the board
+        enc = block(x - w / 2, x + w / 2, y - d / 2, y + d / 2, z, z + E['body']).union(rod(x, y, E['collar'], z, z + E['collar_top']))
+        enc = enc.union(rod(x, y, E['shaft'], z, z + E['end']).cut(block(x - 4, x + 4, y + 1.5, y + 4, z + E['end'] - E['flat'], z + E['end'] + 1)))
+        pins = [(-2.5, -7.5), (0, -7.5), (2.5, -7.5), (-2.5, 7), (2.5, 7)]
+        for a, b in pins: enc = enc.union(rod(x + a, y + b, 0.4, z - E['pins'], z + 1)).union(block(x + a - 0.25, x + a + 0.25, y + (b if b < 0 else 6), y + (-6 if b < 0 else b), z + 0.3, z + 0.8))
+        for a in (-1, 1): enc = enc.union(block(x + a * 6.1, x + a * 7, y - 1, y + 1, z - E['pins'], z + 3))
+        self.add('20', 'Turn and push knob inside Browse, ALPS EC12E', enc, 'screen', ('20b',), on='screen', source=DRAWING, note='it has no thread and no nut: it must be soldered to 20b. One with a thread of its own would need no board, but another hole', colour=GREEN)
+        board = block(x - O['w'] / 2, x + O['w'] / 2, y - O['d'] / 2, y + O['d'] / 2, z - O['thick'], z)
+        for a, b in pins: board = board.cut(rod(x + a, y + b, 0.5, z - 5, z + 1))
+        screws = [(x - O['screws'], y), (x + O['screws'], y)]
+        for a in (-1, 1): board = board.cut(block(x + a * 5.6, x + a * 7.6, y - 1.05, y + 1.05, z - 5, z + 1)).cut(rod(x + a * O['screws'], y, PASS[3] / 2, z - 5, z + 1))
+        self.add('20b', 'Small board under Browse', board, 'screen', ('F20',), on='screen', source=OURS, note='circuit board 1.6 thick, holes as in the drawing of the maker. Its copper is not drawn: solder the five wires to the pins', colour=GREEN)
+        for i, (a, b) in enumerate(screws):
+            self.add('F20', f"Spacer for M3, {O['under']:g} long, 6 across", rod(a, b, 3, z, -t).cut(rod(a, b, 1.6, z - 1, 1)), 'screen', ('C7',), n=i + 1, on='screen', source=DRAWING, colour=STEEL)
+            c7 = c7.cut(rod(a, b, PASS[3] / 2, -t - 1, 1)).cut(sunk(a, b, 3, 0))
+        self.screw('F19', 'Screw M3 x 16, countersunk, with a nut, for the board of Browse', 3, 16, [at(*b) for b in screws], 'screen', '', 'sunk', through=('C7',), passes=('F20', '20b'), nut=t + O['under'] + O['thick'], on='screen')
+        r, z0, z1 = s.browse; top_ = z + E['end']
+        bore = rod(x, y, E['shaft'] + 0.05, z0 - 1, top_).cut(block(x - 4, x + 4, y + 1.55, y + 4, top_ - E['flat'], top_ + 1))
+        knob = rod(x, y, r, z0, z1).edges('>Z').chamfer(0.8).cut(rod(x, y, E['collar'] + 0.5, z0 - 1, z + E['collar_top'] + E['push'] + 0.7)).cut(bore)
+        self.add('K9', 'Browse knob, 46 across', knob, 'screen', ('20',), on='screen', colour=GREY, press=E['push'])
+        c7 = c7.cut(rod(x, y, E['collar'] + 0.6, -t - 1, 1))
         self.sheet_holes.update(field=c6, screen=c7)
 
     # ---- the wheel of prototypes/wheel, and the sheets with all their holes
@@ -583,6 +608,9 @@ class Player:
     def cables(self):
         for n, c in enumerate(self.data['cables']):
             pts = [cq.Vector(x, -z, y) for x, y, z in c['points']]
+            for id, sheet in {'Browse and Jump': [('K9', 'screen')], 'tempo': [('K10', 'field')]}.get(c['id'], ()):  # the end follows a control that was moved
+                away = (self.frame[sheet] * at(*self.s.move.get(id, (0, 0)))).toTuple()[0]; zero = self.frame[sheet].toTuple()[0]
+                pts[0] = pts[0] + cq.Vector(*away) - cq.Vector(*zero)
             pieces = [cq.Solid.makeCylinder(c['r'], (b - a).Length, a, b - a) for a, b in zip(pts, pts[1:]) if (b - a).Length > 1e-3]
             self.parts.append(Part(str(c['no']), 50 + n, f"Cable: {c['id']}", cq.Compound.makeCompound(pieces), 'cable', (), GUESS, 'its way is a plan, its smallest bend is a guess', BLACK))
 

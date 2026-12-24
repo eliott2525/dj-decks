@@ -1,6 +1,6 @@
 {
  "faults": [],
- "pairs compared": 505,
+ "pairs compared": 529,
  "smallest gaps": [
   [
    0.25,
@@ -115,6 +115,44 @@
    "F16"
   ]
  ],
+ "metal between two threads": [
+  [
+   1.58,
+   "C9.1 Corner block, front left",
+   "F1.1",
+   "F1.11"
+  ],
+  [
+   1.58,
+   "C9.2 Corner block, front right",
+   "F1.5",
+   "F1.12"
+  ],
+  [
+   2.0,
+   "C10.1 Corner block, middle left",
+   "F1.2",
+   "F2.2"
+  ],
+  [
+   2.0,
+   "C10.2 Corner block, middle right",
+   "F1.6",
+   "F2.5"
+  ],
+  [
+   2.0,
+   "C11.1 Corner block, back left",
+   "F1.3",
+   "F1.13"
+  ],
+  [
+   2.0,
+   "C11.1 Corner block, back left",
+   "F1.3",
+   "F2.3"
+  ]
+ ],
  "threads": {
   "F1": [
    "thread",
@@ -195,44 +233,45 @@
    "thread",
    2.0,
    2
+  ],
+  "F19": [
+   "nut",
+   1.0,
+   2
   ]
  },
  "tools": {
   "F1": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F2": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F3": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F5": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F18": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F18n": [
-   [
-    "box closed",
-    "socket"
-   ],
    [
     "on the desk",
     "socket"
@@ -240,15 +279,11 @@
   ],
   "F12": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F13": [
-   [
-    "box closed",
-    "short key"
-   ],
    [
     "on the desk",
     "any key"
@@ -256,7 +291,7 @@
   ],
   "F17": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
@@ -268,27 +303,23 @@
   ],
   "F15": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F15n": [
    [
-    "box closed",
-    "flat spanner"
+    "from above, both sheets off",
+    "socket"
    ]
   ],
   "F16": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F16n": [
-   [
-    "box closed",
-    "flat spanner"
-   ],
    [
     "on the desk",
     "flat spanner"
@@ -296,15 +327,11 @@
   ],
   "F14": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F14n": [
-   [
-    "box closed",
-    "flat spanner"
-   ],
    [
     "on the desk",
     "flat spanner"
@@ -312,15 +339,11 @@
   ],
   "F8": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F10": [
-   [
-    "box closed",
-    "short key"
-   ],
    [
     "on the desk",
     "any key"
@@ -328,43 +351,51 @@
   ],
   "F11": [
    [
-    "box closed",
-    "short key"
-   ],
-   [
     "on the desk",
     "any key"
    ]
   ],
   "F6": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ],
   "F7": [
    [
-    "box closed",
+    "from outside",
     "any key"
+   ]
+  ],
+  "F19": [
+   [
+    "from outside",
+    "any key"
+   ]
+  ],
+  "F19n": [
+   [
+    "on the desk",
+    "socket"
    ]
   ],
   "M2": [
    [
-    "box closed",
+    "from outside",
     "any key"
    ]
   ]
  },
  "air around a pressed cap": {
-  "Cap, Cue": 0.5,
-  "Cap, Play": 0.5,
-  "Cap, Loop In": 0.5,
-  "Cap, Loop Out / Exit": 0.5,
-  "Cap, 4 beat / halve": 0.5,
-  "Cap, 8 beat / double": 0.5,
-  "Cap, Jump back": 0.5,
-  "Cap, Jump ahead": 0.5,
-  "Browse knob, 46 across": 0.1
+  "Cap, Cue": 0.38,
+  "Cap, Play": 0.38,
+  "Cap, Loop In": 0.3,
+  "Cap, Loop Out / Exit": 0.3,
+  "Cap, 4 beat / halve": 0.26,
+  "Cap, 8 beat / double": 0.26,
+  "Cap, Jump back": 0.3,
+  "Cap, Jump ahead": 0.3,
+  "Browse knob, 46 across": 0.5
  },
  "moves": {
   "field sheet with the wheel, straight off, screen sheet still on": true,
@@ -379,7 +410,7 @@
   "Cap, 8 beat / double pressed 4": true,
   "Cap, Jump back pressed 4": true,
   "Cap, Jump ahead pressed 4": true,
-  "Browse knob, 46 across pressed 0.4": true,
+  "Browse knob, 46 across pressed 0.5": true,
   "tempo cap over its whole way": true
  },
  "air holes, mm2": {

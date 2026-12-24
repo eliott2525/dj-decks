@@ -7,7 +7,7 @@ from math import ceil
 import cadquery as cq
 import numpy as np
 
-from model import SOUND, Part, Player, short, tally
+from model import SOUND, Part, Player, block, short, tally
 
 INK, SOFT = '#1d1d1f', '#6e6e73'
 
@@ -125,8 +125,8 @@ def views(player: Player):
     view('case', 'The case without its two sheets', lambda q: q.id in ('C1', 'C2', 'C3', 'C4', 'C5', 'C8', 'C9', 'C10', 'C11', 'C12', 'F1', 'F2'), case)
     field = {'C6': 0, 'K1': 60, 'K2': 60, 'K3': 60, 'K4': 60, 'K5': 60, 'K6': 60, 'K10': 55, 'F6': 95, 'F7': 95, 'F3': 95, 'F5': 95, 'M2': 95, '19': -35, 'K13': -35, 'K11': -85, '21': -60, 'M1': -25}
     view('field-sheet', 'The field sheet with the wheel and six keys', lambda q: q.module in ('field', 'wheel'), lambda q: f * (field[q.id] if q.id in field else 130 if q.id in ('W1', 'W2', 'W3', 'W4', 'W5') else -115), (-0.7, -1.0, 0.75))
-    screen = {'C7': 0, 'K7': 60, 'K8': 60, 'K9': 60, '20n': 30, '20': -45, 'F6': 95, 'F8': 95, 'F3': 95, 'F5': 95, '19': -35, 'K12': -80, 'F9': -30, '9': -75, '12': -140, 'F10': -175, 'F11': -175}
-    view('screen-sheet', 'The screen sheet with the screen and Browse', lambda q: q.module == 'screen', lambda q: s * screen.get(q.id, 0), (-0.5, -1.0, 0.45))
+    screen = {'C7': 0, 'K7': 60, 'K8': 60, 'K9': 60, '20': -35, 'F20': -20, '20b': -60, 'F19': 95, 'F19n': -85, 'F6': 95, 'F8': 95, 'F3': 95, 'F5': 95, '19': -35, 'K12': -80, 'F9': -30, '9': -75, '12': -140, 'F10': -175, 'F11': -175}
+    view('screen-sheet', 'The screen sheet with the screen and Browse', lambda q: q.module == 'screen', lambda q: s * screen.get(q.id, 0) + (np.array((95, 0, 0)) if q.id in ('20', '20b', 'F20', 'F19n') else 0), (-0.5, -1.0, 0.45))
     wall = {'C2': 0, 'C13': 45, 'F18': 80, '7': 55, 'F14': 100, 'F16': 45, 'F14n': -30, 'F18n': -30, '15': -60, 'F16n': -105, '13': -60}
     view('back-wall', 'The back wall, seen from behind', lambda q: q.module == 'back' or q.id == 'C2', lambda q: y * wall.get(q.id, 0) + (s * 45 if q.id == '13' else 0), (-0.75, 1.0, 0.6))
     whole = {'base': -z * 150, 'above': -z * 60, 'shell': z * 0, 'back': y * 60, 'screen': s * 150 + y * 40, 'field': f * 130 - y * 10, 'wheel': f * 190 - y * 10}
@@ -198,7 +198,41 @@ def flat(player: Player):
     part('C4', 'Left side, from outside. C5 is the same, turned over', cq.Location(cq.Plane((0, 0, 0), (0, -1, 0), (-1, 0, 0))).inverse)
     part('C2', 'Back wall, seen from behind', cq.Location(cq.Plane((0, 0, 0), (-1, 0, 0), (0, 1, 0))).inverse)
     part('C3', 'Front wall, seen from the front', cq.Location(cq.Plane((0, 0, 0), (1, 0, 0), (0, -1, 0))).inverse)
-    return out
+    return out + small(player)
+
+
+def small(player: Player):
+    """The blocks, the bar and the small plates: every face that gets a hole, side by side."""
+    q = {p.key: p for p in player.parts}; s, d = player.s, player.s.drill
+    look = lambda x, normal: cq.Location(cq.Plane((0, 0, 0), x, normal)).inverse
+    side, front, behind, below = look((0, -1, 0), (-1, 0, 0)), look((1, 0, 0), (0, -1, 0)), look((-1, 0, 0), (0, 1, 0)), look((1, 0, 0), (0, 0, -1))
+    slope = {k: f.inverse for k, f in player.frame.items()}
+    end = q['C8.0'].shape.intersect(block(-player.e, -player.e + 60, -300, 300, 0, 300).val())
+    def sheet(id, title, rows):
+        """rows: [[(shape, from where, words)]], from the top of the page down."""
+        cut, words, y = [], [], 0.0
+        for row in rows:
+            seen = []
+            for shape, loc, say in row:
+                ls = [x for f in highest(shape.moved(loc)) for x in lines(f)]
+                pts = np.array([p for l in ls for p in ([(l[1], l[2])] if l[0] == 'circle' else l[1])]); seen.append((ls, pts.min(axis=0), pts.max(axis=0), say))
+            y -= max(b[1] - a[1] for _, a, b, _ in seen); x = 0.0
+            for ls, a, b, say in seen:
+                room = max(b[0] - a[0], 42); dx, dy = x + (room - b[0] + a[0]) / 2 - a[0], y - a[1]
+                cut += [('circle', l[1] + dx, l[2] + dy, l[3]) if l[0] == 'circle' else ('path', [(p[0] + dx, p[1] + dy) for p in l[1]]) for l in ls]
+                words.append((x + room / 2, y - 5 - 2 * say.count(' / '), say)); x += room + 5
+            y -= 20
+        return id, title, [(cut, 'cut')], words
+    front_, middle, back_ = (q[f'{i}.1'].shape for i in ('C9', 'C10', 'C11'))
+    return [
+        sheet('C9 C10 C11', 'Left blocks. Right ones: mirror image', [
+            [(back_, side, 'C11 from outside / front is right / holes go through'), (back_, behind, 'C11 from behind / holes go through'), (back_, below, f'C11 from below / front is up / {d[0]:g} deep'), (back_, slope['screen'], f'C11 slope on top / front is down / {d[1]:g} deep')],
+            [(front_, side, 'C9 from outside / front is right / hole goes through'), (front_, front, f'C9 from the front / {d[2]:g} deep'), (front_, below, f'C9 from below / front is up / {d[0]:g} deep'), (front_, slope['field'], f'C9 slope on top / front is down / {d[1]:g} deep')],
+            [(middle, side, 'C10 from outside / hole goes through'), (middle, below, f'C10 from below / {d[0]:g} deep')]]),
+        sheet('C8 C13 12 20b', 'One end of the bar, and the small plates', [
+            [(q['12.1'].shape, slope['screen'], '12 bar behind the screen, two pieces / holes 3.2')],
+            [(end, slope['field'], f'C8 front slope, left end / the bar is {2 * player.e:g} long'), (end, slope['screen'], 'C8 back slope, left end / holes go through'), (end, side, f'C8 end / {d[3]:g} deep')],
+            [(q['C13.0'].shape, behind, 'C13 cover / from behind'), (q['20b.0'].shape, slope['screen'], '20b board of Browse, from above / five holes of 1.0')]])]
 
 
 def paper(player: Player, file, stamp=''):
@@ -242,7 +276,7 @@ def paper(player: Player, file, stamp=''):
                                 field = many[round(r, 3)] > 24  # air holes: a small cross and no number
                                 k = r * 0.5 if field else min(r + 1.2, 6); pdf.setLineWidth(0.1); pdf.line(x - k, y, x + k, y); pdf.line(x, y - k, x, y + k); pdf.setLineWidth(0.18)
                                 pdf.setFont('Helvetica', 2.3); pdf.setFillGray(0.25)
-                                if not field: pdf.drawString(x + min(r, 5) + 0.6, y + min(r, 5) + 0.3, f'{2 * r:.1f}')
+                                if not field and r > 0.7: pdf.drawString(x + min(r, 5) + 0.6, y + min(r, 5) + 0.3, f'{2 * r:.1f}')
                         else:
                             path = pdf.beginPath(); path.moveTo(*l[1][0])
                             for p in l[1][1:]: path.lineTo(*p)
@@ -267,7 +301,7 @@ def paper(player: Player, file, stamp=''):
                 pdf.setFillGray(0); pdf.setFont('Helvetica-Bold', 5); pdf.drawString(EDGE, page[1] - EDGE - 5, f'{id}  {title}')
                 pdf.setFont('Helvetica', 3); pdf.drawRightString(page[0] - EDGE - 12, page[1] - EDGE - 5, stamp)
                 pdf.setFont('Helvetica', 3.4); pdf.drawString(EDGE, page[1] - EDGE - 11, f'Print at 100 %, never "fit to page". Page {number} of {total}. This is piece {i + 1} of {nx} from the left, {ny - j} of {ny} from the top.')
-                pdf.setFont('Helvetica', 3); pdf.setFillGray(0.35); pdf.drawString(EDGE, page[1] - EDGE - 16, 'Black: cut or drill. Dashed: countersink. Grey: what you see on top. The number at a hole is its diameter.' + (f' All small holes in rows: {2 * max(many, key=many.get):.1f}.' if max(many.values(), default=0) > 24 else ''))
+                pdf.setFont('Helvetica', 3); pdf.setFillGray(0.35); pdf.drawString(EDGE, page[1] - EDGE - 16, ('Black: outline and holes. The number at a hole is the drill. 2.5 is for an M3 thread.' if ' ' in id else 'Black: cut or drill. Dashed: countersink. Grey: what you see on top. The number at a hole is its diameter.') + (f' All small holes in rows: {2 * max(many, key=many.get):.1f}.' if max(many.values(), default=0) > 24 else ''))
                 bars(pdf, EDGE + 2, EDGE + 3, page)
                 # which piece this is
                 k = 9 / max(nx, ny); bx, by = page[0] - EDGE - nx * k, page[1] - EDGE - ny * k
@@ -330,7 +364,7 @@ def measure(file, log, dpi=254):
             (px, py), (ox, oy), (uw, uh) = page['corner on paper'], page['point of the part there'], page['window']
             for ls, how in log['parts'][page['part']]['lines']:
                 for l in ls:
-                    if how != 'cut' or l[0] != 'circle' or not 1.3 < l[3] < 2.3: continue
+                    if how != 'cut' or l[0] != 'circle' or not 1.2 < l[3] < 2.3: continue
                     u, v = l[1] - ox + px, l[2] - oy + py
                     if not (px + 4 < u < px + uw - 4 and py + 4 < v < py + uh - 4): continue
                     # the ring of the hole, seen along the four slanted directions, where no cross lies
