@@ -18,7 +18,7 @@ NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
 NAMES += [n + "m" for n in NAMES]
 
 
-def made_up(pieces=1500, seed=0, clear=2.6, second=0.65, rounds=1):
+def made_up(pieces=1500, seed=0, clear=3.2, second=0.65, rounds=1):
     """Two finders whose mistakes have nothing to do with each other. Two pieces in each group."""
     r = np.random.RandomState(seed)
     keys = r.randint(24, size=pieces)
