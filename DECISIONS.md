@@ -132,6 +132,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-24 | Steps 3 to 6, the beat finder and the library research go into `main` before the test of 30 minutes. Chapter 2 stays open until that test | The owner chose it. The full tests on GitHub pass for each one first |
 | 2026-12-24 | The [Mac app](mac/README.md) uses Line, with a way to focus on one track | The owner chose the list with the first beats lined up and asked to inspect one track more closely |
 | 2026-12-24 | Click a waveform to open its track. Drag it to adjust the first beat in the list | The owner wants to go straight from a waveform to its editor without a separate button |
+| 2026-12-24 | The Mac app first finds the BPM, beat lines, key and waveform of all new songs. The AI model, which finds the first beat of the bar, works [afterwards in the background](mac/README.md#two-passes) | The owner calls this "the most important, by far": a new song must be usable almost at once. Before, each song waited for the model before the next one appeared, about 10 seconds a song on their Mac |
 
 ## Still open
 
