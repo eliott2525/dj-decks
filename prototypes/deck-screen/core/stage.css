@@ -68,6 +68,7 @@ kbd { display: inline-block; font: 400 11px/1 var(--font); color: var(--panel-qu
 .bench .jog i { position: absolute; inset: 0; transform: rotate(var(--turn, 0deg)); }
 .bench .jog i::before { content: ""; position: absolute; left: 50%; top: 18px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #1d2021; }
 .bench .jog span { font-size: 12px; color: var(--panel-quiet); }
+.bench .jog .push { position: absolute; bottom: 24px; }
 .bench .turning { display: grid; justify-items: center; gap: 5px; }
 .bench .dial { position: relative; width: 52px; height: 52px; border-radius: 50%; background: var(--panel-line); border: 1px solid var(--panel-quiet); cursor: ns-resize; touch-action: none; }
 .bench .dial i { position: absolute; inset: 0; transform: rotate(var(--turn, 0deg)); }

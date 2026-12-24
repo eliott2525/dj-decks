@@ -142,7 +142,8 @@ export class Player extends EventTarget {
     v.bend = s.keyLock ? 0 : 12 * Math.log2(1 + s.tempo)
     // After Loop in: the loop that Loop out would make now (rule 28 of engine/SPEC.md).
     if (s.mark !== null && !s.loop) {
-      const beats = s.quantize ? Math.max(1, Math.ceil((s.place - s.mark) / this.beat - .5 - 1e-6)) : null
+      // Near the end of the track the engine takes the biggest number of beats that fits.
+      const beats = s.quantize ? Math.max(1, Math.min(Math.ceil((s.place - s.mark) / this.beat - .5 - 1e-6), Math.floor((track.seconds - s.mark) / this.beat + 1e-3))) : null
       v.would = { start: s.mark, beats, end: beats ? s.mark + beats * this.beat : Math.max(s.mark, s.place) }
     }
     return v

@@ -38,14 +38,15 @@
 .finder .list .row .tempo { font-size: var(--t-least); color: var(--quiet); }
 .finder .list .row.far .tempo { color: var(--faint); }
 .finder .list .row .key { background: none; color: var(--quiet); text-align: center; }
-.finder .list .row.fits .key { color: var(--go); font-weight: 700; }
+/* A key that goes well with the music of now stands in a frame. Green is only for what plays and for Load. */
+.finder .list .row.fits .key { color: var(--ink); font-weight: 700; box-shadow: inset 0 0 0 calc(var(--mm) * .4) var(--quiet); padding: calc(var(--mm) * .8) 0; }
 .finder .title[data-mark]:not([data-mark=""]) { color: var(--go); }
 .finder .title[data-mark]:not([data-mark=""])::before { content: attr(data-mark); margin-right: calc(var(--mm) * 1.6); }
 /* The chosen row. While the knob is held it fills up: green is go. */
 .finder .row.on { background: linear-gradient(90deg, var(--go) calc(100% * var(--held, 0)), var(--ink) 0); color: var(--ground); box-shadow: none; }
 .finder .row.on :is(.title, .mix, .artist, .tempo, .many) { color: var(--ground) !important; }
 .finder .list .row.on:not(.fits) .key { color: var(--ground); }
-.finder .list .row.on.fits .key { background: var(--go-ink); padding: calc(var(--mm) * .8) 0; }
+.finder .list .row.on.fits .key { color: var(--ground); box-shadow: inset 0 0 0 calc(var(--mm) * .5) var(--ground); }
 /* The place in the list */
 .finder .more::after { content: ""; position: absolute; right: 0; width: calc(var(--mm) * 1.2); top: calc(100% * var(--from, 0)); height: max(calc(100% * var(--seen, 1)), calc(var(--mm) * 3)); background: var(--faint); }
 /* The word Load stands on the artist, so that the title, the BPM and the key stay */
@@ -70,7 +71,7 @@
 .finder .foot { grid-area: 3 / 1 / 4 / 3; display: flex; align-items: center; gap: var(--gap-big); padding: 0 calc(var(--mm) * 3.4) 0 calc(var(--mm) * 2.4); font-size: var(--t-least); line-height: 1.2; color: var(--quiet); white-space: nowrap; box-shadow: inset 0 1px 0 var(--raised-2); }
 .finder .where { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
 .finder .foot.alarm { background: var(--ink); color: var(--ground); font-weight: 700; }
-.finder .foot.alarm :is(.where, .many) { display: none; }
+.finder .foot.alarm :is(.where, .text) { display: none !important; }
 .finder .text { display: none; }
 
 /* Search: the results, what you typed, the keys */
@@ -83,7 +84,6 @@
 .finder[data-on="search"] .where { display: none; }
 .finder[data-on="search"] .help { margin-left: auto; }
 .finder .typed { font-weight: 700; font-size: calc(var(--mm) * 7); line-height: 1; color: var(--ink); white-space: pre; border-right: calc(var(--mm) * .7) solid var(--ink); padding-right: calc(var(--mm) * .8); min-height: 1em; }
-.finder .foot.alarm .typed { color: var(--ground); border-color: var(--ground); }
 .finder[data-on="search"] .board { grid-area: 3 / 1 / 4 / 3; display: grid; grid-auto-rows: calc(var(--mm) * var(--key)); }
 .finder .line { display: grid; grid-template-columns: repeat(13, 1fr); }
 .finder .line.last { grid-template-columns: repeat(10, 1fr) 2.6fr 2.4fr; }

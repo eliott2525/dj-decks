@@ -58,10 +58,11 @@ const save = (name, value) => { try { localStorage.setItem(`deck-screen:${name}`
  * hidden         ids that only have a key
  * rest           ids of the small buttons. A screen that shows these itself gives []: their keys go on working
  * knob           what is written under the knob
+ * below          pixels that “Enlarged” keeps free under the screen, so that the controls stay in the window
  * touch          true when a finger can touch the screen
  * tries          things to try, one sentence each
  */
-export function stage({ name, line, mount, controls, top = [], hidden = [], rest = ['keylock', 'quantize', 'slip', 'slower', 'faster'], knob = 'Knob', touch = false, tries = [] }) {
+export function stage({ name, line, mount, controls, top = [], hidden = [], rest = ['keylock', 'quantize', 'slip', 'slower', 'faster'], knob = 'Knob', below = 0, touch = false, tries = [] }) {
   const ask = new URLSearchParams(location.search), state = {
     panel: ask.get('panel') ?? saved('panel', '9'), scale: ask.get('scale') ?? saved('scale', 'true'), two: ask.has('two'), active: 0,
     // Css pixels in one real millimetre. A guess until it is measured with a bank card.
@@ -105,7 +106,7 @@ export function stage({ name, line, mount, controls, top = [], hidden = [], rest
 
   function size() {
     const p = PANELS[state.panel], many = decks.length || 1, wide = window.innerWidth - 40 - (many - 1) * 24
-    const large = Math.min(wide / many / p.w, Math.max(state.ppm * 1.02, (window.innerHeight - 110) / p.h))
+    const large = Math.min(wide / many / p.w, Math.max(state.ppm * 1.02, (window.innerHeight - 110 - below) / p.h))
     // Two screens of true size often don't fit next to each other. Then both are smaller, and the page says so.
     const mm = state.scale === 'true' ? Math.min(state.ppm, wide / many / p.w) : large, part = Math.round(mm / state.ppm * 100)
     room.dataset.size = state.scale === 'true' && part < 100 ? `Shown at ${part}% of true size: this window is too narrow for more.` : ''
@@ -190,7 +191,7 @@ export function stage({ name, line, mount, controls, top = [], hidden = [], rest
   }
   const { dial, turn } = knobOf('knob'), loops = knobOf('loopknob')
 
-  const jog = el('div', { className: 'jog', title: 'Drag the middle to scratch, the edge to push. Scroll to push' }, el('i'), el('span', { textContent: 'Wheel' }))
+  const jog = el('div', { className: 'jog', title: 'Drag the middle to scratch, the edge to push. Scroll to push' }, el('i'), el('span', { textContent: 'Wheel' }), rest.includes('slower') ? null : el('div', { className: 'push', title: 'Push back, push on: the same as the edge of the wheel' }, el('kbd', { textContent: 'N' }), el('kbd', { textContent: 'M' })))
   let angle = 0
   const spin = (turns) => { angle += turns * 360; jog.style.setProperty('--turn', `${angle}deg`) }
   // One turn of the wheel is 1.8 seconds of music on top, and a twentieth of that on the edge.

@@ -6,6 +6,8 @@ import { reach } from '../core/stage.js'
 import { $, K, T } from './parts.js'
 
 const HOLD = 600
+/** Two pushes for one, from a contact that bounces or a nervous hand, must not open a list and load from it. */
+const BOUNCE = 300
 const VIEWS = { all: 'All tracks', fits: 'Fits now', lists: 'Playlists' }
 /** The keys of the search. After the digits come a space, which begins the next word, and delete. */
 const LETTERS = [...'abcdefghijklmnopqrstuvwxyz'], DIGITS = [...'0123456789']
@@ -71,7 +73,7 @@ export function finder({ player, onload }) {
     if (view === 'lists' && s.view === 'lists') { if (s.crate) s.name = CRATES.indexOf(s.crate); s.crate = '' }
     s.view = view; refresh(); paint()
   }
-  function enter(name) { s.crate = name; s.name = CRATES.indexOf(name); refresh(); paint() }
+  function enter(name) { s.entered = performance.now(); s.crate = name; s.name = CRATES.indexOf(name); refresh(); paint() }
   function type(c) {
     s.text = c === 'delete' ? s.text.slice(0, -1) : s.text + c
     if (c === 'delete') s.erase = performance.now() + 500
@@ -157,7 +159,8 @@ export function finder({ player, onload }) {
     }
     loadBox.classList.toggle('on', s.load && !n)
     if (!search) return
-    put(typed, s.text.toUpperCase()); put(many, s.text ? count(s.ids.length) : count(tracks.length))
+    // The end of a long text is what you are typing.
+    put(typed, (s.text.length > 14 ? `…${s.text.slice(-13)}` : s.text).toUpperCase()); put(many, s.text ? count(s.ids.length) : count(tracks.length))
     if (s.lit === s.text) return
     // A key is lit when it leads to a track.
     s.lit = s.text
@@ -188,7 +191,7 @@ export function finder({ player, onload }) {
           if (step > 1) { put(letter, letterOf(s.ids[s.at], sort())); s.runs = t }
         }
         paint(v, 2); if (!naming()) keep()
-      } else if (e.kind === 'down') s.pressed = t
+      } else if (e.kind === 'down') s.pressed = t - (s.entered ?? -BOUNCE) < BOUNCE ? 0 : t
       else if (s.pressed) {
         s.pressed = 0
         if (naming()) enter(CRATES[s.name])
@@ -204,7 +207,12 @@ export function finder({ player, onload }) {
       if (s.erase && t > s.erase) { if (s.text) type('delete'); s.erase = s.text ? t + 110 : 0 }
       // The tempo, a start or a stop change what the rows say, never their order.
       const mate = player.partner?.view(t), screen = root.closest('.screen'), looks = [player.serial, v.playing, v.with.track.id, v.with.bpm.toFixed(1), mate?.track.id, mate?.playing, screen?.dataset.panel, screen?.style.width].join()
-      if (looks !== s.looks) { s.looks = looks; paint(v) }
+      if (looks !== s.looks) {
+        s.looks = looks
+        // An empty list has no order that could change under a finger, and what it says must be true.
+        if (s.on === 'browse' && s.view === 'fits' && !s.ids.length) refresh()
+        paint(v)
+      }
       const bar = v.playing ? held.toFixed(3) : '0'
       if (bar !== s.bar) { s.bar = bar; list.style.setProperty('--held', bar) }
       letter.classList.toggle('on', t - s.runs < 450)
