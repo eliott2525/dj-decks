@@ -5,9 +5,9 @@ import { barLength, nearestOne } from '../core/grid.js'
 import { css, fit, pointer } from '../core/draw.js'
 import { places } from '../core/music.js'
 import { WIDE, el, keys, lights, stage } from '../core/stage.js'
-import { about, bar, kick, minutes, names, order, speed, tone } from './questions.js'
+import { about, bar, kick, minutes, names, order, shownKey, speed, tone } from './questions.js'
 import { ink, piece, readInk, small, wall, wheel } from './pictures.js'
-import { rows } from './rows.js'
+import { held, letGo, rows } from './rows.js'
 
 const BAND = 452, count = (n) => n.toLocaleString('en-US'), many = (n, one, more = `${one}s`) => `${count(n)} ${n === 1 ? one : more}`
 const gb = (n) => `${n < 10 ? Math.round(n * 10) / 10 : Math.round(n)} GB`
@@ -19,12 +19,18 @@ let sort = 'new', words = '', listAt = null
 // Your answers of this visit, so that Undo can show the question again with your answer.
 let ask = { solo: null, from: null, later: [], trail: [] }
 let build = { list: null, no: new Set(), today: new Set() }
+// One press too many must do nothing. After a click opened a page, a second click is ignored for 300 ms. After the last question, digits are ignored for a second.
+let clickAt = 0, deafClicks = 0, digitAt = 0, deafDigits = 0, toggled = 0
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
 
 // ---- The frame of the window ----
 function mount(w) {
   win = w; readInk()
   // On a Mac, a click on a button doesn't take the focus. So Enter always belongs to the page.
   win.addEventListener('mousedown', (e) => { if (e.target.closest('button')) { e.preventDefault(); if (document.activeElement?.tagName === 'INPUT') document.activeElement.blur() } })
+  let skip = false
+  win.addEventListener('pointerdown', (e) => { skip = performance.now() < deafClicks; if (skip) e.stopPropagation() }, true)
+  win.addEventListener('click', (e) => { if (!e.detail) return; if (skip) e.stopPropagation(); else clickAt = performance.now() }, true)
   nav = Object.fromEntries([['home', 'Now'], ['tracks', 'Tracks'], ['lists', 'Playlists'], ['stick', 'Stick']].map(([id, label]) => [id, el('button', { type: 'button', textContent: label, onclick: () => { ask.solo = null; go(id) } })]))
   field = el('input', { type: 'text', placeholder: 'Search, or just type', spellcheck: false, aria: { label: 'Search all tracks' }, oninput: () => look(field.value) })
   empty = el('button', { type: 'button', textContent: '×', aria: { label: 'Clear the search' }, onclick: () => { field.value = ''; look('') } })
@@ -42,10 +48,12 @@ function handler(k) {
     if (document.activeElement !== field) return undefined
     return { '!ArrowDown': down, '!Enter': down, '!Escape': () => { field.value = ''; field.blur(); look('') } }[k]
   }
+  if (k === 'Escape' && held()) return letGo
   if (shelf) return shelf.keys[k] ?? (k === 'mod+z' ? undefined : () => {})
+  if (/^\d$/.test(k)) { const now = performance.now(); if (now < deafDigits) return () => { deafDigits = Math.max(deafDigits, now + 500) }; digitAt = now }
   const f = page.keys?.[k] ?? everywhere[k]
-  // Just start typing: the letter goes into the search field.
-  return f ?? ((page.asks ? /^[a-z]$/ : /^[a-z0-9]$/).test(k) ? () => { field.focus(); field.setSelectionRange(field.value.length, field.value.length); return false } : undefined)
+  // Just start typing: the letter goes into the search field. On a question only its own keys work.
+  return f ?? (!page.asks && /^[\p{L}\p{N}]$/u.test(k) ? () => { field.focus(); field.setSelectionRange(field.value.length, field.value.length); return false } : undefined)
 }
 function down() { field.blur(); if (page.rows) page.rows.step(0) }
 function look(text) {
@@ -55,17 +63,21 @@ function look(text) {
 
 /** Shows a page. The one before leaves on top of it, and never waits for the next key. */
 function show(next, leaving = false) {
-  shelf?.close()
+  const now = performance.now()
+  letGo(); shelf?.close()
+  if (now - clickAt < 50) deafClicks = now + 300
+  if (page.asks && !next.asks && now - digitAt < 50) deafDigits = now + 1000
+  field.placeholder = next.asks ? 'Search' : 'Search, or just type'
   for (const old of body.querySelectorAll('.leaving')) old.remove()
   const old = page.el
   if (play.on && !next.keeps) play.stop()
   page = next; body.append(page.el)
-  if (old) { if (leaving && !app.still) { old.classList.add('leaving'); setTimeout(() => old.remove(), 290) } else old.remove() }
+  if (old) { if (leaving && !app.still && !calm.matches) { old.classList.add('leaving'); setTimeout(() => old.remove(), 290) } else old.remove() }
   right.replaceChildren(...(page.foot ?? []).filter(Boolean)); top(); page.after?.()
 }
 function top() {
   cross()
-  const open = page.name === 'ask' && ask.solo === null && !app.needs(app.track(page.id)), n = app.todo.length + open, at = { ask: ask.solo === null ? 'home' : ask.from ?? 'tracks', key: 'tracks', build: 'lists' }[page.name] ?? page.name
+  const open = page.name === 'ask' && ask.solo === null && app.track(page.id) && !app.needs(app.track(page.id)), n = app.todo.length + open, at = { ask: ask.solo === null ? 'home' : ask.from ?? 'tracks', key: 'tracks', build: 'lists' }[page.name] ?? page.name
   nav.home.textContent = n ? many(n, 'question') : 'Now'
   for (const [id, b] of Object.entries(nav)) id === at ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')
   back.hidden = !app.canUndo
@@ -90,8 +102,10 @@ function heard(what, more) {
   page.update?.(what, more); top()
 }
 function moment(name) {
+  // What was begun in one moment never changes anything in the next.
+  letGo(); shelf?.close(); deafClicks = deafDigits = 0
   ask = { solo: null, from: null, later: [], trail: [] }; build = { list: null, no: new Set(), today: new Set() }
-  words = field.value = ''; listAt = null; sort = 'new'; seen = false; some = false; openList = app.playlists[0]?.id; say('')
+  words = field.value = ''; listAt = null; sort = 'new'; seen = false; some = false; listsAt = 0; openList = app.playlists[0]?.id; say('')
   if (name === 'doubt') nextQuestion()
   else if (name === 'key') key(app.track(SAMPLE.key), 'tracks')
   else go({ empty: 'home', adding: 'home', analysing: 'home', list: 'tracks', playlist: 'lists' }[name] ?? 'stick')
@@ -104,20 +118,23 @@ const head = (title, sub, side) => el('header', { className: 'head' }, el('div',
  * Pointing at an answer, or Space, plays its loop.
  */
 function question({ name, id = null, title, sub, side = null, answers, was = -1, foot = [], keys: more = {}, update, after }) {
-  const gap = answers.length === 2 || answers.length === 4 ? 4 : 3, w = Math.floor((WIDE - gap * (answers.length - 1)) / answers.length)
+  const wideRow = answers.length > 7 // more than fit next to each other: they keep a readable width, and the row scrolls
+  const gap = answers.length === 2 || answers.length === 4 ? 4 : 3, w = wideRow ? 236 : Math.floor((WIDE - gap * (answers.length - 1)) / answers.length)
   let active = -1
   const cells = answers.map((a, i) => {
     const canvas = a.paint && el('canvas'), now = a.beat !== undefined && el('i', { className: 'now' }), line = a.line && el('i', { className: 'line' })
     if (line) line.style.left = `${a.line(w)}px`
-    const e = el('button', { type: 'button', className: `answer${i === was ? ' was' : ''}`, onclick: () => choose(i) }, el('span', { className: 'pic' }, canvas, a.body, now), line,
-      el('span', { className: 'keyface' }, el('span', { className: 'digit', textContent: i + 1 }), el('span', { className: 'words' }, el('strong', { textContent: a.label }), el('span', { textContent: i === was ? 'Your answer before' : a.note ?? '' }))))
+    const e = el('button', { type: 'button', className: `answer${i === was ? ' was' : ''}`, onclick: (e) => press(i, e) }, el('span', { className: 'pic' }, canvas, a.body, now), line,
+      el('span', { className: 'keyface' }, el('span', { className: 'digit', textContent: i < 9 ? i + 1 : '' }), el('span', { className: 'words' }, el('strong', { textContent: a.label }), el('span', { textContent: i === was ? 'Your answer before' : a.note ?? '' }))))
     if (a.on !== undefined) e.setAttribute('aria-pressed', String(a.on))
     if (a.beat !== undefined) { e.addEventListener('pointerenter', () => listen(i)); e.addEventListener('pointerleave', () => { if (active === i) quiet() }) }
     return Object.assign(e, { canvas, now })
   })
   const quiet = () => { active = -1; for (const c of cells) { c.classList.remove('on'); if (c.now) c.now.style.opacity = 0 } if (play.on) play.stop() }
-  const listen = (i) => { if (active === i) return; quiet(); active = i; cells[i].classList.add('on'); if (answers[i].beat !== undefined) play.start(id, answers[i].beat, { loop: [answers[i].beat, answers[i].beat + answers[i].loop] }) }
+  const listen = (i) => { if (active === i) return; quiet(); active = i; if (wideRow) cells[i].scrollIntoView({ block: 'nearest', inline: 'nearest' }); cells[i].classList.add('on'); if (answers[i].beat !== undefined) play.start(id, answers[i].beat, { loop: [answers[i].beat, answers[i].beat + answers[i].loop] }) }
   const choose = (i) => { const a = answers[i]; if (!a) return false; if (!a.stay) { quiet(); cells[i].classList.add('picked') } a.act(i) }
+  // An answer that stays on its page is a switch: a double click switches it once, and the next switch can follow at once.
+  const press = (i, e) => { const now = performance.now(); if (!answers[i].stay) { choose(i); return } if (e.detail > 1 && now - toggled < 300) return; toggled = now; choose(i); deafClicks = 0 }
   const walk = (d) => listen(active < 0 ? (d > 0 ? 0 : answers.length - 1) : (active + d + answers.length) % answers.length)
   const me = {
     name, asks: true, foot, update, after, answers, choose,
@@ -130,7 +147,7 @@ function question({ name, id = null, title, sub, side = null, answers, was = -1,
     },
     keys: { ...Object.fromEntries(answers.map((_, i) => [String(i + 1), (e) => !e.repeat && choose(i)])), ' ': () => walk(1), ArrowRight: () => walk(1), ArrowLeft: () => walk(-1), Enter: () => (active >= 0 ? choose(active) : false), ...more },
   }
-  me.el.querySelector('.answers').style.cssText = `grid-template-columns: repeat(${answers.length - 1}, ${w}px) 1fr; column-gap: ${gap}px`
+  me.el.querySelector('.answers').style.cssText = `grid-template-columns: repeat(${answers.length - 1}, ${w}px) ${wideRow ? `${w}px` : '1fr'}; column-gap: ${gap}px`
   me.draw(); return me
 }
 /** A page with one wide picture. picture: { draw(c, all), over(x, y), pick(x, y) } or an element. */
@@ -217,7 +234,7 @@ function key(t, from = page.name, was = -1) {
   const sub = [el('span', { className: 'one-line', style: 'display:block' }, el('strong', { textContent: n.bold }), ` ${n.rest}`), el('span', { className: 'soft', textContent: keySure(t) ? q.why : `The app isn’t sure. ${q.why}` })]
   const all = () => {
     const grid = el('div', { className: 'keys24' }, allKeys.map((k) => { const b = el('button', { type: 'button', onclick: () => set(k, -1) }, el('b', { textContent: k }), el('span', { textContent: keyName(k) })); b.setAttribute('aria-pressed', String(k === keyOf(t))); return b }))
-    show({ name: 'key', el: el('section', { className: 'page' }, head(q.title, sub), grid), keys: { Escape: () => key(t, from), Backspace: () => key(t, from) }, foot: [button('The four likely keys', () => key(t, from), { k: 'Esc' })] })
+    show({ name: 'key', asks: true, el: el('section', { className: 'page' }, head(q.title, sub), grid), keys: { Escape: () => key(t, from), Backspace: () => key(t, from) }, foot: [button('The four likely keys', () => key(t, from), { k: 'Esc' })] })
   }
   show(question({ name: 'key', id: t.id, title: q.title, sub, was, answers: q.answers.map((a, i) => ({ ...a, act: () => set(a.label.split(',')[0], i) })), keys: { 5: all, Escape: leave }, foot: [button('Another key', all, { k: '5' }), button('Leave it', leave, { k: 'Esc' })] }))
 }
@@ -247,13 +264,13 @@ const doing = (compact) => ({
   wrong, ask: (t) => { ask.from = page.name; ask.solo = t.id; put(about(t)) }, key: (t) => key(t), add: compact ? null : (ids) => choose(ids), build: compact ? null : startBuild,
   first: (ids) => { app.first(ids); say(ids.length === 1 ? `${app.track(ids[0]).title} is next.` : `These ${ids.length} tracks are next.`) },
 })
-/** Letters are commands only while a track is chosen. Without one, they go into the search field. */
+/** No letter is a command in a list: typing always searches. */
 const rowKeys = (r, d) => new Proxy({}, { get: (_, k) => {
   const f = { ArrowDown: () => r.step(1), ArrowUp: () => r.step(-1), 'shift+ArrowDown': () => r.step(1, true), 'shift+ArrowUp': () => r.step(-1, true), PageDown: () => r.step(11), PageUp: () => r.step(-11) }[k]
   if (f) return f
   const t = r.one
   if (!t) return undefined
-  return { w: () => (app.needs(t) ? d.ask(t) : d.wrong(t)), k: () => t.state === 'ready' && key(t), p: d.add && (() => d.add(r.ids())), b: d.build && (() => t.state === 'ready' && d.build(t)), Enter: () => (app.needs(t) ? d.ask(t) : sound(t)), ' ': () => sound(t), Escape: () => r.clear(),
+  return { Enter: () => (app.needs(t) ? d.ask(t) : d.wrong(t)), ' ': () => sound(t), Escape: () => r.clear(),
     Backspace: d.out && (() => d.out(r.ids())), 'alt+ArrowUp': d.move && (() => r.move(-1)), 'alt+ArrowDown': d.move && (() => r.move(1)) }[k] || undefined
 } })
 const sound = (t) => { if (t.state === 'ready') play.toggle(t.id, play.id === t.id ? undefined : places(t)[1].beat - 32) }
@@ -274,13 +291,13 @@ const pages = {
       [s?.folder ?? 'Music/DJ', button('Add another folder', () => { if (!app.addFolder()) say(`${s?.folder ?? 'Music/DJ'} is already here. New files in it come in by themselves.`) })],
     ].filter(Boolean).map(([fact, b]) => el('div', { className: 'fact' }, el('div', { textContent: fact }), b))
     if (running) {
-      const h = el('h1', { className: 'num' }), sub = el('span'), main = button('', begin, { main: true }), hold = button('', () => app.pause())
+      const h = el('h1', { className: 'num' }), sub = el('span'), main = button('', begin, { main: true, k: '↩' }), hold = button('', () => app.pause())
       const line = [...all].sort((a, b) => a.days - b.days), pic = wall(line, WIDE, BAND)
       const words2 = () => {
         const n = app.todo.length
         h.textContent = `${count(w.done)} of ${count(w.total)} tracks are ready.`
         sub.textContent = `${w.paused ? 'The work is paused.' : `About ${long(app.secondsLeft)} left.`} You can play with the ready ones now. You can close the window: the work goes on.`
-        main.hidden = !n; main.replaceChildren(`Answer ${many(n, 'question')}`, el('kbd', { textContent: '↩' })); hold.textContent = w.paused ? 'Go on' : 'Pause'
+        main.hidden = !n; main.firstChild.data = `Answer ${many(n, 'question')}`; hold.firstChild.data = w.paused ? 'Go on' : 'Pause'
       }
       words2()
       const left = s ? el('div', {}, `${s.copies} double files were left out. ${s.broken.length} files can’t be read: ${s.broken.join(', ')}.`) : null
@@ -301,7 +318,7 @@ const pages = {
   },
   rekordbox() {
     return question({ name: 'rekordbox', title: 'Where are your playlists?', sub: ['The app reads the names and the order of the tracks.', el('br'), 'The tracks must be in a folder that you added.'],
-      answers: [{ label: 'In rekordbox', note: 'Choose the file that rekordbox made', body: menu(), act: bring }, { label: 'I make them here', note: 'Starts an empty playlist', body: el('span', { className: 'say-in', textContent: 'An empty playlist. You add tracks with the key P, or with the mouse.' }), act: () => newList() }], foot: [button('Leave it', () => go('home'), { k: 'Esc' })] })
+      answers: [{ label: 'In rekordbox', note: 'Choose the file that rekordbox made', body: menu(), act: bring }, { label: 'I make them here', note: 'Starts an empty playlist', body: el('span', { className: 'say-in', textContent: 'An empty playlist. Then drag tracks into it from Tracks.' }), act: () => newList() }], foot: [button('Leave it', () => go('home'), { k: 'Esc' })] })
   },
 
   // ---- All tracks, and the search ----
@@ -311,12 +328,12 @@ const pages = {
     const d = doing(false), r = rows({ box, win, does: d, drag: toShelf }), none = el('p', { className: 'nothing wide', hidden: true })
     const by = { new: (a, b) => a.days - b.days, name: (a, b) => a.name.localeCompare(b.name), bpm: (a, b) => bpmOf(a) - bpmOf(b), key: (a, b) => parseInt(keyOf(a)) - parseInt(keyOf(b)) || keyOf(a).localeCompare(keyOf(b)) || bpmOf(a) - bpmOf(b) }
     const fill = () => {
-      const w = words.trim().toLowerCase(), begins = (t) => (w && !t.title.toLowerCase().startsWith(w) ? 1 : 0), found = [...search(app.tracks, words)].sort((a, b) => begins(a) - begins(b) || by[sort](a, b))
-      r.set(found); h.textContent = words.trim() ? `${many(found.length, 'track')} with “${words.trim()}”` : many(found.length, 'track')
+      const w = words.trim().toLowerCase(), begins = (t) => (w && !t.title.toLowerCase().startsWith(w) ? 1 : 0), hits = search(app.tracks, words), found = [...hits].sort((a, b) => begins(a) - begins(b) || by[sort](a, b))
+      r.set(found); h.textContent = hits.near && found.length ? 'Nothing is called that. Close to it:' : words.trim() ? `${many(found.length, 'track')} with “${words.trim()}”` : many(found.length, 'track')
       for (const b of sorts.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.id === sort))
-      none.hidden = found.length > 0; none.textContent = app.tracks.length ? 'No track has these words. Try the start of a title, an artist, a key as 8A, or a number for the BPM.' : 'There is no music here yet. Add a folder first.'
+      none.hidden = found.length > 0; none.textContent = app.tracks.length ? `Nothing is called “${words.trim()}”. Try the start of a title, an artist, a key as 8A, or a number for the BPM.` : 'There is no music here yet. Add a folder first.'
     }
-    const me = { name: 'tracks', rows: r, el: el('section', { className: 'page' }, head(h, sorts), box, none), keys: rowKeys(r, d), after: () => { r.redraw(); fill() }, search: () => { box.scrollTop = 0; fill() }, frame: r.frame, update: (what) => (what === 'tracks' || what === 'scan' ? fill() : what !== 'stick' && r.redraw()), foot: [el('span', { className: 'soft', textContent: 'Choose a track: W this is wrong, P playlist, B build, K key, Space play' })] }
+    const me = { name: 'tracks', rows: r, el: el('section', { className: 'page' }, head(h, sorts), box, none), keys: rowKeys(r, d), after: () => { r.redraw(); fill() }, search: () => { box.scrollTop = 0; fill() }, frame: r.frame, update: (what) => (what === 'tracks' || what === 'scan' ? fill() : what !== 'stick' && r.redraw()), foot: [el('span', { className: 'soft', textContent: 'The red line is the first beat, as the app has it. It must stand where the new sound begins. Space plays the chosen track.' })] }
     return me
   },
 
@@ -338,7 +355,7 @@ const pages = {
       sub.textContent = `${many(p.ids.length, 'track')}${all.length ? `, ${long(all.reduce((s, t) => s + t.seconds, 0))}` : ''}${wait ? `. ${count(wait)} are not ready yet` : ''}`; first.hidden = !wait
       side.replaceChildren(...app.playlists.map((x) => { const b = Object.assign(el('button', { type: 'button', onclick: () => { openList = x.id; go('lists') } }, el('span', { textContent: x.name }), el('span', { className: 'num soft', textContent: x.ids.length })), { p: x }); b.setAttribute('aria-current', String(x === p)); return b }), el('button', { type: 'button', onclick: () => newList() }, 'New playlist', el('span', { className: 'soft', textContent: '⌘N' })))
       if (document.activeElement !== own) own.value = p.name
-      r.set(all); none.hidden = all.length > 0; none.textContent = p.ids.length ? `The ${p.ids.length} tracks of this playlist appear when you add the folder that they are in.` : 'This playlist is empty. In Tracks, choose a track and press P. Or drag tracks here from Tracks.'
+      r.set(all); none.hidden = all.length > 0; none.textContent = p.ids.length ? `The ${p.ids.length} tracks of this playlist appear when you add the folder that they are in.` : 'This playlist is empty. In Tracks, point at a track and press “Add to a playlist”. Or drag it.'
     }
     return { name: 'lists', name1: own, rows: r, keys: rowKeys(r, d), frame: r.frame, after: () => fill(), update: (what) => { if (!app.playlist(p.id)) go('lists'); else if (what === 'lists') fill(); else r.redraw() },
       el: el('section', { className: 'page two' }, head(own, el('span', { style: 'display:flex;gap:30px;align-items:center' }, sub, button('Build with me', () => buildIn(p)), first, button('Delete this playlist', () => { say(`${p.name} deleted.`); app.removeList(p.id) }))), side, box, none), foot: [el('span', { className: 'soft', textContent: 'Drag a track to move it, or ⌥↑ and ⌥↓. ⌫ takes it out' })] }
@@ -364,9 +381,10 @@ function buildIn(p) { build.list = p.id; openList = p.id; if (!p.ids.length) { s
   if (app.track(p.ids.at(-1)).state !== 'ready') { say('The last track isn’t ready yet. Its BPM and key are needed first.'); return }
   go('build') }
 function next(p) {
-  const last = app.track(p.ids.at(-1)), b = bpmOf(last), k = keyOf(last), far = (t) => Math.abs(bpmOf(t) - b) / b, points = (t) => far(t) * 100 + (keyOf(t) === k ? 0 : .7) + (keySure(t) ? 0 : .8) + t.days / 900
+  // Your own track has no key: then only the BPM decides.
+  const last = app.track(p.ids.at(-1)), b = bpmOf(last), k = shownKey(last), far = (t) => Math.abs(bpmOf(t) - b) / b, points = (t) => far(t) * 100 + (!k || keyOf(t) === k ? 0 : .7) + (keySure(t) ? 0 : .8) + t.days / 900
   let best = null, n = 0
-  for (const t of app.tracks) if (t.state === 'ready' && !app.needs(t) && !p.ids.includes(t.id) && far(t) <= .04 && keysFit(k, keyOf(t)) && !build.today.has(t.id) && !build.no.has(`${last.id}>${t.id}`)) { n++; if (!best || points(t) < points(best)) best = t }
+  for (const t of app.tracks) if (t.state === 'ready' && !t.mine && !app.needs(t) && !p.ids.includes(t.id) && far(t) <= .04 && (!k || keysFit(k, keyOf(t))) && !build.today.has(t.id) && !build.no.has(`${last.id}>${t.id}`)) { n++; if (!best || points(t) < points(best)) best = t }
   return { last, best, n }
 }
 function proposal() {
@@ -376,9 +394,9 @@ function proposal() {
   if (!best) return { name: 'build', keys: { Enter: leave, Escape: leave }, el: el('section', { className: 'page' }, head('No other track fits here.', `The BPM must be within 4%, and the keys must go together. ${total}.`), el('div', { className: 'under', style: 'top:150px' }, button('Go to the playlist', leave, { main: true, k: '↩' }))) }
   const out = last.parts.find((x) => x.kind === 'outro')?.from ?? places(last)[2].beat, half = (BAND - 4) / 2, per = 48, line = 360
   const step = (set, value, text) => { set.add(value); app.did(text, () => set.delete(value)); say(`${best.title}: ${text.toLowerCase()}.`); go('build') }
-  const label = (t, y, text) => el('span', { className: 'names', style: `top:${y}px` }, el('strong', { textContent: t.name }), el('span', { textContent: `${t.artist}, ${bpmOf(t)} BPM, ${keyOf(t)}` }), el('span', { textContent: text }))
+  const label = (t, y, text) => el('span', { className: 'names', style: `top:${y}px` }, el('strong', { textContent: t.name }), el('span', { textContent: `${t.artist}, ${[`${bpmOf(t)} BPM`, shownKey(t)].filter(Boolean).join(', ')}` }), el('span', { textContent: text }))
   const band = el('canvas'), box = el('div', { className: 'band' }, band, label(last, 14, 'Here it goes out'), label(best, 14 + half + 4, 'Here it comes in'), el('i', { className: 'line', style: `left:${line}px` }))
-  const q = question({ name: 'build', title: `Is ${best.title} next?`, sub: [el('span', { className: 'one-line', style: 'display:block' }, `${total}. The last one is `, el('strong', { textContent: last.name }), '.'), el('span', { className: 'soft', textContent: `${many(n, 'track')} ${n === 1 ? 'fits' : 'fit'}: the BPM is within 4%, and the keys go together.` })],
+  const q = question({ name: 'build', title: `Is ${best.title} next?`, sub: [el('span', { className: 'one-line', style: 'display:block' }, `${total}. The last one is `, el('strong', { textContent: last.name }), '.'), el('span', { className: 'soft', textContent: `${many(n, 'track')} ${n === 1 ? 'fits' : 'fit'}: the BPM is within 4%${shownKey(last) ? ', and the keys go together' : '. Your own track has no key here'}.` })],
     answers: [{ label: 'Yes', note: 'Put it in the playlist', act: () => { app.addTo(p.id, [best.id]); say(`${best.title} is in ${p.name}.`); go('build') } }, { label: 'No', note: `Not after ${last.title}`, act: () => step(build.no, `${last.id}>${best.id}`, 'Not after this one') }, { label: 'Not today', note: 'Don’t propose it again now', act: () => step(build.today, best.id, 'Not today') }],
     keys: { Backspace: undo, Escape: leave, Enter: leave }, foot: [button('Finished', leave, { k: '↩' })] })
   q.el.append(box)
@@ -388,27 +406,32 @@ function proposal() {
 }
 
 // ---- The stick ----
-let seen = false, some = false
-/** Tracks that stay home, by your choice. The core only knows playlists, so this page takes them out of what is written. */
+let seen = false, some = false, listsAt = 0
+/** Tracks that you leave out. The core only knows playlists, so this page takes them out of what is written. */
 const plan = Object.getOwnPropertyDescriptor(app, 'toWrite').get
 Object.defineProperty(app, 'toWrite', { configurable: true, get() { const ids = plan.call(app), home = app.stick.home; return home ? ids.filter((id) => !home.has(id)) : ids } })
 const amount = (ids) => app.gb(ids)
 function stickPage() {
-  const s = app.stick, all = () => app.tracks.filter((t) => !t.mine && t.state === 'ready'), key = () => `${app.stick.state}${app.stick.step ?? ''}`, was = key()
-  const update = (what) => { if (what === 'stick' && key() !== was) go('stick') }
+  const s = app.stick, { state } = s, all = () => app.tracks.filter((t) => !t.mine && t.state === 'ready'), key = () => `${app.stick.state}${app.stick.step ?? ''}`, was = key()
+  const update = (what) => { if (what === 'stick' && key() !== was) go('stick') }, known = app.known
   const words1 = (title, sub, more = {}) => plain({ name: 'stick', title, sub, update, band: null, ...more })
   const wallOf = (tracks, lit) => { const pic = wall(tracks, WIDE, BAND); return { draw: (c, fresh) => pic.draw(c, lit, fresh), over: (x, y) => pic.at(x, y)?.name } }
-  if (s.state === 'none' || s.state === 'out') { const pic = wallOf(all(), () => false), out = s.state === 'out'; return words1(out ? 'You can pull it out now.' : 'No stick in this Mac.', out ? 'Everything on it is complete.' : 'Put one in. The app sees it by itself, and asks what goes on it.', { band: pic, under: [button('Look at the playlists', () => go('lists'))] }) }
+  if (s.state === 'none' || s.state === 'out') {
+    const out = s.state === 'out', half = out && s.unfinished, on = s.written ?? 0
+    const what = !out ? 'Put one in. The app sees it by itself, and asks what goes on it.' : half ? [on < s.total ? `Only ${count(on)} of ${many(s.total, 'track')} are on it.` : `All ${many(s.total, 'track')} are on it, but the playlists and beat lines aren’t complete.`, el('br'), `${s.gone ? '' : 'You can take it out now. '}Put it in again to go on where it stopped.`] : s.total ? `${many(s.total, 'track')} are on it. Nothing is missing.` : 'Nothing new was written on it.'
+    return words1(half ? `${s.name} isn’t complete.` : !out ? 'No stick in this Mac.' : s.gone ? `${s.name} is out.` : 'You can take it out now.', what, { band: wallOf(all(), (t) => out && !!known?.have?.has(t.id)), under: [button('Look at the playlists', () => go('lists'))] })
+  }
   if (s.state === 'check') return words1('Looking at the stick.', 'This takes a second.', { band: wallOf(all(), () => false) })
   if (s.state === 'repair') return words1('Repairing the stick.', ['It was pulled out while something was writing on it. Nothing is lost on this Mac.', el('br'), s.total ? 'After that, the app goes on where it stopped.' : 'After that, you can use it as always.'], { band: wallOf(s.ids?.map(app.track) ?? all(), (t, i) => s.ids && i < s.written) })
   if (s.state === 'writing' || s.state === 'pulled') {
-    const list = s.ids.map(app.track), h = el('h1', { className: 'num' }), n = () => { h.textContent = s.state === 'pulled' ? 'The stick was pulled out too early.' : s.step === 'library' ? 'Writing the list of tracks.' : s.step === 'read' ? 'Reading everything back.' : `${count(app.stick.written)} of ${many(s.total, 'track')} written.` }
-    n()
-    const steps = el('div', { className: 'right' }, el('div', { className: 'left-over' }, [['music', 'Tracks'], ['library', 'List'], ['read', 'Reading back']].map(([id, label]) => el(id === s.step ? 'strong' : 'span', { className: id === s.step ? '' : 'soft', textContent: label }))))
+    const list = s.ids.map(app.track), h = el('h1', { className: 'num' }), n = () => { h.textContent = s.state === 'pulled' ? 'The stick was pulled out too early.' : s.step === 'library' ? 'Writing playlists and beat lines.' : s.step === 'read' ? 'Reading everything back.' : `${count(app.stick.written)} of ${many(s.total, 'track')} written.` }
+    const parts = [['music', 'Tracks'], ['library', 'Playlists and beat lines'], ['read', 'Reading back']].map(([id, label]) => el('span', { textContent: label, data: { id } })), steps = el('div', { className: 'right steps' }, el('div', { className: 'left-over' }, parts))
+    const step = () => { n(); for (const p of parts) p.classList.toggle('at', p.dataset.id === app.stick.step) }
+    step()
     const forget = () => { app.forgetStick(); say('The app forgot this stick.') }, stop = () => { app.stopWriting(); say(`Stopped. ${many(app.stick.written, 'track')} are on the stick.`) }
     return plain({ name: 'stick', title: h, side: s.state === 'writing' && steps, band: wallOf(list, (t, i) => i < app.stick.written),
       sub: s.state === 'pulled' ? [`Nothing is lost on this Mac. ${count(s.written)} of ${count(s.total)} tracks were written.`, el('br'), 'Put the stick back. The app repairs it first, then it goes on where it stopped.'] : 'Leave the stick in until it is ready. You can go on working.',
-      under: s.state === 'pulled' ? [button('Don’t go on with this stick', forget)] : [button('Stop writing', stop)], update: (what) => { if (what !== 'stick') return; if (key() !== was) go('stick'); else { n(); page.more() } } })
+      under: s.state === 'pulled' ? [button('Don’t go on with this stick', forget)] : [button('Stop writing', stop)], update: (what) => { if (what !== 'stick') return; if (app.stick.state !== state) go('stick'); else { step(); page.more() } } })
   }
   if (s.state === 'done') return words1('The stick is ready.', [`${many(s.total, 'track')} written and read back. Nothing is missing.`, el('br'), 'It is safe to take it out.'], { band: wallOf(s.ids.map(app.track), () => true), under: [button('Take it out', () => app.eject(), { main: true, k: '↩' })], keys: { Enter: () => app.eject() } })
   // Ready: first what comes back from the player, then what goes on it.
@@ -422,21 +445,25 @@ function stickPage() {
   const listsOnly = { label: 'Only my playlists', note: `${many(inLists.length, 'track')}, ${gb(amount(inLists))}`, paint: field((t) => lists.has(t.id)), act: () => write(() => { for (const p of app.playlists) app.choose({ list: p.id, on: true }) }) }
   const pickSome = { label: 'Let me choose playlists', note: 'Then press Enter to write them', body: listNames(), act: () => { some = true; for (const p of app.playlists) app.choose({ list: p.id, on: true }); go('stick') } }
   if (more > 0) {
-    // Each answer solves it: tracks that are in no playlist stay home, until the rest fits.
+    // Each answer solves it: tracks that are in no playlist are left out, until the rest fits.
     const loose = ready.filter((id) => !lists.has(id)).map(app.track), until = (sorted) => { const home = new Set(); let sum = 0; for (const t of sorted) { if (sum >= more + .05) break; home.add(t.id); sum += amount([t.id]) } return { home, sum } }
     const largest = until([...loose].sort((a, b) => b.mb - a.mb)), oldest = until([...loose].sort((a, b) => b.days - a.days)), stays = ({ home }) => () => { app.choose({ all: true }); app.stick.home = home; if (app.write()) say('') }
     const enough = ({ sum }) => sum >= more
-    return question({ name: 'stick', title: `${gb(more)} too much. What stays home?`, sub: [`${s.name} has room for ${gb(room)}. Your ${many(ready.length, 'track')} need ${gb(size)}. Your other files on the stick stay.`, note], update, foot: [out],
-      answers: [enough(largest) && { label: `The ${many(largest.home.size, 'largest file')}`, note: `${gb(largest.sum)} less. The fewest tracks stay home`, paint: field((t) => !largest.home.has(t.id)), act: stays(largest) }, enough(oldest) && { label: `The ${many(oldest.home.size, 'oldest track')}`, note: `${gb(oldest.sum)} less. The ones you added first`, paint: field((t) => !oldest.home.has(t.id)), act: stays(oldest) }, amount(inLists) <= room && inLists.length && { ...listsOnly, label: 'All that is in no playlist', note: `${gb(size - amount(inLists))} less. ${many(inLists.length, 'track')} go with you` }, app.playlists.length && pickSome].filter(Boolean) })
+    return question({ name: 'stick', title: `${gb(more)} too much. What do you leave out?`, sub: [`${s.name} has room for ${gb(room)}. Your ${many(ready.length, 'track')} need ${gb(size)}. Your other files on the stick stay.`, note], update, foot: [out],
+      answers: [enough(largest) && { label: `The ${many(largest.home.size, 'largest file')}`, note: `${gb(largest.sum)} less. The fewest tracks are left out`, paint: field((t) => !largest.home.has(t.id)), act: stays(largest) }, enough(oldest) && { label: `The ${many(oldest.home.size, 'oldest track')}`, note: `${gb(oldest.sum)} less. The ones you added first`, paint: field((t) => !oldest.home.has(t.id)), act: stays(oldest) }, amount(inLists) <= room && inLists.length && { ...listsOnly, label: 'All that is in no playlist', note: `${gb(size - amount(inLists))} less. ${many(inLists.length, 'track')} go with you` }, app.playlists.length && pickSome].filter(Boolean) })
   }
-  return question({ name: 'stick', title: 'What goes on this stick?', sub: [`${s.name}, ${s.size} GB, has room for ${gb(room)}. ${s.repaired ? 'It is repaired. ' : ''}${s.written ? `${many(s.written, 'track')} are already on it. ` : ''}Your answer starts the writing.`, note], update, foot: [out],
+  return question({ name: 'stick', title: 'What goes on this stick?', sub: [`${s.name}, ${s.size} GB, has room for ${gb(room)}. ${s.repaired ? 'It is repaired. ' : ''}${s.have?.size ? `${many(s.have.size, 'track')} are already on it${s.unfinished ? ', but it isn’t complete' : ''}. ` : ''}Your answer starts the writing.`, note], update, foot: [out],
     answers: [{ label: ready.length < app.tracks.length ? 'All that is ready' : 'Everything', note: `${many(ready.length, 'track')}, ${gb(size)}`, paint: field(() => true), act: () => write(() => app.choose({ all: true })) }, inLists.length && listsOnly, app.playlists.length && pickSome].filter(Boolean) })
 }
 function whichLists() {
   const s = app.stick, ids = app.toWrite, need = amount(ids), too = app.tooMuch, go2 = () => { app.stick.home = null; if (app.tooMuch) say(`${gb(app.tooMuch)} too much. Take one more playlist off.`); else if (app.write()) { some = false; say('') } else say('Choose at least one playlist.') }, back2 = () => { some = false; app.choose({ all: true }); go('stick') }
-  const main = button('Write them', go2, { main: true, k: '↩' }), shown = app.playlists.slice(0, 9)
+  const main = button('Write them', go2, { main: true, k: '↩' }), shown = app.playlists
   const q = question({ name: 'stick', title: 'Which playlists?', sub: [`${many(app.playlists.filter((p) => s.chosen.has(p.id)).length, 'playlist')}, ${many(ids.length, 'track')}, ${gb(need)}. The stick has room for ${gb(app.room)}.`, el('br'), el('span', { className: 'soft', textContent: too ? `${gb(too)} too much.` : 'A track that is in two playlists is written once.' })], side: el('div', { className: 'right', style: 'padding-top:12px' }, main), foot: [button('Another answer', back2, { k: 'Esc' })],
     answers: shown.map((p) => { const t = p.ids.map(app.track), on = s.chosen.has(p.id); let pic; return { label: p.name, note: `${many(t.length, 'track')}, ${gb(amount(p.ids))}`, on, stay: true, paint: (c, w, h) => { pic = wall(t, w, h); pic.draw(c, () => true, true) }, act: () => { app.choose({ list: p.id, on: !on }); go('stick') } } }), keys: { Enter: go2, Escape: back2 }, update: (what) => { if (what === 'stick' && app.stick.state !== 'ready') go('stick') } })
+  // All playlists, side by side: the row scrolls, and stays where it was after an answer.
+  const line = q.el.querySelector('.answers')
+  line.onscroll = () => { listsAt = line.scrollLeft }; line.addEventListener('wheel', (e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) line.scrollLeft += e.deltaY }, { passive: true })
+  q.after = () => { line.scrollLeft = listsAt }
   return q
 }
 /** Three repairs that you made on the player. Each picture shows before (above) and now (below), on the same red line. */
@@ -453,10 +480,10 @@ function fromPlayer() {
       c.fillStyle = ink.high; c.font = '15px -apple-system, "SF Pro Text", Inter, system-ui, sans-serif'; c.textBaseline = 'top'
       for (const [text, y] of [['Before', 14], [b.undone ? 'Undone' : 'Now', half + 18]]) { c.fillStyle = ink.panel; c.fillRect(20, y - 4, c.measureText(text).width + 16, 26); c.fillStyle = ink.high; c.fillText(text, 28, y) }
     }
-    return { label: t.name, note: b.undone ? 'Undone. It is as before' : `${b.what === 'Key' ? 'Key' : 'First beat'}. Press ${i + 1} to undo it`, stay: true, paint, act: () => { if (b.undone) { say('This one is already undone.'); return } const key = t.key.yours; app.undoBack(i); app.did('Correction undone', () => { b.undone = false; if (b.what === 'Key') t.key.yours = key; else t.grid = now; app.tell('grid', { id: t.id }) }); say(`${t.title} is as it was before.`); go('stick') } }
+    return { label: t.name, note: b.undone ? 'Undone. It is as before' : `${b.what === 'Key' ? 'Key' : 'First beat'}. Press ${i + 1} to undo it`, stay: true, paint, act: () => { if (b.undone) { say('This one is already undone.'); return } app.undoBack(i); say(`${t.title} is as it was before.`) } }
   })
   return question({ name: 'stick', title: `${many(left, 'correction')} from the player.`, sub: ['You made them on the player. They are already in the app.', el('br'), el('span', { className: 'soft', textContent: 'If one is wrong, undo it here.' })], side: el('div', { className: 'right', style: 'padding-top:12px' }, button('Good', on, { main: true, k: '↩' })), answers, keys: { Enter: on }, foot: [button('Take the stick out', () => app.eject())],
-    update: (what) => { if (what === 'stick' && app.stick.state !== 'ready') go('stick') } })
+    update: (what) => { if (what === 'stick' || what === 'grid' || what === 'key') go('stick') } })
 }
 
 stage({
@@ -465,7 +492,7 @@ stage({
     empty: 'Press 1 to add a folder, or drop one on the window. Or press 2 first.',
     adding: 'Look: it counts the files, then it starts by itself.',
     analysing: 'Each small wave is a track that is ready. Point at one, click a flat line, or press Enter for the first questions.',
-    list: 'Just type a name. Then press the arrow down, and W when a track is wrong. Try “hollow engine”.',
+    list: 'Just type a name. Then press the arrow down, and Return when its first beat is wrong. Try “hollow engine”.',
     doubt: 'Press 1, 2, 3 or 4. The right picture starts with the new sound at the red line. ⌘Z goes back, L is for later.',
     key: 'Press 2, or 5 for all keys. In a list, click the key of a track.',
     playlist: 'Drag tracks, click the name to change it, or press “Build with me” and answer with 1, 2 and 3.',

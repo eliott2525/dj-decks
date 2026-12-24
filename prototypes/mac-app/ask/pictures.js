@@ -1,16 +1,18 @@
 // The pictures of the answers. Each function draws into a canvas context, in ordinary pixels.
 import { colorsOf, linesIn, wave, whole } from '../core/draw.js'
-import { overview } from '../core/music.js'
+import { nearestOne } from '../core/grid.js'
+import { clearest, overview } from '../core/music.js'
 import { keysFit } from '../core/library.js'
 
 export let ink = {}
 export function readInk() {
-  ink = colorsOf({ panel: '--panel', loop: '--loop', beat: '--beat', one: '--one', low: '--p-low', mid: '--p-mid', high: '--p-high', dlow: '--d-low', dmid: '--d-mid', dhigh: '--d-high', glow: '--g-low', gmid: '--g-mid', ghigh: '--g-high' })
+  ink = colorsOf({ panel: '--panel', loop: '--loop', beat: '--beat', one: '--one', low: '--p-low', mid: '--p-mid', high: '--p-high', dlow: '--d-low', dmid: '--d-mid', dhigh: '--d-high', blow: '--b-low', bmid: '--b-mid', bhigh: '--b-high', glow: '--g-low', gmid: '--g-mid', ghigh: '--g-high' })
 }
-const bright = () => ({ low: ink.low, mid: ink.mid, high: ink.high }), dim = () => ({ low: ink.dlow, mid: ink.dmid, high: ink.dhigh })
+const bright = () => ({ low: ink.low, mid: ink.mid, high: ink.high }), before = () => ({ low: ink.blow, mid: ink.bmid, high: ink.bhigh })
 
 /**
- * A place in a track with the red line at `line` pixels. Before the line it is dim, after it is bright: that part is the loop.
+ * A place in a track with the red line at `line` pixels. The lighter ground after the line is the loop.
+ * The sound before the line is nearly as bright: so in a wrong picture you see the new sound begin beside the line.
  * The page draws the line itself, because it moves. `red: true` draws it here.
  */
 export function piece(c, t, grid, { beat, w, h, per, line, y = 0, step = 1, red = false, all = false }) {
@@ -23,11 +25,21 @@ export function piece(c, t, grid, { beat, w, h, per, line, y = 0, step = 1, red 
   }
   c.globalAlpha = 1
   const part = (x, wide, colors) => { c.save(); c.beginPath(); c.rect(x, y, wide, h); c.clip(); wave(c, t, { from, per, w, h: h * .84, y: y + h * .08, colors, step, gap: step > 1 ? 1 : 0 }); c.restore() }
-  if (all) part(0, w, bright()); else { part(0, line, dim()); part(line, w - line, bright()) }
+  if (all) part(0, w, bright()); else { part(0, line, before()); part(line, w - line, bright()) }
   if (red) { c.fillStyle = ink.one; c.fillRect(line - 1, y, 2, h) }
 }
 /** The whole track, small, on the metal. */
 export const small = (c, t, w, h) => whole(c, t, { w, h, colors: { low: ink.glow, mid: ink.gmid, high: ink.ghigh }, step: 2, gap: .6 })
+
+/**
+ * For a list: the clearest change of the track always stands at `x`, and the red line where the app has its first beat.
+ * So the lines of right tracks stand under each other, and a wrong one stands out.
+ */
+export function near(c, t, w, h, x = Math.round(w * .4)) {
+  const per = 15, at = clearest(t), one = nearestOne(t.grid, at) + t.grid.ms * t.bpm / 60000
+  wave(c, t, { from: at - x / per, per, w, h, colors: { low: ink.glow, mid: ink.gmid, high: ink.ghigh }, step: 2, gap: .6 })
+  c.fillStyle = ink.one; c.fillRect(Math.round(x + (one - at) * per) - 1, 0, 2, h)
+}
 
 /** The 24 keys as two rings. White: this key. Grey: the keys that go with it. */
 export function wheel(c, key, w, h, words) {

@@ -137,7 +137,7 @@ export const app = {
     app.stick = again ? { ...old, state: 'check', hurt: true } : { state: 'check', name: kind === 'small' ? 'OLD 32' : 'DECKS', size: kind === 'small' ? 32 : 64, other: kind === 'small' ? 3.1 : 6.4, chosen: new Set(app.playlists.map((p) => p.id)), all: true, written: 0, have: new Map(), unfinished: false, hurt: kind === 'hurt', onIt: kind === 'player' }
     // The same stick again: what was copied before is still on it.
     const known = !again && app.known?.kind === kind ? app.known : null
-    if (known) Object.assign(app.stick, { have: known.have, unfinished: known.unfinished, written: known.written, total: known.total, onIt: known.onIt })
+    if (known) Object.assign(app.stick, { have: known.have, unfinished: known.unfinished, written: known.written, total: known.total, onIt: known.onIt, all: known.all, chosen: new Set([...known.chosen].filter(app.playlist)) })
     app.stick.kind = kind; app.stick.since = performance.now(); app.tell('stick')
   },
   /** What goes on the stick: everything, or the chosen playlists. */

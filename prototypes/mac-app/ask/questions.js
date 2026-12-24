@@ -81,4 +81,6 @@ export const about = (t) => (t.why === 'lines' && !t.checked ? kick(t) : t.why =
 /** The same kinds of questions follow each other: that is faster to answer. */
 export const order = (t) => ({ lines: 1, tempo: 2 })[t.why] ?? 0
 export const minutes = (n) => { const s = n * 4; return s < 40 ? 'Less than a minute.' : s < 90 ? 'About 1 minute.' : `About ${Math.round(s / 60)} minutes.` }
+/** Nothing looks for the key of your own file. So it has none, until you choose one. */
+export const shownKey = (t) => (t.mine && !t.key.yours ? '' : keyOf(t))
 export const names = (t) => ({ bold: t.name, rest: `${t.artist}, ${bpmOf(t)} BPM` })

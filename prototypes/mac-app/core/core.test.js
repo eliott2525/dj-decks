@@ -130,3 +130,8 @@ test('stick: put in again after it was taken out halfway, it goes on where it st
   app.write(); expect(app.stick.written).toBe(n); pass(60000); expect(app.stick.state).toBe('done')
   app.eject(); app.putIn('small'); pass(1500); expect(app.stick.have.size).toBe(0)
 }))
+test('stick: the chosen playlists come back with the stick', () => clock((pass) => {
+  app.scene('write'); app.choose({ all: false }); for (const p of app.playlists) app.choose({ list: p.id, on: p.name === 'Rollers' })
+  expect(app.toWrite.length).toBe(112); app.write(); pass(1500); app.stopWriting(); const n = app.stick.written; expect(n).toBeLessThan(112); app.eject()
+  app.putIn('good'); pass(1500); expect(app.toWrite.length).toBe(112); app.write(); expect(app.stick.total).toBe(112); expect(app.stick.written).toBe(n)
+}))

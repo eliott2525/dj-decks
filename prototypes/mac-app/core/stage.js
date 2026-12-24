@@ -66,8 +66,9 @@ export function stage({ name, line, mount, tries = {} }) {
   const inPort = () => ['check', 'repair', 'ready', 'writing', 'done'].includes(app.stick.state)
   const file = el('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: () => { if (file.files[0]) own(file.files[0]); file.value = '' } })
   const mine = el('button', { type: 'button', textContent: 'Your own track…', title: 'Take a track from this Mac. It stays in this browser. You hear it, and you can repair its first beat', onclick: () => file.click() })
+  const hide = el('button', { type: 'button', textContent: 'Hide this bar', title: 'The window gets larger. The green round button brings the bar back', onclick: () => stageOf.large() })
   const say = el('span', { className: 'around-say' }), verdict = el('span', { className: 'around-verdict', role: 'status' }), count = el('span', { className: 'around-count count' })
-  const bar = el('header', { className: 'around' }, el('div', { className: 'around-row' }, el('a', { href: '../index.html', textContent: '‹ All three' }), el('h1', {}, el('b', { textContent: name }), ` ${line}`), kind, stick, mine, file, theme),
+  const bar = el('header', { className: 'around' }, el('div', { className: 'around-row' }, el('a', { href: '../index.html', textContent: '‹ All three' }), el('h1', {}, el('b', { textContent: name }), ` ${line}`), kind, stick, mine, file, theme, hide),
     el('div', { className: 'around-row' }, tabs), el('div', { className: 'around-row around-note' }, say, verdict, count))
   document.body.append(bar, room)
   // After a click the keys belong to the window again. Who uses Tab keeps the focus.
