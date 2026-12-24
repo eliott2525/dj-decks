@@ -3,7 +3,7 @@
 //! `../SPEC.md`.
 #![forbid(unsafe_code)]
 
-use deck_core::{Press, Status};
+use deck_core::{BEATS_MAX, BEATS_MIN, Beats, Press, Status, TEMPO_MAX};
 
 /// A button of the player. Those before [`Button::Browse`] work on the sound, and the rest on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,18 +107,61 @@ pub enum Act {
 /// What the deck is told, in order.
 pub type Presses = Vec<Press>;
 
+/// The deck answers a press a moment later. For this long after a press, a switch stands where that press put it (C2).
+const ASKED: u64 = 400_000_000;
+/// A worn contact gives two presses for one. For this long after Loop out made a loop, it doesn't leave it (C3).
+const BOUNCE: u64 = 500_000_000;
+/// A Loop in that waits is forgotten at most this often (C9).
+const FORGET: u64 = 1_000_000_000;
+/// How much slower or faster the track goes while Push back or Push on is down (C7).
+const PUSH: f64 = 0.02;
+/// The tempo goes in steps of a tenth of a percent (C8).
+const STEPS: f64 = 1000.0;
+
 /// What the hands did so far, as far as the next press depends on it.
 #[derive(Debug, Clone)]
 pub struct Controls {
     jump: f64,
     tempo: f64,
+    /// When Loop out made a loop.
     looped: Option<u64>,
+    /// When a Loop in that waited too long was forgotten.
+    forgot: Option<u64>,
+    quantize: Asked,
+    key_lock: Asked,
+    slip: Asked,
+    /// Which of the two push buttons are down. The last one counts.
+    pushing: Vec<f64>,
 }
+
+/// Where a press wanted a switch, and when.
+type Asked = Option<(bool, u64)>;
 
 impl Default for Controls {
     fn default() -> Controls {
-        Controls { jump: 4.0, tempo: 0.0, looped: None }
+        Controls {
+            jump: 4.0,
+            tempo: 0.0,
+            looped: None,
+            forgot: None,
+            quantize: None,
+            key_lock: None,
+            slip: None,
+            pushing: Vec::new(),
+        }
     }
+}
+
+/// The other place of a switch that the deck says is `on` (C2).
+fn other(asked: &mut Asked, on: bool, now: u64) -> bool {
+    let on = asked.filter(|(_, at)| now.saturating_sub(*at) < ASKED).map_or(on, |(wanted, _)| wanted);
+    *asked = Some((!on, now));
+    !on
+}
+
+/// The deck can loop and jump this many beats.
+fn possible(beats: f64) -> bool {
+    (BEATS_MIN..=BEATS_MAX).contains(&beats)
 }
 
 impl Controls {
@@ -135,13 +178,120 @@ impl Controls {
     /// What this does to the deck (rules C1 to C10). `now` is in nanoseconds. `status` is what the deck said last.
     /// `beats`: the beats of the track are known.
     pub fn act(&mut self, act: Act, now: u64, status: &Status, beats: bool) -> Presses {
-        let _ = (act, now, status, beats, self.looped);
-        Vec::new()
+        match act {
+            Act::Down(button) => self.down(button, now, status, beats),
+            Act::Up(Button::Cue) => vec![Press::CueUp],
+            Act::Up(Button::PushBack) => self.push(-PUSH, false),
+            Act::Up(Button::PushOn) => self.push(PUSH, false),
+            Act::Up(_) => Vec::new(),
+            Act::LoopSize(size) if beats && possible(size) => sized(size, status),
+            Act::Jump(by) if beats && possible(by.abs()) => {
+                self.jump = by.abs();
+                vec![Press::Jump(by)]
+            }
+            Act::LoopSize(_) | Act::Jump(_) => Vec::new(),
+            Act::Tempo(to) => self.tempo_to(to),
+            Act::TempoBy(by) => self.tempo_to(((self.tempo + by) * STEPS).round() / STEPS),
+        }
     }
 
-    /// What must be told without a press, at least 10 times a second (rule C9).
-    pub fn tick(&mut self, now: u64, status: &Status) -> Presses {
-        let _ = (now, status);
-        Vec::new()
+    fn down(&mut self, button: Button, now: u64, status: &Status, beats: bool) -> Presses {
+        match button {
+            Button::Play => vec![Press::Play],
+            Button::Cue => vec![Press::CueDown],
+            Button::LoopIn => vec![Press::LoopIn],
+            Button::LoopOut => match self.looped {
+                _ if status.looping.is_none() => {
+                    // Without a start there is no loop to protect.
+                    self.looped = status.mark.map(|_| now);
+                    vec![Press::LoopOut]
+                }
+                Some(made) if now.saturating_sub(made) < BOUNCE => Vec::new(),
+                _ => vec![Press::LoopExit],
+            },
+            Button::Four => quick(4.0, 0.5, Press::LoopHalve, status, beats),
+            Button::Eight => quick(8.0, 2.0, Press::LoopDouble, status, beats),
+            Button::JumpBack if beats => vec![Press::Jump(-self.jump)],
+            Button::JumpAhead if beats => vec![Press::Jump(self.jump)],
+            Button::Quantize => vec![Press::Quantize(other(&mut self.quantize, status.quantize, now))],
+            Button::KeyLock => vec![Press::KeyLock(other(&mut self.key_lock, status.key_lock, now))],
+            Button::Slip => vec![Press::Slip(other(&mut self.slip, status.slip, now))],
+            Button::PushBack => self.push(-PUSH, true),
+            Button::PushOn => self.push(PUSH, true),
+            Button::JumpBack | Button::JumpAhead => Vec::new(),
+            Button::Browse | Button::Search | Button::Waveform | Button::Back | Button::Knob => Vec::new(),
+        }
     }
+
+    /// One of the push buttons goes down or comes up (C7).
+    fn push(&mut self, by: f64, down: bool) -> Presses {
+        let bend = |pushing: &[f64]| pushing.last().copied().unwrap_or(0.0);
+        let before = bend(&self.pushing);
+        self.pushing.retain(|held| *held != by);
+        if down {
+            self.pushing.push(by);
+        }
+        let after = bend(&self.pushing);
+        if before == after { Vec::new() } else { vec![Press::Bend(after)] }
+    }
+
+    fn tempo_to(&mut self, to: f64) -> Presses {
+        if to.is_nan() {
+            return Vec::new();
+        }
+        // Never a zero below 0, which would be written with a minus.
+        self.tempo = to.clamp(-TEMPO_MAX, TEMPO_MAX) + 0.0;
+        vec![Press::Tempo(self.tempo)]
+    }
+
+    /// Another track comes: what was asked of the old one counts no more. A new track is off the loop, and slip is off.
+    pub fn new_track(&mut self) {
+        self.looped = None;
+        self.slip = None;
+    }
+
+    /// What must be told without a press, at least 10 times a second (rule C9). `beats` are those of the track.
+    pub fn tick(&mut self, now: u64, status: &Status, beats: Option<&Beats>) -> Presses {
+        let (Some(mark), None, Some(beats)) = (status.mark, status.looping, beats) else {
+            return Vec::new();
+        };
+        if self.forgot.is_some_and(|at| now.saturating_sub(at) < FORGET) {
+            return Vec::new();
+        }
+        let number = |place: f64| beats.number(place, None);
+        let waits = number(status.position).zip(number(mark as f64)).map_or(0.0, |(here, start)| here - start);
+        // With quantize, Loop out takes the nearest beat, so half a beat more still makes a loop of 64.
+        let most = if status.quantize { BEATS_MAX + 0.5 } else { BEATS_MAX };
+        if waits <= most {
+            return Vec::new();
+        }
+        self.forgot = Some(now);
+        vec![Press::LoopExit]
+    }
+}
+
+/// `4 beat` and `8 beat`: a loop of that many beats, or the one that is on half or double as long (C4).
+fn quick(size: f64, times: f64, change: Press, status: &Status, beats: bool) -> Presses {
+    if status.looping.is_none() {
+        return if beats { vec![Press::LoopBeats(size)] } else { Vec::new() };
+    }
+    if possible(status.loop_beats.unwrap_or(1.0) * times) { vec![change] } else { Vec::new() }
+}
+
+/// A key of the row of loop sizes (C5).
+fn sized(size: f64, status: &Status) -> Presses {
+    let on = status.loop_beats.unwrap_or(f64::NAN);
+    if status.looping.is_none() {
+        return vec![Press::LoopBeats(size)];
+    }
+    if on == size {
+        return vec![Press::LoopExit];
+    }
+    let times = (size / on).log2();
+    // Not a number and without end fail here too.
+    if times.fract() == 0.0 {
+        let change = if times > 0.0 { Press::LoopDouble } else { Press::LoopHalve };
+        return vec![change; times.abs() as usize];
+    }
+    vec![Press::LoopExit, Press::LoopBeats(size)]
 }

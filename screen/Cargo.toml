@@ -26,6 +26,7 @@ stretch-own = { path = "../engine/stretch/own" }
 beat-finder = { path = "../engine/beat-finder" }
 decks-types = { path = "../library/types" }
 decks-store = { path = "../library/store" }
+decks-cover = { path = "../library/cover" }
 decks-wave = { path = "../library/wave" }
 
 [workspace.lints.rust]

@@ -6,14 +6,16 @@
 #![forbid(unsafe_code)]
 
 mod area;
+mod mirror;
 mod text;
 
 pub use area::{Area, Colour, area};
+pub use mirror::Lines;
 pub use text::{ABOVE, Align, BELOW, MoreFonts, Style, fonts_of_the_computer};
 
 use std::{hash::Hasher, ops::Range, sync::Arc};
 use vello_cpu::{
-    Image, ImageSource, Pixmap, RenderContext, Resources,
+    Image, ImageSource, Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit,
     color::{AlphaColor, PremulRgba8, Srgb},
     kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke},
     peniko::{ImageQuality, ImageSampler},
@@ -158,6 +160,10 @@ pub struct Paint {
     words: text::Words,
     marks: Vec<Mark>,
     points: Vec<Point>,
+    /// Waveforms, which stand under everything else, and their corners.
+    mirrored: Vec<mirror::Mirrored>,
+    corners: Vec<(f32, f32)>,
+    mirror: mirror::Mirror,
     said: Vec<Said>,
     sum: Sum,
     /// Where 0, 0 is now.
@@ -188,6 +194,9 @@ impl Paint {
             words: text::Words::new(),
             marks: Vec::new(),
             points: Vec::new(),
+            mirrored: Vec::new(),
+            corners: Vec::new(),
+            mirror: mirror::Mirror::default(),
             said: Vec::new(),
             sum: Sum::default(),
             from: (0.0, 0.0),
@@ -225,6 +234,8 @@ impl Paint {
     pub fn begin(&mut self) {
         self.marks.clear();
         self.points.clear();
+        self.mirrored.clear();
+        self.corners.clear();
         self.said.clear();
         self.sum = Sum::default();
     }
@@ -287,6 +298,28 @@ impl Paint {
             return;
         }
         self.marks.push(Mark::Shape { points, colour });
+    }
+
+    /// A waveform: a rectangle of `ground`, and in it what lies between lines and their mirror images around its middle, each
+    /// over the ones before. It is much faster than shapes. **It stands under everything else on the picture**, also under
+    /// what was drawn before it: so nothing else may cover this place.
+    pub fn mirrored(&mut self, at: Area, ground: Colour, inside: impl FnOnce(&mut Lines)) {
+        let from = self.corners.len();
+        let mut lines = Lines { corners: &mut self.corners, lines: Vec::new(), from: self.from.0 };
+        inside(&mut lines);
+        let lines = lines.lines;
+        let at = self.place(at);
+        self.sum.write_u64(9);
+        self.sum.area(at);
+        self.sum.colour(ground);
+        for (range, colour) in &lines {
+            self.sum.write_u64(range.len() as u64);
+            self.sum.colour(*colour);
+        }
+        for (x, y) in &self.corners[from..] {
+            self.sum.write_u64(u64::from(x.to_bits()) << 32 | u64::from(y.to_bits()));
+        }
+        self.mirrored.push(mirror::Mirrored { at, ground, lines });
     }
 
     /// An icon: lines of `wide` steps in a drawing of 24 by 24 steps that fills `at`.
@@ -382,10 +415,11 @@ impl Paint {
 
     /// The colour of the topmost filled rectangle at a place, for a test.
     pub fn colour_at(&self, x: f32, y: f32) -> Option<Colour> {
-        self.marks.iter().rev().find_map(|mark| match mark {
+        let marks = self.marks.iter().rev().find_map(|mark| match mark {
             Mark::Rect { at, colour, .. } if at.has(x, y) => Some(*colour),
             _ => None,
-        })
+        });
+        marks.or_else(|| self.mirrored.iter().rev().find(|m| m.at.has(x, y)).map(|m| m.ground))
     }
 
     /// Fills the picture in, when anything on it has changed since the last one. Says whether it has.
@@ -397,13 +431,35 @@ impl Paint {
         let scale = self.scale;
         play(&mut self.ctx, &mut self.res, &self.marks, &self.points, &self.said, scale);
         self.ctx.flush();
-        self.ctx.render(&mut self.map, &mut self.res);
+        if self.mirrored.is_empty() {
+            self.ctx.render(&mut self.map, &mut self.res);
+            return true;
+        }
+        let wide = usize::from(self.map.width());
+        // The four parts of a pixel lie next to each other in memory, so they are bytes as well.
+        let (pixels, _) = self.map.data_as_u8_slice_mut().as_chunks_mut::<4>();
+        pixels.fill([0; 4]);
+        for what in &self.mirrored {
+            self.mirror.draw(what, &self.corners, scale, pixels, wide);
+        }
+        let over = RasterizerSettings { target_init: TargetInit::SrcOver, ..Default::default() };
+        self.ctx.render_with(&mut self.map, &mut self.res, over);
         true
     }
 
     /// The picture that [`Paint::finish`] made: rows of red, green, blue and cover, without gaps, from the top.
     pub fn pixels(&self) -> &[u8] {
         self.map.data_as_u8_slice()
+    }
+
+    /// How many pixels a picture needs to stand at this place without being stretched.
+    pub fn pixels_of(&self, at: Area) -> (u16, u16) {
+        let at = self.place(at);
+        let size = |from: f32, to: f32| {
+            let k = f64::from(self.scale);
+            ((f64::from(to) * k).round() - (f64::from(from) * k).round()).clamp(1.0, 16_000.0) as u16
+        };
+        (size(at.x, at.right()), size(at.y, at.bottom()))
     }
 
     /// The size of the picture in pixels.
@@ -415,6 +471,7 @@ impl Paint {
     /// It is as sharp as the rest when it is drawn back at the same size.
     pub fn sheet(&mut self, wide: f32, high: f32, inside: impl FnOnce(&mut Paint)) -> Picture {
         let keep = (std::mem::take(&mut self.marks), std::mem::take(&mut self.points), std::mem::take(&mut self.said));
+        let (mirrored, corners) = (self.mirrored.len(), self.corners.len());
         let (sum, from) = (self.sum, std::mem::take(&mut self.from));
         inside(self);
         let (w, h) = (pixels(wide, self.scale), pixels(high, self.scale));
@@ -425,6 +482,9 @@ impl Paint {
         ctx.render(&mut map, &mut self.res);
         map.recompute_may_have_transparency();
         (self.marks, self.points, self.said) = keep;
+        // A waveform has no place in a sheet.
+        self.mirrored.truncate(mirrored);
+        self.corners.truncate(corners);
         (self.sum, self.from) = (sum, from);
         Picture::of(map)
     }

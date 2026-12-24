@@ -15,5 +15,9 @@ deck-controls.workspace = true
 deck-core.workspace = true
 decks-wave.workspace = true
 
+[dev-dependencies]
+# To see the lists: `examples/look.rs`.
+png = "0.18"
+
 [lints]
 workspace = true

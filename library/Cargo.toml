@@ -1,7 +1,7 @@
 # The music library: a workspace of its own, beside the engine. It only reads `../engine` and `../research/library/key`.
 [workspace]
 resolver = "3"
-members = ["types", "wave", "analyse", "home", "stick", "store", "cli", "torture", "endurance"]
+members = ["types", "wave", "analyse", "cover", "home", "stick", "store", "cli", "torture", "endurance"]
 
 [workspace.package]
 version = "0.0.0"

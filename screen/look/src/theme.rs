@@ -29,3 +29,10 @@ pub const HEAD: Colour = Colour::hex(0xffffff);
 pub const SOURCE: Colour = Colour::hex(0x17355f);
 /// Around the screen, in a window.
 pub const ROOM: Colour = Colour::hex(0x101213);
+/// The drawn controls around the screen.
+pub const PANEL: Colour = Colour::hex(0x2b2f31);
+pub const PANEL_2: Colour = Colour::hex(0x3a3f42);
+pub const PANEL_LINE: Colour = Colour::hex(0x4b5256);
+pub const PANEL_INK: Colour = Colour::hex(0xe9ebeb);
+pub const PANEL_QUIET: Colour = Colour::hex(0xa5adb0);
+pub const PANEL_DARK: Colour = Colour::hex(0x1d2021);

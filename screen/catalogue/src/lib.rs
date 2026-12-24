@@ -2,10 +2,17 @@
 //! its own, and never changes after that. No files, no threads, no clock. The rules are in `../SPEC.md`.
 #![forbid(unsafe_code)]
 
+mod groups;
 mod news;
+mod order;
+mod search;
 
 pub use decks_types::Key;
+use groups::Groups;
 pub use news::{Cover, News, Source, SourceKind, Square};
+use order::Orders;
+use search::Words;
+use std::fmt;
 
 /// The place of a song in [`Catalogue::songs`]. It stays the same when a folder is still being read and more songs come.
 pub type SongId = u32;
@@ -89,15 +96,29 @@ pub struct Next {
 }
 
 /// All songs. Making one takes a moment: do it away from the screen.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Catalogue {
     songs: Vec<Song>,
+    orders: Orders,
+    groups: Groups,
+    words: Words,
 }
 
 impl Catalogue {
-    pub fn new(songs: Vec<Song>, playlists: Vec<Playlist>) -> Catalogue {
-        let _ = playlists;
-        Catalogue { songs }
+    /// Songs that a playlist names and that don't exist are left out of it.
+    pub fn new(mut songs: Vec<Song>, playlists: Vec<Playlist>) -> Catalogue {
+        for song in &mut songs {
+            // A file can say anything, and a number that is no number has no place in an order.
+            song.bpm = song.bpm.filter(|bpm| bpm.is_finite() && *bpm > 0.0);
+            song.key = song.key.filter(|key| key.tonic < 12);
+            if !(song.seconds.is_finite() && song.seconds > 0.0) {
+                song.seconds = 0.0;
+            }
+        }
+        let words = Words::new(&songs);
+        let orders = Orders::new(&songs);
+        let groups = Groups::new(&songs, playlists, &orders);
+        Catalogue { songs, orders, groups, words }
     }
 
     pub fn songs(&self) -> &[Song] {
@@ -110,24 +131,114 @@ impl Catalogue {
 
     /// The lines of a list of names, in order. Only names with a song behind them, but every playlist.
     pub fn names(&self, group: Group) -> &[Name] {
-        let _ = group;
-        &[]
+        self.groups.names(group)
     }
 
-    /// The songs of a list, in order. `None` keeps the order that the list has by itself. `down` turns it round.
+    /// The songs of a list, in order. `None` keeps the order that the list has by itself: a playlist that of the owner,
+    /// the search the best ones first, a key and what matches by BPM, and the others by title. `down` turns it round, and
+    /// what nobody knows stays last.
+    ///
+    /// Nothing typed finds nothing. [`By::Added`] begins with the newest.
     pub fn list(&self, what: What, by: Option<By>, down: bool) -> Vec<SongId> {
-        let _ = (what, by, down);
-        (0..self.songs.len() as SongId).collect()
+        let sorted = |songs: &[SongId], by: By| self.orders.sorted(songs, by, down);
+        let as_it_is = |mut songs: Vec<SongId>| {
+            if down {
+                songs.reverse();
+            }
+            songs
+        };
+        match what {
+            What::All => self.orders.all(by.unwrap_or(By::Title), down),
+            What::Behind { group, name } => {
+                let songs = self.groups.behind(group, name);
+                match (by, group) {
+                    (Some(by), _) => sorted(songs, by),
+                    (None, Group::Playlist) => as_it_is(songs.to_vec()),
+                    (None, Group::Key) => sorted(songs, By::Bpm),
+                    (None, Group::Artist | Group::Bpm) => sorted(songs, By::Title),
+                }
+            }
+            What::Matching { key, bpm } => {
+                let Some(key) = key else { return Vec::new() };
+                // As the prototype: how much the other song must change to reach this tempo.
+                let near = |song: &Song| song.bpm.is_some_and(|own| (bpm / own - 1.0).abs() <= MATCHING);
+                let goes = |song: &Song| song.key.is_some_and(|own| own.goes_with(key));
+                let fits = |id: &SongId| self.song(*id).is_some_and(|song| goes(song) && near(song));
+                self.orders.all(by.unwrap_or(By::Bpm), down).into_iter().filter(fits).collect()
+            }
+            What::These(songs) => {
+                let songs: Vec<SongId> = songs.iter().copied().filter(|id| self.song(*id).is_some()).collect();
+                by.map(|by| sorted(&songs, by)).unwrap_or_else(|| as_it_is(songs))
+            }
+            What::Found(typed) => {
+                let ranks = self.words.find(typed);
+                let rank = |id: &SongId| ranks.get(*id as usize).copied().unwrap_or(search::NOT_FOUND);
+                let mut found = self.orders.all(by.unwrap_or(By::Title), by.is_some() && down);
+                found.retain(|id| rank(id) != search::NOT_FOUND);
+                if by.is_some() {
+                    return found;
+                }
+                // It keeps the order where two are equal.
+                found.sort_by_key(rank);
+                as_it_is(found)
+            }
+        }
     }
 
     pub fn next(&self, typed: &str) -> Next {
-        let _ = typed;
-        Next::default()
+        self.words.next(typed)
     }
 
-    /// The big letters while a long list runs under the knob (rule L2).
+    /// The big letters while a long list runs under the knob (rule L2). `–` when nobody knows it.
     pub fn letter(&self, id: SongId, by: By, today: u32) -> String {
-        let _ = (id, by, today);
-        String::new()
+        const UNKNOWN: &str = "–";
+        let Some(song) = self.song(id) else { return String::new() };
+        let first = |text: &str| letter_of(&order::key(text));
+        match by {
+            By::Title => first(&song.title),
+            By::Artist if song.artist.trim().is_empty() => UNKNOWN.into(),
+            By::Artist => first(&song.artist),
+            By::Bpm => song.bpm.map_or(UNKNOWN.into(), whole_bpm),
+            By::Key => song.key.map_or(UNKNOWN.into(), key_name),
+            By::Added => match song.added.map(|added| today.saturating_sub(added)) {
+                None => UNKNOWN,
+                Some(0..8) => "This week",
+                Some(8..31) => "This month",
+                Some(31..366) => "This year",
+                Some(_) => "Older",
+            }
+            .into(),
+        }
+    }
+}
+
+/// The tempo can change this much for a song that matches: 5%.
+const MATCHING: f64 = 0.05;
+
+/// The name of a tempo in the list of BPM. What the screen shows decides: 127.97 is shown as 128.0, so it is `128`.
+pub fn whole_bpm(bpm: f64) -> String {
+    let mut shown = format!("{bpm:.1}");
+    shown.truncate(shown.find('.').unwrap_or(shown.len()));
+    shown
+}
+
+/// The name of a key in the list of keys: `8A`.
+pub fn key_name(key: Key) -> String {
+    let (number, letter) = key.wheel();
+    format!("{number}{letter}")
+}
+
+/// The big letter of a name, or `0-9`.
+fn letter_of(key: &str) -> String {
+    match key.chars().next() {
+        Some(first) if first.is_alphabetic() => first.to_uppercase().collect(),
+        _ => "0-9".into(),
+    }
+}
+
+/// Says how many songs it has, and not each of them.
+impl fmt::Debug for Catalogue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Catalogue({} songs)", self.songs.len())
     }
 }

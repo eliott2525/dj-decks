@@ -143,3 +143,53 @@ fn moved_things_and_their_words_stand_further_on() {
     assert_eq!(at(&p, 10, 20)[3], 0);
     assert_eq!((p.said()[0].at.x, p.said()[0].at.middle().1), (10.0, 30.0));
 }
+
+#[test]
+fn a_waveform_is_the_same_as_two_shapes_and_stands_under_the_rest() {
+    let line: Vec<(f32, f32)> = (0..400)
+        .map(|i| (i as f32 * 0.73 - 3.0, (i * 7919 % 40) as f32 * if i % 3 == 0 { 1.3 } else { 0.4 }))
+        .collect();
+    for scale in [1.0, 1.7] {
+        let mut a = Paint::new(200.0, 100.0, scale);
+        a.begin();
+        a.rect(area(0.0, 0.0, 200.0, 100.0), GROUND);
+        let up = line.iter().map(|(x, h)| (*x, 50.0 - h.min(50.0)));
+        let down = line.iter().rev().map(|(x, h)| (*x, 50.0 + h.min(50.0)));
+        a.shape(up.chain(down), INK);
+        a.rect(area(90.0, 0.0, 5.0, 100.0), GROUND);
+        a.finish();
+        let mut b = Paint::new(200.0, 100.0, scale);
+        b.begin();
+        b.rect(area(90.0, 0.0, 5.0, 100.0), GROUND);
+        b.mirrored(area(0.0, 0.0, 200.0, 100.0), GROUND, |lines| lines.fill(line.iter().copied(), INK));
+        b.finish();
+        let differ = a.pixels().iter().zip(b.pixels()).map(|(a, b)| f64::from(a.abs_diff(*b)));
+        let (most, sum) = differ.fold((0.0_f64, 0.0), |(most, sum), x| (most.max(x), sum + x));
+        assert!(most <= 12.0 && sum / (a.pixels().len() as f64) < 0.6, "{most} {}", sum / a.pixels().len() as f64);
+        assert_eq!(b.colour_at(10.0, 10.0), Some(GROUND));
+    }
+}
+
+#[test]
+fn a_waveform_of_any_numbers_does_no_harm_and_a_new_one_is_a_new_picture() {
+    let mut p = Paint::new(100.0, 50.0, 1.0);
+    let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0, 0.0, 1e30];
+    for x in odd {
+        for y in odd {
+            p.begin();
+            p.mirrored(area(-20.0, 10.0, 300.0, 500.0), GROUND, |lines| {
+                lines.fill([(0.0, 5.0), (x, y), (50.0, 5.0)], INK);
+                lines.fill([(x, y), (60.0, 9.0)], INK.cover(0.5));
+                lines.fill([(x, x)], INK);
+                lines.fill([], INK);
+            });
+            p.finish();
+        }
+    }
+    let mut draw = |high: f32| {
+        p.begin();
+        p.mirrored(area(0.0, 0.0, 100.0, 50.0), GROUND, |lines| lines.fill([(0.0, 5.0), (100.0, high)], INK));
+        p.finish()
+    };
+    assert!(draw(5.0) && !draw(5.0) && draw(5.1));
+}

@@ -1,0 +1,52 @@
+# The screen of the player
+
+**`deck-screen` is the screen of our player with the real engine behind it. On a Mac or on Linux with a desktop it is a window, with the buttons and the wheel drawn around the screen. In the player it fills the panel.**
+
+What it must do is in [SPEC.md](SPEC.md). How it looks was decided with [the prototype](../prototypes/deck-screen/).
+
+## Try it
+
+On a Mac with Apple Silicon and macOS 13 or later, get **Deck-Screen-Mac** from a finished [run of the tests](../.github/workflows/screen.yml), and open `Deck Screen.app` in it. Nobody at Apple has checked this app. When macOS blocks it, leave the security settings as they are and build it yourself.
+
+With Rust installed, from this folder:
+
+```sh
+cargo run --release -p deck-screen                            # finds a stick by itself
+cargo run --release -p deck-screen -- --folder ~/Music        # music that nobody prepared
+cargo run --release -p deck-screen -- --songs 500             # no music needed: made-up songs with a beat
+```
+
+Linux needs `libasound2-dev` and `pkg-config`, and `--features card` after `-p deck-screen`. Without them it builds too, and has no sound.
+
+A folder can also be dropped on the window. Cmd-O asks for one, and the window remembers it. `deck-screen --help` lists all keys and options.
+
+## On the panel, without a desktop
+
+```sh
+deck-screen --panel                # turns the picture when the panel is higher than wide
+deck-screen --panel --turn 270     # when it stands on its head
+```
+
+It needs the graphics card (`/dev/dri`) and the touch and the keys (`/dev/input`): the user must be in the groups `video` and `input`, and no desktop may be running. Ctrl-C on a keyboard of the player ends it. Letters are where they are on an American keyboard.
+
+**Not tried yet: a real panel, a real touch screen, a Raspberry Pi.** The tests use a graphics card and a touch panel that exist only in the kernel of Linux, when the test machine has them.
+
+## Tell it what to do from a program
+
+`--robot` has no window and no sound card. It reads one order a line and answers each with one line of JSON:
+
+```sh
+printf '%s\n' 'wait 200' 'tap browse' 'wait 400' 'tap knob' 'wait 300' 'tap play' 'wait 5000' 'picture play.png' state |
+  deck-screen --robot --songs 500
+```
+
+With `--stick PATH` or `--folder PATH` in place of `--songs 500` it plays real music. Time only passes in `wait`, so the same orders give the same answers. `--clock real` lives on the real clock, with a pretend sound card that counts late blocks.
+
+## Tests
+
+```sh
+cargo test --workspace
+cargo run --release -p deck-screen -- bench                                            # how long a picture takes
+cargo test --release -p deck-screen --test robot -- --ignored --nocapture              # a minute of sound while the drawing stands still
+screen/github-test.sh                                                                  # from the top folder: all of it on GitHub, Linux, Linux ARM and a Mac
+```

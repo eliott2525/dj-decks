@@ -15,5 +15,10 @@ deck-controls.workspace = true
 deck-core.workspace = true
 decks-wave.workspace = true
 
+[dev-dependencies]
+# To see the screen with real sound: the two examples.
+deck-decode.workspace = true
+png = "0.18"
+
 [lints]
 workspace = true

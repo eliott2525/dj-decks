@@ -1,0 +1,171 @@
+name: Screen
+on:
+  push:
+    # screen/github-test.sh makes the branches screen-check/... and deletes them. No `paths` here: a new branch with a commit
+    # that GitHub has already would start nothing.
+    branches: [main, 'screen-check/**']
+  pull_request:
+    branches: [main]
+    # The program is built from all of these.
+    paths: ['screen/**', 'engine/**', 'library/**', '.github/workflows/screen.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: screen-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: screen
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, machine: ubuntu-24.04 }
+          # The Raspberry Pi 5 has the same kind of processor.
+          - { name: Linux ARM, machine: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: screen
+          key: ${{ runner.arch }}
+      - run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev xvfb libxkbcommon-x11-0 libx11-xcb1
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets --features deck-screen/card -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release -p deck-screen --features card
+      - name: How long a picture takes
+        if: ${{ !cancelled() }}
+        run: |
+          uname -m && uptime
+          target/release/deck-screen bench | tee bench.txt
+          { echo '```text'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: The sound while the drawing stands still
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --release -p deck-screen --features card --test robot -- --ignored --nocapture
+      - name: The window, on a pretend display
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p shots
+          xvfb-run -a -s '-screen 0 1600x1200x24' cargo test --locked --release -p deck-screen --features card --test window -- --ignored --nocapture
+          cp target/tmp/window.png shots/
+      - name: The sound, on a pretend sound card
+        if: ${{ !cancelled() }}
+        run: |
+          sudo modprobe snd-dummy || { sudo apt-get install -qy "linux-modules-extra-$(uname -r)" && sudo modprobe snd-dummy; } || true
+          if ! ls /dev/snd/pcm*p; then
+            echo "::warning::The sound card wasn't tested: this machine has no snd-dummy"
+            exit 0
+          fi
+          sudo chmod a+rw /dev/snd/*
+          xvfb-run -a target/release/deck-screen --songs 500 --card dummy --close-after 5 shots/card.png 2>&1 | tee card.txt
+          grep '^Sound card: ' card.txt
+          grep -q '"late_blocks":0,' card.txt || echo "::warning::Late blocks on a shared machine: see card.txt"
+      # A graphics card that exists only in the kernel, with a keyboard and a touch panel that this test makes. Not each
+      # machine has them. When they are missing, that is said here and nothing fails.
+      - name: The panel, on a pretend graphics card
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p shots
+          sudo modprobe vkms || { sudo apt-get install -qy "linux-modules-extra-$(uname -r)" && sudo modprobe vkms; } || true
+          sudo modprobe uinput || true
+          card=$(grep -ls 'DRIVER=vkms' /sys/class/drm/card?/device/uevent /sys/class/drm/card?/uevent 2>/dev/null | head -1 | grep -o 'card[0-9]*' | head -1 || true)
+          [ -n "$card" ] || card=$(for one in /sys/class/drm/card?; do readlink -f "$one" | grep -q vkms && basename "$one"; done | head -1 || true)
+          if [ -z "$card" ] || [ ! -e /dev/uinput ]; then
+            echo "::warning::The panel wasn't tested: this machine has no vkms or no uinput"
+            exit 0
+          fi
+          test=$(cargo test --locked --release -p deck-screen --features card --test panel --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "panel") | .executable')
+          sudo env DECK_SCREEN_PANEL="/dev/dri/$card" SHOTS="$PWD/shots" "$test" --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Pictures-${{ runner.arch }}
+          path: screen/shots
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: deck-screen-Linux-${{ runner.arch }}
+          path: screen/target/release/deck-screen
+          retention-days: 7
+          if-no-files-found: ignore
+  build-mac:
+    name: The Mac app, built on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --target aarch64-apple-darwin && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: screen
+          key: mac
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - run: cargo-zigbuild clippy --locked -p deck-screen --target aarch64-apple-darwin -- -D warnings
+      - env:
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: cargo zigbuild --locked --release -p deck-screen --target aarch64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deck-screen-Mac-unsigned
+          path: screen/target/aarch64-apple-darwin/release/deck-screen
+          retention-days: 7
+          if-no-files-found: error
+  mac:
+    name: The app on a Mac
+    # These machines are scarce, so not for each push to a pull request.
+    if: ${{ startsWith(github.ref, 'refs/heads/screen-check/') || github.event_name == 'workflow_dispatch' }}
+    needs: build-mac
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: deck-screen-Mac-unsigned
+          path: ${{ runner.temp }}/program
+      - run: program/package.sh "$RUNNER_TEMP/program/deck-screen" "$RUNNER_TEMP/Deck-Screen.zip"
+      - run: cd "$RUNNER_TEMP" && unzip -q Deck-Screen.zip && mkdir shots
+      - name: A picture without a window
+        timeout-minutes: 2
+        run: |
+          printf '%s\n' 'wait 100' 'tap browse' 'wait 400' 'tap knob' 'wait 200' 'tap play' 'wait 5000' "picture $RUNNER_TEMP/shots/robot.png" state |
+            "$RUNNER_TEMP/Deck Screen.app/Contents/MacOS/deck-screen" --robot --songs 500 | tee "$RUNNER_TEMP/shots/robot.txt" | tail -c 1200
+          grep -q '"state":"playing"' "$RUNNER_TEMP/shots/robot.txt"
+      - name: The window, for a few seconds
+        timeout-minutes: 2
+        run: |
+          (sleep 4; screencapture -x "$RUNNER_TEMP/shots/display.png") &
+          "$RUNNER_TEMP/Deck Screen.app/Contents/MacOS/deck-screen" --songs 500 --close-after 8 "$RUNNER_TEMP/shots/window.png" | tee "$RUNNER_TEMP/shots/window.txt"
+          wait
+          python3 -c "import json,sys; told=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); assert told['pictures'] > 2, told" "$RUNNER_TEMP/shots/window.txt"
+      - name: How long a picture takes on this Mac
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: '"$RUNNER_TEMP/Deck Screen.app/Contents/MacOS/deck-screen" bench'
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Deck-Screen-Mac-pictures
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Deck-Screen-Mac
+          path: ${{ runner.temp }}/Deck-Screen.zip
+          compression-level: 0
+          if-no-files-found: error
