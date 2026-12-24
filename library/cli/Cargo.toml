@@ -1,0 +1,29 @@
+[package]
+name = "decks-library"
+description = "Prepares music on the Mac, and writes it on a USB stick for the player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Another name than the command, or both would become the same file.
+[lib]
+name = "decks_sync"
+path = "src/lib.rs"
+
+[[bin]]
+name = "decks-library"
+path = "src/main.rs"
+
+[dependencies]
+decks-types.workspace = true
+decks-analyse.workspace = true
+decks-home.workspace = true
+decks-stick.workspace = true
+decks-store.workspace = true
+# Ctrl-C ends a run in the right way. MIT or Apache. (`ctrlc` needs Apple's own libraries, and those are only on a Mac.)
+signal-hook = "0.4"
+
+[lints]
+workspace = true

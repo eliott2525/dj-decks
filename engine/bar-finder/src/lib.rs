@@ -26,7 +26,8 @@ const PIECE: usize = 750;
 /// What the model says about the first and the last columns of a piece is not good enough to use.
 const EDGE: usize = 6;
 
-/// How many threads work on it. The rest of the computer stays free for the sound and the window.
+/// How many threads work on it, when nobody says anything else. The rest of the computer stays free for the sound and the
+/// window.
 const THREADS: usize = 2;
 
 /// The model, ready to listen.
@@ -38,11 +39,16 @@ pub struct Model {
 impl Model {
     /// Reads the file of the model.
     pub fn open(file: &Path) -> Result<Model, String> {
+        Model::open_with(file, THREADS)
+    }
+
+    /// The same for a program that plays no sound: so many threads work on it, for all tracks together.
+    pub fn open_with(file: &Path, threads: usize) -> Result<Model, String> {
         let model = rten::Model::load_file(file).map_err(|err| err.to_string())?;
         if (model.input_ids().len(), model.output_ids().len()) != (1, 2) {
             return Err("this is another model".into());
         }
-        Ok(Model { model, threads: Arc::new(ThreadPool::with_num_threads(THREADS)) })
+        Ok(Model { model, threads: Arc::new(ThreadPool::with_num_threads(threads.max(1))) })
     }
 
     /// Listens to a whole track. `Ok(None)` when `stop` became true on the way.

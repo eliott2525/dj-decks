@@ -1,0 +1,23 @@
+[package]
+name = "decks-home"
+description = "The music library on the Mac: what was found, what the owner said, playlists, sticks and backups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+decks-types.workspace = true
+decks-analyse.workspace = true
+getrandom.workspace = true
+rusqlite.workspace = true
+# An M3U file and a disk can write the same accent in two ways. MIT or Apache. `decks-store` uses it too.
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+decks-wave.workspace = true
+deck-core.workspace = true
+
+[lints]
+workspace = true
