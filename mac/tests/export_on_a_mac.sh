@@ -19,15 +19,21 @@ stop() {
     shot failed
     echo "On the screen: $(words)"
     echo "macOS says: $(told)"
+    echo "Beside it: $(cat "$TMPDIR/beside")"
     log show --last 3m --style compact --predicate 'process == "Decks"' > "$to/log.txt" 2>&1
     find ~/Library/Logs/DiagnosticReports -iname 'Decks*' -exec cp {} "$to/" \; 2> /dev/null
     exit 1
 }
 
-# Everything that can be read on the screen.
-words() {
-    screencapture -x "$TMPDIR/now.png" && within 30 "$TMPDIR/hand" words "$TMPDIR/now.png" 2>&1
+# Takes a picture of the screen and gives what `hand` says about it. That is one line, the last one: macOS writes
+# messages of its own before it.
+hand() {
+    screencapture -x "$TMPDIR/now.png"
+    within 30 "$TMPDIR/hand" "$1" "$TMPDIR/now.png" "${@:2}" 2> "$TMPDIR/beside" | tail -n 1
 }
+
+# Everything that can be read on the screen.
+words() { hand words; }
 
 # The same from macOS itself, when it knows what is on the page.
 told() {
@@ -39,6 +45,7 @@ tell application "System Events" to tell process "Decks"
     repeat with e in everything
         try
             if role of e is "AXStaticText" then set seen to seen & " | " & ((value of e) as text)
+            if role of e is "AXButton" then set seen to seen & " | " & ((name of e) as text)
         end try
     end repeat
 end tell
@@ -99,9 +106,9 @@ APPLE
 press() {
     local said other=""
     for _ in 1 2 3 4 5; do
-        screencapture -x "$TMPDIR/now.png"
-        said=$(within 30 "$TMPDIR/hand" click "$TMPDIR/now.png" "$1" 2>&1)
-        [[ $said == clicked* ]] && { echo "Mouse: $said"; sleep 1; return; }
+        said=$(hand click "$1")
+        # The line under the mouse has to have the wanted words.
+        [[ $said == clicked* ]] && grep -qiF -e "$1" <<< "$said" && { echo "Mouse: $said"; sleep 1; return; }
         if [[ $said =~ ^at\ ([0-9]+)\ ([0-9]+)$ ]]; then
             other=$(within 20 osascript -e \
                 "tell application \"System Events\" to click at {${BASH_REMATCH[1]}, ${BASH_REMATCH[2]}}" 2>&1) \
@@ -179,10 +186,17 @@ shot prepared
 echo "== One correction: 120 BPM, first beat at 0.501 s"
 press "Search"
 type_in numbered
+# The search has left one track, and it is the right one.
+reads "1 track"
+said=$(words)
+[[ $said == *Numbered* && $said != *Quiet* && $said != *Large* ]] || stop "the search found something else: $said"
+echo "The search shows only Numbered"
+shot search
 key 36
 key 36 1
 # It is noise, so nobody has found beats in it, and the playhead stands at the beginning.
 reads "Create grid"
+reads "Numbered"
 shot editor
 press "Tempo"
 type_in 120
