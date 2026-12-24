@@ -7,6 +7,14 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 app=$1 player=$2 to=$3
 desk=$HOME/decks-check
+
+# It takes over a whole Mac, so nobody can start it by accident on a Mac that is used.
+disposable() {
+    [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(uname -s) == Darwin ]] && return
+    echo "Only for a throwaway Mac of GitHub. This would take over the screen, the mouse and the sound of the computer."
+    exit 1
+}
+disposable
 mkdir -p "$to" "$desk/music/Set" "$desk/out" "$desk/work"
 
 # Runs a command for at most this many seconds. macOS has no `timeout`.
@@ -22,8 +30,8 @@ stop() {
     echo "Beside it: $(cat "$TMPDIR/beside")"
     log show --last 3m --style compact --predicate 'process == "Decks"' > "$to/log.txt" 2>&1
     find ~/Library/Logs/DiagnosticReports -iname 'Decks*' -exec cp {} "$to/" \; 2> /dev/null
-    # The next check starts the app itself.
-    pkill -x Decks
+    # The next check starts the app itself. Only the one that is tested here is stopped.
+    pkill -f "^$app/Contents/MacOS/Decks"
     exit 1
 }
 

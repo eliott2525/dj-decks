@@ -62,6 +62,10 @@ same worker as the USB comparison. Cancelling sets a flag immediately. On quit, 
 waits for the page to send its queued edits. The final `drain` request waits
 until the analyser has saved completed work and cleared its in-progress record.
 
+Each request gets one answer. A worker that stops because of a fault answers the
+ones it still had with an error. When one of them was an edit, the window stays
+open once and says so. After that Decks can quit, also without a catalog worker.
+
 [The catalog](src/library.rs) resolves a track ID against the library and checks
 the file. [The preview worker](src/audio.rs) checks the identity again before and
 after opening it. `audio` starts decoding and reports the sample rate. `frames`

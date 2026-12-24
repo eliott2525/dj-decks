@@ -17,16 +17,45 @@ use std::thread;
 type Answer = Result<Value, String>;
 type Deliver = fn(Value);
 
-struct Request {
+const STOPPED: &str = "A worker stopped. Reopen Decks to continue.";
+
+// The page waits for one answer to each request, and it closes the window only after those to its edits. So a worker
+// that stops with a request in its hands, or in its queue, answers too: by dropping it.
+struct Asker {
     number: u64,
     session: u64,
+    deliver: Deliver,
+    waits: bool,
+}
+
+impl Asker {
+    fn answer(&mut self, answer: Answer) {
+        self.waits = false;
+        let mut envelope = json!({"number": self.number, "session": self.session});
+        match answer {
+            Ok(data) => envelope["result"] = data,
+            Err(error) => envelope["error"] = Value::String(error),
+        }
+        (self.deliver)(envelope);
+    }
+}
+
+impl Drop for Asker {
+    fn drop(&mut self) {
+        if self.waits {
+            self.answer(Err(STOPPED.into()));
+        }
+    }
+}
+
+struct Request {
+    asker: Asker,
     op: String,
     args: Value,
     source: Option<audio::Source>,
     // Only from the Mac's own panel, never from the page.
     folder: Option<PathBuf>,
     turn: Option<Turn>,
-    deliver: Deliver,
 }
 
 impl Request {
@@ -39,22 +68,17 @@ impl Request {
     }
 
     fn progress(&self, progress: Value) {
-        (self.deliver)(json!({"progress": progress, "session": self.session}));
+        (self.asker.deliver)(json!({"progress": progress, "session": self.asker.session}));
     }
 
-    fn reply(self, answer: Answer) {
-        let mut envelope = json!({"number": self.number, "session": self.session});
-        match answer {
-            Ok(data) => envelope["result"] = data,
-            Err(error) => envelope["error"] = Value::String(error),
-        }
-        (self.deliver)(envelope);
+    fn reply(mut self, answer: Answer) {
+        self.asker.answer(answer);
     }
 }
 
 fn send(sender: &mpsc::Sender<Request>, request: Request) {
     if let Err(e) = sender.send(request) {
-        e.0.reply(Err("A worker stopped. Reopen Decks to continue.".into()));
+        e.0.reply(Err(STOPPED.into()));
     }
 }
 
@@ -112,12 +136,6 @@ struct App {
     analysis: Arc<Analysis>,
 }
 
-// A fault in one question about the library must not end its worker. The window waits for its answer before it closes.
-fn guarded<T>(question: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(question))
-        .unwrap_or_else(|_| Err("The library stopped unexpectedly. Reopen Decks to continue.".into()))
-}
-
 // A missing library with existing backups is a recovery case, never a new library (M5).
 fn check(dir: &Path) -> Result<(), String> {
     if !dir.join("library.sqlite").metadata().is_ok_and(|m| m.len() > 0)
@@ -154,7 +172,7 @@ impl App {
                     catalog = check(&data).and_then(|_| Catalog::open(&data, beat_model.as_deref()));
                 }
                 let result = match &mut catalog {
-                    Ok(catalog) if request.op == "audio" => match guarded(|| catalog.preview(request.id())) {
+                    Ok(catalog) if request.op == "audio" => match catalog.preview(request.id()) {
                         Ok(path) => {
                             request.source = Some(path);
                             send(&resolved, request);
@@ -163,12 +181,12 @@ impl App {
                         Err(why) => Err(why),
                     },
                     Ok(catalog) if request.op == "mixLoad" => {
-                        let found = guarded(|| catalog.song(request.id()));
+                        let found = catalog.song(request.id());
                         decks.song(request, found);
                         continue;
                     }
                     Ok(catalog) => {
-                        let result = guarded(|| catalog.request(&request.op, &request.args));
+                        let result = catalog.request(&request.op, &request.args);
                         if matches!(request.op.as_str(), "list" | "edit" | "undo") {
                             decks.regrid(|id| catalog.grid(id));
                         }
@@ -230,14 +248,17 @@ impl App {
         let Ok(value) = serde_json::from_str::<Value>(message) else { return };
         let Some(number) = value["number"].as_u64() else { return };
         let request = Request {
-            number,
-            session: value["session"].as_u64().unwrap_or_default(),
+            asker: Asker {
+                number,
+                session: value["session"].as_u64().unwrap_or_default(),
+                deliver: self.deliver,
+                waits: true,
+            },
             op: value["op"].as_str().unwrap_or_default().into(),
             args: value["args"].clone(),
             source: None,
             folder: None,
             turn: None,
-            deliver: self.deliver,
         };
         match request.op.as_str() {
             "choose" if folder.is_none() => request.reply(Ok(Value::Null)),
@@ -245,6 +266,16 @@ impl App {
             "cancel" => {
                 self.analysis.cancel();
                 request.reply(Ok(Value::Null));
+            }
+            "drain" => {
+                // A library worker that has stopped has nothing left to save, and Decks must still be able to quit.
+                if let Err(mpsc::SendError(request)) = self.catalog.send(request) {
+                    let jobs = self.analysis.clone();
+                    thread::spawn(move || {
+                        jobs.finish();
+                        request.reply(Ok(Value::Null));
+                    });
+                }
             }
             // The decks and the preview never sound together.
             "audio" if self.mix.sounding() => {
@@ -376,10 +407,43 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    static SAID: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+    fn said(number: u64) -> Value {
+        for _ in 0..1000 {
+            if let Some(answer) = SAID.lock().unwrap().iter().find(|said| said["number"] == number) {
+                return answer.clone();
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no answer to request {number}");
+    }
+
     #[test]
-    fn a_fault_in_the_library_is_an_answer() {
-        let stopped = super::guarded(|| -> Result<(), String> { panic!("a test") });
-        assert!(stopped.unwrap_err().contains("Reopen Decks"));
-        assert_eq!(super::guarded(|| Ok(1)), Ok(1));
+    fn a_library_worker_that_stops_still_answers_and_lets_decks_quit() {
+        let dir = std::env::temp_dir().join(format!("decks-stopped-{}", std::process::id()));
+        let mut app = App::start(dir.clone(), None, |answer| SAID.lock().unwrap().push(answer));
+        // In place of the real worker, one that stops at its first request, with another one in its queue.
+        let (catalog, incoming) = mpsc::channel::<Request>();
+        app.catalog = catalog;
+        app.request(r#"{"number":1,"op":"edit"}"#, None);
+        app.request(r#"{"number":2,"op":"list"}"#, None);
+        let worker = thread::spawn(move || {
+            let request = incoming.recv().unwrap();
+            assert_eq!(request.op, "another", "a fault that nobody expected");
+        });
+        assert!(worker.join().is_err());
+        // The window hears that its edit was lost, so it stays open once.
+        for number in [1, 2] {
+            assert_eq!(said(number)["error"], STOPPED);
+        }
+        app.request(r#"{"number":3,"op":"drain"}"#, None);
+        let answer = said(3);
+        assert!(answer.get("error").is_none() && answer["result"].is_null(), "{answer}");
+        assert_eq!(SAID.lock().unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

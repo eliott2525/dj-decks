@@ -6,6 +6,13 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 
+# Everything except `declarations` takes over a whole Mac, so nobody can start it by accident on a Mac that is used.
+disposable() {
+    [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(uname -s) == Darwin ]] && return
+    echo "Only for a throwaway Mac of GitHub. This would take over the screen, the mouse and the sound of the computer."
+    exit 1
+}
+
 # Runs a command for at most this many seconds. macOS has no `timeout`.
 within() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 
@@ -42,6 +49,7 @@ measure() {
 }
 
 sound() {
+    disposable
     echo "== The outputs that macOS shows"
     system_profiler SPAudioDataType
     echo "== The machine as it is"
@@ -156,17 +164,25 @@ SWIFT
 
 alive() { pgrep -x Decks > /dev/null; }
 
+# Stops the app that is tested, and no other one with the same name.
+stop_app() {
+    local how
+    for how in TERM KILL; do
+        pkill "-$how" -f "^$1/Contents/MacOS/Decks"
+        for _ in $(seq 10); do alive || return 0; sleep 0.5; done
+    done
+    echo "It could not be stopped"
+}
+
 window() {
     local app=$1 to=$2 number said on after share other
     local view="the Mix view opened" output="the app opened a sound output"
     local another="it followed the system to another output" service="it came back after the sound service stopped"
+    disposable
     mkdir -p "$to"
     if alive; then
         echo "Decks still ran from an earlier check. It is stopped first, so that this one really starts it"
-        pkill -x Decks
-        for _ in $(seq 10); do alive || break; sleep 0.5; done
-        pkill -9 -x Decks
-        sleep 1
+        stop_app "$app"
     fi
     # The page only opens an output when it shows Mix, and its own player belongs to another process of WebKit.
     open "$app"
@@ -212,6 +228,8 @@ window() {
             other=$(grep -o 'device [0-9]*, error 0' <<< "$said" | grep -o '^device [0-9]*')
             if [[ -z $other ]]; then
                 result "$another" "NOT TRIED, there is no second output"
+            elif [[ $on == *BlackHole* || $on == *"connecting $other" ]]; then
+                result "$another" "NOT TRIED, that was the output already"
             # Another answer than before isn't enough: the lines of the first output are too old by now.
             elif [[ $after == *BlackHole* || $after == *"connecting $other" ]]; then
                 result "$another" yes
@@ -241,7 +259,7 @@ window() {
         if alive; then
             result "it quit" "NO, it was still running after 10 seconds"
             sample Decks 1 -file "$to/hanging.txt" > /dev/null 2>&1
-            pkill -x Decks
+            stop_app "$app"
         else
             result "it quit" yes
         fi
