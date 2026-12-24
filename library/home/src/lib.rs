@@ -1,0 +1,72 @@
+//! The library on the Mac: what programs found, what the owner said, playlists, sticks and backups. The rules are in
+//! `../SPEC.md`.
+#![forbid(unsafe_code)]
+
+use decks_types::{AudioId, Damage, Heads, Library, Shown, Song};
+use std::path::PathBuf;
+
+/// The text is for the owner, in plain English.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem(pub String);
+
+/// What looking through a folder found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Scan {
+    /// Songs that were not known before.
+    pub new: Vec<AudioId>,
+    /// Songs that are known, but have moved or have another name.
+    pub moved: Vec<AudioId>,
+    /// Known songs whose file is gone. Their answers and corrections stay.
+    pub gone: Vec<AudioId>,
+    /// Files that aren't music, or can't be read, and why. Files without a known music ending are not listed.
+    pub unreadable: Vec<(PathBuf, String)>,
+    /// Lines of M3U files that lead to no song: the M3U file, and the line.
+    pub missing: Vec<(PathBuf, String)>,
+}
+
+/// How a run of the analyses went.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Report {
+    /// Answers that are new, by song and name of the analyser.
+    pub done: Vec<(AudioId, String)>,
+    /// Answers that were there already.
+    pub kept: usize,
+    /// What went wrong. It isn't tried again until the version of the analyser changes, or `forget_failures`.
+    pub failed: Vec<(AudioId, String, String)>,
+    /// Songs whose file was gone or changed. The next run tries them again.
+    pub not_now: Vec<(AudioId, String)>,
+    /// Songs with damage that the decoder noticed in this run.
+    pub damaged: Vec<(AudioId, Damage)>,
+    /// `stop` became true before everything was done.
+    pub stopped: bool,
+}
+
+/// One song as the owner sees it on the Mac.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// `place`, `size` and `sum` are empty: they belong to a stick.
+    pub song: Song,
+    pub shown: Shown,
+    /// Its files that are there, the first one found first. Empty when the song is gone.
+    pub files: Vec<PathBuf>,
+    /// Names of analysers that have no answer for it, and why, when we know.
+    pub missing: Vec<(String, Option<String>)>,
+}
+
+/// What a stick should get.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Pack {
+    /// Without `stick`, `number`, and `place`, `size` and `sum` of the songs.
+    pub library: Library,
+    /// The music file of each song, in the order of the songs.
+    pub files: Vec<PathBuf>,
+}
+
+/// Two devices said different things about a song.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Disagreement {
+    pub id: AudioId,
+    pub title: String,
+    pub artist: String,
+    pub heads: Heads,
+}

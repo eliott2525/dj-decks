@@ -1,0 +1,11 @@
+[package]
+name = "decks-stick"
+description = "Finds USB sticks, repairs them before the first write, and writes on them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

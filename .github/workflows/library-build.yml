@@ -1,0 +1,47 @@
+name: Music library
+on:
+  push:
+    # library/github-test.sh pushes work in progress to a branch library-build/PARTS/...
+    branches: ['library-build/**']
+  pull_request:
+    paths: [library/**, research/library/key/**, research/library/types/**, engine/**, .github/workflows/library-build.yml]
+permissions:
+  contents: read
+concurrency:
+  group: library-build-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: library
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, on: ubuntu-24.04 }
+          - { name: Linux ARM, on: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: library
+          key: ${{ runner.arch }}
+      # library-build/home+store/1a2b3c4-567 tests decks-home and decks-store.
+      - name: Choose the parts
+        run: |
+          parts=all
+          case "$GITHUB_REF_NAME" in library-build/*/*) parts=$(echo "$GITHUB_REF_NAME" | cut -d/ -f2 | tr '+' ' ') ;; esac
+          packages=
+          [ "$parts" = all ] || packages=$(for part in $parts; do [ "$part" = cli ] && part=library; printf ' -p decks-%s' "$part"; done)
+          echo "PACKAGES=$packages" >> "$GITHUB_ENV"
+      - run: cargo fmt $PACKAGES -- --check
+        if: runner.arch == 'X64'
+      - run: cargo clippy --locked $PACKAGES --all-targets -- -D warnings
+        if: runner.arch == 'X64' && !cancelled()
+      - run: cargo test --locked $PACKAGES --no-fail-fast
+        if: ${{ !cancelled() }}

@@ -1,0 +1,20 @@
+[package]
+name = "decks-library"
+description = "Prepares music on the Mac, and writes it on a USB stick for the player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+decks-types.workspace = true
+decks-analyse.workspace = true
+decks-home.workspace = true
+decks-stick.workspace = true
+decks-store.workspace = true
+# Ctrl-C ends a run in the right way.
+ctrlc = "3"
+
+[lints]
+workspace = true
