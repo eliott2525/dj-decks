@@ -61,7 +61,7 @@ const mixes = (op, args) => {
   window.asks.push([op, args])
   if (op === 'mixOpen') return mixes('mixState')
   if (op === 'mixClose' && window.closing === 'dead') throw Error('The decks stopped. Reopen Decks to continue.')
-  if (op === 'mixClose' && window.closing) return new Promise(done => { window.closed = done })
+  if (op === 'mixClose' && window.closing) return new Promise(done => { window.endClose = done })
   if (op === 'mixRest' || op === 'mixClose') return null
   if (op === 'mixOutputs') return [{id:'ears',name:'Headphones',channels:2,default:true},{id:'card',name:'Sound card',channels:4,default:false}]
   if (op === 'mixOutput') {
@@ -651,7 +651,7 @@ def mixing(browser, theme):
         if closing == 'slow':
             page.wait_for_timeout(1000)
             assert page.evaluate('window.quit') == 'waits'
-            page.evaluate('window.closed(null)')
+            page.evaluate('window.endClose(null)')
         page.wait_for_function('window.quit === true', timeout=500 if closing != 'hanging' else 5000)
         page.close()
 

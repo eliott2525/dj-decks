@@ -68,3 +68,40 @@ after opening it. `audio` starts decoding and reports the sample rate. `frames`
 returns at most one second of little-endian stereo floats per request, wrapped
 in base64. The page schedules up to three buffers. `stop` invalidates the token
 on the Rust side and disconnects all queued buffers on the page.
+
+## Mix
+
+The Mix view plays through the program itself: two decks of the engine
+(`engine/live`), the mixer (`mixer/core`) and one sound output. The page shows
+the state and sends what the hands do. It makes no sound of its own there. Its
+preview player only works in Prepare, and `"audio"` is refused while a deck
+sounds.
+
+- `"mixOpen"` opens the sound output and returns the state. `"mixRest"` says
+  that the owner left the Mix view: the output closes when both decks are
+  silent. `"mixClose"` stops the decks and the output before quitting. Only
+  `"mixOpen"` opens it again.
+- `"mixState"` returns {decks,output,trouble,follows,listen,note,controls,
+  meters,late,slowest,blocks}. [desk.rs](src/mix/desk.rs) builds it. A deck is
+  null or {id,title,artist,seconds,grid,state,busy,position,cue,speed,tempo,
+  keyLock,quantize,loop,decoded,missing,damaged}, and state is "paused",
+  "playing" or "cueing". note is {number,text}: show each number once.
+- `"mixLoad", {deck,id}` takes the song with its saved corrections. It returns
+  true, or false when a newer wish replaced it. A playing deck refuses. An edit
+  that is saved while the file opens still comes with the track.
+- `"mixPress", {deck,press,value,age}`: play, cueDown, cueUp, bend, tempo,
+  keyLock, quantize, loop, loopHalve, loopDouble, loopExit, jump, seek. age is
+  how many milliseconds ago the hand moved. bend holds until a bend of 0.
+- `"mixTurn", {control,deck,value}`: gain, low, mid, high from -1 to 1, and
+  fader, cue, blend, phones, main from 0 to 1.
+- `"mixOutputs"` lists the outputs, `"mixOutput", {id}` chooses one ("" follows
+  the system), and `"mixListen", {to}` chooses "room", "phones", "split" or
+  "separate". The program goes back to "room" by itself when the output changes
+  or loses channels.
+
+[One thread](src/mix.rs) owns [the desk](src/mix/desk.rs). Files open on threads
+of their own. The card's callback runs [the rig](src/mix/rig.rs): the decks and
+the mixer, without memory, locks or system calls. [On a Mac](src/mix/sound.rs)
+the card is a CoreAudio output unit that never opens an input. On Linux,
+[pretend cards](src/mix/pretend.rs) run at the same pace and measure what comes,
+for the tests.

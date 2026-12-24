@@ -47,6 +47,32 @@ What it can't do to your files:
 - Avoid correcting the same track in two programs at once. The window checks for conflicting corrections before saving, but another program can still write between the check and the save.
 - The test build runs without a server or analytics. The Mac window, permissions, trackpad feel, audio output and real removable drives remain untested.
 
+## Mix
+
+A trial of two decks in the same window. It is there to try one transition with your own prepared tracks, and it decides nothing about the standalone player. The decks are the [engine](../engine/SPEC.md) and the sound is the [mixer](../mixer/SPEC.md), not a copy of them. Prepare stays as it is: your search, filter and place in the list are the same when you come back, and a correction made there reaches a loaded deck.
+
+1. Prepare two tracks with a beat grid. Turn the volume of the Mac down. Choose **Mix**.
+2. Press **A** on the row of the first track and **B** on the row of the second. Each deck waits on the first beat.
+3. Play deck A. You hear the room: what an audience would hear.
+4. Press **Match tempo** on deck B. Now both have the same tempo.
+5. Press **Cue B**. With **Room** chosen you can't hear it yet. Choose **Headphones mix**, and only do that when nobody else is listening: everyone on that output hears it. Turn **Cue/Room** to the middle to hear both decks.
+6. Start deck B on a beat of deck A. Hold **−** or **+** until the beat lines stand above each other. Go back to **Room**.
+7. Raise the fader of deck B, turn the low of deck A down, then lower the fader of deck A. Pause deck A and load the next track.
+8. Tell us about clicks, the feel of Play and Cue, and anything that you looked for and didn't find.
+
+What you hear depends on the output:
+
+- One pair of headphones or speakers has one sound for everybody. **Room** is the start. **Headphones mix** and **Split** (cue left, room right) replace it for everyone on that output, and the window says so all the time.
+- **Separate outputs** needs a sound card with four outputs: the room on 1 and 2, the headphones on 3 and 4. An Aggregate Device from Audio MIDI Setup also counts as one, but nobody has tried that.
+- When the output changes or loses channels, you hear the room again, without Cue. When no output is left, both decks pause and stay paused.
+- A headset in a call runs at 16 kHz. Decks refuses it and stays on the output before.
+
+Effects, filter, hot cues, sync and recording aren't in this view.
+
+If you hear nothing, run `Decks.app/Contents/MacOS/Decks --sound-check` in Terminal. It opens each output for two seconds, in silence, and shows what came back.
+
+[The tests](tests/mix.py) follow one transition with the real program on Linux and measure each output channel of a pretend sound card. [Another one](tests/on_a_mac.sh) starts the app on a Mac of GitHub, where the sound outputs exist only in software. Loudspeakers, headphones, a USB sound card, Bluetooth and sleep still need a real Mac.
+
 ## Build locally
 
 With the Xcode command line tools and Rust installed, from this folder on an Apple Silicon Mac:
