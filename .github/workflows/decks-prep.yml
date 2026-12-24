@@ -1,7 +1,8 @@
 name: Decks preparation
 on:
   push:
-    # A branch export-check/window/... runs only the first job, and export-check/app/... only the second one.
+    # A branch export-check/window/... runs only the first job, export-check/app/... only the second one, and
+    # export-check/mac/... the second one and then a real Mac.
     branches: ['t3/mac-music-prep-app', main, 'export-check/**']
     paths: ['mac/**', '.github/workflows/decks-prep.yml']
   pull_request:
@@ -58,7 +59,7 @@ jobs:
           retention-days: 7
   package:
     name: Apple Silicon bundle on Linux
-    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/app/') }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/app/') || startsWith(github.ref, 'refs/heads/export-check/mac/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -66,7 +67,9 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-darwin && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          workspaces: mac
+          workspaces: |
+            mac
+            engine
       - run: |
           python3 -m venv "$RUNNER_TEMP/zig"
           "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
@@ -74,11 +77,48 @@ jobs:
       - name: Cross-compile the app
         env:
           MACOSX_DEPLOYMENT_TARGET: '13.0'
-        run: cargo zigbuild --locked --release --target aarch64-apple-darwin
+        run: |
+          cargo zigbuild --locked --release --target aarch64-apple-darwin
+          # The player, to search and play a test export on the same Mac.
+          cargo zigbuild --locked --release --target aarch64-apple-darwin -p deck-play --manifest-path ../engine/Cargo.toml
+          zip -qj target/deck-play.zip ../engine/target/aarch64-apple-darwin/release/deck-play
       - run: ./package.sh && python3 tests/package.py
       - uses: actions/upload-artifact@v4
         with:
           name: Decks-Apple-Silicon
-          path: mac/target/Decks.zip
+          path: |
+            mac/target/Decks.zip
+            mac/target/deck-play.zip
           compression-level: 0
           if-no-files-found: error
+  mac:
+    name: From the window to the player on a Mac
+    if: ${{ startsWith(github.ref, 'refs/heads/export-check/mac/') }}
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 15
+    # These machines are scarce. One at a time.
+    concurrency:
+      group: export-mac
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: Decks-Apple-Silicon
+          path: ${{ runner.temp }}/app
+      - run: cd "$RUNNER_TEMP/app" && unzip -q Decks.zip && unzip -q deck-play.zip
+      - name: The shell compiles with the real SDK
+        run: >
+          xcrun clang -fsyntax-only -Wall -Werror -Wno-undeclared-selector -fobjc-arc
+          -target arm64-apple-macos13.0 native/window.m
+      - name: Prepare, correct, export, find and play
+        if: ${{ !cancelled() }}
+        run: tests/export_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/app/deck-play" "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Mac-pictures
+          path: ${{ runner.temp }}/pictures
+          retention-days: 7
+          if-no-files-found: ignore

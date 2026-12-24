@@ -1,58 +1,21 @@
-"""From a correction in the window to the sound of the player: the real page, the real Rust program, a new folder and the
-real `deck-play`. Only the Mac's own folder panel is replaced, by a file that says what was picked.
+"""From a correction in the window to the sound of the player: the real page, the real Rust program, a new folder and
+the real `deck-play`. Only the Mac's own folder panel is replaced, by a file that says what was picked.
 
-DECK_PLAY says where the built `deck-play` is. SHOTS=FOLDER keeps pictures of the dialog. All sound is calculated here."""
-import array
+DECK_PLAY says where the built `deck-play` is. SHOTS=FOLDER keeps pictures of the dialog. All sound is calculated."""
 import asyncio
-import hashlib
 import json
 import os
 from pathlib import Path
 import signal
-import struct
-import subprocess
 import tempfile
+from sounds import SECONDS, everything, make, play
 from playwright.async_api import async_playwright, expect
 
 APP = Path(__file__).resolve().parents[1]
-RATE = 48000
-SECONDS = 12
 TRANSPORT = """
 const port = {postMessage: raw => window.postToLibrary(raw)}
 Object.defineProperty(window, 'webkit', {value:{messageHandlers:{library:port, choose:port, exportTo:port}}})
 """
-
-
-def chunk(name, content):
-    return name + struct.pack('<I', len(content)) + content
-
-
-def wav(title, frames, extra=b''):
-    """32-bit floats, so that every frame arrives bit for bit."""
-    info = b'INFO' + chunk(b'INAM', title.encode().ljust(16))
-    parts = [chunk(b'fmt ', struct.pack('<HHIIHH', 3, 2, RATE, RATE * 8, 8, 32)), chunk(b'LIST', info)]
-    if extra:
-        parts.append(chunk(b'junk', extra))
-    return chunk(b'RIFF', b'WAVE' + b''.join(parts) + chunk(b'data', frames.tobytes()))
-
-
-def numbered():
-    """Each frame says which one it is."""
-    out = array.array('f')
-    for n in range(SECONDS * RATE):
-        out.extend(((n & 0xfff) / 8192 + 1 / 16, -(n >> 12) / 8192 - 1 / 16))
-    return out
-
-
-def number(left, right):
-    low, high = (left - 1 / 16) * 8192, (-right - 1 / 16) * 8192
-    whole = low.is_integer() and high.is_integer() and 0 <= low < 4096 and 0 <= high < 4096
-    return int(high) << 12 | int(low) if whole else None
-
-
-def everything(folder):
-    return {str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(folder.rglob('*')) if p.is_file()}
 
 
 class Window:
@@ -127,36 +90,6 @@ class Window:
         await expect(self.at('#export')).to_be_hidden()
         await expect(self.at('#message')).to_contain_text(f'{tracks} exported to {picked / name}', timeout=120000)
         await self.idle()
-
-
-def deck_play(*words, codes=(0,)):
-    done = subprocess.run([os.environ['DECK_PLAY'], *map(str, words)], capture_output=True, text=True, timeout=120)
-    assert done.returncode in codes, (words, done.returncode, done.stdout, done.stderr)
-    return done.stdout + done.stderr
-
-
-def play(folder, root):
-    """Finds and plays the corrected track, with a loop of 4 beats. Its beginning has to be on the owner's grid."""
-    listed = deck_play('find', folder, 'numbered')
-    assert 'Numbered' in listed and '120.00' in listed and 'Quiet' not in listed, listed
-    script, sound, report = root / 'script.txt', root / 'sound.wav', root / 'report.json'
-    script.write_text('0 key-lock off\n0.1 play\n1.62 loop 4\n6 end\n')
-    # 1 only says that a block was late, and that says something about this computer.
-    text = deck_play('run', '--runs', 1, '--script', script, '--save', sound, '--json', report,
-                     '--stick', folder, 'numbered', codes=(0, 1))
-    told = json.loads(report.read_text())
-    assert told['track']['grid'] == {'bpm': 120, 'first': .501, 'bar': True, 'from': 'owner', 'doubts': []}, told['track']
-    assert told['stick']['file'] == 'whole' and told['missing_frames'] == 0 and 'your correction' in text, text
-    data = sound.read_bytes()
-    frames = array.array('f', data[data.index(b'data') + 8:])
-    heard = [n for n in map(number, frames[::2], frames[1::2]) if n is not None]
-    # Where two places are blended, a number can come out by accident. A real one has its next one behind it.
-    heard = [a for a, b in zip(heard, heard[1:]) if b == a + 1]
-    back = [(a, b) for a, b in zip(heard, heard[1:]) if b < a]
-    assert back, 'the loop never went back'
-    for _, to in back:
-        assert (to - round(.501 * RATE)) % (RATE // 2) == 0, back
-    print(f'deck-play looped from frame {back[0][0]} back to frame {back[0][1]}, on the corrected grid')
 
 
 async def correct(w):
@@ -296,12 +229,7 @@ async def run():
         source, out = root / 'source/Set', root / 'My exports'
         source.mkdir(parents=True)
         out.mkdir()
-        silence = array.array('f', bytes(4 * RATE * 8))
-        (source / 'numbered.wav').write_bytes(wav('Numbered', numbered()))
-        (source / 'quiet.wav').write_bytes(wav('Quiet', silence))
-        (source / 'gone.wav').write_bytes(wav('Gone', silence[:3 * RATE * 2]))
-        # Large enough that a copy of it can be interrupted.
-        (source / 'large.wav').write_bytes(wav('Large', silence[:2 * RATE * 2], bytes(200 << 20)))
+        make(source, large=200 << 20)
         kept = {name: hash for name, hash in everything(source).items() if name != 'gone.wav'}
         async with async_playwright() as pw:
             # The Mac app shows its page with WebKit.
