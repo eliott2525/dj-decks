@@ -8,7 +8,7 @@ Download the **Decks-Apple-Silicon** artifact from a successful [Linux build](..
 
 1. Choose **Add folder** and pick a small folder of music you can use. Decks reads the files and saves each result in the [library on the Mac](../library/README.md#where-things-are). [First every song gets its BPM, beat lines, key and waveform](#two-passes), and you can use it at once. Cancel during analysis and choose **Rescan & resume**. After quitting, Decks goes on by itself.
 2. Open **To check**. Search by title, artist or album. Click a title to select its row. The red line marks the first beat of a bar. A dashed line means the bar is unknown. Drag the waveform to line up a different beat while staying in the list. Left and Right move by one beat. Hold Option for milliseconds.
-3. **Click any waveform** to open that track, or press Return on a selected row. Click the overview to seek. Zoom in and check the attack against the beat lines. Space plays or pauses. During playback press T on beat one to mark the nearest grid line as the start of a bar. **Loop 4 beats** repeats a bar from the marked beat. Set the first beat at the playhead, correct tempo or key, or create a missing grid by entering BPM.
+3. **Click any waveform** to open that track, or press Return on a selected row. Space plays or pauses. While it plays, the waveform moves and the playhead stands still. [Look around and click to seek](#looking-listening-and-correcting), then zoom in and check the attack against the beat lines. During playback press T on beat one to mark the nearest grid line as the start of a bar. **Loop 4 beats** repeats a bar from the marked beat. Set the first beat at the playhead, correct tempo or key, or create a missing grid by entering BPM.
 4. Edits save as you make them. Command-Z undoes the last correction or the last change of a playlist in this session. Reset a field to use the analyser's answer again. **Next to check** stays in the editor. Escape or the back arrow restores your place in the list. Checked rows stay in place until the next search or filter change.
 5. Quit, reopen and rescan. Check the same beat at the beginning and end of the track. Tell us where the grid first drifts off the kick.
 
@@ -128,6 +128,20 @@ open target/Decks.zip
 ```
 
 Packaging fetches the same checksum-verified Beat This! model as the library. Set `DECKS_MODEL` to an existing copy for an offline build. The native build compiles against the installed SDK and signs the result locally.
+
+## Looking, listening and correcting
+
+In the editor these are three things, and only the last one saves something.
+
+| | How |
+|---|---|
+| Look | Drag the large waveform, or move two fingers to the side. Pinch to zoom: what is under the pointer stays there. With a mouse, hold Command and turn the wheel. The sound goes on. **Back to playhead** returns |
+| Listen | Click either waveform. The sound goes on from there. Left and Right go from one beat line to the next, and with Option by 1 ms |
+| Correct | Press **Edit beats** or E. Now a drag, and Left and Right, move the beat. E or Escape ends it, and each track opens without it. The buttons of the row First beat, and T while it plays, work at any time |
+
+A loop of four beats that fits into the window runs in a picture that stands still. In the list nothing changed: a drag there still moves the first beat.
+
+[The component](ui/scroll.js) draws both waveforms and moves them. It can't change a beat: a click only asks for another place in the sound.
 
 ## Tests
 

@@ -288,7 +288,7 @@ def exercise(browser, theme):
     page.keyboard.press('ArrowDown')
     page.keyboard.press('Enter')
     expect(loc('#title')).to_have_text('Étude 0025')
-    page.keyboard.press('ArrowRight')
+    loc('#later').click()
     expect(loc('#locate')).to_have_text('0:02.000')
     expect(loc('#count')).to_have_text('1,999')
     loc('#in').click()

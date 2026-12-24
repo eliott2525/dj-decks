@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Include the file identity and change time on either side of verification and
 // opening, so a replacement in the worker queue never plays under the old grid.
@@ -71,9 +71,14 @@ impl Preview {
         let first = args["first"].as_u64().filter(|n| *n < 1 << 30).ok_or("Invalid preview position.")?;
         let count = args["count"].as_u64().filter(|n| (1..=96000).contains(n)).ok_or("Invalid preview length.")?;
         let track = &audio.track;
+        let asked = Instant::now();
         while track.decoded() < first + count && track.len().is_none() {
             if active.load(Ordering::Acquire) != token {
                 return Err("Preview stopped.".into());
+            }
+            // The page asks again, if this is still the place that it wants.
+            if asked.elapsed() > Duration::from_millis(50) {
+                return Ok(json!({"later": true}));
             }
             std::thread::park_timeout(Duration::from_millis(6));
         }

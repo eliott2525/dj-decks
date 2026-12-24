@@ -36,6 +36,7 @@ window.decks = (() => {
   // At most three scheduled buffers. Rust uses the deck decoder, so seeking to
   // a marker includes exactly the same MP3/AAC delay adjustment as analysis.
   let context, current, generation = session * 1048576
+  let reading = Promise.resolve()
 
   function position(session) {
     const now = context.currentTime
@@ -47,17 +48,21 @@ window.decks = (() => {
     return time
   }
 
-  function stop() {
-    const session = current
-    if (!session) return
-    const time = position(session)
-    current = null
+  function silence(session) {
     cancelAnimationFrame(session.animation)
     for (const { source } of session.queue) {
       source.onended = null
       source.stop()
       source.disconnect()
     }
+  }
+
+  function stop() {
+    const session = current
+    if (!session) return
+    const time = position(session)
+    current = null
+    silence(session)
     call('stop').catch(() => {})
     notify({ id: session.id, time, playing: false })
   }
@@ -84,6 +89,13 @@ window.decks = (() => {
     return audio
   }
 
+  // One question at a time. A hand that looks for a place passes many, and only the last one is worth reading.
+  function frames(s, args) {
+    const answer = reading.then(() => s === current ? call('frames', args) : null)
+    reading = answer.catch(() => {})
+    return answer
+  }
+
   async function fill(s) {
     if (s.filling || s !== current) return
     s.filling = true
@@ -91,8 +103,10 @@ window.decks = (() => {
       while (s === current && s.queue.length < 3 && s.next < s.end) {
         const first = s.next
         const count = Math.min(s.rate, s.end - first)
-        const result = await call('frames', { token: s.token, first, count })
+        const result = await frames(s, { token: s.token, first, count })
         if (s !== current) return
+        // It is still being decoded. Ask again, unless the hand has chosen another place meanwhile.
+        if (result.later) continue
         const audio = buffer(result.data, s.rate)
         if (!audio) {
           if (!s.queue.length) throw Error('No sound is available at this position.')
@@ -149,11 +163,13 @@ window.decks = (() => {
       const [, { rate }] = await Promise.all([context.resume(), call('audio', { id, token })])
       if (current !== session) return
       session.rate = rate
-      session.next = session.first = Math.round(start * rate)
+      // It is another place when `seek` came first.
+      session.next = session.first = Math.round(session.last * rate)
       session.end = Math.round(end * rate)
       if (session.next >= session.end) throw Error('Choose a position within the track.')
-      await fill(session)
+      // The playhead goes with the first piece of sound. The others come while it plays.
       update(session)
+      await fill(session)
     } catch (error) {
       if (current !== session) return
       stop()
@@ -161,5 +177,30 @@ window.decks = (() => {
     }
   }
 
-  return { call, receive, on: listeners => Object.assign(news, listeners), player: { play, stop, onTime(fn) { notify = fn } } }
+  // Another place in the track that plays. The program keeps it open, so nothing is decoded again.
+  async function seek(time) {
+    const old = current
+    if (!old) return
+    if (!old.rate) {
+      old.last = time
+      return
+    }
+    // The Mac can have put the output to sleep, or changed it.
+    context.resume().catch(() => {})
+    silence(old)
+    // What is still on its way for the old place finds that it is no longer the current one.
+    const session = { ...old, last: time, next: Math.round(time * old.rate), queue: [], tail: 0, filling: false }
+    current = session
+    try {
+      if (!(session.next >= 0 && session.next < session.end)) throw Error('Choose a position within the track.')
+      update(session)
+      await fill(session)
+    } catch (error) {
+      if (current !== session) return
+      stop()
+      throw error
+    }
+  }
+
+  return { call, receive, on: listeners => Object.assign(news, listeners), player: { play, seek, stop, onTime(fn) { notify = fn } } }
 })()

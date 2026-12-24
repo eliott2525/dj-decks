@@ -138,7 +138,11 @@ the file. [The preview worker](src/audio.rs) checks the identity again before an
 after opening it. `audio` starts decoding and reports the sample rate. `frames`
 returns at most one second of little-endian stereo floats per request, wrapped
 in base64. The page schedules up to three buffers. `stop` invalidates the token
-on the Rust side and disconnects all queued buffers on the page.
+on the Rust side and disconnects all queued buffers on the page. Another place in
+the same track keeps the token: the page disconnects its buffers and asks for the
+frames from there, one request at a time. So the file is opened and decoded once.
+When `frames` is still waiting for the decoder after 50 ms, it answers `{later: true}`
+and the page asks again, or for the place that was clicked meanwhile.
 
 ## Mix
 

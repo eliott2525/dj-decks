@@ -13,7 +13,9 @@
   // 'all', 'review' or the key of a playlist. `places` has the number of each row in a playlist of the owner.
   let filter = 'all', ids = [], places = [], selected = 0, reviewCount = 0
   let focused = null, returnTop = 0, canUndo = false, loading = true, failed = false
-  let drag = null, center = 0, zoom = 0, position = 0, playing = false, looping = false
+  let drag = null, position = 0, playing = false, looping = false
+  // In the editor, the beat only moves while the owner has asked for it. Each song begins without.
+  let correcting = false
   let scanning = false, scans = 0, halted = null, warnings = [], reportNumber = 0, saves = 0
   // Whether the AI model works. null while nobody knows yet.
   let listening = null
@@ -25,6 +27,8 @@
   const mix = mixView({
     notice, quiet: () => stop(), loaded: () => drawRows(true), unfinished: id => !!tracks.get(id)?.waiting,
   })
+
+  const tape = scrollView({ seek: time => seek(time), busy: () => !!drag, released: settle })
 
   const lists = playlistView({
     browse, notice, command, select: () => select(selected),
@@ -247,7 +251,7 @@
   }
 
   function waveReady(id) {
-    if (focused === id) drawEditor(true)
+    if (focused === id) drawEditor()
     if (focused !== null) return
     for (const row of rows.values()) {
       if (row.dataset.id === id) drawStrip(row.children[1], tracks.get(id))
@@ -304,8 +308,9 @@
     cancelDrag()
     stop()
     focused = id
-    position = center = current().grid?.first ?? 0
-    zoom = 0
+    position = current().grid?.first ?? 0
+    correct(false)
+    tape.open(picture(), position)
     $('context').textContent = ids.includes(id) ? $('heading').textContent : 'All music'
     $('saved').textContent = ''
     $('workspace').scrollTop = 0
@@ -321,6 +326,7 @@
   function back() {
     if (focused === null) return
     cancelDrag()
+    tape.drop()
     stop()
     focused = null
     look('')
@@ -393,6 +399,7 @@
     $('loop').disabled = !g || !t.available || g.first + 240 / g.bpm > t.seconds
     $('beatLabel').textContent = !g ? 'No grid' : g.bar ? 'First beat' : 'Beat · no bar'
     $('locate').firstElementChild.textContent = g ? clock(g.first) : 'Unset'
+    $('edit').disabled = !g
     $('confirm').lastElementChild.textContent = g?.bar ? 'Confirm first beat' : 'Mark as first beat'
     for (const id of ['locate', 'confirm', 'minus', 'plus', 'earlier', 'later', 'double', 'half']) {
       $(id).disabled = !g
@@ -407,7 +414,7 @@
     }
     if (document.activeElement !== $('tempo')) $('tempo').value = g ? +g.bpm.toFixed(5) : ''
     $('apply').textContent = g ? 'Apply' : 'Create grid at playhead'
-    seekHint()
+    correct(correcting && !!g)
     $('set').hidden = !g
     $('key').value = t.key || ''
     $('confirmKey').disabled = !t.key
@@ -421,57 +428,57 @@
     $('next').title = next ? 'Next to check · ' + tracks.get(next).title : 'No other tracks to check'
     $('overview').setAttribute('aria-valuemax', t.seconds)
     $('wave').setAttribute('aria-valuemax', t.seconds)
-    $('wave').setAttribute('aria-disabled', !g)
-    drawEditor(true)
+    drawEditor()
   }
 
-  function spanOf(t) {
-    return (t.grid ? 8 * 60 / t.grid.bpm : Math.min(t.seconds || 4, 8)) / 2 ** zoom
+  // What the editor draws of the open song.
+  function picture() {
+    const t = current()
+    return { seconds: t.seconds, grid: previewGrid(t), wave: waves.get(focused) }
   }
 
-  function drawEditor(full = false) {
+  function drawEditor() {
     if (focused === null) return
-    const t = current(), grid = previewGrid(t), wave = waves.get(focused)
-    const span = spanOf(t), length = t.seconds || 1
-    const start = center - span * .375
-    if (full) drawWave($('overview'), wave, 0, length)
-    drawWave($('wave'), wave, start, span, grid, true)
-    $('wave').setAttribute('aria-valuenow', grid?.first || 0)
-    $('wave').setAttribute('aria-valuetext', grid ? clock(grid.first) : 'No grid')
+    const wave = waves.get(focused)
+    tape.show(picture())
     $('waveInfo').textContent = wave ? (wave.error || '') : 'Loading waveform…'
-    const viewport = document.querySelector('.viewport')
-    viewport.style.left = clamp(start / length, 1) * 100 + '%'
-    viewport.style.width = (clamp((start + span) / length, 1) - clamp(start / length, 1)) * 100 + '%'
-    $('zoom').textContent = 2 ** zoom + '×'
-    $('in').disabled = zoom === 5
-    $('out').disabled = zoom === -2
-    updatePosition()
+    showPosition()
   }
 
-  function updatePosition() {
+  function showPosition() {
     if (focused === null) return
-    const span = spanOf(current())
-    const x = .375 + (position - center) / span
-    const [overview, detail] = $('editor').querySelectorAll('.cursor')
-    overview.style.left = 100 * position / (current().seconds || 1) + '%'
     const grid = previewGrid(current())
-    detail.classList.toggle('onBeat', !!grid?.bar && Math.abs(grid.first - position) < .000001)
-    detail.hidden = x < 0 || x > 1
-    detail.style.left = 100 * x + '%'
     $('position').textContent = clock(position)
-    $('overview').setAttribute('aria-valuenow', position)
-    $('overview').setAttribute('aria-valuetext', clock(position))
+    // While it plays, whoever listens to the screen hears whole seconds.
+    const place = playing ? Math.floor(position) : position
+    for (const [id, time] of [['overview', place], ['wave', correcting && grid ? grid.first : place]]) {
+      if ($(id).getAttribute('aria-valuenow') === String(time)) continue
+      $(id).setAttribute('aria-valuenow', time)
+      $(id).setAttribute('aria-valuetext', clock(time))
+    }
   }
 
-  $('in').onclick = () => { zoom++; center = position; drawEditor() }
-  $('out').onclick = () => { zoom--; center = position; drawEditor() }
   $('locate').onclick = () => seek(current().grid.first, true)
 
   function seekHint() {
     if (focused === null) return
     $('seekHint').textContent = !current()?.grid ? 'Seek to the first beat, then enter the tempo'
-      : playing ? 'Press T on beat one to mark the nearest beat'
-        : 'Click to seek · Drag to move the beat'
+      : correcting ? 'Drag, or press ← →, to move the beat · ⌥ for 1 ms'
+        : playing ? 'Press T on beat one to mark the nearest beat'
+          : 'Click to seek · Drag to look around'
+  }
+
+  // Off, a drag on the waveform looks around, and Left and Right move the playhead. On, they move the beat.
+  function correct(on) {
+    correcting = on
+    $('edit').setAttribute('aria-pressed', on)
+    $('detail').classList.toggle('editing', on)
+    $('wave').setAttribute('aria-label', on ? 'Waveform, move first beat' : 'Waveform, seek')
+    seekHint()
+    showPosition()
+  }
+  $('edit').onclick = () => {
+    if (!drag && current()?.grid) correct(!correcting)
   }
 
   function transport() {
@@ -491,6 +498,13 @@
     if (playing) decks.player.stop()
     playing = looping = false
     transport()
+    tape.rest(position)
+  }
+
+  function silent(token, error) {
+    if (token !== playback) return
+    stop()
+    notice(error.message)
   }
 
   async function play(loop = false) {
@@ -500,17 +514,14 @@
     const token = playback
     looping = loop
     playing = true
-    if (loop) position = center = t.grid.first
+    if (loop) position = t.grid.first
     if (position >= t.seconds) position = 0
+    const end = loop ? position + 240 / t.grid.bpm : t.seconds
     transport()
-    drawEditor()
-    try {
-      await decks.player.play(t.id, position, loop ? position + 240 / t.grid.bpm : t.seconds, loop)
-    } catch (error) {
-      if (token !== playback) return
-      stop()
-      notice(error.message)
-    }
+    tape.play(position, loop ? [position, end] : null)
+    showPosition()
+    try { await decks.player.play(t.id, position, end, loop) }
+    catch (error) { silent(token, error) }
   }
 
   decks.player.onTime(({ id, time, playing: active }) => {
@@ -519,22 +530,33 @@
     if (!active) {
       playing = looping = false
       transport()
-    }
-    if (focused === null) return
-    const fraction = (position - center) / spanOf(current())
-    if (fraction < -.375 || fraction > .625) {
-      center = position
-      drawEditor()
-    } else updatePosition()
+      tape.rest(position)
+    } else tape.time(position)
+    showPosition()
   })
 
-  function seek(time, recenter) {
-    const resume = playing
-    stop()
-    position = clamp(time, current().seconds)
-    if (recenter) center = position
-    drawEditor()
-    if (resume && position < current().seconds) play()
+  // Another place in the sound, and nothing else: it never saves anything.
+  function seek(time, home = false) {
+    const { seconds } = current(), resume = playing
+    const to = clamp(time, seconds)
+    const same = playing && !looping && to < seconds
+    if (!same) stop()
+    position = to
+    tape.place(to, home)
+    showPosition()
+    if (same) {
+      const token = playback
+      decks.player.seek(to).catch(error => silent(token, error))
+    } else if (resume && to < seconds) play()
+  }
+
+  // Left and Right go from one beat line to the next. While it plays, Left just after a line means the one before.
+  function step(direction, fine) {
+    const { grid, seconds } = current()
+    if (fine || !grid) return seek(position + direction * (fine ? .001 : 1))
+    const beat = 60 / grid.bpm, n = (position - grid.first) / beat
+    const line = direction > 0 ? Math.floor(n + .000001) + 1 : Math.ceil(n - (playing ? .4 : .000001)) - 1
+    seek(Math.min(grid.first + line * beat, seconds))
   }
 
   $('listen').onclick = $('play').onclick = () => playing ? stop() : play()
@@ -646,7 +668,8 @@
         tracks.set(t.id, t)
         if (t.id === current()?.id && (field === 'grid' || field === 'resetGrid' || undo)) {
           stop()
-          center = position = t.grid?.first ?? 0
+          position = t.grid?.first ?? 0
+          tape.place(position, true)
         }
         if (focused === null && filter === 'review' && !ids.length && reviewCount) {
           browse(filter, true)
@@ -736,21 +759,22 @@
   }
 
   function startDrag(e, canvas) {
-    if (drag || e.button !== 0 || !current()) return
+    // Control and a click is the other button on a Mac, and its end never comes.
+    if (drag || e.button !== 0 || e.ctrlKey || !current()) return
     const t = current(), rect = canvas.getBoundingClientRect()
     // Even an unanalysed track can be opened. Wait until pointer-up to
     // distinguish a click from a pull, including one that snaps back to zero.
-    const span = focused !== null ? spanOf(t) : t.grid ? 16 * 60 / t.grid.bpm : 0
+    const span = focused !== null ? tape.span() : t.grid ? 16 * 60 / t.grid.bpm : 0
     drag = {
       id: t.id, pointer: e.pointerId, canvas, x: e.clientX, y: e.clientY,
       adjustable: !!t.grid && !saves,
-      scale: span / rect.width, fine: e.altKey, center,
-      time: center + span * ((e.clientX - rect.left) / rect.width - .375),
+      scale: span / rect.width, fine: e.altKey, center: tape.center(),
+      time: focused !== null ? tape.timeAt(e) : 0,
     }
     canvas.setPointerCapture(e.pointerId)
   }
 
-  $('wave').onpointerdown = e => startDrag(e, $('wave'))
+  $('wave').onpointerdown = e => correcting ? startDrag(e, $('wave')) : tape.grab(e)
 
   function pull(e) {
     if (drag?.pointer !== e.pointerId) return
@@ -767,9 +791,10 @@
     const steps = Math.round(dx * drag.scale / (drag.fine ? .001 : 60 / t.grid.bpm))
     drag.grid = move(t, steps, drag.fine)
     if (focused !== null) {
-      center = drag.center + (drag.grid?.first ?? t.grid.first) - t.grid.first
-      $('locate').firstElementChild.textContent = clock(drag.grid?.first ?? t.grid.first)
-      drawEditor()
+      const { first } = drag.grid ?? t.grid
+      $('locate').firstElementChild.textContent = clock(first)
+      tape.look(drag.center + first - t.grid.first, previewGrid(t))
+      showPosition()
     } else drawStrip(drag.canvas.parentElement, t)
   }
 
@@ -780,12 +805,17 @@
     if (old.canvas.hasPointerCapture(old.pointer)) old.canvas.releasePointerCapture(old.pointer)
     if (!old.moved || !old.adjustable) return
     old.canvas.classList.remove('pulling')
-    center = old.center
-    if (focused !== null) renderEditor()
-    else drawStrip(old.canvas.parentElement, current())
+    if (focused !== null) {
+      tape.look(old.center, current().grid)
+      renderEditor()
+    } else drawStrip(old.canvas.parentElement, current())
   }
 
-  window.addEventListener('pointermove', pull)
+  window.addEventListener('pointermove', e => {
+    // It was let go where nobody told us. A beat never follows a mouse without a press.
+    if (drag?.pointer === e.pointerId && !(e.buttons & 1)) cancelDrag()
+    else pull(e)
+  })
   window.addEventListener('pointerup', e => {
     if (drag?.pointer !== e.pointerId) return
     pull(e)
@@ -793,7 +823,7 @@
     cancelDrag()
     if (grid) save('grid', () => grid)
     else if (!moved && focused === null) openFocus(selected)
-    else if (!moved && focused !== null) seek(time, false)
+    else if (!moved && focused !== null) seek(time)
     settle()
   })
   window.addEventListener('pointercancel', cancelDrag)
@@ -865,7 +895,7 @@
 
   // Not under a drag, a queued edit or a field in which the owner types.
   function handsFree() {
-    return !drag && !saves && !closing && !document.activeElement.matches('#tempo, #key')
+    return !drag && !tape.held() && !saves && !closing && !document.activeElement.matches('#tempo, #key')
   }
 
   // Take what was found about single songs, without reading the whole library again. Nothing that is on the screen
@@ -1183,7 +1213,7 @@
       e.preventDefault()
       return
     }
-    if (e.key === 'Escape' && editing) back()
+    if (e.key === 'Escape' && editing) correcting ? correct(false) : back()
     else if (e.target.matches?.('button') && ['Enter', ' '].includes(e.key)) {
       if (e.repeat) e.preventDefault()
       return
@@ -1195,6 +1225,8 @@
       }
     } else if (editing && e.key.toLowerCase() === 't' && !e.altKey) {
       if (!e.repeat) tap()
+    } else if (editing && e.key.toLowerCase() === 'e' && !e.altKey) {
+      if (!e.repeat) $('edit').onclick()
     } else if (e.key === ' ' && !e.altKey) {
       if (!e.repeat) $('play').onclick()
     } else if (!editing && e.key === 'Enter') {
@@ -1205,6 +1237,7 @@
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       const direction = e.key === 'ArrowLeft' ? -1 : 1
       if (e.target === $('overview')) seek(position + direction * (e.altKey ? .001 : 1), true)
+      else if (editing && !correcting) step(direction, e.altKey)
       else if (editing || !reveal()) nudge(direction, e.altKey)
     } else if (!editing && !e.altKey && e.key.length === 1) {
       search.focus()
@@ -1220,7 +1253,7 @@
       if (!list.clientWidth) return
       $('columns').style.width = list.clientWidth + 'px'
       drawRows(true)
-    } else drawEditor(true)
+    } else drawEditor()
   }
   const observer = new ResizeObserver(resize)
   observer.observe(list)

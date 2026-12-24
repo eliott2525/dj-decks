@@ -167,8 +167,10 @@ aside button.after { box-shadow: inset 0 -2px var(--blue) }
 .strip canvas:hover:not(.pulling) ~ svg { opacity: 1 }
 .strip small, #waveInfo { position: absolute; top: 50%; left: 40%; transform: translateY(-50%); pointer-events: none; color: var(--soft); max-width: 60%; overflow: hidden; max-height: 3em; overflow-wrap: anywhere }
 canvas { display: block; width: 100%; height: 100%; touch-action: none }
-#wave { cursor: grab }
-.strip canvas.pulling, #wave.pulling { cursor: grabbing }
+#wave { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none }
+#wave canvas { will-change: transform }
+.editing #wave { cursor: ew-resize }
+.strip canvas.pulling, #wave.pulling, #wave.held { cursor: grabbing }
 .anchor::after, .strip.grid::after {
   content: ""; position: absolute; left: 37.5%; top: -1px; bottom: -1px;
   border-left: 2px solid var(--red); pointer-events: none;
@@ -197,14 +199,15 @@ kbd:last-of-type { margin-right: 3px }
 #artist:not(:empty) { margin-top: 3px }
 #issues { flex: none; max-width: 45%; overflow-wrap: anywhere; text-align: right }
 .chart { position: relative; height: 54px; flex: none }
-#overview, #wave[aria-disabled=true] { cursor: crosshair }
+#overview { cursor: crosshair }
 .viewport, .cursor { position: absolute; inset: 0 auto 0 0; pointer-events: none }
 .viewport { border: 1px solid var(--blue); background: #298bff1a }
 .cursor { width: 1px; background: var(--blue); box-shadow: 0 0 0 1px var(--paper); z-index: 1 }
 .cursor.onBeat { background: transparent; box-shadow: none }
 .cursor::before { content: ''; position: absolute; left: -4px; border: 5px solid transparent; border-top: 7px solid var(--blue) }
 #detail { margin-top: 10px; height: auto; flex: 1 0 136px; background: var(--bar); border-block: 1px solid var(--edge) }
-#detail canvas { position: absolute; inset: 0 }
+#detail.editing { box-shadow: 0 0 0 2px var(--red) }
+#toPlayhead { position: absolute; right: 10px; bottom: 10px; z-index: 1; height: 28px; font-size: 12px }
 #transport { padding: 16px 0; gap: 10px }
 .readout { font-size: 13px; white-space: nowrap; color: var(--soft); margin-left: 6px }
 .readout b { color: var(--ink) }
