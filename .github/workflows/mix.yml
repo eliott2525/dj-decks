@@ -54,7 +54,7 @@ jobs:
       - name: Attack the page
         env:
           DECKS_PICTURES: ${{ runner.temp }}/pictures
-        run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" -u tests/attack_page.py
+        run: mkdir -p "$DECKS_PICTURES" && "$RUNNER_TEMP/window/bin/python" -u tests/attack_page2.py
       - name: Attack with the real program
         if: ${{ !cancelled() }}
         env:

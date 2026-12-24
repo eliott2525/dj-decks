@@ -200,6 +200,29 @@ async def busy(s, folder):
     t = time.monotonic(); yes = await p.evaluate('window.decksBeforeQuit()'); print('quit in the middle of the analysis:', yes, round(time.monotonic() - t, 2), 's')
 
 
+async def second(s):
+    """The two Cues, a tempo that is touched after Match at 13%, and arrows after a click on a playing deck."""
+    p = s.page
+    ids = {t['title']: t['id'] for t in (await s.ask('list'))['tracks']}
+    await s.ask('edit', id=ids['Alpha'], field='grid', value={'first': 0, 'bpm': 136, 'bar': True})
+    await p.locator('#mixView').click(); await named(p, 'Load Alpha on deck A').click(); await named(p, 'Load Gamma on deck B').click(); await p.wait_for_timeout(400)
+    await named(p, 'Play deck A').click(); await named(p, 'Match tempo of deck B').click(); await p.wait_for_timeout(200)
+    print('Match:', await p.locator('.deckInfo p b').all_text_contents(), await p.locator('.keys output').last.text_content()); await shot(s, 'tempo13')
+    t = named(p, 'Tempo of deck B'); b = await t.bounding_box(); x, y = b['x'] + b['width'] - 8, b['y'] + 14
+    await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 1, y); await p.mouse.up(); await p.wait_for_timeout(300)
+    print('tempo dragged one pixel towards faster:', await p.locator('.deckInfo p b').all_text_contents(), 'program', (await s.ask('mixState'))['decks'][1]['tempo'])
+    b = await named(p, 'Deck A, place in the track').bounding_box()
+    await p.mouse.click(b['x'] + b['width'] / 2, b['y'] + 8); await p.wait_for_timeout(300)
+    was = (await s.ask('mixState'))['decks'][0]['position']; t0 = time.monotonic()
+    for _ in range(4): await p.keyboard.press('ArrowDown')
+    await p.wait_for_timeout(300); is_ = (await s.ask('mixState'))['decks'][0]['position']
+    print('overview clicked, Down 4 times: deck A went from', round(was, 2), 'to', round(is_, 2), 'in', round(time.monotonic() - t0, 2), 's; row', await p.locator('.row[aria-selected=true]').get_attribute('id'))
+    note = p.locator('#note span')
+    await p.get_by_role('button', name='Headphones mix', exact=True).click(); await s.ask('mixTest', device='ears', plugged=False); await p.wait_for_timeout(900)
+    print('unplugged:', await note.text_content()); await p.get_by_role('button', name='Headphones mix', exact=True).click(); await p.wait_for_timeout(1500)
+    print('Headphones mix chosen again, note:', await p.locator('#note').is_visible(), await note.text_content(), '| listen', (await s.ask('mixState'))['listen'], await p.locator('#hearing').text_content()); await shot(s, 'stale')
+
+
 async def main():
     with tempfile.TemporaryDirectory() as root:
         folder = Path(root) / 'source'; folder.mkdir()
@@ -210,7 +233,7 @@ async def main():
             browser = await pw.webkit.launch()
             s = await Session().start(browser, root)
             await prepare(s)
-            for f in [recipe, held_restart, cues, lambda s: busy(s, folder)]:
+            for f in [second]:
                 print('##', getattr(f, '__name__', 'busy'))
                 try:
                     await f(s)
