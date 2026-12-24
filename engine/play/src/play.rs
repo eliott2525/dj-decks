@@ -29,6 +29,9 @@ const MOST_EVENTS: usize = 100;
 const TURN: Nanos = 5_000_000;
 /// A card that asks for nothing for this long has stopped.
 const STALLED: Nanos = 5_000_000_000;
+/// A card with more errors than this, not counting when it ran out of sound, is gone or broken.
+#[cfg(all(feature = "card", target_os = "linux"))]
+const MOST_ERRORS: u64 = 1000;
 /// A card that needs twice as long as the sound lasts, and this much more, never keeps up.
 const SLOW: Nanos = 10_000_000_000;
 /// A card isn't exact, so a hole that `live` didn't count needs more than this.
@@ -452,6 +455,10 @@ fn play_live(
 
     #[cfg(all(feature = "card", target_os = "linux"))]
     let errors = Arc::new(crate::card::Errors::default());
+    #[cfg(all(feature = "card", target_os = "linux"))]
+    let only_errors = || errors.other.load(Ordering::Relaxed) > MOST_ERRORS;
+    #[cfg(not(all(feature = "card", target_os = "linux")))]
+    let only_errors = || false;
     // The clock gets a moment to start its thread. A card starts when it is ready.
     let start = os::now() + if card.is_some() { 0 } else { 50_000_000 };
     let mut feeder = Feeder::new(Arc::clone(script), loaded, start);
@@ -503,6 +510,13 @@ fn play_live(
         } else if now.saturating_sub(progress.1) > STALLED {
             stalled = 1;
             notes.push("The card stopped asking for sound.".into());
+            signs.done.store(true, Ordering::Release);
+            break;
+        }
+        // Its thread asks again and again without a pause, before all other programs. So it must end soon.
+        if only_errors() {
+            stalled = 1;
+            notes.push("The card only gave errors, so the run stopped early.".into());
             signs.done.store(true, Ordering::Release);
             break;
         }

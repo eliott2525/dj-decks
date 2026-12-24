@@ -21,7 +21,8 @@
 export LC_ALL=C
 here=$(cd "$(dirname "$0")/.." && pwd) || exit 2
 own=$here/target/pi
-player=$here/target/release/deck-play
+# A copy, because `compare` and `cargo` can put another deck-play where cargo builds it.
+player=$own/deck-play
 # Only for the tests: a folder that looks like the / of a Raspberry Pi.
 root=${DECK_PI_ROOT-}
 stop() { echo "$1" >&2; exit 2; }
@@ -182,6 +183,9 @@ check_tools() {
     look "There is no git, so 'compare' can't get the old engine, and reports don't know their version:"
     hint "sudo apt install git"
   fi
+  if [ -z "$(journalctl -k -q -n 1 --no-pager 2>/dev/null)" ]; then
+    look "You may not read what Linux says about USB and power, so records don't have it. Join the group adm, as for audio"
+  fi
   if [ -x "$player" ]; then good "deck-play is built"; else look "deck-play isn't built yet: engine/pi/pi.sh build"; fi
 }
 
@@ -210,8 +214,9 @@ cards_for_deck() { every_card | grep -v '^HDMI'; }
 # What a USB card can play, from its own list: one line "FORMAT CHANNELS RATES" for each way, without what it records.
 usb_ways() {
   awk '/^Playback:/ {on = 1} /^Capture:/ {on = 0} !on {next}
-    $1 == "Format:" {format = $2} $1 == "Channels:" {channels = $2}
-    $1 == "Rates:" {sub(/^ *Rates: */, ""); print format, channels, $0}' "$1" 2>/dev/null
+    # One line can have several formats.
+    $1 == "Format:" {count = NF - 1; for (i = 1; i <= count; i++) format[i] = $(i + 1)} $1 == "Channels:" {channels = $2}
+    $1 == "Rates:" {sub(/^ *Rates: */, ""); for (i = 1; i <= count; i++) print format[i], channels, $0}' "$1" 2>/dev/null
 }
 
 # Whether one of these ways, on the input, takes 48000 Hz in numbers that deck-play knows.
@@ -260,7 +265,10 @@ own_rust() {
   export RUSTUP_HOME="$own/rust/rustup" CARGO_HOME="$own/rust/cargo" RUSTUP_TOOLCHAIN="$version" RUSTUP_AUTO_INSTALL=0
   export PATH="$CARGO_HOME/bin:$PATH" CARGO_TARGET_DIR="$here/target"
   unset CARGO_BUILD_TARGET RUSTC RUSTFLAGS
-  [ "$(cargo --version 2>/dev/null | cut -d ' ' -f 2)" != "$version" ] || return 0
+  [ "$(cargo --version 2>/dev/null | cut -d ' ' -f 2)" = "$version" ] || (get_rust) || exit 2
+}
+
+get_rust() {
   echo "Getting Rust $version, only for this folder"
   from=https://static.rust-lang.org/rustup/dist/$(uname -m)-unknown-linux-gnu/rustup-init
   mkdir -p "$own/rust" && cd "$own/rust" || exit 2
@@ -272,7 +280,6 @@ own_rust() {
   # It would change the files of your shell, and complain about another Rust, without these.
   RUSTUP_INIT_SKIP_PATH_CHECK=yes ./rustup-init -y --quiet --no-modify-path --profile minimal \
     --default-toolchain "$version" >/dev/null || stop "Rust couldn't be installed."
-  cd "$here" || exit 2
 }
 
 # cpal needs two things to build: where the library is, and a file that says so. Usually they come with libasound2-dev,
@@ -290,6 +297,7 @@ build() {
   own_rust
   own_alsa
   (cd "$here" && cargo build --locked --release -p deck-play --features card >/dev/null) || stop "It couldn't be built."
+  rm -f "$player" && cp "$here/target/release/deck-play" "$player" || exit 2
   echo "Built: $player"
 }
 
@@ -309,10 +317,12 @@ watch_card() {
   done
 }
 
-# What the kernel said since this moment about USB, sound and power. No serial numbers, and no name of the computer.
+# What the kernel said since this moment about USB, sound, power and a lack of memory. Without what names this computer or
+# its things: no serial numbers, and no addresses of network cards.
 kernel_since() {
-  journalctl -k -q --no-pager -o cat --since "@$1" 2>/dev/null | grep -Ei 'usb|snd|audio|voltage|thrott|xrun' |
-    grep -vi serial
+  journalctl -k -q --no-pager -o cat --since "@$1" 2>/dev/null |
+    grep -Ei 'usb|snd|audio|voltage|thrott|xrun|out of memory|oom|killed process' |
+    grep -Evi 'serial|([0-9a-f]{2}:){5}[0-9a-f]{2}'
 }
 
 run() {
@@ -342,8 +352,10 @@ run() {
 
   started=$(date +%s)
   name=$(date +%Y-%m-%d-%H%M%S)
+  mkdir -p "$own/reports" || exit 2
+  # Another run can have begun in the same second.
+  mkdir "$own/reports/$name" 2>/dev/null || { name=$name-$$ && mkdir "$own/reports/$name"; } || exit 2
   folder=$own/reports/$name
-  mkdir -p "$own/reports" && mkdir "$folder" || exit 2
   check >"$folder/computer.txt" 2>&1
   { cards; echo; echo "All names that deck-play knows:"; "$player" cards; } >"$folder/cards.txt" 2>&1
   # Without the name of the track, so that the folder can be shared.
@@ -353,15 +365,16 @@ run() {
   watch_card >"$folder/card-opened.txt" &
   watcher=$!
   # deck-play gives up by itself when a card is stuck. This is for a card that doesn't even let it do that.
-  timeout -k 10 $((seconds * 2 + 60)) "$player" run "$@" --json "$folder/report.json" -- "$track" >"$folder/text.txt" 2>&1 &
+  limit=$((seconds * 2 + 60))
+  timeout -k 10 $limit "$player" run "$@" --json "$folder/report.json" -- "$track" >"$folder/text.txt" 2>&1 &
   playing=$!
   by_hand=
   trap 'by_hand=yes; kill $playing 2>/dev/null' INT TERM HUP
   wait $playing
   code=$?
-  # A signal ends the first `wait` before the player has ended.
+  # A signal ends the first `wait` before the player has ended. Another one mustn't end the second.
+  trap '' INT TERM HUP
   [ -z "$by_hand" ] || wait $playing 2>/dev/null
-  trap - INT TERM HUP
   kill $watcher 2>/dev/null
   wait $watcher 2>/dev/null
   [ -s "$folder/card-opened.txt" ] || rm "$folder/card-opened.txt"
@@ -370,14 +383,22 @@ run() {
   kernel=$(grep -c . "$folder/kernel.txt")
   [ "$kernel" -gt 0 ] || rm "$folder/kernel.txt"
 
-  if [ -n "$by_hand" ]; then code=130 what="stopped by hand"; else
+  # `timeout` also gives 137 when something else killed the player.
+  [ $code -ne 137 ] || [ $(($(date +%s) - started)) -lt $limit ] || code=124
+  if [ -n "$by_hand" ]; then code=130 what="stopped by hand, so there are no numbers"; else
     case $code in
       0) what="nothing was late, missing or broken" ;;
       1) what=$(sed -n 's/^PROBLEM: //p' "$folder/text.txt" | tr '\n' ' ') ;;
       2) what="it couldn't play. $(grep '^deck-play: ' "$folder/text.txt" | tail -n 1)" ;;
-      124 | 137) what="it hung, and was stopped from outside" ;;
+      124) what="it hung, and was stopped from outside" ;;
+      137) what="something killed it. Perhaps there was too little memory" ;;
       *) what="it crashed" ;;
     esac
+  fi
+  # The reason can have the name of the track in it. That stays in text.txt.
+  if [ $code -eq 2 ] && [ "${track#made-up}" = "$track" ]; then
+    case $what in *"$track"*) what="${what%%"$track"*}your track${what#*"$track"}" ;; esac
+    case $what in *"$(basename -- "$track")"*) what="it couldn't play. text.txt says why" ;; esac
   fi
   [ "$kernel" -eq 0 ] || what="$what The kernel said something meanwhile: see kernel.txt."
   echo "End code $code: $what" >>"$folder/how.txt"

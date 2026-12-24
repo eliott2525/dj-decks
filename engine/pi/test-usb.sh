@@ -3,7 +3,7 @@
 # kernel and its real driver for USB sound cards, 4 Cortex-A76 cores and 4 GB of memory, like a Raspberry Pi 5.
 # It is many times slower than a Pi, so late blocks say nothing here. What counts is that it plays, and what the record
 # says when the card is pulled out, missing or in use.
-#   engine/pi/test-usb.sh FOLDER       for GitHub's Linux ARM machines. Needs engine/target/release/deck-play
+#   engine/pi/test-usb.sh FOLDER       for GitHub's Linux ARM machines. Needs engine/target/pi/deck-play
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$1
@@ -54,7 +54,7 @@ until pi true; do
   sleep 5
 done
 pi 'cloud-init status --wait' || true
-tar -C "$here/.." -c engine/pi engine/target/release/deck-play .github/workflows/engine.yml |
+tar -C "$here/.." -c engine/pi engine/target/pi/deck-play .github/workflows/engine.yml |
   pi 'mkdir dj-decks && tar -x -C dj-decks'
 
 step "What pi.sh says about it"

@@ -45,6 +45,11 @@ jobs:
           time docker exec pi engine/pi/pi.sh build
           echo "Most memory: $(($(docker exec pi cat /sys/fs/cgroup/memory.peak) / 1000000)) MB, with the files that Linux keeps in memory"
           du -sh engine/target engine/target/pi/rust
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deck-play-debian13-arm64
+          path: engine/target/pi/deck-play
+          retention-days: 7
       - name: Nothing changed outside the project
         run: docker diff pi | sort | diff "$RUNNER_TEMP/before" -
       - name: Test the code for the sound card
@@ -83,11 +88,6 @@ jobs:
             engine/target/pi/reports
             engine/target/before-after/2*
           retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: deck-play-debian13-arm64
-          path: engine/target/release/deck-play
-          retention-days: 7
 
   usb:
     name: A pretend USB sound card on a whole pretend computer
@@ -99,10 +99,11 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: deck-play-debian13-arm64
-          path: engine/target/release
+          path: engine/target/pi
       - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils ipxe-qemu genisoimage socat
       - name: Play, pull the card out, plug it in again
-        run: engine/pi/test-usb.sh "$RUNNER_TEMP/usb"
+        # An artifact doesn't keep the right to be started.
+        run: chmod +x engine/target/pi/deck-play && engine/pi/test-usb.sh "$RUNNER_TEMP/usb"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

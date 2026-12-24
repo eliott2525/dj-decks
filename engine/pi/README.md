@@ -48,9 +48,12 @@ You hear kicks, notes and noise that the tool makes up. `--track Song.mp3` plays
 **7. Play for 30 minutes.** With `nohup` and `&` it goes on when you close the connection:
 
     nohup engine/pi/pi.sh run --card hw:CARD=Device,DEV=0 --minutes 30 >/dev/null &
-    tail engine/target/pi/reports/all.txt
 
-**8. Compare** the engine from before step 6 with today's. The options are those of [`before-after.sh`](../play/README.md#two-versions-on-a-raspberry-pi-5):
+After those 30 minutes, the last line of this list is the result. A run that you stop has no numbers:
+
+    cat engine/target/pi/reports/all.txt
+
+**8. Compare** the engine from before step 6 with today's. [How to read the answer](../play/README.md#two-versions-on-a-raspberry-pi-5):
 
     engine/pi/pi.sh compare --card hw:CARD=Device,DEV=0 --minutes 30
 
@@ -62,15 +65,15 @@ Each `run` makes a folder in `engine/target/pi/reports`, also when it fails. `al
 |---|---|
 | `how.txt` | The options, the end code, and what went wrong |
 | `text.txt` | What the player said. When it couldn't start, the reason |
-| `report.json` | [All numbers](../play/README.md#report). Under `card`: how it was opened, and the first 20 errors with their time. Not there when it couldn't start |
+| `report.json` | [All numbers](../play/README.md#report). Under `card`: how it was opened, and its first errors with their time. Not there when it couldn't start, or was stopped |
 | `computer.txt` | What `check` said just before |
 | `cards.txt` | All sound cards at that moment |
 | `card-opened.txt` | The rate, the blocks and the memory that Linux really gave the card |
-| `kernel.txt` | What Linux said meanwhile about USB, sound and power. Only when there was something |
+| `kernel.txt` | What Linux said meanwhile about USB, sound, power and a lack of memory. Only when there was something |
 
-The end code is that of `deck-play`: 0 is good, 1 means late, missing or broken, and 2 means it couldn't play. 130 means you stopped it, and 124 or 137 that it hung for longer than twice its time.
+The end code is that of `deck-play`: 0 is good, 1 means late, missing or broken, and 2 means it couldn't play. 130 means that you stopped it, 124 that it hung for longer than twice its time, and 137 that something else killed it.
 
-The name of your track is in none of these files, except in `text.txt` when the track couldn't be read.
+You can share these files. They have no serial numbers and no name of the computer. The name of your track is only in `text.txt`, and only when the track couldn't be read.
 
 ## When something is wrong
 

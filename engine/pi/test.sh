@@ -7,7 +7,7 @@ trap 'rm -rf "${box:?}"' EXIT
 failed=0 passed=0
 
 # A project of its own, so that the reports of the real one stay as they are.
-mkdir -p "$box/project/engine/pi" "$box/project/engine/target/release" "$box/bin"
+mkdir -p "$box/project/engine/pi" "$box/bin"
 cp "$here/pi.sh" "$box/project/engine/pi/"
 pi=$box/project/engine/pi/pi.sh
 reports=$box/project/engine/target/pi/reports
@@ -68,16 +68,18 @@ throttled() { printf '#!/bin/sh\n[ "$1" = get_throttled ] && echo throttled=%s\n
 printf '#!/bin/sh\n[ "$1" = -r ] && echo 6.12.47+rpt-rpi-2712 || echo aarch64\n' | pretend uname
 printf '#!/bin/sh\n[ "$1" = LONG_BIT ] && echo ${BITS:-64} || echo 16384\n' | pretend getconf
 printf '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available\\nx 1 1 %%s\\n" ${DISK:-20000000}\n' | pretend df
+printf '#!/bin/sh\ncat "%s"\n' "$box/kernel" | pretend journalctl
+echo 'usb 1-1: new full-speed USB device number 4' >"$box/kernel"
 for tool in cc pkg-config curl git; do printf '#!/bin/sh\nexit 1\n' | pretend $tool; done
 # A pretend deck-play: does what the test wrote into the file `plays`.
-put project/engine/target/release/deck-play <<'END'
+put project/engine/target/pi/deck-play <<'END'
 #!/bin/sh
 [ "$1" != cards ] || { echo "hw:CARD=Device,DEV=0   USB Audio Device"; exit; }
 echo "$@" >"$PLAYS.asked"
 while [ $# -gt 0 ]; do [ "$1" != --json ] || json=$2; shift; done
 . "$PLAYS"
 END
-chmod +x "$box/project/engine/target/release/deck-play"
+chmod +x "$box/project/engine/target/pi/deck-play"
 export DECK_PI_ROOT="$box/root" PLAYS="$box/plays" PATH="$box/bin:$PATH"
 
 # run WANTED_CODE OPTIONS... Leaves what it said in $said.
@@ -134,6 +136,9 @@ said=$(ulimit -r 0; sh "$pi" check 2>&1)
 has "LOOK  The sound can't go before other work yet"
 has "printf '@audio - rtprio 95\\n@audio - memlock unlimited\\n' | sudo tee"
 
+name="the messages of the kernel"
+new_pi; : >"$box/kernel"; run 0 check; has 'LOOK  You may not read what Linux says about USB and power'
+
 name="sound cards"
 new_pi
 run 0 cards
@@ -143,6 +148,7 @@ has 'it plays S16_LE, 2 channels, 44100, 48000 Hz'
 has 'vc4-hdmi-1: the sound of the screen'
 hasnt 'CARD=vc4hdmi'
 usb_card S24_3LE 2 '44100, 48000'; run 0 cards; has '--card plughw:CARD=Device,DEV=0'
+usb_card 'U8 S16_LE' 2 48000; run 0 cards; has '--card hw:'; has 'it plays U8,'; has 'it plays S16_LE,'
 usb_card S16_LE 2 44100; run 0 cards; has '--card plughw:'
 usb_card S16_LE 2 '32000, 148000'; run 0 cards; has '--card plughw:'
 usb_card S32_LE 6 '44100 - 192000 (continuous)'; run 0 cards; has '--card hw:'; has '6 channels, 44100 - 192000 (continuous) Hz'
@@ -186,17 +192,44 @@ run 2 run --card Device
 has "Result: it couldn't play. deck-play: can't start the card: The requested device is temporarily busy"
 said=$(ls "$reports"/*); hasnt report.json; has text.txt
 
+name="nothing private in a record"
+again
+cat >"$box/kernel" <<'END'
+usb 1-1: SerialNumber: 0123456789
+ax88179_178a 2-1:1.0 eth1: register 'ax88179_178a' at usb-xhci-hcd.1-1, 12:34:56:78:9a:bc
+usb 1-1: USB disconnect, device number 4
+hwmon hwmon1: Undervoltage detected!
+wlan0: connected to a network
+END
+put plays <<'END'
+echo "deck-play: can't play '/home/somebody/A secret song.mp3': No such file" >&2; exit 2
+END
+run 2 run --card Device --track '/home/somebody/A secret song.mp3'
+has "can't play 'your track': No such file"
+said=$(cat "$reports/all.txt" "$reports"/*/how.txt); has "'your track'"; hasnt secret; hasnt somebody
+last kernel.txt; has 'USB disconnect'; has 'Undervoltage'; hasnt 0123456789; hasnt 12:34; hasnt wlan0
+again; echo 'echo "deck-play: no .../A secret song.mp3" >&2; exit 2' | put plays
+run 2 run --card Device --track '/home/somebody/A secret song.mp3'
+said=$(cat "$reports/all.txt" "$reports"/*/how.txt); has 'text.txt says why'; hasnt secret
+: >"$box/kernel"
+
+name="records of a run"
 again
 put plays <<'END'
 echo "{}" >"$json"; echo "PROBLEM: 3 blocks came late."; echo "PROBLEM: 1 other errors of the card."; exit 1
 END
 run 1 run --card Device; has 'Result: 3 blocks came late. 1 other errors of the card.'
 again; echo 'kill -SEGV $$' | put plays; run 139 run --card Device; has 'Result: it crashed'
+again; echo 'kill -KILL $$' | put plays; run 137 run --card Device; has 'Result: something killed it'
 
 again; echo 'exec sleep 60' | put plays
 (sleep 3; pkill -TERM -f "^sh $pi run") &
 run 130 run --card Device; has 'Result: stopped by hand'
 wait
+[ -z "$(pgrep -f 'sleep 60')" ] || fail "the player still runs"
+again; echo 'sleep 1; echo "{}" >"$json"' | put plays
+sh "$pi" run --card Device >/dev/null 2>&1 & sh "$pi" run --card Device >/dev/null 2>&1 & wait
+said=$(cat "$reports/all.txt"); [ "$(echo "$said" | grep -c 'end code 0')" -eq 2 ] || fail "two runs at once don't make two records"
 
 name="wrong use"
 again
@@ -206,8 +239,8 @@ run 2 run --loud 3; has "I don't know --loud"
 for value in 0 08 -1 1.5 ten '' 99999; do run 2 run --card Device --minutes "$value"; has '--minutes needs a whole number'; done
 run 2 dance; has "I don't know 'dance'"
 run 0 --help; has 'pi.sh check'
-rm "$box/project/engine/target/release/deck-play"; run 2 run --card Device; has "isn't built yet"
-said=$(ls "$reports" 2>&1); hasnt 2026
+rm "$box/project/engine/target/pi/deck-play"; run 2 run --card Device; has "isn't built yet"
+[ ! -e "$reports" ] || fail "wrong use leaves a record"
 
 echo "$passed checks passed, $failed failed."
 [ $failed -eq 0 ]
