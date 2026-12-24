@@ -63,8 +63,10 @@ class Window:
         return self
 
     async def __aexit__(self, kind, *_):
-        if self.child.returncode is None:
-            self.child.send_signal(signal.SIGCONT)
+        # os.kill, because asyncio would first ask whether the program has ended, and then lose how it ended.
+        if self.trap is None or self.trap[1] != signal.SIGKILL:
+            if self.child.returncode is None:
+                os.kill(self.child.pid, signal.SIGCONT)
             self.child.stdin.close()
         await self.receiver
         code = await self.child.wait()
@@ -84,7 +86,7 @@ class Window:
                 stage = reply['progress']['stage']
                 self.stages.append(stage)
                 if self.trap and self.trap[0] == stage and not self.trapped.is_set():
-                    self.child.send_signal(self.trap[1])
+                    os.kill(self.child.pid, self.trap[1])
                     self.trapped.set()
             await self.page.evaluate('message => window.decks.receive(message)', reply)
 
@@ -209,7 +211,7 @@ async def first(browser, root, out):
         await w.shot('copying')
         assert left.exists() and not any(out.iterdir())
         await at('#cancel').click()
-        w.child.send_signal(signal.SIGCONT)
+        os.kill(w.child.pid, signal.SIGCONT)
         w.trap = None
         await expect(at('#message')).to_have_text('Export cancelled. Nothing was created.', timeout=60000)
         await w.idle()
