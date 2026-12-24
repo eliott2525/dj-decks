@@ -115,7 +115,7 @@ pub fn fill_whole(
     stop: &AtomicBool,
     tell: &mut dyn FnMut(Step),
 ) -> Result<Filled, Problem> {
-    fill_as(stick, load, How { wrong, whole: true, limit: None }, stop, tell)
+    fill_as(stick, load, How { wrong, whole: true, ..How::default() }, stop, tell)
 }
 
 /// For tests: as if our folder on the stick could only hold this many bytes.
@@ -128,26 +128,27 @@ pub fn fill_limited(
     stop: &AtomicBool,
     tell: &mut dyn FnMut(Step),
 ) -> Result<Filled, Problem> {
-    fill_as(stick, load, How { wrong, whole: false, limit }, stop, tell)
+    fill_as(stick, load, How { wrong, limit, ..How::default() }, stop, tell)
 }
 
 /// How to fill.
-#[doc(hidden)]
 #[derive(Clone, Copy, Default)]
 pub struct How<'a> {
     /// See [`fill_again`].
     pub wrong: &'a [AudioId],
     /// See [`fill_whole`].
     pub whole: bool,
+    /// So many bytes stay free, for others who use the same disk.
+    pub leave: u64,
     /// See [`fill_limited`].
     pub limit: Option<u64>,
 }
 
-#[doc(hidden)]
+/// All of the above in one.
 pub fn fill_as(
     stick: &Ready,
     load: &Load,
-    How { wrong, whole, limit }: How,
+    How { wrong, whole, leave, limit }: How,
     stop: &AtomicBool,
     tell: &mut dyn FnMut(Step),
 ) -> Result<Filled, Problem> {
@@ -155,6 +156,7 @@ pub fn fill_as(
     let mut work = Work {
         stick,
         load,
+        leave,
         limit,
         stop,
         tell,
@@ -163,6 +165,7 @@ pub fn fill_as(
         wanted: HashSet::new(),
         changed: BTreeSet::new(),
         unsure: Vec::new(),
+        repaired: false,
         too_long: 0,
         old_waves: Vec::new(),
         id: good.iter().map(|library| library.stick).find(|&id| id != 0).map_or_else(by_chance, Ok)?,
@@ -186,6 +189,11 @@ pub fn fill_as(
         return Ok(Filled { library: read(stick.top())?.library, old_stays: true, ..work.filled });
     }
     work.publish()?;
+    if work.repaired {
+        // An older library still names the damaged file. When the newest one is lost some day, or the repaired file, that
+        // one would count as good, because only its content is wrong. So no library may name it any more.
+        work.make_room()?;
+    }
     work.tidy()?;
     let now = read(stick.top())?;
     // As bytes, because a number that is no number isn't equal to itself.
@@ -222,6 +230,7 @@ enum Copied {
 struct Work<'a, 'l> {
     stick: &'a Ready,
     load: &'a Load<'l>,
+    leave: u64,
     limit: Option<u64>,
     stop: &'a AtomicBool,
     tell: &'a mut dyn FnMut(Step),
@@ -236,6 +245,8 @@ struct Work<'a, 'l> {
     /// Files that a broken off `fill` left. All of their bytes can be read, but nobody knows whether the stick has them
     /// already or only the memory of the computer. They must be flushed before a library may name them.
     unsure: Vec<String>,
+    /// A new file goes beside a damaged one.
+    repaired: bool,
     /// Songs of `failed` that no stick can ever hold.
     too_long: usize,
     /// Waveforms that have a newer one next to them.
@@ -258,11 +269,13 @@ impl Work<'_, '_> {
     fn look(&mut self, good: &[Library], wrong: &[AudioId]) -> Result<Option<Vec<Job>>, Problem> {
         let (load, top) = (self.load, self.stick.top());
         let wrong: HashSet<AudioId> = wrong.iter().copied().collect();
-        // The newest library comes first.
-        let mut before: HashMap<AudioId, Vec<&Song>> = HashMap::new();
+        // The newest library comes first. `true` for its songs.
+        let mut before: HashMap<AudioId, Vec<(bool, &Song)>> = HashMap::new();
         let mut owners: HashMap<String, AudioId> = HashMap::new();
-        for song in good.iter().flat_map(|library| &library.songs) {
-            before.entry(song.id).or_default().push(song);
+        let songs =
+            good.iter().enumerate().flat_map(|(n, library)| library.songs.iter().map(move |song| (n == 0, song)));
+        for (newest, song) in songs {
+            before.entry(song.id).or_default().push((newest, song));
             owners.extend(names::key_from_top(&song.place).map(|key| (key, song.id)));
         }
         // What a player finds now isn't written over: a stop would take the file away.
@@ -280,14 +293,15 @@ impl Work<'_, '_> {
                 continue;
             }
             let doubt = wrong.contains(&song.id);
-            let is_here = |old: &&&Song| {
+            let is_here = |(newest, old): &&(bool, &Song)| {
                 let length = names::key_from_top(&old.place).and_then(|key| self.here.get(&key)).map(|here| here.1);
                 // One that can't be read is as bad as a changed one: it will be written again.
                 let sum_fits = || sum_of(&crate::music(top, old), self.stop).is_ok_and(|sum| sum == Some(old.sum));
-                length == Some(old.size) && (!doubt || sum_fits())
+                // A song that comes back can have left because its file was damaged, and `check` only looks at the newest.
+                length == Some(old.size) && (*newest && !doubt || sum_fits())
             };
             let mut job = Job { song: i, music: None, wave: None };
-            if let Some(old) = before.get(&song.id).and_then(|songs| songs.iter().find(is_here)) {
+            if let Some((_, old)) = before.get(&song.id).and_then(|songs| songs.iter().find(is_here)) {
                 let done = Done { place: old.place.clone(), size: old.size, sum: old.sum };
                 self.wanted.extend(names::key_from_top(&old.place));
                 self.done.insert(song.id, done);
@@ -320,6 +334,9 @@ impl Work<'_, '_> {
                         && !stays.contains(&key)
                 };
                 let Some(place) = (1..).map(|copy| names::music(song, file, copy)).find(free) else { continue };
+                let is_damaged =
+                    |(_, old): &(bool, &Song)| names::key_from_top(&old.place).is_some_and(|key| stays.contains(&key));
+                self.repaired |= before.get(&song.id).is_some_and(|songs| songs.iter().any(is_damaged));
                 self.wanted.insert(names::key(&place));
                 job.music = Some((place, size));
             }
@@ -347,10 +364,12 @@ impl Work<'_, '_> {
             *length == new.len() as u64 && end_of(&folder.join(place), from as u64).is_ok_and(|end| end == new[from..])
         };
         if let Some(right) = here.iter().position(|here| here.as_ref().is_some_and(same)) {
-            self.old_waves.extend(here[1 - right].clone().map(|(place, _)| place));
-            if doubt {
+            let other = here[1 - right].clone().map(|(place, _)| place);
+            // The other one goes, and then this one is the only one.
+            if doubt || other.is_some() {
                 self.unsure.push(places[right].clone());
             }
+            self.old_waves.extend(other);
             return None;
         }
         // Next to the old one. When there are two, over the one that a player wouldn't take.
@@ -385,7 +404,7 @@ impl Work<'_, '_> {
     /// Bytes that are free. `None` when nobody knows. Then we try, and a full stick gives an error.
     fn free(&self) -> Option<u64> {
         match self.limit {
-            None => self.stick.free().ok(),
+            None => self.stick.free().ok().map(|free| free.saturating_sub(self.leave)),
             Some(limit) => Some(limit.saturating_sub(size_of_folder(&self.stick.top().join(FOLDER)))),
         }
     }
@@ -718,6 +737,14 @@ impl Work<'_, '_> {
         }
         self.tidy().map(|_| ())
     }
+}
+
+/// Whether the file of this song seems to be on the stick already, as far as its name and length say. Then a copy was
+/// stopped, or an older library has the song. [`fill`] compares all of it before it counts.
+pub fn waits(top: &Path, song: &Song, file: &Path, length: u64) -> bool {
+    let place = |copy| top.join(FOLDER).join(names::music(song, file, copy));
+    (1..=3)
+        .any(|copy| std::fs::symlink_metadata(place(copy)).is_ok_and(|about| about.is_file() && about.len() == length))
 }
 
 fn cant_be_read(err: &std::io::Error) -> String {

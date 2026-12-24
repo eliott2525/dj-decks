@@ -93,17 +93,19 @@ function exportView({ group, notice, lists, saved, begin, end, cancelled, refres
       const found = await decks.call('exportChanges', { tracks: tracks.number, place: place.number })
       if (n !== turn || at !== place) return
       changes = found
-      const parts = [found.copy ? songs(found.copy) + ' to copy, ' + size(found.bytes) : 'no new tracks']
+      const parts = [found.copy ? songs(found.copy) + ' to copy, ' + size(found.bytes) : found.waiting ? 'nothing to copy' : 'no new tracks']
+      if (found.waiting) parts.push(found.waiting.toLocaleString() + ' copied already')
       parts.push(found.stay.toLocaleString() + (found.stay === 1 ? ' stays' : ' stay'))
       const lists = found.listsGoing.length, gone = found.going.length ? [songs(found.going.length)] : []
       if (lists) gone.push(lists.toLocaleString() + (lists === 1 ? ' playlist' : ' playlists'))
       if (gone.length) parts.push(gone.join(' and ') + ' will be removed')
       where(parts.join(' · '))
-      if (at.update.older) {
-        const older = document.createElement('p')
-        older.className = 'problem'
-        older.textContent = 'The newest list in this export is damaged, so this compares with the one before it. Tracks that only the damaged one had aren’t named here.'
-        $('exportGoing').append(older)
+      const older = at.update.older && 'The newest list in this export is damaged, so this compares with the one before it. Tracks that only the damaged one had aren’t named here.'
+      for (const text of [found.lost, older].filter(Boolean)) {
+        const problem = document.createElement('p')
+        problem.className = 'problem'
+        problem.textContent = text
+        $('exportGoing').append(problem)
       }
       group('Playlists that will be removed from this export', found.listsGoing, $('exportGoing'))
       group('Tracks that will be removed from this export', found.going, $('exportGoing'))
@@ -159,7 +161,7 @@ function exportView({ group, notice, lists, saved, begin, end, cancelled, refres
       message = error.message
     }
     // What players had corrected in it is in the library by now, also after a cancel or an error.
-    if (kept) await refresh().catch(error => { message += ' ' + error.message })
+    if (kept && !await refresh()) message += '. The list of your tracks could not be read again, so it can show old beats. Open Decks again'
     $('usb').disabled = false
     end()
     notice(message)

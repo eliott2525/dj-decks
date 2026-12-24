@@ -8,7 +8,7 @@ mod common;
 use common::{Files, Folder, Rng, files, rounds, seeds};
 use decks_store::{
     Checked, Filled, How, LONGEST, Load, Problem, Ready, Step, Wrong, check, fill, fill_again, fill_as, fill_limited,
-    music, read, wave,
+    music, read, waits, wave,
 };
 use decks_types::{AudioId, Library, Playlist, Song};
 use decks_wave::{Column, Wave};
@@ -875,7 +875,7 @@ fn all_or_nothing_while_a_file_is_repaired() {
     let (wave, wrong) = (|id: AudioId| drawn(id, 1), [bad.id]);
     let try_it = |still: &dyn Fn(AudioId, &Path) -> bool, stop_at: usize| {
         let (stop, mut steps) = (AtomicBool::new(false), 0);
-        let how = How { whole: true, wrong: &wrong, limit: None };
+        let how = How { whole: true, wrong: &wrong, ..How::default() };
         let load = mac.load(&songs, &wave, still);
         fill_as(&Ready::test_folder(&stick).unwrap(), &load, how, &stop, &mut |step| {
             assert_eq!(fs::read(&path).unwrap(), bytes, "{step:?}");
@@ -893,12 +893,27 @@ fn all_or_nothing_while_a_file_is_repaired() {
     let filled = try_it(&|_, _| true, usize::MAX);
     assert!(!filled.old_stays && filled.copied == 1 && filled.library.songs[1].place != bad.place, "{filled:?}");
     assert_good(&stick, &filled, &songs);
-    // The damaged one goes like the file of a song that is gone.
-    for _ in 0..3 {
+    // No library may name the damaged one any more: when the newest list or the new file is lost, it would come back.
+    assert!(!path.exists() && each_copy(&stick).iter().all(|library| library.songs[1].place != bad.place));
+    for lost in ["list", "file"] {
+        if lost == "list" {
+            let newest = read(&stick).unwrap().library.number;
+            let list = (1..=3).map(|n| stick.join(format!("DECKS/LIBRARY.{n}"))).find(|path| {
+                let old = fs::read(path).unwrap();
+                fs::write(path, &old[..old.len() - 1]).unwrap();
+                let found = read(&stick).unwrap().library.number != newest;
+                fs::write(path, old).unwrap();
+                found
+            });
+            fs::write(list.unwrap(), "lost").unwrap();
+        } else {
+            fs::remove_file(music(&stick, &read(&stick).unwrap().library.songs[1])).unwrap();
+        }
         let load = mac.load(&songs, &wave, &|_, _| true);
-        assert_eq!(whole(&stick, &load, None, &AtomicBool::new(false), &mut |_| {}).copied, 0);
+        let filled = whole(&stick, &load, None, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(filled.copied, usize::from(lost == "file"), "{lost}");
+        assert_good(&stick, &filled, &songs);
     }
-    assert!(!path.exists());
 
     // A file with another length is seen without a list.
     let short = music(&stick, &read(&stick).unwrap().library.songs[0]);
@@ -910,6 +925,42 @@ fn all_or_nothing_while_a_file_is_repaired() {
     assert!(filled.old_stays && fs::read(&short).unwrap() == b"short");
     let filled = whole(&stick, &mac.load(&songs, &wave, &|_, _| true), None, &AtomicBool::new(false), &mut |_| {});
     assert_good(&stick, &filled, &songs);
+}
+
+/// A song leaves, and its file waits for the older libraries. It is damaged there, where no `check` looks. Then the song
+/// comes back.
+#[test]
+fn a_song_that_comes_back_is_compared() {
+    let (mac, stick) = (Mac::new(3_000), Folder::new("back"));
+    let first = mac.fill(&stick, &[1, 2], None).unwrap();
+    mac.fill(&stick, &[1], None).unwrap();
+    let path = music(&stick, &first.library.songs[1]);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let load = mac.load(&[1, 2], &|id| drawn(id, 1), &|_, _| true);
+    let filled = fill(&Ready::test_folder(&stick).unwrap(), &load, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert_good(&stick, &filled, &[1, 2]);
+}
+
+/// The disk of a computer needs some room for everything else. What was copied before a stop counts as there.
+#[test]
+fn some_room_stays_free() {
+    let (mac, stick) = (Mac::new(3_000), Folder::new("leave"));
+    let (wave, ready) = (|id: AudioId| drawn(id, 1), Ready::test_folder(&stick).unwrap());
+    let before = mac.fill(&stick, &[1], None).unwrap();
+    let load = mac.load(&[1, 2, 3], &wave, &|_, _| true);
+    let how = How { whole: true, leave: u64::MAX, ..How::default() };
+    let filled = fill_as(&ready, &load, how, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert!(filled.old_stays && filled.missing > 0 && filled.library == before.library, "{filled:?}");
+    let there = || [1, 2, 3].map(|n| waits(&stick, &song(n), &mac.file(n), mac.bytes(n).len() as u64));
+    assert_eq!(there(), [true, false, false]);
+    let stop = AtomicBool::new(false);
+    whole(&stick, &load, None, &stop, &mut |step| {
+        stop.store(matches!(step, Step::Copying { number: 2, .. }), Ordering::Relaxed);
+    });
+    assert_eq!(there(), [true, true, false]);
+    assert!(!waits(&stick, &song(2), &mac.file(2), 1));
 }
 
 /// No stick can ever hold this song. It would keep all the others away for ever.
@@ -969,7 +1020,7 @@ fn random_days_all_or_nothing() {
             let other = rng.chance(30).then(|| (rng.below(40), rng.below(3_000_000)));
             let filled = whole(&stick, &load, limit, &stop, &mut |_| {
                 steps += 1;
-                if let Some((_, long)) = other.filter(|(at, _)| *at == steps) {
+                if let Some((_, long)) = other.filter(|(at, _)| *at == steps && stick.join("DECKS").is_dir()) {
                     fs::write(stick.join("DECKS/other"), vec![0; long]).unwrap();
                 }
                 stop.store(steps > stop_at, Ordering::Relaxed);

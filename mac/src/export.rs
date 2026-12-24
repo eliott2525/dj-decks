@@ -63,6 +63,14 @@ struct Changes {
     lists: Vec<String>,
 }
 
+/// An earlier export, what it has now, and what the owner said yes to.
+struct Asked<'a> {
+    tracks: &'a Tracks,
+    place: &'a Place,
+    before: &'a Library,
+    seen: &'a Changes,
+}
+
 /// What players had written in an earlier export. It is in the library of this Mac from then on, however the update ends.
 #[derive(Default)]
 struct Heard {
@@ -71,16 +79,14 @@ struct Heard {
     lost: usize,
 }
 
-impl Heard {
-    /// The owner hears it before they are cleared away (rule N4).
-    fn lost(&self) -> Option<String> {
-        let them = match self.lost {
-            0 => return None,
-            1 => "A correction that a player wrote can't".to_string(),
-            many => format!("{many} corrections that a player wrote can't"),
-        };
-        Some(format!("{them} be read any more. If you corrected something on a player, look at it again."))
-    }
+/// About corrections that can't be read any more. An update clears them away, so the owner hears it before (rule N4).
+fn lost(many: usize) -> Option<String> {
+    let them = match many {
+        0 => return None,
+        1 => "A correction that a player wrote can't".to_string(),
+        many => format!("{many} corrections that a player wrote can't"),
+    };
+    Some(format!("{them} be read any more. If you corrected something on a player, look at it again."))
 }
 
 impl Exports {
@@ -98,7 +104,7 @@ impl Exports {
         (self.tracks, self.changes) = (None, None);
         let playlists = wanted(args)?;
         let home = Home::open(&self.dir).map_err(|why| why.0)?;
-        let Loaded { ids, bytes, too_long, too_long_bytes, .. } = load(&home, playlists.as_deref(), &HashSet::new())?;
+        let Loaded { ids, bytes, too_long, too_long_bytes, .. } = load(&home, playlists.as_deref(), None)?;
         let wanted: Option<HashSet<AudioId>> = match &playlists {
             Some(names) => {
                 let lists = home.playlists().map_err(|why| why.0)?;
@@ -132,8 +138,8 @@ impl Exports {
         let (tracks, place) = self.seen(args)?;
         let before = place.before.as_ref().ok_or(LOOK_AGAIN)?;
         let home = Home::open(&self.dir).map_err(|why| why.0)?;
-        let there: HashSet<_> = before.songs.iter().map(|song| song.id).collect();
-        let now = load(&home, tracks.playlists.as_deref(), &there)?;
+        let now = load(&home, tracks.playlists.as_deref(), Some((&place.path, before)))?;
+        let notes = decks_store::corrections::read(&place.path).map_err(|why| why.to_string())?;
         let ids: HashSet<_> = now.ids.iter().collect();
         let going: Vec<_> = before.songs.iter().filter(|song| !ids.contains(&song.id)).collect();
         away(&going, &now.away)?;
@@ -146,7 +152,8 @@ impl Exports {
             lists: lists.clone(),
         };
         let answer = json!({
-            "number": changes.number, "copy": now.new, "bytes": now.new_bytes, "stay": there.len() - going.len(),
+            "number": changes.number, "copy": now.new, "bytes": now.new_bytes, "waiting": now.waiting,
+            "stay": before.songs.len() - going.len(), "lost": lost(notes.damaged),
             "going": going.into_iter().map(name).collect::<Vec<_>>(), "listsGoing": lists
         });
         self.last += 1;
@@ -184,14 +191,18 @@ impl Exports {
     pub fn start(&self, args: &Value, stop: &AtomicBool, progress: &mut dyn FnMut(Value)) -> Result<Value, String> {
         let (tracks, place) = self.seen(args)?;
         if let Some(before) = &place.before {
+            let same = |changes: &&Changes| {
+                args["changes"] == changes.number && (changes.tracks, changes.place) == (tracks.number, place.number)
+            };
+            let seen = self.changes.as_ref().filter(same).ok_or(LOOK_AGAIN)?;
             let mut heard = Heard::default();
-            let done = self.update(args, tracks, place, before, &mut heard, stop, progress);
+            let done = self.update(&Asked { tracks, place, before, seen }, &mut heard, stop, progress);
             return match done {
                 Ok(mut done) => {
-                    (done["corrections"], done["lost"]) = (json!(heard.new), json!(heard.lost()));
+                    (done["corrections"], done["lost"]) = (json!(heard.new), json!(lost(heard.lost)));
                     Ok(done)
                 }
-                Err(why) => Err([Some(why), heard.lost()].into_iter().flatten().collect::<Vec<_>>().join(" ")),
+                Err(why) => Err([Some(why), lost(heard.lost)].into_iter().flatten().collect::<Vec<_>>().join(" ")),
             };
         }
         let nothing = |why: String| format!("{why} Nothing was created.");
@@ -200,7 +211,7 @@ impl Exports {
         let _busy = home.busy().map_err(|why| why.0)?;
         sweep(&self.dir).map_err(|err| nothing(format!("An older unfinished export can't be removed: {err}.")))?;
         place.check()?;
-        let now = load(&home, tracks.playlists.as_deref(), &HashSet::new())?;
+        let now = load(&home, tracks.playlists.as_deref(), None)?;
         if (&now.ids, now.bytes) != (&tracks.ids, tracks.bytes) {
             return Err(nothing(CHANGED.into()));
         }
@@ -249,36 +260,30 @@ impl Exports {
     /// player finds what it found before, so a cancel, an error or a power cut takes nothing away.
     fn update(
         &self,
-        args: &Value,
-        tracks: &Tracks,
-        place: &Place,
-        before: &Library,
+        &Asked { tracks, place, before, seen }: &Asked,
         heard: &mut Heard,
         stop: &AtomicBool,
         progress: &mut dyn FnMut(Value),
     ) -> Result<Value, String> {
-        let same = |changes: &&Changes| {
-            args["changes"] == changes.number && (changes.tracks, changes.place) == (tracks.number, place.number)
-        };
-        let seen = self.changes.as_ref().filter(same).ok_or(LOOK_AGAIN)?;
         let kept = |why: String| format!("{why} “{}” still has what it had before.", place.name);
         let mut home = Home::open(&self.dir).map_err(|why| why.0)?;
         let _busy = home.busy().map_err(|why| why.0)?;
         place.check()?;
         let there: HashSet<_> = before.songs.iter().map(|song| song.id).collect();
-        let now = load(&home, tracks.playlists.as_deref(), &there)?;
+        let now = load(&home, tracks.playlists.as_deref(), Some((&place.path, before)))?;
         if (&now.ids, now.bytes) != (&tracks.ids, tracks.bytes) || lists_going(before, &now) != seen.lists {
             return Err(kept(CHANGED.into()));
         }
         if now.ids.len() == now.too_long.len() {
             return Err(kept("There are no tracks to export.".into()));
         }
-        place.has_room(now.new_bytes, ROOM).map_err(kept)?;
 
         let mut tell = seldom(progress);
         let ready = Ready::test_folder(&place.path).map_err(|why| kept(why.0))?;
         let playlists = tracks.playlists.clone();
-        let wish = Wish { playlists, whole: true, may_go: Some(seen.going.clone()), ..Wish::default() };
+        let may_go = Some(seen.going.clone());
+        // Whether all of it fits is seen there: some of it can be here already, and old files can go for it.
+        let wish = Wish { playlists, whole: true, leave: ROOM, may_go, ..Wish::default() };
         let wrote = write_stick(&mut home, ready, &wish, stop, &mut |now| {
             if let Now::Took(took) = &now {
                 *heard = Heard { new: took.new.len(), lost: took.lost };
@@ -299,6 +304,21 @@ impl Exports {
         if filled.old_stays && filled.stopped {
             return Ok(json!({"stopped": true, "kept": place.name}));
         }
+        let failed = failed(&home, &wrote, &now)?;
+        if filled.old_stays {
+            let why = if filled.missing > 0 {
+                let missing = (filled.missing as f64 / 1e9).max(0.1);
+                format!("There isn't enough room on this Mac. Free {missing:.1} GB more.")
+            } else {
+                format!("Not every track could be copied. {}", failed.join(" "))
+            };
+            // What it had can be damaged too.
+            return Err(if wrote.all_there {
+                kept(why)
+            } else {
+                format!("{why} And not all of what “{}” had before is there. Export to a new folder.", place.name)
+            });
+        }
         let broken = || {
             format!(
                 "The copies in “{}” aren't the same as the originals. Check the disk of this Mac, and export to a new \
@@ -306,17 +326,8 @@ impl Exports {
                 place.name
             )
         };
-        // Before anything is said about what it still has: that can be damaged too.
         if !wrote.all_there {
             return Err(broken());
-        }
-        if filled.missing > 0 {
-            let missing = (filled.missing as f64 / 1e9).max(0.1);
-            return Err(kept(format!("There isn't enough room on this Mac. Free {missing:.1} GB more.")));
-        }
-        let failed = failed(&home, &wrote, &now)?;
-        if filled.old_stays {
-            return Err(kept(format!("Not every track could be copied. {}", failed.join(" "))));
         }
         // From here on, the new one counts.
         let seen = decks_store::check(&place.path, true, stop, &mut |done, of| tell("Comparing", done, of, ""));
@@ -361,6 +372,8 @@ struct Loaded {
     /// Songs that aren't in the earlier export and will be copied, and the bytes of their files.
     new: usize,
     new_bytes: u64,
+    /// Songs that aren't in it, and whose files are there from a copy that was stopped.
+    waiting: usize,
     /// Songs that no stick can hold, so they stay out, and the bytes of their files.
     too_long: HashSet<AudioId>,
     too_long_bytes: u64,
@@ -370,12 +383,14 @@ struct Loaded {
     away: HashSet<AudioId>,
 }
 
-fn load(home: &Home, playlists: Option<&[String]>, there: &HashSet<AudioId>) -> Result<Loaded, String> {
+/// `before` is an earlier export with its folder.
+fn load(home: &Home, playlists: Option<&[String]>, before: Option<(&Path, &Library)>) -> Result<Loaded, String> {
     let pack = home.pack(playlists).map_err(|why| why.0)?;
     let away = pack.away.iter().copied().collect();
     let lists = pack.library.playlists.iter().map(|list| list.name.clone()).collect();
+    let there: HashSet<_> = before.iter().flat_map(|(_, library)| &library.songs).map(|song| song.id).collect();
     let (ids, too_long) = (Vec::new(), HashSet::new());
-    let mut all = Loaded { ids, bytes: 0, new: 0, new_bytes: 0, too_long, too_long_bytes: 0, lists, away };
+    let mut all = Loaded { ids, bytes: 0, new: 0, new_bytes: 0, waiting: 0, too_long, too_long_bytes: 0, lists, away };
     for (song, file) in pack.library.songs.iter().zip(&pack.files) {
         let bytes = file.metadata().map_or(0, |about| about.len());
         all.ids.push(song.id);
@@ -386,6 +401,8 @@ fn load(home: &Home, playlists: Option<&[String]>, there: &HashSet<AudioId>) -> 
         if bytes > decks_store::LONGEST {
             all.too_long.insert(song.id);
             all.too_long_bytes += bytes;
+        } else if before.is_some_and(|(folder, _)| decks_store::waits(folder, song, file, bytes)) {
+            all.waiting += 1;
         } else {
             all.new += 1;
             all.new_bytes += bytes;

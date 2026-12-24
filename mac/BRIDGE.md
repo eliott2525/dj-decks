@@ -75,13 +75,15 @@ program tells without being asked:
   failed}. When the picked folder is an earlier export of this Mac, `exportTo`
   also has `update`: {tracks,playlists,older}: what is in it now, and whether
   a newer list in it is damaged. Then `"exportChanges", {tracks,place}` returns
-  {number,copy,bytes,stay,going,listsGoing}: how many tracks are new and their
-  bytes, how many stay, and the names of the tracks and playlists that will go.
+  {number,copy,bytes,waiting,stay,lost,going,listsGoing}: how many tracks will be
+  copied and their bytes, how many new ones are there already from a copy that was
+  stopped, how many stay, a sentence about damaged corrections of a player (or
+  null), and the names of the tracks and playlists that will go.
   `exportStart` needs that number too, as `changes`. It returns
   {stopped:true,kept} with the name of the export that has what it had before,
   or the answer above with updated:true, new, went and unchecked (it was
   cancelled while it was read again). Both also have corrections (how many new
-  ones a player had written) and lost (a sentence about damaged ones, or null).
+  ones a player had written) and lost, as above.
   The library has these corrections also after a rejection, so ask for the list
   again after each update. The page never sends a path. Progress and `"cancel"` work as for a
   preparation. It rejects while a folder is prepared that somebody asked for, and

@@ -71,7 +71,7 @@ impl Update {
             what: What::Grid(Some(Grid { bpm, first: 0.1, bar: true })),
             decoder,
             stamp: Stamp { count, by: Device(0x2A) },
-            replaces: Vec::new().into(),
+            replaces: Vec::new(),
         };
         decks_store::corrections::add(&Ready::test_folder(&self.folder).unwrap(), &one).unwrap();
     }
@@ -180,7 +180,7 @@ fn a_cancel_at_any_moment_leaves_the_earlier_export() {
     let mut update = Update::new("stops");
     let before = read(&update.folder);
     let old = lists(&before);
-    let mut last = false;
+    let (mut last, mut waited) = (false, false);
     for moment in 0.. {
         let args = update.ask(&["Peak", "Warm-up"]);
         let (folder, mut step, mut at) = (update.folder.clone(), 0, String::new());
@@ -196,7 +196,12 @@ fn a_cancel_at_any_moment_leaves_the_earlier_export() {
         });
         let result = result.unwrap();
         *stopped.entry(at.clone()).or_insert(0) += 1;
+        let args = json!({"tracks": args["tracks"], "place": args["place"]});
         if at == "Copying" {
+            // The only new track: not there, or waiting for the next try.
+            let next = update.desk.exports.changes(&args).unwrap();
+            assert_eq!(next["copy"].as_u64().unwrap() + next["waiting"].as_u64().unwrap(), 1, "{next}");
+            waited |= next["waiting"] == 1 && next["bytes"] == 0;
             assert_eq!(result, json!({"stopped": true, "kept": "Decks test", "corrections": 0, "lost": null}));
             assert_eq!(read(&update.folder), before);
         } else {
@@ -209,6 +214,7 @@ fn a_cancel_at_any_moment_leaves_the_earlier_export() {
     }
     assert!(stopped["Copying"] > 0, "{stopped:?}");
     assert!(!last, "it was never stopped after the copying");
+    println!("a finished copy waited after a stop: {waited}");
     assert_eq!(lists(&read(&update.folder)).len(), 2);
 }
 
@@ -316,7 +322,14 @@ fn corrections_of_a_player_are_told_whatever_happens() {
         }
     }
     assert!(damaged(&update.folder) > 0);
-    // A new track can't be copied, so nothing is cleared. The owner hears it all the same.
+    // The owner hears it before the start, because Decks can be killed later. And again at each end.
+    let args = update.ask(&["Set"]);
+    let seen = update.desk.exports.changes(&args).unwrap();
+    assert!(
+        seen["lost"].as_str().unwrap().contains("A correction that a player wrote can't be read any more"),
+        "{seen}"
+    );
+    // A new track can't be copied, so nothing is cleared.
     fs::write(update.desk.music.join("Late.wav"), wav(20_000, 5)).unwrap();
     fs::write(update.desk.music.join("Late.m3u8"), "Late.wav\n").unwrap();
     update.desk.prepare();
@@ -455,5 +468,6 @@ fn a_loss_in_the_earlier_export_is_told_first() {
         }
     });
     let why = why.unwrap_err();
-    assert!(why.contains("aren't the same as the originals") && !why.contains("still has"), "{why}");
+    assert!(why.contains("Five: The ") && why.contains("not all of what “Decks test” had before is there"), "{why}");
+    assert!(!why.contains("still has"), "{why}");
 }

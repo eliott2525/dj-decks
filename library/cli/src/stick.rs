@@ -84,6 +84,7 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
         remove_songs: args.has("remove-songs"),
         may_go: None,
         whole: !args.has("in-parts"),
+        leave: 0,
     };
     let ready = if args.has("test-folder") {
         Ready::test_folder(Path::new(said))?
@@ -139,11 +140,12 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     ));
     let failed = filled.failed.iter().map(|(id, why)| format!("{}: {}", name(id), clean(why)));
     few("not on the stick, because the copy failed", "song", failed.collect());
-    let left_out = wrote.left_out.iter().map(name).collect();
+    let on_stick: HashSet<AudioId> = filled.library.songs.iter().map(|song| song.id).collect();
+    // The library from before can still have them, when that one stays.
+    let left_out = wrote.left_out.iter().filter(|id| !on_stick.contains(id)).map(name).collect();
     few("not on the stick, because the file has changed or is gone. Type `prepare` first", "song", left_out);
     let went = wrote.went.iter().filter(|id| !told.contains(id)).map(name).collect();
     every("not on the stick now, and there before", "song", went);
-    let on_stick: HashSet<AudioId> = filled.library.songs.iter().map(|song| song.id).collect();
     let waiting = entries.iter().filter(|one| on_stick.contains(&one.song.id));
     let waiting = waiting.filter(|one| one.missing.iter().any(|(_, why)| why.is_none())).count();
     if waiting > 0 {
@@ -159,6 +161,14 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     // First, because nobody can use what isn't there, also when it was there before.
     if let Some(checked) = wrote.checked.as_ref().filter(|checked| !checked.stopped && !wrote.all_there) {
         tell_wrong(checked, &name);
+        if filled.old_stays {
+            say(
+                "Nothing changed for the player, because not everything new is there. But it can't play all of what was on \
+                 the stick before. Solve what is said above, and type the same command again. With --in-parts the player \
+                 gets now what is there already.",
+            );
+            return Ok(End::Look);
+        }
         say(
             "The stick didn't keep everything that was written on it. Type the same command with --repair-files. When it \
              happens again, take another stick.",

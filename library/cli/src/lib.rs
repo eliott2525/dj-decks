@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use decks_home::Home;
-use decks_store::{Checked, Filled, Load, Ready, Step};
+use decks_store::{Checked, Filled, How, Load, Ready, Step};
 use decks_types::{AudioId, Correction, Device, Library, Song};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,8 @@ pub struct Wish {
     pub may_go: Option<Vec<AudioId>>,
     /// All or nothing (rule S10a): what a player finds on the stick now stays until everything new is there.
     pub whole: bool,
+    /// So many bytes stay free. A folder on a computer shares its disk with everything else there.
+    pub leave: u64,
 }
 
 /// What happens while a stick is written.
@@ -204,8 +206,8 @@ pub fn write_stick(
         still: &|id, file| home.still(id, file),
         last,
     };
-    let fill = if wish.whole { decks_store::fill_whole } else { decks_store::fill_again };
-    let filled = fill(&stick, &load, &wrong, stop, &mut |step| tell(Now::Filling(step)))?;
+    let how = How { wrong: &wrong, whole: wish.whole, leave: wish.leave, limit: None };
+    let filled = decks_store::fill_as(&stick, &load, how, stop, &mut |step| tell(Now::Filling(step)))?;
     // After a stop at the very start, there can still be no library at all.
     if filled.library.number > 0 {
         home.wrote(filled.library.stick, filled.library.number)?;

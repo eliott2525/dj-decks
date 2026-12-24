@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import struct
 import subprocess
@@ -113,8 +114,13 @@ class Player(Hands):
         if not state['list']['naming']:
             state = self.say('tap back', 'wait 400')
         assert state['list']['naming'] and state['list']['many'] < 10, state['list']
-        names = [one for one in state['said'] if abs(one['at'][0] - 130) < 2 and 140 < one['at'][1] < 630]
-        return [one['text'] for one in sorted(names, key=lambda one: one['at'][1])]
+        for _ in range(50):
+            names = [one for one in state['said'] if abs(one['at'][0] - 130) < 2 and 140 < one['at'][1] < 630]
+            if len(names) == state['list']['many']:
+                return [one['text'] for one in sorted(names, key=lambda one: one['at'][1])]
+            # A slow computer has not drawn all of them yet.
+            state = self.say('wait 100')
+        raise AssertionError(state['list'], names)
 
     def songs(self, playlist):
         """The titles of a playlist in their order. Each row has the cover of its song."""
@@ -165,7 +171,7 @@ def check(root, export, order, first, absent):
     before = everything(export)
     with Player(export, root) as player:
         ready(player)
-        assert player.playlists() == order, player.playlists()
+        assert (names := player.playlists()) == order, (names, order)
         for name in order:
             assert (titles := player.songs(name)) == LISTS[name], (name, titles)
         for title in absent:
@@ -199,9 +205,9 @@ class Decks(Window):
         await expect(self.at('#exportScope')).to_contain_text('2 playlists')
         return [name for name in await boxes.locator('label').all_inner_texts() if name.strip() in names]
 
-    async def begin_update(self, export):
+    async def begin_update(self, export, copy):
         order = await self.tick('Peak', 'Later')
-        await self.choose(export, f'Updates “{export.name}”: 3 tracks to copy, ')
+        await self.choose(export, re.compile(f'Updates “{export.name}”: {copy}'))
         says = f' · 3 stay · 2 tracks and 1 playlist will be removed. It is in {export.parent}'
         await expect(self.at('#exportFolder')).to_contain_text(says)
         going = self.at('#exportGoing li')
@@ -252,7 +258,7 @@ async def run(root):
             # Another correction, and another choice. This copy is cancelled.
             track = next(t for t in (await w.ask('list'))['tracks'] if t['title'] == 'Numbered')
             await w.ask('edit', id=track['id'], field='grid', value={'bpm': 120, 'first': SECOND, 'bar': True})
-            await w.begin_update(export)
+            await w.begin_update(export, '3 tracks to copy, ')
             await w.still()
             await w.shot('update')
             w.trap = ('Copying', signal.SIGSTOP)
@@ -270,7 +276,7 @@ async def run(root):
 
         async with Decks(browser, root) as w:
             await expect(w.at('#total')).to_have_text(str(len(SONGS)))
-            await w.begin_update(export)
+            await w.begin_update(export, '3 tracks to copy, ')
             there = copies()
             w.trap, before = ('Never', signal.SIGKILL), time.monotonic()
             await w.at('#exportStart').click()
@@ -285,7 +291,8 @@ async def run(root):
 
         async with Decks(browser, root) as w:
             await expect(w.at('#total')).to_have_text(str(len(SONGS)))
-            two = await w.begin_update(export)
+            # What was finished before the kill counts. The second file can have been a half one.
+            two = await w.begin_update(export, '[12] tracks? to copy, .* · [12] copied already')
             await w.at('#exportStart').click()
             done = f'{export} is up to date: 6 tracks, 3 new, 2 removed'
             await expect(w.at('#message')).to_have_text(done, timeout=60000)
