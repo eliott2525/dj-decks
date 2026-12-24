@@ -2,6 +2,8 @@
 
 window.decks = (() => {
   const pending = new Map()
+  // The native workers outlive a WebKit process restart.
+  const session = crypto.getRandomValues(new Uint32Array(1))[0] || 1
   let serial = 0, progress = () => {}, notify = () => {}
 
   function call(op, args = {}) {
@@ -11,7 +13,7 @@ window.decks = (() => {
       if (!handler) throw Error('Open Decks on your Mac to connect to the music library.')
       pending.set(number, { resolve, reject })
       try {
-        handler.postMessage(JSON.stringify({ number, op, args }))
+        handler.postMessage(JSON.stringify({ session, number, op, args }))
       } catch (error) {
         pending.delete(number)
         reject(error)
@@ -20,6 +22,7 @@ window.decks = (() => {
   }
 
   function receive(message) {
+    if (message.session !== session) return
     if (message.progress) return progress(message.progress)
     const request = pending.get(message.number)
     if (!request) return
@@ -30,7 +33,7 @@ window.decks = (() => {
 
   // At most three scheduled buffers. Rust uses the deck decoder, so seeking to
   // a marker includes exactly the same MP3/AAC delay adjustment as analysis.
-  let context, current, generation = 0
+  let context, current, generation = session * 1048576
 
   function position(session) {
     const now = context.currentTime

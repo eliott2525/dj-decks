@@ -3,9 +3,33 @@
 use base64::prelude::*;
 use deck_decode::Decoding;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+// Include the file identity and change time on either side of verification and
+// opening, so a replacement in the worker queue never plays under the old grid.
+#[derive(PartialEq, Debug)]
+pub struct Source {
+    pub path: PathBuf,
+    stamp: (u64, u64, u64, i64, i64),
+}
+
+impl Source {
+    pub fn snapshot(path: &Path) -> Option<Self> {
+        let m = path.metadata().ok()?;
+        m.is_file().then(|| Self { path: path.into(), stamp: (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()) })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if Self::snapshot(&self.path).as_ref() == Some(self) {
+            Ok(())
+        } else {
+            Err("This track changed. Rescan its folder before playing.".into())
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Preview {
@@ -17,9 +41,11 @@ impl Preview {
         self.stream = None;
     }
 
-    pub fn open(&mut self, token: u64, path: &Path) -> Result<Value, String> {
+    pub fn open(&mut self, token: u64, source: &Source) -> Result<Value, String> {
         self.close();
-        let audio = deck_decode::open(path).map_err(|why| why.to_string())?;
+        source.check()?;
+        let audio = deck_decode::open(&source.path).map_err(|why| why.to_string())?;
+        source.check()?;
         let rate = audio.track.rate();
         if !(8000..=96000).contains(&rate) {
             return Err("Preview supports sample rates from 8 to 96 kHz.".into());

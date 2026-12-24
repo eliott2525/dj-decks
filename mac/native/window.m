@@ -6,9 +6,10 @@
 #import <WebKit/WebKit.h>
 #endif
 
+extern void decks_interrupt(void);
 extern void decks_request(const char *json, const char *selectedFolder);
 
-@interface Decks : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate>
+@interface Decks : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate>
 @property(strong) NSWindow *window;
 @property(strong) WKWebView *web;
 @property(strong) NSURL *page;
@@ -48,6 +49,7 @@ static Decks *app;
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)web {
+    decks_interrupt();
     [web reload];
 }
 
@@ -103,6 +105,7 @@ static Decks *app;
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                   NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
+    self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
     self.window.title = @"Decks";
     self.window.contentMinSize = (NSSize){960, 560};
@@ -116,7 +119,23 @@ static Decks *app;
     [NSApplication.sharedApplication activateIgnoringOtherApps:YES];
 }
 
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
+// Keep the window alive until WebKit has sent its pending edits and the
+// analyser has cleared its in-progress record. Closing and Quit take one path.
+- (BOOL)windowShouldClose:(NSWindow *)window {
+    [NSApplication.sharedApplication terminate:self];
+    return NO;
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    if (!self.web) return NSTerminateNow;
+    [self.web callAsyncJavaScript:@"return window.decksBeforeQuit ? await window.decksBeforeQuit() : true"
+        arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id result, NSError *error) {
+            if (error) decks_interrupt();
+            [sender replyToApplicationShouldTerminate:error != nil || [result boolValue]];
+        }];
+    return NSTerminateLater;
+}
 @end
 
 // Rust owns the input buffer. Copy it before returning to the worker.

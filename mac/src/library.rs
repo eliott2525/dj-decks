@@ -107,11 +107,11 @@ impl Catalog {
         Ok(list)
     }
 
-    pub fn source(&self, id: &str) -> Result<PathBuf, String> {
+    pub fn preview(&self, id: &str) -> Result<crate::audio::Source, String> {
         self.verified(song_id(id)?)
     }
 
-    fn verified(&self, id: AudioId) -> Result<PathBuf, String> {
+    fn verified(&self, id: AudioId) -> Result<crate::audio::Source, String> {
         let loaded;
         let entry = match self.entries.get(&id) {
             Some(entry) => entry,
@@ -125,8 +125,8 @@ impl Catalog {
         entry
             .files
             .iter()
-            .find(|path| self.home.still(id, path))
-            .cloned()
+            .filter_map(|path| crate::audio::Source::snapshot(path))
+            .find(|source| self.home.still(id, &source.path))
             .ok_or_else(|| "The song is missing or its sound has changed. Reconnect its disk and rescan.".into())
     }
 

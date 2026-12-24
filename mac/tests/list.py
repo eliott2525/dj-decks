@@ -13,8 +13,14 @@ const tracks = Array.from({length:2000}, (_, i) => ({
   issues: ['Check the first beat.'], gridEdited: false, keyEdited: false, available: true
 }))
 let edits = []
+window.drained = false
 const response = ({op, args}) => {
-  if (op === 'list') return {tracks, playlists: [], folders: ['Music'], model:true, canUndo: false}
+  if (op === 'cancel') return null
+  if (op === 'drain') {
+    window.drained = tracks[2].grid.first === 2
+    return null
+  }
+  if (op === 'list') return {tracks, playlists: [{name:'Repeats', ids:['0','1','0','2']}], folders: ['Music'], model:true, canUndo: false}
   if (op === 'wave') {
     // Drawing columns, never audio samples.
     const columns = new Uint8Array(150 * 12 * 4)
@@ -42,7 +48,9 @@ const response = ({op, args}) => {
 }
 const transport = {postMessage(raw) {
   const request = JSON.parse(raw)
-  const message = {number: request.number, result:response(request)}
+  const message = {session:request.session, number:request.number, result:response(request)}
+  // A stale reply with the same sequence number must never settle our request.
+  decks.receive({...message,session:0,error:'Previous page'})
   queueMicrotask(() => decks.receive(JSON.parse(JSON.stringify(message))))
 }}
 Object.defineProperty(window, 'webkit', {value:{messageHandlers:{library:transport}}})
@@ -105,6 +113,17 @@ def exercise(browser, theme):
     page.set_viewport_size({'width':960, 'height':560})
     loc('#focus').click()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    loc('#back').click()
+    loc('#playlists button').click()
+    loc('#focus').click()
+    loc('#next').click()
+    expect(loc('#title')).to_have_text('Étude 0002')
+    loc('#next').click()
+    expect(loc('#title')).to_have_text('Étude 0003')
+    assert page.evaluate('''async () => {
+        document.querySelector('#later').click()
+        return await window.decksBeforeQuit() && window.drained
+    }''')
     assert not errors, errors
     page.close()
 

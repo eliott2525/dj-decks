@@ -1,14 +1,13 @@
 # The window and the library
 
-The coordinator owns this interface, the native window and bridge, playback,
-packaging and integration. One worker builds the UI. One connects the library.
-The window uses local HTML, CSS and plain JS. No network or local HTTP server.
-Use classic scripts, in order, at the end of index.html. The first is bridge.js.
-The native window already has a title bar, three Mac buttons and an app menu.
+The Mac window loads local HTML, CSS and JavaScript from the bundle. It gives
+WebKit read access to the UI directory only. Each page creates a new session
+number. The bridge pairs a reply with its session and request number, so a
+reply from before a WebKit restart cannot satisfy a new request.
 
 ## UI contract
 
-The coordinator supplies bridge.js. Call `await decks.call(op, args = {})`.
+In [bridge.js](ui/bridge.js), call `await decks.call(op, args = {})`.
 It rejects with an Error whose message can be shown. Treat all data as text.
 `decks.onProgress(callback)` registers a function of {stage,done,total,name}
 (stage is a display string, total may be zero). All times are seconds.
@@ -23,7 +22,7 @@ It rejects with an Error whose message can be shown. Treat all data as text.
   (empty means no review needed). The last three fields are booleans.
 - `"choose"` no arguments, native picker then scan and prepare. Null if picker
   dismissed. `"resume"` no arguments, rescan all saved folders and continue.
-  Both resolve after work with {stopped,warnings} (strings). Refresh list
+  Both resolve with a stopped flag and a list of warning strings. Refresh list
   afterwards, also on errors. Progress arrives while pending. `"cancel"`
   requests cancellation immediately. Keep browsing and edits responsive.
 - `"wave", {id}` returns null or {rate, data}, rate = columns per second,
@@ -43,16 +42,17 @@ It rejects with an Error whose message can be shown. Treat all data as text.
 - Dispatch window events "decks-open", "decks-find", "decks-undo" for Mac
   menu commands. UI listens and handles keyboard equivalents as well.
 
-## Rust contract
+## Rust workers
 
-mac/src/library.rs supplies `pub struct Catalog`, owned by a serial worker.
-`Catalog::open(dir: &Path, model: Option<&Path>) -> Result<Self,String>`.
-`pub fn request(&mut self, op: &str, args: &serde_json::Value)
--> Result<serde_json::Value,String>` for list, wave, edit, undo.
-`pub fn source(&self, id: &str) -> Result<PathBuf,String>` only returns
-a current, verified local file for playback. Coordinator implements USB,
-cancel, native picker and dispatch. The background work is a free function
-in library.rs, `pub fn prepare(dir: &Path, model: Option<&Path>, folder:
-Option<&Path>, stop: &AtomicBool, progress: &mut dyn FnMut(serde_json::Value))
--> Result<serde_json::Value,String>`. Some(folder) is the picker result.
-Progress and return values follow the UI contract. Use Home::open per worker.
+[The dispatcher](src/main.rs) serializes edits and undo on one catalog
+connection. [Preparation](src/library/prepare.rs) and [USB comparison](src/drives.rs)
+use their own connections. Cancelling sets a flag immediately. On quit, AppKit
+waits for the page to send its queued edits. The final `drain` request waits
+until the analyser has saved completed work and cleared its in-progress record.
+
+[The catalog](src/library.rs) resolves a track ID against the library and checks
+the file. [The preview worker](src/audio.rs) checks the identity again before and
+after opening it. `audio` starts decoding and reports the sample rate. `frames`
+returns at most one second of little-endian stereo floats per request, wrapped
+in base64. The page schedules up to three buffers. `stop` invalidates the token
+on the Rust side and disconnects all queued buffers on the page.

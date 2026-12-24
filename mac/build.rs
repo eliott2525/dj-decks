@@ -33,14 +33,11 @@ fn cross_links(out: &Path) {
     };
     for (name, version, classes) in [
         ("AppKit", "C", "NSApplication NSMenu NSMenuItem NSOpenPanel NSWindow"),
-        ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore"),
-        ("Foundation", "C", "NSObject NSString NSBundle"),
+        ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld"),
+        ("Foundation", "C", "NSString NSBundle"),
         ("CoreFoundation", "A", ""),
     ] {
         let mut symbols: Vec<_> = classes.split_whitespace().map(|class| format!("_OBJC_CLASS_$_{class}")).collect();
-        if name == "Foundation" {
-            symbols.push("_OBJC_METACLASS_$_NSObject".into());
-        }
         if name == "CoreFoundation" {
             symbols.push("___CFConstantStringClassReference".into());
         }
@@ -52,7 +49,7 @@ fn cross_links(out: &Path) {
             &symbols,
         );
     }
-    let runtime = "_objc_empty_cache objc_alloc objc_alloc_init objc_allocWithZone objc_msgSend objc_msgSendSuper2
+    let runtime = "OBJC_CLASS_$_NSObject OBJC_METACLASS_$_NSObject _objc_empty_cache objc_alloc objc_alloc_init objc_allocWithZone objc_msgSend objc_msgSendSuper2
         objc_autoreleasePoolPush objc_autoreleasePoolPop objc_autoreleaseReturnValue objc_retainAutoreleaseReturnValue
         objc_retainAutoreleasedReturnValue objc_retainAutorelease objc_retainBlock objc_retain objc_release
         objc_storeStrong objc_getProperty objc_setProperty_nonatomic objc_setProperty_atomic objc_setProperty

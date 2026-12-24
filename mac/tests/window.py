@@ -45,6 +45,7 @@ async def session(browser, root, reopen):
         if not reopen:
             await expect(loc('#emptyAction')).to_be_visible()
             await loc('#choose').click()
+        await expect(loc('#progress')).to_be_hidden(timeout=120000)
         await expect(loc('#total')).to_have_text('2')
         await expect(loc('#playlists')).to_contain_text('Set')
         await loc('#review' if not reopen else '#all').click()
@@ -95,6 +96,7 @@ async def session(browser, root, reopen):
             await expect(loc('#results')).to_contain_text('Invalid.wav')
             await loc('#close').click()
             await expect(loc('#notice')).to_be_hidden()
+        assert await page.evaluate('window.decksBeforeQuit()')
         assert not errors, errors
     finally:
         child.stdin.close()

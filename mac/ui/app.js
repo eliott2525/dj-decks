@@ -13,7 +13,8 @@
   let focused = null, returnTop = 0, canUndo = false, loading = true, failed = false
   let drag = null, center = 0, zoom = 0, position = 0, playing = false, looping = false
   let scanning = false, warnings = [], reportNumber = 0, saves = 0
-  let work = Promise.resolve()
+  let work = Promise.resolve(), closing = false, quitFailed = false
+  let snapshotPending = false, lastSnapshot = null
 
   function current() { return tracks.get(focused ?? ids[selected]) }
 
@@ -70,9 +71,11 @@
     }))
   }
 
-  function browse(view, keepSearch = false) {
+  function browse(view, keepSearch = false, preserve = false) {
+    const chosen = ids[selected], oldIndex = selected, oldTop = list.scrollTop
+    const reviewed = preserve && view === 'review' ? new Set(ids) : null
     cancelDrag()
-    stop()
+    if (!preserve) stop()
     filter = view
     if (!keepSearch) search.value = ''
     const playlist = playlists[view]
@@ -80,13 +83,18 @@
 
     const terms = words(search.value)
     ids = (playlist ? playlist.ids : Array.from(tracks.keys())).filter(id => {
-      if (!tracks.has(id) || (view === 'review' && !tracks.get(id).issues.length)) return false
+      if (!tracks.has(id) || (view === 'review' && !tracks.get(id).issues.length && !reviewed?.has(id))) return false
       return terms.every(term => index.get(id).some(word => word.startsWith(term)))
     })
-    selected = 0
-    position = current()?.grid?.first ?? 0
-    list.scrollTop = 0
+    const match = preserve ? (ids[oldIndex] === chosen ? oldIndex : ids.indexOf(chosen)) : -1
+    selected = Math.max(0, match)
+    if (match < 0) {
+      stop()
+      position = current()?.grid?.first ?? 0
+    }
     renderList()
+    list.scrollTop = match < 0 ? 0 : oldTop
+    drawRows()
   }
 
   function renderList() {
@@ -114,7 +122,7 @@
     else if (search.value) empty('No matches', 'Try another title, artist or album.', 'Clear search', () => browse(filter))
     else if (filter === 'review') empty('Nothing to check', 'Tracks with uncertain results appear here.', 'All music', () => browse('all'))
     else if (filter !== 'all') empty('Empty playlist', 'No tracks from this playlist are in your library.', 'All music', () => browse('all'))
-    else if (scanning) empty('Preparing music', 'Your tracks will appear when preparation stops or finishes.')
+    else if (scanning) empty('Preparing music', 'Tracks appear as the folder is scanned and results arrive.')
     else empty('Add your music', 'Choose a folder to find the beats and key of each track. Your original files stay untouched.', 'Add folder…', () => scan('choose'))
   }
 
@@ -275,10 +283,12 @@
     if (reviewCount <= Number(!!current().issues.length)) return
     // Follow the playlist or search first. When it's exhausted, allow review
     // of the rest of the library without discarding the original list.
-    const start = ids.indexOf(focused)
+    // Review each sound once even when a playlist uses it more than once.
+    const queue = playlists[filter] ? [...new Set(ids)] : ids
+    const start = queue.indexOf(focused)
     if (start >= 0) {
-      for (let n = 1; n < ids.length; n++) {
-        const id = ids[(start + n) % ids.length]
+      for (let n = 1; n < queue.length; n++) {
+        const id = queue[(start + n) % queue.length]
         if (id !== focused && tracks.get(id).issues.length) return id
       }
     }
@@ -455,7 +465,29 @@
     return work
   }
 
+  // AppKit awaits this promise before terminating. Keep the edit queue alive
+  // long enough to show a rejected correction and let the user act on it.
+  window.decksBeforeQuit = async () => {
+    closing = true
+    quitFailed = false
+    document.body.inert = true
+    cancelDrag()
+    stop()
+    try {
+      await decks.call('cancel')
+      await work
+      await decks.call('drain')
+      if (!quitFailed) return true
+    } catch (error) {
+      notice(error.message)
+    }
+    closing = false
+    document.body.inert = false
+    return false
+  }
+
   function save(field, change) {
+    if (closing) return
     const id = current()?.id
     const undo = field === 'undo'
     if (drag || (!undo && !id) || (undo && !canUndo && !saves)) return
@@ -485,6 +517,9 @@
         status = undo ? 'Undone · ' + t.title : 'Saved'
         if (undo && current()?.id !== t.id) notice(status)
         if (!undo && current()?.id !== t.id) status = ''
+      } catch (error) {
+        if (closing) quitFailed = true
+        throw error
       } finally {
         saves--
         updateCounts()
@@ -613,7 +648,7 @@
       if (failed) notice('')
       failed = false
       cancelDrag()
-      const chosen = ids[selected], top = list.scrollTop
+      const chosen = ids[selected]
       const oldPlaylist = playlists[filter]
       tracks.clear()
       index.clear()
@@ -652,19 +687,23 @@
           ids = ids.filter(id => tracks.has(id))
           back()
         }
-        const previous = selected
-        browse(filter, true)
-        const i = ids[previous] === chosen ? previous : ids.indexOf(chosen)
-        if (i >= 0) {
-          list.scrollTop = top
-          select(i, false)
-        }
+        browse(filter, true, true)
       }
     })
   }
 
   decks.onProgress(({ stage, done, total, name }) => {
-    if (!scanning) return
+    if (!scanning || closing) return
+    // Batch refreshes to avoid a whole-catalog read per song. Don't interrupt a
+    // drag, a queued edit or a field the user is currently typing into.
+    const now = performance.now()
+    const due = lastSnapshot === null || (done > 0 && now - lastSnapshot > 4000)
+    if (stage === 'Analysing' && due && !snapshotPending && !drag && !saves
+        && !document.activeElement.matches('#tempo, #key')) {
+      lastSnapshot = now
+      snapshotPending = true
+      refresh().finally(() => { snapshotPending = false })
+    }
     $('stage').textContent = stage + (total ? ' · ' + count(done) + ' / ' + count(total) : '')
     label($('file'), name || '')
     const bar = document.querySelector('progress')
@@ -675,7 +714,8 @@
   })
 
   async function scan(op) {
-    if (scanning || sheet.open) return
+    if (scanning || sheet.open || closing) return
+    lastSnapshot = null
     scanning = true
     notice('')
     $('choose').disabled = $('resume').disabled = true
@@ -699,8 +739,8 @@
     } finally {
       scanning = false
       $('choose').disabled = $('resume').disabled = false
+      if (!closing) await refresh()
       $('progress').hidden = true
-      await refresh()
     }
   }
 

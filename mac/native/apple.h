@@ -7,18 +7,21 @@ typedef _Bool BOOL;
 #define NULL ((void *)0)
 typedef struct { double width, height; } NSSize;
 typedef struct { struct { double x, y; } origin; NSSize size; } NSRect;
+typedef unsigned long NSApplicationTerminateReply;
 typedef long NSModalResponse;
 typedef long WKNavigationActionPolicy;
 enum {
+    NSTerminateNow = 1, NSTerminateLater = 2,
     NSWindowStyleMaskTitled = 1, NSWindowStyleMaskClosable = 2,
     NSWindowStyleMaskMiniaturizable = 4, NSWindowStyleMaskResizable = 8,
     NSBackingStoreBuffered = 2, NSApplicationActivationPolicyRegular = 0, NSModalResponseOK = 1,
     WKNavigationActionPolicyAllow = 1, WKNavigationActionPolicyCancel = 0
 };
 @protocol NSApplicationDelegate @end
+@protocol NSWindowDelegate @end
 @protocol WKScriptMessageHandler @end
 @protocol WKNavigationDelegate @end
-@class NSNotification, NSWindow, NSMenu, NSString, NSMenuItem;
+@class NSError, NSNotification, NSWindow, NSMenu, NSString, NSMenuItem;
 @interface NSObject
 + (instancetype)new;
 + (instancetype)alloc;
@@ -31,6 +34,9 @@ enum {
 + (instancetype)stringWithUTF8String:(const char *)text;
 - (BOOL)isEqualToString:(NSString *)other;
 @property(readonly) const char *UTF8String;
+@end
+@interface NSNumber : NSObject
+- (BOOL)boolValue;
 @end
 @interface NSURL : NSObject
 - (NSURL *)URLByAppendingPathComponent:(NSString *)part isDirectory:(BOOL)isDirectory;
@@ -59,6 +65,8 @@ enum {
 - (BOOL)setActivationPolicy:(long)p;
 - (void)activateIgnoringOtherApps:(BOOL)active;
 - (void)run;
+- (void)terminate:(id)sender;
+- (void)replyToApplicationShouldTerminate:(BOOL)yes;
 @property(weak) id delegate;
 @property(strong) NSMenu *mainMenu, *windowsMenu;
 @end
@@ -67,6 +75,7 @@ enum {
 - (BOOL)setFrameAutosaveName:(NSString *)name;
 - (void)center;
 - (void)makeKeyAndOrderFront:(id)sender;
+@property(weak) id delegate;
 @property BOOL releasedWhenClosed;
 @property(copy) NSString *title;
 @property NSSize contentMinSize;
@@ -101,7 +110,12 @@ enum {
 @property(strong) WKWebsiteDataStore *websiteDataStore;
 @property(readonly) WKUserContentController *userContentController;
 @end
+@interface WKContentWorld : NSObject
++ (WKContentWorld *)pageWorld;
+@end
 @interface WKWebView : NSObject
+- (void)callAsyncJavaScript:(NSString *)script arguments:(id)args inFrame:(WKFrameInfo *)frame
+             inContentWorld:(WKContentWorld *)world completionHandler:(void (^)(id, NSError *))handler;
 - (instancetype)initWithFrame:(NSRect)rect configuration:(WKWebViewConfiguration *)config;
 - (void)evaluateJavaScript:(NSString *)script completionHandler:(void (^)(id, id))handler;
 - (id)loadFileURL:(NSURL *)page allowingReadAccessToURL:(NSURL *)folder;

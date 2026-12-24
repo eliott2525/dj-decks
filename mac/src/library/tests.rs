@@ -141,12 +141,14 @@ fn a_replaced_file_cannot_receive_another_songs_edits_or_play_in_its_place() {
     let f = Fixture::new();
     let (mut catalog, id) = f.scanned();
     let text = id.to_string();
-    assert_eq!(catalog.source(&text).unwrap(), f.file);
-    assert!(catalog.source(&text[..8]).is_err());
+    assert_eq!(catalog.preview(&text).unwrap().path, f.file);
+    assert!(catalog.preview(&text[..8]).is_err());
     assert!(change(&mut catalog, AudioId([0; 16]), "key", json!("Am")).is_err());
     change(&mut catalog, id, "key", json!("C")).unwrap();
+    let queued = catalog.preview(&text).unwrap();
     fs::write(&f.file, silence(8820)).unwrap();
-    assert!(catalog.source(&text).is_err());
+    assert!(crate::audio::Preview::default().open(1, &queued).is_err());
+    assert!(catalog.preview(&text).is_err());
     assert!(change(&mut catalog, id, "key", json!("Am")).is_err());
     assert!(catalog.request("undo", &Value::Null).is_err());
     assert_eq!(catalog.home.history(id, Field::Key).unwrap().len(), 1);
@@ -200,7 +202,7 @@ fn another_copy_can_play_and_tempo_alone_does_not_confirm_decoder_timing() {
     catalog.home.correct_as(id, What::Grid(Some(old)), DECODER + 1).unwrap();
     assert_eq!(list(&mut catalog)["tracks"].as_array().unwrap().len(), 1);
     fs::write(&f.file, silence(8820)).unwrap();
-    assert_eq!(catalog.source(&id.to_string()).unwrap(), second);
+    assert_eq!(catalog.preview(&id.to_string()).unwrap().path, second);
     let tempo = json!({"first":0.05, "bpm":123, "bar":true});
     let changed = change(&mut catalog, id, "grid", tempo.clone()).unwrap();
     assert!(changed["track"]["issues"].to_string().contains("decoder"));

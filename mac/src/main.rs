@@ -8,7 +8,7 @@ use library::Catalog;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 
 type Answer = Result<Value, String>;
@@ -16,9 +16,10 @@ type Deliver = fn(Value);
 
 struct Request {
     number: u64,
+    session: u64,
     op: String,
     args: Value,
-    source: Option<PathBuf>,
+    source: Option<audio::Source>,
     deliver: Deliver,
 }
 
@@ -32,7 +33,7 @@ impl Request {
     }
 
     fn reply(self, answer: Answer) {
-        let mut envelope = json!({"number": self.number});
+        let mut envelope = json!({"number": self.number, "session": self.session});
         match answer {
             Ok(data) => envelope["result"] = data,
             Err(error) => envelope["error"] = Value::String(error),
@@ -47,6 +48,25 @@ fn send(sender: &mpsc::Sender<Request>, request: Request) {
     }
 }
 
+#[derive(Default)]
+struct Analysis {
+    running: Mutex<Option<Arc<AtomicBool>>>,
+    idle: Condvar,
+}
+
+impl Analysis {
+    fn cancel(&self) {
+        if let Some(stop) = self.running.lock().unwrap().as_ref() {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
+    fn finish(&self) {
+        self.cancel();
+        let _idle = self.idle.wait_while(self.running.lock().unwrap(), |run| run.is_some()).unwrap();
+    }
+}
+
 struct App {
     dir: PathBuf,
     model: Option<PathBuf>,
@@ -55,7 +75,7 @@ struct App {
     disks: mpsc::Sender<Request>,
     preview: mpsc::Sender<Request>,
     playing: Arc<AtomicU64>,
-    analysis: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    analysis: Arc<Analysis>,
 }
 
 // A missing library with existing backups is a recovery case, never a new library (M5).
@@ -78,11 +98,21 @@ impl App {
         let data = dir.clone();
         let beat_model = model.clone();
         let resolved = preview.clone();
+        let analysis = Arc::new(Analysis::default());
+        let jobs = analysis.clone();
         thread::spawn(move || {
             let mut catalog = check(&data).and_then(|_| Catalog::open(&data, beat_model.as_deref()));
             for mut request in incoming {
+                if request.op == "drain" {
+                    jobs.finish();
+                    request.reply(Ok(Value::Null));
+                    continue;
+                }
+                if catalog.is_err() && request.op == "list" {
+                    catalog = check(&data).and_then(|_| Catalog::open(&data, beat_model.as_deref()));
+                }
                 let result = match &mut catalog {
-                    Ok(catalog) if request.op == "audio" => match catalog.source(request.id()) {
+                    Ok(catalog) if request.op == "audio" => match catalog.preview(request.id()) {
                         Ok(path) => {
                             request.source = Some(path);
                             send(&resolved, request);
@@ -120,7 +150,7 @@ impl App {
                 } else if request.op == "audio" {
                     request
                         .source
-                        .as_deref()
+                        .as_ref()
                         .ok_or_else(|| "Choose a track.".to_string())
                         .and_then(|path| audio.open(token, path))
                 } else {
@@ -129,7 +159,7 @@ impl App {
                 request.reply(result);
             }
         });
-        Self { dir, model, deliver, catalog, disks, preview, playing, analysis: Arc::default() }
+        Self { dir, model, deliver, catalog, disks, preview, playing, analysis }
     }
 
     fn request(&self, message: &str, folder: Option<PathBuf>) {
@@ -137,6 +167,7 @@ impl App {
         let Some(number) = value["number"].as_u64() else { return };
         let request = Request {
             number,
+            session: value["session"].as_u64().unwrap_or_default(),
             op: value["op"].as_str().unwrap_or_default().into(),
             args: value["args"].clone(),
             source: None,
@@ -146,9 +177,7 @@ impl App {
             "choose" if folder.is_none() => request.reply(Ok(Value::Null)),
             "choose" | "resume" => self.prepare(request, folder),
             "cancel" => {
-                if let Some(flag) = self.analysis.lock().unwrap().as_ref() {
-                    flag.store(true, Ordering::Release);
-                }
+                self.analysis.cancel();
                 request.reply(Ok(Value::Null));
             }
             "audio" | "stop" | "frames" => {
@@ -163,7 +192,7 @@ impl App {
     }
 
     fn prepare(&self, request: Request, folder: Option<PathBuf>) {
-        let mut current = self.analysis.lock().unwrap();
+        let mut current = self.analysis.running.lock().unwrap();
         if current.is_some() {
             drop(current);
             request.reply(Err("Preparation is already running.".into()));
@@ -177,11 +206,12 @@ impl App {
             let result = std::panic::catch_unwind(|| {
                 check(&dir)?;
                 library::prepare(&dir, model.as_deref(), folder.as_deref(), &stop, &mut |progress| {
-                    (request.deliver)(json!({"progress":progress}));
+                    (request.deliver)(json!({"progress":progress, "session":request.session}));
                 })
             })
             .unwrap_or_else(|_| Err("Preparation stopped unexpectedly. Resume to try again.".into()));
-            *analysis.lock().unwrap() = None;
+            *analysis.running.lock().unwrap() = None;
+            analysis.idle.notify_all();
             request.reply(result);
         });
     }
@@ -206,6 +236,13 @@ mod native {
         let folder = (!selected.is_null())
             .then(|| PathBuf::from(unsafe { CStr::from_ptr(selected) }.to_string_lossy().as_ref()));
         APP.get().unwrap().request(&message, folder);
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn decks_interrupt() {
+        let app = APP.get().unwrap();
+        app.analysis.cancel();
+        app.request(r#"{"op":"stop","number":0}"#, None);
     }
 
     fn deliver(value: Value) {
