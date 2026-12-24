@@ -130,6 +130,11 @@ echo ondemand | put root/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
 run 0 check; has "changes with the work ('ondemand')"; has 'echo performance | sudo tee'
 rm "$box/root/usr/lib/aarch64-linux-gnu/libasound.so.2"; run 1 check; has 'sudo apt install libasound2-dev'
 
+name="what 'deck check' shows of it"
+new_pi
+run 0 health; has 'OK    A sound card for the deck: USB Audio - Device'; has 'OK    Enough power'; hasnt 'build'; hasnt 'Ready'
+throttled 0x50005; run 0 health; has 'STOP  The Pi gets too little power right now'; throttled 0x0
+
 name="the real-time priority"
 new_pi
 said=$(ulimit -r 0; sh "$pi" check 2>&1)
@@ -230,11 +235,11 @@ run 1 run --card Device; has 'Result: 3 blocks came late. 1 other errors of the 
 again; echo 'kill -SEGV $$' | put plays; run 139 run --card Device; has 'Result: it crashed'
 again; echo 'kill -KILL $$' | put plays; run 137 run --card Device; has 'Result: something killed it'
 
-again; echo 'exec sleep 60' | put plays
+again; echo 'exec sleep 60.125' | put plays
 (sleep 3; pkill -TERM -f "^sh $pi run") &
 run 130 run --card Device; has 'Result: stopped by hand'
 wait
-[ -z "$(pgrep -f 'sleep 60')" ] || fail "the player still runs"
+[ -z "$(pgrep -f 'sleep 60.125')" ] || fail "the player still runs"
 again; echo 'sleep 1; echo "{}" >"$json"' | put plays
 sh "$pi" run --card Device >/dev/null 2>&1 & sh "$pi" run --card Device >/dev/null 2>&1 & wait
 said=$(cat "$reports/all.txt"); [ "$(echo "$said" | grep -c 'end code 0')" -eq 2 ] || fail "two runs at once don't make two records"
@@ -246,6 +251,7 @@ run 2 run --card; has '--card needs a value'
 run 2 run --loud 3; has "I don't know --loud"
 for value in 0 08 -1 1.5 ten '' 99999; do run 2 run --card Device --minutes "$value"; has '--minutes needs a whole number'; done
 run 2 dance; has "I don't know 'dance'"
+run 2 build window; has "with 'build screen' deck-screen"
 run 0 --help; has 'pi.sh check'
 rm "$box/project/engine/target/pi/deck-play"; run 2 run --card Device; has "isn't built yet"
 [ ! -e "$reports" ] || fail "wrong use leaves a record"

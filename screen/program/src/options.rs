@@ -18,7 +18,9 @@ Options
   --turn 0|90|180|270            with --panel: turns the picture clockwise. Without it, a quarter turn when the panel is
                                  higher than wide
   --display PATH                 with --panel: draws on this graphics card, such as /dev/dri/card1
-  --card NAME                    plays on the sound card with this in its name
+  --wait                         with --panel: without a screen, looks for one again each second, in place of ending
+  --card NAME                    plays on the sound card with this in its name. 'auto' takes a USB card, or else another one,
+                                 and never the sound of a screen (Linux). The panel does that without being told
   --clock steps|real             with --robot: time only passes in 'wait' and the same orders give the same answers (steps,
                                  the default), or the real time counts, and a pretend card asks for blocks of 5.3 ms
   --slow                         with --robot --clock steps: 'wait' doesn't wait for the stick
@@ -45,6 +47,7 @@ Orders of the robot
   loop BEATS, jump BEATS         as a key of the two rows, wherever the screen is
   wait MS                        lets time pass, with pictures and sound
   stick PATH, folder PATH, pull  puts a source in, or takes it away
+  card gone|there                the sound card is missing, or it's back
   other NUMBER BEAT BPM KEY playing|paused [master], other none
                                  what the other player does
   state                          what is on the screen and on the deck
@@ -71,6 +74,8 @@ pub struct Options {
     pub place: Option<Place>,
     pub turn: Option<Turn>,
     pub display: Option<PathBuf>,
+    /// The panel waits for a screen.
+    pub wait: bool,
     pub card: Option<String>,
     /// The robot lives on the real clock.
     pub real: bool,
@@ -94,6 +99,7 @@ impl Default for Options {
             place: None,
             turn: None,
             display: None,
+            wait: false,
             card: None,
             real: false,
             slow: false,
@@ -145,6 +151,10 @@ impl Options {
                 "--display" => {
                     o.display = Some(PathBuf::from(value("a path")?));
                     only.push(("--display", &[Mode::Panel]));
+                }
+                "--wait" => {
+                    o.wait = true;
+                    only.push(("--wait", &[Mode::Panel]));
                 }
                 "--card" => {
                     o.card = Some(text(value("a part of the name of a sound card")?));
@@ -247,6 +257,7 @@ mod tests {
     fn it_reads_what_the_help_says() {
         assert_eq!(read(""), Ok(Options::default()));
         assert_eq!(read("--panel --turn=90").map(|o| (o.mode, o.turn)), Ok((Mode::Panel, Some(Turn::Quarter))));
+        assert_eq!(read("--panel --wait").map(|o| (o.wait, o.card)), Ok((true, None)));
         let robot = read("--robot --clock real --stick /a --scale 2").expect("fine");
         assert!(robot.real && robot.scale == 2.0 && robot.place == Some(Place::Stick("/a".into())));
         assert_eq!(read("bench --songs 50000").map(|o| o.songs), Ok(Some(50_000)));
@@ -259,6 +270,7 @@ mod tests {
         for (args, part) in [
             ("--turn 45 --panel", "0, 90, 180 or 270"),
             ("--robot --panel", "don't go together"),
+            ("--wait", "only works with --panel"),
             ("--stick", "write a path"),
             ("--stick a --folder b", "only one"),
             ("--clock real", "only works with --robot"),

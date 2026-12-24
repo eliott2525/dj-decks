@@ -146,11 +146,18 @@ In the same places, with the same letters. Few plain words, in the middle of the
 | **N8** No key, no BPM, no length | `–` |
 | **N9** A long name | It ends in …, and never pushes anything away |
 | **N10** Another alphabet | It is shown with a font of the computer. On the player, Noto is installed |
+| **N11** No sound card | `No sound card`, above what a deck without a track says. It goes away when a card is there. A deck with a track shows nothing about it |
 
 - **F1.** A cover is only read from a file up to 16 MB of picture and 6000 x 6000 pixels, JPEG or PNG. Anything else, or anything broken, is no cover. It uses at most 200 MB of memory for a moment, and never ends the program.
 - **F2.** Tags in a file that nobody prepared can be wrong in any way: too long, empty, not text. A name is cut at 500 letters.
 - **F3.** A folder is read with everything inside it, up to 100,000 files, and 32 folders below the one that was opened. Links to folders are left out. Songs show with their file name first, and get their names when the tags were read.
 - **F4.** The program writes nothing on the stick or in the folder.
+
+## The sound card and the panel
+
+- **G1.** On the panel, the deck chooses the sound card by itself: a USB card, or else another one. Never the sound of a screen, even when it is the only one. `--card NAME` takes another one.
+- **G2.** Without a card, everything goes on in silence, and it looks again every second. A card that comes back plays from where the deck is then.
+- **G3.** With `--wait`, a panel without a screen looks for one every second. A mistake that waiting can't repair, such as a missing right, still ends the program and says why.
 
 ## The program
 
@@ -159,6 +166,7 @@ deck-screen                          # a window, or the panel when there is no d
 deck-screen --stick PATH             # a stick, or a folder that our Mac app exported
 deck-screen --folder PATH            # music that nobody prepared
 deck-screen --panel [--turn 90]      # fills the panel, without the drawn controls
+deck-screen --panel --wait           # the same, and waits when no screen is there. This is how the player starts it
 deck-screen --robot                  # no screen and no sound card: a test tells it what to do
 deck-screen bench                    # times the drawing on this machine
 ```
@@ -179,6 +187,7 @@ deck-screen bench                    # times the drawing on this machine
 | `state` | What is on the screen and on the deck: see `Seen` in `look/` |
 | `picture FILE` | Writes the picture as a PNG |
 | `deck` | `state`, without what is on the screen |
+| `card gone`, `card there` | The sound card is missing, or it is back |
 | `scroll X Y DOWN` | Two fingers on a trackpad. With `--body` |
 | `loop BEATS`, `jump BEATS` | As a key of the two rows, wherever the screen is |
 | `other NUMBER BEAT BPM KEY playing\|paused [master]`, `other none` | What the other player does |

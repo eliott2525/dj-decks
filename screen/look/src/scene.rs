@@ -17,6 +17,8 @@ pub struct Scene {
     pub other: Option<Other>,
     /// The program can ask the owner for a folder: it runs in a window.
     pub can_open: bool,
+    /// No sound card plays, so nobody hears the deck.
+    pub silent: bool,
 }
 
 /// The deck, as the engine tells it.

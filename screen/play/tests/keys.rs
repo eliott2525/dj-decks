@@ -262,6 +262,11 @@ fn an_empty_deck_says_what_to_do() {
         assert_eq!((h.says("12 songs"), h.says("Because")), (reading, broken));
         assert!(!h.says("Open a folder of music"));
     }
+    // Without a sound card, that stands above it (N11).
+    assert!(!h.says("No sound card"));
+    let silent = Scene { silent: true, ..none.clone() };
+    h.draw(&silent);
+    assert!(h.says("No sound card") && h.says("This stick can’t be read") && h.says("Because"));
     // In a window, the owner can open a folder, with the key and with the tile.
     let window = Scene { can_open: true, ..none.clone() };
     h.touch(&window, "Open a folder of music");

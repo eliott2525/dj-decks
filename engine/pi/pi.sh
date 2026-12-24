@@ -2,10 +2,12 @@
 # Prepares, plays and checks deck-play on a Raspberry Pi 5. It never uses sudo:
 #   engine/pi/pi.sh check               looks at this computer, changes nothing, and says what to do first
 #   engine/pi/pi.sh build               builds deck-play for real sound cards, with its own copy of Rust
+#   engine/pi/pi.sh build screen        builds deck-screen, the deck with its screen. startup/install.sh lets it start by itself
 #   engine/pi/pi.sh cards               lists the sound cards, and what to write after --card
 #   engine/pi/pi.sh run --card NAME     plays for 10 seconds and keeps a record, also when it fails
 #   engine/pi/pi.sh compare ...         compares two versions of the engine: before-after.sh, with that Rust
 #   engine/pi/pi.sh cargo ...           any other command of cargo in engine/, with that Rust
+#   engine/pi/pi.sh health              the part of `check` for a player that is ready. `deck check` shows it
 #
 # Options of run:
 # --card NAME     the sound card. `cards` says what to write
@@ -39,6 +41,37 @@ hint() { printf '        %s\n' "$1"; }
 
 check() {
   looks=0 stops=0 pi=
+  check_computer
+  check_room
+  check_power
+  check_clock
+  check_priority
+  check_sound
+  check_tools
+  echo
+  if [ $stops -gt 0 ]; then
+    echo "$stops to repair first (STOP), and $looks to know about (LOOK)."
+    return 1
+  fi
+  echo "Ready. $looks to know about (LOOK)."
+}
+
+# What can be wrong with a player that nobody builds anything on. The rights of its deck are in deck.service.
+health() {
+  looks=0 stops=0 pi=
+  check_computer
+  check_power
+  check_clock
+  # The deck takes a USB card first too.
+  card=$(cards_for_deck | grep '^USB') || card=$(cards_for_deck)
+  card=$(echo "$card" | head -n 1 | cut -f 5)
+  if [ -n "$card" ]; then good "A sound card for the deck: $card"; else
+    bad "No sound card is plugged in, so nobody hears the deck. The sound comes by itself when one is there"
+  fi
+  who_plays deck-screen
+}
+
+check_computer() {
   model=$(first "$root/proc/device-tree/model")
   case $model in
     "Raspberry Pi 5 "*) pi=yes; good "$model" ;;
@@ -53,17 +86,6 @@ check() {
   else
     bad "$about, but only 32-bit. Install the 64-bit version of Raspberry Pi OS"
   fi
-  check_room
-  check_power
-  check_speed
-  check_sound
-  check_tools
-  echo
-  if [ $stops -gt 0 ]; then
-    echo "$stops to repair first (STOP), and $looks to know about (LOOK)."
-    return 1
-  fi
-  echo "Ready. $looks to know about (LOOK)."
 }
 
 check_room() {
@@ -123,7 +145,7 @@ check_power() {
   fi
 }
 
-check_speed() {
+check_clock() {
   governor=$(first "$root/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
   case $governor in
     performance) good "The clock of the processor is steady" ;;
@@ -133,6 +155,9 @@ check_speed() {
       hint "echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor"
       ;;
   esac
+}
+
+check_priority() {
   priority=$(ulimit -r 2>/dev/null) memory=$(ulimit -l 2>/dev/null)
   [ "$priority" != unlimited ] || priority=99
   if [ "${priority:-0}" -ge 70 ] && [ "$memory" = unlimited ]; then
@@ -159,10 +184,17 @@ check_sound() {
     1) good "1 sound card for the deck. 'engine/pi/pi.sh cards' says how to use it" ;;
     *) good "$found sound cards for the deck. 'engine/pi/pi.sh cards' lists them" ;;
   esac
+  who_plays
+}
+
+# Which program has a sound card now, except this one.
+who_plays() {
   for file in "$root"/proc/asound/card*/pcm*p/sub*/status; do
     user=$(sed -n 's/^owner_pid *: *//p' "$file" 2>/dev/null)
     [ -n "$user" ] || continue
-    look "Another program uses a sound card: $(first "$root/proc/$user/comm") (process $user, ${file#"$root"}). Close it first"
+    program=$(first "$root/proc/$user/comm")
+    [ "$program" != "${1-}" ] || continue
+    look "Another program uses a sound card: $program (process $user, ${file#"$root"}). Close it first"
   done
 }
 
@@ -295,11 +327,18 @@ own_alsa() {
 }
 
 build() {
+  case ${1-} in
+    '') from=$here made=$here/target program=deck-play ;;
+    screen) from=$here/../screen made=$here/target/screen program=deck-screen ;;
+    *) stop "I can build deck-play, or with 'build screen' deck-screen." ;;
+  esac
   own_rust
   own_alsa
-  (cd "$here" && cargo build --locked --release -p deck-play --features card >/dev/null) || stop "It couldn't be built."
-  rm -f "$player" && cp "$here/target/release/deck-play" "$player" || exit 2
-  echo "Built: $player"
+  export CARGO_TARGET_DIR="$made"
+  (cd "$from" && cargo build --locked --release -p $program --features card >/dev/null) || stop "It couldn't be built."
+  # A new file in place of the old one, which can still be running.
+  cp "$made/release/$program" "$own/$program.new" && mv -f "$own/$program.new" "$own/$program" || exit 2
+  echo "Built: $own/$program"
 }
 
 # ---- run
@@ -418,8 +457,9 @@ command=${1-}
 [ $# -eq 0 ] || shift
 case $command in
   check) check ;;
+  health) health ;;
   cards) cards ;;
-  build) build ;;
+  build) build "$@" ;;
   run) run "$@" ;;
   compare)
     command -v git >/dev/null || stop "'compare' gets the old engine from git: sudo apt install git"

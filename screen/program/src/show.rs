@@ -378,6 +378,7 @@ impl Show {
             deck,
             other: self.other,
             can_open: self.setup.can_open,
+            silent: self.deck.silent(),
         }
     }
 

@@ -1,0 +1,7 @@
+# The deck was closed, or it gave up: shows why above the login, on the screen. Installed by engine/pi/startup/install.sh.
+[Unit]
+Description=Says why the deck isn't on the screen
+
+[Service]
+Type=oneshot
+ExecStart=/opt/deck/deck ended
