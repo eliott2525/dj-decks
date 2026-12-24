@@ -1165,6 +1165,8 @@
 
   function resize() {
     if (focused === null) {
+      // An empty list is hidden and has no width.
+      if (!list.clientWidth) return
       $('columns').style.width = list.clientWidth + 'px'
       drawRows(true)
     } else drawEditor(true)

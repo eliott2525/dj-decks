@@ -118,9 +118,11 @@ fn names_are_clean_and_different() {
     home.rename_list(peak, "PEAK").unwrap();
     home.rename_list(peak, "Peak").unwrap();
     // Signs that nobody sees don't make two names different.
-    let hidden = make(&mut home, "Pe\u{200b}ak\u{feff}");
-    assert_eq!(list(&home, hidden).name, "Peak (3)");
-    home.delete_list(hidden).unwrap();
+    for (hidden, name) in [("Pe\u{200b}ak\u{feff}", "Peak (3)"), ("Cafe\u{200b}\u{301} del Mar", "Café del Mar (2)")] {
+        let hidden = make(&mut home, hidden);
+        assert_eq!(list(&home, hidden).name, name);
+        home.delete_list(hidden).unwrap();
+    }
     // A name that is as long as it can be still finds room for a number.
     let long = "é".repeat(200);
     for name in [long.clone(), "é".repeat(196) + " (2)"] {
@@ -362,6 +364,65 @@ fn playlists_are_found_without_the_first_page() {
     let restored = Home::restore(&library, &old).unwrap();
     assert_eq!(restored.lost_lists, None);
     assert_eq!(restored.home.entries().unwrap().len(), 3);
+}
+
+/// Somebody went back to a day before the playlists, so the library has them somewhere else than the backup of today says.
+#[test]
+fn playlists_that_are_not_found_are_never_called_safe() {
+    for more in [0, 40, 90] {
+        let (folder, mut home, ids) = filled(&format!("own moved {more}"), 3);
+        let library = folder.join("library");
+        let grid = |bpm: u32| What::Grid(Some(Grid { first: 0.0, bpm: bpm.into(), bar: true }));
+        home.correct(ids[0], grid(99)).unwrap();
+        drop(home);
+        let file = library.join("library.sqlite");
+        let [today] = &Home::backups(&library).unwrap()[..] else { panic!() };
+        let old = today.with_file_name("library 2026-01-05.sqlite");
+        without_table(&file);
+        without_table(today);
+        std::fs::copy(today, &old).unwrap();
+        // The backup of today knows the first place of the table.
+        let mut home = Home::open(&library).unwrap();
+        home.make_list("First", &ids).unwrap();
+        for n in 0..more {
+            home.correct(ids[n % 3], grid(100 + n as u32)).unwrap();
+        }
+        drop(home);
+        let mut home = Home::restore(&library, &old).unwrap().home;
+        let many: Vec<AudioId> = ids.iter().copied().cycle().take(30).collect();
+        for n in 0..40 {
+            home.make_list(&format!("Set {n}"), &many).unwrap();
+        }
+        let all = home.own_lists().unwrap();
+        assert_eq!(all.len(), 41);
+        drop(home);
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[..4096].fill(0);
+        std::fs::write(&file, &bytes).unwrap();
+        let restored = Home::restore(&library, &old).unwrap();
+        let found = restored.home.own_lists().unwrap();
+        assert!(found.iter().all(|list| all.contains(list)), "{more}");
+        assert!(restored.lost_lists.is_none() || found == all, "{more}: {} of 41", found.len());
+    }
+}
+
+/// The backup of today can be the only one with what the owner said, also when it doesn't know the playlists.
+#[test]
+fn an_older_library_never_replaces_the_backup_of_today() {
+    let (folder, mut home, ids) = filled("own put back", 2);
+    let library = folder.join("library");
+    let file = library.join("library.sqlite");
+    let older = std::fs::read(&file).unwrap();
+    home.correct(ids[0], What::Grid(Some(Grid { first: 0.0, bpm: 99.0, bar: true }))).unwrap();
+    drop(home);
+    let [today] = &Home::backups(&library).unwrap()[..] else { panic!() };
+    std::fs::copy(&file, today).unwrap();
+    without_table(today);
+    let before = std::fs::read(today).unwrap();
+    std::fs::write(&file, older).unwrap();
+    let mut home = Home::open(&library).unwrap();
+    home.make_list("Set", &ids).unwrap();
+    assert_eq!(std::fs::read(today).unwrap(), before);
 }
 
 #[test]

@@ -266,7 +266,7 @@ fn unseen(sign: &char) -> bool {
 
 /// The name as the owner means it, in one line.
 fn clean(name: &str) -> Result<String, Problem> {
-    let name = name.nfc().filter(|sign| !unseen(sign));
+    let name = name.chars().filter(|sign| !unseen(sign)).nfc();
     let name: String = name.map(|sign| if sign.is_control() { ' ' } else { sign }).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {

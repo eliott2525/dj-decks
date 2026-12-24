@@ -87,7 +87,7 @@ button:disabled, input:disabled { opacity: .46; box-shadow: none }
 :focus { outline: none }
 :focus-visible { outline: 3px solid var(--blue); outline-offset: 1px; z-index: 1 }
 #notice, #progress { padding: 8px var(--gutter); border-bottom: 1px solid var(--edge); font-size: 12px }
-#progress { background: var(--bar) }
+#progress { background: var(--bar); border-width: 1px 0 0 }
 #progress progress { width: 18vw }
 #notice { color: var(--flag); background: var(--raised) }
 #message { max-height: 6em; overflow: auto; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text }

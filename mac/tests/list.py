@@ -400,6 +400,8 @@ def arriving(browser, theme):
     assert len(asked('continue')) == 1 and len(asked('list')) == 1
     expect(loc('#progress')).to_be_hidden()
     expect(quiet).to_be_hidden()
+    places = "['#ownLists button', '.row'].map(it => document.querySelector(it).getBoundingClientRect().y)"
+    still = run(places)
     for n in [0, 9]:
         expect(status(n)).to_have_text('Waiting')
         expect(status(n)).not_to_have_class('problem')
@@ -409,6 +411,7 @@ def arriving(browser, theme):
     run("progress('Scanning', 3, 10)")
     expect(loc('#stage')).to_have_text('Scanning · 3 / 10')
     expect(loc('#choose')).to_be_disabled()
+    assert run(places) == still, 'a hand that drags would drop on something else'
     run("tracks.push({...tracks[9], id:'2000', title:'Étude 2001'}); progress('Analysing', 1990, 2001)")
     expect(loc('#total')).to_have_text('2,001')
     run('quick(0); progress("Analysing", 1991, 2001)')
@@ -575,6 +578,15 @@ def hasty(browser):
     row = lambda page, n: page.locator(f'.row[data-id="{n}"] strong')
     alpha, beta = (lambda page, n=n: page.locator('#ownLists button').nth(n) for n in (0, 1))
 
+    # An empty list comes back with its header in the right size.
+    page = fresh()
+    size = "document.querySelector('#columns').offsetHeight"
+    high = page.evaluate(size)
+    page.locator('#makeList').click()
+    expect(page.locator('#empty')).to_be_visible()
+    page.wait_for_timeout(50)
+    assert page.evaluate("(document.querySelector('#all').click(), " + size + ')') == high
+
     # A track goes out. Before the program has answered, the key is pressed again, and then another track is chosen.
     page = fresh()
     row(page, 11).click()
@@ -634,15 +646,33 @@ def hasty(browser):
     alpha(page).click()
     expect(page.locator('#ownLists button').nth(2)).to_contain_text('Trance')
     expect(page.locator('#heading')).to_have_text('Alpha')
+    # A new playlist that comes late doesn't take over the field in which the hand writes now.
     page.evaluate('hold = true')
     page.locator('#makeList').click()
     page.locator('#listName').fill('First')
     page.evaluate('release()')
-    expect(page.locator('#heading')).to_have_text('New playlist')
-    expect(page.locator('#listName')).to_have_value('New playlist')
+    expect(page.locator('#ownLists button')).to_have_count(4)
+    expect(page.locator('#heading')).to_have_text('Alpha')
+    # The window goes to the back and comes again. The name still belongs to the same playlist.
+    away = "document.querySelector('#listName').dispatchEvent(new FocusEvent('blur'))"
+    page.evaluate(away)
+    page.evaluate("document.querySelector('#ownLists').children[1].click()")
     expect(alpha(page)).to_contain_text('First')
+    expect(page.locator('#heading')).to_have_text('Beta')
     assert page.evaluate('own.map(one => one.name)') == ['First', 'Beta', 'Trance', 'New playlist']
-    page.keyboard.type('Last')
+    # After a click in the sidebar, no key takes a track out. WebKit on a Mac doesn't focus a button.
+    page.evaluate('document.activeElement.blur()')
+    page.keyboard.press('Backspace')
+    page.wait_for_timeout(50)
+    assert songs(page, 'b') == ['20', '21', '22']
+    # A playlist that couldn't be brought back can be chosen again.
+    for tries in [1, 2]:
+        page.locator('#bringBack').select_option(label='Old (2)')
+        expect(page.locator('#message')).to_contain_text('Unknown playlist')
+        page.locator('#dismiss').click()
+        assert len([op for op, _ in sent(page) if op == 'playlistBack']) == tries
+    page.locator('#ownLists button').nth(3).click()
+    page.locator('#listName').fill('Last')
     assert page.evaluate('decksBeforeQuit()')
     assert page.evaluate('own.map(one => one.name)') == ['First', 'Beta', 'Trance', 'Last']
     assert not errors, errors

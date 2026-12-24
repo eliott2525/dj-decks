@@ -26,10 +26,6 @@
   <div id="notice" role="alert" hidden>
     <span id="message"></span><button id="dismiss">Dismiss</button>
   </div>
-  <section id="progress" aria-label="Preparation" hidden>
-    <span id="stage" role="status"></span><progress aria-label="Preparation progress"></progress>
-    <span id="file" class="cut"></span><button id="cancel">Cancel</button>
-  </section>
   <div id="playingDecks" role="status" hidden><span>Decks are playing</span><button id="backToMix">Back to Mix</button></div>
   <div id="browser">
     <aside aria-label="Library">
@@ -225,6 +221,12 @@
       </section>
     </div>
   </main>
+
+  <!-- At the bottom: it comes and goes by itself, and nothing may move under a hand that drags. -->
+  <section id="progress" aria-label="Preparation" hidden>
+    <span id="stage" role="status"></span><progress aria-label="Preparation progress"></progress>
+    <span id="file" class="cut"></span><button id="cancel">Cancel</button>
+  </section>
 
   <dialog id="sheet" aria-labelledby="sheetTitle">
     <header><h1 id="sheetTitle"></h1><button id="refresh">Refresh</button><button id="close" class="primary">Done</button></header>

@@ -90,7 +90,10 @@ function playlistView({ rows, command, browse, notice, select }) {
   }
 
   function make(ids) {
+    const open = rows.open(), active = document.activeElement
     command('playlistMake', () => ({ name: 'New playlist', ids }), answer => {
+      // Meanwhile the hand can have gone on with something else.
+      if (rows.open() !== open || document.activeElement !== active) return
       name.blur()
       browse(answer.made)
       name.focus()
@@ -115,11 +118,15 @@ function playlistView({ rows, command, browse, notice, select }) {
     command('playlistDelete', () => ({ id }))
   }
   name.onfocus = () => { naming = rows.open() }
-  name.onblur = () => { naming = null }
+  // When the window goes to the back, this is still the active element, and what was typed still waits here.
+  name.onblur = () => { if (document.activeElement !== name) naming = null }
   name.onchange = () => {
-    const id = naming ?? rows.open(), text = name.value
-    if (text.trim()) command('playlistName', () => ({ id, name: text }))
-    else name.value = get(id)?.name ?? ''
+    const list = get(naming ?? rows.open()), text = name.value
+    if (list && text.trim()) {
+      // The answer brings the name as it is saved, or the old one.
+      list.name = text
+      command('playlistName', () => ({ id: list.key, name: text }))
+    } else name.value = list?.name ?? ''
   }
   name.onkeydown = e => {
     if (e.isComposing || !['Enter', 'Escape'].includes(e.key)) return
@@ -138,18 +145,21 @@ function playlistView({ rows, command, browse, notice, select }) {
   }
   back.onchange = () => {
     const id = back.value
+    back.value = ''
     if (id) command('playlistBack', () => ({ id }), () => browse(id))
   }
 
   // Returns whether this key was for a playlist.
   function key(e) {
     const step = e.altKey && { ArrowUp: -1, ArrowDown: 1 }[e.key]
-    const out = !e.altKey && ['Backspace', 'Delete'].includes(e.key)
-    if (!mine() || !step && !out || !rows.chosen() || out && e.target.matches?.('button')) return false
+    // Only in the list. After a click in the sidebar, the hand means something else.
+    const out = !e.altKey && ['Backspace', 'Delete'].includes(e.key) && document.activeElement === list
+    if (!mine() || !step && !out || !rows.chosen()) return false
     if (out && e.repeat) return true
     const id = rows.open(), { place } = rows.chosen()
     if (out) command('playlistRemove', () => get(id)?.items.includes(place) && { id, items: [place] })
     else if (rows.ordered()) {
+      list.focus({ preventScroll: true })
       command('playlistMove', () => {
         const items = get(id)?.items ?? [], n = items.indexOf(place), to = n + step
         return n >= 0 && to >= 0 && to < items.length && { id, items: [place], before: items[step < 0 ? to : to + 1] }

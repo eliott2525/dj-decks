@@ -27,9 +27,7 @@ impl Home {
             return Ok(None);
         }
         let copy = self.folder.join(FOLDER).join(name(today));
-        // One from before the playlists doesn't know where the library has them now (see `read_without_start`).
-        let fits = || Ok::<_, Problem>(copy.exists() && (knows_lists(&copy) || !has_table(&self.db)?));
-        if !fits()? {
+        if !copy.exists() || self.has_outgrown(&copy)? {
             let something = "SELECT EXISTS (SELECT 1 FROM songs) OR EXISTS (SELECT 1 FROM corrections)
                              OR EXISTS (SELECT 1 FROM folders) OR EXISTS (SELECT 1 FROM sticks)";
             let lists = has_table(&self.db)? && !all_lists(&self.db)?.is_empty();
@@ -39,7 +37,7 @@ impl Home {
             // Two programs could begin at the same time.
             let lock = lock_file(&self.folder.join("backup.lock"))?;
             lock.lock().map_err(cant)?;
-            if !fits()? {
+            if !copy.exists() || self.has_outgrown(&copy)? {
                 self.copy_to(&copy)?;
                 self.backed_up = Some(today);
                 forget_old(&self.folder)?;
@@ -48,6 +46,17 @@ impl Home {
         }
         self.backed_up = Some(today);
         Ok(None)
+    }
+
+    /// Whether this copy is from before the playlists, so that it doesn't know where the library has them now (see
+    /// `read_without_start`). Not when it has a correction that is missing here: then somebody has put an older library
+    /// in the place of the newer one, and the copy is the only one that still has it.
+    fn has_outgrown(&self, copy: &Path) -> Result<bool, Problem> {
+        if knows_lists(copy) || !has_table(&self.db)? {
+            return Ok(false);
+        }
+        let Ok(old) = open_whole(copy).and_then(|db| all_corrections(&db)) else { return Ok(false) };
+        Ok(all_corrections(&self.db)?.starts_with(&old))
     }
 
     /// Until the last step, the copy has a name that nobody takes for a backup.
