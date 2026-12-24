@@ -53,9 +53,15 @@ pub fn pulled(options: &Options) -> bool {
     let mut dice = Dice(seed);
     let mut result: BTreeMap<How, BTreeMap<(Class, String), usize>> = BTreeMap::new();
     // How long each step takes when nobody pulls the stick out.
-    let mut usual = vec![Duration::from_millis(300); day.steps.len()];
+    let mut usual = Vec::new();
     let (mut longest, mut errors, mut hurt, mut again) = (Duration::ZERO, 0, 0, 0);
     let mut story = Story::new(&day, &*way, World::new(), &books);
+    for _ in &day.steps {
+        let stick = mount().unwrap();
+        let begin = Instant::now();
+        story.step(&Ready::test_folder(&stick.place).unwrap()).unwrap();
+        usual.push(begin.elapsed());
+    }
     // A hang must end the test, not the patience of a person.
     let last = Mutex::new(Instant::now());
     let over = AtomicBool::new(false);
@@ -141,9 +147,7 @@ pub fn pulled(options: &Options) -> bool {
             story = story_of(story.world_now(), &story.now, &seen);
             if story.now.step == step && !lost {
                 again += 1;
-                let begin = Instant::now();
                 let done = catch(|| story.step(&Ready::test_folder(&stick.place).map_err(|problem| problem.0)?));
-                usual[step] = begin.elapsed();
                 drop(stick);
                 stick = mount().unwrap();
                 let seen = match done {
@@ -171,6 +175,7 @@ pub fn pulled(options: &Options) -> bool {
             fine &= *class < Class::Broken || !repair && !text.contains(PANIC);
         }
     }
+    println!("    The usual time of a step: {:?} for the longest.", usual.iter().max());
     println!("    {errors} steps gave an error, {again} steps were done again. The longest took {longest:?}.");
     println!("    {hurt} times the file system itself was damaged when the stick came back.");
     fine || options.way() != "own"

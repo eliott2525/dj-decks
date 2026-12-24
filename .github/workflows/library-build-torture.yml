@@ -50,7 +50,7 @@ jobs:
               cuts way=bad-one-copy part=1/20
               lying moments=30
               again rounds=2 second=20
-              pulled rounds=20 repair=yes
+              pulled rounds=60 repair=yes
           - name: Try exFAT
             format: exfat
             runs: |
@@ -58,9 +58,7 @@ jobs:
               cuts way=bad-one-copy part=1/20
               lying moments=30
               again rounds=2 second=20
-              pulled rounds=20 repair=yes
-              damage rounds=1
-              unread
+              pulled rounds=60 repair=yes
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

@@ -85,7 +85,7 @@ struct Record {
 fn record(lab: &Lab, name: &str, way: &dyn Way, format: Format, day: &Day, start: Start) -> Result<Record, String> {
     let (image, notes) = (lab.file(name), lab.file(&format!("{name}.log")));
     let disk = Disk::load(&image).unwrap();
-    disk::empty(&notes, 3 << 30);
+    disk::empty(&notes, 1 << 30);
     let (before, promises, libraries, worlds, first);
     {
         let (data, notes) = (Loop::new(&image), Loop::new(&notes));
