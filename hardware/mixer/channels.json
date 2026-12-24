@@ -1,0 +1,72 @@
+{
+  "says": "PROPOSED. Nothing is bought or tried. Channels count from 1.",
+  "rate": 48000,
+  "inputs": [
+    {
+      "channel": 1,
+      "name": "A.L",
+      "what": "Player A, left"
+    },
+    {
+      "channel": 2,
+      "name": "A.R",
+      "what": "Player A, right"
+    },
+    {
+      "channel": 3,
+      "name": "B.L",
+      "what": "Player B, left"
+    },
+    {
+      "channel": 4,
+      "name": "B.R",
+      "what": "Player B, right"
+    }
+  ],
+  "outputs": [
+    {
+      "channel": 1,
+      "name": "room.L",
+      "what": "Room, left"
+    },
+    {
+      "channel": 2,
+      "name": "room.R",
+      "what": "Room, right"
+    },
+    {
+      "channel": 3,
+      "name": "phones.L",
+      "what": "Headphones, left"
+    },
+    {
+      "channel": 4,
+      "name": "phones.R",
+      "what": "Headphones, right"
+    }
+  ],
+  "sources": {
+    "analogue": {
+      "A": {
+        "device": "card",
+        "first": 1
+      },
+      "B": {
+        "device": "card",
+        "first": 3
+      },
+      "clocks": "one: the card counts for A, B, the room and the headphones"
+    },
+    "network": {
+      "A": {
+        "device": "stream A",
+        "first": 1
+      },
+      "B": {
+        "device": "stream B",
+        "first": 1
+      },
+      "clocks": "three: A, B and the card. Each source is corrected to the card"
+    }
+  }
+}
