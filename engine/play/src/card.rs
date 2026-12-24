@@ -27,6 +27,8 @@ const FORMATS: [SampleFormat; 3] = [SampleFormat::F32, SampleFormat::I32, Sample
 const MOST_WORDS: usize = 20;
 /// The same kind of error is kept again only after this long.
 const SAME_WORDS: Nanos = 1_000_000_000;
+/// More kinds than cpal has.
+const KINDS: usize = 16;
 
 /// How many errors the card had.
 #[derive(Debug, Default)]
@@ -191,15 +193,17 @@ impl Card {
         let lent = Lent { live: Some(live), back };
         let (mut words, said) = RingBuffer::new(MOST_WORDS);
         let errors = Arc::clone(errors);
-        let mut last: Option<(ErrorKind, Nanos)> = None;
+        let mut last: [Option<(ErrorKind, Nanos)>; KINDS] = [None; KINDS];
         // This runs on the thread of the sound too, so it only counts, and puts the error where there is room already.
         let failed = move |err: cpal::Error| {
             let (kind, now) = (err.kind(), os::now());
             let count = if kind == ErrorKind::Xrun { &errors.xruns } else { &errors.other };
             count.fetch_add(1, Ordering::Relaxed);
-            // A broken card can say the same a million times a second.
-            if last.is_none_or(|(before, at)| before != kind || now.saturating_sub(at) >= SAME_WORDS) {
-                last = Some((kind, now));
+            // A broken card can say the same a million times a second, or two things in turn.
+            let place = last.iter_mut().find(|place| place.is_none_or(|(before, _)| before == kind));
+            if let Some(place) = place.filter(|place| place.is_none_or(|(_, at)| now.saturating_sub(at) >= SAME_WORDS))
+            {
+                *place = Some((kind, now));
                 let _ = words.push((now.saturating_sub(start), err));
             }
         };

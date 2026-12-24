@@ -29,8 +29,7 @@ const MOST_EVENTS: usize = 100;
 const TURN: Nanos = 5_000_000;
 /// A card that asks for nothing for this long has stopped.
 const STALLED: Nanos = 5_000_000_000;
-/// A card with more errors than this, not counting when it ran out of sound, is gone or broken.
-#[cfg(all(feature = "card", target_os = "linux"))]
+/// A card with more errors than this since it last took sound is gone or broken. Running out of sound doesn't count.
 const MOST_ERRORS: u64 = 1000;
 /// A card that needs twice as long as the sound lasts, and this much more, never keeps up.
 const SLOW: Nanos = 10_000_000_000;
@@ -456,9 +455,9 @@ fn play_live(
     #[cfg(all(feature = "card", target_os = "linux"))]
     let errors = Arc::new(crate::card::Errors::default());
     #[cfg(all(feature = "card", target_os = "linux"))]
-    let only_errors = || errors.other.load(Ordering::Relaxed) > MOST_ERRORS;
+    let errors_now = || errors.other.load(Ordering::Relaxed);
     #[cfg(not(all(feature = "card", target_os = "linux")))]
-    let only_errors = || false;
+    let errors_now = || 0;
     // The clock gets a moment to start its thread. A card starts when it is ready.
     let start = os::now() + if card.is_some() { 0 } else { 50_000_000 };
     let mut feeder = Feeder::new(Arc::clone(script), loaded, start);
@@ -481,6 +480,7 @@ fn play_live(
     let mut notes = Vec::new();
     let mut stalled = 0;
     let mut progress = (0, os::now());
+    let mut errors_before = 0;
     // Without a number of seconds, only the keyboard ends it.
     let most_time =
         if total == u64::MAX { Nanos::MAX } else { (frames_to_nanos(total, rate) * 2).saturating_add(SLOW) };
@@ -507,6 +507,7 @@ fn play_live(
         let blocks = signs.blocks.load(Ordering::Relaxed);
         if blocks != progress.0 {
             progress = (blocks, now);
+            errors_before = errors_now();
         } else if now.saturating_sub(progress.1) > STALLED {
             stalled = 1;
             notes.push("The card stopped asking for sound.".into());
@@ -514,7 +515,7 @@ fn play_live(
             break;
         }
         // Its thread asks again and again without a pause, before all other programs. So it must end soon.
-        if only_errors() {
+        if errors_now() - errors_before > MOST_ERRORS {
             stalled = 1;
             notes.push("The card only gave errors, so the run stopped early.".into());
             signs.done.store(true, Ordering::Release);

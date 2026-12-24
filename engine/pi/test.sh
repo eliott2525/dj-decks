@@ -137,7 +137,7 @@ has "LOOK  The sound can't go before other work yet"
 has "printf '@audio - rtprio 95\\n@audio - memlock unlimited\\n' | sudo tee"
 
 name="the messages of the kernel"
-new_pi; : >"$box/kernel"; run 0 check; has 'LOOK  You may not read what Linux says about USB and power'
+new_pi; : >"$box/kernel"; run 0 check; has 'LOOK  You may not read what Linux says about USB and power'; has 'sudo usermod -aG adm $USER'
 
 name="sound cards"
 new_pi
@@ -210,12 +210,15 @@ put plays <<'END'
 echo "deck-play: can't play '/media/somebody/A secret song.mp3': No such file" >&2; exit 2
 END
 run 2 run --card Device --track '/media/somebody/A secret song.mp3'
-has "can't play 'your track': No such file"
-said=$(cat "$reports/all.txt" "$reports"/*/how.txt); has "'your track'"; hasnt secret; hasnt somebody
+has "can't play '/media/somebody/A secret song.mp3': No such file"; has "Result: it couldn't play. text.txt says why"
+said=$(cat "$reports/all.txt" "$reports"/*/how.txt); has 'text.txt says why'; hasnt secret; hasnt somebody
 last kernel.txt; has 'USB disconnect'; has 'Undervoltage'; hasnt 0123456789; hasnt 12:34; hasnt wlan0
-again; echo 'echo "deck-play: no .../A secret song.mp3" >&2; exit 2' | put plays
-run 2 run --card Device --track '/media/somebody/A secret song.mp3'
-said=$(cat "$reports/all.txt" "$reports"/*/how.txt); has 'text.txt says why'; hasnt secret
+# The file with the beats has the name of the track too, and a script can be in a folder with a name.
+for why in "'A secret song.beats.txt' has a mistake in line 3" "can't read the script '/media/somebody/presses.txt'"; do
+  again; echo "echo \"deck-play: $why\" >&2; exit 2" | put plays
+  run 2 run --card Device --track '/media/somebody/A secret song.mp3' --script /media/somebody/presses.txt
+  said=$(cat "$reports/all.txt" "$reports"/*/how.txt); has 'text.txt says why'; hasnt secret; hasnt somebody
+done
 : >"$box/kernel"
 
 name="records of a run"

@@ -184,7 +184,8 @@ check_tools() {
     hint "sudo apt install git"
   fi
   if [ -z "$(journalctl -k -q -n 1 --no-pager 2>/dev/null)" ]; then
-    look "You may not read what Linux says about USB and power, so records don't have it. Join the group adm, as for audio"
+    look "You may not read what Linux says about USB and power, so records don't have it. Join the group adm, and then log out and in again:"
+    hint "sudo usermod -aG adm \$USER        To undo it: sudo gpasswd -d \$USER adm"
   fi
   if [ -x "$player" ]; then good "deck-play is built"; else look "deck-play isn't built yet: engine/pi/pi.sh build"; fi
 }
@@ -389,16 +390,19 @@ run() {
     case $code in
       0) what="nothing was late, missing or broken" ;;
       1) what=$(sed -n 's/^PROBLEM: //p' "$folder/text.txt" | tr '\n' ' ') ;;
-      2) what="it couldn't play. $(grep '^deck-play: ' "$folder/text.txt" | tail -n 1)" ;;
+      2)
+        # Other reasons can have the name of the track or a folder in them. Those stay in text.txt.
+        what=$(grep '^deck-play: ' "$folder/text.txt" | tail -n 1)
+        case $what in
+          "deck-play: no sound card has "* | "deck-play: can't use the card "* | "deck-play: can't start the card"* | \
+            "deck-play: the card '"*) what="it couldn't play. $what" ;;
+          *) what="it couldn't play. text.txt says why" ;;
+        esac
+        ;;
       124) what="it hung, and was stopped from outside" ;;
       137) what="something killed it. Perhaps there was too little memory" ;;
       *) what="it crashed" ;;
     esac
-  fi
-  # The reason can have the name of the track in it. That stays in text.txt.
-  if [ $code -eq 2 ] && [ "${track#made-up}" = "$track" ]; then
-    case $what in *"$track"*) what="${what%%"$track"*}your track${what#*"$track"}" ;; esac
-    case $what in *"$(basename -- "$track")"*) what="it couldn't play. text.txt says why" ;; esac
   fi
   [ "$kernel" -eq 0 ] || what="$what The kernel said something meanwhile: see kernel.txt."
   echo "End code $code: $what" >>"$folder/how.txt"

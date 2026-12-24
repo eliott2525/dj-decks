@@ -73,7 +73,7 @@ Each `run` makes a folder in `engine/target/pi/reports`, also when it fails. `al
 
 The end code is that of `deck-play`: 0 is good, 1 means late, missing or broken, and 2 means it couldn't play. 130 means that you stopped it, 124 that it hung for longer than twice its time, and 137 that something else killed it.
 
-You can share these files. They have no serial numbers and no name of the computer. The name of your track is only in `text.txt`, and only when the track couldn't be read.
+You can share these files. They have no serial numbers and no name of the computer. Only `text.txt` can have the name of your track or the folder of a file in it, when one of them couldn't be read. Look at it before you share it.
 
 ## When something is wrong
 
@@ -100,7 +100,8 @@ All of this ran on [GitHub's shared ARM machines](../../.github/workflows/pi.yml
 
 | What | How it was tested |
 |---|---|
-| Steps 2 to 5, as a user without `sudo` | On Debian 13, which Raspberry Pi OS is made of, with 3 GB of memory. It built in about half a minute, used at most 1.4 GB, and changed nothing outside the project |
+| `check` and `build`, as a user without `sudo` | On Debian 13, which Raspberry Pi OS is made of, with 3 GB of memory. It built in about half a minute, used at most 1.4 GB, and changed nothing outside the project |
+| `run`, a missing card and a sound server that dies | **Simulated:** in the same Debian 13, on a sound server that throws the sound away. Linux has no card there, so `cards` finds none |
 | What `check` and `cards` say about a Pi 5 | **Simulated:** with folders that look like those of a Pi, written after the documentation and the source of Linux |
 | A USB sound card: playing, pulled out, missing, in use by another program | **Simulated:** a USB card that QEMU makes up, on a pretend computer with the real Linux driver for USB cards |
 | The command that lets the sound go first | On the same pretend computer, exactly as `check` shows it |
