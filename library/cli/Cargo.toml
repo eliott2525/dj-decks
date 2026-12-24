@@ -13,8 +13,8 @@ decks-analyse.workspace = true
 decks-home.workspace = true
 decks-stick.workspace = true
 decks-store.workspace = true
-# Ctrl-C ends a run in the right way.
-ctrlc = "3"
+# Ctrl-C ends a run in the right way. MIT or Apache.
+ctrlc = "3.5"
 
 [lints]
 workspace = true
