@@ -82,7 +82,7 @@ You can share these files. They have no serial numbers and no name of the comput
 | "temporarily busy" | Another program has the card. `check` says which one |
 | "no sound card has ... in its name" | Is it plugged in? `cards` lists what Linux sees |
 | "can't play at 48000 Hz in a way that this tool knows" | Write `plughw:` in place of `hw:` |
-| "not available. It may have been disconnected" while it plays | The card was pulled out or lost its power. `kernel.txt` says which, and `check` looks at the power |
+| "Device disconnected" while it plays | The card was pulled out or lost its power. The run ends 5 seconds later. `kernel.txt` says which, and `check` looks at the power |
 | "times, the card ran out of sound" (xruns) | Do step 6. Then try `--block 512` |
 | Little holes, and the report is all good | One USB card [loses sound without a word](../notes/07-performance.md#7-the-raspberry-pi-5) with blocks under 96 |
 

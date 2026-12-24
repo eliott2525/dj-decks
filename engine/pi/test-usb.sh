@@ -93,12 +93,13 @@ has report.json '"memory_locked": true'
 step "Pull the card out while it plays"
 (sleep 25; qemu 'device_del card') &
 play 1 --card "$card" --block 1024 --seconds 120
-has report.json 'not available'
+has report.json 'disconnected'
+has report.json 'The card stopped asking for sound'
 has kernel.txt 'USB disconnect'
 
 step "Play without a card"
 play 2 --card "$card"
-has how.txt "couldn't play"
+has how.txt "couldn't play. deck-play: no sound card has"
 
 step "Plug it in again, while another program uses it"
 qemu 'device_add usb-audio,id=card,bus=usb.0,audiodev=ear'
