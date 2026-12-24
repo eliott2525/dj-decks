@@ -1,7 +1,8 @@
 //! Finds where the sound ends in a file that has no end of its own.
 //!
 //! An MP3 is a row of packets, and programs put titles and pictures after the last one. The reader would go on looking
-//! for packets in there, and a picture can look like one.
+//! for packets in there, and a picture can look like one. A FLAC has no tags at its end by its own rules, but old
+//! programs put some there, and then the reader left out the last packet.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -9,7 +10,7 @@ use symphonia::core::io::MediaSource;
 
 /// Kinds of files that say themselves where their sound is.
 fn has_an_end(head: &[u8]) -> bool {
-    [b"RIFF", b"FORM", b"fLaC"].iter().any(|start| head.starts_with(*start)) || head.get(4..8) == Some(b"ftyp")
+    [b"RIFF", b"FORM"].iter().any(|start| head.starts_with(*start)) || head.get(4..8) == Some(b"ftyp")
 }
 
 /// The place after the last byte that can be sound, and leaves the file at its start.

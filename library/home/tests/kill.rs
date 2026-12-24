@@ -81,7 +81,7 @@ fn a_batch_that_is_killed_loses_nothing() {
         }
         let open = || Home::open(&folder.join("library")).unwrap();
         let ids = open().look(&folder.join("music")).unwrap().new;
-        let grid = Some(Grid { bpm: 128.1, first: 0.3, bar: true });
+        let grid = Some(Grid { bpm: 128.1, first: 0.03, bar: true });
         let said = [What::Grid(grid), What::Key(Some(Key::new(2, true))), What::Grid(None), What::Found(Field::Grid)];
         let said: Vec<_> = (0..4).map(|n| open().correct(ids[n], said[n]).unwrap()).collect();
 

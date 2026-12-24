@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// An odd number of bits, to see that each one of them comes back.
-const BY_HAND: Grid = Grid { bpm: 123.456_789_012_345_67, first: 0.1 + 0.2, bar: true };
+const BY_HAND: Grid = Grid { bpm: 123.456_789_012_345_67, first: (0.1 + 0.2) / 7.0, bar: true };
 
 /// The file that a stick would get for this song.
 fn file(home: &Home, id: AudioId) -> PathBuf {

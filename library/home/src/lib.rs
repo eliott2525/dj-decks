@@ -106,6 +106,17 @@ pub struct Pack {
     /// Songs that were there at the last look, but whose files are gone or hold other music now. They aren't in the
     /// library above. Look through the folders again.
     pub left_out: Vec<AudioId>,
+    /// Those of them that were in a folder that isn't there now: perhaps its disk isn't connected.
+    pub away: Vec<AudioId>,
+}
+
+/// What came of going back to a backup.
+#[derive(Debug)]
+pub struct Restored {
+    pub home: Home,
+    /// Corrections of the library from before that nobody can read any more, and that the backup doesn't have either.
+    /// `None` when so much is damaged or gone that nobody can count them.
+    pub lost: Option<usize>,
 }
 
 /// Two devices said different things about a song.

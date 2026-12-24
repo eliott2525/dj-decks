@@ -1,14 +1,14 @@
 //! Everything with a stick.
 
 use crate::args::Args;
-use crate::show::{self, Progress, clean, count, say, size, warn};
+use crate::show::{self, Progress, clean, count, few, say, size, warn};
 use crate::{End, open, open_or_begin, songs};
 use decks_stick::{Ready, Stick};
 use decks_store::search::Memory;
 use decks_store::{Checked, Step};
 use decks_sync::{Now, Problem, Took, Wish, take_from_stick, write_stick};
-use decks_types::{AudioId, Library, Song};
-use std::collections::HashMap;
+use decks_types::{AudioId, Library};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -74,7 +74,10 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     args.only(&["playlist", "repair-files", "remove-songs", "keep-in", "test-folder", "test-image"])?;
     let said = args.one("the name or the folder of the stick")?;
     let mut home = open(args)?;
-    let playlists = args.every("playlist");
+    let lists = home.playlists()?;
+    let playlists = args.every("playlist").into_iter();
+    let playlists = playlists.map(|name| Ok(songs::playlist(&lists, &name, |list| &list.0)?.0.clone()));
+    let playlists = playlists.collect::<Result<Vec<_>, Problem>>()?;
     let wish = Wish {
         playlists: (!playlists.is_empty()).then_some(playlists),
         repair_files: args.has("repair-files"),
@@ -109,10 +112,14 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
         Problem(format!("{text}\nThe stick is not finished. Once this is solved, the same command goes on from there."))
     })?;
 
-    let names: HashMap<AudioId, String> =
-        home.entries()?.into_iter().map(|entry| (entry.song.id, show::name(&entry.song))).collect();
-    let name = |id: &AudioId| names.get(id).cloned().unwrap_or_else(|| show::short(*id));
     let filled = &wrote.filled;
+    let entries = home.entries()?;
+    let mut names: HashMap<AudioId, String> = HashMap::new();
+    for song in wrote.took.library.iter().flat_map(|library| &library.songs).chain(entries.iter().map(|one| &one.song))
+    {
+        names.insert(song.id, show::name(song));
+    }
+    let name = |id: &AudioId| names.get(id).cloned().unwrap_or_else(|| show::short(*id));
     say(format!(
         "On the stick: {} and {}. Copied now: {} ({}). There already: {}. Old files taken away: {}.",
         count(filled.library.songs.len(), "song"),
@@ -122,11 +129,21 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
         filled.kept,
         filled.removed
     ));
-    for (id, why) in &filled.failed {
-        say(format!("  Not on the stick: {}: {}", name(id), clean(why)));
-    }
-    for id in &wrote.left_out {
-        say(format!("  Not on the stick: {}: its file has changed or is gone. Type `prepare` first.", name(id)));
+    let failed = filled.failed.iter().map(|(id, why)| format!("{}: {}", name(id), clean(why)));
+    few("not on the stick, because the copy failed", "song", failed.collect());
+    let left_out = wrote.left_out.iter().map(name).collect();
+    few("not on the stick, because the file has changed or is gone. Type `prepare` first", "song", left_out);
+    let went = wrote.went.iter().filter(|id| !wrote.left_out.contains(id)).map(name).collect();
+    few("taken away, because not in what you wrote now", "song", went);
+    let on_stick: HashSet<AudioId> = filled.library.songs.iter().map(|song| song.id).collect();
+    let waiting = entries.iter().filter(|one| on_stick.contains(&one.song.id));
+    let waiting = waiting.filter(|one| one.missing.iter().any(|(_, why)| why.is_none())).count();
+    if waiting > 0 {
+        say(format!(
+            "Not analysed completely: {} on the stick. The player can't show all beats, keys and waveforms. Type \
+             `decks-library prepare`, and then this command again.",
+            count(waiting, "song")
+        ));
     }
     if filled.missing > 0 {
         say(format!("Not everything fits. {} more must be free.", size(filled.missing)));
@@ -135,7 +152,7 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
         say("Stopped. What is on the stick is complete and can be used. The same command goes on from here.");
         return Ok(End::Stopped);
     }
-    let complete = filled.failed.is_empty() && wrote.left_out.is_empty() && filled.missing == 0;
+    let complete = filled.failed.is_empty() && wrote.left_out.is_empty() && filled.missing == 0 && waiting == 0;
     let Some(checked) = &wrote.checked else { return Ok(End::Stopped) };
     if checked.stopped {
         say("Stopped before everything was read again. To do it later: decks-library check STICK");
@@ -231,6 +248,8 @@ pub fn check(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     ));
     tell_wrong(&checked, &|id| names.get(id).cloned().unwrap_or_else(|| show::short(*id)));
     let mut good = checked.is_good();
+    let without = checked.without_wave.iter().map(|id| names.get(id).cloned().unwrap_or_else(|| show::short(*id)));
+    few("without a waveform on the stick", "song", without.collect());
     // The library on this Mac may not even exist yet.
     if let Ok(home) = open(args) {
         match home.stick_number(library.stick)? {
@@ -239,12 +258,17 @@ pub fn check(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
                 say("This isn't the library that this Mac wrote last on it. It is an older one.");
                 good = false;
             }
+            Some(last) if last < library.number => say("Another Mac wrote this stick after this one."),
             Some(_) => {}
         }
     }
     if checked.stopped {
         say("Stopped before everything was read.");
         return Ok(End::Stopped);
+    }
+    if good && !checked.without_wave.is_empty() {
+        say("Everything else is there. For the waveforms: decks-library prepare, and then decks-library write STICK");
+        return Ok(End::Look);
     }
     match (good, args.has("deep")) {
         (true, true) => say("Everything is there, and all music is exactly what was written."),
@@ -255,12 +279,13 @@ pub fn check(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
 }
 
 pub fn find(args: &Args, words: &[String]) -> Result<End, Problem> {
-    args.only(&["bpm", "goes-with", "check", "sort", "playlist", "limit", "test-folder", "test-image"])?;
+    // Every song on a stick has its file, so `--all` changes nothing.
+    args.only(&["bpm", "goes-with", "check", "sort", "playlist", "limit", "all", "test-folder", "test-image"])?;
     let (said, words) = words
         .split_first()
         .ok_or_else(|| Problem("Type the name or the folder of the stick after `find`, and then the words.".into()))?;
     let mut ask = songs::ask(args, words)?;
-    ask.needs_a_look = args.has("check");
+    let limit = std::mem::replace(&mut ask.limit, usize::MAX);
     let top = top(args, said)?;
     let read = decks_store::read(&top)?;
     if read.older {
@@ -268,16 +293,26 @@ pub fn find(args: &Args, words: &[String]) -> Result<End, Problem> {
     }
     let mut library: Library = read.library;
     if let Some(name) = args.get("playlist") {
-        let list = library.playlists.iter().find(|list| list.name == name);
-        let list = list.ok_or_else(|| Problem(format!("There is no playlist \"{name}\" on the stick.")))?;
-        let songs: Vec<Song> = list.songs.iter().filter_map(|at| library.songs.get(*at as usize)).cloned().collect();
-        library.songs = songs;
+        let list = songs::playlist(&library.playlists, name, |list| &list.name)?;
+        let mut once = HashSet::new();
+        let songs = list.songs.iter().filter(|at| once.insert(**at)).filter_map(|at| library.songs.get(*at as usize));
+        library.songs = songs.cloned().collect();
     }
     let shown = library.shown(&decks_store::corrections::read(&top)?.all);
-    let hits = Memory::new(&library, &shown)?.find(&ask);
-    for at in &hits.songs {
-        say(show::line(&library.songs[*at as usize], &shown[*at as usize]));
+    let mut hits = Memory::new(&library, &shown)?.find(&ask).songs;
+    let reasons = |at: &u32| match args.has("check") {
+        true => show::doubts(&library.songs[*at as usize], &shown[*at as usize]),
+        false => Vec::new(),
+    };
+    hits.retain(|at| !args.has("check") || !reasons(at).is_empty());
+    if args.has("playlist") && !args.has("sort") {
+        // The songs are in the order of the playlist.
+        hits.sort_unstable();
     }
-    warn(count(hits.total, "song"));
+    for at in hits.iter().take(limit) {
+        say(show::noted(&library.songs[*at as usize], &shown[*at as usize], &reasons(at)));
+    }
+    let more = if hits.len() > limit { format!(", and {limit} of them are shown") } else { String::new() };
+    warn(format!("{}{more}", count(hits.len(), "song")));
     Ok(End::Good)
 }

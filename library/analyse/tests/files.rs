@@ -165,7 +165,17 @@ fn tags_and_names_change_nothing() {
         ("mp3", four(bare)),
         ("mp3", four(&raw[raw_start..])),
         ("aac", vec![aac.clone(), [id3(NAMES, 5000), aac].concat()]),
-        ("flac", vec![flac16.clone(), flac(&flac16, NAMES, 10), flac(&flac16, ["a", "b", "c", "d"], 70_000)]),
+        (
+            "flac",
+            vec![
+                flac16.clone(),
+                flac(&flac16, NAMES, 10),
+                flac(&flac16, ["a", "b", "c", "d"], 70_000),
+                // Old programs put their own tags around it.
+                [flac16.clone(), id3v1("Old")].concat(),
+                [id3(NAMES, 0), flac16.clone(), id3v1("Old")].concat(),
+            ],
+        ),
         ("m4a", vec![m4a_aac.clone(), m4a(&m4a_aac, NAMES, false), m4a(&m4a_aac, NAMES, true)]),
         ("m4a", vec![m4a_alac.clone(), m4a(&m4a_alac, NAMES, false), m4a(&m4a_alac, NAMES, true)]),
         (
@@ -359,6 +369,17 @@ fn damaged_files() {
         [("empty.mp3", vec![]), ("text.mp3", b"not music at all ".repeat(500)), ("zero.wav", vec![0; 9000])]
     {
         assert!(who(&folder, name, &bytes).is_err(), "{name} is a song");
+    }
+    // Rates that no music has. With 4,000,000,000, the waveform would take 8 GB.
+    for (rate, good) in
+        [(1_u32, false), (3_999, false), (4_000, true), (768_000, true), (768_001, false), (4_000_000_000, false)]
+    {
+        let mut bytes = wav(44_100, &[1000; 9000], &[], &[]);
+        let at = bytes.windows(4).position(|four| four == b"fmt ").unwrap() + 12;
+        bytes[at..at + 4].copy_from_slice(&rate.to_le_bytes());
+        let got = who(&folder, "rate.wav", &bytes);
+        assert_eq!(got.is_ok(), good, "{rate}: {got:?}");
+        assert!(good || got.unwrap_err().contains("damaged"));
     }
     assert!(identify(&folder.join("nothing.mp3")).is_err());
     assert!(identify(&folder).is_err());

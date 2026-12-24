@@ -30,7 +30,7 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 
 ## Who a song is
 
-- **I1.** The `AudioId` is calculated from the packed sound in the file. New tags, a new picture, a new name or another folder don't change it. One other piece of sound does. So does another amount of silence to leave out at the start, because then every beat moves.
+- **I1.** The `AudioId` is calculated from the packed sound in the file. New tags, also old kinds of tags at the end of an MP3, AAC or FLAC, a new picture, a new name or another folder don't change it. One other piece of sound does. So does another amount of silence to leave out at the start, because then every beat moves.
 - **I2.** Two files with the same sound are one song. It is analysed once. The tags of the file that was found first count.
 - **I3.** A new file of the same music, for example a WAV in place of an MP3, is another song. `look_alikes` finds the old one. The program may offer to copy the corrections, and never does it alone: the two can start at another moment.
 - **I4.** The files of the owner are only read. Nothing in this folder ever changes, moves, renames or deletes one, or writes into a folder of music.
@@ -43,10 +43,11 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - **A4.** Before a song is touched, it is written down that it begins. When the program died, the songs that were in progress come last in the next run, one at a time with nothing beside them. One that was in progress at three deaths in a row counts as failed (A3). A stop that the program itself noticed is no death.
 - **A5.** A new version of one analyser makes its answers again, and no others. Until the new answer is there, the old one counts.
 - **A6.** When `stop` becomes true, no new song begins, and what was finished is saved. It takes at most a few seconds, also in the middle of the AI model.
-- **A7.** A file that is gone keeps its answers and corrections, but its song isn't written to a stick. If it comes back, with any name, nothing is analysed again. A file that holds other music since the last look counts as gone: its old grid must never go with the new sound.
+- **A7.** A file that is gone keeps its answers and corrections, but its song isn't written to a stick. If it comes back, with any name, nothing is analysed again. When its whole folder isn't there now, or is empty, a disk may not be connected. Then nobody knows, and its songs stay as they were, unless they are found in another place. A file that holds other music since the last look counts as gone: its old grid must never go with the new sound.
 - **A8.** What the decoder noticed about damage is kept with the song and shown: how many seconds are silent, and whether the file stops too early. A disk that fails for a moment must not look like a damaged file. So after the decoder noticed something, the file is unpacked again, and only two equal results count. Otherwise the next run tries again.
 - **A9.** The beats use the AI model when its file is there. Without it, the first beat of the bar isn't known, and that is a doubt. Answers without the model are made again once it is there. Answers with it are never replaced by answers without it.
-- **A10.** Looking through a folder again reads only the files that are new or have changed: another size, another time of the last change, or another place on the disk. The owner can ask for all of them.
+- **A10.** Looking through a folder again reads only the files that are new or have changed: another size, another time of the last change, or another place on the disk. The owner can ask for all of them. What looks like music and isn't taken is told with the reason: a hidden name, a link to a folder, a song that is only in iCloud, a kind of file that we don't read. The music in our own `DECKS` folder on a stick is a copy, and is passed over.
+- **A11.** A file that claims less than 4,000 or more than 768,000 samples in a second is damaged, and isn't unpacked. No music has such a rate, and the waveform of one with 4,000,000,000 took 8 GB of memory.
 
 ## Corrections
 
@@ -54,24 +55,26 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - **C2.** The owner's word counts for the whole field: the grid (tempo, first beat and bar together), or the key. No later analysis changes any of it.
 - **C3.** The owner can take it back. Then the newest found answer counts again.
 - **C4.** Nothing is deleted on the Mac. `history` has every correction ever made.
-- **C5.** Each correction has a **stamp**: a count, and the number of the device that made it. A device remembers its largest count itself, on its own disk, and saves it **before** it uses it. So it never uses one twice, also with another stick, after damage, and when it is killed. A device that loses its memory, or a Mac that goes back to a backup, takes a new number by chance.
+- **C5.** Each correction has a **stamp**: a count, and the number of the device that made it. A device remembers its largest count itself, on its own disk, and saves it **before** it uses it. So it never uses one twice, also with another stick, after damage, and when it is killed. A device that loses its memory, a Mac that goes back to a backup, and a copy of a library take a new number by chance. The library remembers its place on the disk and the time when its file was made, so a copy is noticed when it is opened. Only a copy of the whole disk, bit by bit, isn't noticed then: the first of the two that finds an unknown correction with its own number on a stick takes a new one.
 - **C6.** Each correction also says which ones it **replaces**: those that counted for its maker at that moment. The ones that nobody replaces are the *heads*. The head with the largest stamp is shown, in whatever order they come and however often.
 - **C7.** Two heads that say different things are a **disagreement**: two devices didn't know of each other. It is shown, and the owner chooses. The choice is a new correction that replaces all of them. Nothing is ever chosen in silence.
-- **C8.** Decoders don't agree on where some MP3 files start. So each correction carries the number of the decoder of the device that made it. When it isn't ours, a grid is shown with a warning. Nobody moves it alone.
-- **C9.** A correction that no deck could use (a tempo outside 1 to 1000, a first beat before the start) is refused, also when it comes from a stick.
+- **C8.** Decoders don't agree on where some MP3 files start. So each correction carries the number of the decoder of the device that made it. When it isn't ours, a grid is shown with a warning. Nobody moves it alone. The warning goes away when the owner hears the beats again: a new place for them, or "this is right". Choosing between two devices, copying from another song and changing only the tempo keep the number of the old decoder.
+- **C9.** A correction that no deck could use (a tempo outside 1 to 1000, a first beat before the start or after 1,000,000 seconds) is refused, also when it comes from a stick. The Mac also refuses a first beat after the end of the song.
+- **C10.** "What is shown is right" is refused when nothing was found yet. Otherwise, "no steady beat" would become the owner's word.
 
 ## The library on the Mac
 
 - **M1.** One folder, by default `~/Library/Application Support/dj-decks`, holds one SQLite file with everything that can't be made again, one with the waveforms, and the backups.
 - **M2.** Once a day, before the first change, the first file is copied to `backups`, with its date. A copy counts only after it was read again and found whole. The newest 7 stay, and one for each of the 8 weeks before. A library that is damaged is never copied over a good backup, and no backup is deleted then.
-- **M3.** Going back to a backup keeps the present file next to it, with its date, and takes over the corrections from it that can still be read.
+- **M3.** Going back to a backup keeps the present file next to it, with its date, and takes over the corrections and folders from it that can still be read. The owner hears how many corrections are lost, or that nobody can say it.
 - **M4.** Two programs can work on it at once. Only one can analyse, or write a stick, at the same moment. The other one hears so at once.
+- **M5.** A library that is gone or empty while there are backups is an error. A new one would hide it.
 
 ## Playlists
 
 - **P1.** Each folder with music in it, below the one that was added, is a playlist with the name of the folders: `Techno / Peak`. The order is that of the file names, with numbers as numbers: 2 comes before 10.
 - **P2.** Each M3U or M3U8 file in a folder that was added is a playlist with its order. A song can be there twice. Entries that can't be found are listed.
-- **P3.** Playlists point at songs and not at places, so a song that moves stays in its playlists. An M3U file that is gone takes its playlist with it at the next look.
+- **P3.** Playlists point at songs and not at places, so a song that moves stays in its playlists. An M3U file that is gone takes its playlist with it at the next look. One that has moved, with the same name and lines, stays one playlist and still knows its songs.
 
 ## The stick
 
@@ -81,11 +84,12 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - **S4.** **Before the first write, the stick is taken off, repaired with the program of the system, and mounted again.** Every time, because nobody can see for sure whether it was taken out properly. Without it, FAT32 and exFAT can give the same part of the disk to two files after a power cut. When the repair fails, nothing is written. Reading needs no repair. In the code, a write needs a value of the type `Ready`, and only a repair or a test gives one.
 - **S5.** After an error while writing, nothing more is written until the stick was repaired again.
 - **S6.** `publish` is all or nothing. After a crash, a power cut or a stick that is pulled out at any moment, `read` gives the library from before or the new one, complete. Once `publish` has said `Ok`, it is the new one. There are three files, each a whole library with a checksum. A new one goes over the worst, never over the newest good one.
-- **S7.** A stick can say that it has saved something when it hasn't. So at the end the stick is taken off, mounted again and read again, and the owner hears whether all of it is there. `check` does the same later, and compares the number of the library with the one that the Mac wrote last on this stick.
+- **S7.** A stick can say that it has saved something when it hasn't. So at the end the stick is taken off, mounted again and read again, and the owner hears whether all of it is there. `check` does the same later, and compares the number of the library with the one that the Mac wrote last on this stick: a smaller one is an older library, and a larger one was written by another Mac. It also tells which songs have no waveform.
 - **S8.** `read` never gives a wrong library. When any byte in any file has changed, or a file is cut or missing, it gives a library that was really published (`older` is true when it isn't the last one), or it says `Damaged`. It never panics and never writes. When the newest file and the note with its number are both gone, nothing on the stick can say that there was a newer one.
 - **S9.** A file that can't be read for a moment isn't a damaged one. Then nothing is written.
 - **S10.** The music and the waveforms are on the stick, and safe, before a library names them. A file is only taken away when no readable library on the stick names it any more. When there is no room, the program first publishes the smaller library until the old ones are gone, then takes the files away, and only then copies.
 - **S11.** A song keeps its place on the stick as long as it is there. Its file has a length and a checksum in the library. A song whose copy failed isn't in the library, and the owner hears which ones.
+- **S11a.** No song leaves the stick in silence. The writing stops before the first change when a song would go because its folder isn't there now, and when more than half of the songs would go. The owner can say that it is right. All songs that went are told by name.
 - **S12.** Names work on FAT32 and exFAT, on a Mac and on Linux: no signs that one of them refuses, small and large letters are the same, and accents are written in one way.
 
 ## Corrections on the stick

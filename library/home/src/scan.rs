@@ -6,6 +6,8 @@ use decks_analyse::{Identity, MUSIC, identify};
 use decks_types::AudioId;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
+use std::fs::DirEntry;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -72,7 +74,26 @@ struct Fresh {
     found: Result<Identity, String>,
 }
 
+/// Says whether a file is in an added folder that isn't there now. Its disk may not be connected, so nobody knows whether
+/// the file still exists. An empty folder counts too: that is what is left where a disk was.
+pub(crate) fn away(folders: Vec<PathBuf>) -> impl Fn(&Path) -> bool {
+    let empty = |folder: &Path| std::fs::read_dir(folder).map_or(true, |mut inside| inside.next().is_none());
+    let folders: Vec<(PathBuf, bool)> = folders.into_iter().map(|one| (one.clone(), empty(&one))).collect();
+    move |file| {
+        let mut around = folders.iter().filter(|(folder, _)| file.starts_with(folder)).peekable();
+        around.peek().is_some() && around.all(|(_, empty)| *empty)
+    }
+}
+
 impl Home {
+    /// Whether this folder was added, had songs at the last look, and isn't there now or is empty. Looking through it
+    /// would say that all of its songs are gone.
+    pub fn is_away(&self, folder: &Path) -> Result<bool, Problem> {
+        let real = folder.canonicalize().unwrap_or_else(|_| whole(folder));
+        let away = away(folders(&self.db)?);
+        Ok(self.files()?.values().flatten().any(|file| file.starts_with(&real) && away(file)))
+    }
+
     /// Adds this folder, and looks for music and playlists in it and in all folders in it. `all`: reads every file, also
     /// those that look the same as the last time. `tell` hears how many files are done, and how many there are.
     pub fn scan(
@@ -137,6 +158,8 @@ impl Home {
         scan.unreadable.sort();
 
         let change = self.write()?;
+        let away = away(folders(&change)?);
+        let found: HashSet<AudioId> = seen.values().copied().collect();
         // Songs that got a file or lost one.
         let mut touched: HashSet<AudioId> = HashSet::new();
         for (path, file) in &known {
@@ -148,8 +171,10 @@ impl Home {
                     true
                 }
                 None if later.contains(path.as_path()) => continue,
-                // In other folders, we only look whether it is still there.
-                None => !path.starts_with(&folder) && file.there && path.is_file(),
+                // In other folders, we only look whether it is still there. When its folder isn't there, nobody knows,
+                // and it stays as it was. Unless its song was found here: then the folder has moved.
+                None if path.starts_with(&folder) => false,
+                None => file.there && (path.is_file() || away(path) && !found.contains(&file.id)),
             };
             if now != file.there {
                 // The path may hold another song since a moment ago. Then this line is about that one.
@@ -192,10 +217,10 @@ impl Home {
     pub fn forget_folder(&mut self, folder: &Path) -> Result<(), Problem> {
         self.backup_if_due()?;
         // The folder itself may be gone already.
-        let real = folder.canonicalize().unwrap_or(folder.into());
+        let real = folder.canonicalize().unwrap_or_else(|_| whole(folder));
         let change = self.write()?;
         let mut done = 0;
-        for one in [folder, &real] {
+        for one in [&whole(folder), &real] {
             done += change.execute("DELETE FROM folders WHERE path = ?", [one.as_os_str().as_bytes()])?;
         }
         if done == 0 {
@@ -321,7 +346,17 @@ fn gone(change: &Connection) -> rusqlite::Result<Vec<AudioId>> {
     all.filter(|id| id.as_ref().map_or(true, |id| !there.contains(id))).collect()
 }
 
-/// All music and M3U files, in the order of their names. A link to a folder isn't followed: it could lead back.
+/// The path from the top of the disk, without a `/` at its end. It doesn't have to exist.
+fn whole(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or(path.into()).components().collect()
+}
+
+/// Music that we can't read. The owner has to hear why it isn't there.
+const OTHERS: [&str; 14] =
+    ["ogg", "oga", "opus", "wma", "aifc", "m4p", "m4b", "ape", "wv", "mpc", "dsf", "dff", "mp2", "mka"];
+
+/// All music and M3U files, in the order of their names. What looks like music and isn't taken goes to `unreadable`. A
+/// link to a folder isn't followed: it could lead back.
 fn look(
     folder: &Path,
     stop: &AtomicBool,
@@ -335,19 +370,54 @@ fn look(
         Err(err) => return unreadable.push((folder.into(), format!("This folder can't be read: {err}."))),
     };
     entries.sort_by_key(|entry| entry.file_name());
+    // The music on a stick that we wrote is a copy.
+    let is_ours = |entry: &DirEntry| entry.file_name().as_bytes().starts_with(b"LIBRARY.");
+    if folder.file_name().is_some_and(|name| name == "DECKS") && entries.iter().any(is_ours) {
+        return;
+    }
     for entry in entries {
-        // A Mac writes hidden files like `._song.mp3` next to the real ones on some disks.
-        if stop.load(Ordering::Relaxed) || entry.file_name().as_bytes().starts_with(b".") {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let (name, path) = (entry.file_name(), entry.path());
+        let ending = |path: &Path| path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        let is_music = |path: &Path| MUSIC.contains(&ending(path).as_str());
+        // A Mac hides these. `...And Justice` is a name like any other.
+        if name.as_bytes().starts_with(b".") && !name.as_bytes().starts_with(b"..") {
+            let inside = Path::new(OsStr::from_bytes(&name.as_bytes()[1..])).with_extension("");
+            if ending(&path) == "icloud" && is_music(&inside) {
+                let why = "This song is in iCloud and not on this disk. Download it first.";
+                unreadable.push((folder.join(inside), why.into()));
+            } else if is_music(&path) && path.is_file() && !name.as_bytes().starts_with(b"._") {
+                // A name with `._` is no music: a Mac writes such a file next to the real one on some disks.
+                let why = "Its name begins with a dot, so it is hidden. Give it another name.";
+                unreadable.push((path, why.into()));
+            }
             continue;
         }
-        let path = entry.path();
-        let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            look(&path, stop, music, m3us, unreadable);
-        } else if MUSIC.contains(&ending.as_str()) && !path.is_dir() {
-            music.push(path);
-        } else if ["m3u", "m3u8"].contains(&ending.as_str()) && !path.is_dir() {
-            m3us.push(path);
+        let kind = entry.file_type().ok();
+        let is_link = kind.is_some_and(|kind| kind.is_symlink());
+        // For a link, what it leads to.
+        let kind = if is_link { std::fs::metadata(&path).ok().map(|about| about.file_type()) } else { kind };
+        let wanted = is_music(&path) || ["m3u", "m3u8"].contains(&ending(&path).as_str());
+        match kind {
+            Some(kind) if kind.is_dir() && is_link => {
+                let why = "This is a link to a folder, and links aren't followed. Look through that folder itself.";
+                unreadable.push((path, why.into()));
+            }
+            Some(kind) if kind.is_dir() => look(&path, stop, music, m3us, unreadable),
+            Some(kind) if kind.is_file() && is_music(&path) => music.push(path),
+            Some(kind) if kind.is_file() && wanted => m3us.push(path),
+            Some(kind) if kind.is_file() => {
+                if let Some(other) = OTHERS.iter().find(|other| ending(&path) == **other) {
+                    let why = format!("This is a kind of music file that we don't read: {}.", other.to_uppercase());
+                    unreadable.push((path, why));
+                }
+            }
+            // Opening a pipe waits for ever.
+            Some(_) if wanted => unreadable.push((path, "This is no file.".into())),
+            None if wanted => unreadable.push((path, "This link leads nowhere, or the file can't be read.".into())),
+            _ => {}
         }
     }
 }

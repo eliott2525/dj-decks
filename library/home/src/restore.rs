@@ -4,11 +4,13 @@ use crate::backup::{copy_database, date, flush, journal, open_whole, remove};
 use crate::busy;
 use crate::corrections::{add, all_corrections, readable_corrections, saw};
 use crate::home::{NAME, new_device, number, remember_stick, sticks, today};
-use crate::{Home, Problem};
+use crate::scan::folders;
+use crate::{Home, Problem, Restored};
 use decks_types::Correction;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,17 +18,20 @@ use std::time::Duration;
 #[derive(Default)]
 struct Rest {
     corrections: Vec<Correction>,
+    /// The rows that can't be read. `None` when nobody can say how many rows there were.
+    damaged: Option<Vec<i64>>,
+    folders: Vec<PathBuf>,
     count: u64,
     sticks: HashMap<u64, u64>,
 }
 
 impl Home {
     /// Goes back to a backup, also when the present file is damaged or gone. The present file stays next to it, with the
-    /// date in its name, and all corrections that can still be read from it are taken over. Songs and answers that came
-    /// after the backup are found again by looking through the folders and by the next run.
+    /// date in its name, and all corrections and folders that can still be read from it are taken over. Songs and answers
+    /// that came after the backup are found again by looking through the folders and by the next run.
     ///
     /// At each moment there is a complete file with the name of the library: first the present one, then the new one.
-    pub fn restore(folder: &Path, backup: &Path) -> Result<Home, Problem> {
+    pub fn restore(folder: &Path, backup: &Path) -> Result<Restored, Problem> {
         let cant = |err| Problem(format!("The library can't be exchanged: {err}."));
         let from = open_whole(backup)
             .map_err(|why| Problem(format!("This backup can't be used, so nothing was changed. {why}")))?;
@@ -46,7 +51,7 @@ impl Home {
             Some(db) => read_rest(db, &present),
             None => read_without_start(&present, backup, folder),
         };
-        merge(&new, rest)?;
+        let lost = merge(&new, rest)?;
 
         if present.exists() {
             let aside = beside(folder);
@@ -63,7 +68,7 @@ impl Home {
         std::fs::rename(&new, &present).map_err(cant)?;
         flush(folder)?;
         drop(old);
-        Home::open(folder)
+        Ok(Restored { home: Home::open(folder)?, lost })
     }
 }
 
@@ -80,8 +85,17 @@ fn open_present(file: &Path) -> Option<Connection> {
 fn read_rest(db: &Connection, file: &Path) -> Rest {
     // A correction needs more than 50 bytes.
     let most = std::fs::metadata(file).map_or(0, |about| about.len() / 50);
+    let last = db.query_row("SELECT max(nr) FROM corrections", [], |row| row.get::<_, Option<i64>>(0));
+    let last = last.ok().map(|last| last.unwrap_or(0)).filter(|last| *last <= most as i64);
+    let (corrections, mut damaged) = readable_corrections(db, last.unwrap_or(most as i64));
+    // Nobody knows which of the rows were there.
+    if last.is_none() {
+        damaged = None;
+    }
     Rest {
-        corrections: readable_corrections(db, most),
+        corrections,
+        damaged,
+        folders: folders(db).unwrap_or_default(),
         count: number(db, "count").unwrap_or(0).max(0) as u64,
         sticks: sticks(db).unwrap_or_default(),
     }
@@ -110,7 +124,8 @@ fn read_without_start(present: &Path, backup: &Path, folder: &Path) -> Rest {
     rest
 }
 
-fn merge(new: &Path, rest: Rest) -> Result<(), Problem> {
+/// Takes over the rest of the present library. Returns how many corrections are lost, when anybody can know it.
+fn merge(new: &Path, rest: Rest) -> Result<Option<usize>, Problem> {
     let mut db = Connection::open(new)?;
     crate::home::settings(&db)?;
     let change = db.transaction()?;
@@ -123,6 +138,11 @@ fn merge(new: &Path, rest: Rest) -> Result<(), Problem> {
         add(&change, one)?;
         saw(&change, one.stamp.count)?;
     }
+    // The backup has the first rows of the library, with the same numbers.
+    let lost = rest.damaged.map(|rows| rows.into_iter().filter(|nr| *nr > known.len() as i64).count());
+    for folder in rest.folders {
+        change.execute("INSERT OR IGNORE INTO folders (path) VALUES (?)", [folder.as_os_str().as_bytes()])?;
+    }
     saw(&change, rest.count.min(i64::MAX as u64 / 2))?;
     for (stick, number) in rest.sticks {
         remember_stick(&change, stick, number)?;
@@ -134,7 +154,8 @@ fn merge(new: &Path, rest: Rest) -> Result<(), Problem> {
     change.commit()?;
     db.close().map_err(|(_, err)| err)?;
     drop(open_whole(new)?);
-    flush(new)
+    flush(new)?;
+    Ok(lost)
 }
 
 /// A free name for the present file, such as "library before 2026-12-24.sqlite".

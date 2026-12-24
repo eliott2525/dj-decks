@@ -3,8 +3,8 @@
 use crate::home::{DAMAGED, new_device, number};
 use crate::waves::sum;
 use crate::{Home, Problem};
-use decks_types::{AudioId, Correction, Device, Field, Grid, Key, Library, MOST_REPLACED, Stamp, What, settle};
-use rusqlite::{Connection, Row, params};
+use decks_types::{AudioId, Correction, Device, Field, Grid, Heads, Key, Library, MOST_REPLACED, Stamp, What, settle};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::HashMap;
 
 /// A device adds one to the largest count that it ever saw, and there are only so many numbers. A stick that is damaged
@@ -21,6 +21,12 @@ const COLUMNS: &str =
 impl Home {
     /// Writes down what the owner says. It takes the place of everything that we know about this field of the song.
     pub fn correct(&mut self, id: AudioId, what: What) -> Result<Correction, Problem> {
+        self.correct_as(id, what, self.decoder)
+    }
+
+    /// The same for beats that were heard with this decoder, and that nobody heard again since then: a copy of an older
+    /// correction, or only another tempo for it. So the warning about them stays (rule C8).
+    pub fn correct_as(&mut self, id: AudioId, what: What, decoder: u32) -> Result<Correction, Problem> {
         if !what.possible() {
             return Err(Problem(match what {
                 What::Key(_) => "There is no such key.".into(),
@@ -28,8 +34,13 @@ impl Home {
             }));
         }
         self.backup_if_due()?;
-        let decoder = self.decoder;
         let change = self.write()?;
+        let seconds = change.query_row("SELECT seconds FROM songs WHERE id = ?", [id.0], |row| row.get::<_, f64>(0));
+        if let (What::Grid(Some(grid)), Some(seconds)) = (what, seconds.optional()?)
+            && grid.first > seconds
+        {
+            return Err(Problem(format!("The first beat can't be after the end of the song, at {seconds:.3} s.")));
+        }
         let known = corrections(&change, id, what.field())?;
         let replaces = settle(&known).into_values().next().map_or(Vec::new(), |heads| heads.stamps());
         // Another program could have changed both since we opened the file.
@@ -77,6 +88,11 @@ impl Home {
         change.commit()?;
         self.device = device;
         Ok(new)
+    }
+
+    /// What the owner said about this field of the song, and what counts of it.
+    pub fn said(&self, id: AudioId, field: Field) -> Result<Option<Heads>, Problem> {
+        Ok(settle(&corrections(&self.db, id, field)?).into_values().next())
     }
 
     /// Every correction ever made, also those that don't count any more, the smallest stamp first.
@@ -217,12 +233,20 @@ pub(crate) fn all_corrections(db: &Connection) -> Result<Vec<Correction>, Proble
     all.ok_or_else(|| Problem(DAMAGED.into()))
 }
 
-/// Those that can still be read from a damaged file. It has at most `most` rows.
-pub(crate) fn readable_corrections(db: &Connection, most: u64) -> Vec<Correction> {
+/// Those that can still be read from a damaged file, up to this row. And the numbers of the others: `None` when even the
+/// table can't be used.
+pub(crate) fn readable_corrections(db: &Connection, last: i64) -> (Vec<Correction>, Option<Vec<i64>>) {
     if let Ok(all) = all_corrections(db) {
-        return all;
+        return (all, Some(Vec::new()));
     }
     // One at a time, so that a damaged page only hides its own rows. The rows have the numbers from 1 on.
-    let Ok(mut row) = db.prepare(&format!("{COLUMNS} WHERE nr = ?")) else { return Vec::new() };
-    (1..=most as i64).filter_map(|nr| row.query_row([nr], read).ok().flatten()).collect()
+    let Ok(mut row) = db.prepare(&format!("{COLUMNS} WHERE nr = ?")) else { return (Vec::new(), None) };
+    let (mut good, mut damaged) = (Vec::new(), Vec::new());
+    for nr in 1..=last {
+        match row.query_row([nr], read) {
+            Ok(Some(one)) => good.push(one),
+            _ => damaged.push(nr),
+        }
+    }
+    (good, Some(damaged))
 }

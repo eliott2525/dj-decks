@@ -291,3 +291,75 @@ fn numbers_of_sticks() {
     let home = Home::open(&folder.join("library")).unwrap();
     assert_eq!((home.stick_number(5).unwrap(), home.stick_number(u64::MAX).unwrap()), (Some(9), Some(u64::MAX)));
 }
+
+/// Rule A7: a folder that isn't there now says nothing about its songs.
+#[test]
+fn songs_of_a_disk_that_isnt_connected_stay() {
+    let folder = folder("unplugged");
+    let (disk, other) = (folder.join("disk"), folder.join("other"));
+    put(&disk, "a.wav", &wav(1));
+    put(&disk, "b.wav", &wav(2));
+    put(&other, "c.wav", &wav(3));
+    let mut home = Home::open(&folder.join("library")).unwrap();
+    let ids = home.look(&disk).unwrap().new;
+    home.look(&other).unwrap();
+    assert!(!home.is_away(&disk).unwrap());
+
+    std::fs::rename(&disk, folder.join("unplugged")).unwrap();
+    // On some computers, an empty folder is left where the disk was.
+    for empty in [false, true] {
+        if empty {
+            std::fs::create_dir(&disk).unwrap();
+        }
+        assert_eq!(home.look(&other).unwrap().gone, [], "{empty}");
+        assert!(home.is_away(&disk).unwrap() && !home.is_away(&other).unwrap());
+        let pack = home.pack(None).unwrap();
+        assert_eq!((pack.files.len(), &pack.left_out, &pack.away), (1, &ids, &ids), "{empty}");
+    }
+    std::fs::remove_dir(&disk).unwrap();
+    std::fs::rename(folder.join("unplugged"), &disk).unwrap();
+    assert_eq!(home.pack(None).unwrap().files.len(), 3);
+
+    // One file is gone, and its folder is there: then it is really gone.
+    std::fs::remove_file(disk.join("b.wav")).unwrap();
+    let pack = home.pack(None).unwrap();
+    assert_eq!((&pack.left_out[..], &pack.away[..]), (&ids[1..], &[][..]));
+    assert_eq!(home.look(&other).unwrap().gone, ids[1..]);
+
+    // The folder has another name now: its song is there, so it has moved.
+    std::fs::rename(&disk, folder.join("new name")).unwrap();
+    let scan = home.look(&folder.join("new name")).unwrap();
+    assert_eq!((&scan.moved[..], &scan.gone[..]), (&ids[..1], &ids[1..]));
+    let entries = home.entries().unwrap();
+    assert_eq!(entries.iter().find(|one| one.song.id == ids[0]).unwrap().files, [folder.join("new name/a.wav")]);
+    // A folder that is gone can still be forgotten, however it is typed.
+    assert!(!home.is_away(&disk).unwrap());
+    home.forget_folder(Path::new(&format!("{}/", disk.display()))).unwrap();
+    assert_eq!(home.folders().unwrap(), [other, folder.join("new name")]);
+}
+
+/// Nothing that looks like music is left out in silence.
+#[test]
+fn what_isnt_taken_is_told() {
+    let folder = folder("odd names");
+    let music = folder.join("music");
+    for (number, name) in ["...Baby.wav", "...And Justice/One.wav", "plain.wav"].into_iter().enumerate() {
+        put(&music, name, &wav(number as u32));
+    }
+    for name in [".hidden.wav", ".gone.mp3.icloud", "a.ogg", "b.OPUS", "._plain.wav", ".Trashes/x.wav", "notes.txt"] {
+        put(&music, name, &wav(9));
+    }
+    put(&music, "DECKS/MUSIC/copy.wav", &wav(10));
+    put(&music, "DECKS/LIBRARY.1", b"ours");
+    put(&music, "My/DECKS/mine.wav", &wav(11));
+    put(&folder, "disk/linked.wav", &wav(12));
+    for (to, name) in [("../disk", "Disk"), ("nowhere", "broken.mp3"), ("plain.wav", "same.wav")] {
+        std::os::unix::fs::symlink(to, music.join(name)).unwrap();
+    }
+    let mut home = Home::open(&folder.join("library")).unwrap();
+    let scan = home.look(&music).unwrap();
+    assert_eq!(scan.new.len(), 4, "{scan:?}");
+    let told: Vec<_> = scan.unreadable.iter().map(|(file, _)| file.strip_prefix(&music).unwrap()).collect();
+    let wanted = [".hidden.wav", "Disk", "a.ogg", "b.OPUS", "broken.mp3", "gone.mp3"];
+    assert_eq!(told, wanted.map(Path::new), "{scan:?}");
+}

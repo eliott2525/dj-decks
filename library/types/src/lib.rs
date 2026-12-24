@@ -37,16 +37,19 @@ impl AudioId {
 pub struct Grid {
     /// Beats per minute, from 1 to 1000.
     pub bpm: f64,
-    /// The time of a beat in seconds, 0 or more.
+    /// The time of a beat in seconds, from 0 to [`Grid::LATEST`].
     pub first: f64,
     /// True when `first` is the first beat of a bar of four. Otherwise nobody knows where the bars begin.
     pub bar: bool,
 }
 
 impl Grid {
+    /// No song is this long. With far larger numbers, adding one beat would change nothing any more.
+    pub const LATEST: f64 = 1e6;
+
     /// A deck can use it.
     pub fn possible(&self) -> bool {
-        (1.0..=1000.0).contains(&self.bpm) && self.first >= 0.0 && self.first.is_finite()
+        (1.0..=1000.0).contains(&self.bpm) && (0.0..=Grid::LATEST).contains(&self.first)
     }
 }
 

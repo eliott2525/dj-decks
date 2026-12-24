@@ -91,6 +91,8 @@ pub struct Wrote {
     pub filled: Filled,
     /// Songs whose file on the Mac is gone or holds other music now, so they aren't on the stick.
     pub left_out: Vec<AudioId>,
+    /// Songs that the library on the stick had before, and that the new one doesn't have.
+    pub went: Vec<AudioId>,
     /// What was found when the stick was read again. `None` after a stop.
     pub checked: Option<Checked>,
     /// The stick gave back the library that was written, and everything that it names.
@@ -118,8 +120,9 @@ pub fn take_from_stick(home: &mut Home, top: &Path) -> Result<Took, Problem> {
 /// rules: take the corrections, fill the stick, clear what an older library had already, take the stick off, read it
 /// again.
 ///
-/// A folder of music on a disk that isn't connected looks like a folder that was emptied. So when more than half of the
-/// songs on the stick would go away, it stops before anything is written, unless the wish says that this is right.
+/// It stops before anything is written when a song on the stick would go away because its folder isn't there now: perhaps
+/// a disk isn't connected. It also stops when more than half of the songs would go away. Unless the wish says that this
+/// is right.
 pub fn write_stick(
     home: &mut Home,
     stick: Ready,
@@ -132,12 +135,29 @@ pub fn write_stick(
     tell(Now::Took(&took));
     let pack = home.pack(wish.playlists.as_deref())?;
     let before = took.library.as_ref();
-    let going = before.map_or(0, |library| going(library, &pack.library));
-    if let Some(before) = before.filter(|before| 2 * going > before.songs.len() && !wish.remove_songs) {
+    let going = before.map_or(Vec::new(), |library| going(library, &pack.library));
+    if let Some(before) = before.filter(|_| !wish.remove_songs) {
+        let away = going.iter().filter(|id| pack.away.contains(id)).count();
+        let why = if away > 0 {
+            "because the folder with their music isn't there now"
+        } else {
+            "because they aren't in what you want to write"
+        };
+        if away > 0 || 2 * going.len() > before.songs.len() {
+            return Err(Problem(format!(
+                "{} of the {} songs on this stick would be taken away, {why}. Is the disk with the music connected? \
+                 Nothing was written. If it is right, add --remove-songs.",
+                if away > 0 { away } else { going.len() },
+                before.songs.len()
+            )));
+        }
+    }
+    // Nobody can read which songs are on the stick, so nobody would notice.
+    if before.is_none() && took.damaged && !pack.away.is_empty() && !wish.remove_songs {
         return Err(Problem(format!(
-            "{going} of the {} songs on this stick would be taken away, because they aren't in what you want to write. \
-             Is the disk with the music connected? Nothing was written. If it is right, add --remove-songs.",
-            before.songs.len()
+            "The library on the stick is damaged, and the folder with the music of {} songs isn't there now. Connect its \
+             disk first. Nothing was written. If it is right without them, add --remove-songs.",
+            pack.away.len()
         )));
     }
     if pack.files.is_empty() {
@@ -176,17 +196,17 @@ pub fn write_stick(
 
     let stick = stick.again()?;
     if filled.stopped {
-        return Ok(Wrote { took, filled, left_out, checked: None, all_there: true, stick });
+        return Ok(Wrote { took, filled, left_out, went: Vec::new(), checked: None, all_there: true, stick });
     }
     let checked = decks_store::check(stick.top(), false, stop, &mut |done, of| tell(Now::Checking { done, of }))?;
     let all_there = checked.is_good() && same(&checked.read.library, &filled.library);
-    Ok(Wrote { took, filled, left_out, checked: Some(checked), all_there, stick })
+    Ok(Wrote { took, filled, left_out, went: going, checked: Some(checked), all_there, stick })
 }
 
-/// How many songs of the old library aren't in the new one.
-fn going(old: &Library, new: &Library) -> usize {
+/// The songs of the old library that aren't in the new one.
+fn going(old: &Library, new: &Library) -> Vec<AudioId> {
     let new: BTreeSet<AudioId> = new.songs.iter().map(|song| song.id).collect();
-    old.songs.iter().filter(|song| !new.contains(&song.id)).count()
+    old.songs.iter().map(|song| song.id).filter(|id| !new.contains(id)).collect()
 }
 
 fn same(a: &Library, b: &Library) -> bool {

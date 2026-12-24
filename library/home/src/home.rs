@@ -4,11 +4,11 @@
 //! to the other. SQLite itself refuses to change or delete a correction: see the three triggers.
 
 use crate::corrections::{all_corrections, grid, key};
-use crate::scan::Stamp;
+use crate::scan::{Stamp as FileStamp, away, folders};
 use crate::waves;
 use crate::{Disagreement, Entry, Home, Pack, Problem, busy};
 use decks_analyse::{DECODER, identify};
-use decks_types::{AudioId, Damage, Device, Playlist, Song, settle};
+use decks_types::{AudioId, Damage, Device, Playlist, Song, Stamp, settle};
 use rusqlite::{Connection, ErrorCode, Row, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
@@ -24,7 +24,8 @@ const OURS: i32 = 0x444a_4c42;
 const FORMAT: i32 = 2;
 
 const TABLES: &str = "
-    -- `device`: the number of this Mac. `count`: the largest count that it ever used or saw, for any song.
+    -- `device`: the number of this Mac. `count`: the largest count that it ever used or saw, for any song. `inode` and
+    -- `born` say to which file the number belongs: see `claim`. `was N`: N was the number until this count.
     CREATE TABLE numbers (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
     INSERT INTO numbers VALUES ('device', 0), ('count', 0), ('waves damaged', 0);
 
@@ -140,21 +141,48 @@ pub(crate) fn whose(db: &Connection) -> Result<Option<()>, Problem> {
     }
 }
 
-/// Opens the file with the library, or makes a new one.
-fn connect(file: &Path) -> Result<Connection, Problem> {
-    let mut db = Connection::open(file)?;
+/// Opens the library in this folder, or makes a new one.
+fn connect(folder: &Path) -> Result<Connection, Problem> {
+    let file = folder.join(NAME);
+    let mut db = Connection::open(&file)?;
     settings(&db)?;
     if whose(&db)?.is_none() {
+        // An empty library would hide that something went wrong.
+        if !Home::backups(folder)?.is_empty() {
+            return Err(Problem("The library is gone, but there are backups. Go back to the newest one.".into()));
+        }
         let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another program may have been faster.
         if whose(&change)?.is_none() {
             change.execute_batch(TABLES)?;
             change.execute_batch(&format!("PRAGMA application_id = {OURS}; PRAGMA user_version = {FORMAT}"))?;
-            new_device(&change)?;
         }
         change.commit()?;
     }
+    claim(&mut db, &file)?;
     Ok(db)
+}
+
+/// The number of this Mac belongs to one file. A copy of it, on another Mac or beside it, takes a new number the first
+/// time that it is opened. With the same number, both could make different corrections with the same stamp (rule C5).
+fn claim(db: &mut Connection, file: &Path) -> Result<(), Problem> {
+    let about = std::fs::metadata(file).map_err(|_| replaced())?;
+    let born = about.created().ok().and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
+    // Not every disk knows when a file was made. The place on the disk is enough for nearly all copies.
+    let own = [("inode", about.ino() as i64), ("born", born.map_or(0, |time| time.as_nanos() as i64))];
+    let ours = |db: &Connection| own.iter().all(|(name, value)| number(db, name).ok() == Some(*value));
+    if !ours(db) {
+        let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Another program may have been faster.
+        if !ours(&change) {
+            new_device(&change)?;
+            for (name, value) in own {
+                change.execute("INSERT OR REPLACE INTO numbers VALUES (?, ?)", params![name, value])?;
+            }
+        }
+        change.commit()?;
+    }
+    Ok(())
 }
 
 /// Gives this Mac a new number by chance, that no correction has (rule C5).
@@ -163,11 +191,15 @@ pub(crate) fn new_device(change: &Connection) -> Result<Device, Problem> {
         let device = getrandom::u32().map_err(|err| Problem(format!("The system gives no random number: {err}.")))?;
         let used: bool = change.query_row(
             "SELECT EXISTS (SELECT 1 FROM corrections WHERE device = ?1) OR ?1 = 0
-             OR EXISTS (SELECT 1 FROM numbers WHERE name = 'device' AND value = ?1)",
+             OR EXISTS (SELECT 1 FROM numbers WHERE name = 'device' AND value = ?1 OR name = 'was ' || ?1)",
             [device],
             |row| row.get(0),
         )?;
         if !used {
+            let old = "INSERT OR REPLACE INTO numbers SELECT 'was ' || device.value, count.value
+                       FROM numbers AS device, numbers AS count
+                       WHERE device.name = 'device' AND device.value != 0 AND count.name = 'count'";
+            change.execute(old, [])?;
             change.execute("UPDATE numbers SET value = ? WHERE name = 'device'", [device])?;
             return Ok(Device(device));
         }
@@ -190,7 +222,7 @@ impl Home {
         let cant = |err| Problem(format!("The folder {} can't be used: {err}.", folder.display()));
         std::fs::create_dir_all(folder).map_err(cant)?;
         let folder = folder.canonicalize().map_err(cant)?;
-        let db = connect(&folder.join(NAME))?;
+        let db = connect(&folder)?;
         let file = which(&folder.join(NAME)).ok_or_else(replaced)?;
         let device = db.query_row("SELECT value FROM numbers WHERE name = 'device'", [], |row| row.get(0))?;
         let waves = match waves::open(&folder) {
@@ -208,6 +240,12 @@ impl Home {
     /// The number of this Mac.
     pub fn device(&self) -> Device {
         self.device
+    }
+
+    /// Whether this correction was made in this library, also with a number that it had before.
+    pub fn made_here(&self, stamp: Stamp) -> bool {
+        let until = || number(&self.db, &format!("was {}", stamp.by.0)).unwrap_or(-1);
+        stamp.by == self.device || i64::try_from(stamp.count).is_ok_and(|count| count <= until())
     }
 
     /// Starts a change. All of it is saved with `commit`, or nothing. Nobody else can write at the same time.
@@ -262,18 +300,22 @@ impl Home {
         }
 
         let (mut pack, mut places) = (Pack::default(), HashMap::new());
+        let away = away(folders(&self.db)?);
         for song in songs {
             if wanted.as_ref().is_some_and(|wanted| !wanted.contains(&song.id)) {
                 continue;
             }
             let Some(files) = files.remove(&song.id) else { continue };
-            match files.into_iter().find(|(file, stamp)| holds(song.id, file, Some(stamp))) {
+            match files.iter().find(|(file, stamp)| holds(song.id, file, Some(stamp))) {
                 Some((file, _)) => {
                     places.insert(song.id, pack.files.len() as u32);
                     pack.library.songs.push(song);
-                    pack.files.push(file);
+                    pack.files.push(file.clone());
                 }
-                None => pack.left_out.push(song.id),
+                None => {
+                    pack.left_out.push(song.id);
+                    pack.away.extend(files.iter().any(|(file, _)| away(file)).then_some(song.id));
+                }
             }
         }
         pack.library.decoder = self.decoder;
@@ -291,7 +333,7 @@ impl Home {
     /// Whether this file still holds this song. When it looks the same as at the last look, nobody reads it.
     pub fn still(&self, id: AudioId, file: &Path) -> bool {
         let sql = "SELECT size, modified, entry, inode FROM files WHERE path = ? AND id = ?";
-        let known = self.db.query_row(sql, params![file.as_os_str().as_bytes(), id.0], |row| Stamp::read(row, 0));
+        let known = self.db.query_row(sql, params![file.as_os_str().as_bytes(), id.0], |row| FileStamp::read(row, 0));
         holds(id, file, known.ok().as_ref())
     }
 
@@ -408,13 +450,13 @@ impl Home {
         Ok(all.map(|(id, files)| (id, files.into_iter().map(|file| file.0).collect())).collect())
     }
 
-    fn files_with_stamps(&self) -> Result<HashMap<AudioId, Vec<(PathBuf, Stamp)>>, Problem> {
+    fn files_with_stamps(&self) -> Result<HashMap<AudioId, Vec<(PathBuf, FileStamp)>>, Problem> {
         let mut rows =
             self.db.prepare("SELECT id, path, size, modified, entry, inode FROM files WHERE there ORDER BY nr")?;
         let mut rows = rows.query([])?;
-        let mut files: HashMap<AudioId, Vec<(PathBuf, Stamp)>> = HashMap::new();
+        let mut files: HashMap<AudioId, Vec<(PathBuf, FileStamp)>> = HashMap::new();
         while let Some(row) = rows.next()? {
-            files.entry(AudioId(row.get(0)?)).or_default().push((path(row, 1)?, Stamp::read(row, 2)?));
+            files.entry(AudioId(row.get(0)?)).or_default().push((path(row, 1)?, FileStamp::read(row, 2)?));
         }
         Ok(files)
     }
@@ -425,8 +467,8 @@ fn replaced() -> Problem {
 }
 
 /// Whether the file holds this song. `known` is its stamp from when it did.
-fn holds(id: AudioId, file: &Path, known: Option<&Stamp>) -> bool {
-    let now = Stamp::of(file);
+fn holds(id: AudioId, file: &Path, known: Option<&FileStamp>) -> bool {
+    let now = FileStamp::of(file);
     now.is_some() && (now.as_ref() == known || identify(file).is_ok_and(|now| now.id == id))
 }
 

@@ -1,7 +1,7 @@
 //! `prepare` and `scan`: looks through folders, and runs the analyses.
 
 use crate::args::Args;
-use crate::show::{self, Progress, clean, count, say, warn};
+use crate::show::{self, Progress, clean, count, few, say, warn};
 use crate::{End, folder, open_or_begin};
 use decks_analyse::{MODEL, beats, key, wave};
 use decks_home::{Home, Scan};
@@ -14,8 +14,6 @@ use std::sync::atomic::AtomicBool;
 /// Where the AI model comes from, and its checksum. It is Beat This!, with the MIT licence.
 const DOWNLOAD: &str = "https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx";
 const SUM: &str = "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02";
-/// Longer lists only show their beginning.
-const FEW: usize = 20;
 
 /// The file of the AI model: the one that was named, or one with the usual name beside the library or the program.
 pub fn model(args: &Args) -> Result<Option<PathBuf>, Problem> {
@@ -47,9 +45,13 @@ fn look(home: &mut Home, args: &Args, stop: &AtomicBool) -> Result<End, Problem>
     }
     let mut end = End::Good;
     for folder in folders {
-        // One of many can be on a disk that isn't connected. The others go on. Its songs stay as they were.
-        if typed.is_empty() && !folder.is_dir() {
-            warn(format!("{} isn't there now, so nobody looked in it.", clean(&folder.display().to_string())));
+        // One of many can be on a disk that isn't connected. The others go on.
+        if home.is_away(&folder)? || typed.is_empty() && !folder.is_dir() {
+            warn(format!(
+                "{} isn't there now, or it is empty. Is its disk connected? Nobody looked in it, and its songs stay as \
+                 they were. If you don't need it any more: decks-library forget FOLDER",
+                clean(&folder.display().to_string())
+            ));
             end = End::Look;
             continue;
         }
@@ -77,21 +79,9 @@ fn tell(folder: &Path, scan: &Scan) {
         scan.gone.len()
     ));
     let files = scan.unreadable.iter().map(|(file, why)| format!("{}: {why}", file.display()));
-    few("can't be read", "file", files.collect());
+    few("left out", "file", files.collect());
     let lines = scan.missing.iter().map(|(file, line)| format!("{}: {line}", file.display()));
     few("in M3U files lead to no song", "line", lines.collect());
-}
-
-/// The beginning of a list of things that went wrong.
-fn few(what: &str, thing: &str, all: Vec<String>) {
-    if all.is_empty() {
-        return;
-    }
-    say(format!("  {} {what}:", count(all.len(), thing)));
-    all.iter().take(FEW).for_each(|one| say(format!("    {}", clean(one))));
-    if all.len() > FEW {
-        say(format!("    and {} more", all.len() - FEW));
-    }
 }
 
 pub fn prepare(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {

@@ -80,7 +80,7 @@ fn tags_after_the_sound_are_never_played() {
         ("APE and ID3v1", [ape(true), id3v1()].concat()),
         ("all of them", [id3v2(), ape(false), lyrics3(), ape(true), id3v1()].concat()),
     ];
-    for name in FILES {
+    for name in FILES.into_iter().chain(["flac_s16.flac"]) {
         let sound = fs::read(fixture(name)).unwrap();
         let (wanted, about) = (frames(&fixture(name)), edges(&fixture(name)).unwrap());
         assert_eq!((&wanted.1, about.end), (&Outcome::default(), sound.len() as u64));

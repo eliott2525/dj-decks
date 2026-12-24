@@ -17,7 +17,7 @@ fn filled(name: &str, count: u32) -> (PathBuf, Home, Vec<AudioId>) {
 }
 
 fn grid(bpm: f64) -> What {
-    What::Grid(Some(Grid { bpm, first: 0.25, bar: true }))
+    What::Grid(Some(Grid { bpm, first: 0.05, bar: true }))
 }
 
 fn by(device: u32, count: u64, id: AudioId, what: What, replaces: &[Stamp]) -> Correction {
@@ -159,4 +159,63 @@ fn a_stick_keeps_what_its_older_library_didnt_have() {
     // The same stamp for another word is damage. It isn't the one that we have.
     let false_a = by(7, 1, id, grid(66.0), &[]);
     assert_eq!(home.taken(&library(&[&a, &false_a]), &[false_a]).unwrap(), []);
+}
+
+/// Rule C5: a copy of the library, for example on a second Mac, never uses the number of the first one.
+#[test]
+fn a_copy_of_the_library_takes_its_own_number() {
+    let (folder, mut home, ids) = filled("copied", 1);
+    let old = home.correct(ids[0], grid(120.0)).unwrap();
+    let first = home.device();
+    drop(home);
+    std::fs::create_dir(folder.join("second")).unwrap();
+    for name in ["library.sqlite", "waves.sqlite"] {
+        std::fs::copy(folder.join("library").join(name), folder.join("second").join(name)).unwrap();
+    }
+    let (mut home, mut copy) =
+        (Home::open(&folder.join("library")).unwrap(), Home::open(&folder.join("second")).unwrap());
+    assert_eq!(home.device(), first, "the first one keeps its number");
+    assert_ne!(copy.device(), first);
+    let second = copy.device();
+    drop(copy);
+    copy = Home::open(&folder.join("second")).unwrap();
+    assert_eq!(copy.device(), second, "and the copy changes it only once");
+
+    // The same count, on both.
+    let (one, two) = (home.correct(ids[0], grid(121.0)).unwrap(), copy.correct(ids[0], grid(122.0)).unwrap());
+    assert_eq!((one.stamp.count, two.stamp.count), (2, 2));
+    assert!(copy.made_here(old.stamp) && copy.made_here(two.stamp) && !copy.made_here(one.stamp));
+    assert!(home.made_here(old.stamp) && home.made_here(one.stamp) && !home.made_here(two.stamp));
+    home.take(std::slice::from_ref(&two)).unwrap();
+    copy.take(std::slice::from_ref(&one)).unwrap();
+    for home in [&home, &copy] {
+        let said = home.said(ids[0], Field::Grid).unwrap().unwrap();
+        assert_eq!((said.all().len(), said.disagree()), (2, true), "nobody loses a word in silence");
+    }
+}
+
+/// Rule C8: beats that nobody heard again keep the number of their decoder, and so the warning.
+#[test]
+fn a_copied_grid_keeps_its_decoder() {
+    let (_folder, mut home, ids) = filled("other decoder", 1);
+    home.correct_as(ids[0], grid(120.0), 77).unwrap();
+    assert!(home.entries().unwrap()[0].shown.grid_other_decoder);
+    assert_eq!(home.said(ids[0], Field::Grid).unwrap().unwrap().first().decoder, 77);
+    home.correct(ids[0], grid(120.0)).unwrap();
+    assert!(!home.entries().unwrap()[0].shown.grid_other_decoder);
+}
+
+/// Rule C9.
+#[test]
+fn no_beat_is_after_the_end() {
+    let (_folder, mut home, ids) = filled("late beat", 1);
+    let at = |first| What::Grid(Some(Grid { bpm: 120.0, first, bar: true }));
+    for first in [0.11, 1e6, 1e300] {
+        assert!(home.correct(ids[0], at(first)).is_err(), "{first}");
+    }
+    home.correct(ids[0], at(0.09)).unwrap();
+    // Nobody knows how long this song is. A number without any beats is still refused.
+    let unknown = AudioId([7; 16]);
+    home.correct(unknown, at(5.0)).unwrap();
+    assert!(home.correct(unknown, at(1e300)).is_err());
 }

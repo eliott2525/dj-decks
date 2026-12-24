@@ -195,3 +195,32 @@ fn no_two_playlists_have_the_same_name() {
     let lists = pack.library.playlists;
     assert!(lists.iter().all(|list| list.songs.iter().all(|song| *song < 2)), "{lists:?}");
 }
+
+/// Rules P2 and P3: when a folder gets another name, its playlists are there once, and keep the songs that had moved.
+#[test]
+fn a_renamed_folder_keeps_its_playlists_once() {
+    let (folder, mut home, ids) = filled("renamed list", &["music/a.wav", "music/b.wav"]);
+    let (music, tunes) = (folder.join("music"), folder.join("tunes"));
+    put(&music, "Best.m3u8", b"b.wav\na.wav\nnothing.wav\n");
+    home.look(&music).unwrap();
+    // The line about this song leads nowhere from now on, and the library remembers it.
+    std::fs::rename(music.join("b.wav"), music.join("other name.wav")).unwrap();
+    home.look(&music).unwrap();
+    let best = songs(&home, "Best");
+    assert_eq!(best, [ids[1], ids[0]]);
+
+    std::fs::rename(&music, &tunes).unwrap();
+    for _ in 0..2 {
+        home.look(&tunes).unwrap();
+        assert_eq!((names(&home), songs(&home, "Best")), (vec!["Best".to_string()], best.clone()));
+        assert_eq!(home.missing_lines().unwrap(), [(tunes.join("Best.m3u8"), "nothing.wav".to_string())]);
+    }
+    // A copy of the file is a second playlist, as long as both are there.
+    std::fs::create_dir(tunes.join("deep")).unwrap();
+    std::fs::copy(tunes.join("Best.m3u8"), tunes.join("deep/Best.m3u8")).unwrap();
+    home.look(&tunes).unwrap();
+    assert_eq!(names(&home), ["Best", "Best (2)"]);
+    std::fs::remove_file(tunes.join("Best.m3u8")).unwrap();
+    home.look(&tunes).unwrap();
+    assert_eq!(names(&home), ["Best"]);
+}

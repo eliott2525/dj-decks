@@ -127,7 +127,8 @@ pub(crate) fn look_again(
     found: &[PathBuf],
     scan: &mut Scan,
 ) -> Result<(), Problem> {
-    let known = m3us(change)?;
+    let mut known = m3us(change)?;
+    follow(change, &mut known, found)?;
     // Their lines, for those that aren't the same as the last time.
     let mut changed: HashMap<&Path, Vec<Vec<u8>>> = HashMap::new();
     for file in found {
@@ -195,6 +196,41 @@ pub(crate) fn look_again(
             scan.missing.extend(lost.map(|line| (file.clone(), line.text())));
         }
     }
+    Ok(())
+}
+
+/// When an M3U file is gone, and one with the same name and the same lines is in another place, it has moved: perhaps the
+/// folder around it has a new name. Its lines go with it, because they remember their songs.
+fn follow(change: &Connection, known: &mut Vec<(i64, PathBuf)>, found: &[PathBuf]) -> Result<(), Problem> {
+    let mut there: HashSet<PathBuf> =
+        known.iter().map(|(_, path)| path.clone()).filter(|path| path.is_file()).collect();
+    let mut kept = Vec::with_capacity(known.len());
+    for (nr, old) in known.drain(..) {
+        if there.contains(&old) {
+            kept.push((nr, old));
+            continue;
+        }
+        let lines = lines(change, nr)?;
+        let same = |new: &&PathBuf| {
+            let small = std::fs::metadata(new).is_ok_and(|about| about.len() <= LONGEST);
+            new.file_name() == old.file_name()
+                && small
+                && std::fs::read(new).is_ok_and(|bytes| cut(&bytes).iter().eq(lines.iter().map(|line| &line.bytes)))
+        };
+        match found.iter().find(same) {
+            None => kept.push((nr, old)),
+            Some(new) if there.insert(new.clone()) => {
+                change.execute("UPDATE lists SET path = ? WHERE nr = ?", params![new.as_os_str().as_bytes(), nr])?;
+                kept.push((nr, new.clone()));
+            }
+            // We know that one already.
+            Some(_) => {
+                change.execute("DELETE FROM lines WHERE list = ?", [nr])?;
+                change.execute("DELETE FROM lists WHERE nr = ?", [nr])?;
+            }
+        }
+    }
+    *known = kept;
     Ok(())
 }
 

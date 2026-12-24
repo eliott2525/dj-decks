@@ -3,11 +3,22 @@
 use decks_home::Entry;
 use decks_types::{AudioId, Grid, Key, Shown, Song, What};
 use std::io::{IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Writes one line. When nobody reads any more, as in `decks-library list | head`, the program ends without a word.
+/// Longer lists only show their beginning.
+const FEW: usize = 20;
+/// The command changes something, so it goes on when nobody reads what it says.
+static WORKS: AtomicBool = AtomicBool::new(false);
+
+pub fn this_works() {
+    WORKS.store(true, Ordering::Relaxed);
+}
+
+/// Writes one line. When nobody reads any more, as in `decks-library list | head`, a command that only shows something
+/// ends without a word.
 pub fn say(text: impl std::fmt::Display) {
-    if writeln!(std::io::stdout(), "{text}").is_err() {
+    if writeln!(std::io::stdout(), "{text}").is_err() && !WORKS.load(Ordering::Relaxed) {
         std::process::exit(0);
     }
 }
@@ -107,9 +118,37 @@ pub fn line(song: &Song, shown: &Shown) -> String {
     )
 }
 
+/// A song with something behind it.
+pub fn noted(song: &Song, shown: &Shown, notes: &[String]) -> String {
+    let notes = if notes.is_empty() { String::new() } else { format!("   [{}]", notes.join("; ")) };
+    format!("{}{notes}", line(song, shown))
+}
+
+/// The beginning of a list of things that went wrong, or nothing when it is empty.
+pub fn few(what: &str, thing: &str, all: Vec<String>) {
+    if all.is_empty() {
+        return;
+    }
+    say(format!("  {} {what}:", count(all.len(), thing)));
+    all.iter().take(FEW).for_each(|one| say(format!("    {}", clean(one))));
+    if all.len() > FEW {
+        say(format!("    and {} more", all.len() - FEW));
+    }
+}
+
 /// Why the owner should look at a song.
 pub fn reasons(entry: &Entry) -> Vec<String> {
-    let Entry { song, shown, missing, .. } = entry;
+    let mut all = doubts(&entry.song, &entry.shown);
+    for (name, why) in &entry.missing {
+        if let Some(why) = why {
+            all.push(format!("no {name}: {}", clean(why)));
+        }
+    }
+    all
+}
+
+/// The reasons that are also known on a stick.
+pub fn doubts(song: &Song, shown: &Shown) -> Vec<String> {
     let mut all = Vec::new();
     let mut add = |yes: bool, text: &str| all.extend(yes.then(|| text.to_string()));
     match shown.grid {
@@ -126,11 +165,6 @@ pub fn reasons(entry: &Entry) -> Vec<String> {
     add(song.damage.cut, "the file stops too early");
     if song.damage.silent > 0.0 {
         all.push(format!("{:.1} s of the file are damaged, and silent", song.damage.silent));
-    }
-    for (name, why) in missing {
-        if let Some(why) = why {
-            all.push(format!("no {name}: {}", clean(why)));
-        }
     }
     all
 }

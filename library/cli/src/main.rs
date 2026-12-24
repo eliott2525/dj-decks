@@ -10,8 +10,8 @@ mod stick;
 use args::Args;
 use decks_home::{Entry, Home};
 use decks_sync::Problem;
-use decks_types::{AudioId, Field};
-use show::{count, line, say, warn};
+use decks_types::{AudioId, Field, What};
+use show::{count, noted, say, warn};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use std::collections::HashMap;
@@ -68,6 +68,9 @@ fn run(stop: &AtomicBool) -> Result<End, Problem> {
     if args.has("help") {
         return help();
     }
+    if ["prepare", "scan", "forget", "correct", "choose", "write", "fetch", "restore"].contains(&command) {
+        show::this_works();
+    }
     match command {
         "help" | "-h" => help(),
         "prepare" => prepare::prepare(&args, stop),
@@ -120,8 +123,8 @@ fn folder(args: &Args) -> Result<PathBuf, Problem> {
 /// Opens a library that is there. A mistake in `--library` must not make an empty one.
 pub fn open(args: &Args) -> Result<Home, Problem> {
     let folder = folder(args)?;
+    lost(&folder)?;
     if !folder.join("library.sqlite").exists() {
-        lost(&folder)?;
         return Err(Problem(format!(
             "There is no library in {} yet. Begin with `decks-library prepare FOLDER`.",
             folder.display()
@@ -133,14 +136,16 @@ pub fn open(args: &Args) -> Result<Home, Problem> {
 /// Opens the library, or begins one.
 pub fn open_or_begin(args: &Args) -> Result<Home, Problem> {
     let folder = folder(args)?;
-    if !folder.join("library.sqlite").exists() {
-        lost(&folder)?;
-    }
+    lost(&folder)?;
     Ok(Home::open(&folder)?)
 }
 
 /// With backups and no library, something went wrong. A new library would hide that.
 fn lost(folder: &Path) -> Result<(), Problem> {
+    // A file with nothing in it is no library either.
+    if std::fs::metadata(folder.join("library.sqlite")).is_ok_and(|about| about.len() > 0) {
+        return Ok(());
+    }
     match Home::backups(folder)?.first() {
         Some(newest) => Err(Problem(format!(
             "The library in {} is gone, but there are backups. Go back to the newest one: decks-library restore {}",
@@ -204,14 +209,7 @@ fn list(args: &Args, words: &[String]) -> Result<End, Problem> {
     let mut order: HashMap<AudioId, usize> = HashMap::new();
     if let Some(name) = args.get("playlist") {
         let lists = home.playlists()?;
-        let list = lists.iter().find(|list| list.0 == name).or_else(|| {
-            // Large and small letters are the same, when that is enough to know which one is meant.
-            let mut same = lists.iter().filter(|list| list.0.to_lowercase() == name.to_lowercase());
-            same.next().filter(|_| same.next().is_none())
-        });
-        let Some((_, songs)) = list else {
-            return Err(Problem(format!("There is no playlist \"{name}\". Type `decks-library playlists`.")));
-        };
+        let (_, songs) = songs::playlist(&lists, name, |list| &list.0)?;
         for (at, id) in songs.iter().enumerate() {
             order.entry(*id).or_insert(at);
         }
@@ -232,8 +230,7 @@ fn list(args: &Args, words: &[String]) -> Result<End, Problem> {
         if entry.files.is_empty() {
             notes.push("its file is gone".into());
         }
-        let notes = if notes.is_empty() { String::new() } else { format!("   [{}]", notes.join("; ")) };
-        say(format!("{}{notes}", line(&entry.song, &entry.shown)));
+        say(noted(&entry.song, &entry.shown, &notes));
     }
     let more = if found.len() > limit { format!(", and {limit} of them are shown") } else { String::new() };
     warn(format!("{}{more}", count(found.len(), "song")));
@@ -281,7 +278,7 @@ fn print_song(home: &Home, entries: &[Entry], entry: &Entry) -> Result<(), Probl
     }
     for field in [Field::Grid, Field::Key] {
         for one in home.history(song.id, field)?.iter().rev() {
-            let who = if one.stamp.by == home.device() { "on this Mac" } else { "on another device" };
+            let who = if home.made_here(one.stamp) { "on this Mac" } else { "on another device" };
             say(format!("  Said     {}   ({who})", show::what(&one.what)));
         }
     }
@@ -324,8 +321,14 @@ fn correct(args: &Args, words: &[String]) -> Result<End, Problem> {
     let entries = home.entries()?;
     let entry = songs::find(&entries, &words.join(" "))?;
     let id = entry.song.id;
-    for what in songs::said(args, entry, |text| songs::find(&entries, text))? {
-        home.correct(id, what)?;
+    for (what, like) in songs::said(args, entry, |text| songs::find(&entries, text))? {
+        // Beats that nobody heard again keep the number of the decoder that they were heard with.
+        let old = like.map(|like| home.said(like, Field::Grid)).transpose()?.flatten();
+        let old = old.filter(|heads| matches!(heads.first().what, What::Grid(Some(_))));
+        match old {
+            Some(heads) => home.correct_as(id, what, heads.first().decoder)?,
+            None => home.correct(id, what)?,
+        };
     }
     after(&home, id)
 }
@@ -354,7 +357,7 @@ fn disagreements(args: &Args) -> Result<End, Problem> {
         }
         for head in one.heads.all() {
             number += 1;
-            let who = if head.stamp.by == home.device() { "this Mac" } else { "another device" };
+            let who = if home.made_here(head.stamp) { "this Mac" } else { "another device" };
             let counts = if head == one.heads.first() { ", which counts until you choose" } else { "" };
             say(format!("  {number}  {}   (from {who}{counts})", show::what(&head.what)));
         }
@@ -383,8 +386,10 @@ fn choose(args: &Args, words: &[String]) -> Result<End, Problem> {
         _ => songs::find(&home.entries()?, &said)?.song.id,
     };
     let heads: Vec<_> = all.iter().filter(|one| one.id == id).flat_map(|one| one.heads.all()).collect();
-    let what = heads.get(number - 1).ok_or_else(wrong)?.what;
-    home.correct(id, what)?;
+    let chosen = heads.get(number - 1).ok_or_else(wrong)?;
+    let what = chosen.what;
+    // Choosing isn't listening, so a warning about another decoder stays.
+    home.correct_as(id, what, chosen.decoder)?;
     say(format!("From now on: {}", show::what(&what)));
     after(&home, id)
 }
@@ -405,8 +410,20 @@ fn restore(args: &Args) -> Result<End, Problem> {
     let backup = Home::backups(&folder)?.into_iter().find(|backup| day(backup) == wanted);
     let backup =
         backup.ok_or_else(|| Problem("There is no backup from that day. Type `decks-library backups`.".into()))?;
-    Home::restore(&folder, &backup)?;
+    let lost = Home::restore(&folder, &backup)?.lost;
     say(format!("The library is the one from {wanted} again, with all corrections that could still be read."));
+    match lost {
+        Some(0) => {}
+        Some(lost) => say(format!(
+            "{} from after that day can't be read any more, and nobody knows which songs they were about. Look again at \
+             what you corrected since then. A stick that was written later has them too: decks-library fetch STICK",
+            count(lost, "correction")
+        )),
+        None => say(
+            "Nobody can say whether there were newer corrections. If you corrected something after that day, look at it \
+             again. A stick that was written later has them too: decks-library fetch STICK",
+        ),
+    }
     say("The library from before is kept beside it. Now type: decks-library prepare");
-    Ok(End::Good)
+    Ok(if lost.is_some_and(|lost| lost > 0) { End::Look } else { End::Good })
 }

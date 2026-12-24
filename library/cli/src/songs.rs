@@ -1,11 +1,11 @@
 //! Finds the song that the owner means, and reads what they say about it.
 
 use crate::args::Args;
-use crate::show::{line, short};
+use crate::show::{noted, short};
 use decks_home::Entry;
 use decks_store::search::{Ask, Memory, Sort};
 use decks_sync::Problem;
-use decks_types::{Field, Grid, Key, Library, Shown, Song, What};
+use decks_types::{AudioId, Field, Grid, Key, Library, Shown, Song, What};
 use std::path::Path;
 
 /// A search in what the Mac has.
@@ -19,7 +19,8 @@ pub fn memory(entries: &[Entry]) -> Result<Memory, Problem> {
 pub fn find<'a>(entries: &'a [Entry], said: &str) -> Result<&'a Entry, Problem> {
     let number = said.to_lowercase();
     let mut fit: Vec<&Entry> = Vec::new();
-    if number.len() >= 4 && number.bytes().all(|sign| sign.is_ascii_hexdigit()) {
+    let is_number = number.len() >= 4 && number.bytes().all(|sign| sign.is_ascii_hexdigit());
+    if is_number {
         fit = entries.iter().filter(|entry| entry.song.id.to_string().starts_with(&number)).collect();
     }
     if fit.is_empty()
@@ -30,9 +31,15 @@ pub fn find<'a>(entries: &'a [Entry], said: &str) -> Result<&'a Entry, Problem> 
             return Err(Problem(format!("{said} isn't in the library. Look through its folder first.")));
         }
     }
-    if fit.is_empty() && !decks_store::words(said).is_empty() {
+    // "1999" can be a title, and at the same time the beginning of the number of another song. Then the owner says which.
+    if (fit.is_empty() || is_number) && !decks_store::words(said).is_empty() {
         let ask = Ask { words: said.into(), limit: entries.len(), ..Ask::default() };
-        fit = memory(entries)?.find(&ask).songs.into_iter().map(|at| &entries[at as usize]).collect();
+        for at in memory(entries)?.find(&ask).songs {
+            let entry = &entries[at as usize];
+            if !fit.iter().any(|other| other.song.id == entry.song.id) {
+                fit.push(entry);
+            }
+        }
     }
     match fit[..] {
         [] => Err(Problem(format!("No song fits \"{said}\"."))),
@@ -42,8 +49,10 @@ pub fn find<'a>(entries: &'a [Entry], said: &str) -> Result<&'a Entry, Problem> 
             for entry in fit.iter().take(10) {
                 // Two songs can have the same first 8 signs.
                 let twins = fit.iter().filter(|other| short(other.song.id) == short(entry.song.id)).count() > 1;
-                let whole = if twins { format!("   ({})", entry.song.id) } else { String::new() };
-                text += &format!("\n  {}{whole}", line(&entry.song, &entry.shown));
+                let gone = entry.files.is_empty().then(|| "its file is gone".into());
+                let whole = (twins || is_number).then(|| entry.song.id.to_string());
+                let notes: Vec<String> = gone.into_iter().chain(whole).collect();
+                text += &format!("\n  {}", noted(&entry.song, &entry.shown, &notes));
             }
             if fit.len() > 10 {
                 text += "\n  ...";
@@ -51,6 +60,16 @@ pub fn find<'a>(entries: &'a [Entry], said: &str) -> Result<&'a Entry, Problem> 
             Err(Problem(text))
         }
     }
+}
+
+/// The playlist with this name. Large and small letters are the same, when that is enough to know which one is meant.
+pub fn playlist<'a, T>(lists: &'a [T], name: &str, of: impl Fn(&T) -> &str) -> Result<&'a T, Problem> {
+    let same = |list: &&T| of(list).to_lowercase() == name.to_lowercase();
+    let found = lists.iter().find(|list| of(list) == name).or_else(|| {
+        let mut same = lists.iter().filter(same);
+        same.next().filter(|_| same.next().is_none())
+    });
+    found.ok_or_else(|| Problem(format!("There is no playlist \"{name}\". Type `decks-library playlists`.")))
 }
 
 /// What to look for, from the options of `list` and `find`.
@@ -99,42 +118,63 @@ const BEATS: [&str; 8] = ["bpm", "half", "double", "first", "beat", "move", "nex
 pub const ALL: [&str; 12] =
     ["bpm", "half", "double", "first", "beat", "move", "next-beat", "no-beat", "key", "found", "right", "from"];
 
+/// One thing that the owner says. When its beats were only heard with the decoder of an older correction, it has the
+/// number of the song with that one (rule C8).
+pub type Said = (What, Option<AudioId>);
+
 /// What the owner says about this song. `other` finds the song that is meant with `--from`.
 pub fn said<'a>(
     args: &Args,
     entry: &Entry,
     other: impl Fn(&str) -> Result<&'a Entry, Problem>,
-) -> Result<Vec<What>, Problem> {
+) -> Result<Vec<Said>, Problem> {
     let shown = &entry.shown;
-    let mut all = Vec::new();
+    let mut all: Vec<Said> = Vec::new();
     if BEATS.iter().any(|name| args.has(name)) {
-        all.push(What::Grid(beats(args, shown.grid)?));
+        // Whoever gives a place for the beats has heard them now.
+        let heard = ["first", "beat", "move", "no-beat"].iter().any(|name| args.has(name));
+        all.push((What::Grid(beats(args, shown.grid)?), (!heard).then_some(entry.song.id)));
     }
     if let Some(text) = args.get("key") {
-        all.push(What::Key(if text == "none" { None } else { Some(key(text)?) }));
+        all.push((What::Key(if text == "none" { None } else { Some(key(text)?) }), None));
     }
     for text in args.every("found") {
-        all.push(What::Found(field(&text)?));
+        all.push((What::Found(field(&text)?), None));
     }
     for text in args.every("right") {
-        all.push(match field(&text)? {
-            Field::Grid => What::Grid(shown.grid),
-            Field::Key => What::Key(shown.key),
-        });
+        let (what, by_owner) = match field(&text)? {
+            Field::Grid => (What::Grid(shown.grid), shown.grid_by_owner),
+            Field::Key => (What::Key(shown.key), shown.key_by_owner),
+        };
+        // Without an answer, "no steady beat" would become the owner's word.
+        if !by_owner && entry.missing.iter().any(|(name, _)| *name == text) {
+            return Err(Problem(format!(
+                "The {text} of this song weren't found yet, so nothing is shown that can be right. Type: decks-library \
+                 prepare"
+            )));
+        }
+        all.push((what, None));
     }
     if let Some(text) = args.get("from") {
-        let from = other(text)?.shown;
+        let other = other(text)?;
+        let from = other.shown;
         if !from.grid_by_owner && !from.key_by_owner {
             return Err(Problem("You never corrected that other song, so there is nothing to copy.".into()));
         }
-        all.extend(from.grid_by_owner.then_some(What::Grid(from.grid)));
-        all.extend(from.key_by_owner.then_some(What::Key(from.key)));
+        if from.grid_disagrees || from.key_disagrees {
+            return Err(Problem(
+                "Two devices said different things about that other song. Choose there first: decks-library disagreements"
+                    .into(),
+            ));
+        }
+        all.extend(from.grid_by_owner.then_some((What::Grid(from.grid), Some(other.song.id))));
+        all.extend(from.key_by_owner.then_some((What::Key(from.key), None)));
     }
     if all.is_empty() {
         return Err(Problem("Say what is wrong, for example --bpm 128. Type `decks-library help`.".into()));
     }
     for (at, one) in all.iter().enumerate() {
-        if all[..at].iter().any(|before| before.field() == one.field()) {
+        if all[..at].iter().any(|before| before.0.field() == one.0.field()) {
             return Err(Problem("Two of these options say something about the same thing. Use one of them.".into()));
         }
     }
@@ -186,7 +226,6 @@ fn beats(args: &Args, now: Option<Grid>) -> Result<Option<Grid>, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use decks_types::AudioId;
 
     fn entry(id: u8, artist: &str, grid: Option<Grid>) -> Entry {
         let nothing = Song {
@@ -212,7 +251,8 @@ mod tests {
 
     fn correct(options: &str, now: Option<Grid>) -> Result<Vec<What>, Problem> {
         let args = Args::read(format!("correct x {options}").split(' ').map(String::from))?;
-        said(&args, &entry(1, "A", now), |_| Err(Problem("no".into())))
+        let all = said(&args, &entry(1, "A", now), |_| Err(Problem("no".into())))?;
+        Ok(all.into_iter().map(|(what, _)| what).collect())
     }
 
     fn grid(bpm: f64, first: f64, bar: bool) -> Result<Vec<What>, Problem> {
@@ -264,6 +304,37 @@ mod tests {
     }
 
     #[test]
+    fn right_needs_an_answer() {
+        let mut song = entry(1, "A", None);
+        song.missing = vec![("beats".into(), None), ("key".into(), Some("damaged".into()))];
+        for (field, by_owner) in [("beats", true), ("beats", false), ("key", true), ("key", false)] {
+            (song.shown.grid_by_owner, song.shown.key_by_owner) = (by_owner, by_owner);
+            let args = Args::read(["correct", "x", "--right", field].map(String::from)).unwrap();
+            assert_eq!(said(&args, &song, |_| Err(Problem("no".into()))).is_ok(), by_owner, "{field}");
+        }
+    }
+
+    /// Rule C8: only a place for the beats says that the owner has heard them with this decoder.
+    #[test]
+    fn the_decoder_of_the_old_beats_stays_until_they_are_heard_again() {
+        let song = entry(1, "A", Some(Grid { bpm: 120.0, first: 0.25, bar: true }));
+        for (options, keeps) in [
+            ("--half", true),
+            ("--bpm 121", true),
+            ("--next-beat", true),
+            ("--first 1", false),
+            ("--bpm 121 --beat 1", false),
+            ("--move 5", false),
+            ("--right beats", false),
+            ("--no-beat", false),
+        ] {
+            let args = Args::read(format!("correct x {options}").split(' ').map(String::from)).unwrap();
+            let all = said(&args, &song, |_| Err(Problem("no".into()))).unwrap();
+            assert_eq!(all[0].1, keeps.then_some(song.song.id), "{options}");
+        }
+    }
+
+    #[test]
     fn a_song_is_found_by_number_or_words() {
         let entries = [entry(0xab, "Alpha", None), entry(0xac, "Beta", None)];
         assert_eq!(find(&entries, "abab").unwrap().song.artist, "Alpha");
@@ -271,5 +342,9 @@ mod tests {
         assert!(find(&entries, "song").unwrap_err().0.starts_with("2 songs fit"));
         assert!(find(&entries, "gamma").is_err());
         assert!(find(&entries, "?").is_err());
+        // The number of one song is the name of another.
+        let entries = [entry(0xab, "Alpha", None), entry(0xac, "ABAB", None)];
+        assert!(find(&entries, "abab").unwrap_err().0.starts_with("2 songs fit"));
+        assert_eq!(find(&entries, &"ab".repeat(16)).unwrap().song.artist, "Alpha");
     }
 }

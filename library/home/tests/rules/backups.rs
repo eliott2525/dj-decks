@@ -18,7 +18,7 @@ fn filled(name: &str, count: u32) -> (PathBuf, Home, Vec<AudioId>) {
 }
 
 fn grid(bpm: f64) -> What {
-    What::Grid(Some(Grid { bpm, first: 0.25, bar: true }))
+    What::Grid(Some(Grid { bpm, first: 0.05, bar: true }))
 }
 
 fn name(file: &Path) -> String {
@@ -29,7 +29,7 @@ fn name(file: &Path) -> String {
 fn inside(folder: &Path, backup: &Path) -> Home {
     let alone = folder.join("alone");
     let _ = std::fs::remove_dir_all(&alone);
-    Home::restore(&alone, backup).unwrap()
+    Home::restore(&alone, backup).unwrap().home
 }
 
 /// Gives the backup of today the name of an earlier day.
@@ -187,7 +187,7 @@ fn going_back_keeps_what_the_owner_said_since() {
         }
         let present = std::fs::read(&file).ok();
 
-        let mut home = Home::restore(&library, &backup).unwrap();
+        let mut home = Home::restore(&library, &backup).unwrap().home;
         assert_ne!(home.device(), device, "{kind}: rule C5");
         assert_eq!(home.entries().unwrap().len(), 5, "{kind}");
         assert_eq!(home.history(ids[0], Field::Grid).unwrap(), [before], "{kind}");
@@ -210,7 +210,7 @@ fn going_back_keeps_what_the_owner_said_since() {
         assert!(!library.join("restoring").exists() && !library.join("damaged").exists());
         // Going back twice on the same day.
         drop(home);
-        let home = Home::restore(&library, &backup).unwrap();
+        let home = Home::restore(&library, &backup).unwrap().home;
         assert_eq!(home.history(ids[3], Field::Grid).unwrap(), [next], "{kind}");
     }
 }
@@ -237,9 +237,10 @@ fn corrections_are_saved_from_a_damaged_table() {
     bytes[place / 4096 * 4096..][..4096].fill(0);
     std::fs::write(&file, bytes).unwrap();
 
-    let home = Home::restore(&library, &backup).unwrap();
-    let got = home.history(ids[0], Field::Grid).unwrap();
+    let restored = Home::restore(&library, &backup).unwrap();
+    let got = restored.home.history(ids[0], Field::Grid).unwrap();
     assert!((1900..2000).contains(&got.len()), "{}", got.len());
+    assert_eq!(restored.lost, Some(2000 - got.len()));
     assert!(got.iter().all(|one| all.contains(one) && one.stamp.count != 1000));
 }
 
@@ -273,7 +274,7 @@ fn an_open_library_notices_that_it_was_exchanged() {
     let library = folder.join("library");
     home.correct(ids[0], grid(120.0)).unwrap();
     let backup = Home::backups(&library).unwrap()[0].clone();
-    let new = Home::restore(&library, &backup).unwrap();
+    let new = Home::restore(&library, &backup).unwrap().home;
     let why = home.correct(ids[1], grid(121.0)).unwrap_err().0;
     assert!(why.contains("Start the program again"), "{why}");
     assert_eq!(new.history(ids[0], Field::Grid).unwrap().len(), 1);
@@ -341,4 +342,58 @@ fn a_program_that_is_killed_leaves_no_bad_backup() {
     }
     println!("{unfinished} kills left something half finished, {aside} went back to a backup before");
     assert!(unfinished > 0 && aside > 0);
+}
+
+/// An empty file in the place of the library would hide that all corrections are gone.
+#[test]
+fn an_empty_library_beside_backups_is_an_error() {
+    let (folder, mut home, ids) = filled("emptied", 2);
+    let library = folder.join("library");
+    home.correct(ids[0], grid(120.0)).unwrap();
+    drop(home);
+    for gone in [false, true] {
+        match gone {
+            true => std::fs::remove_file(library.join("library.sqlite")).unwrap(),
+            false => std::fs::write(library.join("library.sqlite"), b"").unwrap(),
+        }
+        let why = Home::open(&library).unwrap_err().0;
+        assert!(why.contains("there are backups"), "{why}");
+    }
+    let backup = Home::backups(&library).unwrap()[0].clone();
+    let restored = Home::restore(&library, &backup).unwrap();
+    assert_eq!((restored.lost, restored.home.entries().unwrap().len()), (None, 2));
+}
+
+/// Rule M3: whoever goes back hears how much is lost, and keeps the folders that were added since then.
+#[test]
+fn going_back_says_what_is_lost() {
+    let (folder, mut home, ids) = filled("count lost", 3);
+    let library = folder.join("library");
+    home.correct(ids[0], grid(120.5)).unwrap();
+    home.backup_if_due().unwrap();
+    let backup = Home::backups(&library).unwrap()[0].clone();
+    // The first one is in this backup too.
+    std::fs::remove_file(&backup).unwrap();
+    drop(home);
+    let mut home = Home::open(&library).unwrap();
+    home.backup_if_due().unwrap().unwrap();
+    for (id, bpm) in ids.iter().zip([121.5, 122.5, 123.5]) {
+        home.correct(*id, grid(bpm)).unwrap();
+    }
+    put(&folder, "later/x.wav", &wav(50));
+    home.look(&folder.join("later")).unwrap();
+    drop(home);
+    let file = library.join("library.sqlite");
+    let good = std::fs::read(&file).unwrap();
+    for (damaged, lost) in [(&[][..], 0), (&[120.5][..], 0), (&[122.5][..], 1), (&[120.5, 121.5, 123.5][..], 2)] {
+        let mut bytes = good.clone();
+        for bpm in damaged {
+            let at = bytes.windows(8).position(|eight| eight == f64::to_be_bytes(*bpm)).unwrap();
+            bytes[at + 7] ^= 1;
+        }
+        std::fs::write(&file, bytes).unwrap();
+        let restored = Home::restore(&library, &backup).unwrap();
+        assert_eq!(restored.lost, Some(lost), "{damaged:?}");
+        assert_eq!(restored.home.folders().unwrap(), [folder.join("music"), folder.join("later")]);
+    }
 }

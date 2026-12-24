@@ -184,7 +184,7 @@ pub fn answer(name: &str, song: i16, version: u32, salt: u32) -> Answer {
 }
 
 pub fn grid(number: u32) -> Grid {
-    Grid { bpm: 60.0 + f64::from(number % 900) + 0.1, first: f64::from(number) / 7.0, bar: number.is_multiple_of(3) }
+    Grid { bpm: 60.0 + f64::from(number % 900) + 0.1, first: f64::from(number) / 7e6, bar: number.is_multiple_of(3) }
 }
 
 pub fn prepare(master: &mut Home, all: &[&Fake], threads: usize) -> Report {

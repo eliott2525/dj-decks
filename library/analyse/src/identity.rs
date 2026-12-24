@@ -38,6 +38,9 @@ pub struct Identity {
 const WHAT: &[u8] = b"dj-decks packed sound 1";
 
 const NO_MUSIC: &str = "This isn't music, or it is a kind of music file that we don't read.";
+/// The sample rates of real music, with room on both sides. Wrong bytes can say anything, and then a waveform or a change
+/// of the rate would need more memory than there is.
+const RATES: std::ops::RangeInclusive<u32> = 4_000..=768_000;
 const NO_SOUND: &str = "There is no sound in this file.";
 
 /// Reads a whole file without decoding it. It never writes into it.
@@ -85,6 +88,9 @@ fn read(path: &Path) -> Result<Identity, String> {
     let Some(CodecParameters::Audio(params)) = &track.codec_params else { return Err(NO_SOUND.into()) };
     let (track_id, time_base) = (track.id, track.time_base);
     let rate = params.sample_rate.filter(|rate| *rate > 0).ok_or("This file doesn't say its sample rate.")?;
+    if !RATES.contains(&rate) {
+        return Err(format!("This file is damaged: it says that it has {rate} samples in a second."));
+    }
     let seconds = |ticks: u64| match time_base {
         Some(base) => ticks as f64 * f64::from(base.numer.get()) / f64::from(base.denom.get()),
         None => ticks as f64 / f64::from(rate),
