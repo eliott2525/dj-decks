@@ -487,6 +487,10 @@ impl Desk {
             "mixListen" => {
                 self.woke();
                 let to = Listen::ALL.into_iter().find(|to| args["to"] == name(*to)).ok_or("Choose what to hear.")?;
+                // The plug may have moved since the last look, while the owner read the question.
+                if to != Listen::Room {
+                    self.check();
+                }
                 let device = &self.card.as_ref().ok_or_else(|| self.missing())?.0.device;
                 if let Some(why) = refusal(to, device) {
                     return Err(why);
@@ -520,7 +524,9 @@ impl Desk {
     /// The owner chooses an output, or the one of the system. When it doesn't open, the one that played goes on.
     fn choose(&mut self, id: Option<&str>) -> Result<(), String> {
         // One that was pulled out just now doesn't go on when the new one doesn't open.
+        let (note, ran) = (self.note.clone(), self.card.is_some());
         self.check();
+        let lost = self.trouble.clone().filter(|_| ran && self.card.is_none());
         let before = self.card.as_ref().map(|(opened, _)| opened.device.clone());
         let heard = self.shared.listen();
         let new = id.map(String::from).or_else(|| self.outputs.system().map(|device| device.id));
@@ -535,6 +541,13 @@ impl Desk {
             return Err(why);
         }
         self.chosen = id.map(String::from);
+        if !there {
+            // What the look had to say was about the output before.
+            self.note = note;
+            if let Some(why) = lost {
+                self.tell(format!("{why} Both decks are paused."));
+            }
+        }
         Ok(())
     }
 

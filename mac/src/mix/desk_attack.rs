@@ -465,7 +465,11 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
     };
     // A message can be on its way for a while.
     let when = t.bench.now() - dice.next(100) as u64 * dice.next(2) as u64 * 1_000_000;
+    let said = t.desk.alone && !t.desk.shared.slept();
     let result = t.desk.request(op, &args, when);
+    if op == "mixListen" && result.is_ok() && t.listen().shares() {
+        assert!(said || args["alone"] == t.desk.opened, "an old answer counted: {args}");
+    }
     log.push(format!("{op} {args}: {}", result.is_ok()));
     if result.is_ok() && what <= 21 {
         started[deck] = true;
@@ -478,9 +482,18 @@ pub(super) fn seeds(few: u64) -> u64 {
     std::env::var("DECKS_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(few)
 }
 
-fn random(careful: bool, seeds: u64) {
+/// Every script stands alone, so they run side by side.
+fn random(careful: bool, all: u64) {
+    std::thread::scope(|scope| {
+        for part in 0..4 {
+            scope.spawn(move || scripts(careful, part * all / 4..(part + 1) * all / 4));
+        }
+    });
+}
+
+fn scripts(careful: bool, seeds: std::ops::Range<u64>) {
     let mut wrong: Vec<String> = Vec::new();
-    for seed in 0..seeds {
+    for seed in seeds.clone() {
         let mut dice = [Dice(seed), Dice(seed)];
         let mut twins = [true, false].map(|secret| {
             let mut t = Trial::new(&[PHONES, SPEAKERS, FOUR]);
@@ -496,7 +509,7 @@ fn random(careful: bool, seeds: u64) {
         let mut armed = [false; 2];
         let mut changing = 0.0f64;
         let (mut quiet, mut silent) = (0.0f64, false);
-        let mut opens = 0;
+        let mut opens = twins[0].opens();
         // An output went away, and nobody has chosen another one yet.
         let mut lost = false;
         let mut found = None;
@@ -519,13 +532,13 @@ fn random(careful: bool, seeds: u64) {
                     changing = 0.0115;
                 }
                 let gone = twins[0].bench.runs.lock().unwrap().is_none();
-                let now = twins[0].bench.opens.load(Ordering::Relaxed);
+                let now = twins[0].opens();
                 if gone {
                     armed = [false; 2];
                 }
                 let last = logs[0].last().map_or("", String::as_str);
                 if last.starts_with("mixOutput") {
-                    lost = false;
+                    lost = gone;
                 } else if ran && gone && last.starts_with("plug") {
                     lost = true;
                 }
@@ -585,6 +598,13 @@ fn random(careful: bool, seeds: u64) {
             changing = (changing - frames as f64 / rate).max(0.0);
             one.desk.tick();
             two.desk.tick();
+            if one.opens() != opens {
+                (opens, changing) = (one.opens(), 0.0);
+                if lost || one.listen().shares() {
+                    found = Some(format!("step {step}: a look opened an output, or with the headphones mix"));
+                    break;
+                }
+            }
             // The EQ rings on for longer, far below anything that can be heard.
             let sounds = loudest(&a) > 0.001;
             // It counts from the end of the first block after which they said so.
@@ -604,7 +624,7 @@ fn random(careful: bool, seeds: u64) {
             wrong.push(format!("seed {seed}, {found} after {last}"));
         }
     }
-    assert!(wrong.is_empty(), "{} of {seeds}:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(wrong.is_empty(), "{} of {seeds:?}:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 #[test]

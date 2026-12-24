@@ -69,6 +69,10 @@ const mixes = (op, args) => {
   if (op === 'mixRest' || op === 'mixClose') return null
   if (op === 'mixOutputs') return window.plugged
   if (op === 'mixOutput') {
+    if (window.slowOutput) {
+      window.slowOutput = false
+      return new Promise(done => { window.outputOpens = () => done(mixes(op, args)) })
+    }
     const found = window.plugged.find(o => args.id ? o.id === args.id : o.default)
     if (!found) throw Error('This sound output isn’t connected any more.')
     const never = {}, room = `On ${found.name}, outputs 1 and 2 are for the room.`
@@ -1114,6 +1118,20 @@ def mixing(browser, theme):
     expect(sure).to_be_hidden()
     expect(phones).to_be_enabled()
     assert page.evaluate("[desk.listen, desk.output.alone]") == ['room', False]
+    # Also when the program opens the same output again by itself.
+    phones.click()
+    expect(sure).to_be_visible()
+    page.evaluate('desk.output.opened++')
+    expect(sure).to_be_hidden()
+    # While another output opens, nothing can be said about the one before.
+    page.evaluate('window.slowOutput = true')
+    loc('#output').select_option('ears')
+    for button in [phones, page.get_by_role('button', name='Room', exact=True)]:
+        expect(button).to_be_disabled()
+    page.wait_for_timeout(300)
+    expect(phones).to_be_disabled()
+    page.evaluate('window.outputOpens()')
+    expect(phones).to_be_enabled()
     print(browser.browser_type.name, 'every listening choice, its warning, a lost output and the layout in both sizes')
 
     # The decks go on in Prepare, with a way back.

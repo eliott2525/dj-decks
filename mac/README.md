@@ -107,7 +107,7 @@ What you hear depends on the output:
 
 - One pair of headphones or speakers has one sound for everybody. **Room** is the start. **Headphones mix** and **Split** (cue left, room right) replace it for everyone on that output, and the window says so all the time.
 - **Separate outputs** needs a sound card with four outputs: the room on 1 and 2, the headphones on 3 and 4. An Aggregate Device from Audio MIDI Setup also counts as one, but nobody has tried that.
-- With four outputs or more, 1 and 2 always play the room, so only **Room** and **Separate outputs** can be chosen there. Speakers that macOS calls speakers never get the headphones mix. A device that plays the same on several others at once doesn't either.
+- With four outputs or more, 1 and 2 always play the room, so only **Room** and **Separate outputs** can be chosen there. Speakers that macOS calls speakers never get the headphones mix. On a device from Audio MIDI Setup that is made of several others, **Headphones mix** and **Split** can't be chosen.
 - A headset in a call runs at 16 kHz. Decks refuses it and stays on the output before.
 
 ### When an output changes
@@ -118,7 +118,7 @@ This is a proposal. The owner hasn't tried it.
 |---|---|
 | The output is gone, was gone for a moment, plays on another socket, or has another number of channels | Silent as soon as Decks knows it. Both decks pause. No output opens until you choose one, also when the same one comes back. |
 | You choose an output | It starts with **Room**, without Cue. Until Decks has seen that it is the one you chose, it is silent. |
-| The Mac takes another output, for example new headphones | Decks stays where it is. It tells you, unless you chose the output yourself. |
+| The Mac takes another output, for example new headphones | Decks stays where it is. It tells you once, unless you chose the output yourself. |
 | The same output runs at another rate, or stops asking for sound | Decks opens it again by itself. **Room** and **Separate outputs** go on. **Headphones mix** and **Split** go back to **Room**. |
 | The Mac slept | Decks goes on, with the room in place of **Headphones mix** and **Split**. |
 

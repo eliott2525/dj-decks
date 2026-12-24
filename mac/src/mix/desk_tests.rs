@@ -49,9 +49,11 @@ struct Bench {
     /// The last number of the first channel before a card stopped.
     last: AtomicU32,
     opens: AtomicU64,
+    /// Goes up when everything is pulled out and plugged in again. A card from before is dead then, whatever its name.
+    plugs: AtomicU64,
 }
 
-struct Pulled(Arc<Bench>);
+struct Pulled(Arc<Bench>, u64);
 
 fn place(id: &str) -> Place {
     match id {
@@ -115,12 +117,18 @@ impl Outputs for Arc<Bench> {
             default: true,
             place: place(row.id),
         };
-        Ok((Opened { device, rate: row.rate, block: BLOCK as u32 }, Box::new(Pulled(self.clone()))))
+        Ok((
+            Opened { device, rate: row.rate, block: BLOCK as u32 },
+            Box::new(Pulled(self.clone(), self.plugs.load(Ordering::Relaxed))),
+        ))
     }
 }
 
 impl Card for Pulled {
     fn look(&mut self) -> Seen {
+        if self.1 != self.0.plugs.load(Ordering::Relaxed) {
+            return Seen::Lost;
+        }
         let runs = self.0.runs.lock().unwrap();
         let now = &runs.as_ref().unwrap().0;
         let rows = self.0.rows.lock().unwrap();
@@ -270,6 +278,15 @@ impl Trial {
     fn wait(&mut self, nanos: u64) {
         self.bench.clock.fetch_add(nanos, Ordering::Relaxed);
         self.desk.tick();
+    }
+
+    /// The first block after a sleep.
+    fn sleep(&mut self) -> Vec<f32> {
+        let (row, stage) = self.bench.runs.lock().unwrap().clone().unwrap();
+        let now = self.bench.now();
+        let mut out = vec![1.0; BLOCK * row.channels];
+        stage.fill(&mut out, row.channels, true, None, || now);
+        out
     }
 
     fn opens(&self) -> u64 {
@@ -474,6 +491,30 @@ fn a_late_answer_counts_for_no_other_output() {
         assert!(t.ask("mixListen", late).is_err());
         assert_eq!((t.listen(), t.desk.state()["output"]["alone"].clone()), (Listen::Room, json!(false)));
     }
+    // The question was open when the computer fell asleep, and nothing but the room was heard.
+    let mut t = cueing(&[PHONES], noise(2));
+    let late = t.said("phones");
+    t.sleep();
+    assert!(t.ask("mixListen", late).is_err());
+    assert_eq!(t.listen(), Listen::Room);
+}
+
+/// The plug moves while the owner reads the question, and nobody has looked since.
+#[test]
+fn an_answer_counts_only_if_the_output_is_still_the_same() {
+    for (rows, plugs) in
+        [(&[SPEAKERS][..], 0), (&[("headphones", 2, 96_000), SPEAKERS][..], 0), (&[PHONES, SPEAKERS][..], 1)]
+    {
+        let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+        t.press(0, "play", Value::Null);
+        t.run(0.2);
+        let late = t.said("phones");
+        t.plug(rows);
+        t.bench.plugs.fetch_add(plugs, Ordering::Relaxed);
+        assert!(t.ask("mixListen", late).is_err(), "{rows:?}");
+        assert_eq!(t.listen(), Listen::Room);
+        assert!(t.run(0.3).iter().all(|heard| loudest(heard) == 0.0), "{rows:?}");
+    }
 }
 
 #[test]
@@ -504,10 +545,30 @@ fn known_speakers_never_get_the_headphones_mix() {
 /// not go on.
 #[test]
 fn a_failed_choice_never_brings_back_an_output_that_is_gone() {
+    const CALL: (&str, usize, u32) = ("call", 1, 16_000);
+    // Gone, or back under the same name. Speakers can be on it now.
+    for (rows, plugs) in [(&[SPEAKERS, CALL][..], 0), (&[PHONES, SPEAKERS, CALL][..], 1)] {
+        let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+        t.plug(rows);
+        t.bench.plugs.fetch_add(plugs, Ordering::Relaxed);
+        assert!(t.ask("mixOutput", json!({"id": "call"})).is_err());
+        t.waits(&[PHONES, SPEAKERS]);
+    }
+}
+
+/// The look before a choice finds something. It must not say that the owner still has to choose, or that the sound stays.
+#[test]
+fn a_choice_before_the_next_look_says_what_is_true() {
     let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
-    t.plug(&[SPEAKERS, ("call", 1, 16_000)]);
-    assert!(t.ask("mixOutput", json!({"id": "call"})).is_err());
-    t.waits(&[PHONES, SPEAKERS]);
+    t.plug(&[SPEAKERS]);
+    t.choose("speakers");
+    assert_eq!(t.note(), "headphones was disconnected or changed. Both decks are paused.");
+    assert_eq!((t.deck(0)["state"].clone(), t.deck(1)["state"].clone()), (json!("paused"), json!("paused")));
+    // The Mac takes the speakers, and the owner chooses them too.
+    let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+    t.plug(&[SPEAKERS, PHONES]);
+    t.choose("speakers");
+    assert_eq!((t.note(), t.deck(0)["state"].clone()), (String::new(), json!("playing")));
 }
 
 #[test]
@@ -518,11 +579,9 @@ fn after_a_sleep_the_headphones_mix_is_gone_from_the_first_number_on() {
         t.hear(to);
         t.run(0.2);
         let late = t.said(to);
+        assert_eq!(loudest(&t.sleep()), 0.0);
         let (row, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
         let now = t.bench.now();
-        let mut out = vec![1.0; BLOCK * row.channels];
-        stage.fill(&mut out, row.channels, true, None, || now);
-        assert_eq!(loudest(&out), 0.0);
         // The press was on its way when the computer fell asleep, and comes in between.
         t.desk.shared.set_listen(Listen::Phones);
         let mut out = vec![1.0; BLOCK * row.channels];
@@ -540,9 +599,7 @@ fn after_a_sleep_the_headphones_mix_is_gone_from_the_first_number_on() {
     // Outputs of its own can't have become something else.
     let mut t = cueing(&[FOUR], noise(2));
     t.hear("separate");
-    let (row, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
-    let now = t.bench.now();
-    stage.fill(&mut vec![0.0; BLOCK * row.channels], row.channels, true, None, || now);
+    t.sleep();
     t.run(0.1);
     assert_eq!(t.listen(), Listen::Separate);
 }

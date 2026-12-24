@@ -65,6 +65,8 @@ const NEW: Mac = Mac {
 };
 static MAC: Mutex<Mac> = Mutex::new(NEW);
 static CLOCK: AtomicU64 = AtomicU64::new(1_000_000_000);
+/// How long the Mac has slept so far. Only one of its two clocks counts that.
+static SLEPT: AtomicU64 = AtomicU64::new(0);
 /// CoreAudio was told to use a thread of its own.
 static APART: AtomicU32 = AtomicU32::new(0);
 
@@ -79,7 +81,7 @@ extern "C" fn mach_absolute_time() -> u64 {
 
 #[unsafe(no_mangle)]
 extern "C" fn mach_continuous_time() -> u64 {
-    CLOCK.load(Ordering::SeqCst)
+    CLOCK.load(Ordering::SeqCst) + SLEPT.load(Ordering::SeqCst)
 }
 
 #[unsafe(no_mangle)]
@@ -412,6 +414,23 @@ fn a_change_that_is_not_announced_is_heard_until_the_next_look() {
     let heard = t.run(200).iter().filter(|n| **n > 0.0).count() as u64 * LENGTH / 1_000_000;
     assert!((1..=60).contains(&heard), "{heard} ms of the headphones mix after the change");
     t.is_lost_and_chosen();
+}
+
+/// While the card plays, and also between the opening and the first block, which can take seconds.
+#[test]
+fn a_sleep_ends_the_headphones_mix_and_an_open_question() {
+    let mut t = Cued::new(|_| ());
+    SLEPT.fetch_add(10_000_000_000, Ordering::SeqCst);
+    assert_eq!(loudest(&t.run(100)), 0.0);
+    assert!(t.desk.state()["note"]["text"].as_str().unwrap().contains("slept"));
+
+    t.ask("mixClose", json!({}));
+    t.ask("mixOpen", json!({}));
+    SLEPT.fetch_add(10_000_000_000, Ordering::SeqCst);
+    let late = json!({"to": "phones", "alone": t.desk.opened});
+    block();
+    assert!(t.desk.request("mixListen", &late, CLOCK.load(Ordering::SeqCst)).is_err());
+    assert_eq!(t.desk.shared.listen(), Listen::Room);
 }
 
 /// Out and in again before anybody looked: the name, the rate and the channels are the same as before. Speakers can be on
