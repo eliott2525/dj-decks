@@ -11,6 +11,9 @@
 //! When a file doesn't fit, the files that are only in older libraries have to go first. So the library without the
 //! missing songs is published until no older one is left. Then the old files go, and the copying goes on.
 //!
+//! With [`fill_whole`], the library that is on the stick stays the one in use until everything new is there (rule S10a).
+//! When there is too little room, only the files of the libraries before it go: it is written over them, as it is.
+//!
 //! When a `fill` was broken off, whole files can be there that no library names. Their names say which song they should
 //! be, but not that they are finished. So the next `fill` compares them with the file on the Mac, and copies only what
 //! is different. Reading a stick is much faster than writing it.
@@ -60,6 +63,9 @@ pub struct Filled {
     pub missing: u64,
     /// `stop` became true. What is on the stick is complete, but not everything that was asked for.
     pub stopped: bool,
+    /// Only after [`fill_whole`]: not everything got there, so the stick still has the library from before. The songs that
+    /// were copied wait beside it, and the next fill finds them.
+    pub old_stays: bool,
 }
 
 /// What [`fill`] does now.
@@ -82,7 +88,7 @@ const TOO_LONG: &str = "The file is longer than 4 GB, which is too long for a US
 /// Makes the stick hold these songs, playlists and corrections. A problem with a file on the Mac only fails that song. A
 /// problem with the stick stops everything.
 pub fn fill(stick: &Ready, load: &Load, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Filled, Problem> {
-    fill_limited(stick, load, &[], None, stop, tell)
+    fill_as(stick, load, How::default(), stop, tell)
 }
 
 /// The same, after [`check`](crate::check) with `deep` found damaged files. `wrong` are the songs of these. Their files
@@ -95,7 +101,20 @@ pub fn fill_again(
     stop: &AtomicBool,
     tell: &mut dyn FnMut(Step),
 ) -> Result<Filled, Problem> {
-    fill_limited(stick, load, wrong, None, stop, tell)
+    fill_as(stick, load, How { wrong, ..How::default() }, stop, tell)
+}
+
+/// The same, but all or nothing (rule S10a): after a stop, a song that can't be copied or too little room, a player still
+/// finds the library from before, with all of its songs. A stick without a library has nothing to lose, so there it is the
+/// same as [`fill_again`].
+pub fn fill_whole(
+    stick: &Ready,
+    load: &Load,
+    wrong: &[AudioId],
+    stop: &AtomicBool,
+    tell: &mut dyn FnMut(Step),
+) -> Result<Filled, Problem> {
+    fill_as(stick, load, How { wrong, whole: true, limit: None }, stop, tell)
 }
 
 /// For tests: as if our folder on the stick could only hold this many bytes.
@@ -105,6 +124,29 @@ pub fn fill_limited(
     load: &Load,
     wrong: &[AudioId],
     limit: Option<u64>,
+    stop: &AtomicBool,
+    tell: &mut dyn FnMut(Step),
+) -> Result<Filled, Problem> {
+    fill_as(stick, load, How { wrong, whole: false, limit }, stop, tell)
+}
+
+/// How to fill.
+#[doc(hidden)]
+#[derive(Clone, Copy, Default)]
+pub struct How<'a> {
+    /// See [`fill_again`].
+    pub wrong: &'a [AudioId],
+    /// See [`fill_whole`].
+    pub whole: bool,
+    /// See [`fill_limited`].
+    pub limit: Option<u64>,
+}
+
+#[doc(hidden)]
+pub fn fill_as(
+    stick: &Ready,
+    load: &Load,
+    How { wrong, whole, limit }: How,
     stop: &AtomicBool,
     tell: &mut dyn FnMut(Step),
 ) -> Result<Filled, Problem> {
@@ -123,16 +165,23 @@ pub fn fill_limited(
         id: good.iter().map(|library| library.stick).find(|&id| id != 0).map_or_else(by_chance, Ok)?,
         number: good.iter().map(|library| library.number).chain([load.last]).max().unwrap_or(0),
         library_size: 0,
+        old: good.first().filter(|_| whole).cloned(),
         filled: Filled::default(),
     };
     let Some(jobs) = work.look(&good, wrong)? else {
         // Nothing was changed yet.
         let library = good.into_iter().next().unwrap_or_default();
-        return Ok(Filled { library, stopped: true, ..Filled::default() });
+        return Ok(Filled { library, stopped: true, old_stays: work.old.is_some(), ..Filled::default() });
     };
     drop(good);
     work.tidy()?;
     work.copy_all(&jobs)?;
+    let all_there = !work.filled.stopped && work.filled.missing == 0 && work.filled.failed.is_empty();
+    if work.old.is_some() && !all_there {
+        // What was copied is safe, and no library names it.
+        work.flush()?;
+        return Ok(Filled { library: read(stick.top())?.library, old_stays: true, ..work.filled });
+    }
     work.publish()?;
     work.tidy()?;
     let now = read(stick.top())?;
@@ -187,6 +236,8 @@ struct Work<'a, 'l> {
     number: u64,
     /// About how many bytes the new library takes.
     library_size: u64,
+    /// The library that stays in use until everything new is there (rule S10a).
+    old: Option<Library>,
     filled: Filled,
 }
 
@@ -329,6 +380,21 @@ impl Work<'_, '_> {
         let of_bytes = jobs.iter().filter_map(|job| job.music.as_ref()).map(|(_, size)| size).sum();
         let mut before = 0;
         let mut made_room = false;
+        if self.old.is_some() {
+            // A part of it is of no use, so it is better to know now.
+            let lacks = |work: &Self| {
+                let needed = jobs.iter().map(|job| work.needs(job)).sum::<u64>() + work.reserve();
+                work.free().map_or(0, |free| needed.saturating_sub(free))
+            };
+            if lacks(self) > 0 {
+                self.make_room_beside_the_old()?;
+                made_room = true;
+            }
+            self.filled.missing = lacks(self);
+            if self.filled.missing > 0 {
+                return self.no_room(jobs);
+            }
+        }
         for (number, job) in jobs.iter().enumerate() {
             let song = &load.library.songs[job.song];
             if self.stopped() {
@@ -399,6 +465,10 @@ impl Work<'_, '_> {
             let id = self.load.library.songs[job.song].id;
             if job.music.is_some() {
                 self.filled.failed.push((id, why.clone()));
+                continue;
+            }
+            if self.old.is_some() {
+                // Nothing of the library that stays goes away, not even what is damaged.
                 continue;
             }
             for place in names::waves(id) {
@@ -593,6 +663,24 @@ impl Work<'_, '_> {
                 return Ok(());
             }
             self.publish()?;
+        }
+        self.tidy().map(|_| ())
+    }
+
+    /// The same, but the library that is in use stays, with all of its files. It is written over the older ones, until
+    /// only its own files and the new ones are left.
+    fn make_room_beside_the_old(&mut self) -> Result<(), Problem> {
+        let Some(old) = self.old.clone() else { return Ok(()) };
+        let mut stays: HashSet<String> = old.songs.iter().filter_map(|song| names::key_from_top(&song.place)).collect();
+        stays.extend(old.songs.iter().flat_map(|song| names::waves(song.id)).map(|place| names::key(&place)));
+        for _ in 0..COPIES {
+            self.tidy()?;
+            if self.here.keys().all(|key| self.wanted.contains(key) || stays.contains(key)) {
+                return Ok(());
+            }
+            (self.tell)(Step::Publishing);
+            self.number = self.number.saturating_add(1);
+            publish(self.stick, &Library { stick: self.id, number: self.number, ..old.clone() })?;
         }
         self.tidy().map(|_| ())
     }

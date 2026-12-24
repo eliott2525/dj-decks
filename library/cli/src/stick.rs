@@ -71,7 +71,7 @@ fn top(args: &Args, said: &str) -> Result<PathBuf, Problem> {
 }
 
 pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
-    args.only(&["playlist", "repair-files", "remove-songs", "keep-in", "test-folder", "test-image"])?;
+    args.only(&["playlist", "repair-files", "remove-songs", "in-parts", "keep-in", "test-folder", "test-image"])?;
     let said = args.one("the name or the folder of the stick")?;
     let mut home = open(args)?;
     let lists = home.playlists()?;
@@ -82,6 +82,8 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
         playlists: (!playlists.is_empty()).then_some(playlists),
         repair_files: args.has("repair-files"),
         remove_songs: args.has("remove-songs"),
+        may_go: None,
+        whole: !args.has("in-parts"),
     };
     let ready = if args.has("test-folder") {
         Ready::test_folder(Path::new(said))?
@@ -153,6 +155,13 @@ pub fn write(args: &Args, stop: &AtomicBool) -> Result<End, Problem> {
     }
     if filled.missing > 0 {
         say(format!("Not everything fits. {} more must be free.", size(filled.missing)));
+    }
+    if filled.old_stays {
+        say(
+            "Nothing changed for the player: it still finds what was on the stick before, because not everything new is \
+             there. The same command goes on from here. With --in-parts the player gets what is there already.",
+        );
+        return Ok(if filled.stopped { End::Stopped } else { End::Look });
     }
     if filled.stopped {
         say("Stopped. What is on the stick is complete and can be used. The same command goes on from here.");

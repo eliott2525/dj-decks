@@ -224,13 +224,14 @@ impl App {
                     "preview" => check(&data).and_then(|_| drives.preview(&data, request.id())),
                     "exportTracks" => check(&data).and_then(|_| exports.tracks(&request.args)),
                     "exportTo" => exports.choose(request.folder.as_deref()),
+                    "exportChanges" => check(&data).and_then(|_| exports.changes(&request.args)),
                     _ => match request.turn.take() {
                         Some(turn) => catch_unwind(AssertUnwindSafe(|| {
                             turn.ready();
                             check(&data)?;
                             exports.start(&request.args, &turn.stop, &mut |progress| request.progress(progress))
                         }))
-                        .unwrap_or_else(|_| Err("The export stopped unexpectedly. Nothing was created.".into())),
+                        .unwrap_or_else(|_| Err("The export stopped unexpectedly. No new folder was created, and an earlier export still works.".into())),
                         None => Err("Unknown request.".into()),
                     },
                 };
@@ -334,7 +335,7 @@ impl App {
                     send(&self.preview, request);
                 }
             }
-            "drives" | "preview" | "exportTracks" => send(&self.disks, request),
+            "drives" | "preview" | "exportTracks" | "exportChanges" => send(&self.disks, request),
             "exportTo" => send(&self.disks, Request { folder, ..request }),
             "exportStart" => match self.passes.export() {
                 Ok(turn) => send(&self.disks, Request { turn: Some(turn), ..request }),

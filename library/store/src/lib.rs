@@ -28,7 +28,7 @@ pub mod search;
 
 pub use check::{Checked, Wrong, check};
 pub use decks_stick::Ready;
-pub use fill::{Filled, Load, Step, fill, fill_again, fill_limited};
+pub use fill::{Filled, How, Load, Step, fill, fill_again, fill_as, fill_limited, fill_whole};
 pub use fold::words;
 pub use notebook::Notebook;
 

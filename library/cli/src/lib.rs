@@ -47,6 +47,11 @@ pub struct Wish {
     pub repair_files: bool,
     /// Go on when most songs of the stick would go away. See [`write_stick`].
     pub remove_songs: bool,
+    /// The songs that the owner has seen on a list of those that go. Then these may go, however many they are, and any other
+    /// one stops the writing.
+    pub may_go: Option<Vec<AudioId>>,
+    /// All or nothing (rule S10a): what a player finds on the stick now stays until everything new is there.
+    pub whole: bool,
 }
 
 /// What happens while a stick is written.
@@ -141,12 +146,16 @@ pub fn write_stick(
     let going = before.map_or(Vec::new(), |library| going(library, &pack.library));
     if let Some(before) = before.filter(|_| !wish.remove_songs) {
         let away = going.iter().filter(|song| pack.away.contains(&song.id)).count();
+        let unseen = |may: &Vec<AudioId>| going.iter().any(|song| !may.contains(&song.id));
+        if away == 0 && wish.may_go.as_ref().is_some_and(unseen) {
+            return Err(Problem("Other songs would go now than those that you saw. Nothing was written.".into()));
+        }
         let why = if away > 0 {
             "because the folder with their music isn't there now"
         } else {
             "because they aren't in what you want to write"
         };
-        if away > 0 || 2 * going.len() > before.songs.len() {
+        if away > 0 || wish.may_go.is_none() && 2 * going.len() > before.songs.len() {
             return Err(Problem(format!(
                 "{} of the {} songs on this stick would be taken away, {why}. Is the disk with the music connected? \
                  Nothing was written. If it is right, add --remove-songs.",
@@ -186,14 +195,16 @@ pub fn write_stick(
         still: &|id, file| home.still(id, file),
         last,
     };
-    let filled = decks_store::fill_again(&stick, &load, &wrong, stop, &mut |step| tell(Now::Filling(step)))?;
+    let fill = if wish.whole { decks_store::fill_whole } else { decks_store::fill_again };
+    let filled = fill(&stick, &load, &wrong, stop, &mut |step| tell(Now::Filling(step)))?;
     // After a stop at the very start, there can still be no library at all.
     if filled.library.number > 0 {
         home.wrote(filled.library.stick, filled.library.number)?;
     }
 
     // The owner has heard of the lost ones, because `tell` came first (rule N4).
-    if let Some(before) = before.filter(|_| !filled.stopped) {
+    // When the library from before stays, it is the only one that has them, so they stay too (rule N3).
+    if let Some(before) = before.filter(|_| !filled.stopped && !filled.old_stays) {
         let known = home.taken(before, &took.notes)?;
         for &device in &took.devices {
             decks_store::corrections::clear(&stick, device, &known)?;

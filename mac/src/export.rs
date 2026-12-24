@@ -4,6 +4,9 @@
 //! It is written and read again inside our own folder first. Only a finished export goes to the folder that the owner
 //! chose, in one step that never replaces anything. So after a cancel, an error or a power cut, nothing is there.
 //!
+//! When the owner picks an earlier export of this Mac, that one is brought up to date in its place, as a stick will be.
+//! Then the player finds what it had before until everything new is there (rule S10a of `library/SPEC.md`).
+//!
 //! The page never names a place. It gives back the numbers of the tracks and of the folder that the owner saw, and both
 //! are checked again. No path in this module leads to a disk other than the one with the library.
 #[cfg(test)]
@@ -11,8 +14,8 @@ mod tests;
 
 use decks_home::Home;
 use decks_store::{Ready, Step};
-use decks_sync::{Now, Wish, write_stick};
-use decks_types::AudioId;
+use decks_sync::{Now, Wish, Wrote, write_stick};
+use decks_types::{AudioId, Library};
 use rustix::fs::{AtFlags, CWD, Mode, RenameFlags};
 use rustix::io::Errno;
 use serde_json::{Value, json};
@@ -38,20 +41,30 @@ pub struct Exports {
     last: u64,
     tracks: Option<Tracks>,
     place: Option<Place>,
+    changes: Option<Changes>,
 }
 
 /// What the owner saw before saying yes.
 struct Tracks {
     number: u64,
-    /// `None` for all music.
-    playlist: Option<String>,
+    /// `None` for all music. An export has them in the order of the library, whatever the order here.
+    playlists: Option<Vec<String>>,
     ids: Vec<AudioId>,
     bytes: u64,
 }
 
+/// What the owner saw of an earlier export before it is brought up to date.
+struct Changes {
+    number: u64,
+    tracks: u64,
+    place: u64,
+    /// The tracks that will go.
+    going: Vec<AudioId>,
+}
+
 impl Exports {
     pub fn new(dir: &Path) -> Self {
-        Self { dir: dir.into(), last: 0, tracks: None, place: None }
+        Self { dir: dir.into(), last: 0, tracks: None, place: None, changes: None }
     }
 
     fn number(&mut self) -> u64 {
@@ -61,14 +74,14 @@ impl Exports {
 
     /// How much an export would copy, and which tracks can't come along. It only reads.
     pub fn tracks(&mut self, args: &Value) -> Result<Value, String> {
-        self.tracks = None;
-        let playlist = args["playlist"].as_str().map(String::from);
+        (self.tracks, self.changes) = (None, None);
+        let playlists = wanted(args)?;
         let home = Home::open(&self.dir).map_err(|why| why.0)?;
-        let (ids, bytes) = load(&home, playlist.as_deref())?;
-        let wanted: Option<HashSet<AudioId>> = match &playlist {
-            Some(name) => {
+        let Loaded { ids, bytes, .. } = load(&home, playlists.as_deref(), &HashSet::new())?;
+        let wanted: Option<HashSet<AudioId>> = match &playlists {
+            Some(names) => {
                 let lists = home.playlists().map_err(|why| why.0)?;
-                Some(lists.into_iter().filter(|list| list.0 == *name).flat_map(|list| list.1).collect())
+                Some(lists.into_iter().filter(|list| names.contains(&list.0)).flat_map(|list| list.1).collect())
             }
             None => None,
         };
@@ -85,56 +98,90 @@ impl Exports {
         let answer = json!({
             "number": number, "tracks": ids.len(), "bytes": bytes, "missing": missing, "withoutBeats": without_beats
         });
-        self.tracks = Some(Tracks { number, playlist, ids, bytes });
+        self.tracks = Some(Tracks { number, playlists, ids, bytes });
         Ok(answer)
+    }
+
+    /// What would change in the earlier export that was picked. It only reads.
+    pub fn changes(&mut self, args: &Value) -> Result<Value, String> {
+        self.changes = None;
+        let (tracks, place) = self.seen(args)?;
+        let before = place.before.as_ref().ok_or(LOOK_AGAIN)?;
+        let home = Home::open(&self.dir).map_err(|why| why.0)?;
+        let there: HashSet<_> = before.songs.iter().map(|song| song.id).collect();
+        let now = load(&home, tracks.playlists.as_deref(), &there)?;
+        let ids: HashSet<_> = now.ids.iter().collect();
+        let going: Vec<_> = before.songs.iter().filter(|song| !ids.contains(&song.id)).collect();
+        away(&going, &now.away)?;
+        let changes = Changes {
+            number: self.last + 1,
+            tracks: tracks.number,
+            place: place.number,
+            going: going.iter().map(|song| song.id).collect(),
+        };
+        let answer = json!({
+            "number": changes.number, "copy": now.new, "bytes": now.new_bytes, "stay": there.len() - going.len(),
+            "going": going.into_iter().map(name).collect::<Vec<_>>()
+        });
+        self.last += 1;
+        self.changes = Some(changes);
+        Ok(answer)
+    }
+
+    /// The tracks and the place with these numbers, when they are the last ones that the owner saw.
+    fn seen(&self, args: &Value) -> Result<(&Tracks, &Place), String> {
+        let tracks = self.tracks.as_ref().filter(|tracks| args["tracks"] == tracks.number);
+        let place = self.place.as_ref().filter(|place| args["place"] == place.number);
+        tracks.zip(place).ok_or_else(|| LOOK_AGAIN.into())
     }
 
     /// The folder that the owner picked in the Mac's own panel. `None` when the panel was dismissed.
     pub fn choose(&mut self, picked: Option<&Path>) -> Result<Value, String> {
         let Some(picked) = picked else { return Ok(Value::Null) };
-        self.place = None;
+        (self.place, self.changes) = (None, None);
         let home = Home::open(&self.dir).map_err(|why| why.0)?;
         let music = crate::library::prepare::folders(&self.dir, &home)?;
         let number = self.number();
-        let place = Place::choose(number, picked, &self.dir, &music)?;
-        let answer = json!({"number": number, "folder": place.path.to_string_lossy(), "name": place.name});
+        let place = Place::choose(number, picked, &self.dir, &music, &home)?;
+        let folder = if place.before.is_some() { place.path.parent().unwrap_or(&place.path) } else { &place.path };
+        let mut answer = json!({"number": number, "folder": folder.to_string_lossy(), "name": place.name});
+        if let Some(before) = &place.before {
+            let playlists: Vec<_> = before.playlists.iter().map(|list| &list.name).collect();
+            answer["update"] = json!({"tracks": before.songs.len(), "playlists": playlists});
+        }
         self.place = Some(place);
         Ok(answer)
     }
 
-    /// Copies the tracks. Either the finished export is in the new folder afterwards, or there is no new folder.
+    /// Copies the tracks. Either the finished export is in the new folder afterwards, or there is no new folder. An earlier
+    /// export has everything new afterwards, or what it had before.
     pub fn start(&self, args: &Value, stop: &AtomicBool, progress: &mut dyn FnMut(Value)) -> Result<Value, String> {
-        let tracks = self.tracks.as_ref().filter(|tracks| args["tracks"] == tracks.number);
-        let place = self.place.as_ref().filter(|place| args["place"] == place.number);
-        let (Some(tracks), Some(place)) = (tracks, place) else {
-            return Err("Look at the tracks and choose a folder again. Nothing was created.".into());
-        };
+        let (tracks, place) = self.seen(args)?;
+        if let Some(before) = &place.before {
+            return self.update(args, tracks, place, before, stop, progress);
+        }
         let nothing = |why: String| format!("{why} Nothing was created.");
         let mut home = Home::open(&self.dir).map_err(|why| why.0)?;
         // Nothing else can export, analyse or look through folders until the end.
         let _busy = home.busy().map_err(|why| why.0)?;
         sweep(&self.dir).map_err(|err| nothing(format!("An older unfinished export can't be removed: {err}.")))?;
         place.check()?;
-        let (ids, bytes) = load(&home, tracks.playlist.as_deref())?;
+        let Loaded { ids, bytes, .. } = load(&home, tracks.playlists.as_deref(), &HashSet::new())?;
         if (&ids, bytes) != (&tracks.ids, tracks.bytes) {
-            return Err(nothing("The tracks have changed since you looked at them. Look again.".into()));
+            return Err(nothing(CHANGED.into()));
         }
         if ids.is_empty() {
             return Err(nothing("There are no tracks to export.".into()));
         }
-        place.has_room(bytes, ROOM)?;
+        place.has_room(bytes, ROOM).map_err(nothing)?;
 
         let work = Unfinished::new(&self.dir).map_err(|err| nothing(format!("Decks can't write: {err}.")))?;
         let stopped = || stop.load(Ordering::Relaxed);
         let mut tell = seldom(progress);
-        let wish = Wish { playlists: tracks.playlist.clone().map(|name| vec![name]), ..Wish::default() };
+        let wish = Wish { playlists: tracks.playlists.clone(), ..Wish::default() };
         let ready = Ready::test_folder(&work.0).map_err(|why| nothing(why.0))?;
-        let wrote = write_stick(&mut home, ready, &wish, stop, &mut |now| match now {
-            Now::Filling(Step::Copying { title, number, of, .. }) => tell("Copying", number - 1, of, title),
-            Now::Checking { done, of } => tell("Checking", done, of, ""),
-            _ => {}
-        })
-        .map_err(|why| nothing(why.0.replace("The stick", "The new folder")))?;
+        let wrote = write_stick(&mut home, ready, &wish, stop, &mut |now| tell_now(&mut tell, now))
+            .map_err(|why| nothing(why.0.replace("The stick", "The new folder")))?;
         if stopped() {
             return Ok(json!({"stopped": true}));
         }
@@ -142,13 +189,7 @@ impl Exports {
         if filled.missing > 0 {
             return Err(nothing("There is no room for all of the tracks on this Mac.".into()));
         }
-        let names: HashMap<_, _> =
-            home.entries().map_err(|why| why.0)?.into_iter().map(|entry| (entry.song.id, name(&entry.song))).collect();
-        let called = |id: &AudioId| names.get(id).cloned().unwrap_or_else(|| id.to_string());
-        let mut failed: Vec<_> = filled.failed.iter().map(|(id, why)| format!("{}: {why}", called(id))).collect();
-        // Those that were missing already are on the list that the owner has seen.
-        let gone = wrote.left_out.iter().filter(|id| ids.contains(id));
-        failed.extend(gone.map(|id| format!("{}: The file is gone or has changed.", called(id))));
+        let failed = failed(&home, &wrote, &ids)?;
         let count = filled.library.songs.len();
         if count == 0 {
             return Err(nothing(format!("No track could be copied. {}", failed.join(" "))));
@@ -169,14 +210,157 @@ impl Exports {
             "playlists": filled.library.playlists.len(), "failed": failed
         }))
     }
+
+    /// Brings an earlier export up to date in its place, exactly as a stick would be. Until everything new is there, the
+    /// player finds what it found before, so a cancel, an error or a power cut takes nothing away.
+    fn update(
+        &self,
+        args: &Value,
+        tracks: &Tracks,
+        place: &Place,
+        before: &Library,
+        stop: &AtomicBool,
+        progress: &mut dyn FnMut(Value),
+    ) -> Result<Value, String> {
+        let same = |changes: &&Changes| {
+            args["changes"] == changes.number && (changes.tracks, changes.place) == (tracks.number, place.number)
+        };
+        let seen = self.changes.as_ref().filter(same).ok_or(LOOK_AGAIN)?;
+        let kept = |why: String| format!("{why} “{}” still has what it had before.", place.name);
+        let mut home = Home::open(&self.dir).map_err(|why| why.0)?;
+        let _busy = home.busy().map_err(|why| why.0)?;
+        place.check()?;
+        let there: HashSet<_> = before.songs.iter().map(|song| song.id).collect();
+        let now = load(&home, tracks.playlists.as_deref(), &there)?;
+        if (&now.ids, now.bytes) != (&tracks.ids, tracks.bytes) {
+            return Err(kept(CHANGED.into()));
+        }
+        if now.ids.is_empty() {
+            return Err(kept("There are no tracks to export.".into()));
+        }
+        place.has_room(now.new_bytes, ROOM).map_err(kept)?;
+
+        let mut tell = seldom(progress);
+        let ready = Ready::test_folder(&place.path).map_err(|why| kept(why.0))?;
+        let playlists = tracks.playlists.clone();
+        let wish = Wish { playlists, whole: true, may_go: Some(seen.going.clone()), ..Wish::default() };
+        let wrote = write_stick(&mut home, ready, &wish, stop, &mut |now| tell_now(&mut tell, now));
+        let wrote = wrote.map_err(|why| {
+            let why = why.0.replace("The stick", "The folder");
+            // An error can also come right after the new library was written.
+            let now = decks_store::read(&place.path).map(|read| Library { number: before.number, ..read.library });
+            // Making room writes it again with another number.
+            match now {
+                Ok(now) if now == *before => kept(why),
+                _ => format!("{why} Look at “{}” with the player before you use it.", place.name),
+            }
+        })?;
+        let filled = &wrote.filled;
+        if filled.old_stays && filled.stopped {
+            return Ok(json!({"stopped": true, "kept": place.name}));
+        }
+        if filled.missing > 0 {
+            let missing = (filled.missing as f64 / 1e9).max(0.1);
+            return Err(kept(format!("There isn't enough room on this Mac. Free {missing:.1} GB more.")));
+        }
+        let failed = failed(&home, &wrote, &now.ids)?;
+        if filled.old_stays {
+            return Err(kept(format!("Not every track could be copied. {}", failed.join(" "))));
+        }
+        // From here on, the new one counts.
+        let seen = decks_store::check(&place.path, true, stop, &mut |done, of| tell("Comparing", done, of, ""));
+        let seen = seen.map_err(|why| why.to_string())?;
+        if !wrote.all_there || !seen.is_good() {
+            return Err(format!(
+                "The copies in “{}” aren't the same as the originals. Check the disk of this Mac, and export to a new \
+                 folder.",
+                place.name
+            ));
+        }
+        let songs = &filled.library.songs;
+        Ok(json!({
+            "stopped": false, "updated": true, "folder": place.path.to_string_lossy(), "tracks": songs.len(),
+            "bytes": songs.iter().map(|song| song.size).sum::<u64>(), "playlists": filled.library.playlists.len(),
+            "copied": filled.copied, "went": wrote.went.len(), "corrections": wrote.took.new.len(),
+            // A cancel while it was read again: it is there, and nobody has compared all of it.
+            "unchecked": seen.stopped || stop.load(Ordering::Relaxed), "failed": failed
+        }))
+    }
 }
 
-/// The songs that would be written now, and the bytes of their files.
-fn load(home: &Home, playlist: Option<&str>) -> Result<(Vec<AudioId>, u64), String> {
-    let playlist = playlist.map(|name| [name.to_string()]);
-    let pack = home.pack(playlist.as_ref().map(|names| &names[..])).map_err(|why| why.0)?;
-    let bytes = pack.files.iter().filter_map(|file| file.metadata().ok()).map(|about| about.len()).sum();
-    Ok((pack.library.songs.iter().map(|song| song.id).collect(), bytes))
+const LOOK_AGAIN: &str = "Look at the tracks and choose a folder again. Nothing was created.";
+const CHANGED: &str = "The tracks have changed since you looked at them. Look again.";
+
+/// The playlists that were chosen, or `None` for all music. One name alone is the older way to ask.
+fn wanted(args: &Value) -> Result<Option<Vec<String>>, String> {
+    if let Some(name) = args["playlist"].as_str() {
+        return Ok(Some(vec![name.into()]));
+    }
+    let names = match &args["playlists"] {
+        Value::Null => return Ok(None),
+        Value::Array(names) => names.iter().map(|name| name.as_str().map(String::from)).collect::<Option<_>>(),
+        _ => None,
+    };
+    names.map(Some).ok_or_else(|| "Choose playlists by their names.".into())
+}
+
+/// The songs that would be written now.
+struct Loaded {
+    ids: Vec<AudioId>,
+    /// Of all their files.
+    bytes: u64,
+    /// Songs that aren't in the earlier export, and the bytes of their files.
+    new: usize,
+    new_bytes: u64,
+    /// Songs whose folder isn't there now.
+    away: HashSet<AudioId>,
+}
+
+fn load(home: &Home, playlists: Option<&[String]>, there: &HashSet<AudioId>) -> Result<Loaded, String> {
+    let pack = home.pack(playlists).map_err(|why| why.0)?;
+    let away = pack.away.iter().copied().collect();
+    let mut all = Loaded { ids: Vec::new(), bytes: 0, new: 0, new_bytes: 0, away };
+    for (song, file) in pack.library.songs.iter().zip(&pack.files) {
+        let bytes = file.metadata().map_or(0, |about| about.len());
+        all.ids.push(song.id);
+        all.bytes += bytes;
+        if !there.contains(&song.id) {
+            all.new += 1;
+            all.new_bytes += bytes;
+        }
+    }
+    Ok(all)
+}
+
+/// The tracks that the owner wanted and that aren't there, and why.
+fn failed(home: &Home, wrote: &Wrote, wanted: &[AudioId]) -> Result<Vec<String>, String> {
+    let names: HashMap<_, _> =
+        home.entries().map_err(|why| why.0)?.into_iter().map(|entry| (entry.song.id, name(&entry.song))).collect();
+    let called = |id: &AudioId| names.get(id).cloned().unwrap_or_else(|| id.to_string());
+    let mut failed: Vec<_> = wrote.filled.failed.iter().map(|(id, why)| format!("{}: {why}", called(id))).collect();
+    // Those that were missing already are on the list that the owner has seen.
+    let gone = wrote.left_out.iter().filter(|id| wanted.contains(id));
+    failed.extend(gone.map(|id| format!("{}: The file is gone or has changed.", called(id))));
+    Ok(failed)
+}
+
+/// A song that would only go because its disk isn't connected stops everything (rule S11a).
+fn away(going: &[&decks_types::Song], away: &HashSet<AudioId>) -> Result<(), String> {
+    match going.iter().filter(|song| away.contains(&song.id)).count() {
+        0 => Ok(()),
+        many => Err(format!(
+            "{many} of the tracks that are there would go, because the folder with their music isn't there now. Connect \
+             its disk first."
+        )),
+    }
+}
+
+fn tell_now(tell: &mut dyn FnMut(&str, usize, usize, &str), now: Now) {
+    match now {
+        Now::Filling(Step::Copying { title, number, of, .. }) => tell("Copying", number - 1, of, title),
+        Now::Checking { done, of } => tell("Checking", done, of, ""),
+        _ => {}
+    }
 }
 
 fn name(song: &decks_types::Song) -> String {
@@ -249,12 +433,14 @@ struct Place {
     number: u64,
     path: PathBuf,
     held: File,
-    /// Of the folder that the export makes in it.
+    /// Of the folder that the export makes in it. Of the folder itself when it is an earlier export.
     name: String,
+    /// What the earlier export has now. `None` when a new folder is made.
+    before: Option<Library>,
 }
 
 impl Place {
-    fn choose(number: u64, picked: &Path, dir: &Path, music: &[PathBuf]) -> Result<Self, String> {
+    fn choose(number: u64, picked: &Path, dir: &Path, music: &[PathBuf], home: &Home) -> Result<Self, String> {
         let cant = |err: std::io::Error| {
             let hint = if err.kind() == ErrorKind::PermissionDenied { ALLOW } else { "" };
             format!("This folder can't be used: {err}.{hint}")
@@ -292,7 +478,10 @@ impl Place {
         if parts.windows(2).any(cloud) || path.ancestors().any(in_icloud) {
             return Err("This folder is copied to a cloud, and your music would be too. Choose another one.".into());
         }
-        let place = Self { number, name: free_name(&held)?, path, held };
+        let before = earlier(&path, home)?;
+        let own_name = || path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = if before.is_some() { own_name() } else { free_name(&held)? };
+        let place = Self { number, name, path, held, before };
         place.check()?;
         place.can_be_written()?;
         Ok(place)
@@ -304,7 +493,11 @@ impl Place {
         if !held.is_ok_and(|held| identity(&self.path).is_ok_and(|now| now == held)) {
             return Err("The folder that you chose was moved or replaced. Choose it again. Nothing was created.".into());
         }
-        if !is_free(&self.held, &self.name)? {
+        if let Some(before) = &self.before {
+            if !real_folders(&self.path) || !decks_store::read(&self.path).is_ok_and(|now| now.library == *before) {
+                return Err(format!("“{}” has changed since you chose it. Choose it again.", self.name));
+            }
+        } else if !is_free(&self.held, &self.name)? {
             return Err(self.taken());
         }
         Ok(())
@@ -329,9 +522,7 @@ impl Place {
         let needed = bytes.saturating_add(more);
         if needed > free {
             let missing = (needed - free) as f64 / 1e9;
-            return Err(format!(
-                "There isn't enough room on this Mac. Free {missing:.1} GB more. Nothing was created."
-            ));
+            return Err(format!("There isn't enough room on this Mac. Free {missing:.1} GB more."));
         }
         Ok(())
     }
@@ -361,6 +552,33 @@ impl Place {
             self.name
         ))
     }
+}
+
+/// What is in an earlier export of this Mac, when this folder is one. Any other library in it is refused: it could be
+/// somebody else's, or damaged.
+fn earlier(folder: &Path, home: &Home) -> Result<Option<Library>, String> {
+    if !is_ours(&folder.join(decks_stick::FOLDER)) {
+        return Ok(None);
+    }
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    let other = |why: &str| format!("There is an export in “{name}” already, and {why} Choose another folder.");
+    if !real_folders(folder) {
+        return Err(other("a part of it is somewhere else."));
+    }
+    let read = decks_store::read(folder).map_err(|_| other("it can't be read."))?;
+    match home.stick_number(read.library.stick).map_err(|why| why.0)? {
+        Some(_) => Ok(Some(read.library)),
+        None => Err(other("this Mac didn't make it.")),
+    }
+}
+
+/// Our folders in an export are folders, and no links that lead somewhere else. Otherwise we would write there.
+fn real_folders(folder: &Path) -> bool {
+    let ours = folder.join(decks_stick::FOLDER);
+    [ours.clone(), ours.join("MUSIC"), ours.join("WAVES")].iter().all(|folder| match fs::symlink_metadata(folder) {
+        Ok(about) => about.is_dir(),
+        Err(err) => err.kind() == ErrorKind::NotFound,
+    })
 }
 
 /// The folder `DECKS` of a stick or of an earlier export. The owner's own folder can have the same name.
