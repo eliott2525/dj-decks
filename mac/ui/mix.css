@@ -1,0 +1,157 @@
+/* The Mix view. Colours, fonts and buttons come from style.css. */
+#views { flex: none }
+#views button { padding-inline: 11px }
+.group button[aria-pressed=true] { background-color: var(--accent); box-shadow: none }
+#playingDecks {
+  display: flex; align-items: center; gap: 12px; padding: 6px var(--gutter); flex: none;
+  color: var(--blue); background: var(--active); border-bottom: 1px solid var(--edge); font-size: 12px; font-weight: 500;
+}
+#playingDecks button { --control: 26px; margin-left: auto; color: var(--ink) }
+
+/* The same list, with less around it. */
+.mixing #columns, .mixing #hints, .mixing #listen, .mixing #undo, .mixing .row .status { display: none }
+.mixing .columns { grid-template-columns: 22% minmax(0, 1fr) 56px 44px 66px }
+.mixing .strip canvas { cursor: default }
+.mixing .strip canvas:hover { background: none }
+.mixing .strip canvas:hover ~ svg { opacity: 0 }
+.mixing #empty { padding: 8px; gap: 4px }
+.mixing #empty svg { display: none }
+.loads { display: none; gap: 6px }
+.mixing .loads { display: flex }
+.loads button { width: 30px; height: 28px; padding: 0; color: var(--soft); box-shadow: none; background: transparent }
+.loads button:hover { color: var(--ink) }
+.loads .there { color: var(--blue); background: var(--active); border-color: transparent; font-weight: 600 }
+
+#mix {
+  --control: 28px;
+  --radius: 7px;
+  --whole: clamp(16px, calc(16px + (100vh - 560px) * .05), 28px);
+  --tall: clamp(50px, calc(50px + (100vh - 560px) * .18), 130px);
+  --gap: clamp(8px, calc(8px + (100vh - 560px) * .03), 14px);
+  flex: none; display: flex; flex-direction: column; gap: var(--gap);
+  padding: var(--gap) var(--gutter) 6px; border-bottom: 1px solid var(--edge); background: var(--bar); font-size: 12px;
+}
+#mix .group button { padding: 0 }
+#mix .held { filter: brightness(.87) }
+.letter { color: var(--soft); font-weight: 650 }
+
+/* Both waves meet in the middle, with the whole tracks outside. */
+#tapes {
+  position: relative; display: grid; column-gap: 14px;
+  grid-template: var(--whole) var(--tall) var(--tall) var(--whole) / clamp(170px, 24%, 300px) minmax(0, 1fr);
+}
+.side { display: contents }
+.side > * { min-width: 0 }
+.deckInfo { grid-row: 1 / 3; grid-column: 1; display: flex; gap: 10px; align-items: center }
+.side ~ .side .deckInfo { grid-row: 3 / 5 }
+.deckInfo > div { min-width: 0; flex: 1; font-size: 13px }
+.deckInfo > .letter { font-size: 20px; width: 16px; text-align: center }
+.deckInfo small { font-size: 12px; min-height: 16px }
+.deckInfo p { display: flex; justify-content: space-between; gap: 6px; margin-top: 2px; min-height: 17px; font-size: 12px; white-space: nowrap }
+.deckInfo p b { color: var(--ink) }
+.deckInfo.none strong { color: var(--soft); font-weight: 500 }
+.whole, .tape { grid-column: 2; position: relative; overflow: hidden }
+.tape { background: var(--paper); border: solid var(--edge); border-width: 1px 0; grid-row: 2 }
+.side ~ .side .tape { grid-row: 3; border-top: none }
+.whole { grid-row: 1; cursor: pointer }
+.side ~ .side .whole { grid-row: 4 }
+.whole.off { cursor: default }
+.tape canvas { width: 300%; will-change: transform; position: absolute; inset: 0 auto 0 0 }
+.whole i { position: absolute; inset: 0 }
+.whole .here { width: 2px; margin-left: -1px; background: var(--blue); will-change: transform }
+.whole .unread { background: var(--bar); opacity: .7; transform-origin: right; transform: scaleX(0) }
+#playhead { grid-column: 2; grid-row: 2 / 4; position: relative; pointer-events: none }
+#playhead .cursor { left: 37.5% }
+.say {
+  position: absolute; left: 0; max-width: 100%; padding: 2px 8px 2px 6px; z-index: 2; line-height: 16px;
+  background: var(--paper); border-radius: 0 6px 6px 0;
+}
+.side .say { top: 3px }
+.side ~ .side .say { top: auto; bottom: 3px }
+
+/* Deck A, the mixer, deck B. */
+#desk { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto minmax(0, 1fr); gap: 12px }
+.keys { display: flex; flex-direction: column; justify-content: space-between; gap: 7px }
+.keys > div { display: flex; align-items: center; gap: 6px }
+.keys > div > button { flex: 1; padding: 0 4px }
+.keys .group { flex: 1.35 }
+.keys > div:last-child .group { flex: 1 }
+.keys > div:last-child .group:last-child { flex: 1.7 }
+.group > span { height: 100%; display: grid; place-items: center; background: var(--bar); color: var(--soft); flex: 1.4; font-size: 12px }
+.group.off > span { opacity: .6 }
+.keys [data-key=loop] { flex: 2 }
+.keys .letter { width: 11px; text-align: center }
+.keys output { width: 54px; text-align: right; color: var(--ink) }
+.tempo { position: relative; flex: 1; height: var(--control); cursor: ew-resize; touch-action: none; border-radius: 6px }
+.tempo::before, .fader::before { content: ''; position: absolute; background: var(--edge) }
+.tempo::before { inset: calc(50% - 1px) 7px auto; height: 2px }
+.tempo::after { content: ''; position: absolute; left: calc(50% - .5px); top: 4px; bottom: 4px; width: 1px; background: var(--edge) }
+.tempo i, .fader i {
+  position: absolute; z-index: 1; background: var(--raised); border: 1px solid var(--edge); border-radius: 4px; box-shadow: var(--shadow);
+}
+.tempo i { width: 14px; top: 3px; bottom: 3px; left: calc(50% - 7px) }
+.tempo i::after, .fader i::after { content: ''; position: absolute; background: var(--ink) }
+.tempo i::after { width: 1px; inset: 4px auto; left: calc(50% - .5px) }
+[aria-disabled=true] { opacity: .46; cursor: default }
+
+.channel { display: grid; grid-template: repeat(2, 1fr) auto / 40px 40px 6px 26px; column-gap: 4px; row-gap: 3px }
+.channel .meter { grid-column: 3; grid-row: 1 / 4 }
+.channel .fader { grid-column: 4; grid-row: 1 / 4 }
+.channel button { grid-column: 1 / 3; padding: 0 4px }
+.channel.strip-b { grid-template-columns: 26px 6px 40px 40px }
+.strip-b .fader { grid-column: 1 }
+.strip-b .meter { grid-column: 2 }
+.strip-b [data-turn=gain], .strip-b [data-turn=mid] { grid-column: 3 }
+.strip-b [data-turn=high], .strip-b [data-turn=low] { grid-column: 4 }
+.channel [data-turn=gain], .channel [data-turn=high] { grid-row: 1 }
+.channel [data-turn=mid], .channel [data-turn=low] { grid-row: 2 }
+.channel.strip-b button { grid-column: 3 / 5 }
+.channel button svg { width: 14px; height: 14px }
+.meter { position: relative; background: var(--line); border-radius: 3px; overflow: hidden }
+.meter i { position: absolute; inset: 0; background: var(--wave); transform-origin: bottom; transform: scaleY(0) }
+.meter .loud { background: var(--flag) }
+/* Where a normal track peaks. */
+.meter::after { content: ''; position: absolute; inset: 12.5% 0 auto; height: 1px; background: var(--flag) }
+.fader { position: relative; cursor: ns-resize; touch-action: none; border-radius: 6px }
+.fader::before { inset: 7px auto 7px calc(50% - 1px); width: 2px }
+.fader i { height: 14px; left: 0; right: 0; top: calc(100% - 14px) }
+.fader i::after { height: 1px; inset: calc(50% - .5px) 4px auto }
+#middle { display: flex; flex-direction: column; justify-content: space-between; width: 58px }
+.knob { display: flex; flex-direction: column; align-items: center; cursor: ns-resize; touch-action: none; border-radius: 6px }
+.knob svg { width: 28px; height: 28px; stroke-width: 1.6; stroke-linecap: butt }
+.knob span { font-size: 11px; line-height: 13px; color: var(--soft) }
+.knob .ring { stroke: var(--edge) }
+.knob .arc { stroke: var(--blue); stroke-width: 2.2 }
+.knob .hand { stroke: var(--ink); stroke-width: 2 }
+#mix .knob.held { filter: none }
+.limited span { color: white; background: var(--red); border-radius: 4px; padding: 0 5px; font-weight: 600 }
+.limited .arc { stroke: var(--red) }
+
+/* What goes where. */
+#ways { display: flex; align-items: center; gap: 8px }
+#ways label, #hearLabel { color: var(--soft) }
+#ways .value { width: auto; flex: 0 1 260px; min-width: 0 }
+#output { padding-right: 28px; text-overflow: ellipsis }
+#hearLabel { margin-left: 6px; white-space: nowrap }
+#hear button { flex: none; padding: 0 9px }
+#hearing { min-height: 18px; line-height: 18px; margin-top: calc(4px - var(--gap)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#hearing.warn { font-weight: 600 }
+#hearing.warn::before { content: ''; display: inline-block; vertical-align: 1px; margin-right: 6px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+#note { display: flex; align-items: center; gap: 12px; color: var(--flag) }
+#note button { --control: 24px; margin-left: auto; color: var(--ink) }
+.wide { display: none !important }
+
+@media (min-width: 1081px) {
+  #desk { gap: 20px }
+  .keys > div { gap: 8px }
+  .wide { display: grid !important }
+  .channel { column-gap: 6px }
+}
+@media (max-width: 1080px) {
+  .mixing .columns { grid-template-columns: 22% minmax(0, 1fr) 52px 36px 66px }
+  #find { margin-left: 0 }
+  #views button { padding-inline: 9px }
+  #undo { padding-inline: 8px }
+  #undo span { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
+  #quantity { max-width: 75% }
+}

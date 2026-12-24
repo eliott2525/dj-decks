@@ -15,6 +15,7 @@
   let scanning = false, warnings = [], reportNumber = 0, saves = 0
   let work = Promise.resolve(), closing = false, quitFailed = false
   let snapshotPending = false, lastSnapshot = null
+  const mix = mixView({ notice, quiet: () => stop(), loaded: () => drawRows(true) })
 
   function current() { return tracks.get(focused ?? ids[selected]) }
 
@@ -147,12 +148,16 @@
           if (e.button !== 0 || drag) return
           select(i, false)
           list.focus({ preventScroll: true })
-          if (e.target.tagName === 'CANVAS') startDrag(e, e.target)
+          if (e.target.tagName === 'CANVAS' && !mix.isOpen()) startDrag(e, e.target)
+        }
+        row.lastElementChild.onclick = e => {
+          const deck = Array.from(row.lastElementChild.children).indexOf(e.target)
+          if (deck >= 0) mix.load(deck, tracks.get(ids[i]))
         }
         row.onclick = e => { if (!e.detail) select(i) }
         // A waveform owns its whole gesture, including the second click of
         // a double-click. Only the rest of the row uses double-click to open.
-        row.ondblclick = e => { if (!e.target.closest('.strip')) openFocus(i) }
+        row.ondblclick = e => { if (!mix.isOpen() && !e.target.closest('.strip')) openFocus(i) }
         rows.set(i, row)
         $('rows').append(row)
       }
@@ -169,7 +174,7 @@
     row.dataset.id = t.id
     row.setAttribute('aria-posinset', i + 1)
     row.setAttribute('aria-setsize', ids.length)
-    const [info, strip, tempo, key, status] = row.children
+    const [info, strip, tempo, key, status, loads] = row.children
     label(info.firstElementChild, t.title)
     label(info.lastElementChild, t.artist || t.album)
     tempo.textContent = t.grid ? String(+t.grid.bpm.toFixed(2)) : '–'
@@ -184,7 +189,13 @@
     status.title = messages.join(' · ')
     status.textContent = messages.length ? t.review || messages[0] : t.gridEdited || t.keyEdited ? 'Edited' : ''
     if (t.issues.length > 1) status.textContent += ' +' + (t.issues.length - 1)
-    strip.title = t.grid ? 'Click to open track · Drag to move the first beat' : 'Click to open track'
+    ;['A', 'B'].forEach((name, deck) => {
+      const button = loads.children[deck]
+      button.setAttribute('aria-label', 'Load ' + t.title + ' on deck ' + name)
+      button.title = 'Load on deck ' + name + (deck ? ' (⇧→)' : ' (⇧←)')
+      button.classList.toggle('there', mix.has(deck, t.id))
+    })
+    strip.title = mix.isOpen() ? '' : t.grid ? 'Click to open track · Drag to move the first beat' : 'Click to open track'
     strip.classList.toggle('grid', !!t.grid)
     strip.classList.toggle('unknown', !t.grid?.bar)
     drawStrip(strip, t)
@@ -282,6 +293,23 @@
     list.focus({ preventScroll: true })
   }
   $('back').onclick = back
+
+  // Two views of the same list. It stays the same element, at the same place.
+  function view(mixing) {
+    if (mixing === mix.isOpen() || closing) return
+    back()
+    cancelDrag()
+    stop()
+    $('prepareView').setAttribute('aria-pressed', !mixing)
+    $('mixView').setAttribute('aria-pressed', mixing)
+    list.setAttribute('aria-describedby', mixing ? 'mixHints' : 'hints')
+    document.body.classList.toggle('mixing', mixing)
+    if (mixing) mix.enter()
+    else mix.leave()
+    resize()
+  }
+  $('prepareView').onclick = () => view(false)
+  $('mixView').onclick = $('backToMix').onclick = () => view(true)
 
   function nextReview() {
     if (reviewCount <= Number(!!current().issues.length)) return
@@ -490,7 +518,10 @@
       await decks.call('cancel')
       await work
       await decks.call('drain')
-      if (!quitFailed) return true
+      if (!quitFailed) {
+        await mix.close()
+        return true
+      }
     } catch (error) {
       notice(error.message)
     }
@@ -500,7 +531,7 @@
   }
 
   function save(field, change) {
-    if (closing) return
+    if (closing || mix.isOpen()) return
     const id = current()?.id
     const undo = field === 'undo'
     if (drag || (!undo && !id) || (undo && !canUndo && !saves)) return
@@ -727,6 +758,7 @@
         }
         browse(filter, true, true)
       }
+      mix.refresh()
     })
   }
 
@@ -923,6 +955,10 @@
     else if (e.target.matches?.('button') && ['Enter', ' '].includes(e.key)) {
       if (e.repeat) e.preventDefault()
       return
+    } else if (mix.isOpen() && [' ', 'Enter', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      // Nothing here opens, plays or corrects a track by accident.
+      const deck = e.key === 'ArrowLeft' ? 0 : 1
+      if (e.shiftKey && !e.altKey && !e.repeat && e.key.startsWith('Arrow') && current()) mix.load(deck, current())
     } else if (editing && e.key.toLowerCase() === 't' && !e.altKey) {
       if (!e.repeat) tap()
     } else if (e.key === ' ' && !e.altKey) {
@@ -953,7 +989,12 @@
   const observer = new ResizeObserver(resize)
   observer.observe(list)
   observer.observe($('detail'))
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', resize)
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    resize()
+    mix.redraw()
+  })
   renderList()
   refresh()
+  // WebKit can start this page again while the decks play on.
+  mix.waiting().then(loaded => { if (loaded) view(true) })
 })()

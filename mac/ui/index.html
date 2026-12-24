@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Decks</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="mix.css">
 </head>
 <body>
   <svg width="0" height="0" aria-hidden="true" style="position:absolute">
@@ -17,6 +18,7 @@
       <path id="pauseIcon" stroke-width="4" d="M7 5V17M15 5V17"/>
       <path id="listIcon" d="M3 5H19M3 11H19M3 17H13"/>
       <path id="checkmark" d="m4 11 5 5 9-10"/>
+      <path id="phones" d="M4 15V11A7 7 0 0 1 18 11V15M4 13H7V18H5Q4 18 4 17ZM18 13H15V18H17Q18 18 18 17Z"/>
       <path id="reset" d="M4 10a7.5 7.5 0 1 1 1.5 6M4 4v6h6"/>
     </defs>
   </svg>
@@ -28,6 +30,7 @@
     <span id="stage" role="status"></span><progress aria-label="Preparation progress"></progress>
     <span id="file" class="cut"></span><button id="cancel">Cancel</button>
   </section>
+  <div id="playingDecks" role="status" hidden><span>Decks are playing</span><button id="backToMix">Back to Mix</button></div>
   <div id="browser">
     <aside aria-label="Library">
       <nav>
@@ -51,12 +54,36 @@
     <main>
       <header>
         <div id="collection"><h1 class="cut" id="heading">All music</h1><span class="cut" id="quantity"></span></div>
-        <button id="undo" class="quiet" title="Undo last correction (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg>Undo</button>
+        <div class="group" id="views" role="group" aria-label="View">
+          <button id="prepareView" aria-pressed="true">Prepare</button><button id="mixView" aria-pressed="false">Mix</button>
+        </div>
+        <button id="undo" class="quiet" title="Undo last correction (⌘Z)"><svg viewBox="0 0 22 22"><use href="#undoArrow"/></svg><span>Undo</span></button>
         <button id="listen" class="primary" aria-label="Play" title="Play or pause (Space)"><svg viewBox="0 0 22 22"><use href="#playIcon"/></svg><span>Play</span></button>
         <label id="find"><svg viewBox="0 0 22 22"><circle cx="9" cy="9" r="6"/><path d="M14 14L20 20"/></svg>
           <input type="search" id="search" placeholder="Search" aria-label="Search tracks" spellcheck="false" autocomplete="off">
         </label>
       </header>
+      <section id="mix" aria-label="Decks and mixer" hidden>
+        <div id="tapes"><div id="playhead"><div class="cursor"></div></div></div>
+        <div id="desk">
+          <div id="middle" role="group" aria-label="Mixer">
+            <div class="knob" id="main" role="slider" tabindex="0" aria-label="Main volume"><span>Main</span></div>
+            <div class="knob" id="phonesVolume" role="slider" tabindex="0" aria-label="Phones volume"><span>Phones</span></div>
+            <div class="knob" id="blend" role="slider" tabindex="0" aria-label="Phones blend between cue and room"><span>Cue/Room</span></div>
+          </div>
+        </div>
+        <div id="ways">
+          <label for="output">Output</label>
+          <div class="value"><select id="output"></select><svg viewBox="0 0 22 22"><path d="m6 9 5 5 5-5"/></svg></div>
+          <span id="hearLabel">You hear</span>
+          <div class="group" id="hear" role="group" aria-labelledby="hearLabel" aria-describedby="hearing">
+            <button data-to="room">Room</button><button data-to="phones">Headphones mix</button><button data-to="split">Split</button><button data-to="separate">Separate outputs</button>
+          </div>
+        </div>
+        <p id="hearing" role="status"></p>
+        <div id="note" role="alert" hidden><span></span><button>Dismiss</button></div>
+        <span id="mixHints" hidden>Shift and the left arrow load the selected track on deck A, Shift and the right arrow on deck B.</span>
+      </section>
       <div id="columns" class="columns">
         <span>Title &amp; artist</span><span class="anchor">First beat</span>
         <span class="number">BPM</span><span>Key</span><span>Review</span>
@@ -81,7 +108,52 @@
         <svg viewBox="0 0 22 22" aria-hidden="true"><path d="M12 4h6v6m0-6-6 6M10 18H4v-6m0 6 6-6"/></svg>
       </div>
       <div class="number"></div><div class="tonic"></div><div class="status"></div>
+      <div class="loads"><button tabindex="-1">A</button><button tabindex="-1">B</button></div>
     </div>
+  </template>
+
+  <!-- One deck each, with its letter in place of %. -->
+  <template id="tape">
+    <div class="deckInfo"><b class="letter">%</b><div>
+      <strong class="cut"></strong><small class="cut"></small><p><b></b><span></span></p>
+    </div></div>
+    <div class="whole" role="slider" tabindex="0" aria-label="Deck %, place in the track" aria-valuemin="0">
+      <canvas aria-hidden="true"></canvas><i class="unread"></i><i class="here"></i>
+    </div>
+    <div class="tape"><canvas aria-hidden="true"></canvas><p class="say"></p></div>
+  </template>
+  <template id="deckKeys">
+    <div>
+      <b class="letter" aria-hidden="true">%</b>
+      <button data-key="cue" aria-label="Cue, deck %" title="Hold to play from the cue point. On a paused deck that stands elsewhere, sets the cue point there.">Cue</button>
+      <button data-key="play"><svg viewBox="0 0 22 22"><use href="#playIcon"/></svg></button>
+      <div class="group" role="group" aria-label="Nudge deck %">
+        <button data-key="slower" aria-label="Nudge deck % slower" title="A little slower while held">−</button><span>Nudge</span><button data-key="faster" aria-label="Nudge deck % faster" title="A little faster while held">+</button>
+      </div>
+    </div>
+    <div>
+      <div class="tempo" role="slider" tabindex="0" aria-label="Tempo of deck %" title="Double-click for the original tempo. Hold ⌥ for small steps."><i></i></div><output></output>
+    </div>
+    <div>
+      <button data-key="match" aria-label="Match tempo of deck %">Match tempo</button><button data-key="lock" aria-label="Key lock, deck %" title="Keep the key when the tempo changes">Key lock</button>
+    </div>
+    <div>
+      <div class="group" role="group" aria-label="Jump, deck %">
+        <button data-key="back" aria-label="Jump back 4 beats, deck %">−4</button><span class="wide">Beats</span><button data-key="on" aria-label="Jump on 4 beats, deck %">+4</button>
+      </div>
+      <div class="group" role="group" aria-label="Loop, deck %">
+        <button data-key="halve" aria-label="Halve the loop, deck %">½</button><button data-key="loop" aria-label="Loop 4 beats, deck %">Loop 4</button><button data-key="double" aria-label="Double the loop, deck %">×2</button>
+      </div>
+    </div>
+  </template>
+  <template id="strip">
+    <div class="knob" data-turn="gain" role="slider" tabindex="0" aria-label="Gain, deck %"><span>Gain</span></div>
+    <div class="knob" data-turn="high" role="slider" tabindex="0" aria-label="High, deck %"><span>High</span></div>
+    <div class="knob" data-turn="mid" role="slider" tabindex="0" aria-label="Mid, deck %"><span>Mid</span></div>
+    <div class="knob" data-turn="low" role="slider" tabindex="0" aria-label="Low, deck %"><span>Low</span></div>
+    <button data-key="hear" aria-label="Cue deck % in the headphones" title="Hear deck % in the headphones"><svg viewBox="0 0 22 22"><use href="#phones"/></svg>Cue %</button>
+    <div class="meter" title="Level before the fader"><i></i></div>
+    <div class="fader" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Fader, deck %"><i></i></div>
   </template>
 
   <main id="editor" tabindex="-1" hidden>
@@ -155,6 +227,7 @@
   </dialog>
   <script src="bridge.js"></script>
   <script src="wave.js"></script>
+  <script src="mix.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

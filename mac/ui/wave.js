@@ -1,3 +1,17 @@
+// The colours of a whole track, or the reason why there are none.
+async function fetchWave(id) {
+  try {
+    const wave = await decks.call('wave', { id })
+    if (!wave) return { error: 'No waveform' }
+    const raw = atob(wave.data)
+    const data = new Uint8Array(raw.length)
+    for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i)
+    return { data, rate: wave.rate }
+  } catch (error) {
+    return { error: error.message }
+  }
+}
+
 // One request per track, even when a playlist contains it twice. Scrolling
 // replaces the waiting list so old rows never build up on the native worker.
 function waveCache(redraw) {
@@ -8,18 +22,7 @@ function waveCache(redraw) {
 
   async function load(id, version) {
     pending.add(id)
-    let result
-    try {
-      const wave = await decks.call('wave', { id })
-      if (wave) {
-        const raw = atob(wave.data)
-        const data = new Uint8Array(raw.length)
-        for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i)
-        result = { data, rate: wave.rate }
-      } else result = { error: 'No waveform' }
-    } catch (error) {
-      result = { error: error.message }
-    }
+    const result = await fetchWave(id)
     pending.delete(id)
     if (version === generation) {
       queue.delete(id)
@@ -64,6 +67,8 @@ function waveCache(redraw) {
 
 // Draw at screen resolution. A pixel spanning many columns shows the largest
 // peak in that interval. Peak controls the outline, the bands only its shade.
+// `detail` is true in the editor, and 'deck' for a deck of the Mix view: the same
+// lines without words, because there they move.
 function drawWave(canvas, wave, start, span, grid, detail = false) {
   const scale = window.devicePixelRatio || 1
   const w = Math.round(canvas.clientWidth * scale)
@@ -77,7 +82,7 @@ function drawWave(canvas, wave, start, span, grid, detail = false) {
   const ink = colors.getPropertyValue('--wave')
   const red = colors.getPropertyValue('--red')
   const mid = h / 2
-  const margin = (detail ? 25 : 6) * scale
+  const margin = detail === true ? 25 * scale : Math.min(6 * scale, h / 6)
   const x = t => Math.round((t - start) / span * w)
 
   if (wave?.data) {
@@ -118,7 +123,7 @@ function drawWave(canvas, wave, start, span, grid, detail = false) {
     ctx.globalAlpha = anchor && bar ? 1 : bar ? .50 : detail ? .18 : .11
     const inset = detail ? 0 : 6 * scale
     ctx.fillRect(at, inset, anchor && bar ? 2 * scale : Math.max(1, scale * .6), h - 2 * inset)
-    if (anchor || (detail && grid.bar && spacing > scale * 26)) {
+    if (detail === true && (anchor || (grid.bar && spacing > scale * 26))) {
       ctx.globalAlpha = 1
       ctx.fillText(anchor ? (bar ? 'First beat' : 'Beat') : String((n % 4 + 4) % 4 + 1),
         at + 7 * scale, 17 * scale)
