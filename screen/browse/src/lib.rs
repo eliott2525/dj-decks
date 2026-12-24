@@ -491,6 +491,8 @@ impl Browse {
     /// Makes the list after a touch or a button, where it was the last time (rule L5).
     fn refresh(&mut self, scene: &Scene) {
         (self.held, self.load, self.before) = (None, None, None);
+        // A finger that came down on a row of the last list means nothing in this one.
+        self.down.take_if(|down| matches!(down.on, Press::Row(_) | Press::Here));
         // What stands on the glass until the next picture belongs to the last list.
         self.keys.clear();
         self.with = scene.master_key().zip(scene.master_bpm());
@@ -510,10 +512,24 @@ impl Browse {
             Kind::Key => scene.master_key().map(|key| parts::key_text(Some(key))),
             _ => None,
         };
+        if let Some(at) = self.nearest(scene) {
+            return self.stand(at, ABOVE_NOW);
+        }
         match now.and_then(|now| self.names().iter().position(|name| name.words == now)) {
             Some(at) => self.stand(at, ABOVE_NOW),
             None => self.stand(0, 0),
         }
+    }
+
+    /// In Matching, the song with the tempo that is closest to what plays (rule L12).
+    fn nearest(&self, scene: &Scene) -> Option<usize> {
+        if self.search || self.kind != Kind::Matching || !matches!(self.order().by, None | Some(By::Bpm)) {
+            return None;
+        }
+        let now = scene.master_bpm()?;
+        let far = |id: &SongId| self.all.song(*id).and_then(|song| song.bpm).map(|bpm| (bpm - now).abs());
+        let songs = self.songs.iter().enumerate().filter_map(|(at, id)| Some((at, far(id)?)));
+        songs.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(at, _)| at)
     }
 
     /// Makes the list again because there are other songs. The chosen one stays chosen and in its row (rule L4).

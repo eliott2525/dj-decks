@@ -8,13 +8,13 @@ use crate::tags;
 use crate::visit::{Item, Visit};
 use crate::{Opened, Step, Ticket};
 use deck_catalogue::{Cover, Square};
-use deck_core::Track;
+use deck_core::{Frame, Track};
 use deck_decode::Outcome;
 use decks_wave::Wave;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// When the sound is there, what is nearly ready may still come along: then the screen changes once, and not three times.
@@ -24,6 +24,8 @@ const LOOK: Duration = Duration::from_millis(5);
 const PIECES: Duration = Duration::from_millis(100);
 /// From here on, the finder is sure. The Mac and `deck-play` have the same number.
 const SURE: f64 = 0.8;
+/// Samples a second that a music file can have. A damaged one can say 4 billion.
+const RATES: std::ops::RangeInclusive<u32> = 4_000..=768_000;
 /// The two sizes of a cover, in pixels.
 const SIDES: [usize; 2] = [640, 96];
 
@@ -151,6 +153,9 @@ impl Loading {
             Err(problem) => return self.shared.refuse(self.ticket, problem.to_string()),
         };
         let track = decoding.track.clone();
+        if let Some(why) = too_much(&track, &file) {
+            return self.shared.refuse(self.ticket, why);
+        }
         while decoding.outcome().is_none() && track.decoded() < u64::from(track.rate()) {
             if !self.wanted() {
                 return;
@@ -245,14 +250,56 @@ impl Loading {
                 return;
             }
         }
-        if sure != Some(true) || known.is_some_and(|known| known.nobody_looked()) {
-            find(&track).into_iter().for_each(|found| self.beats(found));
+        if (sure != Some(true) || known.is_some_and(|known| known.nobody_looked()))
+            && let Some(found) = find(&track)
+        {
+            let bpm = found.bpm;
+            self.beats(found);
+            visit.found(id, bpm);
         }
     }
 
     fn beats(&self, Found { bpm, beats, first }: Found) {
         self.tell(Step::Beats { bpm, beats, first });
     }
+}
+
+/// Why this track can't be held in memory, where all of a track is while it plays (rule D12).
+fn too_much(track: &Track, file: &Path) -> Option<String> {
+    let rate = track.rate();
+    if !RATES.contains(&rate) {
+        return Some(format!("It says that it has {rate} samples a second."));
+    }
+    let frames = track.expected_len().unwrap_or_else(|| {
+        // Nothing says how long it is. Packed sound has at least about 16 kB a second.
+        let seconds = file.metadata().map_or(0, |about| about.len()) / 16_000;
+        seconds * u64::from(rate)
+    });
+    let bytes = frames.saturating_mul(size_of::<Frame>() as u64);
+    // The track before it is there too for a moment, and the rest of the program and the computer need the third part.
+    (bytes > memory() / 3).then(|| {
+        let minutes = frames / u64::from(rate) / 60;
+        format!("It is {minutes} minutes long, and this computer has no room for that.")
+    })
+}
+
+/// The memory of this computer, in bytes.
+fn memory() -> u64 {
+    static MEMORY: OnceLock<u64> = OnceLock::new();
+    /// As much as our player has, when the computer doesn't say.
+    const USUAL: u64 = 4 << 30;
+    *MEMORY.get_or_init(|| {
+        let said = if cfg!(target_os = "macos") {
+            let asked = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output();
+            asked.ok().and_then(|told| String::from_utf8(told.stdout).ok()?.trim().parse().ok())
+        } else {
+            std::fs::read_to_string("/proc/meminfo").ok().and_then(|told| {
+                let kilobytes = told.lines().find_map(|line| line.strip_prefix("MemTotal:"))?;
+                kilobytes.trim().trim_end_matches("kB").trim().parse::<u64>().ok()?.checked_mul(1024)
+            })
+        };
+        said.filter(|bytes| *bytes > 0).unwrap_or(USUAL)
+    })
 }
 
 /// Looks for the beats, as `deck-play` does. Without the model that listens, nobody knows where the bars begin.

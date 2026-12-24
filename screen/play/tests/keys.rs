@@ -298,3 +298,58 @@ fn nothing_that_belongs_to_a_beat_or_a_first_beat_is_said() {
         assert!(!text.contains("first") && !text.contains("sure") && !text.contains("check") && !text.contains('?'));
     }
 }
+
+#[test]
+fn a_finger_on_the_whole_track_goes_there_only_on_a_deck_that_stands_still() {
+    let (mut h, mut scene) = (Hands::new(), at(&track(), 100.0));
+    h.draw(&scene);
+    for (x, part) in [(128.0, 0.0), (639.0, 0.5), (1150.0, 1.0)] {
+        h.input(&scene, Input::Touch(Finger::Down, x, 650.0));
+        assert_eq!(sounds(&mut h), [Act::Place(part)]);
+    }
+    // It slides, and past the end it stays at the end.
+    h.input(&scene, Input::Touch(Finger::Move, 383.5, 300.0));
+    h.input(&scene, Input::Touch(Finger::Move, 1279.0, 650.0));
+    h.input(&scene, Input::Touch(Finger::Up, 1279.0, 650.0));
+    h.input(&scene, Input::Touch(Finger::Move, 383.5, 650.0));
+    assert_eq!(sounds(&mut h), [Act::Place(0.25), Act::Place(1.0)]);
+    scene.deck.state = State::Playing;
+    h.finger(&scene, 639.0, 650.0);
+    h.finger(&at_nothing(), 639.0, 650.0);
+    assert!(sounds(&mut h).is_empty());
+}
+
+fn at_nothing() -> Scene {
+    Scene { deck: deck_look::Deck::default(), ..at(&track(), 0.0) }
+}
+
+#[test]
+fn the_minutes_under_the_whole_track_go_with_the_tempo_as_the_time_does() {
+    let (mut h, mut scene) = (Hands::new(), at(&track(), 0.0));
+    let mut minute = |tempo: f64| {
+        scene.deck.status.tempo = tempo;
+        h.draw(&scene);
+        1150.0 - (h.find("-1:00").unwrap().at.x - 6.0)
+    };
+    // 4 minutes, and at 10% faster one of them is more of the track.
+    assert!((minute(0.0) - 1022.0 / 4.0).abs() < 0.5);
+    assert!((minute(0.1) - 1022.0 / 4.0 * 1.1).abs() < 0.5);
+    assert!((minute(-0.1) - 1022.0 / 4.0 * 0.9).abs() < 0.5);
+}
+
+#[test]
+fn a_key_is_big_enough_for_a_finger() {
+    // 9 mm on a screen of 7 inches are 74 steps. Two keys that stand over each other share what is there.
+    let (mut h, scene) = (Hands::new(), at(&track(), 100.0));
+    h.draw(&scene);
+    for (x, y) in [(125.0, 490.0), (320.0, 580.0)] {
+        h.finger(&scene, x, y);
+        assert_eq!(sounds(&mut h).first(), Some(&Act::Down(Button::Slip)));
+    }
+    for (x, y, button) in
+        [(2.0, 587.0, Button::Quantize), (118.0, 649.0, Button::Quantize), (1270.0, 660.0, Button::KeyLock)]
+    {
+        h.finger(&scene, x, y);
+        assert_eq!(sounds(&mut h).first(), Some(&Act::Down(button)));
+    }
+}

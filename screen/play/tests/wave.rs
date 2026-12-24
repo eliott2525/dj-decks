@@ -283,3 +283,19 @@ fn any_number_can_be_drawn() {
         check(&mut h, at(&track(), 100.0));
     }
 }
+
+#[test]
+fn a_loop_that_is_shorter_than_the_line_of_now_is_wide_can_still_be_seen() {
+    let mut scene = at(&track(), 100.0);
+    let mut h = Hands::new();
+    h.draw(&scene);
+    let around = |h: &Hands| (636..645).filter(|x| near(h.pixel(*x, MIDDLE), theme::GROUND, 20)).count();
+    let dark = around(&h);
+    // 1/32 of a beat to 1/4 of a beat, with now in the middle of it.
+    for beats in [0.03125, 0.0625, 0.125, 0.25] {
+        let long = beats * 0.5 * f64::from(RATE);
+        scene.deck.status.looping = Some(Loop { start: (scene.deck.place - long / 2.0) as u64, length: long });
+        h.draw(&scene);
+        assert!(around(&h) < dark, "{beats}");
+    }
+}

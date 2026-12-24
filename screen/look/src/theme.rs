@@ -19,6 +19,8 @@ pub const LOOP_INK: Colour = Colour::hex(0x1b0e00);
 pub const CUE: Colour = Colour::hex(0xffc53d);
 /// On a player, or a key that goes well with the master.
 pub const GO: Colour = Colour::hex(0x41dc86);
+/// The same in the chosen row, where [`GO`] can't be read on the blue.
+pub const GO_ON_PICK: Colour = Colour::hex(0x9dffc9);
 pub const MASTER: Colour = Colour::hex(0xff7f24);
 pub const MASTER_INK: Colour = Colour::hex(0x1b0d00);
 /// What was chosen.

@@ -19,7 +19,7 @@ export SLOW_DIR="$stick" SLOW_MS="${3:-40}" SLOW_STOP="$work/stop"
   printf '%s\n' 'down knob' 'wait 500' 'up knob' 'wait 400'
   sleep 13
   touch "$SLOW_STOP"
-  printf '%s\n' 'tap knob' 'wait 1500' deck 'tap play' 'wait 500' deck 'tap play' 'wait 500' deck
+  printf '%s\n' 'tap knob' 'wait 1500' deck 'tap play' 'wait 1500' deck 'tap play' 'wait 500' deck
   printf '%s\n' 'tap four' 'wait 1500' deck 'tap search' 'wait 300' 'finger 640 443' 'wait 300' 'tap search' 'wait 1500' state
   sleep 9
   # It answers again, and the new track comes.

@@ -60,3 +60,15 @@ test/slow_stick.sh target/release/deck-screen STICK                             
 uv run --with playwright python test/reference.py REFERENCE                            # pictures of the prototype
 python3 test/compare.py target/release/deck-screen STICK REFERENCE OUT                 # the program in the same 26 states
 ```
+
+## Limits
+
+Found by agents that attacked it and didn't build it, one of them as a DJ. The rest of what they found is repaired.
+
+- **Never tried** on a real panel, a real touch screen, a Raspberry Pi or a real stick. Loudspeakers, headphones and a real hand on a Mac haven't been tried either.
+- **A track is held whole in memory** ([rule D12](SPEC.md)). A mix of more than about 2 hours can't be played with 8 GB, and the screen only says `This file can't be played`.
+- **Small letters.** On 7 inches, the smallest ones (15 of 720 steps) are 1.1 to 1.4 mm high: the names of the little boxes, the minutes under the whole track, the kinds on the left.
+- **Red marks that were moved with Grid** are forgotten when the track is loaded again. Corrections that last are made in the Mac app.
+- **A stick that hangs** without being pulled out says `Loading` for as long as it hangs. The old track can be played after 2 seconds.
+- **A song that was only loaded, and never played,** is green and stands in History, as in the approved design.
+- **The finger on the whole track** stops where the finger is, also with Quantize on.

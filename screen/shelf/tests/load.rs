@@ -231,3 +231,41 @@ fn an_empty_folder_is_ready_with_nothing() {
     heard.shelf.small(0);
     heard.quiet();
 }
+
+#[test]
+fn the_list_takes_the_tempo_that_was_found() {
+    let folder = Folder::new();
+    std::fs::create_dir(folder.at("Set")).unwrap();
+    std::fs::write(folder.at("Set/a.wav"), wav(60.0, 126.0, 0.3, RATE)).unwrap();
+    std::fs::write(folder.at("Set/b.wav"), wav(5.0, 126.0, 0.3, RATE)).unwrap();
+    let mut heard = Heard::new(Some(Place::Folder(folder.0.clone())));
+    heard.ready();
+    let ticket = heard.shelf.load(0);
+    heard.opened(ticket);
+    heard.quiet();
+    let last = heard.all.iter().rev().find_map(|told| match told {
+        Told::News(News::Songs(songs)) => Some(songs.clone()),
+        _ => None,
+    });
+    let last = last.unwrap();
+    assert_eq!((last.songs()[0].bpm, last.songs()[1].bpm), (Some(126.0), None));
+    let sets = last.names(Group::Playlist);
+    assert_eq!((sets.len(), sets[0].words.as_str(), sets[0].many), (1, "Set", 2));
+}
+
+#[test]
+fn a_file_that_says_something_impossible_takes_no_memory() {
+    let folder = Folder::new();
+    // Where the header says how many samples a second there are.
+    for (i, rate) in [0_u32, 1, 3_999, 768_001, 10_000_000, u32::MAX].into_iter().enumerate() {
+        let mut sound = wav(3.0, 126.0, 0.3, RATE);
+        sound[24..28].copy_from_slice(&rate.to_le_bytes());
+        std::fs::write(folder.at(&format!("{i}.wav")), sound).unwrap();
+    }
+    let mut heard = Heard::new(Some(Place::Folder(folder.0.clone())));
+    heard.ready();
+    for id in 0..6 {
+        let ticket = heard.shelf.load(id);
+        heard.refused(ticket);
+    }
+}

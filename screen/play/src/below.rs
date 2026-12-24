@@ -3,13 +3,13 @@ use crate::{Key, Play, tape::fits};
 use deck_controls::Button;
 use deck_look::{
     Open, Scene,
-    parts::{Size, beats_text, bpm_box, clock, key_heard, percent, player_box, range_text},
+    parts::{SOON, Size, beats_text, bpm_box, clock, key_heard, percent, player_box, range_text},
     theme,
 };
 use deck_paint::{ABOVE, Align, Area, BELOW, Paint, Style, WIDE, area};
 
-/// With less than this left, the time turns orange (rule W13).
-const SOON: f64 = 30.0;
+/// The whole track.
+pub(crate) const WHOLE: Area = area(128.0, 595.0, 1022.0, 119.0);
 
 impl Play {
     pub(crate) fn below(&mut self, scene: &Scene, paint: &mut Paint) {
@@ -18,7 +18,8 @@ impl Play {
         player_box(paint, area(20.0, 497.0, 88.0, 84.0), Size::Big, scene.player);
         let slip = area(172.0, 523.0, 100.0, 34.0);
         flag(paint, slip, "Slip", status.slip);
-        self.keys.add(slip.grow(12.0, 12.0), Key::Sound(Button::Slip));
+        // The keys here are bigger than what is drawn: a finger needs about 9 mm, and on 7 inches that is 74 steps.
+        self.keys.add(area(120.0, 488.0, 204.0, 96.0), Key::Sound(Button::Slip));
         self.time(scene, paint);
 
         paint.words(area(814.0, 499.0, 170.0, 17.0), Align::Left, Style::new(17.0, theme::QUIET), "Tempo");
@@ -32,17 +33,18 @@ impl Play {
         let quantize = area(20.0, 591.0, 88.0, 56.0);
         let ink = if status.quantize { theme::FIRST } else { theme::FAINT };
         little(paint, quantize, ("Quantize", ink), ("1", ink), if status.quantize { ink } else { theme::LINE });
-        self.keys.add(quantize.grow(12.0, 4.0), Key::Sound(Button::Quantize));
+        self.keys.add(area(0.0, 584.0, 120.0, 67.0), Key::Sound(Button::Quantize));
         let jump = area(20.0, 655.0, 88.0, 56.0);
         // Nobody has said it yet: what the jump buttons begin with (rule C6).
         let size = if scene.deck.jump > 0.0 { scene.deck.jump } else { 4.0 };
         little(paint, jump, ("Beat jump", theme::QUIET), (&beats_text(size), theme::INK), theme::LINE);
-        self.keys.add(jump.grow(12.0, 4.0), Key::Opens(Open::Jumps));
+        self.keys.add(area(0.0, 651.0, 120.0, 69.0), Key::Opens(Open::Jumps));
 
-        self.whole.draw(paint, area(128.0, 595.0, 1022.0, 119.0), Size::Big, scene);
+        self.whole.draw(paint, WHOLE, Size::Big, scene);
+        self.keys.add(area(122.0, 588.0, 1034.0, 132.0), Key::Whole);
         let lock = area(1172.0, 601.0, 88.0, 34.0);
         flag(paint, lock, "MT", status.key_lock);
-        self.keys.add(lock.grow(12.0, 12.0), Key::Sound(Button::KeyLock));
+        self.keys.add(area(1158.0, 588.0, 122.0, 74.0), Key::Sound(Button::KeyLock));
         paint.words(area(1166.0, 653.0, 100.0, 17.0), Align::Middle, Style::new(17.0, theme::QUIET), "Key");
         let key = scene.deck.on.as_ref().and_then(|on| on.song.key);
         let text = key_heard(key, status);

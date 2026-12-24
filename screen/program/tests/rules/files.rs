@@ -358,7 +358,6 @@ fn a_source_without_music_says_so() {
 // N6: with the reason in one line.
 #[cfg(unix)]
 #[test]
-#[ignore = "the program breaks this: it says `Reading the folder` for ever, and two threads run at full speed"]
 fn a_folder_that_cant_be_read_says_so() {
     use std::os::unix::fs::PermissionsExt;
     let dir = folder("locked");
@@ -386,7 +385,6 @@ fn a_folder_that_cant_be_read_says_so() {
 
 // N6.
 #[test]
-#[ignore = "the program breaks this: it says `No USB stick`"]
 fn a_folder_that_isnt_there_cant_be_read() {
     let mut robot = Robot::start(&["--folder", &text(&folder("gone").join("nowhere"))]);
     robot.wait(500);

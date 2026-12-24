@@ -71,6 +71,8 @@ struct Landed {
     whole: Option<bool>,
     /// The last look at it is on the deck.
     done: bool,
+    /// Its stick went away before all of it was read. When that comes back, this reading doesn't go on (D10).
+    lost: bool,
 }
 
 pub struct Show {
@@ -278,6 +280,7 @@ impl Show {
                 if let Some(chosen) = self.chosen.take_if(|chosen| chosen.ticket == ticket && chosen.load.is_none()) {
                     eprintln!("'{}' can't be played: {why}", chosen.song.title);
                     self.refused = Some((chosen.song, now + REFUSED));
+                    self.deck.coming(None);
                 }
             }
             Step::Wave(wave) => {
@@ -313,7 +316,9 @@ impl Show {
     fn keep_up(&mut self) {
         let gone = matches!(self.source, Source::Gone { .. });
         for landed in &mut self.landed {
-            self.deck.lost(landed.load, gone && landed.whole != Some(true));
+            // Without its number, it belongs to a source that isn't there any more.
+            landed.lost |= gone || landed.whole == Some(false) && landed.on.id.is_none();
+            self.deck.lost(landed.load, landed.lost && landed.whole != Some(true));
             let read = landed.track.decoded();
             if landed.done && read == landed.on.read {
                 continue;
@@ -355,6 +360,7 @@ impl Show {
                         continue;
                     };
                     self.refused = None;
+                    self.deck.coming(Some(when));
                     self.chosen = Some(Chosen { ticket: self.music.load(id), song, id, load: None });
                 }
                 Wish::Cover(id) => self.music.cover(id),
@@ -392,7 +398,7 @@ fn land(deck: &DeckHandle, ticket: Ticket, id: SongId, opened: Opened, now: Nano
         song,
     };
     let load = deck.load(track.clone(), beats, on.clone(), now);
-    Landed { ticket, load, track, on: OnDeck { load, ..on }, whole: None, done: false }
+    Landed { ticket, load, track, on: OnDeck { load, ..on }, whole: None, done: false, lost: false }
 }
 
 /// How long the track is, or how long it says it is as long as it is being read.

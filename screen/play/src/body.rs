@@ -425,16 +425,21 @@ fn slide(x: f32) -> Do {
     Do::Sound(Act::Tempo(((part * 2.0 - 1.0) * SLIDE * 1000.0).round() / 1000.0))
 }
 
+/// A lamp that blinks is on for this long, and off for as long, in nanoseconds.
+const BLINK: u64 = 400_000_000;
+
 /// The colour around a button, as the lamp in it would be.
 fn lamp(scene: &Scene, button: Button) -> Option<Colour> {
     let deck = &scene.deck;
     let looped = deck.status.looping.is_some();
+    let paused = deck.on.as_ref().filter(|_| deck.state == State::Paused);
+    let blinks = (scene.now / BLINK).is_multiple_of(2);
     let on = match button {
-        Button::Play => (scene.playing(), theme::GO),
+        // As on a CDJ: Play blinks on a deck that stands still, and Cue does when a push of it would make a new point.
+        Button::Play => (scene.playing() || paused.is_some() && blinks, theme::GO),
         Button::Cue => {
-            let on = deck.on.as_ref().filter(|_| deck.state == State::Paused);
             let near = |rate: u32| (deck.place - deck.status.cue as f64).abs() < f64::from(rate) / 1000.0;
-            (on.is_some_and(|on| near(on.rate)), theme::CUE)
+            (paused.is_some_and(|on| near(on.rate) || blinks), theme::CUE)
         }
         Button::LoopIn => (looped || deck.status.mark.is_some(), theme::LOOP),
         Button::LoopOut | Button::Four | Button::Eight => (looped, theme::LOOP),

@@ -98,6 +98,9 @@ pub enum Act {
     LoopSize(f64),
     /// A key of the row of jumps, in beats, below 0 for backwards.
     Jump(f64),
+    /// Goes to this part of the whole track, from 0 to 1, on a deck that doesn't play. Whoever holds the track does it:
+    /// the engine has no press for it.
+    Place(f64),
     /// Moves the tempo slider to this place: 0.04 is 4% faster.
     Tempo(f64),
     /// Moves it by this much from where it was last put.
@@ -189,7 +192,7 @@ impl Controls {
                 self.jump = by.abs();
                 vec![Press::Jump(by)]
             }
-            Act::LoopSize(_) | Act::Jump(_) => Vec::new(),
+            Act::LoopSize(_) | Act::Jump(_) | Act::Place(_) => Vec::new(),
             Act::Tempo(to) => self.tempo_to(to),
             Act::TempoBy(by) => self.tempo_to(((self.tempo + by) * STEPS).round() / STEPS),
         }

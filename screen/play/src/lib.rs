@@ -9,6 +9,7 @@ mod top;
 
 pub use body::{BELOW, Body, Do, OVER};
 
+use below::WHOLE;
 use deck_catalogue::{News, Source};
 use deck_controls::{Act, Button};
 use deck_look::{
@@ -39,6 +40,8 @@ const ROW: f32 = 100.0;
 enum Key {
     /// It asks for a folder of music.
     Source,
+    /// The whole track: it goes to the place under the finger (rule W15).
+    Whole,
     /// It opens and closes this.
     Opens(Open),
     Sound(Button),
@@ -157,11 +160,17 @@ impl Play {
             }
             Input::Touch(Finger::Down, x, y) => {
                 self.held = self.keys.at(x, y);
-                if let Some(key) = self.held {
-                    self.press(scene, key, wishes);
+                match self.held {
+                    Some(Key::Whole) => go_to(scene, x, wishes),
+                    Some(key) => self.press(scene, key, wishes),
+                    None => {}
                 }
             }
-            Input::Touch(Finger::Move, ..) => {}
+            Input::Touch(Finger::Move, x, _) => {
+                if self.held == Some(Key::Whole) {
+                    go_to(scene, x, wishes);
+                }
+            }
             Input::Touch(Finger::Up | Finger::Cancel, ..) => {
                 if let Some(Key::Sound(button)) = self.held.take() {
                     wishes.push(Wish::Sound(Act::Up(button)));
@@ -181,6 +190,7 @@ impl Play {
             Key::Jump(beats) => wishes.push(Wish::Sound(Act::Jump(beats))),
             Key::Bars(beats) => self.move_bars(scene, beats),
             Key::Reset => self.first = None,
+            Key::Whole => {}
         }
     }
 
@@ -279,6 +289,13 @@ impl Play {
         seen.open = self.open;
         seen.width = self.zoom.want();
         seen.first = self.red();
+    }
+}
+
+/// A finger on the whole track. As on a CDJ with its needle lock, only on a deck that doesn't play.
+fn go_to(scene: &Scene, x: f32, wishes: &mut Vec<Wish>) {
+    if scene.deck.on.is_some() && !scene.playing() {
+        wishes.push(Wish::Sound(Act::Place(f64::from((x - WHOLE.x) / WHOLE.w).clamp(0.0, 1.0))));
     }
 }
 

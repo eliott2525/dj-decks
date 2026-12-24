@@ -75,9 +75,15 @@ impl Reading {
         self.over.load(SeqCst)
     }
 
+    fn unreadable(&self, top: &Path, kind: SourceKind, why: &str) -> Source {
+        Source::Unreadable { name: name(top), kind, why: why.into() }
+    }
+
     fn watch(&self, place: &Place) {
         let kind = if matches!(place, Place::Folder(_)) { SourceKind::Folder } else { SourceKind::Prepared };
         let mut first = !matches!(place, Place::Watch(_));
+        // Why the folder that is there can't be read, as it was said last.
+        let mut refused = None;
         while !self.over() {
             let there = look(place).filter(|top| {
                 // After errors, a dead stick can still have its folder. It is only back when all of it can be read.
@@ -85,13 +91,35 @@ impl Reading {
             });
             let Some(top) = there else {
                 if std::mem::take(&mut first) {
-                    self.shared.news(self.number, News::Source(Source::None));
+                    let none = match place {
+                        Place::Folder(path) => self.unreadable(path, kind, "It isn't there."),
+                        _ => Source::None,
+                    };
+                    self.shared.news(self.number, News::Source(none));
                 }
                 self.settle();
                 std::thread::sleep(LOOK);
                 continue;
             };
             first = false;
+            if let Err(err) = std::fs::read_dir(&top) {
+                // Not gone, and nothing can be done here. So it is tried again slowly, and said once.
+                let why = match err.kind() {
+                    ErrorKind::PermissionDenied if cfg!(target_os = "macos") => {
+                        "Allow it in System Settings, Privacy & Security, Files & Folders.".into()
+                    }
+                    ErrorKind::PermissionDenied => "This program isn't allowed to read it.".into(),
+                    _ => err.to_string(),
+                };
+                if refused.as_ref() != Some(&why) {
+                    self.shared.news(self.number, News::Source(self.unreadable(&top, kind, &why)));
+                    refused = Some(why);
+                }
+                self.settle();
+                std::thread::sleep(LOOK);
+                continue;
+            }
+            refused = None;
             let visit = Arc::new(Visit::new(self.shared.clone(), self.number, kind, top));
             *self.visit.lock().unwrap_or_else(PoisonError::into_inner) = Some(visit.clone());
             // `end` can have come just before the line above.

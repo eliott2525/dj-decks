@@ -98,9 +98,20 @@ fn bar(paint: &mut Paint, room: Area, x: f32, y: f32, (wide, tall): (f32, f32), 
 }
 
 /// The line of now, with a dark edge so that it can be seen in the middle of the sound.
-fn line_of_now(paint: &mut Paint, at: Area) {
+fn line_of_now(paint: &mut Paint, at: Area, zone: Option<(&View, &Zone)>) {
     let x = at.x + (at.w / 2.0).round();
     paint.rect(area(x - 4.0, at.y, 8.0, at.h), theme::GROUND);
+    // A short loop, seen from far, is not wider than this dark bar. It must be there all the same.
+    if let Some((view, zone)) = zone {
+        let inside = |frame: f64| (view.x_of_frame(frame) as f32).clamp(x - 4.0, x + 4.0);
+        let (mut from, mut to) = (inside(zone.start), inside(zone.end));
+        // The shortest ones are not even a pixel wide.
+        if zone.on && to > from && view.x_of_frame(zone.end) - view.x_of_frame(zone.start) < 8.0 {
+            (from, to) = (x - 4.0, x + 4.0);
+        }
+        let colour = theme::LOOP.cover(if zone.on { 0.6 } else { 0.3 });
+        paint.rect_smooth(area(from, at.y + EDGE, to - from, at.h - 2.0 * EDGE), colour);
+    }
     paint.rect_smooth(area(x - 1.5, at.y, 3.0, at.h), theme::HEAD);
 }
 
@@ -157,7 +168,7 @@ impl Tape {
                     y += 12.0;
                 }
             }
-            line_of_now(paint, room);
+            line_of_now(paint, room, zone.as_ref().map(|zone| (&view, zone)));
             if let Some(bars) = &on.bars {
                 numbers(paint, at, &view, bars);
             }
@@ -333,7 +344,7 @@ pub fn meter(paint: &mut Paint, at: Area, scene: &Scene, first: Option<u32>) {
             tick(paint, x, y, red);
         }
     }
-    line_of_now(paint, at);
+    line_of_now(paint, at, None);
 }
 
 /// The BPM of the beats themselves, for a track whose beats are known without a BPM.

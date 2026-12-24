@@ -2,7 +2,7 @@
 mod rig;
 
 use deck_catalogue::*;
-use deck_look::{Finger, Go, Input, Wish};
+use deck_look::{Finger, Go, Input, Wish, theme};
 use rig::*;
 use std::sync::Arc;
 
@@ -359,4 +359,67 @@ fn a_song_can_stand_in_a_playlist_twice() {
         r.turn(1);
     }
     assert_eq!(r.go, Go::Stay);
+}
+
+#[test]
+fn matching_begins_at_the_tempo_that_plays() {
+    // Each of 40 songs a little faster than the last, and all go with the key.
+    let all = (0..40).map(|i| song(&format!("Song {i:02}"), "Me", 121.0 + 0.25 * f64::from(i), "8A")).collect();
+    let mut r = Rig::new(all);
+    r.land(None, song("Now", "Me", 126.0, "8A"));
+    r.kind(5);
+    assert_eq!((r.seen().list.song, r.row()), (Some(20), 3));
+    // Sorted by title it begins at the top.
+    r.tap(300.0, 114.0);
+    assert_eq!(r.seen().list.chosen, 0);
+    r.kind(0);
+    r.land(None, song("Now", "Me", 125.0, "9A"));
+    r.kind(5);
+    assert_eq!(r.seen().list.top, 0);
+}
+
+#[test]
+fn a_finger_on_a_name_presses_nothing_when_the_knob_opens_it_first() {
+    let mut r = Rig::new((0..9).map(|i| song("One", &format!("Artist {i}"), 120.0, "8A")).collect());
+    r.kind(1);
+    r.wait(400);
+    let (x, y) = (300.0, ROW.0 + ROW.1 * 7.0);
+    r.finger(Finger::Down, x, y);
+    r.push(60);
+    let seen = r.seen().list;
+    assert!(!seen.naming && seen.many == 1);
+    r.finger(Finger::Up, x, y);
+    assert!(r.seen().list.chosen < seen.many);
+    assert_eq!(r.seen().list.chosen, seen.chosen);
+}
+
+#[test]
+fn what_was_played_and_a_key_that_fits_are_green_in_the_chosen_row_too() {
+    let mut r =
+        Rig::new(vec![song("A", "Me", 120.0, "8A"), song("B", "Me", 120.0, "9A"), song("C", "Me", 120.0, "3B")]);
+    r.land(Some(0), song("A", "Me", 120.0, "8A"));
+    let of = |r: &Rig, words: &str, x: f32| {
+        r.paint.said().iter().find(|said| said.text == words && said.at.x < x).unwrap().style.colour
+    };
+    let green = [theme::GO, theme::GO_ON_PICK];
+    assert_eq!((of(&r, "A", 400.0), of(&r, "9A", 860.0), of(&r, "3B", 860.0)), (green[1], green[0], theme::INK));
+    r.turn(1);
+    assert_eq!((of(&r, "A", 400.0), of(&r, "9A", 860.0), of(&r, "3B", 860.0)), (green[0], green[1], theme::INK));
+}
+
+#[test]
+fn the_line_at_the_bottom_has_no_dash_before_the_tempo_and_turns_orange_at_the_end() {
+    let mut r = Rig::new(many(9));
+    let dash = |r: &Rig| r.paint.said().iter().any(|said| said.text == "–" && said.at.y > 626.0 && said.at.x < 1130.0);
+    assert!(!dash(&r) && r.says("0.00%"));
+    r.land(Some(0), many(9)[0].clone());
+    let time = |r: &Rig| r.paint.said().iter().find(|said| said.style.size == 50.0).unwrap().style.colour;
+    r.play(true);
+    assert_eq!(time(&r), theme::INK);
+    // 200 seconds are on the deck.
+    r.scene.deck.place = 171.0 * 44_100.0;
+    r.draw();
+    assert_eq!(time(&r), theme::MASTER);
+    r.play(false);
+    assert_eq!(time(&r), theme::INK);
 }

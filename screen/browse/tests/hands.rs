@@ -296,3 +296,22 @@ impl Rig {
         many(50)[self.seen().list.song.unwrap() as usize].clone()
     }
 }
+
+#[test]
+fn a_short_push_says_that_it_needs_a_hold_also_without_the_right_side() {
+    for search in [false, true] {
+        let mut r = Rig::new(many(50));
+        if search {
+            r.open(true);
+            r.tap_word("S");
+        } else {
+            r.tap_word("Info");
+        }
+        r.play(true);
+        assert!(!r.says("Hold to load"));
+        r.push(100);
+        assert!(r.says("Hold to load") && r.loads().is_empty(), "{search}");
+        r.wait(1300);
+        assert!(!r.says("Hold to load"));
+    }
+}

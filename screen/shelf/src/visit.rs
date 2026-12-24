@@ -5,7 +5,7 @@ use crate::place::{self, DECKS};
 use crate::prepared::{self, Known};
 use crate::shared::{Shared, guarded, thread};
 use crate::{folder, load};
-use deck_catalogue::{Catalogue, Cover, News, Song, SongId, Source, SourceKind};
+use deck_catalogue::{Catalogue, Cover, Group, News, Playlist, Song, SongId, Source, SourceKind, What};
 use decks_wave::{Column, Wave};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -51,6 +51,8 @@ pub struct Visit {
     kept: Mutex<Vec<(SongId, Option<Cover>)>>,
     /// Small waveforms of tracks that were loaded and that nobody had prepared.
     drawn: Mutex<HashMap<SongId, Arc<[Column]>>>,
+    /// The BPM of those, as it was found.
+    found: Mutex<HashMap<SongId, f64>>,
     disk: AtomicU64,
     looks: AtomicU64,
 }
@@ -77,6 +79,7 @@ impl Visit {
             smalls: Arc::default(),
             kept: Mutex::default(),
             drawn: Mutex::default(),
+            found: Mutex::default(),
             disk: AtomicU64::new(0),
             looks: AtomicU64::new(0),
         };
@@ -151,8 +154,11 @@ impl Visit {
     pub fn songs(&self, songs: Catalogue, files: Vec<(PathBuf, Option<Known>)>, whole: bool) {
         let songs = Arc::new(songs);
         let many = songs.songs().len();
-        *lock(&self.music) = Music { songs: songs.clone(), files: Arc::new(files) };
+        let mut music = lock(&self.music);
+        *music = Music { songs: songs.clone(), files: Arc::new(files) };
+        // Told while it is held, so that `found` can't tell about older songs after this.
         self.tell(News::Songs(songs));
+        drop(music);
         if !whole {
             self.tell(News::Source(self.reading(many)));
         }
@@ -222,6 +228,40 @@ impl Visit {
         let columns: Arc<[Column]> = wave.overview(SMALL).into();
         lock(&self.drawn).insert(song, columns.clone());
         self.tell(News::Small { song, columns: Some(columns) });
+    }
+
+    /// Nobody had prepared this track, and its beats were found: the lists say the same as the deck.
+    pub fn found(&self, song: SongId, bpm: f64) {
+        lock(&self.found).insert(song, bpm);
+        loop {
+            let all = lock(&self.music).songs.clone();
+            let same = |known: f64| (known - bpm).abs() < 0.05;
+            if all.song(song).is_none_or(|song| song.bpm.is_some_and(same)) || self.over() {
+                return;
+            }
+            // Sorting thousands of songs takes a moment, and nobody waits for the lock meanwhile.
+            let what = |name| What::Behind { group: Group::Playlist, name };
+            let playlists = all.names(Group::Playlist).iter().enumerate();
+            let playlists = playlists
+                .map(|(at, name)| Playlist { name: name.words.clone(), songs: all.list(what(at), None, false) });
+            let new = Arc::new(Catalogue::new(self.with_found(all.songs().to_vec()), playlists.collect()));
+            let mut music = lock(&self.music);
+            if Arc::ptr_eq(&music.songs, &all) {
+                music.songs = new.clone();
+                self.tell(News::Songs(new));
+                return;
+            }
+        }
+    }
+
+    /// The songs with the BPM that was found, where one was.
+    pub fn with_found(&self, mut songs: Vec<Song>) -> Vec<Song> {
+        for (id, bpm) in lock(&self.found).iter() {
+            if let Some(song) = songs.get_mut(*id as usize) {
+                song.bpm = Some(*bpm);
+            }
+        }
+        songs
     }
 
     /// The disk that holds it, when it is there.

@@ -220,20 +220,71 @@ fn the_old_track_plays_on_until_the_new_one_can_sound_and_that_one_lands_paused(
 }
 
 #[test]
-fn a_press_while_the_new_track_comes_goes_to_the_old_one_only() {
+fn while_the_new_track_comes_a_playing_deck_listens_and_play_on_a_paused_one_is_for_the_new_track() {
+    // D4: how often Play is pressed after the old track was paused, and what the new one does.
+    for (presses, does) in [(0, State::Paused), (1, State::Playing), (2, State::Paused), (3, State::Playing)] {
+        let mut test = playing();
+        let ticket = test.choose();
+        test.wait(100);
+        test.tap(Button::Play);
+        test.wait(100);
+        assert_eq!(test.state(), State::Paused);
+        let stood = test.heard();
+        for button in [Button::Play].repeat(presses).into_iter().chain([Button::Cue, Button::Four]) {
+            test.tap(button);
+            test.wait(100);
+        }
+        // Nothing of that is heard from the old one.
+        assert_eq!((test.heard(), test.state()), (stood, State::Paused));
+        test.feed.step(ticket, open("New", whole(60), Some(beats(60))));
+        test.wait(500);
+        let (title, load, place) = test.heard().unwrap();
+        assert_eq!((title.as_str(), load, test.state()), ("New", 2, does));
+        assert!(if does == State::Playing { (0.4..0.55).contains(&place) } else { place == 0.0 }, "{place}");
+        assert_eq!(test.deck.deck(test.now).0.status.looping, None);
+    }
+}
+
+#[test]
+fn when_the_stick_hangs_the_old_track_can_be_played_again() {
     let mut test = playing();
     let ticket = test.choose();
-    test.wait(100);
+    test.wait(1000);
     test.tap(Button::Play);
-    test.wait(100);
+    test.wait(1200);
     assert_eq!(test.state(), State::Paused);
-    test.tap(Button::Play);
-    test.feed.step(ticket, open("New", whole(60), None));
-    test.wait(500);
-    assert_eq!((test.heard(), test.state()), (Some(("New".into(), 2, 0.0)), State::Paused));
+    test.tap(Button::Four);
     test.tap(Button::Play);
     test.wait(1000);
     assert_eq!(test.state(), State::Playing);
+    assert_eq!((test.heard().unwrap().0.as_str(), test.deck.deck(test.now).0.status.loop_beats), ("Old", Some(4.0)));
+    // And the music goes on when it answers.
+    test.feed.step(ticket, open("New", whole(60), None));
+    test.wait(500);
+    assert_eq!((test.heard().unwrap().0.as_str(), test.state()), ("New", State::Playing));
+}
+
+#[test]
+fn play_on_an_empty_deck_is_for_the_track_that_comes_and_a_refused_one_forgets_it() {
+    let mut test = Test::new();
+    test.wait(100);
+    let ticket = test.choose();
+    test.tap(Button::Play);
+    test.feed.step(ticket, Step::Refused { why: "it is empty".into() });
+    test.wait(100);
+    let ticket = test.choose();
+    test.feed.step(ticket, open("One", whole(60), None));
+    test.wait(100);
+    assert_eq!(test.state(), State::Paused);
+    let ticket = test.choose();
+    test.tap(Button::Play);
+    test.feed.step(ticket, open("Two", whole(60), None));
+    test.wait(100);
+    assert_eq!((test.heard().unwrap().0.as_str(), test.state()), ("Two", State::Playing));
+    // The next press is for what is on the deck.
+    test.tap(Button::Play);
+    test.wait(100);
+    assert_eq!(test.state(), State::Paused);
 }
 
 #[test]
@@ -335,6 +386,101 @@ fn without_the_stick_a_loop_keeps_the_music_going() {
     test.tap(Button::LoopOut);
     test.wait(300);
     assert_eq!(test.deck.deck(test.now).0.status.looping, None);
+}
+
+#[test]
+fn a_stick_that_comes_back_or_another_one_doesnt_bring_the_rest() {
+    for back in [vec![ready("A")], vec![gone("A"), ready("A")], vec![ready("B")]] {
+        let (mut test, _writer) = Test::pulled(Some(beats(60)));
+        test.wait(100);
+        for source in back {
+            test.feed.source(source);
+            test.wait(100);
+        }
+        test.wait(15_000);
+        let status = test.deck.deck(test.now).0.status;
+        assert_eq!((test.state(), status.loop_beats, status.missing), (State::Playing, Some(4.0), 0));
+    }
+    // Nobody said that it was pulled out, but another source is there now.
+    let mut test = Test::new();
+    test.wait(100);
+    let ticket = test.choose();
+    let (_writer, track) = partly(10);
+    test.feed.step(ticket, open("One", track, Some(beats(60))));
+    test.wait(100);
+    test.tap(Button::Play);
+    test.wait(100);
+    test.feed.step(ticket, Step::End { whole: false });
+    test.feed.source(ready("B"));
+    test.wait(15_000);
+    assert_eq!(test.deck.deck(test.now).0.status.loop_beats, Some(4.0));
+}
+
+#[test]
+fn a_jump_to_what_was_not_read_does_nothing() {
+    // C11. 10 seconds of 60 were read: 20 beats.
+    for (jumps, beat) in [(vec![64.0], 0.0), (vec![16.0], 16.0), (vec![16.0, 16.0], 16.0), (vec![8.0, 8.0, 8.0], 16.0)]
+    {
+        for apart in [0, 200] {
+            let mut test = Test::new();
+            test.wait(100);
+            let ticket = test.choose();
+            let (_writer, track) = partly(10);
+            test.feed.step(ticket, open("One", track, Some(beats(60))));
+            test.wait(100);
+            for by in &jumps {
+                test.deck.act(Act::Jump(*by), test.now);
+                test.wait(apart);
+            }
+            test.wait(200);
+            assert_eq!(test.heard().unwrap().2 * 2.0, beat, "{jumps:?} {apart}");
+        }
+    }
+}
+
+#[test]
+fn a_finger_on_the_whole_track_puts_a_deck_that_stands_still_there() {
+    for grid in [None, Some(beats(60))] {
+        let mut test = Test::new();
+        test.wait(100);
+        let ticket = test.choose();
+        test.feed.step(ticket, open("One", whole(60), grid.clone()));
+        test.wait(100);
+        let mut there = 0.0;
+        // Also several times before the deck has told where it is, as a finger that slides.
+        for (part, then) in [(0.5, 200), (0.25, 0), (0.26, 0), (0.9, 0), (0.3, 200), (0.0, 200), (0.7, 200)] {
+            test.deck.act(Act::Place(part), test.now);
+            test.wait(then);
+            there = part * 60.0;
+            if then > 0 {
+                let place = test.heard().unwrap().2;
+                assert!((place - there).abs() < 0.001, "{part}: {place}");
+                assert_eq!(test.state(), State::Paused);
+            }
+        }
+        // The very end is no place to stand on.
+        test.deck.act(Act::Place(1.0), test.now);
+        test.wait(200);
+        assert!((test.heard().unwrap().2 - 59.8).abs() < 0.001);
+        test.deck.act(Act::Place(0.7), test.now);
+        test.wait(200);
+        // Its own beats are there again: a loop has its length, and a jump too.
+        test.tap(Button::Four);
+        test.wait(100);
+        let looping = test.deck.deck(test.now).0.status.looping;
+        assert_eq!(looping.map(|on| on.length), grid.is_some().then_some(4.0 * BEAT as f64));
+        // A loop is left, and doesn't come along.
+        test.deck.act(Act::Place(0.1), test.now);
+        test.wait(200);
+        assert_eq!(test.deck.deck(test.now).0.status.looping, None);
+        assert!((test.heard().unwrap().2 - 6.0).abs() < 0.001, "{:?}", test.heard());
+        // While it plays, a finger changes nothing.
+        test.tap(Button::Play);
+        test.wait(500);
+        test.deck.act(Act::Place(0.9), test.now);
+        test.wait(200);
+        assert!((6.6..6.9).contains(&test.heard().unwrap().2), "{:?} {there}", test.heard());
+    }
 }
 
 #[test]

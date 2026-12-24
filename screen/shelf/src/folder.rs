@@ -42,7 +42,7 @@ impl Teller<'_> {
             return;
         }
         let begun = Instant::now();
-        let songs = Catalogue::new(all.songs.clone(), all.playlists.clone());
+        let songs = Catalogue::new(self.visit.with_found(all.songs.clone()), all.playlists.clone());
         self.visit.songs(songs, all.files.iter().map(|file| (file.clone(), None)).collect(), whole);
         self.wait = (10 * begun.elapsed()).max(Duration::from_millis(400));
         self.last = Instant::now();

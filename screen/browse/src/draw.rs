@@ -6,7 +6,8 @@ use deck_look::{
     card::{CardOf, Layout, card},
     icons,
     parts::{
-        Size, bpm_box, clock, key_heard, key_text, percent, player_box, range_text, source_says, source_tile, thousands,
+        SOON, Size, bpm_box, clock, key_heard, key_text, percent, player_box, range_text, source_says, source_tile,
+        thousands,
     },
     theme,
 };
@@ -317,8 +318,9 @@ impl Browse {
         if let Some(at) = columns.preview {
             self.preview(paint, at, id);
         }
-        let was = self.history.green.contains(&id) && !chosen && self.can_load();
-        let named = if was { theme::GO } else { ink };
+        let green = if chosen { theme::GO_ON_PICK } else { theme::GO };
+        let was = self.history.green.contains(&id) && self.can_load();
+        let named = if was { green } else { ink };
         let cell = inner(columns.title);
         icon(paint, cell, 22.0, &icons::NOTE, named);
         let (_, words) = cell.cut_left(28.0);
@@ -329,13 +331,18 @@ impl Browse {
         }
         let bpm = song.bpm.map_or("–".into(), |bpm| format!("{bpm:.1}"));
         paint.words(inner(columns.bpm), Align::Right, Style::new(24.0, ink), &bpm);
-        let goes = !chosen && self.can_load() && self.goes_well(scene, id, song);
-        let style = Style::new(24.0, if goes { theme::GO } else { ink });
+        let goes = self.can_load() && self.goes_well(scene, id, song);
+        let style = Style::new(24.0, if goes { green } else { ink });
         paint.words(columns.key, Align::Middle, style, &key_text(song.key));
         if chosen && self.load.is_some() && !self.pane() {
             let here = area(row.right() - 322.0, row.y + 3.0, 150.0, row.h - 6.0);
             white_key(paint, here, "Load");
             self.keys.add(here, Press::Here);
+        } else if chosen && !self.pane() && scene.playing() && within(self.asked, scene.now, ASKED) {
+            // The key on the right says it when it is there (rule Q2).
+            let here = area(row.right() - 362.0, row.y + 3.0, 190.0, row.h - 6.0);
+            paint.rect(here, theme::MASTER);
+            paint.words(here, Align::Middle, Style::new(25.0, theme::GROUND).bold(), "Hold to load");
         }
     }
 
@@ -513,7 +520,12 @@ impl Browse {
             let frames = (on.frames.max(on.read) as f64 - scene.deck.place.max(0.0)).max(0.0);
             frames / f64::from(on.rate) / (1.0 + status.tempo).max(0.01)
         });
-        let style = Style::new(50.0, if on.is_some() { theme::INK } else { theme::FAINT });
+        let ink = match left {
+            _ if on.is_none() => theme::FAINT,
+            Some(left) if scene.playing() && left < SOON => theme::MASTER,
+            _ => theme::INK,
+        };
+        let style = Style::new(50.0, ink);
         let y = top + 47.0 + (ABOVE - BELOW) / 2.0 * style.size;
         let end = paint.text(100.0, y, style, &clock(left.unwrap_or(0.0), true));
 
@@ -521,7 +533,8 @@ impl Browse {
         let tempo = percent(if status.tempo.is_finite() { status.tempo } else { 0.0 }, 2);
         let style = Style::new(24.0, theme::INK);
         let fits = !scene.master() && scene.master_key().zip(own).is_some_and(|(a, b)| b.goes_with(a));
-        let key = key_heard(own, status);
+        // The dash for a key that nobody knows would look like a minus in front of the tempo.
+        let key = if own.is_some() { key_heard(own, status) } else { String::new() };
         let wide = paint.width(style, &key) + 16.0 + paint.width(style, &tempo);
         let pair = area(1116.0 - wide, middle - 30.5, wide, 61.0);
         let small = Style::new(19.0, if status.key_lock { theme::FIRST } else { theme::FAINT });

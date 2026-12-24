@@ -210,6 +210,9 @@ pub fn source_tile(paint: &mut Paint, at: Area, source: &Source) {
     paint.words(area(at.x, top + 42.0, at.w, 19.0), Align::Middle, Style::new(19.0, ink), word);
 }
 
+/// With less than this left, the time turns orange (rule W13).
+pub const SOON: f64 = 30.0;
+
 /// How high the low, middle and high notes stand against each other in the whole track.
 const TALL: [f32; 3] = [1.25, 1.2, 0.9];
 /// Below this, the loudest place doesn't fill the height: a track that is nearly silent looks silent.
@@ -270,7 +273,7 @@ impl Whole {
             let cue = x(status.cue as f64);
             paint.shape([(cue - 8.0, at.y + 2.0), (cue + 8.0, at.y + 2.0), (cue, at.y + 14.0)], theme::CUE);
             if size == Size::Big {
-                minutes(paint, at, low, seconds);
+                minutes(paint, at, low, seconds / (1.0 + status.tempo).max(0.01));
             }
             if let Some(ghost) = status.ghost {
                 paint.rect_smooth(area(x(ghost) - 1.0, top, 2.0, room.h), theme::QUIET);
@@ -291,7 +294,8 @@ impl Whole {
     }
 }
 
-/// Minutes that are left at a place, under the whole track. In a long file not each of them has room.
+/// Minutes that are left at a place, under the whole track. `seconds` is what all of it takes at this tempo, as the time
+/// that is left counts too (rule W13). In a long file not each of them has room.
 fn minutes(paint: &mut Paint, at: Area, low: f32, seconds: f64) {
     if !(seconds > 0.0 && seconds.is_finite()) {
         return;

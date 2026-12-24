@@ -2,7 +2,7 @@
 //! holds for longer than one short call (rule P1): nothing is drawn, read or waited for while it is held.
 use crate::clock::{MS, Nanos};
 use deck_controls::{Act, Button, Controls};
-use deck_core::{Beats, Engine, Loaded, Press, State, Track};
+use deck_core::{BEATS_MAX, BEATS_MIN, Beats, Engine, Loaded, Press, State, Status, Track};
 use deck_face::{Deck, OnDeck};
 use deck_live::{Player, Remote, Report, Weight};
 use std::{
@@ -13,6 +13,12 @@ use std::{
 /// A lost stick: this many beats before the end of what was read, the deck starts a loop of [`LOST_LOOP`] beats (D10).
 const LOST_BEATS: f64 = 8.0;
 const LOST_LOOP: f64 = 4.0;
+/// A jump lands at least this many seconds before the end of what was read.
+const AHEAD: f64 = 0.2;
+/// The deck has done a press after this time, and `Status` knows it.
+const DOES: Nanos = 100 * MS;
+/// A track that was chosen lands within this time, unless something is wrong with the stick.
+const SOON: Nanos = 2000 * MS;
 /// The speed of a hand that lets go is measured over this time.
 const HAND: Nanos = 40 * MS;
 /// Without a report for this long before it let go, the hand stood still.
@@ -41,6 +47,15 @@ struct Inside {
     hand: VecDeque<(Nanos, f64)>,
     /// The whole way of the edge of the wheel, in seconds of music.
     edge: f64,
+    /// When another track was chosen that isn't there yet, and whether it plays when it lands (D4).
+    coming: Option<Nanos>,
+    play: bool,
+    /// The number of the track that landed and must play as soon as it is heard.
+    starts: Option<u64>,
+    /// The last jumps that the deck may not have done yet: when, and how many beats.
+    jumps: VecDeque<(Nanos, f64)>,
+    /// Where the finger on the whole track put the deck the last time, and when.
+    went: Option<(Nanos, f64)>,
     /// What a new engine must be told, when the sound card took the old one with it.
     kept: Kept,
 }
@@ -87,6 +102,11 @@ impl DeckHandle {
             touch: 0,
             hand: VecDeque::new(),
             edge: 0.0,
+            coming: None,
+            play: false,
+            starts: None,
+            jumps: VecDeque::new(),
+            went: None,
             kept: Kept { quantize: true, key_lock: true, tempo: 0.0 },
         }))
     }
@@ -154,7 +174,18 @@ impl DeckHandle {
         let (beats, load) = (beats.unwrap_or_default(), inside.loads);
         let on = Arc::new(OnDeck { load, ..on });
         inside.put(One { number: 0, load, track, beats, on, lost: false, saved: false, stopped: false }, when);
+        inside.coming = None;
+        inside.jumps.clear();
+        inside.went = None;
+        // The engine leaves out a press from before the new track is heard.
+        inside.starts = std::mem::take(&mut inside.play).then_some(inside.sent);
         load
+    }
+
+    /// A track was chosen at this moment and is being opened, or it can't be opened.
+    pub fn coming(&self, since: Option<Nanos>) {
+        let mut inside = self.inside();
+        (inside.coming, inside.play) = (since, false);
     }
 
     /// Beats that were found for this load (D8). Nothing that is heard changes. An older load gets none.
@@ -230,6 +261,17 @@ impl DeckHandle {
     }
 }
 
+/// It works on the track itself, and not on a switch or the tempo.
+fn moves(act: Act) -> bool {
+    match act {
+        Act::Down(button) => {
+            !matches!(button, Button::Quantize | Button::KeyLock | Button::Slip | Button::PushBack | Button::PushOn)
+        }
+        Act::LoopSize(_) | Act::Jump(_) | Act::Place(_) => true,
+        Act::Up(_) | Act::Tempo(_) | Act::TempoBy(_) => false,
+    }
+}
+
 impl Inside {
     fn act(&mut self, act: Act, when: Nanos) {
         match act {
@@ -237,9 +279,40 @@ impl Inside {
             Act::Up(button) => self.down.retain(|held| *held != button),
             _ => {}
         }
-        let status = self.remote.report(when).status;
+        let report = self.remote.report(when);
+        let status = report.status;
+        if act == Act::Down(Button::Play) && self.starts.take().is_some() {
+            return;
+        }
+        if let Some(since) = self.coming
+            && moves(act)
+        {
+            let (empty, playing) = (report.heard.state == State::Empty, report.heard.state == State::Playing);
+            let play = act == Act::Down(Button::Play);
+            // On a deck that stands still, the hand means the track whose title is on top.
+            if empty || !playing && when.saturating_sub(since) < SOON {
+                self.play ^= play;
+                return;
+            }
+            // The stick is slow or hangs, and the DJ needs music now. Play still counts for what lands.
+            if play {
+                self.play = !playing;
+            }
+        }
+        if let Act::Place(part) = act {
+            if report.heard.state == State::Paused && report.heard.track == self.sent {
+                self.go_to(part, &status, when);
+            }
+            return;
+        }
         let beats = self.tracks.last().is_some_and(|one| one.beats().is_some());
         for press in self.controls.act(act, when, &status, beats) {
+            if let Press::Jump(by) = press {
+                if !self.can_jump(by, &status, when) {
+                    continue;
+                }
+                self.jumps.push_back((when, by));
+            }
             match press {
                 Press::Quantize(on) => self.kept.quantize = on,
                 Press::KeyLock(on) => self.kept.key_lock = on,
@@ -248,6 +321,44 @@ impl Inside {
             }
             self.remote.press(press, when);
         }
+    }
+
+    /// Puts a deck that stands still on a part of the whole track (rule W15). The engine only jumps by beats, so the whole
+    /// track gets a list of equal beats for one moment, and then its own again. New beats change nothing that is heard
+    /// (rule 23a of `engine/SPEC.md`).
+    fn go_to(&mut self, part: f64, status: &Status, when: Nanos) {
+        let Some(one) = self.tracks.last() else { return };
+        let read = one.track.decoded() as f64;
+        let all = (one.on.frames as f64).max(read);
+        let to = (part.clamp(0.0, 1.0) * all).min(read - f64::from(one.track.rate()) * AHEAD).max(0.0).round();
+        let gap = all / BEATS_MAX;
+        // Where the finger was a moment ago, the deck may not have told yet.
+        let from = self.went.filter(|(at, _)| when.saturating_sub(*at) < DOES).map_or(status.position, |(_, to)| to);
+        let by = (to - from) / gap;
+        if !by.is_finite() || by.abs() < BEATS_MIN {
+            return;
+        }
+        let even = Beats::new((0..=BEATS_MAX as u32).map(|beat| f64::from(beat) * gap));
+        self.went = Some((when, from + by * gap));
+        let own = Press::Beats(one.beats.clone());
+        // A loop would come along.
+        let out = status.looping.map(|_| Press::LoopExit);
+        for press in out.into_iter().chain([Press::Beats(Arc::new(even)), Press::Jump(by), own]) {
+            self.remote.press(press, when);
+        }
+    }
+
+    /// Not to a part of the track that wasn't read yet: there would only be silence (C11).
+    fn can_jump(&mut self, by: f64, status: &Status, when: Nanos) -> bool {
+        self.jumps.retain(|(at, _)| when.saturating_sub(*at) < DOES);
+        let Some(one) = self.tracks.last().filter(|one| by > 0.0 && one.track.len().is_none()) else {
+            return true;
+        };
+        // A loop that is on goes along, up to its end.
+        let from = status.looping.map_or(status.position, |on| on.end().max(status.position));
+        let by = by + self.jumps.iter().map(|(_, by)| by.max(0.0)).sum::<f64>();
+        let to = one.beats().and_then(|beats| beats.place(beats.number(from, None)? + by, None));
+        to.is_none_or(|to| to + f64::from(one.track.rate()) * AHEAD < one.track.decoded() as f64)
     }
 
     fn put(&mut self, mut one: One, when: Nanos) {
@@ -275,7 +386,11 @@ impl Inside {
     }
 
     fn tick(&mut self, now: Nanos) {
-        let status = self.remote.report(now).status;
+        let report = self.remote.report(now);
+        let status = report.status;
+        if self.starts.take_if(|number| *number == report.heard.track).is_some() {
+            self.remote.press(Press::Play, now);
+        }
         let Some(one) = self.tracks.last_mut().filter(|one| one.number == status.track) else {
             return;
         };

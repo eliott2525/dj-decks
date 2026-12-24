@@ -168,9 +168,16 @@ fn has(scene: &Scene, colour: deck_paint::Colour) -> bool {
 #[test]
 fn the_lamps_say_what_is_on() {
     let mut scene = at(&track(), 100.0);
-    assert!(!has(&scene, theme::GO) && !has(&scene, theme::CUE) && !has(&scene, theme::LOOP));
-    scene.deck.status.cue = scene.deck.place as u64;
-    assert!(has(&scene, theme::CUE));
+    // Away from the cue point both blink, and at it only Play does.
+    for (now, on) in [(4_800_000_000, true), (5_200_000_000, false), (5_600_000_000, true)] {
+        scene.now = now;
+        scene.deck.status.cue = 0;
+        assert_eq!((has(&scene, theme::GO), has(&scene, theme::CUE), has(&scene, theme::LOOP)), (on, on, false));
+        scene.deck.status.cue = scene.deck.place as u64;
+        assert_eq!((has(&scene, theme::GO), has(&scene, theme::CUE)), (on, true));
+    }
+    let empty = Scene { deck: deck_look::Deck::default(), ..scene.clone() };
+    assert!(!has(&empty, theme::GO) && !has(&empty, theme::CUE));
     scene.deck.state = State::Playing;
     assert!(has(&scene, theme::GO) && !has(&scene, theme::CUE));
     scene.deck.status.looping = Some(Loop { start: 0, length: 1000.0 });
