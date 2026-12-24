@@ -40,3 +40,46 @@ pub trait Outputs: Send {
     /// lets the callback run. No other card uses the stage at that time.
     fn open(&self, id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Box<dyn Card>), String>;
 }
+
+/// How many frames to ask the card for at once: about 5 ms, at every rate, as far as the card takes it. `most` is 0 when
+/// the card doesn't say what it takes.
+#[cfg(any(test, target_os = "macos"))]
+pub fn block(rate: u32, least: u32, most: u32) -> u32 {
+    let wish = 256 * (f64::from(rate) / 48_000.0).round().max(1.0) as u32;
+    if most == 0 { wish } else { wish.min(most).max(least) }
+}
+
+/// Some devices change what they play on without being another device: a socket for headphones that switches the
+/// speakers off. For the owner that is another output, so it gets another [`Device::id`].
+#[cfg(any(test, target_os = "macos"))]
+pub fn device_id(uid: &str, source: u32) -> String {
+    if source == 0 { uid.into() } else { format!("{uid}#{source:08x}") }
+}
+
+/// Whether an id from earlier means this device, whatever it plays on now.
+#[cfg(any(test, target_os = "macos"))]
+pub fn same_device(id: &str, uid: &str) -> bool {
+    id.strip_prefix(uid).is_some_and(|rest| rest.is_empty() || rest.len() == 9 && rest.starts_with('#'))
+}
+
+/// Notices that the computer has slept. One of its clocks stands still during sleep and the other goes on, so the
+/// distance between them only grows by sleeping.
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Debug, Default)]
+pub struct SleepWatch(std::sync::atomic::AtomicU64);
+
+#[cfg(any(test, target_os = "macos"))]
+impl SleepWatch {
+    /// Shorter than any sleep, longer than the time between reading the two clocks.
+    const SLEPT: Nanos = 100_000_000;
+
+    /// True once after each sleep. Read `goes_on` before `stands_still`: a pause between the two makes the distance
+    /// shorter, and that is never taken for a sleep.
+    pub fn slept(&self, goes_on: Nanos, stands_still: Nanos) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        // 0 means that nobody looked yet.
+        let apart = goes_on.saturating_sub(stands_still).saturating_add(1);
+        let before = self.0.fetch_max(apart, Relaxed);
+        before != 0 && apart > before.saturating_add(Self::SLEPT)
+    }
+}

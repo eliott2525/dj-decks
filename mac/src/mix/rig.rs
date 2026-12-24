@@ -296,8 +296,9 @@ impl Stage {
         Arc::new(Self(Mutex::new(rig)))
     }
 
-    /// For the thread that opens a card, before it starts.
+    /// For the thread that opens a card, before it starts. Also after a panic in the callback, which locks everybody out.
     pub fn restart(&self, rate: u32) {
+        self.0.clear_poison();
         self.0.lock().unwrap_or_else(|e| e.into_inner()).restart(rate);
     }
 

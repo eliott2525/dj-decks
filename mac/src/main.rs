@@ -296,6 +296,10 @@ mod native {
 
 #[cfg(target_os = "macos")]
 fn main() {
+    // In Terminal: what each sound output does, without a window and without a sound.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--sound-check") {
+        std::process::exit(mix::check());
+    }
     native::run();
 }
 

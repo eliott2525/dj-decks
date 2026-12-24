@@ -36,6 +36,6 @@ for _ in range(commands):
         assert platform == 1 and minimum <= (13 << 16)
     at += size
 assert signed
-for name in ['AppKit', 'WebKit', 'Foundation', 'libobjc.A.dylib']:
+for name in ['AppKit', 'WebKit', 'Foundation', 'CoreFoundation', 'CoreAudio', 'AudioToolbox', 'libobjc.A.dylib']:
     assert any(lib.endswith('/' + name) for lib in libraries), libraries
 print('Apple Silicon executable, system dependencies, signature slot, resources and permissions checked')

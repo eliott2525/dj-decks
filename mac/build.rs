@@ -5,16 +5,23 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").unwrap() != "macos" {
         return;
     }
-    let mut compiler = cc::Build::new();
-    compiler.file("native/window.m").flags(["-fobjc-arc", "-fblocks", "-Wno-undeclared-selector"]);
-    if !cfg!(target_os = "macos") {
-        compiler.compiler("clang").define("DECKS_CROSS", None).flag("-mmacosx-version-min=13.0");
+    let cross = !cfg!(target_os = "macos");
+    let compile = |file: &str, flags: &[&str], name: &str| {
+        let mut compiler = cc::Build::new();
+        compiler.file(file).flags(flags);
+        if cross {
+            compiler.compiler("clang").define("DECKS_CROSS", None).flag("-mmacosx-version-min=13.0");
+        }
+        compiler.compile(name);
+    };
+    compile("native/window.m", &["-fobjc-arc", "-fblocks", "-Wno-undeclared-selector"], "window");
+    compile("native/sound.c", &["-std=c11"], "sound");
+    if cross {
         let out = env::var_os("OUT_DIR").unwrap();
         cross_links(Path::new(&out));
     }
-    compiler.compile("window");
     println!("cargo:rustc-link-lib=objc");
-    for name in ["AppKit", "WebKit", "Foundation", "CoreFoundation"] {
+    for name in ["AppKit", "WebKit", "Foundation", "CoreFoundation", "CoreAudio", "AudioToolbox"] {
         println!("cargo:rustc-link-lib=framework={name}");
     }
 }
@@ -31,16 +38,22 @@ fn cross_links(out: &Path) {
         );
         fs::write(path, text).unwrap();
     };
-    for (name, version, classes) in [
-        ("AppKit", "C", "NSApplication NSMenu NSMenuItem NSOpenPanel NSWindow"),
-        ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld"),
-        ("Foundation", "C", "NSString NSBundle"),
-        ("CoreFoundation", "A", ""),
+    for (name, version, classes, functions) in [
+        ("AppKit", "C", "NSApplication NSMenu NSMenuItem NSOpenPanel NSWindow", ""),
+        ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld", ""),
+        ("Foundation", "C", "NSString NSBundle", ""),
+        ("CoreFoundation", "A", "", "__CFConstantStringClassReference CFRelease CFStringGetCString"),
+        ("CoreAudio", "A", "", "AudioObjectGetPropertyData AudioObjectSetPropertyData"),
+        (
+            "AudioToolbox",
+            "A",
+            "",
+            "AudioComponentFindNext AudioComponentInstanceNew AudioComponentInstanceDispose AudioUnitSetProperty
+                AudioUnitInitialize AudioUnitUninitialize AudioOutputUnitStart AudioOutputUnitStop",
+        ),
     ] {
         let mut symbols: Vec<_> = classes.split_whitespace().map(|class| format!("_OBJC_CLASS_$_{class}")).collect();
-        if name == "CoreFoundation" {
-            symbols.push("___CFConstantStringClassReference".into());
-        }
+        symbols.extend(functions.split_whitespace().map(|function| format!("_{function}")));
         let folder = out.join(format!("{name}.framework"));
         fs::create_dir_all(&folder).unwrap();
         stub(

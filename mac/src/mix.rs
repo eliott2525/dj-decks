@@ -16,6 +16,8 @@ use sound as card;
 pub use card::now;
 #[cfg(not(target_os = "macos"))]
 pub use pretend::test;
+#[cfg(target_os = "macos")]
+pub use sound::check;
 
 use crate::library::Song;
 use crate::{Request, audio};

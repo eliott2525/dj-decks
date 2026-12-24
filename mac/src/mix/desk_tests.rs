@@ -514,3 +514,57 @@ fn the_callback_never_asks_for_memory() {
         }
     }
 }
+
+#[test]
+fn a_panic_in_the_callback_ends_with_the_next_card() {
+    let (_decks, rig) = rig(48_000);
+    let shared = rig.shared();
+    let stage = Stage::new(rig);
+    let mut out = [1.0; 512];
+    let bug = || stage.fill(&mut out, 2, false, None, || panic!("a bug"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(bug)).is_err());
+    let before = shared.blocks.load(Ordering::Relaxed);
+    let clock = || 0;
+    stage.fill(&mut out, 2, false, None, clock);
+    assert_eq!((shared.blocks.load(Ordering::Relaxed), out), (before, [0.0; 512]), "silent until then");
+    stage.restart(48_000);
+    stage.fill(&mut out, 2, false, None, clock);
+    assert_eq!(shared.blocks.load(Ordering::Relaxed), before + 1);
+}
+
+/// What the Mac's outputs decide without a Mac.
+mod cards {
+    use crate::mix::output::{SleepWatch, block, device_id, same_device};
+
+    #[test]
+    fn a_block_lasts_as_long_at_every_rate_if_the_card_takes_it() {
+        let at = |rate| block(rate, 15, 4096);
+        assert_eq!([44_100, 48_000, 88_200, 96_000, 176_400, 192_000].map(at), [256, 256, 512, 512, 1024, 1024]);
+        assert_eq!([block(48_000, 512, 4096), block(192_000, 32, 512), block(48_000, 0, 0)], [512, 512, 256]);
+    }
+
+    #[test]
+    fn another_plug_is_another_output_but_the_same_device() {
+        let (speakers, phones) = (device_id("a:1", 0x6973_706b), device_id("a:1", 0x6864_706e));
+        assert_ne!(speakers, phones);
+        assert!(same_device(&speakers, "a:1") && same_device("a:1", "a:1"));
+        assert!(!same_device("a:12", "a:1") && !same_device("a:1#2", "a:1") && !same_device("b", "a:1"));
+        assert_eq!(device_id("a:1", 0), "a:1");
+    }
+
+    #[test]
+    fn a_sleep_counts_once() {
+        const MS: u64 = 1_000_000;
+        let watch = SleepWatch::default();
+        // Asleep for an hour before the first block, which says nothing.
+        let hour = 3_600_000 * MS;
+        assert!(!watch.slept(hour + 10 * MS, 10 * MS));
+        // The thread waited between the two clocks, and then not.
+        assert!(!watch.slept(hour + 15 * MS, 35 * MS) && !watch.slept(hour + 40 * MS, 40 * MS));
+        assert!(watch.slept(hour + 2_050 * MS, 50 * MS));
+        assert!(!watch.slept(hour + 2_055 * MS, 55 * MS));
+        // Never slept since the start: both clocks say the same.
+        let fresh = SleepWatch::default();
+        assert!(!fresh.slept(5 * MS, 5 * MS) && !fresh.slept(10 * MS, 10 * MS) && fresh.slept(215 * MS, 15 * MS));
+    }
+}

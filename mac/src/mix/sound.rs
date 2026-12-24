@@ -1,11 +1,296 @@
-//! The outputs of the Mac, through CoreAudio. The C side is in `native/sound.c`.
-use super::output::{Card, Device, Opened, Outputs};
-use super::rig::Stage;
+//! The outputs of the Mac, through CoreAudio. The calls themselves are in `native/sound.c`.
+//!
+//! macOS asks for sound on a thread of its own, in [`decks_sound_fill`]. All the rest runs on the thread that owns the
+//! decks, never on the one of the window: opening a card can take a second, for example over Bluetooth.
+use super::desk::check_rate;
+use super::output::{Card, Device, Opened, Outputs, SleepWatch, block, device_id, same_device};
+use super::rig::{Stage, rig};
 use deck_live::Nanos;
-use std::sync::Arc;
+use std::ffi::{CStr, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::thread;
+use std::time::Duration;
+
+/// A card that has been asked for nothing for this long is taken for dead, and opened again.
+const STILL: Nanos = 5_000_000_000;
+
+/// Room for a name, in bytes.
+const NAME: usize = 512;
+
+/// What a device says about itself. The same as in `sound.c`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct Look {
+    rate: f64,
+    least: u32,
+    most: u32,
+    channels: u32,
+    source: u32,
+    sources: u32,
+    latency: u32,
+    transport: u32,
+    alive: u32,
+}
+const _: () = assert!(size_of::<Look>() == 40);
+
+/// An output unit of macOS. Only C looks inside.
+#[repr(C)]
+struct Unit([u8; 0]);
+
+unsafe extern "C" {
+    fn decks_sound_devices(ids: *mut u32, most: u32) -> u32;
+    fn decks_sound_default() -> u32;
+    fn decks_sound_look(id: u32, look: *mut Look) -> u8;
+    fn decks_sound_names(
+        id: u32,
+        source: u32,
+        uid: *mut c_char,
+        name: *mut c_char,
+        source_name: *mut c_char,
+        size: u32,
+    );
+    fn decks_sound_open(
+        id: u32,
+        rate: f64,
+        channels: u32,
+        block: *mut u32,
+        context: *const Context,
+        made: *mut *mut Unit,
+        step: *mut *const c_char,
+    ) -> i32;
+    fn decks_sound_start(unit: *mut Unit) -> i32;
+    fn decks_sound_stop(unit: *mut Unit);
+    fn mach_absolute_time() -> u64;
+    fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
+}
+
+/// By what to multiply and to divide the ticks of the Mac's clock, for nanoseconds.
+static TICK: LazyLock<[u32; 2]> = LazyLock::new(|| {
+    let mut info = [0; 2];
+    // SAFETY: the two numbers of `mach_timebase_info_data_t`.
+    let failed = unsafe { mach_timebase_info(&mut info) };
+    if failed == 0 && info[1] > 0 { info } else { [1, 1] }
+});
+
+fn nanos(ticks: u64) -> Nanos {
+    let [by, over] = *TICK;
+    (u128::from(ticks) * u128::from(by) / u128::from(over)) as Nanos
+}
 
 pub fn now() -> Nanos {
-    0
+    // SAFETY: only reads a counter.
+    nanos(unsafe { mach_absolute_time() })
+}
+
+/// What the callback needs. It is never freed once a card has started, so a callback that comes too late finds that it
+/// has nothing to do. That is about a hundred bytes for each time that an output is opened.
+struct Context {
+    stage: Arc<Stage>,
+    channels: usize,
+    /// From the time that a callback is given to the speaker.
+    latency: Nanos,
+    /// Cleared when the card is dropped.
+    live: AtomicBool,
+    /// A callback is at work.
+    inside: AtomicBool,
+    /// The code that makes sound has a bug. The card is silent until it is opened again.
+    broken: AtomicBool,
+    sleep: SleepWatch,
+    calls: AtomicU64,
+    /// How long before the speaker the sound was made: the shortest and the longest time, in nanoseconds.
+    ahead: [AtomicI64; 2],
+}
+
+impl Context {
+    fn fill(&self, out: &mut [f32], channels: usize, host: u64, goes_on: u64, stands_still: u64) {
+        let now = nanos(stands_still);
+        let slept = self.sleep.slept(nanos(goes_on), now);
+        // The time from macOS is when the block leaves the Mac. The device needs a little longer.
+        let leaves = (host != 0).then(|| nanos(host).saturating_add(self.latency));
+        if let Some(leaves) = leaves {
+            let ahead = leaves as i64 - now as i64;
+            self.ahead[0].fetch_min(ahead, Ordering::Relaxed);
+            self.ahead[1].fetch_max(ahead, Ordering::Relaxed);
+        }
+        self.stage.fill(out, channels, slept, leaves, self::now);
+        self.calls.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Called by `sound.c` for each block. `out` holds zeros.
+#[unsafe(no_mangle)]
+extern "C" fn decks_sound_fill(
+    context: *const Context,
+    out: *mut f32,
+    frames: u32,
+    channels: u32,
+    host: u64,
+    goes_on: u64,
+    stands_still: u64,
+) {
+    // SAFETY: a context is never freed after its unit has started.
+    let context = unsafe { &*context };
+    if channels as usize != context.channels {
+        return;
+    }
+    // SAFETY: `sound.c` compared this with the size of the buffer.
+    let out = unsafe { std::slice::from_raw_parts_mut(out, frames as usize * channels as usize) };
+    // In this order here, and the other way round in `drop`: one of the two always sees the other.
+    context.inside.store(true, Ordering::SeqCst);
+    if context.live.load(Ordering::SeqCst) {
+        let fill = || context.fill(out, context.channels, host, goes_on, stands_still);
+        // A panic must not reach macOS: it would end the program, and the music with it.
+        if catch_unwind(AssertUnwindSafe(fill)).is_err() {
+            out.fill(0.0);
+            context.live.store(false, Ordering::SeqCst);
+            context.broken.store(true, Ordering::Release);
+        }
+    }
+    context.inside.store(false, Ordering::SeqCst);
+}
+
+struct Running {
+    unit: *mut Unit,
+    context: &'static Context,
+    number: u32,
+    look: Look,
+    follows: bool,
+    /// The callbacks so far, and when that number last changed.
+    calls: (u64, Nanos),
+}
+
+// SAFETY: macOS lets any thread use a unit, one at a time.
+unsafe impl Send for Running {}
+
+impl Card for Running {
+    fn changed(&mut self) -> bool {
+        if self.context.broken.load(Ordering::Acquire) {
+            return true;
+        }
+        let calls = self.context.calls.load(Ordering::Relaxed);
+        if calls != self.calls.0 {
+            self.calls = (calls, now());
+        }
+        let Some(look) = look(self.number) else { return true };
+        let same = |l: &Look| (l.rate.to_bits(), l.channels, l.source);
+        same(&look) != same(&self.look)
+            // SAFETY: only asks.
+            || self.follows && unsafe { decks_sound_default() } != self.number
+            || now().saturating_sub(self.calls.1) > STILL
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.context.live.store(false, Ordering::SeqCst);
+        // SAFETY: made by `decks_sound_open`, and stopped only here.
+        unsafe { decks_sound_stop(self.unit) };
+        // One that had already begun can still be at work. It lasts a few milliseconds at most.
+        for _ in 0..1000 {
+            if !self.context.inside.load(Ordering::SeqCst) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// `None` when the device is gone.
+fn look(number: u32) -> Option<Look> {
+    let mut look = Look::default();
+    // SAFETY: the C side has the same `Look`.
+    let there = unsafe { decks_sound_look(number, &mut look) };
+    (there != 0 && look.alive != 0).then_some(look)
+}
+
+/// One output with everything that is known about it.
+struct Found {
+    number: u32,
+    uid: String,
+    look: Look,
+    device: Device,
+}
+
+fn found(number: u32) -> Option<Found> {
+    let look = look(number).filter(|look| look.channels > 0)?;
+    let mut names = [[0u8; NAME]; 3];
+    let [uid, name, source] = &mut names;
+    // SAFETY: each has room for `NAME` bytes.
+    unsafe {
+        let [uid, name, source] = [uid, name, source].map(|text| text.as_mut_ptr().cast());
+        decks_sound_names(number, look.source, uid, name, source, NAME as u32);
+    }
+    let [uid, name, source] = names.map(|text| {
+        CStr::from_bytes_until_nul(&text).map(|text| text.to_string_lossy().into_owned()).unwrap_or_default()
+    });
+    let several = look.sources > 1 && !source.is_empty() && source != name;
+    let device = Device {
+        id: device_id(&uid, look.source),
+        name: if several { format!("{name} ({source})") } else { name },
+        channels: look.channels as usize,
+        // SAFETY: only asks.
+        default: number == unsafe { decks_sound_default() },
+    };
+    Some(Found { number, uid, look, device })
+}
+
+fn all() -> Vec<Found> {
+    let mut numbers = [0; 256];
+    // SAFETY: the array has the length that is given.
+    let count = unsafe { decks_sound_devices(numbers.as_mut_ptr(), numbers.len() as u32) };
+    numbers.into_iter().take(count as usize).filter_map(found).collect()
+}
+
+fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), String> {
+    let output = match id {
+        // SAFETY: only asks.
+        None => found(unsafe { decks_sound_default() }).ok_or("No sound output is connected.")?,
+        // The plug may have moved since the owner chose this device. It is still their device, so it opens with what it
+        // plays on now. Its new id then tells the desk that the sound comes out somewhere else.
+        Some(id) => all()
+            .into_iter()
+            .find(|output| same_device(id, &output.uid))
+            .ok_or("This sound output isn't connected any more.")?,
+    };
+    let Found { number, look, device, .. } = output;
+    // Before anything is opened. If the rate changes in the meantime, `changed` sees the difference.
+    let rate = check_rate(&device.name, look.rate)?;
+    let mut block = block(rate, look.least, look.most);
+    let context = Box::into_raw(Box::new(Context {
+        stage: stage.clone(),
+        channels: device.channels,
+        latency: (f64::from(look.latency) * 1e9 / look.rate) as Nanos,
+        live: AtomicBool::new(true),
+        inside: AtomicBool::new(false),
+        broken: AtomicBool::new(false),
+        sleep: SleepWatch::default(),
+        calls: AtomicU64::new(0),
+        ahead: [AtomicI64::new(i64::MAX), AtomicI64::new(i64::MIN)],
+    }));
+    let failed = |step: &str, error: i32| format!("{} didn't open: macOS couldn't {step} ({error}).", device.name);
+    let (mut unit, mut step) = (std::ptr::null_mut(), c"".as_ptr());
+    // SAFETY: all places are valid for the call, and `step` always points to a text that is part of the program.
+    let error =
+        unsafe { decks_sound_open(number, look.rate, look.channels, &mut block, context, &mut unit, &mut step) };
+    if error != 0 {
+        // SAFETY: nothing has started, so nobody else has it.
+        drop(unsafe { Box::from_raw(context) });
+        return Err(failed(&unsafe { CStr::from_ptr(step) }.to_string_lossy(), error));
+    }
+    // The first callback must not be the one that works out how long a tick is.
+    let start = now();
+    // SAFETY: from here on it is never freed.
+    let context = unsafe { &*context };
+    let running = Running { unit, context, number, look, follows: id.is_none(), calls: (0, start) };
+    stage.restart(rate);
+    // SAFETY: `running` stops it.
+    let error = unsafe { decks_sound_start(unit) };
+    if error != 0 {
+        return Err(failed("start it", error));
+    }
+    Ok((Opened { device, rate, block }, running))
 }
 
 pub struct System;
@@ -16,10 +301,90 @@ impl Outputs for System {
     }
 
     fn devices(&self) -> Vec<Device> {
-        Vec::new()
+        all().into_iter().map(|output| output.device).collect()
     }
 
-    fn open(&self, _: Option<&str>, _: &Arc<Stage>) -> Result<(Opened, Box<dyn Card>), String> {
-        Err("The sound of the Mac isn't connected yet.".into())
+    fn open(&self, id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Box<dyn Card>), String> {
+        let (opened, card) = open(id, stage)?;
+        Ok((opened, Box::new(card)))
     }
+}
+
+/// `Decks --sound-check`: opens each output for two seconds, as the app does, and plays silence. Prints one line for each
+/// and gives 0 when all is well, 2 when there is no output, and 1 when something is wrong.
+pub fn check() -> i32 {
+    let outputs = all();
+    if outputs.is_empty() {
+        println!("This Mac has no sound output. Nothing was measured.");
+        return 2;
+    }
+    let mut fine = true;
+    let others = outputs.iter().filter(|output| !output.device.default);
+    // The first one as the app opens it when nothing was chosen.
+    let system = outputs.iter().find(|output| output.device.default);
+    if system.is_none() {
+        println!("FAILED: the system uses none of its outputs.");
+        fine = false;
+    }
+    for (id, output) in system.map(|output| (None, output)).into_iter().chain(others.map(|o| (Some(&*o.device.id), o)))
+    {
+        let kind = String::from_utf8_lossy(&output.look.transport.to_be_bytes()).into_owned();
+        let role = if id.is_none() { ", the system's output" } else { "" };
+        print!("{} [{kind}{role}]: {} channels, {} Hz", output.device.name, output.device.channels, output.look.rate);
+        if let Err(why) = check_rate(&output.device.name, output.look.rate) {
+            println!(". Not used: {why}");
+            continue;
+        }
+        match measure(id) {
+            Ok((text, good)) => {
+                println!("{text}: {}", if good { "fine" } else { "FAILED" });
+                fine &= good;
+            }
+            Err(why) => {
+                println!(": FAILED. {why}");
+                fine = false;
+            }
+        }
+    }
+    i32::from(!fine)
+}
+
+fn measure(id: Option<&str>) -> Result<(String, bool), String> {
+    let (_decks, rig) = rig(48_000);
+    let shared = rig.shared();
+    let (opened, mut card) = open(id, &Stage::new(rig))?;
+    let blocks = || shared.blocks.load(Ordering::Acquire);
+    let opening = now();
+    while blocks() == 0 {
+        if now() - opening > STILL {
+            return Err("It opened, but macOS never asked for sound.".into());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let (start, before) = (now(), blocks());
+    let first = (start - opening) as f64 / 1e6;
+    thread::sleep(Duration::from_secs(2));
+    let (seconds, came) = ((now() - start) as f64 / 1e9, blocks() - before);
+    let changed = card.changed();
+    let expected = seconds * f64::from(opened.rate) / f64::from(opened.block.max(1));
+    let late = shared.late.load(Ordering::Relaxed);
+    let [least, most] = card.context.ahead.each_ref().map(|n| n.load(Ordering::Relaxed) as f64 / 1e6);
+    let timed = least <= most;
+    drop(card);
+    let stopped = blocks();
+    thread::sleep(Duration::from_millis(100));
+    let quiet = blocks() == stopped;
+    let ahead = if timed { format!("{least:.1} to {most:.1} ms ahead") } else { "no time from macOS".into() };
+    let text = format!(
+        ", block {}, first callback after {first:.0} ms, {came} callbacks in {seconds:.2} s of {expected:.0} expected, \
+         {late} late, slowest {:.1}%, sound made {ahead}{}{}",
+        opened.block,
+        shared.slowest() * 100.0,
+        if changed { ", the output changed meanwhile" } else { "" },
+        if quiet { "" } else { ", a callback came after the stop" },
+    );
+    // A wireless speaker can be two seconds behind.
+    let sensible = timed && least > 0.0 && most < 5_000.0;
+    let steady = (came as f64 - expected).abs() <= 3.0 + expected * 0.05;
+    Ok((text, sensible && steady && late * 100 <= came && !changed && quiet))
 }

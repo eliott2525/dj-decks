@@ -91,3 +91,32 @@ jobs:
           path: mac/target/Decks.zip
           compression-level: 0
           if-no-files-found: error
+  mac:
+    name: Mac
+    if: startsWith(github.ref_name, 'mix-check/mac/')
+    needs: app
+    runs-on: macos-15
+    timeout-minutes: 10
+    # These machines are scarce. One at a time.
+    concurrency:
+      group: mix-mac
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - run: tests/on_a_mac.sh declarations
+      - uses: actions/download-artifact@v4
+        with:
+          name: Decks-Apple-Silicon
+          path: ${{ runner.temp }}/app
+      - run: cd "$RUNNER_TEMP/app" && unzip -q Decks.zip
+      - name: Sound outputs
+        run: tests/on_a_mac.sh sound "$RUNNER_TEMP/app/Decks.app"
+      - name: The app
+        if: ${{ !cancelled() }}
+        run: tests/on_a_mac.sh window "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/mac"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mac
+          path: ${{ runner.temp }}/mac
+          if-no-files-found: ignore
