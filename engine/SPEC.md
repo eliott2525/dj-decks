@@ -404,7 +404,7 @@ Each one becomes a test.
 | Slip | A scratch inside a slip loop, and a loop under a slip scratch. A loop that was on before. Tempo moves and nudges meanwhile. Pause, then Play much later. The ghost at the end of the track. Cue, a new track and slip off in the middle of it. A backspin that goes on after the hand has left |
 | Nudge | A turn during a blend, a stop, a start and a move of the tempo. Across 0%. More than the limit. Both keys. A key held while a new track comes |
 | Tracks | Mono. 48 and 96 kHz files on a 44.1 kHz output, and the reverse. 1 second and 3 hours long. Silence. Full volume. Live drums. No beats at all |
-| Files | MP3, AAC, ALAC, FLAC, WAV, AIFF. Cut in the middle. Damaged. Wrong extension. Empty. MP3 with silence added at the start by its encoder |
+| Files | MP3, AAC, ALAC, FLAC, WAV, AIFF. Cut in the middle. Damaged. Wrong extension. Empty. MP3 with silence added at the start by its encoder. Tags with a picture after the sound of an MP3: they are never played |
 | Sound card | Blocks of 1, 64, 127, 512, and sizes that change. Sample rate that changes. Card unplugged |
 | Random | Thousands of random scripts, repeatable from a seed. After each one: no bad value, no click above the target, a position inside the track, and the same result at every block size |
 
