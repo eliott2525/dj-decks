@@ -11,11 +11,12 @@ function money(cost) {
   const sign = { EUR: '€', USD: '$', GBP: '£' }[cost.currency] ?? `${cost.currency} `, sum = (r) => `${sign}${range(r)}`
   return `<div class="cost">
     <h3>${BUILT.cost}</h3>
-    <p class="small">Estimates, for ${esc(cost.for)}. I asked no shop, and nothing is bought. Prices read on ${esc(cost.read)}.</p>
+    <p class="sum">${esc(BUILT.sum(sum(cost.total.first), sum(cost.total.second)))}</p>
+    <p class="small">These are estimates for ${esc(cost.for)}. I read prices on ${esc(cost.read)}. I asked no shop, and nothing is bought. ${esc(cost.not)}</p>
+    <details><summary>See every part and its source</summary>
     <table><thead><tr><th scope="col">Part</th><th scope="col">First round</th><th scope="col">Now</th></tr></thead>
     <tbody>${cost.rows.map((r) => `<tr><th scope="row">${esc(r.part)}<span class="how">${esc(r.how)}${r.sources?.length ? ` ${r.sources.map(([t, u]) => `<a href="${esc(u)}">${esc(t)}</a>`).join(', ')}` : ''}</span></th><td>${sum(r.first)}</td><td>${sum(r.second)}</td></tr>`).join('')}</tbody>
-    <tfoot><tr><th scope="row">Together</th><td>${sum(cost.total.first)}</td><td>${sum(cost.total.second)}</td></tr></tfoot></table>
-    <p class="small">Not counted: ${esc(cost.not)}</p>
+    <tfoot><tr><th scope="row">Together</th><td>${sum(cost.total.first)}</td><td>${sum(cost.total.second)}</td></tr></tfoot></table></details>
   </div>`
 }
 

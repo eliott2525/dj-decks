@@ -69,6 +69,7 @@ export const BUILT = {
   side: 'One player from the side, cut open. Grey is the wheel, black is the screen, green is the computer.',
   open: 'Open the box in 3D',
   cost: 'What the metal and the body could cost',
+  sum: (first, now) => `The first Plate: ${first}. Now: ${now}. It is cheaper because nothing is milled and nothing is bent. The two ranges overlap, so a real offer can still surprise us.`,
 }
 
 export const ADVICE = {

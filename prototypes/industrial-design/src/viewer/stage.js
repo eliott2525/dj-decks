@@ -267,8 +267,11 @@ export class Stage {
     for (const l of this.lids) { place(l, this.openness); for (const o of l.hidden) o.visible = this.openness > 0; for (const o of l.strip) o.visible = this.openness < 0.05 }
     const c = this.sun.shadow.camera, wide = this.openness ? 700 : 420
     if (c.top !== wide) { c.top = wide; c.bottom = -wide; c.updateProjectionMatrix() }
+    this.lighten()
     this.shadeLids()
   }
+  /** An open box is a dark hole. The black metal gets a little lighter while it is open, so you can see the parts. */
+  lighten() { for (const [key, m] of this.materials) if (key.startsWith('plinth')) m.color.set(m.userData.spec.color).lerp(new Color('#6a6d72'), (this.openness ?? 0) * 0.55) }
   /** The soft shade under the sheets that lie on the table. */
   shadeLids() {
     const k = Math.max(0, this.openness - 0.55) / 0.45
@@ -366,6 +369,7 @@ export class Stage {
       const thin = /^mark|^led|^lamp|screen|gap|dark/.test(role)
       o.castShadow = !thin && !o.userData.cover; o.receiveShadow = !/^led|^lamp|screen/.test(role) && !o.userData.cover
     })
+    if (this.keep) this.lighten()
     this.setMood(this.mood, true); this.lamps(); this.paintScale(); this.update()
   }
   ownerOf(o) { let p = o; while (p && !p.userData.control) p = p.parent; let b = o; while (b.parent && b.parent !== this.root) b = b.parent; return p ? p.userData.key : `${b.name}/still` }

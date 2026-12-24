@@ -77,8 +77,9 @@ function ahead() {
 }
 
 const margins = () => { // The words and the buttons lie on the model. Leave them free.
-  const all = viewer.getBoundingClientRect(), over = matchMedia('(min-width: 901px)').matches
-  stage.margin = over ? { top: stage.isOpen ? 60 : 44, bottom: all.bottom - $('.deck').getBoundingClientRect().top + 14 } : { top: 8, bottom: 14 }
+  const all = viewer.getBoundingClientRect(), over = matchMedia('(min-width: 901px)').matches, deck = all.bottom - $('.deck').getBoundingClientRect().top
+  viewer.style.setProperty('--deck', `${deck}px`)
+  stage.margin = over ? { top: stage.isOpen ? 60 : 44, bottom: deck + 24 } : { top: 8, bottom: 14 }
 }
 
 async function start() {

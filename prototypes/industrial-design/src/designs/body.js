@@ -9,10 +9,10 @@ import { draw, hanging, parts, SOCKET } from './body-parts.js'
 export const P = {
   between: 3, // free space between two boxes
   margin: 12, // free metal around the glass, the keys and the wheel
-  sheet: { thick: 4, corner: 14, inner: 0.8, edge: 0.7, joint: 1.2, screw: 9 }, // `inner`: corners at the joint. `screw`: from both edges, so it lands in the side plate
+  sheet: { thick: 4, corner: 14, inner: 0.8, edge: 0.7, joint: 1.2, screw: 7.5 }, // `inner`: corners at the joint. `screw`: from both edges, so it lands in the side plate
   field: { tilt: 3, front: 33 }, // `front`: height of the front edge above the table
   lean: { tilt: 22 },
-  body: { back: 7, plate: 4, wall: 3, low: 4 }, // `back`: how far the black body is set back. `low`: height of the feet
+  body: { back: 5.5, plate: 4, wall: 3, low: 4 }, // `back`: how far the black body is set back. `low`: height of the feet
   screen: { w: 222.51, d: 139.95, r: 3, aw: 197.21, ah: 114.65, deep: 13.1 }, // 9 inch, 1280 x 720. Its back is in sizes.js
   widths: { 124: 324, 190: 324, 238: 366 },
   wheel: { high: 10, gap: 1.3, seam: 1.5 },
@@ -374,7 +374,7 @@ export function make(wheel) {
       player: { at: [-step, 30, 6], turn: -26, tilt: 40, width: 430 },
       wheel: { at: spot(S.field, M.wheelAt - M.r * 0.15, 0), turn: -38, tilt: 28, width: wheel * 1.25 },
       controls: { at: spot(S.field, M.two ? (M.cue + M.loopAt) / 2 + 8 : M.cue + 44, M.two ? 4 : (M.rows[0] + M.rows[4]) / 2 + 8), turn: -16, tilt: 50, width: M.two ? 205 : M.d * 1.42 },
-      screen: { at: spot(S.screen, (M.glass + M.axis) / 2 - 30, 0), turn: 14, tilt: 52, width: 370 },
+      screen: { at: spot(S.screen, (M.glass + M.axis) / 2 - 30, 0), turn: 14, tilt: 52, width: 415 },
       mixer: { at: [0, 30, 0], turn: -20, tilt: 46, width: 340 },
       back: { at: [0, 30, -100], turn: 158, tilt: 20, width: 960 },
     },

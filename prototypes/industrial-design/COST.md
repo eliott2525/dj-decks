@@ -4,7 +4,7 @@ A rough price for the case of all three boxes: two players and one mixer, one of
 
 | | First design (Plate) | Second round, wheel of 190 mm |
 |---|---|---|
-| All three boxes | 1000 to 3220 € | 650 to 1820 € |
+| All three boxes | 1000 to 3220 € | 650 to 1830 € |
 | Later: a new layout for one player | 290 to 990 € | 130 to 370 € |
 
 The second round is cheaper because nothing is milled and nothing is bent. In the first design those two steps are 480 to 1820 €. The ranges overlap, so a cheap shop for the first design can cost less than an expensive shop for the second.
@@ -40,7 +40,7 @@ In euros, for all three boxes.
 | Grey metal | 42 to 53 | 23 to 65 | price per kilo from a laser shop, or a sheet that is sawn to size |
 | Holes and edges of the grey metal | 450 to 1500 | 75 to 173 | first: how long the milling takes. Second: the price per metre |
 | Bending | 32 to 315 | 0 | how much the shop asks for setup and programming |
-| Black body | 194 to 455 | 240 to 565 | price per metre, and the work for each piece |
+| Black body | 194 to 455 | 240 to 568 | price per metre, and the work for each piece |
 | Threads and handwork | 70 to 240 | 105 to 360 | hours. You can do this yourself |
 | Blasting | 39 to 330 | 39 to 330 | hours, and 78 or 220 € for one hour |
 | Anodising | 162 to 300 | 162 to 300 | the smallest order of the shop |
