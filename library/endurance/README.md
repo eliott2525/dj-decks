@@ -8,7 +8,8 @@ Each part has its own tests. This one joins them: the [deck](../../engine/core) 
 
 ```sh
 library/endurance/github-test.sh          # the tests, on GitHub's Linux and ARM machines
-library/endurance/github-test.sh long     # also the long nights, the disk that gives errors, and 15 minutes on the real clock
+library/endurance/github-test.sh disk     # only the disk that gives errors
+library/endurance/github-test.sh long     # all of it: the long nights, the disk that gives errors, and 15 minutes on the real clock
 ```
 
 On your own machine, in the folder `library`:
@@ -36,7 +37,7 @@ After each song, only the one on the deck may be in memory, no decoder may go on
 
 **`real`, on the real clock.** One thread asks for a block of sound every 5.3 ms, as a sound card does. The other one reads the stick, corrects, opens good and bad files, and pulls the stick out. A silence of more than 20 ms is a hole, and there may be none. No block may be ready more than 250 ms after its moment. That is far too late for a real card, but GitHub's machines are shared and stand still by themselves. So the program prints how many blocks were late, and only the owner's own machine can say whether that is good enough. The hands only do here what never makes a deck silent.
 
-**`pulled`, with a disk that Linux can't read any more.** It only runs on GitHub's machines, on disks that it made itself. The disk stops working after the song is in memory, in the middle of its file, or at any moment while the deck already plays it and the rest is still being read. The song must play on without any change, to its end or to the place where the disk stopped. A correction can be interrupted in the middle of saving. When the player said that it is saved, it must be there after the disk was repaired, and so must all older ones.
+**`pulled`, with a disk that Linux can't read any more.** It only runs on GitHub's machines, on disks that it made itself, and as slow as a stick: each read takes 10 ms longer. The disk stops working after the song is in memory, in the middle of its file, or at any moment while the deck already plays it and the rest is still being read. The song must play on without any change, to its end or to the place where the disk stopped. A correction can be interrupted in the middle of saving. When the player said that it is saved, it must be there after the disk was repaired, and so must all older ones.
 
 The tests also break six things on purpose, one at a time, to prove that a night notices them: one silent block, songs that stay in memory, other memory that grows by 1 MB with each song, files that stay open, a correction that is lost, and a player that shows the beats of the program in place of the owner's.
 
@@ -53,4 +54,5 @@ What both decks do wrong in the same way can't be seen here either. That is the 
 ## What we found
 
 - **Half an AIFF is refused** as "not a supported audio file". Half a WAV or FLAC plays what is there. The library that reads AIFF first looks for what comes after the sound, and the file has ended there.
-- **A stick that is pulled out in the middle of loading looks like a file that is cut.** The decoder gives what it could read, and says `cut` for both.
+- **A stick that is pulled out in the middle of loading looks like a file that is cut.** What was read plays to its end. But the decoder says `cut` for both, so a player that wants to tell them apart has to look whether the stick is still there.
+- **A stick that already fails when a song is chosen gives an error at once**, "cannot read file", also when the start of the song could be read. The decoder looks at the end of a file first.

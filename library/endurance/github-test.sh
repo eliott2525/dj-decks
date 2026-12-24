@@ -34,6 +34,8 @@ echo "Running: $(gh run view "$run" --json url --jq .url)"
 gh run watch "$run" --exit-status --interval 15 >/dev/null
 code=$?
 [ "$(gh run view "$run" --json status --jq .status)" != completed ] || over=yes
-gh run view "$run" --log | cut -f1,3- | grep -aE '^[^	]*	[^ ]* (  |Night|Disk|On the real|error|.*panicked|test |Diff)' | cut -c1-220 | grep -av 'Compiling\|Downloaded' | head -200
+# Each line without its step and its time.
+gh run view "$run" --log | cut -f1,3- | sed 's/\t[^ ]* /: /' |
+  grep -aE '^[^:]*: (  +([0-9.]+ [A-Za-z]|at most|the )|Night|Disk|On the real|too |the |error|.*panicked|test )' | cut -c1-200 | head -400
 [ "$code" = 0 ] && echo "Everything passes on GitHub for $commit." || echo "Something fails on GitHub for $commit."
 exit $code
