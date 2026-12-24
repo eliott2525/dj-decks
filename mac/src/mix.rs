@@ -5,7 +5,9 @@ mod output;
 #[cfg(not(target_os = "macos"))]
 mod pretend;
 mod rig;
-#[cfg(target_os = "macos")]
+// On Linux only for its tests, which have a pretend CoreAudio.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod sound;
 
 #[cfg(not(target_os = "macos"))]

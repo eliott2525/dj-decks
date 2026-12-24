@@ -171,7 +171,7 @@ async def transition(s):
     await expect(loc('.deckInfo p b').last).to_have_text('120.00 BPM')
     await expect(loc('.keys output').last).to_have_text('−4.00%')
     await listen('Headphones mix').click()
-    await expect(hearing).to_have_text('Everyone on this output hears the headphones mix.')
+    await expect(hearing).to_have_text('Everyone on this output hears the headphones mix. Choose Room before you unplug anything.')
     phones = await s.heard()
     near(phones, .127, .127, 0, 0)
     await s.picture('headphones-mix')

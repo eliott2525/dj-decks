@@ -62,7 +62,7 @@ unsafe extern "C" {
     ) -> i32;
     fn decks_sound_start(unit: *mut Unit) -> i32;
     fn decks_sound_stop(unit: *mut Unit);
-    fn decks_sound_watch(id: u32, context: *const c_void);
+    fn decks_sound_watch(id: u32, context: *const c_void) -> i32;
     fn decks_sound_unwatch(id: u32, context: *const c_void);
     fn mach_absolute_time() -> u64;
     fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
@@ -102,6 +102,8 @@ struct Context {
     /// The code that makes sound has a bug, or the device plays on something else. The card is silent until it is opened
     /// again.
     broken: AtomicBool,
+    /// It is the second of the two.
+    moved: AtomicBool,
     sleep: SleepWatch,
     calls: AtomicU64,
     /// How long before the speaker the sound was made: the shortest and the longest time, in nanoseconds.
@@ -124,6 +126,15 @@ impl Context {
         }
         self.stage.fill(out, channels, slept, leaves, self::now);
         self.calls.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The device plays on something else. The headphones mix must not come out of the speakers, so from the next block on
+    /// nothing does, until the desk has opened the device again with the room.
+    fn leave(&self) {
+        if self.live.swap(false, Ordering::SeqCst) {
+            self.moved.store(true, Ordering::Release);
+            self.broken.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -159,15 +170,14 @@ extern "C" fn decks_sound_fill(
     context.inside.store(false, Ordering::SeqCst);
 }
 
-/// Called by `sound.c` when the device may have changed what it plays on. The headphones mix must not come out of the
-/// speakers, so nothing does until the desk has opened the device again, with the room.
+/// Called by `sound.c` when the device may have changed what it plays on. Late or repeated news changes nothing. A device
+/// that doesn't say what it plays on now counts as changed.
 #[unsafe(no_mangle)]
-extern "C" fn decks_sound_moved(context: *const c_void, source: u32) {
+extern "C" fn decks_sound_moved(context: *const c_void, source: u32, known: u8) {
     // SAFETY: a context is never freed after its unit has started.
     let context = unsafe { &*context.cast::<Context>() };
-    if source != context.source && context.live.load(Ordering::SeqCst) {
-        context.live.store(false, Ordering::SeqCst);
-        context.broken.store(true, Ordering::Release);
+    if known == 0 || source != context.source {
+        context.leave();
     }
 }
 
@@ -177,6 +187,8 @@ struct Running {
     number: u32,
     look: Look,
     follows: bool,
+    /// macOS will say when the device plays on something else.
+    told: bool,
     /// The callbacks so far, and when that number last changed.
     calls: (u64, Nanos),
 }
@@ -199,6 +211,10 @@ impl Card for Running {
             // SAFETY: only asks.
             || self.follows && unsafe { decks_sound_default() } != self.number
             || now().saturating_sub(self.calls.1) > STILL
+    }
+
+    fn moved(&self) -> bool {
+        self.context.moved.load(Ordering::Acquire)
     }
 }
 
@@ -288,6 +304,7 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
         live: AtomicBool::new(true),
         inside: AtomicBool::new(false),
         broken: AtomicBool::new(false),
+        moved: AtomicBool::new(false),
         sleep: SleepWatch::default(),
         calls: AtomicU64::new(0),
         ahead: [AtomicI64::new(i64::MAX), AtomicI64::new(i64::MIN)],
@@ -307,10 +324,14 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
     let start = now();
     // SAFETY: from here on it is never freed.
     let context = unsafe { &*context };
-    let running = Running { unit, context, number, look, follows: id.is_none(), calls: (0, start) };
-    stage.restart(rate);
     // SAFETY: the context lives forever from here on.
-    unsafe { decks_sound_watch(number, std::ptr::from_ref(context).cast()) };
+    let told = unsafe { decks_sound_watch(number, std::ptr::from_ref(context).cast()) } == 0;
+    let running = Running { unit, context, number, look, follows: id.is_none(), told, calls: (0, start) };
+    // It can have changed since the first look, before anybody listened.
+    if self::look(number).is_some_and(|now| now.source != look.source) {
+        context.leave();
+    }
+    stage.restart(rate);
     // SAFETY: `running` stops it.
     let error = unsafe { decks_sound_start(unit) };
     if error != 0 {
@@ -357,6 +378,9 @@ pub fn check() -> i32 {
         let kind = String::from_utf8_lossy(&output.look.transport.to_be_bytes()).into_owned();
         let role = if id.is_none() { ", the system's output" } else { "" };
         print!("{} [{kind}{role}]: {} channels, {} Hz", output.device.name, output.device.channels, output.look.rate);
+        if output.look.source != 0 {
+            print!(", source {}", String::from_utf8_lossy(&output.look.source.to_be_bytes()));
+        }
         if let Err(why) = check_rate(&output.device.name, output.look.rate) {
             println!(". Not used: {why}");
             continue;
@@ -397,6 +421,7 @@ fn measure(id: Option<&str>) -> Result<(String, bool), String> {
     let [least, most] = card.context.ahead.each_ref().map(|n| n.load(Ordering::Relaxed) as f64 / 1e6);
     let behind = card.context.behind.load(Ordering::Relaxed);
     let timed = least <= most;
+    let told = if card.told { "tells" } else { "DOESN'T TELL" };
     drop(card);
     let stopped = blocks();
     thread::sleep(Duration::from_millis(100));
@@ -404,7 +429,8 @@ fn measure(id: Option<&str>) -> Result<(String, bool), String> {
     let ahead = if timed { format!("{least:.1} to {most:.1} ms ahead") } else { "no time from macOS".into() };
     let text = format!(
         ", block {}, first callback after {first:.0} ms, {came} callbacks in {seconds:.2} s of {expected:.0} expected, \
-         {late} late, {behind} asked for too late, slowest {:.1}%, sound made {ahead}{}{}",
+         {late} late, {behind} asked for too late, slowest {:.1}%, sound made {ahead}, macOS {told} us of another \
+         source{}{}",
         opened.block,
         shared.slowest() * 100.0,
         if changed { ", the output changed meanwhile" } else { "" },

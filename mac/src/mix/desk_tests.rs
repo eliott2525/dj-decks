@@ -635,6 +635,11 @@ fn a_panic_in_the_callback_ends_with_the_next_card() {
 #[path = "desk_attack.rs"]
 mod attack;
 
+/// The outputs of the Mac, with a pretend CoreAudio below them.
+#[cfg(target_os = "linux")]
+#[path = "sound_tests.rs"]
+mod coreaudio;
+
 /// What the Mac's outputs decide without a Mac.
 mod cards {
     use crate::mix::output::{SleepWatch, block, device_id, same_device};

@@ -584,10 +584,11 @@ def mixing(browser, theme):
     page.evaluate('Object.assign(desk.meters, {channels: [.8, .55], roomHeld: 1})')
     expect(named('Main volume')).to_contain_text('Main')
     page.get_by_role('button', name='Headphones mix', exact=True).click()
-    expect(hearing).to_have_text('Everyone on this output hears the headphones mix.')
+    expect(hearing).to_have_text('Everyone on this output hears the headphones mix. Choose Room before you unplug anything.')
     shots('headphones-warning')
     page.get_by_role('button', name='Split', exact=True).click()
-    expect(hearing).to_have_text('Left ear: cued decks. Right ear: room. Speakers on this output play both.')
+    expect(hearing).to_have_text('Left ear: cued decks. Right ear: room. Speakers on this output play both.'
+                                  ' Choose Room before you unplug anything.')
     shots('split')
     apart = page.get_by_role('button', name='Separate outputs', exact=True)
     expect(apart).to_be_disabled()
@@ -762,7 +763,7 @@ def hands(browser):
     expect(loc('#note')).to_be_hidden()
     expect(loc('#hearing')).to_contain_text('It is silent: no cued deck plays.')
     named('Cue deck B in the headphones').click()
-    expect(loc('#hearing')).to_have_text('Everyone on this output hears the headphones mix.')
+    expect(loc('#hearing')).to_have_text('Everyone on this output hears the headphones mix. Choose Room before you unplug anything.')
     note(2, 'Both decks are paused.')
     expect(loc('#note')).to_be_visible()
     named('Pause deck B').click()
@@ -781,7 +782,7 @@ def hands(browser):
 
     # In Prepare: a load that fails there, and a bar that doesn't move the list when the deck ends.
     page.evaluate('window.holdLoads = true')
-    named('Load Étude 0007 on deck B').click()
+    named('Load Étude 0006 on deck B').click()
     loc('#prepareView').click()
     page.evaluate("window.loads[0](Error('The file is gone.'))")
     expect(loc('#message')).to_contain_text('The file is gone.')

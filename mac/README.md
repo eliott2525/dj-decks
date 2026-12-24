@@ -39,7 +39,7 @@ What you hear depends on the output:
 - One pair of headphones or speakers has one sound for everybody. **Room** is the start. **Headphones mix** and **Split** (cue left, room right) replace it for everyone on that output, and the window says so all the time.
 - **Separate outputs** needs a sound card with four outputs: the room on 1 and 2, the headphones on 3 and 4. An Aggregate Device from Audio MIDI Setup also counts as one, but nobody has tried that.
 - When Decks moves to another output, or when one loses channels, you hear the room again, without Cue. When no output is left, both decks pause and stay paused.
-- One case can't be prevented: a sound card that switches from its headphone socket to its speakers by itself. macOS tells Decks a moment later, and Decks goes silent and then back to the room. Until then, the speakers play what was in the headphones. Without word from macOS it takes up to half a second. Go back to **Room** before you pull a cable.
+- Go back to **Room** before you pull a cable. Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. Decks can't prevent that, only react. When macOS says that it happened, Decks goes silent and then back to the room. When macOS doesn't say so but shows it, Decks sees it within about half a second. When nothing shows it, Decks can't know, and the speakers go on playing the headphones mix. Nobody has tried this on a real Mac yet.
 - A headset in a call runs at 16 kHz. Decks refuses it and stays on the output before.
 
 Effects, filter, hot cues, sync and recording aren't in this view.

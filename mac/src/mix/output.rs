@@ -30,6 +30,11 @@ pub trait Card: Send {
     /// when the system uses another one now. It is asked a few times each second. A card that hears earlier that its sound
     /// comes out somewhere else is silent until then.
     fn changed(&mut self) -> bool;
+
+    /// True when its sound may come out somewhere else now, although it has the same [`Device::id`].
+    fn moved(&self) -> bool {
+        false
+    }
 }
 
 pub trait Outputs: Send {

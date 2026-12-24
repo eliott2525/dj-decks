@@ -22,8 +22,8 @@ _Static_assert(sizeof(Look) == 40, "Look");
 extern void decks_sound_fill(const void *context, Float32 *out, UInt32 frames, UInt32 channels, UInt64 host,
                              UInt64 goes_on, UInt64 stands_still);
 
-// The device has another source now, in sound.rs.
-extern void decks_sound_moved(const void *context, UInt32 source);
+// The device has this source now, in sound.rs. `known` is 0 when it doesn't say which.
+extern void decks_sound_moved(const void *context, UInt32 source, Boolean known);
 
 static Boolean get(AudioObjectID object, UInt32 what, UInt32 scope, void *to, UInt32 size) {
     const AudioObjectPropertyAddress at = {what, scope, kAudioObjectPropertyElementMain};
@@ -126,22 +126,31 @@ static OSStatus render(void *context, UInt32 *flags, const AudioTimeStamp *time,
     return 0;
 }
 
-// The device plays on something else now, such as its speakers after the headphones were pulled out. macOS says so on a
-// thread of its own, soon after it happened. Nobody promises how soon.
+// The device plays on something else now, such as its speakers after the headphones were pulled out. macOS says so soon
+// after it happened. Nobody promises how soon, or that every device tells macOS.
 static OSStatus moved(AudioObjectID id, UInt32 count, const AudioObjectPropertyAddress *what, void *context) {
     (void)count, (void)what;
     UInt32 source = 0;
-    get(id, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, &source, sizeof source);
-    decks_sound_moved(context, source);
+    const Boolean known = get(id, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, &source, sizeof source);
+    decks_sound_moved(context, source, known);
     return 0;
 }
 
 static const AudioObjectPropertyAddress data_source = {kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput,
                                                        kAudioObjectPropertyElementMain};
 
-// Without it, the device is only looked at now and then. So an error here doesn't stop the sound.
-void decks_sound_watch(UInt32 id, const void *context) {
-    AudioObjectAddPropertyListener(id, &data_source, moved, (void *)context);
+// After an error, the device is only looked at now and then.
+OSStatus decks_sound_watch(UInt32 id, const void *context) {
+    // Otherwise macOS says it on the main thread, and has to wait while the window is busy there. Without a run loop,
+    // CoreAudio makes a thread of its own for this.
+    static Boolean apart;
+    if (!apart) {
+        const AudioObjectPropertyAddress where = {kAudioHardwarePropertyRunLoop, kAudioObjectPropertyScopeGlobal,
+                                                  kAudioObjectPropertyElementMain};
+        const void *none = NULL;
+        apart = AudioObjectSetPropertyData(kAudioObjectSystemObject, &where, 0, NULL, sizeof none, &none) == 0;
+    }
+    return AudioObjectAddPropertyListener(id, &data_source, moved, (void *)context);
 }
 
 void decks_sound_unwatch(UInt32 id, const void *context) {

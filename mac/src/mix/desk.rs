@@ -208,6 +208,7 @@ impl Desk {
     /// the speakers by themselves. Gives the first reason for which an output didn't open, also when another one did.
     fn start(&mut self, before: Option<Option<String>>) -> Result<(), String> {
         let asked = before.is_some();
+        let elsewhere = self.card.as_ref().is_some_and(|(_, card)| card.moved());
         // Two cards never run at the same time.
         let ran = self.stop();
         // Before anything opens: the first blocks come before we know which device it is.
@@ -253,7 +254,7 @@ impl Desk {
         };
         let last = self.last.replace(opened.device.clone());
         let moved = last.filter(|last| last.id != opened.device.id);
-        if moved.is_none() && heard.fits(opened.device.channels) {
+        if moved.is_none() && !elsewhere && heard.fits(opened.device.channels) {
             self.shared.set_listen(heard);
         }
         let back = heard != self.shared.listen();

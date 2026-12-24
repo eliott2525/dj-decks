@@ -572,9 +572,11 @@ function mixView({ notice, quiet, loaded }) {
     const { output, listen, trouble, controls } = state
     const silent = !controls.blend && !state.decks.some((deck, n) => deck?.busy && controls.cue[n] > 0)
     if (!output) return [(trouble || 'No sound output is open.') + ' Connect or choose another one.', true]
+    // The program isn't always told that a socket has switched to the speakers.
+    const plug = ' Choose Room before you unplug anything.'
     if (listen === 'phones') return ['Everyone on this output hears the headphones mix.'
-      + (silent ? ' It is silent: no cued deck plays.' : ''), true]
-    if (listen === 'split') return ['Left ear: cued decks. Right ear: room. Speakers on this output play both.', true]
+      + (silent ? ' It is silent: no cued deck plays.' : plug), true]
+    if (listen === 'split') return ['Left ear: cued decks. Right ear: room. Speakers on this output play both.' + plug, true]
     if (listen === 'separate') return ['Room on 1–2, headphones on 3–4.', false]
     if (controls.cue.some(on => on >= .5)) return ['Cue is on, but it can’t be heard while you hear the room.', false]
     return ['The room is what everyone hears.' + (output.channels < 4
