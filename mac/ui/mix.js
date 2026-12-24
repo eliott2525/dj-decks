@@ -13,9 +13,13 @@ function mixView({ notice, quiet, loaded }) {
   const MOST = .16
   // An older answer never moves a control back.
   const SETTLE = 150
+  // After so long without an answer, the picture stops. It must not show music that may have ended.
+  const SILENT = 1000
+  // How much faster or slower a deck goes while a nudge is held.
+  const NUDGE = .04
 
   let open = false, gone = false, state = null, asking = false, timer = 0, frame = 0
-  let noteSeen = null, outputs = '', shown = ''
+  let noteSeen = null, outputs = '', shown = '', answered = 0, lost = false
 
   function text(element, value) {
     if (element.textContent !== value) element.textContent = value
@@ -65,13 +69,15 @@ function mixView({ notice, quiet, loaded }) {
     }
 
     function move(value) {
-      show(clamp(value, least, it.most ?? 1))
+      show(clamp(value, it.least ?? least, it.most ?? 1))
       sent = now()
       turns.set(it, send)
       wake()
     }
 
     const drop = () => { grip = null; element.classList.remove('held') }
+    // The keys stay with the list. Otherwise the next arrow would move this instead of the selection.
+    element.onmousedown = e => e.preventDefault()
     element.onpointerdown = e => {
       if (e.button || element.getAttribute('aria-disabled') === 'true') return
       element.setPointerCapture(e.pointerId)
@@ -80,9 +86,11 @@ function mixView({ notice, quiet, loaded }) {
     }
     element.onpointermove = e => {
       if (!grip) return
+      // Let go where nobody told us, such as over a menu.
+      if (!e.buttons) return drop()
       const way = across ? e.clientX - grip.x : grip.y - e.clientY
       if (!way && grip.value === it.value) return
-      const all = (it.most ?? 1) - least
+      const all = (it.most ?? 1) - (it.least ?? least)
       // Every step counts from the last one, so ⌥ can be taken and let go on the way.
       move(it.value + way / travel() * all * (e.altKey ? .1 : 1))
       grip.x = e.clientX
@@ -96,7 +104,7 @@ function mixView({ notice, quiet, loaded }) {
       if (e.metaKey || e.ctrlKey || e.shiftKey || element.getAttribute('aria-disabled') === 'true') return
       const way = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[e.key]
       if (way) move(it.value + way * step * (e.altKey ? .1 : 1))
-      else if (e.key === 'Home') move(least)
+      else if (e.key === 'Home') move(it.least ?? least)
       else if (e.key === 'End') move(it.most ?? 1)
       else return
       e.preventDefault()
@@ -163,6 +171,7 @@ function mixView({ notice, quiet, loaded }) {
       button.classList.remove('held')
       release(e)
     }
+    let pointer = false
     const start = e => {
       if (held.has(up) || button.disabled) return
       held.add(up)
@@ -172,13 +181,17 @@ function mixView({ notice, quiet, loaded }) {
     button.onpointerdown = e => {
       if (e.button) return
       button.setPointerCapture(e.pointerId)
+      pointer = true
       start(e)
     }
+    button.onpointermove = e => { if (pointer && !e.buttons) up(e) }
     button.onpointerup = button.onpointercancel = button.onlostpointercapture = button.onblur = up
     button.onkeydown = e => {
       if (![' ', 'Enter'].includes(e.key)) return
       e.preventDefault()
-      if (!e.repeat) start(e)
+      if (e.repeat) return
+      pointer = false
+      start(e)
     }
     button.onkeyup = e => {
       if (![' ', 'Enter'].includes(e.key)) return
@@ -243,7 +256,11 @@ function mixView({ notice, quiet, loaded }) {
 
     function press(what, value, event) {
       // The preview of the Prepare view and the decks never sound together.
-      if (what === 'play' || what === 'cueDown') quiet()
+      if (what === 'play' || what === 'cueDown') {
+        quiet()
+        // What it says about paused decks or the room is over now.
+        tell('')
+      }
       const age = event ? clamp(now() - event.timeStamp, 0, 100) : 0
       return call('mixPress', { deck, press: what, value, age })
         .catch(error => complain(error.message))
@@ -259,22 +276,32 @@ function mixView({ notice, quiet, loaded }) {
           busy = ''
           // Say which track, because the deck still shows the one before.
           const name = track.title.length > 30 ? track.title.slice(0, 29) + '…' : track.title
-          complain(on?.busy ? error.message : name + ': ' + error.message, !on)
+          const message = on?.busy ? error.message : name + ': ' + error.message
+          if (open) complain(message, !on)
+          else notice(message)
         }).then(wake)
     }
 
     const tempo = slider(keys.querySelector('.tempo'), {
       least: -.1, rest: 0, step: .001, across: true, travel: () => tempoWay(),
       draw(value) {
-        const at = clamp((value + .1) / .2, 0, 1)
+        // Match can go further than the hand usually does. Then the whole slider does.
+        const most = Math.abs(value) > .1 ? MOST : .1
+        if (most !== tempo.most && !keys.querySelector('.tempo').classList.contains('held')) reach(most)
+        const at = clamp((value + tempo.most) / (2 * tempo.most), 0, 1)
         keys.querySelector('.tempo i').style.left = `calc(${(at * 100).toFixed(3)}% - ${(at * 14).toFixed(2)}px)`
         text(keys.querySelector('output'), percent(value))
       },
       say: percent,
       send: value => press('tempo', value),
     })
-    tempo.most = .1
-    mark(keys.querySelector('.tempo'), 'aria-valuemax', .1)
+    function reach(most) {
+      tempo.most = most
+      tempo.least = -most
+      mark(keys.querySelector('.tempo'), 'aria-valuemin', -most)
+      mark(keys.querySelector('.tempo'), 'aria-valuemax', most)
+    }
+    reach(.1)
     const tempoWay = () => Math.max(1, keys.querySelector('.tempo').clientWidth - 14)
 
     const turned = value => value <= -1 ? 'Off' : value ? percent(value).replace('.00', '') : 'Middle'
@@ -302,8 +329,8 @@ function mixView({ notice, quiet, loaded }) {
 
     down(key.play, e => press('play', undefined, e))
     hold(key.cue, e => press('cueDown', undefined, e), e => press('cueUp', undefined, e))
-    hold(key.slower, e => press('bend', -.02, e), e => press('bend', 0, e))
-    hold(key.faster, e => press('bend', .02, e), e => press('bend', 0, e))
+    hold(key.slower, e => press('bend', -NUDGE, e), e => press('bend', 0, e))
+    hold(key.faster, e => press('bend', NUDGE, e), e => press('bend', 0, e))
     down(key.back, e => press('jump', -4, e))
     down(key.on, e => press('jump', 4, e))
     down(key.halve, e => press('loopHalve', undefined, e))
@@ -318,12 +345,13 @@ function mixView({ notice, quiet, loaded }) {
       press('tempo', value)
     }
 
-    // The tempo at which both decks play equally fast, or why there is none.
+    // The tempo at which the beats of both decks fall together, or why there is none. 87 and 174 BPM fit as they are.
     function matching() {
       const other = state?.decks[1 - deck]
       if (!on || !other) return 'Load both decks first'
       if (!on.grid || !other.grid) return 'Both tracks need a beat grid'
-      const value = other.grid.bpm * (1 + other.tempo) / on.grid.bpm - 1
+      const value = [1, 2, .5].map(by => by * other.grid.bpm * (1 + other.tempo) / on.grid.bpm - 1)
+        .sort((a, b) => Math.abs(a) - Math.abs(b))[0]
       return Math.abs(value) > MOST ? 'More than 16% apart' : value
     }
 
@@ -333,8 +361,10 @@ function mixView({ notice, quiet, loaded }) {
       press('seek', clamp((e.clientX - box.left) / box.width, 0, 1) * on.seconds, e)
     }
     whole.onpointerdown = goTo
+    // Up and Down stay with the list: they must never move a deck that plays.
+    whole.onmousedown = e => e.preventDefault()
     whole.onkeydown = e => {
-      const way = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: 1, ArrowDown: -1 }[e.key]
+      const way = { ArrowRight: 1, ArrowLeft: -1 }[e.key]
       if (!way || !on || e.metaKey || e.ctrlKey || e.shiftKey) return
       e.preventDefault()
       if (on.grid) press('jump', way * 4, e)
@@ -344,7 +374,7 @@ function mixView({ notice, quiet, loaded }) {
     // Where the track is heard at this moment. The program's place belongs to a
     // moment that has passed, so go on from there with its speed.
     function place(at) {
-      let p = motion.place + motion.speed * (at - motion.at) / 1000
+      let p = motion.place + motion.speed * Math.min(at - motion.at, SILENT) / 1000
       const loop = on?.loop
       if (loop && motion.place < loop.end && p >= loop.end) p = loop.start + (p - loop.start) % (loop.end - loop.start)
       return clamp(p, 0, on?.seconds ?? 0)
@@ -439,6 +469,7 @@ function mixView({ notice, quiet, loaded }) {
         : wave?.error ? 'No waveform yet. Prepare this track to see it.'
           : on.damaged ? 'Damaged parts of this file are silent.'
             : !on.grid ? 'No beat grid: no loops, jumps or Match. Set the first beat in Prepare.'
+              : !on.busy && on.position > on.seconds - .05 ? 'End of the track. Press Cue to go back.'
               : match === 'More than 16% apart' ? 'The tempos are too far apart to match.'
                 : '')
       text(say, reason)
@@ -539,8 +570,10 @@ function mixView({ notice, quiet, loaded }) {
   // What goes out, in words. A mistake here is heard by everyone.
   function hearing() {
     const { output, listen, trouble, controls } = state
+    const silent = !controls.blend && !state.decks.some((deck, n) => deck?.busy && controls.cue[n] > 0)
     if (!output) return [(trouble || 'No sound output is open.') + ' Connect or choose another one.', true]
-    if (listen === 'phones') return ['Everyone on this output hears the headphones mix.', true]
+    if (listen === 'phones') return ['Everyone on this output hears the headphones mix.'
+      + (silent ? ' It is silent: no cued deck plays.' : ''), true]
     if (listen === 'split') return ['Left ear: cued decks. Right ear: room. Speakers on this output play both.', true]
     if (listen === 'separate') return ['Room on 1–2, headphones on 3–4.', false]
     if (controls.cue.some(on => on >= .5)) return ['Cue is on, but it can’t be heard while you hear the room.', false]
@@ -606,19 +639,33 @@ function mixView({ notice, quiet, loaded }) {
     listOutputs()
   }
   for (const button of $('hear').children) {
-    button.onclick = () => call('mixListen', { to: button.dataset.to }).then(ask, error => tell(error.message))
+    button.onclick = () => {
+      tell('')
+      call('mixListen', { to: button.dataset.to }).then(ask, error => tell(error.message))
+    }
   }
+  // A menu would swallow the moment in which a held button is let go.
+  $('mix').oncontextmenu = e => e.preventDefault()
 
   function take(next, asked) {
-    const at = now()
+    const at = answered = now()
+    if (lost) tell('')
+    lost = false
     state = next
     sides.forEach((side, deck) => side.take(state.decks[deck], asked, at))
     // Each note once. A page that starts again doesn't repeat an old one.
     const { number, text: words } = state.note
     if (noteSeen !== null && number !== noteSeen && words) tell(words)
     noteSeen = number
-    $('playingDecks').hidden = open || !state.decks.some(d => d?.busy)
+    playing()
     if (open) show(asked)
+  }
+
+  // Above the list in Prepare. Once there it stays, so the list doesn't move under the hand when a track ends.
+  function playing(entering) {
+    const busy = !!state?.decks.some(d => d?.busy), bar = $('playingDecks')
+    bar.hidden = open || !busy && (entering || bar.hidden)
+    text(bar.firstElementChild, busy ? 'Decks are playing' : 'Decks have stopped')
   }
 
   function show(asked) {
@@ -671,6 +718,10 @@ function mixView({ notice, quiet, loaded }) {
     if (!open) return
     const at = now()
     for (const side of sides) side.paint(at)
+    if (asking && state && at - answered > 2 * SILENT && !lost) {
+      lost = true
+      tell('The decks don’t answer. What you see here may be old. If it stays like this, quit Decks and open it again.')
+    }
     if (sides.some(side => side.moving())) wake()
   }
 
@@ -716,14 +767,14 @@ function mixView({ notice, quiet, loaded }) {
       open = false
       tell('')
       $('mix').hidden = true
-      $('playingDecks').hidden = !state?.decks.some(d => d?.busy)
+      playing(true)
       call('mixRest').catch(error => notice(error.message))
     },
 
-    // Whether the decks have tracks from before this page began.
+    // Whether Mix was open before this page began.
     async waiting() {
       await ask()
-      return !!state?.decks.some(Boolean)
+      return !!state?.open
     },
 
     async close() {

@@ -639,7 +639,7 @@ impl Desk {
         });
         let listen = Listen::ALL[self.shared.listen() as usize].1;
         json!({
-            "decks": decks, "output": output, "trouble": self.trouble, "follows": self.chosen.is_none(),
+            "open": self.open, "decks": decks, "output": output, "trouble": self.trouble, "follows": self.chosen.is_none(),
             "listen": listen, "note": {"number": self.note.0, "text": self.note.1},
             "controls": {
                 "gain": both(Control::Gain), "low": both(Control::Low), "mid": both(Control::Mid),

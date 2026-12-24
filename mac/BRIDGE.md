@@ -70,7 +70,7 @@ sounds.
   that the owner left the Mix view: the output closes when both decks are
   silent. `"mixClose"` stops the decks and the output before quitting. Only
   `"mixOpen"` opens it again.
-- `"mixState"` returns {decks,output,trouble,follows,listen,note,controls,
+- `"mixState"` returns {open,decks,output,trouble,follows,listen,note,controls,
   meters,late,slowest,blocks}. [desk.rs](src/mix/desk.rs) builds it. A deck is
   null or {id,title,artist,seconds,grid,state,busy,position,cue,speed,tempo,
   keyLock,quantize,loop,decoded,missing,damaged}, and state is "paused",
@@ -86,7 +86,8 @@ sounds.
 - `"mixOutputs"` lists the outputs, `"mixOutput", {id}` chooses one ("" follows
   the system), and `"mixListen", {to}` chooses "room", "phones", "split" or
   "separate". The program goes back to "room" by itself when the output changes
-  or loses channels.
+  or loses channels. A device that changes what it plays on without becoming
+  another device can only be noticed afterwards.
 
 [One thread](src/mix.rs) owns [the desk](src/mix/desk.rs). Files open on threads
 of their own. The card's callback runs [the rig](src/mix/rig.rs): the decks and

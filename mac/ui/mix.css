@@ -132,6 +132,7 @@
 #mix .knob.held { filter: none }
 .limited span { color: white; background: var(--red); border-radius: 4px; padding: 0 5px; font-weight: 600 }
 .limited .arc { stroke: var(--red) }
+@media (prefers-color-scheme: dark) { .limited span { color: #191a1d } }
 
 /* What goes where. */
 #ways { display: flex; align-items: center; gap: 8px }

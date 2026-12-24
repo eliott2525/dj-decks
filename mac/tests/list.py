@@ -31,7 +31,7 @@ const columns = (() => {
 // The decks as the program describes them, without any sound.
 const pair = n => [n, n]
 const desk = window.desk = {
-  decks: [null, null], trouble: null, follows: true, listen: 'room', note: {number: 0, text: ''},
+  open: false, decks: [null, null], trouble: null, follows: true, listen: 'room', note: {number: 0, text: ''},
   output: {id:'ears', name:'Headphones', channels:2, default:true, rate:48000, block:256},
   controls: {gain:pair(0), low:pair(0), mid:pair(0), high:pair(0), fader:[1,0], cue:pair(0), blend:0, phones:.8, main:1},
   meters: {channels:pair(0), room:0, phones:0, roomHeld:1, phonesHeld:1}, late:0, slowest:0, blocks:0
@@ -52,13 +52,15 @@ const go = window.go = (deck, on) => {
   Object.assign(d, {position:place(d), at:performance.now(), speed:on ? 1 + d.tempo : 0,
     state:on ? 'playing' : 'paused', busy:on})
 }
-if (window.restarted) { put(1, '30'); go(1, true) }
+if (window.restarted) { put(1, '30'); go(1, true); desk.open = window.restarted !== 'prepare' }
 const mixes = (op, args) => {
   if (op === 'mixState') {
     window.states++
+    if (window.hang) return new Promise(done => { window.unhang = () => { window.hang = false; done(mixes(op)) } })
     return JSON.parse(JSON.stringify({...desk, decks:desk.decks.map(d => d && {...d, position:place(d)})}))
   }
   window.asks.push([op, args])
+  if (op === 'mixOpen' || op === 'mixRest') desk.open = op === 'mixOpen'
   if (op === 'mixOpen') return mixes('mixState')
   if (op === 'mixClose' && window.closing === 'dead') throw Error('The decks stopped. Reopen Decks to continue.')
   if (op === 'mixClose' && window.closing) return new Promise(done => { window.endClose = done })
@@ -81,7 +83,11 @@ const mixes = (op, args) => {
   if (op === 'mixLoad') {
     if (desk.decks[args.deck]?.busy) throw Error('Deck ' + 'AB'[args.deck] + ' is playing. Pause it before loading another track.')
     if (!window.holdLoads) { put(args.deck, args.id); return true }
-    return new Promise(done => window.loads.push(ok => { if (ok) put(args.deck, args.id); done(ok) }))
+    return new Promise((done, fail) => window.loads.push(ok => {
+      if (ok instanceof Error) return fail(ok)
+      if (ok) put(args.deck, args.id)
+      done(ok)
+    }))
   }
   const d = desk.decks[args.deck], {press, value} = args
   if (press === 'seek' && value > d.decoded) throw Error('This part of the track is still loading.')
@@ -477,7 +483,7 @@ def mixing(browser, theme):
         page.mouse.up()
         page.wait_for_timeout(50)
         assert len(asks('mixPress', up)) == (1 if down != up else 2), (label, asks('mixPress'))
-    assert [a['value'] for a in asks('mixPress', 'bend')] == [.02, 0]
+    assert [a['value'] for a in asks('mixPress', 'bend')] == [.04, 0]
     named('Cue, deck B').focus()
     page.keyboard.down(' ')
     page.keyboard.down(' ')
@@ -656,7 +662,17 @@ def mixing(browser, theme):
         assert yes and took < {'slow': 2500, 'dead': 500, 'hanging': 4000}[closing], (closing, yes, took)
         page.close()
 
-    # WebKit starts its page again while a deck plays.
+    hands(browser)
+
+    # WebKit starts its page again while a deck plays. In Prepare it stays there.
+    page = browser.new_page()
+    page.set_default_timeout(4000)
+    page.add_init_script("window.restarted = 'prepare'")
+    page.add_init_script(STUB)
+    page.goto(PAGE)
+    expect(page.locator('#playingDecks')).to_be_visible()
+    expect(page.locator('#mix')).to_be_hidden()
+    page.close()
     page = browser.new_page(viewport={'width': 1200, 'height': 740}, color_scheme=theme)
     page.set_default_timeout(4000)
     page.add_init_script('window.restarted = true')
@@ -667,6 +683,116 @@ def mixing(browser, theme):
     expect(page.locator('[aria-label="Pause deck B"]')).to_be_visible()
     page.close()
     print(browser.browser_type.name, 'seldom asked in Prepare, a way back, a quiet end and a page that starts again')
+
+
+def hands(browser):
+    """What a hand does by accident, and what the page must not hide. Found by somebody who tried to break it."""
+    page = browser.new_page(viewport={'width': 1200, 'height': 740})
+    page.set_default_timeout(4000)
+    page.add_init_script(STUB)
+    page.goto(PAGE)
+    loc = page.locator
+    named = lambda label: loc(f'[aria-label="{label}"]')
+    asks = lambda op, press=None: page.evaluate("""([op, press]) => window.asks
+        .filter(a => a[0] === op && (!press || a[1].press === press)).map(a => a[1])""", [op, press])
+    loc('#mixView').click()
+    page.evaluate("""() => {
+        const grid = bpm => ({first: 0, bpm, bar: true})
+        put(0, '10', {grid: grid(120)}); put(1, '11', {grid: grid(136)}); go(0, true); go(1, true)
+    }""")
+    expect(named('Pause deck B')).to_be_visible()
+
+    # The arrows stay with the list after a click on the overview or a drag of the fader.
+    loc('.row[data-id="3"] strong').click()
+    named('Deck A, place in the track').click()
+    page.keyboard.press('ArrowDown')
+    expect(loc('.row[aria-selected=true]')).to_have_attribute('data-id', '4')
+    box = named('Fader, deck A').bounding_box()
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + 8)
+    page.mouse.down()
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + 40)
+    page.mouse.up()
+    level = named('Fader, deck A').get_attribute('aria-valuenow')
+    page.keyboard.press('ArrowDown')
+    expect(loc('.row[aria-selected=true]')).to_have_attribute('data-id', '5')
+    assert named('Fader, deck A').get_attribute('aria-valuenow') == level and float(level) < 1
+    assert len(asks('mixPress', 'seek')) == 1 and not asks('mixPress', 'jump')
+
+    # The other button of the mouse, while Cue is held. And a release that nobody told the page.
+    cue = named('Cue, deck B')
+    cue.hover()
+    page.mouse.down()
+    page.mouse.down(button='right')
+    page.mouse.up(button='right')
+    page.mouse.up()
+    page.wait_for_timeout(50)
+    assert [len(asks('mixPress', p)) for p in ['cueDown', 'cueUp']] == [1, 1]
+    assert not cue.evaluate("""el => el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}))""")
+    page.mouse.down()
+    cue.dispatch_event('pointermove', {'buttons': 0, 'pointerId': 1})
+    page.wait_for_timeout(50)
+    assert len(asks('mixPress', 'cueUp')) == 2
+    page.mouse.up()
+    page.evaluate('go(1, true)')
+
+    # Beyond 10 percent, the slider goes as far as Match went. Half and double tempo fit as they are.
+    tempo = named('Tempo of deck A')
+    named('Match tempo of deck A').click()
+    expect(loc('.keys output').first).to_have_text('+13.33%')
+    expect(tempo).to_have_attribute('aria-valuemax', '0.16')
+    tempo.focus()
+    page.keyboard.press('ArrowRight')
+    expect(loc('.keys output').first).to_have_text('+13.43%')
+    page.keyboard.press('Home')
+    expect(loc('.keys output').first).to_have_text('−16.00%')
+    tempo.dblclick()
+    expect(tempo).to_have_attribute('aria-valuemax', '0.1')
+    page.evaluate("desk.decks[1].grid.bpm = 238")
+    page.wait_for_timeout(100)
+    named('Match tempo of deck A').click()
+    expect(loc('.keys output').first).to_have_text('−0.83%')
+    page.evaluate("desk.decks[1].grid.bpm = 170")
+    expect(named('Match tempo of deck A')).to_be_disabled()
+
+    # Old words go when they are no longer true, and a silent headphones mix says why.
+    note = lambda n, words: page.evaluate('note => { desk.note = note }', {'number': n, 'text': words})
+    note(1, 'You hear the room again, without Cue.')
+    expect(loc('#note')).to_be_visible()
+    page.get_by_role('button', name='Headphones mix', exact=True).click()
+    expect(loc('#note')).to_be_hidden()
+    expect(loc('#hearing')).to_contain_text('It is silent: no cued deck plays.')
+    named('Cue deck B in the headphones').click()
+    expect(loc('#hearing')).to_have_text('Everyone on this output hears the headphones mix.')
+    note(2, 'Both decks are paused.')
+    expect(loc('#note')).to_be_visible()
+    named('Pause deck B').click()
+    expect(loc('#note')).to_be_hidden()
+    page.evaluate("put(1, '11', {position: 180})")
+    expect(loc('.say').last).to_have_text('End of the track. Press Cue to go back.')
+
+    # A program that hangs: the picture stops and says so, until there is an answer.
+    page.evaluate('window.hang = true')
+    expect(loc('#note')).to_contain_text('The decks don’t answer.')
+    left = loc('.deckInfo p').first.text_content()
+    page.wait_for_timeout(1200)
+    assert loc('.deckInfo p').first.text_content() == left
+    page.evaluate('window.unhang()')
+    expect(loc('#note')).to_be_hidden()
+
+    # In Prepare: a load that fails there, and a bar that doesn't move the list when the deck ends.
+    page.evaluate('window.holdLoads = true')
+    named('Load Étude 0007 on deck B').click()
+    loc('#prepareView').click()
+    page.evaluate("window.loads[0](Error('The file is gone.'))")
+    expect(loc('#message')).to_contain_text('The file is gone.')
+    expect(loc('#playingDecks')).to_contain_text('Decks are playing')
+    page.evaluate('go(0, false)')
+    expect(loc('#playingDecks')).to_contain_text('Decks have stopped')
+    loc('#backToMix').click()
+    loc('#prepareView').click()
+    expect(loc('#playingDecks')).to_be_hidden()
+    page.close()
+    print(browser.browser_type.name, 'accidents of the hand, a wide Match, old words, a silent mix and a program that hangs')
 
 
 if __name__ == '__main__':
