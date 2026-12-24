@@ -7,7 +7,7 @@
 use decks_store::search::{Ask, Memory, Sort};
 use decks_store::{Ready, made_up, publish, read, words};
 use decks_types::{Key, Library};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 fn ms(since: Instant) -> f64 {
@@ -26,8 +26,29 @@ fn memory() -> f64 {
     line.trim().trim_end_matches(" kB").parse::<f64>().unwrap() / 1000.0
 }
 
+/// From nothing to the first search.
+fn start(folder: &Path) {
+    let before = memory();
+    let begin = Instant::now();
+    let library = read(folder).unwrap().library;
+    let done = ms(begin);
+    let begin = Instant::now();
+    let search = Memory::new(&library, &library.shown(&[])).unwrap();
+    println!(
+        "new process: read and check {done:.0} ms, search ready {:.0} ms, {:.1} MB for the search, {:.0} MB in all",
+        ms(begin),
+        search.size() as f64 / 1e6,
+        memory() - before,
+    );
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let [part, folder] = &arguments[..]
+        && part == "start"
+    {
+        return start(folder.as_ref());
+    }
     let songs = arguments.first().and_then(|songs| songs.parse().ok()).unwrap_or(50_000);
     let folder = arguments.get(1).map_or_else(|| std::env::temp_dir().join("store timings"), PathBuf::from);
     let _ = std::fs::remove_dir_all(&folder);
@@ -49,26 +70,16 @@ fn main() {
     let size = std::fs::metadata(folder.join("DECKS/LIBRARY.1")).unwrap().len() as f64 / 1e6;
     println!("publish: first {:.0} ms, middle of 5 days {:.0} ms, {size:.1} MB", times[0], middle(times[1..].to_vec()));
 
-    let before = memory();
-    let times = (0..5).map(|_| {
-        let begin = Instant::now();
-        assert!(read(&folder).unwrap().library == last);
-        ms(begin)
-    });
-    println!("read and check: middle of 5 {:.0} ms, with comparing", middle(times.collect()));
-    let begin = Instant::now();
+    assert!(read(&folder).unwrap().library == last);
+    drop(last);
+
+    // As a player does it: in a new process, whose memory is empty.
+    for _ in 0..3 {
+        let mut start = std::process::Command::new(std::env::current_exe().unwrap());
+        assert!(start.args(["start".as_ref(), folder.as_os_str()]).status().unwrap().success());
+    }
     let library = read(&folder).unwrap().library;
-    println!("read and check once: {:.0} ms", ms(begin));
-    let begin = Instant::now();
-    let shown = library.shown(&[]);
-    let settled = ms(begin);
-    let search = Memory::new(&library, &shown).unwrap();
-    println!(
-        "search ready: {:.0} ms ({settled:.0} ms of it for what to show), {:.1} MB, the program has grown by {:.0} MB",
-        ms(begin),
-        search.size() as f64 / 1e6,
-        memory() - before,
-    );
+    let search = Memory::new(&library, &library.shown(&[])).unwrap();
 
     let asks: Vec<Ask> = typed(&library, 1_000).into_iter().flatten().collect();
     let mut times: Vec<(f64, &Ask)> = Vec::new();
