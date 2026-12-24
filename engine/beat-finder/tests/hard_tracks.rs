@@ -3,12 +3,14 @@
 mod hard;
 mod truth;
 
+use beat_finder::{Bar, Found};
 use deck_core::{Frame, Track};
 use hard::plan::{self, Groove};
 use hard::{Hard, Kind, Split, make};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
+use truth::{First, Grade, Truth};
 
 const SPLITS: [Split; 2] = [Split::Tuning, Split::HeldOut];
 
@@ -285,5 +287,28 @@ fn the_drums_start_at_once() {
                 }
             }
         }
+    }
+}
+
+/// At half the tempo, the judge leaves out the beats without a line. It may never leave out all of them.
+#[test]
+fn the_judge_sees_lines_between_the_beats() {
+    let times = |gap: f64| (0..200).map(|i| f64::from(i) * gap).collect::<Vec<f64>>();
+    let found = |bpm, first| Found { bpm, first, sure: 1.0, bar: Bar::Sure };
+    let fast = Truth { steady: Some(240.0), beats: times(0.25), kicks: times(0.25), ..Truth::default() };
+    for first in [0.0, 0.25] {
+        assert_eq!(fast.judge(Some(&found(120.0, first))).grade, Grade::Right, "{first}");
+    }
+    for truth in [fast.clone(), Truth { kicks: Vec::new(), ..fast.clone() }, Truth { beats: Vec::new(), ..fast }] {
+        let verdict = truth.judge(Some(&found(120.0, 0.125)));
+        assert!(matches!(verdict.grade, Grade::Wrong(_)), "{verdict:?}");
+    }
+    let one = Truth { steady: Some(240.0), beats: vec![0.25], ..Truth::default() };
+    assert_eq!(one.judge(Some(&found(120.0, 0.0))).grade, Grade::TempoOnly);
+
+    // At twice the tempo, each bar has two strong lines. A first line on the third beat gives the same ones.
+    let slow = Truth { steady: Some(60.0), beats: times(1.0), bars: times(4.0), ..Truth::default() };
+    for (first, right) in [(0.0, First::SureRight), (2.0, First::SureRight), (1.0, First::SureWrong)] {
+        assert_eq!(slow.judge(Some(&found(120.0, first))).first, right, "{first}");
     }
 }

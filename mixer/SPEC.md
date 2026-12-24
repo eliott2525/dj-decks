@@ -1,0 +1,224 @@
+# Building the sound of the mixer
+
+**Two tracks go in. Out come the sound for the room and the sound for the headphones. You hear the next track in the headphones, and it never leaks into the room.**
+
+This is the plan for [chapter 9](../ROADMAP.md), started early, as software without a window. It says what each control does, exactly, and how we test it. [Chapter 1](../chapters/01-what-the-deck-does/README.md) has the list of controls. The rules for code that makes sound are the ones of [the engine](../engine/SPEC.md#rules-for-the-code-that-makes-sound).
+
+What is marked **ours** below is our own choice, because no maker publishes it. The owner decides by ear.
+
+## The way of the sound
+
+The order matters more than any single control. It decides who can hear what.
+
+![Each player goes through gain, EQ and filter. Then the way splits: over Cue to the headphones, and over the slider to the room](way.svg)
+
+1. The Cue button takes the sound after the EQ and the filter, and **before** the slider. So you hear a track that the room can't, and you hear your EQ on it.
+2. The effects take the sound **after** the slider. A closed slider sends nothing into them.
+3. The headphones take the room mix **before** the main volume. So you can practise with the room turned down.
+4. Nothing goes from the headphones side to the room side. No line in the drawing leads there, and no line in the code.
+
+This is the order of the DJM-900NXS2 and the DJM-A9 ([A9 manual, p. 93](https://cdn01.4wall.com/cms/rentals/files/f6835eb526b3d2.pdf), [900NXS2 manual, p. 25](https://images.static-thomann.de/pics/atg/atgdata/document/manual/380319de.pdf)).
+
+## Which mixer we follow
+
+**The DJM, as in most clubs, with two repairs from others.** The owner played on CDJs, and a DJM is the mixer that usually stands next to them. We don't know which mixer they had.
+
+| | DJM-900NXS2, DJM-A9 | Xone:96 | Model 1 | Ours |
+|---|---|---|---|---|
+| Gain | off to +9 dB | off to +10 dB | off to +10 dB | off to +9 dB, 0 in the middle |
+| EQ | 3 knobs: off or -26 dB, to +6 dB | 4 knobs. The outer two: off to +6 dB, 180 Hz and 3 kHz | no bass and treble knobs: a filter at each end, and one wide bell | 3 knobs, off to +6 dB. A setting makes it -26 dB |
+| EQ, slope | not published | not published. Its digital sister, the DB4: 24 dB per octave | about 12 dB per octave | 24 dB per octave |
+| Filter | one knob for each channel: left takes the treble, right the bass | one large filter with three buttons, about 12 dB per octave | a large one for the whole mix | one knob for each channel, 12 dB per octave |
+| Cue | before the slider, after the EQ | before the slider, before or after the EQ | before the slider, after the filters | before the slider, after EQ and filter |
+| Echo and reverb | after the slider: the tail stays when you close it, and Cue doesn't have it | outside, by cable | outside, by cable | after the slider |
+| Limiter for the room | yes, on when it leaves the factory | none mentioned | none mentioned | yes, always on |
+| No Cue button pressed | silence | not published. On the Xone:92 you hear the room | not published | silence |
+
+Sources: DJM: [A9 manual](https://cdn01.4wall.com/cms/rentals/files/f6835eb526b3d2.pdf) p. 24, 41, 56, 76, 90, 93, and [900NXS2 panel and data](https://waregem.be/media/51060/download) p. 6 and 12. Xone: [96 manual](https://vintageking.com/cdn/shop/files/allen-heath-xone-96-manual.pdf) p. 8 to 17, [92 manual](https://www.allen-heath.com/content/uploads/2026/07/Xone92-Limited-Edition-UG-iss_2.pdf) p. 14 and 22, [DB4 manual](https://r2.gear4music.com/media/29/292502/download_292502.pdf) p. 16 and 20. Model 1: [manual](https://www.adorama.com/col/productManuals/PLDAHMODEL1.pdf) p. 3 to 8 and 16, and [the graphs of the Model 1.4](https://images.equipboard.com/uploads/item/manual/112638/playdifferently-model-1-4-mixer-manual.pdf) p. 6. The DJM's "silence without Cue" is what its drawing shows, not a sentence in the manual.
+
+**What we do differently, on purpose:**
+
+- **Knobs in the middle change no bit.** No maker says what its EQ does in the middle. Ours does nothing there, and a test proves it.
+- **The filter lifts less when the bass is what it lifts.** The Model 1 does this to protect the speakers. Ours lets the lift grow with the way of the knob. So a small turn to the right hardly makes the deep bass louder: at most 0.8 dB at a fifth of the way and 2.3 dB at a quarter, with the normal setting.
+
+## The controls
+
+The numbers are what the program takes. How a real knob or slider becomes such a number is chapter 10.
+
+| Control | How many | Range | A new mixer starts at |
+|---|---|---|---|
+| Gain, Low, Mid, High, Filter | one for each channel | -1 to 1, 0 is the middle | 0 |
+| Slider | one for each channel | 0 to 1 | 0 |
+| Cue, Echo, Reverb: buttons | one for each channel | off, on | off |
+| Blend | 1 | 0 is the cued tracks, 1 is the room | 0 |
+| Headphones volume, main volume | 1 | 0 to 1 | 0 |
+| Echo amount, reverb amount | 1 | 0 to 1 | 0 |
+| Echo time | 1 | 1/16 to 4 beats | 1/2 |
+| Reverb length | 1 | 0 to 1 | 1/2 |
+| Tempo of the music | 1 | 40 to 250 BPM | 120 |
+| Setting: lift of the filter | 1 | 0 to 1 | 0.4 |
+| Setting: EQ kills at the left end | 1 | off, on | on |
+
+There is no crossfader and no sync, [as decided](../DECISIONS.md#decided).
+
+### Exact rules: every control
+
+1. **Range.** A number outside the range counts as the nearest one inside. Something that isn't a number is ignored, and the control stays where it was.
+2. **The middle and the ends.** For a knob with a middle, everything within 0.02 of the middle is exactly the middle. The last 0.01 at each end of a knob or a slider is exactly the end. A hand can't aim better, and a worn slider that shakes at the bottom would leak. In between, the way is spread evenly. (ours)
+3. **Steps.** The mixer looks at its controls once per step: every 16 frames up to 48 kHz, 32 up to 96 kHz, 64 above. That is about a third of a millisecond. Steps are counted from the first frame ever made, so the size of a block never changes the sound.
+4. **Moments.** A move carries the frame from which it counts. It takes effect at the first step that starts at that frame or later. A move that comes too late counts from the next step. Moves act in the order in which they were sent. No move waits for more than one second, because one with a wrong moment would stop all later ones.
+5. **Following the hand.** A control runs after the hand through three equal followers of 1.5 ms. After a sudden move, half of the way is done in 4 ms, and 99% in 13 ms. After 30 ms a slider or a button is exactly where the hand is, in every bit. A knob that goes from one end to the other needs half a millisecond more. The three EQ knobs need 15 ms more, because short followers also sit behind their calculation. Between two steps every volume goes in a curve without a corner. (ours: a published time for DJ mixers was not found. The browser Chrome once used 4.5 ms for its volume, [says its maker](https://lists.w3.org/Archives/Public/public-audio/2013OctDec/0321.html))
+6. **Buttons** follow the same way, so a Cue button never clicks. The echo time and the tempo don't: the echo has its own way to change (rule 65).
+7. **The queue** holds 256 moves. One more is given back to the sender, who tries again. Nothing is lost silently.
+
+### Exact rules: the way through a channel
+
+10. **Input.** What isn't a number, or is infinite, becomes 0. Numbers over 8.0 (+18 dB) are limited to it. Numbers below -400 dB become 0. An input that is too short is silent for the rest, and the missing frames are counted.
+11. **Gain.** 0 dB in the middle, off at the left end, +9 dB at the right end. To the right, each part of the way adds the same number of dB. To the left, halfway is -13 dB.
+12. **Slider.** The volume is the square of the place: 0 dB at the top, -12 dB halfway, -40 dB at a tenth, and exactly off at the bottom. (ours. The Xone:96 has three curves, with about -22, -14 and -8 dB halfway)
+
+### Exact rules: the EQ
+
+20. Three knobs: bass below 200 Hz, treble above 2,500 Hz, middle in between. (ours. The makers don't publish these places. The Xone:96 names 180 Hz and 3 kHz)
+21. **All three in the middle:** the sound is unchanged, in every bit, with no delay.
+22. **One knob.** Right end: +6 dB for its part. Halfway to the left: -12 dB. Left end: its part is off, with 24 dB per octave from its edge. At the edge itself it is then -3 dB. Next to a part that is halfway down itself, a knob is at most half a dB from its number.
+23. **All three at the same place:** the whole sound gets that volume, and nothing else changes. All three at the left end: exact silence.
+24. **Two knobs at the left end:** only the third part is left, with the same slopes, and nothing sticks out at the edges.
+25. **Never louder than asked.** At no frequency is the EQ louder than its loudest knob.
+26. **With the setting off,** the left end is -26 dB in place of off, as on a DJM in its EQ position.
+27. **How far off is off.** In its own part, more than one octave from the edges, a killed bass or treble is at least 24 dB down after one octave, 48 after two, 72 after three. A killed middle is at least 50 dB down at 700 to 1,000 Hz, and 18 dB or more from 300 to 1,650 Hz.
+
+It is one filter whose memory never depends on the knobs. Only the way its results are added up does. So a fast turn can't make it ring, and there is nothing to switch on or off when a knob passes the middle.
+
+### Exact rules: the filter
+
+30. **Middle:** the sound is unchanged, in every bit.
+31. **To the left:** takes the treble away. Its edge goes from 20,000 Hz down to 80 Hz. **To the right:** takes the bass away. Its edge goes from 20 Hz up to 10,000 Hz. Each part of the way moves the edge by the same number of octaves. (ours)
+32. **Slope:** 12 dB per octave.
+33. **The start.** In the first 8% of the way the edge stands still, at the end of what we hear, and the filter fades in. That is why nothing jumps when the knob leaves the middle.
+34. **Lift.** The sounds at the edge get louder: by 3 dB with the normal setting, from -3 dB (none) to +12 dB. The lift is not there at the start and is complete at 30% of the way.
+35. A filter knob that goes from one end to the other passes through the middle. An edge that runs through nine octaves in a twentieth of a second makes some sound above 3 kHz in any filter. Ours makes at most 3 dB more than a perfect filter with the same hand, or stays below -80 dB.
+
+### Exact rules: headphones
+
+40. **Cue** puts a channel in the headphones. Two Cue buttons: both channels, added.
+41. **Blend.** At 0 you hear only the cued channels, and exactly nothing of the room. At 1 you hear only the room, and exactly nothing of the cued channels. In between, both follow a quarter circle: in the middle both are at -3 dB. (ours. Mixxx takes a straight line, with -6 dB for both in the middle)
+42. With no Cue button pressed and the blend at 0, the headphones are silent.
+43. The echo and the reverb are in the room mix. So you hear them in the headphones through the blend, and not through Cue.
+44. **Volume.** The square of the place, as the slider. At the top, 0 dB.
+
+### Exact rules: the room
+
+50. **Main volume.** The square of the place. At the top, 0 dB: it never makes a track louder than it came in.
+51. **Headroom.** One track at full volume leaves the mixer at half of what the converter can play (-6 dB). Two of them, one on top of the other, reach full volume together, and the limiter takes 1 dB away. The same for the headphones. (ours. A DJM keeps about 19 to 21 dB for this. The part that turns numbers into a voltage must make up for it, in chapter 10)
+52. **Exact.** With one slider at the top, the other closed, the main volume at the top, everything else in the middle and no effect: the room gets the track, times one half, in every bit, 1.5 ms later.
+
+### Exact rules: echo and reverb
+
+60. **Buttons.** The program takes one switch for the echo and one for the reverb on each channel. How a hand works them is a question of the panel. The listening page does it as the DJM-A9 ([manual, p. 50](https://cdn01.4wall.com/cms/rentals/files/f6835eb526b3d2.pdf)): choose the effect and the channel, set the beat, the time and the level while it is off, then press one lit ON/OFF button. On: what comes out of the slider also goes into the effect. Off: nothing new goes in, and what is inside rings out.
+61. **Amount.** From 0 to the middle, the effect is added and the track stays as it is. From the middle to 1, the effect stays and the track itself goes away, for the channels whose button is on. Each half follows the curve of the slider. At 0 the effect adds exactly nothing. When both effects are beyond the middle on one channel, both turn the track down. (this is how the staff of the maker describes the DJM's echo: [forum](https://forums.pioneerdj.com/hc/en-us/community/posts/206037603-DJM900-NXS2-Echo-Decay-Issue-Video-explanation))
+62. **Time of the echo.** The number of beats times 60, divided by the tempo. When that is over 4 seconds, half of it, until it fits.
+63. **The first echo** comes exactly after that time, to the nearest frame, as loud as the track when the amount is in the middle. Counted at the first frame that isn't 0.
+64. **Each next echo** is 4.4 dB quieter (times 0.6) and has less bass and less treble. The bass is cut by 12 dB per octave below 200 Hz from the first echo on, so that two kicks don't add up. The treble loses 3 dB each time, from about 5 kHz. In between, from 950 to 1,300 Hz, only the 4.4 dB count. (ours. Mixxx: 3 dB for each echo. The Model 1 cuts its returns at 320 Hz)
+65. **When the time changes,** the echo blends from the old place to the new one, in 20 ms. It doesn't glide, so the pitch never moves. Each moment in its memory is read only once, apart from the 20 ms of a blend. So when the time gets longer by more than that, the echo pauses for as long as the time has grown, and then goes on where it stopped. Sound that has died away never comes back. A time that keeps moving starts at most one blend every 100 ms, and only when it is 2 ms away. A smaller change counts after half a second of rest.
+66. **The reverb** has no beat. It starts after about 5 ms, is dense, and dies away evenly. Its length is the time until it is 60 dB quieter: from 0.4 s to 8 s, and 1.8 s in the middle. High notes die sooner: at 8 kHz in a bit more than half the time. Below 250 Hz and above 12 kHz less and less goes in, by 12 dB per octave. A steady noise over all frequencies comes back about as loud as it went in, at every length. The left and right side differ. (ours)
+67. **It always ends.** Neither effect can get louder by itself, at any setting. After the last sound went in, the output becomes exactly 0 in a limited time: the longest reverb in 40 s, and the echo of a track at full volume after 32 to 34 echoes. That is 8.5 s for echoes of a quarter of a second, and about 130 s for the longest ones of 4 s. A louder track needs one more echo for each 4.4 dB.
+
+### Exact rules: too loud
+
+70. **Limiter.** No number leaves the mixer above 0.89 of full volume (-1 dB). It is one limiter for the room and one for the headphones, and they don't know each other.
+71. **Below that, it changes no bit.** It only makes the sound 1.5 ms late, all the time.
+72. **Above that,** it sees the peak 1.5 ms before it comes, and turns the volume down in a smooth curve. The left and the right side get the same volume, so nothing moves sideways.
+73. It always holds the lowest volume that any peak of the last 30 ms needs. Then it comes back: 63% of the way in 150 ms. So a steady note above 35 Hz keeps one volume, also when its peaks aren't equal, and when only one side of its wave is too loud. After the loudest possible sound, the volume is exactly 1 again within 2.5 s. (ours. Ableton's limiter offers 1.5, 3 and 6 ms, [and says that shorter ones distort more](https://www.ableton.com/en/manual/live-audio-effect-reference/))
+74. **Inside** the mixer there is room for sounds far above full volume. A channel with +9 dB of gain and +6 dB of EQ is not damaged, and the main volume can bring it back.
+75. **Why the ceiling is 1 dB lower than full:** the wave between two numbers can be higher than both. European broadcasters keep the same distance ([EBU R 128](https://tech.ebu.ch/docs/r/r128v5_0.pdf), p. 4). It isn't enough for every sound: between the numbers of a noise that the limiter holds, we measured up to 4.7 dB more.
+
+### Exact rules: the lights
+
+80. The light of a channel shows its sound after EQ and filter, before the slider. So you can set the gain while the room hears nothing.
+81. The light of the room shows the sound after the main volume and before the limiter. A second light says how much the limiter takes away.
+82. 0 dB is the loudest peak of one track with everything in the middle. The limiter starts at +5 dB.
+83. A light goes up at once and falls by 20 dB in 1.7 s. It goes out completely at -120 dB.
+
+## What a leak is, and what isn't
+
+**The rule: the room never gets a sound that came into a channel while its slider was closed.**
+
+An effect has a memory, so this needs exact words. Say that channel B was open, its echo was on, and you close the slider. Two different things can now be in the room:
+
+- **The tail.** Sound of B that went through the slider **while it was open**, and comes back from the echo or the reverb a little later. The room already heard this sound. It is allowed, it only gets quieter, and it ends (rule 67), also when somebody moves the time of the echo meanwhile.
+- **A leak.** Anything of B that came in **after** the slider had closed. It is never allowed, in any amount.
+
+A meter can't tell them apart. So the test doesn't ask how loud it is. It asks where it comes from:
+
+1. **Twin test for the room.** Run the mixer twice, with the same moves. From the moment that the slider of B is closed (30 ms after the move, when the volume is exactly 0), B gets a loud sound in one run and silence, or another sound, or numbers that aren't numbers, in the other. **Every bit of the room must be the same in both runs.** The tail is in both, so it cancels out. If a single bit differs, something new has leaked. The runs are compared until the slider opens again. Some of them last longer than the longest echo, because a leak could go through the echo and come late.
+2. **Twin test for the headphones side.** Run it twice, with other places and moves of Cue, blend and headphones volume in the second run. Every bit of the room must be the same.
+3. **Silent test.** With both sliders closed since the start, the room is exactly 0 in every number, whatever comes in and whatever the other controls do.
+4. **The other way round.** With the blend at 0, the headphones get exactly the cued channels. A twin test shows that the channel that isn't cued changes no bit of them.
+
+All four run with every other control at both ends, in the middle, at chosen places and at random ones, and while they move. They also run with a fault put in on purpose, to prove that they can fail: a tap after the wrong point, a leak of -120 dB, and a leak that comes 3.9 s late.
+
+When a slider opens again, the EQ and the filter of the channel still ring from what came in just before, for some thousandths of a second. That isn't a leak: the channel is open.
+
+There is one thing that this can't show: sound that gets from one wire to another in a real box. Chapter 10 measures that.
+
+## The beat and the echo
+
+The mixer gets sound and no tracks, so it doesn't know the tempo. It takes a number, `Tempo`, and doesn't ask where it comes from. For the echo the speed is enough: an echo repeats what went in, so it needs no first beat. **Where the number comes from is open:**
+
+| Way | What it gives | Good | Bad |
+|---|---|---|---|
+| From the player, by a cable for data | The exact tempo, also while the tempo slider moves, and which player is loud | Always right for our own players | One more cable, or one that carries both. It must keep working when a player is gone |
+| Tap a button to the music | The tempo, about right | Works with any source | One more button, and a hand |
+| Listen to the sound | A guess, after some seconds | No cable, any source. DJMs do this when no player tells them | Can be half, double or wrong |
+
+[Pro DJ Link](https://djl-analysis.deepsymmetry.org/djl-analysis/beats.html) works in the first way: one message for each beat, over a network cable, with the tempo in it. [Ableton Link](https://github.com/Ableton/link) is under the GPL or a paid licence, so we can't use its code in this project as it is. Our advice: the player sends its tempo with the sound, and a tap button is there for guests. It is decided in chapter 10, with the cables.
+
+A second open question goes with it: each player has its own clock, and the mixer has a third one. After a minute they are some frames apart. With analogue cables this solves itself. With digital ones, the input must adapt. That is outside this program: it takes frames at its own rate.
+
+## How it is built
+
+A Rust workspace of its own, in `mixer/`. Nothing in `engine/` changes, and nothing here knows a track.
+
+| Part | Job | Rule |
+|---|---|---|
+| `core` | The sound: two inputs, all controls, two outputs | Uses no other library. The five [rules for code that makes sound](../engine/SPEC.md#rules-for-the-code-that-makes-sound) count here too |
+| `bench` | Measures `core` against this file, in blocks of any size | May use the engine's own measures, by path |
+| `listen` | A web page to try it by ear, with the same `core` inside | A test bench for the ear. It says nothing about how the mixer will look |
+
+- **The same bits everywhere.** `core` uses only plus, minus, times, divide and square root, which give the same result on every processor. So the page plays what the tests measured.
+- **Inside,** numbers have 64 bits. The outputs have 32.
+- **Rates** from 44,100 to 192,000. All memory is reserved when the mixer is made.
+- **Time:** the same work for each block, whatever the controls do.
+
+## How we measure
+
+Test sounds are single notes, noise and single impulses. They are made to be measured, not listened to.
+
+| We measure | How | Target |
+|---|---|---|
+| Unchanged in the middle | Noise through one channel, everything in the middle. The output against the input, bit for bit | Exactly the input times one half, 1.5 ms later (rule 52) |
+| Leaks into the room | The twin tests and the silent test [above](#what-a-leak-is-and-what-isnt) | Not one bit |
+| Leaks between headphones and room | The same, the other way round | Not one bit |
+| Curve of the EQ | An impulse for each place of the knobs, and its spectrum | Within 0.5 dB of the calculated curve of a digital filter at this rate, from 20 Hz to 20 kHz at 96 kHz and more, and up to 8 kHz at 44.1 and 48 kHz. Rules 22 to 27 |
+| Curve of the filter | The same | Edge within 3% of rule 31, slope and lift within 0.5 dB |
+| Clicks | Notes of 50 and 100 Hz at full volume, while one control jumps from end to end, and while a hand moves it. What appears above 3 kHz was made by the mixer. The engine's own measure. 0 dB is one track at full volume in the room, so what comes out is doubled first | Below -80 dB with one hand that needs at least 50 ms from end to end. Two controls at once can add up. The filter may be louder, but at most 3 dB louder than a perfect filter with the same hand. A jump in no time, which only a computer can do, is measured and shown |
+| Added noise and distortion | A note of 1 kHz at full volume, with every knob at some place, below the limiter | Below -120 dB |
+| Echo | One impulse. When and how loud each echo comes | The nearest frame. Within 0.1 dB in its own band |
+| Reverb | One impulse. Time to -60 dB in each octave, how dense, how even, left against right | Within 10% of the asked length at 500 Hz to 2 kHz. Echo density 0.9 or more at 80 ms, and on average from there on ([Abel and Huang](https://arxiv.org/pdf/2404.00082), p. 8). The loudest single note of the late part stays below the rest of the notes around it |
+| Limiter | Loud notes, noise and impulses up to +18 dB | Never above the ceiling. A steady note of 50 Hz that is 6 dB too loud, also with an overtone: distortion below -60 dB |
+| Silence | Silence in, with everything at every place | Exactly 0 out. After a sound: exactly 0 in the time of rule 67 |
+| Damaged input | Numbers that aren't numbers, infinite, enormous, tiny, for a while and then a normal sound | No bad number comes out. After 40 s, the output is the same as if it had never happened, to within -120 dB. After a silence, in every bit |
+| What is there twice | The same moves and sounds with channel A and B changed over, and with left and right. Cue against the room. The controls of a silent channel | The same in every bit. Left and right without the reverb, whose sides differ on purpose |
+| Block size | The same moves in blocks of 1, 64, 127, 256, 512 and changing | The same in every bit |
+| Random hands | Thousands of scripts that move all controls, repeatable from a seed | All rules above, in each of them |
+| Memory | Everything reserved, and that nothing is reserved while it plays | Below 20 MB. Nothing |
+| Time | The slowest block of 64 and of 256 frames, everything on. The same sound plays five times, and each block counts with its best time, because other programs disturb other blocks each time. The slowest single block is shown too. Measured on one quiet machine, never on GitHub's | Below 10% of the time that the block lasts. On a Raspberry Pi: chapter 10 |
+
+A measure must be able to fail. For each row there is a mixer with a known fault, and the bench must catch it.
+
+## What this doesn't decide
+
+- How the mixer looks, and how many buttons share a job. That is the body, and chapter 10.
+- Whether the owner likes these curves. The page is there for that.
+- The converters, the cables, the hum. Chapter 10.

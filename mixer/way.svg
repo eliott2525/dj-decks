@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 470" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="17" role="img" aria-labelledby="t d">
+<title id="t">The way of the sound through the mixer</title>
+<desc id="d">Each player goes through gain, EQ and filter. There the way splits. One way goes over the Cue button to the headphones. The other goes over the slider, and then as itself, through the echo and through the reverb, into the room mix. The room mix goes over the main volume and a limiter to the room. The headphones also get the room mix, over the blend. No way leads from the headphones to the room.</desc>
+<rect width="1120" height="470" fill="#fff"/>
+<defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#222"/></marker>
+<marker id="v" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#5b3fd6"/></marker></defs>
+<g fill="none" stroke="#222" stroke-width="2.5" marker-end="url(#m)">
+<path d="M112 90H136M206 90H230M280 90H304M374 90H470M550 90H620M585 90V150H620M585 90V210H620M700 90H762V121M700 150H740M700 210H762V182M112 390H136M206 390H230M280 390H304"/>
+<path d="M822 150H856M936 150H966M1046 150H1070"/></g>
+<g fill="none" stroke="#5b3fd6" stroke-width="2.5" marker-end="url(#v)">
+<path d="M420 90V262M374 390H420V318M470 290H620M700 290H740M780 180V262M822 290H856M936 290H966M1046 290H1070"/></g>
+<g fill="#fff" stroke="#222" stroke-width="2">
+<rect x="12" y="68" width="100" height="44" rx="6" fill="#eee"/><rect x="12" y="368" width="100" height="44" rx="6" fill="#eee"/>
+<rect x="138" y="68" width="68" height="44" rx="6"/><rect x="232" y="68" width="48" height="44" rx="6"/><rect x="306" y="68" width="68" height="44" rx="6"/>
+<rect x="138" y="368" width="68" height="44" rx="6"/><rect x="232" y="368" width="48" height="44" rx="6"/><rect x="306" y="368" width="68" height="44" rx="6"/>
+<rect x="472" y="68" width="78" height="44" rx="6"/><rect x="622" y="68" width="78" height="44" rx="6"/><rect x="622" y="128" width="78" height="44" rx="6"/><rect x="622" y="188" width="78" height="44" rx="6"/>
+<rect x="742" y="122" width="80" height="58" rx="6"/><rect x="858" y="128" width="78" height="44" rx="6"/><rect x="968" y="128" width="78" height="44" rx="6"/></g>
+<g fill="#fff" stroke="#5b3fd6" stroke-width="2">
+<rect x="372" y="264" width="98" height="52" rx="6"/><rect x="622" y="264" width="78" height="52" rx="6"/><rect x="742" y="264" width="80" height="52" rx="6"/><rect x="858" y="264" width="78" height="52" rx="6"/><rect x="968" y="264" width="78" height="52" rx="6"/></g>
+<circle cx="420" cy="90" r="5" fill="#222"/><circle cx="585" cy="90" r="5" fill="#222"/>
+<g text-anchor="middle" fill="#222"><text x="62" y="96">Player A</text><text x="62" y="396">Player B</text>
+<text x="172" y="96">Gain</text><text x="256" y="96">EQ</text><text x="340" y="96">Filter</text><text x="172" y="396">Gain</text><text x="256" y="396">EQ</text><text x="340" y="396">Filter</text>
+<text x="511" y="96">Slider</text><text x="661" y="96">Itself</text><text x="661" y="156">Echo</text><text x="661" y="216">Reverb</text>
+<text x="782" y="146">Room</text><text x="782" y="167">mix</text><text x="897" y="156">Main</text><text x="1007" y="156">Limiter</text>
+<text x="421" y="296">Cue</text><text x="661" y="285">Cued</text><text x="661" y="306">tracks</text><text x="782" y="296">Blend</text><text x="897" y="296">Volume</text><text x="1007" y="296">Limiter</text></g>
+<g font-weight="700" fill="#222"><text x="1110" y="120" text-anchor="end">ROOM</text><text x="1110" y="250" text-anchor="end" fill="#5b3fd6">HEADPHONES</text></g>
+<text x="440" y="396" fill="#555">B goes on to its own slider, echo and reverb, as A does above.</text>
+<text x="12" y="452" fill="#222">The violet way starts before the slider, and nothing goes back from it to the room.</text>
+</svg>

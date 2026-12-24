@@ -1,0 +1,29 @@
+# The sound of the mixer. It is apart from engine/, because the mixer is a computer of its own: it knows no tracks.
+[workspace]
+resolver = "3"
+members = ["core", "bench"]
+# For the browser, with settings of its own.
+exclude = ["listen/engine"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+mixer-core = { path = "core" }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# As in engine/: tests run optimised, with the checks still on.
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
