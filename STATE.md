@@ -36,4 +36,4 @@ The owner plays for 30 minutes with the newest Mac version, `try-6a`. That test 
 
 ## What exists
 
-The sound engine with Play, Pause, Cue, loops, tempo, key lock, scratching, beat jump, nudge and slip, its test bench, a test window for the Mac, and a player without a window for Linux, all in `engine/`. No wheel yet, and no parts bought. Buying starts in chapter 5.
+The sound engine with Play, Pause, Cue, loops, tempo, key lock, scratching, beat jump, nudge and slip, its test bench, a test window for the Mac, and a player without a window for Linux, all in `engine/`. The first versions of the music library (`library/`), of a Mac app that prepares tracks and mixes two decks (`mac/`), and of the sound of the mixer (`mixer/`). No wheel yet, and no parts bought. Buying starts in chapter 5.

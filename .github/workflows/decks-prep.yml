@@ -9,8 +9,8 @@ on:
   pull_request:
     branches: [main]
     # The app is built from all of these.
-    paths: ['mac/**', 'engine/**', 'library/**', 'mixer/core/**', 'research/library/key/**',
-            'research/library/types/**', '.github/workflows/decks-prep.yml']
+    paths: ['mac/**', 'engine/**', 'library/**', 'mixer/Cargo.toml', 'mixer/core/**', 'research/library/Cargo.toml',
+            'research/library/key/**', 'research/library/types/**', '.github/workflows/decks-prep.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -186,10 +186,17 @@ jobs:
           if-no-files-found: ignore
       - name: Sound outputs
         if: ${{ !cancelled() }}
-        run: tests/on_a_mac.sh sound "$RUNNER_TEMP/app/Decks.app"
+        # The script also ends well when a Mac has no output or doesn't let Mix be pressed. Here that must be seen.
+        shell: bash
+        run: |
+          tests/on_a_mac.sh sound "$RUNNER_TEMP/app/Decks.app" | tee "$RUNNER_TEMP/sound.txt"
+          grep -q 'RESULT: callbacks counted' "$RUNNER_TEMP/sound.txt"
       - name: Mix in the same app
         if: ${{ !cancelled() }}
-        run: tests/on_a_mac.sh window "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/mix"
+        shell: bash
+        run: |
+          tests/on_a_mac.sh window "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/mix" | tee "$RUNNER_TEMP/window.txt"
+          grep -q 'Mix switch: pressed' "$RUNNER_TEMP/window.txt"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

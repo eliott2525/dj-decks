@@ -27,6 +27,14 @@ class Decks(Window):
         return (await self.ask('mixTest'))[0]
 
 
+async def until(true, failure, seconds=30):
+    """Asks again and again. It gives up with a reason, so that nothing here waits for ever."""
+    end = time.monotonic() + seconds
+    while not await true():
+        assert time.monotonic() < end, failure
+        await asyncio.sleep(.01)
+
+
 async def cursors(w):
     """Going through a track in the editor moves the two playheads there, and never the one of Mix."""
     left = 'e => parseFloat(e.style.left)'
@@ -39,6 +47,11 @@ async def cursors(w):
         # The place that was clicked stands where the first beat did.
         assert abs(detail - 37.5) < .5, ('the waveform shows another place', detail)
     assert not await w.at('#playhead .cursor').evaluate('e => e.style.left'), 'the playhead of Mix was moved'
+    # The editor marks its waveform while a track has no beats. That is where one looks for the first beat, so the
+    # rule that dims what is off in Mix must not reach it.
+    dimmed = "e => { e.setAttribute('aria-disabled', 'true'); return getComputedStyle(e).opacity }"
+    assert await w.at('#wave').evaluate(dimmed) == '1', 'a waveform without beats is dimmed'
+    await w.at('#wave').evaluate("e => e.setAttribute('aria-disabled', 'false')")
     await w.at('#back').click()
 
 
@@ -75,6 +88,12 @@ async def whole(browser, root, out):
         await expect(named(page, 'Pause deck A')).to_be_visible()
         await named(page, 'Loop 4 beats, deck A').click()
         await expect(named(page, 'Loop 4 beats, deck A')).to_have_attribute('aria-pressed', 'true')
+
+        async def entered():
+            # The nearest beat can still be ahead. The deck then plays into its loop.
+            deck = (await w.ask('mixState'))['decks'][0]
+            return deck['loop'] and deck['position'] >= deck['loop']['start']
+        await until(entered, 'the deck never reached its loop')
         await looping(w)
         print('A correction from Prepare is on the deck, and its loop begins on that beat')
 
@@ -104,8 +123,11 @@ async def whole(browser, root, out):
         await w.choose(out, 'Creates “Decks test 2”')
         w.stages.clear()
         await at('#exportStart').click()
-        while 'Copying' not in w.stages:
-            await asyncio.sleep(.01)
+
+        async def copying():
+            assert w.child.returncode is None, 'the program ended'
+            return 'Copying' in w.stages
+        await until(copying, 'the second export never began to copy')
         await looping(w)
         assert await page.evaluate('window.decksBeforeQuit()')
         assert files == everything(out) and [p.name for p in out.iterdir()] == ['Decks test']
