@@ -151,10 +151,16 @@ impl Ready {
             for part in path.strip_prefix(&self.top).unwrap_or(path).components() {
                 let around = now.clone();
                 now.push(part);
-                if now.is_dir() {
-                    continue;
-                }
                 self.is_here(&around)?;
+                if now.is_dir() {
+                    // A power cut can leave a new folder on exFAT that is only half empty. The repair program of Linux
+                    // calls it good, but nothing can be written in it. So an empty one is made again.
+                    let empty = std::fs::read_dir(&now).is_ok_and(|mut all| all.next().is_none());
+                    if !empty {
+                        continue;
+                    }
+                    std::fs::remove_dir(&now)?;
+                }
                 std::fs::create_dir(&now)?;
                 flush_folder(&around)?;
             }
@@ -273,6 +279,21 @@ mod tests {
             self.0 -= got;
             Ok(got)
         }
+    }
+
+    #[test]
+    fn a_folder_with_files_stays_when_it_is_made_again() {
+        let top = folder("again");
+        let ready = Ready::test_folder(&top).unwrap();
+        ready.make_folder("MUSIC/3F").unwrap();
+        ready.make_folder("MUSIC/3F").unwrap();
+        ready.copy_in("MUSIC/3F/a.mp3", &mut &[7; 100][..], &mut |_| true).unwrap();
+        ready.make_folder("MUSIC/3F").unwrap();
+        ready.make_folder("MUSIC/40").unwrap();
+        ready.make_folder("").unwrap();
+        assert_eq!(std::fs::read(top.join("DECKS/MUSIC/3F/a.mp3")).unwrap(), [7; 100]);
+        assert!(top.join("DECKS/MUSIC/40").is_dir());
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     /// S5 is about the stick only: a music file on the Mac that can't be read doesn't stop the other songs.
