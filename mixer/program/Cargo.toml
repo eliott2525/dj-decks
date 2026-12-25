@@ -15,9 +15,22 @@ path = "src/lib.rs"
 name = "deck-mixer"
 path = "src/main.rs"
 
+[[bin]]
+name = "deck-knobs"
+path = "src/bin/deck-knobs.rs"
+
 [dependencies]
 mixer-core.workspace = true
 mixer-live = { path = "../live" }
+mixer-panel = { path = "../panel" }
+board-message = { path = "../../board/message" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+board-cable = { path = "../../board/cable" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Pretends to be a board, with sockets or in the kernel.
+libc = "0.2"
 
 [lints]
 workspace = true
