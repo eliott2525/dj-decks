@@ -1,6 +1,52 @@
-#bar { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 18px; flex: none } #bar h1 { font-size: 17px; letter-spacing: -.02em } #count { color: var(--faint) } #search { width: 220px; margin-left: auto }
-#list { flex: 1; min-height: 0; overflow: auto; margin: 0 10px 10px; outline-offset: -2px } #list > div { position: relative }
-.row { position: absolute; left: 0; right: 0; height: 58px; padding: 0 10px; display: grid; align-items: center; gap: 16px; grid-template-columns: 46px minmax(150px, 1fr) 40px 40px 44px; border-radius: 12px }
-.row:hover, .row[aria-selected=true] { background: var(--pick) }
-.row .cover { width: 46px; height: 46px } .row > span { text-align: right; color: var(--soft) }
+/* The songs. No lines between them, and the buttons come with the hand. */
+#bar { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 14px 0 18px; flex: none }
+#bar h1 { font-size: 17px; letter-spacing: -.02em; flex: 0 1 auto; min-width: 60px }
+#count { color: var(--faint); white-space: nowrap; margin-right: auto }
+#search { width: 220px; flex: none }
+#listSort { background: none; color: var(--soft); padding: 0 8px } #listSort:hover { background: var(--up); color: var(--ink) }
+#listStop { background: #29292c; color: #fff; max-width: 190px; flex: 0 1 auto } #listStop:hover { background: #000 }
+#listLook { flex: none }
+#list { flex: 1; min-height: 0; overflow: auto; margin: 0 10px; outline-offset: -2px; overflow-anchor: none } #sheet { position: relative }
+#sheet::after { content: ""; position: absolute; top: 100%; height: 10px; width: 1px }
+#listNone { position: absolute; padding: 40px 24px; margin-top: 52px; color: var(--soft); align-self: center }
+#listInsert { position: absolute; z-index: 1; background: var(--head); border-radius: 1px; pointer-events: none }
+
+.row { position: absolute; inset: 0 0 auto; height: 58px; padding: 0 10px; display: grid; align-items: center; gap: 16px; grid-template-columns: 46px minmax(150px, 1.1fr) minmax(120px, 1.7fr) 40px 40px 44px 100px; border-radius: 12px; contain: layout style }
+.row:hover { background: #f8f8f9 } .row[aria-selected=true] { background: var(--pick) }
+.row.lead, #list:focus-visible .row.lead { box-shadow: inset 0 0 0 1.5px var(--faint) }
+.row .pic { position: relative; width: 46px; height: 46px }
+.row > span { text-align: right; white-space: nowrap } .row .tone, .row .long { color: var(--soft) } .row .speed.open { color: var(--faint) }
+.row.gone > :not(.to), .tile.gone > :not(.to) { opacity: .45 }
+
+/* A note on grey, until there is a cover, and for songs without one. */
+.pic { border-radius: 9px; background: #ececee url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='%23b4b4ba' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z'/%3E%3C/svg%3E") center / 38% no-repeat }
+.pic .cover { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; background: none; -webkit-user-drag: none } .pic .cover:not([src]) { visibility: hidden }
+.listen { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; background: #0008; color: #fff; opacity: 0; display: grid; place-items: center; padding: 0 }
+.listen svg { width: 18px; height: 18px } .listen:hover { background: #000a }
+.pic:hover > .listen, .on .listen { opacity: 1 } .listen:disabled { visibility: hidden }
+
 .who { min-width: 0 } .who b { display: block; font-weight: 600; font-size: 14px; letter-spacing: -.005em } .who span { display: block; color: var(--soft) }
+.strip { position: relative; height: 28px; cursor: pointer; --bar: #bcbcc2 } .on .strip { --bar: #3a3a3f } .gone .strip { cursor: default }
+.strip canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block }
+.strip u { position: absolute; inset: -4px auto -4px 0; width: 2px; background: var(--head); border-radius: 1px; pointer-events: none }
+
+.to { display: flex; gap: 5px }
+.to button { width: 30px; padding: 0; background: #fff; box-shadow: 0 0 0 1px var(--edge) inset; font-weight: 600; opacity: 0 } .to button:hover { background: var(--over) }
+.to button.in { background: #29292c; color: #fff; box-shadow: none; opacity: 1 }
+.to button.coming { opacity: 1; color: var(--faint) }
+:is(.row, .tile):is(:hover, [aria-selected=true]) .to button { opacity: 1 } :is(.row, .tile) .to button:disabled:not(.in) { opacity: .35 }
+:is(.row, .tile):not(:hover, [aria-selected=true]) .to button:disabled:not(.in) { opacity: 0 }
+.one [data-deck="1"] { display: none }
+.carrying .row:not([aria-selected=true]):hover { background: none }
+
+/* The wall of covers */
+.tile { position: absolute; top: 0; left: 0; contain: layout style }
+.tile .pic { width: 100%; aspect-ratio: 1; border-radius: 18px; margin-bottom: 13px; box-shadow: 0 5px 16px #0000001a }
+.tile[aria-selected=true] .pic { box-shadow: 0 0 0 3px #fff, 0 0 0 5px #29292c }
+.tile .listen { inset: auto -7px -7px auto; width: 46px; height: 46px; border-radius: 14px; background: #29292c; opacity: 1 } .tile .listen:hover { background: #000 }
+.tile em { position: absolute; top: 10px; left: 10px; background: #ffffffec; border-radius: 8px; padding: 3px 8px; font-style: normal; font-size: 12px; font-weight: 600; opacity: 0; pointer-events: none } .tile:hover em { opacity: 1 }
+.tile .to { margin-top: 8px }
+
+#listMenu { position: fixed; z-index: 8; min-width: 210px; max-width: 320px; max-height: min(420px, calc(100vh - 16px)); overflow: auto; padding: 6px; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; outline: none }
+#listMenu button { display: flex; gap: 8px; align-items: center; width: 100%; background: none; text-align: left; height: 32px; padding: 0 10px } #listMenu button:is(:hover, :focus) { background: var(--up); outline: none }
+#listMenu i { width: 12px; flex: none; font-style: normal } #listMenu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 10px } #listMenu input { width: 100%; height: 32px }

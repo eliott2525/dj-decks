@@ -54,7 +54,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 - `app.state`: the last `mixState`. `app.decks`: its two decks, or null. `app.stale`: the decks don't answer any more. `app.loading`: the id of the song that is on its way to each deck, or null.
 - `app.failed`: why the library couldn't be read, or null. `app.refresh()` tries again.
 - `app.place(deck)`: where that deck is heard at this moment, in seconds. `app.moving(deck)`.
-- `app.waves.get(id)` is `{data, rate}` or `{error}`, `app.covers.get(id)` is `{data}`, an address for an image. First say what you show with `.want(who, ids)`. It replaces what you wanted before.
+- `app.waves.get(id)` is `{data, rate}` or `{error}`, `app.covers.get(id)` is `{data}`, an address for an image. First say what you show with `.want(who, ids)`. It replaces what you wanted before. `app.pictures` is the same as `app.covers` with 400 pixels on a side, for the wall of covers.
 
 **What a hand does**
 
@@ -68,7 +68,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 **What changed: `app.on(what, fn)`**
 
-`songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `state` (30 times a second, with the time of the question), `stale`, `frame` (each picture), `wave` (id), `cover` (id), `hearing`, `progress`, `listening`, `sticks`, `copying`, `ready` (once, after the first list), `closing`. A part that still has something to save calls `app.change` in `closing`, before it returns.
+`songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `state` (30 times a second, with the time of the question), `stale`, `frame` (each picture), `wave` (id), `cover` (id), `picture` (id), `hearing`, `progress`, `listening`, `sticks`, `copying`, `ready` (once, after the first list), `closing`. A part that still has something to save calls `app.change` in `closing`, before it returns.
 
 The core says by itself that the decks don't answer, that a song didn't load and that a change wasn't saved. No other part repeats it.
 
