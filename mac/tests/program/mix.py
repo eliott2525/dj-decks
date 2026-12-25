@@ -1,0 +1,76 @@
+"""The new window plays two songs through the real program, and what comes out is measured."""
+from session import expect, near, run
+
+
+async def test_transition(s):
+    await s.load(0, 'Alpha')
+    near(await s.heard(), 0, 0, 0, 0)
+    await s.page.get_by_role('button', name='Play, deck A').click()
+    await s.until('app.moving(0)')
+    room = await s.heard()
+    near(room, .39, .39, 0, 0)
+    # Deck B waits behind its closed volume.
+    await s.load(1, 'Beta')
+    await s.page.get_by_role('button', name='Play, deck B').click()
+    await s.until('app.moving(1)')
+    assert max(abs(a - b) for a, b in zip(room, await s.heard())) < 1e-4
+    await s.picture('both')
+    for deck, level in [(1, 1), (0, 0)]:
+        await s.page.evaluate('([deck, level]) => app.turn("fader", deck, level)', [deck, level])
+    near(await s.heard(), .2, .2, 0, 0)
+    print('        Deck A alone, then deck B alone in the room')
+    # A deck that plays takes no other song, and says so.
+    await s.page.evaluate('app.load(1, [...app.songs.keys()][0])')
+    await expect(s.page.locator('#say')).to_contain_text('Deck B is playing')
+    assert await s.page.evaluate('app.decks[1].title') == 'Beta'
+    await s.quit()
+
+
+async def test_the_place_that_is_shown_is_the_one_that_is_heard(s):
+    await s.load(0, 'Alpha')
+    await s.page.evaluate('app.press(0, "play")')
+    await s.until('app.moving(0)')
+    await s.page.wait_for_timeout(500)
+    steps = await s.page.evaluate("""() => new Promise(done => {
+        const steps = []
+        let last = null
+        app.on('frame', at => {
+            const now = [at, app.place(0)]
+            if (last) steps.push([now[0] - last[0], (now[1] - last[1]) * 1000])
+            last = now
+            if (steps.length === 120) done(steps)
+        })
+    })""")
+    time, way = map(sum, zip(*steps))
+    back = max(0, *(-step for _, step in steps))
+    print(f'        {way / time:.4f} seconds of music in each second, never more than {back:.2f} ms back')
+    assert abs(way / time - 1) < .02 and back < 5
+    await s.quit()
+
+
+async def test_a_page_that_begins_again_while_a_deck_plays(s):
+    await s.load(0, 'Alpha')
+    await s.page.evaluate('app.press(0, "play")')
+    await s.until('app.moving(0)')
+    before = await s.page.evaluate('app.place(0)')
+    await s.load_page()
+    assert await s.page.evaluate('app.decks[0].title') == 'Alpha'
+    assert await s.page.evaluate('app.place(0)') > before
+    near(await s.heard(), .39, .39, 0, 0)
+    await s.quit()
+
+
+async def test_an_output_that_is_pulled_out(s):
+    await s.load(0, 'Alpha')
+    await s.page.evaluate('app.press(0, "play")')
+    near(await s.heard(), .39, .39, 0, 0)
+    await s.ask('mixTest', device='ears', plugged=False)
+    await s.until('!app.state.output && app.state.trouble')
+    await expect(s.page.locator('#say')).to_contain_text('Both decks are paused')
+    near(await s.heard(1.2), 0, 0, 0, 0)
+    assert not await s.page.evaluate('app.moving(0)')
+    await s.quit()
+
+
+if __name__ == '__main__':
+    run(globals())

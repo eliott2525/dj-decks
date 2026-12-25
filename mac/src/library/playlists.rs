@@ -56,6 +56,7 @@ impl Catalog {
         self.undo.push(step);
         let size = |step: &Step| match step {
             Step::Correction(_) => 0,
+            Step::TakenOut(songs) => songs.len(),
             Step::Playlists(edit) => edit.places(),
         };
         let mut places: usize = self.undo.iter().map(size).sum();

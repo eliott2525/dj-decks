@@ -1,10 +1,285 @@
-// A comparison only. No path in this module can obtain a decks_stick::Ready.
+//! The sticks that are in this Mac. [`Sticks`] tells the window when one comes or goes, and gives each a number, so that
+//! the page never names a place. [`Drives`] is the comparison of the old page, which never writes.
 use decks_home::{Home, Pack};
-use decks_stick::{Format, Stick};
+use decks_stick::{About, Format, Ready, Stick};
 use decks_types::{Library, Song};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+/// Something that the owner can copy to.
+#[derive(Debug, Clone)]
+pub enum Drive {
+    /// `image`: a test said that a disk image is fine. The app never does.
+    Real { stick: Stick, image: bool },
+    /// A folder that plays a stick in a test. It has no repair, and nobody can pull it out while a file is open.
+    #[cfg(any(test, not(target_os = "macos")))]
+    Folder(About),
+}
+
+impl Drive {
+    pub fn about(&self) -> &About {
+        match self {
+            Drive::Real { stick, .. } => stick.about(),
+            #[cfg(any(test, not(target_os = "macos")))]
+            Drive::Folder(about) => about,
+        }
+    }
+
+    /// Why nothing can be copied to it, and what the owner can do.
+    pub fn why_not(&self) -> Option<String> {
+        let About { format, read_only, .. } = self.about();
+        if let Format::Other(other) = format {
+            return Some(format!(
+                "Its format is {other}, and the player reads exFAT and FAT32. Use another stick, or erase this one as \
+                 ExFAT in Disk Utility. That takes everything off it."
+            ));
+        }
+        if matches!(self, Drive::Real { stick, .. } if stick.why_not().is_some()) {
+            return Some(
+                "It is locked. A card and its adapter can have a small switch on the side. Take it out, move the switch \
+                 away from LOCK, and put it in again."
+                    .into(),
+            );
+        }
+        read_only.then(|| "It can only be read now. Take it out and put it in again, or use another stick.".into())
+    }
+
+    /// Takes it off, repairs it and mounts it again (rule S4). Nothing can be written before.
+    pub fn ready(&self) -> Result<Ready, String> {
+        match self {
+            Drive::Real { stick, .. } => stick.clone().make_ready().map_err(|why| why.0),
+            #[cfg(any(test, not(target_os = "macos")))]
+            Drive::Folder(about) => Ready::test_folder(&about.folder).map_err(|why| why.0),
+        }
+    }
+
+    /// The same one, as it is mounted now. `None` when it was pulled out.
+    pub fn now(&self) -> Option<Drive> {
+        let now = match self {
+            Drive::Real { stick, image: true } => {
+                Drive::Real { stick: Stick::test_image(&stick.about().folder).ok()?, image: true }
+            }
+            Drive::Real { .. } => {
+                let all = Stick::all().ok()?.into_iter().map(|stick| Drive::Real { stick, image: false });
+                return all.into_iter().find(|one| one.is(self));
+            }
+            #[cfg(any(test, not(target_os = "macos")))]
+            Drive::Folder(about) => about.folder.is_dir().then(|| self.clone())?,
+        };
+        now.is(self).then_some(now)
+    }
+
+    /// Whether this is the same disk. Its folder and its free room can be others.
+    fn is(&self, other: &Drive) -> bool {
+        let (a, b) = (self.about(), other.about());
+        (&a.device, &a.name, &a.format, a.size) == (&b.device, &b.name, &b.format, b.size)
+    }
+
+    fn eject(self) -> Result<(), String> {
+        match self {
+            Drive::Real { stick, .. } => stick.eject().map_err(|why| why.0),
+            #[cfg(any(test, not(target_os = "macos")))]
+            Drive::Folder(about) => std::fs::rename(&about.folder, about.folder.with_extension("ejected"))
+                .map_err(|err| format!("“{}” can't be ejected: {err}.", about.name)),
+        }
+    }
+}
+
+/// All that are in now.
+#[cfg(target_os = "macos")]
+fn find(_: &Path) -> Result<Vec<Drive>, String> {
+    let all = Stick::all().map_err(|why| why.0)?;
+    Ok(all.into_iter().map(|stick| Drive::Real { stick, image: false }).collect())
+}
+
+/// Something that is other when a stick came or went. `diskutil` takes too long to ask it each second.
+#[cfg(target_os = "macos")]
+fn signs(_: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let disks = std::fs::read_dir("/Volumes").into_iter().flatten().flatten();
+    let mut disks: Vec<_> = disks
+        .map(|disk| format!("{:?} {:?}", disk.file_name(), disk.metadata().map(|about| about.dev()).ok()))
+        .collect();
+    disks.sort();
+    disks.join("\n")
+}
+
+/// A test has a file `sticks` beside its library. Each line is the folder where one is mounted, a disk image too, or
+/// describes a folder that plays one: `{"path", "format", "size", "free"}`.
+#[cfg(not(target_os = "macos"))]
+fn find(dir: &Path) -> Result<Vec<Drive>, String> {
+    let lines = std::fs::read_to_string(dir.with_file_name("sticks")).unwrap_or_default();
+    Ok(lines.lines().filter_map(played).collect())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn played(line: &str) -> Option<Drive> {
+    let Ok(said) = serde_json::from_str::<Value>(line) else {
+        let folder = Path::new(line);
+        let real = Stick::at(folder).map(|stick| Drive::Real { stick, image: false });
+        return real.or_else(|_| Stick::test_image(folder).map(|stick| Drive::Real { stick, image: true })).ok();
+    };
+    let folder = PathBuf::from(said["path"].as_str()?).canonicalize().ok()?;
+    let room = rustix::fs::statvfs(&folder).ok()?;
+    let format = match said["format"].as_str().unwrap_or("exFAT") {
+        "exFAT" => Format::Exfat,
+        "FAT32" => Format::Fat32,
+        other => Format::Other(other.into()),
+    };
+    Some(Drive::Folder(About {
+        name: folder.file_name()?.to_string_lossy().into_owned(),
+        size: said["size"].as_u64().unwrap_or(room.f_blocks * room.f_frsize),
+        free: said["free"].as_u64().unwrap_or(room.f_bavail * room.f_frsize),
+        device: folder.display().to_string(),
+        read_only: said["locked"] == true,
+        folder,
+        format,
+    }))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn signs(dir: &Path) -> String {
+    let lines = std::fs::read_to_string(dir.with_file_name("sticks")).unwrap_or_default();
+    let there = |line: &str| played(line).is_some().to_string();
+    lines.lines().map(there).chain([lines.clone()]).collect::<Vec<_>>().join("\n")
+}
+
+/// The sticks that the page knows, by number.
+#[derive(Clone)]
+pub struct Sticks(Arc<Shared>);
+
+struct Shared {
+    dir: PathBuf,
+    /// Every one that was ever in, so that the same stick keeps its number when a copy takes it off and mounts it again.
+    known: Mutex<Vec<Drive>>,
+    /// What the page heard last. The lock is held while somebody looks.
+    there: Mutex<There>,
+}
+
+struct There {
+    list: Value,
+    signs: String,
+    /// A copy takes the stick off and mounts it again. The window must not think that somebody pulled it out.
+    held: bool,
+}
+
+/// While it lives, nobody looks which sticks are there.
+pub struct Hold(Sticks);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut there = self.0.0.there.lock().unwrap();
+        // Its free room is another one now.
+        (there.held, there.signs) = (false, String::from("?"));
+    }
+}
+
+impl Sticks {
+    pub fn new(dir: &Path) -> Self {
+        let there = There { list: json!([]), signs: String::new(), held: false };
+        Self(Arc::new(Shared { dir: dir.into(), known: Mutex::default(), there: Mutex::new(there) }))
+    }
+
+    /// These, in this order, with the numbers from 0.
+    #[cfg(test)]
+    pub fn test(dir: &Path, drives: Vec<Drive>) -> Self {
+        let sticks = Self::new(dir);
+        *sticks.0.known.lock().unwrap() = drives;
+        sticks
+    }
+
+    /// Those that are in now.
+    pub fn look(&self) -> Result<Value, String> {
+        let mut there = self.0.there.lock().unwrap();
+        if there.held {
+            return Ok(there.list.clone());
+        }
+        // First, so that one that comes in the meantime is seen the next time.
+        there.signs = signs(&self.0.dir);
+        let found = find(&self.0.dir)?;
+        there.list = found.into_iter().map(|drive| self.describe(drive)).collect();
+        Ok(there.list.clone())
+    }
+
+    fn describe(&self, drive: Drive) -> Value {
+        let mut known = self.0.known.lock().unwrap();
+        let at = known.iter().position(|one| one.is(&drive)).unwrap_or(known.len());
+        let About { name, format, size, free, .. } = drive.about();
+        let answer = json!({
+            "id": at.to_string(), "name": name, "format": format.to_string(), "size": size, "free": free,
+            "why": drive.why_not()
+        });
+        if at == known.len() {
+            known.push(drive);
+        } else {
+            known[at] = drive;
+        }
+        answer
+    }
+
+    pub fn get(&self, id: &Value) -> Result<Drive, String> {
+        let known = self.0.known.lock().unwrap();
+        let drive = id.as_str().and_then(|id| id.parse::<usize>().ok()).and_then(|at| known.get(at));
+        drive.cloned().ok_or_else(|| "Choose a stick.".into())
+    }
+
+    /// The number of the stick that this folder is on.
+    pub fn around(&self, folder: &Path) -> Option<String> {
+        self.look().ok()?;
+        let folder = folder.canonicalize().ok()?;
+        let known = self.0.known.lock().unwrap();
+        let at = known.iter().position(|one| folder.starts_with(&one.about().folder) && one.now().is_some())?;
+        Some(at.to_string())
+    }
+
+    pub fn hold(&self) -> Hold {
+        self.0.there.lock().unwrap().held = true;
+        Hold(self.clone())
+    }
+
+    /// Takes a stick off, so that it can be pulled out.
+    pub fn eject(&self, id: &Value) -> Result<Value, String> {
+        let drive = self.get(id)?;
+        let name = drive.about().name.clone();
+        let _hold = self.hold();
+        let now = drive.now().ok_or_else(|| format!("“{name}” isn't there any more."))?;
+        now.eject()?;
+        Ok(json!({"name": name}))
+    }
+
+    /// Answers the page, and tells it when a stick came or went.
+    pub fn watch(self, asked: mpsc::Receiver<crate::Request>, tell: impl Fn(Value)) {
+        let mut told = json!([]);
+        loop {
+            match asked.recv_timeout(Duration::from_secs(1)) {
+                Ok(request) => {
+                    let answer = self.look();
+                    if let Ok(list) = &answer {
+                        told = list.clone();
+                    }
+                    request.reply(answer);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let same = {
+                        let there = self.0.there.lock().unwrap();
+                        there.held || there.signs == signs(&self.0.dir)
+                    };
+                    if !same
+                        && let Ok(list) = self.look()
+                        && list != told
+                    {
+                        told = list.clone();
+                        tell(json!({"sticks": list}));
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Drives(Vec<Stick>);

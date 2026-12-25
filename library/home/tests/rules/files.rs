@@ -34,9 +34,11 @@ fn lie(folder: &Path) {
 fn only_new_and_changed_files_are_read_again() {
     let (folder, _, _) = filled("again", 6);
     let music = folder.join("music");
+    let mut home = Home::open(&folder.join("library")).unwrap();
+    // The files are from a moment ago, so they are read once more, and that is no news.
+    assert!(!home.look(&music).unwrap().changed);
     put(&folder, "music/text.mp3", b"no music");
     wait_until_old();
-    let mut home = Home::open(&folder.join("library")).unwrap();
     home.look(&music).unwrap();
     lie(&folder);
     let read = |home: &Home| -> Vec<usize> {
@@ -44,7 +46,7 @@ fn only_new_and_changed_files_are_read_again() {
         titles.enumerate().filter(|(_, title)| title != "not read").map(|(number, _)| number).collect()
     };
     let scan = home.look(&music).unwrap();
-    assert_eq!((read(&home), scan.unreadable.len()), (vec![], 1), "nothing changed");
+    assert_eq!((read(&home), scan.unreadable.len(), scan.changed), (vec![], 1, false), "nothing changed");
 
     // Another size, the same size with another time, and the same size and time with other bytes.
     let old = std::fs::metadata(music.join("002.wav")).unwrap().modified().unwrap();
@@ -61,6 +63,7 @@ fn only_new_and_changed_files_are_read_again() {
     std::fs::rename(copy, music.join("003.wav")).unwrap();
     let scan = home.look(&music).unwrap();
     assert_eq!((scan.new.len(), scan.gone.len()), (2, 2), "the two with other music are other songs");
+    assert!(scan.changed);
     assert_eq!(read(&home), [0, 1, 6, 7]);
 
     let mut told = Vec::new();

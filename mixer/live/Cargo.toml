@@ -1,0 +1,19 @@
+[package]
+name = "mixer-live"
+description = "Two live stereo sounds into the mixer, each with a clock of its own, and the room and the headphones out. Knows no sound card"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mixer-core.workspace = true
+
+[dev-dependencies]
+# Notes and noise to measure with, the measure of a click, and the counter of reserved memory.
+mixer-bench = { path = "../bench" }
+deck-bench = { path = "../../engine/bench" }
+
+[lints]
+workspace = true

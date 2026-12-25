@@ -149,9 +149,18 @@ shot songs
 
 echo "== A deck"
 press "Long Night" double || stop "a song can be clicked"
-sleep 3
-[[ $(words | grep -o Long Night | wc -l) -ge 2 ]] || stop "a song comes onto a deck"
+# Its name stands on the deck and in the list. The app still listens to the songs meanwhile.
+for _ in $(seq 20); do
+    [[ $(words | grep -o "Long Night" | wc -l) -ge 2 ]] && loaded=yes && break
+    sleep 1
+done
+[[ ${loaded:-} ]] || stop "a song comes onto a deck"
 result "a song comes onto a deck" yes
+# What it finds appears in the window, and only the deck may move there now.
+for _ in $(seq 60); do
+    [[ $(words) =~ (Listening|Preparing|songs?\ left) ]] || break
+    sleep 1
+done
 moves && stop "nothing moves before Play"
 script 'tell application "System Events" to key code 49'
 sleep 1

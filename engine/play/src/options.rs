@@ -46,6 +46,8 @@ pub struct Options {
     pub busy: u32,
     pub priority: u32,
     pub save: Option<PathBuf>,
+    /// Where the mixer listens, which is a program of its own.
+    pub mixer: Option<PathBuf>,
     /// `-` is the output.
     pub json: Option<PathBuf>,
     pub keyboard: Option<PathBuf>,
@@ -84,6 +86,7 @@ impl Options {
             busy: 0,
             priority: 0,
             save: None,
+            mixer: None,
             json: None,
             keyboard: None,
             stick: None,
@@ -142,6 +145,7 @@ impl Options {
                 "--priority" => priority = Some(whole(name, &value, 0, 95)?),
                 "--save" if value == "-" => return Err("'--save' needs the name of a file".into()),
                 "--save" => o.save = Some(value.into()),
+                "--mixer" => o.mixer = Some(value.into()),
                 "--json" => o.json = Some(value.into()),
                 "--stick" => o.stick = Some(value.into()),
                 "--keyboard" if !keys => return Err("'--keyboard' only works with 'keys'".into()),
@@ -176,6 +180,10 @@ impl Options {
         if o.card.is_some() && o.to != To::Card {
             return Err("'--card' only works with '--to card'".into());
         }
+        // On the pretend clock of `nowhere`, the sound comes as fast as the processor can, and no mixer can take that.
+        if o.mixer.is_some() && o.to != To::Clock {
+            return Err("'--mixer' only works with '--to clock'".into());
+        }
         if o.to != To::Nowhere && runs.is_some_and(|runs| runs > 1) {
             return Err("'--runs' only works with '--to nowhere'".into());
         }
@@ -188,7 +196,7 @@ impl Options {
     }
 }
 
-const KNOWN: [&str; 16] = [
+const KNOWN: [&str; 17] = [
     "--to",
     "--card",
     "--rate",
@@ -202,6 +210,7 @@ const KNOWN: [&str; 16] = [
     "--busy",
     "--priority",
     "--save",
+    "--mixer",
     "--json",
     "--keyboard",
     "--stick",
@@ -310,6 +319,8 @@ mod tests {
             "made-up --to space",
             "made-up --to clock --runs 2",
             "made-up --card x",
+            "made-up --mixer a",
+            "made-up --to card --mixer a",
             "made-up --beats",
             "made-up --beats now",
             "made-up --beats finder",

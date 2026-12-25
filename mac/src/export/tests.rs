@@ -1,4 +1,5 @@
 //! With the real library, the real writer and short files of silence or noise. No stick and no other disk is touched.
+mod stick;
 mod update;
 
 use super::*;

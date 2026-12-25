@@ -5,6 +5,7 @@
 
 use crate::backup::flush;
 use crate::corrections::{all_corrections, corrections_of, grid, key, saw};
+use crate::missing::hidden;
 use crate::playlists::{has_table, make_table};
 use crate::scan::{Stamp as FileStamp, away};
 use crate::waves;
@@ -332,12 +333,16 @@ impl Home {
         Ok(change)
     }
 
-    /// Every song that was ever seen, the oldest first, also those that are gone.
+    /// Every song that was ever seen, the oldest first, also those that are gone. Without those that the owner took out,
+    /// as long as they have no file (rule M7).
     pub fn entries(&self) -> Result<Vec<Entry>, Problem> {
-        self.entries_of(None)
+        let hidden = hidden(&self.db)?;
+        let mut entries = self.entries_of(None)?;
+        entries.retain(|entry| !entry.files.is_empty() || !hidden.contains(&entry.song.id));
+        Ok(entries)
     }
 
-    /// One of them, without reading the others.
+    /// One of them, without reading the others, also one that the owner took out.
     pub fn entry(&self, id: AudioId) -> Result<Option<Entry>, Problem> {
         Ok(self.entries_of(Some(id))?.pop())
     }

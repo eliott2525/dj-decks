@@ -1,0 +1,19 @@
+[package]
+name = "mixer-program"
+description = "The mixer as a program of its own: two players come in through sockets, and a pretend card asks for the sound"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "deck-mixer"
+path = "src/main.rs"
+
+[dependencies]
+mixer-core.workspace = true
+mixer-live = { path = "../live" }
+
+[lints]
+workspace = true

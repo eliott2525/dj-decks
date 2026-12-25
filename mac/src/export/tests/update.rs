@@ -5,21 +5,21 @@ use decks_types::{Correction, Device, Stamp};
 use std::collections::BTreeMap;
 
 /// The titles of each playlist in an export, in its order.
-type Lists = Vec<(String, Vec<String>)>;
+pub type Lists = Vec<(String, Vec<String>)>;
 
-fn lists(library: &Library) -> Lists {
+pub fn lists(library: &Library) -> Lists {
     let title = |at: &u32| library.songs[*at as usize].title.clone();
     library.playlists.iter().map(|list| (list.name.clone(), list.songs.iter().map(title).collect())).collect()
 }
 
-fn read(folder: &Path) -> Library {
+pub fn read(folder: &Path) -> Library {
     // Every track that it names is there, and is the right one.
     let checked = decks_store::check(folder, true, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
     assert!(checked.is_good(), "{checked:?}");
     checked.read.library
 }
 
-fn expected(all: &[(&str, &[&str])]) -> Lists {
+pub fn expected(all: &[(&str, &[&str])]) -> Lists {
     all.iter().map(|(name, songs)| (name.to_string(), songs.iter().map(|song| song.to_string()).collect())).collect()
 }
 

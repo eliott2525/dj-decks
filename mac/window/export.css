@@ -1,1 +1,25 @@
-/* The window that copies playlists onto a stick. */
+/* Copy to a stick, at the bottom of the sidebar. It has the same height with a stick, without one, and during a copy. */
+#out { position: relative }
+#out #copy { height: 44px } #out #copy .two { flex: 1; min-width: 0; display: grid } #out #copy small { font-size: 12px; line-height: 15px; font-weight: 400; color: var(--faint) }
+/* The free space goes to a second line, which nobody sees, when it doesn't fit behind the name. */
+#out #copy small { display: flex; flex-wrap: wrap; max-height: 15px; overflow: hidden } #out #copy small span { max-width: 100%; white-space: pre }
+#out .icon { width: 18px; height: 18px; margin: 0 3px; stroke: currentColor; color: var(--soft) }
+#out #copy.in { padding-right: 34px } #out .eject { position: absolute; right: 4px; top: 8px; width: 28px; height: 28px; padding: 0; justify-content: center; border-radius: 9px } #out .eject .icon { margin: 0 }
+#copying { height: 44px; padding: 0 2px 2px 13px; align-content: center } #copying .line { margin-right: 10px }
+#out #copying button { width: auto; height: 24px; padding: 0 8px; border-radius: 9px; color: var(--soft) } #out #copying button:hover { background: #0000000a; color: var(--ink) }
+#out #copying .words { grid-area: 1 / 1 / 3 / 2; display: grid; gap: 0; width: 100%; height: auto; padding: 0; text-align: left; color: inherit; font-weight: 600 } #out #copying .words:hover { background: none }
+
+/* The dialog. Its middle is as high as what is in it: with `flex: 1`, WebKit begins at 0 and leaves a dialog without a middle. */
+#send > div { flex: 0 1 auto }
+#send .halves { display: grid; grid-template-columns: 1fr 1fr; gap: 28px } #send .halves > div { min-width: 0 } #send .halves h2 { margin-bottom: 6px }
+#send .job .line { grid-column: 1 / 3 } #send .job { column-gap: 0 }
+/* It ends in the middle of a row, which says that more of them follow. */
+#send .ticks { max-height: 208px; overflow: auto; overscroll-behavior: contain; padding: 0 8px; margin: 0 -8px }
+#send .folder { margin-top: 8px } #send .none { margin-bottom: 4px }
+#send .plan, #send .end { display: grid; gap: 14px } #send .plan:empty { display: none } #send .halves ~ .plan { min-width: 0 }
+#send .sums { display: grid; gap: 8px; padding: 14px; border-radius: 12px; background: var(--side) }
+#send .sums > div { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 0 12px } #send .sums b { text-align: right; font-weight: 650 } #send .sums small { grid-area: 2 / 2 / 3 / 4; font-size: 12px; color: var(--faint) }
+#send .sums button { height: 20px; padding: 0 7px; font-size: 12px } #send .sums button:hover { background: var(--over) }
+#send .sums ul { grid-area: 2 / 2 / 3 / 4; margin: 2px 0 0; padding: 0; list-style: none; max-height: 150px; overflow: auto; overscroll-behavior: contain; font-size: 12px; color: var(--soft) } #send li { padding: 1px 0; overflow-wrap: anywhere }
+#send .alarm { overflow-wrap: anywhere } #send .alarm button { justify-self: start }
+#send > footer > p { min-width: 0; overflow-wrap: anywhere }

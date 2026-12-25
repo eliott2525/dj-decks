@@ -17,7 +17,7 @@ enum {
     NSBackingStoreBuffered = 2, NSApplicationActivationPolicyRegular = 0, NSModalResponseOK = 1,
     WKNavigationActionPolicyAllow = 1, WKNavigationActionPolicyCancel = 0,
     NSWindowStyleMaskFullSizeContentView = 1 << 15, NSWindowTitleHidden = 1, NSWindowToolbarStyleUnified = 3,
-    NSEventMaskLeftMouseDown = 1 << 1,
+    NSEventTypeLeftMouseDown = 1, NSEventTypeLeftMouseUp = 2, NSEventTypeLeftMouseDragged = 6,
     NSEventModifierFlagControl = 1 << 18, NSEventModifierFlagOption = 1 << 19, NSEventModifierFlagCommand = 1 << 20,
     WKUserScriptInjectionTimeAtDocumentStart = 0
 };
@@ -78,7 +78,7 @@ enum {
 @end
 @interface NSEvent : NSObject
 @property(class, readonly) unsigned long pressedMouseButtons;
-+ (id)addLocalMonitorForEventsMatchingMask:(unsigned long long)mask handler:(NSEvent *(^)(NSEvent *event))handler;
+@property(readonly) unsigned long type;
 @end
 @interface NSMenuItem : NSObject
 - (instancetype)initWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)key;
@@ -110,6 +110,7 @@ enum {
 @property(strong) NSToolbar *toolbar;
 @property long toolbarStyle;
 - (instancetype)initWithContentRect:(NSRect)rect styleMask:(unsigned long)mask backing:(unsigned long)backing defer:(BOOL)d;
+- (void)sendEvent:(NSEvent *)event;
 - (BOOL)setFrameAutosaveName:(NSString *)name;
 - (BOOL)setFrameUsingName:(NSString *)name;
 - (BOOL)makeFirstResponder:(id)responder;
@@ -171,5 +172,50 @@ enum {
 - (void)evaluateJavaScript:(NSString *)script completionHandler:(void (^)(id, id))handler;
 - (id)loadFileURL:(NSURL *)page allowingReadAccessToURL:(NSURL *)folder;
 - (id)reload;
+- (void)mouseDown:(NSEvent *)event;
+- (void)mouseDragged:(NSEvent *)event;
+- (void)mouseUp:(NSEvent *)event;
 @property(weak) id navigationDelegate;
+@end
+// The rest is for drop.m.
+typedef unsigned long NSDragOperation;
+enum { NSDragOperationCopy = 1 };
+extern NSString *const NSPasteboardTypeFileURL;
+@interface NSArray<Kind> : NSObject
++ (instancetype)arrayWithObjects:(const Kind[])objects count:(unsigned long)count;
+- (Kind)objectAtIndex:(unsigned long)n;
+- (NSArray<Kind> *)arrayByAddingObject:(Kind)object;
+@property(readonly) unsigned long count;
+@end
+@interface NSMutableArray<Kind> : NSArray<Kind>
++ (instancetype)array;
+- (void)addObject:(Kind)object;
+@end
+@interface NSString (Parts)
+- (BOOL)containsString:(NSString *)part;
+@end
+@interface NSURL (Files)
+@property(readonly) BOOL isFileURL;
+@property(readonly) NSURL *filePathURL;
+@property(readonly) const char *fileSystemRepresentation __attribute__((objc_returns_inner_pointer));
+@end
+@interface NSOpenPanel (Several)
+@property(readonly) NSArray<NSURL *> *URLs;
+@end
+@interface NSPasteboard : NSObject
+- (NSArray *)readObjectsForClasses:(NSArray<Class> *)classes options:(id)options;
+@end
+@protocol NSDraggingInfo
+@property(readonly) id draggingSource;
+@property(readonly) NSPasteboard *draggingPasteboard;
+@end
+@interface WKWebView (Dragging)
+- (void)registerForDraggedTypes:(NSArray<NSString *> *)types;
+@property(readonly) NSArray<NSString *> *registeredDraggedTypes;
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info;
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info;
+- (void)draggingExited:(id<NSDraggingInfo>)info;
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)info;
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info;
+- (void)concludeDragOperation:(id<NSDraggingInfo>)info;
 @end

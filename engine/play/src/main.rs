@@ -15,6 +15,7 @@ mod options;
 mod os;
 mod outputs;
 mod play;
+mod plug;
 mod report;
 mod script;
 mod search;
@@ -69,6 +70,7 @@ STICK is the folder with DECKS in it. SONG is the start of a song's number, or w
   --busy N                 N threads that keep the processor busy (0)
   --priority N             ask for a real-time priority, 0 doesn't ask (nowhere: 0, else 70)
   --save FILE.wav          write the sound
+  --mixer SOCKET           only clock: also send the sound to the mixer that listens there
   --json FILE              write the report as JSON, - for the output
   --keyboard DEVICE        only keys: a keyboard such as /dev/input/event3
 

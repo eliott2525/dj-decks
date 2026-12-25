@@ -6,7 +6,7 @@ window.decks = (() => {
   const session = crypto.getRandomValues(new Uint32Array(1))[0] || 1
   let serial = 0, notify = () => {}
   // What the program tells without being asked, by name.
-  const news = { progress() {}, song() {}, listening() {} }
+  const news = { progress() {}, song() {}, listening() {}, sticks() {}, copying() {} }
 
   function call(op, args = {}) {
     return new Promise((resolve, reject) => {
