@@ -525,8 +525,8 @@ fn a_tap_after_another_device_brings_no_jump_of_the_speed() {
                 for (n, two) in speeds.windows(2).enumerate() {
                     assert!((two[1] - two[0]).abs() < 0.02, "{name}: from {} to {} at {n}", two[0], two[1]);
                 }
-                let most = speeds.iter().fold(0.0, |most: f64, speed| most.max(*speed));
-                println!("{name}: at most {most}");
+                // A trackpad is heard later than a wheel, so for a moment both can be there (rule 57a).
+                assert!(speeds.iter().all(|speed| (-0.001..1.98).contains(speed)), "{name}");
                 assert_eq!(speeds[speeds.len() - 1], 1.0);
             }
         }
