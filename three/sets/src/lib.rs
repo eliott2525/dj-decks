@@ -10,8 +10,13 @@
 //! - `replay` plays again what the three real programs have recorded;
 //! - `faults` puts mistakes in on purpose, to see whether the judge finds them.
 
+pub mod deck;
 pub mod dice;
 pub mod plan;
+pub mod same;
+pub mod script;
+pub mod songs;
+pub mod stick;
 
 /// Frames per second of everything here.
 pub const RATE: u32 = 48_000;
