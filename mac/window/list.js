@@ -27,7 +27,7 @@ app.part('list', () => {
       <button id="listSort" class="quiet opens" aria-haspopup="menu" aria-expanded="false"></button>
       <div id="listLook" class="seg" role="group" aria-label="Show as"><button data-look="list">List</button><button data-look="covers">Covers</button></div>
       <input id="search" type="search" placeholder="Search title or artist" aria-label="Search title or artist" autocomplete="off" spellcheck="false"></div>
-    <div id="list" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Songs"><div id="listNone" class="nothing" role="status" hidden>${icon(NOTE)}<h2></h2><p></p></div><div id="sheet"><i id="listInsert" hidden></i></div></div>
+    <div id="list" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Songs"><div id="listNone" class="nothing" role="status" hidden>${icon(NOTE)}<h2></h2><p></p><button id="listAll" hidden>Go to All music</button></div><div id="sheet"><i id="listInsert" hidden></i></div></div>
     <div id="listMenu" class="menu" role="menu" tabindex="-1" hidden></div>`
   const $ = id => document.getElementById(id)
   const list = $('list'), sheet = $('sheet'), search = $('search'), menu = $('listMenu'), insert = $('listInsert')
@@ -215,9 +215,13 @@ app.part('list', () => {
       : shown?.words ? ['No song with these words', 'Press Escape to see all songs again.']
         : shown?.check ? ['Nothing to check here', '']
           : !open ? ['No songs yet', 'Your songs appear here when you add music.']
-            : own() ? ['No songs yet', 'Drag songs here, or press + next to a song.'] : ['No songs here', '']
+            : !own() ? ['No songs here', '']
+              : !app.songs.size ? ['No songs yet', 'Add music first. Then drag songs onto this playlist.']
+                : ['No songs yet', `Drag songs from All music onto “${open.name}” on the left, or press + next to a song.`]
     text(none.querySelector('h2'), head)
     text(none.querySelector('p'), more)
+    // Here is no song that a hand could drag. This button goes to where they are.
+    $('listAll').hidden = !shown || !own() || !!shown.words || !!shown.check || !app.songs.size || !!app.failed
   }
 
   // How long all of them play.
@@ -602,12 +606,15 @@ app.part('list', () => {
     }
   }
   $('listAdd').onclick = event => choice(event.currentTarget, hand())
+  $('listAll').onclick = () => { app.browse('all'); list.focus({ preventScroll: true }) }
   $('listStop').onclick = () => { quiet(); list.focus({ preventScroll: true }) }
 
   /* ---------- a small menu ---------- */
 
   // The button whose menu this same press has just closed. Its click must not open it again. `came` had the keys before.
   let shut = null, opener = null, came = null
+  // Makes the new playlist whose name is being typed in the menu.
+  let typing = null
 
   // `near` is a button, or a place {x, y}. Each row is {name, tick, run}, or null for a line. `tick` is true, false or
   // 'mixed'. `run` returning true keeps the menu open.
@@ -641,6 +648,10 @@ app.part('list', () => {
     opener?.setAttribute('aria-expanded', false)
     opener = null
     if (back) (came?.closest('#bar button') ?? list).focus({ preventScroll: true })
+    // Whatever closes the menu keeps the name, as in the sidebar. Only Escape doesn't.
+    const make = typing
+    typing = null
+    make?.()
   }
   const reopened = near => {
     const same = !!near && shut === near
@@ -664,8 +675,9 @@ app.part('list', () => {
     if (event.isComposing) return
     // The key that opened the menu can still be down. It must not choose a line as well.
     if (event.key === 'Enter' && event.repeat) return event.preventDefault()
-    if (event.key === 'Escape' || event.key === 'Tab') close()
-    else if (event.target.matches('input')) return
+    if (event.key === 'Escape') typing = null
+    if (event.key === 'Escape' || event.key === 'Tab' && !typing) close()
+    else if (typing) return
     else if (to !== undefined) all[(to + all.length) % all.length]?.focus()
     else if (event.key.length === 1 && event.key !== ' ' && !event.metaKey) {
       // A letter goes to the next line that begins with it.
@@ -738,19 +750,23 @@ app.part('list', () => {
   }
 
   function naming(button, held) {
-    const input = app.element('<input aria-label="Name of the new playlist" value="New playlist" maxlength="200">')
-    button.replaceWith(input)
+    const row = app.element(`<div class="naming"><input aria-label="Name of the new playlist" value="New playlist" maxlength="200" spellcheck="false" autocomplete="off">
+      <button class="main">Create</button></div>`), [input, create] = row.children
+    button.replaceWith(row)
+    typing = () => {
+      const name = input.value.trim()
+      if (name) app.change('playlistMake', { name, ids: held.ids }).then(({ made }) => {
+        app.say(`${held.label} added to “${app.playlist(made)?.name ?? name}”`)
+      }, () => {})
+    }
+    create.onclick = () => close()
     input.focus()
     input.select()
     input.scrollIntoView({ block: 'nearest' })
     input.onkeydown = event => {
       if (event.key !== 'Enter' || event.isComposing) return
       event.preventDefault()
-      const name = input.value.trim()
       close()
-      if (name) app.change('playlistMake', { name, ids: held.ids }).then(({ made }) => {
-        app.say(`${held.label} added to “${app.playlist(made)?.name ?? name}”`)
-      }, () => {})
     }
     return true
   }
@@ -1000,6 +1016,8 @@ app.part('list', () => {
     app.pictures.again()
     find()
   })
+  // What is typed in the menu is saved too.
+  app.on('closing', () => close(false))
   app.on('playlists', () => {
     // Nothing in All music depends on a playlist.
     if (app.open !== 'all' || !shown || shown.open !== 'all') find()

@@ -489,7 +489,7 @@ def test_each_song_of_a_playlist_shows_its_place(page):
 
 def test_a_playlist_without_songs_says_what_to_do(page):
     open_list(page, 'Empty', 0)
-    expect(page.locator('#listNone')).to_contain_text('Drag songs here')
+    expect(page.locator('#listNone')).to_contain_text('Drag songs from All music onto “Empty”')
     # The words stand together, in the middle.
     head, more, box = [page.locator(one).bounding_box() for one in ('#listNone h2', '#listNone p', '#list')]
     assert 0 <= more['y'] - head['y'] - head['height'] < 16, (head, more)
@@ -689,7 +689,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     quiet(page)
     assert playlist(page, 'Late <b>hours</b>') == ['12']
     assert page.evaluate('document.activeElement.id') == 'list'
-    # Escape and a click beside it change nothing, and a key that stays down doesn't either.
+    # Escape changes nothing, and a key that stays down doesn't either.
     sent = len(asked(page))
     page.keyboard.down('Shift')
     page.keyboard.down('Enter')
@@ -702,6 +702,75 @@ def test_the_plus_shows_where_a_song_already_is(page):
     page.keyboard.press('Escape')
     expect(menu).to_be_hidden()
     assert [op for op, _ in asked(page)[sent:] if op.startswith('playlist')] == []
+
+
+
+def name_a_new_one(page, name, n=12):
+    """+ beside a song, New playlist, and the name. Nothing has saved it yet."""
+    row(page, n).scroll_into_view_if_needed()
+    row(page, n).hover()
+    row(page, n).get_by_text('+', exact=True).click()
+    page.locator('#listMenu').get_by_text('New playlist').click()
+    page.keyboard.type(name)
+
+
+def test_every_way_out_of_the_menu_keeps_the_new_playlist(page):
+    page.locator('#screens button', has_text='Library').click()
+    menu, made = page.locator('#listMenu'), lambda: len(asked(page, 'playlistMake'))
+    name_a_new_one(page, 'With the button')
+    picture(page, 'naming')
+    menu.get_by_role('button', name='Create').click()
+    quiet(page)
+    assert playlist(page, 'With the button') == ['12'] and menu.is_hidden()
+    expect(page.locator('#say')).to_contain_text('added to “With the button”')
+    name_a_new_one(page, 'With a click elsewhere')
+    page.locator('#bar h1').click()
+    quiet(page)
+    assert playlist(page, 'With a click elsewhere') == ['12'] and menu.is_hidden()
+    name_a_new_one(page, 'With the list')
+    page.locator('#list').evaluate('list => { list.scrollTop += 200 }')
+    until(page, "app.playlists.some(one => one.name === 'With the list')")
+    # Tab goes to the button, and Space presses it.
+    name_a_new_one(page, 'With Tab')
+    page.keyboard.press('Tab')
+    page.keyboard.press('Space')
+    quiet(page)
+    assert playlist(page, 'With Tab') == ['12'] and made() == 4
+    # Each one is made once. Escape makes none, and neither does a menu that is closed after it.
+    name_a_new_one(page, 'Oops')
+    page.keyboard.press('Escape')
+    expect(menu).to_be_hidden()
+    page.keyboard.press('Shift+Enter')
+    page.locator('#bar h1').click()
+    page.wait_for_timeout(50)
+    assert made() == 4 and not asked(page, 'mixPress')
+
+
+def test_a_name_in_the_menu_is_saved_when_decks_quits(page):
+    name_a_new_one(page, 'Half a na', 2)
+    assert page.evaluate('decksBeforeQuit()')
+    assert [one['name'] for one in asked(page, 'playlistMake')] == ['Half a na']
+
+
+def test_an_empty_playlist_says_where_the_songs_are(page):
+    page.get_by_role('button', name='New playlist').click()
+    page.keyboard.type('Tonight')
+    page.keyboard.press('Enter')
+    none, go = page.locator('#listNone'), page.get_by_role('button', name='Go to All music')
+    expect(none).to_contain_text('onto “Tonight” on the left')
+    picture(page, 'empty')
+    go.click()
+    expect(none).to_be_hidden()
+    assert page.evaluate('app.open') == 'all'
+    row(page, 3).hover()
+    row(page, 3).get_by_text('+', exact=True).click()
+    page.locator('#listMenu').get_by_text('Tonight').click()
+    quiet(page)
+    assert playlist(page, 'Tonight') == ['3']
+    # Other lists without songs don't offer it.
+    page.locator('#search').fill('zzzz')
+    expect(none).to_contain_text('No song with these words')
+    expect(go).to_be_hidden()
 
 
 def test_the_other_mouse_button_shows_what_is_possible(page):

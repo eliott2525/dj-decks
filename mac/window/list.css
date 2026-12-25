@@ -54,4 +54,5 @@
 .tile em { position: absolute; top: 10px; left: 10px; background: #ffffffec; border-radius: 8px; padding: 3px 8px; font-style: normal; font-size: 12px; font-weight: 600; opacity: 0; pointer-events: none } .tile:hover em { opacity: 1 }
 .tile .to { margin-top: 8px }
 
-#listMenu { max-height: min(420px, calc(100vh - 16px)); overflow: auto; outline: none } #listMenu button:focus { background: var(--up); outline: none } #listMenu input { width: 100% }
+#listMenu { max-height: min(420px, calc(100vh - 16px)); overflow: auto; outline: none } #listMenu button:focus { background: var(--up); outline: none }
+.naming { display: flex; gap: 6px } .naming input { flex: 1; min-width: 0; width: 0; user-select: text; -webkit-user-select: text } #listMenu .naming button { width: auto; flex: none; background: var(--dark) } #listMenu .naming button:is(:hover, :focus) { background: #000 }
