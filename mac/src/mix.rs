@@ -9,6 +9,7 @@ mod rig;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod sound;
+mod watch;
 
 #[cfg(not(target_os = "macos"))]
 use pretend as card;

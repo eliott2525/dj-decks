@@ -3,6 +3,7 @@
 //! [`Rig::fill`] runs inside the card's deadline. It follows the rules for the code that makes sound in `engine/SPEC.md`:
 //! no memory reserved or freed, no lock, no system call. The window only writes numbers into [`Shared`], and each block
 //! takes the newest ones.
+use super::watch::{Block, Lates, PARTS, Times, Watch, watch};
 use deck_core::{Deck, Engine, Frame, Hand, Loaded, Nudge, ROOM, SILENCE, Stamped, Status, Wheel};
 use deck_live::{Nanos, Player, Remote};
 use mixer_core::{Control, HEADROOM, Listen, Meters, Mixer, Move, Outputs};
@@ -34,12 +35,9 @@ pub struct Shared {
     song: AtomicBool,
     /// The two channels, the room, the headphones, and what the two limiters do.
     meters: [AtomicU32; 6],
-    /// Blocks that were made since the start. It stands still when the card has stopped asking.
+    /// Blocks that a card got since the start. It stands still when the card has stopped asking.
     pub blocks: AtomicU64,
-    /// Blocks that took at least as long as they last, with both decks and the mixer.
-    pub late: AtomicU64,
-    /// The slowest block, as a part of the time it lasts.
-    slowest: AtomicU32,
+    pub times: Times,
     /// How many presses of each deck, and of the player for a song of the list, have taken effect since the start. What
     /// they report is at least as new.
     done: [AtomicU64; 3],
@@ -55,8 +53,7 @@ impl Shared {
             song: AtomicBool::new(false),
             meters: Default::default(),
             blocks: AtomicU64::new(0),
-            late: AtomicU64::new(0),
-            slowest: AtomicU32::new(0),
+            times: Times::default(),
             done: Default::default(),
         }
     }
@@ -110,10 +107,6 @@ impl Shared {
     /// How many presses of this deck have taken effect. Ask this before the report of the deck, not after it.
     pub fn done(&self, deck: usize) -> u64 {
         self.done.get(deck).map_or(0, |n| n.load(Ordering::Acquire))
-    }
-
-    pub fn slowest(&self) -> f32 {
-        f32::from_bits(self.slowest.load(Ordering::Relaxed))
     }
 
     fn show(&self, m: Meters) {
@@ -218,11 +211,13 @@ pub struct Rig {
     listed: Vec<Frame>,
     room: Vec<Frame>,
     phones: Vec<Frame>,
+    watch: Watch,
     shared: Arc<Shared>,
 }
 
-/// Makes two empty decks, a player for a song of the list, and a mixer. The three [`Remote`]s stay with the window.
-pub fn rig(rate: u32) -> ([Remote; 3], Rig) {
+/// Makes two empty decks, a player for a song of the list, and a mixer. The three [`Remote`]s and what the late blocks
+/// tell stay with the window.
+pub fn rig(rate: u32) -> ([Remote; 3], Lates, Rig) {
     let done: [Arc<AtomicU64>; 3] = Default::default();
     let player = |engine, done: &Arc<AtomicU64>| {
         deck_live::connect(Counted { engine, waits: [0; ROOM], taken: 0, done: done.clone() }, rate)
@@ -231,6 +226,7 @@ pub fn rig(rate: u32) -> ([Remote; 3], Rig) {
     let (left, a) = player(deck(), &done[0]);
     let (right, b) = player(deck(), &done[1]);
     let (list, song) = player(Engine::new(rate), &done[2]);
+    let (lates, watch) = watch(rate);
     let rig = Rig {
         rate,
         decks: [a, b],
@@ -245,9 +241,10 @@ pub fn rig(rate: u32) -> ([Remote; 3], Rig) {
         listed: vec![SILENCE; PIECE],
         room: vec![SILENCE; PIECE],
         phones: vec![SILENCE; PIECE],
+        watch,
         shared: Arc::new(Shared::new()),
     };
-    ([left, right, list], rig)
+    ([left, right, list], lates, rig)
 }
 
 fn nanos(frames: usize, rate: u32) -> u64 {
@@ -278,6 +275,7 @@ impl Rig {
         for player in self.decks.iter_mut().chain([&mut self.song]) {
             player.set_rate(rate);
         }
+        self.watch.set_rate(rate);
     }
 
     /// Takes a mixer that has heard nothing: an echo of what was on the last card would go on by itself on the next one. It
@@ -316,6 +314,7 @@ impl Rig {
         for player in self.decks.iter_mut().chain([&mut self.song]) {
             player.restart_clock();
         }
+        self.watch.restart_clock();
         // Nobody asked for the song after the sleep.
         self.shared.set_song(false);
         self.share = 0.0;
@@ -330,11 +329,29 @@ impl Rig {
     /// The card asks for the next frames, with `channels` numbers each. `leaves` is when the first one reaches the
     /// speaker, on the same clock as `clock`.
     pub fn fill(&mut self, out: &mut [f32], channels: usize, leaves: Option<Nanos>, clock: impl Fn() -> Nanos) {
-        let frames = out.len().checked_div(channels).unwrap_or(0);
+        let frames = out.len().checked_div(channels).unwrap_or(0) as u64;
         if frames == 0 {
             return;
         }
-        let start = clock();
+        let begun = clock();
+        let parts = self.make(out, channels, leaves, begun, &clock);
+        let block = Block { begun, took: parts.iter().sum(), frames, rate: self.rate, parts };
+        self.watch.block(block, leaves, &self.shared.times);
+        self.shared.blocks.fetch_add(1, Ordering::Release);
+    }
+
+    /// Makes the block, and says how long each part of it took.
+    fn make(
+        &mut self,
+        out: &mut [f32],
+        channels: usize,
+        leaves: Option<Nanos>,
+        start: Nanos,
+        clock: &impl Fn() -> Nanos,
+    ) -> [Nanos; PARTS] {
+        let (mut parts, mark) = ([0; PARTS], Cell::new(start));
+        // From the last look at the clock until this one.
+        let since = |now: Nanos| now.saturating_sub(mark.replace(now));
         self.turn();
         // In this order: the desk says what to hear before it opens the way, and before it has dealt with a sleep.
         let open = !self.shared.closed.load(Ordering::Acquire);
@@ -352,15 +369,23 @@ impl Rig {
             let [late, on_time] = [self.mixer.delay(), 0].map(|n| nanos(done + n, self.rate));
             let [a, b] = &mut self.decks;
             let [left, right] = &mut self.sound;
-            for (player, sound, late) in
-                [(a, left, late), (b, right, late), (&mut self.song, &mut self.listed, on_time)]
-            {
+            let [first_part, second_part, list_part, mixer_part] = &mut parts;
+            for (player, sound, late, part) in [
+                (a, left, late, first_part),
+                (b, right, late, second_part),
+                (&mut self.song, &mut self.listed, on_time, list_part),
+            ] {
                 // All begin at the same moment, whatever the first one took.
-                let first = Cell::new(true);
+                let (first, end) = (Cell::new(true), Cell::new(mark.get()));
                 let sound = sound.get_mut(..n).unwrap_or_default();
                 player.fill(sound, leaves.map(|t| t.saturating_add(late)), || {
-                    if first.replace(false) { start + nanos(done, self.rate) } else { clock() }
+                    if first.replace(false) {
+                        return start + nanos(done, self.rate);
+                    }
+                    end.set(clock());
+                    end.get()
                 });
+                *part += since(end.get());
             }
             let [a, b] = &self.sound;
             let sound = [a, b].map(|s| s.get(..n).unwrap_or_default());
@@ -370,14 +395,12 @@ impl Rig {
             self.listen_in(song, channels, n);
             let (room, phones) = (self.room.get(..n).unwrap_or_default(), self.phones.get(..n).unwrap_or_default());
             self.outputs.write(listen, room, phones, out, channels);
+            *mixer_part += since(clock());
             done += n;
         }
         self.tell();
         self.shared.show(self.mixer.meters());
-        let part = clock().saturating_sub(start) as f64 / nanos(frames, self.rate).max(1) as f64;
-        self.shared.late.fetch_add(u64::from(part >= 1.0), Ordering::Relaxed);
-        self.shared.slowest.store(self.shared.slowest().max(part as f32).to_bits(), Ordering::Relaxed);
-        self.shared.blocks.fetch_add(1, Ordering::Release);
+        parts
     }
 }
 
@@ -446,7 +469,8 @@ impl Stage {
         let mut out = [0.0; 2 * BLOCK];
         for block in 0..(rig.rate as usize / 20).div_ceil(BLOCK) {
             let now = from + nanos(block * BLOCK, rig.rate);
-            rig.fill(&mut out, 2, None, || now);
+            // No card asked for it, so it isn't counted.
+            rig.make(&mut out, 2, None, now, &|| now);
         }
         rig.fresh();
     }
@@ -467,7 +491,10 @@ impl Stage {
                 }
                 rig.fill(out, channels, leaves, clock);
             }
-            Err(_) => out.fill(0.0),
+            Err(_) => {
+                out.fill(0.0);
+                self.1.times.silent.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }

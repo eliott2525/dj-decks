@@ -1,6 +1,7 @@
 //! The window's side of the two decks and the mixer. One thread owns it, so presses stay in their order.
 use super::output::{Card, Device, Opened, Outputs, Place, Seen};
 use super::rig::{RATES, Shared, Stage, rig};
+use super::watch::Lates;
 use crate::library::Song;
 use deck_core::{Beats, Loaded, MAX_FRAMES, Press, State, TEMPO_MAX, Track};
 use deck_decode::Decoding;
@@ -98,6 +99,7 @@ pub struct Desk {
     listens: Arc<AtomicU64>,
     stage: Arc<Stage>,
     shared: Arc<Shared>,
+    lates: Lates,
     outputs: Box<dyn Outputs>,
     card: Option<(Opened, Box<dyn Card>)>,
     /// The deck whose Echo was switched on last.
@@ -204,7 +206,7 @@ fn control(name: &str, deck: Channel) -> Option<Control> {
 
 impl Desk {
     pub fn new(outputs: Box<dyn Outputs>) -> Self {
-        let ([a, b, list], rig) = rig(48_000);
+        let ([a, b, list], lates, rig) = rig(48_000);
         let shared = rig.shared();
         // Deck A can be heard as soon as it plays, and deck B waits behind its closed fader.
         shared.turn(Control::Slider(Channel::A), 1.0);
@@ -227,6 +229,7 @@ impl Desk {
             listens: Arc::default(),
             stage: Stage::new(rig),
             shared,
+            lates,
             outputs,
             card: None,
             echoed: 0,
@@ -387,6 +390,7 @@ impl Desk {
     fn look(&mut self) -> bool {
         let busy = [self.busy(0), self.busy(1)];
         self.follow_beat(busy);
+        self.lates.look(busy.iter().filter(|busy| **busy).count());
         let list = self.listed.is_some() && self.list.busy(self.shared.done(LIST), self.outputs.now());
         if !list && self.listed.is_some() {
             // At its end, the headphones go back to their mix.
@@ -841,13 +845,18 @@ impl Desk {
     pub fn state(&mut self) -> Value {
         self.look();
         let now = self.outputs.now();
-        let mut late = self.shared.late.load(Ordering::Relaxed);
+        let times = &self.shared.times;
+        let late = self.lates.count(now) + times.silent.load(Ordering::Relaxed);
+        let slowest = times.slowest().map_or(0.0, |block| block.share());
+        // Without a card there is no last second.
+        let recent = if self.card.is_some() { times.recent() } else { 0.0 };
+        let blocks = self.shared.blocks.load(Ordering::Relaxed);
+        let times = self.lates.show(times, now);
         let decks: Vec<Value> = (0..2)
             .map(|at| {
                 let busy = self.busy(at);
                 let deck = &mut self.decks[at];
                 let report = deck.remote.report(now);
-                late = late.max(report.late_blocks);
                 let Some((song, sound)) = &deck.on else { return Value::Null };
                 let s = report.status;
                 let rate = f64::from(sound.track.rate());
@@ -915,7 +924,7 @@ impl Desk {
             "meters": {
                 "channels": [a, b], "room": room, "phones": phones, "roomHeld": room_held, "phonesHeld": phones_held,
             },
-            "late": late, "slowest": self.shared.slowest(), "blocks": self.shared.blocks.load(Ordering::Relaxed),
+            "late": late, "slowest": slowest, "recent": recent, "blocks": blocks, "times": times,
         })
     }
 }

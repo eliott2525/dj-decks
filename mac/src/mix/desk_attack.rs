@@ -298,7 +298,7 @@ fn b2_old_tracks_leave_memory() {
 #[test]
 fn b3_odd_callbacks() {
     for rate in [44_100, 88_200, 192_000] {
-        let (_remotes, mut rig) = rig(rate);
+        let (_remotes, _lates, mut rig) = rig(rate);
         for channels in [0, 1, 2, 3, 5, 64] {
             for frames in [0, 1, 7, 4095, 4096, 4097, 20_000] {
                 let mut out = vec![0.0; frames * channels];
