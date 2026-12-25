@@ -9,9 +9,10 @@ import statistics
 import sys
 import time
 
-# A block of the card lasts 2.7 ms, and a pause of the computer that is as long can begin up to 1 ms before this process wants
-# to wake up. So what comes less late than this has cost no block.
-LATE = 0.0016
+# A block of the card lasts 2.7 ms, and making it takes some of that. What comes less late than this has cost no block. In an
+# hour on GitHub 27 blocks were lost. Each time the mixer itself had waited for at least 2.5 ms, or one of these processes for
+# 2.9 ms. So much is seen at one moment in ten or in four by chance, and 1.6 ms nearly always.
+LATE = 0.0024
 
 
 def _file(path):
