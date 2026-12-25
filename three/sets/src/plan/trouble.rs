@@ -254,6 +254,8 @@ impl Fate {
         let known = || broken.iter().chain(&self.queue);
         let over = |what: What| known().filter(|f| f.what == what).map(|f| f.at + f.lasts).fold(0.0, f64::max);
         match what {
+            // A player that ends before it has begun never lived.
+            What::Crash(Who::Player(_)) if at < 0.05 => return false,
             // Without its stick a player can't start again.
             What::Crash(Who::Player(on)) => {
                 let stick = over(What::Stick(on));
