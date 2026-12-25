@@ -2,11 +2,17 @@
 #![allow(dead_code, reason = "each test uses a part of it")]
 use board_message::Flags;
 use board_message::mixer::{Key, Knob, Message, Orders};
-use board_mixer_watch::pins::{CHANNEL, EFFECT, Use, gp, way};
+use board_mixer_watch::pins::{CHANNEL, EFFECT, Use, WAYS, gp, way};
 use board_mixer_watch::*;
 
 /// Resistance of a knob in its middle times the capacitor at the converter, in microseconds: 2.5 kΩ and 100 nF.
 pub const WIRE: f64 = 250.0;
+
+/// The capacitor beside each wiper, and the one inside the converter that takes a bit of its voltage along to the next way
+/// (MCP3208 data sheet p. 4), in farads. The resistor from each wiper to ground, in ohms.
+pub const HOLDS: f64 = 100e-9;
+pub const TAKES: f64 = 20e-12;
+pub const DOWN: f64 = 220e3;
 
 /// Always the same numbers after the same start.
 pub struct Random(pub u64);
@@ -40,6 +46,10 @@ pub struct Bench {
     /// The noise of one measurement, in codes. 0.5 is what the data sheet says.
     pub noise: f64,
     pub random: Random,
+    /// The wire from this knob to the converter is broken. Its voltage in `volts` is then what the capacitor holds.
+    pub loose: Option<Knob>,
+    /// The resistor from this wiper to ground, in ohms.
+    pub down: f64,
     turn: u8,
 }
 
@@ -56,6 +66,8 @@ impl Bench {
             answers: [true; 3],
             noise: 0.0,
             random: Random(0x9e37_79b9_7f4a_7c15),
+            loose: None,
+            down: DOWN,
             turn: 0,
         };
         bench.switches(1, 1);
@@ -84,6 +96,16 @@ impl Bench {
     /// One look. Gives the message that went out, if there was a reason for one.
     pub fn look(&mut self) -> Option<Message> {
         self.now = self.now.wrapping_add(LOOK);
+        if let Some(knob) = self.loose
+            && way(knob).1 / 2 == usize::from(self.turn)
+        {
+            // What the resistor took since the last measurement. Then the converter comes with the voltage of the way before.
+            let (converter, way) = way(knob);
+            let before = self.volts[converter][(way + WAYS - 1) % WAYS];
+            let held = &mut self.volts[converter][way];
+            *held *= (-f64::from(LOOK) * 1e-6 * f64::from(Looks::TURNS) / (self.down * HOLDS)).exp();
+            *held += (before - *held) * TAKES / HOLDS;
+        }
         let mut codes = [[None; 3]; 2];
         for (i, codes) in codes.iter_mut().enumerate() {
             for (converter, code) in codes.iter_mut().enumerate() {

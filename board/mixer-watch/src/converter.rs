@@ -6,7 +6,9 @@ pub const MIDDLE_WAY: usize = 7;
 pub const MIDDLE: u16 = 2048;
 /// Resistors of 1% and the converter itself make at most 25 codes. This is much more, and much less than a fault.
 pub const OFF: u16 = 100;
-/// This way of the first two converters is joined to ground. It finds a converter that always answers for the same way.
+/// This way feels the ground of the controls, with a wire of its own: at slider A, at slider B and at the headphones volume.
+/// When their ground wire breaks, everything on it reads the top, and the sliders would open. This way then reads the top
+/// too. It also finds a converter that always answers for the same way.
 pub const GROUND_WAY: usize = 6;
 /// After this many bad rounds in a row, the board says that it can't read its knobs: 2 ms.
 pub const LOST: u8 = 5;
@@ -27,7 +29,7 @@ impl Converters {
     /// Which of the three were right in this round.
     pub fn look(&mut self, round: &Round) -> [bool; CONVERTERS] {
         core::array::from_fn(|i| {
-            let right = is_right(i, &round[i]);
+            let right = is_right(&round[i]);
             if right {
                 self.bad[i] = 0;
                 self.good[i] = (self.good[i] + 1).min(BACK);
@@ -47,9 +49,8 @@ impl Converters {
     }
 }
 
-fn is_right(converter: usize, ways: &[Option<u16>; WAYS]) -> bool {
-    let grounded = converter < 2;
+fn is_right(ways: &[Option<u16>; WAYS]) -> bool {
     ways.iter().all(Option::is_some)
         && ways[MIDDLE_WAY].is_some_and(|code| code.abs_diff(MIDDLE) <= OFF)
-        && (!grounded || ways[GROUND_WAY].is_some_and(|code| code <= OFF))
+        && ways[GROUND_WAY].is_some_and(|code| code <= OFF)
 }

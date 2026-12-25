@@ -65,7 +65,7 @@ pub const PINS: [Pin; 26] = [
     pin(5, 7, Use::Key(Key::Tap), "TAP", PULL_UP),
     pin(6, 9, Use::Key(Key::Shorter), "BEAT ◀", PULL_UP),
     pin(7, 10, Use::Key(Key::Longer), "BEAT ▶", PULL_UP),
-    pin(8, 11, Use::DisplaySelect, "Display: select", "330 Ω in series, 100 kΩ to 3.3 V"),
+    pin(8, 11, Use::DisplaySelect, "Display: select", SERIES),
     pin(9, 12, Use::DisplayDots, "Display: word or dots", SERIES),
     pin(10, 14, Use::LightsClock, "Lights: clock", SERIES),
     pin(11, 15, Use::LightsData, "Lights: data", SERIES),
@@ -81,7 +81,7 @@ pub const PINS: [Pin; 26] = [
     pin(21, 27, Use::Question, "Converters: data in", SERIES),
     pin(22, 29, Use::Saw, "Test: the board saw it", ""),
     pin(26, 31, Use::Busy, "Test: the board looks", ""),
-    pin(27, 32, Use::DisplayReset, "Display: reset", ""),
+    pin(27, 32, Use::DisplayReset, "Display: reset", SERIES),
     pin(28, 34, Use::Free, "", ""),
 ];
 
